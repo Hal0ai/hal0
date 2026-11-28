@@ -28,6 +28,16 @@
 # /var/lib/hal0/agents) so a re-install reuses them. A bundled agent's own
 # upstream packages (Pi's npm packages) stay installed with that state.
 #
+# Both a default run and --purge (system mode) also undo the two host-wide
+# changes the installer made, only where hal0 demonstrably made them:
+#   - Avahi: removes hal0.service and hal0-addon-*.service, and the host-name=
+#     pin in avahi-daemon.conf when the installer's marker comment is directly
+#     above it. It only REPORTS, and does not reset, the group and mode set on
+#     /etc/avahi/services (the installer keeps no record of the old values).
+#   - podman: restores containers.conf's apparmor_profile to what it was before
+#     the installer set it to "unconfined", using the record the installer
+#     keeps; with no record it changes nothing and says what it found.
+#
 # --purge ALSO removes: the bundled agents' upstream packages, /etc/hal0, /var/lib/hal0,
 # the hal0 system user AND group, all hal0/toolbox podman IMAGES, and the
 # fastflowlm .deb — a true clean slate for fresh test installs.
@@ -112,6 +122,146 @@ rm_path() {
     fi
 }
 
+# ── Host-wide changes the installer made (#4008) ──────────────────────────────
+# Two changes live on files that belong to the whole host, not to hal0. The rule
+# for both is: undo only what hal0 demonstrably did, never guess. Both run in a
+# default uninstall, not only under --purge (see the call site below).
+
+# undo_avahi_changes — what install.sh left in Avahi's configuration.
+#   - removes hal0.service and hal0-addon-*.service from the services directory
+#     (both names are hal0's own; any other file there is left alone);
+#   - removes the host-name= pin from avahi-daemon.conf, but only a host-name=
+#     with the installer's marker comment directly above it (the same test
+#     install.sh's sync_avahi_hostname uses to recognise its own pin). A
+#     host-name= without the marker is the person's. If the installer replaced
+#     an earlier value, that value is not restored (the installer warns of
+#     this); the line says the name is back to the system default;
+#   - the group and mode install.sh set on the services directory are NOT reset:
+#     install.sh keeps no record of what they were, so one line names the
+#     directory and what hal0 set, and the person decides.
+# Avahi is restarted once, best effort, when a file changed (a conf change needs
+# a restart, as in install.sh). Paths: HAL0_AVAHI_CONF (install.sh's own seam),
+# HAL0_AVAHI_SERVICES_DIR. A host without Avahi, or a second run, prints nothing.
+undo_avahi_changes() {
+    local conf="${HAL0_AVAHI_CONF:-/etc/avahi/avahi-daemon.conf}"
+    local services_dir="${HAL0_AVAHI_SERVICES_DIR:-/etc/avahi/services}"
+    # Must stay identical to the marker in install.sh's sync_avahi_hostname.
+    local marker="# managed by hal0 install.sh — HAL0_HOSTNAME sync (#2060)"
+    local changed=0 removed_files=0 service_file tmp rc
+
+    if [[ -d "${services_dir}" ]]; then
+        for service_file in "${services_dir}/hal0.service" "${services_dir}"/hal0-addon-*.service; do
+            [[ -e "${service_file}" || -L "${service_file}" ]] || continue
+            rm_path "${service_file}"
+            if [[ ! -e "${service_file}" && ! -L "${service_file}" ]]; then
+                changed=1
+                removed_files=$((removed_files + 1))
+            fi
+        done
+    fi
+
+    if [[ -f "${conf}" ]] && grep -qxF -- "${marker}" "${conf}" 2>/dev/null; then
+        tmp="$(mktemp "${conf}.XXXXXX" 2>/dev/null)" || tmp=""
+        if [[ -z "${tmp}" ]]; then
+            soft_fail "Could not write next to ${conf} to remove hal0's host-name pin"
+        else
+            # Drop a marker line only when the very next line is an active
+            # host-name= (a commented #host-name= is documentation); exit 3
+            # when there is no such pair, so the file is not replaced.
+            rc=0
+            awk -v marker="${marker}" '
+                pending {
+                    pending = 0
+                    if ($0 ~ /^[ \t]*host-name[ \t]*=/) { removed = 1; next }
+                    print marker
+                }
+                $0 == marker { pending = 1; next }
+                { print }
+                END { if (pending) print marker; exit removed ? 0 : 3 }
+            ' "${conf}" > "${tmp}" 2>/dev/null || rc=$?
+            if [[ "${rc}" -ne 0 ]]; then
+                rm -f "${tmp}"
+            else
+                chmod --reference="${conf}" "${tmp}" 2>/dev/null || chmod 0644 "${tmp}" 2>/dev/null || true
+                if mv -f "${tmp}" "${conf}" 2>/dev/null; then
+                    changed=1
+                    info "avahi: removed the host-name pin hal0 added to ${conf}; the announced name is back to the system default (a host-name= it replaced earlier is not restored)"
+                else
+                    rm -f "${tmp}"
+                    soft_fail "Could not update ${conf} to remove hal0's host-name pin"
+                fi
+            fi
+        fi
+    fi
+
+    # Only worth saying in the run that removed hal0's files, so a re-run is quiet.
+    if [[ "${removed_files}" -gt 0 && -d "${services_dir}" ]] \
+        && [[ "$(stat -c '%G' "${services_dir}" 2>/dev/null)" == "hal0" ]]; then
+        local dir_mode what fix
+        dir_mode="$(stat -c '%a' "${services_dir}" 2>/dev/null)"
+        what="group hal0"
+        fix="chgrp root ${services_dir}"
+        if [[ "${dir_mode}" =~ ^[0-7]+$ ]] && (( (8#${dir_mode} & 8#020) != 0 )); then
+            what="group hal0 and group write access"
+            fix="${fix} && chmod g-w ${services_dir}"
+        fi
+        if [[ "${PURGE:-0}" -eq 1 ]]; then
+            info "avahi: ${services_dir} still has ${what}, which the installer set without recording the earlier values, hal0 left the directory as it is; if you confirm --purge, the hal0 group is removed, so give the directory back to root (the usual default is root:root, mode 0755): ${fix}"
+        else
+            info "avahi: ${services_dir} still has ${what}, which the installer set without recording the earlier values; hal0 left it as it is (the usual default is root:root, mode 0755; to restore it: ${fix})"
+        fi
+    fi
+
+    if [[ "${changed}" -eq 1 ]]; then
+        systemctl try-restart avahi-daemon.service 2>/dev/null || true
+    fi
+}
+
+# undo_containers_apparmor — the apparmor_profile = "unconfined" that
+# src/hal0/agents/containers_apparmor.py (run from the installer's preflight)
+# may have written into containers.conf, where it applies to every podman
+# container on the host. The logic is in the module, not here: it restores the
+# previous state only when its install-time record exists and the file still
+# holds the line it wrote, and with no record it changes nothing and says so.
+# Run with the interpreter the installer uses for the module (the shared venv's
+# python, -I -m hal0.agents.containers_apparmor) BEFORE ${LIB_DIR} and the
+# record under ${ETC_DIR} are removed. A venv from before this change has no
+# undo (and would run its podman fix on an unknown argument), so it is asked
+# first. With no usable Python the same sentence the module prints is printed
+# here instead. Path seams: HAL0_APPARMOR_CONF, HAL0_APPARMOR_RECORD.
+undo_containers_apparmor() {
+    local conf="${HAL0_APPARMOR_CONF:-/etc/containers/containers.conf}"
+    local py="${LIB_DIR}/venv/bin/python" out="" rc=0 line
+    if [[ -x "${py}" ]] \
+        && timeout 60 "${py}" -I -c 'import sys; from hal0.agents import containers_apparmor as m; sys.exit(0 if hasattr(m, "undo_unconfined") else 1)' >/dev/null 2>&1; then
+        out="$(timeout 60 "${py}" -I -m hal0.agents.containers_apparmor --undo 2>&1)" || rc=$?
+        while IFS= read -r line; do
+            [[ -n "${line}" ]] && info "${line}"
+        done <<< "${out}"
+        if [[ "${rc}" -eq 124 ]]; then
+            soft_fail "Could not undo the apparmor_profile setting in ${conf}: the undo did not finish within 60 seconds, so the file was left as it is"
+        elif [[ "${rc}" -ne 0 ]]; then
+            soft_fail "Could not undo the apparmor_profile setting in ${conf} (see above)"
+        fi
+        return 0
+    fi
+    # No Python that can do it. Same test as the module's: the exact line, in
+    # [containers] (spacing inside the header and CRLF line ends tolerated).
+    if [[ -f "${conf}" ]] && awk '
+        /^[ \t]*\[/ { in_containers = ($0 ~ /^[ \t]*\[[ \t]*containers[ \t]*\]/) }
+        in_containers && $0 ~ /^[ \t]*apparmor_profile = "unconfined"[ \t\r]*$/ { found = 1 }
+        END { exit found ? 0 : 1 }
+    ' "${conf}" 2>/dev/null; then
+        local record="${HAL0_APPARMOR_RECORD:-/etc/hal0/containers-apparmor-previous}"
+        if [[ -e "${record}" || -L "${record}" ]]; then
+            info "${conf} sets apparmor_profile = \"unconfined\" under [containers], which hal0 recorded setting at install, but the undo could not run because no Python that can do it is left, so hal0 left it as it is; delete that line from the file if you do not want it (the record of what was there before is ${record})."
+        else
+            # Must stay word for word the module's unmanaged_unconfined_note().
+            info "${conf} sets apparmor_profile = \"unconfined\" under [containers], which hal0 may have set on an earlier install and which makes containers on this host run without AppArmor confinement; hal0 left it as it is, so delete that line from the file if you do not want it."
+        fi
+    fi
+}
+
 # ── Parse flags ───────────────────────────────────────────────────────────────
 # Default is now CONSERVATIVE: keep /etc/hal0 + /var/lib/hal0 (models) so a
 # re-install reuses them. --purge flips PURGE=1 to wipe config, data, the
@@ -137,6 +287,10 @@ Usage: uninstall.sh [--purge] [--force] [--dev]
                  /etc/hal0 (config, agent policy) and /var/lib/hal0 (models,
                  registry, OpenWebUI state, agent identity and data) so a
                  re-install reuses them. A bundled agent's own packages stay.
+                 Also undoes what the installer changed on the host: the Avahi
+                 service files and host-name pin, and the podman AppArmor
+                 setting it added (the services directory's group and mode are
+                 reported, not reset).
   --purge        Clean slate: everything the default removes, PLUS the
                  bundled agents' packages, /etc/hal0, /var/lib/hal0, the hal0
                  system user+group, all hal0/toolbox podman images, and the
@@ -297,6 +451,20 @@ if [[ "${DEV_MODE}" -eq 0 ]]; then
     fi
 else
     step "Skipping systemd / docker stop (dev mode)"
+fi
+
+# ── Host-wide changes (system mode only, #4008) ───────────────────────────────
+# Undo the Avahi and containers.conf changes install.sh made on the host. A
+# default run does this too: both files belong to the whole host, and nothing
+# else would ever undo them. Order matters. The containers.conf undo needs the
+# shared venv under ${LIB_DIR} and the record under ${ETC_DIR}, so it runs
+# before "Removing code" and before --purge deletes ${ETC_DIR}. --dev never
+# wrote either change (install.sh --dev never touches /etc/avahi or podman's
+# configuration) and so undoes neither.
+if [[ "${DEV_MODE}" -eq 0 ]]; then
+    step "Undoing host-wide changes (Avahi, podman AppArmor setting)"
+    undo_avahi_changes
+    undo_containers_apparmor
 fi
 
 # ── Bundled agents (Phase 8, ADR-0004 §6) ─────────────────────────────────────
