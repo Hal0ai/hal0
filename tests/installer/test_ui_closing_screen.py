@@ -24,7 +24,7 @@ INSTALL_SH = REPO_ROOT / "installer" / "install.sh"
 KEY = "hk_test_1234567890abcdef"
 NOT_SHOWN = (
     "An admin key was created but could not be shown here. To get one, run: "
-    "sudo hal0 auth rotate admin (it replaces the key with a new one and prints it)."
+    "sudo hal0 auth reset-key (it replaces the key with a new one and prints it)."
 )
 
 

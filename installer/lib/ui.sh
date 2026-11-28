@@ -466,7 +466,7 @@ ui_closing_screen() {
     if [[ "${_shown}" == "1" ]]; then
         info "An admin key was created and shown on the terminal."
     else
-        info "An admin key was created but could not be shown here. To get one, run: sudo hal0 auth rotate admin (it replaces the key with a new one and prints it)."
+        info "An admin key was created but could not be shown here. To get one, run: sudo hal0 auth reset-key (it replaces the key with a new one and prints it)."
     fi
     return 0
 }
