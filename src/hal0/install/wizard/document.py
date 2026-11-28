@@ -300,7 +300,8 @@ def effective(
     off, unless a flag or variable names them (the installer ignores those too).
 
     ``assistant_stopped`` says setup stopped an installed assistant earlier: it then
-    stays off unless this run names it (see ``_keep_assistant_stopped``).
+    stays off unless a person ticks it on the screens in this run (see
+    ``_keep_assistant_stopped``).
     """
     saved_layer = copy.deepcopy(_require_object("saved", saved)) if saved is not None else {}
     given_layer = _require_object("given", given) if given is not None else {}
@@ -336,7 +337,7 @@ def effective(
         _merge_replacing(doc, layer)
     _drop_outside_flm_path(doc, over)
     if assistant_stopped:
-        _keep_assistant_stopped(catalog, doc, (given_layer, chosen_layer, over_layer))
+        _keep_assistant_stopped(catalog, doc, (chosen_layer, over_layer))
     for key, value in _UNPROVISIONED if mode else ():
         if not any(o.key == key for o in over):
             put(doc, key, copy.deepcopy(value))
@@ -346,10 +347,13 @@ def effective(
 
 
 def _keep_assistant_stopped(catalog: Catalog, doc: Document, naming: Sequence[Document]) -> None:
-    """Turn the assistant off unless a given document, a choice or an override names it.
+    """Turn the assistant off unless a choice made on the screens in this run names it.
 
-    The preset and the saved answers do not count: a stop always saves the key as off, so
-    a saved "on" is older than the stop, and the preset's "on" is only a default.
+    Only a person ticking the row lifts a stop: the installer keeps the stop on every run
+    that did not confirm the screens, so a document that says "on" without a tick would
+    claim something the box does not do. So the preset, the saved answers and a given
+    answers file do not count here; an override (a flag or variable) can only turn the
+    assistant off, so it is kept.
     """
     component = next((c for c in catalog.components if c.id == _ASSISTANT), None)
     if component is None or any(get(layer, component.answer_key) is not None for layer in naming):
