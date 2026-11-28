@@ -63,7 +63,7 @@ def test_catalog_serves_the_published_index_and_refreshes_on_request(
     index["addons"] = [r for r in index["addons"] if r["name"] == "moe"]
     calls: list[str] = []
 
-    async def fetch(target: str) -> bytes:
+    async def fetch(target: str, limit: int) -> bytes:
         calls.append(target)
         if target == url:
             return json.dumps(index).encode()
@@ -93,3 +93,32 @@ def test_a_profile_named_catalog_is_still_reachable(client: TestClient) -> None:
         client.post("/api/profiles", json={"name": "catalog", "flags": "-fa on"}).status_code == 201
     )
     assert client.get("/api/profiles/catalog").json()["name"] == "catalog"
+
+
+def test_a_row_the_catalog_blocks_is_one_the_import_refuses(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The catalog runs the import's own checks: what it holds back, import refuses."""
+    from hal0.profiles.portable import _checksum
+
+    url = "https://catalog.example/profiles/index.json"
+    envelopes = build_envelopes()
+    body = {"runner": "halogen", "speculation": "ngram", "intent": "Halogen tune"}
+    envelopes["moe"] = {**envelopes["moe"], "profile": body, "checksum": _checksum(body)}
+    index = build_index(envelopes)
+    index["addons"] = [r for r in index["addons"] if r["name"] == "moe"]
+    index["addons"][0]["checksum"] = envelopes["moe"]["checksum"]
+
+    async def fetch(target: str, limit: int) -> bytes:
+        return json.dumps(index if target == url else envelopes["moe"]).encode()
+
+    monkeypatch.setenv(addon_catalog.INDEX_URL_ENV, url)
+    monkeypatch.setattr(addon_catalog, "_http_fetch", fetch)
+
+    row = client.get("/api/profile-addons").json()["addons"][0]
+    assert row["envelope"] is None
+    code = row["blocked"]["code"]
+
+    r = client.post("/api/profiles/import", json={"envelope": envelopes["moe"], "name": "moe"})
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == code

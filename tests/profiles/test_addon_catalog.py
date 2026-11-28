@@ -1,16 +1,20 @@
 """The dashboard's import catalog (``hal0.profiles.addon_catalog``).
 
 No test here opens a socket: the published index is a dict of URL -> bytes
-handed to ``load_catalog`` as its ``fetch``.
+handed to ``load_catalog`` as its ``fetch``, and the HTTP fetch itself runs
+over an ``httpx.MockTransport``. Every body a test serves is finite, so a
+broken size cap or deadline makes a test fail, never hang or fill memory.
 """
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
+import httpx
 import pytest
 
 from hal0.profiles import addon_catalog
@@ -39,12 +43,20 @@ class Site:
         self.raw: dict[str, bytes] = {}
         self.down = False
         self.calls: list[str] = []
+        self.limits: dict[str, int] = {}
 
     def row(self, name: str) -> dict[str, Any]:
         return next(r for r in self.index["addons"] if r["name"] == name)
 
-    async def fetch(self, url: str) -> bytes:
+    def republish(self, name: str, body: dict[str, Any]) -> None:
+        """Replace one envelope's profile and keep both checksums honest."""
+        self.envelopes[name]["profile"] = body
+        self.envelopes[name]["checksum"] = _checksum(body)
+        self.row(name)["checksum"] = self.envelopes[name]["checksum"]
+
+    async def fetch(self, url: str, limit: int) -> bytes:
         self.calls.append(url)
+        self.limits[url] = limit
         if self.down:
             raise CatalogError(f"could not reach {url}: ConnectError")
         if url in self.raw:
@@ -191,8 +203,7 @@ async def test_envelope_carrying_a_refused_flag_is_blocked() -> None:
     site = Site()
     body = site.envelopes["moe"]["profile"]
     body["flags"] = "-ngl 99 -fa auto"
-    site.envelopes["moe"]["checksum"] = _checksum(body)
-    site.row("moe")["checksum"] = site.envelopes["moe"]["checksum"]
+    site.republish("moe", body)
     row = _by_name(await _load(site))["moe"]
 
     assert row["blocked"]["code"] == "slot.hardware_flag_denied"
@@ -313,3 +324,121 @@ async def test_non_https_index_url_is_refused_without_a_request(
 )
 def test_release_too_old(running: str, minimum: str, expected: bool) -> None:
     assert release_too_old(running, minimum) is expected
+
+
+# ── the checks the import's write runs, beyond the flag screen ──────────────
+
+
+async def test_halogen_profile_asking_for_ngram_speculation_is_blocked() -> None:
+    """Import would refuse it (``screen_profile_speculation``), so it is not offered."""
+    site = Site()
+    site.republish("moe", {"runner": "halogen", "speculation": "ngram", "intent": "Halogen tune"})
+    row = _by_name(await _load(site))["moe"]
+
+    assert row["blocked"]["code"] == "profiles.speculation_unsupported"
+    assert row["envelope"] is None
+    assert row["runtime_family"] == "halogen"
+
+
+async def test_halogen_context_past_its_native_window_is_blocked() -> None:
+    """Import would refuse it (``screen_profile_context``), so it is not offered."""
+    site = Site()
+    site.republish("moe", {"runner": "halogen", "ctx_size": 524288, "intent": "Halogen tune"})
+    row = _by_name(await _load(site))["moe"]
+
+    assert row["blocked"]["code"] == "profiles.halogen_flag_out_of_range"
+    assert row["envelope"] is None
+
+
+async def test_each_download_is_asked_for_with_its_own_size_cap() -> None:
+    site = Site()
+    await _load(site)
+
+    assert site.limits[URL] == addon_catalog.MAX_INDEX_BYTES
+    assert site.limits[BASE + "dense.hal0profile.json"] == addon_catalog.MAX_ENVELOPE_BYTES
+
+
+async def test_catalog_that_takes_too_long_falls_back_to_bundled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(addon_catalog, "CATALOG_DEADLINE_S", 0.05)
+    site = Site()
+
+    async def slow(url: str, limit: int) -> bytes:
+        await asyncio.sleep(0.5)
+        return await site.fetch(url, limit)
+
+    catalog = await load_catalog(installed=set(), fetch=slow, running_version="1.9.0")
+
+    assert catalog["source"] == "bundled"
+    assert "longer than" in catalog["error"]
+
+
+# ── the HTTP fetch itself ────────────────────────────────────────────────────
+
+
+class Chunks(httpx.AsyncByteStream):
+    """A finite body served 1 KiB at a time, counting how much was read."""
+
+    def __init__(self, chunks: int, *, delay: float = 0.0) -> None:
+        self.chunks = chunks
+        self.delay = delay
+        self.read = 0
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for _ in range(self.chunks):
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            self.read += 1
+            yield b"x" * 1024
+
+    async def aclose(self) -> None:
+        return None
+
+
+def _serve(
+    body: httpx.AsyncByteStream, *, status: int = 200, **headers: str
+) -> httpx.MockTransport:
+    return httpx.MockTransport(lambda request: httpx.Response(status, headers=headers, stream=body))
+
+
+async def test_body_within_its_cap_comes_back_whole() -> None:
+    body = Chunks(3)
+    assert await addon_catalog._http_fetch(URL, 4096, transport=_serve(body)) == b"x" * 3072
+
+
+async def test_download_stops_as_soon_as_it_passes_its_cap() -> None:
+    body = Chunks(64)
+    with pytest.raises(CatalogError, match="larger than 4096 bytes"):
+        await addon_catalog._http_fetch(URL, 4096, transport=_serve(body))
+    assert body.read < 10
+
+
+async def test_declared_length_past_the_cap_is_refused_before_reading() -> None:
+    body = Chunks(8)
+    transport = _serve(body, **{"Content-Length": "8192"})
+    with pytest.raises(CatalogError, match="larger than 4096 bytes"):
+        await addon_catalog._http_fetch(URL, 4096, transport=transport)
+    assert body.read == 0
+
+
+async def test_slow_body_is_cut_off_at_the_request_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(addon_catalog, "FETCH_TIMEOUT_S", 0.05)
+    body = Chunks(4, delay=0.5)
+    with pytest.raises(CatalogError, match="took longer than"):
+        await addon_catalog._http_fetch(URL, 4096, transport=_serve(body))
+    assert body.read == 0
+
+
+async def test_redirect_is_not_followed() -> None:
+    body = Chunks(1)
+    transport = _serve(body, status=302, Location="https://elsewhere.example/index.json")
+    with pytest.raises(CatalogError, match="HTTP 302"):
+        await addon_catalog._http_fetch(URL, 4096, transport=transport)
+
+
+async def test_non_https_url_is_refused_by_the_fetch_itself() -> None:
+    with pytest.raises(CatalogError, match="non-HTTPS"):
+        await addon_catalog._http_fetch("http://catalog.example/index.json", 4096)

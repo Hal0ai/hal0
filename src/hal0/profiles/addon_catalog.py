@@ -6,10 +6,15 @@ index cannot be reached, the rows are the addons this release was built with
 (:mod:`hal0.profiles.addons`), so a box with no route out still has a catalog.
 
 Nothing here writes a profile. Every row is checked the way an import would
-check it (envelope shape, checksum, flag screen, release floor) and a row that
-fails is listed with the reason instead of being offered. Installing a row is
-the ordinary ``POST /api/profiles/import`` with the row's envelope, which
-checks all of it again.
+check it (envelope shape, checksums, the checks a new profile must pass,
+release floor) and a row that fails is listed with the reason instead of being
+offered. Installing a row is the ordinary ``POST /api/profiles/import`` with
+the row's envelope, which checks all of it again.
+
+The outbound fetch is bounded three ways: every download is streamed and
+abandoned once it passes its size cap, every request must finish within
+:data:`FETCH_TIMEOUT_S`, and the whole catalog within
+:data:`CATALOG_DEADLINE_S`. All viewers wait on one lock while it runs.
 """
 
 from __future__ import annotations
@@ -29,7 +34,7 @@ from urllib.parse import urljoin, urlparse
 from hal0 import __version__
 from hal0.config.schema import PROFILE_SCHEMA_VERSION_CURRENT
 from hal0.errors import Hal0Error
-from hal0.profiles import runtime_family_of, screen_profile_flags
+from hal0.profiles import runtime_family_of, screen_profile
 from hal0.profiles.addons import INDEX_KIND, INDEX_SCHEMA_VERSION, build_envelopes, build_index
 from hal0.profiles.portable import envelope_runner_status, parse_envelope, verify_checksum
 
@@ -55,7 +60,12 @@ FAILURE_TTL_S = 60.0
 #: box fetch as fast as it can ask.
 MIN_REFRESH_INTERVAL_S = 30.0
 
+#: A request, body included, must finish within this; the whole catalog (the
+#: index and every envelope) within the second. Every viewer waits on one lock
+#: while the catalog downloads, so neither may be open-ended.
 FETCH_TIMEOUT_S = 5.0
+CATALOG_DEADLINE_S = 20.0
+#: Size caps, enforced while the body streams in, not after.
 MAX_INDEX_BYTES = 512 * 1024
 MAX_ENVELOPE_BYTES = 64 * 1024
 MAX_ROWS = 200
@@ -76,7 +86,9 @@ _EXTRA_ROW_KEYS: dict[str, type] = {
 #: a scheme or a host here would let an index point the box at another origin.
 _FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.hal0profile\.json$")
 
-Fetch = Callable[[str], Awaitable[bytes]]
+#: ``fetch(url, limit)``: GET ``url`` and return its body, or raise
+#: :class:`CatalogError`, including when the body passes ``limit`` bytes.
+Fetch = Callable[[str, int], Awaitable[bytes]]
 
 
 class CatalogError(Exception):
@@ -117,25 +129,51 @@ def _now_iso() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-async def _http_fetch(url: str) -> bytes:
-    """GET ``url`` and return the body. HTTPS only; redirects are not followed."""
+async def _http_fetch(url: str, limit: int, *, transport: Any = None) -> bytes:
+    """GET ``url`` and return its body, which may not pass ``limit`` bytes.
+
+    HTTPS only; redirects are not followed. The body is streamed and the
+    request abandoned as soon as it passes ``limit``, or declares a length
+    that would, so an oversized or endless answer costs at most ``limit``
+    bytes. The whole request, body included, must finish within
+    :data:`FETCH_TIMEOUT_S`. ``transport`` stands in for the network in tests.
+    """
     import httpx
 
     from hal0.http_client import async_client
 
     if urlparse(url).scheme != "https":
         raise CatalogError(f"refusing a non-HTTPS catalog URL: {url}")
+    options: dict[str, Any] = {"timeout": FETCH_TIMEOUT_S, "follow_redirects": False}
+    if transport is not None:
+        options["transport"] = transport
+    too_big = f"{url} is larger than {limit} bytes"
     try:
-        async with async_client(timeout=FETCH_TIMEOUT_S, follow_redirects=False) as client:
-            resp = await client.get(url, headers={"Accept": "application/json"})
+        async with (
+            asyncio.timeout(FETCH_TIMEOUT_S),
+            async_client(**options) as client,
+            client.stream("GET", url, headers={"Accept": "application/json"}) as resp,
+        ):
+            if resp.status_code != 200:
+                raise CatalogError(f"{url} answered HTTP {resp.status_code}")
+            declared = resp.headers.get("content-length", "")
+            if declared.isdigit() and int(declared) > limit:
+                raise CatalogError(too_big)
+            body = bytearray()
+            async for chunk in resp.aiter_bytes():
+                body += chunk
+                if len(body) > limit:
+                    raise CatalogError(too_big)
+            return bytes(body)
+    except TimeoutError as exc:
+        raise CatalogError(f"{url} took longer than {FETCH_TIMEOUT_S:g} s") from exc
     except httpx.HTTPError as exc:
         raise CatalogError(f"could not reach {url}: {exc.__class__.__name__}") from exc
-    if resp.status_code != 200:
-        raise CatalogError(f"{url} answered HTTP {resp.status_code}")
-    return resp.content
 
 
 def _load_json(raw: bytes, *, limit: int, what: str) -> Any:
+    # The fetch enforces the cap while streaming; this holds any ``fetch``
+    # (a test's, or a future one) to it as well.
     if len(raw) > limit:
         raise CatalogError(f"{what} is larger than {limit} bytes")
     try:
@@ -164,7 +202,7 @@ def _check_index(index: Any) -> list[dict[str, Any]]:
 
 
 async def _fetch_remote(url: str, fetch: Fetch) -> _Snapshot:
-    index = _load_json(await fetch(url), limit=MAX_INDEX_BYTES, what="the index")
+    index = _load_json(await fetch(url, MAX_INDEX_BYTES), limit=MAX_INDEX_BYTES, what="the index")
     rows = _check_index(index)
     gate = asyncio.Semaphore(_FETCH_CONCURRENCY)
 
@@ -177,7 +215,7 @@ async def _fetch_remote(url: str, fetch: Fetch) -> _Snapshot:
             return name, "the index names no usable file for it"
         async with gate:
             try:
-                raw = await fetch(urljoin(url, file))
+                raw = await fetch(urljoin(url, file), MAX_ENVELOPE_BYTES)
                 envelope = _load_json(raw, limit=MAX_ENVELOPE_BYTES, what="the profile file")
             except CatalogError as exc:
                 return name, str(exc)
@@ -221,14 +259,22 @@ async def _snapshot(*, refresh: bool, fetch: Fetch | None) -> _Snapshot:
             if not refresh and now < expires:
                 return snap
         try:
-            snap = await _fetch_remote(url, fetch or _http_fetch)
+            async with asyncio.timeout(CATALOG_DEADLINE_S):
+                snap = await _fetch_remote(url, fetch or _http_fetch)
             ttl = CACHE_TTL_S
-        except CatalogError as exc:
+        except (CatalogError, TimeoutError) as exc:
+            # A request's own deadline arrives as CatalogError; a bare
+            # TimeoutError is the whole catalog's.
+            reason = (
+                str(exc)
+                if isinstance(exc, CatalogError)
+                else f"the catalog took longer than {CATALOG_DEADLINE_S:g} s to download"
+            )
             log.warning(
                 "profile addon index unavailable; serving the bundled addons",
-                extra={"event": "profile.addon_index_unavailable", "url": url, "reason": str(exc)},
+                extra={"event": "profile.addon_index_unavailable", "url": url, "reason": reason},
             )
-            snap = _bundled(url=url, error=str(exc))
+            snap = _bundled(url=url, error=reason)
             ttl = FAILURE_TTL_S
         done = time.monotonic()
         _cache[url] = (done + ttl, done, snap)
@@ -330,14 +376,18 @@ def _row(
             "profiles.checksum_mismatch",
             "the profile file does not match the checksum the catalog lists for it",
         )
-    family = runtime_family_of(name, env.profile)
     kept, stripped = envelope_runner_status(env.profile)
-    out["runtime_family"] = family
+    # The profile as the import would store it: a runner this box does not
+    # have is dropped (``import_profile``), never a reason to refuse.
+    stored = env.profile.model_copy(update={"runner": kept})
+    out["runtime_family"] = runtime_family_of(name, stored)
     out["runner"] = kept or env.profile.runner
     out["runner_stripped"] = stripped
     out["profile"] = envelope["profile"]
     try:
-        screen_profile_flags(env.profile.flags, runtime_family=family)
+        # The checks ProfileCatalog.create runs on the import's write, so a row
+        # offered here is one the import will accept.
+        screen_profile(name, stored)
     except Hal0Error as exc:
         return blocked(exc.code, exc.message)
     if release_too_old(running_version, out["min_hal0_version"]):
