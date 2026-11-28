@@ -303,9 +303,18 @@ and the data directory (models, registry, OpenWebUI state, and the agents'
 identity secret and data directories under `/var/lib/hal0/agents`) so a
 re-install reuses them. A bundled agent's own packages (Pi's npm packages)
 stay installed with that state. `--purge` additionally removes those packages, the
-config and data directories, the `hal0` system user and group, and all
-hal0 runner and OpenWebUI podman images — it prompts for a typed `DELETE` confirmation
-unless you pass `--force` (or set `HAL0_FORCE=1`).
+config and data directories, the `hal0` system user and group, all
+hal0 runner and OpenWebUI podman images (including an untagged image only when a
+hal0 container the same run removed ran it), the engine drop-in files hal0 wrote
+in `/etc/systemd/system/hindsight-api.service.d` (a file you added there, and so
+the directory, stays), `/var/log/hal0` and `/run/hal0` — it prompts for a typed
+`DELETE` confirmation unless you pass `--force` (or set `HAL0_FORCE=1`).
+
+Both forms first stop every hal0 unit and wait up to about 30 seconds for the
+processes of the `hal0` account to end before they delete a file. A process
+still running then gets TERM and, if it stays, KILL; only the `hal0` account's
+processes are ever signalled. If removing the user still fails, the uninstaller
+lists what runs as `hal0`.
 
 Both forms also undo two changes the installer made outside hal0's own
 directories, and only where hal0 can show it made them:

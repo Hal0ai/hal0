@@ -38,8 +38,17 @@
 #     the installer set it to "unconfined", using the record the installer
 #     keeps; with no record it changes nothing and says what it found.
 #
+# Both also stop everything that runs as the hal0 account BEFORE any unit file or
+# code is deleted (#3544): every hal0 unit is stopped, hal0's user manager is
+# ended, then the script waits (up to about 30 seconds in all) for the account's
+# processes to go; what is left gets TERM, then KILL, selected by uid only, so
+# another account's process is never signalled.
+#
 # --purge ALSO removes: the bundled agents' upstream packages, /etc/hal0, /var/lib/hal0,
-# the hal0 system user AND group, all hal0/toolbox podman IMAGES, and the
+# the hal0 system user AND group, all hal0/toolbox podman IMAGES (including the
+# untagged ones that a removed hal0 container ran), the engine drop-in files
+# hal0 wrote under /etc/systemd/system/hindsight-api.service.d (the directory
+# only if nothing else is in it), /var/log/hal0, /run/hal0, and the
 # fastflowlm .deb — a true clean slate for fresh test installs.
 #
 # Every step is best-effort and continue-on-error: the uninstaller NEVER
@@ -262,6 +271,311 @@ undo_containers_apparmor() {
     fi
 }
 
+# ── hal0's own processes, containers and account (#3544) ──────────────────────
+# The rule for everything below: only the hal0 account's processes are ever
+# signalled (selected by uid, never by a name pattern), and only hal0's own
+# containers, images and paths are removed. Each of these is a function so the
+# order at the call sites (stop, wait, signal, delete, then userdel) is the
+# only thing the main flow has to get right.
+
+# hal0_uid — the numeric uid of the hal0 account; fails when there is none.
+hal0_uid() {
+    local uid
+    uid="$(id -u hal0 2>/dev/null)" || return 1
+    [[ "${uid}" =~ ^[0-9]+$ ]] || return 1
+    printf '%s\n' "${uid}"
+}
+
+# hal0_pids <uid> — the processes whose real uid is <uid>, one per line.
+hal0_pids() {
+    pgrep -U "$1" 2>/dev/null || true
+}
+
+# wait_hal0_gone <uid> <seconds> — poll until no process of <uid> is left.
+# Returns 1 when some are still there after <seconds>. HAL0_PROCESS_POLL_SECS
+# is the poll interval (a test seam; the default is one second).
+wait_hal0_gone() {
+    local uid="$1" secs="$2" deadline
+    deadline=$((SECONDS + secs))
+    while [[ -n "$(hal0_pids "${uid}")" ]]; do
+        (( SECONDS >= deadline )) && return 1
+        sleep "${HAL0_PROCESS_POLL_SECS:-1}"
+    done
+    return 0
+}
+
+# stop_hal0_units — stop and disable every hal0 unit (system mode only).
+# Static units the installer writes, plus two legacy units kept for
+# old-install cleanup: hal0-caddy (pre-v0.3 auth/Caddy removal) and
+# hal0-lemonade (pre lemonade-removal epic). The current installer writes
+# neither, but an install that predates those changes still has the unit on
+# disk, and a stale hal0-lemonade restart-loops with 203/EXEC once its
+# placeholder binary is gone, so tear it down too. hal0.target (r5-sync-
+# assessment §6.1): its own suffix is embedded so the bare-name-defaults-to-
+# .service systemctl calls below still resolve it correctly. The bench timer
+# and worker run as hal0 (and the worker restarts on failure); the honcho
+# units are swept from the unit directory below, so they are stopped here
+# first instead of being left running from a deleted file.
+stop_hal0_units() {
+    local UNIT
+    local -a UNITS
+    UNITS=(hal0-api hal0-openwebui hal0-podman-forward hal0-caddy hal0-lemonade \
+           hindsight-api hal0-hs-decide hal0-agent@hermes hermes-gateway hal0.target \
+           hal0-bench.timer hal0-bench-worker hal0-bench \
+           hal0-honcho-sync.timer hal0-honcho-sync hal0-honcho)
+
+    # Discover any running slot instances
+    while IFS= read -r UNIT; do
+        UNITS+=("${UNIT%.service}")
+    done < <(systemctl list-units --type=service --all --no-legend 2>/dev/null \
+        | awk '{print $1}' | grep '^hal0-slot@' || true)
+
+    # Discover any other hal0-agent@ instances (besides hermes, added above)
+    # so a box that bootstrapped extra agents tears them all down.
+    while IFS= read -r UNIT; do
+        [[ "${UNIT}" == "hal0-agent@hermes.service" ]] && continue
+        UNITS+=("${UNIT%.service}")
+    done < <(systemctl list-units --type=service --all --no-legend 2>/dev/null \
+        | awk '{print $1}' | grep '^hal0-agent@' || true)
+
+    for UNIT in "${UNITS[@]}"; do
+        if systemctl is-active "${UNIT}" &>/dev/null 2>&1; then
+            if systemctl stop "${UNIT}"; then
+                info "Stopped ${UNIT}"
+            else
+                warn "Could not stop ${UNIT} (may already be stopped)"
+            fi
+        else
+            info "${UNIT} not running"
+        fi
+        if systemctl is-enabled "${UNIT}" &>/dev/null 2>&1; then
+            if systemctl disable "${UNIT}"; then
+                info "Disabled ${UNIT}"
+            else
+                warn "Could not disable ${UNIT}"
+            fi
+        fi
+    done
+}
+
+# stop_hal0_user_manager — Hermes v0.22's `hermes gateway install --system
+# --run-as-user hal0` turns systemd linger on for hal0 so its cron/kanban
+# workers reach `systemd-run --user` (ADR-0034 decision 6). Turn it off with the
+# gateway, then end hal0's user manager and sessions outright: disabling linger
+# alone only stops the manager when no session holds it, and what hal0's
+# workers started through it would otherwise outlive the teardown.
+# `terminate-user` names the hal0 account only. Best-effort, like every step
+# here; skipped when there is no hal0 account. HAL0_LINGER_FILE is a test seam.
+stop_hal0_user_manager() {
+    local linger="${HAL0_LINGER_FILE:-/var/lib/systemd/linger/hal0}"
+    command -v loginctl &>/dev/null || return 0
+    hal0_uid >/dev/null || return 0
+    if [[ -e "${linger}" ]]; then
+        if loginctl disable-linger hal0; then
+            info "Disabled systemd linger for hal0"
+        else
+            soft_fail "Could not disable systemd linger for hal0"
+        fi
+    fi
+    if loginctl terminate-user hal0 &>/dev/null; then
+        info "Ended hal0's user manager and sessions"
+    fi
+}
+
+# settle_hal0_processes — after the units are stopped, wait for every process
+# of the hal0 account to go; TERM what is left, then KILL what is left of that.
+# Selected by uid only (pgrep/pkill -U), so another account's process is never
+# touched, and never when hal0 maps to uid 0. The waits share one budget,
+# HAL0_PROCESS_WAIT_SECS (default 15): all of it after the stop, two thirds
+# after TERM, one third after KILL (30 seconds in all with the default).
+# Skipped when there is no hal0 account. Runs before any unit file or code is
+# removed, so a survivor is never left running from a deleted tree.
+settle_hal0_processes() {
+    local uid wait_secs term_secs kill_secs
+    uid="$(hal0_uid)" || return 0
+    if [[ "${uid}" -eq 0 ]]; then
+        warn "The hal0 account has uid 0 (root); not signalling any process"
+        return 0
+    fi
+    wait_secs="${HAL0_PROCESS_WAIT_SECS:-15}"
+    [[ "${wait_secs}" =~ ^[0-9]+$ ]] || wait_secs=15
+    term_secs=$((wait_secs * 2 / 3))
+    kill_secs=$((wait_secs / 3))
+
+    if wait_hal0_gone "${uid}" "${wait_secs}"; then
+        info "No process of the hal0 account is left"
+        return 0
+    fi
+    info "Processes of hal0 (uid ${uid}) still run ${wait_secs}s after the stop ($(hal0_pids "${uid}" | tr '\n' ' ')): sending TERM"
+    pkill -TERM -U "${uid}" 2>/dev/null || true
+    if wait_hal0_gone "${uid}" "${term_secs}"; then
+        info "The hal0 account's processes ended after TERM"
+        return 0
+    fi
+    info "Processes of hal0 (uid ${uid}) still run ${term_secs}s after TERM ($(hal0_pids "${uid}" | tr '\n' ' ')): sending KILL"
+    pkill -KILL -U "${uid}" 2>/dev/null || true
+    if wait_hal0_gone "${uid}" "${kill_secs}"; then
+        info "The hal0 account's processes ended after KILL"
+        return 0
+    fi
+    soft_fail "Processes of hal0 (uid ${uid}) survived KILL: $(hal0_pids "${uid}" | tr '\n' ' ')"
+}
+
+# remove_hal0_account — userdel then groupdel (--purge, after the settle above).
+# When userdel fails, say which processes still run as hal0 (pid and command),
+# since that is what blocks it.
+remove_hal0_account() {
+    local out running
+    if id hal0 &>/dev/null 2>&1; then
+        if out="$(userdel hal0 2>&1)"; then
+            info "Removed system user hal0"
+        else
+            soft_fail "Could not remove hal0 user${out:+: ${out}}"
+            running="$(ps -u hal0 -o pid=,comm= 2>/dev/null || true)"
+            if [[ -n "${running}" ]]; then
+                warn "Still running as hal0 (pid command), which blocks removing the user:"
+                while IFS= read -r out; do
+                    [[ -n "${out}" ]] && warn "  ${out}"
+                done <<< "${running}"
+            fi
+        fi
+    else
+        info "System user hal0 not present"
+    fi
+
+    # userdel removes the user but NOT the matching primary group (which
+    # install.sh creates separately via `groupadd --system hal0`). Remove
+    # it explicitly. groupdel refuses if the group is still the primary
+    # group of a remaining user, or if it's gone — both are fine to ignore
+    # here (the user was just deleted, and a missing group is the goal).
+    if getent group hal0 &>/dev/null 2>&1; then
+        if groupdel hal0 2>/dev/null; then
+            info "Removed system group hal0"
+        else
+            warn "Could not remove group hal0 (still in use or already gone)"
+        fi
+    else
+        info "System group hal0 not present"
+    fi
+}
+
+# Image ids of the hal0 containers removed in this run, as <runtime>:<id>. The
+# images those containers ran can end up untagged (an update re-tags the name to
+# a newer image and the old one becomes <none>), and an untagged image has no
+# repository name to match. A container that hal0 named and removed is the only
+# proof such an image is hal0's, so --purge removes a dangling image only when
+# it is on this list.
+HAL0_CONTAINER_IMAGE_IDS=()
+
+# remove_hal0_containers — stop + remove every hal0-created container. The unit
+# stops SHOULD have taken the slot/openwebui containers down (ExecStopPost=
+# podman rm -f), but a half-installed box can have orphaned containers whose
+# units never got the memo. Match hal0's container naming:
+#   - hal0-openwebui                (OpenWebUI)
+#   - hal0-slot-<slot>              (inference slots, base.py:327)
+#   - the ComfyUI image-gen container
+# Check both podman (current) and docker (docker-era installs) on one pass.
+# `rm -f` stops-then-removes; absent containers are skipped silently. The
+# image id of each is recorded first (see HAL0_CONTAINER_IMAGE_IDS).
+remove_hal0_containers() {
+    local _rt _cname _iid
+    for _rt in podman docker; do
+        command -v "${_rt}" >/dev/null 2>&1 || continue
+        while IFS= read -r _cname; do
+            [[ -n "${_cname}" ]] || continue
+            case "${_cname}" in
+                hal0-openwebui|hal0-slot-*|*comfyui*)
+                    _iid="$("${_rt}" inspect --format '{{.Image}}' "${_cname}" 2>/dev/null || true)"
+                    _iid="${_iid#sha256:}"
+                    if "${_rt}" rm -f "${_cname}" &>/dev/null; then
+                        info "Removed ${_rt} container ${_cname}"
+                        if [[ "${_iid}" =~ ^[0-9a-f]{12,64}$ ]]; then
+                            HAL0_CONTAINER_IMAGE_IDS+=("${_rt}:${_iid}")
+                        fi
+                    else
+                        soft_fail "Could not remove ${_rt} container ${_cname}"
+                    fi
+                    ;;
+            esac
+        done < <("${_rt}" ps -a --format '{{.Names}}' 2>/dev/null || true)
+    done
+}
+
+# remove_dangling_hal0_images <runtime> — remove the untagged (dangling) images
+# that a hal0 container removed in this run ran, by id. No label marks hal0's
+# images reliably (ggml-org's llama.cpp and the Open WebUI project carry their
+# own org.opencontainers.image.source), so a dangling image nobody can tie to a
+# hal0 container is another program's and stays. Never `rmi -f`: a forced remove
+# also deletes the containers that use the image, so an image a container of
+# someone else still uses is reported and left.
+remove_dangling_hal0_images() {
+    local _rt="$1" _id _entry _full _hit
+    [[ "${#HAL0_CONTAINER_IMAGE_IDS[@]}" -gt 0 ]] || return 0
+    while IFS= read -r _id; do
+        _id="${_id#sha256:}"
+        [[ "${_id}" =~ ^[0-9a-f]{12,64}$ ]] || continue
+        _hit=0
+        for _entry in "${HAL0_CONTAINER_IMAGE_IDS[@]}"; do
+            [[ "${_entry%%:*}" == "${_rt}" ]] || continue
+            _full="${_entry#*:}"
+            if [[ "${_full}" == "${_id}"* ]]; then
+                _hit=1
+                break
+            fi
+        done
+        [[ "${_hit}" -eq 1 ]] || continue
+        if "${_rt}" rmi "${_id}" &>/dev/null; then
+            info "Removed untagged ${_rt} image ${_id} (it ran a hal0 container)"
+        else
+            warn "Left untagged ${_rt} image ${_id}: still in use or could not be removed"
+        fi
+    done < <("${_rt}" images --filter dangling=true --format '{{.ID}}' 2>/dev/null || true)
+}
+
+# remove_hal0_leftovers — paths hal0 writes outside ${ETC_DIR} and ${VAR_DIR}
+# (--purge, system mode; the processes are gone by now):
+#   - the engine drop-in directory: only the files hal0 writes there
+#     (extraction-model.conf, showcase-lanes.conf: src/hal0/memory/
+#     extraction_env.py, installer/wrappers/hal0-systemctl); the directory goes
+#     only when nothing else is in it, and a file that is not hal0's is named;
+#   - /var/log/hal0 and /run/hal0, which the agent unit's LogsDirectory= and
+#     RuntimeDirectory= and the installer's logs create.
+# One daemon-reload when a drop-in file went. Test seams: HAL0_HINDSIGHT_DROPIN_DIR,
+# HAL0_LOG_DIR, HAL0_RUN_DIR.
+remove_hal0_leftovers() {
+    local dropin_dir="${HAL0_HINDSIGHT_DROPIN_DIR:-${UNIT_DIR}/hindsight-api.service.d}"
+    local log_dir="${HAL0_LOG_DIR:-/var/log/hal0}"
+    local run_dir="${HAL0_RUN_DIR:-/run/hal0}"
+    local name file removed=0
+    if [[ -d "${dropin_dir}" ]]; then
+        for name in extraction-model.conf showcase-lanes.conf; do
+            file="${dropin_dir}/${name}"
+            [[ -e "${file}" || -L "${file}" ]] || continue
+            rm_path "${file}"
+            if [[ ! -e "${file}" && ! -L "${file}" ]]; then
+                removed=1
+            fi
+        done
+        if rmdir "${dropin_dir}" 2>/dev/null; then
+            info "Removed ${dropin_dir}"
+        else
+            for file in "${dropin_dir}"/*; do
+                [[ -e "${file}" || -L "${file}" ]] || continue
+                info "Kept ${file}: hal0 did not write it, so ${dropin_dir} stays"
+            done
+        fi
+    fi
+    rm_path "${log_dir}"
+    rm_path "${run_dir}"
+    if [[ "${removed}" -eq 1 ]]; then
+        if systemctl daemon-reload 2>/dev/null; then
+            info "systemctl daemon-reload done"
+        else
+            soft_fail "systemctl daemon-reload failed"
+        fi
+    fi
+}
+
 # ── Parse flags ───────────────────────────────────────────────────────────────
 # Default is now CONSERVATIVE: keep /etc/hal0 + /var/lib/hal0 (models) so a
 # re-install reuses them. --purge flips PURGE=1 to wipe config, data, the
@@ -293,9 +607,13 @@ Usage: uninstall.sh [--purge] [--force] [--dev]
                  reported, not reset).
   --purge        Clean slate: everything the default removes, PLUS the
                  bundled agents' packages, /etc/hal0, /var/lib/hal0, the hal0
-                 system user+group, all hal0/toolbox podman images, and the
+                 system user+group, all hal0/toolbox podman images (and the
+                 untagged ones a removed hal0 container ran), the engine
+                 drop-in files hal0 wrote, /var/log/hal0, /run/hal0, and the
                  fastflowlm .deb. Prompts for DELETE confirmation unless
                  --force / HAL0_FORCE=1.
+                 Every run first stops the hal0 units and waits for the hal0
+                 account's processes to end (TERM, then KILL, by uid only).
   --force        Skip the --purge DELETE confirmation prompt.
   --dev          Remove the dev-mode tree under $PWD/.hal0ai (or $HAL0_PREFIX);
                  no systemd / system-user / PATH-symlink operations performed.
@@ -361,87 +679,17 @@ fi
 if [[ "${DEV_MODE}" -eq 0 ]]; then
     step "Stopping services"
 
-    # Static units the installer writes, plus two legacy units kept for
-    # old-install cleanup: hal0-caddy (pre-v0.3 auth/Caddy removal) and
-    # hal0-lemonade (pre lemonade-removal epic). The current installer
-    # writes neither, but an install that predates those changes still
-    # has the unit on disk — and a stale hal0-lemonade restart-loops with
-    # 203/EXEC once its placeholder binary is gone, so tear it down too.
-    # hal0.target (r5-sync-assessment §6.1): its own suffix is embedded so
-    # the bare-name-defaults-to-.service systemctl calls below still resolve
-    # it correctly.
-    UNITS=(hal0-api hal0-openwebui hal0-podman-forward hal0-caddy hal0-lemonade \
-           hindsight-api hal0-hs-decide hal0-agent@hermes hermes-gateway hal0.target)
+    # Stop every hal0 unit, end hal0's user manager, then wait for the hal0
+    # account's processes to go (TERM, then KILL, only by uid): all of it
+    # BEFORE a unit file or any code is removed below, so nothing is left
+    # running from a deleted tree and the account can be removed (#3544). A
+    # default run does the same: it deletes the same code.
+    stop_hal0_units
+    stop_hal0_user_manager
+    settle_hal0_processes
 
-    # Discover any running slot instances
-    while IFS= read -r UNIT; do
-        UNITS+=("${UNIT%.service}")
-    done < <(systemctl list-units --type=service --all --no-legend 2>/dev/null \
-        | awk '{print $1}' | grep '^hal0-slot@' || true)
-
-    # Discover any other hal0-agent@ instances (besides hermes, added above)
-    # so a box that bootstrapped extra agents tears them all down.
-    while IFS= read -r UNIT; do
-        [[ "${UNIT}" == "hal0-agent@hermes.service" ]] && continue
-        UNITS+=("${UNIT%.service}")
-    done < <(systemctl list-units --type=service --all --no-legend 2>/dev/null \
-        | awk '{print $1}' | grep '^hal0-agent@' || true)
-
-    for UNIT in "${UNITS[@]}"; do
-        if systemctl is-active "${UNIT}" &>/dev/null 2>&1; then
-            if systemctl stop "${UNIT}"; then
-                info "Stopped ${UNIT}"
-            else
-                warn "Could not stop ${UNIT} (may already be stopped)"
-            fi
-        else
-            info "${UNIT} not running"
-        fi
-        if systemctl is-enabled "${UNIT}" &>/dev/null 2>&1; then
-            if systemctl disable "${UNIT}"; then
-                info "Disabled ${UNIT}"
-            else
-                warn "Could not disable ${UNIT}"
-            fi
-        fi
-    done
-
-    # Hermes v0.22's `hermes gateway install --system --run-as-user hal0` turns
-    # systemd linger on for hal0 so its cron/kanban workers reach
-    # `systemd-run --user` (ADR-0034 decision 6). Turn it off with the gateway,
-    # which also stops hal0's user manager. Best-effort, like every step here.
-    if command -v loginctl &>/dev/null && [[ -e /var/lib/systemd/linger/hal0 ]]; then
-        if loginctl disable-linger hal0; then
-            info "Disabled systemd linger for hal0"
-        else
-            soft_fail "Could not disable systemd linger for hal0"
-        fi
-    fi
-
-    # Stop + remove every hal0-created container. The unit stops above SHOULD
-    # have taken the slot/openwebui containers down (ExecStopPost=podman rm -f),
-    # but a half-installed box can have orphaned containers whose units never
-    # got the memo. Match hal0's container naming:
-    #   - hal0-openwebui                (OpenWebUI)
-    #   - hal0-slot-<slot>              (inference slots, base.py:327)
-    #   - the ComfyUI image-gen container
-    # Check both podman (current) and docker (docker-era installs) on one pass.
-    # `rm -f` stops-then-removes; absent containers are skipped silently.
-    for _rt in podman docker; do
-        command -v "${_rt}" >/dev/null 2>&1 || continue
-        while IFS= read -r _cname; do
-            [[ -n "${_cname}" ]] || continue
-            case "${_cname}" in
-                hal0-openwebui|hal0-slot-*|*comfyui*)
-                    if "${_rt}" rm -f "${_cname}" &>/dev/null; then
-                        info "Removed ${_rt} container ${_cname}"
-                    else
-                        soft_fail "Could not remove ${_rt} container ${_cname}"
-                    fi
-                    ;;
-            esac
-        done < <("${_rt}" ps -a --format '{{.Names}}' 2>/dev/null || true)
-    done
+    # Stop + remove every hal0-created container (and record the images they ran).
+    remove_hal0_containers
 
     # Drop the DOCKER-USER podman0 ACCEPT rules added by hal0-podman-forward.
     # Best-effort: harmless if iptables is absent or the rules were never added.
@@ -751,6 +999,8 @@ else
         # like the sudoers grants above.
         if [[ "${DEV_MODE}" -eq 0 ]]; then
             rm_path "/var/lib/hal0-bench"
+            # The engine drop-in files hal0 wrote, /var/log/hal0, /run/hal0 (#3544).
+            remove_hal0_leftovers
         fi
     fi
 fi
@@ -815,6 +1065,9 @@ if [[ "${DEV_MODE}" -eq 0 && "${PURGE}" -eq 1 ]]; then
                     ;;
             esac
         done < <("${_rt}" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null || true)
+        # Untagged images have no repository to match. Remove, by id, the ones
+        # that a hal0 container removed earlier in this run ran, and no others.
+        remove_dangling_hal0_images "${_rt}"
     done
 fi
 
@@ -824,31 +1077,9 @@ fi
 # with a numeric uid that a later user could reuse). --purge removes both.
 if [[ "${DEV_MODE}" -eq 0 && "${PURGE}" -eq 1 ]]; then
     step "System user + group"
-
-    if id hal0 &>/dev/null 2>&1; then
-        if userdel hal0 2>/dev/null; then
-            info "Removed system user hal0"
-        else
-            soft_fail "Could not remove hal0 user"
-        fi
-    else
-        info "System user hal0 not present"
-    fi
-
-    # userdel removes the user but NOT the matching primary group (which
-    # install.sh creates separately via `groupadd --system hal0`). Remove
-    # it explicitly. groupdel refuses if the group is still the primary
-    # group of a remaining user, or if it's gone — both are fine to ignore
-    # here (the user was just deleted, and a missing group is the goal).
-    if getent group hal0 &>/dev/null 2>&1; then
-        if groupdel hal0 2>/dev/null; then
-            info "Removed system group hal0"
-        else
-            warn "Could not remove group hal0 (still in use or already gone)"
-        fi
-    else
-        info "System group hal0 not present"
-    fi
+    # The hal0 processes were stopped, waited for and, if need be, signalled in
+    # "Stopping services" above, before anything was deleted (#3544).
+    remove_hal0_account
 fi
 
 # ── FLM .deb (--purge, apt hosts only) ────────────────────────────────────

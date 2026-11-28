@@ -49,7 +49,9 @@ scheduled and kanban workers start through `systemd-run --user` under that
 user's manager; without it kanban workers never start. `hal0 doctor all`
 shows the linger state on its `hal0_linger` row, and if the verb fails
 `hal0 update` prints `sudo hal0 agent install hermes`. `hal0 agent uninstall
-hermes` and `installer/uninstall.sh` run `loginctl disable-linger hal0`. A
+hermes` and `installer/uninstall.sh` run `loginctl disable-linger hal0`, and
+the uninstaller then runs `loginctl terminate-user hal0` to end that user's
+manager. A
 gateway the operator disabled or masked is left off by the installer,
 `hal0 agent install hermes` and `hal0 update`.
 
