@@ -108,8 +108,6 @@ class Box:
             "HAL0_AVAHI_SERVICES_DIR": str(self.services),
             "HAL0_APPARMOR_CONF": str(self.containers_conf),
             "HAL0_APPARMOR_RECORD": str(self.record),
-            # The module believes only a root-owned record; a test cannot chown.
-            "HAL0_APPARMOR_RECORD_OWNER": str(os.geteuid()),
         }
 
     def run(self, body: str) -> subprocess.CompletedProcess[str]:
@@ -285,13 +283,17 @@ def test_group_write_is_only_claimed_when_the_directory_has_it(box: Box) -> None
     assert "chmod" not in said[0] and f"chgrp root {box.services}" in said[0]
 
 
-def test_under_purge_the_group_about_to_go_is_named(box: Box) -> None:
+def test_under_purge_the_group_that_goes_on_confirmation_is_named(box: Box) -> None:
     box.service("hal0.service")
     box.services.chmod(0o775)
     proc = box.run('PURGE=1\nundo_avahi_changes\necho "soft=${SOFT_FAILURES}"')
     said = [ln for ln in _out(proc).splitlines() if ln.startswith("avahi: ")]
     assert len(said) == 1
-    assert "--purge" in said[0] and "group" in said[0] and "root" in said[0]
+    assert (
+        "if you confirm --purge, the hal0 group is removed, so give the directory back to root"
+        in said[0]
+    )
+    assert "about to" not in said[0]
     assert stat.S_IMODE(box.services.stat().st_mode) == 0o775  # still not reset
 
 

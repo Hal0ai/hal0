@@ -206,7 +206,7 @@ undo_avahi_changes() {
             fix="${fix} && chmod g-w ${services_dir}"
         fi
         if [[ "${PURGE:-0}" -eq 1 ]]; then
-            info "avahi: ${services_dir} still has ${what}, which the installer set without recording the earlier values, and --purge is about to remove the hal0 group; hal0 left the directory as it is, so give it back to root (the usual default is root:root, mode 0755): ${fix}"
+            info "avahi: ${services_dir} still has ${what}, which the installer set without recording the earlier values, hal0 left the directory as it is; if you confirm --purge, the hal0 group is removed, so give the directory back to root (the usual default is root:root, mode 0755): ${fix}"
         else
             info "avahi: ${services_dir} still has ${what}, which the installer set without recording the earlier values; hal0 left it as it is (the usual default is root:root, mode 0755; to restore it: ${fix})"
         fi

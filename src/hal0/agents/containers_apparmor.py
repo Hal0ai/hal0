@@ -679,13 +679,22 @@ def _record_path_for(conf_path: Path, explicit: Path | None) -> Path | None:
 _RECORD_VERSION = 1
 _RECORD_MAX_BYTES = 4096
 #: The only shape a recorded previous line may have: one ``apparmor_profile``
-#: assignment of printable ASCII (blanks and tabs only around the key and the
-#: ``=``): no line break, no NUL, no other control character. Anything else is
-#: not a record this module wrote.
-_PREVIOUS_LINE_RE = re.compile(r"[ \t]*apparmor_profile[ \t]*=[ -~]{0,400}")
-#: The only account whose record is believed: the installer runs as root and
-#: nothing hands the file to a less-privileged account.
-_ROOT_UID = 0
+#: assignment (blanks and tabs only around the key and the ``=``) with no
+#: control character except tab: no line break, no NUL, no escape, no DEL. Tabs
+#: and non-ASCII text (a comment) are what an operator's earlier line may hold,
+#: and the owner check in :func:`_read_record` is the trust boundary, so they are
+#: allowed. Anything else is not a record this module wrote.
+_PREVIOUS_LINE_RE = re.compile(r"[ \t]*apparmor_profile[ \t]*=[^\x00-\x08\x0a-\x1f\x7f]{0,400}")
+
+
+def _trusted_record_owners() -> frozenset[int]:
+    """Accounts whose record is believed: root, or whoever runs this.
+
+    Mirrors ``hal0.security.nofollow._trusted_uids`` (this module also runs as a
+    bare script, where ``hal0`` need not be importable). As root that is root
+    only; as a test user it is that user's own files.
+    """
+    return frozenset({0, os.geteuid()})
 
 
 def _write_record(path: Path, prior: _PriorState) -> None:
@@ -721,16 +730,18 @@ class _Record:
     section_added: bool
 
 
-def _read_record(path: Path, owner_uid: int = _ROOT_UID) -> tuple[str, _Record | None]:
+def _read_record(path: Path, owners: frozenset[int] | None = None) -> tuple[str, _Record | None]:
     """``("none", None)``, ``("bad", None)`` or ``("ok", record)``.
 
     The directory is writable by hal0's service account, and this runs as root,
     so the record is input from a less-privileged account. It is opened without
     following a symlink and without blocking (a FIFO would otherwise hang the
     open), and on the open descriptor it must be a small regular file owned by
-    ``owner_uid`` (root) with a single link, of exactly the shape
-    :func:`_write_record` produces.
+    a trusted account (``owners``, default :func:`_trusted_record_owners`) with a
+    single link, of exactly the shape :func:`_write_record` produces.
     """
+    if owners is None:
+        owners = _trusted_record_owners()
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -741,7 +752,7 @@ def _read_record(path: Path, owner_uid: int = _ROOT_UID) -> tuple[str, _Record |
         info = os.fstat(fd)
         if (
             not stat.S_ISREG(info.st_mode)
-            or info.st_uid != owner_uid
+            or info.st_uid not in owners
             or info.st_nlink != 1
             or info.st_size > _RECORD_MAX_BYTES
         ):
@@ -846,11 +857,21 @@ def _put_back_note(where: str = "in that file") -> str:
     )
 
 
+def _restored_value_note() -> str:
+    """What to say after a previous value is back: podman may fail as it did before."""
+    return (
+        "podman now uses that earlier value on this host. hal0 had set "
+        f"{_APPARMOR_LINE} because containers could not start here without it, so if you "
+        "still use podman on this host and it fails to start containers, put "
+        f"{_APPARMOR_LINE} back under [containers] in that file."
+    )
+
+
 def undo_unconfined(
     conf_path: Path | None = None,
     record_path: Path | None = None,
     *,
-    record_owner: int = _ROOT_UID,
+    record_owner: int | None = None,
 ) -> UndoResult:
     """Undo ``apparmor_profile = "unconfined"`` if, and only if, hal0 demonstrably set it.
 
@@ -863,12 +884,14 @@ def undo_unconfined(
     the unconfined setting the result says so (:func:`unmanaged_unconfined_note`).
 
     The record is input from a less-privileged account (see :func:`_read_record`):
-    only one owned by ``record_owner`` (root; a parameter so tests, which cannot
-    chown, can name the account that owns their fixture) is believed.
+    only one owned by root or by the account running this (see
+    :func:`_trusted_record_owners`; as root, root only) is believed. A direct
+    call may name the one owning uid with ``record_owner`` instead.
     """
     conf = conf_path if conf_path is not None else CONTAINERS_CONF
     record = _record_path_for(conf, record_path)
-    kind, rec = ("none", None) if record is None else _read_record(record, record_owner)
+    owners = None if record_owner is None else frozenset({record_owner})
+    kind, rec = ("none", None) if record is None else _read_record(record, owners)
 
     try:
         text = conf.read_bytes().decode("utf-8")
@@ -936,7 +959,7 @@ def undo_unconfined(
             new_lines = [*lines[:idx], rec.previous_line + ending, *lines[idx + 1 :]]
             said = (
                 f"{conf}: put the previous line back, {rec.previous_line.strip()}, "
-                f"in place of the {_APPARMOR_LINE!r} hal0 had set."
+                f"in place of the {_APPARMOR_LINE!r} hal0 had set. " + _restored_value_note()
             )
         _atomic_write_bytes(conf, "".join(new_lines).encode("utf-8"))
     except OSError as exc:
@@ -1120,13 +1143,11 @@ def _undo_main() -> int:
 
     Exit 0 unless the restore could not be written (1). Never runs the smoke
     test or any remediation. ``HAL0_APPARMOR_CONF`` / ``HAL0_APPARMOR_RECORD``
-    override the two paths, as for the install-time run;
-    ``HAL0_APPARMOR_RECORD_OWNER`` (tests) names the uid that must own the record.
+    override the two paths, as for the install-time run. The record must be owned
+    by root or by the account running this.
     """
     conf_path = Path(os.environ.get("HAL0_APPARMOR_CONF", str(CONTAINERS_CONF)))
-    # Tests cannot chown their fixtures to root; the default is root.
-    owner = os.environ.get("HAL0_APPARMOR_RECORD_OWNER", "")
-    result = undo_unconfined(conf_path, record_owner=int(owner) if owner.isdigit() else _ROOT_UID)
+    result = undo_unconfined(conf_path)
     if result.message:
         print(result.message)
     return 1 if result.outcome == "write_failed" else 0

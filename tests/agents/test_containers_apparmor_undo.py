@@ -34,10 +34,11 @@ _STDERR = (
 _LINE = 'apparmor_profile = "unconfined"'
 #: Read at import: the suite's autouse fixtures fake ``os.geteuid`` later.
 _IS_ROOT = os.geteuid() == 0
-#: The undo only believes a record owned by root. A test cannot chown its fixture
-#: to root, so it names its own account as the expected owner through the
-#: ``record_owner`` parameter instead (the tests of the owner check itself pass a
-#: different uid, or call with the real default).
+#: The undo believes a record owned by root or by the account running it. The
+#: suite's autouse fixtures fake ``os.geteuid`` to 0 for these tests, so the
+#: in-process tests name the real account through the ``record_owner`` parameter;
+#: the tests of the default owner set fake ``geteuid`` themselves, and the command
+#: line tests run in a real subprocess with no override at all.
 _OWNER = os.geteuid()
 
 
@@ -369,14 +370,79 @@ def test_a_record_owned_by_another_account_is_not_acted_on(tmp_path: Path) -> No
     assert conf.read_text() == _BEFORE and record.exists()
 
 
-@pytest.mark.skipif(_IS_ROOT, reason="as root this account IS the expected owner")
-def test_by_default_only_a_record_owned_by_root_is_believed(tmp_path: Path) -> None:
-    """No injection: the real default owner (root) against a file this account wrote."""
+def test_the_default_trusted_owners_are_root_and_the_account_running_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ca.os, "geteuid", lambda: 1234)
+    assert ca._trusted_record_owners() == frozenset({0, 1234})
+    monkeypatch.setattr(ca.os, "geteuid", lambda: 0)
+    assert ca._trusted_record_owners() == frozenset({0})  # as root: root only
+
+
+def test_by_default_a_record_owned_by_the_running_account_is_believed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No injected owner: the default set holds the account that wrote the fixture."""
+    monkeypatch.setattr(ca.os, "geteuid", lambda: _OWNER)
+    conf, record = tmp_path / "containers.conf", tmp_path / "previous"
+    conf.write_text(_BEFORE)
+    record.write_text(json.dumps(_valid()))
+    assert ca.undo_unconfined(conf, record).outcome == "restored"
+
+
+@pytest.mark.skipif(_IS_ROOT, reason="as root the fixture's owner is root, which is trusted")
+def test_by_default_a_record_owned_outside_the_trusted_set_is_not_acted_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The running account is faked to another uid, so this account's file is a stranger's."""
+    monkeypatch.setattr(ca.os, "geteuid", lambda: _OWNER + 1)
     conf, record = tmp_path / "containers.conf", tmp_path / "previous"
     conf.write_text(_BEFORE)
     record.write_text(json.dumps(_valid()))
     assert ca.undo_unconfined(conf, record).outcome == "bad_record"
-    assert conf.read_text() == _BEFORE
+    assert conf.read_text() == _BEFORE and record.exists()
+
+
+# A previous line an operator may well have had: a tab, or a non-ASCII comment.
+@pytest.mark.parametrize(
+    "previous",
+    [
+        pytest.param('apparmor_profile\t=\t"containers-default"\t# tabbed', id="tabs"),
+        pytest.param('apparmor_profile = "containers-default" # café — note', id="non-ascii"),
+    ],
+)
+def test_a_previous_line_with_a_tab_or_non_ascii_text_survives_install_then_undo(
+    tmp_path: Path, previous: str
+) -> None:
+    original = f'[containers]\nlog_driver = "journald"\n{previous}\n\n[engine]\n'
+    conf, record = tmp_path / "containers.conf", tmp_path / "previous"
+    _install(conf, record, original)
+    assert ca._apparmor_already_unconfined(conf)
+    result = _undo(conf, record)
+    assert result.outcome == "restored"
+    assert conf.read_bytes() == original.encode("utf-8")
+    assert not record.exists()
+
+
+@pytest.mark.parametrize(
+    "char",
+    [
+        pytest.param("\x00", id="nul"),
+        pytest.param("\n", id="newline"),
+        pytest.param("\r", id="carriage-return"),
+        pytest.param("\x1b", id="escape"),
+        pytest.param("\x7f", id="del"),
+    ],
+)
+def test_a_record_line_with_a_control_character_other_than_tab_is_refused(
+    tmp_path: Path, char: str
+) -> None:
+    conf, record = tmp_path / "containers.conf", tmp_path / "previous"
+    conf.write_text(_BEFORE)
+    content = json.dumps(_valid(line=f'apparmor_profile = "a{char}b"'))
+    record.write_text(content)
+    assert _undo(conf, record).outcome == "bad_record"
+    assert conf.read_text() == _BEFORE and record.read_text() == content
 
 
 def test_a_hard_linked_record_is_not_acted_on(tmp_path: Path) -> None:
@@ -422,6 +488,18 @@ def test_the_restored_message_shows_the_line_it_put_back(tmp_path: Path) -> None
     _install(conf, record, '[containers]\n  apparmor_profile = "containers-default" # mine\n')
     message = _undo(conf, record).message
     assert 'apparmor_profile = "containers-default" # mine' in message
+
+
+def test_the_restored_message_says_what_podman_does_now_and_the_line_to_put_back(
+    tmp_path: Path,
+) -> None:
+    conf, record = tmp_path / "containers.conf", tmp_path / "previous"
+    _install(conf, record, '[containers]\napparmor_profile = "containers-default"\n')
+    message = _undo(conf, record).message
+    assert "podman now uses that earlier value" in message
+    assert "could not start" in message
+    assert f"put {_LINE} back under [containers]" in message
+    assert "default AppArmor profile" not in message  # that is the removal wording
 
 
 def test_without_a_record_an_unreadable_conf_is_not_mentioned(tmp_path: Path) -> None:
@@ -498,7 +576,6 @@ def _cli(
         "PATH": "/usr/bin:/bin",
         "HOME": str(tmp_path),
         "HAL0_APPARMOR_CONF": str(conf),
-        "HAL0_APPARMOR_RECORD_OWNER": str(_OWNER),
     }
     if record is not None:
         env["HAL0_APPARMOR_RECORD"] = str(record)
