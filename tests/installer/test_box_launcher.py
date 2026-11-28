@@ -1083,12 +1083,13 @@ def test_cpu_only_advice_names_a_form_that_survives_sudo(box: BoxHarness) -> Non
     box.cpu_ok = False
     out = box.install(check=False).stdout
     # Variables go after `sudo`: `VAR=1 sudo ...` loses VAR to the env reset.
+    # Started by hand, so the real tree path is named and the curl line is not.
     tree = str(box.tree)
     assert (
         f"sudo HAL0_ALLOW_CPU_ONLY=1 bash {tree}/installer/box/box.sh install {tree}"
         "     (a manual install from an unpacked release)"
     ) in out
-    assert "| sudo HAL0_ALLOW_CPU_ONLY=1 bash -s -- --box" in out
+    assert "curl " not in out and "bash -s -- --box" not in out
     assert "HAL0_ALLOW_CPU_ONLY=1 sudo" not in out
     assert "in the environment" not in out
 
@@ -1102,7 +1103,29 @@ def test_no_image_advice_names_a_form_that_survives_sudo(box: BoxHarness) -> Non
         f"bash {tree}/installer/box/box.sh install {tree}"
         "     (a manual install from an unpacked release)"
     ) in out
+    assert "curl " not in out and "bash -s -- --box" not in out
+    assert "HAL0_ALLOW_CPU_ONLY=1 sudo" not in out
+
+
+def test_cpu_only_advice_after_the_bootstrap_names_only_the_one_line_install(
+    box: BoxHarness,
+) -> None:
+    # The bootstrap unpacks into a temporary directory it hands on as
+    # HAL0_BOOTSTRAP_WORK; that path is not one to tell a person to keep.
+    box.cpu_ok = False
+    out = box.install(check=False, HAL0_BOOTSTRAP_WORK=str(box.tmp)).stdout
+    assert "| sudo HAL0_ALLOW_CPU_ONLY=1 bash -s -- --box" in out
+    assert "box.sh install" not in out and "a manual install" not in out
+    assert "HAL0_ALLOW_CPU_ONLY=1 sudo" not in out
+
+
+def test_no_image_advice_after_the_bootstrap_names_only_the_one_line_install(
+    box: BoxHarness,
+) -> None:
+    (box.tree / "manifest.json").write_text('{"runners": {"cpu": {"tag": null}}}\n')
+    out = box.install(check=False, HAL0_BOOTSTRAP_WORK=str(box.tmp)).stdout
     assert "| sudo HAL0_RUNNER_IMAGE_CPU=<image-ref> HAL0_ALLOW_CPU_ONLY=1 bash -s -- --box" in out
+    assert "box.sh install" not in out and "a manual install" not in out
     assert "HAL0_ALLOW_CPU_ONLY=1 sudo" not in out
 
 

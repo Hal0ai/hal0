@@ -318,19 +318,25 @@ PY
 # Prints the command that re-runs this one with variables set. The launcher
 # runs as root, and `VAR=1 sudo ...` loses VAR to sudo's environment reset, so
 # the variables go after `sudo`. $2 is the command this run is (install or
-# rebuild); an install may have been started by hand or by the one-line
-# bootstrap, which hands its environment on, so both forms are named.
+# rebuild). An install is started by hand or by the one-line bootstrap, and
+# only the command matching that start is printed. The bootstrap unpacks the
+# release into a temporary directory (HAL0_BOOTSTRAP_WORK, which it leaves
+# unset under HAL0_BOOTSTRAP_KEEP_TMP=1) that is not a path to tell a person to
+# keep, so a run whose tree lies inside it gets the one-line form.
 _box_rerun_hint() {
-    local vars="$1" mode="${2:-install}" tree="${3:-}" q
+    local vars="$1" mode="${2:-install}" tree="${3:-}" q work="${HAL0_BOOTSTRAP_WORK:-}"
     if [[ "${mode}" == rebuild ]]; then
         log "      sudo ${vars} hal0 box rebuild"
+        return 0
+    fi
+    if [[ -n "${work}" && "${tree}" == "${work%/}/"* ]]; then
+        log "      curl -fsSL https://hal0.dev/install.sh | sudo ${vars} bash -s -- --box     (the one-line install)"
         return 0
     fi
     # cmd_install needs the unpacked release tree as its argument, and the
     # tree is always set on the install path, so print the real one.
     if [[ -n "${tree}" ]]; then printf -v q '%q' "${tree}"; else q="<unpacked-tree>"; fi
     log "      sudo ${vars} bash ${q}/installer/box/box.sh install ${q}     (a manual install from an unpacked release)"
-    log "      curl -fsSL https://hal0.dev/install.sh | sudo ${vars} bash -s -- --box     (the one-line install)"
 }
 
 # Run after device discovery, before anything is changed or built. Does
