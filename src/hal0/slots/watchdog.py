@@ -45,6 +45,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+#: Active polls between two reads of the unit's automatic-restart counter
+#: (#4104). One ``systemctl show`` per slot every 15 polls, about 30 seconds.
+_RESTART_COUNT_EVERY = 15
+
 # Push-driven failure detector. While a slot is in a "live" state
 # (READY / SERVING / IDLE) a background task polls is_active every
 # _FAIL_WATCH_INTERVAL_S seconds. When the slot's container unit goes
@@ -279,6 +283,10 @@ class SlotWatchdog:
         warming_inactive = 0
         stall_probes = 0
         stalled_since: float | None = None
+        # systemd's automatic-restart counter for the unit as last read by this
+        # watcher (#4104); None until the first read succeeds.
+        seen_restarts: int | None = None
+        active_polls = 0
         try:
             while True:
                 await asyncio.sleep(_FAIL_WATCH_INTERVAL_S)
@@ -300,6 +308,15 @@ class SlotWatchdog:
                     continue
                 if active:
                     warming_inactive = 0
+                    # The first active poll takes the baseline; after that the
+                    # counter is re-read every _RESTART_COUNT_EVERY polls, which
+                    # catches a kill and automatic restart that fell wholly
+                    # between two polls of a starved host (#4104).
+                    if active_polls % _RESTART_COUNT_EVERY == 0:
+                        seen_restarts = await self._note_auto_restart(
+                            slot_name, current, seen_restarts
+                        )
+                    active_polls += 1
                     if current is SlotState.WARMING:
                         # Warming slots are still loading — /health failing is
                         # the EXPECTED condition, not a crash signal. Only the
@@ -457,7 +474,14 @@ class SlotWatchdog:
                         extra={"health_ok": False},
                     ):
                         self._log_unit_exited(slot_name, current, exit_facts)
-                    return
+                        return
+                    if not await self._restarted_under_us(slot_name):
+                        return
+                    seen_restarts = await self._note_auto_restart(
+                        slot_name, current, seen_restarts, facts=exit_facts
+                    )
+                    warming_inactive = 0
+                    continue
                 # A stopped unit (GPU arbiter handoff, systemd stop,
                 # OOM-kill with Restart= pending) is a clean not-loaded
                 # state from the slot's perspective — the dispatcher
@@ -476,17 +500,24 @@ class SlotWatchdog:
                     still_faulted=lambda: self._unit_inactive(slot_name),
                 ):
                     self._log_unit_exited(slot_name, current, exit_facts)
-                return
+                    return
+                # Declined. If the slot is still live and its unit is active
+                # again, systemd's Restart= may have brought the engine back
+                # before the re-check under the lock (#4104): say so if the
+                # restart counter proves it, and keep watching the slot.
+                if not await self._restarted_under_us(slot_name):
+                    return
+                seen_restarts = await self._note_auto_restart(
+                    slot_name, current, seen_restarts, facts=exit_facts
+                )
+                health_failures = 0
+                continue
         except asyncio.CancelledError:
             # Normal shutdown path — slot left live-state cleanly.
             raise
 
-    async def _unit_exit_facts(self, slot_name: str) -> tuple[str, str]:
-        """``(result, exit_status)`` systemd holds for the slot's unit, or blanks.
-
-        Read BEFORE the stamp, while the evidence is fresh: a reload that
-        follows resets it. Best-effort; never a precondition for the stamp.
-        """
+    async def _unit_props(self, slot_name: str) -> dict[str, str]:
+        """The systemd properties of the slot's unit, or ``{}``. Best-effort."""
         try:
             from hal0.providers.container import container_provider
 
@@ -495,13 +526,82 @@ class SlotWatchdog:
             if cfg and callable(read):
                 loop = asyncio.get_running_loop()
                 props = await loop.run_in_executor(None, read, cfg)
-                return (
-                    str(props.get("Result", "")).strip(),
-                    str(props.get("ExecMainStatus", "")).strip(),
-                )
+                return {str(k): str(v).strip() for k, v in dict(props).items()}
         except Exception as exc:
             log.debug("slot.unit_exited_probe_failed", extra={"slot": slot_name, "error": str(exc)})
-        return ("", "")
+        return {}
+
+    async def _unit_exit_facts(self, slot_name: str) -> tuple[str, str]:
+        """``(result, exit_status)`` systemd holds for the slot's unit, or blanks.
+
+        Read BEFORE the stamp, while the evidence is fresh: a reload that
+        follows resets it. Best-effort; never a precondition for the stamp.
+        """
+        props = await self._unit_props(slot_name)
+        return (props.get("Result", ""), props.get("ExecMainStatus", ""))
+
+    async def _restarted_under_us(self, slot_name: str) -> bool:
+        """After a declined stamp: is the slot still live with its unit active?
+
+        False when the slot left the live states (a lifecycle call owns it, and
+        ``update`` has cancelled or will replace this watcher) or the unit still
+        reads inactive (the stamp failed for another reason, already logged).
+        """
+        if self._host._current_state(slot_name) not in _FAIL_WATCH_LIVE_STATES:
+            return False
+        try:
+            return await self.is_active(slot_name)
+        except Exception:
+            return False
+
+    async def _note_auto_restart(
+        self,
+        slot_name: str,
+        state: SlotState,
+        seen: int | None,
+        *,
+        facts: tuple[str, str] = ("", ""),
+    ) -> int | None:
+        """Log an automatic restart of the slot's unit, once; return the new count.
+
+        ``NRestarts`` counts the restarts systemd made by itself under the
+        unit's ``Restart=always``. hal0 stops and starts a slot only through
+        ``systemctl`` and the slot lifecycle, which that counter does not
+        count, and a watcher lives only while the slot stays in the live
+        states. So a count higher than the one this watcher last read means
+        the engine went down without hal0 asking and systemd brought it back:
+        the case whose stamp is declined because the unit is active again by
+        the time the lock is free (#4104). A lower count (``reset-failed`` or a
+        full stop zeroes it) or an unreadable one is not evidence and says
+        nothing; the first successful read is only the baseline.
+        """
+        props = await self._unit_props(slot_name)
+        try:
+            count = int(props.get("NRestarts", ""))
+        except ValueError:
+            return seen
+        if seen is not None and count > seen:
+            result, status = facts
+            parts = [
+                f"slot.unit_exited slot={slot_name} state={state.value} stopped_by=not_hal0",
+                "restarted_by=systemd",
+                f"n_restarts={count}",
+            ]
+            if result:
+                parts.append(f"result={result}")
+            if status:
+                parts.append(f"exit_status={status}")
+            log.warning(
+                " ".join(parts),
+                extra={
+                    "slot": slot_name,
+                    "state": state.value,
+                    "n_restarts": count,
+                    "result": result,
+                    "status": status,
+                },
+            )
+        return count
 
     def _log_unit_exited(self, slot_name: str, state: SlotState, facts: tuple[str, str]) -> None:
         """Say in the journal that a live slot's unit stopped by itself (#4082).
