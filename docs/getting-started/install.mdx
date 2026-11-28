@@ -85,7 +85,7 @@ It then stays stopped. Later upgrades and unattended installs do not start it
 again and do not reinstall it; if you confirm the screens with it still off,
 the review says `stays stopped`. To start it again, turn the assistant on in the
 screens (`--reconfigure`, Customize), where the review says `will be started
-again`, or start it by hand:
+again`, or start it by hand (an answers file does not start it again):
 
 ```sh
 sudo systemctl enable --now hal0-agent@hermes
