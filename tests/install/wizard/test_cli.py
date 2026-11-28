@@ -2344,7 +2344,7 @@ def test_saved_answers_with_the_assistant_on_do_not_lift_a_stop(
 
 
 @pytest.mark.parametrize("value", [True, False])
-def test_a_given_document_decides_for_a_stopped_assistant(
+def test_a_given_document_does_not_lift_a_stop(
     value: bool, catalog_path: Path, tmp_path: Path
 ) -> None:
     given = _write_json(tmp_path / "given.json", {"apps": {"hermes": {"enabled": value}}})
@@ -2352,7 +2352,7 @@ def test_a_given_document_decides_for_a_stopped_assistant(
     facts = _stop_facts(tmp_path, True)
     r = wizard("--catalog", catalog_path, "--facts", facts, "--answers", given, "--out", out)
     assert r.returncode == 0
-    assert _enabled(out) is value
+    assert _enabled(out) is False
 
 
 def test_no_hermes_keeps_a_stopped_assistant_off(catalog_path: Path, tmp_path: Path) -> None:

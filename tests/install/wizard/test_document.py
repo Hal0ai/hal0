@@ -798,9 +798,10 @@ def test_a_chosen_answer_names_the_assistant_either_way(catalog: Catalog) -> Non
 
 
 @pytest.mark.parametrize("value", [True, False])
-def test_a_given_document_names_the_assistant_either_way(catalog: Catalog, value: bool) -> None:
+def test_a_given_document_does_not_lift_a_stop(catalog: Catalog, value: bool) -> None:
+    # The installer keeps the stop on a run with an answers file, so the document must agree.
     given = {"apps": {"hermes": {"enabled": value}}}
-    assert _stopped(catalog, given=given) is value
+    assert _stopped(catalog, given=given) is False
 
 
 def test_an_override_names_the_assistant(catalog: Catalog) -> None:
