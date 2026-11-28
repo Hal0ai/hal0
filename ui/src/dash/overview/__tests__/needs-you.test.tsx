@@ -5,6 +5,7 @@ import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { act } from 'react-dom/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { healthReport, healthUnreachable, pathSteps } from '../../memory-area/area-test-fixtures'
 
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 ;(globalThis as any).React = React
@@ -12,7 +13,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const HEALTH_OK = { data: { status: 'ok', checks: { disk_state: { ok: true, free_mb: 124429 } } } }
 const SLOTS_OK = { data: [{ name: 'a', state: 'ready' }, { name: 'b', state: 'offline' }] }
 
-const state: { notifs: any[]; diagnoses: any[]; doctor: any; restartPending: boolean; failing: string[]; drift: any; updates: any; health: any; slots: any } = {
+// Hermes answering with one healthy configured profile, and memory with every step clear.
+const HERMES_OK = { data: { api_server: { healthy: true, profiles: ['default'] }, profiles: [{ name: 'default', healthy: true }] } }
+const hermesWith = (profiles: Array<{ name: string; healthy: boolean }>) => ({
+  data: { api_server: { healthy: true, profiles: ['default'] }, profiles: [{ name: 'default', healthy: true }, ...profiles] },
+})
+const MEMORY_OK = { data: healthReport() }
+
+const state: { notifs: any[]; diagnoses: any[]; doctor: any; restartPending: boolean; failing: string[]; drift: any; updates: any; health: any; slots: any; hermes: any; memoryOn: boolean; memory: any; memoryAsked: boolean[] } = {
+  hermes: HERMES_OK,
+  memoryOn: true,
+  memory: MEMORY_OK,
+  memoryAsked: [],
   notifs: [],
   diagnoses: [],
   doctor: {},
@@ -40,6 +52,16 @@ vi.mock('@/api/hooks/useUpdates', () => ({
 }))
 vi.mock('@/api/hooks/useSlots', () => ({
   useSlots: () => state.slots,
+}))
+vi.mock('@/api/hooks/useAgents', () => ({
+  useAgentOverview: (name: string) => (name === 'hermes' ? state.hermes : { data: null }),
+}))
+vi.mock('@/api/hooks/useMemory', () => ({
+  useMemoryEnabled: () => state.memoryOn,
+  useMemoryHealth: (opts: { enabled?: boolean } = {}) => {
+    state.memoryAsked.push(opts.enabled !== false)
+    return opts.enabled === false ? { data: undefined, isLoading: false, isError: false } : state.memory
+  },
 }))
 
 await import('../shell.jsx')
@@ -69,6 +91,10 @@ beforeEach(() => {
   state.drift = { count: 0, slots: [] }
   state.health = HEALTH_OK
   state.slots = SLOTS_OK
+  state.hermes = HERMES_OK
+  state.memoryOn = true
+  state.memory = MEMORY_OK
+  state.memoryAsked = []
   run.mockClear()
   restart.mockClear()
 })
@@ -189,10 +215,154 @@ describe('OvNeedsYou', () => {
     expect(line.textContent).not.toContain('slots healthy')
   })
 
-  it('a slot list that failed to load does not hold the banner at Checking', () => {
+  it('a slot list that failed to load reads Status unknown and names the slot list (#4134)', () => {
     state.slots = { data: undefined, isLoading: false, isError: true }
     mount()
+    const line = host.querySelector('[data-testid="ov-inbox-clear"]')!
+    expect(line.getAttribute('data-state')).toBe('unknown')
+    expect(line.textContent).toContain('Status unknown')
+    expect(line.textContent).toContain('could not read slot list')
+    expect(line.textContent).not.toContain('All clear')
+    expect(line.textContent).not.toContain('Checking')
+  })
+
+  it('a slot list whose refresh failed but is still held keeps All clear', () => {
+    state.slots = { ...SLOTS_OK, isLoading: false, isError: true }
+    mount()
     expect(host.querySelector('[data-testid="ov-inbox-clear"]')!.getAttribute('data-state')).toBe('known')
+  })
+
+  describe('agent profiles (#4134)', () => {
+    it('lists a profile that is down, in red, and opens the Agents page', () => {
+      const onGo = vi.fn()
+      state.hermes = hermesWith([{ name: 'coder', healthy: false }])
+      mount(onGo)
+      expect(host.querySelector('[data-testid="ov-inbox-clear"]')).toBeNull()
+      const row = host.querySelector('.ov-att.err')!
+      expect(row.querySelector('.ov-eye')!.textContent).toBe('agents · hermes')
+      expect(row.querySelector('.ov-body')!.textContent).toBe('Profile coder is not answering.')
+      act(() => button('open agents')!.click())
+      expect(onGo).toHaveBeenCalledWith('agent')
+    })
+
+    it('names every profile that is down in one row', () => {
+      state.hermes = hermesWith([{ name: 'coder', healthy: false }, { name: 'writer', healthy: false }, { name: 'ok', healthy: true }])
+      mount()
+      expect(host.querySelectorAll('.ov-att').length).toBe(1)
+      expect(host.querySelector('.ov-body')!.textContent).toBe('2 profiles are not answering: coder, writer.')
+    })
+
+    it('does not count a directory whose name starts with a dot', () => {
+      state.hermes = hermesWith([{ name: '.coder-removed', healthy: false }])
+      mount()
+      expect(host.querySelector('[data-testid="ov-inbox-clear"]')!.getAttribute('data-state')).toBe('known')
+    })
+
+    it('says in red that Hermes is not serving when its gateway is down, in the route\'s words', () => {
+      const onGo = vi.fn()
+      state.hermes = {
+        data: {
+          phase: 'degraded',
+          api_server: { healthy: false, profiles: [] },
+          profiles: [{ name: 'default', healthy: false }, { name: 'coder', healthy: false }],
+          degraded: [
+            { reason: 'gateway_down', detail: 'hermes-gateway.service is failed', fix: 'restart_gateway' },
+            { reason: 'doctor_drift', detail: 'ownership: wrong owner', fix: 'cli' },
+          ],
+        },
+      }
+      mount(onGo)
+      // One row: with the gateway down no profile is named, and a soft reason is not an outage.
+      expect(host.querySelectorAll('.ov-att').length).toBe(1)
+      const row = host.querySelector('.ov-att.err')!
+      expect(row.querySelector('.ov-eye')!.textContent).toBe('agents · hermes')
+      expect(row.querySelector('.ov-body')!.textContent).toBe('Hermes is not serving: hermes-gateway.service is failed.')
+      act(() => button('open agents')!.click())
+      expect(onGo).toHaveBeenCalledWith('agent')
+    })
+
+    it('a degraded Hermes with only soft reasons leaves the banner clear', () => {
+      state.hermes = { data: { ...HERMES_OK.data, phase: 'degraded', degraded: [{ reason: 'approvals_drift', detail: 'x', fix: 'resync_approvals' }] } }
+      mount()
+      expect(host.querySelector('[data-testid="ov-inbox-clear"]')!.getAttribute('data-state')).toBe('known')
+    })
+
+    it('stays clear on a box with no Hermes overview', () => {
+      state.hermes = { data: null, isLoading: false, isError: false }
+      mount()
+      expect(host.querySelector('[data-testid="ov-inbox-clear"]')!.getAttribute('data-state')).toBe('known')
+    })
+
+    it('reads Checking while the overview loads and Status unknown when it cannot be read', () => {
+      state.hermes = { data: undefined, isLoading: true }
+      mount()
+      expect(host.querySelector('[data-testid="ov-inbox-clear"]')!.getAttribute('data-state')).toBe('checking')
+      state.hermes = { data: undefined, isLoading: false, isError: true }
+      act(() => {
+        root.render(<OvNeedsYou onGo={() => {}} />)
+      })
+      const line = host.querySelector('[data-testid="ov-inbox-clear"]')!
+      expect(line.getAttribute('data-state')).toBe('unknown')
+      expect(line.textContent).toContain('could not read agents')
+    })
+  })
+
+  describe('memory (#4134)', () => {
+    const failing = () =>
+      healthReport({ steps: pathSteps({ knowledge: { reason: 'knowledge_refresh_failed', figures: { pages_stale: 14, models_stale: 0, refresh_failed: 1 } } }) })
+
+    it('carries the Memory page verdict as a row and opens Memory, Health', () => {
+      const onGo = vi.fn()
+      state.memory = { data: failing() }
+      mount(onGo)
+      expect(host.querySelector('[data-testid="ov-inbox-clear"]')).toBeNull()
+      const row = host.querySelector('.ov-att.warn')!
+      expect(row.querySelector('.ov-eye')!.textContent).toBe('memory')
+      expect(row.querySelector('.ov-body')!.textContent).toMatch(/^1 thing needs you\. It is step \d, knowledge: /)
+      act(() => button('open memory health')!.click())
+      expect(onGo).toHaveBeenCalledWith('memory/health')
+    })
+
+    it('says in red that the engine is not answering', () => {
+      state.memory = { data: healthUnreachable() }
+      mount()
+      expect(host.querySelector('.ov-att.err .ov-body')!.textContent).toBe('The memory engine is not answering.')
+    })
+
+    it('reads Checking while memory health loads and Status unknown when it cannot be read', () => {
+      state.memory = { data: undefined, isLoading: true, isError: false }
+      mount()
+      expect(host.querySelector('[data-testid="ov-inbox-clear"]')!.getAttribute('data-state')).toBe('checking')
+      state.memory = { data: undefined, isLoading: false, isError: true }
+      act(() => {
+        root.render(<OvNeedsYou onGo={() => {}} />)
+      })
+      const line = host.querySelector('[data-testid="ov-inbox-clear"]')!
+      expect(line.getAttribute('data-state')).toBe('unknown')
+      expect(line.textContent).toContain('could not read memory')
+    })
+
+    it('with memory switched off: does not ask for memory health and can say All clear', () => {
+      state.memoryOn = false
+      state.memory = { data: failing() }
+      mount()
+      expect(state.memoryAsked.length).toBeGreaterThan(0)
+      expect(state.memoryAsked.every((asked) => asked === false)).toBe(true)
+      expect(host.querySelector('[data-testid="ov-inbox-clear"]')!.getAttribute('data-state')).toBe('known')
+    })
+
+    it('an answer that says memory is off gives no row and no unknown', () => {
+      state.memory = { data: { enabled: false, reason: 'memory_disabled', checked_at: '', verdict: null, partial: [], steps: [] } }
+      mount()
+      expect(host.querySelector('[data-testid="ov-inbox-clear"]')!.getAttribute('data-state')).toBe('known')
+    })
+  })
+
+  it('names every source that could not be read', () => {
+    state.slots = { data: undefined, isLoading: false, isError: true }
+    state.memory = { data: undefined, isLoading: false, isError: true }
+    mount()
+    expect(host.querySelector('[data-testid="ov-inbox-clear"]')!.textContent).toContain('could not read slot list, memory')
   })
 
   it('does not claim doctor ok while the doctor feed is loading', () => {

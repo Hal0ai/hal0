@@ -23,6 +23,7 @@ const { box } = vi.hoisted(() => ({
     records: [] as unknown[],
     disconnected: false,
     slots: [] as unknown[],
+    rollup: { status: 'up', ready: 2, total: 2 } as Record<string, unknown>,
     /** The `follow` option of every call to the two stream hooks, latest last. */
     logsFollow: [] as unknown[],
     activityFollow: [] as unknown[],
@@ -74,7 +75,7 @@ vi.mock('@/api/hooks/useModelsFeasibility', () => ({
 }))
 vi.mock('@/api/hooks/useRuntime', async (importOriginal) => ({
   ...(await importOriginal<Json>()),
-  useRuntimeRollup: () => ({ status: 'up', ready: 2, total: 2 }),
+  useRuntimeRollup: () => box.rollup,
   useHealthSystem: () => ({ data: { status: 'ok', checks: {} }, isError: false }),
 }))
 vi.mock('@/api/hooks/useServicesHealth', () => ({
@@ -207,6 +208,7 @@ beforeEach(() => {
   box.disconnected = false
   box.logsFollow = []
   box.activityFollow = []
+  box.rollup = { status: 'up', ready: 2, total: 2 }
   box.slots = [
     { name: 'brain', model: 'm1' },
     { name: 'coder', model: 'm2' },
@@ -484,5 +486,34 @@ describe('the dock events pane', () => {
       window.dispatchEvent(new CustomEvent('hal0:open-events'))
     })
     expect(onToggle).toHaveBeenCalledTimes(1)
+  })
+})
+
+// #4124, #4134: the footer's slot count is a finding too. No figures before the slot list has
+// answered, and none when it could not be read; the runtime chip's title says which.
+describe('dock footer, slot count', () => {
+  const runtime = () => byId('foot-health-runtimes')!
+
+  it('shows the count once the slot list has answered', () => {
+    mount(dock(false))
+    expect(byId('dock-slots-pending')).toBeNull()
+    expect(runtime().textContent).toContain('2 / 2 ready')
+    expect(runtime().getAttribute('title')).toBe('2/2 slot containers ready')
+  })
+
+  it('shows a dash and says it is waiting while the slot list has not answered', () => {
+    box.rollup = { status: 'connecting', ready: 0, total: 0 }
+    mount(dock(false))
+    expect(byId('dock-slots-pending')!.textContent).toBe('— ready')
+    expect(runtime().textContent).not.toContain('0 / 0')
+    expect(runtime().getAttribute('title')).toBe('waiting for the slot list')
+  })
+
+  it('shows a dash and says the slot list could not be read when the request failed', () => {
+    box.rollup = { status: 'down', ready: 0, total: 0 }
+    mount(dock(false))
+    expect(byId('dock-slots-pending')!.textContent).toBe('— ready')
+    expect(runtime().textContent).not.toContain('0 / 0')
+    expect(runtime().getAttribute('title')).toBe('the slot list could not be read')
   })
 })

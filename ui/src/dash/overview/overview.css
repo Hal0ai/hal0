@@ -120,6 +120,9 @@
 .ov-inbox.has { border-color: var(--warn-line); }
 .ov-inbox-clear { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 14px; font-family: var(--jbm); font-size: 11.5px; color: var(--fg-3); }
 .ov-inbox-clear b { color: var(--ok); font-weight: 500; }
+/* Only `known` is a finding. Checking and unknown must not wear the clear state's green (#4134). */
+.ov-inbox-clear[data-state="checking"] b { color: var(--fg-3); }
+.ov-inbox-clear[data-state="unknown"] b { color: var(--warn); }
 .ov-inbox-clear .sp { flex: 1; }
 .ov-att { display: grid; grid-template-columns: 4px 1fr auto; gap: 0 12px; align-items: center; padding: 10px 14px 10px 0; border-bottom: 1px solid var(--line-soft); }
 .ov-att:last-child { border-bottom: 0; }
