@@ -593,7 +593,7 @@ def test_pick_vmid_refuses_any_guest_inside_the_range(fake, tags):
     r = fake.run("pve_pick_vmid")
     assert r.returncode == 1
     assert r.stdout == ""
-    assert "a guest already exists inside the harness range 170-189: 171" in r.stderr
+    assert "a guest already exists inside the harness range 170-177: 171" in r.stderr
 
 
 def test_pick_vmid_refuses_when_matrix_guest_present(fake):

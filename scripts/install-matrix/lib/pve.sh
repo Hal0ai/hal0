@@ -92,7 +92,7 @@ for a in sys.argv[1:]:
 }
 
 _pve_vmid_min() { printf '%s' "${HAL0_MATRIX_VMID_MIN:-170}"; }
-_pve_vmid_max() { printf '%s' "${HAL0_MATRIX_VMID_MAX:-189}"; }
+_pve_vmid_max() { printf '%s' "${HAL0_MATRIX_VMID_MAX:-177}"; }
 
 # A VMID is digits only, no leading zero, at most 9 digits.
 _pve_vmid_ok() { [[ "${1:-}" =~ ^[1-9][0-9]{0,8}$ ]]; }
