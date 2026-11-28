@@ -275,6 +275,78 @@ box_preflight() {
     log "preflight passed"
 }
 
+# ── CPU-only consent (#4012) ──────────────────────────────────────────────
+# The installer inside the box has no terminal, so it cannot ask its CPU-only
+# question; with no GPU or NPU node it would stop there, after the image
+# build. The question is decided here instead, before anything is built, and
+# the answer reaches the installer as HAL0_ALLOW_CPU_ONLY=1 (forwarded by
+# box_installer_env, as every HAL0_* variable is).
+
+# True when a person can be asked. Same route as install.sh's y/N confirm:
+# the controlling terminal, not stdin, because stdin is the piped script when
+# bootstrap arrived through `curl | bash`. /dev/tty exists on every host, so
+# it is opened to find out. HAL0_NONINTERACTIVE=1 means "never ask".
+_box_can_ask() {
+    [[ "${HAL0_NONINTERACTIVE:-0}" != 1 ]] || return 1
+    { : </dev/tty >/dev/tty; } 2>/dev/null
+}
+
+# True when the host can tell that the installer would refuse a device=cpu
+# install for lack of a CPU runner image (#2126, the check
+# _cpu_only_image_gate makes in installer/lib/preflight.sh): no
+# HAL0_RUNNER_IMAGE_CPU, and the tree's manifest.json pins no published `cpu`
+# image. A manifest the host cannot read or parse is "cannot tell" (false);
+# the box then decides.
+_box_cpu_image_known_missing() {
+    local tree="$1" override="${HAL0_CPU_RUNNER_IMAGE_OVERRIDE:-}" state
+    if [[ -n "${override}" ]]; then
+        [[ "${override}" == 0 ]]
+        return
+    fi
+    [[ -z "${HAL0_RUNNER_IMAGE_CPU:-}" ]] || return 1
+    [[ -r "${tree}/manifest.json" ]] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    state="$(python3 -I - "${tree}/manifest.json" <<'PY' 2>/dev/null
+import json, sys
+row = json.load(open(sys.argv[1], encoding="utf-8"))["runners"]["cpu"]
+print("published" if row.get("tag") else "unpublished")
+PY
+    )" || return 1
+    [[ "${state}" == unpublished ]]
+}
+
+# After a passed preflight, before any build. Does nothing when a GPU or NPU
+# node was found. Logs why and returns 1 when the install must stop.
+box_cpu_only_consent() {
+    local tree="$1" reply=""
+    [[ "${#BOX_DEVICE_ARGS[@]}" -eq 0 ]] || return 0
+    if _box_cpu_image_known_missing "${tree}"; then
+        log "ERROR: this host has no GPU or NPU device, and this build has no CPU runner image, so a CPU-only box could not serve a model (#2126)."
+        log "  HAL0_ALLOW_CPU_ONLY=1 cannot change that: it selects device=cpu, not an image. Nothing was changed."
+        log "  Forward a GPU or NPU to this host, or name your own CPU-built llama-server image and re-run:"
+        log "      HAL0_RUNNER_IMAGE_CPU=<image-ref> HAL0_ALLOW_CPU_ONLY=1 sudo bash installer/box/box.sh install ..."
+        return 1
+    fi
+    if [[ "${HAL0_ALLOW_CPU_ONLY:-0}" == 1 ]]; then
+        log "CPU-only install chosen by HAL0_ALLOW_CPU_ONLY=1"
+        return 0
+    fi
+    if _box_can_ask; then
+        printf '%s' "No GPU or NPU device was found on this host. A CPU-only box runs models on the processor, which is slow. Continue with a CPU-only install? [y/N] " >/dev/tty
+        IFS= read -r reply </dev/tty || reply=""
+        if [[ "${reply}" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+            export HAL0_ALLOW_CPU_ONLY=1
+            log "CPU-only install confirmed at the prompt"
+            return 0
+        fi
+        log "ERROR: no GPU or NPU device was found and a CPU-only install was not confirmed. Nothing was changed."
+        return 1
+    fi
+    log "ERROR: no GPU or NPU device was found on this host, and there is no terminal to ask whether a CPU-only install (models run on the processor, slowly) is acceptable. Nothing was changed."
+    log "  To continue CPU-only, re-run with HAL0_ALLOW_CPU_ONLY=1 in the environment."
+    return 1
+}
+
 # ── sub-IDs ───────────────────────────────────────────────────────────────
 # Width of this machine's own uid map. A host that is itself a container
 # (unprivileged LXC) has a narrow map, typically 65536.
@@ -848,6 +920,7 @@ cmd_install() {
         printf '%s\n' "${BOX_CREATE_ARGV[@]}"
         return 0
     fi
+    box_cpu_only_consent "${tree}" || exit 1
     box_stage_tree "${tree}" "$@"
     box_install_flow "$@"
 }
@@ -1042,6 +1115,8 @@ cmd_rebuild() {
     # Stop first so the published ports are free for preflight.
     as_box systemctl --user stop "${BOX_UNIT}" >/dev/null 2>&1 || true
     box_preflight || die "preflight failed; the box is stopped. Fix the above and re-run: sudo hal0 box rebuild"
+    box_cpu_only_consent "${STATE_TREE}" \
+        || die "the box is stopped. Fix the above and re-run: sudo hal0 box rebuild"
     box_stage_tree "${STATE_TREE}" "${args[@]+"${args[@]}"}"
     BOX_BUILD_ARGS=(--no-cache)
     box_install_flow "${args[@]+"${args[@]}"}"
