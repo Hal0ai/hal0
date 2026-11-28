@@ -95,30 +95,44 @@ def test_a_profile_named_catalog_is_still_reachable(client: TestClient) -> None:
     assert client.get("/api/profiles/catalog").json()["name"] == "catalog"
 
 
+@pytest.mark.parametrize(
+    ("name", "body", "status"),
+    [
+        ("moe", {"runner": "halogen", "speculation": "ngram", "intent": "Halogen tune"}, 422),
+        ("Moe Tune", None, 409),
+    ],
+)
 def test_a_row_the_catalog_blocks_is_one_the_import_refuses(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    body: dict | None,
+    status: int,
 ) -> None:
     """The catalog runs the import's own checks: what it holds back, import refuses."""
     from hal0.profiles.portable import _checksum
 
     url = "https://catalog.example/profiles/index.json"
-    envelopes = build_envelopes()
-    body = {"runner": "halogen", "speculation": "ngram", "intent": "Halogen tune"}
-    envelopes["moe"] = {**envelopes["moe"], "profile": body, "checksum": _checksum(body)}
-    index = build_index(envelopes)
-    index["addons"] = [r for r in index["addons"] if r["name"] == "moe"]
-    index["addons"][0]["checksum"] = envelopes["moe"]["checksum"]
+    envelope = dict(build_envelopes()["moe"])
+    if body is not None:
+        envelope["profile"] = body
+        envelope["checksum"] = _checksum(body)
+    envelope["name"] = name
+    index = build_index(build_envelopes())
+    row = next(r for r in index["addons"] if r["name"] == "moe")
+    row.update({"name": name, "checksum": envelope["checksum"]})
+    index["addons"] = [row]
 
     async def fetch(target: str, limit: int) -> bytes:
-        return json.dumps(index if target == url else envelopes["moe"]).encode()
+        return json.dumps(index if target == url else envelope).encode()
 
     monkeypatch.setenv(addon_catalog.INDEX_URL_ENV, url)
     monkeypatch.setattr(addon_catalog, "_http_fetch", fetch)
 
-    row = client.get("/api/profile-addons").json()["addons"][0]
-    assert row["envelope"] is None
-    code = row["blocked"]["code"]
+    caught = client.get("/api/profile-addons").json()["addons"][0]
+    assert caught["name"] == name
+    assert caught["envelope"] is None
 
-    r = client.post("/api/profiles/import", json={"envelope": envelopes["moe"], "name": "moe"})
-    assert r.status_code == 422
-    assert r.json()["error"]["code"] == code
+    r = client.post("/api/profiles/import", json={"envelope": envelope, "name": name})
+    assert r.status_code == status
+    assert r.json()["error"]["code"] == caught["blocked"]["code"]

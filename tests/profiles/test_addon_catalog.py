@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import gzip
 import json
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -350,6 +351,27 @@ async def test_halogen_context_past_its_native_window_is_blocked() -> None:
     assert row["envelope"] is None
 
 
+async def test_row_whose_name_the_import_refuses_is_blocked() -> None:
+    """Import checks the name first (``profiles.invalid_name``); so does the catalog."""
+    site = Site()
+    site.row("dense")["name"] = "Dense Tune"
+    site.envelopes["dense"]["name"] = "Dense Tune"
+    row = _by_name(await _load(site))["Dense Tune"]
+
+    assert row["blocked"]["code"] == "profiles.invalid_name"
+    assert row["envelope"] is None
+
+
+async def test_index_listing_a_name_twice_falls_back_to_bundled() -> None:
+    site = Site()
+    site.index["addons"].append(dict(site.row("dense")))
+    catalog = await _load(site)
+
+    assert catalog["source"] == "bundled"
+    assert "'dense'" in catalog["error"]
+    assert "more than once" in catalog["error"]
+
+
 async def test_each_download_is_asked_for_with_its_own_size_cap() -> None:
     site = Site()
     await _load(site)
@@ -374,6 +396,58 @@ async def test_catalog_that_takes_too_long_falls_back_to_bundled(
     assert "longer than" in catalog["error"]
 
 
+async def test_a_viewer_is_not_held_up_while_a_refresh_downloads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A good copy is served without touching the lock a download holds."""
+    site = Site()
+    await _load(site)
+    monkeypatch.setattr(addon_catalog, "MIN_REFRESH_INTERVAL_S", 0.0)
+    gate = asyncio.Event()
+
+    async def held(url: str, limit: int) -> bytes:
+        await gate.wait()
+        return await site.fetch(url, limit)
+
+    refresh = asyncio.create_task(
+        load_catalog(installed=set(), refresh=True, fetch=held, running_version="1.9.0")
+    )
+    try:
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert addon_catalog._cache_lock.locked()
+        catalog = await asyncio.wait_for(_load(site), timeout=1.0)
+        assert catalog["source"] == "remote"
+    finally:
+        gate.set()
+        await refresh
+
+
+async def test_an_expired_copy_is_served_while_another_viewer_downloads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a viewer with no copy at all waits for the download."""
+    monkeypatch.setattr(addon_catalog, "CACHE_TTL_S", 0.0)
+    site = Site()
+    await _load(site)
+    gate = asyncio.Event()
+
+    async def held(url: str, limit: int) -> bytes:
+        await gate.wait()
+        return await site.fetch(url, limit)
+
+    first = asyncio.create_task(load_catalog(installed=set(), fetch=held, running_version="1.9.0"))
+    try:
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert addon_catalog._cache_lock.locked()
+        catalog = await asyncio.wait_for(_load(site), timeout=1.0)
+        assert catalog["source"] == "remote"
+    finally:
+        gate.set()
+        await first
+
+
 # ── the HTTP fetch itself ────────────────────────────────────────────────────
 
 
@@ -391,6 +465,21 @@ class Chunks(httpx.AsyncByteStream):
                 await asyncio.sleep(self.delay)
             self.read += 1
             yield b"x" * 1024
+
+    async def aclose(self) -> None:
+        return None
+
+
+class Payload(httpx.AsyncByteStream):
+    """One fixed body, counting whether it was read."""
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.read = 0
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        self.read += 1
+        yield self.data
 
     async def aclose(self) -> None:
         return None
@@ -442,3 +531,29 @@ async def test_redirect_is_not_followed() -> None:
 async def test_non_https_url_is_refused_by_the_fetch_itself() -> None:
     with pytest.raises(CatalogError, match="non-HTTPS"):
         await addon_catalog._http_fetch("http://catalog.example/index.json", 4096)
+
+
+async def test_the_fetch_asks_for_an_uncompressed_answer() -> None:
+    seen: dict[str, str | None] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["accept-encoding"] = request.headers.get("accept-encoding")
+        return httpx.Response(200, stream=Chunks(1))
+
+    await addon_catalog._http_fetch(URL, 4096, transport=httpx.MockTransport(handler))
+    assert seen["accept-encoding"] == "identity"
+
+
+async def test_compressed_answer_is_refused_unread() -> None:
+    """A few hundred packed bytes could unpack far past the cap; none is unpacked."""
+    body = Payload(gzip.compress(b"\0" * 262144))
+    transport = _serve(body, **{"Content-Encoding": "gzip"})
+    with pytest.raises(CatalogError, match="compressed"):
+        await addon_catalog._http_fetch(URL, 4096, transport=transport)
+    assert body.read == 0
+
+
+async def test_explicit_identity_encoding_is_read() -> None:
+    body = Chunks(2)
+    transport = _serve(body, **{"Content-Encoding": "identity"})
+    assert await addon_catalog._http_fetch(URL, 4096, transport=transport) == b"x" * 2048

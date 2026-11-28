@@ -11,10 +11,12 @@ release floor) and a row that fails is listed with the reason instead of being
 offered. Installing a row is the ordinary ``POST /api/profiles/import`` with
 the row's envelope, which checks all of it again.
 
-The outbound fetch is bounded three ways: every download is streamed and
-abandoned once it passes its size cap, every request must finish within
-:data:`FETCH_TIMEOUT_S`, and the whole catalog within
-:data:`CATALOG_DEADLINE_S`. All viewers wait on one lock while it runs.
+The outbound fetch is bounded three ways: every download is read
+uncompressed and abandoned once it passes its size cap, every request must
+finish within :data:`FETCH_TIMEOUT_S`, and the whole catalog within
+:data:`CATALOG_DEADLINE_S`. One download runs at a time; a viewer that
+already has a copy is served it meanwhile, and only a viewer with no copy at
+all waits.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ import logging
 import os
 import re
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -55,17 +58,20 @@ _OFF_VALUES = frozenset({"off", "none", "0", "false", "disabled"})
 CACHE_TTL_S = 3600.0
 FAILURE_TTL_S = 60.0
 
-#: A requested refresh is honoured at most this often. The route takes no
-#: credential, so without a floor any client on the network could make the
-#: box fetch as fast as it can ask.
+#: A requested refresh is honoured at most this often. The route is
+#: CLIENT-class (``hal0.security.exposure``): any client key may call it, and
+#: with authentication off, as hal0 ships, anyone who can reach the API. Without
+#: a floor, such a caller could make the box fetch as fast as it can ask.
 MIN_REFRESH_INTERVAL_S = 30.0
 
 #: A request, body included, must finish within this; the whole catalog (the
-#: index and every envelope) within the second. Every viewer waits on one lock
-#: while the catalog downloads, so neither may be open-ended.
+#: index and every envelope) within the second. A viewer with no copy waits
+#: for the download, so neither may be open-ended.
 FETCH_TIMEOUT_S = 5.0
 CATALOG_DEADLINE_S = 20.0
-#: Size caps, enforced while the body streams in, not after.
+#: Size caps, enforced on the bytes as they arrive, not after. The fetch asks
+#: for an uncompressed answer and refuses a compressed one, so a small packed
+#: body can never unpack past them.
 MAX_INDEX_BYTES = 512 * 1024
 MAX_ENVELOPE_BYTES = 64 * 1024
 MAX_ROWS = 200
@@ -89,6 +95,8 @@ _FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.hal0profile\.json$")
 #: ``fetch(url, limit)``: GET ``url`` and return its body, or raise
 #: :class:`CatalogError`, including when the body passes ``limit`` bytes.
 Fetch = Callable[[str, int], Awaitable[bytes]]
+
+_REQUEST_HEADERS = {"Accept": "application/json", "Accept-Encoding": "identity"}
 
 
 class CatalogError(Exception):
@@ -132,11 +140,15 @@ def _now_iso() -> str:
 async def _http_fetch(url: str, limit: int, *, transport: Any = None) -> bytes:
     """GET ``url`` and return its body, which may not pass ``limit`` bytes.
 
-    HTTPS only; redirects are not followed. The body is streamed and the
-    request abandoned as soon as it passes ``limit``, or declares a length
-    that would, so an oversized or endless answer costs at most ``limit``
-    bytes. The whole request, body included, must finish within
-    :data:`FETCH_TIMEOUT_S`. ``transport`` stands in for the network in tests.
+    HTTPS only; redirects are not followed. The request asks for an
+    uncompressed answer (``Accept-Encoding: identity``) and refuses one that
+    arrives compressed anyway, unread: unpacking happens chunk by chunk ahead
+    of any size check, so a few hundred packed bytes could otherwise become
+    megabytes in memory. The raw body is streamed and the request abandoned as
+    soon as it passes ``limit``, or declares a length that would, so an
+    oversized or endless answer costs at most ``limit`` bytes. The whole
+    request, body included, must finish within :data:`FETCH_TIMEOUT_S`.
+    ``transport`` stands in for the network in tests.
     """
     import httpx
 
@@ -152,15 +164,21 @@ async def _http_fetch(url: str, limit: int, *, transport: Any = None) -> bytes:
         async with (
             asyncio.timeout(FETCH_TIMEOUT_S),
             async_client(**options) as client,
-            client.stream("GET", url, headers={"Accept": "application/json"}) as resp,
+            client.stream("GET", url, headers=_REQUEST_HEADERS) as resp,
         ):
             if resp.status_code != 200:
                 raise CatalogError(f"{url} answered HTTP {resp.status_code}")
+            encoding = resp.headers.get("content-encoding", "").strip().lower()
+            if encoding not in ("", "identity"):
+                raise CatalogError(
+                    f"{url} answered compressed ({encoding}); the catalog is read uncompressed only"
+                )
             declared = resp.headers.get("content-length", "")
             if declared.isdigit() and int(declared) > limit:
                 raise CatalogError(too_big)
             body = bytearray()
-            async for chunk in resp.aiter_bytes():
+            # Raw bytes: nothing here is ever unpacked.
+            async for chunk in resp.aiter_raw():
                 body += chunk
                 if len(body) > limit:
                     raise CatalogError(too_big)
@@ -198,7 +216,15 @@ def _check_index(index: Any) -> list[dict[str, Any]]:
         raise CatalogError("index has no 'addons' list")
     if len(rows) > MAX_ROWS:
         raise CatalogError(f"index lists more than {MAX_ROWS} addons")
-    return [row for row in rows if isinstance(row, dict)]
+    rows = [row for row in rows if isinstance(row, dict)]
+    # A name is the key of everything downstream (the envelope a row gets,
+    # the card the dashboard draws), so a repeat is a broken index, not a
+    # choice between two rows.
+    counts = Counter(row.get("name") for row in rows if isinstance(row.get("name"), str))
+    repeated = sorted(name for name, n in counts.items() if n > 1)
+    if repeated:
+        raise CatalogError(f"index lists {', '.join(map(repr, repeated))} more than once")
+    return rows
 
 
 async def _fetch_remote(url: str, fetch: Fetch) -> _Snapshot:
@@ -245,19 +271,35 @@ def _bundled(*, url: str | None, error: str | None) -> _Snapshot:
     )
 
 
+def _cached(url: str, *, refresh: bool) -> _Snapshot | None:
+    """The cached copy for ``url`` when it may be served without a download."""
+    cached = _cache.get(url)
+    if cached is None:
+        return None
+    expires, fetched, snap = cached
+    now = time.monotonic()
+    if refresh:
+        return snap if now - fetched < MIN_REFRESH_INTERVAL_S else None
+    return snap if now < expires else None
+
+
 async def _snapshot(*, refresh: bool, fetch: Fetch | None) -> _Snapshot:
     url = index_url()
     if url is None:
         return _bundled(url=None, error=None)
+    # Served without waiting: a copy that is still good, or, while another
+    # viewer's download runs, whatever copy there is. Only a viewer with no
+    # copy at all waits for the download.
+    hit = _cached(url, refresh=refresh)
+    if hit is not None:
+        return hit
+    if _cache_lock.locked() and url in _cache:
+        return _cache[url][2]
     async with _cache_lock:
-        cached = _cache.get(url)
-        now = time.monotonic()
-        if cached is not None:
-            expires, fetched, snap = cached
-            if refresh and now - fetched < MIN_REFRESH_INTERVAL_S:
-                return snap
-            if not refresh and now < expires:
-                return snap
+        # The download this viewer waited for may have just stored a copy.
+        hit = _cached(url, refresh=refresh)
+        if hit is not None:
+            return hit
         try:
             async with asyncio.timeout(CATALOG_DEADLINE_S):
                 snap = await _fetch_remote(url, fetch or _http_fetch)
