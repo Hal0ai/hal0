@@ -197,7 +197,19 @@ undo_avahi_changes() {
     # Only worth saying in the run that removed hal0's files, so a re-run is quiet.
     if [[ "${removed_files}" -gt 0 && -d "${services_dir}" ]] \
         && [[ "$(stat -c '%G' "${services_dir}" 2>/dev/null)" == "hal0" ]]; then
-        info "avahi: ${services_dir} still has group hal0 and group write access, which the installer set without recording the earlier values; hal0 left it as it is (the usual default is root:root, mode 0755; to restore it: chgrp root ${services_dir} && chmod g-w ${services_dir})"
+        local dir_mode what fix
+        dir_mode="$(stat -c '%a' "${services_dir}" 2>/dev/null)"
+        what="group hal0"
+        fix="chgrp root ${services_dir}"
+        if [[ "${dir_mode}" =~ ^[0-7]+$ ]] && (( (8#${dir_mode} & 8#020) != 0 )); then
+            what="group hal0 and group write access"
+            fix="${fix} && chmod g-w ${services_dir}"
+        fi
+        if [[ "${PURGE:-0}" -eq 1 ]]; then
+            info "avahi: ${services_dir} still has ${what}, which the installer set without recording the earlier values, and --purge is about to remove the hal0 group; hal0 left the directory as it is, so give it back to root (the usual default is root:root, mode 0755): ${fix}"
+        else
+            info "avahi: ${services_dir} still has ${what}, which the installer set without recording the earlier values; hal0 left it as it is (the usual default is root:root, mode 0755; to restore it: ${fix})"
+        fi
     fi
 
     if [[ "${changed}" -eq 1 ]]; then
@@ -226,19 +238,27 @@ undo_containers_apparmor() {
         while IFS= read -r line; do
             [[ -n "${line}" ]] && info "${line}"
         done <<< "${out}"
-        if [[ "${rc}" -ne 0 ]]; then
+        if [[ "${rc}" -eq 124 ]]; then
+            soft_fail "Could not undo the apparmor_profile setting in ${conf}: the undo did not finish within 60 seconds, so the file was left as it is"
+        elif [[ "${rc}" -ne 0 ]]; then
             soft_fail "Could not undo the apparmor_profile setting in ${conf} (see above)"
         fi
         return 0
     fi
-    # No Python that can do it. Same test as the module's: the exact line, in [containers].
+    # No Python that can do it. Same test as the module's: the exact line, in
+    # [containers] (spacing inside the header and CRLF line ends tolerated).
     if [[ -f "${conf}" ]] && awk '
-        /^[ \t]*\[/ { in_containers = ($0 ~ /^[ \t]*\[containers\]/) }
-        in_containers && $0 ~ /^[ \t]*apparmor_profile = "unconfined"[ \t]*$/ { found = 1 }
+        /^[ \t]*\[/ { in_containers = ($0 ~ /^[ \t]*\[[ \t]*containers[ \t]*\]/) }
+        in_containers && $0 ~ /^[ \t]*apparmor_profile = "unconfined"[ \t\r]*$/ { found = 1 }
         END { exit found ? 0 : 1 }
     ' "${conf}" 2>/dev/null; then
-        # Must stay word for word the module's unmanaged_unconfined_note().
-        info "${conf} sets apparmor_profile = \"unconfined\" under [containers], which hal0 may have set on an earlier install and which makes containers on this host run without AppArmor confinement; hal0 left it as it is, so delete that line from the file if you do not want it."
+        local record="${HAL0_APPARMOR_RECORD:-/etc/hal0/containers-apparmor-previous}"
+        if [[ -e "${record}" || -L "${record}" ]]; then
+            info "${conf} sets apparmor_profile = \"unconfined\" under [containers], which hal0 recorded setting at install, but the undo could not run because no Python that can do it is left, so hal0 left it as it is; delete that line from the file if you do not want it (the record of what was there before is ${record})."
+        else
+            # Must stay word for word the module's unmanaged_unconfined_note().
+            info "${conf} sets apparmor_profile = \"unconfined\" under [containers], which hal0 may have set on an earlier install and which makes containers on this host run without AppArmor confinement; hal0 left it as it is, so delete that line from the file if you do not want it."
+        fi
     fi
 }
 

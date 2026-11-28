@@ -108,6 +108,8 @@ class Box:
             "HAL0_AVAHI_SERVICES_DIR": str(self.services),
             "HAL0_APPARMOR_CONF": str(self.containers_conf),
             "HAL0_APPARMOR_RECORD": str(self.record),
+            # The module believes only a root-owned record; a test cannot chown.
+            "HAL0_APPARMOR_RECORD_OWNER": str(os.geteuid()),
         }
 
     def run(self, body: str) -> subprocess.CompletedProcess[str]:
@@ -269,7 +271,28 @@ def test_group_and_mode_are_reported_and_not_reset(box: Box) -> None:
     assert not any(c.startswith(("chgrp", "chown")) for c in box.set_calls())
     said = [ln for ln in _out(proc).splitlines() if ln.startswith("avahi: ")]
     assert len(said) == 1
-    assert "group hal0" in said[0] and str(box.services) in said[0]
+    assert "group hal0 and group write access" in said[0] and str(box.services) in said[0]
+    assert "chmod g-w" in said[0]
+
+
+def test_group_write_is_only_claimed_when_the_directory_has_it(box: Box) -> None:
+    box.service("hal0.service")
+    box.services.chmod(0o755)
+    proc = box.undo_avahi()
+    said = [ln for ln in _out(proc).splitlines() if ln.startswith("avahi: ")]
+    assert len(said) == 1
+    assert "group hal0" in said[0] and "write access" not in said[0]
+    assert "chmod" not in said[0] and f"chgrp root {box.services}" in said[0]
+
+
+def test_under_purge_the_group_about_to_go_is_named(box: Box) -> None:
+    box.service("hal0.service")
+    box.services.chmod(0o775)
+    proc = box.run('PURGE=1\nundo_avahi_changes\necho "soft=${SOFT_FAILURES}"')
+    said = [ln for ln in _out(proc).splitlines() if ln.startswith("avahi: ")]
+    assert len(said) == 1
+    assert "--purge" in said[0] and "group" in said[0] and "root" in said[0]
+    assert stat.S_IMODE(box.services.stat().st_mode) == 0o775  # still not reset
 
 
 def test_a_services_dir_that_is_not_hal0s_group_is_not_mentioned(box: Box) -> None:
@@ -437,6 +460,43 @@ def test_a_failing_undo_is_a_soft_failure_and_keeps_the_record(box: Box) -> None
     assert proc.returncode == 0, _out(proc)
     assert "soft=1" in proc.stdout
     assert box.containers_conf.read_bytes() == installed and box.record.exists()
+
+
+def test_a_timed_out_undo_names_the_timeout(box: Box) -> None:
+    box.venv_python()
+    _install_setting(box, _OTHER)
+    # A stand-in for coreutils timeout: the undo itself "runs out of time" (124).
+    _exec(box.bin / "timeout", 'case "$*" in *--undo*) exit 124 ;; esac\nshift\nexec "$@"')
+    proc = box.undo_apparmor()
+    assert "soft=1" in proc.stdout
+    assert "60 seconds" in proc.stderr and "see above" not in proc.stderr
+    assert box.record.exists()
+
+
+@pytest.mark.parametrize(
+    "conf_text",
+    [
+        f"[ containers ]\n{_LINE}\n",
+        f"[containers]\r\n{_LINE}\r\n",
+        f"[ containers ] # mine\r\n  {_LINE}  \r\n",
+    ],
+)
+def test_the_shell_fallback_tolerates_header_spacing_and_crlf(box: Box, conf_text: str) -> None:
+    box.containers_conf.write_bytes(conf_text.encode())
+    proc = box.undo_apparmor()  # no Python left
+    assert ca.unmanaged_unconfined_note(box.containers_conf) in proc.stdout
+    assert box.containers_conf.read_bytes() == conf_text.encode()
+
+
+def test_the_shell_fallback_says_hal0_recorded_it_when_a_record_exists(box: Box) -> None:
+    before = f"[containers]\n{_LINE}\n"
+    box.containers_conf.write_text(before)
+    box.record.parent.mkdir(parents=True, exist_ok=True)
+    box.record.write_text("{}\n")
+    proc = box.undo_apparmor()  # no Python left
+    assert "hal0 recorded setting at install" in proc.stdout and "may have set" not in proc.stdout
+    assert str(box.record) in proc.stdout
+    assert box.containers_conf.read_text() == before and box.record.exists()
 
 
 def test_a_second_apparmor_undo_is_quiet(box: Box) -> None:

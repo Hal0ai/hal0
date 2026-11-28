@@ -633,14 +633,25 @@ def _write_apparmor_unconfined(conf_path: Path, *, record_path: Path | None = No
     """
     conf_path.parent.mkdir(parents=True, exist_ok=True)
     body, prior = _plan_apparmor_write(conf_path)
+    record_written = False
     if record_path is not None:
         try:
             _write_record(record_path, prior)
+            record_written = True
         except OSError as exc:
             log.warning(
                 "containers_apparmor.record_failed", record=str(record_path), err=str(exc)[:200]
             )
-    _atomic_write(conf_path, body)
+    try:
+        _atomic_write(conf_path, body)
+    except OSError:
+        # The setting was not written, so the record describes a change that
+        # did not happen: a later uninstall would take an identical hand-added
+        # line for hal0's. Drop it, then let the failure through as before.
+        if record_written and record_path is not None:
+            with contextlib.suppress(OSError):
+                record_path.unlink(missing_ok=True)
+        raise
 
 
 def _atomic_write(path: Path, content: str) -> None:
@@ -668,8 +679,13 @@ def _record_path_for(conf_path: Path, explicit: Path | None) -> Path | None:
 _RECORD_VERSION = 1
 _RECORD_MAX_BYTES = 4096
 #: The only shape a recorded previous line may have: one ``apparmor_profile``
-#: assignment, no line break. Anything else is not a record this module wrote.
-_PREVIOUS_LINE_RE = re.compile(r"[ \t]*apparmor_profile[ \t]*=[^\r\n]{0,400}")
+#: assignment of printable ASCII (blanks and tabs only around the key and the
+#: ``=``): no line break, no NUL, no other control character. Anything else is
+#: not a record this module wrote.
+_PREVIOUS_LINE_RE = re.compile(r"[ \t]*apparmor_profile[ \t]*=[ -~]{0,400}")
+#: The only account whose record is believed: the installer runs as root and
+#: nothing hands the file to a less-privileged account.
+_ROOT_UID = 0
 
 
 def _write_record(path: Path, prior: _PriorState) -> None:
@@ -705,22 +721,30 @@ class _Record:
     section_added: bool
 
 
-def _read_record(path: Path) -> tuple[str, _Record | None]:
+def _read_record(path: Path, owner_uid: int = _ROOT_UID) -> tuple[str, _Record | None]:
     """``("none", None)``, ``("bad", None)`` or ``("ok", record)``.
 
     The directory is writable by hal0's service account, and this runs as root,
-    so the file is opened without following a symlink and must be a small
-    regular file of exactly the shape :func:`_write_record` produces.
+    so the record is input from a less-privileged account. It is opened without
+    following a symlink and without blocking (a FIFO would otherwise hang the
+    open), and on the open descriptor it must be a small regular file owned by
+    ``owner_uid`` (root) with a single link, of exactly the shape
+    :func:`_write_record` produces.
     """
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
         return "none", None
     except OSError:
         return "bad", None
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > _RECORD_MAX_BYTES:
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != owner_uid
+            or info.st_nlink != 1
+            or info.st_size > _RECORD_MAX_BYTES
+        ):
             return "bad", None
         raw = os.read(fd, _RECORD_MAX_BYTES + 1)
     except OSError:
@@ -787,7 +811,10 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
             os.fchmod(fd, stat.S_IMODE(info.st_mode))
             with contextlib.suppress(PermissionError):  # not root: the file is ours anyway
                 os.fchown(fd, info.st_uid, info.st_gid)
-            os.write(fd, data)
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view) :]
+            os.fsync(fd)  # the data is on disk before the rename makes it the file
         finally:
             os.close(fd)
         os.replace(tmp, path)
@@ -809,7 +836,22 @@ def _containers_key_lines(lines: list[str]) -> list[int]:
     return found
 
 
-def undo_unconfined(conf_path: Path | None = None, record_path: Path | None = None) -> UndoResult:
+def _put_back_note(where: str = "in that file") -> str:
+    """What to say after the setting is gone: the cost, and the line to put back."""
+    return (
+        "podman is back to its default AppArmor profile on this host. hal0 had set that line "
+        "because containers could not start here without it, so if you still use podman on this "
+        f"host and it fails to start containers, put {_APPARMOR_LINE} back under [containers] "
+        f"{where}."
+    )
+
+
+def undo_unconfined(
+    conf_path: Path | None = None,
+    record_path: Path | None = None,
+    *,
+    record_owner: int = _ROOT_UID,
+) -> UndoResult:
     """Undo ``apparmor_profile = "unconfined"`` if, and only if, hal0 demonstrably set it.
 
     hal0 demonstrably set it when the record written at install time exists AND
@@ -819,16 +861,22 @@ def undo_unconfined(conf_path: Path | None = None, record_path: Path | None = No
     the person changed since is left alone (the record is removed: it no longer
     describes the file). With no record the file is never changed; if it holds
     the unconfined setting the result says so (:func:`unmanaged_unconfined_note`).
+
+    The record is input from a less-privileged account (see :func:`_read_record`):
+    only one owned by ``record_owner`` (root; a parameter so tests, which cannot
+    chown, can name the account that owns their fixture) is believed.
     """
     conf = conf_path if conf_path is not None else CONTAINERS_CONF
     record = _record_path_for(conf, record_path)
-    kind, rec = ("none", None) if record is None else _read_record(record)
+    kind, rec = ("none", None) if record is None else _read_record(record, record_owner)
 
     try:
         text = conf.read_bytes().decode("utf-8")
     except FileNotFoundError:
         text = ""
     except (OSError, UnicodeDecodeError):
+        if kind == "none":
+            return UndoResult("nothing")  # no record: hal0 has nothing to say about this file
         return UndoResult("unreadable", f"{conf}: could not be read as text, so it was left alone.")
     lines = text.splitlines(keepends=True)
     keys = _containers_key_lines(lines)
@@ -844,15 +892,19 @@ def undo_unconfined(conf_path: Path | None = None, record_path: Path | None = No
             return UndoResult("no_record_unconfined", unmanaged_unconfined_note(conf))
         return UndoResult("nothing")
 
-    def forget() -> None:
-        record.unlink(missing_ok=True)
+    def done(outcome: str, message: str = "") -> UndoResult:
+        """Remove the record (it no longer describes the file) and report."""
+        try:
+            record.unlink(missing_ok=True)
+        except OSError:
+            note = f"{record}: could not be removed; delete it by hand."
+            message = f"{message} {note}" if message else note
+        return UndoResult(outcome, message)
 
     if not keys:
-        forget()  # the person already removed it: the record describes nothing
-        return UndoResult("stale_record_removed")
+        return done("stale_record_removed")  # the person already removed it
     if len(keys) != 1 or lines[keys[0]].strip() != _APPARMOR_LINE:
-        forget()
-        return UndoResult(
+        return done(
             "left_changed",
             f"{conf}: apparmor_profile is no longer the {_APPARMOR_LINE!r} line hal0 wrote, "
             "so it was left as it is.",
@@ -865,10 +917,10 @@ def undo_unconfined(conf_path: Path | None = None, record_path: Path | None = No
         if rec.previous_line is None:
             if rec.file_created and text == f"{_CREATED_HEADER}[containers]\n{_APPARMOR_LINE}\n":
                 conf.unlink()
-                forget()
-                return UndoResult(
+                return done(
                     "removed_file",
-                    f"{conf}: removed, because hal0 created it only to set {_APPARMOR_LINE}.",
+                    f"{conf}: removed, because hal0 created it only to set {_APPARMOR_LINE}. "
+                    + _put_back_note("in a new file there"),
                 )
             drop = {idx}
             if (
@@ -879,10 +931,13 @@ def undo_unconfined(conf_path: Path | None = None, record_path: Path | None = No
             ):
                 drop.add(idx - 1)
             new_lines = [ln for i, ln in enumerate(lines) if i not in drop]
-            said = f"{conf}: removed {_APPARMOR_LINE} that hal0 had set; AppArmor confines containers again."
+            said = f"{conf}: removed {_APPARMOR_LINE}. " + _put_back_note()
         else:
             new_lines = [*lines[:idx], rec.previous_line + ending, *lines[idx + 1 :]]
-            said = f"{conf}: put the previous apparmor_profile line back in place of the {_APPARMOR_LINE!r} hal0 had set."
+            said = (
+                f"{conf}: put the previous line back, {rec.previous_line.strip()}, "
+                f"in place of the {_APPARMOR_LINE!r} hal0 had set."
+            )
         _atomic_write_bytes(conf, "".join(new_lines).encode("utf-8"))
     except OSError as exc:
         return UndoResult(
@@ -890,8 +945,7 @@ def undo_unconfined(conf_path: Path | None = None, record_path: Path | None = No
             f"{conf}: could not be restored ({str(exc)[:150]}); the record was kept, so a later "
             "uninstall can try again.",
         )
-    forget()
-    return UndoResult("restored", said)
+    return done("restored", said)
 
 
 def _remediate_guest_unconfined_profiles(
@@ -1066,10 +1120,13 @@ def _undo_main() -> int:
 
     Exit 0 unless the restore could not be written (1). Never runs the smoke
     test or any remediation. ``HAL0_APPARMOR_CONF`` / ``HAL0_APPARMOR_RECORD``
-    override the two paths, as for the install-time run.
+    override the two paths, as for the install-time run;
+    ``HAL0_APPARMOR_RECORD_OWNER`` (tests) names the uid that must own the record.
     """
     conf_path = Path(os.environ.get("HAL0_APPARMOR_CONF", str(CONTAINERS_CONF)))
-    result = undo_unconfined(conf_path)
+    # Tests cannot chown their fixtures to root; the default is root.
+    owner = os.environ.get("HAL0_APPARMOR_RECORD_OWNER", "")
+    result = undo_unconfined(conf_path, record_owner=int(owner) if owner.isdigit() else _ROOT_UID)
     if result.message:
         print(result.message)
     return 1 if result.outcome == "write_failed" else 0
