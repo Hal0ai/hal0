@@ -310,11 +310,17 @@ in `/etc/systemd/system/hindsight-api.service.d` (a file you added there, and so
 the directory, stays), `/var/log/hal0` and `/run/hal0` — it prompts for a typed
 `DELETE` confirmation unless you pass `--force` (or set `HAL0_FORCE=1`).
 
-Both forms first stop every hal0 unit and wait up to about 30 seconds for the
-processes of the `hal0` account to end before they delete a file. A process
-still running then gets TERM and, if it stays, KILL; only the `hal0` account's
-processes are ever signalled. If removing the user still fails, the uninstaller
-lists what runs as `hal0`.
+Both forms first stop every hal0 unit (the API last, since Open WebUI would
+start it again; a unit that is waiting to restart is stopped too), end the
+`hal0` account's own login sessions, and wait for the processes of the `hal0`
+account to end before they delete a file. A process still running after 15
+seconds gets TERM, one still running 10 seconds later gets KILL, and the
+uninstaller waits 5 seconds more: about 30 seconds in all. Only the `hal0`
+account's processes are ever signalled, and only when that account is the
+service account the installer creates (a system uid with a `nologin` or
+`false` shell). If a person's own account happens to be called `hal0`, the
+uninstaller says so and leaves its sessions and processes alone. If removing
+the user still fails, the uninstaller lists what runs as `hal0`.
 
 Both forms also undo two changes the installer made outside hal0's own
 directories, and only where hal0 can show it made them:

@@ -39,14 +39,17 @@
 #     keeps; with no record it changes nothing and says what it found.
 #
 # Both also stop everything that runs as the hal0 account BEFORE any unit file or
-# code is deleted (#3544): every hal0 unit is stopped, hal0's user manager is
+# code is deleted (#3544): every hal0 unit is stopped (the API last, since
+# Open WebUI would start it again), hal0's user manager and login sessions are
 # ended, then the script waits (up to about 30 seconds in all) for the account's
 # processes to go; what is left gets TERM, then KILL, selected by uid only, so
-# another account's process is never signalled.
+# another account's process is never signalled. That is done only when the
+# account looks like hal0's service account (a system uid with a nologin or
+# false shell); an account named hal0 that looks like a person's is left alone.
 #
 # --purge ALSO removes: the bundled agents' upstream packages, /etc/hal0, /var/lib/hal0,
 # the hal0 system user AND group, all hal0/toolbox podman IMAGES (including the
-# untagged ones that a removed hal0 container ran), the engine drop-in files
+# untagged ones that a hal0 container ran), the engine drop-in files
 # hal0 wrote under /etc/systemd/system/hindsight-api.service.d (the directory
 # only if nothing else is in it), /var/log/hal0, /run/hal0, and the
 # fastflowlm .deb — a true clean slate for fresh test installs.
@@ -286,6 +289,32 @@ hal0_uid() {
     printf '%s\n' "${uid}"
 }
 
+# hal0_service_account — succeeds only when the account named hal0 looks like
+# the one install.sh creates (`useradd --system --shell /usr/sbin/nologin hal0`):
+# a system uid (below UID_MIN from login.defs, 1000 when that cannot be read) AND
+# a shell of nologin or false. install.sh reuses ANY account already named hal0,
+# so on a box where that name is a person's own account, ending its sessions or
+# signalling its processes would be wrong. Then one warning is printed (once per
+# run) and the caller skips. HAL0_LOGIN_DEFS is a test seam.
+hal0_service_account() {
+    local entry uid shell uid_min
+    entry="$(getent passwd hal0 2>/dev/null)" || entry=""
+    uid="$(printf '%s\n' "${entry}" | awk -F: 'NR == 1 {print $3}')"
+    shell="$(printf '%s\n' "${entry}" | awk -F: 'NR == 1 {print $7}')"
+    uid_min="$(awk '$1 == "UID_MIN" {print $2; exit}' "${HAL0_LOGIN_DEFS:-/etc/login.defs}" 2>/dev/null || true)"
+    [[ "${uid_min}" =~ ^[0-9]+$ ]] || uid_min=1000
+    if [[ "${uid}" =~ ^[0-9]+$ ]] && (( uid < uid_min )); then
+        case "${shell##*/}" in
+            nologin|false) return 0 ;;
+        esac
+    fi
+    if [[ "${HAL0_ACCOUNT_WARNED:-0}" -ne 1 ]]; then
+        HAL0_ACCOUNT_WARNED=1
+        warn "The account named hal0 (uid ${uid:-unknown}, shell ${shell:-none}) looks like a person's account, not hal0's service account (a uid below ${uid_min} with a nologin or false shell): its login sessions and processes were left alone"
+    fi
+    return 1
+}
+
 # hal0_pids <uid> — the processes whose real uid is <uid>, one per line.
 hal0_pids() {
     pgrep -U "$1" 2>/dev/null || true
@@ -316,13 +345,20 @@ wait_hal0_gone() {
 # and worker run as hal0 (and the worker restarts on failure); the honcho
 # units are swept from the unit directory below, so they are stopped here
 # first instead of being left running from a deleted file.
+#
+# ORDER matters: hal0-api is stopped LAST among hal0's own units. hal0-openwebui
+# has Wants=hal0-api.service and Restart=always, so an Open WebUI restart (or
+# its start) brings a stopped API straight back; the slots, the agents and the
+# engine are the API's callers and restart on failure too. Everything that
+# depends on the API goes first. A stop is sent to EVERY unit whatever
+# `is-active` says: a unit waiting to restart (`activating`, Restart= pending)
+# is not "active", and only the stop cancels the pending restart; a stop of a
+# stopped or absent unit is harmless.
 stop_hal0_units() {
-    local UNIT
+    local UNIT state out
     local -a UNITS
-    UNITS=(hal0-api hal0-openwebui hal0-podman-forward hal0-caddy hal0-lemonade \
-           hindsight-api hal0-hs-decide hal0-agent@hermes hermes-gateway hal0.target \
-           hal0-bench.timer hal0-bench-worker hal0-bench \
-           hal0-honcho-sync.timer hal0-honcho-sync hal0-honcho)
+    # Timers first, so nothing new starts; then the API's dependants.
+    UNITS=(hal0-bench.timer hal0-honcho-sync.timer hal0-openwebui)
 
     # Discover any running slot instances
     while IFS= read -r UNIT; do
@@ -338,15 +374,25 @@ stop_hal0_units() {
     done < <(systemctl list-units --type=service --all --no-legend 2>/dev/null \
         | awk '{print $1}' | grep '^hal0-agent@' || true)
 
+    # The rest of hal0's units, the engine and the gateway, then the API itself.
+    UNITS+=(hal0-agent@hermes hermes-gateway hal0-bench-worker hal0-bench \
+            hal0-honcho-sync hal0-honcho hal0-hs-decide hindsight-api \
+            hal0-podman-forward hal0-caddy hal0-lemonade hal0.target hal0-api)
+
     for UNIT in "${UNITS[@]}"; do
-        if systemctl is-active "${UNIT}" &>/dev/null 2>&1; then
-            if systemctl stop "${UNIT}"; then
-                info "Stopped ${UNIT}"
-            else
-                warn "Could not stop ${UNIT} (may already be stopped)"
-            fi
+        state="$(systemctl is-active "${UNIT}" 2>/dev/null || true)"
+        state="${state%%[[:space:]]*}"
+        if out="$(systemctl stop "${UNIT}" 2>&1)"; then
+            case "${state}" in
+                active|activating|deactivating|reloading) info "Stopped ${UNIT}${state:+ (was ${state})}" ;;
+                *) info "${UNIT} not running" ;;
+            esac
         else
-            info "${UNIT} not running"
+            case "${state}" in
+                active|activating|deactivating|reloading)
+                    warn "Could not stop ${UNIT} (${state})${out:+: ${out}}" ;;
+                *) info "${UNIT} not running" ;;
+            esac
         fi
         if systemctl is-enabled "${UNIT}" &>/dev/null 2>&1; then
             if systemctl disable "${UNIT}"; then
@@ -370,6 +416,8 @@ stop_hal0_user_manager() {
     local linger="${HAL0_LINGER_FILE:-/var/lib/systemd/linger/hal0}"
     command -v loginctl &>/dev/null || return 0
     hal0_uid >/dev/null || return 0
+    # Only hal0's own service account: never end a person's session.
+    hal0_service_account || return 0
     if [[ -e "${linger}" ]]; then
         if loginctl disable-linger hal0; then
             info "Disabled systemd linger for hal0"
@@ -397,6 +445,9 @@ settle_hal0_processes() {
         warn "The hal0 account has uid 0 (root); not signalling any process"
         return 0
     fi
+    # Only hal0's own service account (see hal0_service_account): an account
+    # that merely carries the name belongs to a person, whose processes stay.
+    hal0_service_account || return 0
     wait_secs="${HAL0_PROCESS_WAIT_SECS:-15}"
     [[ "${wait_secs}" =~ ^[0-9]+$ ]] || wait_secs=15
     term_secs=$((wait_secs * 2 / 3))
@@ -431,7 +482,7 @@ remove_hal0_account() {
             info "Removed system user hal0"
         else
             soft_fail "Could not remove hal0 user${out:+: ${out}}"
-            running="$(ps -u hal0 -o pid=,comm= 2>/dev/null || true)"
+            running="$(ps -U hal0 -o pid=,comm= 2>/dev/null || true)"
             if [[ -n "${running}" ]]; then
                 warn "Still running as hal0 (pid command), which blocks removing the user:"
                 while IFS= read -r out; do
@@ -459,50 +510,117 @@ remove_hal0_account() {
     fi
 }
 
-# Image ids of the hal0 containers removed in this run, as <runtime>:<id>. The
-# images those containers ran can end up untagged (an update re-tags the name to
-# a newer image and the old one becomes <none>), and an untagged image has no
-# repository name to match. A container that hal0 named and removed is the only
-# proof such an image is hal0's, so --purge removes a dangling image only when
-# it is on this list.
+# Image ids of hal0's containers, as <runtime>:<id>, recorded BEFORE the units
+# are stopped (record_hal0_container_images). The images those containers ran
+# can end up untagged (an update re-tags the name to a newer image and the old
+# one becomes <none>), and an untagged image has no repository name to match. A
+# container hal0 named is the only proof such an image is hal0's, so --purge
+# removes a dangling image only when it is on this list. It has to be recorded
+# before the stop: a slot container is removed when its unit stops and Open WebUI
+# runs with --rm, so afterwards there is nothing left to inspect.
 HAL0_CONTAINER_IMAGE_IDS=()
+
+# is_hal0_container <name> — hal0's container naming:
+#   - hal0-openwebui                (OpenWebUI)
+#   - hal0-slot-<slot>              (inference slots, base.py:327)
+#   - the ComfyUI image-gen container
+is_hal0_container() {
+    case "$1" in
+        hal0-openwebui|hal0-slot-*|*comfyui*) return 0 ;;
+    esac
+    return 1
+}
+
+# record_hal0_container_images — remember the image id of each of hal0's
+# containers (running or not), per runtime. podman reports it in `ps`
+# ({{.ImageID}}); docker's `ps` has no such field, so it is asked per container.
+record_hal0_container_images() {
+    local _rt _line _cname _iid
+    for _rt in podman docker; do
+        command -v "${_rt}" >/dev/null 2>&1 || continue
+        if [[ "${_rt}" == "podman" ]]; then
+            while IFS= read -r _line; do
+                _cname="${_line%% *}"
+                _iid="${_line#* }"
+                [[ -n "${_cname}" && "${_line}" == *" "* ]] || continue
+                is_hal0_container "${_cname}" || continue
+                _iid="${_iid#sha256:}"
+                if [[ "${_iid}" =~ ^[0-9a-f]{12,64}$ ]]; then
+                    HAL0_CONTAINER_IMAGE_IDS+=("${_rt}:${_iid}")
+                fi
+            done < <("${_rt}" ps -a --format '{{.Names}} {{.ImageID}}' 2>/dev/null || true)
+        else
+            while IFS= read -r _cname; do
+                [[ -n "${_cname}" ]] || continue
+                is_hal0_container "${_cname}" || continue
+                _iid="$("${_rt}" inspect --format '{{.Image}}' "${_cname}" 2>/dev/null || true)"
+                _iid="${_iid#sha256:}"
+                if [[ "${_iid}" =~ ^[0-9a-f]{12,64}$ ]]; then
+                    HAL0_CONTAINER_IMAGE_IDS+=("${_rt}:${_iid}")
+                fi
+            done < <("${_rt}" ps -a --format '{{.Names}}' 2>/dev/null || true)
+        fi
+    done
+}
 
 # remove_hal0_containers — stop + remove every hal0-created container. The unit
 # stops SHOULD have taken the slot/openwebui containers down (ExecStopPost=
 # podman rm -f), but a half-installed box can have orphaned containers whose
-# units never got the memo. Match hal0's container naming:
-#   - hal0-openwebui                (OpenWebUI)
-#   - hal0-slot-<slot>              (inference slots, base.py:327)
-#   - the ComfyUI image-gen container
-# Check both podman (current) and docker (docker-era installs) on one pass.
-# `rm -f` stops-then-removes; absent containers are skipped silently. The
-# image id of each is recorded first (see HAL0_CONTAINER_IMAGE_IDS).
+# units never got the memo (names: see is_hal0_container). Check both podman
+# (current) and docker (docker-era installs) on one pass. `rm -f` stops-then-
+# removes; absent containers are skipped silently.
 remove_hal0_containers() {
-    local _rt _cname _iid
+    local _rt _cname
     for _rt in podman docker; do
         command -v "${_rt}" >/dev/null 2>&1 || continue
         while IFS= read -r _cname; do
             [[ -n "${_cname}" ]] || continue
-            case "${_cname}" in
-                hal0-openwebui|hal0-slot-*|*comfyui*)
-                    _iid="$("${_rt}" inspect --format '{{.Image}}' "${_cname}" 2>/dev/null || true)"
-                    _iid="${_iid#sha256:}"
-                    if "${_rt}" rm -f "${_cname}" &>/dev/null; then
-                        info "Removed ${_rt} container ${_cname}"
-                        if [[ "${_iid}" =~ ^[0-9a-f]{12,64}$ ]]; then
-                            HAL0_CONTAINER_IMAGE_IDS+=("${_rt}:${_iid}")
-                        fi
-                    else
-                        soft_fail "Could not remove ${_rt} container ${_cname}"
-                    fi
-                    ;;
-            esac
+            is_hal0_container "${_cname}" || continue
+            if "${_rt}" rm -f "${_cname}" &>/dev/null; then
+                info "Removed ${_rt} container ${_cname}"
+            else
+                soft_fail "Could not remove ${_rt} container ${_cname}"
+            fi
         done < <("${_rt}" ps -a --format '{{.Names}}' 2>/dev/null || true)
     done
 }
 
+# remove_hal0_images <runtime> — remove hal0's images by repository name. Match
+# by repository substring so tag/digest pins and local dev builds
+# (hal0-toolbox-*:dev) are all caught. The optional cuda runner is ggml-org's
+# image (manifest.json runners.cuda); only its server-cuda tags are hal0's, so
+# other llama.cpp images an operator pulled themselves stay. The optional
+# halogen runner is the peonist-ai halogen-flash-server image (runners.halogen):
+# every tag of that one repository goes, and the vendor's other images stay.
+# A digest-pinned pull lists as repo:<none>: the repository still says it is
+# hal0's, but `rmi repo:<none>` names nothing, so that one goes by image id (and
+# unforced: a forced remove would also delete containers that use the image).
+remove_hal0_images() {
+    local _rt="$1" _line _img _id
+    while IFS= read -r _line; do
+        [[ -n "${_line}" && "${_line}" == *" "* ]] || continue
+        _img="${_line% *}"
+        _id="${_line##* }"
+        case "${_img}" in
+            *open-webui*|*openwebui*|*hal0-toolbox*|ghcr.io/hal0ai/*|*amd-strix-halo-comfyui*|*kyuz0/*comfyui*|ghcr.io/ggml-org/llama.cpp:server-cuda*|ghcr.io/peonist-ai/halogen-flash-server:*)
+                if [[ "${_img}" == *":<none>" ]]; then
+                    if [[ "${_id}" =~ ^[0-9a-f]{12,64}$ ]] && "${_rt}" rmi "${_id}" &>/dev/null; then
+                        info "Removed ${_rt} image ${_img} (id ${_id})"
+                    else
+                        soft_fail "Could not remove ${_rt} image ${_img} (id ${_id}): still in use or already gone"
+                    fi
+                elif "${_rt}" rmi -f "${_img}" &>/dev/null; then
+                    info "Removed ${_rt} image ${_img}"
+                else
+                    soft_fail "Could not remove ${_rt} image ${_img}"
+                fi
+                ;;
+        esac
+    done < <("${_rt}" images --format '{{.Repository}}:{{.Tag}} {{.ID}}' 2>/dev/null || true)
+}
+
 # remove_dangling_hal0_images <runtime> — remove the untagged (dangling) images
-# that a hal0 container removed in this run ran, by id. No label marks hal0's
+# that a hal0 container recorded in this run ran, by id. No label marks hal0's
 # images reliably (ggml-org's llama.cpp and the Open WebUI project carry their
 # own org.opencontainers.image.source), so a dangling image nobody can tie to a
 # hal0 container is another program's and stays. Never `rmi -f`: a forced remove
@@ -535,9 +653,13 @@ remove_dangling_hal0_images() {
 # remove_hal0_leftovers — paths hal0 writes outside ${ETC_DIR} and ${VAR_DIR}
 # (--purge, system mode; the processes are gone by now):
 #   - the engine drop-in directory: only the files hal0 writes there
-#     (extraction-model.conf, showcase-lanes.conf: src/hal0/memory/
-#     extraction_env.py, installer/wrappers/hal0-systemctl); the directory goes
-#     only when nothing else is in it, and a file that is not hal0's is named;
+#     (extraction-model.conf and showcase-lanes.conf: src/hal0/memory/
+#     extraction_env.py, installer/wrappers/hal0-systemctl; and the two
+#     isolation drop-ins an interrupted `hal0 memory embedder switch` or
+#     `migrate fold-in` leaves: zzzz-hal0-embedder-switch.conf, embedder_switch.py,
+#     zzzz-hal0-memory-fold-in.conf, fold_in.py). zz-h0-98-llm-global-cap.conf is
+#     hand-maintained and stays. The directory goes only when nothing else is
+#     in it, and a file that is not hal0's is named;
 #   - /var/log/hal0 and /run/hal0, which the agent unit's LogsDirectory= and
 #     RuntimeDirectory= and the installer's logs create.
 # One daemon-reload when a drop-in file went. Test seams: HAL0_HINDSIGHT_DROPIN_DIR,
@@ -548,7 +670,8 @@ remove_hal0_leftovers() {
     local run_dir="${HAL0_RUN_DIR:-/run/hal0}"
     local name file removed=0
     if [[ -d "${dropin_dir}" ]]; then
-        for name in extraction-model.conf showcase-lanes.conf; do
+        for name in extraction-model.conf showcase-lanes.conf \
+            zzzz-hal0-embedder-switch.conf zzzz-hal0-memory-fold-in.conf; do
             file="${dropin_dir}/${name}"
             [[ -e "${file}" || -L "${file}" ]] || continue
             rm_path "${file}"
@@ -601,6 +724,10 @@ Usage: uninstall.sh [--purge] [--force] [--dev]
                  /etc/hal0 (config, agent policy) and /var/lib/hal0 (models,
                  registry, OpenWebUI state, agent identity and data) so a
                  re-install reuses them. A bundled agent's own packages stay.
+                 First stops the hal0 units, ends hal0's own login sessions
+                 and waits for the hal0 service account's processes to go
+                 (TERM, then KILL, by uid only; an account named hal0 that
+                 looks like a person's is left alone).
                  Also undoes what the installer changed on the host: the Avahi
                  service files and host-name pin, and the podman AppArmor
                  setting it added (the services directory's group and mode are
@@ -608,12 +735,10 @@ Usage: uninstall.sh [--purge] [--force] [--dev]
   --purge        Clean slate: everything the default removes, PLUS the
                  bundled agents' packages, /etc/hal0, /var/lib/hal0, the hal0
                  system user+group, all hal0/toolbox podman images (and the
-                 untagged ones a removed hal0 container ran), the engine
+                 untagged ones a hal0 container ran), the engine
                  drop-in files hal0 wrote, /var/log/hal0, /run/hal0, and the
                  fastflowlm .deb. Prompts for DELETE confirmation unless
                  --force / HAL0_FORCE=1.
-                 Every run first stops the hal0 units and waits for the hal0
-                 account's processes to end (TERM, then KILL, by uid only).
   --force        Skip the --purge DELETE confirmation prompt.
   --dev          Remove the dev-mode tree under $PWD/.hal0ai (or $HAL0_PREFIX);
                  no systemd / system-user / PATH-symlink operations performed.
@@ -684,11 +809,16 @@ if [[ "${DEV_MODE}" -eq 0 ]]; then
     # BEFORE a unit file or any code is removed below, so nothing is left
     # running from a deleted tree and the account can be removed (#3544). A
     # default run does the same: it deletes the same code.
+    #
+    # First note the image of each hal0 container: stopping a slot's unit removes
+    # its container and Open WebUI runs with --rm, so afterwards there is nothing
+    # to ask (the untagged images --purge removes are identified this way).
+    record_hal0_container_images
     stop_hal0_units
     stop_hal0_user_manager
     settle_hal0_processes
 
-    # Stop + remove every hal0-created container (and record the images they ran).
+    # Stop + remove every hal0-created container.
     remove_hal0_containers
 
     # Drop the DOCKER-USER podman0 ACCEPT rules added by hal0-podman-forward.
@@ -1046,27 +1176,11 @@ if [[ "${DEV_MODE}" -eq 0 && "${PURGE}" -eq 1 ]]; then
     step "Container images (--purge)"
     for _rt in podman docker; do
         command -v "${_rt}" >/dev/null 2>&1 || continue
-        # Match hal0's images by repository substring so tag/digest pins and
-        # local dev builds (hal0-toolbox-*:dev) are all caught. The optional
-        # cuda runner is ggml-org's image (manifest.json runners.cuda); only
-        # its server-cuda tags are hal0's, so other llama.cpp images an
-        # operator pulled themselves stay. The optional halogen runner is the
-        # peonist-ai halogen-flash-server image (runners.halogen): every tag of
-        # that one repository goes, and the vendor's other images stay.
-        while IFS= read -r _img; do
-            [[ -n "${_img}" ]] || continue
-            case "${_img}" in
-                *open-webui*|*openwebui*|*hal0-toolbox*|ghcr.io/hal0ai/*|*amd-strix-halo-comfyui*|*kyuz0/*comfyui*|ghcr.io/ggml-org/llama.cpp:server-cuda*|ghcr.io/peonist-ai/halogen-flash-server:*)
-                    if "${_rt}" rmi -f "${_img}" &>/dev/null; then
-                        info "Removed ${_rt} image ${_img}"
-                    else
-                        soft_fail "Could not remove ${_rt} image ${_img}"
-                    fi
-                    ;;
-            esac
-        done < <("${_rt}" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null || true)
+        # hal0's images by repository (see remove_hal0_images).
+        remove_hal0_images "${_rt}"
         # Untagged images have no repository to match. Remove, by id, the ones
-        # that a hal0 container removed earlier in this run ran, and no others.
+        # that a hal0 container ran (recorded before the units were stopped),
+        # and no others.
         remove_dangling_hal0_images "${_rt}"
     done
 fi

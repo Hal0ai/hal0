@@ -36,13 +36,17 @@ _UNINSTALL = _REPO / "installer" / "uninstall.sh"
 _FUNCTIONS = (
     "rm_path",
     "hal0_uid",
+    "hal0_service_account",
     "hal0_pids",
     "wait_hal0_gone",
     "stop_hal0_units",
     "stop_hal0_user_manager",
     "settle_hal0_processes",
     "remove_hal0_account",
+    "is_hal0_container",
+    "record_hal0_container_images",
     "remove_hal0_containers",
+    "remove_hal0_images",
     "remove_dangling_hal0_images",
     "remove_hal0_leftovers",
 )
@@ -80,8 +84,22 @@ def _exec(path: Path, body: str) -> Path:
 class Box:
     """A throwaway host: stub programs, a process table, containers and images."""
 
-    def __init__(self, root: Path, *, user: bool = True) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        user: bool = True,
+        uid: str = _HAL0_UID,
+        shell: str = "/usr/sbin/nologin",
+        uid_min: str | None = "1000",
+    ) -> None:
         self.root = root
+        root.mkdir(parents=True, exist_ok=True)
+        self.uid = uid
+        self.shell = shell
+        self.login_defs = root / "login.defs"
+        if uid_min is not None:
+            self.login_defs.write_text(f"# defaults\nUID_MIN\t\t\t{uid_min}\nUID_MAX 60000\n")
         self.bin = root / "bin"
         self.state = root / "state"
         self.calls = root / "calls.log"
@@ -92,14 +110,14 @@ class Box:
         self.userfile = self.state / "user"
         if user:
             self.userfile.write_text("hal0\n", encoding="utf-8")
-        for name in ("containers", "image_of", "images", "dangling", "inuse"):
+        for name in ("containers", "images", "dangling", "inuse", "unit_states", "listing"):
             (self.state / name).write_text("", encoding="utf-8")
         self._stubs()
 
     def _stubs(self) -> None:
         log = f'echo "$(basename "$0") $*" >> "{self.calls}"'
         st = self.state
-        uid = _HAL0_UID
+        uid = self.uid
         _exec(self.bin / "sudo", f'{log}\necho "sudo must not run" >&2\nexit 99')
         _exec(self.bin / "docker", f"{log}\nexit 0")
         _exec(self.bin / "loginctl", f"{log}\nexit 0")
@@ -107,7 +125,17 @@ class Box:
         if self.userfile.exists():
             group.write_text("hal0\n", encoding="utf-8")
         _exec(self.bin / "groupdel", f'{log}\nrm -f "{group}"\nexit 0')
-        _exec(self.bin / "getent", f'{log}\n[ -e "{group}" ]')
+        _exec(
+            self.bin / "getent",
+            f"{log}\n"
+            'case "$*" in\n'
+            f'  "passwd hal0") [ -e "{self.userfile}" ] || exit 2\n'
+            f'    echo "hal0:x:{uid}:{uid}:hal0 service user:/var/lib/hal0:{self.shell}"; exit 0 ;;\n'
+            '  "group hal0") ;;\n'
+            "  *) exit 2 ;;\n"
+            "esac\n"
+            f'[ -e "{group}" ]',
+        )
         _exec(
             self.bin / "id",
             f'case "$*" in\n'
@@ -122,9 +150,13 @@ class Box:
             "  stop)\n"
             f'    awk \'$4 != "stops"\' "{self.procs}" > "{st}/p.tmp"\n'
             f'    mv "{st}/p.tmp" "{self.procs}"; exit 0 ;;\n'
-            "  is-active) exit 0 ;;\n"
+            # is-active prints the unit's state (default "active") and exits 0 only
+            # for "active": a unit waiting to restart reports "activating".
+            "  is-active)\n"
+            f'    s=$(awk -v u="$2" \'$1 == u {{print $2}}\' "{st}/unit_states")\n'
+            '    echo "${s:-active}"; [ "${s:-active}" = "active" ]; exit $? ;;\n'
             "  is-enabled) exit 1 ;;\n"
-            "  list-units) exit 0 ;;\n"
+            f'  list-units) cat "{st}/listing"; exit 0 ;;\n'
             "esac\nexit 0",
         )
         _exec(
@@ -166,8 +198,12 @@ class Box:
             self.bin / "podman",
             f"{log}\n"
             'case "$1" in\n'
-            f'  ps) cat "{st}/containers" ;;\n'
-            f'  inspect) awk -v n="${{@: -1}}" \'$1 == n {{print $2}}\' "{st}/image_of" ;;\n'
+            # containers: one "<name> <image id>" per line.
+            "  ps)\n"
+            '    case "$*" in\n'
+            f'      *ImageID*) cat "{st}/containers" ;;\n'
+            f"      *) awk '{{print $1}}' \"{st}/containers\" ;;\n"
+            "    esac ;;\n"
             "  rm) exit 0 ;;\n"
             "  images)\n"
             '    case "$*" in\n'
@@ -212,6 +248,7 @@ class Box:
             "HAL0_PROCESS_WAIT_SECS": "0",
             "HAL0_PROCESS_POLL_SECS": "0.05",
             "HAL0_LINGER_FILE": str(self.root / "linger-hal0"),
+            "HAL0_LOGIN_DEFS": str(self.login_defs),
             "HAL0_HINDSIGHT_DROPIN_DIR": str(self.root / "units" / "hindsight-api.service.d"),
             "HAL0_LOG_DIR": str(self.root / "log-hal0"),
             "HAL0_RUN_DIR": str(self.root / "run-hal0"),
@@ -313,6 +350,63 @@ def test_the_stop_covers_the_bench_units_that_run_as_hal0(box: Box) -> None:
         assert box.count(f"systemctl stop {unit}") == 1, (unit, box.log())
 
 
+def _stop_calls(box: Box) -> list[str]:
+    return [line.split()[2] for line in box.log() if line.startswith("systemctl stop ")]
+
+
+def test_units_waiting_to_restart_get_a_stop_call_too(box: Box) -> None:
+    """`is-active` fails for a unit in `activating` (Restart= pending), but the
+    stop is what cancels the restart, so it is sent whatever the state says."""
+    box.write("listing", "hal0-slot@chat.service loaded activating auto-restart x\n")
+    box.write(
+        "unit_states",
+        "hal0-api activating\nhal0-openwebui activating\nhindsight-api activating\n"
+        "hal0-agent@hermes activating\nhal0-bench-worker activating\n"
+        "hal0-slot@chat activating\nhal0-podman-forward inactive\n",
+    )
+    res = box.run("stop_hal0_units")
+    assert res.returncode == 0, res.stdout + res.stderr
+    stops = _stop_calls(box)
+    for unit in (
+        "hal0-api",
+        "hal0-openwebui",
+        "hindsight-api",
+        "hal0-agent@hermes",
+        "hal0-bench-worker",
+        "hal0-slot@chat",
+        "hal0-podman-forward",
+    ):
+        assert stops.count(unit) == 1, (unit, stops)
+
+
+def test_what_depends_on_the_api_stops_before_it_and_the_api_stops_last(box: Box) -> None:
+    """hal0-openwebui has Wants=hal0-api.service with Restart=always, so while it
+    is still up a stopped hal0-api comes back; slots, agents and the engine are
+    callers of the API too."""
+    box.write(
+        "listing",
+        "hal0-slot@chat.service loaded active running x\n"
+        "hal0-agent@extra.service loaded active running x\n"
+        "hal0-agent@hermes.service loaded active running x\n",
+    )
+    res = box.run("stop_hal0_units")
+    assert res.returncode == 0, res.stdout + res.stderr
+    stops = _stop_calls(box)
+    api = stops.index("hal0-api")
+    assert api == len(stops) - 1, stops
+    for unit in (
+        "hal0-openwebui",
+        "hal0-slot@chat",
+        "hal0-agent@extra",
+        "hal0-agent@hermes",
+        "hermes-gateway",
+        "hindsight-api",
+        "hal0-bench-worker",
+        "hal0-bench.timer",
+    ):
+        assert unit in stops and stops.index(unit) < api, (unit, stops)
+
+
 def test_it_waits_before_it_signals(box: Box) -> None:
     """With a wait budget, a process that exits on its own is never signalled."""
     box.proc(4001, _HAL0_UID, "slow-exit", "term")
@@ -366,7 +460,67 @@ def test_user_manager_is_stopped_after_linger_is_disabled(box: Box) -> None:
 def test_terminate_user_runs_without_a_linger_file_but_only_for_hal0(box: Box) -> None:
     box.run("stop_hal0_user_manager")
     assert box.count("loginctl disable-linger") == 0
-    assert box.log() == ["loginctl terminate-user hal0"]
+    assert [x for x in box.log() if x.startswith("loginctl")] == ["loginctl terminate-user hal0"]
+
+
+# -- an account named hal0 that is a person's ---------------------------------
+
+_ACT = ("loginctl terminate-user", "loginctl disable-linger", "pgrep", "pkill")
+
+
+def _person_run(tmp_path: Path, **kw: str | None) -> tuple[Box, subprocess.CompletedProcess[str]]:
+    bx = Box(tmp_path, **kw)  # type: ignore[arg-type]
+    (bx.root / "linger-hal0").write_text("", encoding="utf-8")
+    bx.proc(7001, bx.uid, "their-editor", "immortal")
+    return bx, bx.run("stop_hal0_user_manager\nsettle_hal0_processes\necho soft=${SOFT_FAILURES}")
+
+
+@pytest.mark.parametrize(
+    ("uid", "shell"),
+    [
+        ("1000", "/bin/bash"),  # an ordinary login account
+        ("1000", "/usr/sbin/nologin"),  # a regular uid, even without a shell
+        ("990", "/bin/bash"),  # a system uid but with a login shell
+        ("990", ""),  # an empty shell field means /bin/sh
+    ],
+)
+def test_a_persons_hal0_account_is_left_alone_with_one_warning(
+    tmp_path: Path, uid: str, shell: str
+) -> None:
+    bx, res = _person_run(tmp_path, uid=uid, shell=shell)
+    assert res.returncode == 0, res.stdout + res.stderr
+    for prog in _ACT:
+        assert bx.count(prog) == 0, (prog, bx.log())
+    assert bx.procs_left() == [f"7001 {uid} their-editor immortal"]
+    out = res.stdout + res.stderr
+    assert out.count("looks like a person's account") == 1, out
+    assert "soft=0" in out
+
+
+@pytest.mark.parametrize(
+    "shell", ["/usr/sbin/nologin", "/sbin/nologin", "/bin/false", "/usr/bin/false"]
+)
+def test_the_service_account_the_installer_creates_is_acted_on(tmp_path: Path, shell: str) -> None:
+    """install.sh: useradd --system --shell /usr/sbin/nologin hal0 (a system uid)."""
+    bx, res = _person_run(tmp_path, uid="999", shell=shell)
+    assert bx.count("loginctl terminate-user hal0") == 1, bx.log()
+    assert bx.count(f"pkill -TERM -U {bx.uid}") == 1
+    assert "person" not in res.stdout + res.stderr
+
+
+def test_uid_min_comes_from_login_defs_and_defaults_to_1000(tmp_path: Path) -> None:
+    low, _ = _person_run(tmp_path / "a", uid="999", uid_min="500")
+    assert low.count("pkill") == 0  # 999 is above this host's UID_MIN of 500
+    unreadable, _ = _person_run(tmp_path / "b", uid="999", uid_min=None)
+    assert unreadable.count("loginctl terminate-user hal0") == 1  # default 1000
+    edge, _ = _person_run(tmp_path / "c", uid="1000", uid_min=None)
+    assert edge.count("pkill") == 0
+
+
+def test_the_account_check_does_not_gate_the_unit_stops(tmp_path: Path) -> None:
+    bx = Box(tmp_path, uid="1000", shell="/bin/bash")
+    bx.run("stop_hal0_units")
+    assert bx.count("systemctl stop hal0-api") == 1
 
 
 # -- step 2: userdel / groupdel -----------------------------------------------
@@ -377,7 +531,7 @@ def test_userdel_failure_names_the_blocking_processes(box: Box) -> None:
     res = box.run(_TEARDOWN)
     out = res.stdout + res.stderr
     assert "4242" in out and "hal0-api" in out, out
-    assert box.count("ps -u hal0 -o pid=,comm=") >= 1
+    assert box.count("ps -U hal0 -o pid=,comm=") >= 1
     assert "Could not remove hal0 user" in out
     assert not res.stdout.endswith("soft=0\n")
 
@@ -420,6 +574,9 @@ def test_purge_removes_the_three_paths_and_reloads_once(box: Box) -> None:
     dropin, log_dir, run_dir = _leftovers(box)
     (dropin / "extraction-model.conf").write_text("[Service]\n", encoding="utf-8")
     (dropin / "showcase-lanes.conf").write_text("[Service]\n", encoding="utf-8")
+    # Left behind by an interrupted `hal0 memory embedder switch` / `migrate fold-in`.
+    (dropin / "zzzz-hal0-embedder-switch.conf").write_text("[Service]\n", encoding="utf-8")
+    (dropin / "zzzz-hal0-memory-fold-in.conf").write_text("[Service]\n", encoding="utf-8")
     res = box.run("remove_hal0_leftovers")
     assert res.returncode == 0, res.stdout + res.stderr
     assert not dropin.exists() and not log_dir.exists() and not run_dir.exists()
@@ -453,6 +610,22 @@ def test_leftover_paths_follow_the_overrides_not_the_real_system(box: Box) -> No
     assert "extraction-model.conf" in text and "showcase-lanes.conf" in text
 
 
+def test_the_names_in_the_script_are_the_ones_hal0_writes() -> None:
+    """The drop-in names are pinned to the modules that write them, and the
+    hand-maintained cap drop-in is deliberately not in the list."""
+    from hal0.memory import embedder_switch, extraction_env, fold_in
+
+    text = _function("remove_hal0_leftovers")
+    for name in (
+        extraction_env.DROP_IN_PATH.name,
+        extraction_env.SHOWCASE_DROP_IN_PATH.name,
+        embedder_switch.ISOLATION_DROP_IN_NAME,
+        fold_in.ISOLATION_DROP_IN_NAME,
+    ):
+        assert name in text, name
+    assert "zz-h0-98-llm-global-cap.conf" not in text
+
+
 # -- step 4: images -----------------------------------------------------------
 
 _HAL0_IMAGE = "a" * 64
@@ -460,13 +633,14 @@ _OTHER_IMAGE = "b" * 64
 
 
 def test_dangling_image_of_a_hal0_container_goes_and_another_programs_stays(box: Box) -> None:
-    box.write("containers", "hal0-slot-chat\nhal0-openwebui\nsomeone-elses-db\n")
     box.write(
-        "image_of",
-        f"hal0-slot-chat {_HAL0_IMAGE}\nhal0-openwebui sha256:{'c' * 64}\nsomeone-elses-db {_OTHER_IMAGE}\n",
+        "containers",
+        f"hal0-slot-chat {_HAL0_IMAGE[:12]}\nhal0-openwebui {'c' * 12}\nsomeone-elses-db {_OTHER_IMAGE[:12]}\n",
     )
     box.write("dangling", f"{_HAL0_IMAGE[:12]}\n{_OTHER_IMAGE[:12]}\n{'d' * 12}\n")
-    res = box.run("remove_hal0_containers\nremove_dangling_hal0_images podman")
+    res = box.run(
+        "record_hal0_container_images\nremove_hal0_containers\nremove_dangling_hal0_images podman"
+    )
     assert res.returncode == 0, res.stdout + res.stderr
     assert box.count("podman rm -f hal0-slot-chat") == 1
     assert box.count("podman rm -f someone-elses-db") == 0
@@ -477,12 +651,12 @@ def test_dangling_image_of_a_hal0_container_goes_and_another_programs_stays(box:
 
 
 def test_a_hal0_image_a_foreign_container_still_uses_is_left(box: Box) -> None:
-    box.write("containers", "hal0-slot-chat\n")
-    box.write("image_of", f"hal0-slot-chat {_HAL0_IMAGE}\n")
+    box.write("containers", f"hal0-slot-chat {_HAL0_IMAGE[:12]}\n")
     box.write("dangling", f"{_HAL0_IMAGE[:12]}\n")
     box.write("inuse", f"{_HAL0_IMAGE[:12]}\n")
     res = box.run(
-        "remove_hal0_containers\nremove_dangling_hal0_images podman\necho soft=${SOFT_FAILURES}"
+        "record_hal0_container_images\nremove_hal0_containers\n"
+        "remove_dangling_hal0_images podman\necho soft=${SOFT_FAILURES}"
     )
     assert res.returncode == 0, res.stdout + res.stderr
     assert "soft=0" in res.stdout
@@ -491,9 +665,50 @@ def test_a_hal0_image_a_foreign_container_still_uses_is_left(box: Box) -> None:
 
 def test_without_a_removed_container_no_dangling_image_is_touched(box: Box) -> None:
     box.write("dangling", f"{_OTHER_IMAGE[:12]}\n")
-    res = box.run("remove_hal0_containers\nremove_dangling_hal0_images podman")
+    res = box.run(
+        "record_hal0_container_images\nremove_hal0_containers\nremove_dangling_hal0_images podman"
+    )
     assert res.returncode == 0, res.stdout + res.stderr
     assert box.count("podman rmi") == 0
+
+
+def test_the_image_is_recorded_before_the_units_stop_took_the_container_away(box: Box) -> None:
+    """Slot containers go when their unit stops and Open WebUI runs with --rm, so
+    by the time remove_hal0_containers runs there is nothing left to inspect."""
+    box.write(
+        "containers",
+        f"hal0-slot-chat {_HAL0_IMAGE[:12]}\nhal0-openwebui {'c' * 12}\nsomeone-elses-db {_OTHER_IMAGE[:12]}\n",
+    )
+    box.write("dangling", f"{_HAL0_IMAGE[:12]}\n{_OTHER_IMAGE[:12]}\n{'c' * 12}\n")
+    res = box.run(
+        "record_hal0_container_images\n"
+        f': > "{box.state / "containers"}"\n'  # the unit stop removed them
+        "remove_hal0_containers\nremove_dangling_hal0_images podman"
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert box.count("podman rm -f") == 0
+    assert box.count(f"podman rmi {_HAL0_IMAGE[:12]}") == 1
+    assert box.count(f"podman rmi {'c' * 12}") == 1
+    assert box.count(f"podman rmi {_OTHER_IMAGE[:12]}") == 0
+
+
+def test_a_repo_none_line_of_a_hal0_image_is_removed_by_id_and_unforced(box: Box) -> None:
+    """A digest-pinned pull lists as repo:<none>; `rmi repo:<none>` cannot work."""
+    box.write(
+        "images",
+        f"ghcr.io/hal0ai/hal0-toolbox-vulkan:<none> {'e' * 12}\n"
+        f"ghcr.io/hal0ai/hal0-toolbox-rocm:1.2 {'f' * 12}\n"
+        f"docker.io/library/alpine:<none> {'9' * 12}\n"
+        f"docker.io/library/alpine:latest {'8' * 12}\n",
+    )
+    res = box.run("remove_hal0_images podman\necho soft=${SOFT_FAILURES}")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "soft=0" in res.stdout
+    assert box.count(f"podman rmi {'e' * 12}") == 1
+    assert box.count("podman rmi -f ghcr.io/hal0ai/hal0-toolbox-vulkan:<none>") == 0
+    assert box.count("podman rmi -f ghcr.io/hal0ai/hal0-toolbox-rocm:1.2") == 1
+    assert box.count(f"podman rmi {'9' * 12}") == 0  # another program's, not hal0's
+    assert box.count("rmi -f docker.io") == 0
 
 
 # -- the order in the script itself -------------------------------------------
@@ -503,6 +718,7 @@ def test_script_order_stop_then_settle_then_delete_then_account() -> None:
     text = _UNINSTALL.read_text(encoding="utf-8")
     body = text[text.index("# ── Stop + disable units") :]
     calls = [
+        body.index("\n    record_hal0_container_images\n"),
         body.index("\n    stop_hal0_units\n"),
         body.index("\n    stop_hal0_user_manager\n"),
         body.index("\n    settle_hal0_processes\n"),
