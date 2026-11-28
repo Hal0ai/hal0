@@ -66,8 +66,11 @@ be loaded and the retry proves nothing about it.
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import re
+import stat
 import subprocess  # nosec B404 — smoke-tests the local podman
 import tomllib
 from collections.abc import Callable
@@ -545,26 +548,47 @@ def _section_header(line: str) -> str | None:
     return m.group(1).strip() if m else None
 
 
-def _write_apparmor_unconfined(conf_path: Path) -> None:
-    """Idempotently set ``[containers] apparmor_profile = "unconfined"``.
+#: The one line this module writes. The uninstaller removes only a line that is
+#: exactly this one (see :func:`undo_unconfined`).
+_APPARMOR_LINE = 'apparmor_profile = "unconfined"'
+#: First line of a ``containers.conf`` this module created from nothing.
+_CREATED_HEADER = "# hal0-managed (halo150 R4) — unconfined-LXC apparmor fix.\n"
+
+#: #4008: where the record of what the setting was before lives. ``/etc/hal0``
+#: is hal0's own configuration directory (``hermes-python.env`` sits beside it).
+APPARMOR_RECORD = Path("/etc/hal0/containers-apparmor-previous")
+
+
+@dataclass(frozen=True)
+class _PriorState:
+    """What ``containers.conf`` held before :func:`_plan_apparmor_write` changed it."""
+
+    #: The raw ``apparmor_profile`` line that was replaced, or ``None`` if absent.
+    previous_line: str | None
+    #: The file did not exist; this module created it.
+    file_created: bool
+    #: There was no ``[containers]`` table; this module appended one.
+    section_added: bool
+
+
+def _plan_apparmor_write(conf_path: Path) -> tuple[str, _PriorState]:
+    """The text ``containers.conf`` should hold, and what it held before.
 
     Preserves any existing content: replaces an existing ``apparmor_profile``
     line inside ``[containers]``, inserts the key into an existing
-    ``[containers]`` section, or appends a fresh section. Atomic (tmp+replace).
+    ``[containers]`` section, or appends a fresh section. Reads only.
     """
-    line = 'apparmor_profile = "unconfined"'
-    conf_path.parent.mkdir(parents=True, exist_ok=True)
-
+    line = _APPARMOR_LINE
     if not conf_path.exists():
-        body = f"# hal0-managed (halo150 R4) — unconfined-LXC apparmor fix.\n[containers]\n{line}\n"
-        _atomic_write(conf_path, body)
-        return
+        body = f"{_CREATED_HEADER}[containers]\n{line}\n"
+        return body, _PriorState(previous_line=None, file_created=True, section_added=True)
 
     existing = conf_path.read_text(encoding="utf-8").splitlines()
     out: list[str] = []
     in_containers = False
     inserted = False
     replaced = False
+    previous: str | None = None
     for raw in existing:
         section = _section_header(raw)
         if section is not None:
@@ -578,6 +602,8 @@ def _write_apparmor_unconfined(conf_path: Path) -> None:
             continue
         stripped = raw.strip()
         if in_containers and stripped.startswith("apparmor_profile"):
+            if previous is None:
+                previous = raw
             out.append(line)
             replaced = True
             continue
@@ -585,18 +611,287 @@ def _write_apparmor_unconfined(conf_path: Path) -> None:
     if in_containers and not inserted and not replaced:
         out.append(line)
         inserted = True
+    section_added = False
     if not in_containers and not inserted and not replaced:
         # No [containers] section anywhere — append a fresh one.
         out.append("[containers]")
         out.append(line)
+        section_added = True
 
-    _atomic_write(conf_path, "\n".join(out) + "\n")
+    prior = _PriorState(previous_line=previous, file_created=False, section_added=section_added)
+    return "\n".join(out) + "\n", prior
+
+
+def _write_apparmor_unconfined(conf_path: Path, *, record_path: Path | None = None) -> None:
+    """Idempotently set ``[containers] apparmor_profile = "unconfined"``.
+
+    Atomic (tmp+replace). When ``record_path`` is given, a record of what the
+    setting was before is written FIRST, so a crash between the two leaves a
+    record that the undo treats as stale rather than a change nobody can
+    attribute. A record that cannot be written is logged and never stops the
+    fix: the installer's job is to get podman working.
+    """
+    conf_path.parent.mkdir(parents=True, exist_ok=True)
+    body, prior = _plan_apparmor_write(conf_path)
+    if record_path is not None:
+        try:
+            _write_record(record_path, prior)
+        except OSError as exc:
+            log.warning(
+                "containers_apparmor.record_failed", record=str(record_path), err=str(exc)[:200]
+            )
+    _atomic_write(conf_path, body)
 
 
 def _atomic_write(path: Path, content: str) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(content, encoding="utf-8")
     tmp.replace(path)
+
+
+def _record_path_for(conf_path: Path, explicit: Path | None) -> Path | None:
+    """Where the record for ``conf_path`` goes; ``None`` means keep no record.
+
+    An explicit path wins, then ``HAL0_APPARMOR_RECORD`` (tests). Otherwise the
+    record is kept only for the real ``/etc/containers/containers.conf``: a run
+    against any other file (a test, ``HAL0_APPARMOR_CONF``) must not leave
+    something under ``/etc/hal0``.
+    """
+    if explicit is not None:
+        return explicit
+    env = os.environ.get("HAL0_APPARMOR_RECORD")
+    if env:
+        return Path(env)
+    return APPARMOR_RECORD if conf_path == CONTAINERS_CONF else None
+
+
+_RECORD_VERSION = 1
+_RECORD_MAX_BYTES = 4096
+#: The only shape a recorded previous line may have: one ``apparmor_profile``
+#: assignment, no line break. Anything else is not a record this module wrote.
+_PREVIOUS_LINE_RE = re.compile(r"[ \t]*apparmor_profile[ \t]*=[^\r\n]{0,400}")
+
+
+def _write_record(path: Path, prior: _PriorState) -> None:
+    """Write the record atomically, mode 0644. It holds a config line, no secrets."""
+    payload = {
+        "version": _RECORD_VERSION,
+        "setting": "apparmor_profile",
+        "previous": "absent" if prior.previous_line is None else "line",
+        "line": prior.previous_line,
+        "file_created": prior.file_created,
+        "section_added": prior.section_added,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        try:
+            os.fchmod(fd, 0o644)
+            os.write(fd, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+@dataclass(frozen=True)
+class _Record:
+    previous_line: str | None
+    file_created: bool
+    section_added: bool
+
+
+def _read_record(path: Path) -> tuple[str, _Record | None]:
+    """``("none", None)``, ``("bad", None)`` or ``("ok", record)``.
+
+    The directory is writable by hal0's service account, and this runs as root,
+    so the file is opened without following a symlink and must be a small
+    regular file of exactly the shape :func:`_write_record` produces.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return "none", None
+    except OSError:
+        return "bad", None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _RECORD_MAX_BYTES:
+            return "bad", None
+        raw = os.read(fd, _RECORD_MAX_BYTES + 1)
+    except OSError:
+        return "bad", None
+    finally:
+        os.close(fd)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return "bad", None
+    if (
+        not isinstance(data, dict)
+        or data.get("version") != _RECORD_VERSION
+        or data.get("setting") != "apparmor_profile"
+        or not isinstance(data.get("file_created"), bool)
+        or not isinstance(data.get("section_added"), bool)
+    ):
+        return "bad", None
+    previous, line = data.get("previous"), data.get("line")
+    if previous == "absent" and line is None:
+        previous_line = None
+    elif previous == "line" and isinstance(line, str) and _PREVIOUS_LINE_RE.fullmatch(line):
+        previous_line = line
+    else:
+        return "bad", None
+    return "ok", _Record(previous_line, data["file_created"], data["section_added"])
+
+
+@dataclass(frozen=True)
+class UndoResult:
+    """Outcome of :func:`undo_unconfined`; ``message`` is empty when there is nothing to say.
+
+    ``outcome`` is one of ``restored``, ``removed_file``, ``left_changed``,
+    ``stale_record_removed``, ``no_record_unconfined``, ``nothing``,
+    ``bad_record``, ``unreadable`` and ``write_failed``.
+    """
+
+    outcome: str
+    message: str = ""
+
+
+def unmanaged_unconfined_note(conf_path: Path) -> str:
+    """The one sentence for an ``unconfined`` setting hal0 has no record of setting.
+
+    Also printed, word for word, by ``installer/uninstall.sh`` when no usable
+    Python is left to ask (a test holds the two together).
+    """
+    return (
+        f"{conf_path} sets {_APPARMOR_LINE} under [containers], which hal0 may have set on an "
+        "earlier install and which makes containers on this host run without AppArmor "
+        "confinement; hal0 left it as it is, so delete that line from the file if you do not "
+        "want it."
+    )
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Replace ``path`` with ``data``, keeping its mode and owner. ``OSError`` on failure."""
+    info = path.stat()
+    tmp = path.with_name(f".{path.name}.hal0-undo")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            os.fchmod(fd, stat.S_IMODE(info.st_mode))
+            with contextlib.suppress(PermissionError):  # not root: the file is ours anyway
+                os.fchown(fd, info.st_uid, info.st_gid)
+            os.write(fd, data)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _containers_key_lines(lines: list[str]) -> list[int]:
+    """Indexes of ``apparmor_profile`` lines inside ``[containers]``."""
+    found: list[int] = []
+    in_containers = False
+    for i, raw in enumerate(lines):
+        section = _section_header(raw)
+        if section is not None:
+            in_containers = section == "containers"
+        elif in_containers and raw.strip().startswith("apparmor_profile"):
+            found.append(i)
+    return found
+
+
+def undo_unconfined(conf_path: Path | None = None, record_path: Path | None = None) -> UndoResult:
+    """Undo ``apparmor_profile = "unconfined"`` if, and only if, hal0 demonstrably set it.
+
+    hal0 demonstrably set it when the record written at install time exists AND
+    ``[containers]`` still holds exactly the line this module writes. Then the
+    previous state is restored (the line removed, or the previous line put
+    back) and the record removed; every other byte of the file stays. A value
+    the person changed since is left alone (the record is removed: it no longer
+    describes the file). With no record the file is never changed; if it holds
+    the unconfined setting the result says so (:func:`unmanaged_unconfined_note`).
+    """
+    conf = conf_path if conf_path is not None else CONTAINERS_CONF
+    record = _record_path_for(conf, record_path)
+    kind, rec = ("none", None) if record is None else _read_record(record)
+
+    try:
+        text = conf.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        text = ""
+    except (OSError, UnicodeDecodeError):
+        return UndoResult("unreadable", f"{conf}: could not be read as text, so it was left alone.")
+    lines = text.splitlines(keepends=True)
+    keys = _containers_key_lines(lines)
+    holds_unconfined = any(lines[i].strip() == _APPARMOR_LINE for i in keys)
+
+    if kind == "bad":
+        note = f"{record}: is not a record hal0 wrote, so it was left alone and {conf} was not changed."
+        if holds_unconfined:
+            note += " " + unmanaged_unconfined_note(conf)
+        return UndoResult("bad_record", note)
+    if rec is None or record is None:
+        if holds_unconfined:
+            return UndoResult("no_record_unconfined", unmanaged_unconfined_note(conf))
+        return UndoResult("nothing")
+
+    def forget() -> None:
+        record.unlink(missing_ok=True)
+
+    if not keys:
+        forget()  # the person already removed it: the record describes nothing
+        return UndoResult("stale_record_removed")
+    if len(keys) != 1 or lines[keys[0]].strip() != _APPARMOR_LINE:
+        forget()
+        return UndoResult(
+            "left_changed",
+            f"{conf}: apparmor_profile is no longer the {_APPARMOR_LINE!r} line hal0 wrote, "
+            "so it was left as it is.",
+        )
+
+    idx = keys[0]
+    raw = lines[idx]
+    ending = raw[len(raw.rstrip("\r\n")) :]
+    try:
+        if rec.previous_line is None:
+            if rec.file_created and text == f"{_CREATED_HEADER}[containers]\n{_APPARMOR_LINE}\n":
+                conf.unlink()
+                forget()
+                return UndoResult(
+                    "removed_file",
+                    f"{conf}: removed, because hal0 created it only to set {_APPARMOR_LINE}.",
+                )
+            drop = {idx}
+            if (
+                rec.section_added
+                and idx == len(lines) - 1
+                and idx > 0
+                and lines[idx - 1].strip() == "[containers]"
+            ):
+                drop.add(idx - 1)
+            new_lines = [ln for i, ln in enumerate(lines) if i not in drop]
+            said = f"{conf}: removed {_APPARMOR_LINE} that hal0 had set; AppArmor confines containers again."
+        else:
+            new_lines = [*lines[:idx], rec.previous_line + ending, *lines[idx + 1 :]]
+            said = f"{conf}: put the previous apparmor_profile line back in place of the {_APPARMOR_LINE!r} hal0 had set."
+        _atomic_write_bytes(conf, "".join(new_lines).encode("utf-8"))
+    except OSError as exc:
+        return UndoResult(
+            "write_failed",
+            f"{conf}: could not be restored ({str(exc)[:150]}); the record was kept, so a later "
+            "uninstall can try again.",
+        )
+    forget()
+    return UndoResult("restored", said)
 
 
 def _remediate_guest_unconfined_profiles(
@@ -675,6 +970,7 @@ def ensure_podman_apparmor_usable(
     conf_path: Path = CONTAINERS_CONF,
     smoke_argv: tuple[str, ...] = _SMOKE_ARGV,
     apparmor_d: Path | None = None,
+    record_path: Path | None = None,
 ) -> ApparmorPreflightResult:
     """Detect the unconfined-LXC apparmor failure and converge the fix.
 
@@ -700,6 +996,11 @@ def ensure_podman_apparmor_usable(
 
     Idempotent: a second call on a converged box re-smokes, passes, and returns
     ``ok`` without touching the config.
+
+    #4008: when step 3 writes the setting itself (and only then) it first records
+    what was there before in ``record_path`` (default :data:`APPARMOR_RECORD`, or
+    ``HAL0_APPARMOR_RECORD``; none for a conf other than the real one), so the
+    uninstaller can undo exactly that (:func:`undo_unconfined`).
     """
     try:
         first = _smoke(run, smoke_argv)
@@ -722,7 +1023,7 @@ def ensure_podman_apparmor_usable(
     already = _apparmor_already_unconfined(conf_path)
     wrote = False
     if not already:
-        _write_apparmor_unconfined(conf_path)
+        _write_apparmor_unconfined(conf_path, record_path=_record_path_for(conf_path, record_path))
         wrote = True
         log.info("containers_apparmor.wrote_unconfined", conf=str(conf_path))
 
@@ -742,18 +1043,36 @@ def ensure_podman_apparmor_usable(
 EXIT_GUEST_FIX_UNRESOLVED = 3
 
 __all__ = [
+    "APPARMOR_RECORD",
     "CONTAINERS_CONF",
     "EXIT_GUEST_FIX_UNRESOLVED",
     "GUEST_UNCONFINED_PROFILES",
     "NESTED_BOX_PROFILES",
     "ApparmorPreflightResult",
+    "UndoResult",
     "apparmor_d_root",
     "apparmor_ns_level_file",
     "disable_guest_unconfined_profiles",
     "ensure_podman_apparmor_usable",
     "guest_unconfined_profiles_present",
     "nested_disable_list",
+    "undo_unconfined",
+    "unmanaged_unconfined_note",
 ]
+
+
+def _undo_main() -> int:
+    """``--undo`` (``installer/uninstall.sh``): undo what hal0 set, say what it found.
+
+    Exit 0 unless the restore could not be written (1). Never runs the smoke
+    test or any remediation. ``HAL0_APPARMOR_CONF`` / ``HAL0_APPARMOR_RECORD``
+    override the two paths, as for the install-time run.
+    """
+    conf_path = Path(os.environ.get("HAL0_APPARMOR_CONF", str(CONTAINERS_CONF)))
+    result = undo_unconfined(conf_path)
+    if result.message:
+        print(result.message)
+    return 1 if result.outcome == "write_failed" else 0
 
 
 def _main() -> int:
@@ -764,7 +1083,8 @@ def _main() -> int:
 
     ``--nested-box`` (podman box launcher, before hal0 or podman is usable)
     instead disables :func:`nested_disable_list` and exits 0; at ``.ns_level``
-    0 it changes nothing.
+    0 it changes nothing. ``--undo`` (the uninstaller) runs
+    :func:`undo_unconfined` and nothing else.
 
     Runs the convergent preflight and prints ``<outcome> wrote=<bool>``. Exit 0
     unless the fix did not take: ``retry_failed`` -> 1, and a
@@ -787,6 +1107,8 @@ def _main() -> int:
 
     if "--nested-box" in sys.argv[1:]:
         return _nested_box_main()
+    if "--undo" in sys.argv[1:]:
+        return _undo_main()
     conf_path = Path(os.environ.get("HAL0_APPARMOR_CONF", str(CONTAINERS_CONF)))
     result = ensure_podman_apparmor_usable(conf_path=conf_path, smoke_argv=_default_smoke_argv())
     print(f"apparmor-preflight: {result.outcome} wrote={result.wrote_config}")

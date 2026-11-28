@@ -307,6 +307,28 @@ config and data directories, the `hal0` system user and group, and all
 hal0 runner and OpenWebUI podman images — it prompts for a typed `DELETE` confirmation
 unless you pass `--force` (or set `HAL0_FORCE=1`).
 
+Both forms also undo two changes the installer made outside hal0's own
+directories, and only where hal0 can show it made them:
+
+- **Avahi.** The `hal0.service` and `hal0-addon-*.service` announcements are
+  removed from `/etc/avahi/services`, and so is the `host-name=` pin in
+  `avahi-daemon.conf` when the installer's marker comment is directly above it
+  (a `host-name=` you wrote yourself stays, and a value the installer replaced
+  is not brought back). The group and mode the installer set on
+  `/etc/avahi/services` are only reported, not reset, because the installer
+  never recorded what they were; the uninstaller prints the command to restore
+  the usual `root:root`, `0755`.
+- **podman.** If the installer set `apparmor_profile = "unconfined"` in
+  `/etc/containers/containers.conf` (it does that only when podman cannot load
+  its AppArmor profile, on an unconfined LXC), the uninstaller puts the setting
+  back to what it was, from the record the installer keeps in
+  `/etc/hal0/containers-apparmor-previous`. A value you changed since is left
+  alone. On an install from before the record existed the uninstaller changes
+  nothing and tells you the setting is there, that hal0 may have set it, and
+  which line to delete.
+
+`--dev` touches neither, because a dev install never wrote them.
+
 ## Next steps
 
 - Pull a model and assign it to a slot — see
