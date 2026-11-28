@@ -884,6 +884,7 @@ def _install_on_tty(box: BoxHarness, typed: str, *args: str, **extra: str) -> tu
     import fcntl
     import pty
     import select
+    import signal
     import termios
 
     master, slave = pty.openpty()
@@ -911,7 +912,9 @@ def _install_on_tty(box: BoxHarness, typed: str, *args: str, **extra: str) -> tu
         try:
             out, _ = proc.communicate(timeout=60)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            # The child is a session leader: kill its whole group, so a
+            # descendant cannot keep the output pipe open.
+            os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
             raise
         asked = b""
@@ -922,7 +925,7 @@ def _install_on_tty(box: BoxHarness, typed: str, *args: str, **extra: str) -> tu
             asked += chunk
     finally:
         if proc is not None and proc.poll() is None:
-            proc.kill()
+            os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
         os.close(slave)
         os.close(master)
@@ -1050,6 +1053,56 @@ def test_rebuild_without_a_device_asks_or_stops_like_install(box: BoxHarness) ->
     res = box.rebuild(check=False)
     assert res.returncode != 0 and "HAL0_ALLOW_CPU_ONLY=1" in res.stdout
     assert not [a for a in box.all_calls()[n:] if a.startswith("podman build")]
+
+
+def test_refused_rebuild_leaves_the_running_box_running(box: BoxHarness) -> None:
+    box.install()
+    box.cpu_ok = False
+    n = len(box.calls())
+    res = box.rebuild(check=False)
+    assert res.returncode != 0 and "Nothing was changed" in res.stdout
+    later = box.all_calls()[n:]
+    assert not [a for a in later if "systemctl --user stop" in a], later
+    assert not [a for a in later if a.startswith(("podman build", "podman rm", "podman stop"))]
+    assert "the box is stopped" not in res.stdout
+
+
+def test_accepted_rebuild_still_stops_the_box_and_builds(box: BoxHarness) -> None:
+    box.install()
+    n = len(box.calls())
+    builds = box.podman_calls("build")
+    box.rebuild()
+    later = box.all_calls()[n:]
+    stop = next(i for i, a in enumerate(later) if "systemctl --user stop" in a)
+    build = next(i for i, a in enumerate(later) if a.startswith("podman build"))
+    assert stop < build
+    assert box.podman_calls("build") == builds + 1
+
+
+def test_cpu_only_advice_names_a_form_that_survives_sudo(box: BoxHarness) -> None:
+    box.cpu_ok = False
+    out = box.install(check=False).stdout
+    # Variables go after `sudo`: `VAR=1 sudo ...` loses VAR to the env reset.
+    assert "sudo HAL0_ALLOW_CPU_ONLY=1 bash installer/box/box.sh install" in out
+    assert "| sudo HAL0_ALLOW_CPU_ONLY=1 bash -s -- --box" in out
+    assert "HAL0_ALLOW_CPU_ONLY=1 sudo" not in out
+    assert "in the environment" not in out
+
+
+def test_no_image_advice_names_a_form_that_survives_sudo(box: BoxHarness) -> None:
+    (box.tree / "manifest.json").write_text('{"runners": {"cpu": {"tag": null}}}\n')
+    out = box.install(check=False).stdout
+    assert "sudo HAL0_RUNNER_IMAGE_CPU=<image-ref> HAL0_ALLOW_CPU_ONLY=1 bash" in out
+    assert "| sudo HAL0_RUNNER_IMAGE_CPU=<image-ref> HAL0_ALLOW_CPU_ONLY=1 bash -s -- --box" in out
+    assert "HAL0_ALLOW_CPU_ONLY=1 sudo" not in out
+
+
+def test_rebuild_advice_is_the_rebuild_command(box: BoxHarness) -> None:
+    box.install()
+    box.cpu_ok = False
+    out = box.rebuild(check=False).stdout
+    assert "sudo HAL0_ALLOW_CPU_ONLY=1 hal0 box rebuild" in out
+    assert "box.sh install" not in out and "--box" not in out
 
 
 def test_uninstall_is_idempotent(box: BoxHarness) -> None:

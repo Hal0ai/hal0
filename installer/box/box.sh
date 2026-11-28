@@ -315,16 +315,32 @@ PY
     [[ "${state}" == unpublished ]]
 }
 
-# After a passed preflight, before any build. Does nothing when a GPU or NPU
-# node was found. Logs why and returns 1 when the install must stop.
+# Prints the command that re-runs this one with variables set. The launcher
+# runs as root, and `VAR=1 sudo ...` loses VAR to sudo's environment reset, so
+# the variables go after `sudo`. $2 is the command this run is (install or
+# rebuild); an install may have been started by hand or by the one-line
+# bootstrap, which hands its environment on, so both forms are named.
+_box_rerun_hint() {
+    local vars="$1" mode="${2:-install}"
+    if [[ "${mode}" == rebuild ]]; then
+        log "      sudo ${vars} hal0 box rebuild"
+        return 0
+    fi
+    log "      sudo ${vars} bash installer/box/box.sh install ...     (a manual install)"
+    log "      curl -fsSL https://hal0.dev/install.sh | sudo ${vars} bash -s -- --box     (the one-line install)"
+}
+
+# Run after device discovery, before anything is changed or built. Does
+# nothing when a GPU or NPU node was found. Logs why and returns 1 when the run
+# must stop. $2 is "install" (default) or "rebuild".
 box_cpu_only_consent() {
-    local tree="$1" reply=""
+    local tree="$1" mode="${2:-install}" reply="" rc=0
     [[ "${#BOX_DEVICE_ARGS[@]}" -eq 0 ]] || return 0
     if _box_cpu_image_known_missing "${tree}"; then
         log "ERROR: this host has no GPU or NPU device, and this build has no CPU runner image, so a CPU-only box could not serve a model (#2126)."
         log "  HAL0_ALLOW_CPU_ONLY=1 cannot change that: it selects device=cpu, not an image. Nothing was changed."
-        log "  Forward a GPU or NPU to this host, or name your own CPU-built llama-server image and re-run:"
-        log "      HAL0_RUNNER_IMAGE_CPU=<image-ref> HAL0_ALLOW_CPU_ONLY=1 sudo bash installer/box/box.sh install ..."
+        log "  Forward a GPU or NPU to this host, or name your own CPU-built llama-server image and run it again with both variables after sudo:"
+        _box_rerun_hint "HAL0_RUNNER_IMAGE_CPU=<image-ref> HAL0_ALLOW_CPU_ONLY=1" "${mode}"
         return 1
     fi
     if [[ "${HAL0_ALLOW_CPU_ONLY:-0}" == 1 ]]; then
@@ -333,7 +349,14 @@ box_cpu_only_consent() {
     fi
     if _box_can_ask; then
         printf '%s' "No GPU or NPU device was found on this host. A CPU-only box runs models on the processor, which is slow. Continue with a CPU-only install? [y/N] " >/dev/tty
-        IFS= read -r reply </dev/tty || reply=""
+        IFS= read -r -t 300 reply </dev/tty || rc=$?
+        if [[ "${rc}" -gt 128 ]]; then
+            printf '\n' >/dev/tty
+            log "No answer came within 5 minutes; taking that as No."
+            reply=""
+        elif [[ "${rc}" -ne 0 ]]; then
+            reply=""
+        fi
         if [[ "${reply}" =~ ^[Yy]([Ee][Ss])?$ ]]; then
             export HAL0_ALLOW_CPU_ONLY=1
             log "CPU-only install confirmed at the prompt"
@@ -343,7 +366,8 @@ box_cpu_only_consent() {
         return 1
     fi
     log "ERROR: no GPU or NPU device was found on this host, and there is no terminal to ask whether a CPU-only install (models run on the processor, slowly) is acceptable. Nothing was changed."
-    log "  To continue CPU-only, re-run with HAL0_ALLOW_CPU_ONLY=1 in the environment."
+    log "  To continue CPU-only, run it again with the variable after sudo (a plain VAR=1 before sudo is dropped by sudo):"
+    _box_rerun_hint "HAL0_ALLOW_CPU_ONLY=1" "${mode}"
     return 1
 }
 
@@ -1111,12 +1135,17 @@ cmd_rebuild() {
     if [[ -f "${STATE_DIR}/install-args" ]]; then
         mapfile -d '' -t args < "${STATE_DIR}/install-args"
     fi
+    # Decide CPU-only before anything is touched: a refused rebuild must leave
+    # the running box running. Device discovery reads only host /dev nodes and
+    # groups, so it does not depend on the stop below.
+    box_discover_devices \
+        || die "the box was not touched. Fix the above and re-run: sudo hal0 box rebuild"
+    box_cpu_only_consent "${STATE_TREE}" rebuild \
+        || die "the box was not touched. Fix the above and re-run: sudo hal0 box rebuild"
     log "rebuilding the box; the state volumes are kept"
     # Stop first so the published ports are free for preflight.
     as_box systemctl --user stop "${BOX_UNIT}" >/dev/null 2>&1 || true
     box_preflight || die "preflight failed; the box is stopped. Fix the above and re-run: sudo hal0 box rebuild"
-    box_cpu_only_consent "${STATE_TREE}" \
-        || die "the box is stopped. Fix the above and re-run: sudo hal0 box rebuild"
     box_stage_tree "${STATE_TREE}" "${args[@]+"${args[@]}"}"
     BOX_BUILD_ARGS=(--no-cache)
     box_install_flow "${args[@]+"${args[@]}"}"
