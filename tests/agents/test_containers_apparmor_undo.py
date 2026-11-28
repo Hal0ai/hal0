@@ -308,6 +308,10 @@ def _valid(**changes: object) -> dict[str, object]:
             json.dumps(_valid(line='apparmor_profile = "' + "x" * 401 + '"')), id="overlong-line"
         ),
         pytest.param(json.dumps(_valid(pad="x" * 5000)), id="oversize"),
+        # json.dumps writes a lone surrogate as the escape \ud800; decoded, it cannot be
+        # encoded to UTF-8 again when the line is put back.
+        pytest.param(json.dumps(_valid(line='apparmor_profile = "a\ud800b"')), id="surrogate-low"),
+        pytest.param(json.dumps(_valid(line='apparmor_profile = "a\udfffb"')), id="surrogate-high"),
     ],
 )
 def test_a_record_that_is_not_ours_is_not_acted_on(tmp_path: Path, content: str) -> None:
@@ -432,6 +436,8 @@ def test_a_previous_line_with_a_tab_or_non_ascii_text_survives_install_then_undo
         pytest.param("\r", id="carriage-return"),
         pytest.param("\x1b", id="escape"),
         pytest.param("\x7f", id="del"),
+        pytest.param("\x0b", id="vertical-tab"),
+        pytest.param("\x0c", id="form-feed"),
     ],
 )
 def test_a_record_line_with_a_control_character_other_than_tab_is_refused(
@@ -443,6 +449,44 @@ def test_a_record_line_with_a_control_character_other_than_tab_is_refused(
     record.write_text(content)
     assert _undo(conf, record).outcome == "bad_record"
     assert conf.read_text() == _BEFORE and record.read_text() == content
+
+
+def test_a_record_line_with_next_line_is_one_in_line_character(tmp_path: Path) -> None:
+    """U+0085 is not in the refused set (the other side of the rule): restored as one character."""
+    conf, record = tmp_path / "containers.conf", tmp_path / "previous"
+    conf.write_text(_BEFORE)
+    previous = 'apparmor_profile = "a\x85b"'
+    record.write_text(json.dumps(_valid(line=previous)))
+    result = _undo(conf, record)
+    assert result.outcome == "restored"
+    assert conf.read_bytes() == f"[containers]\n{previous}\n".encode()
+    assert not record.exists()
+
+
+def test_a_record_that_is_not_valid_utf8_is_a_bad_record(tmp_path: Path) -> None:
+    conf, record = tmp_path / "containers.conf", tmp_path / "previous"
+    conf.write_text(_BEFORE)
+    content = json.dumps(_valid(line='apparmor_profile = "a@b"')).encode().replace(b"@", b"\xff")
+    record.write_bytes(content)
+    assert _undo(conf, record).outcome == "bad_record"
+    assert conf.read_text() == _BEFORE and record.read_bytes() == content
+
+
+def test_the_longest_accepted_previous_line_of_four_byte_characters_survives(
+    tmp_path: Path,
+) -> None:
+    """400 characters of 4 bytes each, written as UTF-8, fit the record cap and come back."""
+    tail = "\U0001f600" * 400
+    previous = f"apparmor_profile ={tail}"
+    original = f"[containers]\n{previous}\n"
+    conf, record = tmp_path / "containers.conf", tmp_path / "previous"
+    _install(conf, record, original)
+    assert record.exists()
+    assert record.stat().st_size <= ca._RECORD_MAX_BYTES
+    result = _undo(conf, record)
+    assert result.outcome == "restored"
+    assert conf.read_bytes() == original.encode("utf-8")
+    assert not record.exists()
 
 
 def test_a_hard_linked_record_is_not_acted_on(tmp_path: Path) -> None:
@@ -498,7 +542,9 @@ def test_the_restored_message_says_what_podman_does_now_and_the_line_to_put_back
     message = _undo(conf, record).message
     assert "podman now uses that earlier value" in message
     assert "could not start" in message
-    assert f"put {_LINE} back under [containers]" in message
+    # The restored line is still in the file: the person must replace it, not add a second key.
+    assert f"replace the restored line with {_LINE}" in message
+    assert "back under [containers]" not in message
     assert "default AppArmor profile" not in message  # that is the removal wording
 
 
@@ -600,6 +646,36 @@ def test_cli_undo_restores_and_prints_one_line(tmp_path: Path) -> None:
     assert "apparmor_profile" in proc.stdout
     again = _cli(tmp_path, "--undo", conf=conf, record=record)
     assert again.returncode == 0 and again.stdout == "" and again.stderr == ""
+
+
+def test_cli_undo_on_an_ascii_only_stdout_still_exits_zero(tmp_path: Path) -> None:
+    """The message may carry non-ASCII; a failing print must not turn a done undo into exit 1."""
+    original = '[containers]\napparmor_profile = "containers-default" # café — note\n'
+    conf, record = tmp_path / "containers.conf", tmp_path / "previous"
+    _install(conf, record, original)
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "HAL0_APPARMOR_CONF": str(conf),
+        "HAL0_APPARMOR_RECORD": str(record),
+        "PYTHONIOENCODING": "ascii",  # ignored under -I, so run the script by path from -c
+    }
+    code = (
+        "import runpy, sys; sys.argv = [sys.argv[1], '--undo']; "
+        "runpy.run_path(sys.argv[0], run_name='__main__')"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code, ca.__file__],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        check=False,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert conf.read_bytes() == original.encode("utf-8")
+    assert not record.exists()
+    assert b"apparmor_profile" in proc.stdout
 
 
 def test_cli_undo_without_a_record_prints_the_sentence_and_changes_nothing(tmp_path: Path) -> None:

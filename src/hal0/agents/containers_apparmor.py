@@ -72,6 +72,7 @@ import os
 import re
 import stat
 import subprocess  # nosec B404 — smoke-tests the local podman
+import sys
 import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -677,14 +678,22 @@ def _record_path_for(conf_path: Path, explicit: Path | None) -> Path | None:
 
 
 _RECORD_VERSION = 1
+#: The record is written as UTF-8 (``ensure_ascii=False``), so the worst accepted
+#: previous line costs 4 bytes per character: 400 characters * 4 bytes = 1600
+#: bytes, plus the key and ``=`` (about 20) and the other fields and braces
+#: (about 130), about 1750 bytes. 4096 leaves more than twice that, so an honest
+#: record is never refused by the size check in :func:`_read_record`.
 _RECORD_MAX_BYTES = 4096
 #: The only shape a recorded previous line may have: one ``apparmor_profile``
 #: assignment (blanks and tabs only around the key and the ``=``) with no
-#: control character except tab: no line break, no NUL, no escape, no DEL. Tabs
-#: and non-ASCII text (a comment) are what an operator's earlier line may hold,
-#: and the owner check in :func:`_read_record` is the trust boundary, so they are
-#: allowed. Anything else is not a record this module wrote.
-_PREVIOUS_LINE_RE = re.compile(r"[ \t]*apparmor_profile[ \t]*=[^\x00-\x08\x0a-\x1f\x7f]{0,400}")
+#: control character except tab: no line break, no NUL, no escape, no DEL, and
+#: no lone surrogate (it cannot be encoded to UTF-8 when the line is put back).
+#: Tabs and non-ASCII text (a comment) are what an operator's earlier line may
+#: hold, and the owner check in :func:`_read_record` is the trust boundary, so
+#: they are allowed. Anything else is not a record this module wrote.
+_PREVIOUS_LINE_RE = re.compile(
+    r"[ \t]*apparmor_profile[ \t]*=[^\x00-\x08\x0a-\x1f\x7f\ud800-\udfff]{0,400}"
+)
 
 
 def _trusted_record_owners() -> frozenset[int]:
@@ -714,7 +723,8 @@ def _write_record(path: Path, prior: _PriorState) -> None:
     try:
         try:
             os.fchmod(fd, 0o644)
-            os.write(fd, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
+            line = json.dumps(payload, sort_keys=True, ensure_ascii=False) + "\n"
+            os.write(fd, line.encode("utf-8"))
         finally:
             os.close(fd)
         os.replace(tmp, path)
@@ -862,8 +872,9 @@ def _restored_value_note() -> str:
     return (
         "podman now uses that earlier value on this host. hal0 had set "
         f"{_APPARMOR_LINE} because containers could not start here without it, so if you "
-        "still use podman on this host and it fails to start containers, put "
-        f"{_APPARMOR_LINE} back under [containers] in that file."
+        "still use podman on this host and it fails to start containers, replace the "
+        f"restored line with {_APPARMOR_LINE} (do not add a second apparmor_profile key: "
+        "TOML rejects a repeated key)."
     )
 
 
@@ -1149,7 +1160,14 @@ def _undo_main() -> int:
     conf_path = Path(os.environ.get("HAL0_APPARMOR_CONF", str(CONTAINERS_CONF)))
     result = undo_unconfined(conf_path)
     if result.message:
-        print(result.message)
+        # The message may quote a non-ASCII line; on a stream that cannot encode it, print
+        # a replacement rather than raise after the conf was already restored.
+        reconfigure = getattr(sys.stdout, "reconfigure", None)
+        if reconfigure is not None:
+            with contextlib.suppress(OSError, ValueError):
+                reconfigure(errors="replace")
+        with contextlib.suppress(UnicodeError, OSError):
+            print(result.message)
     return 1 if result.outcome == "write_failed" else 0
 
 
@@ -1181,8 +1199,6 @@ def _main() -> int:
     the probe image, so an air-gapped/mirrored-registry install probes with
     an image it can actually reach instead of a hardcoded quay.io one.
     """
-    import sys
-
     if "--nested-box" in sys.argv[1:]:
         return _nested_box_main()
     if "--undo" in sys.argv[1:]:
@@ -1218,6 +1234,4 @@ def _main() -> int:
 
 
 if __name__ == "__main__":
-    import sys
-
     sys.exit(_main())
