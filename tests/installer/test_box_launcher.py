@@ -1083,7 +1083,11 @@ def test_cpu_only_advice_names_a_form_that_survives_sudo(box: BoxHarness) -> Non
     box.cpu_ok = False
     out = box.install(check=False).stdout
     # Variables go after `sudo`: `VAR=1 sudo ...` loses VAR to the env reset.
-    assert "sudo HAL0_ALLOW_CPU_ONLY=1 bash installer/box/box.sh install" in out
+    tree = str(box.tree)
+    assert (
+        f"sudo HAL0_ALLOW_CPU_ONLY=1 bash {tree}/installer/box/box.sh install {tree}"
+        "     (a manual install from an unpacked release)"
+    ) in out
     assert "| sudo HAL0_ALLOW_CPU_ONLY=1 bash -s -- --box" in out
     assert "HAL0_ALLOW_CPU_ONLY=1 sudo" not in out
     assert "in the environment" not in out
@@ -1092,7 +1096,12 @@ def test_cpu_only_advice_names_a_form_that_survives_sudo(box: BoxHarness) -> Non
 def test_no_image_advice_names_a_form_that_survives_sudo(box: BoxHarness) -> None:
     (box.tree / "manifest.json").write_text('{"runners": {"cpu": {"tag": null}}}\n')
     out = box.install(check=False).stdout
-    assert "sudo HAL0_RUNNER_IMAGE_CPU=<image-ref> HAL0_ALLOW_CPU_ONLY=1 bash" in out
+    tree = str(box.tree)
+    assert (
+        "sudo HAL0_RUNNER_IMAGE_CPU=<image-ref> HAL0_ALLOW_CPU_ONLY=1 "
+        f"bash {tree}/installer/box/box.sh install {tree}"
+        "     (a manual install from an unpacked release)"
+    ) in out
     assert "| sudo HAL0_RUNNER_IMAGE_CPU=<image-ref> HAL0_ALLOW_CPU_ONLY=1 bash -s -- --box" in out
     assert "HAL0_ALLOW_CPU_ONLY=1 sudo" not in out
 

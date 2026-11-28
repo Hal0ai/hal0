@@ -321,12 +321,15 @@ PY
 # rebuild); an install may have been started by hand or by the one-line
 # bootstrap, which hands its environment on, so both forms are named.
 _box_rerun_hint() {
-    local vars="$1" mode="${2:-install}"
+    local vars="$1" mode="${2:-install}" tree="${3:-}" q
     if [[ "${mode}" == rebuild ]]; then
         log "      sudo ${vars} hal0 box rebuild"
         return 0
     fi
-    log "      sudo ${vars} bash installer/box/box.sh install ...     (a manual install)"
+    # cmd_install needs the unpacked release tree as its argument, and the
+    # tree is always set on the install path, so print the real one.
+    if [[ -n "${tree}" ]]; then printf -v q '%q' "${tree}"; else q="<unpacked-tree>"; fi
+    log "      sudo ${vars} bash ${q}/installer/box/box.sh install ${q}     (a manual install from an unpacked release)"
     log "      curl -fsSL https://hal0.dev/install.sh | sudo ${vars} bash -s -- --box     (the one-line install)"
 }
 
@@ -340,7 +343,7 @@ box_cpu_only_consent() {
         log "ERROR: this host has no GPU or NPU device, and this build has no CPU runner image, so a CPU-only box could not serve a model (#2126)."
         log "  HAL0_ALLOW_CPU_ONLY=1 cannot change that: it selects device=cpu, not an image. Nothing was changed."
         log "  Forward a GPU or NPU to this host, or name your own CPU-built llama-server image and run it again with both variables after sudo:"
-        _box_rerun_hint "HAL0_RUNNER_IMAGE_CPU=<image-ref> HAL0_ALLOW_CPU_ONLY=1" "${mode}"
+        _box_rerun_hint "HAL0_RUNNER_IMAGE_CPU=<image-ref> HAL0_ALLOW_CPU_ONLY=1" "${mode}" "${tree}"
         return 1
     fi
     if [[ "${HAL0_ALLOW_CPU_ONLY:-0}" == 1 ]]; then
@@ -367,7 +370,7 @@ box_cpu_only_consent() {
     fi
     log "ERROR: no GPU or NPU device was found on this host, and there is no terminal to ask whether a CPU-only install (models run on the processor, slowly) is acceptable. Nothing was changed."
     log "  To continue CPU-only, run it again with the variable after sudo (a plain VAR=1 before sudo is dropped by sudo):"
-    _box_rerun_hint "HAL0_ALLOW_CPU_ONLY=1" "${mode}"
+    _box_rerun_hint "HAL0_ALLOW_CPU_ONLY=1" "${mode}" "${tree}"
     return 1
 }
 
