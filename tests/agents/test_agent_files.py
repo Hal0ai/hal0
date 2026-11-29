@@ -203,3 +203,9 @@ def test_dump_yaml_writes_no_aliases_and_reads_back():
     assert "&" not in text and "*" not in text
     assert list(af.load_yaml(text)) == ["a", "b", "z", "c"]
     assert af.load_yaml(text) == data
+
+
+def test_dotenv_refuses_a_value_with_a_control_character_but_allows_tab():
+    env = af.parse_dotenv("A=ok\nA=bad\x00x\nB=tab\tok\nC=esc\x1b\nD=del\x7f\nE=fine\n")
+    assert env == {"B": "tab\tok", "E": "fine"}
+    assert af.has_control_char("x\x00") and not af.has_control_char("a\tb")

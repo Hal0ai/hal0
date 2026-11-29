@@ -55,6 +55,7 @@ __all__ = [
     "dotenv_get",
     "dotenv_refusal",
     "dump_yaml",
+    "has_control_char",
     "load_yaml",
     "parse_dotenv",
     "read_untrusted",
@@ -348,7 +349,9 @@ def parse_dotenv(text: str) -> dict[str, str]:
 
     An ``export`` prefix is accepted, comments and blank lines skipped, and a
     line whose key is not a shell identifier ignored. Values are literal text:
-    no expansion and no command substitution."""
+    no expansion and no command substitution. A value holding NUL or another
+    control character (tab allowed) is refused: the key is dropped, an earlier
+    assignment of it included, and the refusal is logged once."""
     out: dict[str, str] = {}
     for line in text.splitlines():
         s = line.strip()
@@ -360,8 +363,22 @@ def parse_dotenv(text: str) -> dict[str, str]:
         key = key.strip()
         if not _ENV_KEY_RE.fullmatch(key):
             continue
-        out[key] = parse_env_value(strip_inline_comment(value))
+        parsed = parse_env_value(strip_inline_comment(value))
+        if has_control_char(parsed):
+            out.pop(key, None)
+            _log_once(Path(".env"), f"{key}: a control character in the value")
+            continue
+        out[key] = parsed
     return out
+
+
+_CONTROL_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
+
+
+def has_control_char(value: str) -> bool:
+    """True when ``value`` holds NUL or another C0 control character or DEL;
+    tab is allowed."""
+    return _CONTROL_RE.search(value) is not None
 
 
 def dotenv_get(path: Path | str, name: str) -> str | None:

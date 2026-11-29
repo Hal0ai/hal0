@@ -208,7 +208,8 @@ def env_key_name(profile: str) -> str:
 
 
 def _usable(value: str | None) -> bool:
-    if value is None:
+    if value is None or agent_files.has_control_char(value.strip()):
+        # A control character can never go into the process environment.
         return False
     v = value.strip()
     return len(v) >= _MIN_KEY_LENGTH and v.lower() not in _UNUSABLE_KEYS
