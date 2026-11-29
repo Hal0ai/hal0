@@ -42,8 +42,10 @@ ADMIN-classified request is treated exactly as if enforcement were on
 
 A loopback-bound box, or a loopback-originating request against a
 LAN-bound box (the operator at the console), stays fully frictionless —
-"auth off" still means "open on loopback". ``OPEN``/``CLIENT`` routes
-are unaffected either way -- but note the gate is per *class*, not per
+"auth off" still means "open on loopback". ``BOOTSTRAP`` routes (the
+installer) are gated the same way: condition 1 already keeps them open
+until a key exists, and after that they are ADMIN routes. ``OPEN``/``CLIENT``
+routes are unaffected either way -- but note the gate is per *class*, not per
 method: an ADMIN-classified ``GET`` (settings, memory, approvals, the
 activity/log streams) is refused exactly like an ADMIN mutation.
 :func:`admin_gated` and :func:`admin_sign_in_required` report the
@@ -703,10 +705,12 @@ def _is_loopback_peer(scope: Mapping[str, Any]) -> bool:
 def _lan_admin_gate(auth_class: AuthClass, scope: dict[str, Any]) -> bool:
     """True iff this request must be treated as if enforcement were ON.
 
-    Only ever true for :data:`AuthClass.ADMIN`. See the module docstring
-    ("Posture-coupled ADMIN gate") for the full three-condition rule.
+    Only ever true for :data:`AuthClass.ADMIN` and :data:`AuthClass.BOOTSTRAP`
+    (which :func:`_decide` holds to the ADMIN rule once an admin key exists).
+    See the module docstring ("Posture-coupled ADMIN gate") for the full
+    three-condition rule.
     """
-    if auth_class is not AuthClass.ADMIN:
+    if auth_class not in (AuthClass.ADMIN, AuthClass.BOOTSTRAP):
         return False
     if not has_admin_key():
         return False
@@ -1074,7 +1078,7 @@ class AuthEnforcementMiddleware:
     is not a credential check, and it runs before the bypass. The one
     tier-auth exception is the
     posture-coupled ADMIN gate (:func:`_lan_admin_gate`, #1822): an
-    ADMIN-classified request from a non-loopback peer against a
+    ADMIN- or BOOTSTRAP-classified request from a non-loopback peer against a
     non-loopback bind with an admin key already configured is enforced
     even while the dev-open bypass is otherwise in effect. The bridge
     credential (ADR-0043) is the other: a BRIDGE-class request, and any
