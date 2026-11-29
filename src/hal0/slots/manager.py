@@ -131,6 +131,7 @@ from hal0.slots.state import (
     write_state_atomic,
 )
 from hal0.slots.watchdog import (
+    _ADOPTED_WARMING_KEY,
     _FAIL_WATCH_INTERVAL_S,
     _FAIL_WATCH_LIVE_STATES,
     _HEALTH_FAIL_STRIKES,
@@ -286,7 +287,7 @@ _ADOPTED_WARMING_POLL_MAX_S: float = _WARMING_STALE_AFTER_S
 # #4082: stamped on the record of a slot adoption put into WARMING, and on no
 # other: its unit is running and only /health has not answered yet. ``load()``
 # reads it to tell that slot from the residue of a load that never converged.
-_ADOPTED_WARMING_KEY = "adopted_warming"
+# The value lives in the watchdog, which stamps it too (#4104).
 # What a caller is told to wait before retrying a load refused for such a slot:
 # one beat of the promotion poll.
 _ADOPTED_WARMING_RETRY_AFTER_S: int = int(_ADOPTED_WARMING_POLL_INTERVAL_S)
