@@ -1845,3 +1845,32 @@ class TestHarvestOfALongBareValueIsLinear:
         )
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.splitlines() == harvested
+
+
+# ── hal0's own dotted keys: the shell pass masks them as the Python rule does ──
+
+
+def _dotted_key_fixture_lines() -> tuple[list[tuple[str, str]], list[str]]:
+    import json
+
+    shapes = json.loads((REPO / "tests" / "fixtures" / "redaction_shapes.json").read_text())
+    prefixes = ("hal0bk_", "hal0ag_")
+    masked = [(line, secret) for line, secret in shapes["mask"] if any(p in line for p in prefixes)]
+    keep = [line for line in shapes["keep"] if any(p in line for p in prefixes)]
+    assert {p for p in prefixes if any(p in line for line, _ in masked)} == set(prefixes)
+    return masked, keep
+
+
+@pytest.mark.parametrize("case", _dotted_key_fixture_lines()[0])
+def test_the_shell_pass_masks_a_dotted_key_as_python_does(case: tuple[str, str]) -> None:
+    from hal0.redaction import redact_log_line
+
+    line, secret = case
+    shell = _mask_patterns(line).strip()
+    assert secret not in shell, shell
+    assert shell == redact_log_line(line), (shell, redact_log_line(line))
+
+
+@pytest.mark.parametrize("line", _dotted_key_fixture_lines()[1])
+def test_the_shell_pass_keeps_a_bare_dotted_key_prefix(line: str) -> None:
+    assert _mask_patterns(line).strip() == line

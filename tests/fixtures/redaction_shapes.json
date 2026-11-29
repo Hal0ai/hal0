@@ -556,6 +556,14 @@
       "Wq9"
     ],
     [
+      "agent hal0ag_hermes.Pq7_Lm2-Xc5Vb8Nm1Kj4Hg6Fd9Sa3Qw0Er2Ty5 from ci",
+      "Pq7_Lm2-Xc5Vb8Nm1Kj4Hg6Fd9Sa3Qw0Er2Ty5"
+    ],
+    [
+      "see hal0ag_pi.Zt4sk-zzzzzzzzzzzzzzzzzzzzzzzz in the log",
+      "Zt4"
+    ],
+    [
       "sent hal0ak_Q2v9Xk-Lm3Np8Rt5Yw1Za6Bc4De7Fg0Hj2Kl9Mn5Pq8Rs3 to hal0",
       "Q2v9Xk-Lm3Np8Rt5Yw1Za6Bc4De7Fg0Hj2Kl9Mn5Pq8Rs3"
     ]
@@ -586,6 +594,7 @@
     "max_tokens=\"5\"",
     "tokenizer='Qwen/Qwen3-8B'",
     "the hal0bk_ prefix names a bridge key",
+    "the hal0ag_ prefix names an agent key",
     "the hal0ak_ prefix names an agent identity key"
   ],
   "exact": [

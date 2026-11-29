@@ -1776,3 +1776,65 @@ def test_secret_spans_stay_inside_the_text(text: str, covered: list[str]) -> Non
     spans = secret_spans(text)
     assert all(0 <= start < end <= len(text) for start, end in spans)
     assert [text[s:e] for s, e in spans] == covered
+
+
+# -- hal0's own dotted keys: every prefix in hal0.bridge.keys is redacted -----------------
+
+
+def _dotted_key_prefixes() -> list[str]:
+    """Every key prefix :mod:`hal0.bridge.keys` defines, read off the module itself.
+
+    A module-level ``*_PREFIX`` string constant of the shape ``hal0xx_``. A new
+    credential added there joins every test below without an edit here.
+    """
+    import re
+
+    from hal0.bridge import keys
+
+    found = [
+        value
+        for name, value in vars(keys).items()
+        if name.endswith("PREFIX")
+        and isinstance(value, str)
+        and re.fullmatch(r"hal0[a-z]{2}_", value)
+    ]
+    assert found, "hal0.bridge.keys defines no key prefix: the discovery rule is stale"
+    return sorted(found)
+
+
+_DOTTED_TOKEN = "Kd8_Qw3-Er5Ty7Ui9Op1As2Df4Gh6Jk8Lz0Xc2Vb4"
+
+
+def test_every_key_prefix_in_bridge_keys_has_a_redaction_rule() -> None:
+    from hal0 import redaction
+
+    assert set(_dotted_key_prefixes()) <= set(redaction._DOTTED_KEY_PREFIXES)
+
+
+@pytest.mark.parametrize("prefix", _dotted_key_prefixes())
+@pytest.mark.parametrize("name", ["hermes", "pi", "ci-runner", "a_b"])
+def test_a_whole_dotted_key_is_masked_from_its_prefix(prefix: str, name: str) -> None:
+    key = f"{prefix}{name}.{_DOTTED_TOKEN}"
+    for line in (f"key {key} here", f'{{"token": "{key}"}}', f"Bearer {key}"):
+        out = redact_log_line(line)
+        assert _DOTTED_TOKEN not in out, (line, out)
+        assert f"{prefix}{name}." not in out, (line, out)
+        assert MASK in out
+
+
+@pytest.mark.parametrize("prefix", _dotted_key_prefixes())
+def test_a_dotted_key_cut_anywhere_at_the_live_edge_is_held_back(prefix: str) -> None:
+    from hal0.redaction import token_head_at_end
+
+    lead = "output: "
+    key = f"{prefix}hermes.{_DOTTED_TOKEN}"
+    # Every cut from the prefix's last character on: inside the name, right
+    # after the dot, inside the token, and the whole key.
+    for cut in range(len(prefix), len(key) + 1):
+        text = lead + key[:cut]
+        assert token_head_at_end(text) == len(lead), (cut, key[:cut])
+
+
+def test_the_agent_key_prefix_alone_is_not_a_secret() -> None:
+    line = "the hal0ag_ prefix names an agent key"
+    assert redact_log_line(line) == line
