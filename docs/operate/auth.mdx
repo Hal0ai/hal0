@@ -37,8 +37,10 @@ below (OpenWebUI on `:3001`).
 
 Three tiers, in ascending privilege: `anon` → `client` → `admin`, plus
 `bridge`, a remote coding agent's own key
-([ADR-0043](/docs/adr/0043-agent-bridge-and-bridge-keys)). On every request,
-hal0 resolves the caller's tier in this order:
+([ADR-0043](/docs/adr/0043-agent-bridge-and-bridge-keys)), and `agent`, the
+key of one of the box's own agents
+([ADR-0065](/docs/adr/0065-the-bundled-agent-runs-as-its-own-account)). On
+every request, hal0 resolves the caller's tier in this order:
 
 <Steps>
 
@@ -46,10 +48,12 @@ hal0 resolves the caller's tier in this order:
    **admin**. A session always means "an operator's own browser," never
    `client`.
 2. **`Authorization: Bearer <key>`** — a `hal0bk_` key of a live bridge
-   client is **bridge**; any other key is checked against the configured
-   admin key first, then the client key.
+   client is **bridge**; a `hal0ag_` key of a live agent is **agent**; any
+   other key is checked against the configured admin key first, then the
+   client key.
 3. **`?api_key=<key>` query param** — same admin-then-client check, as a
-   fallback for WebSocket upgrades, which can't set headers. Never a bridge key.
+   fallback for WebSocket upgrades, which can't set headers. Never a bridge or
+   agent key.
 
 </Steps>
 
@@ -58,6 +62,42 @@ A `bridge` caller reaches `/mcp/agents`, `GET /api/bridge/me`,
 mounts its scopes name, and gets 403 on every other non-OPEN route, with
 enforcement on or off; see
 [Connect an external MCP client](/docs/guides/connect-mcp#connect-an-external-mcp-client).
+
+An `agent` caller reaches the `/mcp/admin` and `/mcp/memory` mounts, every
+client-tier route (`/v1/*` included), and the six memory routes the bundled
+Hermes memory plugin calls: `POST /api/memory/add`, `/search`, `/recall`,
+`/reflect` and `/delete`, and `GET /api/memory/list`. Every other route
+answers 403, with enforcement on or off: the other admin routes, the bridge
+routes, the bootstrap (installer) routes and the approval routes. On
+`/mcp/admin` its calls reach the REST API as hal0's own service identity,
+recorded as `agent:<name>`. On both mounts, read tools run, except that a
+model read given a file path waits for approval: `model_scan_preview` with `paths`,
+`model_validate` with `path`, `mmproj` or `draft`, and `model_store_probe`
+with `path`. Of the write tools, only a short
+list runs without approval: `slot_load` without a model, `slot_unload` (any
+unpinned slot), `model_swap` to the slot's configured model,
+`settings_reload`, `hardware_reprobe`, `model_scan` without `prune` or `rows`,
+`memory_add`, `memory_delete` of one id, `memory_curate`, creating, updating
+and refreshing a mental model, `memory_operation_cancel`,
+`memory_operation_retry` and `memory_bank_consolidate`. Every other write tool,
+including one added later, waits in the approval inbox, and no persona setting
+lets it run without approval. `approval_list` shows this tier only the pending
+calls it queued itself, matched on the `agent:<name>` the key resolves to, never
+on a name the caller sends. A call on either mount whose caller tier cannot be
+judged is refused with `mcp.caller_tier_unknown`, and nothing runs. Over REST, `POST /api/memory/delete` takes one
+id per call from this tier and answers 403 `memory.delete.agent_single_id`
+otherwise, and 403 `memory.delete.agent_dataset` to a `dataset` list or a
+namespace other than `shared` or the caller's own. The caller's own namespace is
+judged the same way on `/mcp/admin`, `/mcp/memory` and REST: it is
+`private:<id>` for the caller's verified `X-hal0-Agent` identity (the header
+with its `X-hal0-Agent-Key`), never the `agent:<name>` label the key is
+recorded under. A caller with no verified identity has only `shared`. A revoked
+agent key counts as no key.
+
+The tier limits what an agent key opens. It is not containment until
+[ADR-0065](/docs/adr/0065-the-bundled-agent-runs-as-its-own-account) section 5
+ships: until then a caller on the box that sends no key is judged as before.
+Nothing mints an agent key yet, so no caller holds this tier today.
 
 There is no client-side login flow — the client tier is Bearer/`api_key`-only,
 meant for programmatic or embedded callers. Only an admin key or an
@@ -441,7 +481,9 @@ Every route falls into one of five classes — **open** (no auth), **bootstrap**
 (open until an admin key exists, then treated as admin, including the LAN-bound
 rule above), **client**,
 **bridge** (`/mcp/agents`, `GET /api/bridge/me` and `/api/memory/compat`,
-enforced even with auth off), or **admin**. An unclassified path defaults to **admin** —
+enforced even with auth off), or **admin**. The `agent` tier is not a class:
+it opens the client class, two MCP mounts and six named memory routes, as
+listed above. An unclassified path defaults to **admin** —
 deny-by-default, not allow-by-default. The full live table is served at `GET /api/auth/exposure`
 (admin-gated) and backs the dashboard's Settings → Security page.
 

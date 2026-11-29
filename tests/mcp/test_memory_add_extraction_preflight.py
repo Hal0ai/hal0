@@ -36,6 +36,17 @@ from tests.api.test_memory_extraction_ctx_preflight import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _admin_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stand in for an admin request's judged tier.
+
+    The mounted-server test calls the server directly, with no MCP request in
+    context, so the mount's tier hook could not tell the tier and the call
+    would be refused (``mcp.caller_tier_unknown``, #4178).
+    """
+    monkeypatch.setattr(mcp_mount, "caller_tier_resolver", lambda: "admin")
+
+
 def _below_floor() -> MemoryExtractionCtxTooSmall:
     return MemoryExtractionCtxTooSmall(
         "memory extraction slot 'utility' is below the floor",

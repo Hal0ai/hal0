@@ -39,6 +39,12 @@ Design (full rationale: ``hal0-specs/spec-kb1-auth.md``):
   ``memory`` scope themselves. A bridge key is held to its scopes everywhere
   else (:func:`hal0.api.auth.bridge_scope_admits`).
 
+The ``agent`` tier (ADR-0065) is not a class. The key of one of the box's own
+agents opens every CLIENT route, the ``/mcp/admin`` and ``/mcp/memory`` mounts,
+and the requests the bundled memory plugin makes, which are listed in
+:data:`AGENT_MEMORY_ROUTES` and keep their ADMIN class for every other caller
+(:func:`hal0.api.auth.agent_admits`). It opens nothing else.
+
 Ordering matters: rules are evaluated first-match-wins, so more specific
 rules (exact paths, narrow method sets) must precede the broader prefix
 rules that share their namespace (e.g. the ``/api/config/urls`` OPEN
@@ -598,13 +604,46 @@ CONFIRM_GUARDED_MEMORY_ROUTES: frozenset[tuple[str, str]] = frozenset(
 )
 
 
+#: The ADMIN-class memory routes an ``agent`` principal is admitted on
+#: (ADR-0065 section 4), as exact ``(method, path)`` pairs: the six requests
+#: the bundled Hermes memory plugin makes
+#: (``hal0.agents.hermes.plugins.memory_hindsight._client``). Each keeps its
+#: ADMIN class, so every other caller is judged as before, and
+#: ``POST /api/memory/delete`` stays in :data:`DESTRUCTIVE_MEMORY_ROUTES`. The
+#: agent tier opens no other ``/api/memory`` route.
+#: ``tests/api/test_auth_agent_tier.py`` holds this set to the plugin's calls
+#: and to the live route table.
+AGENT_MEMORY_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/memory/add"),
+        ("POST", "/api/memory/search"),
+        ("POST", "/api/memory/recall"),
+        ("POST", "/api/memory/reflect"),
+        ("GET", "/api/memory/list"),
+        ("POST", "/api/memory/delete"),
+    }
+)
+
+
+def agent_memory_route(method: str, path: str) -> bool:
+    """True iff ``(method, path)`` is one of :data:`AGENT_MEMORY_ROUTES`.
+
+    The path is compared exactly, after the same trailing-slash normalization
+    :func:`match_rule` applies; the method is compared upper-cased.
+    """
+    normalized = path if path == "/" else path.rstrip("/") or "/"
+    return (method.upper(), normalized) in AGENT_MEMORY_ROUTES
+
+
 __all__ = [
+    "AGENT_MEMORY_ROUTES",
     "COMPAT_MEMORY_PREFIX",
     "CONFIRM_GUARDED_MEMORY_ROUTES",
     "DESTRUCTIVE_MEMORY_ROUTES",
     "OPEN_ALLOWLIST",
     "RULES",
     "AuthClass",
+    "agent_memory_route",
     "classify",
     "match_rule",
 ]

@@ -45,6 +45,23 @@ from mcp.server.fastmcp.tools import Tool
 # instantiation, so clearing it here covers every FastMCP hal0 builds.
 _FastMCPSettings.model_config["env_file"] = None
 
+#: The error code a server answers with when it holds a caller-tier hook and the
+#: hook cannot tell the tier (no request in context): the call is refused rather
+#: than judged with no tier (ADR-0065 section 4, #4178).
+CALLER_TIER_UNKNOWN_CODE: Final[str] = "mcp.caller_tier_unknown"
+
+
+def caller_tier_unknown() -> dict[str, Any]:
+    """The error envelope for :data:`CALLER_TIER_UNKNOWN_CODE`."""
+    return {
+        "status": "error",
+        "error": {
+            "code": CALLER_TIER_UNKNOWN_CODE,
+            "detail": "the caller's tier could not be judged for this call; nothing ran",
+        },
+    }
+
+
 #: The logger name the MCP streamable-HTTP transport uses for standalone SSE streaming.
 STREAMABLE_HTTP_LOGGER_NAME: Final[str] = "mcp.server.streamable_http"
 
@@ -186,10 +203,12 @@ def bound_server(ctx: ToolContext | None) -> BoundFastMCP:
 
 
 __all__ = [
+    "CALLER_TIER_UNKNOWN_CODE",
     "STREAMABLE_HTTP_LOGGER_NAME",
     "BoundFastMCP",
     "ClosedStreamFilter",
     "ToolContext",
     "bound_server",
+    "caller_tier_unknown",
     "install_closed_stream_filter",
 ]

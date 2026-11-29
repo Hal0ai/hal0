@@ -873,7 +873,14 @@ def _mask_quoted_values(pattern: re.Pattern[str], line: str, log: bool) -> str:
 # the shape rules below and :func:`token_head_at_end` (the agent bridge's live edge)
 # both read. installer/lib/failure-report.sh mirrors the generic prefixes as one
 # literal pattern.
-_BRIDGE_KEY_PREFIX: Final[str] = "hal0bk_"
+#: The prefixes of hal0's own dotted keys, ``<prefix><name>.<token>``
+#: (:mod:`hal0.bridge.keys`): a bridge key (ADR-0043) and an agent key
+#: (ADR-0065). ``tests/api/test_redact.py`` fails when that module defines a
+#: key prefix this tuple does not list.
+_DOTTED_KEY_PREFIXES: Final[tuple[str, ...]] = ("hal0bk_", "hal0ag_")
+_DOTTED_KEY_PREFIX: Final[str] = "(?:" + "|".join(_DOTTED_KEY_PREFIXES) + ")"
+#: The name part of a dotted key (``keys.NAME_RE``'s alphabet: never a ``.``).
+_DOTTED_KEY_NAME: Final[str] = r"[a-z0-9_-]+"
 _TOKEN_PREFIX: Final[str] = r"(?:hf_|sk-|gh[pousr]_|github_pat_|xox[baprs]-|hal0ak_)"
 _TOKEN_BODY: Final[str] = r"[A-Za-z0-9_-]"
 _AWS_KEY_PREFIX: Final[str] = "AKIA"
@@ -956,10 +963,13 @@ _SHAPE_RULES_AFTER: Final[tuple[_Rule, ...]] = (
         ),
         rf"\g<1>{MASK}",
     ),
-    # A minted agent-bridge key, ``hal0bk_<client>.<token>`` (ADR-0043), bare
-    # or quoted; before the generic prefixes, so a ``sk-`` inside the token
+    # A minted dotted key, ``hal0bk_<client>.<token>`` (ADR-0043) or
+    # ``hal0ag_<agent>.<token>`` (ADR-0065), bare or quoted, masked whole from
+    # its prefix; before the generic prefixes, so a ``sk-`` inside the token
     # cannot leave its head unmasked.
-    _sub_rule(re.compile(_BRIDGE_KEY_PREFIX + r"[a-z0-9_-]+\." + _TOKEN_BODY + "{20,}"), MASK),
+    _sub_rule(
+        re.compile(_DOTTED_KEY_PREFIX + _DOTTED_KEY_NAME + r"\." + _TOKEN_BODY + "{20,}"), MASK
+    ),
     _sub_rule(re.compile(_TOKEN_PREFIX + _TOKEN_BODY + "{20,}"), MASK),
     _sub_rule(re.compile(_AWS_KEY_PREFIX + _AWS_KEY_BODY + "{16}"), MASK),
 )
@@ -971,7 +981,7 @@ _SHAPE_RULES_AFTER: Final[tuple[_Rule, ...]] = (
 _TOKEN_HEADS: Final[tuple[tuple[re.Pattern[str], re.Pattern[str]], ...]] = tuple(
     (re.compile(r"(?<![A-Za-z0-9])" + prefix), re.compile(body + "*"))
     for prefix, body in (
-        (_BRIDGE_KEY_PREFIX, r"[A-Za-z0-9_.-]"),
+        (_DOTTED_KEY_PREFIX, r"[A-Za-z0-9_.-]"),
         (_TOKEN_PREFIX, _TOKEN_BODY),
         (_AWS_KEY_PREFIX, _AWS_KEY_BODY),
     )
@@ -981,7 +991,7 @@ _TOKEN_HEADS: Final[tuple[tuple[re.Pattern[str], re.Pattern[str]], ...]] = tuple
 def token_head_at_end(text: str) -> int | None:
     """Where a well-known token that runs to the very end of ``text`` starts, else None.
 
-    That is a fixed prefix of the shape rules (``hal0bk_``, ``hf_``, ``sk-``,
+    That is a fixed prefix of the shape rules (``hal0bk_``, ``hal0ag_``, ``hf_``, ``sk-``,
     ``ghp_`` and the other GitHub prefixes, ``github_pat_``, the Slack ``xox?-``
     prefixes, ``AKIA``), not preceded by a letter or digit, followed by any run of
     its token's characters (none included) that reaches the end. The shape rules

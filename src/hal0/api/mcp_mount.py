@@ -42,6 +42,7 @@ from hal0.api.auth import (
     ANON,
     AuthPrincipal,
     bearer_token,
+    bears_agent_key,
     bears_bridge_key,
     judged_principal,
 )
@@ -288,6 +289,11 @@ def bearer_resolver() -> tuple[str | None, str]:
     (:func:`hal0.api.auth.judged_principal`); the key is never verified again
     here. A bridge-shaped bearer without one gets ``(None, "anonymous")``:
     never the service key, and never the bridge key forwarded as a bearer.
+
+    An agent principal (ADR-0065) is treated the same way: the service key as
+    element 0 and ``agent:<name>`` as element 1. Its agent key is never
+    forwarded, and an agent-shaped bearer the middleware did not admit as an
+    agent principal gets ``(None, "anonymous")``.
     """
     request = _current_mcp_request()
     if request is None:
@@ -295,10 +301,33 @@ def bearer_resolver() -> tuple[str | None, str]:
     principal = judged_principal(request)
     if principal.tier == "bridge" and "admin" in principal.scopes:
         return service_key(prefer="admin"), f"bridge:{principal.name}"
+    if principal.tier == "agent" and principal.name:
+        return service_key(prefer="admin"), f"agent:{principal.name}"
     if principal.tier != "bridge" and bears_bridge_key(request):
+        return None, "anonymous"
+    if bears_agent_key(request):
         return None, "anonymous"
     bearer = _resolve_bearer(request)
     return bearer, _bearer_label(bearer) if bearer else "anonymous"
+
+
+def caller_tier_resolver() -> str | None:
+    """Return the judged tier of the current MCP request, or ``None`` outside one.
+
+    Wired into :func:`hal0.mcp.admin.build_server` and
+    :func:`hal0.mcp.memory.build_server`, which both hold an ``agent`` caller
+    to the agent tier's tool split (:func:`hal0.mcp.admin.is_gated`), so one
+    memory tool is judged alike on ``/mcp/admin`` and ``/mcp/memory``.
+    ``None`` (no request in context) is "cannot tell": both servers refuse
+    the call with ``mcp.caller_tier_unknown`` rather than judge it untiered.
+    It reads the principal the auth middleware judged
+    (:func:`hal0.api.auth.judged_principal`), the same one
+    :func:`bearer_resolver` reads.
+    """
+    request = _current_mcp_request()
+    if request is None:
+        return None
+    return judged_principal(request).tier
 
 
 def _header_claim(headers: Any) -> str | None:
@@ -549,7 +578,12 @@ def mount_mcp_servers(
     # default and rejects LAN / Traefik clients with a bare 421.
     transport_security = _mcp_transport_security()
 
-    admin_server = build_admin_server(state=app.state, bearer_resolver=bearer_resolver)
+    admin_server = build_admin_server(
+        state=app.state,
+        bearer_resolver=bearer_resolver,
+        caller_tier_resolver=caller_tier_resolver,
+        memory_identity_resolver=client_id_resolver,
+    )
     admin_server.settings.transport_security = transport_security
     # ``streamable_http_app()`` must be called BEFORE
     # ``session_manager`` is accessible — FastMCP creates the manager
@@ -567,6 +601,11 @@ def mount_mcp_servers(
     # counts via ``await server.list_tools()`` without re-importing the
     # builders. Keyed by mount id (matches ``connect_url`` last segment).
     mcp_servers: dict[str, object] = {"hal0-admin": admin_server}
+    # Mount path -> the server behind it. A server on a mount an ``agent``
+    # caller is admitted to (hal0.api.auth.AGENT_MCP_PREFIXES) must carry
+    # ``caller_tier_resolver``; tests/api/test_mcp_mount_tier_hooks.py reads
+    # this map to hold every mount to that (#4178).
+    mcp_mounts: dict[str, object] = {"/mcp/admin": admin_server}
 
     if memory_provider is not None:
         from hal0.api.routes.memory import make_add_preflight
@@ -578,7 +617,9 @@ def mount_mcp_servers(
         # deletes exactly like ``/mcp/admin`` does (#1302). The
         # ``memory_dispatcher`` the admin server uses deliberately does NOT
         # carry the queue: admin gates first, then runs the approved call
-        # through it.
+        # through it. It takes ``caller_tier_resolver`` as the admin server
+        # does, so an agent caller waits for approval on the same memory
+        # tools on both mounts (ADR-0065 section 4, #4178).
         #
         # #1930: the same extraction-window preflight /api/memory/add runs
         # (#1903) — this is the path agents actually retain through.
@@ -588,12 +629,14 @@ def mount_mcp_servers(
             client_id_resolver=client_id_resolver,
             private_resolver=private_resolver,
             provenance_resolver=provenance_resolver,
+            caller_tier_resolver=caller_tier_resolver,
         )
         memory_server.settings.transport_security = transport_security
         memory_app: ASGIApp = guard_agent_claim(memory_server.streamable_http_app())
         app.mount("/mcp/memory", memory_app, name="mcp-memory")
         session_managers.append(memory_server.session_manager)
         mcp_servers["hal0-memory"] = memory_server
+        mcp_mounts["/mcp/memory"] = memory_server
 
     bridge_on = _bridge_enabled(app)
     if bridge_on:
@@ -605,9 +648,11 @@ def mount_mcp_servers(
         app.mount("/mcp/agents", agents_app, name="mcp-agents")
         session_managers.append(agents_server.session_manager)
         mcp_servers["hal0-agents"] = agents_server
+        mcp_mounts["/mcp/agents"] = agents_server
 
     app.state.mcp_session_managers = session_managers
     app.state.mcp_servers = mcp_servers
+    app.state.mcp_mounts = mcp_mounts
 
     log.info(
         "hal0.mcp.mounted",
@@ -621,6 +666,7 @@ def mount_mcp_servers(
 
 __all__ = [
     "bearer_resolver",
+    "caller_tier_resolver",
     "client_id_resolver",
     "guard_agent_claim",
     "mount_mcp_servers",

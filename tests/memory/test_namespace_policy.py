@@ -16,6 +16,7 @@ import pytest
 
 from hal0.memory.namespace import (
     MemoryNamespaceError,
+    is_callers_namespace,
     is_known_namespace,
     resolve_read_datasets,
     resolve_write_dataset,
@@ -35,6 +36,26 @@ def test_unknown_namespaces_rejected() -> None:
     assert not is_known_namespace("project:apollo")  # retired (ADR 0005)
     assert not is_known_namespace("private:hermes", client_id="other")  # foreign private
     assert not is_known_namespace("private:hermes")  # private without identity
+
+
+# ── is_callers_namespace (#4178) ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("name", "identity", "own"),
+    [
+        ("shared", None, True),
+        ("shared", "anonymous", True),
+        ("private:hermes", "hermes", True),
+        ("private:hermes", "pi", False),
+        ("private:agent:hermes", "hermes", False),
+        ("private:anonymous", "anonymous", False),
+        ("private:", "", False),
+        ("elsewhere", "hermes", False),
+    ],
+)
+def test_callers_namespace(name: str, identity: str | None, own: bool) -> None:
+    assert is_callers_namespace(name, identity=identity) is own
 
 
 # ── resolve_write_dataset ────────────────────────────────────────────────────

@@ -91,6 +91,22 @@ def is_known_namespace(name: str, *, client_id: str | None = None) -> bool:
     return False
 
 
+def is_callers_namespace(name: str, *, identity: str | None) -> bool:
+    """True iff ``name`` is ``shared`` or the caller's own ``private:<identity>``.
+
+    The one judgment of "the caller's own namespace" every surface makes
+    (``/mcp/admin``, ``/mcp/memory`` and the REST routes, #4178). ``identity``
+    is the caller's memory identity: the verified ``X-hal0-Agent`` value
+    (:func:`hal0.api.mcp_mount.client_id_resolver` on the MCP mounts,
+    ``_agent_id`` in :mod:`hal0.api.routes.memory`), never an audit label such
+    as ``agent:<name>``. ``None``, ``""`` and :data:`ANONYMOUS_CLIENT_ID` are no
+    identity, so only ``shared`` is the caller's.
+    """
+    if identity in (None, "", ANONYMOUS_CLIENT_ID):
+        identity = None
+    return is_known_namespace(name, client_id=identity)
+
+
 def resolve_write_dataset(
     requested: str | None,
     *,

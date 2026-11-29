@@ -58,6 +58,8 @@ MANAGED_CLIENTS: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
+_AGENT_KEY_COLUMNS = "name, created_at, created_by, rotated_at, revoked_at, last_seen_at"
+
 #: Event rows kept per run: ``append_event`` deletes every row below the
 #: ``EVENT_CAP``-th newest. A count of rows, not a window of sequence numbers:
 #: Hermes gives every ``message.delta`` its own ``seq`` while the watcher stores
@@ -80,7 +82,8 @@ class BridgeStoreError(Exception):
 
     Codes: ``bridge.client_exists``, ``bridge.client_not_found``,
     ``bridge.client_revoked``, ``bridge.client_not_revoked``,
-    ``bridge.client_not_managed``, ``bridge.invalid_name``, ``bridge.invalid_scope``.
+    ``bridge.client_not_managed``, ``bridge.invalid_name``, ``bridge.invalid_scope``,
+    ``bridge.agent_key_not_found``.
     """
 
     def __init__(self, code: str, message: str) -> None:
@@ -124,6 +127,33 @@ def _client_from_row(row: sqlite3.Row) -> ClientRow:
         note=row["note"],
         scopes=frozenset(s for s in row["scopes"].split(",") if s),
     )
+
+
+@dataclass(frozen=True)
+class AgentKeyRow:
+    """The key record of one of the box's own agents (ADR-0065). No key material."""
+
+    name: str
+    created_at: float
+    created_by: str
+    rotated_at: float | None
+    revoked_at: float | None
+    last_seen_at: float | None
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return a JSON-ready dict."""
+        return {f.name: getattr(self, f.name) for f in fields(self)}
+
+
+def _agent_key_from_row(row: sqlite3.Row) -> AgentKeyRow:
+    return AgentKeyRow(**{f.name: row[f.name] for f in fields(AgentKeyRow)})
+
+
+def _select_agent_key(conn: sqlite3.Connection, name: str) -> AgentKeyRow | None:
+    row = conn.execute(
+        f"SELECT {_AGENT_KEY_COLUMNS} FROM agent_keys WHERE name = ?", (name,)
+    ).fetchone()
+    return None if row is None else _agent_key_from_row(row)
 
 
 @dataclass(frozen=True)
@@ -414,6 +444,110 @@ class BridgeStore:
                 "UPDATE clients SET scopes = ? WHERE name = ?", (_scopes_column(granted), name)
             )
             return _require_client(conn, name)
+
+    # -- agent keys (ADR-0065 section 4) ------------------------------------------------
+
+    def issue_agent_key(self, name: str, created_by: str) -> tuple[AgentKeyRow, str]:
+        """Issue ``name``'s agent key; return ``(row, plaintext key)``.
+
+        The first issue creates the row. Issuing again replaces the hash, stamps
+        ``rotated_at`` and clears ``revoked_at``: the previous key stops verifying
+        at once, and an agent that is reinstalled after a revoke gets a key under
+        its own name again. ``created_at`` and ``created_by`` keep the first
+        issue's values. The plaintext is returned once and never stored.
+
+        Raises :class:`BridgeStoreError` ``bridge.invalid_name`` for a name that
+        fails :func:`hal0.bridge.keys.valid_name`. Agent names are hal0's own
+        (``hermes``, ``pi``), so the reserved-name rule for clients does not apply.
+        """
+        if not keys.valid_name(name):
+            raise BridgeStoreError("bridge.invalid_name", f"invalid agent name {name!r}")
+        plain, digest = keys.mint_agent(name)
+        now = time.time()
+        with connect(self.path) as conn, tx(conn):
+            if _select_agent_key(conn, name) is None:
+                conn.execute(
+                    "INSERT INTO agent_keys (name, key_hash, created_at, created_by) "
+                    "VALUES (?, ?, ?, ?)",
+                    (name, digest, now, created_by),
+                )
+            else:
+                conn.execute(
+                    "UPDATE agent_keys SET key_hash = ?, rotated_at = ?, revoked_at = NULL "
+                    "WHERE name = ?",
+                    (digest, now, name),
+                )
+            row = _select_agent_key(conn, name)
+            assert row is not None  # written in this transaction
+            return row, plain
+
+    def verify_agent_key(self, key: str) -> AgentKeyRow | None:
+        """Return the live agent row that ``key`` belongs to, or None.
+
+        The same contract as :meth:`verify_key`: one indexed read on the key's
+        sha256, the embedded name must match the row, a revoked key is None, and
+        ``last_seen_at`` is stamped at most every :data:`LAST_SEEN_RESOLUTION_S`.
+        """
+        name = keys.agent_name_of(key)
+        if name is None:
+            return None
+        digest = keys.hash_key(key)
+        with connect(self.path) as conn:
+            row = conn.execute(
+                f"SELECT {_AGENT_KEY_COLUMNS} FROM agent_keys "
+                "WHERE key_hash = ? AND name = ? AND revoked_at IS NULL",
+                (digest, name),
+            ).fetchone()
+            if row is None:
+                return None
+            agent = _agent_key_from_row(row)
+            now = time.time()
+            seen = agent.last_seen_at
+            if seen is not None and 0 <= now - seen < LAST_SEEN_RESOLUTION_S:
+                return agent
+            with tx(conn):
+                # Match again under the write lock: a revoke or re-issue may have
+                # landed since the read.
+                updated = conn.execute(
+                    "UPDATE agent_keys SET last_seen_at = ? "
+                    "WHERE key_hash = ? AND name = ? AND revoked_at IS NULL",
+                    (now, digest, name),
+                )
+                if updated.rowcount == 0:
+                    return None
+                return _select_agent_key(conn, name)
+
+    def get_agent_key(self, name: str) -> AgentKeyRow | None:
+        """Return ``name``'s agent key row, or None."""
+        with connect(self.path) as conn:
+            return _select_agent_key(conn, name)
+
+    def list_agent_keys(self) -> list[AgentKeyRow]:
+        """Return every agent key row, revoked ones included, ordered by name."""
+        with connect(self.path) as conn:
+            rows = conn.execute(
+                f"SELECT {_AGENT_KEY_COLUMNS} FROM agent_keys ORDER BY name"
+            ).fetchall()
+        return [_agent_key_from_row(r) for r in rows]
+
+    def revoke_agent_key(self, name: str) -> AgentKeyRow:
+        """Revoke ``name``'s agent key. Revoking an already revoked key changes nothing.
+
+        Raises :class:`BridgeStoreError` ``bridge.agent_key_not_found`` when no
+        key was ever issued for ``name``.
+        """
+        with connect(self.path) as conn, tx(conn):
+            if _select_agent_key(conn, name) is None:
+                raise BridgeStoreError(
+                    "bridge.agent_key_not_found", f"no agent key issued for {name!r}"
+                )
+            conn.execute(
+                "UPDATE agent_keys SET revoked_at = ? WHERE name = ? AND revoked_at IS NULL",
+                (time.time(), name),
+            )
+            row = _select_agent_key(conn, name)
+            assert row is not None
+            return row
 
     # -- run ledger (decision 9) -------------------------------------------------------
 

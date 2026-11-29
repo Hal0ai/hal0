@@ -28,7 +28,13 @@ from fastapi import FastAPI
 from starlette.routing import BaseRoute, Mount
 
 from hal0.api import _mount_dashboard, create_app
-from hal0.security.exposure import OPEN_ALLOWLIST, AuthClass, classify, match_rule
+from hal0.security.exposure import (
+    AGENT_MEMORY_ROUTES,
+    OPEN_ALLOWLIST,
+    AuthClass,
+    classify,
+    match_rule,
+)
 
 
 def _iter_effective(route: BaseRoute) -> Iterator[BaseRoute]:
@@ -149,6 +155,13 @@ def test_every_mounted_route_is_explicitly_classified(
         "without an explicit rule in hal0.security.exposure.RULES -- "
         f"classify them: {unclassified}"
     )
+
+
+def test_agent_memory_routes_are_mounted_admin_routes(app_routes: set[tuple[str, str]]) -> None:
+    """ADR-0065: the agent tier's memory routes exist, and keep their ADMIN class."""
+    assert not AGENT_MEMORY_ROUTES - app_routes, sorted(AGENT_MEMORY_ROUTES - app_routes)
+    for method, path in AGENT_MEMORY_ROUTES:
+        assert classify(method, path) is AuthClass.ADMIN, (method, path)
 
 
 def test_open_allowlist_is_exact(app_routes: set[tuple[str, str]]) -> None:
