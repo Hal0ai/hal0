@@ -144,6 +144,18 @@
       "memory_mb": 32768,
       "disk_gb": 120,
       "runnable": "needs-existing-box"
+    },
+    {
+      "id": "deb12-cpu",
+      "row": 13,
+      "template": "debian-12-standard",
+      "unprivileged": 1,
+      "hardware": "cpu",
+      "entry": "oneliner",
+      "cores": 4,
+      "memory_mb": 8192,
+      "disk_gb": 40,
+      "runnable": "yes"
     }
   ]
 }

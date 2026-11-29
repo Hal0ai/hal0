@@ -1336,6 +1336,18 @@ def test_terminal_entry_downloads_first_then_runs_with_a_terminal(host):
     assert "terminal-defaults.tsv" in plan
 
 
+def test_the_debian_12_shape_plans_like_the_debian_13_one(host):
+    old, new = host.dry("deb12-cpu"), host.dry("deb13-cpu")
+    assert old.returncode == 0, old.stderr
+    assert "shape deb12-cpu (row 13)" in old.stderr and "debian-12-standard" in old.stdout
+
+    def plan(r) -> str:
+        text = re.sub(r"[0-9a-f]{16}", "<nonce>", "\n".join(plan_lines(r)))
+        return re.sub(r"/tmp/tmp\.[A-Za-z0-9]+", "<scratch>", text)
+
+    assert plan(new).replace("debian-13-standard", "debian-12-standard") == plan(old)
+
+
 def test_prereqs_never_include_python(host):
     r = host.dry("deb13-cpu")
     plan = "\n".join(plan_lines(r)).replace("\\", "")

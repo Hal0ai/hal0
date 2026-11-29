@@ -32,6 +32,7 @@ EXPECTED_IDS = [
     "vm-u2604-cpu",
     "baremetal-amd",
     "upgrade-18x",
+    "deb12-cpu",
 ]
 
 LINE = re.compile(r"^SHAPE_[A-Z_]+=[^=\n]*$")
@@ -53,10 +54,21 @@ def _get(shape_id: str) -> dict[str, str]:
     return dict(line.split("=", 1) for line in proc.stdout.splitlines())
 
 
-def test_twelve_rows_in_order():
+def test_the_rows_are_listed_in_order():
     proc = _run("list")
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.splitlines() == EXPECTED_IDS
+
+
+def test_the_debian_12_row_is_the_debian_13_row_on_the_older_template():
+    old, new = _get("deb12-cpu"), _get("deb13-cpu")
+    assert old["SHAPE_TEMPLATE"] == "debian-12-standard"
+    assert new["SHAPE_TEMPLATE"] == "debian-13-standard"
+    assert old["SHAPE_ROW"] == "13", "a new row at the end: no other row number moves"
+    assert {k: v for k, v in old.items() if k not in ("SHAPE_TEMPLATE", "SHAPE_ROW")} == {
+        k: v for k, v in new.items() if k not in ("SHAPE_TEMPLATE", "SHAPE_ROW")
+    }
+    assert old["SHAPE_RUNNABLE"] == "yes"
 
 
 @pytest.mark.parametrize("shape_id", EXPECTED_IDS)
@@ -131,6 +143,7 @@ def test_gpu_shape_sizes():
         ("u2604-gpu", ""),
         ("u2404-cpu", "cpu-consent.tsv"),
         ("deb13-cpu", "cpu-consent.tsv"),
+        ("deb12-cpu", "cpu-consent.tsv"),
         ("u2604-box", "cpu-consent.tsv"),
         ("vm-u2604-cpu", ""),
         ("upgrade-18x", ""),
