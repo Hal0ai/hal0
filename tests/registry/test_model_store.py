@@ -440,6 +440,69 @@ def test_a_target_that_is_not_the_same_copy_still_fails(tmp_path: Path, change: 
     assert (src / "Model" / "a.gguf").exists()
 
 
+def _same_size_and_time_other_bytes(source: Path, target: Path) -> None:
+    """Write at ``target`` a file of ``source``'s size and time, with other bytes (#4286)."""
+    data = source.read_bytes()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(bytes(b ^ 0xFF for b in data[:1]) + data[1:])
+    st = source.stat()
+    os.utime(target, (st.st_atime, st.st_mtime + 1))
+
+
+def test_a_same_sized_file_with_other_bytes_keeps_the_source(tmp_path: Path) -> None:
+    """#4286: size and modification time are not the same file. The source is
+    dropped only when the target holds the same bytes; else both stay."""
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    (src / "single.gguf").write_bytes(b"s" * 64)
+    _same_size_and_time_other_bytes(src / "single.gguf", dst / "single.gguf")
+
+    result = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert result.moved == []
+    assert [row["reason"] for row in result.failed] == ["target_exists"]
+    assert (src / "single.gguf").read_bytes() == b"s" * 64
+    assert (dst / "single.gguf").read_bytes() != b"s" * 64
+
+
+def test_a_folder_with_one_file_of_other_bytes_keeps_the_source(tmp_path: Path) -> None:
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    _model_dir(src)
+    dst.mkdir()
+    shutil.copytree(src / "Model", dst / "Model")
+    _same_size_and_time_other_bytes(src / "Model" / "b.gguf", dst / "Model" / "b.gguf")
+
+    result = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert result.moved == []
+    assert [row["reason"] for row in result.failed] == ["target_exists"]
+    assert (src / "Model" / "a.gguf").exists() and (src / "Model" / "b.gguf").exists()
+
+
+def test_a_target_that_cannot_be_read_keeps_the_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No proof of the same bytes is not the same bytes."""
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    (src / "single.gguf").write_bytes(b"s" * 64)
+    shutil.copy2(src / "single.gguf", dst / "single.gguf")
+    real_open = open
+
+    def refuse_target(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if Path(path) == dst / "single.gguf":
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", refuse_target)
+    result = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert result.moved == []
+    assert [row["reason"] for row in result.failed] == ["target_exists"]
+    assert (src / "single.gguf").exists()
+
+
 def test_a_single_file_and_a_symlink_found_whole_at_the_target_count_as_moved(
     tmp_path: Path,
 ) -> None:

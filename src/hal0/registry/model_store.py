@@ -746,18 +746,37 @@ def _drop_source(entry: Path) -> str | None:
 #: file's: a copy keeps the time, but some filesystems store it coarsely.
 _MTIME_SLACK_S = 2.0
 
+#: Bytes read at a time from each file when two are compared.
+_COMPARE_CHUNK = 1 << 20
 
-def _same_file(a: os.stat_result, b: os.stat_result) -> bool:
-    return a.st_size == b.st_size and abs(a.st_mtime - b.st_mtime) <= _MTIME_SLACK_S
+
+def _same_file(source: Path, target: Path) -> bool:
+    """Whether two regular files hold the same bytes (#4286).
+
+    The size and modification time are a cheap first test only: two different
+    files can share both, so a match is then confirmed by reading the two
+    files side by side to the end. Any difference, or a file that cannot be
+    read, is not the same file.
+    """
+    a, b = source.stat(), target.stat()
+    if a.st_size != b.st_size or abs(a.st_mtime - b.st_mtime) > _MTIME_SLACK_S:
+        return False
+    with open(source, "rb") as left, open(target, "rb") as right:
+        while True:
+            chunk = left.read(_COMPARE_CHUNK)
+            if chunk != right.read(_COMPARE_CHUNK):
+                return False
+            if not chunk:
+                return True
 
 
 def _same_copy(source: Path, target: Path) -> bool:
     """Whether ``target`` is a whole copy of ``source``, as this module's copy makes one.
 
-    Files: the same size and modification time (a copy keeps the time).
-    Symlinks: the same link text. Folders: the same names all the way down,
-    each the same as its counterpart. Anything else, or an unreadable tree,
-    is not the same copy.
+    Files: the same size and modification time (a copy keeps the time) and the
+    same bytes, read to the end (#4286). Symlinks: the same link text. Folders:
+    the same names all the way down, each the same as its counterpart. Anything
+    else, or an unreadable tree, is not the same copy, and the caller keeps both.
     """
     try:
         if source.is_symlink() or target.is_symlink():
@@ -767,7 +786,7 @@ def _same_copy(source: Path, target: Path) -> bool:
                 and os.readlink(source) == os.readlink(target)
             )
         if source.is_file() and target.is_file():
-            return _same_file(source.stat(), target.stat())
+            return _same_file(source, target)
         if not (source.is_dir() and target.is_dir()):
             return False
         names = sorted(os.listdir(source))
@@ -817,6 +836,8 @@ def execute_migration(plan: MigrationPlan) -> MigrationResult:
                 # A whole copy is already at the target, as a run killed between
                 # its rename into place and its rename aside leaves one: drop the
                 # source copy and count the entry as moved, so a rerun finishes.
+                # Only after the target was read and found to hold the same
+                # bytes (#4286); anything less keeps both as ``target_exists``.
                 kept = _drop_source(entry)
                 result.moved.append(entry.name)
                 if kept is not None:
