@@ -79,6 +79,7 @@ export interface StackConvergeReport {
   swapped: string[]
   skipped: string[]
   unloaded: string[]
+  kept_pinned?: string[]
   capabilities_applied: string[]
   errors: { target: string; error: string }[]
 }
@@ -92,6 +93,10 @@ export interface StackApplyResult {
   creates?: string[]
   /** Dry-run: running slots the stack doesn't name — apply will unload them (#1511). */
   unloads?: string[]
+  /** Dry-run: pinned slots the stack doesn't name that this apply keeps running (#4198). */
+  kept_pinned?: string[]
+  /** Dry-run: every pinned slot the stack doesn't name, whichever the choice (#4198). */
+  pinned?: string[]
   /** Commit: slot names that were created during apply. */
   created?: string[]
   converged?: StackConvergeReport
@@ -160,12 +165,23 @@ export function useStackDelete() {
   })
 }
 
+/** Apply URL; `unload_pinned=true` is added only when the operator asked (#4198). */
+export function stackApplyUrl(
+  slug: string,
+  opts: { dryRun?: boolean; unloadPinned?: boolean } = {},
+): string {
+  const q: string[] = []
+  if (opts.dryRun) q.push('dry_run=true')
+  if (opts.unloadPinned) q.push('unload_pinned=true')
+  return ENDPOINTS.stackApply(slug) + (q.length ? '?' + q.join('&') : '')
+}
+
 export function useStackApply() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ slug, dryRun }: { slug: string; dryRun: boolean }) =>
+    mutationFn: ({ slug, dryRun, unloadPinned }: { slug: string; dryRun: boolean; unloadPinned?: boolean }) =>
       api<StackApplyResult>(
-        ENDPOINTS.stackApply(slug) + (dryRun ? '?dry_run=true' : ''),
+        stackApplyUrl(slug, { dryRun, unloadPinned }),
         { method: 'POST', raw: true },
       ),
     // Only a commit changes server state — refresh the active/drift view.
