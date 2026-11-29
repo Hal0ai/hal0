@@ -45,11 +45,11 @@ def _result(status: str, message: str, **extra: Any) -> dict[str, Any]:
 
 def _overridden(overrides_path: Path) -> bool:
     """True when the operator's overrides.yaml pins ``agent.system_prompt``."""
-    import yaml
+    from hal0.agents import agent_files
 
     if not overrides_path.is_file():
         return False
-    loaded = yaml.safe_load(overrides_path.read_text(encoding="utf-8")) or {}
+    loaded = agent_files.load_yaml(overrides_path.read_text(encoding="utf-8")) or {}
     agent = loaded.get("agent") if isinstance(loaded, dict) else None
     return isinstance(agent, dict) and "system_prompt" in agent
 

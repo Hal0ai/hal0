@@ -4790,6 +4790,65 @@ def check_hermes_anchor_window(
     return Check(name, title, _PASS, window.message())
 
 
+#: The repair a refused Hermes ``config.yaml`` names (hermes_config_files).
+HERMES_CONFIG_REFUSED_FIX = (
+    "make it one regular file (one link) under 256 KiB without deep nesting or "
+    "alias fan-out, or move it aside, then run `sudo hal0 agent reprovision hermes --repair`"
+)
+
+
+@_report_unreadable("hermes_config_files", "Hermes config files hal0 reads")
+def check_hermes_config_files(*, hermes_home: Path | None = None) -> Check:
+    """Name every Hermes ``config.yaml`` hal0 refuses to read (#4179).
+
+    hal0 reads the root and each profile's ``config.yaml`` through
+    :mod:`hal0.agents.agent_files`: a regular file with one link, at most 256
+    KiB, YAML within the node budget and depth limit. A refused file is left as
+    it is and its keys are not merged, which an activation or provision does
+    not fail on, so this row is where it shows. Read-only."""
+    import yaml
+
+    from hal0.agents import agent_files
+    from hal0.agents import hermes_api as ha
+    from hal0.agents import hermes_provision as hp
+
+    name, title = "hermes_config_files", "Hermes config files hal0 reads"
+    home = hermes_home if hermes_home is not None else hp.HERMES_HOME_DEFAULT
+    paths = [home / "config.yaml"]
+    paths += [home / "profiles" / p / "config.yaml" for p in ha.profile_dirs(home)]
+    refused: list[str] = []
+    seen = 0
+    for path in paths:
+        try:
+            agent_files.load_yaml(agent_files.read_untrusted_text(path))
+        except FileNotFoundError:
+            continue
+        except PermissionError:
+            raise
+        except (*agent_files.REFUSED_ERRORS, yaml.YAMLError, RecursionError, UnicodeError) as exc:
+            seen += 1
+            reason = (
+                agent_files.refusal_reason(exc)
+                if isinstance(exc, agent_files.REFUSED_ERRORS)
+                else "not valid YAML"
+            )
+            refused.append(f"{path}: {reason}")
+            continue
+        seen += 1
+    if not seen:
+        return Check(name, title, _PASS, "hermes not provisioned — nothing to check")
+    if refused:
+        return Check(
+            name,
+            title,
+            _WARN,
+            "hal0 does not read, and leaves as they are: "
+            + "; ".join(refused)
+            + f". To fix: {HERMES_CONFIG_REFUSED_FIX}",
+        )
+    return Check(name, title, _PASS, f"{seen} config.yaml file(s) read")
+
+
 @_report_unreadable("hermes_model_choice", "Hermes model choice")
 def check_hermes_model_choice(
     *,
@@ -4935,6 +4994,7 @@ def build_all_checks(base: str | None = None) -> list[Check]:
         check_hermes_gateway_unit(),
         check_hermes_dashboard_token(),
         check_hermes_kanban_reachable(),
+        check_hermes_config_files(),
         check_hermes_anchor_window(base=base),
         check_hermes_model_choice(),
         check_hal0_linger(),
@@ -5036,6 +5096,7 @@ __all__ = [
     "check_auth_posture",
     "check_hal0_target",
     "check_hermes_anchor_window",
+    "check_hermes_config_files",
     "check_hermes_dashboard_token",
     "check_hermes_kanban_reachable",
     "check_hermes_mcp_config_auth",

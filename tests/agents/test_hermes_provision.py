@@ -6525,9 +6525,14 @@ def test_wire_named_profiles_refuses_an_oversized_config(tmp_path: Path, monkeyp
     assert report["wired"] == ["ok"]
 
 
-def test_parse_yaml_config_refuses_anchors() -> None:
-    """config.yaml from the agent's home is parsed with anchors and aliases refused."""
-    assert hp._parse_yaml_config("a: &x 1\nb: *x\n") is None
+def test_parse_yaml_config_bounds_aliases() -> None:
+    """config.yaml from the agent's home loads ordinary anchors and refuses an
+    alias fan-out over the node budget."""
+    assert hp._parse_yaml_config("a: &x 1\nb: *x\n") == {"a": 1, "b": 1}
+    bomb = "a0: &a0 [x, x, x, x, x, x, x, x, x]\n" + "".join(
+        f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 9)}]\n" for i in range(1, 10)
+    )
+    assert hp._parse_yaml_config(bomb) is None
     assert hp._parse_yaml_config("a: 1\n") == {"a": 1}
 
 

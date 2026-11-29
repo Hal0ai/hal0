@@ -15,9 +15,15 @@ A refused file raises :class:`RefusedFile`, an ``OSError``, so a caller that
 treats an unreadable file as absent treats a refused one the same way. Each
 refusal is logged once per path and reason.
 
-Parsing is as strict: :func:`load_yaml` is ``yaml.SafeLoader`` with anchors
-and aliases refused, and :func:`parse_dotenv` reads ``KEY=value`` lines with
-no variable expansion and no command substitution. Nothing here runs a shell.
+Parsing is as strict. :func:`load_yaml` is ``yaml.SafeLoader`` with a bound:
+anchors and aliases load as usual, but the document may hold at most
+:data:`YAML_NODE_BUDGET` nodes counted with multiplicity (an aliased node
+counts each time it is reached) and nest at most :data:`YAML_MAX_DEPTH` deep;
+past either, or for a recursive alias, it raises :class:`UntrustedYAMLError`.
+:func:`dump_yaml` writes no anchors or aliases. :func:`parse_dotenv` reads
+``KEY=value`` lines with no variable expansion and no command substitution, and
+drops a value that holds a control character other than tab. Nothing here runs
+a shell.
 """
 
 from __future__ import annotations
@@ -39,7 +45,10 @@ from hal0.system.owner_fs import UnsafePath
 __all__ = [
     "CONFIG_CAP",
     "ENV_CAP",
+    "REFUSED_ERRORS",
     "STATE_CAP_MAX",
+    "YAML_MAX_DEPTH",
+    "YAML_NODE_BUDGET",
     "RefusedFile",
     "UntrustedYAMLError",
     "cap_for",
@@ -49,6 +58,7 @@ __all__ = [
     "parse_dotenv",
     "read_untrusted",
     "read_untrusted_text",
+    "refusal_reason",
 ]
 
 log = structlog.get_logger(__name__)
@@ -69,7 +79,27 @@ class RefusedFile(UnsafePath):
 
 
 class UntrustedYAMLError(yaml.YAMLError):
-    """YAML from the agent's home that uses an anchor or an alias."""
+    """YAML over :data:`YAML_NODE_BUDGET` or :data:`YAML_MAX_DEPTH`, or with a
+    recursive alias."""
+
+
+#: Most nodes a YAML document may hold, each aliased node counted every time
+#: it is reached.
+YAML_NODE_BUDGET = 100_000
+#: Deepest nesting a YAML document may have, through aliases too.
+YAML_MAX_DEPTH = 64
+
+
+#: What a caller catches for "hal0 does not read this file": a file refused by
+#: :func:`read_untrusted` or YAML refused by :func:`load_yaml`.
+REFUSED_ERRORS: tuple[type[Exception], ...] = (RefusedFile, UntrustedYAMLError)
+
+
+def refusal_reason(exc: BaseException) -> str:
+    """A short reason for a refusal in :data:`REFUSED_ERRORS`, for logs and doctor rows."""
+    if isinstance(exc, RefusedFile):
+        return getattr(exc, "reason", None) or str(exc)
+    return str(exc)
 
 
 # ── logging, once per path and reason ───────────────────────────────────────
@@ -92,7 +122,9 @@ def _log_once(path: Path, reason: str) -> None:
 
 def _refuse(path: Path, reason: str) -> RefusedFile:
     _log_once(path, reason)
-    return RefusedFile(f"{path}: {reason}; not read")
+    exc = RefusedFile(f"{path}: {reason}; not read")
+    exc.reason = reason  # type: ignore[attr-defined]
+    return exc
 
 
 # ── reads ───────────────────────────────────────────────────────────────────
@@ -164,22 +196,91 @@ def read_untrusted_text(path: Path | str, *, limit: int | None = None) -> str:
 # ── YAML ────────────────────────────────────────────────────────────────────
 
 
-class _NoAliasLoader(yaml.SafeLoader):
-    """``yaml.SafeLoader`` that refuses every anchor and alias."""
+class _BoundedLoader(yaml.SafeLoader):
+    """``yaml.SafeLoader`` whose composer stops past :data:`YAML_MAX_DEPTH`."""
+
+    def __init__(self, stream: Any) -> None:
+        super().__init__(stream)
+        self._depth = 0
 
     def compose_node(self, parent: Any, index: Any) -> Any:
-        event = self.peek_event()
-        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
-            raise UntrustedYAMLError(
-                f"anchors and aliases are not accepted (line {event.start_mark.line + 1})"
-            )
-        return super().compose_node(parent, index)
+        self._depth += 1
+        try:
+            if self._depth > YAML_MAX_DEPTH:
+                mark = self.peek_event().start_mark
+                raise UntrustedYAMLError(
+                    f"nested deeper than {YAML_MAX_DEPTH} levels (line {mark.line + 1})"
+                )
+            return super().compose_node(parent, index)
+        finally:
+            self._depth -= 1
+
+
+def _children(node: yaml.Node) -> list[yaml.Node]:
+    if isinstance(node, yaml.SequenceNode):
+        return list(node.value)
+    if isinstance(node, yaml.MappingNode):
+        return [n for pair in node.value for n in pair]
+    return []
+
+
+def _check_bounds(root: yaml.Node) -> None:
+    """Refuse a composed graph over the node budget or the depth limit.
+
+    Sizes and depths are memoised per node, so the walk is linear in the
+    distinct nodes while the totals count an aliased node every time it is
+    reached. A node reached again while it is still being walked is a
+    recursive alias, refused."""
+    size: dict[int, int] = {}
+    depth: dict[int, int] = {}
+    active: set[int] = set()
+    stack: list[tuple[yaml.Node, bool]] = [(root, False)]
+    while stack:
+        node, done = stack.pop()
+        key = id(node)
+        if done:
+            kids = _children(node)
+            size[key] = 1 + sum(size[id(k)] for k in kids)
+            depth[key] = 1 + max((depth[id(k)] for k in kids), default=0)
+            active.discard(key)
+            if size[key] > YAML_NODE_BUDGET:
+                raise UntrustedYAMLError(f"more than {YAML_NODE_BUDGET} nodes, aliases counted")
+            if depth[key] > YAML_MAX_DEPTH:
+                raise UntrustedYAMLError(f"nested deeper than {YAML_MAX_DEPTH} levels")
+            continue
+        if key in size:
+            continue
+        if key in active:
+            raise UntrustedYAMLError("a recursive alias")
+        active.add(key)
+        stack.append((node, True))
+        for kid in _children(node):
+            kid_key = id(kid)
+            if kid_key in active:
+                raise UntrustedYAMLError("a recursive alias")
+            if kid_key not in size:
+                stack.append((kid, False))
 
 
 def load_yaml(text: str | bytes) -> Any:
-    """``text`` parsed as YAML with :class:`_NoAliasLoader`. Raises a
-    ``yaml.YAMLError`` (:class:`UntrustedYAMLError` for an anchor or alias)."""
-    return yaml.load(text, Loader=_NoAliasLoader)
+    """``text`` parsed as YAML with ``yaml.SafeLoader`` under the bounds in the
+    module docstring. Raises a ``yaml.YAMLError``: :class:`UntrustedYAMLError`
+    past the node budget or the depth limit, or for a recursive alias."""
+    loader = _BoundedLoader(text)
+    try:
+        try:
+            node = loader.get_single_node()
+        except RecursionError:
+            raise UntrustedYAMLError(f"nested deeper than {YAML_MAX_DEPTH} levels") from None
+        if node is None:
+            return None
+        _check_bounds(node)
+        try:
+            return loader.construct_document(node)
+        except RecursionError:
+            raise UntrustedYAMLError(f"nested deeper than {YAML_MAX_DEPTH} levels") from None
+    finally:
+        loader.dispose()
 
 
 class _NoAliasDumper(yaml.SafeDumper):

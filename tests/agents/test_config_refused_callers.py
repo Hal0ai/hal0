@@ -1,0 +1,137 @@
+"""What each caller does with a Hermes ``config.yaml`` hal0 refuses (#4179).
+
+A refused file (a second link, over the size cap, over the YAML node budget,
+too deep, not a regular file) is left as it is. A release activation does not
+fail on a refused root config, the provisioning overlay carries on without
+merging into it, and ``hal0 doctor all`` names it.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from hal0.agents import agent_files as af
+from hal0.agents import hermes_provision as hp
+from hal0.cli import doctor_all
+
+from ._hermes_fakes import fake_hermes_run
+
+BOMB = "a0: &a0 [x, x, x, x, x, x, x, x, x]\n" + "".join(
+    f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 9)}]\n" for i in range(1, 10)
+)
+
+
+def _refuse(path: Path, how: str, tmp_path: Path) -> None:
+    if how == "second link":
+        os.link(path, tmp_path / "second-name")
+    elif how == "over budget":
+        path.write_text(BOMB, encoding="utf-8")
+    elif how == "too deep":
+        path.write_text("a: " + "[" * 200 + "]" * 200 + "\n", encoding="utf-8")
+    elif how == "too large":
+        path.write_text("a: " + "x" * (af.CONFIG_CAP + 1) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("how", ["second link", "over budget", "too deep", "too large"])
+def test_release_invariants_leave_a_refused_root_config_and_do_not_raise(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    monkeypatch.setattr(hp, "OVERRIDES_PATH", tmp_path / "absent.yaml")
+    home = tmp_path / "home"
+    home.mkdir()
+    config = home / "config.yaml"
+    config.write_text("agent:\n  max_turns: 60\n", encoding="utf-8")
+    _refuse(config, how, tmp_path)
+    before = config.read_bytes()
+    assert hp.apply_release_config_invariants(home) is False
+    assert config.read_bytes() == before
+
+
+def test_release_invariants_still_gate_profiles_when_the_root_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hp, "OVERRIDES_PATH", tmp_path / "absent.yaml")
+    home = tmp_path / "home"
+    (home / "profiles" / "coder").mkdir(parents=True)
+    config = home / "config.yaml"
+    config.write_text(BOMB, encoding="utf-8")
+    (home / "profiles" / "coder" / "config.yaml").write_text(
+        "terminal:\n  backend: local\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(hp, "box_terminal_decision", lambda _h: False)
+    hp.apply_release_config_invariants(home)
+    profile = af.load_yaml((home / "profiles" / "coder" / "config.yaml").read_text())
+    assert profile["terminal"]["backend"] == hp.TERMINAL_OFF_BACKEND
+
+
+def test_a_refused_profile_on_a_terminal_off_box_still_raises_the_gate_error(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    (home / "profiles" / "coder").mkdir(parents=True)
+    (home / "profiles" / "coder" / "config.yaml").write_text(BOMB, encoding="utf-8")
+    with pytest.raises(hp.TerminalGateError, match="coder"):
+        hp.apply_terminal_gate_to_profiles(home, terminal_enabled=False)
+
+
+def test_the_merge_raises_the_refusal_for_its_caller(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(BOMB, encoding="utf-8")
+    with pytest.raises(af.UntrustedYAMLError):
+        hp._merge_config_yaml_layers(config, list_keys={}, overrides_path=tmp_path / "x.yaml")
+    assert config.read_text(encoding="utf-8") == BOMB
+
+
+def test_the_overlay_does_not_raise_on_a_refused_config_and_names_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.agents import personas
+
+    monkeypatch.setattr(personas, "PERSONAS_ROOT", tmp_path / "personas")
+    monkeypatch.setattr(hp, "OVERRIDES_PATH", tmp_path / "overrides.yaml")
+    state = hp.BootstrapState(hermes_home=str(tmp_path / "hh"))
+    ctx = hp._StepCtx(
+        state=state,
+        io=hp.InstallIO(
+            fetch_slots=lambda: [{"name": "chat", "type": "llm", "model": "m"}],
+            fetch_model_contexts=lambda: {},
+            run=fake_hermes_run(),
+        ),
+    )
+    first = hp._phase_config_write(ctx)
+    path = Path(first.details["config_path"])
+    os.link(path, tmp_path / "second-name")
+    second = hp._phase_config_write(ctx)
+    assert any("more than one link" in e for e in second.details["config_set_errors"])
+    assert second.details["list_merge_changed"] is False
+    # Off box: the sentinel cannot be verified in a file hal0 does not read,
+    # so the phase reports that rather than claim the gate holds.
+    if second.details["terminal_tool_decision"] == "off":
+        assert second.status == hp.PhaseStatus.FAIL
+
+
+def test_the_doctor_row_names_each_refused_file_and_the_fix(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    (home / "profiles" / "coder").mkdir(parents=True)
+    (home / "config.yaml").write_text("agent:\n  max_turns: 60\n", encoding="utf-8")
+    os.link(home / "config.yaml", tmp_path / "second-name")
+    (home / "profiles" / "coder" / "config.yaml").write_text(BOMB, encoding="utf-8")
+    check = doctor_all.check_hermes_config_files(hermes_home=home)
+    assert check.status == doctor_all._WARN
+    assert f"{home / 'config.yaml'}: more than one link" in check.detail
+    assert f"{home / 'profiles' / 'coder' / 'config.yaml'}: more than 100000 nodes" in check.detail
+    assert "sudo hal0 agent reprovision hermes --repair" in check.detail
+
+
+def test_the_doctor_row_passes_on_readable_files_and_an_unprovisioned_box(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    assert doctor_all.check_hermes_config_files(hermes_home=home).status == doctor_all._PASS
+    home.mkdir()
+    (home / "config.yaml").write_text("a: &x 1\nb: *x\n", encoding="utf-8")
+    check = doctor_all.check_hermes_config_files(hermes_home=home)
+    assert check.status == doctor_all._PASS

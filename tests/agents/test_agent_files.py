@@ -133,22 +133,25 @@ def test_yaml_plain_mapping():
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("text", "expected"),
     [
-        "a: &x 1\nb: *x\n",
-        "base: &b {k: 1}\nother:\n  <<: *b\n",
-        "a: &x [1]\n",
-        "a: !!python/object/apply:os.system ['true']\n",
+        ("a: &x 1\nb: *x\n", {"a": 1, "b": 1}),
+        ("base: &b {k: 1}\nother:\n  <<: *b\n", {"base": {"k": 1}, "other": {"k": 1}}),
+        ("a: &x [1]\n", {"a": [1]}),
     ],
 )
-def test_yaml_refuses_anchor_alias_and_tags(text):
+def test_yaml_loads_ordinary_anchors_and_aliases(text, expected):
+    assert af.load_yaml(text) == expected
+
+
+def test_yaml_refuses_python_tags():
     with pytest.raises(yaml.YAMLError):
-        af.load_yaml(text)
+        af.load_yaml("a: !!python/object/apply:os.system ['true']\n")
 
 
 def test_yaml_refuses_alias_bomb_quickly():
-    bomb = "a: &a [x, x]\n" + "".join(
-        f"{chr(98 + i)}: &{chr(98 + i)} [*{chr(97 + i)}, *{chr(97 + i)}]\n" for i in range(9)
+    bomb = "a: &a [x, x, x, x, x, x, x, x, x]\n" + "".join(
+        f"{chr(98 + i)}: &{chr(98 + i)} [{', '.join([f'*{chr(97 + i)}'] * 9)}]\n" for i in range(9)
     )
     with pytest.raises(af.UntrustedYAMLError):
         af.load_yaml(bomb)

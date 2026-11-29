@@ -1965,8 +1965,8 @@ _FALSEY = {"0", "false", "no", "off", "n"}
 
 
 def _parse_yaml_config(config_text: str | None) -> dict[str, Any] | None:
-    """Parse a config.yaml body, or ``None`` if absent/unusable (anchors and
-    aliases included: :func:`agent_files.load_yaml`)."""
+    """Parse a config.yaml body, or ``None`` if absent/unusable (over the
+    node budget or the depth limit included: :func:`agent_files.load_yaml`)."""
     if not config_text:
         return None
     try:
@@ -3436,10 +3436,6 @@ def _merge_config_yaml_layers(
     concurrent writer of the same ``config.yaml`` cannot be overwritten with a
     stale base (#2995).
     """
-    try:
-        import yaml  # type: ignore[import-untyped]
-    except ImportError:
-        return False  # PyYAML absent — list keys can't be layered; ship as-is.
     # One transaction under the root lock (#2995): the base is read, the layers
     # merged and the file replaced while no other writer can replace it.
     with root_config_lock(config_path.parent):
@@ -3453,7 +3449,9 @@ def _merge_config_yaml_layers(
         _retire_hal0_session_start_hook(base)
         overlay: dict[str, Any] = {}
         if overrides_path.exists():
-            overlay = yaml.safe_load(overrides_path.read_text(encoding="utf-8")) or {}
+            # The loader the approvals reader uses too (hermes_command_approvals),
+            # so both read the same overrides.yaml the same way.
+            overlay = agent_files.load_yaml(overrides_path.read_text(encoding="utf-8")) or {}
         if memory_servers:
             list_keys = _without_private_header(list_keys, memory_servers)
         list_keys = _layer_state_hook_onto(base, list_keys)
@@ -3571,41 +3569,30 @@ def apply_release_config_invariants(
     # transaction under the root lock (#2995). ``_merge_config_yaml_layers``
     # takes the lock again; it is re-entrant.
     with root_config_lock(home):
-        loaded = agent_files.load_yaml(agent_files.read_untrusted_text(config))
-        if loaded is not None and not isinstance(loaded, dict):
-            raise ValueError(f"{config} is not a YAML mapping")
-        layers: dict[str, Any] = dict(RELEASE_CONFIG_INVARIANTS)
-        agent = (loaded or {}).get("agent")
-        agent = agent if isinstance(agent, dict) else {}
-        has_prompt = any(
-            isinstance(agent.get(k), str) and agent[k].strip()
-            for k in ("system_prompt", "system_prompt_prelude")
-        )
-        if not has_prompt:
-            prompt, _name = _active_persona_render(
-                BootstrapState(hermes_home=str(home)), mcp_servers=_default_mcp_servers()
+        try:
+            loaded = agent_files.load_yaml(agent_files.read_untrusted_text(config))
+        except agent_files.REFUSED_ERRORS as exc:
+            # A config.yaml hal0 does not read is left as it is and never fails
+            # the activation; `hal0 doctor` names it (hermes_config_files). The
+            # profiles below still get the terminal decision.
+            log.warning(
+                "hermes.config_refused",
+                config=str(config),
+                reason=agent_files.refusal_reason(exc),
             )
-            layers = _deep_merge(layers, _persona_prompt_layer(prompt))
+            loaded, refused = None, True
+        else:
+            refused = False
         # The terminal gate reaches an existing box through this path (#2878):
         # ``hal0 update`` never runs the overlay, so a terminal-off box would keep
         # its ``local`` backend, and the gateway's side agents the shell, until
         # the next reprovision. The recorded decision is the authority here.
         decision = box_terminal_decision(home)
-        layers = _deep_merge(
-            layers, _terminal_profile_keys(loaded or {}, terminal_enabled=decision)
-        )
-        # The default profile's memory header converges here too (memory_servers):
-        # ``hal0 update`` never runs the overlay, so without this the root keeps
-        # whatever header it had while named profiles follow the shared default. A
-        # hand-set "1" is overwritten; ``hal0: {memory_private: true}`` is how a
-        # profile stays private.
-        changed = _merge_config_yaml_layers(
-            config,
-            list_keys=layers,
-            overrides_path=overrides_path if overrides_path is not None else OVERRIDES_PATH,
-            persona_names=_hal0_persona_display_names(),
-            memory_servers=_MEMORY_REACHING_SERVERS,
-        )
+        changed = False
+        if not refused:
+            changed = _apply_root_release_invariants(
+                home, config, loaded, decision=decision, overrides_path=overrides_path
+            )
     # Every profile too, hal0-brain included: the profile phases run only on a
     # provision or a hal0-api start, and a release activation restarts the
     # gateway, not hal0-api, so a brain or clone profile would keep its live
@@ -3631,6 +3618,45 @@ def apply_release_config_invariants(
                 issue="#2878",
             )
     return changed
+
+
+def _apply_root_release_invariants(
+    home: Path,
+    config: Path,
+    loaded: Any,
+    *,
+    decision: bool | None,
+    overrides_path: Path | None,
+) -> bool:
+    """The root ``config.yaml`` part of :func:`apply_release_config_invariants`,
+    under the root lock its caller holds."""
+    if loaded is not None and not isinstance(loaded, dict):
+        raise ValueError(f"{config} is not a YAML mapping")
+    layers: dict[str, Any] = dict(RELEASE_CONFIG_INVARIANTS)
+    agent = (loaded or {}).get("agent")
+    agent = agent if isinstance(agent, dict) else {}
+    has_prompt = any(
+        isinstance(agent.get(k), str) and agent[k].strip()
+        for k in ("system_prompt", "system_prompt_prelude")
+    )
+    if not has_prompt:
+        prompt, _name = _active_persona_render(
+            BootstrapState(hermes_home=str(home)), mcp_servers=_default_mcp_servers()
+        )
+        layers = _deep_merge(layers, _persona_prompt_layer(prompt))
+    layers = _deep_merge(layers, _terminal_profile_keys(loaded or {}, terminal_enabled=decision))
+    # The default profile's memory header converges here too (memory_servers):
+    # ``hal0 update`` never runs the overlay, so without this the root keeps
+    # whatever header it had while named profiles follow the shared default. A
+    # hand-set "1" is overwritten; ``hal0: {memory_private: true}`` is how a
+    # profile stays private.
+    return _merge_config_yaml_layers(
+        config,
+        list_keys=layers,
+        overrides_path=overrides_path if overrides_path is not None else OVERRIDES_PATH,
+        persona_names=_hal0_persona_display_names(),
+        memory_servers=_MEMORY_REACHING_SERVERS,
+    )
 
 
 def _retire_hal0_personality(data: dict[str, Any], persona_names: Iterable[str]) -> bool:
@@ -4111,39 +4137,50 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
     # The read that feeds those layers and the merge that applies them are one
     # transaction under the root lock (#2995); the merge takes it again
     # (re-entrant). The ``config set`` calls above each held it on their own.
+    refused_warning: str | None = None
     with root_config_lock(hermes_home):
-        pre_merge = agent_files.read_untrusted_text(config_path) if config_path.exists() else None
-        list_merge_changed = _merge_config_yaml_layers(
-            config_path,
-            list_keys=_deep_merge(
-                _deep_merge(
-                    _config_list_keys(
-                        terminal_enabled=terminal_enabled,
-                        existing_disabled=_disabled_toolsets(_parse_yaml_config(pre_merge)),
-                        mcp_servers=mcp_servers,
-                    ),
-                    _terminal_saved_layer(
-                        terminal_enabled=terminal_enabled,
-                        before_backend=terminal_backend,
-                        after_backend=_terminal_backend_in_config(pre_merge),
-                        saved_backend=saved_backend,
-                    ),
-                ),
-                _deep_merge(
+        try:
+            pre_merge = (
+                agent_files.read_untrusted_text(config_path) if config_path.exists() else None
+            )
+            list_merge_changed = _merge_config_yaml_layers(
+                config_path,
+                list_keys=_deep_merge(
                     _deep_merge(
-                        _persona_prompt_layer(system_prompt),
-                        _discovery_key_layer(live_resolve_enabled),
+                        _config_list_keys(
+                            terminal_enabled=terminal_enabled,
+                            existing_disabled=_disabled_toolsets(_parse_yaml_config(pre_merge)),
+                            mcp_servers=mcp_servers,
+                        ),
+                        _terminal_saved_layer(
+                            terminal_enabled=terminal_enabled,
+                            before_backend=terminal_backend,
+                            after_backend=_terminal_backend_in_config(pre_merge),
+                            saved_backend=saved_backend,
+                        ),
                     ),
-                    # The identity key (#3569), layered here and never through
-                    # ``hermes config set`` argv. Computed from the file as it is
-                    # now, after the config-set calls named the agent.
-                    _agent_key_desired(_parse_yaml_config(pre_merge) or {}, state.agent_id),
+                    _deep_merge(
+                        _deep_merge(
+                            _persona_prompt_layer(system_prompt),
+                            _discovery_key_layer(live_resolve_enabled),
+                        ),
+                        # The identity key (#3569), layered here and never through
+                        # ``hermes config set`` argv. Computed from the file as it is
+                        # now, after the config-set calls named the agent.
+                        _agent_key_desired(_parse_yaml_config(pre_merge) or {}, state.agent_id),
+                    ),
                 ),
-            ),
-            overrides_path=OVERRIDES_PATH,
-            persona_names=_hal0_persona_display_names(),
-            memory_servers=_MEMORY_REACHING_SERVERS,
-        )
+                overrides_path=OVERRIDES_PATH,
+                persona_names=_hal0_persona_display_names(),
+                memory_servers=_MEMORY_REACHING_SERVERS,
+            )
+        except agent_files.REFUSED_ERRORS as exc:
+            # A config.yaml hal0 does not read is left as it is: hal0's list keys
+            # and overrides.yaml are not merged this run, and `hal0 doctor` names
+            # the file (hermes_config_files). The phase does not fail on it.
+            list_merge_changed = False
+            refused_warning = f"config.yaml not merged: {agent_files.refusal_reason(exc)}"
+            errors.append(refused_warning)
 
     # #3854: own model.context_length against the FINAL file, so overrides.yaml
     # and an operator's model pick (both laid down above) decide whether the
@@ -4155,12 +4192,17 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
     if ctx_error is not None:
         ctx_error = f"model.context_length: {ctx_error}"
         errors.append(ctx_error)
-    yaml_warning = alias_error or ctx_error
+    yaml_warning = alias_error or ctx_error or refused_warning
 
     # Legacy honcho.json cleanup — see _disable_honcho_hermes_host.
     honcho_json_changed = _disable_honcho_hermes_host(hermes_home)
 
-    config_after = agent_files.read_untrusted_text(config_path) if config_path.exists() else None
+    try:
+        config_after = (
+            agent_files.read_untrusted_text(config_path) if config_path.exists() else None
+        )
+    except agent_files.RefusedFile:
+        config_after = None
     new_hash = content_hash(config_after) if config_after is not None else None
     # Convergence signal: the overlay changed the file content, a list key was
     # merged, or a stale pre-removal honcho.json was disabled. A no-drift

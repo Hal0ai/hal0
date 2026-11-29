@@ -1,0 +1,197 @@
+"""``agent_files.load_yaml``: anchors and aliases load, within a bound (#4179).
+
+The document may hold at most ``YAML_NODE_BUDGET`` nodes counted with
+multiplicity and nest at most ``YAML_MAX_DEPTH`` deep; past either, or for a
+recursive alias, it raises ``UntrustedYAMLError``. ``dump_yaml`` writes no
+anchors or aliases.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import textwrap
+from io import StringIO
+from pathlib import Path
+
+import pytest
+import yaml
+
+from hal0.agents import agent_files as af
+
+# Written by the pinned Hermes (caafe5389ae585ef77387a962aee05b1bcf17029) after
+# `hermes config set`: hermes_cli/config.py save_config -> the file backend's
+# ruamel round-trip emitter (hermes_yaml.roundtrip_yaml: typ="rt", YAML 1.1
+# resolver, indent mapping=2 sequence=4 offset=2, unbounded width). It keeps an
+# anchor from the source and emits ``&id001`` for an object it reaches twice.
+HERMES_PIN_WRITTEN = """\
+model:
+  default: hal0/agent
+  base_url: http://127.0.0.1:8080/v1
+custom_providers: &providers
+  - name: hal0
+    base_url: http://127.0.0.1:8080/v1
+fallback_providers: *providers
+agent:
+  max_turns: 60
+delegation: &id001
+  provider: custom
+  model: hal0/agent
+auxiliary:
+  vision: *id001
+"""
+
+HAND_EDITED = """\
+# my own defaults
+defaults: &defaults
+  provider: custom
+  model: hal0/agent
+delegation:
+  <<: *defaults
+  max_iterations: 20
+auxiliary:
+  vision:
+    <<: *defaults
+"""
+
+
+def _lol(levels: int, fan: int = 9) -> str:
+    lines = [f"a0: &a0 [{', '.join(['x'] * fan)}]"]
+    for i in range(1, levels + 1):
+        lines.append(f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * fan)}]")
+    return "\n".join(lines) + "\n"
+
+
+def test_a_config_written_by_an_older_hal0_loads() -> None:
+    shared = {"provider": "custom", "model": "hal0/agent", "args": ["--x", "1"]}
+    text = yaml.safe_dump({"delegation": shared, "auxiliary": {"vision": shared}})
+    assert "&id001" in text and "*id001" in text
+    assert af.load_yaml(text) == {"delegation": shared, "auxiliary": {"vision": shared}}
+
+
+def test_a_config_written_by_the_pinned_hermes_loads() -> None:
+    data = af.load_yaml(HERMES_PIN_WRITTEN)
+    assert data["fallback_providers"] == data["custom_providers"]
+    assert data["auxiliary"]["vision"] == {"provider": "custom", "model": "hal0/agent"}
+
+
+def test_the_pinned_hermes_emitter_round_trip_loads() -> None:
+    ruamel = pytest.importorskip("ruamel.yaml")
+    from ruamel.yaml.resolver import VersionedResolver
+
+    class _Yaml11(VersionedResolver):
+        @property
+        def processing_version(self) -> tuple[int, int]:
+            return (1, 1)
+
+    def roundtrip() -> object:
+        y = ruamel.YAML(typ="rt")
+        y.width = 2**31 - 1
+        y.Resolver = _Yaml11
+        y.preserve_quotes = True
+        y.allow_unicode = True
+        y.default_flow_style = False
+        y.indent(mapping=2, sequence=4, offset=2)
+        return y
+
+    data = roundtrip().load(HERMES_PIN_WRITTEN)
+    data["agent"]["max_turns"] = 90  # `hermes config set agent.max_turns 90`
+    out = StringIO()
+    roundtrip().dump(data, out)
+    assert "*providers" in out.getvalue()
+    assert af.load_yaml(out.getvalue())["agent"]["max_turns"] == 90
+
+
+def test_a_hand_edited_file_with_ordinary_anchors_loads_as_before() -> None:
+    assert af.load_yaml(HAND_EDITED) == yaml.safe_load(HAND_EDITED)
+    assert af.load_yaml(HAND_EDITED)["delegation"]["max_iterations"] == 20
+
+
+def test_dump_yaml_writes_no_aliases_and_reads_back() -> None:
+    shared = {"a": [1, 2]}
+    out = af.dump_yaml({"x": shared, "y": shared})
+    assert "&" not in out and "*" not in out
+    assert af.load_yaml(out) == {"x": shared, "y": shared}
+
+
+def test_billion_laughs_is_refused_quickly_in_bounded_memory(tmp_path: Path) -> None:
+    script = tmp_path / "lol.py"
+    script.write_text(
+        textwrap.dedent(
+            f"""
+            import resource, sys, time
+            resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
+            from hal0.agents import agent_files as af
+            text = {_lol(9)!r}
+            t = time.monotonic()
+            try:
+                af.load_yaml(text)
+            except af.UntrustedYAMLError as exc:
+                print("refused", exc, round(time.monotonic() - t, 3))
+                sys.exit(0)
+            sys.exit(1)
+            """
+        )
+    )
+    assert len(_lol(9)) < 1024
+    out = subprocess.run(
+        [sys.executable, str(script)], capture_output=True, text=True, timeout=30, check=False
+    )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.startswith(f"refused more than {af.YAML_NODE_BUDGET} nodes")
+    assert float(out.stdout.split()[-1]) < 2.0
+
+
+def test_an_alias_fan_out_just_over_the_budget_is_refused() -> None:
+    # 10 levels of 4 aliases: 4**9 * 4 + ... > 100k nodes, from a tiny file.
+    with pytest.raises(af.UntrustedYAMLError, match="nodes"):
+        af.load_yaml(_lol(8, fan=5))
+    # The same shape under the budget loads.
+    assert isinstance(af.load_yaml(_lol(3, fan=5)), dict)
+
+
+def test_a_deeply_nested_document_is_refused_not_a_recursion_error() -> None:
+    limit = sys.getrecursionlimit()
+    for depth in (af.YAML_MAX_DEPTH + 1, 50_000):
+        text = "[" * depth + "]" * depth
+        with pytest.raises(af.UntrustedYAMLError, match="deeper"):
+            af.load_yaml(text)
+    assert sys.getrecursionlimit() == limit
+    ok = "[" * (af.YAML_MAX_DEPTH - 1) + "]" * (af.YAML_MAX_DEPTH - 1)
+    assert af.load_yaml(ok) is not None
+
+
+def test_depth_through_aliases_counts() -> None:
+    half = af.YAML_MAX_DEPTH // 2 + 2
+    text = "a: &a " + "[" * half + "]" * half + "\nb: " + "[" * half + "*a" + "]" * half + "\n"
+    with pytest.raises(af.UntrustedYAMLError, match="deeper"):
+        af.load_yaml(text)
+
+
+def test_a_recursive_alias_is_refused() -> None:
+    with pytest.raises(af.UntrustedYAMLError, match="recursive"):
+        af.load_yaml("a: &a [1, *a]\n")
+
+
+def test_the_error_is_a_yaml_error() -> None:
+    assert issubclass(af.UntrustedYAMLError, yaml.YAMLError)
+    assert af.UntrustedYAMLError in af.REFUSED_ERRORS
+
+
+def test_overrides_merge_and_approvals_reader_agree_on_anchors(tmp_path: Path) -> None:
+    from hal0.agents import hermes_command_approvals as hca
+    from hal0.agents import hermes_provision as hp
+
+    overrides = tmp_path / "overrides.yaml"
+    overrides.write_text("mode: &m manual\napprovals:\n  mode: *m\n", encoding="utf-8")
+    config = tmp_path / "config.yaml"
+    config.write_text("agent:\n  max_turns: 60\n", encoding="utf-8")
+    hp._merge_config_yaml_layers(config, list_keys={}, overrides_path=overrides)
+    merged = af.load_yaml(config.read_text(encoding="utf-8"))
+    assert merged["approvals"]["mode"] == "manual"
+    assert hca.read_override(overrides) == "manual"
+    # Over the budget, both refuse it the same way.
+    overrides.write_text(_lol(9), encoding="utf-8")
+    assert hca.read_override(overrides) is None
+    with pytest.raises(af.UntrustedYAMLError):
+        hp._merge_config_yaml_layers(config, list_keys={}, overrides_path=overrides)

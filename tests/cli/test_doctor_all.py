@@ -1555,6 +1555,11 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
     )
     monkeypatch.setattr(
         da,
+        "check_hermes_config_files",
+        lambda **_kw: Check("hermes_config_files", "Hermes config files", "pass", "stubbed"),
+    )
+    monkeypatch.setattr(
+        da,
         "check_hermes_anchor_window",
         lambda **_kw: Check(
             "hermes_anchor_window", "Hermes anchor context window", "pass", "stubbed"
@@ -1759,6 +1764,7 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
         "hermes-gateway-unit",
         "hermes-dashboard-token",
         "hermes-kanban",
+        "hermes_config_files",
         "hermes_anchor_window",
         "hermes_model_choice",
         "hal0_linger",
