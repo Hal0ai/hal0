@@ -37,13 +37,18 @@ EXPECTED_DROPIN = """\
 # missing and the model host does not answer. A refused start is retried with
 # a stepped back-off and no start limit, so the engine starts by itself once
 # the network or the file returns.
+#
+# The ExecStartPre= is a shell guard: if the gate file is gone (only root can
+# remove it, for example an older uninstall.sh), the gate is skipped and the
+# engine starts online with no check, as before this drop-in. A gate that is
+# there runs under exec, so its exit status is the guard's.
 [Unit]
 StartLimitIntervalSec=0
 
 [Service]
 RuntimeDirectory=hal0-hindsight
 EnvironmentFile=-/run/hal0-hindsight/offline.env
-ExecStartPre=/var/lib/hal0/memory/hindsight/.venv/bin/python -I /usr/lib/hal0/bin/hal0-hs-start-gate
+ExecStartPre=/bin/sh -c 'if [ -f /usr/lib/hal0/bin/hal0-hs-start-gate ]; then exec /var/lib/hal0/memory/hindsight/.venv/bin/python -I /usr/lib/hal0/bin/hal0-hs-start-gate; fi'
 Restart=on-failure
 RestartSec=3
 RestartSteps=10
@@ -60,8 +65,83 @@ def _directives(text: str) -> dict[str, str]:
     return out
 
 
+def _guard_words(value: str) -> list[str]:
+    """The words systemd splits an Exec line into: single quotes group, no expansion here."""
+    return shlex.split(value)
+
+
+def _guard_command(value: str) -> tuple[str, str, str]:
+    """``(python, flag, gate)`` of the command the guard ``exec``s."""
+    _sh, _c, script = _guard_words(value)
+    match = re.fullmatch(r"if \[ -f (\S+) \]; then exec (\S+) (-I) (\S+); fi", script)
+    assert match is not None, script
+    tested, python, flag, gate = match.groups()
+    assert tested == gate, "the guard tests the very file it runs"
+    return python, flag, gate
+
+
 def test_the_drop_in_text_is_pinned() -> None:
     assert DROPIN.read_text(encoding="utf-8") == EXPECTED_DROPIN
+
+
+def test_the_exec_line_is_one_shell_script_in_three_words() -> None:
+    value = _directives(EXPECTED_DROPIN)["ExecStartPre"]
+    words = _guard_words(value)
+    assert len(words) == 3 and words[:2] == ["/bin/sh", "-c"]
+    assert "'" not in words[2] and '"' not in words[2], "no quote inside the script"
+    assert not value.startswith(("-", "@", "+", "!", ":")), "no systemd exec prefix"
+
+
+def test_the_exec_line_has_nothing_systemd_would_expand() -> None:
+    """systemd expands ``$VAR``/``${VAR}`` and ``%`` specifiers in Exec lines
+    (systemd.service, Command lines); the guard must contain neither, and no
+    backslash."""
+    value = _directives(DROPIN.read_text(encoding="utf-8"))["ExecStartPre"]
+    for char in ("$", "%", "\\"):
+        assert char not in value, char
+
+
+def _run_guard(tmp_path: Path, gate: Path | None) -> subprocess.CompletedProcess[str]:
+    """The pinned guard, run for real with the two paths moved under ``tmp_path``."""
+    import sys
+
+    _sh, _c, script = _guard_words(_directives(EXPECTED_DROPIN)["ExecStartPre"])
+    real_python, _flag, real_gate = _guard_command(_directives(EXPECTED_DROPIN)["ExecStartPre"])
+    script = script.replace(real_python, sys.executable).replace(
+        real_gate, str(gate or tmp_path / "no-such-gate")
+    )
+    return subprocess.run(
+        ["/bin/sh", "-c", script], capture_output=True, text=True, check=False, cwd=tmp_path
+    )
+
+
+def test_a_missing_gate_is_skipped_and_the_start_goes_on(tmp_path: Path) -> None:
+    done = _run_guard(tmp_path, None)
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+
+
+def test_a_directory_or_a_dangling_name_is_not_a_gate(tmp_path: Path) -> None:
+    directory = tmp_path / "gate-dir"
+    directory.mkdir()
+    assert _run_guard(tmp_path, directory).returncode == 0
+    dangling = tmp_path / "gate-link"
+    dangling.symlink_to(tmp_path / "nowhere")
+    assert _run_guard(tmp_path, dangling).returncode == 0
+
+
+def test_a_gate_that_is_there_runs_and_its_exit_status_passes_through(tmp_path: Path) -> None:
+    gate = tmp_path / "gate.py"
+    gate.write_text("import sys\nprint('ran', sys.argv[1:])\nsys.exit(7)\n", encoding="utf-8")
+    done = _run_guard(tmp_path, gate)
+    assert done.returncode == 7
+    assert "ran" in done.stdout
+
+
+def test_a_gate_that_succeeds_lets_the_start_go_on(tmp_path: Path) -> None:
+    gate = tmp_path / "gate.py"
+    gate.write_text("(__import__('pathlib').Path('proof')).write_text('ran')\n", encoding="utf-8")
+    assert _run_guard(tmp_path, gate).returncode == 0
+    assert (tmp_path / "proof").read_text(encoding="utf-8") == "ran"
 
 
 def test_the_drop_in_names_the_base_units_own_paths() -> None:
@@ -69,7 +149,7 @@ def test_the_drop_in_names_the_base_units_own_paths() -> None:
     ours = _directives(EXPECTED_DROPIN)
     assert unit["User"] == "hal0", "RuntimeDirectory= is owned by User=, so the gate can write it"
     venv = unit["ExecStart"].split()[0].rsplit("/", 2)[0]
-    python, flag, gate = ours["ExecStartPre"].split()
+    python, flag, gate = _guard_command(ours["ExecStartPre"])
     assert python == f"{venv}/bin/python" and flag == "-I"
     assert unit["WorkingDirectory"] == venv.rsplit("/", 1)[0]
     assert gate == "/usr/lib/hal0/bin/hal0-hs-start-gate"
