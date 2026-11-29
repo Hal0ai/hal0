@@ -400,7 +400,10 @@ def committed_generation(hermes_home: Path, src: Path) -> Path | None:
     Read from ``<hermes_home>/installs/<key>/facts.json`` the way upstream's
     ``_recorded_venv`` reads it (``pm/environments.py:297-318``), never imported.
     """
-    state = Path(hermes_home) / "installs" / install_key(src)
+    try:
+        state = Path(hermes_home) / "installs" / install_key(src)
+    except _RESOLVE_ERRORS:
+        return None
     try:
         value = _facts(state)["packages"]["venv"]["environment"]
     except _FACTS_ERRORS:
@@ -435,7 +438,10 @@ def generation_extras(hermes_home: Path, src: Path) -> tuple[str, ...]:
     """
     if committed_generation(hermes_home, src) is None:
         return ()
-    state = Path(hermes_home) / "installs" / install_key(src)
+    try:
+        state = Path(hermes_home) / "installs" / install_key(src)
+    except _RESOLVE_ERRORS:
+        return ()
     try:
         extras = _facts(state)["packages"]["venv"]["extras"]
     except _FACTS_ERRORS:

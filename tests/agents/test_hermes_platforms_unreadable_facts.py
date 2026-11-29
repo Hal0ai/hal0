@@ -66,3 +66,21 @@ def test_any_failure_to_resolve_the_generation_path_is_unreadable(
 
     monkeypatch.setattr(Path, "resolve", boom)
     assert hpl.committed_generation(home, src) is None
+
+
+@pytest.mark.parametrize("error", [RuntimeError, RecursionError, ValueError, OSError])
+def test_a_release_checkout_that_cannot_be_resolved_is_no_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    home, src = tmp_path / "home", tmp_path / "src"
+    src.mkdir()
+    real_resolve = Path.resolve
+
+    def boom(self: Path, *a: object, **k: object) -> Path:
+        if self == src:
+            raise error("cannot resolve")
+        return real_resolve(self, *a, **k)
+
+    monkeypatch.setattr(Path, "resolve", boom)
+    assert hpl.committed_generation(home, src) is None
+    assert hpl.generation_extras(home, src) == ()
