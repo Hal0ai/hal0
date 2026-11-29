@@ -253,3 +253,15 @@ def test_the_dump_stops_early() -> None:
     with pytest.raises(af.OversizedYAMLError):
         af.dump_yaml(data)
     assert time.monotonic() - t < 2.0
+
+
+def test_non_ascii_text_near_the_cap_round_trips_under_the_cap() -> None:
+    # CJK is 3 bytes a character in UTF-8; escaped (\uXXXX) it would be 6.
+    line = "説明" * 40  # 240 bytes
+    text = "notes:\n" + "".join(f"  k{i:04d}: {line}\n" for i in range(1030))
+    assert af.CONFIG_CAP - 20_000 < len(text.encode("utf-8")) <= af.CONFIG_CAP
+    data = af.load_yaml(text)
+    out = af.dump_yaml(data)
+    assert len(out.encode("utf-8")) <= af.CONFIG_CAP
+    assert "\\u" not in out and line in out
+    assert af.load_yaml(out) == data

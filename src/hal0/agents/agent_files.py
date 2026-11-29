@@ -448,8 +448,9 @@ class _CappedStream:
 
 
 def dump_yaml(data: Any, *, cap: int = CONFIG_CAP, path: Path | str | None = None) -> str:
-    """``data`` as block YAML in key order, with no anchors or aliases, so
-    :func:`load_yaml` reads back what hal0 writes.
+    """``data`` as block YAML in key order, with no anchors or aliases and
+    non-ASCII text written as is (not escaped), so :func:`load_yaml` reads back
+    what hal0 writes.
 
     Raises :class:`OversizedYAMLError` (an :class:`UntrustedYAMLError`) as
     soon as the output passes ``cap`` bytes, :data:`CONFIG_CAP` by default:
@@ -457,7 +458,14 @@ def dump_yaml(data: Any, *, cap: int = CONFIG_CAP, path: Path | str | None = Non
     in the log line."""
     sink = _CappedStream(cap)
     try:
-        yaml.dump(data, sink, Dumper=_NoAliasDumper, sort_keys=False, default_flow_style=False)
+        yaml.dump(
+            data,
+            sink,
+            Dumper=_NoAliasDumper,
+            sort_keys=False,
+            default_flow_style=False,
+            allow_unicode=True,
+        )
     except OversizedYAMLError as exc:
         if path is not None:
             _log_once(Path(path), str(exc))
