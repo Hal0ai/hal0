@@ -167,6 +167,35 @@ def exit_cell(res: dict) -> str:
     return d(reason.replace("_", " "))
 
 
+def queue_not_drained(res: dict) -> bool:
+    """The memory probe ran out of time with retains still queued: the token was
+    not recalled, but the engine had not finished its queue either."""
+    return sub(res, "memory").get("read_state") == "queue_not_drained"
+
+
+def new_failed_units(res: dict):
+    """The units that failed during the install: ``failed_units_new`` when the run
+    has it (the list the template already had is taken out), else the raw list."""
+    units = res.get("failed_units_new")
+    return units if isinstance(units, list) else res.get("failed_units")
+
+
+def memory_queue_line(res: dict) -> str:
+    mem = sub(res, "memory")
+    depth, oldest = mem.get("queue_depth"), mem.get("queue_oldest_s")
+    pending = (
+        f"{d(depth)} retain operation{'' if depth == 1 else 's'} still pending"
+        if is_num(depth)
+        else "retain operations still pending (count unknown)"
+    )
+    age = f"oldest {d(oldest)} s" if is_num(oldest) else "oldest age unknown"
+    return (
+        f"- {d(res.get('shape'))} ({d(started(res))}): the write was accepted and its token was "
+        f"not recalled within the bound; {pending}, {age}; the engine was still working "
+        "through its queue, so this is slowness, not a lost write"
+    )
+
+
 def row(res: dict) -> list[str]:
     doctor, chat = sub(res, "doctor"), sub(res, "chat")
     memory, hermes = sub(res, "memory"), sub(res, "hermes")
@@ -180,7 +209,8 @@ def row(res: dict) -> list[str]:
         if token is None and not model
         else f"{secs(token) + 's' if is_num(token) else '-'} {d(model)}"
     )
-    mem = "-" if not memory else f"{okfail(memory.get('write_ok'))}/{okfail(memory.get('read_ok'))}"
+    read = "queued" if queue_not_drained(res) else okfail(memory.get("read_ok"))
+    mem = "-" if not memory else f"{okfail(memory.get('write_ok'))}/{read}"
     slots = res.get("slot_count")
     return [
         d(res.get("shape")),
@@ -214,7 +244,7 @@ def why_failed(res: dict) -> str | None:
         return "no driver result"
     if code != 0:
         return f"exit {code}"
-    if res.get("failed_units"):
+    if new_failed_units(res):
         return "failed units"
     return None
 
@@ -248,13 +278,17 @@ def render(results: list[dict]) -> str:
     if not bad:
         lines.append("None.")
     for res in bad:
-        units = res.get("failed_units")
+        units = new_failed_units(res)
         first = units[0] if isinstance(units, list) and units else None
         why = why_failed(res)
         lines.append(
             f"- {d(res.get('shape'))} ({d(started(res))}): {why}; last step: {d(res.get('last_step'))}; "
             f"first failed unit: {d(first)}"
         )
+    queued = [r for r in results if queue_not_drained(r)]
+    if queued:
+        lines += ["", "## Memory read not confirmed", ""]
+        lines += [memory_queue_line(r) for r in queued]
     cut = [r for r in results if r.get("collection_cut") is True]
     if cut:
         lines += ["", "## Collection cut short", ""]

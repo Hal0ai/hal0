@@ -103,8 +103,10 @@ source "${HERE}/lib/pve.sh"
 T_SLOW=300      # package install, unpacking a tree, downloading install.sh
 # collect.sh probe (a chat, a memory write, a Hermes reply); HAL0_MATRIX_TIMEOUT_PROBE.
 # Worst case of its parts at their defaults: health 180 s + doctor 120 s + chat 300 s
-# + memory (write 60 + wait 600 + one last recall 60 = 720 s) + Hermes (start 60 +
-# wait 900 + one last poll 30 = 990 s) = 2310 s, so 2700 s leaves about 390 s of margin.
+# + memory (write 60 + wait 600 + the last pass started before the bound: a recall 60
+# + a queue read 30, then the one recall that follows a drained queue 60 = 810 s)
+# + Hermes (start 60 + wait 900 + one last poll 30 = 990 s) = 2400 s, so 2700 s
+# leaves about 300 s of margin.
 T_PROBE="$(_pve_t PROBE 2700)"
 T_DIAG="$(_pve_t DIAG 180)"                # collect.sh diag; HAL0_MATRIX_TIMEOUT_DIAG
 T_UNINSTALL="$(_pve_t UNINSTALL 900)"      # the uninstaller; HAL0_MATRIX_TIMEOUT_UNINSTALL

@@ -7,12 +7,14 @@ tree reached through ``HAL0_COLLECT_ROOT``. No network, no root.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -32,16 +34,18 @@ url="${*: -1}"
 printf '%s\n' "$*" >> "$d/curl.args"
 printf '%s\n' "$url" >> "$d/curl.urls"
 want_code=0
+wfmt='%{http_code}'
 hdr=""
 prev=""
 outf=""
 for a in "$@"; do
   [[ "$a" == -w ]] && want_code=1
+  [[ "$prev" == -w ]] && wfmt="$a"
   [[ "$prev" == -H && "$a" == @- ]] && hdr="$(cat)"
   [[ "$prev" == -o ]] && outf="$a"
   prev="$a"
 done
-code() { if ((want_code)); then printf '%s' "$1"; fi; }
+code() { if ((want_code)); then printf '%b' "${wfmt//'%{http_code}'/$1}"; fi; }
 # a body goes to the -o file when there is one (not /dev/null), else to stdout
 body() { if [[ -n "$outf" && "$outf" != /dev/null ]]; then printf '%s' "$1" > "$outf"; else printf '%s' "$1"; fi; }
 case "$url" in */v1/runs*)
@@ -66,6 +70,7 @@ case "$url" in
   */api/memory/add)
     [[ -e "$d/memory_fail" ]] && exit 7
     for a in "$@"; do [[ "$a" == \{* ]] && printf '%s' "$a" > "$d/memory.body"; done
+    body '{"id":"mem-1","operation_id":"op-write"}'
     code 200 ;;
   */v1/runs)
     [[ -e "$d/hermes_fail" ]] && exit 7
@@ -98,6 +103,23 @@ if args[:2] == ["memory", "recall"]:
     else:
         body = open(os.environ["STUB_DIR"] + "/memory.body").read()
         print('{{"items":[{{"content":' + repr(body) + '}}]}}')
+    sys.exit(0)
+if args[:3] == ["memory", "ops", "list"]:
+    # `hal0 memory ops list --json`: {{"operations": [...]}}, every bank merged. ops.json
+    # is the queue; ops_after.json replaces it after ops_after_at calls (default 1).
+    d = os.environ["STUB_DIR"]
+    n = 1
+    if os.path.exists(d + "/ops.count"):
+        n = int(open(d + "/ops.count").read()) + 1
+    open(d + "/ops.count", "w").write(str(n))
+    src = d + "/ops.json"
+    after = int(open(d + "/ops_after_at").read()) if os.path.exists(d + "/ops_after_at") else 1
+    if os.path.exists(d + "/ops_after.json") and n > after:
+        src = d + "/ops_after.json"
+    if not os.path.exists(src):
+        sys.stderr.write("Error: the API is not reachable\\n")
+        sys.exit(1)
+    print(open(src).read())
     sys.exit(0)
 if args[:2] == ["auth", "status"]:
     if os.path.exists(os.environ["STUB_DIR"] + "/auth_hang"):
@@ -282,6 +304,7 @@ POST_KEYS = PRE_KEYS | {
 PROBE_KEYS = {
     "api_health_s", "doctor_ok", "doctor_warn", "doctor_critical", "doctor_exit",
     "chat_ok", "chat_first_token_s", "chat_model", "memory_write_ok", "memory_read_ok",
+    "memory_read_state", "memory_queue_depth", "memory_queue_oldest_s", "memory_write_op_done",
     "hermes_reply_ok", "hermes_reply_s",
 }  # fmt: skip
 
@@ -296,7 +319,7 @@ LEFTOVER_KEYS = [
     "containers_conf_sha256", "avahi_conf_sha256", "avahi_conf_active_hostname",
     "avahi_conf_hal0_marker", "avahi_hal0_services", "apparmor_record",
 ]  # fmt: skip
-PRE_ALL_KEYS = PRE_KEYS | {"setsid_wait"} | {f"pre_{k}" for k in LEFTOVER_KEYS}
+PRE_ALL_KEYS = PRE_KEYS | {"setsid_wait", "pre_failed_units"} | {f"pre_{k}" for k in LEFTOVER_KEYS}
 
 
 def test_pre_prints_disk_and_rx_and_the_leftovers_snapshot_under_a_pre_prefix(guest: Guest):
@@ -307,6 +330,13 @@ def test_pre_prints_disk_and_rx_and_the_leftovers_snapshot_under_a_pre_prefix(gu
     assert kv["net_rx_bytes"] == "1234"
     assert set(kv) == PRE_ALL_KEYS
     assert "hal0_user" not in kv, "only the prefixed names are printed in pre"
+    assert kv["pre_failed_units"] == "hal0-api.service,hal0-slot@agent.service"
+
+
+def test_pre_without_systemctl_prints_an_empty_failed_unit_list(guest: Guest):
+    proc, kv = guest.run("pre", bare=True)
+    assert proc.returncode == 0
+    assert kv["pre_failed_units"] == ""
 
 
 def test_post_counts_slots(guest: Guest):
@@ -433,6 +463,105 @@ def test_probe_memory_never_recalled_ends_at_timeout(guest: Guest):
     assert time.monotonic() - t0 < 10
     assert proc.returncode == 0
     assert (kv["memory_write_ok"], kv["memory_read_ok"]) == ("1", "0")
+
+
+def _iso_ago(seconds: int) -> str:
+    when = datetime.now(UTC) - timedelta(seconds=seconds)
+    return when.strftime("%Y-%m-%dT%H:%M:%S+00:00")
+
+
+def _op(op_id: str, status: str, task: str = "retain", age: int = 5) -> dict:
+    return {
+        "id": op_id, "task_type": task, "status": status, "created_at": _iso_ago(age),
+        "bank_id": "b1",
+    }  # fmt: skip
+
+
+def _ops(guest: Guest, name: str, *ops: dict) -> None:
+    (guest.stubs / name).write_text(json.dumps({"operations": list(ops)}))
+
+
+def test_memory_probe_reports_recalled_with_the_queue_it_saw(guest: Guest):
+    _ops(guest, "ops.json", _op("op-write", "completed"))
+    _, kv = guest.run("probe")
+    assert (kv["memory_write_ok"], kv["memory_read_ok"]) == ("1", "1")
+    assert kv["memory_read_state"] == "recalled"
+
+
+def test_memory_probe_recalled_with_no_queue_api_is_still_recalled(guest: Guest):
+    _, kv = guest.run("probe")
+    assert kv["memory_read_state"] == "recalled"
+    assert kv["memory_read_ok"] == "1"
+
+
+def test_memory_probe_drained_and_absent_is_a_real_fail(guest: Guest):
+    (guest.stubs / "recall_empty").write_text("")
+    _ops(guest, "ops.json", _op("op-write", "pending", age=30), _op("op-x", "pending", age=60))
+    _ops(guest, "ops_after.json", _op("op-write", "completed"), _op("op-x", "completed"))
+    proc, kv = guest.run("probe", {"HAL0_COLLECT_MEMORY_TIMEOUT": "20"})
+    assert proc.returncode == 0
+    assert (kv["memory_write_ok"], kv["memory_read_ok"]) == ("1", "0")
+    assert kv["memory_read_state"] == "not_recalled_after_drain"
+    assert kv["memory_queue_depth"] == "0"
+    assert kv["memory_write_op_done"] == "1"
+
+
+def test_memory_probe_bound_hit_with_retains_pending_reports_depth_and_age(guest: Guest):
+    (guest.stubs / "recall_empty").write_text("")
+    _ops(
+        guest, "ops.json",
+        _op("op-write", "pending", age=100), _op("op-a", "pending", age=300),
+        _op("op-b", "processing", age=200), _op("op-c", "completed", age=900),
+        _op("op-d", "pending", task="consolidation", age=999),
+    )  # fmt: skip
+    t0 = time.monotonic()
+    proc, kv = guest.run("probe", {"HAL0_COLLECT_MEMORY_TIMEOUT": "1"})
+    assert time.monotonic() - t0 < 10
+    assert proc.returncode == 0
+    assert (kv["memory_write_ok"], kv["memory_read_ok"]) == ("1", "0")
+    assert kv["memory_read_state"] == "queue_not_drained"
+    assert kv["memory_queue_depth"] == "3", "pending and processing retains only"
+    assert 300 <= int(kv["memory_queue_oldest_s"]) <= 330
+    assert kv["memory_write_op_done"] == "0"
+
+
+def test_memory_probe_with_the_queue_api_unavailable_is_unknown(guest: Guest):
+    (guest.stubs / "recall_empty").write_text("")
+    proc, kv = guest.run("probe", {"HAL0_COLLECT_MEMORY_TIMEOUT": "1"})
+    assert proc.returncode == 0
+    assert kv["memory_read_ok"] == "0"
+    assert kv["memory_read_state"] == "unknown"
+    assert (kv["memory_queue_depth"], kv["memory_queue_oldest_s"]) == ("-1", "-1")
+    assert kv["memory_write_op_done"] == "-1"
+
+
+def test_memory_probe_without_a_write_is_unknown(guest: Guest):
+    (guest.stubs / "memory_fail").write_text("")
+    _, kv = guest.run("probe")
+    assert kv["memory_read_state"] == "unknown"
+
+
+def test_memory_probe_reads_the_queue_through_hal0s_own_command(guest: Guest):
+    (guest.stubs / "recall_empty").write_text("")
+    _ops(guest, "ops.json", _op("op-write", "pending"))
+    guest.run("probe", {"HAL0_COLLECT_MEMORY_TIMEOUT": "1"})
+    assert "memory ops list --json" in _hal0_calls(guest)
+
+
+def test_memory_probe_values_are_validated_numbers(guest: Guest):
+    (guest.stubs / "recall_empty").write_text("")
+    _ops(guest, "ops.json", {"id": "op-write", "task_type": "retain", "status": "pending"})
+    _, kv = guest.run("probe", {"HAL0_COLLECT_MEMORY_TIMEOUT": "1"})
+    assert kv["memory_queue_depth"] == "1"
+    assert kv["memory_queue_oldest_s"] == "-1", "no created_at: the age is unknown, not zero"
+
+
+def test_memory_probe_bad_queue_json_is_unknown(guest: Guest):
+    (guest.stubs / "recall_empty").write_text("")
+    (guest.stubs / "ops.json").write_text("not json at all")
+    _, kv = guest.run("probe", {"HAL0_COLLECT_MEMORY_TIMEOUT": "1"})
+    assert kv["memory_read_state"] == "unknown"
+    assert kv["memory_queue_depth"] == "-1"
 
 
 def test_memory_probe_stores_a_named_fact(guest: Guest):
@@ -1333,6 +1462,72 @@ def test_diag_sections_are_cut_at_300_lines_with_a_marker(guest: Guest):
         assert len(lines) <= 301, (name, len(lines))
         assert lines[-1] == "[cut: more than 300 lines]", name
     assert "journal line 1000" not in s["recall"]
+
+
+def _engine_journal(guest: Guest, filler: int, workers: int, extra: str = "") -> None:
+    lines = [f"2026-11-28T12:00:00+0000 hindsight-api noise line {i}\n" for i in range(filler)]
+    lines += [
+        f"2026-11-28T12:01:00+0000 hindsight-api WORKER_TASK seq={i:04d} retain extract\n"
+        for i in range(1, workers + 1)
+    ]
+    (guest.stubs / "journal.txt").write_text("".join(lines) + extra)
+
+
+def test_diag_keeps_the_engines_worker_lines_when_the_window_is_longer_than_the_cap(guest: Guest):
+    guest.run("probe")
+    _engine_journal(guest, filler=500, workers=200)
+    _, s = _diag(guest)
+    recall = s["recall"]
+    assert "seq=0200" in recall, "the newest worker line is kept"
+    assert "seq=0051" in recall, "150 worker lines are kept"
+    assert "seq=0050" not in recall, "the oldest beyond 150 are dropped, the newest kept"
+    assert "noise line 0" in recall, "the rest of the window still follows"
+    assert recall.rstrip().endswith("[cut: more than 300 lines]")
+    assert len(_body_lines(recall)) <= 301
+
+
+def test_diag_worker_lines_come_before_the_rest_of_the_window(guest: Guest):
+    guest.run("probe")
+    _engine_journal(guest, filler=400, workers=5)
+    _, s = _diag(guest)
+    recall = s["recall"]
+    assert recall.index("seq=0001") < recall.index("noise line 0")
+
+
+def test_diag_matches_the_other_engine_markers_too(guest: Guest):
+    guest.run("probe")
+    extra = "".join(
+        f"2026-11-28T12:02:00+0000 hindsight-api {marker} detail\n"
+        for marker in ("PENDING_BREAKDOWN", "WORKER_STATS", "retain batch", "extract facts")
+    )
+    _engine_journal(guest, filler=500, workers=0, extra=extra)
+    _, s = _diag(guest)
+    recall = s["recall"]
+    for marker in ("PENDING_BREAKDOWN", "WORKER_STATS", "retain batch", "extract facts"):
+        assert marker in recall, marker
+
+
+def test_diag_worker_lines_are_asked_of_the_engine_unit_alone_in_the_probe_window(guest: Guest):
+    guest.run("probe")
+    start, _ = _probe_times(guest)
+    _diag(guest)
+    calls = (guest.stubs / "journalctl.calls").read_text().splitlines()
+    mine = [c for c in calls if c.startswith("-u hindsight-api --since")]
+    assert mine, calls
+    assert f"--since {start}" in mine[0] and mine[0].endswith("-o short-iso --no-pager")
+
+
+def test_diag_still_redacts_the_worker_lines(guest: Guest):
+    guest.run("probe")
+    extra = (
+        f"2026-11-28T12:03:00+0000 hindsight-api WORKER_TASK api_key={KEY} retain\n"
+        f"2026-11-28T12:03:01+0000 hindsight-api retain Authorization: Bearer {PLANTED}\n"
+    )
+    _engine_journal(guest, filler=500, workers=200, extra=extra)
+    proc, s = _diag(guest)
+    assert KEY not in proc.stdout and PLANTED not in proc.stdout
+    assert "<redacted>" in s["recall"]
+    assert "WORKER_TASK api_key=<redacted>" in s["recall"]
 
 
 def test_diag_sections_are_cut_at_64_kib_with_a_marker(guest: Guest):

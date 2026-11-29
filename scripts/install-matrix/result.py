@@ -194,6 +194,50 @@ def names(kv: dict[str, str] | None, key: str):
     return [n for n in value.split(",") if n]
 
 
+def new_names(post: dict[str, str] | None, pre: dict[str, str] | None, key: str):
+    """The names in post's list that pre's ``pre_<key>`` list does not hold, in
+    post's order. None when post has no list. When pre has none either there is
+    nothing to subtract, so every name in post stays (nothing is hidden)."""
+    after = names(post, key)
+    if after is None:
+        return None
+    before = names(pre, f"pre_{key}")
+    if before is None:
+        return after
+    return [n for n in after if n not in before]
+
+
+# The probe's read states for the memory write (collect.sh probe_memory).
+MEMORY_READ_STATES = ("recalled", "not_recalled_after_drain", "queue_not_drained", "unknown")
+
+
+def capped(kv: dict[str, str] | None, key: str, limit: int):
+    """A measured whole number, at most ``limit``; None when unknown."""
+    value = num(kv, key)
+    return None if value is None else min(value, limit)
+
+
+def read_state(kv: dict[str, str] | None):
+    value = text(kv, "memory_read_state")
+    return value if value in MEMORY_READ_STATES else None
+
+
+def memory_block(probe: dict[str, str] | None):
+    """``memory`` for result.json: null when the probe did not run. The queue
+    numbers are bounded and the read state is one of the fixed words."""
+    if probe is None:
+        return None
+    done = text(probe, "memory_write_op_done")
+    return {
+        "write_ok": flag(probe, "memory_write_ok"),
+        "read_ok": flag(probe, "memory_read_ok"),
+        "read_state": read_state(probe),
+        "queue_depth": capped(probe, "memory_queue_depth", 999999),
+        "queue_oldest_s": capped(probe, "memory_queue_oldest_s", 99999999),
+        "write_op_done": {"1": True, "0": False}.get(done) if done is not None else None,
+    }
+
+
 def delta(post: dict[str, str] | None, pre: dict[str, str] | None, key: str):
     a, b = num(post, key), num(pre, key)
     if a is None or b is None:
@@ -544,6 +588,7 @@ def assemble(args: argparse.Namespace) -> dict:
             "exit": num(probe, "doctor_exit"),
         },
         "failed_units": names(post, "failed_units"),
+        "failed_units_new": new_names(post, pre, "failed_units"),
         "api_health_seconds": num(probe, "api_health_s", as_float=True),
         "chat": None
         if probe is None
@@ -552,12 +597,7 @@ def assemble(args: argparse.Namespace) -> dict:
             "first_token_seconds": num(probe, "chat_first_token_s", as_float=True),
             "model": text(probe, "chat_model") or None,
         },
-        "memory": None
-        if probe is None
-        else {
-            "write_ok": flag(probe, "memory_write_ok"),
-            "read_ok": flag(probe, "memory_read_ok"),
-        },
+        "memory": memory_block(probe),
         "hermes": None
         if probe is None
         else {

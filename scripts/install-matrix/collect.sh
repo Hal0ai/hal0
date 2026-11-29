@@ -147,6 +147,9 @@ measure_slots() {
     emit slots "$names"
 }
 
+# measure_failed_units [PREFIX]: the units systemd lists as failed. `pre` takes
+# the list before the install as pre_failed_units, so a unit the template itself
+# ships failed (postfix.service) is not counted against hal0.
 measure_failed_units() {
     local out="" a b units=""
     out="$(systemctl --failed --no-legend --plain 2>/dev/null)" || out=""
@@ -156,7 +159,7 @@ measure_failed_units() {
         [[ -n "$a" ]] || continue
         units="${units:+$units,}$a"
     done <<<"$out"
-    emit failed_units "$units"
+    emit "${1:-}failed_units" "$units"
 }
 
 # Diagnostics, so an empty hal0 probe is explained: the search path this script
@@ -290,16 +293,78 @@ probe_chat() {
     emit chat_model "$model"
 }
 
+# The engine's operation queue as the probe last read it, through hal0's own
+# command (`hal0 memory ops list --json`, which asks /api/memory/banks and each
+# bank's /operations the way recall does: no new credentials). Q_DEPTH counts the
+# pending or running retain-type operations and Q_OLDEST is the age of the oldest,
+# in seconds; Q_OWN is 1 when the probe's own write's operation is completed, 0
+# when it is still queued and -1 when it is not in the list. -1 is unknown.
+Q_DEPTH=-1 Q_OLDEST=-1 Q_OWN=-1
+memory_queue_read() {
+    local out="" parsed=""
+    Q_DEPTH=-1 Q_OLDEST=-1 Q_OWN=-1
+    [[ -n "$HAL0_BIN" && -n "$PY" ]] || return 1
+    out="$(timeout 30 "$HAL0_BIN" memory ops list --json 2>/dev/null)" || return 1
+    parsed="$(printf '%s' "$out" | "$PY" -I -c '
+import json, sys
+from datetime import datetime, timezone
+try:
+    own = sys.argv[1] if len(sys.argv) > 1 else ""
+    ops = json.load(sys.stdin)["operations"]
+    live = ("pending", "processing", "claimed")
+    now = datetime.now(timezone.utc)
+    depth, oldest, mine = 0, -1, -1
+    for op in ops:
+        status = str(op.get("status")).lower()
+        if own and op.get("id") == own:
+            mine = 1 if status == "completed" else 0 if status in live else -1
+        if status not in live or "retain" not in str(op.get("task_type")).lower():
+            continue
+        depth += 1
+        try:
+            when = datetime.fromisoformat(str(op.get("created_at")).replace("Z", "+00:00"))
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            oldest = max(oldest, int((now - when).total_seconds()), 0)
+        except Exception:
+            pass
+    print(min(depth, 999999), min(oldest, 99999999), mine)
+except Exception:
+    pass
+' "$1" 2>/dev/null)" || return 1
+    if [[ "$parsed" =~ ^([0-9]+)\ (-1|[0-9]+)\ (-1|[01])$ ]]; then
+        Q_DEPTH="${BASH_REMATCH[1]}"
+        Q_OLDEST="${BASH_REMATCH[2]}"
+        Q_OWN="${BASH_REMATCH[3]}"
+        return 0
+    fi
+    return 1
+}
+
+# probe_memory: write one fact, then poll recall for it. While it polls it reads
+# the engine's queue, because on a CPU-only box the write waits behind the
+# retains the install queued (#4220). memory_read_state is one of
+#   recalled                  the token came back
+#   not_recalled_after_drain  no retain was left pending, one more recall still
+#                             did not return it: a real fail
+#   queue_not_drained         the bound ran out with retains still pending (the
+#                             depth and the oldest age say how far behind)
+#   unknown                   no write, or the queue could not be read
+# memory_read_ok stays 1 only for recalled.
 probe_memory() {
-    local wok=0 rok=0 tok code start out deadline_ns
+    local wok=0 rok=0 tok code start out deadline_ns resp body opid="" state=unknown drained=0
     tok="hx$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
     [[ "$tok" == hx ]] && tok="hx$(now_ns)"
+    Q_DEPTH=-1 Q_OLDEST=-1 Q_OWN=-1
     start="$(now_ns)"
     deadline_ns=$((start + MEMORY_TIMEOUT * 1000000000))
-    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 60 \
+    resp="$(curl -s --max-time 60 -w '\n%{http_code}' \
         -H 'Content-Type: application/json' \
         -d '{"text":"The hal0 install check code is hal0check'"$tok"'."}' \
-        "$API/api/memory/add" 2>/dev/null)" || code=""
+        "$API/api/memory/add" 2>/dev/null)" || resp=""
+    code="${resp##*$'\n'}"
+    body="${resp%$'\n'*}"
+    if [[ "$body" =~ \"operation_id\":\ *\"([A-Za-z0-9_-]{1,100})\" ]]; then opid="${BASH_REMATCH[1]}"; fi
     if [[ "$code" =~ ^2[0-9][0-9]$ ]]; then
         wok=1
         while :; do
@@ -309,14 +374,28 @@ probe_memory() {
             fi
             if [[ "$out" == *"$tok"* ]]; then
                 rok=1
+                state=recalled
                 break
             fi
-            (($(now_ns) >= deadline_ns)) && break
+            # a queue seen empty before this recall, and the token still absent
+            if ((drained)); then
+                state=not_recalled_after_drain
+                break
+            fi
+            if memory_queue_read "$opid"; then
+                ((Q_DEPTH == 0)) && drained=1
+            fi
+            if ((!drained)) && (($(now_ns) >= deadline_ns)); then break; fi
             sleep "$POLL_SLEEP"
         done
+        if [[ "$state" == unknown ]] && ((Q_DEPTH > 0)); then state=queue_not_drained; fi
     fi
     emit memory_write_ok "$wok"
     emit memory_read_ok "$rok"
+    emit memory_read_state "$state"
+    emit memory_queue_depth "$Q_DEPTH"
+    emit memory_queue_oldest_s "$Q_OLDEST"
+    emit memory_write_op_done "$Q_OWN"
 }
 
 # dotenv_get FILE NAME -> value (quotes stripped); never evaluates the file
@@ -876,6 +955,18 @@ diag_probe_window() {
     return 0
 }
 
+# diag_workers ARGV...: the engine's journal command, kept to the lines about its
+# workers and the retain and extraction it does, the newest DIAG_WORKER_LINES.
+DIAG_WORKER_LINES=150
+DIAG_WORKER_PATTERN='WORKER_TASK|PENDING_BREAKDOWN|WORKER_STATS|retain|extract'
+diag_workers() {
+    local rc=0
+    printf '$ %s | grep -E %s | tail -n %s\n' "$*" "'$DIAG_WORKER_PATTERN'" "$DIAG_WORKER_LINES"
+    timeout -k 2 "$DIAG_TIMEOUT" "$@" 2>&1 </dev/null |
+        { grep -E "$DIAG_WORKER_PATTERN" || true; } | tail -n "$DIAG_WORKER_LINES" | end_nl || rc=$?
+    printf '(exit %s)\n' "$rc"
+}
+
 diag_recall() {
     local rc=0 code="" d="$DIAG_TMP"
     local -a jargs
@@ -905,6 +996,12 @@ diag_recall() {
     if [[ -n "$HAL0_BIN" ]]; then diag_cmd "$DIAG_TIMEOUT" "$HAL0_BIN" auth status; fi
     diag_probe_window
     if [[ -n "$W_SINCE" ]]; then
+        # The engine's worker lines first, so the section's cap cuts the rest of
+        # the window and not them: the newest DIAG_WORKER_LINES of them.
+        jargs=(journalctl -u hindsight-api --since "$W_SINCE")
+        if [[ -n "$W_UNTIL" ]]; then jargs+=(--until "$W_UNTIL"); fi
+        jargs+=(-o short-iso --no-pager)
+        diag_workers "${jargs[@]}"
         jargs=(journalctl -u hindsight-api -u hal0-api --since "$W_SINCE")
         if [[ -n "$W_UNTIL" ]]; then jargs+=(--until "$W_UNTIL"); fi
         jargs+=(-o short-iso --no-pager)
@@ -1004,6 +1101,7 @@ main() {
             measure_disk || true
             measure_rx || true
             measure_setsid || true
+            measure_failed_units pre_ || true
             measure_leftovers pre_ || true
             ;;
         leftovers)

@@ -190,6 +190,97 @@ def test_exit_zero_with_failed_units_listed(tmp_path):
     assert "u2604-cpu-terminal" not in failures
 
 
+def test_a_unit_that_was_already_failed_before_the_install_is_not_a_failed_run(tmp_path):
+    put(
+        tmp_path, "tmpl",
+        make_result(
+            "u2604-gpu", "2026-11-28T11:00:00Z", failed_units=["postfix.service"],
+            failed_units_new=[],
+        ),
+    )  # fmt: skip
+    proc = run(tmp_path)
+    assert "## Failed runs\n\nNone." in proc.stdout
+
+
+def test_a_unit_that_failed_during_the_install_is_listed_first(tmp_path):
+    put(
+        tmp_path, "new",
+        make_result(
+            "u2604-gpu", "2026-11-28T11:00:00Z",
+            failed_units=["postfix.service", "hal0-x.service"], failed_units_new=["hal0-x.service"],
+        ),
+    )  # fmt: skip
+    failures = run(tmp_path).stdout.split("\n\n", 1)[1]
+    assert "failed units" in failures
+    assert "first failed unit: hal0-x.service" in failures
+    assert "postfix.service" not in failures
+
+
+def _queued(**memory: object) -> dict:
+    base = {"write_ok": True, "read_ok": False}
+    return {"memory": {**base, **memory}}
+
+
+def test_a_read_that_ran_out_with_retains_pending_is_not_shown_as_a_plain_fail(tmp_path):
+    put(
+        tmp_path, "q",
+        make_result(
+            "u2604-cpu-unattended", "2026-11-28T11:00:00Z",
+            **_queued(read_state="queue_not_drained", queue_depth=42, queue_oldest_s=1234),
+        ),
+    )  # fmt: skip
+    put(
+        tmp_path, "f",
+        make_result(
+            "u2604-gpu", "2026-11-28T10:00:00Z",
+            **_queued(read_state="not_recalled_after_drain", queue_depth=0),
+        ),
+    )  # fmt: skip
+    out = run(tmp_path).stdout
+    cells = {
+        r.strip("|").split("|")[0].strip(): [c.strip() for c in r.strip("|").split("|")]
+        for r in table_rows(out)
+    }
+    mem = [c for c in cells["u2604-cpu-unattended"] if c.startswith("ok/")]
+    assert mem == ["ok/queued"]
+    assert "ok/fail" in cells["u2604-gpu"]
+    section = out.split("## Memory read not confirmed", 1)[1]
+    assert "u2604-cpu-unattended" in section and "u2604-gpu" not in section
+    assert "42 retain operations still pending" in section and "oldest 1234 s" in section
+
+
+def test_a_queue_that_was_not_drained_does_not_change_the_runs_verdict(tmp_path):
+    put(
+        tmp_path, "q",
+        make_result(
+            "u2604-cpu-unattended", "2026-11-28T11:00:00Z",
+            **_queued(read_state="queue_not_drained", queue_depth=3, queue_oldest_s=70),
+        ),
+    )  # fmt: skip
+    out = run(tmp_path).stdout
+    assert "## Failed runs\n\nNone." in out
+
+
+def test_a_queue_with_an_unknown_age_still_reports_the_depth(tmp_path):
+    put(
+        tmp_path, "q",
+        make_result(
+            "u2604-cpu-unattended", "2026-11-28T11:00:00Z",
+            **_queued(read_state="queue_not_drained", queue_depth=3, queue_oldest_s=None),
+        ),
+    )  # fmt: skip
+    section = run(tmp_path).stdout.split("## Memory read not confirmed", 1)[1]
+    assert "3 retain operations still pending" in section and "oldest age unknown" in section
+
+
+def test_memory_queue_values_are_neutralised(tmp_path):
+    out = _out(
+        tmp_path,
+        **_queued(read_state="queue_not_drained", queue_depth=HOSTILE, queue_oldest_s=HOSTILE),
+    )
+    _is_clean(out)
+
+
 def test_an_aborted_run_is_failed_and_shows_reason_and_detail(tmp_path):
     put(
         tmp_path, "aborted",

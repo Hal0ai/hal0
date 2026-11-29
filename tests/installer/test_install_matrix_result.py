@@ -101,7 +101,10 @@ def test_assemble_from_fixtures(tmp_path):
     assert res["doctor"] == {"ok": 20, "warn": 2, "critical": 0, "exit": 0}
     assert res["api_health_seconds"] == 4.5
     assert res["chat"] == {"ok": True, "first_token_seconds": 1.25, "model": "qwen"}
-    assert res["memory"] == {"write_ok": True, "read_ok": False}
+    assert res["memory"] == {
+        "write_ok": True, "read_ok": False, "read_state": None, "queue_depth": None,
+        "queue_oldest_s": None, "write_op_done": None,
+    }  # fmt: skip
     assert res["hermes"] == {"reply_ok": True, "reply_seconds": 7.5}
     assert res["harness_prereqs"] == ["curl", "ca-certificates"]
     assert res["warnings"] == 1 and res["errors"] == 0
@@ -114,7 +117,7 @@ def test_missing_inputs_give_nulls(tmp_path):
     for key in (
         "hal0_version", "install_exit_code", "timed_out", "idle_timed_out", "questions_asked",
         "elapsed_seconds", "step_durations_seconds", "last_step", "disk_used_bytes",
-        "bytes_downloaded", "slot_count", "slots", "doctor", "failed_units",
+        "bytes_downloaded", "slot_count", "slots", "doctor", "failed_units", "failed_units_new",
         "api_health_seconds", "chat", "memory", "hermes", "warnings", "errors",
         "components",
     ):  # fmt: skip
@@ -160,14 +163,103 @@ def test_result_file_is_private(tmp_path):
     assert mode == 0o600
 
 
+def _with(base: str, **kv: str) -> str:
+    """base with each key replaced (or added) by its value."""
+    lines = [ln for ln in base.splitlines() if ln.partition("=")[0] not in kv]
+    return "\n".join([*lines, *(f"{k}={v}" for k, v in kv.items())]) + "\n"
+
+
+def test_failed_units_new_is_post_minus_pre_and_the_raw_list_is_kept(tmp_path):
+    files = full_inputs()
+    files["pre"] = _with(PRE, pre_failed_units="postfix.service")
+    files["post"] = _with(POST, failed_units="postfix.service,hal0-x.service")
+    _, res = assemble(tmp_path, **files)
+    assert res["failed_units"] == ["postfix.service", "hal0-x.service"]
+    assert res["failed_units_new"] == ["hal0-x.service"]
+
+
+def test_failed_units_new_is_empty_when_the_template_alone_failed(tmp_path):
+    files = full_inputs()
+    files["pre"] = _with(PRE, pre_failed_units="postfix.service")
+    files["post"] = _with(POST, failed_units="postfix.service")
+    _, res = assemble(tmp_path, **files)
+    assert res["failed_units"] == ["postfix.service"]
+    assert res["failed_units_new"] == []
+
+
+def test_failed_units_new_without_a_pre_list_is_the_whole_post_list(tmp_path):
+    _, res = assemble(tmp_path, **full_inputs())  # PRE has no pre_failed_units
+    assert res["failed_units_new"] == ["hal0-x.service"], "nothing to subtract: nothing hidden"
+
+
+def test_failed_units_new_is_null_when_post_is_unknown(tmp_path):
+    files = full_inputs()
+    files["pre"] = _with(PRE, pre_failed_units="postfix.service")
+    del files["post"]
+    _, res = assemble(tmp_path, **files)
+    assert res["failed_units"] is None and res["failed_units_new"] is None
+
+
+MEMORY_PROBE = PROBE + (
+    "memory_read_state=queue_not_drained\nmemory_queue_depth=42\n"
+    "memory_queue_oldest_s=1234\nmemory_write_op_done=0\n"
+)
+
+
+def test_memory_queue_keys_reach_result_json(tmp_path):
+    files = full_inputs()
+    files["probe"] = MEMORY_PROBE
+    _, res = assemble(tmp_path, **files)
+    assert res["memory"] == {
+        "write_ok": True, "read_ok": False, "read_state": "queue_not_drained",
+        "queue_depth": 42, "queue_oldest_s": 1234, "write_op_done": False,
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "state", ["recalled", "not_recalled_after_drain", "queue_not_drained", "unknown"]
+)
+def test_each_memory_read_state_is_carried(tmp_path, state):
+    files = full_inputs()
+    files["probe"] = _with(MEMORY_PROBE, memory_read_state=state)
+    _, res = assemble(tmp_path, **files)
+    assert res["memory"]["read_state"] == state
+
+
+@pytest.mark.parametrize("bad", ["fine\u001b[31m", "x" * 5000, "", "Recalled", "queue not drained"])
+def test_an_unknown_memory_read_state_is_null(tmp_path, bad):
+    files = full_inputs()
+    files["probe"] = _with(MEMORY_PROBE, memory_read_state=bad)
+    _, res = assemble(tmp_path, **files)
+    assert res["memory"]["read_state"] is None
+
+
+def test_memory_queue_numbers_are_validated_and_capped(tmp_path):
+    files = full_inputs()
+    files["probe"] = _with(
+        MEMORY_PROBE, memory_queue_depth="-1", memory_queue_oldest_s="abc",
+        memory_write_op_done="7",
+    )  # fmt: skip
+    _, res = assemble(tmp_path, **files)
+    assert res["memory"]["queue_depth"] is None
+    assert res["memory"]["queue_oldest_s"] is None
+    assert res["memory"]["write_op_done"] is None
+    files["probe"] = _with(
+        MEMORY_PROBE, memory_queue_depth="99999999999", memory_queue_oldest_s="99999999999"
+    )
+    _, res = assemble(tmp_path, **files)
+    assert res["memory"]["queue_depth"] == 999999
+    assert res["memory"]["queue_oldest_s"] == 99999999
+
+
 def test_output_keys_are_exactly_the_documented_set(tmp_path):
     _, res = assemble(tmp_path, **full_inputs())
     assert set(res) == {
         "schema", "shape", "row", "source", "hal0_version", "started_at", "install_exit_code",
         "timed_out", "idle_timed_out", "questions_asked", "elapsed_seconds",
         "step_durations_seconds", "last_step", "disk_used_bytes", "bytes_downloaded",
-        "slot_count", "slots", "doctor", "failed_units", "api_health_seconds", "chat", "memory",
-        "hermes", "harness_prereqs", "warnings", "errors", "components", "aborted",
+        "slot_count", "slots", "doctor", "failed_units", "failed_units_new",
+        "api_health_seconds", "chat", "memory", "hermes", "harness_prereqs", "warnings", "errors", "components", "aborted",
         "abort_detail", "collection_cut", "collection_cut_detail", "installed_version",
         "guest_path", "hal0_bin", "uninstall", "diag",
     }  # fmt: skip
