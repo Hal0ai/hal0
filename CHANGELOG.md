@@ -56,6 +56,16 @@ applying. Add those subsections to a version's section to surface them; see
 - **When the installer's own memory-engine unit file is missing from the install tree, `install.sh` now says so.** Before, the closing memory-engine check sent you to "the warnings above" although none had been printed. The installer now warns that the memory engine was not set up on this run because `installer/systemd/hindsight-api.service` is missing, and suggests downloading the installer again or leaving memory out with `HAL0_SKIP_HINDSIGHT=1`. (#4007)
 - **When the default `python3` is older than 3.12, `install.sh` no longer treats the installer's own progress messages as the name of the Python it installed.** After installing Python 3.12 itself the installer passed the "attempting to install" and "installed" lines, followed by the interpreter name, on to the step that builds the venv. Those two lines now go to standard error, so the step gets one interpreter name, and the installer stops with its "no compatible interpreter" message if what it received is not a single name of an executable. (#4005)
 - **The installer no longer treats a Docker or systemd-nspawn container as a Proxmox LXC container.** A container with no GPU device is still stopped, but it is told to pass the device in from the machine that runs it, not to edit a Proxmox host's `pct` configuration. The container-runtime check and the `/dev/kfd` advice are worded the same neutral way for these hosts, and a podman container that systemd marks as one, but that is not the hal0 box image, now counts as such a container. (#4010)
+## [1.8.4] — 2026-11-29
+
+### Highlights
+
+- **Security fix release; take it promptly.**
+
+### Security
+
+- **Slot names, slot paths and a slot's `[server].env` are held to fixed rules.** Every slot name is held to the slot name rule (1 to 32 characters of `a-z`, `0-9`, `-` and `_`, starting with a letter or digit) where a slot is created or renamed, and every slot route answers 400 `slot.invalid_name` for a name that is neither valid nor an existing slot's. A slot config write can no longer change the slot's `name` or `id` (400 `slot.identity_key_denied`). A `[server].env` key must be an environment variable name and no value may hold a line break or a NUL, checked when the config is written and again when the slot launches (400 `slot.env_invalid`). The slot config file, data directory and state file are checked to stay inside their directories, and unit, container and Quadlet names are built only from a valid slot name or id. A slot stored under an older name outside the rule still lists and can be deleted or renamed. (GHSA-9mh8-xx95-qx8r)
+- **Installer routes are held to the admin sign-in rule once an admin key exists.** With enforcement off on a box bound beyond loopback, the per-caller admin rule now covers `/api/install/*` as it covers admin routes, so a request from another machine needs an admin session or key. A box with no admin key keeps its open first-run installer, and a caller on loopback is unaffected. (GHSA-v9h7-rc9c-3f4g)
 
 ## [1.8.3] — 2026-11-28
 
