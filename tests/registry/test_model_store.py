@@ -440,6 +440,117 @@ def test_a_target_that_is_not_the_same_copy_still_fails(tmp_path: Path, change: 
     assert (src / "Model" / "a.gguf").exists()
 
 
+def _same_size_and_time_other_bytes(source: Path, target: Path) -> None:
+    """Write at ``target`` a file of ``source``'s size and time, with other bytes (#4286)."""
+    data = source.read_bytes()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(bytes(b ^ 0xFF for b in data[:1]) + data[1:])
+    st = source.stat()
+    os.utime(target, (st.st_atime, st.st_mtime + 1))
+
+
+def test_a_same_sized_file_with_other_bytes_keeps_the_source(tmp_path: Path) -> None:
+    """#4286: size and modification time are not the same file. The source is
+    dropped only when the target holds the same bytes; else both stay."""
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    (src / "single.gguf").write_bytes(b"s" * 64)
+    _same_size_and_time_other_bytes(src / "single.gguf", dst / "single.gguf")
+
+    result = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert result.moved == []
+    assert [row["reason"] for row in result.failed] == ["target_exists"]
+    assert (src / "single.gguf").read_bytes() == b"s" * 64
+    assert (dst / "single.gguf").read_bytes() != b"s" * 64
+
+
+def test_a_folder_with_one_file_of_other_bytes_keeps_the_source(tmp_path: Path) -> None:
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    _model_dir(src)
+    dst.mkdir()
+    shutil.copytree(src / "Model", dst / "Model")
+    _same_size_and_time_other_bytes(src / "Model" / "b.gguf", dst / "Model" / "b.gguf")
+
+    result = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert result.moved == []
+    assert [row["reason"] for row in result.failed] == ["target_exists"]
+    assert (src / "Model" / "a.gguf").exists() and (src / "Model" / "b.gguf").exists()
+
+
+def test_a_target_that_cannot_be_read_keeps_the_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No proof of the same bytes is not the same bytes."""
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    (src / "single.gguf").write_bytes(b"s" * 64)
+    shutil.copy2(src / "single.gguf", dst / "single.gguf")
+    real_open = open
+
+    def refuse_target(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if Path(path) == dst / "single.gguf":
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", refuse_target)
+    result = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert result.moved == []
+    assert [row["reason"] for row in result.failed] == ["target_exists"]
+    assert (src / "single.gguf").exists()
+
+
+def test_a_target_that_is_a_hard_link_of_the_source_keeps_both_names(tmp_path: Path) -> None:
+    """Two names of one file are not a copy: dropping the "source" would delete
+    the only copy, so both names stay and the entry is a name already taken."""
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    (src / "single.gguf").write_bytes(b"s" * 64)
+    os.link(src / "single.gguf", dst / "single.gguf")
+
+    result = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert result.moved == []
+    assert [row["reason"] for row in result.failed] == ["target_exists"]
+    assert (src / "single.gguf").read_bytes() == b"s" * 64
+    assert os.path.samefile(src / "single.gguf", dst / "single.gguf")
+
+
+def test_one_folder_reached_twice_is_not_a_copy_of_itself(tmp_path: Path) -> None:
+    from hal0.registry.model_store import _same_copy
+
+    model = _model_dir(tmp_path / "src")
+
+    assert _same_copy(model, model) is False
+    assert _same_copy(model / "a.gguf", model / "a.gguf") is False
+
+
+def test_a_target_that_is_the_same_directory_by_another_path_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One directory reached by two paths that resolve apart (a second mount or
+    bind does that; a link stands in for one here, with resolving switched off
+    so the two paths stay apart) is refused before anything is walked."""
+    from hal0.errors import BadRequest
+
+    src = tmp_path / "src"
+    _model_dir(src)
+    alias = tmp_path / "alias"
+    alias.symlink_to(src, target_is_directory=True)
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: self)
+
+    with pytest.raises(BadRequest) as excinfo:
+        plan_migration(current=str(src), target=str(alias))
+
+    assert excinfo.value.code == "models.store_same_directory"
+    assert "one directory" in str(excinfo.value)
+    assert (src / "Model" / "a.gguf").exists()
+
+
 def test_a_single_file_and_a_symlink_found_whole_at_the_target_count_as_moved(
     tmp_path: Path,
 ) -> None:
