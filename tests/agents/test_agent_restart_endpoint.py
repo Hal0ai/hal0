@@ -186,9 +186,9 @@ def test_restart_emits_audit_log_event(client: TestClient, monkeypatch: pytest.M
     event_names = [name for name, _ in audit]
     assert "agent.restart.invoked" in event_names
     assert "agent.restart.ok" in event_names
-    # Actor identity from X-hal0-Agent is captured.
+    # The X-hal0-Agent claim is recorded beside the credential (#3671).
     invoked = next(kw for name, kw in audit if name == "agent.restart.invoked")
-    assert invoked["actor"] == "test-runner"
+    assert invoked["actor"] == "unauthenticated as test-runner (unverified)"
     assert invoked["agent_id"] == "hermes"
     assert invoked["unit"] == AGENT_UNIT
 
@@ -224,17 +224,20 @@ def test_restart_timeout_emits_timeout_audit_event(
     assert event_names == ["agent.restart.invoked", "agent.restart.timeout"]
 
 
-def test_restart_actor_defaults_to_dashboard(
+def test_restart_actor_without_a_credential_is_unauthenticated(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No X-hal0-Agent header -> actor recorded as ``hal0-dashboard``."""
+    """No credential and no X-hal0-Agent header -> ``unauthenticated`` (#3671).
+
+    It used to be ``hal0-dashboard``, which credited every caller to the operator.
+    """
     _patch_unit_action(monkeypatch)
     audit = _capture_audit(monkeypatch)
 
     r = client.post("/api/agents/hermes/restart")
     assert r.status_code == 200
     invoked = next(kw for name, kw in audit if name == "agent.restart.invoked")
-    assert invoked["actor"] == "hal0-dashboard"
+    assert invoked["actor"] == "unauthenticated"
 
 
 def test_gateway_restart_route(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -312,7 +315,7 @@ def test_gateway_restart_emits_audit_log_events(
         "agent.gateway_restart.finished",
     ]
     invoked = audit[0][1]
-    assert invoked["actor"] == "test-runner"
+    assert invoked["actor"] == "unauthenticated as test-runner (unverified)"
     assert invoked["agent_id"] == "hermes"
     assert invoked["unit"] == GATEWAY_UNIT
     assert audit[1][1]["status"] == "restarted"

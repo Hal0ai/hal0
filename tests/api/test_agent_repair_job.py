@@ -277,7 +277,7 @@ def test_repair_returns_the_queued_job_snapshot(
     assert job["kind"] == "repair" and job["agent"] == "hermes"
     assert job["error"] is None and job["steps"] == []
     assert job["api_pid"] == os.getpid()
-    assert job["actor"] == "hal0-dashboard"  # no X-hal0-Agent header
+    assert job["actor"] == "unauthenticated"  # no credential, no X-hal0-Agent (#3671)
     assert job["log_path"] == str(log_dir / f"job-{job['id']}.log")
     _drain_background(agents_client)
 
@@ -642,7 +642,9 @@ def test_repair_audits(
 
     events = [entry for entry in logs if entry["event"].startswith("agent.repair")]
     assert [e["event"] for e in events] == ["agent.repair.invoked", "agent.repair.finished"]
-    assert all(e["actor"] == "ops-bot" and e["job_id"] == job["id"] for e in events)
+    # #3671: the header is a label beside the credential (none here), not the actor.
+    actor = "unauthenticated as ops-bot (unverified)"
+    assert all(e["actor"] == actor and e["job_id"] == job["id"] for e in events)
     assert events[1]["exit_code"] == 3
 
 
@@ -1340,8 +1342,8 @@ def test_repair_job_records_who_asked_for_it(
 
     job = client.post("/api/agents/hermes/repair", headers={"x-hal0-agent": "ops-bot"}).json()
 
-    assert job["actor"] == "ops-bot"
-    assert _persisted(job["id"])["actor"] == "ops-bot"
+    assert job["actor"] == "unauthenticated as ops-bot (unverified)"
+    assert _persisted(job["id"])["actor"] == job["actor"]
     _drain_background(client)
 
 

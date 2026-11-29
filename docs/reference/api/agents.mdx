@@ -95,8 +95,12 @@ Pi (`kind: "cli"`):
 ## Agent restart and repair
 
 ADMIN-gated with the rest of `/api/agents`, no request body, `hermes` only (any other agent
-is `404 agent.unknown`). Each action logs to `hal0.agents.audit` with `actor` (the
-`X-hal0-Agent` header, `hal0-dashboard` when absent).
+is `404 agent.unknown`). Each action logs to `hal0.agents.audit` with `actor`: the credential
+the request was admitted on, `dashboard-session` (the signed-in dashboard), `admin-key`,
+`client-key`, `bridge:<name>` or `unauthenticated` (no credential, as with sign-in off). A
+well-formed `X-hal0-Agent` claim is added as `as <name> (verified)` when the request carries
+that agent's `X-hal0-Agent-Key`, else `as <name> (unverified)`; a bridge client's header is
+ignored.
 
 | Method | Path | Status | Notes |
 |---|---|---|---|
@@ -112,7 +116,7 @@ A restart that went through drops the agent's cached overview.
 `hal0` user, as a child of hal0-api, and returns the
 queued job: `id`, `state: "queued"`, `phase: "repair:hermes"`, `kind: "repair"`, `agent`,
 `created_at`, `updated_at`, `error: null`, `steps: []`, `log_path`, `api_pid` (the hal0-api
-process that owns it) and `actor` (the `X-hal0-Agent` header, `hal0-dashboard` when absent).
+process that owns it) and `actor` (the caller, named as above).
 The job is in the updater's registry, so `GET /api/updates/status/{id}` serves it, and a repair
 and a converge refuse each other.
 

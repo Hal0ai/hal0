@@ -38,7 +38,9 @@ router = APIRouter()
 _AGENT_ID: Final[str] = "hermes"
 
 #: ``X-hal0-Agent`` values that identify an operator surface rather than an
-#: agent. Absent header = the dashboard (see ``restart._resolve_actor``).
+#: agent. Absent header = the dashboard. This is the route's own label check
+#: (see the xfail on ADR-0024 in its tests), not the audit actor, which
+#: ``restart._resolve_actor`` derives from the credential (#3671).
 OPERATOR_ACTORS: Final[frozenset[str]] = frozenset({"hal0-dashboard", "hal0-cli"})
 
 
