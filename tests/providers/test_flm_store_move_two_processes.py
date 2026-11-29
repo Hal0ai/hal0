@@ -115,6 +115,9 @@ def test_a_second_process_never_touches_a_move_in_progress(
     finally:
         go.touch()
         first.join(30)
+        if first.is_alive():  # a failing run leaves nothing behind
+            first.terminate()
+            first.join(5)
     assert first.exitcode == 0, done.read_text(encoding="utf-8") if done.exists() else "no report"
 
     moved = store / _NAME
@@ -151,19 +154,26 @@ def test_a_copy_that_does_not_match_its_source_is_never_published(
     assert (default / _NAME / "model.q4nx").read_bytes() == b"w" * 4096, "the source is kept"
 
 
-def test_the_lock_is_not_taken_through_a_link(
+def test_the_lock_directory_is_not_taken_through_a_link(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A link planted where the lock file goes is refused, never followed."""
-    default, store = _layout(tmp_path)
+    """``~/.config/flm`` as a link is refused, never followed, and nothing moves."""
+    real = tmp_path / "real-flm"
+    real.mkdir()
+    default = tmp_path / "home" / ".config" / "flm" / "models"
+    default.parent.parent.mkdir(parents=True)
+    default.parent.symlink_to(real)
+    store = tmp_path / "mnt" / "flm-store"
+    store.mkdir(parents=True)
+    (default / _NAME).mkdir(parents=True)
+    (default / _NAME / "model.q4nx").write_bytes(b"w" * 64)
     _patch_paths(monkeypatch, default, store)
-    target = tmp_path / "elsewhere"
-    target.write_text("", encoding="utf-8")
-    (default.parent / flm._FLM_STORE_LOCK_NAME).symlink_to(target)
 
-    with pytest.raises(flm.FLMStoreLinkError):
+    with pytest.raises(flm.FLMStoreLinkError) as excinfo:
         flm.ensure_host_flm_store_link()
-    assert (default / _NAME).is_dir(), "nothing was moved"
+    assert "not a link" in str(excinfo.value)
+    assert (real / "models" / _NAME / "model.q4nx").exists()
+    assert not (store / _NAME).exists()
 
 
 def test_a_lock_directory_others_can_write_is_refused(
@@ -179,3 +189,194 @@ def test_a_lock_directory_others_can_write_is_refused(
         default.parent.chmod(0o755)
     assert "writable" in str(excinfo.value)
     assert (default / _NAME).is_dir()
+
+
+def _short_copy_patch(monkeypatch: pytest.MonkeyPatch, change: Any) -> None:
+    real_copytree = shutil.copytree
+
+    def _copy(src: Any, dst: Any, *rest: Any, **kw: Any) -> Any:
+        if rest:
+            return real_copytree(src, dst, *rest, **kw)
+        out = real_copytree(src, dst, **kw)
+        change(Path(src), Path(dst))
+        return out
+
+    monkeypatch.setattr(flm.shutil, "copytree", _copy)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        # One file overwritten with other bytes of the same size.
+        lambda src, dst: (dst / "model.q4nx").write_bytes(b"x" * 4096),
+        # One file ten bytes shorter, another ten longer: the totals still match.
+        lambda src, dst: (
+            (dst / "model.q4nx").write_bytes(b"w" * 4086),
+            (dst / "sub" / "tok.bin").write_bytes(b"t" * 522),
+        ),
+        # A link with other text.
+        lambda src, dst: ((dst / "lnk").unlink(), (dst / "lnk").symlink_to("elsewhere")),
+        # An empty directory missing from the copy.
+        lambda src, dst: (dst / "empty").rmdir(),
+    ],
+    ids=["same-size-other-bytes", "totals-match", "link-text", "empty-dir"],
+)
+def test_a_copy_with_other_content_is_never_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: Any
+) -> None:
+    default, store = _layout(tmp_path)
+    (default / _NAME / "lnk").symlink_to("config.json")
+    (default / _NAME / "empty").mkdir()
+    _patch_paths(monkeypatch, default, store)
+    _short_copy_patch(monkeypatch, change)
+
+    with pytest.raises(flm.FLMStoreLinkError) as excinfo:
+        flm.ensure_host_flm_store_link()
+    assert "nothing was removed" in str(excinfo.value)
+    assert not (store / _NAME).exists()
+    assert (default / _NAME / "model.q4nx").read_bytes() == b"w" * 4096
+
+
+def test_a_file_that_lands_in_the_cache_during_the_move_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only what the copy was checked against is removed from the cache."""
+    default, store = _layout(tmp_path)
+    _patch_paths(monkeypatch, default, store)
+    _short_copy_patch(monkeypatch, lambda src, dst: (src / "arrived-late.bin").write_bytes(b"new"))
+
+    with pytest.raises(flm.FLMStoreLinkError) as excinfo:
+        flm.ensure_host_flm_store_link()
+    assert "arrived" in str(excinfo.value)
+    assert (default / _NAME / "arrived-late.bin").read_bytes() == b"new"
+    assert (store / _NAME / "model.q4nx").read_bytes() == b"w" * 4096
+
+
+def _lock_is_held(default: Path) -> bool:
+    """Whether the reconcile lock is held, asked through a separate open of the directory."""
+    import fcntl
+
+    fd = os.open(default.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def test_the_lock_is_held_through_the_rename_and_the_source_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    default, store = _layout(tmp_path)
+    _patch_paths(monkeypatch, default, store)
+    seen: dict[str, bool] = {}
+    patched_rename = flm.os.rename
+
+    def _rename(src: Any, dst: Any, *a: Any, **k: Any) -> None:
+        if Path(src).name.startswith(flm._MOVING_PREFIX):
+            seen["rename"] = _lock_is_held(default)
+        patched_rename(src, dst, *a, **k)
+
+    real_remove = flm._remove_listed
+
+    def _remove(root: Path, listing: Any) -> None:
+        seen["remove"] = _lock_is_held(default)
+        real_remove(root, listing)
+
+    monkeypatch.setattr(flm.os, "rename", _rename)
+    monkeypatch.setattr(flm, "_remove_listed", _remove)
+    flm.ensure_host_flm_store_link()
+    assert seen == {"rename": True, "remove": True}
+    assert not _lock_is_held(default), "released afterwards"
+
+
+def _hold_lock(lock_dir: str, held: str, release: str) -> None:
+    import fcntl
+
+    fd = os.open(lock_dir, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    Path(held).touch()
+    deadline = time.monotonic() + 30
+    while not os.path.exists(release) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    os._exit(0)
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="needs fork")
+def test_a_re_point_while_another_process_holds_the_lock_is_left_and_says_how(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    default = tmp_path / "home" / ".config" / "flm" / "models"
+    old, new = tmp_path / "old-store", tmp_path / "new-store"
+    old.mkdir()
+    new.mkdir()
+    default.parent.mkdir(parents=True)
+    default.symlink_to(old)
+    monkeypatch.setattr("hal0.config.paths.default_flm_models_dir", lambda: str(default))
+    monkeypatch.setattr(flm, "_FLM_STORE_LOCK_WAIT_S", 0.3)
+    held, release = tmp_path / "held", tmp_path / "release"
+    holder = multiprocessing.get_context("fork").Process(
+        target=_hold_lock, args=(str(default.parent), str(held), str(release))
+    )
+    holder.start()
+    try:
+        _wait_for(held)
+        out = flm.repoint_flm_link_after_store_move(str(old), str(new))
+    finally:
+        release.touch()
+        holder.join(10)
+        if holder.is_alive():
+            holder.terminate()
+            holder.join(5)
+    assert out["link"] == "failed"
+    assert "another hal0 process" in out["error"]
+    assert "hal0 doctor perms --fix" in out["error"]
+    assert os.readlink(default) == str(old), "the link is left as it was"
+
+
+def test_the_store_is_resolved_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A setting that changes from the default to a relocated store between
+    the lock decision and the reconcile must not start an unlocked move."""
+    default, store = _layout(tmp_path)
+    monkeypatch.setattr("hal0.config.paths.default_flm_models_dir", lambda: str(default))
+    answers = iter([str(default)])
+    monkeypatch.setattr(flm, "_host_flm_models_dir", lambda: next(answers, str(store)))
+
+    assert flm.ensure_host_flm_store_link() == str(default)
+    assert (default / _NAME).is_dir() and not default.is_symlink(), "nothing moved"
+    assert not (store / _NAME).exists()
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="needs fork")
+def test_replacing_a_file_in_the_lock_directory_does_not_let_a_second_mover_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review's probe of the first version: with the lock held, its file was
+    unlinked and recreated, and a second mover then ran in full. The lock is
+    now on the directory itself, so no file in it can stand in for it."""
+    default, store = _layout(tmp_path)
+    _patch_paths(monkeypatch, default, store)
+    monkeypatch.setattr(flm, "_FLM_STORE_LOCK_WAIT_S", 0.3)
+    held, release = tmp_path / "held", tmp_path / "release"
+    holder = multiprocessing.get_context("fork").Process(
+        target=_hold_lock, args=(str(default.parent), str(held), str(release))
+    )
+    holder.start()
+    try:
+        _wait_for(held)
+        stand_in = default.parent / ".hal0-flm-store.lock"
+        stand_in.write_text("", encoding="utf-8")
+        stand_in.unlink()
+        stand_in.write_text("", encoding="utf-8")
+        with pytest.raises(flm.FLMStoreLinkError) as excinfo:
+            flm.ensure_host_flm_store_link()
+        assert "another hal0 process" in str(excinfo.value)
+        assert (default / _NAME / "model.q4nx").read_bytes() == b"w" * 4096
+    finally:
+        release.touch()
+        holder.join(10)
+        if holder.is_alive():
+            holder.terminate()
+            holder.join(5)

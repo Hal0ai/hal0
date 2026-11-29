@@ -169,11 +169,17 @@ When the same name exists in both directories it stops and reports it; it never 
 either copy. A store path `hal0` can't create has to be created by hand
 (`install -d -o 1000 -g hal0 -m 2775 <store>`).
 
-One move runs at a time, across processes too. A run holds the lock file
-`.config/flm/.hal0-flm-store.lock` for the whole move, and a second run waits up to 10 seconds,
-then stops with a message and changes nothing. `.config/flm` must not be writable by other accounts.
-Across filesystems, each model is copied under a temporary name and compared with its source,
-file count and bytes. Only then is it renamed into place and the source removed.
+One move runs at a time, across processes too. A run holds a lock on the `.config/flm`
+directory for the whole move, and a second run waits up to 10 seconds, then stops with a message
+and changes nothing. Across filesystems, each model is copied under a temporary name and checked
+against its source: the same names, and every file the same size and the same bytes. Only then is
+it renamed into place, and only the files it was checked against are removed from flm's cache. A
+file that lands in the cache during the move is kept there, and the run says so.
+
+`.config/flm` must be a real directory, not a link, and must not be writable by other accounts
+(`chmod go-w`). Otherwise `sudo hal0 doctor perms --fix` stops at the link step and says why, where
+earlier versions went on. A store-setting change that cannot take the lock leaves flm's cache link
+as it was and says to run `sudo hal0 doctor perms --fix`.
 
 When the default path is already a link to a different directory, nothing is moved out of
 that directory, which may be a shared mount. The link is re-pointed at the store only when
