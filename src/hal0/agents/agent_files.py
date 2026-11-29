@@ -18,9 +18,11 @@ refusal is logged once per path and reason.
 Parsing is as strict. :func:`load_yaml` is ``yaml.SafeLoader`` with a bound:
 anchors and aliases load as usual, but the document may hold at most
 :data:`YAML_NODE_BUDGET` nodes counted with multiplicity (an aliased node
-counts each time it is reached) and nest at most :data:`YAML_MAX_DEPTH` deep;
-past either, or for a recursive alias, it raises :class:`UntrustedYAMLError`.
-:func:`dump_yaml` writes no anchors or aliases. :func:`parse_dotenv` reads
+counts each time it is reached), hold at most ``max_bytes`` (the file's cap) of
+scalar values once aliases are expanded, and nest at most
+:data:`YAML_MAX_DEPTH` deep; past any of these, or for a recursive alias, it
+raises :class:`UntrustedYAMLError`. :func:`dump_yaml` writes no anchors or
+aliases, and refuses (:class:`OversizedYAMLError`) output over the file's cap. :func:`parse_dotenv` reads
 ``KEY=value`` lines with no variable expansion and no command substitution, and
 drops a value that holds a control character other than tab. Nothing here runs
 a shell.
@@ -49,6 +51,7 @@ __all__ = [
     "STATE_CAP_MAX",
     "YAML_MAX_DEPTH",
     "YAML_NODE_BUDGET",
+    "OversizedYAMLError",
     "RefusedFile",
     "UntrustedYAMLError",
     "cap_for",
@@ -328,14 +331,23 @@ def _children(node: yaml.Node) -> list[yaml.Node]:
     return []
 
 
-def _check_bounds(root: yaml.Node) -> None:
-    """Refuse a composed graph over the node budget or the depth limit.
+def _scalar_bytes(node: yaml.Node) -> int:
+    if isinstance(node, yaml.ScalarNode):
+        value = node.value
+        return len(value.encode("utf-8")) if isinstance(value, str) else 0
+    return 0
 
-    Sizes and depths are memoised per node, so the walk is linear in the
-    distinct nodes while the totals count an aliased node every time it is
-    reached. A node reached again while it is still being walked is a
+
+def _check_bounds(root: yaml.Node, *, max_bytes: int) -> None:
+    """Refuse a composed graph over the node budget, the expanded-size budget or
+    the depth limit.
+
+    Sizes, scalar bytes and depths are memoised per node, so the walk is linear
+    in the distinct nodes while the totals count an aliased node every time it
+    is reached. A node reached again while it is still being walked is a
     recursive alias, refused."""
     size: dict[int, int] = {}
+    nbytes: dict[int, int] = {}
     depth: dict[int, int] = {}
     active: set[int] = set()
     stack: list[tuple[yaml.Node, bool]] = [(root, False)]
@@ -345,10 +357,15 @@ def _check_bounds(root: yaml.Node) -> None:
         if done:
             kids = _children(node)
             size[key] = 1 + sum(size[id(k)] for k in kids)
+            nbytes[key] = _scalar_bytes(node) + sum(nbytes[id(k)] for k in kids)
             depth[key] = 1 + max((depth[id(k)] for k in kids), default=0)
             active.discard(key)
             if size[key] > YAML_NODE_BUDGET:
                 raise UntrustedYAMLError(f"more than {YAML_NODE_BUDGET} nodes, aliases counted")
+            if nbytes[key] > max_bytes:
+                raise UntrustedYAMLError(
+                    f"more than {max_bytes} bytes of values once aliases are expanded"
+                )
             if depth[key] > YAML_MAX_DEPTH:
                 raise UntrustedYAMLError(f"nested deeper than {YAML_MAX_DEPTH} levels")
             continue
@@ -366,10 +383,13 @@ def _check_bounds(root: yaml.Node) -> None:
                 stack.append((kid, False))
 
 
-def load_yaml(text: str | bytes) -> Any:
+def load_yaml(text: str | bytes, *, max_bytes: int = CONFIG_CAP) -> Any:
     """``text`` parsed as YAML with ``yaml.SafeLoader`` under the bounds in the
-    module docstring. Raises a ``yaml.YAMLError``: :class:`UntrustedYAMLError`
-    past the node budget or the depth limit, or for a recursive alias."""
+    module docstring. ``max_bytes`` caps the scalar bytes once aliases are
+    expanded, counted with multiplicity; it defaults to :data:`CONFIG_CAP`,
+    the cap on the file itself. Raises a ``yaml.YAMLError``:
+    :class:`UntrustedYAMLError` past a budget or the depth limit, or for a
+    recursive alias."""
     loader = _BoundedLoader(text)
     try:
         try:
@@ -378,7 +398,7 @@ def load_yaml(text: str | bytes) -> Any:
             raise UntrustedYAMLError(f"nested deeper than {YAML_MAX_DEPTH} levels") from None
         if node is None:
             return None
-        _check_bounds(node)
+        _check_bounds(node, max_bytes=max_bytes)
         try:
             return loader.construct_document(node)
         except RecursionError:
@@ -394,10 +414,45 @@ class _NoAliasDumper(yaml.SafeDumper):
         return True
 
 
-def dump_yaml(data: Any) -> str:
+class OversizedYAMLError(UntrustedYAMLError):
+    """:func:`dump_yaml` output that would be larger than its cap."""
+
+
+class _CappedStream:
+    """A text sink that raises :class:`OversizedYAMLError` once it holds more
+    than ``cap`` bytes, so an expanding dump stops early."""
+
+    def __init__(self, cap: int) -> None:
+        self.cap = cap
+        self.size = 0
+        self.parts: list[str] = []
+
+    def write(self, chunk: str) -> None:
+        self.size += len(chunk.encode("utf-8"))
+        if self.size > self.cap:
+            raise OversizedYAMLError(f"the YAML hal0 would write is larger than {self.cap} bytes")
+        self.parts.append(chunk)
+
+    def flush(self) -> None:
+        return None
+
+
+def dump_yaml(data: Any, *, cap: int = CONFIG_CAP, path: Path | str | None = None) -> str:
     """``data`` as block YAML in key order, with no anchors or aliases, so
-    :func:`load_yaml` reads back what hal0 writes."""
-    return yaml.dump(data, Dumper=_NoAliasDumper, sort_keys=False, default_flow_style=False)
+    :func:`load_yaml` reads back what hal0 writes.
+
+    Raises :class:`OversizedYAMLError` (an :class:`UntrustedYAMLError`) as
+    soon as the output passes ``cap`` bytes, :data:`CONFIG_CAP` by default:
+    nothing is returned, so the caller writes nothing. ``path`` names the file
+    in the log line."""
+    sink = _CappedStream(cap)
+    try:
+        yaml.dump(data, sink, Dumper=_NoAliasDumper, sort_keys=False, default_flow_style=False)
+    except OversizedYAMLError as exc:
+        if path is not None:
+            _log_once(Path(path), str(exc))
+        raise
+    return "".join(sink.parts)
 
 
 # ── .env ────────────────────────────────────────────────────────────────────

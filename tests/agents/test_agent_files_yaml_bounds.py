@@ -11,6 +11,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import textwrap
+import time
 from io import StringIO
 from pathlib import Path
 
@@ -195,3 +196,60 @@ def test_overrides_merge_and_approvals_reader_agree_on_anchors(tmp_path: Path) -
     assert hca.read_override(overrides) is None
     with pytest.raises(af.UntrustedYAMLError):
         hp._merge_config_yaml_layers(config, list_keys={}, overrides_path=overrides)
+
+
+# ── expanded size: load and dump ────────────────────────────────────────────
+
+
+def _big_scalar_aliased(scalar_bytes: int, aliases: int) -> str:
+    return f"a: &big {'x' * scalar_bytes}\nrefs: [{', '.join(['*big'] * aliases)}]\n"
+
+
+def test_one_big_anchored_scalar_aliased_many_times_is_refused_at_load_quickly() -> None:
+    text = _big_scalar_aliased(60_000, 1_000)  # the measured shape, about 66 KB
+    assert len(text) < af.CONFIG_CAP
+    t = time.monotonic()
+    with pytest.raises(af.UntrustedYAMLError, match="bytes of values once aliases are expanded"):
+        af.load_yaml(text)
+    assert time.monotonic() - t < 0.5
+
+
+def test_an_honest_aliased_file_whose_dump_would_pass_the_cap_is_not_written(
+    tmp_path: Path,
+) -> None:
+    from hal0.agents import hermes_provision as hp
+
+    # Few values, many small nodes: within both load budgets, but written out
+    # expanded with indentation and keys it is larger than the cap.
+    block = "{" + ", ".join(f"key_{i:04d}: v" for i in range(400)) + "}"
+    text = f"base: &b {block}\n" + "".join(f"copy{i}: *b\n" for i in range(60))
+    data = af.load_yaml(text)
+    with pytest.raises(af.OversizedYAMLError):
+        af.dump_yaml(data)
+    config = tmp_path / "config.yaml"
+    config.write_text(text, encoding="utf-8")
+    with pytest.raises(af.OversizedYAMLError):
+        hp._merge_config_yaml_layers(config, list_keys={}, overrides_path=tmp_path / "x.yaml")
+    assert config.read_text(encoding="utf-8") == text
+
+    from hal0.cli import doctor_all
+
+    check = doctor_all.check_hermes_config_files(hermes_home=tmp_path)
+    assert check.status == doctor_all._WARN
+    assert f"larger than {af.CONFIG_CAP} bytes" in check.detail
+
+
+def test_a_file_that_dumps_under_the_cap_round_trips() -> None:
+    text = "base: &b {k: 1, l: [1, 2]}\nx: *b\ny: *b\n"
+    out = af.dump_yaml(af.load_yaml(text))
+    assert af.load_yaml(out) == yaml.safe_load(text)
+    assert "*" not in out
+
+
+def test_the_dump_stops_early() -> None:
+    shared = {"k" * 50: ["v" * 50] * 50}
+    data = {f"r{i}": shared for i in range(10_000)}  # tens of MB expanded
+    t = time.monotonic()
+    with pytest.raises(af.OversizedYAMLError):
+        af.dump_yaml(data)
+    assert time.monotonic() - t < 2.0

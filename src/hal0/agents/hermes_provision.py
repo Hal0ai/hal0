@@ -2976,7 +2976,7 @@ def _prune_model_aliases_yaml(
             if removed or tracked != owned:
                 hal0["model_aliases"] = tracked
                 data["hal0"] = hal0
-                _atomic_write(config_path, agent_files.dump_yaml(data))
+                _atomic_write(config_path, agent_files.dump_yaml(data, path=config_path))
             return removed, None
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         return [], _yaml_error_summary(exc)
@@ -3160,7 +3160,7 @@ def _reconcile_model_context_length_yaml(
                     data["hal0"] = hal0
                     changed = True
             if changed:
-                _atomic_write(config_path, agent_files.dump_yaml(data))
+                _atomic_write(config_path, agent_files.dump_yaml(data, path=config_path))
             return result, None
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         return None, _yaml_error_summary(exc)
@@ -3205,7 +3205,7 @@ def _prune_mcp_servers_yaml(
                         del headers[key]
                         pruned = True
             if removed or pruned:
-                _atomic_write(config_path, agent_files.dump_yaml(data))
+                _atomic_write(config_path, agent_files.dump_yaml(data, path=config_path))
             return removed, None
     except (OSError, yaml.YAMLError) as exc:
         return [], _yaml_error_summary(exc)
@@ -3217,6 +3217,8 @@ def _yaml_error_summary(exc: Exception) -> str:
     ``str()`` of a PyYAML error quotes a snippet of the offending line, and
     in Hermes's ``config.yaml`` that line can hold a resolved header value.
     """
+    if isinstance(exc, agent_files.UntrustedYAMLError):
+        return agent_files.refusal_reason(exc)  # a bound, never the file's text
     mark = getattr(exc, "problem_mark", None)
     if mark is not None:
         return f"{type(exc).__name__} at line {mark.line + 1}, column {mark.column + 1}"
@@ -3361,7 +3363,7 @@ def apply_brain_profile_mcp_entries(
                     # the key — nothing stale survives a header removal.
                     if spec.get("skip_preflight"):
                         servers[sid]["skip_preflight"] = True
-            out = agent_files.dump_yaml(data)
+            out = agent_files.dump_yaml(data, path=path)
             changed = out != current
             if changed:
                 _atomic_write(path, out)
@@ -3508,7 +3510,7 @@ def _merge_config_yaml_layers(
                         _hdrs["X-hal0-Private"] = (
                             str(_val).lower() if isinstance(_val, bool) else str(_val)
                         )
-        out = agent_files.dump_yaml(merged)
+        out = agent_files.dump_yaml(merged, path=config_path)
         try:
             if agent_files.read_untrusted_text(config_path) == out:
                 return False
@@ -3620,9 +3622,18 @@ def apply_release_config_invariants(
         decision = box_terminal_decision(home)
         changed = False
         if not refused:
-            changed = _apply_root_release_invariants(
-                home, config, loaded, decision=decision, overrides_path=overrides_path
-            )
+            try:
+                changed = _apply_root_release_invariants(
+                    home, config, loaded, decision=decision, overrides_path=overrides_path
+                )
+            except agent_files.REFUSED_ERRORS as exc:
+                # The merged result would be over the cap: nothing is written,
+                # the file stays as it was, and the activation goes on.
+                log.warning(
+                    "hermes.config_refused",
+                    config=str(config),
+                    reason=agent_files.refusal_reason(exc),
+                )
     # Every profile too, hal0-brain included: the profile phases run only on a
     # provision or a hal0-api start, and a release activation restarts the
     # gateway, not hal0-api, so a brain or clone profile would keep its live
@@ -6227,7 +6238,7 @@ def _merge_profile_config_at(
                 changed = merged != base
                 if not changed:
                     break
-                out = agent_files.dump_yaml(merged)
+                out = agent_files.dump_yaml(merged, path=path)
                 # The identity in ``desired`` was derived from the profile's
                 # name: it must still be this directory's name, or an older
                 # sweep would stamp a renamed profile with the wrong one.

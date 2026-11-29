@@ -4876,7 +4876,9 @@ def check_hermes_config_files(*, hermes_home: Path | None = None) -> Check:
     seen = 0
     for path in paths:
         try:
-            agent_files.load_yaml(agent_files.read_untrusted_text(path))
+            data = agent_files.load_yaml(agent_files.read_untrusted_text(path))
+            # What hal0 writes back is held to the same cap (capped, so cheap).
+            agent_files.dump_yaml(data)
         except FileNotFoundError:
             continue
         except PermissionError:
