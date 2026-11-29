@@ -651,7 +651,9 @@ class SlotWatchdog:
         answers.
 
         An engine that already answers ``/health`` (the restart fell between
-        two polls and the model is loaded again) stays where it is.
+        two polls and the model is loaded again) stays where it is, and so does
+        one whose answer is inconclusive (a stall, or a probe that cannot run):
+        only a definitive not-ok re-warms (#4162).
         """
         host = self._host
         async with host._lock(slot_name):
@@ -659,7 +661,14 @@ class SlotWatchdog:
                 return
             if not await self.is_active(slot_name):
                 return
-            if await self.probe_health(slot_name, strict=True):
+            # Re-warm only on a definitive not-ok (#4162): a loading engine
+            # (ok False), or a refused or dropped connection, which the provider
+            # reports as ok False without raising. An inconclusive answer, a
+            # stall or a probe that cannot run, leaves the slot READY, where
+            # the stall ceiling and the health strikes judge it; in WARMING
+            # neither runs and the slot would wait out the stale ceiling.
+            healthy, _stalled = await self._probe_health_detail(slot_name)
+            if healthy:
                 return
             try:
                 await host._transition(

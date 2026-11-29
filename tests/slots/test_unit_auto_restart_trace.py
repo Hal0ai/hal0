@@ -465,3 +465,71 @@ async def test_a_restart_the_first_poll_sees_is_measured_against_the_start_basel
         unit.killed_and_restarted(container_stub.is_active)  # the first poll sees it down
         await _until(lambda: bool(_lines(caplog)))
     assert "restarted_by=systemd n_restarts=1" in _lines(caplog)[0]
+
+
+# ── Re-warm only on a definitive not-ok (#4162) ─────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("answer", "why"),
+    [
+        ({"ok": False, "status": "stalled"}, "a stall is judged on the stall ceiling, in READY"),
+        (RuntimeError("probe blew up"), "a probe that raises is inconclusive"),
+    ],
+)
+async def test_an_inconclusive_answer_after_a_restart_leaves_the_slot_ready(
+    slot_root: Path,
+    container_stub: FakeContainerProvider,
+    caplog: pytest.LogCaptureFixture,
+    fast: None,
+    answer: object,
+    why: str,
+) -> None:
+    unit = Unit(container_stub)
+    sm = await _ready(unit)
+    real = container_stub.is_active
+    states: list[SlotState] = []
+    real_transition = sm._transition
+
+    async def recording(name: str, to_state: SlotState, **kw: Any) -> Any:
+        states.append(to_state)
+        return await real_transition(name, to_state, **kw)
+
+    sm._transition = recording  # type: ignore[method-assign]
+    probes = {"n": 0}
+
+    async def health(_port: int, _cfg: Any = None) -> dict[str, Any]:
+        probes["n"] += 1
+        if isinstance(answer, Exception):
+            raise answer
+        return dict(answer)  # type: ignore[call-overload]
+
+    container_stub.health = health  # type: ignore[method-assign]
+    with caplog.at_level(logging.INFO, logger="hal0.slots"):
+        unit.killed_and_restarted(real)
+        await _until(lambda: bool(_lines(caplog)))  # the restart was noted
+        start = probes["n"]
+        await _until(lambda: probes["n"] >= start + 3)  # several polls later
+
+    assert "restarted_by=systemd" in _lines(caplog)[0]
+    assert SlotState.WARMING not in states, why
+    assert sm._current_state("chat") is SlotState.READY, why
+    assert _watcher_alive(sm)
+
+
+async def test_a_definitive_not_ok_after_a_restart_still_rewarms(
+    slot_root: Path,
+    container_stub: FakeContainerProvider,
+    fast: None,
+) -> None:
+    """A refused connection and a loading engine are answers, not doubts: the
+    provider reports both as ok False without raising."""
+    unit = Unit(container_stub)
+    sm = await _ready(unit)
+
+    async def health(_port: int, _cfg: Any = None) -> dict[str, Any]:
+        return {"ok": False, "status": "All connection attempts failed"}
+
+    container_stub.health = health  # type: ignore[method-assign]
+    unit.killed_and_restarted(container_stub.is_active)
+    await _until(lambda: sm._current_state("chat") is SlotState.WARMING)
