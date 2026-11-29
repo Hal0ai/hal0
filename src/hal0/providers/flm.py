@@ -525,8 +525,25 @@ def _move_into_store(child: Path, dest: Path) -> None:
         shutil.copytree(child, tmp, symlinks=True)
     else:
         shutil.copy2(child, tmp, follow_symlinks=False)
+    # Published only once the copy matches its source, file for file and byte
+    # for byte, and the source is removed only after that (#4287).
+    copied, source = _tree_totals(tmp), _tree_totals(child)
+    if copied is None or copied != source:
+        with contextlib.suppress(OSError):
+            _remove_entry(tmp)
+        raise FLMStoreLinkError(
+            f"the copy of {_printable(child.name)} into the FLM store {dest.parent} did not "
+            f"match flm's cache ({_describe_totals(copied)} copied, {_describe_totals(source)} "
+            f"in the cache), so it was not published and nothing was removed. Check the "
+            f"free space in the store, then run `sudo hal0 doctor perms --fix` again.",
+            details={"path": str(child), "store": str(dest.parent)},
+        )
     os.rename(tmp, dest)
     _remove_entry(child)
+
+
+def _describe_totals(totals: tuple[int, int] | None) -> str:
+    return "unreadable" if totals is None else f"{totals[0]} files, {totals[1]} bytes"
 
 
 def _tree_totals(path: Path) -> tuple[int, int] | None:
@@ -726,6 +743,107 @@ def _reconcile_flm_store_link() -> str:
 # pulls can start at once, and both would see flm's default path unlinked.
 _FLM_STORE_LINK_LOCK = threading.Lock()
 
+#: The lock file that serialises the reconcile across processes (#4287). It
+#: sits beside flm's cache link, in the service account's ``~/.config/flm``.
+_FLM_STORE_LOCK_NAME = ".hal0-flm-store.lock"
+#: How long a second mover waits for the first before it stops with a message.
+#: A move can copy many GB, so it does not wait for the whole of it.
+_FLM_STORE_LOCK_WAIT_S = 10.0
+
+
+@contextlib.contextmanager
+def _flm_store_lock(default: str) -> Any:
+    """Hold the reconcile lock of flm's cache, in this process and across processes (#4287).
+
+    The move into the store copies to a temporary name, renames it into place
+    and removes the source, and each run first clears temporaries whose source
+    is still present. A thread lock alone let a second process (``doctor perms
+    --fix`` beside the API, two CLI runs) take a copy in progress for an
+    interrupted one. The file lock is held for the whole reconcile: cleanup,
+    copy, check, rename and source removal.
+
+    The lock file lives in the directory that holds flm's cache link. That
+    directory is opened without following a link and must not be writable by
+    other accounts; the lock file is opened without following a link. A
+    second mover waits up to :data:`_FLM_STORE_LOCK_WAIT_S`, then raises
+    :class:`FLMStoreLinkError`; it never proceeds without the lock.
+    """
+    import fcntl
+    import stat as _stat
+    import time
+
+    parent = Path(default).parent
+    with _FLM_STORE_LINK_LOCK:
+        try:
+            parent.mkdir(parents=True, exist_ok=True)
+            dir_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as exc:
+            raise FLMStoreLinkError(
+                f"cannot point flm's cache {default} at the FLM store "
+                f"{_host_flm_models_dir()}: {parent} cannot be opened to lock the move "
+                f"({exc}). {_FLM_STORE_REPAIR_HINT}.",
+                details={"path": str(parent), "error": str(exc)},
+            ) from exc
+        try:
+            st = os.fstat(dir_fd)
+            if st.st_mode & (_stat.S_IWGRP | _stat.S_IWOTH):
+                raise FLMStoreLinkError(
+                    f"{parent} is writable by other accounts, so the lock that keeps two "
+                    f"moves of flm's cache apart cannot be trusted there. Make it "
+                    f"writable by its owner only (chmod go-w), then retry.",
+                    details={"path": str(parent), "mode": oct(st.st_mode & 0o777)},
+                )
+            try:
+                fd = os.open(
+                    _FLM_STORE_LOCK_NAME,
+                    os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+                    0o600,
+                    dir_fd=dir_fd,
+                )
+            except OSError as exc:
+                # Most often the #2446 case: a root-owned ~/.config/flm the
+                # service account cannot write, which the reconcile would also
+                # fail on. Worded as its failure is, with the lock named.
+                raise FLMStoreLinkError(
+                    f"cannot point flm's cache {default} at the FLM store "
+                    f"{_host_flm_models_dir()}: the lock {parent / _FLM_STORE_LOCK_NAME} "
+                    f"cannot be opened ({exc}; if it is a link, remove it). A pull now "
+                    f"would land where the NPU slot cannot see it; {_FLM_STORE_REPAIR_HINT}.",
+                    details={"path": str(parent / _FLM_STORE_LOCK_NAME), "error": str(exc)},
+                ) from exc
+            try:
+                if os.geteuid() == 0:
+                    # A root run must not leave a lock the service account
+                    # cannot open again: own it like the directory.
+                    mine = os.fstat(fd)
+                    if (mine.st_uid, mine.st_gid) != (st.st_uid, st.st_gid):
+                        os.fchown(fd, st.st_uid, st.st_gid)
+                deadline = time.monotonic() + _FLM_STORE_LOCK_WAIT_S
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise FLMStoreLinkError(
+                                f"another hal0 process is moving flm's cache {default} "
+                                f"into the FLM store; nothing was changed. Retry once it "
+                                f"has finished.",
+                                details={
+                                    "path": default,
+                                    "lock": str(parent / _FLM_STORE_LOCK_NAME),
+                                },
+                            ) from None
+                        time.sleep(0.1)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(dir_fd)
+
 
 def ensure_host_flm_store_link() -> str:
     """Point flm's hardcoded host cache at the resolved store; return the store.
@@ -734,7 +852,13 @@ def ensure_host_flm_store_link() -> str:
     documents the behaviour and the :class:`FLMStoreLinkError` cases (#2446).
     Not for the event loop's thread; offload with ``asyncio.to_thread``.
     """
-    with _FLM_STORE_LINK_LOCK:
+    from hal0.config.paths import default_flm_models_dir
+
+    default = default_flm_models_dir()
+    if os.path.normpath(_host_flm_models_dir()) == os.path.normpath(default):
+        # Nothing to reconcile, so no lock (and no directory made for one).
+        return _reconcile_flm_store_link()
+    with _flm_store_lock(default):
         return _reconcile_flm_store_link()
 
 
@@ -771,41 +895,56 @@ def repoint_flm_link_after_store_move(old_store: str, new_store: str) -> dict[st
 
     log = logging.getLogger(__name__)
     default = default_flm_models_dir()
-    default_p = Path(default)
     if os.path.normpath(new_store) == os.path.normpath(default):
         return {"link": "not_a_link"}
-    with _FLM_STORE_LINK_LOCK:
-        try:
-            if not default_p.is_symlink():
-                return {"link": "not_a_link"}
-            text = os.readlink(default_p)
-            pointed = os.path.normpath(os.path.join(default_p.parent, text))
-            old_forms = {os.path.normpath(old_store)}
-            with contextlib.suppress(OSError):
-                old_forms.add(os.path.realpath(old_store))
-            if pointed not in old_forms:
-                return {"link": "points_elsewhere", "target": pointed}
-            if os.path.lexists(old_store):
-                home = str(default_p.parent.parent.parent)
-                try:
-                    _check_link_target(default, old_store, Path(new_store), home)
-                except FLMStoreLinkError as exc:
-                    return {"link": "left", "reason": exc.message}
-            # Replaced in one rename, so the link is never missing.
-            staged = default_p.with_name(f".{default_p.name}.hal0-relink")
-            with contextlib.suppress(FileNotFoundError):
-                staged.unlink()
-            os.symlink(new_store, staged)
-            os.replace(staged, default_p)
-        except OSError as exc:
-            log.warning(
-                "flm.store_link_repoint_failed",
-                extra={"link": default, "target": new_store, "error": str(exc)},
-            )
-            return {
-                "link": "failed",
-                "error": f"cannot point {default} at {new_store}: {exc}; {_FLM_STORE_REPAIR_HINT}",
-            }
+    try:
+        with _flm_store_lock(default):
+            return _repoint_locked(default, old_store, new_store)
+    except FLMStoreLinkError as exc:
+        # The lock could not be taken (another move is running, or the lock's
+        # directory is unsafe): the link is left as it is.
+        log.warning(
+            "flm.store_link_repoint_failed",
+            extra={"link": default, "target": new_store, "error": exc.message},
+        )
+        return {"link": "failed", "error": exc.message}
+
+
+def _repoint_locked(default: str, old_store: str, new_store: str) -> dict[str, str]:
+    """The body of :func:`repoint_flm_link_after_store_move`, under the store lock."""
+    log = logging.getLogger(__name__)
+    default_p = Path(default)
+    try:
+        if not default_p.is_symlink():
+            return {"link": "not_a_link"}
+        text = os.readlink(default_p)
+        pointed = os.path.normpath(os.path.join(default_p.parent, text))
+        old_forms = {os.path.normpath(old_store)}
+        with contextlib.suppress(OSError):
+            old_forms.add(os.path.realpath(old_store))
+        if pointed not in old_forms:
+            return {"link": "points_elsewhere", "target": pointed}
+        if os.path.lexists(old_store):
+            home = str(default_p.parent.parent.parent)
+            try:
+                _check_link_target(default, old_store, Path(new_store), home)
+            except FLMStoreLinkError as exc:
+                return {"link": "left", "reason": exc.message}
+        # Replaced in one rename, so the link is never missing.
+        staged = default_p.with_name(f".{default_p.name}.hal0-relink")
+        with contextlib.suppress(FileNotFoundError):
+            staged.unlink()
+        os.symlink(new_store, staged)
+        os.replace(staged, default_p)
+    except OSError as exc:
+        log.warning(
+            "flm.store_link_repoint_failed",
+            extra={"link": default, "target": new_store, "error": str(exc)},
+        )
+        return {
+            "link": "failed",
+            "error": f"cannot point {default} at {new_store}: {exc}; {_FLM_STORE_REPAIR_HINT}",
+        }
     log.info("flm.store_link_repointed", extra={"link": default, "target": new_store})
     return {"link": "repointed", "target": new_store}
 

@@ -169,6 +169,12 @@ When the same name exists in both directories it stops and reports it; it never 
 either copy. A store path `hal0` can't create has to be created by hand
 (`install -d -o 1000 -g hal0 -m 2775 <store>`).
 
+One move runs at a time, across processes too. A run holds the lock file
+`.config/flm/.hal0-flm-store.lock` for the whole move, and a second run waits up to 10 seconds,
+then stops with a message and changes nothing. `.config/flm` must not be writable by other accounts.
+Across filesystems, each model is copied under a temporary name and compared with its source,
+file count and bytes. Only then is it renamed into place and the source removed.
+
 When the default path is already a link to a different directory, nothing is moved out of
 that directory, which may be a shared mount. The link is re-pointed at the store only when
 nothing would be left behind: the old directory holds no model folder that the store lacks
