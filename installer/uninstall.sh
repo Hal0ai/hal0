@@ -18,7 +18,7 @@
 # What the CONSERVATIVE default removes (system mode): the hal0-api /
 # hal0-openwebui / hal0-slot@ / hal0-agent@ / hermes-gateway /
 # hindsight-api units (+ drop-in dirs), every hal0 podman CONTAINER
-# (openwebui, hal0-slot-*, comfyui), the FHS code tree + shared venv
+# (openwebui, hal0-slot-*; ComfyUI runs as a slot), the FHS code tree + shared venv
 # (/usr/lib/hal0), the install PREFIX (/opt/hal0), the per-agent venvs
 # (/var/lib/hal0/venvs/*), the Hindsight engine venv, and the
 # /usr/local/bin/{hal0,hal0-agent,hermes} shims. It deliberately KEEPS
@@ -39,8 +39,9 @@
 #     keeps; with no record it changes nothing and says what it found.
 #
 # Both also stop everything that runs as the hal0 account BEFORE any unit file or
-# code is deleted (#3544): every hal0 unit is stopped (the API last, since
-# Open WebUI would start it again), hal0's user manager and login sessions are
+# code is deleted (#3544): every hal0 unit is stopped (the slots after the API
+# and the programs that load them again, Open WebUI first since it would start
+# the API again), hal0's user manager and login sessions are
 # ended, then the script waits (up to about 30 seconds in all) for the account's
 # processes to go; what is left gets TERM, then KILL, selected by uid only, so
 # another account's process is never signalled. That is done only when the
@@ -320,20 +321,32 @@ hal0_uid() {
 # signalling its processes would be wrong. Then one warning is printed (once per
 # run) and the caller skips. HAL0_LOGIN_DEFS is a test seam.
 hal0_service_account() {
-    local entry uid shell uid_min
-    entry="$(getent passwd hal0 2>/dev/null)" || entry=""
+    local entry uid shell uid_min rc=0
+    entry="$(getent passwd hal0 2>/dev/null)" || rc=$?
+    # 127: getent is not installed. Nothing proves the account is a person's, but
+    # nothing proves it is hal0's either, so it is left alone and the message
+    # says the check could not be made.
+    if [[ "${rc}" -eq 127 ]]; then
+        if [[ "${HAL0_ACCOUNT_WARNED:-0}" -ne 1 ]]; then
+            HAL0_ACCOUNT_WARNED=1
+            warn "The account named hal0 could not be checked (getent is not available), so its login sessions and processes were left alone and the account was kept"
+        fi
+        return 1
+    fi
+    [[ "${rc}" -eq 0 ]] || entry=""
     uid="$(printf '%s\n' "${entry}" | awk -F: 'NR == 1 {print $3}')"
     shell="$(printf '%s\n' "${entry}" | awk -F: 'NR == 1 {print $7}')"
     uid_min="$(awk '$1 == "UID_MIN" {print $2; exit}' "${HAL0_LOGIN_DEFS:-/etc/login.defs}" 2>/dev/null || true)"
     [[ "${uid_min}" =~ ^[0-9]+$ ]] || uid_min=1000
-    if [[ "${uid}" =~ ^[0-9]+$ ]] && (( uid < uid_min )); then
+    # 10# : a value with a leading zero is decimal, not octal, inside (( )).
+    if [[ "${uid}" =~ ^[0-9]+$ ]] && (( 10#${uid} < 10#${uid_min} )); then
         case "${shell##*/}" in
             nologin|false) return 0 ;;
         esac
     fi
     if [[ "${HAL0_ACCOUNT_WARNED:-0}" -ne 1 ]]; then
         HAL0_ACCOUNT_WARNED=1
-        warn "The account named hal0 (uid ${uid:-unknown}, shell ${shell:-none}) looks like a person's account, not hal0's service account (a uid below ${uid_min} with a nologin or false shell): its login sessions and processes were left alone"
+        warn "The account named hal0 (uid ${uid:-unknown}, shell ${shell:-none}) looks like a person's account, not hal0's service account (a uid below ${uid_min} with a nologin or false shell): its login sessions and processes were left alone and the account was kept"
     fi
     return 1
 }
@@ -369,38 +382,48 @@ wait_hal0_gone() {
 # units are swept from the unit directory below, so they are stopped here
 # first instead of being left running from a deleted file.
 #
-# ORDER matters: hal0-api is stopped LAST among hal0's own units. hal0-openwebui
-# has Wants=hal0-api.service and Restart=always, so an Open WebUI restart (or
-# its start) brings a stopped API straight back; the slots, the agents and the
-# engine are the API's callers and restart on failure too. Everything that
-# depends on the API goes first. A stop is sent to EVERY unit whatever
-# `is-active` says: a unit waiting to restart (`activating`, Restart= pending)
-# is not "active", and only the stop cancels the pending restart; a stop of a
-# stopped or absent unit is harmless.
+# ORDER matters: the slots (hal0-slot@*) are stopped AFTER hal0's own programs.
+# A slot is started again by a program, not by systemd alone: the API's
+# dispatcher loads a slot on a request, hindsight-api calls the API (which
+# reloads the memory slot), and the bench worker restores slots when an
+# exclusive run ends, also when it is stopped. A slot stopped early therefore
+# comes back (Restart=always, its container running as hal0's uid) and then
+# userdel fails (#3544). So: timers (nothing new starts); hal0-openwebui (it has
+# Wants=hal0-api.service and Restart=always, so while it is up a stopped API
+# returns); the bench worker and bench; the agents; the gateway; the honcho
+# units; hal0-hs-decide; hindsight-api; hal0-api; only THEN the slots; then the
+# forward, the legacy proxies and hal0.target. A stop is sent to EVERY unit
+# whatever `is-active` says: a unit waiting to restart (`activating`, Restart=
+# pending) is not "active", and only the stop cancels the pending restart; a
+# stop of a stopped or absent unit is harmless.
 stop_hal0_units() {
     local UNIT state out
-    local -a UNITS
-    # Timers first, so nothing new starts; then the API's dependants.
-    UNITS=(hal0-bench.timer hal0-honcho-sync.timer hal0-openwebui)
+    local -a UNITS SLOTS AGENTS
+    # Timers first, so nothing new starts; then the programs that start units.
+    UNITS=(hal0-bench.timer hal0-honcho-sync.timer hal0-openwebui \
+           hal0-bench-worker hal0-bench)
 
-    # Discover any running slot instances
+    # Discover any running slot instances (stopped after the API, below).
+    SLOTS=()
     while IFS= read -r UNIT; do
-        UNITS+=("${UNIT%.service}")
+        SLOTS+=("${UNIT%.service}")
     done < <(systemctl list-units --type=service --all --no-legend 2>/dev/null \
         | awk '{print $1}' | grep '^hal0-slot@' || true)
 
-    # Discover any other hal0-agent@ instances (besides hermes, added above)
+    # Discover any other hal0-agent@ instances (besides hermes, added below)
     # so a box that bootstrapped extra agents tears them all down.
+    AGENTS=()
     while IFS= read -r UNIT; do
         [[ "${UNIT}" == "hal0-agent@hermes.service" ]] && continue
-        UNITS+=("${UNIT%.service}")
+        AGENTS+=("${UNIT%.service}")
     done < <(systemctl list-units --type=service --all --no-legend 2>/dev/null \
         | awk '{print $1}' | grep '^hal0-agent@' || true)
 
-    # The rest of hal0's units, the engine and the gateway, then the API itself.
-    UNITS+=(hal0-agent@hermes hermes-gateway hal0-bench-worker hal0-bench \
-            hal0-honcho-sync hal0-honcho hal0-hs-decide hindsight-api \
-            hal0-podman-forward hal0-caddy hal0-lemonade hal0.target hal0-api)
+    # (the ${arr[@]+...} form keeps an empty array safe under set -u on bash < 4.4)
+    UNITS+=(${AGENTS[@]+"${AGENTS[@]}"} hal0-agent@hermes hermes-gateway \
+            hal0-honcho-sync hal0-honcho hal0-hs-decide hindsight-api hal0-api \
+            ${SLOTS[@]+"${SLOTS[@]}"} \
+            hal0-podman-forward hal0-caddy hal0-lemonade hal0.target)
 
     for UNIT in "${UNITS[@]}"; do
         state="$(systemctl is-active "${UNIT}" 2>/dev/null || true)"
@@ -501,6 +524,12 @@ settle_hal0_processes() {
 remove_hal0_account() {
     local out running
     if id hal0 &>/dev/null 2>&1; then
+        # install.sh reuses ANY account already named hal0: only hal0's own
+        # service account is deleted, never a person's (user or group).
+        if ! hal0_service_account; then
+            warn "Kept the account and group named hal0: it does not look like hal0's service account, so --purge did not delete it"
+            return 0
+        fi
         if out="$(userdel hal0 2>&1)"; then
             info "Removed system user hal0"
         else
@@ -545,11 +574,12 @@ HAL0_CONTAINER_IMAGE_IDS=()
 
 # is_hal0_container <name> — hal0's container naming:
 #   - hal0-openwebui                (OpenWebUI)
-#   - hal0-slot-<slot>              (inference slots, base.py:327)
-#   - the ComfyUI image-gen container
+#   - hal0-slot-<token>             (every slot, ComfyUI's included:
+#                                    slots/naming.py slot_container_name)
+# A container that only has "comfyui" in its name is somebody else's.
 is_hal0_container() {
     case "$1" in
-        hal0-openwebui|hal0-slot-*|*comfyui*) return 0 ;;
+        hal0-openwebui|hal0-slot-*) return 0 ;;
     esac
     return 1
 }
@@ -630,7 +660,7 @@ remove_hal0_images() {
                     if [[ "${_id}" =~ ^[0-9a-f]{12,64}$ ]] && "${_rt}" rmi "${_id}" &>/dev/null; then
                         info "Removed ${_rt} image ${_img} (id ${_id})"
                     else
-                        soft_fail "Could not remove ${_rt} image ${_img} (id ${_id}): still in use or already gone"
+                        warn "Left ${_rt} image ${_img} (id ${_id}): still in use or already gone"
                     fi
                 elif "${_rt}" rmi -f "${_img}" &>/dev/null; then
                     info "Removed ${_rt} image ${_img}"
@@ -659,7 +689,8 @@ remove_dangling_hal0_images() {
         for _entry in "${HAL0_CONTAINER_IMAGE_IDS[@]}"; do
             [[ "${_entry%%:*}" == "${_rt}" ]] || continue
             _full="${_entry#*:}"
-            if [[ "${_full}" == "${_id}"* ]]; then
+            # Either may be the short form (12) or the full one (64).
+            if [[ "${_full}" == "${_id}"* || "${_id}" == "${_full}"* ]]; then
                 _hit=1
                 break
             fi
@@ -747,7 +778,8 @@ Usage: uninstall.sh [--purge] [--force] [--dev]
                  /etc/hal0 (config, agent policy) and /var/lib/hal0 (models,
                  registry, OpenWebUI state, agent identity and data) so a
                  re-install reuses them. A bundled agent's own packages stay.
-                 First stops the hal0 units, ends hal0's own login sessions
+                 First stops the hal0 units (the slots after the API and the
+                 programs that load them again), ends hal0's own login sessions
                  and waits for the hal0 service account's processes to go
                  (TERM, then KILL, by uid only; an account named hal0 that
                  looks like a person's is left alone).
@@ -757,7 +789,7 @@ Usage: uninstall.sh [--purge] [--force] [--dev]
                  reported, not reset).
   --purge        Clean slate: everything the default removes, PLUS the
                  bundled agents' packages, /etc/hal0, /var/lib/hal0, the hal0
-                 system user+group, all hal0/toolbox podman images (and the
+                 system user+group (kept when it looks like a person's), all hal0/toolbox podman images (and the
                  untagged ones a hal0 container ran), the engine
                  drop-in files hal0 wrote, /var/log/hal0, /run/hal0, and the
                  fastflowlm .deb. Prompts for DELETE confirmation unless

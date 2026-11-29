@@ -379,32 +379,53 @@ def test_units_waiting_to_restart_get_a_stop_call_too(box: Box) -> None:
         assert stops.count(unit) == 1, (unit, stops)
 
 
-def test_what_depends_on_the_api_stops_before_it_and_the_api_stops_last(box: Box) -> None:
-    """hal0-openwebui has Wants=hal0-api.service with Restart=always, so while it
-    is still up a stopped hal0-api comes back; slots, agents and the engine are
-    callers of the API too."""
+def test_slots_stop_after_the_programs_that_start_them_again(box: Box) -> None:
+    """Slots are loaded again by hal0's own programs: the API's dispatcher on a
+    request, hindsight-api through the API, the bench worker when an exclusive
+    run ends (also when it is stopped). Stopped early, a slot comes back
+    (Restart=always, container as hal0's uid) and userdel then fails (#3544).
+    hal0-openwebui has Wants=hal0-api.service with Restart=always, so it goes
+    first; the slots go after the API."""
     box.write(
         "listing",
         "hal0-slot@chat.service loaded active running x\n"
+        "hal0-slot@img.service loaded active running x\n"
         "hal0-agent@extra.service loaded active running x\n"
         "hal0-agent@hermes.service loaded active running x\n",
     )
     res = box.run("stop_hal0_units")
     assert res.returncode == 0, res.stdout + res.stderr
     stops = _stop_calls(box)
-    api = stops.index("hal0-api")
-    assert api == len(stops) - 1, stops
+    pos = {unit: stops.index(unit) for unit in set(stops)}
+    api = pos["hal0-api"]
+    # Open WebUI first among the services (after the timers).
+    assert pos["hal0-openwebui"] < min(
+        pos[u] for u in stops if not u.endswith(".timer") and u != "hal0-openwebui"
+    ), stops
     for unit in (
-        "hal0-openwebui",
-        "hal0-slot@chat",
+        "hal0-bench.timer",
+        "hal0-honcho-sync.timer",
+        "hal0-bench-worker",
+        "hal0-bench",
         "hal0-agent@extra",
         "hal0-agent@hermes",
         "hermes-gateway",
+        "hal0-honcho-sync",
+        "hal0-honcho",
+        "hal0-hs-decide",
         "hindsight-api",
-        "hal0-bench-worker",
-        "hal0-bench.timer",
     ):
-        assert unit in stops and stops.index(unit) < api, (unit, stops)
+        assert pos[unit] < api, (unit, stops)
+    assert pos["hal0-bench-worker"] < pos["hal0-api"]
+    assert pos["hindsight-api"] < api
+    for slot in ("hal0-slot@chat", "hal0-slot@img"):
+        assert pos[slot] > api, (slot, stops)
+        assert pos[slot] > pos["hal0-bench-worker"], (slot, stops)
+        assert pos[slot] > pos["hindsight-api"], (slot, stops)
+    # The forward, the legacy proxies and the target come after the slots.
+    last_slot = max(pos["hal0-slot@chat"], pos["hal0-slot@img"])
+    for unit in ("hal0-podman-forward", "hal0-caddy", "hal0-lemonade", "hal0.target"):
+        assert pos[unit] > last_slot, (unit, stops)
 
 
 def test_it_waits_before_it_signals(box: Box) -> None:
@@ -459,8 +480,9 @@ def test_user_manager_is_stopped_after_linger_is_disabled(box: Box) -> None:
 
 def test_terminate_user_runs_without_a_linger_file_but_only_for_hal0(box: Box) -> None:
     box.run("stop_hal0_user_manager")
-    assert box.count("loginctl disable-linger") == 0
-    assert [x for x in box.log() if x.startswith("loginctl")] == ["loginctl terminate-user hal0"]
+    # The whole sequence: the account check, then the one terminate-user for hal0;
+    # no disable-linger, no signal, no other program.
+    assert box.log() == ["getent passwd hal0", "loginctl terminate-user hal0"]
 
 
 # -- an account named hal0 that is a person's ---------------------------------
@@ -517,6 +539,26 @@ def test_uid_min_comes_from_login_defs_and_defaults_to_1000(tmp_path: Path) -> N
     assert edge.count("pkill") == 0
 
 
+def test_a_uid_min_with_a_leading_zero_is_decimal_not_octal(tmp_path: Path) -> None:
+    """`(( 999 < 0500 ))` reads 0500 as octal 320; the value is decimal."""
+    bx, res = _person_run(tmp_path, uid="400", uid_min="0500")  # octal 0500 is 320
+    assert bx.count("loginctl terminate-user hal0") == 1, res.stdout + res.stderr
+    bx2, res = _person_run(tmp_path / "b", uid="500", uid_min="0800")  # not valid octal at all
+    assert bx2.count("loginctl terminate-user hal0") == 1, res.stdout + res.stderr
+
+
+def test_a_missing_getent_says_the_account_could_not_be_checked(tmp_path: Path) -> None:
+    bx = Box(tmp_path)
+    _exec(bx.bin / "getent", "exit 127")  # as if the program were not installed
+    bx.proc(7001, bx.uid, "hal0-api", "immortal")
+    res = bx.run("stop_hal0_user_manager\nsettle_hal0_processes")
+    out = res.stdout + res.stderr
+    assert "could not be checked" in out, out
+    assert "person" not in out, out
+    for prog in _ACT:
+        assert bx.count(prog) == 0, (prog, bx.log())
+
+
 def test_the_account_check_does_not_gate_the_unit_stops(tmp_path: Path) -> None:
     bx = Box(tmp_path, uid="1000", shell="/bin/bash")
     bx.run("stop_hal0_units")
@@ -534,6 +576,27 @@ def test_userdel_failure_names_the_blocking_processes(box: Box) -> None:
     assert box.count("ps -U hal0 -o pid=,comm=") >= 1
     assert "Could not remove hal0 user" in out
     assert not res.stdout.endswith("soft=0\n")
+
+
+@pytest.mark.parametrize(("uid", "shell"), [("1000", "/bin/bash"), ("990", "/bin/bash")])
+def test_a_persons_hal0_account_is_not_deleted_by_purge(
+    tmp_path: Path, uid: str, shell: str
+) -> None:
+    bx = Box(tmp_path, uid=uid, shell=shell)
+    res = bx.run("remove_hal0_account\necho soft=${SOFT_FAILURES}")
+    out = res.stdout + res.stderr
+    assert res.returncode == 0, out
+    assert bx.count("userdel") == 0 and bx.count("groupdel") == 0, bx.log()
+    assert bx.userfile.exists()
+    assert "looks like a person's account" in out and "kept" in out, out
+    assert "soft=0" in out
+
+
+def test_the_service_account_is_deleted_by_purge(box: Box) -> None:
+    res = box.run("remove_hal0_account")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert box.count("userdel hal0") == 1 and box.count("groupdel hal0") == 1
+    assert not box.userfile.exists()
 
 
 def test_userdel_success_prints_no_process_list(box: Box) -> None:
@@ -648,6 +711,86 @@ def test_dangling_image_of_a_hal0_container_goes_and_another_programs_stays(box:
     assert box.count(f"podman rmi {_OTHER_IMAGE[:12]}") == 0
     assert box.count(f"podman rmi {'d' * 12}") == 0
     assert not [line for line in box.log() if line.startswith("podman rmi -f")], box.log()
+
+
+def test_full_sha256_ids_are_stripped_and_matched_against_short_ids(box: Box) -> None:
+    """podman may print the full `sha256:<64>` id in `ps` and the short id in
+    `images`, or the reverse: the prefix is stripped and either length matches."""
+    full_hal0 = "1234abcd" * 8
+    full_other = "fedc0987" * 8
+    box.write(
+        "containers",
+        f"hal0-slot-chat sha256:{full_hal0}\nsomeone-elses-db sha256:{full_other}\n",
+    )
+    box.write("dangling", f"{full_hal0[:12]}\nsha256:{full_other}\n")
+    res = box.run("record_hal0_container_images\nremove_dangling_hal0_images podman")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert box.count(f"podman rmi {full_hal0[:12]}") == 1  # short id, recorded full
+    assert box.count("podman rmi") == 1, box.log()  # the other program's stays
+    # And the reverse: recorded short, listed with the full sha256: form.
+    box.write("containers", f"hal0-openwebui {full_hal0[:12]}\n")
+    box.write("dangling", f"sha256:{full_hal0}\n")
+    res = box.run("record_hal0_container_images\nremove_dangling_hal0_images podman")
+    assert box.count(f"podman rmi {full_hal0}") == 1, box.log()
+
+
+def test_docker_images_are_recorded_through_docker_inspect(box: Box) -> None:
+    """docker's `ps` has no image-id field, so each container is inspected."""
+    full = "5678abcd" * 8
+    other = "0f0f0f0f" * 8
+    _exec(
+        box.bin / "docker",
+        f'echo "docker $*" >> "{box.calls}"\n'
+        'case "$1" in\n'
+        "  ps) printf 'hal0-slot-chat\\nsomeone-elses-db\\n' ;;\n"
+        '  inspect) case "$*" in\n'
+        f"    *hal0-slot-chat) echo sha256:{full} ;;\n"
+        f"    *) echo sha256:{other} ;;\n"
+        "  esac ;;\n"
+        f'  images) printf "{full[:12]}\\n{other[:12]}\\n" ;;\n'
+        "esac\nexit 0",
+    )
+    # docker is logged as "docker ..." by the line above; the stub's basename is docker too.
+    res = box.run(
+        "record_hal0_container_images\nremove_hal0_containers\nremove_dangling_hal0_images docker"
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert box.count("docker inspect --format {{.Image}} hal0-slot-chat") == 1, box.log()
+    assert box.count("docker inspect --format {{.Image}} someone-elses-db") == 0
+    assert box.count("docker rm -f hal0-slot-chat") == 1
+    assert box.count(f"docker rmi {full[:12]}") == 1
+    assert box.count(f"docker rmi {other[:12]}") == 0
+    assert box.count("docker rmi -f") == 0
+
+
+def test_only_hal0s_own_container_names_count_as_hal0s(box: Box) -> None:
+    """A person's container that merely has "comfyui" in its name is not hal0's:
+    hal0's ComfyUI runs as hal0-slot-<token> (slots/naming.py slot_container_name)."""
+    box.write(
+        "containers",
+        f"my-comfyui-test {_OTHER_IMAGE[:12]}\nhal0-slot-img {_HAL0_IMAGE[:12]}\n",
+    )
+    box.write("dangling", f"{_OTHER_IMAGE[:12]}\n{_HAL0_IMAGE[:12]}\n")
+    res = box.run(
+        "record_hal0_container_images\nremove_hal0_containers\nremove_dangling_hal0_images podman"
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert box.count("podman rm -f my-comfyui-test") == 0
+    assert box.count("podman rm -f hal0-slot-img") == 1
+    assert box.count(f"podman rmi {_OTHER_IMAGE[:12]}") == 0
+    assert box.count(f"podman rmi {_HAL0_IMAGE[:12]}") == 1
+
+
+def test_a_hal0_image_still_in_use_only_warns_whatever_its_tag(box: Box) -> None:
+    box.write(
+        "images",
+        f"ghcr.io/hal0ai/hal0-toolbox-vulkan:<none> {'e' * 12}\n",
+    )
+    box.write("inuse", f"{'e' * 12}\n")
+    res = box.run("remove_hal0_images podman\necho soft=${SOFT_FAILURES}")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "soft=0" in res.stdout, res.stdout + res.stderr
+    assert "still in use" in res.stdout + res.stderr
 
 
 def test_a_hal0_image_a_foreign_container_still_uses_is_left(box: Box) -> None:

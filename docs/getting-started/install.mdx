@@ -310,8 +310,10 @@ in `/etc/systemd/system/hindsight-api.service.d` (a file you added there, and so
 the directory, stays), `/var/log/hal0` and `/run/hal0` — it prompts for a typed
 `DELETE` confirmation unless you pass `--force` (or set `HAL0_FORCE=1`).
 
-Both forms first stop every hal0 unit (the API last, since Open WebUI would
-start it again; a unit that is waiting to restart is stopped too), end the
+Both forms first stop every hal0 unit (Open WebUI first, since it would start
+the API again, and the slots only after the API, the engine, the agents and the
+bench worker, because those load a slot again; a unit that is waiting to
+restart is stopped too), end the
 `hal0` account's own login sessions, and wait for the processes of the `hal0`
 account to end before they delete a file. A process still running after 15
 seconds gets TERM, one still running 10 seconds later gets KILL, and the
@@ -319,7 +321,8 @@ uninstaller waits 5 seconds more: about 30 seconds in all. Only the `hal0`
 account's processes are ever signalled, and only when that account is the
 service account the installer creates (a system uid with a `nologin` or
 `false` shell). If a person's own account happens to be called `hal0`, the
-uninstaller says so and leaves its sessions and processes alone. If removing
+uninstaller says so and leaves its sessions and processes alone, and `--purge`
+keeps that account and its group instead of deleting them. If removing
 the user still fails, the uninstaller lists what runs as `hal0`.
 
 Both forms also undo two changes the installer made outside hal0's own
@@ -342,8 +345,12 @@ directories, and only where hal0 can show it made them:
   nothing and tells you the setting is there, that hal0 may have set it, and
   which line to delete. If `containers.conf` is a symlink, the installer and
   the uninstaller write to the file it points at, but only when that file is
-  owned by root and sits in a directory only root can write; otherwise they
-  refuse, name the link and its target, and change nothing. If the uninstaller
+  owned by root and sits in a directory only root can write, with every
+  directory above it owned by root and closed to group and others (a sticky
+  directory such as `/tmp` is accepted); otherwise they refuse, name the link
+  and its target, and change nothing. The installer then stops with a message
+  that says it did not change the file and which line to add to the target
+  yourself before running it again. If the uninstaller
   cannot write the file, it prints the exact line to delete or put back by hand.
 
 `--dev` touches neither, because a dev install never wrote them.
