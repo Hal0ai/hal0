@@ -393,13 +393,21 @@ the FLM store where it is in two cases:
 
 - it is outside the model store;
 - `HAL0_FLM_MODELS_DIR` names it. If that directory is inside the model store,
-  the move is refused, since hal0 cannot rewrite the variable.
+  the move is refused, since hal0 cannot rewrite the variable: remove it from
+  `/etc/hal0/api.env` and set `[models].flm_store`, then restart hal0-api.
 
-`hal0 model store` shows what became of the FLM store. After a move to another
-filesystem, run `sudo hal0 doctor perms --fix` if it says the NPU container
-cannot write the moved folders. If hal0-api stops a move after the FLM folder
-has moved, the NPU slot does not start until you run the same move again (or
-move the folder back): it would mount an empty folder at the old place.
+A move is refused, too, while `[models].flm_store` names the model store itself.
+A slot's own `[_paths].flm_models` override wins over the setting, and a move
+does not rewrite it.
+
+`hal0 model store` shows what became of the FLM store. If it says the NPU
+container cannot write the moved folders, which a move to another filesystem
+can leave, run `sudo hal0 doctor perms --fix`. A move that ends before it
+switches the setting (hal0-api stopped or killed, or the config write failed)
+may already have moved the FLM folder. While `[models].flm_store` still names
+the old place and the folder is at the new one, the NPU slot does not start
+(`models.flm_store_moved_away`): it would mount an empty folder at the old
+place. Run the same move again to finish it, or move the folder back.
 
 ### Models an older release's move left behind
 
