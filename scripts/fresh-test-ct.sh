@@ -17,6 +17,11 @@
 #   --with-models     accepted and ignored: the matrix containers share no
 #                     model store.
 #
+# The `residue` values (also those kept in install-smoke.jsonl) are now item names
+# from result.json's `uninstall.items` (e.g. "hal0_user path_etc_hal0"), and the
+# check is stricter than before: it judges every item against the container's own
+# state before the install, so an old "clean" and a new "clean" do not mean the same.
+#
 # It always runs with --uninstall purge. The JSON row has the same keys as before
 # (row, clone_id, install_ok, smoke_ok, uninstall_ok, residue, ip, elapsed_s),
 # built from the run's result.json and run.txt; ip is empty. Exit 0 only when the install,
@@ -82,7 +87,7 @@ import os
 import re
 import sys
 
-result =json.load(open(sys.argv[1], encoding="utf-8"))
+result = json.load(open(sys.argv[1], encoding="utf-8"))
 # run.txt sits beside result.json: the container id.
 note = {}
 try:
@@ -105,7 +110,7 @@ if not isinstance(block, dict) or not isinstance(items, list) or not items:
     uninstall = {"ok": False, "residue": "unknown"}
 else:
     code = block.get("exit")
-    parts = ([] if code == 0 else [f"exit_{re.sub(r'[^A-Za-z0-9]', '', str(code))}"]) + failed
+    parts = ([] if code == 0 else [f"exit_{re.sub(r'[^A-Za-z0-9_]', '', str(code))}"]) + failed
     uninstall = {"ok": code == 0 and not failed, "residue": " ".join(parts) or "clean"}
 chat = result.get("chat") or {}
 print(

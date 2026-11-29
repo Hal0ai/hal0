@@ -370,11 +370,30 @@ def _lo_sha_item(key: str, left, pre) -> dict:
     return _lo_item(key, before, found or _UNKNOWN, found == before)
 
 
-def _lo_na_item(key: str, left) -> dict:
-    return _lo_item(key, "n/a", _lo_state(left, key) or _UNKNOWN, True)
+def _lo_na_item(key: str, left, kind: str = "state") -> dict:
+    """Not judged in this mode: the value is shown, and the item passes."""
+    if kind == "names":
+        names = _lo_names(left, key)
+        found = _UNKNOWN if names is None else (",".join(names) or "none")
+    else:
+        found = _lo_state(left, key) or _UNKNOWN
+    return _lo_item(key, "n/a", found, True)
 
 
 def uninstall_items(mode: str, left: dict[str, str] | None, pre: dict[str, str] | None) -> list:
+    """What each mode is judged on is what hal0's uninstaller promises in it
+    (installer/uninstall.sh on main, and docs/getting-started/install.mdx):
+
+    both modes: every hal0 unit stopped and its unit files, Quadlet files, sudoers
+    grants and enablement links removed; no process of the hal0 uid; hal0's
+    containers, /usr/lib/hal0, /opt/hal0 and the four /usr/local/bin shims
+    removed; the Avahi and containers.conf changes undone.
+    --purge only: the account and group, /etc/hal0, /var/lib/hal0, hal0's images,
+    the memory engine drop-ins, /var/log/hal0 and /run/hal0
+    (remove_hal0_leftovers runs only in the purge branch). A default run keeps
+    /var/lib/hal0 and does not judge the account, the drop-ins or those two
+    directories (/run/hal0 also survives unit stops: RuntimeDirectoryPreserve=yes).
+    """
     if not left:  # nothing, or nothing readable: never a clean bill
         return [_lo_item("leftovers_collected", "collected", "missing", False)]
     procs = _lo_names(left, "hal0_uid_proc_names")
@@ -383,11 +402,15 @@ def uninstall_items(mode: str, left: dict[str, str] | None, pre: dict[str, str] 
         _lo_names_item("units_loaded", left, pre),
         _lo_names_item("unit_files", left, pre),
         _lo_names_item("quadlet_slot_files", left, pre),
+        _lo_names_item("sudoers_files", left, pre),
+        _lo_names_item("wants_links", left, pre),
         _lo_count_item("podman_containers", left, pre),
         _lo_state_item("path_usr_lib_hal0", left, pre),
+        _lo_state_item("path_opt_hal0", left, pre),
         _lo_state_item("path_usr_local_bin_hal0", left, pre),
-        _lo_names_item("memory_dropins", left, pre),
-        _lo_state_item("path_run_hal0", left, pre),
+        _lo_state_item("path_usr_local_bin_hal0_agent", left, pre),
+        _lo_state_item("path_usr_local_bin_hermes", left, pre),
+        _lo_state_item("path_usr_local_bin_hal0_hermes", left, pre),
         _lo_sha_item("containers_conf_sha256", left, pre),
         _lo_sha_item("avahi_conf_sha256", left, pre),
         _lo_names_item("avahi_hal0_services", left, pre),
@@ -395,6 +418,8 @@ def uninstall_items(mode: str, left: dict[str, str] | None, pre: dict[str, str] 
     ]
     if mode == "purge":
         items += [
+            _lo_names_item("memory_dropins", left, pre),
+            _lo_state_item("path_run_hal0", left, pre),
             _lo_state_item("hal0_user", left, pre),
             _lo_state_item("hal0_group", left, pre),
             _lo_state_item("path_etc_hal0", left, pre),
@@ -402,18 +427,21 @@ def uninstall_items(mode: str, left: dict[str, str] | None, pre: dict[str, str] 
             _lo_state_item("path_var_log_hal0", left, pre),
             _lo_count_item("podman_images_hal0ai", left, pre),
         ]
-    else:  # default: the data stays, the account may
+    else:  # default: the data stays, the account may, and a purge's extras are not judged
         items += [
             _lo_state_item("path_var_lib_hal0", left, pre, expect="present"),
             _lo_na_item("hal0_user", left),
             _lo_na_item("hal0_group", left),
+            _lo_na_item("memory_dropins", left, "names"),
+            _lo_na_item("path_run_hal0", left),
+            _lo_na_item("path_var_log_hal0", left),
         ]
     return items
 
 
 def uninstall_exit(note: dict[str, str] | None):
     value = text(note, "uninstall_exit")
-    if value == "timeout":
+    if value in ("timeout", "interrupted", "ssh_failed"):
         return value
     if value is not None and re.fullmatch(r"[0-9]{1,3}", value):
         return int(value)

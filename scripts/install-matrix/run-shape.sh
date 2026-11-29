@@ -11,6 +11,8 @@
 # after the run began. 2: usage error, a shape that is not runnable here, or a
 # refused precondition (host memory, VMID, template, devices). stdout carries
 # the path of result.json and nothing else; progress goes to stderr.
+# --uninstall does not change the exit status: it is 0 even when the uninstaller
+# failed or timed out. The uninstall verdict is in result.json, uninstall.items.
 #
 # --dry-run is decided once, below. It defines an `ssh` shell function that
 # shadows the real binary, so no call made through lib/pve.sh can leave the
@@ -25,13 +27,22 @@
 # the same tree that installed hal0, that is /root/hal0-src for --source tree:<dir>
 # (uninstall_source=tree) and /usr/lib/hal0/current/installer for every other source
 # (uninstall_source=installed). Its output goes to uninstall.log, its exit to run.txt
-# (uninstall_exit=<n>). It runs under its own deadline, HAL0_MATRIX_TIMEOUT_UNINSTALL
-# (default 900 s), with the same kill as the install; on expiry run.txt says
-# uninstall_exit=timeout and ended=uninstall_timeout and the guest's uninstaller is
-# killed. Then `collect.sh leftovers` (deadline HAL0_MATRIX_TIMEOUT_LEFTOVERS, 120 s)
-# writes leftovers.txt, which result.py judges against the pre_ keys of pre.txt into
-# result.json's `uninstall`. Whatever the uninstall does, the leftovers are collected
-# and the container destroyed under the usual rules, and the memory watch stays on.
+# (uninstall_exit=<n>; `ssh_failed` when the call to the host failed and the guest
+# never reported, `interrupted` when a signal ended the run first). It runs in its
+# own session in the guest (setsid), under its own deadline,
+# HAL0_MATRIX_TIMEOUT_UNINSTALL (default 900 s), with the same kill as the install;
+# on expiry run.txt says uninstall_exit=timeout and ended=uninstall_timeout and the
+# uninstaller's whole process group is killed in the guest (a bounded, guarded exec
+# of 30 s at most). Then `collect.sh leftovers` (deadline HAL0_MATRIX_TIMEOUT_LEFTOVERS,
+# 120 s) writes leftovers.txt, which result.py judges against the pre_ keys of
+# pre.txt into result.json's `uninstall`. Whatever the uninstall does, the leftovers
+# are collected and the container destroyed under the usual rules, and the memory
+# watch stays on.
+#
+# Time: --timeout (default 5400 s) covers only the install. The uninstall phase adds,
+# at its defaults and worst case, about 20 minutes: 900 s for the uninstaller, 30 s for
+# the kill, 120 s for the leftovers, and the copy-out of the install's artifacts, which
+# is normally seconds.
 #
 # Operating note: the guest takes a DHCP address on the host's bridge
 # (HAL0_MATRIX_BRIDGE), and the product the install starts listens on all of its
@@ -73,6 +84,24 @@ T_PROBE="$(_pve_t PROBE 900)"  # collect.sh probe (a chat, a memory write, a Her
 T_UNINSTALL="$(_pve_t UNINSTALL 900)"      # the uninstaller; HAL0_MATRIX_TIMEOUT_UNINSTALL
 T_LEFTOVERS="$(_pve_t LEFTOVERS 120)"      # collect.sh leftovers; HAL0_MATRIX_TIMEOUT_LEFTOVERS
 
+# The uninstaller runs in its own session in the guest; the first thing that
+# session's shell does is write its pid here (as a session leader it is also the
+# process group's id), and a timeout or a signal ends that group by the number.
+UNINSTALL_PIDFILE="/root/.hal0-matrix-uninstall.pid"
+# The guest's own shell prints this and the uninstaller's status as its last line,
+# so a failed ssh (status 255, no such line) is told from the uninstaller's own 255.
+UNINSTALL_RC_MARK="hal0-matrix-uninstall-rc="
+
+# uninstall_kill_script <pidfile>: the guest-side command that ends the process
+# group of the uninstaller. It acts only on a plain number above 1 read from the
+# pidfile, and only when that process's command line holds the uninstaller's script
+# name: init (1), a recycled pid and collect.sh are left alone. The pattern's
+# bracket keeps this command's own text from matching it. No name-based kill.
+uninstall_kill_script() {
+  # shellcheck disable=SC2016  # the text is for the guest's shell: nothing expands here
+  printf '%s' 'p=$(cat '"$1"' 2>/dev/null); case "$p" in "" | *[!0-9]*) exit 0 ;; esac; [ "$p" -gt 1 ] || exit 0; tr "\0" " " </proc/$p/cmdline 2>/dev/null | grep -q "installer/[u]ninstall\.sh" || exit 0; kill -KILL -- -$p 2>/dev/null; exit 0'
+}
+
 INSTALL_URL="https://hal0.dev/install.sh"
 SUMMARY_PATH="/root/hal0-summary.json"
 
@@ -84,7 +113,7 @@ die2() {
   log "$*"
   exit 2
 }
-usage() { sed -n '2,12p' "${BASH_SOURCE[0]}" >&2; }
+usage() { sed -n '2,16p' "${BASH_SOURCE[0]}" >&2; }
 
 # end_run <reason> <detail> <message>: the run ends before the install (a failed
 # create, start, network wait, precondition or push). The reason key and a
@@ -273,6 +302,7 @@ PREREQS=""         # packages the harness installed before the installer ran
 STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 POST_DONE=0 PULL_DONE=0 RESULT_WRITTEN=0
 UNINSTALL_STARTED=0 LEFTOVERS_DONE=0   # the uninstall began / the leftovers were collected
+UNINSTALL_EXIT_NOTED=0                 # run.txt has an uninstall_exit line
 CHILD_PID="" CHILD_TREE=0
 CUT_ON_VERDICT=0   # cleanup only: a verdict from the memory watch ends the collection
 CLEANED=0
@@ -448,12 +478,24 @@ collect_leftovers() {
     >"${ART}/leftovers.txt" 2>>"${ART}/collect.err" || log "collect leftovers failed"
 }
 
+# kill_guest_uninstall: end the uninstaller's process group in the guest. One
+# guarded exec, 30 s at most; whatever goes wrong here is lost.
+kill_guest_uninstall() {
+  CT_EXEC_TIMEOUT=30 ct_exec "$VMID" "$(uninstall_kill_script "$UNINSTALL_PIDFILE")" >/dev/null 2>&1 || true
+}
+
 finish_result() {
   [[ "$RESULT_WRITTEN" == "0" ]] || return 0
   if [[ "$GUEST_UP" == "1" ]]; then
     [[ "$POST_DONE" == "1" ]] || collect_post
     [[ "$PULL_DONE" == "1" ]] || pull_artifacts
-    # An uninstall that began and was cut short (a signal) still leaves its leftovers.
+    # An uninstall that began and was cut short (a signal) has no exit status:
+    # say so, end what is left of it, and still take its leftovers.
+    if [[ "$UNINSTALL_STARTED" == "1" && "$UNINSTALL_EXIT_NOTED" == "0" ]]; then
+      UNINSTALL_EXIT_NOTED=1
+      printf 'uninstall_exit=interrupted\n' >>"${ART}/run.txt" 2>/dev/null || true
+      kill_guest_uninstall
+    fi
     [[ "$UNINSTALL_STARTED" == "0" || "$LEFTOVERS_DONE" == "1" ]] || collect_leftovers
   fi
   write_result
@@ -1045,27 +1087,39 @@ if [[ "$UNINSTALL" != "none" ]]; then
   [[ "$UNINSTALL" != "purge" ]] || UNINSTALL_FLAGS+=" --purge"
   if [[ -n "$TREE_DIR" ]]; then
     UNINSTALL_SOURCE="tree"
-    UNINSTALL_SCRIPT="cd /root/hal0-src && bash installer/uninstall.sh ${UNINSTALL_FLAGS} < /dev/null"
+    UNINSTALL_INNER="cd /root/hal0-src && bash installer/uninstall.sh ${UNINSTALL_FLAGS} < /dev/null"
     plan "uninstall: ${UNINSTALL}, run from the tree that installed hal0"
   else
     UNINSTALL_SOURCE="installed"
-    UNINSTALL_SCRIPT="bash /usr/lib/hal0/current/installer/uninstall.sh ${UNINSTALL_FLAGS} < /dev/null"
+    UNINSTALL_INNER="bash /usr/lib/hal0/current/installer/uninstall.sh ${UNINSTALL_FLAGS} < /dev/null"
     plan "uninstall: ${UNINSTALL}, run from the installed release"
   fi
+  # In its own session (setsid -w waits and passes the status on) whose shell first
+  # writes its pid, so its whole process group can be ended by number; the outer
+  # shell then prints the status, which is how a failed ssh is told from a failed
+  # uninstaller. The inner text has no quote or dollar sign of its own.
+  # shellcheck disable=SC2016  # the text is for the guest's shell: $$, $? and $rc are its own
+  UNINSTALL_SCRIPT='rm -f '"${UNINSTALL_PIDFILE}"'; setsid -w bash -c "echo \$\$ >'"${UNINSTALL_PIDFILE}"'; '"${UNINSTALL_INNER}"'"; rc=$?; echo "'"${UNINSTALL_RC_MARK}"'$rc"; exit $rc'
   [[ "$PULL_DONE" == "1" ]] || pull_artifacts
   printf 'uninstall_mode=%s\nuninstall_source=%s\n' "$UNINSTALL" "$UNINSTALL_SOURCE" >>"${ART}/run.txt"
   UNINSTALL_STARTED=1
   log "uninstalling (${UNINSTALL}, from the ${UNINSTALL_SOURCE} tree)"
   uninstall_rc=0
   run_bounded "$T_UNINSTALL" ct_exec_uninstall || uninstall_rc=$?
+  UNINSTALL_EXIT_NOTED=1
   if [[ "$uninstall_rc" == "124" ]]; then
     printf 'uninstall_exit=timeout\nended=uninstall_timeout\nended_detail=the uninstall passed its %ss deadline and was stopped\n' \
       "$T_UNINSTALL" >>"${ART}/run.txt"
     log "the uninstall passed its ${T_UNINSTALL}s deadline and was stopped"
-    # The ssh that carried it is gone, the uninstaller may not be: end it, so the
-    # leftovers show a settled guest. Whatever goes wrong here is lost.
-    CT_EXEC_TIMEOUT=30 ct_exec "$VMID" "pkill -KILL -f 'installer/[u]ninstall.sh'" >/dev/null 2>&1 || true
+    # The ssh that carried it is gone, the uninstaller may not be: end its whole
+    # process group, so the leftovers show a settled guest.
+    kill_guest_uninstall
   else
+    # 255 is ssh's own status: it is the uninstaller's only when the guest's shell
+    # got to print its status line.
+    if [[ "$uninstall_rc" == "255" ]] && ! grep -qx "${UNINSTALL_RC_MARK}255" "${ART}/uninstall.log" 2>/dev/null; then
+      uninstall_rc="ssh_failed"
+    fi
     printf 'uninstall_exit=%s\n' "$uninstall_rc" >>"${ART}/run.txt"
     log "uninstall exited ${uninstall_rc}"
   fi

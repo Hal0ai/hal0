@@ -30,7 +30,9 @@
 # HAL0_COLLECT_ROOT also prefixes the two fixed hal0 locations tried after
 # `command -v hal0` (usr/local/bin/hal0, usr/lib/hal0/venv/bin/hal0). The post
 # section prints guest_path (the PATH this ran with) and hal0_bin (the resolved
-# hal0, empty when none), each printable ASCII and at most 200 characters.
+# hal0, empty when none), each printable ASCII and at most 200 characters, and
+# hal0_uid (digits, empty when there is no hal0 account), also kept in the
+# root-only file /root/.hal0-matrix-uid for the leftovers snapshot after a purge.
 set -euo pipefail
 
 ROOT="${HAL0_COLLECT_ROOT:-}"
@@ -413,11 +415,23 @@ print(key.replace("\n", " "))
 # unfiltered: names keep only [A-Za-z0-9@._:+-], and a list that would not fit
 # ends in `+more`.
 #
+# The hal0 account's uid is recorded by `post` (hal0_uid, and the root-only file
+# /root/.hal0-matrix-uid), because a purge removes the account and, with it, the
+# way to tell which processes were its: `leftovers` reads /etc/passwd while the
+# account exists and the recorded number after that. With neither it reports -1
+# (unknown), never 0; only the pre-install snapshot, taken before there was any
+# record to make, reads an absent account as 0 processes.
+#
 # Test seams: HAL0_COLLECT_ROOT prefixes every path (and /proc);
-# HAL0_COLLECT_LEFTOVERS_TIMEOUT (20) and HAL0_COLLECT_PODMAN_TIMEOUT (60) bound
-# the commands.
-LO_TIMEOUT="${HAL0_COLLECT_LEFTOVERS_TIMEOUT:-20}"
-LO_PODMAN_TIMEOUT="${HAL0_COLLECT_PODMAN_TIMEOUT:-60}"
+# HAL0_COLLECT_LEFTOVERS_TIMEOUT (15) and HAL0_COLLECT_PODMAN_TIMEOUT (25) bound
+# the commands. The worst case of one `leftovers` run is the sum of every bound
+# that can be hit in turn: systemctl 15 + podman ps 25 + podman images 25 + two
+# sha256sum 15 each = 95 s, inside run-shape.sh's 120 s deadline for this
+# collector (HAL0_MATRIX_TIMEOUT_LEFTOVERS) with 25 s to spare.
+LO_TIMEOUT="${HAL0_COLLECT_LEFTOVERS_TIMEOUT:-15}"
+LO_PODMAN_TIMEOUT="${HAL0_COLLECT_PODMAN_TIMEOUT:-25}"
+LO_UID_FILE="root/.hal0-matrix-uid"
+LO_FILES_ONLY=0 # 1: lo_glob_names leaves out directories
 LO_PREFIX=""
 LO_MAX_NAMES=20
 LO_LIST_CAP=170
@@ -471,6 +485,9 @@ lo_glob_names() {
         for f in "$dir"/$pat; do
             # a pattern with no wildcard stays literal when nothing matches
             [[ -e "$f" || -L "$f" ]] || continue
+            # a directory (a unit's drop-in directory, a .wants directory) is
+            # not a unit file: when asked, leave directories out
+            [[ "$LO_FILES_ONLY" == 1 && -d "$f" && ! -L "$f" ]] && continue
             list="$(lo_add "$list" "${f##*/}")"
         done
     done
@@ -501,19 +518,43 @@ lo_hal0_uid() { # -> the uid of the hal0 user, empty when there is none
     done <"$ROOT/etc/passwd"
 }
 
+lo_recorded_uid() { # -> the uid `post` recorded (digits only), empty when none
+    local line=""
+    [[ -r "$ROOT/$LO_UID_FILE" ]] || return 0
+    read -r line <"$ROOT/$LO_UID_FILE" 2>/dev/null || true
+    [[ "$line" =~ ^[0-9]{1,10}$ ]] && printf '%s' "$line"
+    return 0
+}
+
+# measure_uid_record (post): the hal0 account's uid, printed as hal0_uid (empty
+# when there is no account) and kept in a root-only file in the guest, so a
+# purge's `leftovers` can still count the processes of that uid.
+measure_uid_record() {
+    local uid
+    uid="$(lo_hal0_uid)"
+    emit hal0_uid "$uid"
+    [[ -n "$uid" ]] || return 0
+    mkdir -p "$ROOT/root" 2>/dev/null || true
+    (umask 077 && printf '%s\n' "$uid" >"$ROOT/$LO_UID_FILE") 2>/dev/null || true
+}
+
 # lo_processes: sets LO_PROCS (count, -1 unknown) and LO_PROC_NAMES for the
-# processes of the hal0 user, read from /proc (no ps needed).
+# processes of the hal0 uid, read from /proc (no ps needed). The uid comes from
+# /etc/passwd while the account exists, else from the number `post` recorded;
+# with neither, the count stays -1 (unknown), except in the pre-install
+# snapshot (LO_PREFIX set), where no account means no process.
 lo_processes() {
-    local state uid d key a b n=0 scanned=0 pname ruid euid names=""
+    local state uid="" d key a b n=0 scanned=0 pname ruid euid names=""
     LO_PROCS=-1
     LO_PROC_NAMES=""
     state="$(lo_account "$ROOT/etc/passwd" hal0)"
-    case "$state" in
-        absent) LO_PROCS=0; return 0 ;;
-        unknown) return 0 ;;
-    esac
-    uid="$(lo_hal0_uid)"
-    [[ -n "$uid" && -d "$ROOT/proc" ]] || return 0
+    [[ "$state" != present ]] || uid="$(lo_hal0_uid)"
+    [[ -n "$uid" ]] || uid="$(lo_recorded_uid)"
+    if [[ -z "$uid" ]]; then
+        if [[ "$state" == absent && -n "$LO_PREFIX" ]]; then LO_PROCS=0; fi
+        return 0
+    fi
+    [[ -d "$ROOT/proc" ]] || return 0
     for d in "$ROOT"/proc/[0-9]*; do
         [[ -r "$d/status" ]] || continue
         ((++scanned > 20000)) && break
@@ -601,7 +642,9 @@ measure_leftovers() { # [key prefix]
     lo_emit hal0_user "$(lo_account "$ROOT/etc/passwd" hal0)"
     lo_emit hal0_group "$(lo_account "$ROOT/etc/group" hal0)"
     lo_emit units_loaded "$(lo_units_loaded)"
-    lo_emit unit_files "$(lo_glob_names "$ROOT/etc/systemd/system" 'hal0*' 'hindsight*' 'hermes*')"
+    # files only: a drop-in directory (hindsight-api.service.d) is reported
+    # through memory_dropins, by the names of hal0's own files in it
+    lo_emit unit_files "$(LO_FILES_ONLY=1 lo_glob_names "$ROOT/etc/systemd/system" 'hal0*' 'hindsight*' 'hermes*')"
     lo_emit quadlet_slot_files "$(lo_glob_names "$ROOT/etc/containers/systemd" 'hal0-slot@*.container')"
     lo_podman || true
     read -r c i h <<<"$LO_PODMAN"
@@ -609,9 +652,14 @@ measure_leftovers() { # [key prefix]
     lo_emit podman_images "$i"
     lo_emit podman_images_hal0ai "$h"
     lo_emit memory_dropins "$(lo_dropins)"
-    for p in etc/hal0 var/lib/hal0 usr/lib/hal0 var/log/hal0 run/hal0 usr/local/bin/hal0; do
-        lo_emit "path_${p//\//_}" "$(lo_state "$ROOT/$p")"
+    for p in etc/hal0 var/lib/hal0 usr/lib/hal0 var/log/hal0 run/hal0 usr/local/bin/hal0 \
+        opt/hal0 usr/local/bin/hal0-agent usr/local/bin/hermes usr/local/bin/hal0-hermes; do
+        # the key is path_ and the path with _ for every / and -
+        lo_emit "path_${p//[\/-]/_}" "$(lo_state "$ROOT/$p")"
     done
+    # the sudoers grants and the enablement links hal0's uninstaller sweeps
+    lo_emit sudoers_files "$(lo_glob_names "$ROOT/etc/sudoers.d" 'hal0-*')"
+    lo_emit wants_links "$(lo_glob_names "$ROOT/etc/systemd/system/multi-user.target.wants" 'hal0*' 'hindsight*' 'hermes*')"
     lo_emit containers_conf_sha256 "$(lo_sha "$ROOT/etc/containers/containers.conf")"
     lo_emit avahi_conf_sha256 "$(lo_sha "$ROOT/etc/avahi/avahi-daemon.conf")"
     lo_emit avahi_hal0_services "$(lo_glob_names "$ROOT/etc/avahi/services" 'hal0.service' 'hal0-addon-*.service')"
@@ -636,6 +684,7 @@ main() {
             measure_failed_units || true
             measure_logs || true
             measure_diagnostics || true
+            measure_uid_record || true
             ;;
         probe)
             PY=""

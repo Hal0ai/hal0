@@ -42,13 +42,16 @@ snapshot() {
   local -a keys=(hal0_uid_procs hal0_uid_proc_names hal0_user hal0_group units_loaded unit_files
     quadlet_slot_files podman_containers podman_images podman_images_hal0ai memory_dropins
     path_etc_hal0 path_var_lib_hal0 path_usr_lib_hal0 path_var_log_hal0 path_run_hal0
-    path_usr_local_bin_hal0 containers_conf_sha256 avahi_conf_sha256 avahi_hal0_services
-    apparmor_record)
+    path_usr_local_bin_hal0 path_opt_hal0 path_usr_local_bin_hal0_agent
+    path_usr_local_bin_hermes path_usr_local_bin_hal0_hermes sudoers_files wants_links
+    containers_conf_sha256 avahi_conf_sha256 avahi_hal0_services apparmor_record)
   local -A v=([hal0_uid_procs]=0 [hal0_uid_proc_names]= [hal0_user]=absent [hal0_group]=absent
     [units_loaded]= [unit_files]= [quadlet_slot_files]= [podman_containers]=0 [podman_images]=0
     [podman_images_hal0ai]=0 [memory_dropins]= [path_etc_hal0]=absent [path_var_lib_hal0]=absent
     [path_usr_lib_hal0]=absent [path_var_log_hal0]=absent [path_run_hal0]=absent
-    [path_usr_local_bin_hal0]=absent [containers_conf_sha256]=absent
+    [path_usr_local_bin_hal0]=absent [path_opt_hal0]=absent [path_usr_local_bin_hal0_agent]=absent
+    [path_usr_local_bin_hermes]=absent [path_usr_local_bin_hal0_hermes]=absent [sudoers_files]=
+    [wants_links]= [containers_conf_sha256]=absent
     [avahi_conf_sha256]=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     [avahi_hal0_services]= [apparmor_record]=absent)
   local w k
@@ -202,8 +205,12 @@ case "$plain" in
     echo "uninstalling hal0"
     [[ -z "${FAKE_BIG_UNINSTALL:-}" ]] || head -c "$FAKE_BIG_UNINSTALL" /dev/zero | tr '\0' x
     if [[ -n "${FAKE_UNINSTALL_SLEEP:-}" ]]; then exec sleep "$FAKE_UNINSTALL_SLEEP"; fi
+    # FAKE_UNINSTALL_SSH_FAILS: the transport fails (ssh's own 255, nothing from the guest).
+    [[ -z "${FAKE_UNINSTALL_SSH_FAILS:-}" ]] || exit 255
+    # the guest's own shell reports the uninstaller's status on its last line
+    printf 'hal0-matrix-uninstall-rc=%s\n' "${FAKE_UNINSTALL_RC:-0}"
     exit "${FAKE_UNINSTALL_RC:-0}" ;;
-  *"pkill -KILL -f"*) touch "$FAKE_STATE/uninstall-killed"; exit 0 ;;
+  *"kill -KILL -- -"*) touch "$FAKE_STATE/uninstall-killed"; printf '%s\n' "$plain" >> "$FAKE_STATE/kill.cmds"; exit 0 ;;
   *"collect.sh post"*)
     printf 'disk_used_bytes=5000\nnet_rx_bytes=900\nslot_count=2\nslots=a,b\nfailed_units=\ninstall_log=/var/log/hal0/install-1.log\nfailure_report=/tmp/hal0-install-report-1.txt\n'
     exit 0 ;;
@@ -1792,7 +1799,7 @@ def test_without_uninstall_a_run_makes_no_uninstall_call_and_none_means_the_same
     assert first == second, "--uninstall none changes nothing"
     for calls in (first, second):
         assert not [c for c in calls if "uninstall" in c or "collect.sh leftovers" in c]
-        assert not [c for c in calls if "pkill -KILL" in c]
+        assert not [c for c in calls if "kill -KILL" in c]
     assert (out2 / "run.txt").read_text() == first_note
     for out in (host.out, out2):
         assert not (out / "uninstall.log").exists() and not (out / "leftovers.txt").exists()
@@ -1853,8 +1860,11 @@ def test_the_uninstall_runs_from_the_tree_that_installed_hal0(
     assert r.returncode == 0, r.stderr
     cmds = (host.state / "uninstall.cmds").read_text().splitlines()
     assert len(cmds) == 1
-    assert cmds[0].endswith(f"bash -c {want_cmd} < /dev/null"), cmds[0]
+    assert f"{want_cmd} < /dev/null" in cmds[0], cmds[0]
     assert ("--purge" in cmds[0]) == (mode == "purge")
+    # its own session, and the pid that session's group is killed by is written first
+    assert "setsid -w bash -c" in cmds[0]
+    assert cmds[0].index("echo $$ >/root/.hal0-matrix-uninstall.pid") < cmds[0].index(want_cmd)
     note = (host.out / "run.txt").read_text().splitlines()
     assert f"uninstall_mode={mode}" in note
     assert f"uninstall_source={want_source}" in note
@@ -1914,7 +1924,7 @@ def test_a_hung_uninstall_is_cut_the_leftovers_are_collected_and_the_guest_is_de
     assert "ended=uninstall_timeout" in note
     assert "2s deadline" in next(n for n in note if n.startswith("ended_detail="))
     calls = _plain_calls(host)
-    assert _first(calls, "installer/uninstall.sh") < _first(calls, "pkill -KILL") < _first(
+    assert _first(calls, "installer/uninstall.sh") < _first(calls, "kill -KILL -- -") < _first(
         calls, "collect.sh leftovers"
     ) < _first(calls, "pct destroy 172")  # fmt: skip
     assert (host.state / "uninstall-killed").exists(), "the hung uninstaller is ended in the guest"
@@ -2014,6 +2024,136 @@ def test_an_interrupt_during_the_uninstall_still_collects_the_leftovers_and_dest
     assert not (host.state / "present").exists()
     assert "LEFT BEHIND" not in err
     assert _result(host)["uninstall"]["mode"] == "purge"
+    # a signal leaves no exit code of the uninstaller: say so, and end its session
+    assert "uninstall_exit=interrupted" in (host.out / "run.txt").read_text().splitlines()
+    assert _result(host)["uninstall"]["exit"] == "interrupted"
+    assert (host.state / "uninstall-killed").exists()
+    assert _first(calls, "kill -KILL -- -") < _first(calls, "collect.sh leftovers")
+
+
+def test_an_uninstall_that_ended_by_itself_is_not_killed_or_called_interrupted(host):
+    host.run(UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out))
+    note = (host.out / "run.txt").read_text()
+    assert "uninstall_exit=0" in note and "interrupted" not in note
+    assert not (host.state / "uninstall-killed").exists()
+
+
+def test_an_ssh_failure_is_not_recorded_as_the_uninstallers_own_exit(host):
+    host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        FAKE_UNINSTALL_SSH_FAILS="1",
+    )  # fmt: skip
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert "uninstall_exit=ssh_failed" in note
+    assert not [n for n in note if n == "uninstall_exit=255"]
+    assert _result(host)["uninstall"]["exit"] == "ssh_failed"
+    assert (host.state / "leftovers-started").exists()
+    assert "destroyed=172" in note
+
+
+def test_an_uninstaller_that_itself_exits_255_is_recorded_as_255(host):
+    host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        FAKE_UNINSTALL_RC="255",
+    )  # fmt: skip
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert "uninstall_exit=255" in note and "uninstall_exit=ssh_failed" not in note
+
+
+def test_a_timeout_ends_the_uninstalls_session_through_the_guarded_exec_bounded(host):
+    host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        HAL0_MATRIX_TIMEOUT_UNINSTALL="2", FAKE_UNINSTALL_SLEEP="60",
+    )  # fmt: skip
+    kills = (host.state / "kill.cmds").read_text().splitlines()
+    assert len(kills) == 1 and "/root/.hal0-matrix-uninstall.pid" in kills[0]
+    assert "pkill" not in kills[0] and "killall" not in kills[0]
+    # the call is the guarded exec, and short: the ssh timeout for it is 30 s
+    times = [c for c in _plain_calls(host) if "kill -KILL" in c]
+    assert len(times) == 1 and "pct config 172" in times[0] and "pct exec 172" in times[0]
+
+
+def _kill_script_run(tmp_path: Path, pidfile_text: str | None, victim_cmd: list[str] | None):
+    """Run the guest-side kill script locally against a decoy. ``kill`` is a shell
+    function that only records what it was asked to do, so nothing is ever signalled."""
+    script = _functions("uninstall_kill_script")
+    pidfile = tmp_path / "pid"
+    log = tmp_path / "kills"
+    victim = None
+    if victim_cmd is not None:
+        victim = subprocess.Popen(victim_cmd, start_new_session=True)
+        pidfile.write_text(f"{victim.pid}\n")
+    elif pidfile_text is not None:
+        pidfile.write_text(pidfile_text)
+    try:
+        run = (
+            script
+            + f'\nkill() {{ echo "kill $*" >> {log}; }}\nexport -f kill\n'
+            + f'bash -c "$(uninstall_kill_script {pidfile})"\n'
+        )
+        out = subprocess.run(
+            ["bash", "-c", run], capture_output=True, text=True, timeout=20, check=False
+        )
+        assert out.returncode == 0, out.stderr
+        return (log.read_text().splitlines() if log.exists() else []), victim
+    finally:
+        if victim is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(victim.pid, signal.SIGKILL)
+            victim.wait(timeout=10)
+
+
+@pytest.mark.parametrize(
+    "pidfile_text", [None, "", "\n", "abc\n", "1\n", "0\n", "-1\n", "12 34\n", "5; id\n", "1e3\n"]
+)
+def test_the_guest_kill_never_acts_on_a_pidfile_that_is_missing_or_not_a_plain_pid(
+    tmp_path, pidfile_text
+):
+    kills, _ = _kill_script_run(tmp_path, pidfile_text, None)
+    assert kills == []
+
+
+def test_the_guest_kill_ends_the_group_of_a_process_that_is_the_uninstaller(tmp_path):
+    # two commands, so bash does not replace itself by the sleep and keeps this command line
+    victim_cmd = ["bash", "-c", "sleep 30; : # installer/uninstall.sh --force"]
+    kills, victim = _kill_script_run(tmp_path, None, victim_cmd)
+    assert kills == [f"kill -KILL -- -{victim.pid}"]
+
+
+@pytest.mark.parametrize(
+    "victim_cmd",
+    [
+        ["bash", "-c", "sleep 30; : # /root/collect.sh leftovers"],
+        ["bash", "-c", "sleep 30; : # init"],
+        ["sleep", "30"],
+        ["bash", "-c", "sleep 30; : # installer/[u]ninstall.sh the kill script's own text"],
+    ],
+    ids=["collect", "init-like", "plain", "own-pattern-text"],
+)
+def test_the_guest_kill_leaves_every_process_that_is_not_the_uninstaller_alone(
+    tmp_path, victim_cmd
+):
+    kills, _ = _kill_script_run(tmp_path, None, victim_cmd)
+    assert kills == []
+
+
+def test_the_guest_kill_text_cannot_match_itself_or_the_collector():
+    out = subprocess.run(
+        ["bash", "-c", _functions("uninstall_kill_script") + "\nuninstall_kill_script /p"],
+        capture_output=True, text=True, timeout=20, check=False,
+    )  # fmt: skip
+    text = out.stdout
+    assert out.returncode == 0
+    assert "installer/uninstall.sh" not in text, "the script's own command line must not match"
+    assert "collect.sh" not in text
+    assert "-gt 1" in text, "a pid of 1 or less is refused"
+    assert "pkill" not in text and "killall" not in text
+
+
+def test_the_usage_says_the_exit_status_ignores_the_uninstall_and_where_its_verdict_is(host):
+    r = host.run("--help")
+    assert r.returncode == 0
+    assert "uninstall" in r.stderr and "result.json" in r.stderr and "uninstall.items" in r.stderr
 
 
 def test_the_memory_watch_stays_on_during_the_uninstall(host):

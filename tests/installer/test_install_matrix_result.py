@@ -394,8 +394,10 @@ PRE_SNAPSHOT = {
     "podman_containers": "0", "podman_images": "0", "podman_images_hal0ai": "0",
     "memory_dropins": "", "path_etc_hal0": "absent", "path_var_lib_hal0": "absent",
     "path_usr_lib_hal0": "absent", "path_var_log_hal0": "absent", "path_run_hal0": "absent",
-    "path_usr_local_bin_hal0": "absent", "containers_conf_sha256": "absent",
-    "avahi_conf_sha256": "a" * 64, "avahi_hal0_services": "", "apparmor_record": "absent",
+    "path_usr_local_bin_hal0": "absent", "path_opt_hal0": "absent",
+    "path_usr_local_bin_hal0_agent": "absent", "path_usr_local_bin_hermes": "absent",
+    "path_usr_local_bin_hal0_hermes": "absent", "sudoers_files": "", "wants_links": "",
+    "containers_conf_sha256": "absent", "avahi_conf_sha256": "a" * 64, "avahi_hal0_services": "", "apparmor_record": "absent",
 }  # fmt: skip
 # After a clean purge: what the pre snapshot said, nothing else.
 CLEAN_PURGE = dict(PRE_SNAPSHOT)
@@ -468,7 +470,9 @@ def test_a_clean_purge_passes_every_item(tmp_path):
         "podman_containers", "path_usr_lib_hal0", "path_usr_local_bin_hal0", "memory_dropins",
         "path_run_hal0", "containers_conf_sha256", "avahi_conf_sha256", "avahi_hal0_services",
         "apparmor_record", "hal0_user", "hal0_group", "path_etc_hal0", "path_var_lib_hal0",
-        "path_var_log_hal0", "podman_images_hal0ai",
+        "path_var_log_hal0", "podman_images_hal0ai", "path_opt_hal0",
+        "path_usr_local_bin_hal0_agent", "path_usr_local_bin_hermes",
+        "path_usr_local_bin_hal0_hermes", "sudoers_files", "wants_links",
     }  # fmt: skip
     assert all(set(i) == {"name", "expect", "found", "pass"} for i in un["items"])
     assert all(isinstance(i["pass"], bool) for i in un["items"])
@@ -482,7 +486,31 @@ def test_a_clean_default_uninstall_keeps_data_and_does_not_judge_the_account(tmp
     for name in ("hal0_user", "hal0_group"):
         assert item(res, name)["expect"] == "n/a"
     names = {i["name"] for i in res["uninstall"]["items"]}
-    assert not names & {"path_etc_hal0", "path_var_log_hal0", "podman_images_hal0ai"}
+    assert not names & {"path_etc_hal0", "podman_images_hal0ai"}
+
+
+def test_a_default_uninstall_does_not_judge_what_only_a_purge_removes(tmp_path):
+    """On main the memory drop-ins, /var/log/hal0 and /run/hal0 go only under
+    --purge (remove_hal0_leftovers), and /run/hal0 survives unit stops
+    (RuntimeDirectoryPreserve=yes): a default run reports them n/a and passes."""
+    left = {**CLEAN_DEFAULT, "memory_dropins": "extraction-model.conf",
+            "path_run_hal0": "present", "path_var_log_hal0": "present"}  # fmt: skip
+    res = uninstall_result(tmp_path, mode="default", left=left)
+    assert failing(res) == []
+    for key, found in (("memory_dropins", "extraction-model.conf"),
+                       ("path_run_hal0", "present"), ("path_var_log_hal0", "present")):  # fmt: skip
+        got = item(res, key)
+        assert (got["expect"], got["found"], got["pass"]) == ("n/a", found, True), key
+
+
+@pytest.mark.parametrize("key", ["memory_dropins", "path_run_hal0", "path_var_log_hal0"])
+def test_a_purge_still_judges_the_memory_dropins_the_run_directory_and_the_log_directory(
+    tmp_path, key
+):
+    value = "extraction-model.conf" if key == "memory_dropins" else "present"
+    res = uninstall_result(tmp_path, mode="purge", left={**CLEAN_PURGE, key: value})
+    assert failing(res) == [key]
+    assert item(res, key)["expect"] != "n/a"
 
 
 def test_a_default_uninstall_that_deleted_the_data_fails(tmp_path):
@@ -519,12 +547,16 @@ def test_a_failing_item_names_itself_and_the_value_found(tmp_path):
         ("units_loaded", "hal0-api.service"),
         ("unit_files", "hindsight-api.service"),
         ("quadlet_slot_files", "hal0-slot@agent.container"),
-        ("memory_dropins", "extraction-model.conf"),
         ("avahi_hal0_services", "hal0.service,hal0-addon-ui.service"),
         ("podman_containers", "2"),
         ("path_usr_lib_hal0", "present"),
         ("path_usr_local_bin_hal0", "present"),
-        ("path_run_hal0", "present"),
+        ("path_opt_hal0", "present"),
+        ("path_usr_local_bin_hal0_agent", "present"),
+        ("path_usr_local_bin_hermes", "present"),
+        ("path_usr_local_bin_hal0_hermes", "present"),
+        ("sudoers_files", "hal0-agentenv"),
+        ("wants_links", "hal0-api.service"),
         ("apparmor_record", "present"),
         ("containers_conf_sha256", "b" * 64),
         ("avahi_conf_sha256", "absent"),
@@ -589,10 +621,12 @@ def test_no_leftovers_file_gives_one_failing_item_never_a_clean_bill(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("exit_text", "want"), [("0", 0), ("7", 7), ("timeout", "timeout"), ("x", None), ("", None),
-                            ("9999", None), ("-1", None), ("1; id", None)],
+    ("exit_text", "want"), [("0", 0), ("7", 7), ("255", 255), ("timeout", "timeout"),
+                            ("interrupted", "interrupted"), ("ssh_failed", "ssh_failed"),
+                            ("x", None), ("", None), ("9999", None), ("-1", None),
+                            ("1; id", None), ("Timeout", None)],
 )  # fmt: skip
-def test_the_uninstall_exit_is_a_small_number_or_the_word_timeout(tmp_path, exit_text, want):
+def test_the_uninstall_exit_is_a_small_number_or_one_of_three_words(tmp_path, exit_text, want):
     res = uninstall_result(tmp_path, left=CLEAN_PURGE, exit_text=exit_text)
     assert res["uninstall"]["exit"] == want
 

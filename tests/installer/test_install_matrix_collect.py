@@ -8,6 +8,7 @@ tree reached through ``HAL0_COLLECT_ROOT``. No network, no root.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -209,7 +210,7 @@ def guest(tmp_path: Path) -> Guest:
 PRE_KEYS = {"disk_used_bytes", "net_rx_bytes"}
 POST_KEYS = PRE_KEYS | {
     "slot_count", "slots", "failed_units", "install_log", "failure_report",
-    "guest_path", "hal0_bin",
+    "guest_path", "hal0_bin", "hal0_uid",
 }  # fmt: skip
 PROBE_KEYS = {
     "api_health_s", "doctor_ok", "doctor_warn", "doctor_critical", "doctor_exit",
@@ -223,6 +224,8 @@ LEFTOVER_KEYS = [
     "unit_files", "quadlet_slot_files", "podman_containers", "podman_images",
     "podman_images_hal0ai", "memory_dropins", "path_etc_hal0", "path_var_lib_hal0",
     "path_usr_lib_hal0", "path_var_log_hal0", "path_run_hal0", "path_usr_local_bin_hal0",
+    "path_opt_hal0", "path_usr_local_bin_hal0_agent", "path_usr_local_bin_hermes",
+    "path_usr_local_bin_hal0_hermes", "sudoers_files", "wants_links",
     "containers_conf_sha256", "avahi_conf_sha256", "avahi_hal0_services", "apparmor_record",
 ]  # fmt: skip
 PRE_ALL_KEYS = PRE_KEYS | {f"pre_{k}" for k in LEFTOVER_KEYS}
@@ -581,12 +584,16 @@ def _touch(guest: Guest, rel: str, text: str = "x\n") -> Path:
 
 def test_leftovers_of_a_clean_guest(guest: Guest):
     _clean_guest(guest)
+    _touch(guest, "root/.hal0-matrix-uid", "995\n")  # what `post` recorded, the account now gone
     proc, kv = guest.run("leftovers")
     assert proc.returncode == 0 and proc.stderr == ""
     assert list(kv) == LEFTOVER_KEYS, "fixed key names, in a fixed order"
     assert kv["hal0_uid_procs"] == "0" and kv["hal0_uid_proc_names"] == ""
     assert kv["hal0_user"] == "absent" and kv["hal0_group"] == "absent"
-    for key in ("units_loaded", "unit_files", "quadlet_slot_files", "memory_dropins"):
+    for key in (
+        "units_loaded", "unit_files", "quadlet_slot_files", "memory_dropins", "sudoers_files",
+        "wants_links",
+    ):  # fmt: skip
         assert kv[key] == "", key
     assert (kv["podman_containers"], kv["podman_images"], kv["podman_images_hal0ai"]) == (
         "0", "0", "0",
@@ -666,9 +673,8 @@ def test_leftovers_name_unit_files_quadlets_dropins_and_avahi_services(guest: Gu
     ):
         _touch(guest, rel)
     _, kv = guest.run("leftovers")
-    assert (
-        kv["unit_files"]
-        == "hal0-api.service,hindsight-api.service,hindsight-api.service.d,hermes-gateway.service"
+    assert kv["unit_files"] == "hal0-api.service,hindsight-api.service,hermes-gateway.service", (
+        "a drop-in directory is not a unit file: only memory_dropins reports it"
     )
     assert kv["quadlet_slot_files"] == "hal0-slot@agent.container"
     assert kv["memory_dropins"] == "extraction-model.conf,zzzz-hal0-memory-fold-in.conf"
@@ -691,6 +697,39 @@ def test_leftovers_report_each_hal0_path(guest: Guest):
     assert kv["path_var_log_hal0"] == "present"
     assert kv["path_usr_local_bin_hal0"] == "present"
     assert kv["path_etc_hal0"] == "absent"
+
+
+def test_leftovers_report_the_prefix_the_shims_the_sudoers_grants_and_the_wants_links(
+    guest: Guest,
+):
+    _clean_guest(guest)
+    _touch(guest, "opt/hal0/x")
+    for rel in ("hal0-agent", "hermes", "hal0-hermes"):
+        _touch(guest, f"usr/local/bin/{rel}")
+    for rel in ("hal0-agentenv", "hal0-systemctl", "someone-else"):
+        _touch(guest, f"etc/sudoers.d/{rel}")
+    wants = guest.root / "etc/systemd/system/multi-user.target.wants"
+    wants.mkdir(parents=True)
+    for name in ("hal0-api.service", "hindsight-api.service", "ssh.service", "hal0.target"):
+        (wants / name).symlink_to("/nowhere")  # dangling links count
+    (wants / "dir.d").mkdir()
+    _, kv = guest.run("leftovers")
+    assert kv["path_opt_hal0"] == "present"
+    assert kv["path_usr_local_bin_hal0_agent"] == "present"
+    assert kv["path_usr_local_bin_hermes"] == "present"
+    assert kv["path_usr_local_bin_hal0_hermes"] == "present"
+    assert kv["path_usr_local_bin_hal0"] == "absent"
+    assert kv["sudoers_files"] == "hal0-agentenv,hal0-systemctl", "only hal0-* names"
+    assert kv["wants_links"] == "hal0-api.service,hal0.target,hindsight-api.service"
+
+
+def test_a_leftover_hal0_directory_in_the_unit_directory_is_not_a_unit_file(guest: Guest):
+    _clean_guest(guest)
+    _touch(guest, "etc/systemd/system/hal0-api.service")
+    for rel in ("hindsight-api.service.d", "hal0.target.wants", "hal0-slot@x.service.d"):
+        (guest.root / "etc/systemd/system" / rel).mkdir(parents=True)
+    _, kv = guest.run("leftovers")
+    assert kv["unit_files"] == "hal0-api.service"
 
 
 def test_leftovers_checksum_the_two_config_files(guest: Guest):
@@ -741,6 +780,90 @@ def test_a_missing_passwd_file_is_unknown_not_absent(guest: Guest):
     _, kv = guest.run("leftovers")
     assert kv["hal0_user"] == "unknown"
     assert kv["hal0_uid_procs"] == "-1"
+
+
+HAL0_PASSWD = "root:x:0:0:root:/root:/bin/bash\nhal0:x:995:994::/var/lib/hal0:/usr/sbin/nologin\n"
+
+
+def test_post_records_the_hal0_uid_in_its_output_and_in_a_root_only_file(guest: Guest):
+    _clean_guest(guest)
+    (guest.root / "etc/passwd").write_text(HAL0_PASSWD)
+    _, kv = guest.run("post")
+    assert kv["hal0_uid"] == "995"
+    record = guest.root / "root/.hal0-matrix-uid"
+    assert record.read_text() == "995\n"
+    assert record.stat().st_mode & 0o777 == 0o600, "root-only"
+
+
+def test_post_records_nothing_when_there_is_no_hal0_account(guest: Guest):
+    _clean_guest(guest)
+    _, kv = guest.run("post")
+    assert kv["hal0_uid"] == ""
+    assert not (guest.root / "root/.hal0-matrix-uid").exists()
+
+
+def test_after_a_purge_the_processes_of_the_old_uid_are_still_counted(guest: Guest):
+    """The account is gone from /etc/passwd; the number `post` recorded is not."""
+    _clean_guest(guest)
+    _touch(guest, "root/.hal0-matrix-uid", "995\n")
+    _proc(guest, 101, "hal0-api", 995)
+    _proc(guest, 102, "sshd", 0)
+    _proc(guest, 103, "python3", 995)
+    _, kv = guest.run("leftovers")
+    assert kv["hal0_user"] == "absent"
+    assert kv["hal0_uid_procs"] == "2"
+    assert kv["hal0_uid_proc_names"] == "hal0-api,python3"
+
+
+def test_a_purge_with_no_recorded_uid_is_unknown_never_zero(guest: Guest):
+    _clean_guest(guest)
+    _proc(guest, 101, "hal0-api", 995)
+    _, kv = guest.run("leftovers")
+    assert kv["hal0_user"] == "absent"
+    assert kv["hal0_uid_procs"] == "-1", "no number known: unknown, not 0"
+    assert kv["hal0_uid_proc_names"] == ""
+
+
+@pytest.mark.parametrize("content", ["", "abc\n", "995; id\n", "-1\n", "99999999999\n", "0x3e3\n"])
+def test_a_recorded_uid_that_is_not_digits_is_not_used(guest: Guest, content: str):
+    _clean_guest(guest)
+    _touch(guest, "root/.hal0-matrix-uid", content)
+    _proc(guest, 101, "hal0-api", 995)
+    _, kv = guest.run("leftovers")
+    assert kv["hal0_uid_procs"] == "-1"
+
+
+def test_the_account_in_passwd_wins_over_the_recorded_number(guest: Guest):
+    _clean_guest(guest)
+    (guest.root / "etc/passwd").write_text(HAL0_PASSWD)
+    _touch(guest, "root/.hal0-matrix-uid", "777\n")
+    _proc(guest, 101, "hal0-api", 995)
+    _proc(guest, 102, "other", 777)
+    _, kv = guest.run("leftovers")
+    assert kv["hal0_uid_procs"] == "1" and kv["hal0_uid_proc_names"] == "hal0-api"
+
+
+def test_the_pre_install_snapshot_reads_no_account_as_no_process(guest: Guest):
+    """Before the install there is nothing to record: that baseline is 0, and a
+    guest whose passwd cannot be read is still unknown."""
+    _clean_guest(guest)
+    _, kv = guest.run("pre")
+    assert kv["pre_hal0_uid_procs"] == "0"
+    (guest.root / "etc/passwd").unlink()
+    _, kv = guest.run("pre")
+    assert kv["pre_hal0_uid_procs"] == "-1"
+
+
+def test_the_leftovers_worst_case_fits_the_harnesss_deadline_for_it(guest: Guest):
+    """The sum of every bound in collect.sh (systemctl, two podman calls, two
+    checksums) is under run-shape.sh's 120 s default for the whole collector."""
+    text = COLLECT.read_text()
+    lo = int(re.search(r"HAL0_COLLECT_LEFTOVERS_TIMEOUT:-([0-9]+)", text).group(1))
+    podman = int(re.search(r"HAL0_COLLECT_PODMAN_TIMEOUT:-([0-9]+)", text).group(1))
+    run_shape = (COLLECT.parent / "run-shape.sh").read_text()
+    deadline = int(re.search(r'_pve_t LEFTOVERS ([0-9]+)\)"', run_shape).group(1))
+    worst = lo + 2 * podman + 2 * lo
+    assert worst <= deadline - 20, (worst, deadline)
 
 
 def test_every_leftovers_command_is_bounded(guest: Guest):
