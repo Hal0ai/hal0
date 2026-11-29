@@ -91,6 +91,7 @@ GATED_FOR_AGENT: list[tuple[str, dict[str, Any]]] = [
     ("model_validate", {"mmproj": "/models/mmproj.gguf"}),
     ("model_validate", {"draft": "/models/draft.gguf"}),
     ("model_validate", {"path": "/models/a.gguf", "name": "a"}),
+    ("model_store_probe", {"path": "/models"}),
     ("slot_load", {"name": "primary", "model_id": OTHER_MODEL}),
     ("slot_load", {"name": "primary", "model": OTHER_MODEL}),
     ("model_swap", {"name": "primary", "model_id": OTHER_MODEL}),
@@ -403,6 +404,48 @@ def test_every_path_like_read_argument_is_classified_for_an_agent() -> None:
         if missing:
             unclassified[tool] = missing
     assert unclassified == {}
+
+
+def test_every_probe_argument_is_advertised() -> None:
+    """A probe tool's call arguments appear in its schema, so the check above sees them.
+
+    Probe tools run in process (:func:`hal0.mcp.probes.dispatch_probe`) and have no
+    REST route to take a schema from; each probe function's parameters are its
+    arguments.
+    """
+    import inspect
+
+    from hal0.mcp import probes
+
+    for tool in sorted(probes.PROBE_TOOLS):
+        params = set(inspect.signature(getattr(probes, tool)).parameters)
+        advertised = set(admin.tool_param_schema(tool)["properties"])
+        assert params <= advertised, (tool, sorted(params - advertised))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller_tier", ["agent", None, "admin"])
+@pytest.mark.parametrize("args", [{"path": "/models"}, {}], ids=["with-path", "no-path"])
+async def test_model_store_probe(
+    queue: ApprovalQueue,
+    rest: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caller_tier: str | None,
+    args: dict[str, Any],
+) -> None:
+    """With a path it waits for approval for an agent; an admin runs it either way."""
+    from hal0.mcp import probes
+
+    probed: list[str] = []
+    monkeypatch.setattr(probes, "model_store_probe", lambda path: probed.append(path) or {})
+    result = await _dispatch(queue, "model_store_probe", args, caller_tier=caller_tier)
+    if caller_tier == "agent" and args:
+        assert result["status"] == "pending_approval", result
+        assert probed == []
+    else:
+        assert result.get("status") != "pending_approval", result
+        assert queue.list_pending() == []
+        assert probed == ([args["path"]] if args else [])
 
 
 def test_the_path_args_table_names_read_tools_and_advertised_arguments() -> None:

@@ -71,8 +71,9 @@ answers 403, with enforcement on or off: the other admin routes, the bridge
 routes, the bootstrap (installer) routes and the approval routes. On
 `/mcp/admin` its calls reach the REST API as hal0's own service identity,
 recorded as `agent:<name>`. Read tools run, except that a model read given a
-file path waits for approval: `model_scan_preview` with `paths`, and
-`model_validate` with `path`, `mmproj` or `draft`. Of the write tools, only a short
+file path waits for approval: `model_scan_preview` with `paths`,
+`model_validate` with `path`, `mmproj` or `draft`, and `model_store_probe`
+with `path`. Of the write tools, only a short
 list runs without approval: `slot_load` without a model, `slot_unload` (any
 unpinned slot), `model_swap` to the slot's configured model,
 `settings_reload`, `hardware_reprobe`, `model_scan` without `prune` or `rows`,

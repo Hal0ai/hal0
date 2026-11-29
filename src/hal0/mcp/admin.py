@@ -623,6 +623,7 @@ AGENT_PATH_ARGS: Mapping[str, frozenset[str]] = MappingProxyType(
     {
         "model_scan_preview": frozenset({"paths"}),
         "model_validate": frozenset({"mmproj", "draft", "path"}),
+        "model_store_probe": frozenset({"path"}),
     }
 )
 
@@ -631,6 +632,22 @@ AGENT_PATH_ARGS: Mapping[str, frozenset[str]] = MappingProxyType(
 #: slot's configured model, ``model_scan`` without ``prune`` or ``rows``,
 #: ``memory_delete`` of a single id (the rule every caller gets,
 #: :func:`is_gated`).
+#:
+#: ``memory_mental_model_create`` and ``_update`` stay free with a ``trigger``:
+#: in hindsight-api 1.2.3 (``HINDSIGHT_API_PIN``) the trigger is
+#: ``MentalModelTrigger`` in ``hindsight_api/engine/response_models.py``, read
+#: through ``CreateMentalModelRequest`` / ``UpdateMentalModelRequest`` in
+#: ``hindsight_api/api/http.py``. Its fields are refresh settings only: budget,
+#: mode, refresh_after_consolidation, refresh_cron and full_refresh_cron (five-
+#: field schedules validated by croniter), min_refresh_interval_seconds,
+#: fact_types, exclude_mental_models, exclude_mental_model_ids, tags_match,
+#: tag_groups, include_chunks, the recall and search token budgets,
+#: reflect_search_observations_include_entities, response_schema (a JSON
+#: Schema for structured output) and keep_trace. Unknown keys are dropped.
+#: ``memory_add``'s ``metadata`` is stored with the memory and returned on
+#: reads as a flat string map; ``HindsightProvider._retain_item`` in
+#: ``hal0/memory/hindsight_provider.py`` lifts ``context`` and ``timestamp``
+#: out of it as the item's context line and time, and acts on no other key.
 AGENT_FREE_WRITE_TOOLS: frozenset[str] = frozenset(
     {
         "slot_load",
@@ -1500,6 +1517,12 @@ TOOL_PARAM_HINTS: dict[str, dict[str, Any]] = {
             },
             "recursive": {"type": "boolean", "description": "Walk directories (default true)"},
         },
+    },
+    "model_store_probe": {
+        "properties": {
+            "path": {"type": "string", "description": "Absolute path of the candidate model store"},
+        },
+        "required": ["path"],
     },
     "model_validate": {
         "properties": {
