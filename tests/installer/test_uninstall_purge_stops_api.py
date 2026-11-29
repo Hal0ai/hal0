@@ -111,7 +111,15 @@ class Box:
         self.userfile = self.state / "user"
         if user:
             self.userfile.write_text("hal0\n", encoding="utf-8")
-        for name in ("containers", "images", "dangling", "inuse", "unit_states", "listing"):
+        for name in (
+            "containers",
+            "images",
+            "dangling",
+            "inuse",
+            "unit_states",
+            "listing",
+            "failed_listing",
+        ):
             (self.state / name).write_text("", encoding="utf-8")
         self._stubs()
 
@@ -162,7 +170,15 @@ class Box:
             f'    s=$(awk -v u="$2" \'$1 == u {{print $2}}\' "{st}/unit_states")\n'
             '    echo "${s:-active}"; [ "${s:-active}" = "active" ]; exit $? ;;\n'
             "  is-enabled) exit 1 ;;\n"
-            f'  list-units) cat "{st}/listing"; exit 0 ;;\n'
+            # Like the real one: without --plain a failed or not-found unit's line
+            # starts with a bullet, which would be the first awk field.
+            "  list-units)\n"
+            f'    cat "{st}/listing"\n'
+            '    case "$*" in\n'
+            f'      *--plain*) cat "{st}/failed_listing" ;;\n'
+            f"      *) sed 's/^/● /' \"{st}/failed_listing\" ;;\n"
+            "    esac\n"
+            "    exit 0 ;;\n"
             "esac\nexit 0",
         )
         _exec(
@@ -456,6 +472,37 @@ def test_a_slot_only_a_quadlet_file_names_is_stopped(box: Box) -> None:
     assert stops.count("hal0-slot@chat") == 1, stops
     assert not [s for s in stops if "someone" in s], stops
     assert stops.index("hal0-slot@quiet") > stops.index("hindsight-api"), stops
+
+
+def test_failed_units_are_listed_and_stopped_too(box: Box) -> None:
+    """Without `--plain`, `systemctl list-units` starts the line of a failed or
+    not-found unit with a bullet, so the first field is not the unit name."""
+    box.write(
+        "failed_listing",
+        "hal0-agent@broken.service loaded failed failed x\n"
+        "hal0-slot@broken.service loaded failed failed x\n",
+    )
+    res = box.run("stop_hal0_units")
+    assert res.returncode == 0, res.stdout + res.stderr
+    units = [line for line in box.log() if line.startswith("systemctl list-units ")]
+    assert len(units) == 2, units
+    assert all("--plain" in line for line in units), units
+    stops = _stop_calls(box)
+    assert stops.count("hal0-agent@broken") == 1, stops
+    assert stops.count("hal0-slot@broken") == 1, stops
+
+
+def test_a_quadlet_file_name_with_a_newline_is_skipped(box: Box) -> None:
+    quadlet = box.root / "quadlet"
+    quadlet.mkdir()
+    (quadlet / "hal0-slot@quiet.container").write_text("[Container]\n", encoding="utf-8")
+    (quadlet / "hal0-slot@evil\nhal0-api.container").write_text("[Container]\n", encoding="utf-8")
+    res = box.run("stop_hal0_units")
+    assert res.returncode == 0, res.stdout + res.stderr
+    stops = _stop_calls(box)
+    assert stops.count("hal0-slot@quiet") == 1, stops
+    assert not [s for s in stops if "evil" in s], stops
+    assert stops.count("hal0-api") == 1, stops
 
 
 def test_a_slot_that_starts_after_the_bench_worker_stops_is_still_stopped(box: Box) -> None:

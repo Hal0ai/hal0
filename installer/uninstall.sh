@@ -394,8 +394,8 @@ wait_hal0_gone() {
 # hal0-openwebui (it has Wants=hal0-api.service and Restart=always, so while it
 # is up a stopped API returns); the bench worker and bench; hal0-api; the
 # agents; the gateway; the honcho units; hal0-hs-decide; hindsight-api (the
-# agents and the memory engine reach slots only through the API, so once it is
-# down they cannot start one); only THEN the slots, whose list is built at that
+# agents and the memory engine are stopped before the slot list is made, so
+# they cannot start a slot after it); only THEN the slots, whose list is built at that
 # moment (the `list-units` output plus every instance a Quadlet file names,
 # because an inactive autoload=false slot is unloaded and not listed); then the
 # forward, the legacy proxies and hal0.target. A stop is sent to EVERY unit
@@ -419,7 +419,7 @@ stop_hal0_units() {
     while IFS= read -r UNIT; do
         [[ "${UNIT}" == "hal0-agent@hermes.service" ]] && continue
         AGENTS+=("${UNIT%.service}")
-    done < <(systemctl list-units --type=service --all --no-legend 2>/dev/null \
+    done < <(systemctl list-units --type=service --all --plain --no-legend 2>/dev/null \
         | awk '{print $1}' | grep '^hal0-agent@' || true)
     # (the ${arr[@]+...} form keeps an empty array safe under set -u on bash < 4.4)
     stop_hal0_unit_list ${AGENTS[@]+"${AGENTS[@]}"} hal0-agent@hermes \
@@ -434,11 +434,13 @@ stop_hal0_units() {
     while IFS= read -r UNIT; do
         SLOTS+=("${UNIT}")
     done < <({
-        systemctl list-units --type=service --all --no-legend 2>/dev/null \
+        systemctl list-units --type=service --all --plain --no-legend 2>/dev/null \
             | awk '{print $1}' | grep '^hal0-slot@' | sed 's/\.service$//' || true
         for quadlet in "${HAL0_QUADLET_DIR:-/etc/containers/systemd}"/hal0-slot@*.container; do
             [[ -e "${quadlet}" ]] || continue
             quadlet="${quadlet##*/}"
+            # A name with a newline would print as two unit names: skip it.
+            [[ "${quadlet}" == hal0-slot@* && "${quadlet}" != *$'\n'* ]] || continue
             printf '%s\n' "${quadlet%.container}"
         done
     } | sort -u)
@@ -803,9 +805,9 @@ Usage: uninstall.sh [--purge] [--force] [--dev]
                  /etc/hal0 (config, agent policy) and /var/lib/hal0 (models,
                  registry, OpenWebUI state, agent identity and data) so a
                  re-install reuses them. A bundled agent's own packages stay.
-                 First stops the hal0 units (Open WebUI and the bench, the API,
-                 the agents and the memory engine, and the slots last), ends hal0's own login sessions
-                 and waits for the hal0 service account's processes to go
+                 First stops the hal0 units (Open WebUI and the bench, the
+                 API, the agents and the memory engine, and the slots last),
+                 ends hal0's own login sessions and waits for the hal0 service account's processes to go
                  (TERM, then KILL, by uid only; an account named hal0 that
                  looks like a person's is left alone).
                  Also undoes what the installer changed on the host: the Avahi
@@ -1017,7 +1019,7 @@ done
 # PREFIX-relative even under --dev), so gate on system mode like the other
 # absolute-system-path sweeps in this script.
 if [[ "${DEV_MODE}" -eq 0 ]]; then
-    QUADLET_DIR="/etc/containers/systemd"
+    QUADLET_DIR="${HAL0_QUADLET_DIR:-/etc/containers/systemd}"
     for QUADLET_FILE in "${QUADLET_DIR}"/hal0-slot@*.container; do
         [[ -e "${QUADLET_FILE}" ]] && rm_path "${QUADLET_FILE}"
     done
