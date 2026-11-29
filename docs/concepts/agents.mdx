@@ -168,6 +168,26 @@ upgrades or uninstalls Pi, so the card does not run anything: it copies
 `sudo hal0 update component pi` (and the uninstall and reinstall commands) for you
 to run on the box. See [The Agents view](/docs/guides/agents-view#pi).
 
+A Pi profile that an earlier hal0 installed as root can hold root-owned
+entries in the operator's home. While it does, `hal0 agent install pi`,
+`hal0 update component pi` and `hal0 agent uninstall pi` change nothing, list
+those entries and name `sudo hal0 agent repair pi --user <uid>`. The repair
+works on the home of the account it is given (`--user`, or the account that
+ran sudo), as the account database records it. It looks only at the entries
+hal0 manages there: the `.pi`, `.pi/agent`, `themes` and `extensions`
+directories, `settings.json`, `mcp.json`, the theme file and the two
+extension trees. It lists the root-owned regular files and directories among
+them, asks (`--yes` skips the question), and then gives exactly those to the
+account, by numeric id, each through a descriptor opened without following a
+link, naming each one it changed. If anything else is root-owned there by
+then, it stops and asks you to run it again. Root-owned links are listed and
+left as they are: once their directory is the account's, they can be
+replaced. It refuses, and changes nothing, when it finds a file with more
+than one link, anything that is not a regular file, a directory or a link, an
+entry owned by a third account, another filesystem mounted inside the
+profile, or a profile deeper or larger than hal0 manages. Run again, it
+changes nothing.
+
 ## The agent bridge
 
 A coding agent that runs somewhere else (Claude Code on a workstation, Codex, a
