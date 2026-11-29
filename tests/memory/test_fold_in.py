@@ -592,6 +592,7 @@ class Box:
         (self.hs / ".pg0" / "data").write_bytes(b"x" * 1024)
         self.cfg = memory_config()
         self.configs: list[tuple[str, dict[str, Any]]] = []
+        self.client_configs: Any = lambda: list(self.configs)
         self.clients: set[str] = set()
         self.privileged = True
         self.unit_text = SHIPPED_UNIT
@@ -687,7 +688,7 @@ class Box:
             self.client(f"http://127.0.0.1:{NORMAL_PORT}"),
             memory_config=lambda: self.cfg,
             known_clients=lambda: set(self.clients),
-            client_configs=lambda: list(self.configs),
+            client_configs=lambda: self.client_configs(),
             restart_api=self.host.restart_api,
             privileged=lambda: self.privileged,
             pick_port=lambda: PRIVATE_PORT,
@@ -3336,3 +3337,73 @@ async def test_refuses_when_the_engine_cannot_take_the_config(box: Box) -> None:
     box.engine.config.clear()
     plan = await box.fold().preflight()
     assert "bank_config_api_off" not in _codes(plan)
+
+
+async def test_a_client_config_that_cannot_be_read_is_a_refusal_not_a_warning(box: Box) -> None:
+    """#4312 review: one home's config stalls past the owner time limit while
+    root's holds a direct-engine Pi section. The fold-in refuses on both and
+    names the stalled file; it does not go ahead on an empty list."""
+    from hal0.memory.fold_in import ClientConfigsUnreadable
+
+    readable = [
+        (
+            "/root/.hindsight/coding-agent.json",
+            {"harnesses": {"pi": {"apiUrl": "http://127.0.0.1:9177"}}},
+        )
+    ]
+
+    def stalled() -> list:  # type: ignore[type-arg]
+        raise ClientConfigsUnreadable(
+            readable,
+            [("/var/lib/hal0/.hindsight/coding-agent.json", "OwnerWorkTimeout: stopped")],
+        )
+
+    box.client_configs = stalled  # type: ignore[attr-defined]
+    plan = await box.fold().preflight()
+    codes = _codes(plan)
+    assert "client_configs_unreadable" in codes and "pi_direct_engine" in codes
+    message = next(
+        r["message"] for r in plan["refusals"] if r["code"] == "client_configs_unreadable"
+    )
+    assert "/var/lib/hal0/.hindsight/coding-agent.json" in message
+
+
+async def test_any_other_failure_to_read_the_client_configs_is_a_refusal(box: Box) -> None:
+    def broken() -> list:  # type: ignore[type-arg]
+        raise RuntimeError("boom")
+
+    box.client_configs = broken  # type: ignore[attr-defined]
+    plan = await box.fold().preflight()
+    assert "client_configs_unreadable" in _codes(plan)
+
+
+def test_default_client_configs_names_a_stalled_home_and_keeps_the_rest(
+    tmp_path, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    import pwd as _pwd
+
+    from hal0.memory import compat_client, fold_in
+    from hal0.system.owner_fs import OwnerWorkTimeout
+
+    mine = tmp_path / "me"
+    other = tmp_path / "hal0"
+    for home in (mine, other):
+        (home / ".hindsight").mkdir(parents=True)
+        (home / ".hindsight" / "coding-agent.json").write_text("{}")
+    monkeypatch.setattr(fold_in.Path, "home", classmethod(lambda cls: mine))
+    monkeypatch.setattr(_pwd, "getpwuid", lambda uid: (_ for _ in ()).throw(KeyError(uid)))
+    monkeypatch.setattr(_pwd, "getpwnam", lambda name: type("P", (), {"pw_dir": str(other)})())
+
+    def read(path, home):  # type: ignore[no-untyped-def]
+        if home == other:
+            raise OwnerWorkTimeout("stopped")
+        return {"harnesses": {}}
+
+    monkeypatch.setattr(compat_client, "read_client_config", read)
+    with pytest.raises(fold_in.ClientConfigsUnreadable) as caught:
+        fold_in._default_client_configs()
+    assert caught.value.readable == [
+        (str(mine / ".hindsight" / "coding-agent.json"), {"harnesses": {}})
+    ]
+    assert caught.value.unreadable[0][0] == str(other / ".hindsight" / "coding-agent.json")
+    assert "OwnerWorkTimeout" in caught.value.unreadable[0][1]

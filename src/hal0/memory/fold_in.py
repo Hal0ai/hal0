@@ -2674,6 +2674,21 @@ def _default_known_clients() -> set[str]:
     }
 
 
+class ClientConfigsUnreadable(Exception):
+    """Some coding agents' client configs could not be read (#4312 review).
+
+    ``readable`` is what was read; ``unreadable`` is ``(path, why)`` for each
+    file that is there but could not be read. The fold-in refuses on it: the
+    direct-engine check cannot be made for a file it cannot read."""
+
+    def __init__(
+        self, readable: list[tuple[str, dict[str, Any]]], unreadable: list[tuple[str, str]]
+    ) -> None:
+        super().__init__("; ".join(f"{path}: {why}" for path, why in unreadable))
+        self.readable = readable
+        self.unreadable = unreadable
+
+
 def _default_client_configs() -> list[tuple[str, dict[str, Any]]]:
     """Every ``~/.hindsight/coding-agent.json`` a coding agent on this box may read."""
     import pwd
@@ -2685,13 +2700,25 @@ def _default_client_configs() -> list[tuple[str, dict[str, Any]]]:
         with contextlib.suppress(KeyError):
             homes.append(Path(lookup().pw_dir))
     out: list[tuple[str, dict[str, Any]]] = []
+    unreadable: list[tuple[str, str]] = []
     for home in dict.fromkeys(homes):
         path = home / ".hindsight" / "coding-agent.json"
         if not path.exists():
             continue
-        data = read_client_config(path, home)
-        if data is not None:
-            out.append((str(path), data))
+        # A file that is there but cannot be read (the work as the home's
+        # owner stopped past its time limit, or anything else) is not "no
+        # config": the caller refuses, naming it (#4312 review).
+        try:
+            data = read_client_config(path, home)
+        except Exception as exc:
+            unreadable.append((str(path), f"{type(exc).__name__}: {exc}"))
+            continue
+        if data is None:
+            unreadable.append((str(path), "not readable as a JSON object"))
+            continue
+        out.append((str(path), data))
+    if unreadable:
+        raise ClientConfigsUnreadable(out, unreadable)
     return out
 
 
@@ -3356,11 +3383,29 @@ class FoldIn(em.EngineMaintenance):
             )
 
         # Direct clients: Pi must not write to the engine's own port (#3613).
+        # A client config that cannot be read is a refusal, not a warning: the
+        # direct-engine check below is the guard against Pi writing into the
+        # old banks after the fold-in, and it cannot be made for a file it
+        # cannot read (#4312 review). The configs that were read are still
+        # checked.
         try:
             configs = self._client_configs()
+        except ClientConfigsUnreadable as exc:
+            configs = exc.readable
+            for path, why in exc.unreadable:
+                refuse(
+                    "client_configs_unreadable",
+                    f"{path} cannot be checked ({why}); the fold-in needs to know whether a "
+                    "coding agent there writes to the memory engine's own port. Fix or "
+                    "remove the file, then run it again",
+                )
         except Exception as exc:
             configs = []
-            warnings.append(f"the coding agents' client configs could not be read ({exc})")
+            refuse(
+                "client_configs_unreadable",
+                f"the coding agents' client configs could not be read ({exc}); the fold-in "
+                "needs to know whether one writes to the memory engine's own port",
+            )
         direct = direct_engine_clients(configs, self._normal_port())
         plan["direct_clients"] = direct
         for row in direct:

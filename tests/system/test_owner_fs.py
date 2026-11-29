@@ -535,6 +535,19 @@ def test_the_child_has_a_session_of_its_own() -> None:
 # ── #4312: work done as a home's owner has a time limit ────────────────────
 
 
+def _kill_recorded(path: Path) -> None:
+    """Test hygiene: if a broken kill left the 30 s child running, end it, so a
+    regression cannot leave children on a CI runner."""
+    import signal
+
+    try:
+        pid = int(path.read_text())
+    except (OSError, ValueError):
+        return
+    with __import__("contextlib").suppress(ProcessLookupError, PermissionError):
+        os.kill(pid, signal.SIGKILL)
+
+
 def test_work_past_its_time_limit_is_stopped_and_named(tmp_path: Path) -> None:
     import time
 
@@ -562,12 +575,15 @@ def test_the_stopped_child_is_reaped(tmp_path: Path) -> None:
         time.sleep(30)
         return b""
 
-    with pytest.raises(owner_fs.OwnerWorkTimeout):
-        owner_fs.run_as_owner(os.getuid(), os.getgid(), slow, timeout=1.0)
-    pid = int((tmp_path / "pid").read_text())
-    # Already waited for by run_as_owner: no child of this process by that pid.
-    with pytest.raises(ChildProcessError):
-        os.waitpid(pid, os.WNOHANG)
+    try:
+        with pytest.raises(owner_fs.OwnerWorkTimeout):
+            owner_fs.run_as_owner(os.getuid(), os.getgid(), slow, timeout=1.0)
+        pid = int((tmp_path / "pid").read_text())
+        # Already waited for by run_as_owner: no child of this process by that pid.
+        with pytest.raises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
+    finally:
+        _kill_recorded(tmp_path / "pid")
 
 
 def test_a_grandchild_holding_the_pipe_is_killed_with_the_child(tmp_path: Path) -> None:
@@ -576,6 +592,7 @@ def test_a_grandchild_holding_the_pipe_is_killed_with_the_child(tmp_path: Path) 
     import time
 
     def forks() -> bytes:
+        (tmp_path / "child").write_text(str(os.getpid()))
         pid = os.fork()
         if pid == 0:
             (tmp_path / "grandchild").write_text(str(os.getpid()))
@@ -584,8 +601,11 @@ def test_a_grandchild_holding_the_pipe_is_killed_with_the_child(tmp_path: Path) 
         time.sleep(30)
         return b""
 
-    with pytest.raises(owner_fs.OwnerWorkTimeout):
-        owner_fs.run_as_owner(os.getuid(), os.getgid(), forks, timeout=1.0)
+    try:
+        with pytest.raises(owner_fs.OwnerWorkTimeout):
+            owner_fs.run_as_owner(os.getuid(), os.getgid(), forks, timeout=1.0)
+    finally:
+        _kill_recorded(tmp_path / "child")
     grandchild = int((tmp_path / "grandchild").read_text())
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
@@ -599,6 +619,7 @@ def test_a_grandchild_holding_the_pipe_is_killed_with_the_child(tmp_path: Path) 
                 break
         time.sleep(0.05)
     else:
+        _kill_recorded(tmp_path / "grandchild")
         pytest.fail("the grandchild is still running")
 
 
@@ -627,9 +648,22 @@ def test_an_interrupted_wait_kills_the_child(tmp_path: Path, monkeypatch) -> Non
         return b""
 
     started = time.monotonic()
-    with pytest.raises(KeyboardInterrupt):
-        owner_fs.run_as_owner(os.getuid(), os.getgid(), slow, timeout=None)
-    assert time.monotonic() - started < 10
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            owner_fs.run_as_owner(os.getuid(), os.getgid(), slow, timeout=None)
+        assert time.monotonic() - started < 10
+        # The child was killed, not left to finish: its pid is gone (reaped).
+        deadline = time.monotonic() + 2
+        while not (tmp_path / "pid").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if (tmp_path / "pid").exists():
+            pid = int((tmp_path / "pid").read_text())
+            with pytest.raises((ChildProcessError, ProcessLookupError)):
+                os.waitpid(pid, os.WNOHANG)
+            with pytest.raises(ProcessLookupError):
+                os.kill(pid, 0)
+    finally:
+        _kill_recorded(tmp_path / "pid")
 
 
 def test_as_owner_names_the_tree_and_path_when_the_limit_passes(tmp_path, monkeypatch):

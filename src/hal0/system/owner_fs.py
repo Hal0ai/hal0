@@ -175,7 +175,10 @@ def run_as_owner(
     stderr on ``/dev/null``, and closes every other descriptor it inherited
     but the answer pipe (#4311). It still inherits root's working directory,
     umask and environment: ``fn`` is file work in-process, and no ``fn`` may
-    run another program (a command goes through :func:`owner_command`). It
+    run another program (a command goes through :func:`owner_command`). The
+    kill past the time limit goes to the child's process group; a grandchild
+    that starts a session of its own would escape it, which is one more reason
+    ``fn`` must not start processes. It
     then takes the owner's own supplementary groups, then the gid, then the
     uid, runs ``fn`` and exits; the parent reads the answer from a pipe and
     waits. An ``OSError`` in the child is raised here with the same errno (as

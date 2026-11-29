@@ -515,3 +515,21 @@ def test_agents_install_masks_keys_in_the_installer_output(agents_box, monkeypat
         assert r.exit_code == 0, r.output
         assert "hal0bk_" not in r.output and "flat-secret" not in r.output
         assert "***" in r.output
+
+
+def test_agents_install_ends_a_stalled_write_with_one_error_line(agents_box, monkeypatch):
+    """#4312 review: a write stopped past the owner time limit ends the
+    command with one Error: line, not a traceback."""
+    from hal0.system.owner_fs import OwnerWorkTimeout
+
+    def stalled(path, data):  # type: ignore[no-untyped-def]
+        raise OwnerWorkTimeout(f"work on {path} as its owner stopped")
+
+    monkeypatch.setattr(f"{_M}._write_private_json", stalled)
+    r = runner.invoke(
+        memory_commands.app,
+        ["agents", "install", "codex", "--bridge-key", "hal0bk_codex.k"],
+    )
+    assert r.exit_code == 1
+    assert isinstance(r.exception, SystemExit)
+    assert r.output.count("Error:") == 1 and "as its owner stopped" in " ".join(r.output.split())
