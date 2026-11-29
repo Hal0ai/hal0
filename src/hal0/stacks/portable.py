@@ -385,7 +385,7 @@ def _read_slot_raw(slot_name: str) -> dict[str, Any] | None:
     (nested). ``[model]`` is a top-level section in both. Returns ``None`` only
     when the file is absent or unparseable.
     """
-    path = paths.slots_config_dir() / f"{slot_name}.toml"
+    path = paths.slot_config_file(slot_name)
     try:
         with open(path, "rb") as f:
             raw = tomllib.load(f)

@@ -686,7 +686,7 @@ def _artefact_token(slot: Any) -> str:
     try:
         from hal0.config import paths
 
-        if (paths.slots_config_dir() / f"{slot_id}.toml").exists():
+        if paths.slot_config_file(str(slot_id)).exists():
             return str(slot_id)
     except Exception:  # pragma: no cover - defensive
         return name

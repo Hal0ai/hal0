@@ -149,6 +149,35 @@ def slots_config_dir() -> Path:
     return etc() / "slots"
 
 
+def slot_path_component(name: str | int) -> str:
+    """Return *name* if it is one path component, else refuse it.
+
+    Every slot file and directory is ``<base>/<name>...``. A name that is
+    empty, ``.`` or ``..``, or that carries a ``/`` or a NUL, would put that
+    path somewhere other than ``<base>``, so it is refused here, where the
+    path is built, whatever the caller checked before. This is not the slot
+    name rule (:func:`hal0.slots.naming.is_valid_slot_name`): a slot stored
+    under a name that breaks the rule, but stays inside, still resolves, so it
+    still lists and deletes.
+    """
+    if isinstance(name, int) and not isinstance(name, bool):
+        name = str(name)  # an id-keyed slot's numeric stem
+    if not isinstance(name, str) or name in ("", ".", "..") or "/" in name or "\x00" in name:
+        from hal0.errors import BadRequest
+
+        raise BadRequest(
+            f"slot name {name!r} is not usable as a file name",
+            code="slot.invalid_name",
+            details={"slot": name},
+        )
+    return name
+
+
+def slot_config_file(name: str | int) -> Path:
+    """Return a slot's config path (/etc/hal0/slots/<name>.toml), never outside it."""
+    return slots_config_dir() / f"{slot_path_component(name)}.toml"
+
+
 def registry_dir() -> Path:
     """Return the model registry directory (/var/lib/hal0/registry/)."""
     return var_lib() / "registry"
@@ -424,9 +453,9 @@ def flm_models_dir() -> str:
     return default_flm_models_dir()
 
 
-def slot_data_dir(slot_name: str) -> Path:
-    """Return the per-slot working directory (/var/lib/hal0/slots/<name>/)."""
-    return var_lib() / "slots" / slot_name
+def slot_data_dir(slot_name: str | int) -> Path:
+    """Return the per-slot working directory (/var/lib/hal0/slots/<name>/), never outside it."""
+    return var_lib() / "slots" / slot_path_component(slot_name)
 
 
 def openwebui_data_dir() -> Path:

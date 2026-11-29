@@ -567,11 +567,7 @@ class GpuArbiter:
         import tomllib
 
         config_file = getattr(self._manager, "_config_file", None)
-        path = (
-            config_file(name)
-            if callable(config_file)
-            else (paths.slots_config_dir() / f"{name}.toml")
-        )
+        path = config_file(name) if callable(config_file) else paths.slot_config_file(name)
         try:
             with open(path, "rb") as f:
                 return tomllib.load(f)
