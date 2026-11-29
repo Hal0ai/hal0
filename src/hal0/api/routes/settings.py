@@ -65,7 +65,7 @@ from hal0.api._settings_changeset import (
     dotted_leaf_keys,
 )
 from hal0.api._settings_fields import build_settings_fields
-from hal0.api.middleware.error_codes import BadRequest, Hal0Error
+from hal0.api.middleware.error_codes import BadRequest, Conflict, Hal0Error
 from hal0.config.loader import hal0_config_txn, load_hal0_config
 from hal0.config.schema import Hal0Config, normalise_origin
 from hal0.registry.model_store import (
@@ -708,6 +708,9 @@ def _store_state_payload(cfg: Hal0Config) -> dict[str, Any]:
     The UI calls this on mount; firstrun calls it to render its preset
     chips. Keeping it in one helper means the dry-run POST response
     embeds the same shape so callers don't fork their render paths.
+
+    It walks every candidate store to count its files, so routes call it
+    on a worker thread, never on the event loop (#3987).
     """
     effective = cfg.models.effective_store()
     state = describe_store_state(effective)
@@ -739,7 +742,30 @@ async def get_model_store(request: Request) -> dict[str, Any]:
     if cfg is None:
         cfg = load_hal0_config()
         request.app.state.hal0_config = cfg
-    return _store_state_payload(cfg)
+    return await asyncio.to_thread(_store_state_payload, cfg)
+
+
+def _store_move_lock(request: Request) -> asyncio.Lock:
+    """The app's one lock for store changes, held from a move's start to its switch."""
+    lock: asyncio.Lock | None = getattr(request.app.state, "model_store_move_lock", None)
+    if lock is None:
+        lock = asyncio.Lock()
+        request.app.state.model_store_move_lock = lock
+    return lock
+
+
+def _refuse_while_store_moves(lock: asyncio.Lock) -> None:
+    """Answer 409 while a store move runs (#3987).
+
+    Before the move ran off the event loop, nothing else ran during one; now
+    the API stays up, so a second change must not start a second move over
+    the same files, or switch the setting under the first.
+    """
+    if lock.locked():
+        raise Conflict(
+            "a model store move is running; retry the change once it has finished",
+            code="models.store_migration_running",
+        )
 
 
 @router.post("/models/store")
@@ -777,6 +803,8 @@ async def set_model_store(request: Request) -> dict[str, Any]:
         raise BadRequest("body must be valid JSON", details={"error": str(exc)}) from exc
     if not isinstance(body, dict):
         raise BadRequest("body must be a JSON object")
+    lock = _store_move_lock(request)
+    _refuse_while_store_moves(lock)
 
     raw_path = body.get("path")
     if not isinstance(raw_path, str) or not raw_path.strip():
@@ -824,7 +852,8 @@ async def set_model_store(request: Request) -> dict[str, Any]:
         current = load_hal0_config()
     prev_effective = current.models.effective_store()
 
-    plan = plan_migration(current=prev_effective, target=path)
+    # The plan walks the whole current store to count it (#3987).
+    plan = await asyncio.to_thread(plan_migration, current=prev_effective, target=path)
 
     # Dry-run: confirm needed-migration before touching anything.
     if plan.needed and not migrate:
@@ -837,11 +866,12 @@ async def set_model_store(request: Request) -> dict[str, Any]:
                 "size_bytes": plan.size_bytes,
                 "same_filesystem": plan.same_filesystem,
             },
-            "state": _store_state_payload(current),
+            "state": await asyncio.to_thread(_store_state_payload, current),
         }
 
     return await _apply_store_change(
         request=request,
+        lock=lock,
         path=path,
         current=current,
         plan=plan,
@@ -878,11 +908,50 @@ async def migrate_model_store(request: Request) -> dict[str, Any]:
     return await set_model_store(request)
 
 
+# Store changes running now. The loop keeps only weak references to tasks, and
+# a change outlives its request once the caller goes away (#3987).
+_STORE_CHANGES: set[asyncio.Task[dict[str, Any]]] = set()
+
+
+def _store_change_done(task: asyncio.Task[dict[str, Any]]) -> None:
+    _STORE_CHANGES.discard(task)
+    if not task.cancelled() and (exc := task.exception()) is not None:
+        # Also seen by the request when it is still waiting; logged here for
+        # the case where nobody is.
+        log.warning("settings.store_change_failed", exc_info=exc)
+
+
 async def _apply_store_change(
     *,
     request: Request,
+    lock: asyncio.Lock,
     path: str,
     current: Hal0Config,
+    plan: MigrationPlan,
+) -> dict[str, Any]:
+    """Move the files (if any), then switch ``[models].store``, off the event loop.
+
+    The move, the rescan and the state probe run on worker threads, so the
+    API keeps answering while a move to another filesystem copies for
+    minutes (#3987). ``lock`` is held for the whole change, and any other
+    store change meanwhile gets a 409. The change runs in its own task,
+    shielded from this request: once files start to move, the setting has to
+    follow them even if the caller goes away, or the models would sit where
+    hal0.toml does not point.
+    """
+    _refuse_while_store_moves(lock)  # again: the plan before this awaited a thread
+    await lock.acquire()  # free, and nothing awaited since the check: no wait
+    task = asyncio.create_task(_move_then_switch(request=request, path=path, plan=plan))
+    _STORE_CHANGES.add(task)
+    task.add_done_callback(_store_change_done)
+    task.add_done_callback(lambda _task: lock.release())
+    return await asyncio.shield(task)
+
+
+async def _move_then_switch(
+    *,
+    request: Request,
+    path: str,
     plan: MigrationPlan,
 ) -> dict[str, Any]:
     """Move files (if any) → persist hal0.toml.
@@ -911,7 +980,7 @@ async def _apply_store_change(
     migration_result_dict: dict[str, Any] | None = None
     if plan.needed:
         try:
-            mig = execute_migration(plan)
+            mig = await asyncio.to_thread(execute_migration, plan)
         except OSError as exc:
             raise Hal0Error(
                 f"migration failed: {exc}",
@@ -973,7 +1042,8 @@ async def _apply_store_change(
         try:
             from hal0.registry.discover import scan_and_register
 
-            scan_result = scan_and_register(registry, merged.models)
+            # Reads the header of every model file under the new store.
+            scan_result = await asyncio.to_thread(scan_and_register, registry, merged.models)
         except Exception:
             log.warning("settings.store_rescan_failed", exc_info=True)
 
@@ -996,7 +1066,7 @@ async def _apply_store_change(
     return {
         "status": "ok",
         "config": _config_to_dict(merged),
-        "state": _store_state_payload(merged),
+        "state": await asyncio.to_thread(_store_state_payload, merged),
         "migration": migration_result_dict,
         "scan": scan_result,
     }
