@@ -1093,18 +1093,29 @@ async def _memory_operation_get(
     return _envelope_safe(result)
 
 
+#: The engine's cancel is cooperative (#4051): the reply must not read as an abort.
+_CANCEL_NOTE = (
+    "A pending operation will not start. Work already in flight completes; "
+    "a single-document retain that is processing still commits its facts."
+)
+
+
 async def _memory_operation_cancel(
     wrapper: Any, args: dict[str, Any], *, client_id: str | None, private: bool
 ) -> dict[str, Any]:
-    """memory_operation_cancel(id, dataset?) → aborts in-flight work; does
+    """memory_operation_cancel(id, dataset?) → cancels cooperatively; does
     NOT delete any memory already retained, so it is not gated like
-    memory_delete."""
+    memory_delete. A pending operation never starts; one already processing
+    stops at its next document or sub-batch boundary, and a single-document
+    retain runs to the end (#4051). The reply says so."""
     op_id = _optional_id(args, "id")
     dataset = _resolve_dataset(
         _optional(args, "dataset", str), private=private, client_id=client_id
     )
     result = await wrapper.cancel_operation(op_id, dataset=dataset, client_id=client_id)
-    return dict(result) if isinstance(result, dict) else {"result": result}
+    reply = dict(result) if isinstance(result, dict) else {"result": result}
+    reply["note"] = _CANCEL_NOTE
+    return reply
 
 
 async def _memory_operation_retry(
@@ -1549,7 +1560,7 @@ _ANNOTATIONS: dict[str, ToolAnnotations] = {
         readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False
     ),
     "memory_operation_cancel": ToolAnnotations(
-        # Aborts in-flight work — mutates operation state, but deletes no
+        # Cooperative cancel — mutates operation state, but deletes no
         # durable memory, so it does not carry the delete-style destructive bit.
         readOnlyHint=False,
         destructiveHint=False,
@@ -2313,7 +2324,11 @@ def _memory_tool_definitions() -> dict[str, Tool]:
 
     @server.tool(
         name="memory_operation_cancel",
-        description="Cancel a pending/processing operation. Aborts in-flight work only.",
+        description=(
+            "Cancel a memory operation. A pending one never starts. A processing one stops "
+            "at its next document or sub-batch boundary; a single-document retain already "
+            "processing runs to the end and commits its facts though its status reads cancelled."
+        ),
         annotations=_ANNOTATIONS["memory_operation_cancel"],
     )
     async def memory_operation_cancel(

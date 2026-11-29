@@ -77,7 +77,7 @@ describe('status', () => {
     ['processing', 'running', 'info'],
     ['failed', 'failed', 'err'],
     ['completed', 'done', 'ok'],
-    ['cancelled', 'stopped', 'neutral'],
+    ['cancelled', 'cancelled', 'neutral'],
     ['PENDING', 'waiting', 'neutral'],
   ])('%s reads as "%s"', (raw, word, tone) => {
     expect(operationStatus(raw)).toMatchObject({ word, tone })
