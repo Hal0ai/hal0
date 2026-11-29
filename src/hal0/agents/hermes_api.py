@@ -156,9 +156,20 @@ def api_server_base(home: Path) -> str:
 
 
 def profile_dirs(home: Path) -> list[str]:
-    """Sorted names of the directories under ``home/profiles``; ``[]`` when absent."""
-    # By descriptor; a symlinked profile directory is not listed.
-    return agent_files.subdirs(home / "profiles")
+    """Sorted names of the profile entries under ``home/profiles``: real
+    directories and symlinks; ``[]`` when absent.
+
+    Listed by descriptor. A symlinked profile is listed so its callers refuse
+    it by name (the profile merge opens it ``O_NOFOLLOW`` and reports it), and
+    the terminal gate on a terminal-off box fails for it like any other refused
+    profile; it is never followed."""
+    profiles = home / "profiles"
+    try:
+        names = agent_files.list_dir(profiles)
+    except OSError:
+        return []
+    real = set(agent_files.subdirs(profiles))
+    return [n for n in names if n in real or agent_files.is_link(profiles / n)]
 
 
 def probe_status(url: str, *, timeout: float = 3.0) -> int:

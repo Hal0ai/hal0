@@ -229,3 +229,22 @@ def test_anchor_window_and_model_choice_rows_warn_on_the_whole_error_family(
     ):
         assert check.status in (doctor_all._WARN, doctor_all._PASS)
     assert doctor_all.check_hermes_anchor_window(config_path=path).status == doctor_all._WARN
+
+
+def test_a_symlinked_profile_is_listed_and_fails_the_gate_on_a_terminal_off_box(
+    tmp_path: Path,
+) -> None:
+    from hal0.agents import hermes_api as ha
+
+    home = tmp_path / "home"
+    (home / "profiles").mkdir(parents=True)
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    (real / "config.yaml").write_text("terminal:\n  backend: local\n", encoding="utf-8")
+    (home / "profiles" / "coder").symlink_to(real, target_is_directory=True)
+    (home / "profiles" / "plain.txt").write_text("x", encoding="utf-8")
+    assert ha.profile_dirs(home) == ["coder"]
+    with pytest.raises(hp.TerminalGateError) as err:
+        hp.apply_terminal_gate_to_profiles(home, terminal_enabled=False)
+    assert str(home / "profiles" / "coder" / "config.yaml") in str(err.value)
+    assert (real / "config.yaml").read_text(encoding="utf-8") == "terminal:\n  backend: local\n"
