@@ -1515,7 +1515,7 @@ def _update_pi() -> None:
         # The driver reports what it changed outside pi's own tree; a stand-in
         # driver that returns nothing changed nothing.
         result = upgrade() or {}
-    except AgentError as exc:
+    except (AgentError, OSError) as exc:  # a refused path is an OSError (#4292)
         die(f"pi update failed: {exc}")
         return
     record_component_result("pi", converge_pi())

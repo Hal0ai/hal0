@@ -308,7 +308,7 @@ def _install_pi() -> None:
     console.print("[bold]Provisioning pi[/bold] → ~/.pi (theme · hal0 provider · memory wiring) …")
     try:
         rec = AgentManager().install("pi")
-    except AgentError as exc:
+    except (AgentError, OSError) as exc:  # a refused path is an OSError (#4292)
         die(f"pi install failed: {exc}")
         return
     console.print(

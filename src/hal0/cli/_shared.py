@@ -475,7 +475,23 @@ def run_with_progress(
     return outcome.get("value")
 
 
+def plain_text(text: str) -> str:
+    """``text`` with every control character but newline and tab replaced by
+    U+FFFD, so an escape byte from a file name or a child's output never
+    reaches a terminal (#4292)."""
+    return "".join(
+        ch if ch in "\n\t" or (ch.isprintable() and not 0x80 <= ord(ch) < 0xA0) else "\ufffd"
+        for ch in text
+    )
+
+
 def die(msg: str, code: int = 1) -> None:
-    """Print an error to stderr and exit."""
-    _console.print(f"[bold red]Error:[/bold red] {msg}")
+    """Print an error to stderr and exit.
+
+    ``msg`` is printed as plain text, never read as console markup: it often
+    carries a path or another program's text, and ``[memory]`` or a stray
+    ``[/red]`` in it would vanish or stop the print (#4292)."""
+    from rich.text import Text
+
+    _console.print(Text.assemble(("Error:", "bold red"), " ", plain_text(msg)))
     sys.exit(code)

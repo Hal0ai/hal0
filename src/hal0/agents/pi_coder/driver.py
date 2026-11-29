@@ -186,8 +186,14 @@ def _is_hal0_managed_package(entry: object) -> bool:
 
 
 def _note(message: str) -> None:
-    """One line for the operator running the install or update (stderr)."""
-    print(message, file=sys.stderr)
+    """One line for the operator running the install or update (stderr), as
+    plain text: a path in it may be the home's owner's, so a control
+    character never reaches root's terminal (#4292 review)."""
+    safe = "".join(
+        ch if ch == "\t" or (ch.isprintable() and not 0x80 <= ord(ch) < 0xA0) else "\ufffd"
+        for ch in message
+    )
+    print(safe, file=sys.stderr)
 
 
 def _known_homes() -> list[Path]:
@@ -275,13 +281,25 @@ def _pi_wiring_lock() -> Iterator[None]:
 _PROFILE_DIR_MODE = 0o755
 
 
+#: What ``Path.resolve`` raises for a path it cannot resolve: a link loop is a
+#: ``RuntimeError`` on Python 3.12 and an ``OSError`` later; a name with a NUL
+#: byte is a ``ValueError`` (#4292 review, as in #4271).
+_RESOLVE_ERRORS = (OSError, RuntimeError, RecursionError, ValueError)
+
+
 def _resolved_in(home: Path, path: Path) -> Path:
     """``path`` with its directories resolved, refused when that leaves ``home``.
 
     The final component is left as it is: a link there is replaced by a write
     (the link is not written through) and removed by a removal, never followed."""
-    parent = path.parent.resolve()
-    if not parent.is_relative_to(home.resolve()):
+    try:
+        parent = path.parent.resolve()
+        inside = parent.is_relative_to(home.resolve())
+    except _RESOLVE_ERRORS as exc:
+        raise owner_fs.UnsafePath(
+            f"{path} cannot be resolved ({type(exc).__name__}); not used"
+        ) from None
+    if not inside:
         raise owner_fs.UnsafePath(f"{path} resolves outside {home}; not used")
     return parent / path.name
 
@@ -293,25 +311,42 @@ def _read_target_in(home: Path, path: Path) -> Path:
     A read follows a link inside the home, the last component included (a
     ``settings.json`` kept in a dotfiles checkout in the same home is read).
     A write still replaces such a link (:func:`_resolved_in`)."""
-    target = path.resolve()
-    if not target.is_relative_to(home.resolve()):
+    try:
+        target = path.resolve()
+        inside = target.is_relative_to(home.resolve())
+    except _RESOLVE_ERRORS as exc:
+        raise owner_fs.UnsafePath(
+            f"{path} cannot be resolved ({type(exc).__name__}); not read"
+        ) from None
+    if not inside:
         raise owner_fs.UnsafePath(f"{path} resolves to {target}, outside {home}; not read")
     return target
 
 
 def _read_home_file(home: Path, path: Path) -> bytes:
-    """``path``'s bytes, read through :func:`_read_target_in`. Meant to run
-    inside :func:`hal0.system.owner_fs.as_owner`.
+    """``path``'s mode, whether it is a link, and its bytes, read through
+    :func:`_read_target_in`, packed as ``b"<octal mode> <0|1>\\n" + bytes``.
+    Meant to run inside :func:`hal0.system.owner_fs.as_owner` (the answer
+    crosses a pipe as bytes).
 
     Raises ``FileNotFoundError`` only when nothing is at ``path``: a link whose
     target is gone is something there, and raises
     :class:`~hal0.system.owner_fs.UnsafePath`."""
     try:
-        return owner_fs.read_regular(_read_target_in(home, path))
+        target = _read_target_in(home, path)
+        data = owner_fs.read_regular(target)
     except FileNotFoundError:
         if os.path.islink(path):
             raise owner_fs.UnsafePath(f"{path} is a link to a missing file; not read") from None
         raise
+    except owner_fs.UnsafePath as exc:
+        if str(path) in str(exc):
+            raise
+        # The refusal names the resolved target; say which file was asked for.
+        raise owner_fs.UnsafePath(f"{path}: {exc}") from None
+    mode = stat.S_IMODE(os.stat(target, follow_symlinks=False).st_mode)
+    was_link = 1 if os.path.islink(path) else 0
+    return f"{mode:o} {was_link}\n".encode("ascii") + data
 
 
 def _bundle(src: Path) -> list[tuple[str, bytes, int]]:
@@ -363,6 +398,11 @@ class PiDriver(AgentDriver):
     # ── AgentDriver protocol ────────────────────────────────────────────
 
     def install(self, *, bearer_token: str | None = None) -> None:
+        # Before anything runs: a settings.json or mcp.json that is there but
+        # cannot be read stops the install here, not after the extensions are
+        # deployed (#4292 review).
+        self._require_usable_or_absent(self._settings_file(), "install")
+        self._require_usable_or_absent(self._mcp_config_path(), "install")
         self._run_installer_script("install", bearer_token=bearer_token)
 
         # Model provider (autodiscovers hal0 slots) + hindsight memory
@@ -571,35 +611,50 @@ class PiDriver(AgentDriver):
         home = Path.home()
         return owner_fs.as_owner(home, path, fn, check=check or (lambda p: _resolved_in(home, p)))
 
-    def _home_read(self, path: Path) -> bytes | None:
-        """``path``'s bytes, ``None`` only when nothing is there. Raises
-        ``OSError`` (:class:`~hal0.system.owner_fs.UnsafePath` for a link
-        leading out of the home or a path that is not a regular file)."""
+    def _home_read_meta(self, path: Path) -> tuple[bytes, int, bool] | None:
+        """``path``'s bytes, its mode and whether it is a link; ``None`` only
+        when nothing is there. Raises ``OSError``
+        (:class:`~hal0.system.owner_fs.UnsafePath` for a path that cannot be
+        resolved, a link leading out of the home or to a missing file, or a
+        path that is not a regular file)."""
         home = Path.home()
         try:
-            return self._in_home(
+            raw = self._in_home(
                 path,
                 lambda: _read_home_file(home, path),
                 check=lambda p: _read_target_in(home, p),
             )
         except FileNotFoundError:
             return None
+        head, _, data = raw.partition(b"\n")
+        mode_text, _, link_flag = head.decode("ascii").partition(" ")
+        return data, int(mode_text, 8), link_flag == "1"
 
-    def _home_json(self, path: Path, *, strict: bool = True) -> dict[str, Any] | None:
-        """``path`` as a JSON object; ``None`` when nothing is there or it does
-        not hold a JSON object.
+    def _home_read(self, path: Path) -> bytes | None:
+        """``path``'s bytes, ``None`` only when nothing is there (see
+        :meth:`_home_read_meta`)."""
+        meta = self._home_read_meta(path)
+        return None if meta is None else meta[0]
+
+    def _home_json_meta(
+        self, path: Path, *, strict: bool = True
+    ) -> tuple[dict[str, Any] | None, int, bool] | None:
+        """``path`` as ``(JSON object or None, mode, was a link)``; ``None``
+        when nothing is there. The object is ``None`` when the file does not
+        hold a JSON object.
 
         A file that is there but cannot be read (no permission, not a regular
-        file, a link leading out of the home) is never taken for absent: the
-        caller would replace it with a managed-only file (#4292). A refused
-        path raises :class:`~hal0.system.owner_fs.UnsafePath`, which names it;
-        any other read error raises :class:`AgentError` naming the file.
+        file, a path that cannot be resolved, a link leading out of the home
+        or to a missing file) is never taken for absent: the caller would
+        replace it with a managed-only file (#4292). A refused path raises
+        :class:`~hal0.system.owner_fs.UnsafePath`, which names it; any other
+        read error raises :class:`AgentError` naming the file.
 
         ``strict=False`` is for the uninstall's edits, which write nothing back
         when they cannot read the file: there it reads as ``None`` and the file
         is left exactly as it is."""
         try:
-            raw = self._home_read(path)
+            meta = self._home_read_meta(path)
         except OSError as exc:
             if not strict:
                 return None
@@ -609,11 +664,38 @@ class PiDriver(AgentDriver):
                 f"{path} is there but cannot be read ({exc}); hal0 did not replace it. "
                 "Fix it, then run the install or upgrade again."
             ) from exc
-        try:
-            data = json.loads(raw.decode("utf-8")) if raw is not None else None
-        except ValueError:
+        if meta is None:
             return None
-        return data if isinstance(data, dict) else None
+        raw, mode, was_link = meta
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            data = None
+        return (data if isinstance(data, dict) else None), mode, was_link
+
+    def _home_json(self, path: Path, *, strict: bool = True) -> dict[str, Any] | None:
+        """``path`` as a JSON object, or ``None`` (see :meth:`_home_json_meta`)."""
+        meta = self._home_json_meta(path, strict=strict)
+        return None if meta is None else meta[0]
+
+    def _require_usable_or_absent(self, path: Path, action: str) -> None:
+        """Stop the ``action`` before anything changes when ``path`` is there
+        but cannot be read (#4292 review: the install wrote extensions and
+        ``settings.json`` before it found ``mcp.json`` refused)."""
+        try:
+            self._home_read_meta(path)
+        except OSError as exc:
+            raise AgentError(
+                f"{path} cannot be used ({exc}); hal0 changed nothing. Fix it, then run "
+                f"the {action} again."
+            ) from exc
+
+    @staticmethod
+    def _note_link_replaced(path: Path) -> None:
+        _note(
+            f"pi: {path} was a link; it is now a regular file with the merged content. "
+            "The file it pointed to is unchanged and is no longer the one pi reads."
+        )
 
     def _home_write(self, path: Path, body: bytes, *, mode: int | None = None) -> None:
         self._in_home(
@@ -767,7 +849,8 @@ class PiDriver(AgentDriver):
         default provider/model/theme as they are — what an upgrade wants,
         since the operator may have switched them after install."""
         settings_file = self._settings_file()
-        existing = self._home_json(settings_file) or {}
+        meta = self._home_json_meta(settings_file)
+        existing = (meta[0] if meta else None) or {}
 
         if defaults:
             existing["defaultProvider"] = "hal0"
@@ -783,7 +866,13 @@ class PiDriver(AgentDriver):
                 packages.append(managed)
         existing["packages"] = packages
 
-        self._home_write(settings_file, (json.dumps(existing, indent=2) + "\n").encode("utf-8"))
+        self._home_write(
+            settings_file,
+            (json.dumps(existing, indent=2) + "\n").encode("utf-8"),
+            mode=meta[1] if meta else None,
+        )
+        if meta and meta[2]:
+            self._note_link_replaced(settings_file)
 
     def _revert_pi_settings(self) -> None:
         """Remove hal0-specific defaults + managed packages from pi
@@ -791,9 +880,12 @@ class PiDriver(AgentDriver):
         touches provider/model if hal0 is the current default (don't
         clobber an operator's own later override)."""
         settings_file = self._settings_file()
-        settings = self._home_json(settings_file, strict=False)
-        if settings is None:
+        meta = self._home_json_meta(settings_file, strict=False)
+        if meta is None or meta[0] is None:
             return
+        settings, mode, was_link = meta
+        assert settings is not None  # checked above
+        before = json.dumps(settings, sort_keys=True)
 
         if settings.get("defaultProvider") == "hal0":
             settings["defaultProvider"] = _UPSTREAM_DEFAULT_PROVIDER
@@ -808,7 +900,15 @@ class PiDriver(AgentDriver):
                 if p not in _MANAGED_PACKAGES and p not in _LEGACY_PACKAGE_ENTRIES
             ]
 
-        self._home_write(settings_file, (json.dumps(settings, indent=2) + "\n").encode("utf-8"))
+        # Written only when something of hal0's was removed, with the mode of
+        # the file that was read (never wider) (#4292 review).
+        if json.dumps(settings, sort_keys=True) == before:
+            return
+        self._home_write(
+            settings_file, (json.dumps(settings, indent=2) + "\n").encode("utf-8"), mode=mode
+        )
+        if was_link:
+            self._note_link_replaced(settings_file)
 
     def _resolve_service_token(self) -> str | None:
         """Best-effort self-resolve the box service key when the caller
@@ -849,7 +949,8 @@ class PiDriver(AgentDriver):
         even momentarily.
         """
         path = self._mcp_config_path()
-        existing = self._home_json(path) or {}
+        meta = self._home_json_meta(path)
+        existing = (meta[0] if meta else None) or {}
         servers = existing.setdefault("mcpServers", {})
         token = bearer_token or self._resolve_service_token()
         # The identity key backs the X-hal0-Agent claim (#3569): without it hal0
@@ -865,20 +966,33 @@ class PiDriver(AgentDriver):
                 headers["Authorization"] = f"Bearer {token}"
             servers[name] = {"url": f"{_api_base()}{mount_path}", "headers": headers}
         self._home_write(path, (json.dumps(existing, indent=2) + "\n").encode("utf-8"), mode=0o600)
+        if meta and meta[2]:
+            self._note_link_replaced(path)
 
     def _remove_mcp_config(self) -> None:
         """Drop the managed hal0 MCP entries from ~/.pi/agent/mcp.json,
         preserving every other server. Tolerates a missing or corrupt
         file (nothing to do)."""
         path = self._mcp_config_path()
-        existing = self._home_json(path, strict=False)
-        if existing is None:
+        meta = self._home_json_meta(path, strict=False)
+        if meta is None or meta[0] is None:
             return
+        existing, mode, was_link = meta
+        assert existing is not None  # checked above
         servers = existing.get("mcpServers")
+        removed = False
         if isinstance(servers, dict):
             for name in _MANAGED_MCP_SERVERS:
-                servers.pop(name, None)
-        self._home_write(path, (json.dumps(existing, indent=2) + "\n").encode("utf-8"))
+                removed = servers.pop(name, None) is not None or removed
+        # Written only when a hal0 entry was removed, never wider than the
+        # file that was read (it may hold a bearer token) (#4292 review).
+        if not removed:
+            return
+        self._home_write(
+            path, (json.dumps(existing, indent=2) + "\n").encode("utf-8"), mode=mode & 0o600
+        )
+        if was_link:
+            self._note_link_replaced(path)
 
     def _write_hindsight_config(self) -> None:
         """Seed ~/.hindsight/coding-agent.json iff absent — an existing
