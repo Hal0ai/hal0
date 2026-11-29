@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from hal0.config import paths
-from hal0.errors import Conflict
+from hal0.errors import BadRequest, Conflict
 from hal0.install.perms import ensure_shared_dir
 
 log = logging.getLogger(__name__)
@@ -589,6 +589,19 @@ def plan_migration(*, current: str | None, target: str) -> MigrationPlan:
     except OSError:
         if str(src) == str(dst):
             return MigrationPlan(needed=False, source=str(src), target=target, reason="same_path")
+    # One directory reached by two paths that resolve apart (a second mount or
+    # bind of it): every entry would be found "at the target" by being itself,
+    # and nothing can move into the place it already is.
+    same_directory = False
+    with contextlib.suppress(OSError):
+        same_directory = src.is_dir() and dst.is_dir() and os.path.samefile(src, dst)
+    if same_directory:
+        raise BadRequest(
+            f"the store path {target} and the current store {current} are one directory "
+            "reached by two paths (a second mount or bind of it); there is nothing to move",
+            code="models.store_same_directory",
+            details={"source": str(src), "target": target},
+        )
     if not src.exists():
         return MigrationPlan(needed=False, source=str(src), target=target, reason="source_missing")
     files, size = _walk_size(src)
@@ -751,14 +764,20 @@ _COMPARE_CHUNK = 1 << 20
 
 
 def _same_file(source: Path, target: Path) -> bool:
-    """Whether two regular files hold the same bytes (#4286).
+    """Whether ``target`` is a separate copy of ``source`` holding the same bytes (#4286).
 
-    The size and modification time are a cheap first test only: two different
-    files can share both, so a match is then confirmed by reading the two
-    files side by side to the end. Any difference, or a file that cannot be
-    read, is not the same file.
+    Two names of one file are not a copy: a hard link in the other store, or
+    the same file reached through a second mount, compares equal because it is
+    the same bytes, and dropping the "source" would delete the only copy.
+    Nothing was copied, so the answer is no and both names stay. The size and
+    modification time are a cheap first test only: two different files can
+    share both, so a match is then confirmed by reading the two files side by
+    side to the end. Any difference, or a file that cannot be read, is not the
+    same copy.
     """
     a, b = source.stat(), target.stat()
+    if os.path.samestat(a, b):
+        return False
     if a.st_size != b.st_size or abs(a.st_mtime - b.st_mtime) > _MTIME_SLACK_S:
         return False
     with open(source, "rb") as left, open(target, "rb") as right:
@@ -773,10 +792,12 @@ def _same_file(source: Path, target: Path) -> bool:
 def _same_copy(source: Path, target: Path) -> bool:
     """Whether ``target`` is a whole copy of ``source``, as this module's copy makes one.
 
-    Files: the same size and modification time (a copy keeps the time) and the
-    same bytes, read to the end (#4286). Symlinks: the same link text. Folders:
-    the same names all the way down, each the same as its counterpart. Anything
-    else, or an unreadable tree, is not the same copy, and the caller keeps both.
+    Files: a separate file (not another name of the same one) with the same
+    size and modification time (a copy keeps the time) and the same bytes,
+    read to the end (#4286). Symlinks: the same link text. Folders: a separate
+    folder with the same names all the way down, each the same as its
+    counterpart. Anything else, or an unreadable tree, is not the same copy,
+    and the caller keeps both.
     """
     try:
         if source.is_symlink() or target.is_symlink():
@@ -788,6 +809,9 @@ def _same_copy(source: Path, target: Path) -> bool:
         if source.is_file() and target.is_file():
             return _same_file(source, target)
         if not (source.is_dir() and target.is_dir()):
+            return False
+        if os.path.samestat(source.stat(), target.stat()):
+            # One folder reached by two paths, not a copy of it.
             return False
         names = sorted(os.listdir(source))
         if names != sorted(os.listdir(target)):
