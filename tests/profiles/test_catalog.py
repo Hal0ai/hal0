@@ -74,6 +74,40 @@ def test_create_update_delete_profile(tmp_hal0_home: str) -> None:
     assert all(profile.name != "my-rocm" for profile in catalog.list())
 
 
+#: Names that break the rule "kebab-case, a-z0-9_-, at most 32 characters,
+#: leading alphanumeric". The first one passed until #4152: ``re.match`` with a
+#: trailing ``$`` also accepts a final newline.
+BAD_NAMES = [
+    "dense\n",
+    "dense\r\n",
+    "dense\r",
+    "\ndense",
+    "den\nse",
+    "dense\t",
+    "dense\x00",
+    "dense\x1b",
+    "dense\x7f",
+    "dense ",
+]
+
+
+@pytest.mark.parametrize("name", BAD_NAMES)
+def test_create_refuses_a_name_with_a_newline_or_other_control_character(
+    tmp_hal0_home: str, name: str
+) -> None:
+    catalog = ProfileCatalog()
+    with pytest.raises(Conflict) as exc:
+        catalog.create(name, ProfileConfig(flags="-fa on"))
+    assert exc.value.code == "profiles.invalid_name"
+    assert all(profile.name != name for profile in catalog.list())
+
+
+def test_create_accepts_a_name_at_the_edge_of_the_rule(tmp_hal0_home: str) -> None:
+    name = "a" + "-b_9" * 7 + "xyz"
+    assert len(name) == 32
+    assert ProfileCatalog().create(name, ProfileConfig()).name == name
+
+
 def test_update_ctx_size_and_enable_thinking_distinguish_unset_from_none(
     tmp_hal0_home: str,
 ) -> None:

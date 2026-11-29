@@ -441,6 +441,16 @@ def test_create_invalid_name_with_spaces_422(client: TestClient) -> None:
     assert r.status_code == 422
 
 
+@pytest.mark.parametrize("name", ["plain\n", "plain\r\n", "plain\t", "plain\x00"])
+def test_create_refuses_a_name_with_a_newline_or_control_character_422(
+    client: TestClient, name: str
+) -> None:
+    """#4152: ``plain\n`` used to pass the request model and be stored."""
+    r = client.post("/api/profiles", json={"name": name, "flags": "-fa on"})
+    assert r.status_code == 422
+    assert all(p["name"] != name for p in client.get("/api/profiles").json())
+
+
 # ── PUT /api/profiles/{name} ───────────────────────────────────────────────────
 
 

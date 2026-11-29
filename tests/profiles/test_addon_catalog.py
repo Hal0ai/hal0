@@ -351,12 +351,13 @@ async def test_halogen_context_past_its_native_window_is_blocked() -> None:
     assert row["envelope"] is None
 
 
-async def test_row_whose_name_the_import_refuses_is_blocked() -> None:
+@pytest.mark.parametrize("name", ["Dense Tune", "dense\n"])
+async def test_row_whose_name_the_import_refuses_is_blocked(name: str) -> None:
     """Import checks the name first (``profiles.invalid_name``); so does the catalog."""
     site = Site()
-    site.row("dense")["name"] = "Dense Tune"
-    site.envelopes["dense"]["name"] = "Dense Tune"
-    row = _by_name(await _load(site))["Dense Tune"]
+    site.row("dense")["name"] = name
+    site.envelopes["dense"]["name"] = name
+    row = _by_name(await _load(site))[name]
 
     assert row["blocked"]["code"] == "profiles.invalid_name"
     assert row["envelope"] is None
