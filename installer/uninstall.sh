@@ -49,8 +49,8 @@
 # false shell); an account named hal0 that looks like a person's is left alone.
 #
 # --purge ALSO removes: the bundled agents' upstream packages, /etc/hal0, /var/lib/hal0,
-# the hal0 system user AND group, all hal0/toolbox podman IMAGES (including the
-# untagged ones that a hal0 container ran), the engine drop-in files
+# the hal0 system user AND group, hal0's own podman IMAGES (ghcr.io/hal0ai/, and
+# any other image, tagged or not, that a hal0 container ran), the engine drop-in files
 # hal0 wrote under /etc/systemd/system/hindsight-api.service.d (the directory
 # only if nothing else is in it), /var/log/hal0, /run/hal0, and the
 # fastflowlm .deb — a true clean slate for fresh test installs.
@@ -315,8 +315,8 @@ hal0_uid() {
 
 # hal0_service_account — succeeds only when the account named hal0 looks like
 # the one install.sh creates (`useradd --system --shell /usr/sbin/nologin hal0`):
-# a system uid (below UID_MIN from login.defs, 1000 when that cannot be read) AND
-# a shell of nologin or false. install.sh reuses ANY account already named hal0,
+# a system uid (above 0 and below UID_MIN from login.defs, 1000 when that cannot
+# be read) AND a shell of nologin or false. install.sh reuses ANY account already named hal0,
 # so on a box where that name is a person's own account, ending its sessions or
 # signalling its processes would be wrong. Then one warning is printed (once per
 # run) and the caller skips. HAL0_LOGIN_DEFS is a test seam.
@@ -338,6 +338,16 @@ hal0_service_account() {
     shell="$(printf '%s\n' "${entry}" | awk -F: 'NR == 1 {print $7}')"
     uid_min="$(awk '$1 == "UID_MIN" {print $2; exit}' "${HAL0_LOGIN_DEFS:-/etc/login.defs}" 2>/dev/null || true)"
     [[ "${uid_min}" =~ ^[0-9]+$ ]] || uid_min=1000
+    # uid 0 is below UID_MIN but is root: `loginctl terminate-user hal0` for a
+    # root alias would end root's sessions (maybe the one running this), and
+    # userdel would delete a name of root. Refused here, so every caller is covered.
+    if [[ "${uid}" =~ ^[0-9]+$ ]] && (( 10#${uid} == 0 )); then
+        if [[ "${HAL0_ACCOUNT_WARNED:-0}" -ne 1 ]]; then
+            HAL0_ACCOUNT_WARNED=1
+            warn "The account named hal0 has uid 0 (root's), so it is not hal0's service account: no login session was ended, no process signalled and the account was kept"
+        fi
+        return 1
+    fi
     # 10# : a value with a leading zero is decimal, not octal, inside (( )).
     if [[ "${uid}" =~ ^[0-9]+$ ]] && (( 10#${uid} < 10#${uid_min} )); then
         case "${shell##*/}" in
@@ -514,13 +524,15 @@ stop_hal0_user_manager() {
 settle_hal0_processes() {
     local uid wait_secs term_secs kill_secs
     uid="$(hal0_uid)" || return 0
+    # Only hal0's own service account (see hal0_service_account, which also
+    # refuses uid 0): an account that merely carries the name belongs to a
+    # person, whose processes stay.
+    hal0_service_account || return 0
+    # And `id` must agree that it is not root, whatever the passwd entry said.
     if [[ "${uid}" -eq 0 ]]; then
         warn "The hal0 account has uid 0 (root); not signalling any process"
         return 0
     fi
-    # Only hal0's own service account (see hal0_service_account): an account
-    # that merely carries the name belongs to a person, whose processes stay.
-    hal0_service_account || return 0
     wait_secs="${HAL0_PROCESS_WAIT_SECS:-15}"
     [[ "${wait_secs}" =~ ^[0-9]+$ ]] || wait_secs=15
     term_secs=$((wait_secs * 2 / 3))
@@ -549,7 +561,7 @@ settle_hal0_processes() {
 # When userdel fails, say which processes still run as hal0 (pid and command),
 # since that is what blocks it.
 remove_hal0_account() {
-    local out running
+    local out running user_gid="" gentry gid gid_min
     if id hal0 &>/dev/null 2>&1; then
         # install.sh reuses ANY account already named hal0: only hal0's own
         # service account is deleted, never a person's (user or group).
@@ -557,6 +569,9 @@ remove_hal0_account() {
             warn "The hal0 account was not confirmed as hal0's service account, so it and its group were kept (--purge did not delete them)"
             return 0
         fi
+        # Its primary gid, read before userdel takes the entry away.
+        user_gid="$(getent passwd hal0 2>/dev/null | awk -F: 'NR == 1 {print $4}')"
+        [[ "${user_gid}" =~ ^[0-9]+$ ]] || user_gid=""
         if out="$(userdel hal0 2>&1)"; then
             info "Removed system user hal0"
         else
@@ -575,11 +590,21 @@ remove_hal0_account() {
 
     # userdel removes the user but NOT the matching primary group (which
     # install.sh creates separately via `groupadd --system hal0`). Remove
-    # it explicitly. groupdel refuses if the group is still the primary
-    # group of a remaining user, or if it's gone — both are fine to ignore
-    # here (the user was just deleted, and a missing group is the goal).
-    if getent group hal0 &>/dev/null 2>&1; then
-        if groupdel hal0 2>/dev/null; then
+    # it explicitly, but only when it looks like that group: a system gid
+    # (above 0 and below GID_MIN from login.defs, 1000 when that cannot be
+    # read) and, when the hal0 account was there, its primary group. Any
+    # other group of that name is a person's and stays. groupdel refuses if
+    # the group is still the primary group of a remaining user, or if it's
+    # gone; both are fine to ignore here.
+    if gentry="$(getent group hal0 2>/dev/null)"; then
+        gid="$(printf '%s\n' "${gentry}" | awk -F: 'NR == 1 {print $3}')"
+        gid_min="$(awk '$1 == "GID_MIN" {print $2; exit}' "${HAL0_LOGIN_DEFS:-/etc/login.defs}" 2>/dev/null || true)"
+        [[ "${gid_min}" =~ ^[0-9]+$ ]] || gid_min=1000
+        # 10# : a value with a leading zero is decimal, not octal, inside (( )).
+        if ! [[ "${gid}" =~ ^[0-9]+$ ]] || (( 10#${gid} == 0 || 10#${gid} >= 10#${gid_min} )) \
+            || { [[ -n "${user_gid}" ]] && (( 10#${gid} != 10#${user_gid} )); }; then
+            warn "The group named hal0 (gid ${gid:-unknown}) does not look like hal0's (a system gid above 0 and below ${gid_min}${user_gid:+ that is the primary group of the hal0 account, gid ${user_gid}}), so it was kept"
+        elif groupdel hal0 2>/dev/null; then
             info "Removed system group hal0"
         else
             warn "Could not remove group hal0 (still in use or already gone)"
@@ -665,37 +690,53 @@ remove_hal0_containers() {
     done
 }
 
-# remove_hal0_images <runtime> — remove hal0's images by repository name. Match
-# by repository substring so tag/digest pins and local dev builds
-# (hal0-toolbox-*:dev) are all caught. The optional cuda runner is ggml-org's
-# image (manifest.json runners.cuda); only its server-cuda tags are hal0's, so
-# other llama.cpp images an operator pulled themselves stay. The optional
-# halogen runner is the peonist-ai halogen-flash-server image (runners.halogen):
-# every tag of that one repository goes, and the vendor's other images stay.
-# A digest-pinned pull lists as repo:<none>: the repository still says it is
-# hal0's, but `rmi repo:<none>` names nothing, so that one goes by image id (and
-# unforced: a forced remove would also delete containers that use the image).
+# is_recorded_hal0_image <runtime> <id> — the image <id> ran one of hal0's
+# containers recorded in this run (either id may be the short 12-character form
+# or the full 64-character one).
+is_recorded_hal0_image() {
+    local _entry _full
+    [[ "$2" =~ ^[0-9a-f]{12,64}$ ]] || return 1
+    for _entry in ${HAL0_CONTAINER_IMAGE_IDS[@]+"${HAL0_CONTAINER_IMAGE_IDS[@]}"}; do
+        [[ "${_entry%%:*}" == "$1" ]] || continue
+        _full="${_entry#*:}"
+        if [[ "${_full}" == "$2"* || "$2" == "${_full}"* ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# remove_hal0_images <runtime> — remove hal0's tagged images. An image is hal0's
+# when its repository is under ghcr.io/hal0ai/, which only hal0 publishes (the
+# hal0-runner-<key> images of manifest.json and the hal0-toolbox-<name> images
+# the providers pull), or when a hal0 container recorded in this run ran it.
+# Images hal0 pulls from other projects (Open WebUI, ggml-org's llama.cpp, the
+# halogen server) go only in that second case: a person can have their own copy
+# of those, under the same name. Untagged <none>:<none> images are left to
+# remove_dangling_hal0_images. Never `rmi -f`: a forced remove would also delete
+# the containers that use the image, so an image still in use is reported and
+# kept. A digest-pinned pull lists as repo:<none>, and `rmi repo:<none>` names
+# nothing, so that one goes by image id.
 remove_hal0_images() {
-    local _rt="$1" _line _img _id
+    local _rt="$1" _line _img _id _ref
     while IFS= read -r _line; do
         [[ -n "${_line}" && "${_line}" == *" "* ]] || continue
         _img="${_line% *}"
         _id="${_line##* }"
+        _id="${_id#sha256:}"
+        [[ "${_id}" =~ ^[0-9a-f]{12,64}$ ]] || continue
+        [[ "${_img}" != "<none>:<none>" ]] || continue
         case "${_img}" in
-            *open-webui*|*openwebui*|*hal0-toolbox*|ghcr.io/hal0ai/*|*amd-strix-halo-comfyui*|*kyuz0/*comfyui*|ghcr.io/ggml-org/llama.cpp:server-cuda*|ghcr.io/peonist-ai/halogen-flash-server:*)
-                if [[ "${_img}" == *":<none>" ]]; then
-                    if [[ "${_id}" =~ ^[0-9a-f]{12,64}$ ]] && "${_rt}" rmi "${_id}" &>/dev/null; then
-                        info "Removed ${_rt} image ${_img} (id ${_id})"
-                    else
-                        warn "Left ${_rt} image ${_img} (id ${_id}): still in use or already gone"
-                    fi
-                elif "${_rt}" rmi -f "${_img}" &>/dev/null; then
-                    info "Removed ${_rt} image ${_img}"
-                else
-                    soft_fail "Could not remove ${_rt} image ${_img}"
-                fi
-                ;;
+            ghcr.io/hal0ai/*) ;;
+            *) is_recorded_hal0_image "${_rt}" "${_id}" || continue ;;
         esac
+        _ref="${_img}"
+        [[ "${_img}" == *":<none>" ]] && _ref="${_id}"
+        if "${_rt}" rmi "${_ref}" &>/dev/null; then
+            info "Removed ${_rt} image ${_img} (id ${_id})"
+        else
+            warn "Left ${_rt} image ${_img} (id ${_id}): still in use or already gone"
+        fi
     done < <("${_rt}" images --format '{{.Repository}}:{{.Tag}} {{.ID}}' 2>/dev/null || true)
 }
 
@@ -707,22 +748,11 @@ remove_hal0_images() {
 # also deletes the containers that use the image, so an image a container of
 # someone else still uses is reported and left.
 remove_dangling_hal0_images() {
-    local _rt="$1" _id _entry _full _hit
+    local _rt="$1" _id
     [[ "${#HAL0_CONTAINER_IMAGE_IDS[@]}" -gt 0 ]] || return 0
     while IFS= read -r _id; do
         _id="${_id#sha256:}"
-        [[ "${_id}" =~ ^[0-9a-f]{12,64}$ ]] || continue
-        _hit=0
-        for _entry in "${HAL0_CONTAINER_IMAGE_IDS[@]}"; do
-            [[ "${_entry%%:*}" == "${_rt}" ]] || continue
-            _full="${_entry#*:}"
-            # Either may be the short form (12) or the full one (64).
-            if [[ "${_full}" == "${_id}"* || "${_id}" == "${_full}"* ]]; then
-                _hit=1
-                break
-            fi
-        done
-        [[ "${_hit}" -eq 1 ]] || continue
+        is_recorded_hal0_image "${_rt}" "${_id}" || continue
         if "${_rt}" rmi "${_id}" &>/dev/null; then
             info "Removed untagged ${_rt} image ${_id} (it ran a hal0 container)"
         else
@@ -816,8 +846,8 @@ Usage: uninstall.sh [--purge] [--force] [--dev]
                  reported, not reset).
   --purge        Clean slate: everything the default removes, PLUS the
                  bundled agents' packages, /etc/hal0, /var/lib/hal0, the hal0
-                 system user+group (kept when it looks like a person's), all hal0/toolbox podman images (and the
-                 untagged ones a hal0 container ran), the engine
+                 system user+group (kept when it looks like a person's), hal0's own podman images (ghcr.io/hal0ai/,
+                 and any other image a hal0 container ran), the engine
                  drop-in files hal0 wrote, /var/log/hal0, /run/hal0, and the
                  fastflowlm .deb. Prompts for DELETE confirmation unless
                  --force / HAL0_FORCE=1.
@@ -1258,7 +1288,8 @@ if [[ "${DEV_MODE}" -eq 0 && "${PURGE}" -eq 1 ]]; then
     step "Container images (--purge)"
     for _rt in podman docker; do
         command -v "${_rt}" >/dev/null 2>&1 || continue
-        # hal0's images by repository (see remove_hal0_images).
+        # hal0's tagged images: its own repository, or the image a hal0
+        # container ran (see remove_hal0_images).
         remove_hal0_images "${_rt}"
         # Untagged images have no repository to match. Remove, by id, the ones
         # that a hal0 container ran (recorded before the units were stopped),

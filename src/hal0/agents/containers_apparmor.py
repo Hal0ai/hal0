@@ -872,7 +872,7 @@ def _read_record(path: Path, owners: frozenset[int] | None = None) -> tuple[str,
 class UndoResult:
     """Outcome of :func:`undo_unconfined`; ``message`` is empty when there is nothing to say.
 
-    ``outcome`` is one of ``restored``, ``removed_file``, ``left_changed``,
+    ``outcome`` is one of ``restored``, ``removed_file``, ``left_link``, ``left_changed``,
     ``stale_record_removed``, ``no_record_unconfined``, ``nothing``,
     ``bad_record``, ``unreadable`` and ``write_failed``.
     """
@@ -1034,10 +1034,22 @@ def undo_unconfined(
             f"{rec.previous_line.strip()} in {conf}"
         )
     try:
-        target = _conf_target(conf, owners)  # a symlink is written through, if safe
         if rec.previous_line is None:
             if rec.file_created and text == f"{_CREATED_HEADER}[containers]\n{_APPARMOR_LINE}\n":
-                target.unlink()
+                if conf.is_symlink():
+                    # hal0 created a file but not this link: deleting the target
+                    # would leave the person's link pointing at nothing and
+                    # delete a file in another tree, so both stay.
+                    real = os.path.realpath(conf)
+                    return done(
+                        "left_link",
+                        f"{conf}: is a link to {real}, which holds only the {_APPARMOR_LINE} "
+                        "hal0 set; hal0 did not create the link, so neither the link nor "
+                        f"{real} was changed. To undo it by hand, delete the line "
+                        f"{_APPARMOR_LINE} under [containers] in {real}, or remove {real} "
+                        f"and the link {conf} if nothing else uses them.",
+                    )
+                conf.unlink()
                 return done(
                     "removed_file",
                     f"{conf}: removed, because hal0 created it only to set {_APPARMOR_LINE}. "
@@ -1059,6 +1071,7 @@ def undo_unconfined(
                 f"{conf}: put the previous line back, {rec.previous_line.strip()}, "
                 f"in place of the {_APPARMOR_LINE!r} hal0 had set. " + _restored_value_note()
             )
+        target = _conf_target(conf, owners)  # a symlink is written through, if safe
         _atomic_write_bytes(target, "".join(new_lines).encode("utf-8"))
     except OSError as exc:
         return UndoResult(

@@ -749,6 +749,29 @@ def test_install_refuses_a_dangling_link(tmp_path: Path, monkeypatch: pytest.Mon
     assert conf.is_symlink() and not (tmp_path / "gone").exists()
 
 
+def test_undo_leaves_a_file_hal0_created_alone_when_it_is_reached_through_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """hal0 did not create the link: deleting its target would leave the
+    person's link pointing at nothing, and delete a file in another tree."""
+    monkeypatch.setattr(ca.os, "geteuid", lambda: _OWNER)
+    conf, record = tmp_path / "containers.conf", tmp_path / "previous"
+    _install(conf, record)  # record: hal0 created the file
+    created = conf.read_bytes()
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    real = real_dir / "containers.conf"
+    real.write_bytes(created)
+    conf.unlink()
+    conf.symlink_to(real)
+    result = _undo(conf, record)
+    assert conf.is_symlink() and real.read_bytes() == created
+    assert result.outcome == "left_link", result.message
+    assert str(real) in result.message and str(conf) in result.message
+    assert _LINE in result.message
+    assert not record.exists()
+
+
 def test_undo_refuses_a_link_that_became_unsafe_and_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

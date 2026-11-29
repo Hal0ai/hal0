@@ -16,12 +16,11 @@ model on [Authentication](/docs/operate/auth) governs *who* can call the API, no
 encrypted. If you're reaching hal0 over anything other than a trusted LAN,
 put a reverse proxy in front that owns TLS:
 
-A reverse proxy on the same machine as hal0 must set `X-Forwarded-For`. hal0
-decides whether a caller is on the box itself from the client address it is
-given, and `hal0 serve` takes that address from `X-Forwarded-For` when the
-connection comes from 127.0.0.1. Without the header, every request through a
-same-machine proxy arrives from the box's own address and the caller is treated
-as local. The Caddy and nginx examples below both set it.
+hal0 decides whether a caller is on this machine from the address the proxy
+passes on, so a proxy on the same machine must set `X-Forwarded-For`.
+`hal0 serve` reads that header when the connection comes from 127.0.0.1;
+without it, every request through the proxy carries this machine's own address.
+The Caddy and nginx examples below both set it.
 
 <Tabs>
 <TabItem label="Caddy">

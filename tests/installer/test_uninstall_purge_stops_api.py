@@ -46,6 +46,7 @@ _FUNCTIONS = (
     "remove_hal0_account",
     "is_hal0_container",
     "record_hal0_container_images",
+    "is_recorded_hal0_image",
     "remove_hal0_containers",
     "remove_hal0_images",
     "remove_dangling_hal0_images",
@@ -93,14 +94,26 @@ class Box:
         uid: str = _HAL0_UID,
         shell: str = "/usr/sbin/nologin",
         uid_min: str | None = "1000",
+        group: bool | None = None,
+        gid: str | None = None,
+        primary_gid: str | None = None,
+        gid_min: str | None = None,
     ) -> None:
         self.root = root
         root.mkdir(parents=True, exist_ok=True)
         self.uid = uid
         self.shell = shell
+        # The group named hal0 exists when the user does unless said otherwise;
+        # its gid defaults to the uid, and the user's primary gid to the group's.
+        self.has_group = user if group is None else group
+        self.gid = uid if gid is None else gid
+        self.primary_gid = self.gid if primary_gid is None else primary_gid
         self.login_defs = root / "login.defs"
         if uid_min is not None:
-            self.login_defs.write_text(f"# defaults\nUID_MIN\t\t\t{uid_min}\nUID_MAX 60000\n")
+            self.login_defs.write_text(
+                f"# defaults\nUID_MIN\t\t\t{uid_min}\nUID_MAX 60000\n"
+                + (f"GID_MIN\t\t\t{gid_min}\n" if gid_min is not None else "")
+            )
         self.bin = root / "bin"
         self.state = root / "state"
         self.calls = root / "calls.log"
@@ -131,7 +144,8 @@ class Box:
         _exec(self.bin / "docker", f"{log}\nexit 0")
         _exec(self.bin / "loginctl", f"{log}\nexit 0")
         group = st / "group"
-        if self.userfile.exists():
+        self.groupfile = group
+        if self.has_group:
             group.write_text("hal0\n", encoding="utf-8")
         _exec(self.bin / "groupdel", f'{log}\nrm -f "{group}"\nexit 0')
         _exec(
@@ -139,11 +153,11 @@ class Box:
             f"{log}\n"
             'case "$*" in\n'
             f'  "passwd hal0") [ -e "{self.userfile}" ] || exit 2\n'
-            f'    echo "hal0:x:{uid}:{uid}:hal0 service user:/var/lib/hal0:{self.shell}"; exit 0 ;;\n'
-            '  "group hal0") ;;\n'
+            f'    echo "hal0:x:{uid}:{self.primary_gid}:hal0 service user:/var/lib/hal0:{self.shell}"; exit 0 ;;\n'
+            f'  "group hal0") [ -e "{group}" ] || exit 2\n'
+            f'    echo "hal0:x:{self.gid}:"; exit 0 ;;\n'
             "  *) exit 2 ;;\n"
-            "esac\n"
-            f'[ -e "{group}" ]',
+            "esac",
         )
         _exec(
             self.bin / "id",
@@ -560,6 +574,23 @@ def test_uid_zero_is_never_signalled(box: Box) -> None:
     assert "root" in res.stdout + res.stderr
 
 
+def test_a_hal0_entry_with_uid_zero_is_never_acted_on(tmp_path: Path) -> None:
+    """uid 0 is below UID_MIN, but `loginctl terminate-user hal0` for a root alias
+    would end root's sessions (perhaps the one running this), so the account
+    check itself refuses it: no session end, no signal, no userdel."""
+    bx = Box(tmp_path, uid="0", gid="0")
+    (bx.root / "linger-hal0").write_text("", encoding="utf-8")
+    bx.proc(1, 0, "init", "immortal")
+    res = bx.run(_TEARDOWN)
+    out = res.stdout + res.stderr
+    assert res.returncode == 0, out
+    for prog in ("loginctl", "pgrep", "pkill", "userdel", "groupdel"):
+        assert bx.count(prog) == 0, (prog, bx.log())
+    assert bx.procs_left() == ["1 0 init immortal"]
+    assert out.count("uid 0") == 1, out
+    assert bx.userfile.exists()
+
+
 def test_user_manager_is_stopped_after_linger_is_disabled(box: Box) -> None:
     (box.root / "linger-hal0").write_text("", encoding="utf-8")
     res = box.run("stop_hal0_user_manager")
@@ -700,6 +731,53 @@ def test_the_service_account_is_deleted_by_purge(box: Box) -> None:
     assert res.returncode == 0, res.stdout + res.stderr
     assert box.count("userdel hal0") == 1 and box.count("groupdel hal0") == 1
     assert not box.userfile.exists()
+
+
+def test_without_the_account_a_persons_group_named_hal0_is_kept(tmp_path: Path) -> None:
+    """install.sh creates the group with `groupadd --system`: a gid at or above
+    GID_MIN is a person's group that merely carries the name."""
+    bx = Box(tmp_path, user=False, group=True, gid="1001")
+    res = bx.run("remove_hal0_account\necho soft=${SOFT_FAILURES}")
+    out = res.stdout + res.stderr
+    assert res.returncode == 0, out
+    assert bx.count("groupdel") == 0, bx.log()
+    assert bx.groupfile.exists()
+    assert "gid 1001" in out and "kept" in out, out
+    assert "soft=0" in out
+
+
+def test_without_the_account_a_system_group_named_hal0_is_removed(tmp_path: Path) -> None:
+    bx = Box(tmp_path, user=False, group=True, gid="985")
+    res = bx.run("remove_hal0_account")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert bx.count("groupdel hal0") == 1, bx.log()
+    assert "Removed system group hal0" in res.stdout
+
+
+@pytest.mark.parametrize("gid", ["0", "00"])
+def test_a_group_named_hal0_with_gid_zero_is_kept(tmp_path: Path, gid: str) -> None:
+    bx = Box(tmp_path, user=False, group=True, gid=gid)
+    res = bx.run("remove_hal0_account")
+    assert bx.count("groupdel") == 0, bx.log()
+    assert "kept" in res.stdout + res.stderr
+
+
+def test_gid_min_comes_from_login_defs_and_is_decimal(tmp_path: Path) -> None:
+    low = Box(tmp_path / "a", user=False, group=True, gid="600", gid_min="0500")
+    low.run("remove_hal0_account")
+    assert low.count("groupdel") == 0, low.log()  # 600 is above this host's GID_MIN of 500
+    ok = Box(tmp_path / "b", user=False, group=True, gid="400", gid_min="0500")
+    ok.run("remove_hal0_account")
+    assert ok.count("groupdel hal0") == 1, ok.log()  # octal 0500 would be 320
+
+
+def test_a_group_that_is_not_the_accounts_primary_group_is_kept(tmp_path: Path) -> None:
+    bx = Box(tmp_path, gid="985", primary_gid="990")
+    res = bx.run("remove_hal0_account")
+    out = res.stdout + res.stderr
+    assert bx.count("userdel hal0") == 1, bx.log()
+    assert bx.count("groupdel") == 0, bx.log()
+    assert "primary group" in out and "kept" in out, out
 
 
 def test_userdel_success_prints_no_process_list(box: Box) -> None:
@@ -951,10 +1029,67 @@ def test_a_repo_none_line_of_a_hal0_image_is_removed_by_id_and_unforced(box: Box
     assert res.returncode == 0, res.stdout + res.stderr
     assert "soft=0" in res.stdout
     assert box.count(f"podman rmi {'e' * 12}") == 1
-    assert box.count("podman rmi -f ghcr.io/hal0ai/hal0-toolbox-vulkan:<none>") == 0
-    assert box.count("podman rmi -f ghcr.io/hal0ai/hal0-toolbox-rocm:1.2") == 1
+    assert box.count("podman rmi ghcr.io/hal0ai/hal0-toolbox-vulkan:<none>") == 0
+    assert box.count("podman rmi ghcr.io/hal0ai/hal0-toolbox-rocm:1.2") == 1
     assert box.count(f"podman rmi {'9' * 12}") == 0  # another program's, not hal0's
-    assert box.count("rmi -f docker.io") == 0
+    assert box.count("podman rmi docker.io") == 0
+    assert box.count("podman rmi -f") == 0, box.log()
+
+
+_OWUI_HAL0 = "1a" * 6
+_OWUI_MINE = "2b" * 6
+_LLAMA_HAL0 = "3c" * 6
+_LLAMA_MINE = "4d" * 6
+
+
+def test_other_projects_images_go_only_when_a_hal0_container_ran_them(box: Box) -> None:
+    """Open WebUI, upstream llama.cpp and the halogen server are other projects'
+    images: a person can have their own copy. Only the one a hal0 container ran
+    (recorded in this run) goes; the person's stays, whatever its name."""
+    box.write(
+        "containers",
+        f"hal0-openwebui {_OWUI_HAL0}\nhal0-slot-cuda {_LLAMA_HAL0}\nmy-webui {_OWUI_MINE}\n",
+    )
+    box.write(
+        "images",
+        f"ghcr.io/open-webui/open-webui:<none> {_OWUI_HAL0}\n"
+        f"ghcr.io/open-webui/open-webui:main {_OWUI_MINE}\n"
+        f"ghcr.io/ggml-org/llama.cpp:server-cuda {_LLAMA_HAL0}\n"
+        f"ghcr.io/ggml-org/llama.cpp:server-cuda-b1 {_LLAMA_MINE}\n"
+        f"ghcr.io/peonist-ai/halogen-flash-server:0.18.22 {'5e' * 6}\n"
+        f"localhost/my-openwebui-build:dev {'6f' * 6}\n",
+    )
+    res = box.run("record_hal0_container_images\nremove_hal0_images podman")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert box.count(f"podman rmi {_OWUI_HAL0}") == 1, box.log()  # digest pull: by id
+    assert box.count("podman rmi ghcr.io/ggml-org/llama.cpp:server-cuda") == 1
+    removed = [line for line in box.log() if line.startswith("podman rmi")]
+    assert len(removed) == 2, removed
+    assert box.count("podman rmi -f") == 0
+
+
+def test_without_a_record_only_hal0s_own_repository_is_removed(box: Box) -> None:
+    box.write(
+        "images",
+        f"ghcr.io/hal0ai/hal0-runner-standard:1.2.3 {'7a' * 6}\n"
+        f"ghcr.io/open-webui/open-webui:main {_OWUI_MINE}\n"
+        f"ghcr.io/ggml-org/llama.cpp:server-cuda {_LLAMA_MINE}\n"
+        f"ghcr.io/hal0ai-fork/hal0-runner-standard:1 {'8b' * 6}\n"
+        f"docker.io/someone/hal0-toolbox-vulkan:1 {'9c' * 6}\n",
+    )
+    res = box.run("remove_hal0_images podman")
+    assert res.returncode == 0, res.stdout + res.stderr
+    removed = [line for line in box.log() if line.startswith("podman rmi")]
+    assert removed == ["podman rmi ghcr.io/hal0ai/hal0-runner-standard:1.2.3"], removed
+
+
+def test_a_tagged_hal0_image_in_use_is_reported_and_kept(box: Box) -> None:
+    box.write("images", f"ghcr.io/hal0ai/hal0-runner-cpu:1.0 {'7a' * 6}\n")
+    box.write("inuse", "ghcr.io/hal0ai/hal0-runner-cpu:1.0\n")
+    res = box.run("remove_hal0_images podman\necho soft=${SOFT_FAILURES}")
+    out = res.stdout + res.stderr
+    assert "soft=0" in out and "still in use" in out, out
+    assert box.count("podman rmi -f") == 0
 
 
 # -- the order in the script itself -------------------------------------------
