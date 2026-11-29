@@ -105,6 +105,92 @@ def test_healthy_box_reads_differently(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "failed=0" in out
 
 
+_TWO_BANKS = {
+    "memory_enabled": True,
+    "memory_degraded": False,
+    "memory_write_degraded": True,
+    "memory_write_health": {
+        "degraded": True,
+        "reason": "retain_operations_stalled",
+        "last_error": "retain operation(s) on bank hal0:private in flight for over 600s",
+        "operations": {"failed": 0, "pending": 44, "processing": 4, "unretryable": 70},
+        "bank": "hal0:shared",
+        "banks": {
+            "hal0:shared": {
+                "degraded": False,
+                "reason": "ok",
+                "operations": {"failed": 0, "pending": 27, "processing": 1, "unretryable": 70},
+            },
+            "hal0:private": {
+                "degraded": True,
+                "reason": "retain_operations_stalled",
+                "operations": {"failed": 0, "pending": 17, "processing": 3, "unretryable": 0},
+            },
+        },
+    },
+}
+
+
+def test_two_bank_box_shows_the_total_and_each_bank(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#3945: the private bank's queue was missing from the row, and nothing
+    said the figures covered one bank."""
+    _stub(monkeypatch, _TWO_BANKS)
+    result = runner.invoke(_test_app, [])
+    assert result.exit_code == 0, result.output
+    lines = [" ".join(line.split()) for line in result.output.splitlines()]
+    total = next(line for line in lines if "Operations" in line)
+    assert "pending=44" in total and "processing=4" in total
+    shared = next(line for line in lines if "hal0:shared" in line and "pending=" in line)
+    private = next(line for line in lines if "hal0:private" in line and "pending=" in line)
+    assert "pending=27" in shared
+    assert "pending=17" in private and "processing=3" in private
+    # The stalled bank is the one marked (the table may wrap the reason).
+    flat = " ".join(result.output.split())
+    after_private = flat[flat.index("pending=17") :]
+    before_private = flat[flat.index("pending=27") : flat.index("pending=17")]
+    assert "retain_operations_stalled" in after_private
+    assert "retain_operations_stalled" not in before_private
+
+
+def test_unretryable_records_are_named_apart_from_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#3949: 70 failed records with nothing to retry read as failed=70."""
+    _stub(monkeypatch, _TWO_BANKS)
+    out = " ".join(runner.invoke(_test_app, []).output.split())
+    assert "failed=0" in out and "unretryable=70" in out
+    _stub(monkeypatch, _HEALTHY)
+    assert "unretryable" not in runner.invoke(_test_app, []).output
+
+
+def test_one_bank_box_prints_no_per_bank_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = {
+        **_HEALTHY,
+        "memory_write_health": {
+            **_HEALTHY["memory_write_health"],
+            "banks": {"shared": {"degraded": False, "reason": "ok", "operations": {"failed": 0}}},
+        },
+    }
+    _stub(monkeypatch, payload)
+    out = runner.invoke(_test_app, []).output
+    assert out.count("pending=") == 1
+
+
+def test_a_bank_with_no_counts_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = {
+        **_HEALTHY,
+        "memory_write_health": {
+            **_HEALTHY["memory_write_health"],
+            "banks": {
+                "hal0:shared": {"reason": "ok", "operations": {"failed": 0, "pending": 2}},
+                "hal0:private": {"reason": "unknown", "operations": None},
+            },
+        },
+    }
+    _stub(monkeypatch, payload)
+    lines = [" ".join(line.split()) for line in runner.invoke(_test_app, []).output.splitlines()]
+    private = next(line for line in lines if "hal0:private" in line)
+    assert "did not report" in private
+
+
 def test_provider_without_a_retain_pipeline_prints_no_write_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -193,3 +279,35 @@ def test_status_shows_the_cached_extraction_estimate(monkeypatch: pytest.MonkeyP
 
     as_json = runner.invoke(_test_app, ["--json"])
     assert json.loads(as_json.output)["extraction_throughput"]["verdict"] == "too_slow"
+
+
+def test_unretryable_records_name_what_to_do_about_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine cannot retry them and `hal0 memory ops retry` cannot help:
+    the row says what the engine advises, and that hal0 has no delete verb."""
+    _stub(monkeypatch, _TWO_BANKS)
+    out = " ".join(runner.invoke(_test_app, []).output.replace("│", " ").split())
+    assert "Unretryable" in out
+    assert "Resubmit the source documents" in out
+    assert "DELETE /api/memory/banks/<bank>/operations/<id>/delete" in out
+    assert "hal0 has no command for the delete" in out
+    _stub(monkeypatch, _HEALTHY)
+    assert "Unretryable" not in runner.invoke(_test_app, []).output
+
+
+def test_writes_row_says_unknown_when_a_bank_did_not_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {
+        **_HEALTHY,
+        "memory_write_health": {
+            **_HEALTHY["memory_write_health"],
+            "reason": "unknown",
+            "banks": {
+                "hal0:shared": {"reason": "ok", "operations": {"failed": 0}},
+                "hal0:private": {"reason": "unknown", "operations": None},
+            },
+        },
+    }
+    _stub(monkeypatch, payload)
+    out = " ".join(runner.invoke(_test_app, []).output.split())
+    assert "unknown" in out and "every bank" in out and "landing" not in out
