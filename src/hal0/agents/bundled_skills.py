@@ -70,8 +70,15 @@ def prune_retired_skills(
     ship_root: Path | None = SHIP_ROOT,
     mirror: Path | None = None,
     shipped: Iterable[str] = (),
+    prune_mirror: bool = True,
 ) -> list[str]:
     """Remove retired bundled skills; return the paths removed.
+
+    ``prune_mirror=False`` leaves the mirror alone entirely (``mirror=None``
+    means "the default mirror", not "none"). The root ship
+    (:func:`ship_bundled_skills`) passes it: the mirror is the service
+    account's directory, and its links are removed by the unprivileged
+    post-activation step, as that account.
 
     A name still in ``shipped`` (the set this build ships) is never removed,
     so re-adding a skill only needs it taken off the retired list. In the
@@ -87,7 +94,7 @@ def prune_retired_skills(
     removed: list[str] = []
     for name in sorted(RETIRED_BUNDLED_SKILLS - keep):
         link = links_root / name
-        if link.is_symlink():
+        if prune_mirror and link.is_symlink():
             try:
                 link.unlink()
                 removed.append(str(link))
@@ -129,6 +136,12 @@ def prune_retired_skills(
 #: Where a release keeps the skills it ships, relative to the release tree.
 SKILLS_SOURCE = Path("installer") / "agent-skills"
 
+#: Largest single file and largest whole tree the ship reads. The skills are a
+#: few dozen small text files; these only stop a packaging fault from making
+#: the root helper read a large tree into memory.
+MAX_SKILL_FILE_BYTES = 1 << 20  # 1 MiB
+MAX_SKILLS_TOTAL_BYTES = 16 << 20  # 16 MiB
+
 _DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
 _READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
 
@@ -149,6 +162,7 @@ def _source_files(source: Path) -> list[tuple[tuple[str, ...], bytes, int]]:
     from hal0.security.nofollow import UnsafePathError, open_dir
 
     out: list[tuple[tuple[str, ...], bytes, int]] = []
+    total = 0
     top = open_dir(source)
     try:
         for dirpath, dirnames, filenames, dirfd in os.fwalk(".", dir_fd=top, follow_symlinks=False):
@@ -169,7 +183,17 @@ def _source_files(source: Path) -> list[tuple[tuple[str, ...], bytes, int]]:
                 with os.fdopen(fd, "rb") as fh:
                     if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
                         raise UnsafePathError(source.joinpath(*rel, name), "replaced while read")
-                    data = fh.read()
+                    # One byte past the cap tells "at the cap" from "over it".
+                    data = fh.read(MAX_SKILL_FILE_BYTES + 1)
+                if len(data) > MAX_SKILL_FILE_BYTES:
+                    raise UnsafePathError(
+                        source.joinpath(*rel, name), f"larger than {MAX_SKILL_FILE_BYTES} bytes"
+                    )
+                total += len(data)
+                if total > MAX_SKILLS_TOTAL_BYTES:
+                    raise UnsafePathError(
+                        source, f"more than {MAX_SKILLS_TOTAL_BYTES} bytes in all"
+                    )
                 out.append(((*rel, name), data, stat.S_IMODE(st.st_mode)))
     finally:
         os.close(top)
@@ -216,7 +240,6 @@ def ship_bundled_skills(
     release: Path,
     *,
     ship_root: Path = SHIP_ROOT,
-    mirror: Path | None = None,
 ) -> dict[str, object]:
     """Copy ``release``'s bundled skills into ``ship_root``, then prune the retired set.
 
@@ -236,6 +259,12 @@ def ship_bundled_skills(
       ``0444``. Nothing is changed by pathname.
     * Like ``cp -rf``, a file the release no longer ships is left alone, except
       what :func:`prune_retired_skills` removes: only names on the retired lists.
+    * It touches nothing outside the ship root. The skill mirror
+      (``/etc/hal0/agent-skills``) belongs to the service account, so the prune
+      runs with ``prune_mirror=False``; the mirror's retired links are removed by
+      the unprivileged post-activation step, as that account.
+    * The source is capped: :data:`MAX_SKILL_FILE_BYTES` per file and
+      :data:`MAX_SKILLS_TOTAL_BYTES` in all; past either the ship is refused.
 
     Root only (the caller is the update seam). Returns
     ``{"status": "shipped", "skills": [...], "files": n, "pruned": [...]}``,
@@ -261,7 +290,7 @@ def ship_bundled_skills(
             require_trusted_dir=True,
         )
     shipped = sorted({parts[0] for parts, _data, _mode in files if len(parts) > 1})
-    pruned = prune_retired_skills(ship_root=ship_root, mirror=mirror, shipped=shipped)
+    pruned = prune_retired_skills(ship_root=ship_root, shipped=shipped, prune_mirror=False)
     log.info("skills.shipped skills=%d files=%d pruned=%d", len(shipped), len(files), len(pruned))
     return {"status": "shipped", "skills": shipped, "files": len(files), "pruned": pruned}
 
@@ -293,6 +322,8 @@ if __name__ == "__main__":  # pragma: no cover
 
 
 __all__ = [
+    "MAX_SKILLS_TOTAL_BYTES",
+    "MAX_SKILL_FILE_BYTES",
     "RETIRED_BUNDLED_FILES",
     "RETIRED_BUNDLED_SKILLS",
     "SHIP_ROOT",
