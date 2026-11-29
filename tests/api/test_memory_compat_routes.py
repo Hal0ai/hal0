@@ -1440,6 +1440,33 @@ def test_reflect_passes_its_three_knobs_and_leaves_mental_models_out(
     assert resp.headers["X-hal0-Ignored-Fields"] == "context,exclude_mental_models,include"
 
 
+@pytest.mark.parametrize(
+    ("unified_bank", "two_bank"),
+    [(True, False), (False, True), (False, False)],
+    ids=["unified", "two-bank", "split"],
+)
+def test_reflect_leaves_mental_models_out_on_every_layout(
+    engine: Engine, key: str, unified_bank: bool, two_bank: bool
+) -> None:
+    """#3582: on the split layout (``unified_bank = false``, one private bank
+    per agent) the shared bank holds no private memory, so the provider does
+    not leave mental models out on its own. A model there is still written
+    from every project, and decision 4b promises "never another project"."""
+    client = TestClient(
+        AuthEnforcementMiddleware(
+            build_app(engine.handler, unified_bank=unified_bank, two_bank=two_bank)
+        ),
+        client=("127.0.0.1", 50000),
+    )
+    sent = {"query": "why?", "exclude_mental_models": False}
+    resp = client.post(_url(URL_BANK + "/reflect"), headers=_auth(key), json=sent)
+    assert resp.status_code == 200, resp.text
+    call = engine.only("POST", "/reflect")
+    assert call.path == f"/v1/default/banks/{BANK}/reflect"
+    assert call.body["exclude_mental_models"] is True
+    assert resp.headers["X-hal0-Ignored-Fields"] == "exclude_mental_models"
+
+
 def test_two_bank_reads_stay_scoped_to_the_callers_project(engine: Engine, key: str) -> None:
     """ADR-0058 decision 7: the platform bank holds no private memory in the
     two-bank layout, but a mental model is still written from every project
