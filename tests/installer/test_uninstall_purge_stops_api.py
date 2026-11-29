@@ -39,6 +39,7 @@ _FUNCTIONS = (
     "hal0_service_account",
     "hal0_pids",
     "wait_hal0_gone",
+    "stop_hal0_unit_list",
     "stop_hal0_units",
     "stop_hal0_user_manager",
     "settle_hal0_processes",
@@ -148,6 +149,11 @@ class Box:
             f"{log}\n"
             'case "$1" in\n'
             "  stop)\n"
+            # A slot that only starts once the bench worker is stopped (its restore
+            # on stop): the listing gains the lines of `after_bench` at that moment.
+            f'    if [ "$2" = hal0-bench-worker ] && [ -e "{st}/after_bench" ]; then\n'
+            f'      cat "{st}/after_bench" >> "{st}/listing"\n'
+            "    fi\n"
             f'    awk \'$4 != "stops"\' "{self.procs}" > "{st}/p.tmp"\n'
             f'    mv "{st}/p.tmp" "{self.procs}"; exit 0 ;;\n'
             # is-active prints the unit's state (default "active") and exits 0 only
@@ -249,6 +255,7 @@ class Box:
             "HAL0_PROCESS_POLL_SECS": "0.05",
             "HAL0_LINGER_FILE": str(self.root / "linger-hal0"),
             "HAL0_LOGIN_DEFS": str(self.login_defs),
+            "HAL0_QUADLET_DIR": str(self.root / "quadlet"),
             "HAL0_HINDSIGHT_DROPIN_DIR": str(self.root / "units" / "hindsight-api.service.d"),
             "HAL0_LOG_DIR": str(self.root / "log-hal0"),
             "HAL0_RUN_DIR": str(self.root / "run-hal0"),
@@ -385,7 +392,10 @@ def test_slots_stop_after_the_programs_that_start_them_again(box: Box) -> None:
     run ends (also when it is stopped). Stopped early, a slot comes back
     (Restart=always, container as hal0's uid) and userdel then fails (#3544).
     hal0-openwebui has Wants=hal0-api.service with Restart=always, so it goes
-    first; the slots go after the API."""
+    first; the API goes right after the bench, before everything it can start
+    again through hal0's systemctl wrapper (the agents, the gateway, the memory
+    engine, hal0-hs-decide, Open WebUI); the slots go last, once nothing is left
+    that can start one."""
     box.write(
         "listing",
         "hal0-slot@chat.service loaded active running x\n"
@@ -402,11 +412,12 @@ def test_slots_stop_after_the_programs_that_start_them_again(box: Box) -> None:
     assert pos["hal0-openwebui"] < min(
         pos[u] for u in stops if not u.endswith(".timer") and u != "hal0-openwebui"
     ), stops
+    for unit in ("hal0-bench.timer", "hal0-honcho-sync.timer", "hal0-openwebui"):
+        assert pos[unit] < api, (unit, stops)
+    # The bench worker and the bench stop before the API.
+    assert pos["hal0-openwebui"] < pos["hal0-bench-worker"] < pos["hal0-bench"] < api, stops
+    # The API stops before the agents, the gateway, honcho, hal0-hs-decide and the memory engine.
     for unit in (
-        "hal0-bench.timer",
-        "hal0-honcho-sync.timer",
-        "hal0-bench-worker",
-        "hal0-bench",
         "hal0-agent@extra",
         "hal0-agent@hermes",
         "hermes-gateway",
@@ -415,17 +426,48 @@ def test_slots_stop_after_the_programs_that_start_them_again(box: Box) -> None:
         "hal0-hs-decide",
         "hindsight-api",
     ):
-        assert pos[unit] < api, (unit, stops)
-    assert pos["hal0-bench-worker"] < pos["hal0-api"]
-    assert pos["hindsight-api"] < api
+        assert pos[unit] > api, (unit, stops)
+    assert pos["hal0-agent@hermes"] < pos["hermes-gateway"] < pos["hal0-honcho"]
+    assert pos["hal0-honcho"] < pos["hal0-hs-decide"] < pos["hindsight-api"], stops
+    # The slots stop after all of them.
     for slot in ("hal0-slot@chat", "hal0-slot@img"):
-        assert pos[slot] > api, (slot, stops)
-        assert pos[slot] > pos["hal0-bench-worker"], (slot, stops)
         assert pos[slot] > pos["hindsight-api"], (slot, stops)
+        assert pos[slot] > pos["hal0-agent@extra"], (slot, stops)
     # The forward, the legacy proxies and the target come after the slots.
     last_slot = max(pos["hal0-slot@chat"], pos["hal0-slot@img"])
     for unit in ("hal0-podman-forward", "hal0-caddy", "hal0-lemonade", "hal0.target"):
         assert pos[unit] > last_slot, (unit, stops)
+
+
+def test_a_slot_only_a_quadlet_file_names_is_stopped(box: Box) -> None:
+    """A slot with autoload=false has no [Install] section and an inactive unit
+    is unloaded, so `list-units --all` does not show it: its Quadlet file does."""
+    quadlet = box.root / "quadlet"
+    quadlet.mkdir()
+    (quadlet / "hal0-slot@quiet.container").write_text("[Container]\n", encoding="utf-8")
+    (quadlet / "hal0-slot@chat.container").write_text("[Container]\n", encoding="utf-8")
+    (quadlet / "someone-elses.container").write_text("[Container]\n", encoding="utf-8")
+    box.write("listing", "hal0-slot@chat.service loaded active running x\n")
+    res = box.run("stop_hal0_units")
+    assert res.returncode == 0, res.stdout + res.stderr
+    stops = _stop_calls(box)
+    assert stops.count("hal0-slot@quiet") == 1, stops
+    # Listed AND on disk: de-duplicated.
+    assert stops.count("hal0-slot@chat") == 1, stops
+    assert not [s for s in stops if "someone" in s], stops
+    assert stops.index("hal0-slot@quiet") > stops.index("hindsight-api"), stops
+
+
+def test_a_slot_that_starts_after_the_bench_worker_stops_is_still_stopped(box: Box) -> None:
+    """The bench worker restores slots when it stops. The list is made when the
+    slots are to be stopped, not at the start of the teardown."""
+    box.write("after_bench", "hal0-slot@late.service loaded active running x\n")
+    res = box.run("stop_hal0_units")
+    assert res.returncode == 0, res.stdout + res.stderr
+    stops = _stop_calls(box)
+    assert stops.count("hal0-slot@late") == 1, stops
+    assert stops.index("hal0-slot@late") > stops.index("hal0-bench-worker"), stops
+    assert stops.index("hal0-slot@late") > stops.index("hindsight-api"), stops
 
 
 def test_it_waits_before_it_signals(box: Box) -> None:
@@ -557,6 +599,20 @@ def test_a_missing_getent_says_the_account_could_not_be_checked(tmp_path: Path) 
     assert "person" not in out, out
     for prog in _ACT:
         assert bx.count(prog) == 0, (prog, bx.log())
+
+
+def test_purge_does_not_call_an_unchecked_account_a_persons(tmp_path: Path) -> None:
+    """With no getent the run says "could not be checked"; the account message
+    that follows must not then claim it "does not look like" hal0's account."""
+    bx = Box(tmp_path)
+    _exec(bx.bin / "getent", "exit 127")
+    res = bx.run("stop_hal0_user_manager\nremove_hal0_account")
+    out = res.stdout + res.stderr
+    assert out.count("could not be checked") == 1, out
+    assert "does not look like" not in out, out
+    assert "not confirmed as hal0's service account" in out, out
+    assert "it and its group were kept" in out, out
+    assert bx.count("userdel") == 0 and bx.count("groupdel") == 0, bx.log()
 
 
 def test_the_account_check_does_not_gate_the_unit_stops(tmp_path: Path) -> None:

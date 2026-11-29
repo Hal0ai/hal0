@@ -179,6 +179,32 @@ def test_a_link_the_helper_refuses_to_write_through_gets_its_own_message(
     assert target.read_text() == '[containers]\nlog_driver = "journald"\n'
 
 
+def test_a_link_that_cannot_be_resolved_is_not_called_a_link_to_itself(
+    tmp_path: Path,
+) -> None:
+    """When `readlink -f` fails there is no target: the message must not say the
+    file is "a link to" its own path, but that hal0 could not resolve the link."""
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    target = managed / "containers.conf"
+    target.write_text('[containers]\nlog_driver = "journald"\n')
+    managed.chmod(0o777)
+    conf = tmp_path / "containers.conf"
+    conf.symlink_to(target)
+    _fake_podman(tmp_path, fail_calls=10_000, fail_stderr=_APPARMOR_STDERR)
+    _write_exec(tmp_path / "readlink", "exit 1")
+    try:
+        rc, output = _run_gate(tmp_path, {})
+    finally:
+        managed.chmod(0o755)
+    assert rc != 0, output
+    assert f"is a link to {conf}" not in output, output
+    assert "because it is a link hal0 could not resolve" in output, output
+    assert "detail line printed above" in output, output
+    assert f'add apparmor_profile = "unconfined" under [containers] in {conf} yourself' in output
+    assert target.read_text() == '[containers]\nlog_driver = "journald"\n'
+
+
 def test_a_written_setting_that_did_not_help_keeps_its_message(tmp_path: Path) -> None:
     _fake_podman(tmp_path, fail_calls=10_000, fail_stderr=_APPARMOR_STDERR)
     rc, output = _run_gate(tmp_path, {})

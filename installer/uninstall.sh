@@ -39,9 +39,9 @@
 #     keeps; with no record it changes nothing and says what it found.
 #
 # Both also stop everything that runs as the hal0 account BEFORE any unit file or
-# code is deleted (#3544): every hal0 unit is stopped (the slots after the API
-# and the programs that load them again, Open WebUI first since it would start
-# the API again), hal0's user manager and login sessions are
+# code is deleted (#3544): every hal0 unit is stopped (Open WebUI and the bench
+# first, then the API, then what the API can start again, and the slots last),
+# hal0's user manager and login sessions are
 # ended, then the script waits (up to about 30 seconds in all) for the account's
 # processes to go; what is left gets TERM, then KILL, selected by uid only, so
 # another account's process is never signalled. That is done only when the
@@ -388,44 +388,69 @@ wait_hal0_gone() {
 # reloads the memory slot), and the bench worker restores slots when an
 # exclusive run ends, also when it is stopped. A slot stopped early therefore
 # comes back (Restart=always, its container running as hal0's uid) and then
-# userdel fails (#3544). So: timers (nothing new starts); hal0-openwebui (it has
-# Wants=hal0-api.service and Restart=always, so while it is up a stopped API
-# returns); the bench worker and bench; the agents; the gateway; the honcho
-# units; hal0-hs-decide; hindsight-api; hal0-api; only THEN the slots; then the
+# userdel fails (#3544). The API can also start the agents, the gateway,
+# hal0-hs-decide, hindsight-api and Open WebUI again through hal0's systemctl
+# wrapper, so it goes before them. So: timers (nothing new starts);
+# hal0-openwebui (it has Wants=hal0-api.service and Restart=always, so while it
+# is up a stopped API returns); the bench worker and bench; hal0-api; the
+# agents; the gateway; the honcho units; hal0-hs-decide; hindsight-api (the
+# agents and the memory engine reach slots only through the API, so once it is
+# down they cannot start one); only THEN the slots, whose list is built at that
+# moment (the `list-units` output plus every instance a Quadlet file names,
+# because an inactive autoload=false slot is unloaded and not listed); then the
 # forward, the legacy proxies and hal0.target. A stop is sent to EVERY unit
 # whatever `is-active` says: a unit waiting to restart (`activating`, Restart=
 # pending) is not "active", and only the stop cancels the pending restart; a
 # stop of a stopped or absent unit is harmless.
 stop_hal0_units() {
-    local UNIT state out
-    local -a UNITS SLOTS AGENTS
-    # Timers first, so nothing new starts; then the programs that start units.
-    UNITS=(hal0-bench.timer hal0-honcho-sync.timer hal0-openwebui \
-           hal0-bench-worker hal0-bench)
+    local UNIT quadlet
+    local -a SLOTS AGENTS
 
-    # Discover any running slot instances (stopped after the API, below).
-    SLOTS=()
-    while IFS= read -r UNIT; do
-        SLOTS+=("${UNIT%.service}")
-    done < <(systemctl list-units --type=service --all --no-legend 2>/dev/null \
-        | awk '{print $1}' | grep '^hal0-slot@' || true)
+    # Timers first, so nothing new starts; then Open WebUI and the bench, then
+    # the API.
+    stop_hal0_unit_list hal0-bench.timer hal0-honcho-sync.timer hal0-openwebui \
+        hal0-bench-worker hal0-bench hal0-api
 
-    # Discover any other hal0-agent@ instances (besides hermes, added below)
-    # so a box that bootstrapped extra agents tears them all down.
+    # What the API could start again through hal0's systemctl wrapper is
+    # stopped now that the API is down. Any other hal0-agent@ instances (besides
+    # hermes, stopped with them) are found now too, so a box that bootstrapped
+    # extra agents tears them all down.
     AGENTS=()
     while IFS= read -r UNIT; do
         [[ "${UNIT}" == "hal0-agent@hermes.service" ]] && continue
         AGENTS+=("${UNIT%.service}")
     done < <(systemctl list-units --type=service --all --no-legend 2>/dev/null \
         | awk '{print $1}' | grep '^hal0-agent@' || true)
-
     # (the ${arr[@]+...} form keeps an empty array safe under set -u on bash < 4.4)
-    UNITS+=(${AGENTS[@]+"${AGENTS[@]}"} hal0-agent@hermes hermes-gateway \
-            hal0-honcho-sync hal0-honcho hal0-hs-decide hindsight-api hal0-api \
-            ${SLOTS[@]+"${SLOTS[@]}"} \
-            hal0-podman-forward hal0-caddy hal0-lemonade hal0.target)
+    stop_hal0_unit_list ${AGENTS[@]+"${AGENTS[@]}"} hal0-agent@hermes \
+        hermes-gateway hal0-honcho-sync hal0-honcho hal0-hs-decide hindsight-api
 
-    for UNIT in "${UNITS[@]}"; do
+    # The slot list is built NOW, with everything that starts a slot stopped (a
+    # list made earlier misses a slot the bench worker's restore or the API
+    # started in between). A slot with autoload=false has no [Install] section
+    # and an inactive one is unloaded, so `list-units` does not show it: every
+    # instance a Quadlet file names is stopped too.
+    SLOTS=()
+    while IFS= read -r UNIT; do
+        SLOTS+=("${UNIT}")
+    done < <({
+        systemctl list-units --type=service --all --no-legend 2>/dev/null \
+            | awk '{print $1}' | grep '^hal0-slot@' | sed 's/\.service$//' || true
+        for quadlet in "${HAL0_QUADLET_DIR:-/etc/containers/systemd}"/hal0-slot@*.container; do
+            [[ -e "${quadlet}" ]] || continue
+            quadlet="${quadlet##*/}"
+            printf '%s\n' "${quadlet%.container}"
+        done
+    } | sort -u)
+    stop_hal0_unit_list ${SLOTS[@]+"${SLOTS[@]}"} \
+        hal0-podman-forward hal0-caddy hal0-lemonade hal0.target
+}
+
+# stop_hal0_unit_list <unit>... — stop, and disable when enabled, each unit in
+# turn (see the comment above stop_hal0_units).
+stop_hal0_unit_list() {
+    local UNIT state out
+    for UNIT in "$@"; do
         state="$(systemctl is-active "${UNIT}" 2>/dev/null || true)"
         state="${state%%[[:space:]]*}"
         if out="$(systemctl stop "${UNIT}" 2>&1)"; then
@@ -527,7 +552,7 @@ remove_hal0_account() {
         # install.sh reuses ANY account already named hal0: only hal0's own
         # service account is deleted, never a person's (user or group).
         if ! hal0_service_account; then
-            warn "Kept the account and group named hal0: it does not look like hal0's service account, so --purge did not delete it"
+            warn "The hal0 account was not confirmed as hal0's service account, so it and its group were kept (--purge did not delete them)"
             return 0
         fi
         if out="$(userdel hal0 2>&1)"; then
@@ -778,8 +803,8 @@ Usage: uninstall.sh [--purge] [--force] [--dev]
                  /etc/hal0 (config, agent policy) and /var/lib/hal0 (models,
                  registry, OpenWebUI state, agent identity and data) so a
                  re-install reuses them. A bundled agent's own packages stay.
-                 First stops the hal0 units (the slots after the API and the
-                 programs that load them again), ends hal0's own login sessions
+                 First stops the hal0 units (Open WebUI and the bench, the API,
+                 the agents and the memory engine, and the slots last), ends hal0's own login sessions
                  and waits for the hal0 service account's processes to go
                  (TERM, then KILL, by uid only; an account named hal0 that
                  looks like a person's is left alone).

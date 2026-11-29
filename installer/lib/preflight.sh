@@ -851,7 +851,11 @@ _container_runtime_gate() {
             local conf_link conf_target
             conf_link="${HAL0_APPARMOR_CONF:-/etc/containers/containers.conf}"
             conf_target="$(readlink -f "${conf_link}" 2>/dev/null || true)"
-            warn "  hal0 did not change the file because it is a link to ${conf_target:-${conf_link}}."
+            if [[ -n "${conf_target}" ]]; then
+                warn "  hal0 did not change the file because it is a link to ${conf_target}."
+            else
+                warn "  hal0 did not change ${conf_link} because it is a link hal0 could not resolve (see the detail line printed above)."
+            fi
             warn "  Please add apparmor_profile = \"unconfined\" under [containers] in ${conf_target:-${conf_link}} yourself and run the installer again"
             return 1
         fi

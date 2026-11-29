@@ -310,10 +310,12 @@ in `/etc/systemd/system/hindsight-api.service.d` (a file you added there, and so
 the directory, stays), `/var/log/hal0` and `/run/hal0` — it prompts for a typed
 `DELETE` confirmation unless you pass `--force` (or set `HAL0_FORCE=1`).
 
-Both forms first stop every hal0 unit (Open WebUI first, since it would start
-the API again, and the slots only after the API, the engine, the agents and the
-bench worker, because those load a slot again; a unit that is waiting to
-restart is stopped too), end the
+Both forms first stop every hal0 unit (Open WebUI and the bench first, since
+they would start the API or a slot again, then the API, then the agents, the
+gateway and the memory engine, which the API could start again, and the slots
+last, because only those programs load a slot; the slot list is made when the
+slots are stopped and includes every slot that has a Quadlet file; a unit that
+is waiting to restart is stopped too), end the
 `hal0` account's own login sessions, and wait for the processes of the `hal0`
 account to end before they delete a file. A process still running after 15
 seconds gets TERM, one still running 10 seconds later gets KILL, and the
