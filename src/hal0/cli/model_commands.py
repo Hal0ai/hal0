@@ -425,6 +425,30 @@ def model_show(
     console.print(table)
 
 
+def _left_line(left: dict[str, Any]) -> str:
+    """One row a store repair left, and what the operator can do about it (#4206)."""
+    mid, cand, reason = left.get("id"), left.get("candidate"), left.get("reason")
+    if reason in ("not_in_the_store", "not_a_file"):
+        return (
+            f"  [yellow]?[/yellow] {mid} [dim]its file is gone from the old store, and the "
+            f"store has no file at {cand} ({reason}). Put the file there and scan again, "
+            f"point the model at it with PUT /api/models/{mid}, or remove it with "
+            f"hal0 model rm {mid}.[/dim]"
+        )
+    if left.get("held_by"):
+        holder = left["held_by"]
+        return (
+            f"  [yellow]?[/yellow] {mid} [dim]its file is gone; it may be {cand} ({reason}, "
+            f"held by {holder}). If so, point {mid} at it with PUT /api/models/{mid}, then "
+            f"run hal0 model rm {holder} --keep-files.[/dim]"
+        )
+    return (
+        f"  [yellow]?[/yellow] {mid} [dim]its file is gone; it may be {cand} ({reason}). "
+        f"If so, re-point it: PUT /api/models/{mid} with that path, or hal0 model repoint "
+        f"--from <the old store>.[/dim]"
+    )
+
+
 @app.command("scan")
 def model_scan() -> None:
     """Walk the configured model roots + store and register new files.
@@ -462,13 +486,7 @@ def model_scan() -> None:
             f"→ {moved.get('to')}[/dim]"
         )
     for left in result.get("relink_refused", []) or []:
-        held = f", held by {left['held_by']}" if left.get("held_by") else ""
-        console.print(
-            f"  [yellow]?[/yellow] {left.get('id')} [dim]its file is gone; it may be "
-            f"{left.get('candidate')} ({left.get('reason')}{held}). If so, re-point it: "
-            f"PUT /api/models/{left.get('id')} with that path, or hal0 model repoint "
-            f"--from <the old store>.[/dim]"
-        )
+        console.print(_left_line(left))
     # Auto-scan rows whose path is now under a skipped dir (e.g. ComfyUI
     # custom_nodes/) are removed at scan time; say so, never silently.
     reconciled = result.get("reconciled", []) or []
@@ -766,11 +784,7 @@ def model_repoint(
             f"→ {entry.get('to')}[/dim]"
         )
     for left in result.get("refused", []) or []:
-        held = f", held by {left['held_by']}" if left.get("held_by") else ""
-        console.print(
-            f"  [yellow]?[/yellow] {left.get('id')} [dim]left as it is: {left.get('candidate')} "
-            f"({left.get('reason')}{held})[/dim]"
-        )
+        console.print(_left_line(left))
     if not moved:
         console.print(f"Nothing to re-point under {from_store}.")
     elif not apply:

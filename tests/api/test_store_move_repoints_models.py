@@ -877,3 +877,182 @@ def test_rebase_paths_limited_to_one_model_leaves_other_models_blobs(
     with connect() as conn:
         assert repository.get_blob(conn, "a" * 64)["blob_path"] == str(new / "a.gguf")
         assert repository.get_blob(conn, "b" * 64)["blob_path"] == str(old / "b.gguf")
+
+
+# ── The fourth read's cases ───────────────────────────────────────────────
+
+_FILE = "used-model-Q4_K_M.gguf"  # the file name _moved_model and _store_file use
+
+
+@pytest.mark.parametrize("apply", ["false", "0", "true", 0, 1, None, []])
+def test_the_repoint_command_applies_only_on_a_json_true(
+    tmp_hal0_home: str, tmp_path: Path, apply: Any
+) -> None:
+    """``"false"`` must never read as a yes; a request with no body is no apply either."""
+    old_store, new_store = tmp_path / "custom-a", tmp_path / "custom-b"
+    _set_store(new_store)
+    with TestClient(create_app()) as client:
+        _moved_model(old_store, new_store)
+        r = client.post("/api/models/repoint", json={"from": str(old_store), "apply": apply})
+        no_body = client.post("/api/models/repoint")
+
+    assert r.status_code == 400, r.text
+    assert r.json()["error"]["code"] == "models.repoint_invalid_apply"
+    assert no_body.status_code == 400, no_body.text
+    assert ModelRegistry().get("moved").path == str(old_store / "Used-GGUF" / _FILE)
+
+
+def test_a_former_store_row_with_nothing_at_the_same_place_is_reported(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """Gone from the former store and not in this one: the scan and the command's dry run name it."""
+    old_store, new_store = tmp_path / "custom-a", tmp_path / "custom-b"
+    _record_settings_change({"store": str(old_store)})
+    _set_store(new_store)
+    new_store.mkdir(parents=True)
+    old = old_store / "Used-GGUF" / _FILE
+    _stale_row("gone", old, size_bytes=2052)
+    expected = {
+        "id": "gone",
+        "path": str(old),
+        "candidate": str(new_store / "Used-GGUF" / _FILE),
+        "reason": "not_in_the_store",
+    }
+
+    scan = _scan()
+    with TestClient(create_app()) as client:
+        dry = client.post("/api/models/repoint", json={"from": str(old_store)}).json()
+
+    assert expected in scan["relink_refused"]
+    assert dry["would_repoint"] == []
+    assert dry["refused"] == [expected]
+    assert ModelRegistry().get("gone").path == str(old)
+
+
+def _empty_folder_row(tmp_path: Path) -> tuple[Path, Path]:
+    """A row outside every root whose folder is there but empty, and its file in the store.
+
+    An unmounted disk's mount point is such an empty folder, so the re-point
+    does not take the store's file for the row's.
+    """
+    store_copy = _store_file()
+    parent = tmp_path / "old-store" / "Used-GGUF"
+    parent.mkdir(parents=True)
+    stale = parent / store_copy.name
+    _stale_row("stale", stale, size_bytes=store_copy.stat().st_size)
+    return stale, store_copy
+
+
+def test_a_row_in_an_empty_folder_is_not_re_pointed(tmp_hal0_home: str, tmp_path: Path) -> None:
+    stale, store_copy = _empty_folder_row(tmp_path)
+
+    scan = _scan()
+
+    assert scan["relinked"] == []
+    assert {
+        "id": "stale",
+        "path": str(stale),
+        "candidate": str(store_copy),
+        "reason": "absence_not_verified",
+    } in scan["relink_refused"]
+    assert ModelRegistry().get("stale").path == str(stale)
+
+
+@pytest.mark.parametrize("referenced", [False, True])
+def test_a_row_the_same_scan_prunes_is_reported_as_pruned_only(
+    tmp_hal0_home: str, tmp_path: Path, referenced: bool
+) -> None:
+    """The prune trusts an existing folder, the re-point does not: say which one happened."""
+    from hal0.config.loader import load_hal0_config
+    from hal0.registry.discover import scan_and_register
+
+    stale, _store_copy = _empty_folder_row(tmp_path)
+
+    scan = scan_and_register(
+        ModelRegistry(),
+        load_hal0_config().models,
+        prune=True,
+        protected_ids={"stale"} if referenced else set(),
+    )
+
+    reasons = [r["reason"] for r in scan["relink_refused"] if r["id"] == "stale"]
+    if referenced:
+        # Kept by the prune, so it is still there to repair.
+        assert scan["missing_referenced"] == ["stale"]
+        assert reasons == ["absence_not_verified"]
+        assert ModelRegistry().get("stale").path == str(stale)
+    else:
+        assert scan["pruned"] == ["stale"]
+        assert reasons == []
+        assert not ModelRegistry().has("stale")
+
+
+def test_the_longest_of_two_nested_former_stores_wins(tmp_hal0_home: str, tmp_path: Path) -> None:
+    outer, inner, new_store = tmp_path / "a", tmp_path / "a" / "sub", tmp_path / "s"
+    _record_settings_change({"store": str(outer)})
+    _record_settings_change({"store": str(inner)})
+    _set_store(new_store)
+    right = _moved_model(inner, new_store, rel="x/y.gguf")
+    wrong = new_store / "sub" / "x" / "y.gguf"  # where the outer store's rule would look
+    wrong.parent.mkdir(parents=True)
+    wrong.write_bytes(right.read_bytes())
+
+    scan = _scan()
+
+    assert [(r["id"], r["to"]) for r in scan["relinked"] if r["id"] == "moved"] == [
+        ("moved", str(right))
+    ]
+    assert ModelRegistry().get("moved").path == str(right)
+
+
+def test_a_former_store_inside_the_current_store(tmp_hal0_home: str, tmp_path: Path) -> None:
+    """The setting moved up a level: rows below the old folder whose file is gone follow."""
+    new_store = tmp_path / "s"
+    old_store = new_store / "old"
+    _record_settings_change({"store": str(old_store)})
+    _set_store(new_store)
+    moved_file = _moved_model(old_store, new_store, rel="q/x.gguf")
+    still = old_store / "r" / "z.gguf"  # never moved, still there
+    still.parent.mkdir(parents=True)
+    still.write_bytes(b"GGUF" + b"\0" * 2048)
+    _stale_row("still", still, size_bytes=still.stat().st_size)
+
+    scan = _scan()
+
+    assert [(r["id"], r["to"]) for r in scan["relinked"]] == [("moved", str(moved_file))]
+    assert ModelRegistry().get("still").path == str(still)
+    assert not [r for r in scan["relink_refused"] if r["id"] == "still"]
+
+
+def test_the_guides_hand_step_for_a_file_another_row_holds(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """A rescan registered the moved file again: PUT the old row's path, then remove the second.
+
+    The second row's file is the first row's now, so removing the second with
+    its files kept must not hide that file, and the first keeps working.
+    """
+    old_store, new_store = tmp_path / "custom-a", tmp_path / "custom-b"
+    _record_settings_change({"store": str(old_store)})
+    _set_store(new_store)
+    with TestClient(create_app()) as client:
+        new_file = _moved_model(old_store, new_store)
+        _stale_row("rescanned", new_file, size_bytes=new_file.stat().st_size)
+        held = _scan()
+        put = client.put("/api/models/moved", json={"path": str(new_file)})
+        removed = client.delete("/api/models/rescanned", params={"delete_files": "false"})
+        after = _scan()
+
+    assert [
+        (r["reason"], r.get("held_by")) for r in held["relink_refused"] if r["id"] == "moved"
+    ] == [("another_row_points_at_it", "rescanned")]
+    assert put.status_code == 200, put.text
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["files_kept"] == [{"path": str(new_file), "reason": "shared:moved"}]
+    assert removed.json()["tombstoned"] == []
+    assert not tombstones.is_tombstoned(str(new_file), tombstones.load())
+    assert new_file.exists()
+    assert _path_a_slot_load_uses("moved") == str(new_file)
+    assert not ModelRegistry().has("rescanned")
+    assert after["added"] == []
+    assert not [r for r in after["relink_refused"] if r["id"] == "moved"]

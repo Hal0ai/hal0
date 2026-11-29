@@ -1385,6 +1385,11 @@ def _scan_and_register_locked(
         pruned = prune_result["pruned"]
         missing_referenced = prune_result["missing_referenced"]
         missing_unverified = prune_result["missing_unverified"]
+    # A row this scan removed is reported as removed (``pruned``, or
+    # ``reconciled`` as under a skipped folder), not also as left to repair.
+    removed = {*pruned, *reconciled}
+    relink_refused = [left for left in relink_refused if left["id"] not in removed]
+    _log_relink_refused(relink_refused)
 
     known_paths: set[str] = set()
     known_inodes: set[tuple[int, int]] = set()
@@ -1645,12 +1650,14 @@ def _plan_relinks(
     *,
     only_former: bool = False,
 ) -> tuple[list[tuple[Any, Path, Path, str]], list[dict[str, str]]]:
-    """Which rows to re-point where, and which rows with a likely file to leave, with why.
+    """Which rows to re-point where, and which rows to leave, with why.
 
     A row under a former store ``F`` (:func:`former_stores`) is re-pointed to the
     same place below the current store: the setting has left ``F``, so its
     paths are served whether ``F`` is mounted or not, and no absence check is
-    needed. Any other row goes by the narrowed rule: its absence proven
+    needed. With no file at that place it is left as ``not_in_the_store`` (or
+    ``not_a_file``), since only the operator can say where it went. Any other
+    row goes by the narrowed rule: its absence proven
     (:func:`_absence_proven`), a file in the same folder with the same name in
     the store. Either way the candidate must be a file the scan would register,
     hidden by no tombstone, held by no other row (resolved path and inode), with
@@ -1711,7 +1718,11 @@ def _plan_relinks(
             if maybe.is_file():
                 candidate, old_root, via = maybe, form, sources[0]
             else:
-                continue  # not at the same place in the store: nothing to offer
+                # Gone from the former store, and the store has no file at the
+                # same place: a leftover only the operator can place or remove.
+                reason = "not_a_file" if os.path.lexists(maybe) else "not_in_the_store"
+                refuse(row, maybe, reason)
+                continue
         elif only_former:
             continue
         else:
@@ -1830,23 +1841,31 @@ def _relink_moved_rows(
     narrowed rule (:func:`_plan_relinks`). Returns ``(relinked, refused)``:
     ``{"id", "from", "to", "via"}`` for each row re-pointed (``via`` names the
     source of its former store, or ``same_place``), and ``{"id", "path",
-    "candidate", "reason"}`` for each row with a likely file that was left, so
-    the operator can re-point it by hand.
+    "candidate", "reason"}`` for each row that was left, so the operator can
+    re-point it by hand: a row with a likely file, and a row under a former
+    store with nothing at the same place (``candidate`` is that place). The
+    scan drops from the second list the rows its prune then removes, and logs
+    the rest (:func:`_log_relink_refused`).
     """
     store_root = cfg.effective_store()
     if not store_root or not callable(getattr(registry, "rebase_paths", None)):
         return [], []
     plans, refused = _plan_relinks(registry, cfg, roots, former_stores(cfg))
     relinked = _apply_relinks(registry, plans, Path(store_root), refused)
+    return relinked, refused
+
+
+def _log_relink_refused(refused: list[dict[str, str]]) -> None:
+    """One log line per row the scan left for the operator, as for each row re-pointed."""
     for left in refused:
         log.info(
-            "discover.relink_refused model=%s path=%s candidate=%s reason=%s",
+            "discover.relink_refused model=%s path=%s candidate=%s reason=%s%s",
             left["id"],
             left["path"],
             left["candidate"],
             left["reason"],
+            f" held_by={left['held_by']}" if left.get("held_by") else "",
         )
-    return relinked, refused
 
 
 def repoint_from(

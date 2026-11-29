@@ -735,6 +735,44 @@ def test_model_scan_lists_models_re_pointed_to_their_moved_file(
     assert "Nothing new" not in result.output
 
 
+def test_model_scan_says_what_to_do_with_each_row_it_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing at the same place, and a file another model holds: each gets its own step."""
+    monkeypatch.setattr(
+        shared,
+        "api_post",
+        lambda path, **_kw: {
+            "added": [],
+            "relinked": [],
+            "relink_refused": [
+                {
+                    "id": "gone",
+                    "path": "/old/G/g.gguf",
+                    "candidate": "/new/G/g.gguf",
+                    "reason": "not_in_the_store",
+                },
+                {
+                    "id": "moved",
+                    "path": "/old/U/u.gguf",
+                    "candidate": "/new/U/u.gguf",
+                    "reason": "another_row_points_at_it",
+                    "held_by": "u-q4",
+                },
+            ],
+            "skipped": [],
+            "scanned_roots": ["/new"],
+        },
+    )
+    result = runner.invoke(model_commands.app, ["scan"])
+
+    assert result.exit_code == 0, result.output
+    out = " ".join(result.output.split())
+    assert "the store has no file at /new/G/g.gguf (not_in_the_store)" in out
+    assert "it may be /new/G/g.gguf" not in out
+    assert "hal0 model rm gone." in out
+    assert "(another_row_points_at_it, held by u-q4)" in out
+    assert "PUT /api/models/moved, then run hal0 model rm u-q4 --keep-files" in out
+
+
 @pytest.mark.parametrize("apply", [False, True])
 def test_model_repoint_shows_first_and_applies_on_request(
     monkeypatch: pytest.MonkeyPatch, apply: bool

@@ -388,8 +388,12 @@ async def repoint_models(request: Request) -> dict[str, Any]:
     (a file the scan would register, no tombstone, no other model on it, the
     size on record). ``apply`` false (the default) changes nothing and lists
     under ``would_repoint`` what would change; true does it and lists
-    ``repointed``. ``refused`` lists the rows with a likely file that were left,
+    ``repointed``. ``refused`` lists the rows under ``from`` that were left,
     and why. ``from`` is used as a path prefix and for existence checks only.
+
+    Errors: 400 ``models.repoint_invalid_from`` (no ``from``, or one that cannot
+    be a former store), 400 ``models.repoint_invalid_apply`` (``apply`` is not a
+    JSON boolean); a request with no JSON body is a 400, never an apply.
     """
     refuse_during_store_change("re-point the models")
     try:
@@ -401,7 +405,14 @@ async def repoint_models(request: Request) -> dict[str, Any]:
             "body must be a JSON object with 'from', the former store's absolute path",
             code="models.repoint_invalid_from",
         )
-    apply = bool(body.get("apply", False))
+    apply = body.get("apply", False)
+    if not isinstance(apply, bool):
+        # ``"false"`` or ``0`` must never read as a yes: only JSON true applies.
+        raise BadRequest(
+            "'apply' must be true or false",
+            code="models.repoint_invalid_apply",
+            details={"type": type(apply).__name__},
+        )
     from hal0.registry.discover import repoint_from
 
     registry = request.app.state.model_registry

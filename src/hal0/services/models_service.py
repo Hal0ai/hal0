@@ -1441,7 +1441,8 @@ def delete_model_files_on_disk(
 
     ``planned`` comes from :func:`plan_model_files`, captured before the
     registry row was removed. With ``delete_files=False`` nothing on disk is
-    touched; every file is tombstoned instead. Otherwise each file is
+    touched; every file is tombstoned instead, except one a remaining row uses
+    (``shared:<id>``, as below), which must stay visible. Otherwise each file is
     unlinked unless a guard refuses it (reported in ``files_kept`` with a
     reason):
 
@@ -1508,7 +1509,17 @@ def delete_model_files_on_disk(
         # FLM owns these files (its model dir); never remove them from here.
         keep_reason = "runtime_managed"
     if keep_reason is not None:
+        # As below: a kept file that a remaining row uses is not tombstoned,
+        # since the tombstone would hide that row's file too (a moved model's
+        # old row re-pointed at the file a rescan registered, #4206). An owner
+        # set that cannot be read tombstones, as before.
+        sharers = _References(registry)
         for p, _sha in existing:
+            literal = Path(p).expanduser()
+            owner = sharers.owner(literal, _resolve(literal)) if sharers.complete else None
+            if owner:
+                out["files_kept"].append({"path": p, "reason": f"shared:{owner}"})
+                continue
             out["files_kept"].append({"path": p, "reason": keep_reason})
             to_tombstone.append(p)
         _release_refs(registry, model.id, out, [], [(sha, p) for p, sha in planned if sha])
