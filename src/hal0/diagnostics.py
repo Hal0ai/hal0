@@ -145,7 +145,8 @@ DIAGNOSIS_IDS: frozenset[str] = frozenset(
         "HAL0-MEMORY-ENGINE-UNREACHABLE",
         "HAL0-OPENWEBUI-DOWN",
         "HAL0-HERMES-DOWN",
-        # always-info
+        # doctor-wide: OK is always info; SKIPPED is info, or warn when a
+        # check that should have run could not (#4297)
         "HAL0-DOCTOR-OK",
         "HAL0-DOCTOR-SKIPPED",
     }

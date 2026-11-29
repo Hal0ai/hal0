@@ -252,3 +252,38 @@ def test_diagnose_profiles_ok_rows_are_silent() -> None:
     img_rows = [{"label": "rocm", "status": "ok", "detail": "present"}]
     diagnoses = _diagnose_profiles(ref_rows, img_rows)
     assert diagnoses[0].id == "HAL0-DOCTOR-OK"
+
+
+def test_diagnose_audit_rows_unknown_is_a_not_checked_warning_not_ok() -> None:
+    rows = [
+        {
+            "path": "hal0.toml",
+            "label": "FLM stores",
+            "status": "unknown",
+            "detail": "not checked: x",
+        },
+        {"path": "/b", "label": "b", "status": "ok", "detail": "fine"},
+    ]
+    diagnoses = _diagnose_audit_rows(
+        rows, diagnosis_id="HAL0-PERMS-PATH-OWNERSHIP-DRIFT", ok_summary="clean"
+    )
+    assert [d.id for d in diagnoses] == ["HAL0-DOCTOR-SKIPPED"]
+    d = diagnoses[0]
+    assert d.severity == "warn"
+    assert d.summary == "FLM stores: not checked: x"
+    assert d.next_steps == []
+    assert d.evidence[0].data == {"path": "hal0.toml", "label": "FLM stores"}
+
+
+def test_diagnose_audit_rows_unknown_beside_drift_keeps_both() -> None:
+    rows = [
+        {"path": "/a", "label": "a", "status": "drift", "detail": "owned by root"},
+        {"path": "/u", "label": "u", "status": "unknown", "detail": "not checked"},
+    ]
+    diagnoses = _diagnose_audit_rows(
+        rows, diagnosis_id="HAL0-PERMS-PATH-OWNERSHIP-DRIFT", ok_summary="clean"
+    )
+    assert [(d.id, d.severity) for d in diagnoses] == [
+        ("HAL0-PERMS-PATH-OWNERSHIP-DRIFT", "fail"),
+        ("HAL0-DOCTOR-SKIPPED", "warn"),
+    ]

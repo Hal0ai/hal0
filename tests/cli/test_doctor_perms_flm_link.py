@@ -200,3 +200,100 @@ def test_audit_rows_print_without_control_characters(
     result = _run()
     assert "\x1b[2J" not in result.output
     assert "FLM (NPU) store link" in result.output
+
+
+# ── #4297: --json never reports an unchecked FLM link as clean ──────────────
+
+_UNKNOWN = [
+    {
+        "path": "hal0.toml",
+        "label": "FLM stores",
+        "status": "unknown",
+        "detail": "cannot read the config (not valid TOML): the FLM stores were not checked",
+    }
+]
+
+
+def _json_diagnoses(output: str) -> list[dict[str, Any]]:
+    import json
+
+    payload = json.loads(output)
+    return payload["diagnoses"] if isinstance(payload, dict) else payload
+
+
+def test_json_names_an_unchecked_flm_link_as_not_checked(isolated: dict[str, Any]) -> None:
+    isolated["audits"] = [_UNKNOWN]
+    result = _run("--json")
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.output
+    diagnoses = _json_diagnoses(result.output)
+    summaries = [d["summary"] for d in diagnoses]
+    assert "FLM store link clean" not in summaries
+    [skipped] = [d for d in diagnoses if d["id"] == "HAL0-DOCTOR-SKIPPED"]
+    assert skipped["severity"] == "warn"
+    assert "not checked" in skipped["summary"]
+    assert "not valid TOML" in skipped["summary"]
+    assert skipped["next_steps"] == []
+
+
+def test_json_names_a_failed_flm_audit_as_not_checked(
+    isolated: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _broken() -> list[dict[str, str]]:
+        raise RuntimeError("audit bug")
+
+    monkeypatch.setattr(flm_mod, "audit_host_flm_store_link", _broken)
+    result = _run("--json")
+    diagnoses = _json_diagnoses(result.output)
+    assert "FLM store link clean" not in [d["summary"] for d in diagnoses]
+    assert any(
+        d["id"] == "HAL0-DOCTOR-SKIPPED"
+        and d["severity"] == "warn"
+        and "RuntimeError" in d["summary"]
+        for d in diagnoses
+    )
+
+
+def test_json_overall_is_warn_for_an_unchecked_flm_link(isolated: dict[str, Any]) -> None:
+    from hal0.diagnostics import Diagnosis, overall_verdict
+
+    isolated["audits"] = [_UNKNOWN]
+    diagnoses = _json_diagnoses(_run("--json").output)
+    assert (
+        overall_verdict(
+            [
+                Diagnosis(**{k: d[k] for k in ("id", "severity", "confidence", "summary")})
+                for d in diagnoses
+            ]
+        )
+        == "warn"
+    )
+    assert "HAL0-DOCTOR-OK" in [d["id"] for d in diagnoses]  # the other three checks were clean
+    assert "FLM store link clean" not in [d["summary"] for d in diagnoses]
+
+
+def test_json_clean_flm_link_is_still_ok_at_info(isolated: dict[str, Any]) -> None:
+    isolated["audits"] = [_CLEAN]
+    result = _run("--json")
+    assert result.exit_code == 0, result.output
+    diagnoses = _json_diagnoses(result.output)
+    assert {d["id"] for d in diagnoses} == {"HAL0-DOCTOR-OK"}
+    assert {d["severity"] for d in diagnoses} == {"info"}
+    assert "FLM store link clean" in [d["summary"] for d in diagnoses]
+
+
+def test_json_with_no_flm_on_the_box_stays_ok_at_info(isolated: dict[str, Any]) -> None:
+    """A legitimate skip (no NPU, FLM not installed: the audit has no rows) is
+    not a warning."""
+    isolated["audits"] = [[]]
+    result = _run("--json")
+    assert result.exit_code == 0, result.output
+    diagnoses = _json_diagnoses(result.output)
+    assert {(d["id"], d["severity"]) for d in diagnoses} == {("HAL0-DOCTOR-OK", "info")}
+
+
+def test_json_bounds_a_long_not_checked_reason(isolated: dict[str, Any]) -> None:
+    isolated["audits"] = [[{**_UNKNOWN[0], "detail": "x" * 5000}]]
+    [skipped] = [
+        d for d in _json_diagnoses(_run("--json").output) if d["id"] == "HAL0-DOCTOR-SKIPPED"
+    ]
+    assert len(skipped["summary"]) < 400 and skipped["summary"].endswith("…")
