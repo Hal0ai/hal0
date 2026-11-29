@@ -3603,7 +3603,7 @@ def apply_release_config_invariants(
             config,
             list_keys=layers,
             overrides_path=overrides_path if overrides_path is not None else OVERRIDES_PATH,
-            persona_names=_persona_display_names_for_home(home),
+            persona_names=_hal0_persona_display_names(),
             memory_servers=_MEMORY_REACHING_SERVERS,
         )
     # Every profile too, hal0-brain included: the profile phases run only on a
@@ -3841,36 +3841,17 @@ def _disable_honcho_hermes_host(hermes_home: Path) -> bool:
     return True
 
 
-def _personas_root_for(state: BootstrapState) -> Path:
-    """Resolve the personas dir for a given BootstrapState.
-
-    Defaults to ``$HERMES_HOME/personas`` so tests (which point
-    ``hermes_home`` at ``tmp_path``) get a writeable location without
-    monkey-patching the personas module's constant. Operators on the
-    canonical install path get the same ``/var/lib/hal0/.hermes/
-    personas/`` location they'd see from the personas-module default.
-    """
-    return Path(state.hermes_home) / "personas"
-
-
 #: Display names of the personas hal0 seeds (personas.py ``_seed_*``); a
 #: config.yaml written before #2839 can carry any of them as a personality.
 _SEED_PERSONA_DISPLAY_NAMES: tuple[str, ...] = ("Hermes", "Coder", "hal0 Brain")
 
 
-def _hal0_persona_display_names(state: BootstrapState) -> list[str]:
+def _hal0_persona_display_names() -> list[str]:
     """Every hal0 persona display name: the seeds plus the persona store."""
-    return _persona_display_names_for_home(Path(state.hermes_home))
-
-
-def _persona_display_names_for_home(hermes_home: Path) -> list[str]:
     from hal0.agents import personas as _personas
 
-    root = hermes_home / "personas"
-    if not root.exists() and _personas.PERSONAS_ROOT.exists():
-        root = _personas.PERSONAS_ROOT
     try:
-        stored = [p.display_name for p in _personas.list_personas(root=root)]
+        stored = [p.display_name for p in _personas.list_personas()]
     except OSError:
         stored = []
     return [*_SEED_PERSONA_DISPLAY_NAMES, *stored]
@@ -3894,15 +3875,8 @@ def _active_persona_render(
     """
     from hal0.agents import personas as _personas
 
-    if personas_root is not None:
-        root = personas_root
-    else:
-        root = _personas_root_for(state)
-        # Back-compat: if nothing's been seeded under hermes_home and the
-        # legacy /var/lib path still has the active pointer, fall back to
-        # it. New installs always use the hermes_home-scoped path.
-        if not root.exists() and _personas.PERSONAS_ROOT.exists():
-            root = _personas.PERSONAS_ROOT
+    # The store hal0 owns (personas.personas_root), never the agent's home.
+    root = personas_root if personas_root is not None else _personas.personas_root()
     active_id = _personas.get_active(root=root)
     if active_id is None:
         return ("", "")
@@ -4144,7 +4118,7 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
                 ),
             ),
             overrides_path=OVERRIDES_PATH,
-            persona_names=_hal0_persona_display_names(state),
+            persona_names=_hal0_persona_display_names(),
             memory_servers=_MEMORY_REACHING_SERVERS,
         )
 
@@ -4817,16 +4791,19 @@ def _phase_persona_seed(ctx: _StepCtx) -> PhaseResult:
     pass picks up the active persona's system_prompt and renders it into
     the prelude block.
 
-    Personas land under ``$HERMES_HOME/personas`` (NOT the personas
-    module's default ``/var/lib/hal0/.hermes/personas``) so the
-    seed phase honours the state's ``hermes_home`` field — tests get a
-    writeable location for free, and on the canonical install path the
-    two resolve to the same directory.
+    Personas land in the store hal0 owns, ``/var/lib/hal0/personas``
+    (:func:`hal0.agents.personas.personas_root`). Before seeding, the files a
+    box kept in ``$HERMES_HOME/personas`` are copied there
+    (:func:`hal0.agents.personas.migrate_out_of_agent_home`), so the seeder
+    finds them and writes defaults only where a persona is missing.
     """
     from hal0.agents import personas as _personas
 
     state = ctx.state
-    root = _personas_root_for(state)
+    root = _personas.personas_root()
+    migration = _personas.migrate_out_of_agent_home(
+        old_root=Path(state.hermes_home) / "personas", new_root=root
+    )
     # Honor ``--repair`` by forcing seed overwrite. Operator edits stand
     # in the steady-state case; repair explicitly resets to known-good.
     overwrite = ctx.repair
@@ -4840,6 +4817,7 @@ def _phase_persona_seed(ctx: _StepCtx) -> PhaseResult:
         status=PhaseStatus.OK,
         details={
             "personas_root": str(root),
+            "migration": migration.as_dict(),
             "active": active,
             "seeded": [p.id for p in written],
             "all_personas": [p.id for p in _personas.list_personas(root=root)],

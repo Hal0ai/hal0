@@ -568,6 +568,32 @@ def ownership_table(
             0o664,
             role=".first-run.lock",
         ),
+        # The persona store (#4179): files hal0 reads as configuration live in
+        # a path hal0 owns, outside HERMES_HOME. hal0-api is the writer (seed,
+        # edit, activate) and runs as hal0; the hal0 group keeps read so the
+        # CLI's `hal0 agent personas list|show` works for an operator in that
+        # group. The setgid bit is kept as found: a store made under the setgid
+        # state root by mkdir inherits it, one made by hal0's own writer does not.
+        PermRow(
+            var_lib / "personas",
+            state_owner,
+            service_group,
+            0o750,
+            glob="*.toml",
+            child_mode=0o640,
+            role="personas/ (+ *.toml)",
+            keep_setgid=True,
+        ),
+        PermRow(
+            var_lib / "personas",
+            state_owner,
+            service_group,
+            0o750,
+            glob="active.txt",
+            child_mode=0o640,
+            role="personas/ (+ active.txt)",
+            keep_setgid=True,
+        ),
         PermRow(
             paths.var_lib() / ".hermes",
             state_owner,

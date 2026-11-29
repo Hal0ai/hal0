@@ -45,8 +45,10 @@ router = APIRouter()
 # "hermes" string in every handler) is the v0.3-only place that knows
 # about agent identity — every route below uses :func:`_resolve_agent`.
 
-_AGENT_PERSONAS_ROOTS: dict[str, Path] = {
-    "hermes": personas_mod.PERSONAS_ROOT,
+#: ``None`` means the default store, :func:`hal0.agents.personas.personas_root`
+#: (``/var/lib/hal0/personas``), resolved per request.
+_AGENT_PERSONAS_ROOTS: dict[str, Path | None] = {
+    "hermes": None,
 }
 
 
@@ -57,14 +59,14 @@ def _resolve_agent(agent_id: str) -> Path:
     distinguish "unknown agent" from "unknown persona" (which share the
     same HTTP status but should render different UX).
     """
-    root = _AGENT_PERSONAS_ROOTS.get(agent_id)
-    if root is None:
+    if agent_id not in _AGENT_PERSONAS_ROOTS:
         raise NotFound(
             f"unknown agent {agent_id!r}",
             code="agent.unknown",
             details={"agent_id": agent_id},
         )
-    return root
+    root = _AGENT_PERSONAS_ROOTS[agent_id]
+    return root if root is not None else personas_mod.personas_root()
 
 
 # ── serialisers ─────────────────────────────────────────────────────────────

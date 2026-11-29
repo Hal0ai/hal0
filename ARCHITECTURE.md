@@ -1041,7 +1041,8 @@ a second agent lights up by adding a row. The service chip wires `POST
 
 ### persona TOML
 
-A file under `/var/lib/hal0/.hermes/personas/{id}.toml` declaring
+A file under `/var/lib/hal0/personas/{id}.toml` (hal0's own path, outside
+`HERMES_HOME`; #4179) declaring
 `[persona]` (`id`, `display_name`, `summary`, `system_prompt`,
 `tools_allowed`, `memory_namespace`, `preferred_upstream`,
 `preferred_model`) and `[persona.approval]` (`default_policy`,
@@ -1049,7 +1050,7 @@ A file under `/var/lib/hal0/.hermes/personas/{id}.toml` declaring
 `[persona].id` — `load_persona` raises `PersonaError` on a mismatch to
 prevent silent renames. Seeded by `hermes_provision`; operator-edited via
 `hal0 agent personas list|show|activate` or the dashboard persona editor. The active persona
-is the contents of `active.txt` next to the personas dir; switching swaps
+is the contents of `active.txt` in the personas dir; switching swaps
 the system-prompt scope on the next turn without restart.
 
 ### hal0-memory (Hermes plugin)

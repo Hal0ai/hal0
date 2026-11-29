@@ -39,7 +39,7 @@ def _install(target: tuple[Path, Path], *, io=None, repair=False, record=None, s
     # install_hermes sees the personas it now expects to already exist —
     # idempotent (overwrite=False), so calling it again before a second
     # _install() in the same test is a no-op once seeded.
-    P.seed_default_personas(agent_id="hermes-agent", root=home / "personas")
+    P.seed_default_personas(agent_id="hermes-agent")
     return hp.install_hermes(
         hermes_home=home,
         venv=venv,
@@ -86,7 +86,7 @@ def test_two_consecutive_runs_converge(target: tuple[Path, Path]) -> None:
     r1 = _install(target, io=io)
     config_1 = _config(target)
 
-    persona_root = target[0] / "personas"
+    persona_root = P.personas_root()
     hermes_1 = (persona_root / "hermes.toml").read_text(encoding="utf-8")
     brain_1 = (persona_root / "hal0-brain.toml").read_text(encoding="utf-8")
     active_1 = (persona_root / "active.txt").read_text(encoding="utf-8")

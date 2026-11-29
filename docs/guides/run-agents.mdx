@@ -418,7 +418,17 @@ persona prompt.
 persona enforces them; Hermes ignores both, so the dashboard editor and
 `personas show` hide them for every other persona. To author your own, copy
 `personas show` output, change the persona id, and save it under the persona
-store.
+store as `<id>.toml`.
+
+The persona store is `/var/lib/hal0/personas`, owned by `hal0` (directory
+`0750`, files `0640`). Files hal0 reads as configuration live in a path hal0
+owns, so the store sits outside Hermes's home. A box upgraded from a release
+that kept the personas in `/var/lib/hal0/.hermes/personas` has them copied to
+the new store when `hal0-api` starts: each file is carried over byte for byte,
+hand edits included, along with the active pointer, and a file already in the
+new store is never replaced. The old files are left where they were and hal0
+no longer reads them. An old file that is not a plain file owned by `hal0` is
+not copied and is named in the `hal0-api` log as `personas.migrate_refused`.
 
 ## Connect accounts for OAuth skills
 

@@ -1817,12 +1817,10 @@ def test_merge_retires_a_personality_hal0_wrote(tmp_path: Path, current: str, re
 def test_persona_display_names_cover_seeds_and_the_store(tmp_path: Path) -> None:
     from hal0.agents import personas
 
-    state = hp.BootstrapState(venv=str(tmp_path / "v"), hermes_home=str(tmp_path / "h"))
-    root = hp._personas_root_for(state)
     seeded = personas._seed_coder("hermes")
     seeded.display_name = "Concise"
-    personas.save_persona(seeded, root=root)
-    names = hp._hal0_persona_display_names(state)
+    personas.save_persona(seeded)
+    names = hp._hal0_persona_display_names()
     assert {"Hermes", "Coder", "hal0 Brain", "Concise"} <= set(names)
 
 
@@ -1870,8 +1868,8 @@ def test_release_config_invariants_render_the_persona_when_both_keys_are_gone(
     from hal0.agents import personas
 
     monkeypatch.setattr(hp, "OVERRIDES_PATH", tmp_path / "absent.yaml")
-    monkeypatch.setattr(personas, "PERSONAS_ROOT", tmp_path / "no-host-personas")
-    personas.seed_default_personas(root=tmp_path / "personas")
+    monkeypatch.setattr(personas, "PERSONAS_ROOT", tmp_path / "store")
+    personas.seed_default_personas()
     (tmp_path / "config.yaml").write_text("agent:\n  max_turns: 60\n")
     assert hp.apply_release_config_invariants(tmp_path) is True
     prompt = yaml.safe_load((tmp_path / "config.yaml").read_text())["agent"]["system_prompt"]

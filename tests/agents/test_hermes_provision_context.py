@@ -175,7 +175,7 @@ def test_persona_seed_overwrites_on_repair(tmp_path) -> None:
     out = hp._phase_persona_seed(ctx)
     assert out.status == hp.PhaseStatus.OK
 
-    persona_path = tmp_path / "hh" / "personas" / "hermes.toml"
+    persona_path = _personas.personas_root() / "hermes.toml"
     persona_path.write_text('[persona]\nid = "hermes"\ndisplay_name = "Custom"\n', encoding="utf-8")
     # No repair → operator edit survives.
     hp._phase_persona_seed(hp._StepCtx(state=state, io=hp.InstallIO()))
