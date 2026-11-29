@@ -873,6 +873,18 @@ class FLMProvider(Provider):
         """
         reset_flm_catalog_cache()
 
+    def unit_started(self, slot_cfg: dict[str, Any]) -> None:
+        """Drop the FLM catalog again once the load has (re)started the unit.
+
+        A catalog read between :meth:`prepare_load` and the start can still
+        ``podman exec`` into the old container and cache its answer; this
+        second reset discards it. A read while the new container boots falls
+        back to a one-shot container of the slot's image
+        (:func:`hal0.providers.flm_cli.flm_list_output`), so it reads the new
+        image and store.
+        """
+        reset_flm_catalog_cache()
+
     def container_spec(
         self,
         slot_cfg: dict[str, Any],

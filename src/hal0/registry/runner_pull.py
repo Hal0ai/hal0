@@ -515,9 +515,12 @@ async def run_runner_pull(
                 # ``flm list`` runs in the slot's image when no FLM slot serves
                 # (#3442). Every completed pull drops it; for a non-FLM image
                 # that costs one extra probe on the next catalog read.
-                from hal0.providers.flm import reset_flm_catalog_cache
+                # Wrapped like set_local_state: a completed job must always be
+                # signalled.
+                with contextlib.suppress(Exception):
+                    from hal0.providers.flm import reset_flm_catalog_cache
 
-                reset_flm_catalog_cache()
+                    reset_flm_catalog_cache()
                 job._signal()
                 return
 

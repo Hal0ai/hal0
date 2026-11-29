@@ -79,6 +79,27 @@ def test_an_flm_slot_load_rereads_the_catalog(probe: Callable[[], list[str]]) ->
     assert probe() == ["model-0:1b", "model-1:1b"]
 
 
+def test_a_read_during_the_start_is_not_kept(probe: Callable[[], list[str]]) -> None:
+    """A read between ``prepare_load`` and the unit start can still reach the old
+    container; the reset after the start discards that answer."""
+    assert _served_tags() == ["model-0:1b"]
+    provider = ContainerProvider()
+    seen_mid_load: list[list[str]] = []
+    with (
+        patch.object(provider, "check_load"),
+        patch.object(provider, "_render_quadlet_text", return_value="unit"),
+        patch.object(
+            provider,
+            "_write_and_start_unit",
+            side_effect=lambda *a: seen_mid_load.append(_served_tags()),
+        ),
+    ):
+        provider.load_sync(_npu_slot(), {"_model_key": "gemma3:4b"})
+    assert seen_mid_load == [["model-1:1b"]]
+    assert _served_tags() == ["model-2:1b"]
+    assert probe() == ["model-0:1b", "model-1:1b", "model-2:1b"]
+
+
 def test_status_and_drift_reads_keep_the_cache(probe: Callable[[], list[str]]) -> None:
     """``container_spec`` runs on every status and drift poll; it must not drop
     the cache, or the hour-long cache would be re-probed on each poll."""

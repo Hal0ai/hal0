@@ -2593,6 +2593,13 @@ class ContainerProvider(Provider):
         unit_text = self._render_quadlet_text(slot_cfg, model_info)
         self._write_and_start_unit(token, unit_text)
 
+        # What only a load does once the unit has been (re)started (FLM: drop
+        # the catalog again, since a read between prepare_load and the start
+        # can have refilled it from the old container, #3442).
+        unit_started = getattr(spec_provider, "unit_started", None)
+        if unit_started is not None:
+            unit_started(slot_cfg)
+
     def rerender_unit_sync(self, slot_cfg: dict[str, Any], model_info: dict[str, Any]) -> bool:
         """Re-render an EXISTING unit file through current code — without
         touching the running service.
