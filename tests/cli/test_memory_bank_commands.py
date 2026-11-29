@@ -308,3 +308,35 @@ def test_consolidate_retry_failed_says_what_was_done_when_the_run_cannot_be_queu
     out = " ".join(result.output.split())
     assert "58 failed memories were marked for another pass" in out
     assert "hal0 memory bank consolidate shared" in out and "engine busy" in out
+
+
+@pytest.mark.parametrize("answer", [{}, {"retried_count": None}, "ok", None, []])
+def test_consolidate_retry_failed_says_the_marks_are_cleared_even_without_a_count(
+    stub_api, answer
+) -> None:
+    """The recover call went through but its answer carries no count: if the
+    run then cannot be queued, the operator is still told the failed marks
+    were cleared, without a number."""
+    stub_api["_responses"]["recover"] = answer
+    stub_api["_responses"]["consolidate_error"] = bc.CliApiError("engine busy", status=503)
+    result = runner.invoke(bc.app, ["consolidate", "shared", "--retry-failed"])
+    assert result.exit_code != 0
+    out = " ".join(result.output.split())
+    assert "the failed memories were marked for another pass" in out
+    assert "None" not in out and "0 failed" not in out
+    assert "engine busy" in out and "hal0 memory bank consolidate shared" in out
+
+
+def test_consolidate_retry_failed_says_nothing_was_cleared_when_recover_itself_fails(
+    stub_api, monkeypatch
+) -> None:
+    def fail(path: str, **kw):
+        stub_api["post"].append((path, kw.get("json"), kw.get("params")))
+        raise bc.CliApiError("recover refused", status=409)
+
+    monkeypatch.setattr(bc, "api_post", fail)
+    result = runner.invoke(bc.app, ["consolidate", "shared", "--retry-failed"])
+    assert result.exit_code != 0
+    out = " ".join(result.output.split())
+    assert "recover refused" in out and "marked for another pass" not in out
+    assert len(stub_api["post"]) == 1  # the run was never queued

@@ -510,17 +510,25 @@ def bank_consolidate_cmd(
         return
     body: dict[str, Any] | None = {"observation_scopes": [list(scope)]} if scope else None
     recovered: Any = None
+    # Whether the recover call went through, kept apart from the count: its
+    # answer may carry none, and the operator must know the marks are gone.
+    cleared = False
     try:
         if retry_failed:
             reset = api_post(f"/api/memory/banks/{bank}/consolidation/recover")
+            cleared = True
             recovered = reset.get("retried_count") if isinstance(reset, dict) else None
         result = api_post(f"/api/memory/banks/{bank}/consolidate", json=body)
     except CliApiError as exc:
-        if recovered is not None:
+        if cleared:
+            what = (
+                f"{recovered} failed memories were"
+                if isinstance(recovered, int) and not isinstance(recovered, bool)
+                else "the failed memories were"
+            )
             die(
-                f"{recovered} failed memories were marked for another pass, but the "
-                f"consolidation run could not be queued: {exc}. Run "
-                f"`hal0 memory bank consolidate {bank}` to queue it."
+                f"{what} marked for another pass, but the consolidation run could not "
+                f"be queued: {exc}. Run `hal0 memory bank consolidate {bank}` to queue it."
             )
             return
         die(str(exc))
