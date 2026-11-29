@@ -469,9 +469,24 @@ def flm_store_inside_model_store() -> bool:
     return plan.state == "moves"
 
 
-#: How a change ended that never switched the setting: cut off by a kill
-#: (``interrupted``), or stopped by a shutdown or an error (``failed``).
-_NOT_SWITCHED = ("interrupted", "failed")
+#: How a change ended that may not have switched the setting: cut off by a
+#: kill (``interrupted``), or stopped by a shutdown or an error (``failed``).
+NOT_FINISHED = ("interrupted", "failed")
+
+
+def same_flm_store(a: str, b: str) -> bool:
+    """Whether two FLM store paths name the same place, as written or resolved (#4174).
+
+    A setting rewritten to the same place through another path (around or
+    through a link) is the same store. ``realpath`` resolves what exists of a
+    path, so a store that is gone still compares by the links above it.
+    """
+    if os.path.normpath(a) == os.path.normpath(b):
+        return True
+    try:
+        return os.path.realpath(a) == os.path.realpath(b)
+    except OSError:
+        return False
 
 
 def _holds_model_folders(path: str) -> bool:
@@ -490,23 +505,25 @@ def _holds_model_folders(path: str) -> bool:
     return bool(folders)
 
 
-def flm_store_moved_away() -> dict[str, str] | None:
-    """The facts when a change that never switched took the FLM store from the setting (#4174).
+def flm_store_moved_away(mounted: str | None = None) -> dict[str, str] | None:
+    """The facts when a change that never switched took away the FLM store a slot mounts (#4174).
 
     Decided from what is true now, not from how the change ended: the last
-    change did not switch the setting (killed, stopped by a shutdown, or
-    failed, for instance on its config write; a worker thread a stop cannot
-    cancel may still have finished moving the folder), the FLM store the
-    setting names now is the one that change was moving, that place is gone,
+    change did not finish (killed, stopped by a shutdown, or failed, for
+    instance on its config write; a worker thread a stop cannot cancel may
+    still have finished moving the folder), the FLM store the slot mounts
+    (``mounted``: its own ``[_paths].flm_models``, else the setting) is the
+    one that change was moving, as written or resolved, that place is gone,
     and the place it was moving it to holds a model folder. An NPU slot
-    started then would re-create an empty folder where the setting points
-    and mount it. A setting changed since (a later switch, or an operator who
-    set the key by hand) or a target holding no model folder is no such case.
+    started then would re-create an empty folder where it points and mount
+    it. A setting changed since (a later switch, or an operator who set the
+    key by hand), a slot whose own override points elsewhere, or a target
+    holding no model folder is no such case.
 
     Returns ``{"source", "target", "from", "to"}``, else ``None``.
     """
     record = recorded_store_change()
-    if not record or record.get("state") not in _NOT_SWITCHED:
+    if not record or record.get("state") not in NOT_FINISHED:
         return None
     flm = record.get("flm_store")
     if not isinstance(flm, dict):
@@ -514,7 +531,7 @@ def flm_store_moved_away() -> dict[str, str] | None:
     old, new = flm.get("from"), flm.get("to")
     if not isinstance(old, str) or not isinstance(new, str) or not old or not new:
         return None
-    if os.path.normpath(paths.flm_models_dir()) != os.path.normpath(old):
+    if not same_flm_store(mounted if mounted is not None else paths.flm_models_dir(), old):
         return None
     if os.path.lexists(old) or not os.path.isdir(new) or not _holds_model_folders(new):
         return None

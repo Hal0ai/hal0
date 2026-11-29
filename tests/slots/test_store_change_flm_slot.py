@@ -120,7 +120,7 @@ async def test_an_npu_slot_does_not_start_while_the_setting_names_a_moved_away_f
         "from": str(old_flm),
         "to": str(new_flm),
     }
-    monkeypatch.setattr(manager_mod, "_flm_store_facts", lambda: (True, facts))
+    monkeypatch.setattr(manager_mod, "_flm_store_facts", lambda cfg: (True, facts, str(old_flm)))
     sm = _manager()
 
     with pytest.raises(Conflict) as refused:
@@ -147,11 +147,11 @@ async def test_an_npu_slot_load_reads_the_flm_facts_once_and_off_the_loop(
     _write_npu_slot(slot_root)
     calls: list[bool] = []
 
-    def facts() -> tuple[bool, None]:
+    def facts(cfg: object) -> tuple[bool, None, str]:
         calls.append(True)
         # The cut-off check found nothing; stop the load right after the hold so
         # the test does not need an FLM runtime.
-        return True, None
+        return True, None, "/srv/flm"
 
     monkeypatch.setattr(manager_mod, "_flm_store_facts", facts)
     seen: dict[str, object] = {}
@@ -169,3 +169,62 @@ async def test_an_npu_slot_load_reads_the_flm_facts_once_and_off_the_loop(
     assert calls == [True]
     assert seen["writers"] == {"NPU slot load npu": 1}
     assert dict(model_store._STORE_WRITERS) == {}
+
+
+def _write_npu_slot_with_its_own_store(slot_root: Path, own: Path) -> None:
+    (slot_root / "npu.toml").write_text(
+        "\n".join(
+            [
+                'name = "npu"',
+                'type = "llm"',
+                'device = "npu"',
+                'provider = "flm"',
+                "port = 8090",
+                "[model]",
+                'default = "qwen3:0.6b"',
+                "[_paths]",
+                f'flm_models = "{own}"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+
+async def test_a_slot_whose_own_flm_store_is_elsewhere_is_not_refused(
+    slot_root: Path,
+    container_stub: FakeContainerProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The check reads the store the slot mounts: its own [_paths].flm_models first (#4174)."""
+    from hal0.config import paths as cfg_paths
+
+    monkeypatch.delenv("HAL0_FLM_MODELS_DIR", raising=False)
+    old_flm = tmp_path / "old" / "flm" / "models"
+    new_flm = tmp_path / "new" / "flm" / "models"
+    (new_flm / "qwen3-0.6b-npu").mkdir(parents=True)
+    (new_flm / "qwen3-0.6b-npu" / "model.q4nx").write_bytes(b"FLM")
+    toml = cfg_paths.hal0_toml()
+    toml.parent.mkdir(parents=True, exist_ok=True)
+    toml.write_text(f'[models]\nflm_store = "{old_flm}"\n', encoding="utf-8")
+    assert model_store.record_store_change(
+        {
+            "state": "failed",
+            "source": str(tmp_path / "old"),
+            "target": str(tmp_path / "new"),
+            "flm_store": {"state": "not_switched", "from": str(old_flm), "to": str(new_flm)},
+        }
+    )
+    own = tmp_path / "own-flm"
+    own.mkdir()
+    _write_npu_slot_with_its_own_store(slot_root, own)
+    sm = _manager()
+
+    async def stop_after_the_check(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(sm, "_resolve_model_info", stop_after_the_check)
+
+    with pytest.raises(RuntimeError, match="stop here"):
+        await asyncio.wait_for(sm.load("npu"), 5.0)

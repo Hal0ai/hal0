@@ -738,6 +738,18 @@ def ensure_host_flm_store_link() -> str:
         return _reconcile_flm_store_link()
 
 
+def slot_flm_store(slot_cfg: dict[str, Any]) -> str:
+    """The host FLM store a slot mounts: its own ``[_paths].flm_models``, else the shared one.
+
+    The shared one resolves ``HAL0_FLM_MODELS_DIR`` > ``[models].flm_store`` >
+    FLM's default HOME cache (:func:`_host_flm_models_dir`). One rule for the
+    mount (:meth:`FLMProvider.models_store`) and for an NPU slot's start check
+    after a store change (#4174).
+    """
+    paths = slot_cfg.get("_paths", {}) or {}
+    return str(paths.get("flm_models") or _host_flm_models_dir())
+
+
 def repoint_flm_link_after_store_move(old_store: str, new_store: str) -> dict[str, str]:
     """Point flm's host cache at the FLM store a model store change just moved (#4174).
 
@@ -1898,8 +1910,7 @@ class FLMProvider(Provider):
         (:func:`hal0.providers.flm_cli.resolve_target`) both mount this, so a
         pull lands where the slot reads.
         """
-        paths = slot_cfg.get("_paths", {}) or {}
-        return str(paths.get("flm_models") or _host_flm_models_dir())
+        return slot_flm_store(slot_cfg)
 
     def prepare_load(self, slot_cfg: dict[str, Any]) -> None:
         """What only a load does: drop the cached FLM catalog (#3442).

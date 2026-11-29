@@ -74,6 +74,7 @@ from hal0.config.loader import hal0_config_txn, load_hal0_config
 from hal0.config.schema import Hal0Config, normalise_origin
 from hal0.registry import tombstones
 from hal0.registry.model_store import (
+    NOT_FINISHED,
     FlmStorePlan,
     MigrationPlan,
     begin_store_change,
@@ -1070,6 +1071,17 @@ async def migrate_model_store(request: Request) -> dict[str, Any]:
 _STORE_CHANGES: set[asyncio.Task[dict[str, Any]]] = set()
 
 
+def _switched_now(target: str, flm_moving: dict[str, str] | None) -> tuple[bool, bool]:
+    """``(store, flm_store)``: whether hal0.toml names a change's targets now (#4174)."""
+    try:
+        models = load_hal0_config().models
+    except Exception:
+        return False, False
+    store = _same_place(models.effective_store() or "", target)
+    flm = bool(flm_moving) and _same_place((models.flm_store or "").strip(), flm_moving["to"])
+    return store, flm
+
+
 def _store_change_done(
     task: asyncio.Task[dict[str, Any]],
     *,
@@ -1088,11 +1100,23 @@ def _store_change_done(
     _STORE_CHANGES.discard(task)
     end_store_change()
     outcome: dict[str, Any] = {"source": source, "target": target, "finished_at": time.time()}
-    not_switched = {"flm_store": {"state": "not_switched", **flm_moving}} if flm_moving else {}
+    unfinished: dict[str, Any] = {}
+    stopped = "the change was stopped before it finished"
+    if task.cancelled() or task.exception() is not None:
+        # Whether the switch happened is read from the setting now, not from
+        # where the task stopped: a stop past the config write (during the
+        # link step, the re-point or the rescan) leaves it switched.
+        switched, flm_switched = _switched_now(target, flm_moving)
+        if switched:
+            stopped = (
+                "the change was stopped after it switched the store, before it finished; "
+                "run the same move again to finish it"
+            )
+        if flm_moving:
+            state = "moved" if flm_switched else "not_switched"
+            unfinished = {"flm_store": {"state": state, **flm_moving}}
     if task.cancelled():
-        outcome.update(
-            state="failed", error="the change was stopped before it finished", **not_switched
-        )
+        outcome.update(state="failed", error=stopped, **unfinished)
     elif (exc := task.exception()) is not None:
         # Also seen by the request when it is still waiting; logged here for
         # the case where nobody is.
@@ -1101,7 +1125,7 @@ def _store_change_done(
             state="failed",
             error=getattr(exc, "message", None) or str(exc),
             code=getattr(exc, "code", None),
-            **not_switched,
+            **unfinished,
         )
     else:
         result = task.result()
@@ -1266,7 +1290,9 @@ def _flm_store_moved_from(current: str, record: dict[str, Any] | None) -> str | 
     again finds the FLM store already where it belongs, and the link step
     needs the old place, which only the record still names.
     """
-    flm = (record or {}).get("flm_store")
+    if not record or record.get("state") not in NOT_FINISHED:
+        return None  # a finished change ran its own link step
+    flm = record.get("flm_store")
     if not isinstance(flm, dict):
         return None
     old, new = flm.get("from"), flm.get("to")
@@ -1298,9 +1324,12 @@ def _flm_store_moved(
     if flm.state != "moves" or not flm.target:
         return None, reply
     if _same_place(flm.current, flm.target):
+        if not moved_from:
+            # The same store saved again with nothing to finish: nothing moved now.
+            reply.update(state="unchanged")
+            return None, reply
         reply.update(state="moved", to=flm.target)
-        if moved_from:
-            reply["from"] = moved_from
+        reply["from"] = moved_from
         return flm.target, reply
     moved = set((migration or {}).get("moved") or [])
     if flm.entry == "":

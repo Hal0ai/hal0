@@ -201,3 +201,32 @@ def test_the_claim_names_the_flm_store_it_moves() -> None:
     finally:
         model_store.end_store_change()
     assert model_store.flm_store_moving() is None
+
+
+def test_a_setting_rewritten_to_the_same_place_through_a_link_still_counts(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """Written another way, the same place must not read as "changed" and let a start re-create it."""
+    real = tmp_path / "real"
+    real.mkdir()
+    via = tmp_path / "via"
+    via.symlink_to(real)
+    moving = via / "flm" / "models"  # the setting as the change read it, through the link
+    new_flm = tmp_path / "new" / "flm" / "models"
+    _model_folder(new_flm)
+    assert model_store.record_store_change(
+        {
+            "state": "failed",
+            "source": str(via),
+            "target": str(tmp_path / "new"),
+            "flm_store": {"state": "not_switched", "from": str(moving), "to": str(new_flm)},
+        }
+    )
+    toml = cfg_paths.hal0_toml()
+    toml.parent.mkdir(parents=True, exist_ok=True)
+    toml.write_text(f'[models]\nflm_store = "{real / "flm" / "models"}"\n', encoding="utf-8")
+
+    found = model_store.flm_store_moved_away()
+
+    assert found is not None
+    assert found["to"] == str(new_flm)

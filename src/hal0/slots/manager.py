@@ -49,6 +49,7 @@ from hal0.registry.model_store import (
     flm_store_moved_away,
     flm_store_moving,
     refuse_during_store_change,
+    same_flm_store,
 )
 from hal0.slot_config import (
     reject_identity_change,
@@ -219,19 +220,24 @@ class _StoreUse:
 
     ``kind`` is ``"editor"`` (the image editor), ``"flm"`` (an NPU slot over
     the FLM store) or ``None``. For an NPU slot, ``in_store`` says whether its
-    FLM store lies below the model store, so that a move would carry it, and
-    ``moved_away`` holds the facts when a change that never switched the
-    setting moved the FLM store it names (:func:`flm_store_moved_away`).
+    FLM store lies below the model store, so that a move would carry it,
+    ``mounted`` is the FLM store it mounts (its own ``[_paths].flm_models``
+    first), and ``moved_away`` holds the facts when a change that never
+    switched the setting moved that store (:func:`flm_store_moved_away`).
     """
 
     kind: str | None
     in_store: bool = False
     moved_away: dict[str, str] | None = None
+    mounted: str | None = None
 
 
-def _flm_store_facts() -> tuple[bool, dict[str, str] | None]:
-    """``(in_store, moved_away)`` for :class:`_StoreUse`; reads files, so off the loop."""
-    return flm_store_inside_model_store(), flm_store_moved_away()
+def _flm_store_facts(cfg: Any) -> tuple[bool, dict[str, str] | None, str]:
+    """``(in_store, moved_away, mounted)`` for :class:`_StoreUse`; reads files, so off the loop."""
+    from hal0.providers.flm import slot_flm_store
+
+    mounted = slot_flm_store(_cfg_to_dict(cfg))
+    return flm_store_inside_model_store(), flm_store_moved_away(mounted), mounted
 
 
 class RegistryUnavailableError(Hal0Error):
@@ -2281,7 +2287,7 @@ class SlotManager:
         if use.kind != "flm":
             return
         moving = flm_store_moving()
-        if moving:
+        if moving and (use.mounted is None or same_flm_store(moving, use.mounted)):
             raise Conflict(
                 f"the NPU slot {slot_name!r} cannot start while the model store change "
                 f"moves its FLM store {moving}; retry once the change has finished",
@@ -2371,8 +2377,12 @@ class SlotManager:
                     ):
                         use_known = _StoreUse("editor")
                     elif flm_slot_by_config(cfg) or await asyncio.to_thread(is_flm_slot_cfg, cfg):
-                        in_store, moved_away = await asyncio.to_thread(_flm_store_facts)
-                        use_known = _StoreUse("flm", in_store=in_store, moved_away=moved_away)
+                        in_store, moved_away, mounted = await asyncio.to_thread(
+                            _flm_store_facts, cfg
+                        )
+                        use_known = _StoreUse(
+                            "flm", in_store=in_store, moved_away=moved_away, mounted=mounted
+                        )
                     else:
                         use_known = _StoreUse(None)
                 return use_known

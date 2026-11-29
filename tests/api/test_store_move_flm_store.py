@@ -465,6 +465,84 @@ async def test_a_kill_after_the_config_write_does_not_lock_the_npu_slot(
 
 
 @pytest.mark.asyncio
+async def test_a_stop_after_the_config_write_is_recorded_as_switched(
+    tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stopped during the link step: the record says what the setting says, not "not switched"."""
+    import threading
+
+    from hal0.api.routes import settings
+    from hal0.providers import flm as flm_mod
+    from hal0.registry import model_store
+
+    _old, flm, _folder, link = _co_located(tmp_path)
+    target = tmp_path / "new-store"
+    new_flm = target / "flm" / "models"
+    real_repoint = flm_mod.repoint_flm_link_after_store_move
+    entered, release = threading.Event(), threading.Event()
+
+    def hang(old: str, new: str) -> dict[str, str]:
+        entered.set()
+        release.wait(5.0)
+        return {"link": "stopped"}
+
+    monkeypatch.setattr(flm_mod, "repoint_flm_link_after_store_move", hang)
+    target.mkdir()
+    async with _asgi_client(_app()) as client:
+        request = asyncio.create_task(
+            client.post(_STORE, json={"path": str(target), "migrate": True})
+        )
+        assert await asyncio.wait_for(asyncio.to_thread(entered.wait, 5.0), _BOUND_S)
+        for task in list(settings._STORE_CHANGES):
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, _BOUND_S)
+    release.set()
+
+    record = model_store.recorded_store_change()
+    assert record["state"] == "failed"
+    assert "after it switched the store" in record["error"]
+    assert record["flm_store"] == {"state": "moved", "from": str(flm), "to": str(new_flm)}
+    assert _models()["flm_store"] == str(new_flm)
+    assert model_store.flm_store_moved_away() is None
+
+    monkeypatch.setattr(flm_mod, "repoint_flm_link_after_store_move", real_repoint)
+    again = await _move(_app(), target)
+
+    assert again.status_code == 200, again.text
+    assert again.json()["flm_store"]["state"] == "moved"
+    assert again.json()["flm_store"]["from"] == str(flm)
+    assert os.readlink(link) == str(new_flm)
+
+
+@pytest.mark.asyncio
+async def test_saving_the_same_store_again_reports_nothing_moved_and_walks_nothing(
+    tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.providers import flm as flm_mod
+
+    _co_located(tmp_path)
+    target = tmp_path / "new-store"
+    new_flm = target / "flm" / "models"
+    first = await _move(_app(), target)
+    assert first.json()["flm_store"]["state"] == "moved"
+    walked: list[str] = []
+    real_walk = flm_mod._folders_the_container_cannot_write
+
+    def counting_walk(store: str) -> tuple[int, int]:
+        walked.append(store)
+        return real_walk(store)
+
+    monkeypatch.setattr(flm_mod, "_folders_the_container_cannot_write", counting_walk)
+
+    again = await _move(_app(), target)
+
+    assert again.status_code == 200, again.text
+    assert again.json()["flm_store"] == {"state": "unchanged", "from": str(new_flm)}
+    assert walked == []
+
+
+@pytest.mark.asyncio
 async def test_an_operators_hand_repair_unlocks_the_npu_slot(
     tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
