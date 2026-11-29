@@ -672,7 +672,9 @@ start=$(date +%s%N)
 #   - a headless `hal0 update --rollback` proceeds WITHOUT confirmation
 #     (update_commands.py::update — no TTY means no prompt) and would
 #     genuinely revert the install tree this gate is exercising;
-#   - `--channel nightly` PERSISTS a channel change on the box;
+#   - `--channel nightly` without `--check` PERSISTS a channel change on the
+#     box and goes on to update (`--channel X --check` is a preview that
+#     saves nothing since #3970; `hal0 update channel set X` only switches);
 #   - the old HAL0_UPDATE_MANIFEST_URL "safety net" never existed in the
 #     product (the updater reads HAL0_RELEASES_URL, and the check runs in
 #     the daemon via GET /api/updates/check, so a CLI-side env var never

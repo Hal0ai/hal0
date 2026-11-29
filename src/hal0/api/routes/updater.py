@@ -681,8 +681,14 @@ async def update_state(request: Request) -> dict[str, Any]:
 
 
 @router.get("/check")
-async def check_updates(request: Request) -> dict[str, Any]:
+async def check_updates(request: Request, channel: str | None = None) -> dict[str, Any]:
     """Fetch the release manifest and compare against the running version.
+
+    ``?channel=<name>`` previews another channel: its manifest is read and
+    compared, and nothing is saved (#3970). ``channel`` in the answer is the
+    channel that was read, ``configured_channel`` the one the box follows, and
+    ``preview`` says whether they differ. An unknown name is a 400
+    ``channel.unknown``, as on ``PUT /api/updates/channel``.
 
     Response shape::
 
@@ -704,7 +710,15 @@ async def check_updates(request: Request) -> dict[str, Any]:
     (system.update_error) — the dashboard renders these as "couldn't
     check for updates" without crashing.
     """
-    channel = _current_channel(request)
+    configured = _current_channel(request)
+    if channel is not None and channel not in _VALID_CHANNELS:
+        raise BadRequest(
+            f"channel must be one of {sorted(_VALID_CHANNELS)}",
+            details={"got": channel, "allowed": sorted(_VALID_CHANNELS)},
+            code="channel.unknown",
+        )
+    preview = channel is not None and channel != configured
+    channel = channel or configured
     # #2629: current/VERSION, not the wheel base version (no nightly stamp).
     installed = installed_version()
     url = releases_url(channel)
@@ -746,6 +760,9 @@ async def check_updates(request: Request) -> dict[str, Any]:
         "current": installed,
         "latest": latest or None,
         "channel": channel,
+        # #3970: a ?channel= preview reads another channel and saves nothing.
+        "configured_channel": configured,
+        "preview": preview,
         "update_available": update_available,
         # #3917: additive — true when the offer is a nightly <-> stable move at
         # one base version, which may be older code than what is installed.

@@ -71,22 +71,27 @@ hal0 update --target v1.0.0
 ## Channels
 
 Three release channels are available: **`stable`**, **`preview`**, and
-**`nightly`**. Set your channel (it persists in `hal0.toml`), which also
-runs a check:
+**`nightly`**. The channel persists in `hal0.toml`. To change it without
+updating:
+
+```sh
+hal0 update channel set preview
+```
+
+The output says which channel the box was on and which it follows now. To
+change channel and update in one step:
 
 ```sh
 hal0 update --channel preview
 ```
 
-To change channel without updating, add `--check`:
+To see what another channel would offer without switching to it, add
+`--check`. That is a preview: nothing is saved, and the box keeps following
+its channel.
 
 ```sh
-hal0 update --channel preview --check
+hal0 update --channel nightly --check
 ```
-
-The channel is saved in both forms, and the output says which channel the box
-was on and which it follows now. `--check` only stops the update from being
-applied; it is not a preview of another channel.
 
 ![The Settings → Updates panel showing current version, available update, and channel selector](/screenshots/settings-page.png)
 *Settings → Updates: current version, available release, and channel selector.*
