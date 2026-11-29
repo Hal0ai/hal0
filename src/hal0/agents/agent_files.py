@@ -448,19 +448,29 @@ class _CappedStream:
 
 
 def dump_yaml(data: Any, *, cap: int = CONFIG_CAP, path: Path | str | None = None) -> str:
-    """``data`` as block YAML in key order, with no anchors or aliases and
-    non-ASCII text written as is (not escaped), so :func:`load_yaml` reads back
-    what hal0 writes. Text that is not valid (a lone surrogate) raises
+    """``data`` as block YAML in key order, with no anchors or aliases, that
+    :func:`load_yaml` reads back as ``data`` exactly.
+
+    Non-ASCII text is written as is (not escaped); when that form does not read
+    back the same (U+0085, for one), the escaped form is used, and when neither
+    does, or ``data`` holds text that is not valid (a lone surrogate), it raises
     :class:`UntrustedYAMLError`. It raises :class:`OversizedYAMLError` (an
     :class:`UntrustedYAMLError`) as soon as the output passes ``cap`` bytes,
     :data:`CONFIG_CAP` by default. Nothing is returned on a refusal, so the
     caller writes nothing. ``path`` names the file in the log line."""
     try:
-        return _dump_capped(data, cap, allow_unicode=True)
+        out = _dump_capped(data, cap, allow_unicode=True)
+        if not _reads_back(out, data):
+            # A character PyYAML writes raw but reads back as something else
+            # (U+0085 inside a quoted scalar folds to a space): the escaped form.
+            out = _dump_capped(data, cap, allow_unicode=False)
+            if not _reads_back(out, data):
+                raise UntrustedYAMLError("hal0 cannot write this data so it reads back the same")
     except UntrustedYAMLError as exc:
         if path is not None:
             _log_once(Path(path), str(exc))
         raise
+    return out
 
 
 def _require_valid_text(data: Any) -> None:
@@ -499,6 +509,14 @@ def _dump_capped(data: Any, cap: int, *, allow_unicode: bool) -> str:
     except UnicodeError:
         raise UntrustedYAMLError("not valid text") from None
     return "".join(sink.parts)
+
+
+def _reads_back(out: str, data: Any) -> bool:
+    """Whether :func:`load_yaml` reads ``out`` back as ``data`` exactly."""
+    try:
+        return bool(load_yaml(out) == data)
+    except yaml.YAMLError:
+        return False
 
 
 # ── .env ────────────────────────────────────────────────────────────────────

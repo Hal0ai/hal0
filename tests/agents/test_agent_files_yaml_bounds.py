@@ -281,3 +281,14 @@ def test_a_lone_surrogate_in_hal0_built_data_is_refused_at_dump() -> None:
         af.dump_yaml({"k": "\ud800"})
     with pytest.raises(af.UntrustedYAMLError, match="not valid text"):
         af.dump_yaml({"\udfff": 1})
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{"k": "a\x85b"}, {"k": "a\x85  b"}, {"a\x85b": 1}, {"nested": {"x\x85": ["y\x85z"]}}],
+    ids=["value", "value with spaces", "key", "nested"],
+)
+def test_u0085_round_trips_exactly(data: dict) -> None:
+    out = af.dump_yaml(data)
+    assert af.load_yaml(out) == data
+    assert "\x85" not in out  # written escaped, since raw it reads back folded
