@@ -495,6 +495,17 @@ def _isolate_privileged_host_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
         "hal0.updater.updater.GPU_PERMS_UNIT_DST",
         tmp_path / "etc-systemd-system" / "hal0-gpu-perms.service",
     )
+    # #4003: the memory engine's offline-gate drop-in and the gate's runtime
+    # file, read by the offline-start report (the gate itself is found under
+    # SEAM_BIN_DIR above).
+    monkeypatch.setattr(
+        "hal0.memory.offline_start.GATE_DROPIN_PATH",
+        tmp_path / "etc-systemd-system" / "hindsight-api.service.d" / "zzzz-hal0-offline-gate.conf",
+    )
+    monkeypatch.setattr(
+        "hal0.memory.offline_start.RUNTIME_ENV_FILE",
+        tmp_path / "run-hal0-hindsight" / "offline.env",
+    )
 
 
 @contextlib.contextmanager

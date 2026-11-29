@@ -12,6 +12,7 @@ hal0 API. The ``graph`` sub-sub-app maps 1:1 to the routes in
     hal0 memory graph disable                           → PUT  /api/memory/graph (enabled=false)
     hal0 memory graph check                             → POST /api/memory/graph/throughput
     hal0 memory decision install|status|enable|disable|remove   (memory_decision_commands)
+    hal0 memory offline-check                           → on the box (#4003), reports only
 
 ``hal0 memory enable``/``disable`` replace the old ``HAL0_MEMORY_ENABLED``
 env var (removed) — the whole subsystem (Hindsight engine, /mcp/memory,
@@ -132,6 +133,7 @@ def status_cmd(
         die(f"unexpected status payload: {s!r}")
         return
     throughput = _cached_throughput() if s.get("memory_enabled") else None
+    offline = _offline_start(url) if s.get("memory_enabled") else None
     if json_out:
         typer.echo(
             jsonlib.dumps(
@@ -141,6 +143,7 @@ def status_cmd(
                     "memory_write_degraded": s.get("memory_write_degraded"),
                     "memory_write_health": s.get("memory_write_health"),
                     "extraction_throughput": throughput,
+                    "offline_start": offline,
                 },
                 indent=2,
                 sort_keys=True,
@@ -167,6 +170,13 @@ def status_cmd(
         )
     elif enabled:
         t.add_row("Provider", "[green]durable[/green]")
+    if offline:
+        # #4003 (ADR-0067): what the engine's next start does, by the start
+        # gate's own rules. Reports only.
+        color = {"refuse": "yellow", "error": "yellow"}.get(str(offline.get("state")), "dim")
+        t.add_row("Offline start", f"[{color}]{escape(str(offline.get('line') or ''))}[/{color}]")
+        if offline.get("loud"):
+            t.add_row("", f"[bold red]{escape(str(offline['loud']))}[/bold red]")
     if enabled:
         # #1420: the two rows above cannot distinguish a box where every retain
         # is being accepted and then dying in extraction from a healthy one —
@@ -178,6 +188,51 @@ def status_cmd(
         if row:
             t.add_row("Extraction speed", row)
     console.print(Panel(t, title="memory · status", border_style="dim"))
+
+
+def _offline_start(url: str) -> dict[str, Any] | None:
+    """The offline-start report (#4003), for an API on this machine only; ``None`` else.
+
+    The answer comes from this box's start gate and model cache, so a status
+    of a remote API gets no row. Never raises.
+    """
+    from urllib.parse import urlparse
+
+    if (urlparse(url).hostname or "") not in {"127.0.0.1", "localhost", "::1"}:
+        return None
+    try:
+        from hal0.memory import offline_start
+
+        return offline_start.report()
+    except Exception:
+        return None
+
+
+# ── ``hal0 memory offline-check`` (#4003) ──────────────────────────────────
+
+
+@app.command("offline-check")
+def offline_check_cmd(
+    json_out: bool = typer.Option(False, "--json", help="Emit the report as JSON."),
+) -> None:
+    """Say what the memory engine's next start would do: offline, online, or refused.
+
+    Works on this box, not through hal0-api, and only reports: it runs the
+    start gate in report mode with the engine's environment and changes
+    nothing. Run it as root (`sudo hal0 memory offline-check`) so the
+    engine's environment file can be read too.
+    """
+    from hal0.memory import offline_start
+
+    result = offline_start.report()
+    if json_out:
+        typer.echo(jsonlib.dumps(result, indent=2, sort_keys=True, default=str))
+    else:
+        typer.echo(str(result.get("line") or ""))
+        if result.get("loud"):
+            typer.echo(f"WARNING: {result['loud']}")
+    if result.get("state") == "error":
+        raise typer.Exit(1)
 
 
 def _cached_throughput() -> dict[str, Any] | None:
