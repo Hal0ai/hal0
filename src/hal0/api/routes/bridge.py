@@ -8,6 +8,7 @@ client asks who it is::
     GET    /api/bridge/clients                 — every client, revoked ones flagged
     PATCH  /api/bridge/clients/{name}          — replace the client's scopes
     POST   /api/bridge/clients/{name}/rotate   — replace the key; the old one dies at once
+    POST   /api/bridge/clients/{name}/revive   — lift a hal0-managed client's revocation (no key)
     DELETE /api/bridge/clients/{name}          — revoke the key (the name stays taken)
     GET    /api/bridge/me                      — the caller's own record
 
@@ -69,6 +70,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
 from hal0.api import live_sockets
+from hal0.api._audit import actor_of, record_action
 from hal0.api.auth import bridge_enabled, judged_principal
 from hal0.api.routes.config import api_base_url
 from hal0.bridge.caller import Caller
@@ -122,6 +124,13 @@ class BridgeStoreUnavailable(Hal0Error):
     """``bridge.db`` could not be opened at boot, so no client can be read or written."""
 
     code = "bridge.store_unavailable"
+    status = 503
+
+
+class BridgeReviveUnrecorded(Hal0Error):
+    """A revival the activity log could not record was undone (#3622)."""
+
+    code = "bridge.revive_unrecorded"
     status = 503
 
 
@@ -216,6 +225,8 @@ def _raise_for(exc: BridgeStoreError | BridgeError) -> NoReturn:
         "bridge.client_exists": Conflict,
         "bridge.client_not_found": NotFound,
         "bridge.client_revoked": Conflict,
+        "bridge.client_not_revoked": Conflict,
+        "bridge.client_not_managed": Conflict,
         "bridge.invalid_name": UnprocessableEntity,
         "bridge.invalid_scope": UnprocessableEntity,
     }
@@ -388,6 +399,87 @@ async def rotate_client(
     live_sockets.revalidate()
     _repoint_openwebui(background_tasks, name, key)
     return await _minted(request, row, key)
+
+
+@_gated.post("/clients/{name}/revive")
+async def revive_client(name: str, request: Request) -> dict[str, Any]:
+    """Lift the revocation of a revoked client hal0 manages (``pi-coder``), #3622.
+
+    The same row comes back with a key nobody holds: the revoked key stays
+    dead, and this response carries no key. The owner's next step issues one
+    (``next`` names it): ``sudo hal0 agent install pi`` for Pi, ``hal0 bridge
+    rotate <name>`` otherwise. A client hal0 does not manage, or one that is
+    not revoked, is refused with 409.
+
+    Every revival is written to the journal (``bridge.client_revived``) and to
+    the activity log. The two cannot share a transaction (the activity log is
+    another database file), so when the activity record cannot be written the
+    revival is undone (the client is revoked again; no key verified in
+    between) and the request fails with 503 ``bridge.revive_unrecorded``.
+    With the activity log off, the journal line is the record and
+    ``recorded`` says so.
+    """
+    store = _store(request)
+    before = await _run(store.get_client, name)
+    activity_on = getattr(request.app.state, "audit", None) is not None
+    revived: ClientRow | None = None
+    try:
+        async with record_action(
+            request,
+            category="bridge",
+            action="bridge.client.revive",
+            target=name,
+            before={"revoked_at": before.revoked_at} if before is not None else None,
+        ) as rec:
+            revived = await _run(store.revive_client, name)
+            log.info(
+                "bridge.client_revived",
+                name=revived.name,
+                created_by=revived.created_by,
+                revoked_at_before=before.revoked_at if before is not None else None,
+                actor=actor_of(request),
+            )
+            rec.after = {"revoked_at": revived.revoked_at, "created_by": revived.created_by}
+    except Exception as exc:
+        if revived is None:  # refused, or failed before the store changed anything
+            raise
+        # The store change committed, the activity record did not: undo it.
+        await _run(store.revoke_client, name)
+        log.error(
+            "bridge.client_revive_undone",
+            name=name,
+            actor=actor_of(request),
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        raise BridgeReviveUnrecorded(
+            f"the revival of bridge client {name!r} was undone: the activity log could not "
+            "record it; the client is revoked again"
+        ) from exc
+    return {
+        "client": revived.as_dict(),
+        "next": _revive_next_step(revived.name),
+        "note": _revive_note(revived.name),
+        "recorded": "activity log and journal"
+        if activity_on
+        else "journal only (the activity log is off)",
+    }
+
+
+def _revive_next_step(name: str) -> str:
+    """The command that gives a revived client a key its owner holds."""
+    if name == "pi-coder":
+        return "sudo hal0 agent install pi"
+    return f"hal0 bridge rotate {name}"
+
+
+def _revive_note(name: str) -> str | None:
+    """What still holds the revoked key after the revival, if anything does."""
+    if name == "openwebui":
+        return (
+            "Open WebUI keeps its revoked key until `hal0 bridge rotate openwebui`, which "
+            "writes the new key into Open WebUI's environment."
+        )
+    return None
 
 
 @router.delete("/clients/{name}")

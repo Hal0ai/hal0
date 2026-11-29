@@ -2,7 +2,8 @@
 
 The agent bridge lets a remote coding agent (Claude Code, Codex, ...) reach
 hal0's MCP servers with a per-client key instead of the box admin key. These
-verbs mint, list, revoke, rotate and re-scope those clients, and list the runs
+verbs mint, list, revoke, rotate and re-scope those clients, revive a revoked
+client hal0 manages itself (such as ``pi-coder``), and list the runs
 they have delegated to Hermes; hal0-api owns the store, so the CLI never opens
 ``bridge.db`` itself.
 
@@ -13,6 +14,7 @@ Endpoints hit
     hal0 bridge list                    → GET    /api/bridge/clients
     hal0 bridge revoke <name>           → DELETE /api/bridge/clients/{name}
     hal0 bridge rotate <name>           → POST   /api/bridge/clients/{name}/rotate
+    hal0 bridge revive <name>           → POST   /api/bridge/clients/{name}/revive
     hal0 bridge scopes <name> <scope>…  → PATCH  /api/bridge/clients/{name}
     hal0 bridge runs                    → GET    /api/bridge/runs
 
@@ -210,6 +212,26 @@ def rotate_cmd(name: str = typer.Argument(..., help="Client whose key to replace
     _print_minted(result)
     console.print()
     console.print("The previous key no longer works.")
+
+
+@app.command("revive")
+def revive_cmd(
+    name: str = typer.Argument(..., help="Revoked client hal0 manages, such as pi-coder."),
+) -> None:
+    """Bring back a revoked client that hal0 manages itself, under the same name.
+
+    The revoked key stays dead and no key is printed: the command shown after
+    it (``sudo hal0 agent install pi`` for Pi) issues the new one. A client you
+    added yourself is not revived; add a new one instead.
+    """
+    result = _call(lambda: api_post(f"{_CLIENTS}/{name}/revive"))
+    next_step = str(result.get("next") or f"hal0 bridge rotate {name}")
+    console.print(Text(f"Revived bridge client {name}; its revoked key still does not work."))
+    console.print(Text(f"Give it a new key with: {next_step}"))
+    if result.get("note"):
+        console.print(Text(str(result["note"])))
+    if result.get("recorded"):
+        console.print(Text(f"Recorded in: {result['recorded']}"))
 
 
 @app.command("scopes")

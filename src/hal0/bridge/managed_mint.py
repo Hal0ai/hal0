@@ -112,7 +112,10 @@ def mint(
             return {
                 "status": "revoked",
                 "key": None,
-                "detail": f"bridge client {name!r} is revoked",
+                "detail": (
+                    f"bridge client {name!r} is revoked; an admin revives it with "
+                    f"`hal0 bridge revive {name}`"
+                ),
             }
         if row is not None:
             for index, candidate in enumerate(candidates):

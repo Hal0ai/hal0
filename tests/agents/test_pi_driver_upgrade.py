@@ -599,6 +599,26 @@ def test_the_hal0_user_does_not_rotate_an_active_client(
     assert "sudo hal0 agent install pi" in capsys.readouterr().err
 
 
+def test_a_revoked_client_names_the_revive_verb_and_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_runner: _FakeRunner, capsys
+) -> None:
+    """#3622: a revoked pi-coder is never revived by the install; the note names
+    the explicit admin verb and the install run that then issues the key."""
+    d = _driver_with_marker(tmp_path, monkeypatch, fake_runner)
+    text = json.dumps({"harnesses": {"pi": {"autoUpdate": False}}})
+    cfg = d._hindsight_client_config()
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(text)
+    _key(monkeypatch, status="revoked", key=None)
+
+    assert d._wire_memory_compat() == driver_mod.COMPAT_SKIPPED
+
+    assert cfg.read_text() == text
+    err = " ".join(capsys.readouterr().err.split())
+    assert "hal0 bridge revive pi-coder" in err
+    assert "sudo hal0 agent install pi" in err
+
+
 @pytest.mark.parametrize(
     "section",
     [

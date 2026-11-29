@@ -106,6 +106,7 @@ def test_a_revoked_managed_client_is_not_revived(store: BridgeStore) -> None:
     store.revoke_client("pi-coder")
     answer = managed_mint.mint("pi-coder", "system:pi-coder", rotate=True, store=store)
     assert answer["status"] == "revoked" and answer["key"] is None
+    assert "hal0 bridge revive pi-coder" in answer["detail"]
 
 
 def test_the_bridge_switched_off_mints_nothing(store: BridgeStore, monkeypatch) -> None:

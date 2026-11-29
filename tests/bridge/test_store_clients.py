@@ -245,3 +245,104 @@ def test_verify_restamps_after_a_clock_step_backwards(
     clock.now -= 3600
     again = store.verify_key(key)
     assert again is not None and again.last_seen_at == clock.now
+
+
+# ── reviving a revoked hal0-managed client (#3622) ─────────────────────────
+
+
+def test_revive_lifts_the_revocation_of_a_managed_client_on_the_same_row(
+    store: BridgeStore,
+) -> None:
+    row, old = store.add_client("pi-coder", created_by="system:pi-coder", scopes=["memory"])
+    store.revoke_client("pi-coder")
+    assert store.verify_key(old) is None
+
+    revived = store.revive_client("pi-coder")
+
+    assert revived.revoked_at is None
+    # Same row: name, owner, scopes, note and creation time are kept.
+    assert revived.created_by == row.created_by
+    assert revived.scopes == row.scopes
+    assert revived.note == row.note
+    assert revived.created_at == row.created_at
+    # No key verifies until the owner's next step issues one: a rotate works now.
+    assert store.verify_key(old) is None
+    _rotated, new = store.rotate_client("pi-coder")
+    assert new != old
+    assert store.verify_key(new) is not None
+
+
+def test_the_old_key_never_verifies_after_a_revive(store: BridgeStore, tmp_path: Path) -> None:
+    from hal0.bridge import keys
+
+    _row, old = store.add_client("pi-coder", created_by="system:pi-coder")
+    store.revoke_client("pi-coder")
+    store.revive_client("pi-coder")
+    assert store.verify_key(old) is None
+    # The old hash is gone from the file: no row of any name holds it.
+    with contextlib.closing(sqlite3.connect(tmp_path / "bridge.db")) as conn:
+        hashes = [r[0] for r in conn.execute("SELECT key_hash FROM clients")]
+    assert keys.hash_key(old) not in hashes
+    assert len(hashes) == 1
+    # A key issued after the revive dies on the next revoke, and stays dead
+    # across a second revive.
+    _rotated, new = store.rotate_client("pi-coder")
+    store.revoke_client("pi-coder")
+    store.revive_client("pi-coder")
+    assert store.verify_key(new) is None
+    assert store.verify_key(old) is None
+
+
+def test_revive_refuses_a_live_client(store: BridgeStore) -> None:
+    _row, key = store.add_client("pi-coder", created_by="system:pi-coder")
+    with pytest.raises(BridgeStoreError) as exc:
+        store.revive_client("pi-coder")
+    assert exc.value.code == "bridge.client_not_revoked"
+    assert store.verify_key(key) is not None  # nothing changed: not a second way to rotate
+
+
+def test_revive_refuses_a_client_an_operator_made(store: BridgeStore) -> None:
+    store.add_client("claude-code", created_by="api:admin")
+    store.revoke_client("claude-code")
+    with pytest.raises(BridgeStoreError) as exc:
+        store.revive_client("claude-code")
+    assert exc.value.code == "bridge.client_not_managed"
+    assert "add a new client" in exc.value.message
+    assert store.get_client("claude-code").revoked_at is not None  # type: ignore[union-attr]
+
+
+def test_revive_refuses_an_unknown_name(store: BridgeStore) -> None:
+    with pytest.raises(BridgeStoreError) as exc:
+        store.revive_client("nobody")
+    assert exc.value.code == "bridge.client_not_found"
+
+
+def test_revive_refuses_a_system_owner_hal0_does_not_list(store: BridgeStore) -> None:
+    """Any process of the service account can mint a ``system:`` owner through
+    the mint helper; only hal0's own (name, owner) pairs are revived."""
+    for name, owner in (("evil", "system:anything"), ("evil2", "system:pi-coder")):
+        store.add_client(name, created_by=owner)
+        store.revoke_client(name)
+        with pytest.raises(BridgeStoreError) as exc:
+            store.revive_client(name)
+        assert exc.value.code == "bridge.client_not_managed"
+        assert store.get_client(name).revoked_at is not None  # type: ignore[union-attr]
+
+
+def test_every_system_owner_in_the_source_is_a_listed_managed_client() -> None:
+    """A new hal0-managed client must be added to MANAGED_CLIENTS, or revive
+    refuses it; a listed one must still exist in the source."""
+    import re
+
+    from hal0.bridge.store import MANAGED_CLIENTS
+
+    src = Path(__file__).resolve().parents[2] / "src" / "hal0"
+    owners: set[str] = set()
+    for path in src.rglob("*.py"):
+        if path.name == "store.py" and path.parent.name == "bridge":
+            continue
+        owners.update(re.findall(r'"(system:[a-z0-9_-]+)"', path.read_text(encoding="utf-8")))
+    listed = {owner for _name, owner in MANAGED_CLIENTS}
+    assert owners == listed, f"system: owners in src {sorted(owners)} != listed {sorted(listed)}"
+    for name, owner in MANAGED_CLIENTS:
+        assert owner == f"system:{name}"
