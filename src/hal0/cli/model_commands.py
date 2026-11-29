@@ -974,7 +974,7 @@ def model_run(
             timeout=load_budget,
         )
     except CliApiError as exc:
-        die(f"{exc}\nCheck compatibility with: hal0 slot show {target}")
+        die(f"{exc}\nCheck compatibility with: hal0 slot show {target}", multiline=True)
         return
 
     # 4. Poll until ready (or failed/timeout) — on the deadline opened above,

@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import pwd
+import re
 from pathlib import Path
 
 import pytest
@@ -120,11 +121,27 @@ def test_settings_writers_ignore_a_planted_temp_link(home, outside):
     assert json.loads((agent / "settings.json").read_text())["packages"] == []
 
 
-def test_a_link_at_mcp_json_is_replaced_not_written_through(home, outside):
+def test_a_link_at_mcp_json_leading_out_is_neither_written_through_nor_replaced(home, outside):
+    """#4292: a link leading out of the home cannot be read, so it is not
+    taken for an absent file and replaced; the install stops and names it."""
     agent = _agent_dir(home)
     (agent / "mcp.json").symlink_to(outside / "sentinel")
-    PiDriver(runner=_FakeRunner())._write_mcp_config(bearer_token="tok")
+    with pytest.raises(owner_fs.UnsafePath, match=re.escape("mcp.json")):
+        PiDriver(runner=_FakeRunner())._write_mcp_config(bearer_token="tok")
+    assert (agent / "mcp.json").is_symlink()
     assert _intact(outside)
+
+
+def test_a_link_at_mcp_json_inside_the_home_is_replaced_not_written_through(home):
+    """A write still replaces a link at the last component (read through it
+    first), so the target in the dotfiles checkout is not rewritten."""
+    agent = _agent_dir(home)
+    target = home / "dotfiles-mcp.json"
+    target.write_text(json.dumps({"mcpServers": {"mine": {}}}))
+    (agent / "mcp.json").symlink_to(target)
+    PiDriver(runner=_FakeRunner())._write_mcp_config(bearer_token="tok")
+    assert not (agent / "mcp.json").is_symlink()
+    assert json.loads(target.read_text()) == {"mcpServers": {"mine": {}}}
 
 
 def test_a_profile_directory_leading_out_of_the_home_is_refused(home, outside):
@@ -273,3 +290,305 @@ def test_a_fresh_profile_stays_readable_for_the_status_check(home):
     ):
         assert (os.stat(d).st_mode & 0o777) == 0o755, d
     assert drv.status() == "installed"
+
+
+# ── #4292: a config file the driver cannot read is never "absent" ─────────
+
+
+def _dotfiles(home: Path, name: str, body: dict) -> Path:
+    d = home / "dotfiles" / "pi"
+    d.mkdir(parents=True, exist_ok=True)
+    target = d / name
+    target.write_text(json.dumps(body))
+    return target
+
+
+def test_settings_linked_into_an_in_home_dotfiles_checkout_are_read(home):
+    agent = _agent_dir(home)
+    target = _dotfiles(home, "settings.json", {"packages": ["npm:mine"], "editor": "vim"})
+    (agent / "settings.json").symlink_to(target)
+    PiDriver(runner=_FakeRunner())._write_pi_settings()
+    data = json.loads((agent / "settings.json").read_text())
+    assert "npm:mine" in data["packages"]
+    assert data["editor"] == "vim"
+    assert data["defaultProvider"] == "hal0"
+
+
+def test_mcp_json_linked_into_an_in_home_dotfiles_checkout_is_read(home):
+    agent = _agent_dir(home)
+    target = _dotfiles(home, "mcp.json", {"mcpServers": {"mine": {"url": "http://x"}}})
+    (agent / "mcp.json").symlink_to(target)
+    PiDriver(runner=_FakeRunner())._write_mcp_config(bearer_token="tok")
+    servers = json.loads((agent / "mcp.json").read_text())["mcpServers"]
+    assert servers["mine"] == {"url": "http://x"}
+    assert {"hal0-admin", "hal0-memory"} <= set(servers)
+
+
+def test_upgrade_preflight_accepts_an_in_home_linked_config(home):
+    agent = _agent_dir(home)
+    (agent / "settings.json").symlink_to(_dotfiles(home, "settings.json", {"packages": []}))
+    (agent / "mcp.json").symlink_to(_dotfiles(home, "mcp.json", {"mcpServers": {}}))
+    drv = PiDriver(runner=_FakeRunner())
+    drv._require_json_object_or_absent(agent / "settings.json")
+    drv._require_json_object_or_absent(agent / "mcp.json")
+
+
+@pytest.mark.parametrize("name", ["settings.json", "mcp.json"])
+def test_a_config_that_cannot_be_read_stops_the_install_and_is_kept(home, name):
+    agent = _agent_dir(home)
+    path = agent / name
+    path.write_text(json.dumps({"mine": True}))
+    path.chmod(0)
+    drv = PiDriver(runner=_FakeRunner())
+    write = (
+        drv._write_pi_settings
+        if name == "settings.json"
+        else (lambda: drv._write_mcp_config(bearer_token="tok"))
+    )
+    try:
+        with pytest.raises(driver_mod.AgentError, match=re.escape(str(path))):
+            write()
+    finally:
+        path.chmod(0o600)
+    assert json.loads(path.read_text()) == {"mine": True}
+
+
+@pytest.mark.parametrize("name", ["settings.json", "mcp.json"])
+def test_a_config_that_is_not_a_plain_file_stops_the_install(home, name):
+    agent = _agent_dir(home)
+    path = agent / name
+    path.mkdir()
+    drv = PiDriver(runner=_FakeRunner())
+    write = (
+        drv._write_pi_settings
+        if name == "settings.json"
+        else (lambda: drv._write_mcp_config(bearer_token="tok"))
+    )
+    with pytest.raises(owner_fs.UnsafePath, match=re.escape(str(path))):
+        write()
+    assert path.is_dir()
+
+
+@pytest.mark.parametrize("name", ["settings.json", "mcp.json"])
+def test_a_config_linked_out_of_the_home_stops_the_install_and_is_kept(home, outside, name):
+    agent = _agent_dir(home)
+    (agent / name).symlink_to(outside / "sentinel")
+    drv = PiDriver(runner=_FakeRunner())
+    write = (
+        drv._write_pi_settings
+        if name == "settings.json"
+        else (lambda: drv._write_mcp_config(bearer_token="tok"))
+    )
+    with pytest.raises(owner_fs.UnsafePath, match=re.escape(name)):
+        write()
+    assert (agent / name).is_symlink()
+    assert _intact(outside)
+
+
+@pytest.mark.parametrize("name", ["settings.json", "mcp.json"])
+def test_the_uninstall_leaves_a_config_it_cannot_read_as_it_is(home, outside, name):
+    """The uninstall's edits write nothing back to a file they cannot read."""
+    agent = _agent_dir(home)
+    (agent / name).symlink_to(outside / "sentinel")
+    drv = PiDriver(runner=_FakeRunner())
+    drv._revert_pi_settings() if name == "settings.json" else drv._remove_mcp_config()
+    assert (agent / name).is_symlink()
+    assert _intact(outside)
+
+
+def test_a_dangling_link_at_settings_json_is_not_taken_for_absent(home):
+    agent = _agent_dir(home)
+    (agent / "settings.json").symlink_to(home / "dotfiles" / "gone.json")
+    with pytest.raises(owner_fs.UnsafePath, match=re.escape("missing file")):
+        PiDriver(runner=_FakeRunner())._write_pi_settings()
+    assert (agent / "settings.json").is_symlink()
+
+
+# ── #4292 review round ─────────────────────────────────────────────────────
+
+
+def test_uninstall_through_an_in_home_mcp_link_keeps_the_mode_and_the_target(home, capsys):
+    """F1: the linked file was 0600 and held a token; uninstall must not leave a
+    0644 copy behind, and the file the link pointed to is left as it was."""
+    agent = _agent_dir(home)
+    target = home / "dotfiles" / "mcp.json"
+    target.parent.mkdir()
+    original = {
+        "mcpServers": {"hal0-admin": {"headers": {"Authorization": "Bearer t"}}, "mine": {}}
+    }
+    target.write_text(json.dumps(original))
+    target.chmod(0o600)
+    (agent / "mcp.json").symlink_to(target)
+    PiDriver(runner=_FakeRunner())._remove_mcp_config()
+    path = agent / "mcp.json"
+    assert not path.is_symlink()
+    assert (os.stat(path).st_mode & 0o777) == 0o600
+    assert json.loads(path.read_text()) == {"mcpServers": {"mine": {}}}
+    assert json.loads(target.read_text()) == original
+    assert "was a link" in capsys.readouterr().err
+
+
+def test_uninstall_leaves_a_linked_mcp_json_without_hal0_entries_alone(home):
+    agent = _agent_dir(home)
+    target = home / "dotfiles-mcp.json"
+    target.write_text(json.dumps({"mcpServers": {"mine": {}}}))
+    (agent / "mcp.json").symlink_to(target)
+    PiDriver(runner=_FakeRunner())._remove_mcp_config()
+    assert (agent / "mcp.json").is_symlink()
+
+
+def test_uninstall_through_an_in_home_settings_link_keeps_the_mode(home, capsys):
+    agent = _agent_dir(home)
+    target = home / "dotfiles-settings.json"
+    target.write_text(json.dumps({"defaultProvider": "hal0", "theme": "hal0", "editor": "vim"}))
+    target.chmod(0o640)
+    (agent / "settings.json").symlink_to(target)
+    PiDriver(runner=_FakeRunner())._revert_pi_settings()
+    path = agent / "settings.json"
+    assert not path.is_symlink() and (os.stat(path).st_mode & 0o777) == 0o640
+    data = json.loads(path.read_text())
+    assert data["editor"] == "vim" and "theme" not in data
+    assert "was a link" in capsys.readouterr().err
+
+
+def test_uninstall_leaves_a_linked_settings_json_without_hal0_entries_alone(home):
+    agent = _agent_dir(home)
+    target = home / "dotfiles-settings.json"
+    target.write_text(json.dumps({"editor": "vim"}))
+    (agent / "settings.json").symlink_to(target)
+    PiDriver(runner=_FakeRunner())._revert_pi_settings()
+    assert (agent / "settings.json").is_symlink()
+
+
+def test_install_through_an_in_home_link_says_the_link_was_replaced(home, capsys):
+    agent = _agent_dir(home)
+    target = home / "dotfiles-settings.json"
+    target.write_text(json.dumps({"packages": ["npm:mine"]}))
+    (agent / "settings.json").symlink_to(target)
+    PiDriver(runner=_FakeRunner())._write_pi_settings()
+    assert not (agent / "settings.json").is_symlink()
+    assert json.loads(target.read_text()) == {"packages": ["npm:mine"]}
+    err = capsys.readouterr().err
+    assert "was a link" in err and "no longer the one pi reads" in err
+
+
+def _refused(home: Path, outside: Path, kind: str) -> Path:
+    agent = _agent_dir(home)
+    path = agent / "mcp.json"
+    if kind == "fifo":
+        os.mkfifo(path)
+    elif kind == "oversized":
+        path.write_bytes(b" " * (owner_fs.MAX_READ_BYTES + 1))
+    elif kind == "loop":
+        (agent / "a").symlink_to(agent / "b")
+        (agent / "b").symlink_to(agent / "a")
+        path.symlink_to(agent / "a")
+    elif kind == "parent-link-out":
+        agent.rmdir()
+        agent.symlink_to(outside, target_is_directory=True)
+        path = agent / "mcp.json"
+    elif kind == "parent-unreadable":
+        path.write_text("{}")
+        agent.chmod(0)
+    return path
+
+
+_REFUSED = ["fifo", "oversized", "loop", "parent-link-out", "parent-unreadable"]
+
+
+@pytest.mark.parametrize("kind", _REFUSED)
+def test_install_stops_before_anything_changes_on_a_refused_config(home, outside, kind):
+    path = _refused(home, outside, kind)
+    runner = _FakeRunner()
+    try:
+        with pytest.raises(driver_mod.AgentError, match="hal0 changed nothing"):
+            PiDriver(runner=runner).install()
+    finally:
+        if kind == "parent-unreadable":
+            path.parent.chmod(0o755)
+    assert runner.calls == []
+    agent = home / ".pi" / "agent"
+    if kind != "parent-link-out":
+        assert not (agent / "extensions").exists()
+        assert not (agent / "settings.json").exists()
+    assert _intact(outside)
+
+
+@pytest.mark.parametrize("kind", _REFUSED)
+def test_uninstall_leaves_a_refused_config_as_it_is(home, outside, kind):
+    path = _refused(home, outside, kind)
+    try:
+        PiDriver(runner=_FakeRunner())._remove_mcp_config()
+    finally:
+        if kind == "parent-unreadable":
+            path.parent.chmod(0o755)
+    assert _intact(outside)
+
+
+@pytest.mark.parametrize("kind", ["loop", "parent-link-out", "fifo"])
+def test_a_refused_read_crosses_a_real_fork_as_unsafe_path(home, outside, kind, monkeypatch):
+    """The root test patches run_as_owner away; this one forks for real, drops
+    to the test's own ids, and checks that the refusal crosses the pipe as
+    UnsafePath with its text."""
+    monkeypatch.setattr(os, "geteuid", os.getuid)  # the child must not setgroups
+    path = _refused(home, outside, kind)
+    with pytest.raises(owner_fs.UnsafePath, match=re.escape(str(path.name))):
+        owner_fs.run_as_owner(
+            os.getuid(), os.getgid(), lambda: driver_mod._read_home_file(home, path)
+        )
+    assert _intact(outside)
+
+
+@pytest.mark.parametrize("error", [RuntimeError, RecursionError, ValueError])
+def test_a_path_resolve_cannot_handle_is_refused_not_raised_raw(home, monkeypatch, error):
+    """F4: on Python 3.12 a link loop makes Path.resolve raise RuntimeError, not
+    OSError. It becomes UnsafePath on install, and uninstall leaves the file."""
+    agent = _agent_dir(home)
+    (agent / "mcp.json").write_text(json.dumps({"mcpServers": {"hal0-admin": {}}}))
+
+    def _broken(self, strict=False):
+        raise error("cannot resolve")
+
+    monkeypatch.setattr(Path, "resolve", _broken)
+    drv = PiDriver(runner=_FakeRunner())
+    with pytest.raises(owner_fs.UnsafePath, match="cannot be resolved"):
+        drv._write_mcp_config(bearer_token="tok")
+    drv._remove_mcp_config()  # no exception
+    monkeypatch.undo()
+    assert json.loads((agent / "mcp.json").read_text()) == {"mcpServers": {"hal0-admin": {}}}
+
+
+def test_uninstall_narrows_a_wider_mcp_json_to_0600(home):
+    """The clamp: a 0644 mcp.json that held a hal0 entry is written back 0600."""
+    agent = _agent_dir(home)
+    path = agent / "mcp.json"
+    path.write_text(json.dumps({"mcpServers": {"hal0-admin": {}, "mine": {}}}))
+    path.chmod(0o644)
+    PiDriver(runner=_FakeRunner())._remove_mcp_config()
+    assert (os.stat(path).st_mode & 0o777) == 0o600
+
+
+def test_install_keeps_the_mode_settings_json_had(home):
+    """Through an in-home link: the regular file that replaces the link gets
+    the mode the linked file had, not write_atomic's 0644 for a link."""
+    agent = _agent_dir(home)
+    target = home / "dotfiles-settings.json"
+    target.write_text(json.dumps({"editor": "vim"}))
+    target.chmod(0o640)
+    (agent / "settings.json").symlink_to(target)
+    PiDriver(runner=_FakeRunner())._write_pi_settings()
+    path = agent / "settings.json"
+    assert not path.is_symlink()
+    assert (os.stat(path).st_mode & 0o777) == 0o640
+
+
+def test_a_refusal_names_the_file_that_was_asked_for(home):
+    """mcp.json links to a FIFO in the home: the refusal is raised for the
+    FIFO's path, and the message still names mcp.json."""
+    agent = _agent_dir(home)
+    fifo = home / "pipe"
+    os.mkfifo(fifo)
+    (agent / "mcp.json").symlink_to(fifo)
+    with pytest.raises(owner_fs.UnsafePath) as caught:
+        PiDriver(runner=_FakeRunner())._home_read(agent / "mcp.json")
+    assert "mcp.json" in str(caught.value) and "pipe" in str(caught.value)

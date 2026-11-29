@@ -308,7 +308,7 @@ def _install_pi() -> None:
     console.print("[bold]Provisioning pi[/bold] → ~/.pi (theme · hal0 provider · memory wiring) …")
     try:
         rec = AgentManager().install("pi")
-    except AgentError as exc:
+    except (AgentError, OSError) as exc:  # a refused path is an OSError (#4292)
         die(f"pi install failed: {exc}")
         return
     console.print(
@@ -510,7 +510,8 @@ def _ensure_hermes_writable_or_die() -> None:
         "root-owned /var/lib/hal0.\n\n"
         "Re-run as root:\n    sudo hal0 agent install hermes\n\n"
         f"(Provisioning runs as root, then drops to the "
-        f"'{_AGENT_RUNTIME_USER}' agent user to write the trees born-owned.)"
+        f"'{_AGENT_RUNTIME_USER}' agent user to write the trees born-owned.)",
+        multiline=True,
     )
 
 

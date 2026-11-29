@@ -48,8 +48,10 @@ NOT_AGENT_HOME: frozenset[tuple[str, str]] = frozenset(
         ("memory/compat_client.py", "_read_here"),
         # the Pi coder's own home
         ("agents/pi_coder/driver.py", "_resolved_in"),
+        ("agents/pi_coder/driver.py", "_read_target_in"),
+        ("agents/pi_coder/driver.py", "_home_read_meta"),
+        ("agents/pi_coder/driver.py", "_read_home_file"),
         ("agents/pi_coder/driver.py", "_in_home"),
-        ("agents/pi_coder/driver.py", "_home_read"),
         ("agents/pi_coder/driver.py", "_home_write"),
         ("agents/pi_coder/driver.py", "_home_remove"),
         ("agents/pi_coder/driver.py", "_deploy_extension"),

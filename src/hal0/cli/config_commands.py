@@ -280,7 +280,7 @@ def config_edit(
                 f"cannot seed {path}: {exc}. This box has a hal0 service "
                 "account, and hal0-api (User=hal0) would not be able to read "
                 "a seed owned by you at this file's canonical mode. Re-run "
-                "with [bold]sudo[/bold] so the seed lands hal0-owned."
+                "with sudo so the seed lands hal0-owned."
             )
         except OSError as exc:
             # tempfile.mkstemp() itself can fail before _fchown_to_service_owner
@@ -292,10 +292,7 @@ def config_edit(
             # HAL0_HOME sandbox failing to seed is a different, unrelated
             # problem (e.g. a genuinely full or missing filesystem).
             if _config_paths.etc() == Path("/etc/hal0"):
-                die(
-                    f"cannot seed {path}: {exc}. Re-run with [bold]sudo[/bold] "
-                    "so the seed lands hal0-owned."
-                )
+                die(f"cannot seed {path}: {exc}. Re-run with sudo so the seed lands hal0-owned.")
             die(f"cannot seed {path}: {exc}")
     try:
         subprocess.run([editor, str(path)], check=True)

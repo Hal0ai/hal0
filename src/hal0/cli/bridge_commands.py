@@ -33,7 +33,6 @@ from typing import Any
 import typer
 from rich import box
 from rich.console import Console, Group
-from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
@@ -79,8 +78,8 @@ def _call(request: Callable[[], Any]) -> Any:
     try:
         return request()
     except CliApiError as exc:
-        # escape(): the remedy contains "[bridge]", which rich would read as a style tag.
-        die(escape(_DISABLED_MESSAGE if exc.code == _DISABLED_CODE else str(exc)))
+        # die() prints plain text, so "[bridge]" in the remedy stays as it is.
+        die(_DISABLED_MESSAGE if exc.code == _DISABLED_CODE else str(exc))
         raise typer.Exit(1) from exc
 
 

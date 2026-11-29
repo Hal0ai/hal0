@@ -118,3 +118,20 @@ def test_update_pi_is_quiet_when_the_key_did_not_change(
     r = CliRunner().invoke(uc.update_app, ARGS)
     assert r.exit_code == 0 and "Updated pi" in r.output
     assert "/api/memory/compat" not in r.output
+
+
+def test_a_refused_path_after_the_preflight_is_one_error_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#4292 review: a refusal that arrives after the upgrade's preflight (an
+    OSError, not an AgentError) ends in one Error: line and exit 1."""
+    from hal0.system.owner_fs import UnsafePath
+
+    def _refused() -> None:
+        raise UnsafePath("'/home/x/.pi/agent/extensions' is a symlink; not used")
+
+    _as_root_with(monkeypatch, _refused)
+    r = CliRunner().invoke(uc.update_app, ARGS)
+    assert r.exit_code == 1
+    assert r.output.count("Error:") == 1 and "pi update failed" in r.output
+    assert "Traceback" not in r.output
