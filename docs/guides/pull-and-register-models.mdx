@@ -356,6 +356,10 @@ hal0 model store /mnt/models --migrate  # move existing files there too
 There's exactly one directory hal0 pulls to, scans, and bind-mounts into
 containers — this is how you point it somewhere with more room.
 
+On 1.8.x, do not use `--migrate`: after the move a slot that uses a moved
+model fails to load. See the known issue under
+[Upgrading to 1.8.4](/docs/guides/update-and-rollback-release-notes/#known-issue).
+
 ## List, inspect, and remove
 
 <Tabs>

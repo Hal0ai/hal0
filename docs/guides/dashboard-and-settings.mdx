@@ -407,6 +407,12 @@ through. Alongside it:
 
 ### Changing the location: the migration flow
 
+<Aside type="caution">
+On 1.8.x, do not move the model store: after the move a slot that uses a
+moved model fails to load. See the known issue under
+[Upgrading to 1.8.4](/docs/guides/update-and-rollback-release-notes/#known-issue).
+</Aside>
+
 If you change **Storage location** to a path that doesn't yet hold your
 existing model files, Saving doesn't move anything right away. hal0 first
 does a dry run and shows a confirmation dialog: it will move a specific
