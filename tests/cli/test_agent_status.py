@@ -231,3 +231,93 @@ def test_status_table_prints_square_brackets_verbatim(
     result = runner.invoke(agent_commands.app, ["status", "hermes"])
     assert result.exit_code == 0, result.output
     assert "could not read [memory] from hal0.toml" in result.output
+
+
+# ── An installed agent without a provision report (#4079) ───────────────────
+
+
+def _flat(text: str) -> str:
+    """The output with Rich's line wrapping undone."""
+    return " ".join(text.split())
+
+
+@pytest.fixture
+def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
+    """A real AgentManager on a tmp tree, no provision report, and a driver
+    whose live check says installed. Returns a function that seeds an agent."""
+    from hal0.agents import manager as mgr_mod
+
+    manager = mgr_mod.AgentManager(
+        etc_root=tmp_path / "etc", var_root=tmp_path / "var", state_root=tmp_path / "state"
+    )
+    monkeypatch.setattr(agent_commands, "_bundled_agent_manager", lambda: manager)
+    monkeypatch.setattr(
+        agent_commands,
+        "_agent_provision_state_file",
+        lambda name: tmp_path / "none" / name / "provision.json",
+    )
+
+    class _Driver:
+        def status(self) -> str:
+            return "installed"
+
+    monkeypatch.setattr(mgr_mod, "_driver_for", lambda name: _Driver())
+
+    def seed(name: str) -> None:
+        etc = tmp_path / "etc"
+        etc.mkdir(parents=True, exist_ok=True)
+        (etc / f"{name}.toml").write_text(
+            f'[agent]\nname = "{name}"\ninstalled_at = "2026-11-28T10:00:00Z"\n'
+        )
+
+    return seed
+
+
+def test_status_of_an_installed_pi_reports_the_install_record(installed) -> None:  # type: ignore[no-untyped-def]
+    installed("pi")
+    result = runner.invoke(agent_commands.app, ["status", "pi"])
+    assert result.exit_code == 0, result.output
+    assert "no provision.json yet" not in _flat(result.output)
+    assert "hal0 agent install pi" not in _flat(result.output)
+    assert "pi: installed (installed 2026-11-28T10:00:00Z)" in _flat(result.output)
+    assert "no provision phases" in _flat(result.output)
+
+
+def test_status_json_of_an_installed_pi_carries_the_record(installed) -> None:  # type: ignore[no-untyped-def]
+    installed("pi")
+    result = runner.invoke(agent_commands.app, ["status", "pi", "--json"])
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["provisioned"] is False and payload["phases"] == {}
+    assert payload["installed"] is True
+    assert payload["install_record"]["name"] == "pi"
+    assert payload["install_record"]["status"] == "installed"
+    assert payload["install_record"]["installed_at"] == "2026-11-28T10:00:00Z"
+
+
+def test_status_of_an_installed_hermes_without_a_report_names_reprovision(installed) -> None:  # type: ignore[no-untyped-def]
+    installed("hermes")
+    result = runner.invoke(agent_commands.app, ["status", "hermes"])
+    assert result.exit_code == 0, result.output
+    assert "there is no provision report yet" in _flat(result.output)
+    assert "sudo hal0 agent reprovision hermes" in _flat(result.output)
+
+
+def test_status_of_an_agent_that_is_not_installed_is_unchanged(installed) -> None:  # type: ignore[no-untyped-def]
+    result = runner.invoke(agent_commands.app, ["status", "pi"])
+    assert result.exit_code == 0, result.output
+    assert "pi: no provision.json yet (run `hal0 agent install pi` first)." in _flat(result.output)
+    result = runner.invoke(agent_commands.app, ["status", "pi", "--json"])
+    assert json.loads(result.output) == {"name": "pi", "provisioned": False, "phases": {}}
+
+
+def test_a_manager_that_cannot_read_falls_back_to_the_old_line(
+    installed, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    def boom() -> None:
+        raise PermissionError("no")
+
+    monkeypatch.setattr(agent_commands, "_bundled_agent_manager", boom)
+    result = runner.invoke(agent_commands.app, ["status", "pi"])
+    assert result.exit_code == 0, result.output
+    assert "no provision.json yet" in _flat(result.output)
