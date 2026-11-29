@@ -13,25 +13,31 @@ tree's owner and how. A process dropped to that account here also gets:
   set in the dropped process, after the switch to the account and before the
   work runs: in a command's argv ``setpriv --no-new-privs`` comes after
   ``runuser``/``setpriv``/``sudo``, and the forked child sets it after
-  ``setuid``. ADR-0065 section 3 lists it before the drop;
+  ``setuid``, as ADR-0065 section 3 records;
 * the account's own groups only (``owner_fs``);
 * stdin from ``/dev/null``, the working directory ``/`` and the umask
   :data:`DEFAULT_UMASK` (``0o077``). A command run through :func:`run_dropped`
   also inherits no descriptor beyond 0-2 (``close_fds=True``, no
   ``pass_fds``). In-process work keeps every descriptor the forked child
-  inherited, because the pipe its result goes back on is one of them. Before
-  the in-process path gets its first caller it must close every descriptor
-  but that pipe: pass the pipe's number down to the child and
-  ``os.closerange`` around it (``closerange(3, pipe)`` and
-  ``closerange(pipe + 1, max)``).
+  inherited, because the pipe its result goes back on is one of them.
+
+Before the first use of this module, two gaps must be closed:
+
+* the in-process path must close every descriptor but its result pipe: pass
+  the pipe's number down to the child and ``os.closerange`` around it
+  (``closerange(3, pipe)`` and ``closerange(pipe + 1, max)``);
+* :func:`run_dropped` leaves the child with root's stdout and stderr unless
+  the caller captures them (``capture_output=True``).
 
 ``0o077`` is the default because nothing the dropped work creates needs to be
 readable by another account unless the caller says so; a caller whose work
 must leave a file the ``hal0`` group reads in ``HERMES_HOME`` (``2770``) passes
 ``umask=0o007``.
 
-``setsid`` and ``setpriv`` are taken from fixed system directories, never from
-``PATH``. Work that is not dropped (this is not root, or the tree is root's)
+The prefix tools, ``setsid`` and the ``setpriv`` that sets ``no_new_privs``,
+are taken from fixed system directories (:data:`SYSTEM_BIN_DIRS`), never from
+``PATH``. The drop itself, ``runuser``, else ``setpriv``, else ``sudo``, is
+found by :func:`owner_fs.owner_argv` on root's ``PATH``. Work that is not dropped (this is not root, or the tree is root's)
 is returned or run unchanged, exactly as ``owner_fs`` does.
 """
 
