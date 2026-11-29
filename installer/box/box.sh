@@ -282,7 +282,7 @@ box_preflight() {
 # the answer reaches the installer as HAL0_ALLOW_CPU_ONLY=1 (forwarded by
 # box_installer_env, as every HAL0_* variable is).
 
-# True when a person can be asked. Same route as install.sh's y/N confirm:
+# True when a person can be asked. Same route as the installer's setup screens:
 # the controlling terminal, not stdin, because stdin is the piped script when
 # bootstrap arrived through `curl | bash`. /dev/tty exists on every host, so
 # it is opened to find out. HAL0_NONINTERACTIVE=1 means "never ask".
