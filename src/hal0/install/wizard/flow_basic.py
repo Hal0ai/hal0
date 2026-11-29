@@ -13,6 +13,7 @@ from .catalog import Component
 from .document import ADMIN_KEY, Document, Override, get, preset
 from .facts import Disk, Facts
 from .flow_model import (
+    AGENT_SLOT,
     DEFAULT_HOST,
     DEFAULT_PORT,
     SAVE_COPY_KEY,
@@ -301,9 +302,18 @@ def review_rows(s: State) -> tuple[Row, ...]:
     return tuple(rows)
 
 
+def short_name(label: str) -> str:
+    """The text inside the parentheses that end a label, else the whole label."""
+    if label.endswith(")") and "(" in label:
+        inner = label[label.rindex("(") + 1 : -1].strip()
+        if inner:
+            return inner
+    return label
+
+
 def _installing_text(s: State, jobs: list[Component]) -> str:
     """The jobs the setup installs; the NPU job joins the list when an NPU was found."""
-    parts = [c.label for c in jobs if c.id != _NPU_JOB] or ["only the model server"]
+    parts = [short_name(c.label) for c in jobs if c.id != _NPU_JOB] or ["only the model server"]
     if s.facts.npu_device is True and any(c.id == _NPU_JOB for c in jobs):
         parts.append("the NPU if it passes its check")
     return ", ".join(parts)
@@ -339,7 +349,7 @@ def _fits_text(s: State, pick: Pick) -> str:
 def _add_later(s: State) -> str:
     """The commands that add the starter model by hand, when its need could not be checked."""
     model = next(r.model for r in s.catalog.model_ladder if r.role == "starter")
-    return f"hal0 model pull {model} && hal0 slot load agent --model {model}"
+    return f"hal0 model pull {model} && hal0 slot load {AGENT_SLOT} --model {model}"
 
 
 def _folder_text(s: State, doc: Document) -> str:

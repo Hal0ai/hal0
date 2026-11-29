@@ -677,7 +677,7 @@ def test_the_auto_row_with_no_usable_gpu_and_no_row_that_fits(
     facts = replace(consent_facts, ram_gb=None)
     over = [Override("hardware.allow_cpu_only", True, "HAL0_ALLOW_CPU_ONLY")]
     rows = view(_models(ladder_catalog, facts, over=over)).rows
-    assert rows[0].detail == _AUTO_DETAIL["too_small"]
+    assert rows[0].detail == "none: this box has no GPU hal0 can use"
 
 
 def test_the_auto_row_when_the_memory_is_not_known(
