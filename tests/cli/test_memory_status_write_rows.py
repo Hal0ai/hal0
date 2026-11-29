@@ -279,3 +279,35 @@ def test_status_shows_the_cached_extraction_estimate(monkeypatch: pytest.MonkeyP
 
     as_json = runner.invoke(_test_app, ["--json"])
     assert json.loads(as_json.output)["extraction_throughput"]["verdict"] == "too_slow"
+
+
+def test_unretryable_records_name_what_to_do_about_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine cannot retry them and `hal0 memory ops retry` cannot help:
+    the row says what the engine advises, and that hal0 has no delete verb."""
+    _stub(monkeypatch, _TWO_BANKS)
+    out = " ".join(runner.invoke(_test_app, []).output.replace("│", " ").split())
+    assert "Unretryable" in out
+    assert "Resubmit the source documents" in out
+    assert "DELETE /api/memory/banks/<bank>/operations/<id>/delete" in out
+    assert "hal0 has no command for the delete" in out
+    _stub(monkeypatch, _HEALTHY)
+    assert "Unretryable" not in runner.invoke(_test_app, []).output
+
+
+def test_writes_row_says_unknown_when_a_bank_did_not_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {
+        **_HEALTHY,
+        "memory_write_health": {
+            **_HEALTHY["memory_write_health"],
+            "reason": "unknown",
+            "banks": {
+                "hal0:shared": {"reason": "ok", "operations": {"failed": 0}},
+                "hal0:private": {"reason": "unknown", "operations": None},
+            },
+        },
+    }
+    _stub(monkeypatch, payload)
+    out = " ".join(runner.invoke(_test_app, []).output.split())
+    assert "unknown" in out and "every bank" in out and "landing" not in out

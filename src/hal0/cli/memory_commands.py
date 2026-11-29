@@ -223,7 +223,10 @@ def _add_write_rows(t: Table, s: dict) -> None:
         detail = (health or {}).get("last_error") or reason or "unknown"
         t.add_row("Writes", f"[red]FAILING[/red] — {reason}: {detail}")
     elif reason == "unknown":
-        t.add_row("Writes", "[yellow]unknown — the engine did not report operation counts[/yellow]")
+        t.add_row(
+            "Writes",
+            "[yellow]unknown — the engine did not report operation counts for every bank[/yellow]",
+        )
     else:
         t.add_row("Writes", "[green]landing[/green]")
     ops = (health or {}).get("operations")
@@ -244,6 +247,18 @@ def _add_write_rows(t: Table, s: dict) -> None:
             if entry.get("degraded"):
                 line += f"  [red]{entry.get('reason')}[/red]"
             t.add_row(f"  {bank}", line)
+    if isinstance(ops, dict) and int(ops.get("unretryable") or 0):
+        t.add_row("Unretryable", UNRETRYABLE_REMEDY)
+
+
+#: What to do about failed records the engine will not retry (#3949). The
+#: engine's own message for them says to resubmit the source and delete the
+#: record. hal0 has no command for the delete; the admin route is the way.
+UNRETRYABLE_REMEDY = (
+    "the engine cannot retry these (a batch whose parts all completed). Resubmit the "
+    "source documents if they are still needed, then delete each record with "
+    "DELETE /api/memory/banks/<bank>/operations/<id>/delete. hal0 has no command for the delete."
+)
 
 
 def _operation_counts(ops: dict) -> str:
@@ -252,7 +267,7 @@ def _operation_counts(ops: dict) -> str:
     line = "  ".join(f"{k}={ops.get(k, 0)}" for k in ("failed", "pending", "processing"))
     unretryable = int(ops.get("unretryable") or 0)
     if unretryable:
-        line += f"  unretryable={unretryable} (failed records with nothing left to retry)"
+        line += f"  unretryable={unretryable}"
     return line
 
 

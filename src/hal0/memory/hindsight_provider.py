@@ -245,6 +245,22 @@ def _agents_of(tags: list[str] | tuple[str, ...] | None) -> set[str]:
     }
 
 
+def _retry_conflict(exc: Exception) -> str:
+    """What a 409 on a retry means: ``"permanent"`` (a ``batch_retain`` parent
+    with nothing incomplete left), ``"moved"`` (the operation is no longer
+    failed: not now), or ``"unknown"`` (a body that says neither)."""
+    response = getattr(exc, "response", None)
+    try:
+        text = str(getattr(response, "text", "") or "")
+    except Exception:
+        text = ""
+    if _RETRY_NOTHING_LEFT in text:
+        return "permanent"
+    if _RETRY_MOVED_ON in text:
+        return "moved"
+    return "unknown"
+
+
 @dataclasses.dataclass
 class _BankRetry:
     """One bank's dead-letter retry bookkeeping (#1792, #3945, #3949)."""
@@ -643,6 +659,21 @@ _AUTO_RETRY_COOLDOWN_S = 60.0
 #: sweep in which the engine refused every operation as having nothing to
 #: retry is not counted (#3949): it requeued nothing and can repeat nothing.
 _AUTO_RETRY_MAX_SWEEPS = 5
+
+#: Read timeout of each engine call a retry sweep makes, and the time one
+#: whole pass over the banks may take. The client's own budget is 120 s per
+#: call; one hung engine must not hold a sweep, or the sampling beside it.
+_AUTO_RETRY_CALL_TIMEOUT_S = 10.0
+_AUTO_RETRY_SWEEP_BUDGET_S = 60.0
+
+#: What the engine's ``retry_operation`` says in a 409 body, read in the
+#: hindsight-api 1.2.0 package (``engine/memory_engine.py``; the pin is
+#: 1.2.3). A ``batch_retain`` parent has nothing to retry once its children
+#: all completed: permanent. Any other operation answers "cannot be retried:
+#: status is ..." when something already moved it (a worker, the engine, a
+#: retry by hand): not now.
+_RETRY_NOTHING_LEFT = "no incomplete sub-batches"
+_RETRY_MOVED_ON = "cannot be retried: status is"
 
 #: Pages of failed operations one sweep lists (of :data:`_AUTO_RETRY_MAX_OPS`
 #: rows). An operation the engine refuses stays in the failed list, so the
@@ -1419,10 +1450,12 @@ class HindsightProvider(MemoryProvider):
         ``ok``
             Two clean samples, nothing failing.
         ``unknown``
-            No bank could be sampled (no operations endpoint, or an outage)
-            and no retain has raised. Reported as NOT degraded but explicitly
-            unknown, so a caller can tell "healthy" from "no data". A bank
-            that alone could not be sampled reads ``unknown`` in ``banks``.
+            A bank could not be sampled (no operations endpoint, or an
+            outage) and nothing is wrong on the ones that could, and no
+            retain has raised. Reported as NOT degraded but explicitly
+            unknown, so a caller can tell "healthy" from "no data": ``ok``
+            means every bank the box writes to answered. ``banks`` says which
+            one reads ``unknown``.
 
         The first two are observations of the provider and are not held per
         bank; a bank's own ``reason`` is one of the last four.
@@ -1445,14 +1478,19 @@ class HindsightProvider(MemoryProvider):
         held = self.write_degraded
         for bank, entry in sampled.items():
             counts = entry["counts"]
-            if counts is None or held or entry["stall"] is not None or counts["failed"] <= 0:
+            if counts is None or held or entry["stall"] is not None:
+                continue
+            # The count the status rows show: failed records the engine will
+            # not retry are ledger leftovers, not writes that failed (#3949).
+            failed = self._reported_operations(bank, counts)["failed"]
+            if failed <= 0:
                 continue
             entry["fact_count"] = await self._fact_count(bank)
             if entry["fact_count"] == 0 and await self._latest_completion_age(
                 bank, datetime.now(UTC)
             ) == float("inf"):
                 entry["never_landed"] = (
-                    f"No write has landed: {counts['failed']} failed, 0 facts stored on bank {bank}"
+                    f"No write has landed: {failed} failed, 0 facts stored on bank {bank}"
                 )
 
         per_bank: dict[str, dict[str, Any]] = {}
@@ -1488,7 +1526,8 @@ class HindsightProvider(MemoryProvider):
             reason = "retain_operations_stalled"
         elif never_landed is not None:
             reason = "no_write_ever_landed"
-        elif not known:
+        elif not known or any(b["operations"] is None for b in per_bank.values()):
+            # "ok" means every bank the box writes to answered.
             reason = "unknown"
         else:
             reason = "ok"
@@ -1508,27 +1547,22 @@ class HindsightProvider(MemoryProvider):
         self._write_health_at = now
         return copy.deepcopy(out)
 
-    async def _failed_operation_ids(self, bank: str) -> tuple[list[str], bool] | None:
+    async def _failed_operation_ids(self, bank: str) -> tuple[list[str], bool]:
         """``(ids, complete)`` of ``bank``'s failed operations, newest first,
         over at most :data:`_AUTO_RETRY_LIST_PAGES` pages; ``complete`` when
-        the list was read to its end. None when the engine cannot list them."""
+        the list was read to its end. Raises what the engine call raises."""
         ids: list[str] = []
         for page in range(_AUTO_RETRY_LIST_PAGES):
-            try:
-                resp = await self._client.request_json(
-                    "GET",
-                    f"/v1/default/banks/{bank}/operations",
-                    params={
-                        "status": "failed",
-                        "limit": _AUTO_RETRY_MAX_OPS,
-                        "offset": page * _AUTO_RETRY_MAX_OPS,
-                    },
-                )
-            except Exception as exc:
-                # Warning, not debug: this failing means no failed write is retried,
-                # and at debug level that went unseen for a whole release (#3944).
-                log.warning("hal0.memory.auto_retry_list_failed", bank=bank, error=str(exc))
-                return None
+            resp = await self._client.request_json(
+                "GET",
+                f"/v1/default/banks/{bank}/operations",
+                params={
+                    "status": "failed",
+                    "limit": _AUTO_RETRY_MAX_OPS,
+                    "offset": page * _AUTO_RETRY_MAX_OPS,
+                },
+                timeout_s=_AUTO_RETRY_CALL_TIMEOUT_S,
+            )
             rows = resp.get("operations") if isinstance(resp, dict) else None
             rows = [r for r in rows or [] if isinstance(r, dict)]
             ids.extend(str(r["id"]) for r in rows if r.get("id"))
@@ -1536,9 +1570,20 @@ class HindsightProvider(MemoryProvider):
                 return ids, True
         return ids, False
 
-    async def _retry_bank_dead_letters(self, bank: str, failed: int) -> dict[str, int] | None:
+    async def _retry_bank_dead_letters(
+        self, bank: str, failed: int, deadline: float
+    ) -> dict[str, int] | None:
         """One bounded retry sweep over ``bank``, whose engine failed count is
-        ``failed``; None when there is nothing to do or the bounds say wait."""
+        ``failed``; None when there is nothing to do or the bounds say wait.
+
+        The write gate is read again before every request that writes: a
+        sweep is a loop of up to a hundred requeues, and an embedder switch
+        or a fold-in can set the gate in the middle of it (#3518). The sweep
+        also ends at ``deadline`` (a monotonic reading), and when the engine
+        stops answering. An interrupted sweep reports what it did, with
+        ``interrupted`` set, and is charged to the budget only if it queued
+        something: nothing it did not get to is held against the bank.
+        """
         state = self._auto_retry.setdefault(bank, _BankRetry())
         if failed <= 0:
             state.settled_at = None
@@ -1548,40 +1593,80 @@ class HindsightProvider(MemoryProvider):
         now = time.monotonic()
         if state.last_at is not None and (now - state.last_at) < _AUTO_RETRY_COOLDOWN_S:
             return None
+        if read_gate() is not None:
+            return {
+                "queued": 0,
+                "skipped": 0,
+                "refused": 0,
+                "sweep": state.sweeps,
+                "interrupted": 1,
+            }
         state.last_at = now
 
-        listed = await self._failed_operation_ids(bank)
-        if listed is None:
-            state.sweeps += 1
+        queued = skipped = refused = 0
+        interrupted = False
+        try:
+            ids, complete = await self._failed_operation_ids(bank)
+        except Exception as exc:
+            if _http_status(exc) is not None:
+                # Warning, not debug: this failing means no failed write is retried,
+                # and at debug level that went unseen for a whole release (#3944).
+                log.warning("hal0.memory.auto_retry_list_failed", bank=bank, error=str(exc))
+                state.sweeps += 1
+            else:
+                log.warning("hal0.memory.auto_retry_interrupted", bank=bank, error=str(exc))
             return None
-        ids, complete = listed
         if complete:
             # A refused record that was deleted since is forgotten.
             state.refused &= set(ids)
-        queued = skipped = refused = 0
-        for op_id in [i for i in ids if i not in state.refused][:_AUTO_RETRY_MAX_OPS]:
+        todo = [i for i in ids if i not in state.refused][:_AUTO_RETRY_MAX_OPS]
+        for op_id in todo:
+            if read_gate() is not None or time.monotonic() >= deadline:
+                interrupted = True
+                break
             try:
                 res = await self._client.request_json(
-                    "POST", f"/v1/default/banks/{bank}/operations/{op_id}/retry"
+                    "POST",
+                    f"/v1/default/banks/{bank}/operations/{op_id}/retry",
+                    timeout_s=_AUTO_RETRY_CALL_TIMEOUT_S,
                 )
             except Exception as exc:
+                if _http_status(exc) is None:
+                    # No answer at all (refused, reset, timed out): the engine
+                    # is away, not refusing this operation. Stop, and do not
+                    # charge the budget; an engine that answers with an error
+                    # status is the failing pipeline the budget is for.
+                    interrupted = True
+                    break
                 if _http_status(exc) == 409:
-                    # The engine will not requeue this one (a batch_retain
-                    # parent whose sub-batches all completed, #3949). Asking
-                    # again changes nothing.
-                    state.refused.add(op_id)
-                    refused += 1
-                else:
-                    skipped += 1
+                    kind = _retry_conflict(exc)
+                    if kind == "permanent":
+                        # A batch_retain parent whose sub-batches all
+                        # completed (#3949): asking again changes nothing.
+                        state.refused.add(op_id)
+                        refused += 1
+                    elif kind == "unknown":
+                        skipped += 1
+                    # "moved": a worker or a retry by hand got there first.
+                    # Not remembered, not counted; it leaves the failed list
+                    # on its own, and if it fails again it is listed again.
+                    continue
+                skipped += 1
                 continue
             if not isinstance(res, dict) or bool(res.get("success", True)):
                 queued += 1
             else:
                 skipped += 1
 
-        if queued or skipped:
+        if queued or (skipped and not interrupted):
             state.sweeps += 1
-        if not queued and not skipped and all(i in state.refused for i in ids):
+        if (
+            not interrupted
+            and not queued
+            and not skipped
+            and all(i in state.refused for i in ids)
+            and complete
+        ):
             # Nothing in sight can be retried. Wait for the count to move.
             state.settled_at = failed
         log.info(
@@ -1591,8 +1676,12 @@ class HindsightProvider(MemoryProvider):
             skipped=skipped,
             refused=refused,
             sweep=state.sweeps,
+            interrupted=interrupted,
         )
-        return {"queued": queued, "skipped": skipped, "refused": refused, "sweep": state.sweeps}
+        tally = {"queued": queued, "skipped": skipped, "refused": refused, "sweep": state.sweeps}
+        if interrupted:
+            tally["interrupted"] = 1
+        return tally
 
     async def maybe_auto_retry_dead_letters(self) -> dict[str, Any] | None:
         """Best-effort auto-retry of failed retain ops once a model is bound (#1792).
@@ -1612,10 +1701,16 @@ class HindsightProvider(MemoryProvider):
         :data:`_AUTO_RETRY_MAX_SWEEPS` so a pipeline that keeps failing for
         some OTHER reason after a model loads stops being auto-retried and
         goes back to reading as genuinely FAILING, rather than retrying
-        forever. An operation the engine answers 409 for is remembered, not
-        asked again, and reported as ``unretryable`` instead of ``failed``;
-        a sweep that met only such operations costs none of the budget
-        (#3949).
+        forever. A ``batch_retain`` parent the engine says has no incomplete
+        sub-batch (409) is remembered, not asked again, and reported as
+        ``unretryable`` instead of ``failed``; a sweep that met only such
+        operations costs none of the budget (#3949). Any other 409 means the
+        operation moved on by itself and is not remembered.
+
+        Each engine call has a short timeout and the pass over the banks a
+        time budget. A sweep stops, uncharged unless it queued something,
+        when the write gate is set (read again before every requeue), when
+        the engine stops answering, or when time is up.
         """
         # #3518: a retry is a write. While writes are paused it would queue
         # work on a bank that is about to be replaced.
@@ -1624,14 +1719,17 @@ class HindsightProvider(MemoryProvider):
         health = await self.write_health()
         banks = health.get("banks") if isinstance(health, dict) else None
         swept: dict[str, dict[str, int]] = {}
+        deadline = time.monotonic() + _AUTO_RETRY_SWEEP_BUDGET_S
         for bank, entry in (banks or {}).items():
             ops = entry.get("operations") if isinstance(entry, dict) else None
             if not isinstance(ops, dict):
                 continue
             failed = int(ops.get("failed") or 0) + int(ops.get("unretryable") or 0)
-            tally = await self._retry_bank_dead_letters(bank, failed)
+            tally = await self._retry_bank_dead_letters(bank, failed, deadline)
             if tally is not None:
                 swept[bank] = tally
+                if tally.get("interrupted"):
+                    break  # the gate is set, the engine is not answering, or time is up
         if not swept:
             return None
         # Force a fresh sample on the next read so status reflects the retry

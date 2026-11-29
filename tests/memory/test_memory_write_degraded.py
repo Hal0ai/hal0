@@ -53,6 +53,13 @@ class _FakeClient:
         #: parent with no incomplete sub-batch (#3949). They stay failed.
         self.refuses: set[str] = set()
         self.retry_requests: list[str] = []
+        #: Operation ids the engine answers 409 "cannot be retried: status is"
+        #: for: something moved them between the listing and the POST.
+        self.moved: set[str] = set()
+        #: ``(method, path, timeout_s)`` of every request that carried a timeout.
+        self.timeouts: list[tuple[str, str, Any]] = []
+        #: Called with the operation id before each retry POST is answered.
+        self.on_retry: Any = None
         #: bank -> operation rows (``task_type``/``status``/``created_at``/…),
         #: any order. A ``type``-filtered list is answered from these exactly
         #: as hindsight-api 0.9.2 does (#1833): ``WHERE status AND
@@ -87,6 +94,8 @@ class _FakeClient:
         if self.request_error is not None:
             raise self.request_error
         params = params or {}
+        if "timeout_s" in _kw:
+            self.timeouts.append((method, path, _kw["timeout_s"]))
         if method == "GET" and path.endswith("/operations") and "limit" in params:
             # The engine's own rule (``limit`` is ``le=100``): a larger page is
             # a 422, not a truncated answer (#3944).
@@ -104,6 +113,16 @@ class _FakeClient:
         if method == "POST" and path.endswith("/retry"):
             op_id = path.rsplit("/", 2)[1]
             self.retry_requests.append(op_id)
+            if self.on_retry is not None:
+                self.on_retry(op_id)
+            if op_id in self.moved:
+                raise httpx.HTTPStatusError(
+                    "409 Conflict",
+                    request=httpx.Request("POST", "http://engine.test" + path),
+                    response=httpx.Response(
+                        409, text=f"Operation {op_id} cannot be retried: status is 'pending'"
+                    ),
+                )
             if op_id in self.refuses:
                 raise httpx.HTTPStatusError(
                     "409 Conflict",
@@ -832,7 +851,8 @@ async def test_one_bank_that_cannot_be_sampled_is_unknown_on_its_own() -> None:
 
     out = await p.write_health()
 
-    assert out["reason"] == "ok"
+    # "ok" means every bank the box writes to answered.
+    assert out["reason"] == "unknown" and out["degraded"] is False
     assert out["operations"] == {"failed": 0, "pending": 3, "processing": 0, "unretryable": 0}
     assert out["banks"][PRIVATE]["reason"] == "unknown"
     assert out["banks"][PRIVATE]["operations"] is None
@@ -1010,7 +1030,11 @@ async def test_a_retry_the_engine_fails_for_another_reason_still_costs_a_sweep(
     async def retry_errors(method: str, path: str, **kw: Any) -> Any:
         if method == "POST":
             client.retry_requests.append(path)
-            raise RuntimeError("500 Internal Server Error")
+            raise httpx.HTTPStatusError(
+                "500",
+                request=httpx.Request("POST", "http://engine.test" + path),
+                response=httpx.Response(500, text="boom"),
+            )
         return await real(method, path, **kw)
 
     client.request_json = retry_errors  # type: ignore[method-assign]
@@ -1096,3 +1120,266 @@ async def test_unreadable_bank_stats_is_not_read_as_no_write_ever_landed() -> No
 
     assert out["degraded"] is False
     assert out["reason"] == "ok"
+
+
+# ── the retry sweep's bounds (review of #3945/#3949) ─────────────────────────
+
+
+def _gate(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """A write gate the test can set: ``gate[0] = True`` pauses writes."""
+    import hal0.memory.hindsight_provider as hp
+
+    gate = [False]
+    monkeypatch.setattr(hp, "read_gate", lambda: {"reason": "test"} if gate[0] else None)
+    return gate
+
+
+def _many_failed(client: _FakeClient, bank: str, n: int) -> list[str]:
+    ids = [f"op-{i:03d}" for i in range(n)]
+    client.failed_ids[bank] = list(ids)  # the fake removes what is retried
+    client.operations[bank] = {"failed": n, "pending": 0, "processing": 0}
+    client.stats[bank] = {"total_nodes": 5}
+    return ids
+
+
+@pytest.mark.asyncio
+async def test_the_gate_is_read_again_before_every_requeue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An embedder switch or a fold-in can set the gate in the middle of a
+    sweep. Clear at the start, set after the first POST: no second POST."""
+    gate = _gate(monkeypatch)
+    client = _FakeClient()
+    p = _provider(client)
+    ids = _many_failed(client, "shared", 40)
+    client.on_retry = lambda _op: gate.__setitem__(0, True)
+
+    result = await p.maybe_auto_retry_dead_letters()
+
+    assert client.retry_requests == [ids[0]]
+    assert result is not None and result["queued"] == 1
+    assert result["banks"]["shared"]["interrupted"] == 1
+    # It requeued one, so it is charged one sweep; the 39 it did not get to
+    # are held against nothing.
+    assert p._auto_retry["shared"].sweeps == 1
+
+
+@pytest.mark.asyncio
+async def test_a_sweep_stopped_before_it_queued_anything_costs_no_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gate = _gate(monkeypatch)
+    client = _FakeClient()
+    p = _provider(client)
+    _many_failed(client, "shared", 5)
+    real = client.request_json
+
+    async def gate_after_listing(method: str, path: str, **kw: Any) -> Any:
+        out = await real(method, path, **kw)
+        if (
+            method == "GET"
+            and "status" in (kw.get("params") or {})
+            and kw["params"].get("limit", 1) > 1
+        ):
+            gate[0] = True
+        return out
+
+    client.request_json = gate_after_listing  # type: ignore[method-assign]
+    result = await p.maybe_auto_retry_dead_letters()
+
+    assert client.retry_requests == []
+    assert result is not None and result["banks"]["shared"]["interrupted"] == 1
+    assert p._auto_retry["shared"].sweeps == 0
+
+
+@pytest.mark.asyncio
+async def test_a_set_gate_stops_the_pass_over_the_banks(monkeypatch: pytest.MonkeyPatch) -> None:
+    gate = _gate(monkeypatch)
+    client = _FakeClient()
+    p = _two_bank(client)
+    _many_failed(client, SHARED, 3)
+    _many_failed(client, PRIVATE, 3)
+    client.on_retry = lambda _op: gate.__setitem__(0, True)
+    await p.maybe_auto_retry_dead_letters()
+    assert len(client.retry_requests) == 1  # nothing on the second bank either
+
+
+@pytest.mark.asyncio
+async def test_a_409_that_says_the_operation_moved_on_is_not_remembered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Listed as failed, then a worker or a retry by hand moved it to
+    pending before our POST: 409 "cannot be retried: status is". That is
+    not "nothing to retry". If it fails again it is retried on a later sweep."""
+    import hal0.memory.hindsight_provider as hp
+
+    fake_now = [1000.0]
+    monkeypatch.setattr(hp.time, "monotonic", lambda: fake_now[0])
+    client = _FakeClient()
+    p = _provider(client)
+    _many_failed(client, "shared", 1)
+    client.moved = {"op-000"}
+
+    first = await p.maybe_auto_retry_dead_letters()
+    assert first is not None and (first["queued"], first["refused"], first["skipped"]) == (0, 0, 0)
+    assert p._auto_retry["shared"].refused == set()
+    assert p._auto_retry["shared"].sweeps == 0  # no budget charged
+    assert (await p.write_health(max_age_s=0))["operations"]["unretryable"] == 0
+
+    # It failed again later, and the engine will take the retry this time.
+    client.moved = set()
+    fake_now[0] += hp._AUTO_RETRY_COOLDOWN_S + 1
+    second = await p.maybe_auto_retry_dead_letters()
+    assert second is not None and second["queued"] == 1
+    assert client.retried == ["op-000"]
+
+
+@pytest.mark.asyncio
+async def test_a_409_with_a_body_that_says_neither_is_remembered_as_nothing_and_charged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 409 the code does not recognise is not trusted to be permanent, and
+    not trusted to be harmless either: it is not remembered, and it costs a
+    sweep, so a permanent one cannot be asked for a hundred times a minute."""
+    import hal0.memory.hindsight_provider as hp
+
+    fake_now = [1000.0]
+    monkeypatch.setattr(hp.time, "monotonic", lambda: fake_now[0])
+    client = _FakeClient()
+    p = _provider(client)
+    _many_failed(client, "shared", 2)
+    real = client.request_json
+
+    async def odd(method: str, path: str, **kw: Any) -> Any:
+        if method == "POST":
+            client.retry_requests.append(path)
+            raise httpx.HTTPStatusError(
+                "409",
+                request=httpx.Request("POST", "http://engine.test" + path),
+                response=httpx.Response(409, text="conflict"),
+            )
+        return await real(method, path, **kw)
+
+    client.request_json = odd  # type: ignore[method-assign]
+    for _ in range(hp._AUTO_RETRY_MAX_SWEEPS + 3):
+        await p.maybe_auto_retry_dead_letters()
+        fake_now[0] += hp._AUTO_RETRY_COOLDOWN_S + 1
+    assert p._auto_retry["shared"].refused == set()
+    assert len(client.retry_requests) == 2 * hp._AUTO_RETRY_MAX_SWEEPS
+
+
+@pytest.mark.asyncio
+async def test_a_connection_failure_mid_sweep_stops_it_and_costs_no_budget() -> None:
+    client = _FakeClient()
+    p = _two_bank(client)
+    _many_failed(client, SHARED, 3)
+    _many_failed(client, PRIVATE, 3)
+    real = client.request_json
+
+    async def away(method: str, path: str, **kw: Any) -> Any:
+        if method == "POST":
+            client.retry_requests.append(path)
+            raise httpx.ConnectError("refused")
+        return await real(method, path, **kw)
+
+    client.request_json = away  # type: ignore[method-assign]
+    result = await p.maybe_auto_retry_dead_letters()
+
+    assert len(client.retry_requests) == 1
+    assert result is not None and result["banks"][SHARED]["interrupted"] == 1
+    assert PRIVATE not in result["banks"]
+    assert p._auto_retry[SHARED].sweeps == 0
+
+
+@pytest.mark.asyncio
+async def test_a_listing_that_cannot_reach_the_engine_costs_no_budget_but_an_error_does() -> None:
+    client = _FakeClient()
+    p = _provider(client)
+    _many_failed(client, "shared", 2)
+    real = client.request_json
+
+    async def listing_fails(method: str, path: str, **kw: Any) -> Any:
+        params = kw.get("params") or {}
+        if method == "GET" and params.get("status") == "failed" and params.get("limit", 1) > 1:
+            raise failure
+        return await real(method, path, **kw)
+
+    client.request_json = listing_fails  # type: ignore[method-assign]
+    failure: Exception = httpx.ConnectTimeout("slow")
+    await p.maybe_auto_retry_dead_letters()
+    assert p._auto_retry["shared"].sweeps == 0
+
+    p._auto_retry["shared"].last_at = None
+    failure = httpx.HTTPStatusError(
+        "500",
+        request=httpx.Request("GET", "http://engine.test/x"),
+        response=httpx.Response(500, text="boom"),
+    )
+    await p.maybe_auto_retry_dead_letters()
+    assert p._auto_retry["shared"].sweeps == 1
+
+
+@pytest.mark.asyncio
+async def test_every_engine_call_of_a_sweep_has_a_short_timeout() -> None:
+    import hal0.memory.hindsight_provider as hp
+
+    client = _FakeClient()
+    p = _provider(client)
+    _many_failed(client, "shared", 2)
+    await p.maybe_auto_retry_dead_letters()
+    sweep = [t for t in client.timeouts if t[0] == "POST" or "operations" in t[1]]
+    assert sweep and all(t[2] == hp._AUTO_RETRY_CALL_TIMEOUT_S for t in sweep)
+    assert any(t[0] == "POST" for t in sweep)
+    assert hp._AUTO_RETRY_CALL_TIMEOUT_S <= 15
+
+
+@pytest.mark.asyncio
+async def test_a_sweep_stops_at_its_time_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    import hal0.memory.hindsight_provider as hp
+
+    client = _FakeClient()
+    p = _two_bank(client)
+    _many_failed(client, SHARED, 5)
+    _many_failed(client, PRIVATE, 5)
+    monkeypatch.setattr(hp, "_AUTO_RETRY_SWEEP_BUDGET_S", -1.0)
+    result = await p.maybe_auto_retry_dead_letters()
+    assert client.retry_requests == []
+    assert result is not None and result["banks"][SHARED]["interrupted"] == 1
+    assert PRIVATE not in result["banks"]
+    assert p._auto_retry[SHARED].sweeps == 0
+
+
+@pytest.mark.asyncio
+async def test_no_write_ever_landed_uses_the_count_the_status_rows_show() -> None:
+    import hal0.memory.hindsight_provider as hp
+
+    """Three failed records, all of them ones the engine refuses to retry,
+    zero facts: nothing failed that a retry could mend, and the line says
+    ``failed=0``. The verdict must not read FAILING over it."""
+    client = _FakeClient()
+    p = _provider(client)
+    _parents(client, "shared", 3)
+    client.stats["shared"] = {"total_nodes": 0}
+    await p.maybe_auto_retry_dead_letters()
+
+    out = await p.write_health(max_age_s=0)
+
+    assert out["operations"]["failed"] == 0 and out["operations"]["unretryable"] == 3
+    assert out["reason"] == "ok" and out["degraded"] is False
+
+    # A box that already knows three refused records, with one real failure
+    # beside them and no history of the counter moving (as after a restart
+    # that kept the process): the message counts that one only.
+    cold_client = _FakeClient()
+    cold = _provider_cold(cold_client)
+    cold._auto_retry["shared"] = hp._BankRetry(refused={"parent-0", "parent-1", "parent-2"})
+    cold_client.operations["shared"] = {"failed": 4, "pending": 0, "processing": 0}
+    cold_client.stats["shared"] = {"total_nodes": 0}
+    out = await cold.write_health(max_age_s=0)
+    assert out["reason"] == "no_write_ever_landed"
+    assert "1 failed, 0 facts" in out["last_error"]
+    assert out["operations"]["failed"] == 1 and out["operations"]["unretryable"] == 3
+
+
+def _provider_cold(client: _FakeClient) -> HindsightProvider:
+    """A provider that has not yet sampled: no failed-counter history, so only
+    the no-write-ever-landed check can speak (as after a restart)."""
+    return HindsightProvider(client=client, client_id="hermes", unified_bank=True)
