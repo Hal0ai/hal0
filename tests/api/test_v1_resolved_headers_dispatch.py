@@ -7,7 +7,10 @@ one ``Dispatcher`` really builds, and every assertion is exact.
 
 from __future__ import annotations
 
+import json
+
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from hal0.upstreams.catalog import UpstreamModel
@@ -104,10 +107,50 @@ def test_json_to_a_remote_provider_names_the_id_the_dispatcher_sent(client: Test
     )
 
     assert r.status_code == 200, r.text
-    import json
-
     sent = json.loads(seen[0])["model"]
     assert r.headers["x-hal0-resolved-model"] == sent
+    assert "x-hal0-slot" not in r.headers
+
+
+def test_a_registry_binding_names_the_id_on_the_wire_not_the_bound_model(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4113: the JSON test above uses the catalog path, where the recorded
+    model and the id on the wire are equal, so it would also pass with a header
+    read from the recorded model. Here they differ: a registry binding whose
+    upstream model is not the requested id, on an upstream with a cold model
+    cache, records the bound model but forwards the caller's body unchanged.
+    The header must carry what the provider received.
+
+    In production ``_registry_route_for`` returns the requested id as the
+    upstream model today, so the two only differ where a binding names a
+    different one; the binding is patched in for that reason.
+    """
+    client.app.state.upstreams.upsert(
+        Upstream(name="prov2", kind="remote", url="http://prov2.invalid/v1", auth_style="none")
+    )
+    dispatcher = client.app.state.dispatcher
+    monkeypatch.setattr(
+        dispatcher,
+        "_registry_route_for",
+        lambda model_id: ("prov2", "real-x") if model_id == "alias-x" else None,
+    )
+
+    async def online(_upstream: object) -> bool:
+        return True
+
+    monkeypatch.setattr(dispatcher, "_is_online", online)
+    seen: list[bytes] = []
+    _install_mock_transport(client, _answer(seen=seen))
+
+    r = client.post(
+        "/v1/chat/completions",
+        json={"model": "alias-x", "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert r.status_code == 200, r.text
+    assert json.loads(seen[0])["model"] == "alias-x"  # the body went out unchanged
+    assert r.headers["x-hal0-resolved-model"] == "alias-x"
     assert "x-hal0-slot" not in r.headers
 
 
