@@ -659,10 +659,15 @@ class _SourceTree:
 
     def open_file(self, rel: str) -> Any:
         """Open a listed regular file for reading, only while its name leads to the pinned inode."""
+        import stat as _stat
+
         parent_fd, name = self._parent(rel)
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=parent_fd)
+        # O_NONBLOCK: a FIFO swapped in for the file since the listing must not
+        # hold the open (and the lock) until someone writes to it. It changes
+        # nothing for a regular file's reads.
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
         st = os.fstat(fd)
-        if (st.st_dev, st.st_ino) != self._ids[rel]:
+        if not _stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != self._ids[rel]:
             os.close(fd)
             raise self._changed(rel)
         return os.fdopen(fd, "rb")
@@ -704,7 +709,18 @@ class _SourceTree:
             st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
         except FileNotFoundError:
             return False
-        return (st.st_dev, st.st_ino) == self._ids[rel]
+        if (st.st_dev, st.st_ino) != self._ids[rel]:
+            return False
+        if self.entries[rel][0] != "f":
+            return True
+        # Same inode is not enough for a file: flm may have rewritten it in
+        # place after the comparison. Any write moves its ctime.
+        was = self._stats[rel]
+        return (st.st_size, st.st_mtime_ns, st.st_ctime_ns) == (
+            was.st_size,
+            was.st_mtime_ns,
+            was.st_ctime_ns,
+        )
 
     def remove(self) -> None:
         """Remove the listed entries, each only while its name still leads to the pinned inode.
@@ -742,8 +758,10 @@ class _SourceTree:
             raise FLMStoreLinkError(
                 f"{_printable(self.path.name)} was copied into the FLM store and checked, but "
                 f"{', '.join(_printable(k) for k in kept[:5])} in {self.path} changed or "
-                f"arrived during the move, so they were kept there and not deleted. Compare "
-                f"them with the store's copy, then run `sudo hal0 doctor perms --fix` again.",
+                f"arrived during the move (written to after the copy was checked), so they "
+                f"were kept there and not deleted, and the store's copy may hold an older "
+                f"version of them. Compare them with the store's copy and keep the newer, "
+                f"then run `sudo hal0 doctor perms --fix` again.",
                 details={"path": str(self.path), "kept": kept},
             )
 
@@ -831,12 +849,33 @@ def _raise(exc: OSError) -> None:
 
 
 def _entries_missing_from(here: Path, there: Path) -> list[str]:
-    """Relative entries under ``here`` that ``there`` lacks; empty when either cannot be read."""
+    """Relative entries under ``here`` that ``there`` lacks or holds differently.
+
+    Differently: another kind, size or link text, or a file whose modification
+    time differs. A copy keeps its source's modification time, so a file the
+    cache kept because it was written during a move (#4287) shows up here even
+    at the same size. Empty when either side cannot be read. Cheap: no file is
+    read.
+    """
     try:
         mine, theirs = _listing(here), _listing(there)
     except OSError:
         return []
-    return sorted(rel for rel in mine.keys() - theirs.keys() if rel)
+    out: list[str] = []
+    for rel, entry in mine.items():
+        if not rel:
+            continue
+        if rel not in theirs or theirs[rel] != entry:
+            out.append(rel)
+        elif entry[0] == "f":
+            try:
+                a = os.lstat(here / rel).st_mtime_ns
+                b = os.lstat(there / rel).st_mtime_ns
+            except OSError:
+                continue
+            if a != b:
+                out.append(rel)
+    return sorted(out)
 
 
 def _conflict_message(cache: Path, store: Path, conflicts: list[str]) -> str:
@@ -860,8 +899,9 @@ def _conflict_message(cache: Path, store: Path, conflicts: list[str]) -> str:
             more_files = f" and {len(only_here) - 3} more" if len(only_here) > 3 else ""
             parts.append(
                 f"{label} (flm's cache holds {shown}{more_files}, which the store's copy "
-                f"lacks: do not delete the cache's copy until those entries are in the "
-                f"store's copy or you know you do not need them)"
+                f"lacks or holds in another version (a file written during an earlier "
+                f"move is kept this way): do not delete the cache's copy until those "
+                f"entries are in the store's copy or you know you do not need them)"
             )
         elif here is None or there is None:
             parts.append(f"{label} (one copy could not be read; compare them by hand)")

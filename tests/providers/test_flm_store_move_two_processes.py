@@ -641,3 +641,76 @@ def test_a_swap_between_the_last_guard_and_the_removal_removes_only_the_checked_
     assert (store / _NAME / "model.q4nx").read_bytes() == b"w" * 4096
     assert (default / _NAME / "model.q4nx").read_bytes() == b"s" * 4096, "stand-in untouched"
     assert not (seen["aside"] / _NAME).exists(), "the checked original was removed"
+
+
+def test_a_fifo_swapped_in_after_the_listing_stops_the_move_promptly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A FIFO put where a listed file was must not hold the copy's open (and the
+    lock) until someone writes to it: the mover stops at once, nothing is
+    removed, and the lock is released."""
+    import signal
+
+    default, store = _layout(tmp_path)
+    _patch_paths(monkeypatch, default, store)
+    real_copy = flm._copy_source
+
+    def _copy_after_fifo(tree: Any, dst: Any) -> None:
+        target = default / _NAME / "config.json"
+        target.unlink()
+        os.mkfifo(target)
+        real_copy(tree, dst)
+
+    monkeypatch.setattr(flm, "_copy_source", _copy_after_fifo)
+
+    def _hung(*_a: Any) -> None:
+        raise AssertionError("the mover blocked on a FIFO")
+
+    old = signal.signal(signal.SIGALRM, _hung)
+    signal.alarm(5)
+    try:
+        with pytest.raises(flm.FLMStoreLinkError) as excinfo:
+            flm.ensure_host_flm_store_link()
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+    assert "changed during the move" in str(excinfo.value)
+    assert (default / _NAME / "model.q4nx").read_bytes() == b"w" * 4096, "nothing removed"
+    assert not (store / _NAME).exists()
+    assert not _lock_is_held(default), "the lock is released"
+
+
+def test_a_file_rewritten_after_the_comparison_is_kept_and_the_next_run_says_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same inode, same size, other bytes, written after the copy was checked:
+    the pin alone would pass. The file is kept and named, and the next run's
+    conflict does not advise deleting it."""
+    default, store = _layout(tmp_path)
+    _patch_paths(monkeypatch, default, store)
+    real_mismatch = flm._SourceTree.mismatch
+    target = default / _NAME / "model.q4nx"
+
+    def _rewrite_after(tree: Any, copy: Any) -> Any:
+        out = real_mismatch(tree, copy)
+        time.sleep(0.01)  # a coarse clock must still see a new mtime
+        with open(target, "r+b") as f:  # in place: same inode, same size
+            f.write(b"n" * 4096)
+        return out
+
+    monkeypatch.setattr(flm._SourceTree, "mismatch", _rewrite_after)
+    with pytest.raises(flm.FLMStoreLinkError) as excinfo:
+        flm.ensure_host_flm_store_link()
+    message = str(excinfo.value)
+    assert "model.q4nx" in message and "changed or arrived during the move" in message
+    assert target.read_bytes() == b"n" * 4096, "the newer bytes are kept"
+    assert (store / _NAME / "model.q4nx").read_bytes() == b"w" * 4096
+    assert not (default / _NAME / "sub" / "tok.bin").exists(), "the unchanged files were moved"
+
+    monkeypatch.setattr(flm._SourceTree, "mismatch", real_mismatch)
+    with pytest.raises(flm.FLMStoreLinkError) as again:
+        flm.ensure_host_flm_store_link()
+    advice = str(again.value)
+    assert "model.q4nx" in advice and "do not delete the cache's copy" in advice
+    assert "keep the larger copy, in the store" not in advice
+    assert target.read_bytes() == b"n" * 4096
