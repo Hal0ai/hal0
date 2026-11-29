@@ -10471,6 +10471,22 @@ _INSTALL_STEPS: tuple[tuple[str, Callable[[_StepCtx], PhaseResult]], ...] = (
 )
 
 
+#: Why the provisioning phases do not run as root, and what to run instead.
+ROOT_PROVISION_REFUSAL = (
+    "hal0 does not run the Hermes provisioning phases as root; run "
+    "`sudo hal0 agent reprovision hermes`, which runs them as the service account"
+)
+
+
+class RootProvisioningRefused(RuntimeError):
+    """:func:`install_hermes` was called with euid 0."""
+
+
+def _phases_as_root() -> bool:
+    """True when this process would run the phases as root. Module-level seam."""
+    return os.geteuid() == 0
+
+
 def install_hermes(
     *,
     repair: bool = False,
@@ -10498,7 +10514,12 @@ def install_hermes(
     The injectable knobs (``hermes_home``/``venv``/``agent_id``/``io``/
     ``state_root``) carry production defaults, so ``install_hermes(repair=...)``
     is the whole public contract; tests point them at a tmp tree.
+
+    Raises :class:`RootProvisioningRefused` with euid 0: the phases run as the
+    service account only (``hal0 agent reprovision hermes`` drops to it).
     """
+    if _phases_as_root():
+        raise RootProvisioningRefused(ROOT_PROVISION_REFUSAL)
     io = io if io is not None else InstallIO()
     state = BootstrapState(hermes_home=str(hermes_home), venv=str(venv), agent_id=agent_id)
 
@@ -10690,7 +10711,13 @@ def bootstrap_cli(
     parameters are gone too (#2445): the pass is linear with no plan-only
     mode, so "dry run" only ever meant "real install, no report" and phase
     skipping was silently dropped. The CLI now refuses both flags up front.
+
+    With euid 0 it runs no phase, prints :data:`ROOT_PROVISION_REFUSAL` and
+    returns 1.
     """
+    if _phases_as_root():
+        print(ROOT_PROVISION_REFUSAL, file=sys.stderr)
+        return 1
     report = install_hermes(repair=repair, state_root=state_root, verbose=verbose)
     if verbose:
         target = (state_root or _DEFAULT_STATE_ROOT) / _STATE_FILE_NAME
