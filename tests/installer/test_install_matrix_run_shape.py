@@ -95,6 +95,8 @@ case "$cmd" in
     [[ -z "${FAKE_SUM_SLEEP:-}" || ! -e "$FAKE_STATE/sum-started" ]] || mem=5
     # FAKE_LOW_DURING_UNINSTALL: memory is low from the moment the uninstall starts.
     [[ -z "${FAKE_LOW_DURING_UNINSTALL:-}" || ! -e "$FAKE_STATE/uninstall-started" ]] || mem=5
+    # FAKE_LOW_DURING_PROOF: memory is low from the moment the proof starts.
+    [[ -z "${FAKE_LOW_DURING_PROOF:-}" || ! -e "$FAKE_STATE/proof-started" ]] || mem=5
     if [[ -n "${FAKE_MEM_AFTER:-}" && "$n" -gt 1 ]]; then
       mem="$FAKE_MEM_AFTER"
       [[ -e "$FAKE_STATE/low-read-at" ]] || date +%s.%N > "$FAKE_STATE/low-read-at"
@@ -156,6 +158,10 @@ case "$cmd" in
     echo "$n" > "$FAKE_STATE/pgrep-reads"
     if [[ "$n" -le "${FAKE_PGREP_BUSY_READS:-0}" ]]; then echo busy; else echo idle; fi
     exit 0 ;;
+  "pct reboot "*)
+    touch "$FAKE_STATE/reboot-started"; printf '%s\n' "$cmd" >> "$FAKE_STATE/reboot.cmds"
+    [[ -z "${FAKE_REBOOT_FAILS:-}" ]] || exit 1
+    exit 0 ;;
   "pct start "*)
     [[ -z "${FAKE_START_FAILS:-}" ]] || exit 1
     [[ -z "${FAKE_START_HANGS:-}" ]] || exec sleep 10
@@ -200,6 +206,42 @@ case "$plain" in
     [[ -z "${FAKE_LEFTOVERS_SLEEP:-}" ]] || exec sleep "$FAKE_LEFTOVERS_SLEEP"
     [[ -z "${FAKE_LEFTOVERS_FAILS:-}" ]] || exit 1
     snapshot "" "${FAKE_LEFT_OVERRIDE:-}"
+    exit 0 ;;
+  # The proof step. The kill of its session (by its pidfile) comes first: the
+  # run's own text names the pidfile too.
+  *"hal0-matrix-proof.pid"*"kill -KILL -- -"*)
+    touch "$FAKE_STATE/proof-killed"; printf '%s\n' "$plain" >> "$FAKE_STATE/proof-kill.cmds"; exit 0 ;;
+  *"bash /root/proof.sh"*)
+    # FAKE_PROOF_SLEEP hangs it; FAKE_PROOF_SSH_FAILS: the transport fails; FAKE_PROOF_OUT /
+    # FAKE_PROOF_OUT_B: what part A / the --after-reboot run prints; FAKE_PROOF_REBOOT: part A
+    # ends with the reboot request (FAKE_PROOF_REBOOT_ALWAYS: so does part B); FAKE_PROOF_RC;
+    # FAKE_PROOF_BIG: bytes of noise first; FAKE_PROOF_SWAP_DESC: the guest's description
+    # turns into another run's while the proof runs.
+    n=$(cat "$FAKE_STATE/proof-runs" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$FAKE_STATE/proof-runs"
+    printf '%s\n' "$plain" >> "$FAKE_STATE/proof.cmds"
+    date +%s.%N > "$FAKE_STATE/proof-started"
+    [[ -z "${FAKE_PROOF_SWAP_DESC:-}" ]] || printf 'hal0-matrix run 0000000000000000' > "$FAKE_STATE/description"
+    [[ -z "${FAKE_PROOF_SLEEP:-}" ]] || exec sleep "$FAKE_PROOF_SLEEP"
+    [[ -z "${FAKE_PROOF_SSH_FAILS:-}" ]] || exit 255
+    [[ -z "${FAKE_PROOF_BIG:-}" ]] || head -c "$FAKE_PROOF_BIG" /dev/zero | tr '\0' x
+    if [[ "$plain" == *"--after-reboot"* ]]; then
+      printf '%s\n' "${FAKE_PROOF_OUT_B-PROOF boot-check PASS the engine came up}"
+      [[ -z "${FAKE_PROOF_REBOOT_ALWAYS:-}" ]] || echo PROOF-REBOOT-REQUEST
+    else
+      printf '%s\n' "${FAKE_PROOF_OUT-PROOF smoke PASS the proof ran}"
+      [[ -z "${FAKE_PROOF_REBOOT:-}" ]] || echo PROOF-REBOOT-REQUEST
+    fi
+    printf 'hal0-matrix-proof-rc=%s\n' "${FAKE_PROOF_RC:-0}"
+    exit "${FAKE_PROOF_RC:-0}" ;;
+  *"find /root/hal0-proof"*)
+    for f in ${FAKE_PROOF_FILES-smoke.txt}; do printf '%s\n' "$f"; done
+    exit 0 ;;
+  *"random/boot_id"*)
+    # a reboot gives the guest a new boot id (FAKE_BOOT_ID_SAME: it never comes back new)
+    if [[ -e "$FAKE_STATE/reboot-started" && -z "${FAKE_BOOT_ID_SAME:-}" ]]; then echo aaaaaaaa-2; else echo aaaaaaaa-1; fi
+    exit 0 ;;
+  *"cat /root/hal0-proof/"*)
+    head -c "${FAKE_PROOF_FILE_BYTES:-20}" /dev/zero | tr '\0' f
     exit 0 ;;
   *"installer/uninstall.sh"*)
     touch "$FAKE_STATE/uninstall-started"
@@ -2451,6 +2493,19 @@ def test_a_memory_abort_destroys_a_container_that_was_to_be_held(host):
     assert "--keep: container 172 left in place" not in r.stderr
 
 
+def test_a_memory_abort_leaves_the_container_when_keep_was_asked_with_the_hold(host):
+    """--keep came from the operator: an abort overrides only a keep the hold set."""
+    r = host.run(
+        UNATT, "--vmid", "172", "--keep", "--hold-on-agent-fail", "--out", str(host.out),
+        FAKE_HERMES_OK="0",
+        **_watch_env(HAL0_MATRIX_WATCH_SECONDS="2", FAKE_SUM_SLEEP="8"),
+    )  # fmt: skip
+    assert r.returncode == 1, r.stderr
+    assert "aborted=host_memory_low" in (host.out / "run.txt").read_text().splitlines()
+    assert (host.state / "present").exists()
+    assert "--keep: container 172 left in place" in r.stderr
+
+
 def test_a_memory_abort_still_leaves_a_plain_keep_container_in_place(host):
     """--keep's own text promises the container is left; a watchdog abort does not
     change that (only --hold-on-agent-fail yields to it)."""
@@ -2576,6 +2631,312 @@ def test_the_probe_deadline_covers_the_probes_worst_cases_with_margin():
     worst = 180 + 120 + chat + (60 + memory + 60) + (60 + hermes + 30)
     probe = int(re.search(r'T_PROBE="\$\(_pve_t PROBE ([0-9]+)\)"', shape).group(1))
     assert probe >= worst + 300, (probe, worst)
+
+
+# --- the proof step ---------------------------------------------------------------
+
+PROOFS = REPO / "scripts" / "install-matrix" / "proofs"
+SMOKE = str(PROOFS / "smoke.sh")
+
+
+def _proof_run(host, *extra: str, **env: str):
+    return host.run(UNATT, "--vmid", "172", "--out", str(host.out), "--proof", SMOKE, *extra, **env)
+
+
+def _count(host, name: str) -> int:
+    f = host.state / name
+    return int(f.read_text()) if f.exists() else 0
+
+
+def test_the_proof_runs_between_the_diag_and_the_uninstall(host):
+    r = _proof_run(host, "--uninstall", "purge")
+    assert r.returncode == 0, r.stderr
+    calls = _plain_calls(host)
+    diag = _first(calls, "collect.sh diag")
+    push = _first(calls, "cat > /root/proof.sh")
+    run = _first(calls, "bash /root/proof.sh")
+    uninstall = _first(calls, "installer/uninstall.sh")
+    assert diag < push < run < uninstall < _first(calls, "pct destroy 172")
+    # one guarded exec, in its own session with a pidfile, like the uninstall
+    assert "pct config 172" in calls[run] and "pct exec 172" in calls[run]
+    assert "setsid -w" in calls[run] and "hal0-matrix-proof.pid" in calls[run]
+    assert "proof_exit=0" in _notes(host)
+    text = (host.out / "proof.txt").read_text()
+    assert "PROOF smoke PASS the proof ran" in text
+
+
+def test_the_proof_lines_reach_result_json(host):
+    r = _proof_run(host, FAKE_PROOF_OUT="PROOF a PASS fine\nPROOF b FAIL not fine\nnoise")
+    assert r.returncode == 0, r.stderr
+    proof = _result(host)["proof"]
+    assert proof["exit"] == 0 and proof["file"] == "proof.txt" and proof["reboot"] is None
+    assert [(x["id"], x["result"]) for x in proof["lines"]] == [("a", "PASS"), ("b", "FAIL")]
+
+
+def test_a_run_without_the_flag_has_a_null_proof_block(host):
+    host.run(UNATT, "--vmid", "172", "--out", str(host.out))
+    assert _result(host)["proof"] is None
+
+
+def test_a_run_without_the_flag_makes_no_proof_calls(host):
+    r = host.run(UNATT, "--vmid", "172", "--out", str(host.out))
+    assert r.returncode == 0, r.stderr
+    assert not [c for c in _plain_calls(host) if "proof" in c]
+    assert not [n for n in _notes(host) if n.startswith("proof")]
+    assert not (host.out / "proof.txt").exists()
+
+
+def test_the_proof_files_are_copied_out_under_proof(host):
+    r = _proof_run(host, FAKE_PROOF_FILES="smoke.txt check.journal", FAKE_PROOF_FILE_BYTES="30")
+    assert r.returncode == 0, r.stderr
+    assert (host.out / "proof" / "smoke.txt").read_text() == "f" * 30
+    assert (host.out / "proof" / "check.journal").exists()
+    assert oct((host.out / "proof").stat().st_mode & 0o777) == "0o700"
+    assert oct((host.out / "proof" / "smoke.txt").stat().st_mode & 0o777) == "0o600"
+
+
+def test_the_names_the_guest_lists_are_checked_before_they_become_paths(host):
+    r = _proof_run(host, FAKE_PROOF_FILES="ok.txt ../evil bad;name .hidden sp\\ace")
+    assert r.returncode == 0, r.stderr
+    assert sorted(p.name for p in (host.out / "proof").iterdir()) == ["ok.txt"]
+    assert not (host.out / "evil").exists()
+
+
+def test_the_copied_files_are_capped_in_total(host):
+    r = _proof_run(
+        host,
+        FAKE_PROOF_FILES="a.txt b.txt c.txt d.txt", FAKE_PROOF_FILE_BYTES="1000",
+        HAL0_MATRIX_PROOF_MAX_BYTES="2500",
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    sizes = {p.name: p.stat().st_size for p in (host.out / "proof").iterdir()}
+    assert sum(sizes.values()) <= 2500, sizes
+    assert "d.txt" not in sizes
+    assert "truncated=proof" in _notes(host)
+
+
+def test_the_proofs_output_is_cut_at_the_stream_cap(host):
+    r = _proof_run(host, **_capped(FAKE_PROOF_BIG="20000"))
+    assert r.returncode == 0, r.stderr
+    assert (host.out / "proof.txt").stat().st_size <= 4096
+    assert "truncated=proof.txt" in _notes(host)
+    # the status line was cut off with the rest: the harness says so, never guesses a code
+    assert "proof_exit=ssh_failed" in _notes(host)
+
+
+def test_a_proof_that_hangs_is_killed_by_its_pidfile_and_the_run_goes_on(host):
+    started = time.monotonic()
+    r = _proof_run(
+        host, "--uninstall", "purge", FAKE_PROOF_SLEEP="60", HAL0_MATRIX_TIMEOUT_PROOF="2",
+    )  # fmt: skip
+    assert time.monotonic() - started < 60
+    assert r.returncode == 0, "a proof never changes the install's verdict"
+    notes = _notes(host)
+    assert "proof_exit=timeout" in notes
+    assert (host.state / "proof-killed").exists()
+    kill = (host.state / "proof-kill.cmds").read_text()
+    assert "hal0-matrix-proof.pid" in kill and "[p]roof" in kill, "only its own script is matched"
+    assert "uninstall_exit=0" in notes and "destroyed=172" in notes
+    assert not (host.state / "present").exists()
+
+
+def test_a_proof_whose_call_fails_is_noted_and_the_run_goes_on(host):
+    r = _proof_run(host, FAKE_PROOF_SSH_FAILS="1")
+    assert r.returncode == 0, r.stderr
+    assert "proof_exit=ssh_failed" in _notes(host)
+    assert "destroyed=172" in _notes(host)
+
+
+def test_a_proof_that_fails_keeps_its_exit_code_and_the_destroy(host):
+    r = _proof_run(host, FAKE_PROOF_RC="3", FAKE_PROOF_OUT="PROOF smoke FAIL it broke")
+    assert r.returncode == 0, r.stderr
+    assert "proof_exit=3" in _notes(host)
+    assert "destroyed=172" in _notes(host)
+
+
+def test_the_proof_gets_the_deadline_it_was_given(host):
+    dry = host.dry(UNATT, "--proof", SMOKE, HAL0_MATRIX_TIMEOUT_PROOF="1234")
+    assert any("proof" in x and "1234 s" in x for x in plan_lines(dry)), dry.stdout
+
+
+def test_the_proof_default_deadline_is_5700_seconds(host):
+    dry = host.dry(UNATT, "--proof", SMOKE)
+    assert any("proof" in x and "5700 s" in x for x in plan_lines(dry)), dry.stdout
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "/etc/hostname",
+        str(RUN_SHAPE),
+        str(PROOFS / ".." / "collect.sh"),
+        str(PROOFS / "no-such-proof.sh"),
+        str(PROOFS),
+        str(PROOFS / ".." / "proofs" / ".." / "shapes.json"),
+    ],
+)
+def test_a_proof_script_outside_the_proofs_directory_is_refused(host, bad):
+    r = host.run(UNATT, "--out", str(host.out), "--proof", bad)
+    assert r.returncode == 2
+    assert "proof" in r.stderr
+    assert host.calls() == []
+
+
+def test_a_symlink_in_the_proofs_directory_is_refused(host, tmp_path):
+    outside = tmp_path / "outside.sh"
+    outside.write_text("echo hi\n")
+    link = PROOFS / "zz-test-link.sh"
+    link.symlink_to(outside)
+    try:
+        r = host.run(UNATT, "--out", str(host.out), "--proof", str(link))
+    finally:
+        link.unlink()
+    assert r.returncode == 2
+    assert host.calls() == []
+
+
+def test_allowing_a_reboot_without_a_proof_is_refused(host):
+    r = host.run(UNATT, "--out", str(host.out), "--proof-allow-reboot")
+    assert r.returncode == 2
+    assert host.calls() == []
+
+
+def test_the_usage_text_names_the_proof_flags(host):
+    r = host.run("--help")
+    assert "--proof" in r.stderr and "--proof-allow-reboot" in r.stderr
+
+
+def test_a_reboot_request_is_refused_without_the_flag(host):
+    r = _proof_run(host, FAKE_PROOF_REBOOT="1")
+    assert r.returncode == 0, r.stderr
+    assert "proof_reboot=refused" in _notes(host)
+    assert _count(host, "proof-runs") == 1
+    assert not [c for c in host.calls() if "pct reboot" in c]
+
+
+def test_a_reboot_request_with_the_flag_reboots_once_and_runs_part_b(host):
+    r = _proof_run(host, "--proof-allow-reboot", FAKE_PROOF_REBOOT="1")
+    assert r.returncode == 0, r.stderr
+    notes = _notes(host)
+    assert "proof_reboot=done" in notes and "proof_exit=0" in notes
+    calls = _plain_calls(host)
+    first = _first(calls, "bash /root/proof.sh")
+    reboot = _first(calls, "pct reboot 172")
+    second = [i for i, c in enumerate(calls) if "bash /root/proof.sh" in c][1]
+    waited = [i for i, c in enumerate(calls) if "getent hosts" in c and i > reboot]
+    assert first < reboot < waited[0] < second
+    assert "--after-reboot" in calls[second] and "--after-reboot" not in calls[first]
+    assert len([c for c in calls if "pct reboot" in c]) == 1
+    text = (host.out / "proof.txt").read_text()
+    assert "PROOF smoke PASS" in text and "PROOF boot-check PASS" in text
+
+
+def test_the_reboot_goes_through_the_destroy_guard(host):
+    r = _proof_run(host, "--proof-allow-reboot", FAKE_PROOF_REBOOT="1")
+    assert r.returncode == 0, r.stderr
+    raw = [c for c in host.calls() if "pct reboot" in c]
+    assert len(raw) == 1
+    nonce = (host.state / "description").read_text().rsplit(" ", 1)[1]
+    guard = raw[0].split("-- testpve ", 1)[1]
+    assert guard.startswith("{ pct config 172 | grep -q '^hostname: hal0-mx-172$'")
+    assert "hal0-matrix" in guard and nonce in guard, (
+        "the description check carries this run's nonce"
+    )
+    assert guard.rstrip().endswith("&& pct reboot 172")
+    # the very text the destroy puts in front of its action
+    destroy = [c.split("-- testpve ", 1)[1] for c in host.calls() if "pct destroy" in c]
+    assert destroy
+    assert destroy[0][: destroy[0].index("; } && ")] == guard[: guard.index("; } && ")]
+
+
+def test_a_guest_with_another_runs_description_is_not_rebooted(host):
+    r = _proof_run(host, "--proof-allow-reboot", FAKE_PROOF_REBOOT="1", FAKE_PROOF_SWAP_DESC="1")
+    assert not [c for c in host.calls() if "pct reboot" in c]
+    assert "proof_reboot=failed" in _notes(host)
+    assert _count(host, "proof-runs") == 1
+    assert "refusing" in r.stderr
+
+
+def test_a_failed_reboot_skips_part_b_and_the_run_goes_on(host):
+    r = _proof_run(host, "--proof-allow-reboot", FAKE_PROOF_REBOOT="1", FAKE_REBOOT_FAILS="1")
+    assert r.returncode == 0, r.stderr
+    assert "proof_reboot=failed" in _notes(host)
+    assert _count(host, "proof-runs") == 1
+    assert "destroyed=172" in _notes(host)
+
+
+def test_a_guest_that_never_comes_back_with_a_new_boot_is_not_trusted(host):
+    """pct reboot returning is not proof the guest went down and came up: part B
+    waits for a new boot id, and a guest that keeps the old one fails the reboot."""
+    r = _proof_run(
+        host, "--proof-allow-reboot", FAKE_PROOF_REBOOT="1", FAKE_BOOT_ID_SAME="1",
+        HAL0_MATRIX_TIMEOUT_REBOOT_WAIT="2", HAL0_MATRIX_POLL_SLEEP="0.2",
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    assert "proof_reboot=failed" in _notes(host)
+    assert _count(host, "proof-runs") == 1
+    assert "destroyed=172" in _notes(host)
+
+
+def test_the_boot_id_is_read_before_the_reboot_and_again_after_it(host):
+    r = _proof_run(host, "--proof-allow-reboot", FAKE_PROOF_REBOOT="1")
+    assert r.returncode == 0, r.stderr
+    calls = _plain_calls(host)
+    reboot = _first(calls, "pct reboot 172")
+    ids = [i for i, c in enumerate(calls) if "random/boot_id" in c]
+    assert ids[0] < reboot < ids[-1]
+
+
+def test_at_most_one_reboot_per_run(host):
+    r = _proof_run(
+        host, "--proof-allow-reboot", FAKE_PROOF_REBOOT="1", FAKE_PROOF_REBOOT_ALWAYS="1",
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    assert len([c for c in host.calls() if "pct reboot" in c]) == 1
+    assert _count(host, "proof-runs") == 2
+    assert "proof_reboot=done" in _notes(host)
+
+
+def test_a_reboot_is_asked_only_by_the_last_line(host):
+    r = _proof_run(
+        host, "--proof-allow-reboot",
+        FAKE_PROOF_OUT="PROOF-REBOOT-REQUEST\nPROOF smoke PASS not the last line",
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    assert not [c for c in host.calls() if "pct reboot" in c]
+    assert not [n for n in _notes(host) if n.startswith("proof_reboot")]
+
+
+def test_a_failing_part_a_is_not_followed_by_a_reboot(host):
+    r = _proof_run(
+        host, "--proof-allow-reboot", FAKE_PROOF_REBOOT="1", FAKE_PROOF_RC="1",
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    assert not [c for c in host.calls() if "pct reboot" in c]
+    assert "proof_exit=1" in _notes(host)
+
+
+def test_a_host_memory_abort_during_the_proof_destroys_the_container_whatever_the_flags(host):
+    started = time.monotonic()
+    r = _proof_run(
+        host, "--proof-allow-reboot", FAKE_PROOF_SLEEP="60", FAKE_LOW_DURING_PROOF="1",
+        **_watch_env(),
+    )  # fmt: skip
+    assert time.monotonic() - started < 50
+    assert r.returncode == 1, r.stderr
+    notes = _notes(host)
+    assert "aborted=host_memory_low" in notes
+    assert "destroyed=172" in notes
+    assert not (host.state / "present").exists()
+    assert _result(host)["aborted"] == "host_memory_low"
+
+
+def test_the_dry_run_plans_the_proof_and_touches_nothing(host):
+    r = host.dry(UNATT, "--proof", SMOKE, "--proof-allow-reboot")
+    assert r.returncode == 0, r.stderr
+    plan = "\n".join(plan_lines(r))
+    assert "proof: smoke.sh" in plan and "reboot" in plan
+    assert not host.out.exists()
 
 
 def test_a_huge_diag_is_cut_at_the_stream_cap(host):

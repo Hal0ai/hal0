@@ -299,6 +299,52 @@ def test_memory_queue_values_are_neutralised(tmp_path):
     assert "oldest age unknown" in section
 
 
+def _proof(exit_code=0, reboot=None, lines=()):
+    return {
+        "proof": {
+            "exit": exit_code, "file": "proof.txt", "reboot": reboot,
+            "lines": [{"id": i, "result": r, "reason": why} for i, r, why in lines],
+        }
+    }  # fmt: skip
+
+
+def test_the_proof_lines_are_listed_with_their_result_and_reason(tmp_path):
+    out = _out(
+        tmp_path,
+        **_proof(
+            lines=[("complete", "PASS", "both variables set"), ("backoff", "FAIL", "no step")]
+        ),
+    )
+    section = out.split("## Proof", 1)[1]
+    assert "complete PASS both variables set" in section
+    assert "backoff FAIL no step" in section
+    assert "u2604-gpu" in section
+
+
+def test_a_proof_exit_and_reboot_outcome_are_listed(tmp_path):
+    out = _out(tmp_path, **_proof(exit_code="timeout", reboot="refused"))
+    section = out.split("## Proof", 1)[1]
+    assert "proof exit timeout" in section and "reboot refused" in section
+
+
+def test_there_is_no_proof_section_when_no_proof_ran(tmp_path):
+    assert "## Proof" not in _out(tmp_path)
+
+
+def test_a_failing_proof_does_not_make_the_run_a_failed_run(tmp_path):
+    out = _out(tmp_path, **_proof(exit_code=1, lines=[("complete", "FAIL", "broke")]))
+    assert "## Failed runs\n\nNone." in out
+
+
+def test_proof_values_are_neutralised(tmp_path):
+    out = _out(
+        tmp_path,
+        **_proof(exit_code=HOSTILE, reboot=HOSTILE, lines=[(HOSTILE, HOSTILE, HOSTILE)]),
+    )
+    _is_clean(out)
+    assert "## Proof" in out
+
+
 def test_an_aborted_run_is_failed_and_shows_reason_and_detail(tmp_path):
     put(
         tmp_path, "aborted",

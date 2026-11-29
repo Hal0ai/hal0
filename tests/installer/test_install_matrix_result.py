@@ -261,7 +261,7 @@ def test_output_keys_are_exactly_the_documented_set(tmp_path):
         "slot_count", "slots", "doctor", "failed_units", "failed_units_new",
         "api_health_seconds", "chat", "memory", "hermes", "harness_prereqs", "warnings", "errors", "components", "aborted",
         "abort_detail", "collection_cut", "collection_cut_detail", "installed_version",
-        "guest_path", "hal0_bin", "uninstall", "diag",
+        "guest_path", "hal0_bin", "uninstall", "diag", "proof",
     }  # fmt: skip
 
 
@@ -438,6 +438,134 @@ def test_the_diag_block_is_the_exit_and_file_or_null_when_not_run(tmp_path, note
     res = run_note(tmp_path, note)
     assert res["diag"] == want
     assert res["aborted"] is None, "a diag never touches the verdict"
+
+
+def proof_result(tmp_path: Path, note: str | None, proof: str | None, env=None) -> dict:
+    """result.json for a run.txt and a proof.txt (either may be missing)."""
+    notepath, proofpath = tmp_path / "run.txt", tmp_path / "proof.txt"
+    if note is not None:
+        notepath.write_text(note)
+    if proof is not None:
+        proofpath.write_text(proof)
+    out = tmp_path / "result.json"
+    cmd = [
+        sys.executable, "-I", str(RESULT), "assemble",
+        "--shape", "u2604-cpu-unattended", "--source", "stable", "--vmid", "172",
+        "--started", "2026-11-28T10:00:00Z", "--out", str(out),
+        "--run", str(notepath), "--proof", str(proofpath),
+    ]  # fmt: skip
+    run = subprocess.run(
+        cmd, capture_output=True, text=True, check=False, timeout=30,
+        env={**os.environ, **env} if env else None,
+    )  # fmt: skip
+    assert run.returncode == 0, run.stderr
+    return json.loads(out.read_text())
+
+
+GOOD_PROOF = (
+    "starting\n"
+    "PROOF complete PASS offline.env holds both variables\n"
+    "PROOF incomplete-offline FAIL unit active after the cut\n"
+    "hal0-matrix-proof-rc=0\n"
+)
+
+
+def test_the_proof_block_is_null_when_no_proof_ran(tmp_path):
+    res = proof_result(tmp_path, "vmid=172\n", None)
+    assert res["proof"] is None
+
+
+def test_the_proof_block_carries_the_exit_the_file_and_the_parsed_lines(tmp_path):
+    res = proof_result(tmp_path, "vmid=172\nproof_exit=0\n", GOOD_PROOF)
+    assert res["proof"] == {
+        "exit": 0,
+        "file": "proof.txt",
+        "reboot": None,
+        "lines": [
+            {"id": "complete", "result": "PASS", "reason": "offline.env holds both variables"},
+            {"id": "incomplete-offline", "result": "FAIL", "reason": "unit active after the cut"},
+        ],
+    }
+    assert res["aborted"] is None, "a proof never touches the verdict"
+
+
+@pytest.mark.parametrize(
+    ("note", "want"),
+    [
+        ("proof_exit=0\n", 0),
+        ("proof_exit=3\n", 3),
+        ("proof_exit=timeout\n", "timeout"),
+        ("proof_exit=ssh_failed\n", "ssh_failed"),
+        ("proof_exit=interrupted\n", "interrupted"),
+    ],
+)
+def test_the_proof_exit_is_a_number_or_one_of_the_fixed_words(tmp_path, note, want):
+    assert proof_result(tmp_path, note, GOOD_PROOF)["proof"]["exit"] == want
+
+
+@pytest.mark.parametrize("bad", ["bogus", "1234", "-1", "", "0; rm", "TIMEOUT"])
+def test_an_unknown_proof_exit_leaves_the_block_null(tmp_path, bad):
+    assert proof_result(tmp_path, f"proof_exit={bad}\n", GOOD_PROOF)["proof"] is None
+
+
+@pytest.mark.parametrize("word", ["done", "refused", "failed"])
+def test_the_reboot_outcome_is_carried(tmp_path, word):
+    note = f"proof_exit=0\nproof_reboot={word}\n"
+    assert proof_result(tmp_path, note, GOOD_PROOF)["proof"]["reboot"] == word
+
+
+def test_an_unknown_reboot_word_is_null(tmp_path):
+    note = "proof_exit=0\nproof_reboot=sure\n"
+    assert proof_result(tmp_path, note, GOOD_PROOF)["proof"]["reboot"] is None
+
+
+def test_a_missing_proof_file_gives_no_lines(tmp_path):
+    res = proof_result(tmp_path, "proof_exit=timeout\n", None)
+    assert res["proof"]["exit"] == "timeout" and res["proof"]["lines"] == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "PROOF Bad_ID PASS x",
+        "PROOF " + "a" * 33 + " PASS too long an id",
+        "PROOF  PASS no id",
+        "PROOF ok MAYBE not a result",
+        "PROOF ok pass lower case",
+        "PROOF ok",
+        " PROOF ok PASS indented",
+        "xPROOF ok PASS prefixed",
+        "PROOF ok PASS",
+        "PROOF-REBOOT-REQUEST",
+        "hal0-matrix-proof-rc=0",
+    ],
+)
+def test_proof_lines_that_do_not_fit_the_form_are_dropped(tmp_path, line):
+    res = proof_result(tmp_path, "proof_exit=0\n", f"{line}\nPROOF good PASS kept\n")
+    assert [x["id"] for x in res["proof"]["lines"]] == ["good"]
+
+
+def test_a_proof_reason_is_printable_ascii_and_capped_at_200(tmp_path):
+    text = "PROOF ok PASS a\x1b[31mred\x00é‮z " + "w" * 400 + "\n"
+    res = proof_result(tmp_path, "proof_exit=0\n", text)
+    reason = res["proof"]["lines"][0]["reason"]
+    assert all(32 <= ord(ch) < 127 for ch in reason)
+    assert reason.startswith("a[31mredz www")
+    assert len(reason) == 200
+
+
+def test_the_number_of_proof_lines_is_capped(tmp_path):
+    text = "".join(f"PROOF c{i} PASS ok\n" for i in range(500))
+    res = proof_result(tmp_path, "proof_exit=0\n", text)
+    assert len(res["proof"]["lines"]) == 200
+    assert res["proof"]["lines"][0]["id"] == "c0"
+
+
+def test_a_proof_file_over_the_input_cap_gives_no_lines_and_a_result_is_still_written(tmp_path):
+    res = proof_result(
+        tmp_path, "proof_exit=0\n", "PROOF a PASS ok\n" + "x" * 5000 + "\n", env=SMALL
+    )
+    assert res["proof"]["exit"] == 0 and res["proof"]["lines"] == []
 
 
 def test_a_held_run_keeps_its_reason_and_the_skipped_uninstall_exit(tmp_path):

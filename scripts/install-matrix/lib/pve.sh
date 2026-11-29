@@ -5,8 +5,8 @@
 # string). The library never sets shell options or traps and never exits the
 # caller's shell: functions return non-zero instead.
 #
-# Ownership guard: ct_destroy, ct_apply_device_rules, ct_start, ct_exec,
-# ct_push and ct_pull act on a guest only after ct_owned passes (VMID inside
+# Ownership guard: ct_destroy, ct_apply_device_rules, ct_start, ct_reboot,
+# ct_exec, ct_push and ct_pull act on a guest only after ct_owned passes (VMID inside
 # the harness range, tag hal0-matrix, hostname hal0-mx-*, and the description
 # `hal0-matrix run <nonce>` carrying THIS run's 16-hex nonce), and the same
 # test (ct_guard) is the first part of the remote command that acts, so the
@@ -626,6 +626,17 @@ ct_start() {
   _PVE_DEADLINE="$(_pve_t START 120)"
   _ct_require_owned "${1:-}" "$CT_NONCE" || return 1
   pve_run "$(ct_guard "$1" "$CT_NONCE")pct start $1"
+}
+
+# ct_reboot <vmid>: reboot this run's own guest. The same ownership test and the
+# same remote guard text as ct_destroy and ct_start (_ct_require_owned, then
+# ct_guard in front of the action), so a guest that does not carry this run's
+# nonce is never rebooted. Deadline: HAL0_MATRIX_TIMEOUT_REBOOT, default 120 s.
+ct_reboot() {
+  local _PVE_DEADLINE
+  _PVE_DEADLINE="$(_pve_t REBOOT 120)"
+  _ct_require_owned "${1:-}" "$CT_NONCE" || return 1
+  pve_run "$(ct_guard "$1" "$CT_NONCE")pct reboot $1"
 }
 
 # ct_exec <vmid> <command string>: root, no terminal. 120 s unless the caller
