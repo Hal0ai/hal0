@@ -202,7 +202,7 @@ carry two hal0 headers that name what answered:
   |---|---|
   | A slot running llama-server or a single-purpose engine (speech, rerank, embeddings) | The registry id of the model that slot had loaded. The engine serves that one model whatever the request names. |
   | A FastFlowLM (NPU) chat slot | The slot's recorded model, only when the request named exactly that model. FastFlowLM chooses the model from the request, so for any other name the header is absent. |
-  | NPU embeddings (`flm-embed`) | The FastFlowLM tag hal0 sent, taken from the slot's configuration. A FastFlowLM tag, not a registry id. |
+  | NPU embeddings (`flm-embed`) | The FastFlowLM tag hal0 sent: the slot's configured default model, or hal0's built-in embeddings tag when that configuration cannot be read or sets none. A FastFlowLM tag, not a registry id. |
   | NPU speech-to-text (`flm-stt`) | Nothing: the upload is forwarded as you sent it and FastFlowLM chooses. Only the slot header is set. |
   | A remote provider | The model id hal0 sent to the provider. If the provider picks a model itself (an auto-routing id, an agent profile), this is what hal0 asked for, not necessarily what answered. |
 
@@ -213,8 +213,10 @@ field in the response body is whatever the backend returns and may echo your
 request, so read this header when the exact model matters, for example before
 storing embeddings, and treat its absence as "unknown".
 
-It is also absent on an error response, and when the slot stopped serving
-before the response was built.
+It is also absent on a response whose status is not 2xx, and when the slot
+stopped serving before the response was built. A stream that fails midway
+has already sent a 200 status, so it keeps the header even though its last
+frames report the error.
 
 hal0 sets both headers itself and drops any header of the same name an upstream
 sends. They are not set on `/v1/images/generations`, `/v1/systemone` or a

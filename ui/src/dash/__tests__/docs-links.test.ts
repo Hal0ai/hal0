@@ -2,6 +2,10 @@
 //
 // hal0 does not serve its documentation: the API's single-page fallback answers any non-API path
 // with the dashboard's index.html. A link to `/docs/...` therefore opens the dashboard again.
+//
+// What the scan sees: an `href` written as a literal string or a template that starts with
+// `/docs`. It does not see an address built from a variable, or one passed to `window.open` or
+// assigned to `window.location`; those need reading by hand.
 import { describe, expect, it } from 'vitest'
 
 const sources = import.meta.glob('../**/*.{jsx,tsx}', {
