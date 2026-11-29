@@ -60,6 +60,23 @@ SQLITE_MIN: tuple[int, int, int] = (3, 51, 3)
 #: The unit upstream's ``hermes gateway install --system`` writes.
 GATEWAY_UNIT_PATH = Path("/etc/systemd/system/hermes-gateway.service")
 
+#: The account Hermes code runs as: ``User=`` of ``hal0-agent@.service`` and
+#: the only account that may run a ``hermes`` CLI call provisioning makes
+#: (ADR-0065 section 3). The one definition: the provisioner's CLI runner
+#: (:mod:`hal0.agents.hermes_cli_runner`) and ``hal0 agent install`` import it,
+#: and ``installer/wrappers/hal0-agentenv`` carries the same literal, which a
+#: test holds equal to this one. It is still ``hal0`` until the account split
+#: (ADR-0065 PR 8) gives the agent its own account.
+HERMES_AGENT_ACCOUNT = "hal0"
+
+#: The agent's ``HERMES_HOME`` on a system install. The seam verb that runs
+#: ``hermes config`` as the agent account builds this path itself.
+HERMES_HOME_PATH = Path("/var/lib/hal0/.hermes")
+
+#: The ``hermes`` console script in the managed venv, the only Hermes binary
+#: the seam verb runs.
+HERMES_BIN_PATH = HERMES_VENV_PATH / "bin" / "hermes"
+
 
 def release_root_for(venv: Path) -> Path:
     """The release tree that belongs to a venv link at ``venv``.

@@ -153,8 +153,8 @@ class TestSandboxing:
     def test_readwritepaths_covers_runtime_dirs(self, template_text: str) -> None:
         # `ProtectSystem=strict` mounts /usr + /etc + /boot read-only;
         # without ReadWritePaths the agent can't write to its own state
-        # dir. /etc/hal0 is required so the render-context ExecStartPre can
-        # (re)write HERMES.md/STATE.md — otherwise it fails read-only-fs.
+        # dir. The four paths stay carved out for the agent's own writes
+        # (render-context now runs in hal0-agent-context@.service).
         m = re.search(r"^ReadWritePaths=(.+)$", template_text, re.MULTILINE)
         assert m is not None
         paths = m.group(1).split()

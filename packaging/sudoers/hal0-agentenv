@@ -12,7 +12,10 @@
 # target path itself, takes content on stdin, and only ever touches
 # <agent>.{env,toml} under those two fixed directories — no wildcards, no shell,
 # no arbitrary file writes. Its one read verb, `secret-keys`, prints only the
-# names of the secrets-vault keys that are set, never a value.
+# names of the secrets-vault keys that are set, never a value. Its one run
+# verb, `run-hermes-config`, runs `hermes config migrate` or `hermes config set`
+# for a key hal0 owns, dropped to the agent's own account (ADR-0065 section 3):
+# the value arrives on stdin, and root itself never runs Hermes code.
 #
 # Install (as root):
 #   install -m 0440 packaging/sudoers/hal0-agentenv /etc/sudoers.d/hal0-agentenv

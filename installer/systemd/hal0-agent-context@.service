@@ -1,0 +1,57 @@
+[Unit]
+# Renders the agent's live context (STATE.md and HERMES.md under
+# /var/lib/hal0) before the agent starts. Instance `%i` is the agent id.
+#
+# This used to be `ExecStartPre=-/usr/local/bin/hal0-agent %i render-context`
+# inside hal0-agent@%i.service. render-context is hal0 code: it asks hal0-api
+# for slots and writes files hal0 owns, so it belongs to hal0's account, not
+# the agent's (ADR-0065 section 2). The agent's drop-in pulls this unit in with
+# Wants= and After=, so a render that fails or times out never blocks the
+# agent: it starts on the last-good files, as it did with the `-` prefix.
+#
+# Only hermes renders a context today; only its drop-in pulls this unit in.
+Description=hal0 agent context render (%i)
+Documentation=https://github.com/Hal0ai/hal0/blob/main/docs/guides/run-agents.mdx
+After=network-online.target
+
+[Service]
+# Runs to completion, then goes inactive (no RemainAfterExit=), so every start
+# of the agent unit starts it again.
+Type=oneshot
+User=hal0
+Group=hal0
+
+# The environment the ExecStartPre had: the agent unit's own variables and
+# env files. render-context reads HAL0_API_URL / HAL0_DASHBOARD_URL from the
+# per-agent env file and HAL0_INFERENCE_BASE from here; HERMES_HOME and the
+# Python policy file keep it identical to the old in-unit run.
+Environment="HAL0_AGENT_ID=%i"
+EnvironmentFile=-/etc/hal0/agents/%i.env
+Environment="HERMES_HOME=/var/lib/hal0/.hermes"
+EnvironmentFile=-/etc/hal0/hermes-python.env
+Environment="HAL0_INFERENCE_BASE=http://127.0.0.1:8080"
+
+# render-context exits 0 even when the render degrades; a failure here is a
+# crash or a timeout, and the agent starts anyway (it only Wants= this unit).
+ExecStart=/usr/local/bin/hal0-agent %i render-context
+# A oneshot has no start timeout by default; bound it so a hung read cannot
+# hold the agent's start for longer than the old ExecStartPre could.
+TimeoutStartSec=90
+
+# The agent unit's sandbox, which the ExecStartPre ran inside. The paths a
+# box may not have yet carry `-`, so a missing one is skipped rather than
+# failing the unit with status=226/NAMESPACE.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+ReadWritePaths=/var/lib/hal0 -/etc/hal0 -/var/log/hal0 -/run/hal0
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=hal0-agent-context@%i

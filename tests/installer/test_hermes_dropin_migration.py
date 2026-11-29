@@ -70,7 +70,7 @@ def test_warning_names_redeclared_hal0_directives(tmp_path: Path) -> None:
     edited = SHIPPED.read_text() + "\nEnvironment=OPERATOR_TWEAK=1\n"
     _, out = _run(tmp_path, edited)
     assert "re-declares or resets hal0-owned directives" in out
-    for name in ("ExecStartPre", "EnvironmentFile", "Environment=HERMES_HOME"):
+    for name in ("Wants", "EnvironmentFile", "Environment=HERMES_HOME"):
         assert name in out
     assert "OPERATOR_TWEAK" not in out.split("re-declares")[1]
 
@@ -95,6 +95,21 @@ def test_unreadable_override_does_not_fail_install(tmp_path: Path) -> None:
 
 
 def test_empty_reset_line_is_named(tmp_path: Path) -> None:
-    _, out = _run(tmp_path, "[Service]\nExecStartPre=\n")
+    _, out = _run(tmp_path, "[Service]\nEnvironmentFile=\n")
     assert "re-declares or resets" in out
-    assert out.split("directives:")[1].split(".")[0].strip() == "ExecStartPre"
+    assert out.split("directives:")[1].split(".")[0].strip() == "EnvironmentFile"
+
+
+def test_old_render_context_exec_start_pre_is_called_out(tmp_path: Path) -> None:
+    # render-context moved to hal0-agent-context@ (ADR-0065); an operator
+    # copy of an old drop-in would still run it inside the agent unit.
+    _, out = _run(
+        tmp_path, "[Service]\nExecStartPre=-/usr/local/bin/hal0-agent %i render-context\n"
+    )
+    assert "still runs render-context" in out
+    assert "hal0-agent-context@hermes.service" in out
+
+
+def test_no_render_context_call_out_without_one(tmp_path: Path) -> None:
+    _, out = _run(tmp_path, "[Service]\nNice=5\n")
+    assert "render-context" not in out

@@ -2132,6 +2132,14 @@ if [[ -f "${AGENT_UNIT_SRC}" ]]; then
     cp "${AGENT_UNIT_SRC}" "${AGENT_UNIT_DST}"
     info "wrote ${AGENT_UNIT_DST}"
 
+    # The context-render oneshot the hermes drop-in pulls in (Wants=/After=):
+    # render-context runs as hal0 here, not in the agent unit (ADR-0065).
+    AGENT_CONTEXT_UNIT_SRC="${REPO_ROOT}/installer/systemd/hal0-agent-context@.service"
+    if [[ -f "${AGENT_CONTEXT_UNIT_SRC}" ]]; then
+        cp "${AGENT_CONTEXT_UNIT_SRC}" "${UNIT_DIR}/hal0-agent-context@.service"
+        info "wrote ${UNIT_DIR}/hal0-agent-context@.service"
+    fi
+
     AGENT_DROPIN_SRC="${REPO_ROOT}/installer/systemd/hal0-agent@hermes.service.d/10-hal0.conf"
     AGENT_DROPIN_DST_DIR="${UNIT_DIR}/hal0-agent@hermes.service.d"
     if [[ -f "${AGENT_DROPIN_SRC}" ]]; then
@@ -2166,8 +2174,8 @@ if [[ -f "${AGENT_UNIT_SRC}" ]]; then
                 # An operator-edited override.conf is the stock file plus their
                 # edits (`systemctl edit` opens the existing content), so it
                 # usually re-declares hal0-owned directives that now ALSO come
-                # from 10-hal0.conf: list directives (ExecStartPre=) run twice and
-                # stale values in the operator copy beat hal0's. Name them.
+                # from 10-hal0.conf: list directives (EnvironmentFile=) load twice
+                # and stale values in the operator copy beat hal0's. Name them.
                 # Best-effort and never fatal: every probe sits in an `if`.
                 LEGACY_DUPES=""
                 while IFS= read -r dline || [[ -n "${dline}" ]]; do
@@ -2186,8 +2194,14 @@ if [[ -f "${AGENT_UNIT_SRC}" ]]; then
                     fi
                 done 2>/dev/null <"${AGENT_DROPIN_DST_DIR}/10-hal0.conf" || true
                 warn "${LEGACY_OVERRIDE} is not a hal0-shipped file: leaving it in place. It is operator-owned and now layers over 10-hal0.conf."
+                # render-context left the agent unit for hal0-agent-context@
+                # (ADR-0065); an old copy's ExecStartPre still runs it inside the
+                # agent unit, a second time on each start.
+                if grep -Eq '^[[:space:]]*ExecStartPre=.*render-context' "${LEGACY_OVERRIDE}" 2>/dev/null; then
+                    warn "${LEGACY_OVERRIDE} still runs render-context as an ExecStartPre=; hal0 now runs it in hal0-agent-context@hermes.service. Remove that line (edit with: systemctl edit --drop-in=local hal0-agent@hermes)."
+                fi
                 if [[ -n "${LEGACY_DUPES}" ]]; then
-                    warn "${LEGACY_OVERRIDE} re-declares or resets hal0-owned directives: ${LEGACY_DUPES}. Duplicated ExecStartPre=/EnvironmentFile= run or load twice, an empty reset line (ExecStartPre=) clears hal0's hook, and stale values in your copy override hal0's. Trim it to your own lines (edit with: systemctl edit --drop-in=local hal0-agent@hermes)."
+                    warn "${LEGACY_OVERRIDE} re-declares or resets hal0-owned directives: ${LEGACY_DUPES}. Duplicated EnvironmentFile=/Wants= lines load twice, an empty reset line (for example EnvironmentFile=) clears hal0's, and stale values in your copy override hal0's. Trim it to your own lines (edit with: systemctl edit --drop-in=local hal0-agent@hermes)."
                 fi
                 ;;
         esac

@@ -57,12 +57,14 @@ from typing import Any, NamedTuple
 
 import structlog
 
+from hal0.agents import hermes_cli_runner
 from hal0.agents.anchor_window import (
     AnchorWindow,
     read_hermes_minimum_context,
     resolve_anchor_window,
 )
 from hal0.agents.hermes_layout import (
+    HERMES_HOME_PATH,
     HERMES_PYTHON_ROOT,
     HERMES_UV_CACHE,
     HERMES_VENV_PATH,
@@ -902,7 +904,7 @@ def _venv_python(venv: Path) -> Path:
 #: BootstrapState defaults. The venv path is a symlink through the release
 #: layout once a host has migrated (``hal0.agents.hermes_layout``).
 HERMES_VENV_DEFAULT = HERMES_VENV_PATH
-HERMES_HOME_DEFAULT = Path("/var/lib/hal0/.hermes")
+HERMES_HOME_DEFAULT = HERMES_HOME_PATH
 HERMES_REQUIREMENTS = (
     REPO_ROOT_FOR_INSTALLER / "installer" / "agents" / "hermes" / "requirements.txt"
 )
@@ -2728,14 +2730,11 @@ def _ensure_hermes_config(hermes_bin: Path, hermes_home: Path, run: Callable[...
     env = _hal0_subprocess_env(HERMES_HOME=str(hermes_home))
     try:
         # ``migrate`` rewrites the root config.yaml: hold the root lock (#2995).
+        # As the agent account only (ADR-0065 section 3, hermes_cli_runner).
         with root_config_lock(hermes_home):
-            run(
-                [str(hermes_bin), "config", "migrate"],
-                check=True,
-                env=env,
-                capture_output=True,
-                text=True,
-            )  # nosec B603 — argv from local config
+            hermes_cli_runner.config_migrate(
+                hermes_bin=hermes_bin, hermes_home=hermes_home, env=env, run=run
+            )
         return True
     except (subprocess.SubprocessError, OSError) as exc:
         log.warning("hermes_provision.config_migrate_failed", error=str(exc))
@@ -2764,13 +2763,17 @@ def _apply_config_set(
     for key, value in pairs:
         try:
             with root_config_lock(hermes_home):
-                run(
-                    [str(hermes_bin), "config", "set", key, _fmt_config_value(value)],
-                    check=True,
+                # As the agent account only (ADR-0065 section 3): directly when
+                # this process is that account, else through the seam with the
+                # value on stdin; root is refused.
+                hermes_cli_runner.config_set(
+                    key,
+                    _fmt_config_value(value),
+                    hermes_bin=hermes_bin,
+                    hermes_home=hermes_home,
                     env=env,
-                    capture_output=True,
-                    text=True,
-                )  # nosec B603 — argv from local config
+                    run=run,
+                )
             applied += 1
         except (subprocess.SubprocessError, OSError) as exc:
             # str(CalledProcessError) carries the argv, a bearer included; this
@@ -4505,6 +4508,27 @@ _emit({"ok": True, "stage": "connected", "tools": tools, "error": None})
 """
 
 
+def _mcp_probe_home() -> Path:
+    """A fresh, empty directory to be the MCP client probe's ``HERMES_HOME``.
+
+    ``mkdtemp`` makes it ``0700`` with a random name, owned by this process,
+    directly in hal0's state tree (``<var_lib>/state``): hal0-owned, outside
+    ``HERMES_HOME``, and on disk rather than ``/tmp`` (a ``PrivateTmp`` unit or
+    a RAM-backed ``/tmp`` make that a poor place for it). What is guaranteed
+    is that it is a new, empty directory when it is created, made per probe
+    rather than reused, so no shared parent can end up owned by the wrong
+    account (the updater runs this probe as root). The caller removes it.
+    Further hardening of the probe's paths is #4179's.
+    """
+    import tempfile
+
+    from hal0.config import paths
+
+    state = paths.var_lib() / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=".mcp-probe-home-", dir=state))
+
+
 def _probe_mcp_client(
     venv_python: Path,
     url: str | None,
@@ -4549,22 +4573,40 @@ def _probe_mcp_client(
     if bearer:
         headers["Authorization"] = f"Bearer {bearer}"
     headers["X-hal0-Private"] = "1" if private else "0"
+    # ADR-0065 section 3: this runs the venv's interpreter as hal0 (or root, on
+    # the updater's path), so it must never load anything from the agent's
+    # home. HERMES_HOME is a new directory, empty when this process creates it
+    # (:func:`_mcp_probe_home`), the working directory is ``/`` and the
+    # interpreter starts isolated (``-I``: no cwd on sys.path, no PYTHON* env).
+    try:
+        probe_home = _mcp_probe_home()
+    except OSError as exc:
+        return {
+            "ok": False,
+            "stage": "exec",
+            "tools": [],
+            "error": f"no hal0-owned probe HERMES_HOME: {exc}",
+        }
     env = _hal0_subprocess_env(
+        HERMES_HOME=str(probe_home),
         HAL0_MCP_PROBE_URL=url or "",
         # Env, not argv: the bearer must not show up in the process list.
         HAL0_MCP_PROBE_HEADERS=json.dumps(headers),
     )
     try:
         result = subprocess.run(  # nosec B603 — fixed argv, our own venv interpreter
-            [str(python), "-c", _MCP_CLIENT_PROBE_SCRIPT],
+            [str(python), "-I", "-c", _MCP_CLIENT_PROBE_SCRIPT],
             capture_output=True,
             text=True,
             timeout=timeout,
             env=env,
+            cwd="/",
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return {"ok": False, "stage": "exec", "tools": [], "error": str(exc)}
+    finally:
+        shutil.rmtree(probe_home, ignore_errors=True)
     for line in reversed((result.stdout or "").strip().splitlines()):
         try:
             payload = json.loads(line)
@@ -7573,7 +7615,7 @@ def render_live_context(
 
     # Daemon unreachable but we already have a last-good snapshot: preserve
     # it (spec — never clobber good state with a degraded one, e.g. when
-    # ExecStartPre fires before hal0-api is up). Leave mtime stale so the
+    # the context oneshot runs before hal0-api is up). Leave mtime stale so the
     # session hook keeps retrying the regen until the daemon returns.
     if degraded and existing:
         return out  # state_written=False, hermes_written=False, degraded=True

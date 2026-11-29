@@ -98,7 +98,7 @@ LogsDirectory=hal0
 # STATE.md and the agent venv; /var/log/hal0 is the agent log.
 #
 # /etc/hal0 is the carve-out that needs explaining. It is NOT the
-# `render-context` ExecStartPre (see the hermes drop-in) that needs it:
+# `render-context` refresh (now hal0-agent-context@.service) that needs it:
 # since #473 that writer lands HERMES.md + STATE.md under /var/lib/hal0
 # and /etc/hal0/HERMES.md is a provision-maintained symlink to the
 # /var/lib copy, so render-context never writes into /etc/hal0
