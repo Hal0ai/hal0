@@ -788,6 +788,24 @@ stopped (`installer/uninstall.sh`, #4159).
 
   Each rule gets its own issue, filed through `SECURITY.md`'s process, and is
   listed with PR 8 in the build plan.
+- **The terminal on runs started through the bridge.** Of all the autonomous
+  tools, the terminal matters most, so the split must meet three requirements
+  for it:
+  - **Explicit opt-in.** A profile that the bridge can reach has the terminal
+    tool on runs started through its API server only when the terminal is
+    switched on for those runs explicitly. PR 3 (#4180) carries this: hal0
+    writes the toolset list for API-started runs itself, and that list follows
+    the terminal switch.
+  - **No silent default.** When no tool list is set for API-started runs, the
+    built-in set that includes the terminal must not apply. PR 3 (#4180)
+    carries this as well: hal0 always writes an explicit list, and `hal0
+    doctor` fails a profile that lacks one.
+  - **No terminal behind an open front end.** A companion that accepts callers
+    without its own sign-in is never wired to a profile that has the terminal.
+    The change that carries the companion-key rule above adds this check, run
+    when hal0 renders a companion's key, and it covers the terminal case
+    explicitly. PR 8 does not merge before that change. #4212 adds a doctor row
+    that fails when the combination exists.
 - **A future bundled agent with a unit** gets its own account by a record of
   its own (anti-scar rule 3). This record does not build a general scheme for
   agents that do not exist.
