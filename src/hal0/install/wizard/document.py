@@ -299,9 +299,10 @@ def effective(
     no assistant or image models: the terminal tool and the image models are then
     off, unless a flag or variable names them (the installer ignores those too).
 
-    ``assistant_stopped`` says setup stopped an installed assistant earlier: it then
-    stays off unless a person ticks it on the screens in this run (see
-    ``_keep_assistant_stopped``).
+    ``assistant_stopped`` says setup stopped an installed assistant earlier and the
+    stop is still in force: a stop is lifted only by a tick on Customize in this run,
+    or by the person enabling the assistant by hand (the installer then no longer
+    reports the stop). See ``_keep_assistant_stopped``.
     """
     saved_layer = copy.deepcopy(_require_object("saved", saved)) if saved is not None else {}
     given_layer = _require_object("given", given) if given is not None else {}
@@ -349,7 +350,9 @@ def effective(
 def _keep_assistant_stopped(catalog: Catalog, doc: Document, naming: Sequence[Document]) -> None:
     """Turn the assistant off unless a choice made on the screens in this run names it.
 
-    Only a person ticking the row lifts a stop: the installer keeps the stop on every run
+    A stop is lifted only by a tick on Customize in this run, or by the person enabling
+    the assistant by hand; the second case never reaches this function, because the
+    installer then no longer reports the stop. The installer keeps the stop on every run
     that did not confirm the screens, so a document that says "on" without a tick would
     claim something the box does not do. So the preset, the saved answers and a given
     answers file do not count here; an override (a flag or variable) can only turn the
