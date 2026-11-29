@@ -53,6 +53,9 @@ class _Engine:
         self.cancelled: list[str] = []
         self.retried: list[str] = []
         self.model_gets = 0
+        self.model_listings: list[dict[str, Any]] = []
+        self.in_flight = 0
+        self.max_in_flight = 0
         self.gets_in_flight = 0
         self.max_gets_in_flight = 0
 
@@ -85,6 +88,7 @@ class _Engine:
         return dict(doc)
 
     async def list_mental_models(self, *, bank_id, detail=None, **_kwargs):
+        self.model_listings.append({"bank_id": bank_id, "detail": detail, **_kwargs})
         rows = [dict(m) for m in self.models.get(bank_id, {}).values()]
         if detail in (None, "metadata"):
             # Hindsight 1.2.0 lists every model with ``trigger: null`` (and no
@@ -405,11 +409,7 @@ async def test_metadata_listing_judges_each_model_on_its_stored_trigger(layout):
     assert row["trigger"] == {"exclude_mental_models": True}
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("layout", LAYOUTS)
-async def test_metadata_listing_reads_triggers_with_bounded_concurrency(layout):
-    p, engine, bank = _provider(layout)
-    engine.doc(bank, "b-priv", ["visibility:private", "agent:bob"])
+def _forty_of_alices(engine: _Engine, bank: str) -> None:
     for i in range(40):
         engine.models[bank][f"mm-a{i}"] = {
             "id": f"mm-a{i}",
@@ -418,9 +418,181 @@ async def test_metadata_listing_reads_triggers_with_bounded_concurrency(layout):
             "trigger": {"exclude_mental_models": True},
             "content": "mine",
         }
-    listed = await p.list_mental_models(client_id="alice")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_metadata_listing_reads_every_trigger_with_one_more_listing(layout):
+    """#3593: the triggers come from the same page listed once more at
+    ``detail=content``, not from one GET per row; the rows keep the detail
+    the caller asked for."""
+    p, engine, bank = _provider(layout)
+    engine.doc(bank, "b-priv", ["visibility:private", "agent:bob"])
+    _forty_of_alices(engine, bank)
+    listed = await p.list_mental_models(client_id="alice", limit=100, offset=0)
     assert len(listed["items"]) == 41  # mm-alice plus the forty
+    assert engine.model_gets == 0
+    assert [c["detail"] for c in engine.model_listings] == [None, "content"]
+    first, second = engine.model_listings
+    assert {k: v for k, v in second.items() if k != "detail"} == {
+        k: v for k, v in first.items() if k != "detail"
+    }
+    assert all(m["content"] is None for m in listed["items"])
+    assert all(m["trigger"] == {"exclude_mental_models": True} for m in listed["items"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("detail", ["content", "full"])
+async def test_a_listing_that_carries_triggers_is_not_listed_again(layout, detail):
+    p, engine, bank = _provider(layout)
+    engine.doc(bank, "b-priv", ["visibility:private", "agent:bob"])
+    listed = await p.list_mental_models(client_id="alice", detail=detail)
+    assert [m["id"] for m in listed["items"]] == ["mm-alice"]
+    assert len(engine.model_listings) == 1 and engine.model_gets == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_a_model_retagged_between_the_listings_is_judged_on_one_read(layout):
+    """#3593: mm-alice is alice's in the first listing. Before the second
+    read it becomes bob's private model, with a trigger that would pass for
+    alice. Old tags with the new trigger would show alice the row; the tags
+    and the trigger of the second read hide it."""
+    p, engine, bank = _provider(layout)
+    engine.doc(bank, "b-priv", ["visibility:private", "agent:bob"])
+    real = engine.list_mental_models
+
+    async def retag_after_first(**kw):
+        out = await real(**kw)
+        if kw.get("detail") is None:
+            engine.models[bank]["mm-alice"]["tags"] = ["agent:bob", "visibility:private"]
+            engine.models[bank]["mm-alice"]["trigger"] = {
+                "exclude_mental_models": True,
+                "tag_groups": [{"tags": ["agent:alice"], "match": "all_strict"}],
+            }
+        return out
+
+    engine.list_mental_models = retag_after_first
+    assert (await p.list_mental_models(client_id="alice"))["items"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("tags", ["absent", None, "agent:alice"])
+@pytest.mark.parametrize("source", ["second-listing", "read-by-id"])
+async def test_a_second_read_without_a_tag_list_withholds_the_model(layout, tags, source):
+    """A missing or malformed ``tags`` field on the second read is "cannot
+    tell". It is never taken for "not private": the row is left out, even
+    with a trigger that would confine it to the caller."""
+    p, engine, bank = _provider(layout)
+    engine.doc(bank, "b-priv", ["visibility:private", "agent:bob"])
+    engine.models[bank]["mm-alice"]["trigger"] = {
+        "exclude_mental_models": True,
+        "tag_groups": [{"tags": ["agent:alice"], "match": "all_strict"}],
+    }
+    real_list, real_get = engine.list_mental_models, engine.get_mental_model
+
+    def untagged(row: dict[str, Any]) -> dict[str, Any]:
+        row = dict(row)
+        if tags == "absent":
+            row.pop("tags", None)
+        else:
+            row["tags"] = tags
+        return row
+
+    async def listing(**kw):
+        out = await real_list(**kw)
+        if kw.get("detail") == "content":
+            if source == "read-by-id":
+                out["items"] = []
+            else:
+                out["items"] = [untagged(m) for m in out["items"]]
+        return out
+
+    async def get(**kw):
+        return untagged(await real_get(**kw))
+
+    engine.list_mental_models = listing
+    engine.get_mental_model = get
+    assert (await p.list_mental_models(client_id="alice"))["items"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_rows_the_second_listing_lost_are_read_by_id_a_few_at_a_time(layout):
+    """The page moved between the listings: what the second one no longer
+    holds is read by id, never more than eight at once."""
+    p, engine, bank = _provider(layout)
+    engine.doc(bank, "b-priv", ["visibility:private", "agent:bob"])
+    _forty_of_alices(engine, bank)
+    real = engine.list_mental_models
+
+    async def second_listing_is_short(**kw):
+        out = await real(**kw)
+        if kw.get("detail") == "content":
+            out["items"] = [m for m in out["items"] if m["id"] == "mm-alice"]
+        return out
+
+    engine.list_mental_models = second_listing_is_short
+    listed = await p.list_mental_models(client_id="alice")
+    assert len(listed["items"]) == 41
+    assert engine.model_gets == 42  # the forty, and the two whole-bank models
     assert 1 < engine.max_gets_in_flight <= 8
+
+
+class _EngineDown(Exception):
+    def __init__(self) -> None:
+        super().__init__("Server error '503 Service Unavailable'")
+        self.response = type("R", (), {"status_code": 503})()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_a_failed_read_by_id_fails_the_listing_and_stops_the_others(layout):
+    """#3593: only a 404 drops a row. Any other error fails the whole list
+    (fail closed), and the reads still waiting are never started."""
+    p, engine, bank = _provider(layout)
+    engine.doc(bank, "b-priv", ["visibility:private", "agent:bob"])
+    _forty_of_alices(engine, bank)
+    real = engine.list_mental_models
+
+    async def second_listing_is_empty(**kw):
+        out = await real(**kw)
+        if kw.get("detail") == "content":
+            out["items"] = []
+        return out
+
+    started: list[str] = []
+
+    async def failing_get(*, bank_id, mental_model_id):
+        started.append(mental_model_id)
+        if len(started) == 1:
+            raise _EngineDown()
+        await asyncio.sleep(3600)
+
+    engine.list_mental_models = second_listing_is_empty
+    engine.get_mental_model = failing_get
+    with pytest.raises(_EngineDown):
+        await asyncio.wait_for(p.list_mental_models(client_id="alice"), timeout=5)
+    assert len(started) <= 8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_a_failed_second_listing_fails_the_listing(layout):
+    p, engine, bank = _provider(layout)
+    engine.doc(bank, "b-priv", ["visibility:private", "agent:bob"])
+    real = engine.list_mental_models
+
+    async def second_listing_fails(**kw):
+        if kw.get("detail") == "content":
+            raise _EngineDown()
+        return await real(**kw)
+
+    engine.list_mental_models = second_listing_fails
+    with pytest.raises(_EngineDown):
+        await p.list_mental_models(client_id="alice")
 
 
 @pytest.mark.asyncio
@@ -441,7 +613,7 @@ async def test_metadata_listing_drops_a_model_deleted_while_listing(layout):
 
     async def listing_then_delete(**kw):
         out = await real(**kw)
-        del engine.models[bank]["mm-alice"]
+        engine.models[bank].pop("mm-alice", None)
         return out
 
     engine.list_mental_models = listing_then_delete
@@ -587,6 +759,143 @@ async def test_tags_owner_sees_own_private_tags(layout):
     p, _engine, _bank = _provider(layout)
     tags = {r["tag"] for r in (await p.list_tags(client_id="alice"))["items"]}
     assert {"topic:secret", "visibility:private"} <= tags
+
+
+# ── list calls that check each row start a few engine requests at a time (#3577) ─
+
+
+class _SlowEngine(_Engine):
+    """Counts the row checks in flight (operation, document and listing reads)."""
+
+    async def _held(self, call):
+        self.in_flight += 1
+        self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        try:
+            await asyncio.sleep(0)
+            return await call
+        finally:
+            self.in_flight -= 1
+
+    async def get_operation(self, **kw):
+        return await self._held(super().get_operation(**kw))
+
+    async def get_document(self, **kw):
+        return await self._held(super().get_document(**kw))
+
+    async def list_documents(self, **kw):
+        return await self._held(super().list_documents(**kw))
+
+
+def _slow_provider(layout: dict[str, Any]) -> tuple[HindsightProvider, _SlowEngine, str]:
+    engine = _SlowEngine()
+    bank = layout["bank"]
+    _seed(engine, bank)
+    return HindsightProvider(client=engine, **layout), engine, bank
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_operation_list_checks_rows_a_few_at_a_time(layout):
+    p, engine, bank = _slow_provider(layout)
+    for n in range(60):
+        engine.ops[bank][f"op-{n}"] = {
+            "operation_id": f"op-{n}",
+            "task_type": "retain",
+            "status": "pending",
+            "task_payload": {"contents": [{"content": "x", "tags": ["agent:bob"]}]},
+        }
+    listed = await p.list_operations(client_id="bob", limit=500)
+    assert len(listed["operations"]) == 60 + 2  # the sixty, op-b and op-c
+    assert 1 < engine.max_in_flight <= 8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_tag_list_checks_tags_a_few_at_a_time(layout):
+    p, engine, bank = _slow_provider(layout)
+    # Sixty tags that alice's private document carries and a document bob can
+    # see carries too: each needs one listing to decide.
+    shared_tags = [f"t:{n}" for n in range(60)]
+    engine.docs[bank]["a-priv"]["tags"] = [*ALICE_PRIVATE, *shared_tags]
+    engine.doc(bank, "b-many", ["agent:bob", *shared_tags])
+    engine.max_in_flight = 0
+    tags = {r["tag"] for r in (await p.list_tags(client_id="bob"))["items"]}
+    assert set(shared_tags) <= tags and "topic:secret" not in tags
+    assert 1 < engine.max_in_flight <= 8
+
+
+@pytest.mark.asyncio
+async def test_document_fallback_reads_documents_a_few_at_a_time():
+    engine = _SlowEngine()
+    for n in range(25):
+        engine.doc("shared", f"d-{n}", ["agent:bob"], f"build id ab{n}cd")
+    p = HindsightProvider(client=engine, unified_bank=True, bank="shared")
+    found = await p._document_fallback(["shared"], ["ab7cd"], client_id="bob")
+    assert [d["id"] for d in found] == ["d-7"]
+    assert 1 < engine.max_in_flight <= 8
+
+
+@pytest.mark.asyncio
+async def test_bounded_keeps_order_and_stops_at_the_first_failure():
+    from hal0.memory.hindsight_provider import _bounded
+
+    running = 0
+    most = 0
+    started: list[int] = []
+
+    async def work(n: int) -> int:
+        nonlocal running, most
+        started.append(n)
+        running += 1
+        most = max(most, running)
+        try:
+            await asyncio.sleep(0)
+            if n == 3:
+                raise ValueError("row 3")
+            await asyncio.sleep(0.01 if n < 50 else 0)
+            return n * 2
+        finally:
+            running -= 1
+
+    import functools
+
+    ok = await _bounded((functools.partial(work, n) for n in (10, 11, 12, 13, 14)), limit=2)
+    assert ok == [20, 22, 24, 26, 28] and most == 2
+    started.clear()
+    with pytest.raises(ValueError, match="row 3"):
+        await _bounded((functools.partial(work, n) for n in range(40)), limit=4)
+    assert len(started) <= 4 + 3  # what ran beside row 3, never the queue behind it
+    assert running == 0
+    assert await _bounded([]) == []
+
+
+@pytest.mark.asyncio
+async def test_bounded_lets_an_outside_cancellation_through_and_leaves_nothing_running():
+    from hal0.memory.hindsight_provider import _bounded
+
+    started = 0
+    finished = 0
+    cancelled = 0
+
+    async def work() -> None:
+        nonlocal started, finished, cancelled
+        started += 1
+        try:
+            await asyncio.sleep(3600)
+            finished += 1
+        except asyncio.CancelledError:
+            cancelled += 1
+            raise
+
+    before = len(asyncio.all_tasks())
+    # wait_for cancels what it waits on when the time is up: the cancellation
+    # comes from outside _bounded, as a client going away does.
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(_bounded([work for _ in range(20)], limit=3), timeout=0.05)
+    await asyncio.sleep(0)
+    # The three that ran were cancelled; the seventeen waiting never started.
+    assert (started, finished, cancelled) == (3, 0, 3)
+    assert len(asyncio.all_tasks()) == before
 
 
 # ── operations ───────────────────────────────────────────────────────────────
