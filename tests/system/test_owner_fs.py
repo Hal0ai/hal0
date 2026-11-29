@@ -371,3 +371,125 @@ def test_write_atomic_creates_missing_directories_with_the_given_mode(tmp_path):
     assert (os.stat(tmp_path / "a").st_mode & 0o777) == 0o755
     assert (os.stat(tmp_path / "a" / "b").st_mode & 0o777) == 0o755
     assert (os.stat(tmp_path / "c").st_mode & 0o777) == 0o700
+
+
+# ── #4311: the child starts without root's descriptors ─────────────────────
+
+
+def _child_fds() -> bytes:
+    """Run in the child: every open descriptor and what it points at."""
+    import json as _json
+
+    out = {}
+    for name in os.listdir("/proc/self/fd"):
+        try:
+            out[name] = os.readlink(f"/proc/self/fd/{name}")
+        except OSError:
+            out[name] = "?"
+    return _json.dumps(out).encode()
+
+
+def test_the_child_keeps_no_descriptor_root_opened(tmp_path: Path) -> None:
+    """A directory and a file the parent holds open are not reachable in the
+    child; only the standard three (now /dev/null) and the answer pipe are."""
+    import json
+
+    held_dir = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    held_file = os.open(tmp_path / "secret", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fds = json.loads(owner_fs.run_as_owner(os.getuid(), os.getgid(), _child_fds))
+    finally:
+        os.close(held_dir)
+        os.close(held_file)
+    targets = set(fds.values())
+    assert str(tmp_path) not in targets
+    assert str(tmp_path / "secret") not in targets
+    assert {fds[k] for k in ("0", "1", "2")} == {"/dev/null"}
+    # The rest: the answer pipe, and the descriptor listdir itself opened
+    # (closed by the time readlink looks at it, so it reads back "?").
+    others = {k: v for k, v in fds.items() if k not in ("0", "1", "2")}
+    assert sum(1 for v in others.values() if v.startswith("pipe:")) == 1
+    assert [v for v in others.values() if not v.startswith("pipe:")] in ([], ["?"])
+
+
+def test_the_child_cannot_reach_roots_terminal(tmp_path: Path) -> None:
+    """stdin, stdout and stderr are /dev/null in the child, so work done as
+    the owner cannot write to, read from or inject into root's terminal."""
+    import json
+
+    fds = json.loads(owner_fs.run_as_owner(os.getuid(), os.getgid(), _child_fds))
+    assert fds["0"] == fds["1"] == fds["2"] == "/dev/null"
+
+
+def test_the_answer_still_arrives_after_the_descriptors_are_closed(tmp_path: Path) -> None:
+    held = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        assert (
+            owner_fs.run_as_owner(os.getuid(), os.getgid(), lambda: b"x" * 200_000)
+            == b"x" * 200_000
+        )
+        with pytest.raises(owner_fs.UnsafePath, match="still refused"):
+            owner_fs.run_as_owner(
+                os.getuid(),
+                os.getgid(),
+                lambda: (_ for _ in ()).throw(owner_fs.UnsafePath("still refused")),
+            )
+    finally:
+        os.close(held)
+
+
+def test_a_descriptor_above_a_lowered_soft_limit_is_closed(tmp_path: Path) -> None:
+    """A descriptor root opened at a high number, then the soft limit lowered:
+    the child still closes it (a closerange up to the limit would not)."""
+    import json
+    import resource
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    held = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    high = __import__("fcntl").fcntl(held, __import__("fcntl").F_DUPFD, min(hard - 1, 4000))
+    os.close(held)
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (min(soft, 1024), hard))
+        fds = json.loads(owner_fs.run_as_owner(os.getuid(), os.getgid(), _child_fds))
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+        os.close(high)
+    assert str(high) not in fds
+    assert str(tmp_path) not in fds.values()
+
+
+def test_a_parent_with_its_standard_streams_closed_still_gets_its_answer(tmp_path: Path) -> None:
+    """With 0, 1 and 2 closed, os.pipe would hand out 0-2 and the child's
+    dup2 of /dev/null would overwrite the answer pipe (#4311 review)."""
+    import subprocess
+    import sys
+
+    script = tmp_path / "closed.py"
+    script.write_text(
+        "import os, sys\n"
+        "from hal0.system import owner_fs\n"
+        "for fd in (0, 1, 2):\n"
+        "    os.close(fd)\n"
+        "out = owner_fs.run_as_owner(os.getuid(), os.getgid(), lambda: b'answer')\n"
+        "fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT, 0o600)\n"
+        "os.write(fd, out)\n"
+    )
+    result_file = tmp_path / "result"
+    subprocess.run(
+        [sys.executable, str(script), str(result_file)],
+        stdin=subprocess.DEVNULL,
+        check=False,
+        timeout=60,
+    )
+    assert result_file.read_bytes() == b"answer"
+
+
+def test_the_child_has_a_session_of_its_own() -> None:
+    import json
+
+    def ids() -> bytes:
+        return json.dumps([os.getpid(), os.getsid(0), os.getpgid(0)]).encode()
+
+    pid, sid, pgid = json.loads(owner_fs.run_as_owner(os.getuid(), os.getgid(), ids))
+    assert pid == sid == pgid
+    assert sid != os.getsid(0)

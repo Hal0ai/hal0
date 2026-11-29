@@ -29,6 +29,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import errno
+import fcntl
 import json
 import os
 import pwd
@@ -86,11 +87,61 @@ def tree_owner(tree: Path) -> tuple[int, int]:
         raise UnsafePath(f"{tree} belongs to uid {uid}, which has no account; not used") from None
 
 
+def _pipe_above_std() -> tuple[int, int]:
+    """A pipe whose two ends are numbered 3 or above (#4311 review).
+
+    With the parent's standard streams closed, ``os.pipe`` hands out 0-2, and
+    the child's ``dup2`` of ``/dev/null`` onto them would overwrite its answer
+    pipe. Both ends are moved up with ``F_DUPFD_CLOEXEC``."""
+    rfd, wfd = os.pipe()
+    out = []
+    for fd in (rfd, wfd):
+        if fd > 2:
+            out.append(fd)
+            continue
+        moved = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+        os.close(fd)
+        out.append(moved)
+    return out[0], out[1]
+
+
+def _close_all_but(keep: int) -> None:
+    """Close every descriptor above 2 but ``keep``. Meant for the forked child:
+    it calls only os functions.
+
+    The open descriptors are listed from ``/proc/self/fd``, so the cost does
+    not grow with the descriptor limit and a descriptor numbered above the
+    current soft limit is closed too (#4311 review: ``closerange`` up to a
+    limit of 2**30 took about 105 s where Python lacks ``close_range``). Only
+    without ``/proc`` does it fall back to a bounded ``closerange``."""
+    try:
+        listed = os.listdir("/proc/self/fd")
+    except OSError:
+        os.closerange(3, keep)
+        os.closerange(keep + 1, 1 << 16)
+        return
+    for name in listed:
+        try:
+            fd = int(name)
+        except ValueError:
+            continue
+        if fd > 2 and fd != keep:
+            # The listing's own descriptor is already closed.
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
+
 def run_as_owner(uid: int, gid: int, fn: Callable[[], bytes]) -> bytes:
     """``fn()`` run in a forked child dropped to ``uid``/``gid``; its bytes.
 
-    The child takes the owner's own supplementary groups, then the gid, then
-    the uid, runs ``fn`` and exits; the parent reads the answer from a pipe and
+    The child first starts a session of its own (so root's controlling
+    terminal is not reachable through ``/dev/tty``), puts stdin, stdout and
+    stderr on ``/dev/null``, and closes every other descriptor it inherited
+    but the answer pipe (#4311). It still inherits root's working directory,
+    umask and environment: ``fn`` is file work in-process, and no ``fn`` may
+    run another program (a command goes through :func:`owner_command`). It
+    then takes the owner's own supplementary groups, then the gid, then the
+    uid, runs ``fn`` and exits; the parent reads the answer from a pipe and
     waits. An ``OSError`` in the child is raised here with the same errno (as
     :class:`UnsafePath` when it was one); anything else as ``OSError``.
     Nothing is imported in the child: another thread may hold the import lock.
@@ -101,13 +152,27 @@ def run_as_owner(uid: int, gid: int, fn: Callable[[], bytes]) -> bytes:
         groups = os.getgrouplist(pwd.getpwuid(uid).pw_name, gid)
     except KeyError:
         groups = [gid]
-    rfd, wfd = os.pipe()
+    rfd, wfd = _pipe_above_std()
     pid = os.fork()
     if pid == 0:  # pragma: no cover - the child's coverage is not collected
         code = 1
         try:
             os.close(rfd)
             try:
+                # Start with only what the work is meant to have (#4311): a
+                # session of its own, so root's controlling terminal is not
+                # reachable through /dev/tty and a kill can go to the group;
+                # the standard three on /dev/null; and the answer pipe. Every
+                # other descriptor root held open at the fork is closed before
+                # the drop.
+                os.setsid()
+                null = os.open(os.devnull, os.O_RDWR)
+                for std in (0, 1, 2):
+                    if std != null:
+                        os.dup2(null, std)
+                if null > 2:
+                    os.close(null)
+                _close_all_but(wfd)
                 if os.geteuid() == 0:
                     os.setgroups(groups)
                 os.setgid(gid)
