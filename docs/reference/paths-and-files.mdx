@@ -88,6 +88,8 @@ key layout.
 
 For the length of a run, `hal0 memory embedder switch` also writes one systemd drop-in, `/etc/systemd/system/hindsight-api.service.d/zzzz-hal0-embedder-switch.conf`, which pins the memory engine to a private loopback port. The switch removes it when the run ends; an interrupted run leaves it in place until `--resume`. `hal0 memory migrate fold-in` does the same with its own drop-in, `zzzz-hal0-memory-fold-in.conf`.
 
+The memory engine's offline start (#4003, ADR-0067) adds three paths. `/usr/lib/hal0/bin/hal0-hs-start-gate` is the start gate (root-owned, mode 0755); `/etc/systemd/system/hindsight-api.service.d/zzzz-hal0-offline-gate.conf` is the fixed drop-in that runs it before every engine start, the same text on every box. Only the installer and `hal0 update` write them, the gate first, each by atomic rename; every uninstall removes the drop-in first and the gate second. `/run/hal0-hindsight/offline.env` (mode 0640, owned by `hal0`) is the one file the gate writes: `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` when the engine's models are complete in its cache, or nothing; the directory goes when the engine stops. See [Services](/docs/operate/services/#hindsight-apiservice).
+
 
 ### Hermes release tree
 
