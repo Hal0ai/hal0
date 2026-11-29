@@ -398,7 +398,10 @@ the FLM store where it is in two cases:
 
 A move is refused, too, while `[models].flm_store` names the model store itself.
 A slot's own `[_paths].flm_models` override wins over the setting, and a move
-does not rewrite it.
+does not rewrite it. An NPU slot that was loading at the moment of the switch,
+and read the configuration just before it, goes on mounting the old place,
+which is empty after the move, until it restarts; no files are lost. If an NPU
+slot was loading during a move, restart it afterwards (`hal0 slot restart <name>`).
 
 `hal0 model store` shows what became of the FLM store. If it says the NPU
 container cannot write the moved folders, which a move to another filesystem
