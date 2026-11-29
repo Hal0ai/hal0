@@ -196,3 +196,9 @@ Not part of the `hal0` app — a standalone argparse binary invoked by
 ```sh
 hal0-agent <agent_id> serve|stop|status|reprovision|render-context
 ```
+
+`render-context` refreshes `STATE.md` and `HERMES.md` before the agent starts.
+It runs as `hal0` in its own oneshot, `hal0-agent-context@<id>.service`, which
+`hal0-agent@hermes.service` pulls in with `Wants=` and `After=`. A failed
+render never stops the agent from starting; read it with
+`journalctl -u hal0-agent-context@hermes`.

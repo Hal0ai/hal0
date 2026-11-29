@@ -7614,7 +7614,7 @@ def render_live_context(
 
     # Daemon unreachable but we already have a last-good snapshot: preserve
     # it (spec — never clobber good state with a degraded one, e.g. when
-    # ExecStartPre fires before hal0-api is up). Leave mtime stale so the
+    # the context oneshot runs before hal0-api is up). Leave mtime stale so the
     # session hook keeps retrying the regen until the daemon returns.
     if degraded and existing:
         return out  # state_written=False, hermes_written=False, degraded=True

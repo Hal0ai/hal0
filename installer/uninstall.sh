@@ -1018,6 +1018,7 @@ for UNIT_FILE in \
     "${UNIT_DIR}/hal0-hs-decide.service" \
     "${UNIT_DIR}/hal0-slot@.service" \
     "${UNIT_DIR}/hal0-agent@.service" \
+    "${UNIT_DIR}/hal0-agent-context@.service" \
     "${UNIT_DIR}/hermes-gateway.service" \
     "${UNIT_DIR}/hal0.target" \
     "${UNIT_DIR}/hal0-honcho.service" \

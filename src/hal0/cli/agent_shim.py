@@ -803,8 +803,9 @@ def _render_live_context(*, hermes_home: Path) -> dict[str, object]:
 def cmd_render_context(cfg: AgentConfig) -> int:
     """Re-probe live hal0 state and (re)write STATE.md + HERMES.md.
 
-    Wired as ``ExecStartPre`` on hal0-agent@hermes.service (non-fatal) and
-    spawned detached after a model/slot change. Render is best-effort:
+    Run by ``hal0-agent-context@hermes.service``, the oneshot the agent unit
+    pulls in with ``Wants=``/``After=`` (non-fatal; ADR-0065), and spawned
+    detached after a model/slot change. Render is best-effort:
     a daemon-unreachable read leaves last-good files and still exits 0 so
     it never blocks the service from starting.
     """
