@@ -12,6 +12,7 @@ from rich.table import Table
 
 from hal0.cli._shared import (
     CliApiError,
+    CliApiTimeout,
     _api_base,
     _api_unreachable,
     api_delete,
@@ -584,6 +585,39 @@ def model_set(
         )
 
 
+#: How long ``hal0 model store <path>`` waits for the API to answer. The API
+#: answers once the files have moved and the setting has switched, and a move
+#: to another filesystem copies every model (#3987). Past this, the command
+#: says the change is still running rather than that it failed.
+_STORE_CHANGE_WAIT_S = 1800.0
+
+
+def _print_store_change(state: dict[str, Any]) -> None:
+    """Print the store change running now, or how the last one ended (#3987)."""
+    running = state.get("running_change")
+    if running:
+        console.print(
+            f"[yellow]change running:[/yellow] {running.get('source') or '?'} → "
+            f"{running.get('target') or '?'}"
+        )
+        return
+    last = state.get("last_change")
+    if not last:
+        return
+    outcome = last.get("state", "?")
+    colour = {"completed": "green", "partial": "yellow"}.get(outcome, "red")
+    console.print(
+        f"last change: [{colour}]{outcome}[/{colour}] {last.get('source') or '?'} → "
+        f"{last.get('target') or '?'}"
+    )
+    if last.get("error"):
+        console.print(f"  {last['error']}")
+    for failed in (last.get("migration") or {}).get("failed", []) or []:
+        console.print(
+            f"  [yellow]not moved:[/yellow] {failed.get('name')} ({failed.get('reason')})"
+        )
+
+
 @app.command("store")
 def model_store(
     path: str | None = typer.Argument(
@@ -620,13 +654,33 @@ def model_store(
             console.print(f"store: [bold]{eff}[/bold]")
         for s in state.get("suggestions", []) or []:
             console.print(f"  [dim]candidate:[/dim] {s.get('path')}  {s.get('note', '')}")
+        _print_store_change(state)
         return
 
+    if migrate:
+        console.print(
+            "[dim]Moving the files can take a while when the new store is on another "
+            "filesystem. Ctrl-C stops the wait, not the move.[/dim]"
+        )
+    still_running = (
+        "The change carries on in hal0-api: [bold]hal0 model store[/bold] shows it while "
+        "it runs, and how it ended."
+    )
     try:
         result = api_post(
             "/api/settings/models/store",
             json={"path": path, "migrate": migrate},
+            timeout=_STORE_CHANGE_WAIT_S,
         )
+    except CliApiTimeout:
+        console.print(
+            f"[yellow]hal0-api did not answer within {_STORE_CHANGE_WAIT_S / 60:g} minutes.[/yellow] "
+            + still_running
+        )
+        raise typer.Exit(1) from None
+    except KeyboardInterrupt:
+        console.print("[yellow]Stopped waiting.[/yellow] " + still_running)
+        raise typer.Exit(130) from None
     except CliApiError as exc:
         die(str(exc))
         return
@@ -644,6 +698,10 @@ def model_store(
         console.print(
             f"  moved {len(mig.get('moved', []))} file(s), {len(mig.get('failed', []))} failed"
         )
+        if result.get("status") == "partial":
+            console.print(f"  [yellow]These stay in the old store, {mig.get('source')}:[/yellow]")
+            for failed in mig.get("failed", []) or []:
+                console.print(f"    {failed.get('name')} ({failed.get('reason')})")
     scan = result.get("scan") or {}
     added = scan.get("added", []) or []
     if added:

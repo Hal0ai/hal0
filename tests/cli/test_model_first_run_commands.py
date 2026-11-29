@@ -604,3 +604,98 @@ def test_model_add_refuses_a_halogen_companion_and_prints_the_checkpoint_hint(
     assert "halogen companion" in result.output
     assert "qwen38-flash-next-ht43.hgn" in result.output
     assert registry.list() == []
+
+
+# ── A store change that takes a while (#3987) ─────────────────────────────
+
+
+def test_model_store_migrate_waits_long_and_says_when_the_change_is_still_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_post(path: str, *, json: Any = None, **kwargs: Any) -> dict[str, Any]:
+        seen.update(kwargs)
+        raise shared.CliApiTimeout("POST /api/settings/models/store did not respond")
+
+    monkeypatch.setattr(shared, "api_post", fake_post)
+    result = runner.invoke(model_commands.app, ["store", "/mnt/new", "--migrate"])
+
+    assert result.exit_code == 1, result.output
+    assert seen["timeout"] == model_commands._STORE_CHANGE_WAIT_S
+    assert model_commands._STORE_CHANGE_WAIT_S >= 600
+    assert "did not answer" in result.output
+    assert "carries on" in result.output
+    assert "hal0 model store" in result.output
+
+
+def test_model_store_migrate_lists_what_stayed_in_the_old_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_post(path: str, *, json: Any = None, **_kw: Any) -> dict[str, Any]:
+        return {
+            "status": "partial",
+            "migration": {
+                "source": "/mnt/old",
+                "target": "/mnt/new",
+                "moved": ["Moved"],
+                "failed": [{"name": "Stayed", "reason": "target_exists"}],
+            },
+            "scan": None,
+        }
+
+    monkeypatch.setattr(shared, "api_post", fake_post)
+    result = runner.invoke(model_commands.app, ["store", "/mnt/new", "--migrate"])
+
+    assert result.exit_code == 0, result.output
+    assert "/mnt/old" in result.output
+    assert "Stayed (target_exists)" in result.output
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        (
+            {"running_change": {"source": "/mnt/old", "target": "/mnt/new"}, "last_change": None},
+            ["change running", "/mnt/old", "/mnt/new"],
+        ),
+        (
+            {
+                "running_change": None,
+                "last_change": {
+                    "state": "partial",
+                    "source": "/mnt/old",
+                    "target": "/mnt/new",
+                    "migration": {"failed": [{"name": "Stayed", "reason": "target_exists"}]},
+                },
+            },
+            ["last change", "partial", "Stayed (target_exists)"],
+        ),
+        (
+            {
+                "running_change": None,
+                "last_change": {
+                    "state": "failed",
+                    "source": "/mnt/old",
+                    "target": "/mnt/new",
+                    "error": "migration failed: disk full",
+                },
+            },
+            ["last change", "failed", "disk full"],
+        ),
+    ],
+    ids=["running", "partial", "failed"],
+)
+def test_model_store_show_reports_the_running_or_last_change(
+    monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], expected: list[str]
+) -> None:
+    monkeypatch.setattr(
+        model_commands,
+        "api_get",
+        lambda path, **_kw: {"store": "/mnt/new", "effective": "/mnt/new", **state},
+    )
+    result = runner.invoke(model_commands.app, ["store"])
+
+    assert result.exit_code == 0, result.output
+    for text in expected:
+        assert text in result.output

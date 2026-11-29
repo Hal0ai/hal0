@@ -360,6 +360,18 @@ On 1.8.x, do not use `--migrate`: after the move a slot that uses a moved
 model fails to load. See the known issue under
 [Upgrading to 1.8.4](/docs/guides/update-and-rollback-release-notes/#known-issue).
 
+A move to another filesystem copies every model and can take a while. Unload
+the image editor first (`hal0 slot unload img`): a move does not start while it
+is loaded, and it cannot be started until the move is over. Downloads, model
+registrations, scans and deletes are refused while a move runs, and a move
+waits for none of them: it is refused while one is still running, so retry
+once it has finished. `--migrate` waits up to 30 minutes for the move and then
+says it is still running; `hal0 model store` shows a move while it runs and
+how the last one ended. A model that cannot be moved, such as one whose name is
+already taken in the new directory, stays where it was, and the move reports
+`partial` and lists it. If hal0-api stops during a move, run the same command
+again: it moves the rest and switches the store.
+
 ## List, inspect, and remove
 
 <Tabs>
