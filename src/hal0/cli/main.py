@@ -51,7 +51,7 @@ from hal0.cli.setup_command import app as setup_app
 from hal0.cli.slot_commands import app as slot_app
 from hal0.cli.update_commands import update_app
 from hal0.cli.upstream_commands import app as upstream_app
-from hal0.log_setup import configure_stderr_logging
+from hal0.log_setup import configure_stderr_logging, install_hal0_log_handler
 
 console = Console()
 
@@ -309,6 +309,9 @@ def serve(
     reload: bool = typer.Option(False, "--reload", help="Enable auto-reload (dev mode)."),
 ) -> None:
     """Start the hal0 API server (used by hal0-api.service)."""
+    # #4087: hal0's own handler for its stdlib loggers, so the journal gets
+    # their ``extra=`` fields instead of a bare event name.
+    install_hal0_log_handler()
     _convert_runner_system_before_boot()
     console.print(f"Starting hal0 API on [bold]{host}:{port}[/bold]")
     # Bounded graceful shutdown (issue #1225): uvicorn's default
