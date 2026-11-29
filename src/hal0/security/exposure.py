@@ -17,7 +17,9 @@ Design (full rationale: ``hal0-specs/spec-kb1-auth.md``):
   visitor).
 - **BOOTSTRAP** — open *only* until an admin key is configured (the
   installer surface). Once ``HAL0_ADMIN_KEY`` is set, the enforcement
-  middleware treats BOOTSTRAP the same as ADMIN. See ``spec-kb1-auth.md``
+  middleware treats BOOTSTRAP the same as ADMIN; while enforcement is off,
+  the LAN admin gate (:func:`hal0.api.auth._lan_admin_gate`) applies the same
+  rule to requests from another machine on a box bound past loopback. See ``spec-kb1-auth.md``
   risk #3 for why this three-state (unconfigured / configured / dev-open)
   design is required to avoid a first-run chicken-egg lockout.
 - **CLIENT** — the inference surface (``/v1/*`` writer routes) plus a

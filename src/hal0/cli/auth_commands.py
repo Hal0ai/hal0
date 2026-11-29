@@ -161,8 +161,9 @@ def auth_reset_key(
 
     On a box with no admin key yet this mints the first one, which arms the
     LAN admin gate (:func:`hal0.api.auth._lan_admin_gate`) on a box bound past
-    loopback: ADMIN-class routes then need the key from other devices even
-    with ``require_auth`` off. The prompt says so.
+    loopback: ADMIN-class routes, and the installer routes under
+    ``/api/install/``, then need the key from other devices even with
+    ``require_auth`` off. The prompt says so.
     """
     from hal0.service_identity import is_loopback_url
 
