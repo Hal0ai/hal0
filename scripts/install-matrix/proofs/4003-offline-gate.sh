@@ -560,20 +560,21 @@ check_incomplete_offline() {
 }
 
 check_unit_forces() {
-    local id=unit-forces ok=0 line="" extra=""
+    local id=unit-forces ok=0 line="" extra="" first
     ensure_complete
     mkdir -p "$UNIT_DIR"
     printf '[Service]\nEnvironment=HF_HUB_OFFLINE=1\n' >"$UNIT_DIR/$OPERATOR_CONF"
     t 60 systemctl daemon-reload >/dev/null 2>&1
     unlink_recorded || { fail "$id" "could not find the embedder snapshot's modules.json"; return 0; }
     scenario "$id" refused || ok=1
+    first="forced start: predicted $S_PRED, start $OUTCOME"
     line="$(refusal_since "$MARK")"
     if [[ "$line" == *"the unit sets"* ]]; then extra="the gate's line says the unit forces it"; else ok=1; extra="the gate's line does not say the unit forces it"; fi
     relink || true
     if scenario "$id-complete" offline; then extra="$extra; with the snapshot whole: offline"; else ok=1; extra="$extra; with the snapshot whole: $(describe)"; fi
     rm -f "$UNIT_DIR/$OPERATOR_CONF"
     t 60 systemctl daemon-reload >/dev/null 2>&1
-    verdict "$id" "$ok" "$S_PRED/$OUTCOME; $extra"
+    verdict "$id" "$ok" "$first; $extra"
 }
 
 check_owner_mode() { # ID

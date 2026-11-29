@@ -115,6 +115,8 @@ def nostop() -> bool:
 def decide(box: dict) -> tuple[str, str]:
     """(outcome, reason) of a start now, as the gate would decide it."""
     if not os.path.isfile(GATE):
+        if "gate_missing_refuses" in BUGS:
+            return "refuse", "gate not installed, and the drop-in's guard refuses anyway"
         return "online", "gate not installed"
     if not os.path.isdir(RUN_DIR) and "start_ignores_missing_dir" not in BUGS:
         return (
@@ -187,14 +189,19 @@ def tick(box: dict) -> None:
             return
         box["idx"] += 1
         box["nrestarts"] += 1
-        box["next"] = at + delay(box["idx"]) / RATE
+        box["next"] = at + delay(box["idx"], box) / RATE
 
 
-def delay(idx: int) -> float:
+def delay(idx: int, box: dict | None = None) -> float:
     """The restart delay at step ``idx`` (RestartSec=3 stepping to RestartMaxDelaySec=300)."""
     if "flat_delay" in BUGS:
         return 300
+    if "slow_start_until_reset" in BUGS and box is not None and not box.get("reset_seen"):
+        # the first delays are long (but never shrink) until reset-failed puts them right
+        return [150, 150, 150, 190, 190, 300][min(idx, 5)]
     steps = DIP_DELAYS if "dip_delay" in BUGS else DELAYS
+    if "ceiling_600" in BUGS:
+        steps = [3, 5, 8, 12, 19, 30, 48, 76, 120, 190, 300, 450, 600]
     return steps[min(idx, len(steps) - 1)]
 
 
@@ -220,12 +227,14 @@ def begin(box: dict) -> int:
     now = time.time()
     if was_retrying and "restart_no_attempt_now" in BUGS:
         box["unit"] = "retrying"  # a restart that only re-arms the timer
-        box["next"] = now + delay(box["idx"]) / RATE
+        box["next"] = now + delay(box["idx"], box) / RATE
         return 1
     if attempt(box, now):
         return 0
     box["unit"] = "retrying"
-    box["next"] = now + delay(box["idx"]) / RATE
+    box["next"] = now + delay(box["idx"], box) / RATE
+    if was_retrying and "manual_restart_slow_first" in BUGS:
+        box["next"] = now + 2000 / RATE  # the first delay after a manual restart is far too long
     return 1
 
 
@@ -267,6 +276,9 @@ def systemctl(argv: list[str]) -> int:
         # the restart step goes back to the bottom; an attempt already waiting keeps its time
         if "no_reset" not in BUGS:
             box["idx"] = 0
+        box["reset_seen"] = True
+        if "reset_stalls" in BUGS and box["unit"] == "retrying":
+            box["next"] = time.time() + 2000 / RATE  # the waiting attempt is 20 s away (past the wait)
     save(box)
     return rc
 
@@ -329,6 +341,8 @@ def report(box: dict) -> dict:
     result["line"] = f"next start: {result['state']} ({result['reason']})"
     if result["runtime_problem"]:
         result["line"] += "; " + result["runtime_problem"]
+    if "json_problem_missing" in BUGS:
+        result["runtime_problem"] = None  # the text still says it; the JSON does not
     return result
 
 
@@ -418,6 +432,9 @@ def hal0(argv: list[str]) -> int:
         box["repo"], box["rev"] = "intfloat/e5-small-v2", "rev2"
         fetch(box)
         save(box)
+        if "switch_fails_late" in BUGS:
+            sys.stderr.write("switch failed after the engine was back\n")
+            return 1  # the engine was refused during the cut, came back, and the switch still fails
         print(json.dumps({"status": "completed"}))
         return 0
     else:

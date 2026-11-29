@@ -487,6 +487,15 @@ def test_the_switch_check_fails_when_the_switch_fails(box):
     assert res == "FAIL" and "exited 1" in why
 
 
+def test_the_switch_check_fails_when_only_the_switchs_exit_status_is_bad(box):
+    _booted(box)
+    res, why = only(box, "switch-refused-first", FAKEBOX_BUG="switch_fails_late")[
+        "switch-refused-first"
+    ]
+    assert res == "FAIL" and "exited 1" in why
+    assert "no start was refused" not in why, "a start was refused; only the exit was bad"
+
+
 def test_the_refused_start_empties_the_runtime_file_by_the_gate_itself(box):
     """The stop hook is taken away for this check (a drop-in with ExecStopPost=), the
     file is filled, and the start is refused: only the gate can have emptied it."""
@@ -746,7 +755,62 @@ def test_backoff_fails_when_a_manual_restart_starts_the_delays_over(box):
     assert res == "FAIL" and "(not the ceiling)" in why
 
 
+def test_backoff_fails_when_the_first_delays_are_too_long_until_reset_failed(box):
+    """Delays that never shrink (so the stepping check passes), long at the start, right
+    again after reset-failed: only the first-delay bound can catch it."""
+    res, why = only(box, "backoff", FAKEBOX_BUG="slow_start_until_reset", **BACKOFF_ENV)["backoff"]
+    assert res == "FAIL" and "first delay 150s" in why
+    assert "stepped up" in why and "restarted from the bottom" in why
+
+
+def test_backoff_fails_when_only_the_manual_restart_wait_runs_out(box):
+    res, why = only(box, "backoff", FAKEBOX_BUG="manual_restart_slow_first", **BACKOFF_ENV)[
+        "backoff"
+    ]
+    assert res == "FAIL" and "after a manual restart: a wait timed out" in why, why
+    assert "after reset-failed restarted from the bottom" in why, "the reset wait was fine"
+
+
+def test_backoff_fails_when_only_the_reset_failed_wait_runs_out(box):
+    res, why = only(box, "backoff", FAKEBOX_BUG="reset_stalls", **BACKOFF_ENV)["backoff"]
+    assert res == "FAIL" and "after reset-failed a wait timed out" in why, why
+    assert re.search(r"after a manual restart: [0-9]+,[0-9]+", why), "the manual wait was fine"
+
+
+def test_missing_dir_fails_when_only_the_reports_json_misses_the_problem(box):
+    """The status text names the directory; the JSON the prediction is read from does not."""
+    res, why = only(box, "missing-dir", FAKEBOX_BUG="json_problem_missing")["missing-dir"]
+    assert res == "FAIL" and "the report did not predict a refusal" in why
+    assert "names the directory and the fix command" in why and "neither" not in why
+
+
+def test_backoff_fails_when_the_delays_climb_past_the_ceiling(box):
+    # a window long enough (14 s = 1400 simulated seconds) to see the delay past 360 s
+    res, why = only(
+        box, "backoff", FAKEBOX_BUG="ceiling_600", HAL0_PROOF_BACKOFF_OBSERVE="14", **BACKOFF_ENV
+    )["backoff"]
+    assert res == "FAIL" and re.search(r"longest delay (4|5|6)[0-9][0-9]s", why), why
+
+
 # --- the rest ----------------------------------------------------------------------------
+
+
+def test_unit_forces_fails_when_only_the_prediction_for_the_forced_start_is_wrong(box):
+    res, why = only(box, "unit-forces", FAKEBOX_BUG="wrong_report")["unit-forces"]
+    assert res == "FAIL" and "forced start: predicted offline, start refused" in why
+    assert "the gate's line says the unit forces it" in why, "only the prediction was wrong"
+
+
+def test_stop_hook_clean_fails_when_its_after_report_disagrees_with_the_files(box):
+    res, why = only(box, "stop-hook-clean", FAKEBOX_BUG="late_report_online")["stop-hook-clean"]
+    assert res == "FAIL" and "disagrees with the files" in why
+    assert "started again" in why, "the rest of the check passed"
+
+
+def test_gate_removed_fails_when_the_engine_does_not_start_without_the_gate(box):
+    res, why = only(box, "gate-removed", FAKEBOX_BUG="gate_missing_refuses")["gate-removed"]
+    assert res == "FAIL" and "start refused" in why
+    assert "status says gate not installed" in why, "only the start was wrong"
 
 
 def test_the_refused_start_check_fails_when_the_start_was_not_refused(box):
