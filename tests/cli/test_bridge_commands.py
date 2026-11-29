@@ -28,6 +28,7 @@ _CODES = {
     "bridge.client_exists": 409,
     "bridge.client_not_found": 404,
     "bridge.client_revoked": 409,
+    "bridge.client_not_managed": 409,
     "bridge.invalid_name": 422,
     "bridge.invalid_scope": 422,
     "bridge.disabled": 404,
@@ -98,6 +99,16 @@ class FakeApi:
             asked = json.get("scopes", ["agents", "memory"])
             scopes = ["agents", *[s for s in asked if s != "agents"]]
             return _minted(json["name"], scopes, json["note"])
+        if path.endswith("/revive"):
+            name = path.removeprefix("/api/bridge/clients/").removesuffix("/revive")
+            if name != "pi-coder":
+                raise _error(
+                    "bridge.client_not_managed",
+                    f"bridge client {name!r} was made by 'admin', not by hal0; only a "
+                    "client hal0 manages is revived: add a new client instead",
+                )
+            client = _client(name, ["agents", "memory"], created_by="system:pi-coder")
+            return {"client": client, "next": "sudo hal0 agent install pi"}
         name = path.removeprefix("/api/bridge/clients/").removesuffix("/rotate")
         if name not in self.existing:
             raise _error("bridge.client_not_found", f"no bridge client named {name!r}")
@@ -471,3 +482,20 @@ def test_age_formats(frozen_clock: float) -> None:
     assert bridge_commands._age(now - 90000) == "1d"
     assert bridge_commands._age(now + 60) == "0s"  # a clock skew never reads as negative
     assert bridge_commands._age(None) == "-"
+
+
+def test_revive_prints_the_next_step_and_no_key(fake_api: FakeApi) -> None:
+    """#3622: revive lifts the revocation; the command it names issues the key."""
+    res = runner.invoke(app, ["bridge", "revive", "pi-coder"])
+    assert res.exit_code == 0, res.output
+    out = _flat(res.output)
+    assert "Revived bridge client pi-coder" in out
+    assert "Give it a new key with: sudo hal0 agent install pi" in out
+    assert "hal0bk_" not in res.output
+    assert fake_api.calls == [("POST", "/api/bridge/clients/pi-coder/revive", None)]
+
+
+def test_revive_of_a_client_hal0_does_not_manage_exits_1(fake_api: FakeApi) -> None:
+    res = runner.invoke(app, ["bridge", "revive", "claude-code"])
+    assert res.exit_code == 1
+    assert "add a new client instead" in _flat(res.output)

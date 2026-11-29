@@ -949,6 +949,16 @@ class PiDriver(AgentDriver):
                 "replaces it, and writes it into this profile too."
             )
             return COMPAT_SKIPPED
+        elif status == "revoked":
+            # hal0 never revives a revoked client on its own (#3622): the
+            # operator does, explicitly, and this run then issues the key.
+            _note(
+                f"pi memory: bridge client {_PI_BRIDGE_CLIENT!r} is revoked, so Pi stays on its "
+                "current memory config. To bring it back, run `hal0 bridge revive "
+                f"{_PI_BRIDGE_CLIENT}`, then `sudo hal0 agent install pi`: it issues a new key "
+                "and writes it into Pi's profile. The revoked key never works again."
+            )
+            return COMPAT_SKIPPED
         elif answer.get("maybe_rotated"):
             # The helper ran with --rotate and gave no usable answer: it may
             # have rotated, so the key held here may be dead.

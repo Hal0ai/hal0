@@ -275,6 +275,7 @@ hal0 bridge list                          # clients, scopes, last seen, revoked
 hal0 bridge scopes workstation-claude agents memory admin   # replace the scope set
 hal0 bridge rotate workstation-claude     # new key; the old one stops at once
 hal0 bridge revoke workstation-claude     # ends the key; the name stays reserved
+hal0 bridge revive pi-coder               # bring back a revoked client hal0 made (Pi's); no key shown
 ```
 
 See [`hal0 bridge`](/docs/reference/cli-operator#hal0-bridge--admit-remote-coding-agents)
