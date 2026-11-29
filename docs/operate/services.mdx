@@ -490,7 +490,9 @@ WantedBy=multi-user.target
     restart the engine when the network is back. Reranker: its model files are
     not all in the cache, so if the engine loaded it without them, search
     results may be ordered differently; restart the engine when the network
-    is back. None of them changes anything.
+    is back. They also name a missing or wrong `/run/hal0-hindsight` or
+    `offline.env` (every start of the engine is refused while it is so) and the
+    fix, `sudo hal0 doctor wrappers --fix`. None of them changes anything.
 
 ### hal0-hs-decide.service (optional decision model)
 

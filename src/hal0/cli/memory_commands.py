@@ -173,9 +173,7 @@ def status_cmd(
     if offline:
         # #4003 (ADR-0067): what the engine's next start does, by the start
         # gate's own rules. Reports only.
-        color = {"refuse": "yellow", "error": "yellow", "gate_missing": "yellow"}.get(
-            str(offline.get("state")), "dim"
-        )
+        color = _offline_row_color(offline)
         t.add_row("Offline start", f"[{color}]{escape(str(offline.get('line') or ''))}[/{color}]")
         if offline.get("loud"):
             t.add_row("", f"[bold red]{escape(str(offline['loud']))}[/bold red]")
@@ -190,6 +188,15 @@ def status_cmd(
         if row:
             t.add_row("Extraction speed", row)
     console.print(Panel(t, title="memory · status", border_style="dim"))
+
+
+def _offline_row_color(offline: dict[str, Any]) -> str:
+    """Yellow when the next start is refused, could not be told, or the runtime directory is wrong."""
+    if offline.get("runtime_problem"):
+        return "yellow"
+    return {"refuse": "yellow", "error": "yellow", "gate_missing": "yellow"}.get(
+        str(offline.get("state")), "dim"
+    )
 
 
 def _offline_start(url: str) -> dict[str, Any] | None:

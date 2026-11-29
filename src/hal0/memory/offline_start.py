@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -101,6 +102,44 @@ _GATE_MISSING = (
     "starts online with no check at all, as before this feature; "
     f"run `{TURN_ON_COMMAND}` to put the gate back"
 )
+
+
+#: The uid that must own the runtime directory (tests replace it).
+RUNTIME_OWNER_UID = 0
+_RUNTIME_REFUSED = "so every start of the engine is refused until it is made right"
+
+
+def _runtime_problem() -> str | None:
+    """What is wrong with the runtime directory or its one file, in a sentence; ``None`` when nothing.
+
+    systemd-tmpfiles makes ``/run/hal0-hindsight`` (root's, mode 0755) and the
+    empty ``offline.env`` in it. Read with lstat only: a directory that is
+    missing, a link, not root's or writable by others, and a file that is
+    missing, a link or not a regular file. Every start of the engine is refused
+    while one is so, the start gate's and the drop-in's own guard alike.
+    """
+    fix = f"run `{TURN_ON_COMMAND}`"
+    directory, file = RUNTIME_ENV_FILE.parent, RUNTIME_ENV_FILE
+    try:
+        dst = os.lstat(directory)
+    except FileNotFoundError:
+        return f"the runtime directory {directory} is missing, {_RUNTIME_REFUSED}; {fix}"
+    except OSError as exc:
+        return f"the runtime directory {directory} could not be checked ({exc.strerror}); {fix}"
+    if not stat.S_ISDIR(dst.st_mode) or dst.st_uid != RUNTIME_OWNER_UID or dst.st_mode & 0o022:
+        return (
+            f"the runtime directory {directory} is not a directory owned by root with no write "
+            f"for others, {_RUNTIME_REFUSED}; {fix}"
+        )
+    try:
+        fst = os.lstat(file)
+    except FileNotFoundError:
+        return f"the runtime file {file} is missing, {_RUNTIME_REFUSED}; {fix}"
+    except OSError as exc:
+        return f"the runtime file {file} could not be checked ({exc.strerror}); {fix}"
+    if not stat.S_ISREG(fst.st_mode):
+        return f"the runtime file {file} is not a regular file, {_RUNTIME_REFUSED}; {fix}"
+    return None
 
 
 def parse_systemd_version(text: str | None) -> int | None:
@@ -275,8 +314,12 @@ def report() -> dict[str, Any]:
         "engine_active": None,
         "loud": None,
         "caveats": [],
+        "runtime_problem": None,
     }
     gate = gate_path()
+    if GATE_DROPIN_PATH.is_file():
+        # Only a box whose drop-in uses the directory has a reason to look at it.
+        result["runtime_problem"] = _runtime_problem()
     if not gate.is_file() and GATE_DROPIN_PATH.is_file():
         result["state"] = "gate_missing"
         result["reason"] = _GATE_MISSING
@@ -369,6 +412,8 @@ def _describe(result: dict[str, Any]) -> str:
     caveats = result.get("caveats") or []
     if caveats:
         line += "; " + "; ".join(str(c) for c in caveats)
+    if result.get("runtime_problem"):
+        line += "; " + str(result["runtime_problem"])
     return line
 
 

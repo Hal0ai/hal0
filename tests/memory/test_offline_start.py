@@ -15,6 +15,7 @@ import contextlib
 import hashlib
 import http.server
 import json
+import os
 import shutil
 import socket
 import threading
@@ -109,7 +110,11 @@ class Box:
         self.workdir = root / "engine"
         self.workdir.mkdir()
         self.llm_env = root / "hindsight-llm.env"
+        # What systemd-tmpfiles makes: a directory "root" owns (this test's own
+        # uid stands in) and the one empty file in it.
         self.runtime_env = root / "run" / "offline.env"
+        self.runtime_env.parent.mkdir(mode=0o755)
+        self.runtime_env.touch(mode=0o600)
         self.dropin = root / "units" / "zzzz-hal0-offline-gate.conf"
         self.dropin.parent.mkdir(parents=True)
         self.dropin.write_text("[Service]\n", encoding="utf-8")
@@ -130,6 +135,7 @@ class Box:
         }
         monkeypatch.setattr(offline_start, "GATE_DROPIN_PATH", self.dropin)
         monkeypatch.setattr(offline_start, "RUNTIME_ENV_FILE", self.runtime_env)
+        monkeypatch.setattr(offline_start, "RUNTIME_OWNER_UID", os.getuid())
         monkeypatch.setattr(offline_start, "_unit_env", lambda: dict(self.unit_env))
         monkeypatch.setattr(offline_start, "_unit_facts", self.facts)
         # The gate walks up from the engine's directory for a .env, to /.
@@ -197,7 +203,6 @@ def test_the_gates_own_runtime_file_is_left_out(box: Box) -> None:
     """A stale offline file is the gate's own; the next start removes it first."""
     box.complete()
     (_snap(box.hf_home, RERANK) / "tokenizer.json").unlink()
-    box.runtime_env.parent.mkdir()
     box.runtime_env.write_text("HF_HUB_OFFLINE=1\nTRANSFORMERS_OFFLINE=1\n", encoding="utf-8")
     with _answering() as url:
         box.unit_env["HF_ENDPOINT"] = url
@@ -335,6 +340,82 @@ def test_a_drop_in_with_no_gate_says_gate_not_installed_and_that_nothing_is_chec
     assert "online with no check at all" in line
     assert "`sudo hal0 doctor wrappers --fix`" in line
     assert result["loud"] is None
+
+
+def test_a_healthy_runtime_directory_adds_nothing(box: Box) -> None:
+    box.complete()
+    result = offline_start.report()
+    assert result["runtime_problem"] is None
+    assert "doctor wrappers" not in result["line"]
+
+
+def _names_the_problem(result: dict[str, Any], what: str, path: Path) -> None:
+    assert result["runtime_problem"], result
+    for text in (result["runtime_problem"], result["line"]):
+        assert what in text and str(path) in text
+        assert "`sudo hal0 doctor wrappers --fix`" in text
+    assert "every start" in result["line"] and "refused" in result["line"]
+
+
+def test_a_missing_runtime_directory_is_named_with_the_fix(box: Box) -> None:
+    box.complete()
+    box.runtime_env.unlink()
+    box.runtime_env.parent.rmdir()
+    _names_the_problem(offline_start.report(), "directory", box.runtime_env.parent)
+
+
+def test_a_missing_runtime_file_is_named_with_the_fix(box: Box) -> None:
+    box.complete()
+    box.runtime_env.unlink()
+    result = offline_start.report()
+    _names_the_problem(result, "file", box.runtime_env)
+    assert "missing" in result["runtime_problem"]
+
+
+def test_a_runtime_directory_that_is_not_root_s_is_named_with_the_fix(
+    box: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    box.complete()
+    monkeypatch.setattr(offline_start, "RUNTIME_OWNER_UID", os.getuid() + 1)
+    result = offline_start.report()
+    _names_the_problem(result, "directory", box.runtime_env.parent)
+    assert "root" in result["runtime_problem"]
+
+
+def test_a_runtime_directory_others_can_write_is_named(box: Box) -> None:
+    box.complete()
+    box.runtime_env.parent.chmod(0o777)
+    try:
+        _names_the_problem(offline_start.report(), "directory", box.runtime_env.parent)
+    finally:
+        box.runtime_env.parent.chmod(0o755)
+
+
+def test_a_runtime_file_that_is_a_link_is_named(box: Box, tmp_path: Path) -> None:
+    box.complete()
+    box.runtime_env.unlink()
+    target = tmp_path / "elsewhere"
+    target.touch()
+    box.runtime_env.symlink_to(target)
+    _names_the_problem(offline_start.report(), "file", box.runtime_env)
+
+
+def test_the_runtime_problem_is_named_when_the_gate_file_is_missing_too(box: Box) -> None:
+    """The guard's redirect fails without the directory: the start is refused there as well."""
+    box.gate.unlink()
+    box.runtime_env.unlink()
+    box.runtime_env.parent.rmdir()
+    result = offline_start.report()
+    assert result["state"] == "gate_missing"
+    assert "gate not installed" in result["line"]
+    _names_the_problem(result, "directory", box.runtime_env.parent)
+
+
+def test_nothing_is_said_of_the_runtime_directory_when_no_drop_in_uses_it(box: Box) -> None:
+    box.dropin.unlink()
+    box.runtime_env.unlink()
+    box.runtime_env.parent.rmdir()
+    assert offline_start.report()["runtime_problem"] is None
 
 
 def test_a_gate_with_no_drop_in_says_nothing_runs_it(

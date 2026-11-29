@@ -52,6 +52,7 @@ def _result(state: str, **extra: Any) -> dict[str, Any]:
         "engine_active": False,
         "loud": None,
         "caveats": [],
+        "runtime_problem": None,
     }
     base.update(extra)
     base["line"] = offline_start.describe(base)
@@ -113,6 +114,36 @@ def test_the_status_row_for_a_missing_gate_names_the_command(
     text = _flat(runner.invoke(_status_app, ["status"]).output)
     assert "gate not installed" in text and "online with no check at all" in text
     assert "sudo hal0 doctor wrappers --fix" in text
+
+
+_PROBLEM = (
+    "the runtime directory /run/hal0-hindsight is missing, so every start of the engine is "
+    "refused until it is made; run `sudo hal0 doctor wrappers --fix`"
+)
+
+
+def test_the_status_row_names_a_missing_runtime_directory_and_the_fix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_status(monkeypatch, _result("offline", runtime_problem=_PROBLEM), "http://127.0.0.1:8080")
+    text = _flat(runner.invoke(_status_app, ["status"]).output)
+    assert "/run/hal0-hindsight is missing" in text
+    assert "sudo hal0 doctor wrappers --fix" in text
+
+
+def test_the_status_row_is_quiet_about_a_healthy_runtime_directory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_status(monkeypatch, _result("offline"), "http://127.0.0.1:8080")
+    assert "doctor wrappers" not in _flat(runner.invoke(_status_app, ["status"]).output)
+
+
+def test_the_status_row_for_a_runtime_problem_is_yellow(monkeypatch: pytest.MonkeyPatch) -> None:
+    _stub_status(monkeypatch, _result("offline", runtime_problem=_PROBLEM), "http://127.0.0.1:8080")
+    out = runner.invoke(_status_app, ["status"])
+    assert out.exit_code == 0, out.output
+    assert mc._offline_row_color(_result("offline", runtime_problem=_PROBLEM)) == "yellow"
+    assert mc._offline_row_color(_result("offline")) == "dim"
 
 
 def test_the_status_row_names_the_cannot_tell_item(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -225,6 +256,18 @@ def test_the_doctor_row(state: str, extra: dict, status: str) -> None:
     if state == "gate_missing":
         assert "gate not installed" in row.detail
         assert "sudo hal0 doctor wrappers --fix" in row.detail
+
+
+@pytest.mark.parametrize("state", ["offline", "online", "cannot_tell", "gate_missing"])
+def test_the_doctor_row_warns_and_names_a_runtime_problem(state: str) -> None:
+    row = da.check_memory_offline_start(result=_result(state, runtime_problem=_PROBLEM))
+    assert row.status == "warn"
+    assert "/run/hal0-hindsight is missing" in row.detail
+    assert "sudo hal0 doctor wrappers --fix" in row.detail
+
+
+def test_the_doctor_row_without_a_runtime_problem_is_as_before() -> None:
+    assert da.check_memory_offline_start(result=_result("offline")).status == "pass"
 
 
 def test_the_doctor_row_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:

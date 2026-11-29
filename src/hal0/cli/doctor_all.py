@@ -4005,7 +4005,7 @@ def check_memory_offline_start(*, result: dict[str, Any] | None = None) -> Check
     line = str(result.get("line") or "")
     if result.get("loud"):
         return Check(name, title, _WARN, f"{result['loud']} ({line})")
-    if result.get("state") in ("refuse", "error", "gate_missing"):
+    if result.get("state") in ("refuse", "error", "gate_missing") or result.get("runtime_problem"):
         return Check(name, title, _WARN, line)
     return Check(name, title, _PASS, line)
 
