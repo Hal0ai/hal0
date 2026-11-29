@@ -9,6 +9,7 @@ content first) so the two agree.
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from pathlib import Path
@@ -166,8 +167,9 @@ def test_root_chowns_the_resolved_store_to_container_uid(
 
 
 def test_repoints_stale_symlink(stores: tuple[Path, Path]) -> None:
+    """An empty old directory inside the service account's home is hal0's own."""
     default, store = stores
-    stale = store.parent / "old-store"
+    stale = default.parent.parent.parent / "old-store"
     stale.mkdir(parents=True)
     default.parent.mkdir(parents=True)
     default.symlink_to(stale)
@@ -187,4 +189,351 @@ def test_idempotent_when_symlink_already_correct(stores: tuple[Path, Path]) -> N
     # Second run is a clean no-op — no exception, link unchanged.
     flm.ensure_host_flm_store_link()
     assert default.is_symlink()
+    assert Path(default).resolve() == store.resolve()
+
+
+# ── A link to another populated directory (#3480) ────────────────────────────
+
+
+def _link_to_other_dir(default: Path, store: Path, *folders: str) -> Path:
+    """flm's default path links to a second directory that holds ``folders``."""
+    other = store.parent / "pull-root-flm-models"
+    for name in folders:
+        (other / name).mkdir(parents=True)
+        (other / name / "model.q4nx").write_text(f"{name} weights", encoding="utf-8")
+    other.mkdir(parents=True, exist_ok=True)
+    default.parent.mkdir(parents=True)
+    default.symlink_to(other)
+    return other
+
+
+def test_link_to_a_dir_with_models_the_store_lacks_is_left_alone(
+    stores: tuple[Path, Path],
+) -> None:
+    default, store = stores
+    store.mkdir(parents=True)
+    other = _link_to_other_dir(default, store, "D3-Mini-NPU2", "Qwen3.5-4B-NPU2")
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    message = exc_info.value.message
+    assert "D3-Mini-NPU2" in message and "Qwen3.5-4B-NPU2" in message
+    assert str(other) in message and "[models].flm_store" in message
+    assert exc_info.value.details["stranded"] == ["D3-Mini-NPU2", "Qwen3.5-4B-NPU2"]
+    # Nothing changed: the link, the old directory and the store are as they were.
+    assert os.readlink(default) == str(other)
+    assert _read(other / "D3-Mini-NPU2" / "model.q4nx") == "D3-Mini-NPU2 weights"
+    assert list(store.iterdir()) == []
+
+
+def test_refusal_is_the_same_on_every_run(stores: tuple[Path, Path]) -> None:
+    default, store = stores
+    store.mkdir(parents=True)
+    other = _link_to_other_dir(default, store, "D3-Mini-NPU2")
+    for _ in range(2):
+        with pytest.raises(flm.FLMStoreLinkError):
+            flm.ensure_host_flm_store_link()
+    assert os.readlink(default) == str(other)
+
+
+def test_link_to_a_dir_whose_models_the_store_has_is_repointed(
+    stores: tuple[Path, Path],
+) -> None:
+    default, store = stores
+    (store / "D3-Mini-NPU2").mkdir(parents=True)
+    (store / "D3-Mini-NPU2" / "model.q4nx").write_text("D3-Mini-NPU2 weights", encoding="utf-8")
+    other = _link_to_other_dir(default, store, "D3-Mini-NPU2")
+
+    flm.ensure_host_flm_store_link()
+
+    assert Path(default).resolve() == store.resolve()
+    # The duplicate in the old directory is not moved or deleted.
+    assert _read(other / "D3-Mini-NPU2" / "model.q4nx") == "D3-Mini-NPU2 weights"
+
+
+def test_a_same_named_but_different_store_folder_does_not_hide_the_old_one(
+    stores: tuple[Path, Path],
+) -> None:
+    """An empty or half-pulled folder in the store is not the old target's model."""
+    default, store = stores
+    (store / "D3-Mini-NPU2").mkdir(parents=True)  # empty: a pull that never finished
+    other = _link_to_other_dir(default, store, "D3-Mini-NPU2")
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    assert exc_info.value.details["stranded"] == ["D3-Mini-NPU2"]
+    assert os.readlink(default) == str(other)
+
+
+def test_the_message_says_what_the_first_remedy_would_hide(stores: tuple[Path, Path]) -> None:
+    default, store = stores
+    (store / "Gemma3-1B-NPU2").mkdir(parents=True)
+    (store / "Gemma3-1B-NPU2" / "model.q4nx").write_text("w", encoding="utf-8")
+    _link_to_other_dir(default, store, "D3-Mini-NPU2")
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    message = exc_info.value.message
+    assert "Gemma3-1B-NPU2" in message and "which that would hide" in message
+    assert exc_info.value.details["store_only"] == ["Gemma3-1B-NPU2"]
+
+
+def test_files_hidden_entries_and_partial_downloads_are_not_models(
+    stores: tuple[Path, Path],
+) -> None:
+    default, store = stores
+    store.mkdir(parents=True)
+    other = _link_to_other_dir(default, store)
+    (other / "notes.txt").write_text("x", encoding="utf-8")
+    (other / ".cache").mkdir()
+    (other / "D3-Mini-NPU2.part").mkdir()
+
+    flm.ensure_host_flm_store_link()  # nothing plausible is left behind
+
+    assert Path(default).resolve() == store.resolve()
+
+
+def test_the_message_counts_what_it_did_not_count(stores: tuple[Path, Path]) -> None:
+    default, store = stores
+    store.mkdir(parents=True)
+    other = _link_to_other_dir(default, store, "D3-Mini-NPU2")
+    (other / "notes.txt").write_text("x", encoding="utf-8")
+    (other / ".cache").mkdir()
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    assert "1 model folder(s)" in exc_info.value.message
+    assert "2 other entries there" in exc_info.value.message
+
+
+def test_missing_target_inside_the_home_is_repointed(stores: tuple[Path, Path]) -> None:
+    """A directory under the service account's home is hal0's own: if it is gone,
+    nothing can come back to it."""
+    default, store = stores
+    default.parent.mkdir(parents=True)
+    default.symlink_to(default.parent.parent.parent / "old-cache-gone")
+
+    flm.ensure_host_flm_store_link()
+
+    assert Path(default).resolve() == store.resolve()
+
+
+def test_missing_target_outside_the_home_is_left_alone(stores: tuple[Path, Path]) -> None:
+    """Outside the home it may be a share that is not mounted right now."""
+    default, store = stores
+    default.parent.mkdir(parents=True)
+    gone = store.parent / "share-not-mounted" / "flm" / "models"
+    default.symlink_to(gone)
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    assert "does not exist now" in exc_info.value.message
+    assert os.readlink(default) == str(gone)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        PermissionError(errno.EACCES, "Permission denied"),
+        OSError(errno.EIO, "Input/output error"),
+        OSError(errno.ELOOP, "Too many levels of symbolic links"),
+        OSError(errno.ESTALE, "Stale file handle"),
+    ],
+    ids=["eacces", "eio", "eloop", "estale"],
+)
+def test_any_other_error_reaching_the_target_is_a_refusal(
+    stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, error: OSError
+) -> None:
+    """Independent of the interpreter: Path.is_dir() swallows these on 3.14."""
+    default, store = stores
+    other = _link_to_other_dir(default, store, "D3-Mini-NPU2")
+
+    def _raise(path: str) -> os.stat_result:
+        if os.path.normpath(path) == os.path.normpath(str(other)):
+            raise error
+        return os.stat(path)
+
+    monkeypatch.setattr(flm, "_stat_link_target", _raise)
+
+    with pytest.raises(flm.FLMStoreLinkError):
+        flm.ensure_host_flm_store_link()
+    assert os.readlink(default) == str(other)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
+def test_unreadable_link_target_is_refused(stores: tuple[Path, Path]) -> None:
+    """A directory hal0 cannot list may still hold models: refuse, don't guess."""
+    default, store = stores
+    other = _link_to_other_dir(default, store, "D3-Mini-NPU2")
+    other.chmod(0)
+    try:
+        with pytest.raises(flm.FLMStoreLinkError):
+            flm.ensure_host_flm_store_link()
+        assert os.readlink(default) == str(other)
+    finally:
+        other.chmod(0o755)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root traverses a mode-000 directory")
+def test_target_under_a_directory_hal0_cannot_traverse_is_refused(
+    stores: tuple[Path, Path],
+) -> None:
+    """The case Path.is_dir() reads as "absent" on Python 3.14: a populated target
+    under a root-only mount point or a share with a mismatched uid."""
+    default, store = stores
+    store.mkdir(parents=True)
+    mount = store.parent / "root-only-mount"
+    target = mount / "flm" / "models"
+    (target / "D3-Mini-NPU2").mkdir(parents=True)
+    default.parent.mkdir(parents=True)
+    default.symlink_to(target)
+    mount.chmod(0)
+    try:
+        with pytest.raises(flm.FLMStoreLinkError):
+            flm.ensure_host_flm_store_link()
+        assert os.readlink(default) == str(target)
+    finally:
+        mount.chmod(0o755)
+
+
+def test_empty_target_outside_the_home_is_left_alone(stores: tuple[Path, Path]) -> None:
+    """An unmounted share's mount point is an empty directory, not a missing one."""
+    default, store = stores
+    mount_point = store.parent / "share"
+    mount_point.mkdir(parents=True)
+    default.parent.mkdir(parents=True)
+    default.symlink_to(mount_point)
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    assert "empty directory outside" in exc_info.value.message
+    assert os.readlink(default) == str(mount_point)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root traverses a mode-000 directory")
+def test_an_unreachable_target_names_both_remedies(stores: tuple[Path, Path]) -> None:
+    default, store = stores
+    store.mkdir(parents=True)
+    mount = store.parent / "root-only"
+    target = mount / "flm" / "models"
+    target.mkdir(parents=True)
+    default.parent.mkdir(parents=True)
+    default.symlink_to(target)
+    mount.chmod(0)
+    try:
+        with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+            flm.ensure_host_flm_store_link()
+    finally:
+        mount.chmod(0o755)
+    message = exc_info.value.message
+    assert "cannot read" in message and "[models].flm_store" in message
+    assert f"move them into {store}" in message
+
+
+def test_a_linked_model_in_the_old_target_blocks_the_repoint(stores: tuple[Path, Path]) -> None:
+    default, store = stores
+    store.mkdir(parents=True)
+    elsewhere = store.parent / "big-disk" / "D3-Mini-NPU2"
+    elsewhere.mkdir(parents=True)
+    other = _link_to_other_dir(default, store)
+    (other / "D3-Mini-NPU2").symlink_to(elsewhere)
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    assert exc_info.value.details["stranded"] == ["D3-Mini-NPU2"]
+
+
+def test_a_relative_link_target_inside_the_home_is_repointed(stores: tuple[Path, Path]) -> None:
+    default, store = stores
+    default.parent.mkdir(parents=True)
+    default.symlink_to("../../old-cache-gone")  # relative, under the home, missing
+
+    flm.ensure_host_flm_store_link()
+
+    assert Path(default).resolve() == store.resolve()
+
+
+def test_a_home_that_is_a_link_still_counts_as_the_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_home = tmp_path / "real-home"
+    (real_home / ".config" / "flm").mkdir(parents=True)
+    home_link = tmp_path / "home-link"
+    home_link.symlink_to(real_home)
+    default = home_link / ".config" / "flm" / "models"
+    store = tmp_path / "mnt" / "flm-store"
+    monkeypatch.setattr("hal0.config.paths.default_flm_models_dir", lambda: str(default))
+    monkeypatch.setattr("hal0.config.paths.flm_models_dir", lambda: str(store))
+    default.symlink_to(real_home / "old-cache-gone")
+
+    flm.ensure_host_flm_store_link()
+
+    assert Path(default).resolve() == store.resolve()
+
+
+def test_a_sibling_with_the_home_as_prefix_is_not_inside_it() -> None:
+    assert not flm._inside("/var/lib/hal0x/flm", "/var/lib/hal0")
+    assert flm._inside("/var/lib/hal0/flm", "/var/lib/hal0")
+    assert flm._inside("/var/lib/hal0", "/var/lib/hal0/")
+
+
+def test_the_move_remedy_is_a_complete_way_out(stores: tuple[Path, Path]) -> None:
+    """Follow the refusal's second remedy step by step: it must end linked."""
+    import shutil
+
+    default, store = stores
+    store.mkdir(parents=True)
+    other = _link_to_other_dir(default, store, "D3-Mini-NPU2", "Qwen3.5-4B-NPU2")
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+    message = exc_info.value.message
+    assert f"move those folders into {store}, remove the link {default}" in message
+
+    for name in ("D3-Mini-NPU2", "Qwen3.5-4B-NPU2"):
+        shutil.move(str(other / name), str(store / name))
+    # Before the link is removed the emptied directory still blocks (it looks like
+    # an unmounted share); the message said to remove the link, so do that.
+    with pytest.raises(flm.FLMStoreLinkError):
+        flm.ensure_host_flm_store_link()
+    default.unlink()
+    flm.ensure_host_flm_store_link()
+
+    assert Path(default).resolve() == store.resolve()
+    assert _read(store / "D3-Mini-NPU2" / "model.q4nx") == "D3-Mini-NPU2 weights"
+
+
+def test_names_with_markup_or_escapes_reach_the_message_harmlessly(
+    stores: tuple[Path, Path],
+) -> None:
+    default, store = stores
+    store.mkdir(parents=True)
+    other = _link_to_other_dir(default, store)
+    (other / "[bold red]X[red]").mkdir()
+    (other / "evil\x1b[2J\x07").mkdir()
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    message = exc_info.value.message
+    assert "\x1b" not in message and "\x07" not in message
+    assert "[bold red]X[red]" in message  # kept as text; doctor prints it without markup
+
+
+def test_lost_and_found_is_not_a_model(stores: tuple[Path, Path]) -> None:
+    """A mounted share whose root holds only lost+found has no models in it."""
+    default, store = stores
+    store.mkdir(parents=True)
+    other = _link_to_other_dir(default, store)
+    (other / "lost+found").mkdir()
+
+    flm.ensure_host_flm_store_link()
+
     assert Path(default).resolve() == store.resolve()

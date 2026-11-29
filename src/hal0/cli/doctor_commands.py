@@ -681,6 +681,8 @@ def _render_audit(title: str, rows: list[dict[str, str]]) -> None:
         # #1739: perms deliberately never follows a symlink, so its target
         # (outside the declared tree) is never chowned.
         "symlink": "[dim]symlink[/dim]",
+        # Could not be checked (e.g. hal0.toml unreadable): reported, never repaired.
+        "unknown": "[yellow]not checked[/yellow]",
     }
     table = Table(title=title)
     table.add_column("Check", style="bold")
@@ -813,7 +815,17 @@ def perms(
     # looks. Lazy import: the provider module is only loaded for this command.
     from hal0.providers import flm as flm_mod
 
-    flm_rows = flm_mod.audit_host_flm_store_link()
+    try:
+        flm_rows = flm_mod.audit_host_flm_store_link()
+    except Exception as exc:  # an audit bug must not skip the rest of perms
+        flm_rows = [
+            {
+                "path": "FLM store",
+                "label": "FLM store link",
+                "status": "unknown",
+                "detail": f"the FLM audit failed ({type(exc).__name__}): not checked",
+            }
+        ]
     if not json_output and flm_rows:
         _render_audit("FLM (NPU) store link (#2446)", flm_rows)
     flm_drift = has_ownership_drift(flm_rows)
@@ -935,8 +947,9 @@ def perms(
                 )
                 raise typer.Exit(1)
             elif not force and not typer.confirm(
-                "Repair the FLM store link? (see the FLM rows above; stranded models "
-                "move into the store, nothing is deleted)",
+                "Repair the FLM store link? (see the FLM rows above; models in flm's own "
+                "cache directory move into the store, a link to another directory is "
+                "re-pointed only when nothing would be left behind, nothing is deleted)",
                 default=False,
             ):
                 console.print("[dim]FLM store link repair skipped (not confirmed).[/dim]")
@@ -944,12 +957,19 @@ def perms(
                 try:
                     actions = flm_mod.repair_host_flm_store_link()
                 except (flm_mod.FLMStoreLinkError, OSError, KeyError) as exc:
-                    msg = exc.message if isinstance(exc, flm_mod.FLMStoreLinkError) else exc
-                    console.print(f"[red]✗[/red]  FLM store link repair failed: {msg}")
+                    msg = exc.message if isinstance(exc, flm_mod.FLMStoreLinkError) else str(exc)
+                    # Plain text: the message carries folder names and link text
+                    # from directories the service account can write.
+                    console.print("[red]✗[/red]  FLM store link repair failed: ", end="")
+                    console.print(flm_mod._printable(msg), markup=False, highlight=False)
                 else:
                     for action in actions:
-                        console.print(f"[green]✓[/green]  {action}")
-                    flm_drift = has_ownership_drift(flm_mod.audit_host_flm_store_link())
+                        console.print("[green]✓[/green]  ", end="")
+                        console.print(flm_mod._printable(action), markup=False, highlight=False)
+                    try:
+                        flm_drift = has_ownership_drift(flm_mod.audit_host_flm_store_link())
+                    except Exception:  # an audit bug must not end perms here either
+                        flm_drift = False
 
     hermes_drift = has_ownership_drift(hermes_rows)
     if hermes_drift:

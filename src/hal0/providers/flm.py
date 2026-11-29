@@ -35,6 +35,7 @@ import asyncio
 import os
 import re
 import threading
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -197,6 +198,215 @@ def require_flm_store(store: str) -> None:
         )
 
 
+#: Name endings of entries that are not finished model folders (downloads in
+#: progress or abandoned). Hidden entries are skipped too.
+_PARTIAL_SUFFIXES = (".part", ".partial", ".tmp", ".download", ".incomplete")
+
+
+def _stat_link_target(path: str) -> os.stat_result:
+    """``os.stat`` of a link's target: a seam so tests can raise any error.
+
+    The caller decides which errors mean "absent". ``Path.is_dir()`` cannot be
+    used for that: on Python 3.14 it returns False for every error, so a
+    directory hal0 cannot reach would read as empty (#3480 review).
+    """
+    return os.stat(path)
+
+
+def _folder_signature(folder: Path) -> frozenset[tuple[str, int]]:
+    """A model folder's entries one level down, with each regular file's size.
+
+    The cheap test for "the same model": the same names and the same file sizes
+    one level down. Subdirectories count by name only. Raises ``OSError``.
+    """
+    import stat as _stat
+
+    out: set[tuple[str, int]] = set()
+    for entry in folder.iterdir():
+        st = entry.lstat()
+        out.add((entry.name, st.st_size if _stat.S_ISREG(st.st_mode) else -1))
+    return frozenset(out)
+
+
+def _model_folders(directory: Path) -> tuple[dict[str, frozenset[tuple[str, int]]], int]:
+    """``({name: signature}, ignored)`` for the plausible model folders in ``directory``.
+
+    A model folder is a directory whose name is not hidden and does not end like
+    a partial download. A link with such a name counts too, by its link text,
+    since it may lead to a model; it is never followed. Everything else is
+    counted in ``ignored``. Raises ``OSError`` on any error listing or reading it.
+    """
+    import stat as _stat
+
+    folders: dict[str, frozenset[tuple[str, int]]] = {}
+    ignored = 0
+    for child in directory.iterdir():
+        name = child.name
+        st = child.lstat()
+        if name.startswith(".") or name.endswith(_PARTIAL_SUFFIXES) or name == "lost+found":
+            ignored += 1
+        elif _stat.S_ISLNK(st.st_mode):
+            folders[name] = frozenset({("-> " + os.readlink(child), -2)})
+        elif _stat.S_ISDIR(st.st_mode):
+            folders[name] = _folder_signature(child)
+        else:
+            ignored += 1
+    return folders, ignored
+
+
+def _compare_with_store(other: Path, store: Path) -> dict[str, Any]:
+    """How the model folders in ``other`` and in the FLM store differ.
+
+    ``stranded``: folders in ``other`` the store lacks, or holds with different
+    content (see :func:`_folder_signature`). ``store_only``: folders in the
+    store that ``other`` lacks or holds differently, which pointing
+    ``[models].flm_store`` at ``other`` would hide. ``ignored``: entries in
+    ``other`` that are not model folders. Raises ``OSError`` on any error
+    reading either side, except a store that does not exist yet.
+    """
+    theirs, ignored = _model_folders(other)
+    try:
+        ours, _ = _model_folders(store)
+    except FileNotFoundError:
+        ours = {}
+    return {
+        "stranded": sorted(n for n, sig in theirs.items() if ours.get(n) != sig),
+        "store_only": sorted(n for n, sig in ours.items() if theirs.get(n) != sig),
+        "ignored": ignored,
+    }
+
+
+def _printable(text: str) -> str:
+    """``text`` with control characters (escape sequences, newlines) replaced by ``?``.
+
+    Folder names and link texts come from directories the service account, or
+    anyone who can write a shared mount, controls; they reach the terminal of
+    whoever runs ``doctor perms`` as root.
+    """
+    import unicodedata
+
+    return "".join("?" if unicodedata.category(ch) in ("Cc", "Cf") else ch for ch in text)
+
+
+def _names(names: list[str]) -> str:
+    shown = ", ".join(_printable(n) for n in names[:5])
+    return shown + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+
+
+def _stranded_link_message(default: str, old_target: str, store: str, cmp: dict[str, Any]) -> str:
+    stranded, store_only, ignored = cmp["stranded"], cmp["store_only"], cmp["ignored"]
+    remedy_one = f"set [models].flm_store to {old_target} (no files move"
+    if store_only:
+        remedy_one += (
+            f"; but {store} holds {len(store_only)} model folder(s) that {old_target} "
+            f"lacks or holds differently ({_names(store_only)}), which that would hide"
+        )
+    remedy_one += ")"
+    text = (
+        f"{default} links to {old_target}, which holds {len(stranded)} model folder(s) "
+        f"that the FLM store {store} lacks or holds differently: {_names(stranded)}. "
+        f"The NPU slot reads only {store}, so it cannot use them. The link and the "
+        f"folders were left as they are. Either {remedy_one} and run `sudo hal0 doctor "
+        f"perms --fix` again, or move those folders into {store}, remove the link "
+        f"{default}, and run `sudo hal0 doctor perms --fix` again, which links flm's "
+        f"cache to the store."
+    )
+    if ignored:
+        text += (
+            f" {ignored} other entr{'y' if ignored == 1 else 'ies'} there (files, hidden "
+            f"entries or partial downloads) were not counted."
+        )
+    return text
+
+
+def _missing_target_message(default: str, old_target: str, home: str) -> str:
+    return (
+        f"{default} links to {old_target}, which does not exist now. It is outside "
+        f"{home}, so it may be a mount that is not up, and re-pointing the link now "
+        f"would leave its models behind when it returns. The link was left as it is. "
+        f"If that directory is gone for good, remove the link {default} and run "
+        f"`sudo hal0 doctor perms --fix` again."
+    )
+
+
+def _empty_target_message(default: str, old_target: str, home: str) -> str:
+    return (
+        f"{default} links to {old_target}, which is an empty directory outside {home}. "
+        f"An unmounted share looks exactly like that, and re-pointing the link now "
+        f"would leave its models behind when it is mounted again. The link was left as "
+        f"it is. If that directory is not used any more, remove the link {default} and "
+        f"run `sudo hal0 doctor perms --fix` again."
+    )
+
+
+def _unreachable_target_message(default: str, old_target: str, store: str, exc: OSError) -> str:
+    reason = exc.strerror or type(exc).__name__
+    return (
+        f"{default} links to {old_target}, which {_HOST_FLM_USER} cannot read ({reason}), "
+        f"so hal0 cannot tell whether it holds models. The link was left as it is. If it "
+        f"holds models the NPU slot should serve, either set [models].flm_store to "
+        f"{old_target} (no files move), or move them into {store} and remove the link "
+        f"{default}; if it is not used any more, remove the link {default}. Then run "
+        f"`sudo hal0 doctor perms --fix` again."
+    )
+
+
+def _inside(path: str, root: str) -> bool:
+    """Whether ``path`` is ``root`` or below it, comparing real paths.
+
+    Both sides are resolved, so a home that is itself a link, or a relative link
+    target, compares by where it really is; ``/var/lib/hal0x`` is not inside
+    ``/var/lib/hal0``.
+    """
+    path, root = os.path.realpath(path), os.path.realpath(root)
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _check_link_target(default: str, old_target: str, store: Path, home: str) -> None:
+    """Raise :class:`FLMStoreLinkError` unless re-pointing ``default`` strands nothing.
+
+    Re-pointing is allowed when the old target is a directory holding no model
+    folder the store lacks or holds differently, when it is not a directory, or
+    when it is missing or empty and lies inside the service account's home
+    (hal0's own tree). A missing or empty target anywhere else may be a share
+    that is not mounted, so it is refused; so is a target that cannot be read
+    (permission, I/O, a link loop), with both remedies named.
+    """
+    import stat as _stat
+
+    details = {"default": default, "old_target": old_target}
+    try:
+        st = _stat_link_target(old_target)
+    except FileNotFoundError:
+        if _inside(old_target, home):
+            return
+        raise FLMStoreLinkError(
+            _missing_target_message(default, old_target, home), details=details
+        ) from None
+    except NotADirectoryError:
+        return
+    except OSError as exc:
+        raise FLMStoreLinkError(
+            _unreachable_target_message(default, old_target, str(store), exc), details=details
+        ) from exc
+    if not _stat.S_ISDIR(st.st_mode):
+        return
+    try:
+        empty = not any(True for _ in os.scandir(old_target))
+        cmp = _compare_with_store(Path(old_target), store)
+    except OSError as exc:
+        raise FLMStoreLinkError(
+            _unreachable_target_message(default, old_target, str(store), exc), details=details
+        ) from exc
+    if empty and not _inside(old_target, home):
+        raise FLMStoreLinkError(_empty_target_message(default, old_target, home), details=details)
+    if cmp["stranded"]:
+        raise FLMStoreLinkError(
+            _stranded_link_message(default, old_target, str(store), cmp),
+            details={"default": default, "old_target": old_target, **cmp},
+        )
+
+
 def _reconcile_flm_store_link() -> str:
     """Reconcile flm's hardcoded host cache with the resolved store; return the store.
 
@@ -223,9 +433,19 @@ def _reconcile_flm_store_link() -> str:
     into the store first (never clobbering existing store files), then replace
     it with the symlink.
 
+    When the default path is already a symlink to a different directory, that
+    directory is somewhere else on the box (often a shared mount), so nothing is
+    moved out of it. The link is re-pointed only when nothing would be left
+    behind (:func:`_check_link_target`, #3480): the target holds no model folder
+    the store lacks or holds differently, is not a directory, or is missing and
+    inside the service account's home. A missing target elsewhere may be a share
+    that is not mounted, and any error reaching the target is a refusal too; in
+    both cases the link is left as it is and the error says why.
+
     Idempotent: a no-op when the store IS the default, or when the link already
     points at the store. Raises :class:`FLMStoreLinkError` when the link cannot
-    be made — a name present in both dirs, a file where the dir should be, or
+    be made — a name present in both dirs, an old link target holding model
+    folders the store lacks, a file where the dir should be, or
     an ``OSError`` such as a root-owned ``.config/flm`` under ``User=hal0``
     (#2446). Nothing is deleted on any of those paths. Raising stops the pull
     before it can write weights where the slot never looks; the old behaviour
@@ -256,9 +476,13 @@ def _reconcile_flm_store_link() -> str:
     try:
         require_flm_store(store)
 
-        # Already a symlink → repoint only if it aims elsewhere.
+        # Already a symlink → repoint only if it aims elsewhere, and never
+        # past model folders the store lacks (#3480).
         if default_p.is_symlink():
             if os.path.realpath(default_p) != os.path.realpath(store_p):
+                old_target = os.path.realpath(default_p)
+                home = str(default_p.parent.parent.parent)
+                _check_link_target(default, old_target, store_p, home)
                 default_p.unlink()
                 default_p.symlink_to(store_p)
                 log.info(
@@ -291,7 +515,7 @@ def _reconcile_flm_store_link() -> str:
                 )
                 raise FLMStoreLinkError(
                     f"{default} and the FLM store {store} both hold "
-                    f"{', '.join(conflicts)}. Nothing was deleted: remove one copy, "
+                    f"{_names(conflicts)}. Nothing was deleted: remove one copy, "
                     f"then retry so flm's cache can be linked to the store.",
                     details={**details, "conflicts": conflicts},
                 )
@@ -361,6 +585,323 @@ def _flm_link_paths() -> tuple[str, str, bool]:
     return store, default, os.path.normpath(store) != os.path.normpath(default)
 
 
+def _flm_dirs_outside_store(store: str, models: Any) -> list[str]:
+    """FLM model dirs at hal0's other known places that are not the FLM store.
+
+    ``<pull_root>/flm/models`` and ``<store>/flm/models`` are where an earlier
+    store move or install put FLM models (#3480: on CT143 the store was
+    re-pointed and 15 packages stayed under the pull root, with nothing left
+    pointing at them). ``models`` is the loaded ``[models]`` table.
+    """
+    # Compared as written, not resolved: root never walks these paths (the pull
+    # root is often a share). A candidate that resolves to the store anyway holds
+    # nothing the store lacks, so the count reports nothing for it.
+    out: list[str] = []
+    store_norm = os.path.normpath(store)
+    for root in (models.pull_root, models.store):
+        root = (root or "").strip()
+        if not root:
+            continue
+        cand = os.path.normpath(os.path.join(root, "flm", "models"))
+        if cand != store_norm and cand not in out:
+            out.append(cand)
+    return out
+
+
+def _target_report(other: str, store: str) -> dict[str, Any]:
+    """Counts only (no names): ``{state, stranded, store_only, ignored}`` for ``other``.
+
+    ``state`` is ``missing``, ``notdir``, ``empty`` or ``dir``; the counts are those of
+    :func:`_compare_with_store` and are zero unless ``state`` is ``dir``.
+    Raises ``OSError`` on any other error reaching ``other`` or the store.
+    """
+    import stat as _stat
+
+    report: dict[str, Any] = {"state": "dir", "stranded": 0, "store_only": 0, "ignored": 0}
+    try:
+        st = _stat_link_target(other)
+    except FileNotFoundError:
+        report["state"] = "missing"
+        return report
+    except NotADirectoryError:
+        report["state"] = "notdir"
+        return report
+    if not _stat.S_ISDIR(st.st_mode):
+        report["state"] = "notdir"
+        return report
+    if not any(True for _ in os.scandir(other)):
+        report["state"] = "empty"
+        return report
+    cmp = _compare_with_store(Path(other), Path(store))
+    report.update(
+        stranded=len(cmp["stranded"]), store_only=len(cmp["store_only"]), ignored=cmp["ignored"]
+    )
+    return report
+
+
+#: The only variables a child run as the service account inherits from its root
+#: caller: the ones that decide which store and home hal0 resolves, so the child
+#: sees the same paths root does.
+_DROP_PASSTHROUGH = ("HAL0_HOME", "HAL0_FLM_MODELS_DIR", "HAL0_FLM_HOME", "HAL0_FLM_USER")
+
+
+def _service_user_env(uid: int) -> dict[str, str]:
+    """The whole environment of a child run as the service account.
+
+    Built from nothing (as ``env -i`` would), then the path variables in
+    :data:`_DROP_PASSTHROUGH` that are set. ``HOME`` is the account's own.
+    """
+    import pwd
+
+    try:
+        home = pwd.getpwuid(uid).pw_dir
+    except KeyError:
+        home = "/"
+    env = {
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "LANG": "C.UTF-8",
+        "HOME": home,
+    }
+    for name in _DROP_PASSTHROUGH:
+        value = os.environ.get(name)
+        if value is not None:
+            env[name] = value
+    return env
+
+
+#: Most bytes read from each output stream of a child run as the service
+#: account; more ends the child (:func:`_bounded_run`).
+_DROP_OUTPUT_LIMIT = 64 * 1024
+
+
+class _DropOutputTooLarge(OSError):
+    """A child run as the service account wrote more than :data:`_DROP_OUTPUT_LIMIT`."""
+
+
+def _bounded_run(argv: list[str], *, timeout: float | None = None, **kwargs: Any) -> Any:
+    """``subprocess.run`` for the service-account children, with bounded output.
+
+    Reads standard output and error as they come, ends the child (and raises
+    :class:`_DropOutputTooLarge`) once either passes :data:`_DROP_OUTPUT_LIMIT`
+    bytes, and ends it and raises ``subprocess.TimeoutExpired`` at ``timeout``.
+    ``capture_output``, ``text`` and ``check`` are accepted for the same call
+    shape as ``subprocess.run``; output is always captured and never checked.
+    """
+    import selectors
+    import subprocess
+    import time
+
+    kwargs.pop("capture_output", None)
+    kwargs.pop("check", None)
+    text = bool(kwargs.pop("text", False))
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+    assert proc.stdout is not None and proc.stderr is not None
+    out_fd, err_fd = proc.stdout.fileno(), proc.stderr.fileno()
+    bufs = {out_fd: bytearray(), err_fd: bytearray()}
+    deadline = None if timeout is None else time.monotonic() + timeout
+    sel = selectors.DefaultSelector()
+    try:
+        for fd in bufs:
+            sel.register(fd, selectors.EVENT_READ)
+        while sel.get_map():
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and left <= 0:
+                raise subprocess.TimeoutExpired(argv, timeout or 0)
+            for key, _ in sel.select(left):
+                chunk = os.read(key.fd, 8192)
+                if not chunk:
+                    sel.unregister(key.fd)
+                    continue
+                buf = bufs[key.fd]
+                buf += chunk
+                if len(buf) > _DROP_OUTPUT_LIMIT:
+                    raise _DropOutputTooLarge(f"more than {_DROP_OUTPUT_LIMIT} bytes of output")
+        left = None if deadline is None else max(0.0, deadline - time.monotonic())
+        returncode = proc.wait(timeout=left)
+    except BaseException:
+        import contextlib
+        import signal
+
+        with contextlib.suppress(OSError):
+            if kwargs.get("start_new_session"):
+                os.killpg(proc.pid, signal.SIGKILL)  # the child leads its own group
+            else:
+                proc.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5)
+        raise
+    finally:
+        sel.close()
+        proc.stdout.close()
+        proc.stderr.close()
+    out, err = bytes(bufs[out_fd]), bytes(bufs[err_fd])
+    if text:
+        return subprocess.CompletedProcess(
+            argv, returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+        )
+    return subprocess.CompletedProcess(argv, returncode, out, err)
+
+
+def _run_as_service_user(
+    code: str, args: list[str], uid: int, gid: int, *, run: Any = None, timeout: float | None = None
+) -> Any:
+    """Run ``code`` as the service account; return the completed process.
+
+    The interpreter is root's own (``sys.executable``) in isolated mode
+    (``-I``: no user site, no ``PYTHON*`` variables, no script or working
+    directory on the path), with the environment from
+    :func:`_service_user_env`, no supplementary groups, standard input from
+    ``/dev/null``, a new session (so no controlling terminal, and a timeout or
+    an output overrun ends its whole process group), and ``/`` as the working
+    directory. Its output is read up to
+    :data:`_DROP_OUTPUT_LIMIT` bytes per stream (:func:`_bounded_run`).
+    """
+    import subprocess
+    import sys
+
+    return (run or _bounded_run)(
+        [sys.executable, "-I", "-c", code, *args],
+        user=uid,
+        group=gid,
+        extra_groups=[],
+        env=_service_user_env(uid),
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+        cwd="/",
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=timeout,
+    )
+
+
+_REPORT_STATES = frozenset({"missing", "notdir", "empty", "dir"})
+
+
+def _valid_report(raw: str, *, link: bool = False) -> dict[str, Any]:
+    """Parse and check what a count run as the service account printed.
+
+    Exactly ``state`` (one of :data:`_REPORT_STATES`) and the three counts as
+    non-negative integers; anything else raises ``ValueError``.
+    """
+    import json
+
+    data = json.loads(raw)
+    keys = {"state", "stranded", "store_only", "ignored"}
+    if link:
+        keys |= {"same_as_store", "outside_home"}
+    if not isinstance(data, dict) or set(data) != keys:
+        raise ValueError("unexpected answer from the count")
+    if link and not all(type(data[k]) is bool for k in ("same_as_store", "outside_home")):
+        raise ValueError("unexpected answer from the count")
+    if not isinstance(data["state"], str) or data["state"] not in _REPORT_STATES:
+        raise ValueError("unexpected answer from the count")
+    for key in ("stranded", "store_only", "ignored"):
+        value = data[key]
+        if type(value) is not int or value < 0:
+            raise ValueError("unexpected answer from the count")
+    return data
+
+
+def _link_report(link: str, store: str, home: str) -> dict[str, Any]:
+    """:func:`_target_report` for flm's cache link, resolving the link itself.
+
+    Adds ``same_as_store`` and ``outside_home`` (both booleans). The link is
+    resolved here, in the child run as the service account, so root never walks
+    a path that account chose, which may sit on a share that hangs.
+    """
+    target = os.path.realpath(link)
+    if target == os.path.realpath(store):
+        report: dict[str, Any] = {"state": "dir", "stranded": 0, "store_only": 0, "ignored": 0}
+        report["same_as_store"] = True
+    else:
+        report = _target_report(target, store)
+        report["same_as_store"] = False
+    report["outside_home"] = not _inside(target, home)
+    return report
+
+
+def _target_report_for_audit(
+    other: str, store: str, *, run: Any = None, link_home: str | None = None
+) -> dict[str, Any]:
+    """:func:`_target_report`, run as the service account when the caller is root.
+
+    ``doctor perms`` runs as root, and the link it reads can be re-pointed by
+    the service account, so root never lists a directory on that account's
+    word: the count runs as that account and returns numbers only. With
+    ``link_home``, ``other`` is flm's cache link and :func:`_link_report` runs
+    instead (the link is resolved in the child too).
+    """
+
+    def _local() -> dict[str, Any]:
+        if link_home is not None:
+            return _link_report(other, store, link_home)
+        return _target_report(other, store)
+
+    if os.geteuid() != 0:
+        return _local()  # raises OSError only
+    try:
+        uid, gid = _service_ids()
+    except KeyError:  # no service account to run as (dev box)
+        return _local()
+    if link_home is not None:
+        code = (
+            "import json, sys\n"
+            "from hal0.providers.flm import _link_report\n"
+            "print(json.dumps(_link_report(sys.argv[1], sys.argv[2], sys.argv[3])))\n"
+        )
+        args = [other, store, link_home]
+    else:
+        code = (
+            "import json, sys\n"
+            "from hal0.providers.flm import _target_report\n"
+            "print(json.dumps(_target_report(sys.argv[1], sys.argv[2])))\n"
+        )
+        args = [other, store]
+    import subprocess
+
+    try:
+        proc = _run_as_service_user(code, args, uid, gid, run=run, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise OSError("the count took longer than 60 s") from None
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise OSError(f"the count could not run ({type(exc).__name__})") from None
+    if proc.returncode != 0:
+        lines = str(proc.stderr or "").strip().splitlines()
+        raise OSError(lines[-1][:200] if lines else f"exit {proc.returncode}")
+    try:
+        return _valid_report(str(proc.stdout), link=link_home is not None)
+    except Exception:  # bad JSON, wrong shape, or nesting deep enough to recurse
+        raise OSError("unexpected answer from the count") from None
+
+
+def _report_detail(
+    report: dict[str, Any], other: str, store: str, *, link: str | None = None
+) -> str:
+    """The audit's words for a populated directory outside the store (counts only).
+
+    ``link`` is flm's cache link when ``other`` is its target: moving the folders
+    then leaves an empty directory the link still points at, so the second
+    remedy includes removing the link.
+    """
+    move = f"move them into {store}"
+    if link is not None:
+        move += f" and remove the link {link}"
+    text = (
+        f"{report['stranded']} model folder(s) there are not in the FLM store {store} or "
+        f"differ from its copies, so the NPU slot cannot use them: set [models].flm_store "
+        f"to {other} or {move}"
+    )
+    if report["store_only"]:
+        text += (
+            f" ({store} holds {report['store_only']} model folder(s) {other} lacks or "
+            f"holds differently, which the first remedy would hide)"
+        )
+    if report["ignored"]:
+        text += f"; {report['ignored']} other entr{'y' if report['ignored'] == 1 else 'ies'} not counted"
+    return text
+
+
 def _container_can_write(st: os.stat_result) -> bool:
     """Whether the FLM container uid can write a dir with this stat.
 
@@ -395,7 +936,32 @@ def _creatable_by(path: str, uid: int, gid: int) -> bool:
     return False
 
 
-def audit_host_flm_store_link() -> list[dict[str, str]]:
+def _config_failure(exc: BaseException) -> str:
+    """What went wrong reading ``hal0.toml``, by kind and key name only.
+
+    Never the values: a validation error's text quotes every bad value, and
+    this goes to doctor output and installer logs.
+    """
+    cause = exc.__cause__ or exc
+    errors = getattr(cause, "errors", None)
+    if callable(errors):
+        try:
+            items = list(errors())
+        except Exception:
+            items = []
+        parts = [
+            ".".join(str(p) for p in item.get("loc", ())) + f": {item.get('type', 'invalid')}"
+            for item in items[:5]
+        ]
+        if parts:
+            more = f" and {len(items) - 5} more" if len(items) > 5 else ""
+            return "invalid settings: " + "; ".join(parts) + more
+    if type(cause).__name__ == "TOMLDecodeError":
+        return "not valid TOML"
+    return type(cause).__name__
+
+
+def audit_host_flm_store_link(*, run: Any = None) -> list[dict[str, str]]:
     """Audit rows (``{path,label,status,detail}``) for ``hal0 doctor perms`` (#2446).
 
     Same ``ok``/``drift``/``absent`` vocabulary as the other ``doctor perms``
@@ -408,6 +974,26 @@ def audit_host_flm_store_link() -> list[dict[str, str]]:
     """
     import stat as _stat
     from pathlib import Path
+
+    try:
+        from hal0.config.loader import load_hal0_config
+
+        models_cfg = load_hal0_config().models
+    except Exception as exc:
+        # The store path falls back to a default on the same error, so nothing
+        # below would describe this box: say so instead of printing clean rows.
+        # "unknown", not "drift": a forced fix must not repair fallback paths.
+        return [
+            {
+                "path": "hal0.toml",
+                "label": "FLM stores",
+                "status": "unknown",
+                "detail": (
+                    f"cannot read the config ({_config_failure(exc)}): "
+                    f"the FLM stores were not checked"
+                ),
+            }
+        ]
 
     store, default, relocated = _flm_link_paths()
     store_p, default_p = Path(store), Path(default)
@@ -425,10 +1011,44 @@ def audit_host_flm_store_link() -> list[dict[str, str]]:
     if relocated and in_use:
         label = "flm cache → FLM store link"
         if default_p.is_symlink():
-            if os.path.realpath(default_p) == os.path.realpath(store_p):
+            # Root only reads the link text; resolving it (which may walk a share
+            # that hangs) happens in the child run as the service account.
+            link_text = os.readlink(default_p)
+            target = os.path.normpath(os.path.join(str(default_p.parent), link_text))
+            home = str(default_p.parent.parent.parent)
+            report: dict[str, Any] | None = None
+            failure = ""
+            if target != os.path.normpath(store):
+                try:
+                    report = _target_report_for_audit(
+                        str(default_p), store, run=run, link_home=home
+                    )
+                except Exception as exc:  # the helper raises OSError; never crash doctor
+                    failure = _printable(str(exc))[:200]
+            if target == os.path.normpath(store) or (report and report["same_as_store"]):
                 _row(default_p, label, "ok", f"links to {store}")
             else:
-                _row(default_p, label, "drift", f"links to {os.readlink(default_p)}, not {store}")
+                detail = f"links to {_printable(link_text)}, not {store}"
+                target = _printable(target)
+                if report is None:
+                    detail += (
+                        f"; cannot read the link's target as {_HOST_FLM_USER} ({failure}):"
+                        f" --fix leaves the link"
+                    )
+                else:
+                    if report["state"] in ("missing", "empty") and report["outside_home"]:
+                        detail += (
+                            f"; the target is {'missing' if report['state'] == 'missing' else 'empty'}"
+                            f" now and outside {home} (a share that is not mounted?): --fix"
+                            f" leaves the link"
+                        )
+                    elif report["stranded"]:
+                        detail += (
+                            "; "
+                            + _report_detail(report, target, store, link=str(default_p))
+                            + "; --fix leaves the link"
+                        )
+                _row(default_p, label, "drift", detail)
         elif default_p.is_dir():
             n = sum(1 for _ in default_p.iterdir())
             _row(
@@ -468,6 +1088,21 @@ def audit_host_flm_store_link() -> list[dict[str, str]]:
                 f"{_FLM_CONTAINER_UID} -g {_HOST_FLM_USER} -m 2775 {store}",
             )
 
+    for other in _flm_dirs_outside_store(store, models_cfg):
+        label = "FLM models outside the store"
+        try:
+            report = _target_report_for_audit(other, store, run=run)
+        except Exception as exc:  # the helper raises OSError; never crash doctor
+            _row(
+                Path(other),
+                label,
+                "drift",
+                f"cannot read it as {_HOST_FLM_USER} ({exc}): not checked",
+            )
+            continue
+        if report["state"] == "dir" and report["stranded"]:
+            _row(Path(other), label, "drift", _report_detail(report, other, store))
+
     if store_p.is_dir():
         st = store_p.stat()
         problems = []
@@ -485,6 +1120,11 @@ def audit_host_flm_store_link() -> list[dict[str, str]]:
     return rows
 
 
+#: Longest the link step may run: it can move multi-GB model folders from
+#: flm's own cache into the store across filesystems.
+_LINK_STEP_TIMEOUT_S = 4 * 3600
+
+
 def _link_as_service_user(uid: int, gid: int, *, run: Any = None) -> None:
     """Run :func:`ensure_host_flm_store_link` as the service user, from a root caller.
 
@@ -492,12 +1132,9 @@ def _link_as_service_user(uid: int, gid: int, *, run: Any = None) -> None:
     and flm's default dir is in the service user's HOME. Creating dirs there and
     moving files into the store as root would let that user plant files or
     dirs anywhere root can write. As the service user, the move and the link
-    can only reach what that user could already write.
+    can only reach what that user could already write. The child runs with a
+    minimal environment and no terminal (:func:`_run_as_service_user`).
     """
-    import subprocess
-    import sys
-
-    runner = run or subprocess.run
     code = (
         "import sys\n"
         "from hal0.providers.flm import FLMStoreLinkError, ensure_host_flm_store_link\n"
@@ -507,19 +1144,20 @@ def _link_as_service_user(uid: int, gid: int, *, run: Any = None) -> None:
         "    sys.stderr.write(exc.message)\n"
         "    sys.exit(3)\n"
     )
-    proc = runner(
-        [sys.executable, "-c", code],
-        user=uid,
-        group=gid,
-        extra_groups=[],
-        cwd="/",
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    import subprocess
+
+    try:
+        proc = _run_as_service_user(code, [], uid, gid, run=run, timeout=_LINK_STEP_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise FLMStoreLinkError(
+            f"the FLM link step as {_HOST_FLM_USER} did not finish ({type(exc).__name__}); "
+            f"some models may already be in the store. Run `hal0 doctor perms` to see "
+            f"where things stand."
+        ) from exc
     if proc.returncode != 0:
-        detail = (proc.stderr or "").strip() or f"exit {proc.returncode}"
-        raise FLMStoreLinkError(detail.splitlines()[-1] if proc.returncode != 3 else detail)
+        detail = str(proc.stderr or "").strip() or f"exit {proc.returncode}"
+        detail = detail if proc.returncode == 3 else detail.splitlines()[-1]
+        raise FLMStoreLinkError(_printable(detail))
 
 
 def _own_home_dirs(home: str, uid: int, gid: int, *, fchown: Any) -> list[str]:
@@ -611,7 +1249,9 @@ def repair_host_flm_store_link(*, fchown: Any = os.fchown, link: Any = None) -> 
 
     Does nothing when neither the store nor flm's cache (or its parent)
     exists. Raises :class:`FLMStoreLinkError` on a symlinked HOME parent, a
-    name present in both dirs, or a store the service user cannot create.
+    name present in both dirs, a store the service user cannot create, or a
+    link to another directory that holds model folders the store lacks (#3480;
+    step 3 still runs first, and the link is left as it was).
     Nothing is deleted. ``fchown`` and ``link`` are injectable so the logic is
     testable unprivileged.
     """
@@ -629,11 +1269,32 @@ def repair_host_flm_store_link(*, fchown: Any = os.fchown, link: Any = None) -> 
         was_linked = default_p.is_symlink() and os.path.realpath(default_p) == os.path.realpath(
             store_p
         )
-        (link or _link_as_service_user)(uid, gid)
-        if not was_linked:
-            actions.append(f"{default} → {store} (stranded models moved into the store)")
+        was_real_dir = default_p.is_dir() and not default_p.is_symlink()
+        try:
+            (link or _link_as_service_user)(uid, gid)
+        except FLMStoreLinkError as exc:
+            # The store's own ownership does not depend on the link: repair it
+            # anyway, then report why the link was left alone.
+            link_error = exc
+        else:
+            link_error = None
+            if not was_linked:
+                # Only a real directory has its models moved; a link to another
+                # directory is re-pointed only when it holds nothing the store lacks.
+                moved = " (models found there moved into the store)" if was_real_dir else ""
+                actions.append(f"{default} → {store}{moved}")
+    else:
+        link_error = None
     if store_p.is_dir():
         actions.append(_chown_store_for_container(store, uid, gid, fchown=fchown))
+    if link_error is not None:
+        if actions:
+            # doctor prints only the error, so what this run did goes with it.
+            raise FLMStoreLinkError(
+                f"{link_error.message} Done in this run: {'; '.join(actions)}.",
+                details=getattr(link_error, "details", None),
+            ) from link_error
+        raise link_error
     return actions
 
 
