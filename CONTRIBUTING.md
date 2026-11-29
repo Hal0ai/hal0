@@ -368,6 +368,77 @@ knowing what validation backs it up are the same lookup.
 | `docs/`, `CONTRIBUTING.md`, `ARCHITECTURE.md` | low | No code tests required, but a change to operator-visible behavior (CLI verb, flag, config key, endpoint, page) must land its matching doc update in the **same PR** — a docs-only PR that changes behavior description without a code change should fact-check every command/flag/path it cites against the current tree before opening. |
 | `.github/workflows/`, `release.yml` | low–high depending on target | CI-workflow changes can't verify themselves in the run they change — get a second pair of eyes and watch the run through to a real conclusion rather than trusting a self-referential green. Never skip hooks or bypass signing. Anything touching `release.yml`'s asset/signing/pointer steps is high-risk regardless of diff size; run `scripts/release-check.sh` before any tag-affecting change ships. |
 
+## Cutting a release from a branch
+
+Most releases are tagged on `main`. A patch release that must not carry
+everything merged since the last tag is cut from a branch instead. v1.8.4 was
+the first: two security fixes on v1.8.3, and nothing else from `main`. The
+steps below are the ones that cut used, in order (record: #4166).
+
+1. **Create the base branch at the previous tag.** Name it after the line,
+   `release/X.Y`, and start it at the last tag of that line (for v1.8.4,
+   `release/1.8` at `v1.8.3`). Nothing is committed to it directly.
+2. **Open one pull request into that base.** It carries only the fixes the
+   release is for, as their own commits, plus one release commit. The release
+   commit changes what a release commit on `main` changes: the version in
+   `pyproject.toml`, `uv.lock` (the project's own entry), `manifest.json`,
+   `ui/package.json` and `ui/package-lock.json`; a `## [X.Y.Z]` section in
+   `CHANGELOG.md`; the current-release line in `README.md`; and an "Upgrading
+   to X.Y.Z" section in `docs/guides/update-and-rollback-release-notes.mdx`.
+   No runner image, pin or bundled component moves unless the release is for
+   that.
+3. **Let the required checks run on that pull request.** This is why the
+   pull request exists: it is the only way the four required checks run on
+   the commit that will be tagged. Check that the merge ref has the same tree
+   as the head, so what was checked is what is tagged.
+4. **Run the release gates on its head.** The whole suite, tier γ on a real
+   box running the build (`make release-test`), and
+   `scripts/release-check.sh --channel stable --tag vX.Y.Z`. Two of that
+   script's gates assume `main`: its target check compares the tag with
+   `origin/main`, and passes only because the tag does not exist yet when the
+   script runs; its GitHub-checks gate reads the checks on `origin/main`, not
+   on the release branch. The checks on the pull request in step 3 are what
+   cover the tagged commit. #4257 tracks teaching the script about a release
+   branch.
+5. **Fast-forward the base to the head; do not squash.** Then the tagged
+   commit is the commit that was checked. Push a signed annotated tag on that
+   commit, and watch the release workflow to a conclusion.
+6. **Deliver as for any release.** Follow "Release delivery" below: the stable
+   pointer, the live installer, and an update and a rollback on a box running
+   the previous release. Publish any security advisories once the release
+   assets are live.
+7. **Bring `main` up to date.** Each fix follows on `main` as an ordinary pull
+   request (a forward-port). Then one record pull request on `main` makes the
+   same eight file changes as the release commit, so a nightly cut from
+   `main` does not sort below the stable release. Its `CHANGELOG.md` section
+   and release-notes page are byte-identical to the release branch's.
+
+Both checks below were missing on the v1.8.4 cut. Neither has been decided
+yet:
+
+- **A code scan for a release branch.** No code-scanning run exists for
+  `release/X.Y`. For v1.8.4 the fixes were scanned only on `main`, through
+  their forward-ports. Whether a release branch gets its own scan is an open
+  question.
+- **A check that every fix reached `main`.** Nothing verifies that each fix in
+  a branch release has been forward-ported. For v1.8.4 it was checked by
+  hand. Whether a check enforces it is an open question.
+
+A patch on an older line, published after a newer minor release, must not move
+the stable pointer or become GitHub's latest release. #4224 tracks that.
+
+**A minor release is still tagged on `main`, but it can be tested first on
+an integration branch, in one sitting.** Before anything is public, an
+integration branch holds `main` as frozen on the freeze date, plus the fixes
+held until the release. That branch gets the whole suite, the release check's
+local gates, the tier-γ run on a test box with any shared device freed, and an
+update and rollback on a box running the previous release. At the sitting, the
+held fixes and the release commit enter `main` as their own pull requests.
+They are opened together and merged in order as each goes green. Before the
+tag, the tagged tree is compared with the tested one. The tag is cut at
+`main`'s head, so the release check's two `origin/main` gates apply as
+written. v1.9.0 is planned this way; its tracking issue, #4041, has the dates.
+
 ## Release delivery
 
 Tagging is not delivering. The tag publishes immutable, signed assets;
