@@ -23,14 +23,32 @@ from hal0.cli.doctor_verify import Check
 BOMB = "a0: &a0 [x, x, x, x, x, x, x, x, x]\n" + "".join(
     f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 9)}]\n" for i in range(1, 10)
 )
-GOOD = "model:\n  default: m\n  base_url: http://127.0.0.1:8080/v1\nmcp_servers: {}\n"
-STATES = ["absent", "not readable", "link", "over cap", "refused content", "not valid YAML"]
+GOOD = (
+    "model:\n  default: m\n  base_url: http://127.0.0.1:8080/v1\nmcp_servers: {}\n"
+    "gateway:\n  standalone: true\n"
+)
+STATES = [
+    "absent",
+    "not readable",
+    "file not readable",
+    "link",
+    "directory",
+    "over cap",
+    "refused content",
+    "not valid YAML",
+    "a list",
+    "a scalar",
+    "false",
+]
+WRONG_SHAPE = {"a list": "- a\n- b\n", "a scalar": "just text\n", "false": "false\n"}
 #: Not valid YAML; the second line is what must never reach a doctor detail.
 BROKEN = "model:\n  secret_line: [1, 2\n"
 REFUSED_REASON = {
     "link": "a symlink",
     "over cap": f"larger than {af.CONFIG_CAP} bytes",
     "refused content": f"more than {af.YAML_NODE_BUDGET} nodes",
+    "directory": "not a regular file",
+    **dict.fromkeys(WRONG_SHAPE, af.NOT_A_MAPPING),
 }
 SUDO_HINTS = ("sudo hal0 doctor all", "as hal0 or root")
 
@@ -50,9 +68,13 @@ def _place(state: str, tmp_path: Path, rel: str) -> tuple[Path, Path, Path]:
         f.write_text(BOMB, encoding="utf-8")
     elif state == "not valid YAML":
         f.write_text(BROKEN, encoding="utf-8")
-    elif state == "not readable":
+    elif state in ("not readable", "file not readable"):
         f.write_text(GOOD, encoding="utf-8")
-    return home, f, f.parent
+    elif state == "directory":
+        f.mkdir()
+    elif state in WRONG_SHAPE:
+        f.write_text(WRONG_SHAPE[state], encoding="utf-8")
+    return home, f, (f if state == "file not readable" else f.parent)
 
 
 ROOT_ROWS: dict[str, Callable[[Path, Path], Check]] = {
@@ -86,19 +108,32 @@ PROFILE_ROWS: dict[str, Callable[[Path, Path], Check]] = {
     ),
     "hermes_brain_memory": lambda home, f: da.check_hermes_brain_memory(home=home),
     "hermes_config_files": lambda home, f: da.check_hermes_config_files(hermes_home=home),
+    "hermes-gateway-unit": lambda home, f: _gateway_row(home),
 }
+
+
+def _gateway_row(home: Path) -> Check:
+    """The gateway row with the default unit present and a root config, so it
+    reaches the profiles; a standalone profile's own unit is present too."""
+    if not (home / "config.yaml").exists():
+        (home / "config.yaml").write_text("model: x\n", encoding="utf-8")
+    for unit in ("hermes-gateway.service", "hermes-gateway-coder.service"):
+        (home / unit).write_text("[Unit]\n", encoding="utf-8")
+    return da.check_hermes_gateway_unit(
+        home=home, unit_path=home / "hermes-gateway.service", proc=home / "proc"
+    )
 
 
 def _run(check: Callable[[Path, Path], Check], state: str, tmp_path: Path, rel: str) -> Check:
     home, f, locked = _place(state, tmp_path, rel)
     if state == "absent":
         return check(home, f)
-    if state == "not readable":
+    if state in ("not readable", "file not readable"):
         locked.chmod(0)
     try:
         return check(home, f)
     finally:
-        locked.chmod(0o755)
+        locked.chmod(0o755 if locked.is_dir() or state == "not readable" else 0o644)
 
 
 def _assert_state(row: Check, state: str) -> None:
@@ -106,11 +141,13 @@ def _assert_state(row: Check, state: str) -> None:
         assert row.status == "pass", row.detail
         return
     assert row.status in ("warn", "fail"), (state, row.status, row.detail)
-    if state == "not readable":
+    if state in ("not readable", "file not readable"):
         assert any(h in row.detail for h in SUDO_HINTS), row.detail
     elif state == "not valid YAML":
         assert row.status == "warn", row.detail
         assert "secret_line" not in row.detail and "[1, 2" not in row.detail, row.detail
+    elif state in WRONG_SHAPE:
+        assert row.status == "warn" and af.NOT_A_MAPPING in row.detail, row.detail
     else:
         assert REFUSED_REASON[state] in row.detail or "refused" in row.detail, row.detail
 
@@ -169,3 +206,32 @@ def test_a_yaml_error_in_a_detail_gives_type_and_position_never_file_text(
     detail = row(f).detail
     assert "Error at line " in detail
     assert "sk-hidden-value" not in detail and "api_key" not in detail and "^" not in detail
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["hermes_profiles_mcp", "hermes_brain_memory", "hermes_config_files", "hermes-gateway-unit"],
+)
+def test_a_linked_profile_directory_is_named_not_followed(key: str, tmp_path: Path) -> None:
+    name = "hal0-brain" if key == "hermes_brain_memory" else "coder"
+    home = tmp_path / "home"
+    (home / "profiles").mkdir(parents=True)
+    (home / "config.yaml").write_text("model: x\n", encoding="utf-8")
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "config.yaml").write_text(GOOD, encoding="utf-8")
+    (home / "profiles" / name).symlink_to(target, target_is_directory=True)
+    row = PROFILE_ROWS[key](home, home / "profiles" / name / "config.yaml")
+    assert row.status in ("warn", "fail"), row.detail
+    assert "link" in row.detail and "sudo hal0 doctor all" not in row.detail, row.detail
+
+
+def test_a_linked_home_is_refused_without_a_sudo_hint(tmp_path: Path) -> None:
+    real = tmp_path / "real-home"
+    real.mkdir()
+    (real / "config.yaml").write_text(GOOD, encoding="utf-8")
+    home = tmp_path / "home"
+    home.symlink_to(real, target_is_directory=True)
+    row = da.check_hermes_config_files(hermes_home=home)
+    assert row.status == "warn"
+    assert "is refused (a link)" in row.detail and "sudo hal0 doctor all" not in row.detail
