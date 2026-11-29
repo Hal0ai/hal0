@@ -608,6 +608,17 @@ def test_a_link_where_the_directory_belongs_is_removed_not_followed(tmp_path: Pa
     assert (outside / "precious").read_text(encoding="utf-8") == "keep"
 
 
+def test_a_plain_file_where_the_directory_belongs_is_removed(tmp_path: Path) -> None:
+    """Right owner, no write for others: only its not being a directory is wrong."""
+    runtime = tmp_path / "run-hal0-hindsight"
+    runtime.write_text("not a directory\n", encoding="utf-8")
+    runtime.chmod(0o600)
+    done, log = _drive_runtime_setup(tmp_path, runtime, str(os.getuid()))
+    assert done.returncode == 0, done.stderr
+    assert not runtime.exists()
+    assert log.read_text(encoding="utf-8").startswith("--create ")
+
+
 def test_a_directory_the_right_owner_has_is_kept(tmp_path: Path) -> None:
     runtime = tmp_path / "run-hal0-hindsight"
     runtime.mkdir(mode=0o755)

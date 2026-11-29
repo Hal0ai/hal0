@@ -709,6 +709,18 @@ def test_a_link_where_the_runtime_directory_belongs_is_removed_not_followed(
     assert (outside / "precious").read_text(encoding="utf-8") == "keep"
 
 
+def test_a_plain_file_where_the_runtime_directory_belongs_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seam_dirs: tuple[Path, Path], unit_dir: Path
+) -> None:
+    """Right owner, no write for others: only its not being a directory is wrong."""
+    runtime = tmp_path / "run-hal0-hindsight"
+    runtime.write_text("not a directory\n", encoding="utf-8")
+    runtime.chmod(0o600)
+    monkeypatch.setattr("hal0.updater.updater.OFFLINE_RUNTIME_OWNER_UID", os.getuid())
+    assert _refresh(tmp_path, monkeypatch, FakeRun())["offline_gate"] == "refreshed"
+    assert not runtime.exists()
+
+
 def test_a_runtime_directory_that_is_already_root_s_is_left_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seam_dirs: tuple[Path, Path], unit_dir: Path
 ) -> None:
