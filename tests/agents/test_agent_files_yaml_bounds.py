@@ -343,3 +343,17 @@ def test_tuples_omap_and_pairs_are_refused_at_dump(data: object) -> None:
         data = af.load_yaml(data)
     with pytest.raises(af.UntrustedYAMLError):
         af.dump_yaml(data)
+
+
+def test_plain_data_skips_the_read_back_and_mixed_data_still_verifies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+    real = af._reads_back
+    monkeypatch.setattr(af, "_reads_back", lambda out, d: calls.append(1) or real(out, d))
+    plain = {"a": [1, 2.5, True, None, "text: with # signs"], "b": {"yes": "no"}}
+    assert af.load_yaml(af.dump_yaml(plain)) == plain
+    assert calls == []
+    mixed = {**plain, "c": "a\x85b"}
+    out = af.dump_yaml(mixed)
+    assert calls and af.load_yaml(out) == mixed

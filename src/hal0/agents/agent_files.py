@@ -470,13 +470,14 @@ def dump_yaml(data: Any, *, cap: int = CONFIG_CAP, path: Path | str | None = Non
     :data:`CONFIG_CAP` by default. Nothing is returned on a refusal, so the
     caller writes nothing. ``path`` names the file in the log line.
 
-    The read-back check, and the dumper before it, refuse ``!!omap`` and
+    The read-back is skipped for data of plain types and printable-ASCII text
+    only (:func:`_plain`). The read-back check, and the dumper before it, refuse ``!!omap`` and
     ``!!pairs`` values and tuples in hal0-built data, because they do not read
     back as the same data; any other value the dumper cannot write raises
     :class:`UntrustedYAMLError` too."""
     try:
         out = _dump_capped(data, cap, allow_unicode=True)
-        if not _reads_back(out, data):
+        if not _plain(data) and not _reads_back(out, data):
             # A character PyYAML writes raw but reads back as something else
             # (U+0085 inside a quoted scalar folds to a space): the escaped form.
             out = _dump_capped(data, cap, allow_unicode=False)
@@ -531,6 +532,31 @@ def _dump_capped(data: Any, cap: int, *, allow_unicode: bool) -> str:
         # one error type for the caller, naming the type only.
         raise UntrustedYAMLError(f"a value that cannot be written ({type(exc).__name__})") from None
     return "".join(sink.parts)
+
+
+_PLAIN_TEXT = re.compile(r"[\x20-\x7e]*")
+_PLAIN_SCALARS = (str, int, float, bool, type(None))
+
+
+def _plain(data: Any) -> bool:
+    """Whether ``data`` holds only dicts, lists, ints, floats, bools, ``None``
+    and strings of printable ASCII (space to ``~``). SafeDumper writes such
+    data in a form that reads back the same, so :func:`dump_yaml` skips the
+    read-back for it; anything else is checked."""
+    stack = [data]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            if not _PLAIN_TEXT.fullmatch(item):
+                return False
+        elif isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+        elif type(item) not in _PLAIN_SCALARS:
+            return False
+    return True
 
 
 def _reads_back(out: str, data: Any) -> bool:
