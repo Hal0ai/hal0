@@ -158,6 +158,9 @@ class ConvergeReport:
     #: Slots restarted because their config changed while the model didn't
     #: (profile/flags-only edits — the running server had stale args).
     reloaded: list[str] = field(default_factory=list)
+    #: Running slots the stack does not name that the sweep left loaded
+    #: because they are pinned, or their pin could not be read (#3984).
+    kept_pinned: list[str] = field(default_factory=list)
 
 
 class StackApplyEngine:
@@ -447,7 +450,11 @@ class StackApplyEngine:
     # ── converge (Phase B — runtime lifecycle) ───────────────────────────────
 
     async def converge(
-        self, stack: StackConfig, changed_slots: set[str] | frozenset[str] = frozenset()
+        self,
+        stack: StackConfig,
+        changed_slots: set[str] | frozenset[str] = frozenset(),
+        *,
+        unload_pinned: bool = False,
     ) -> ConvergeReport:
         """Drive SlotManager/orchestrator so live runtime matches ``stack``.
 
@@ -480,25 +487,37 @@ class StackApplyEngine:
         # Pass 2 — capability children (enabled rows only).
         await self._converge_capabilities(stack, touched, report)
 
-        # Pass 3 — unload dispatchable slots the stack doesn't touch.
-        await self._converge_unload(snapshots, touched, report)
+        # Pass 3 — unload dispatchable slots the stack doesn't touch (pinned
+        # ones only with ``unload_pinned``, #3984).
+        await self._converge_unload(snapshots, touched, report, unload_pinned=unload_pinned)
 
         return report
 
-    async def planned_unloads(self, stack: StackConfig) -> list[str]:
-        """Running slots a commit of ``stack`` would unload right now (#1511).
+    async def planned_sweep(self, stack: StackConfig) -> tuple[list[str], list[str]]:
+        """``(unpinned, pinned)``: the running slots a commit of ``stack`` would sweep (#1511, #3984).
 
         Stack apply is a declarative replace: converge's pass 3 unloads every
-        dispatchable slot the stack does not touch. The dry-run preview reports
-        this list so the confirm dialog can disclose the teardown before the
-        operator commits. Reads one ``SlotManager.list()`` snapshot and changes
-        nothing; returns ``[]`` when no slot manager is wired (degraded), since
-        converge does not run then either.
+        dispatchable slot the stack does not touch, except pinned ones unless
+        the request asks with ``unload_pinned``. The dry-run preview reports
+        both lists so the confirm dialog can disclose the teardown, and the
+        choice, before the operator commits. Reads one ``SlotManager.list()``
+        snapshot and changes nothing; returns ``([], [])`` when no slot manager
+        is wired (degraded), since converge does not run then either.
         """
         if self._slot_manager is None:
-            return []
+            return [], []
         snapshots = {s.name: s for s in await self._slot_manager.list()}
-        return _unload_targets(snapshots, _stack_touched_slots(stack))
+        return await self._split_pinned(_unload_targets(snapshots, _stack_touched_slots(stack)))
+
+    async def planned_unloads(
+        self, stack: StackConfig, *, unload_pinned: bool = False
+    ) -> list[str]:
+        """Running slots a commit of ``stack`` would unload right now (#1511).
+
+        Pinned ones are among them only with ``unload_pinned`` (#3984).
+        """
+        unpinned, pinned = await self.planned_sweep(stack)
+        return [*unpinned, *pinned] if unload_pinned else unpinned
 
     async def _converge_primary(
         self,
@@ -574,16 +593,49 @@ class StackApplyEngine:
                 except Exception as exc:  # recorded, not raised
                     report.errors.append((f"{slot_name}/{row.child}", str(exc)))
 
+    async def _split_pinned(self, names: list[str]) -> tuple[list[str], list[str]]:
+        """``(unload, keep)``: the sweep's targets, without the pinned ones (#3984).
+
+        A pinned slot is never unloaded without ``force`` on its own unload
+        route, so a stack's declarative replace must not unload it either. A
+        slot whose pin cannot be read is kept too: guessing "not pinned" could
+        take the memory engine's slot offline. A slot manager with no pin check
+        (a test double) sweeps as before.
+        """
+        is_pinned = getattr(self._slot_manager, "is_pinned", None)
+        if not callable(is_pinned):
+            return list(names), []
+        unload: list[str] = []
+        keep: list[str] = []
+        for name in names:
+            try:
+                pinned = bool(await is_pinned(name))
+            except Exception:  # unreadable pin: keep the slot (see above)
+                pinned = True
+            (keep if pinned else unload).append(name)
+        return unload, keep
+
     async def _converge_unload(
-        self, snapshots: dict[str, Any], touched: set[str], report: ConvergeReport
+        self,
+        snapshots: dict[str, Any],
+        touched: set[str],
+        report: ConvergeReport,
+        *,
+        unload_pinned: bool = False,
     ) -> None:
-        """Unload every dispatchable slot not touched by this stack.
+        """Unload every dispatchable slot not touched by this stack, except pinned ones.
 
         Declarative replace: the snapshot is the PRE-converge state, so slots
         loaded/swapped in passes 1-2 are in ``touched`` and never swept.
-        Offline/transitional slots are left alone.
+        Offline/transitional slots are left alone, and pinned slots are kept
+        and listed in ``report.kept_pinned`` (#3984) unless ``unload_pinned``
+        asks for the whole line-up to go, as ``force`` does on a single unload.
         """
-        for name in _unload_targets(snapshots, touched):
+        unload, keep = await self._split_pinned(_unload_targets(snapshots, touched))
+        if unload_pinned:
+            unload, keep = [*unload, *keep], []
+        report.kept_pinned.extend(keep)
+        for name in unload:
             try:
                 await self._slot_manager.unload(name)
                 report.unloaded.append(name)

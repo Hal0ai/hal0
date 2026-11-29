@@ -997,3 +997,14 @@ def test_mcp_slot_edit_tune_passthrough() -> None:
     assert body == {"tune": tune}
     _, cleared = admin._split_args("slot_edit", {"name": "chat", "tune": None})
     assert cleared == {"tune": None}
+
+
+def test_stack_apply_advertises_unload_pinned() -> None:
+    """#3984: the explicit way to sweep pinned slots, as force on a single unload."""
+    from hal0.mcp.admin import tool_param_schema
+
+    schema = tool_param_schema("stack_apply")
+    assert schema["properties"]["unload_pinned"]["type"] == "boolean"
+    assert "unload_pinned" not in schema["required"]
+    # The hint lists no required body field; the path arg stays required.
+    assert schema["required"] == ["slug"]
