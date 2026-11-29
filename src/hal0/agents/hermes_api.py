@@ -320,7 +320,11 @@ def ensure_profile_key(profile: str, home: Path) -> bool:
     Returns ``True`` when it wrote. Never touches ``default`` (see
     :func:`ensure_default_key`) or an existing usable key.
     """
-    if profile == DEFAULT_PROFILE or api_key_for(profile, home) is not None:
+    if profile == DEFAULT_PROFILE:
+        return False
+    if not _real_profile_dir(home, profile):
+        return False  # a link or not a directory: no lock file, no .env there
+    if api_key_for(profile, home) is not None:
         return False
     target = home / "profiles" / profile / ".env"
     try:
@@ -381,8 +385,33 @@ def ensure_profile_keys(home: Path) -> list[str]:
     sweep.
     """
     written = [DEFAULT_PROFILE] if ensure_default_key(home) else []
-    written.extend(name for name in profile_dirs(home) if ensure_profile_key(name, home))
+    for name in profile_dirs(home):
+        if not _real_profile_dir(home, name):
+            continue
+        if ensure_profile_key(name, home):
+            written.append(name)
     return written
+
+
+_SKIPPED_PROFILES: set[str] = set()
+
+
+def _real_profile_dir(home: Path, profile: str) -> bool:
+    """Whether ``home/profiles/<profile>`` is a real directory, checked by
+    descriptor without following it, before any lock or write there. A link
+    or a non-directory is skipped and logged once per path."""
+    path = home / "profiles" / profile
+    if agent_files.is_real_dir(path):
+        return True
+    key = str(path)
+    if key not in _SKIPPED_PROFILES and len(_SKIPPED_PROFILES) < 512:
+        _SKIPPED_PROFILES.add(key)
+        log.warning(
+            "hermes_api.key_skipped",
+            path=key,
+            refused="the profile is a link or not a directory",
+        )
+    return False
 
 
 def default_model_id(home: Path | None = None) -> str:

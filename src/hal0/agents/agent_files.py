@@ -61,6 +61,7 @@ __all__ = [
     "ensure_dir",
     "has_control_char",
     "is_link",
+    "is_real_dir",
     "is_regular",
     "lexists",
     "list_dir",
@@ -239,6 +240,15 @@ def is_link(path: Path | str) -> bool:
     except nofollow.UnsafePathError:
         return True
     except OSError:
+        return False
+
+
+def is_real_dir(path: Path | str) -> bool:
+    """Whether ``path`` itself is a directory, not a link to one, looked at by
+    descriptor without following it."""
+    try:
+        return stat.S_ISDIR(_lstat(Path(path)).st_mode)
+    except (OSError, nofollow.UnsafePathError):
         return False
 
 

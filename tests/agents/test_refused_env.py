@@ -116,3 +116,33 @@ def test_the_control_character_log_names_the_file(
     monkeypatch.setattr(af, "_log_once", lambda path, reason: seen.append((str(path), reason)))
     assert af.dotenv_get(env, "API_SERVER_KEY") is None
     assert seen == [(str(env), "API_SERVER_KEY: a control character in the value")]
+
+
+def test_a_linked_profile_gets_no_lock_and_no_env_and_its_target_is_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    (home / "profiles").mkdir(parents=True)
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "config.yaml").write_text("model: x\n", encoding="utf-8")
+    (home / "profiles" / "linked").symlink_to(target, target_is_directory=True)
+    (home / "profiles" / "plain").mkdir()
+    before = {p.name: p.read_bytes() for p in target.iterdir()}
+    monkeypatch.setattr(ha, "_SKIPPED_PROFILES", set())
+    events: list[tuple[str, dict]] = []
+    monkeypatch.setattr(ha.log, "warning", lambda event, **kw: events.append((event, kw)))
+    for _ in range(2):
+        written = ha.ensure_profile_keys(home)
+    assert "linked" not in written
+    assert {p.name: p.read_bytes() for p in target.iterdir()} == before
+    assert not (target / ".env").exists() and not (target / ".env.lock").exists()
+    skipped = [kw for e, kw in events if kw.get("path") == str(home / "profiles" / "linked")]
+    assert skipped == [
+        {
+            "path": str(home / "profiles" / "linked"),
+            "refused": "the profile is a link or not a directory",
+        }
+    ]
+    assert ha.ensure_profile_key("linked", home) is False
+    assert {p.name for p in target.iterdir()} == set(before)
