@@ -1243,3 +1243,96 @@ def test_mirror_default_key_as_root_hint_on_oserror(tmp_path, monkeypatch) -> No
     monkeypatch.setattr(ac.console, "print", lambda *a, **k: printed.append(str(a[0])))
     ac._mirror_default_key_as_root()
     assert printed and "vault unreadable" in printed[0]
+
+
+# ── --repair restores a missing gateway unit (#4080) ────────────────────────
+
+
+@pytest.fixture
+def _repair_env(monkeypatch, tmp_path):  # type: ignore[no-untyped-def]
+    """reprovision with the provision step, the reconcile and the unit path faked."""
+    unit = tmp_path / "hermes-gateway.service"
+    monkeypatch.setattr(ac, "_HERMES_GATEWAY_UNIT", str(unit))
+    monkeypatch.setattr(ac, "_provision_hermes", lambda **_k: 0)
+    monkeypatch.setattr(ac, "_reconcile_upstreams_best_effort", lambda: None)
+    monkeypatch.delenv(ac._RESTART_OWNER_ENV, raising=False)
+    installs: list[str] = []
+    monkeypatch.setattr(ac, "_install_hermes_gateway", lambda: installs.append("gateway"))
+    return unit, installs
+
+
+def _reprovision(*args: str):  # type: ignore[no-untyped-def]
+    from typer.testing import CliRunner
+
+    return CliRunner().invoke(ac.app, ["reprovision", "hermes", *args])
+
+
+def test_repair_as_root_writes_a_missing_gateway_unit(_repair_env, monkeypatch) -> None:
+    import os
+
+    _unit, installs = _repair_env
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    res = _reprovision("--repair")
+    assert res.exit_code == 0, res.output
+    assert installs == ["gateway"]
+    assert "Restoring the missing gateway unit" in res.output
+
+
+@pytest.mark.parametrize("present", ["file", "mask-symlink"])
+def test_repair_leaves_a_present_unit_or_a_mask_alone(_repair_env, monkeypatch, present) -> None:
+    import os
+
+    unit, installs = _repair_env
+    if present == "file":
+        unit.write_text("[Unit]\n")
+    else:
+        unit.symlink_to("/dev/null")  # `systemctl mask` leaves exactly this
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    res = _reprovision("--repair")
+    assert res.exit_code == 0, res.output
+    assert installs == []
+
+
+def test_plain_reprovision_does_not_touch_the_gateway(_repair_env, monkeypatch) -> None:
+    import os
+
+    _unit, installs = _repair_env
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    res = _reprovision()
+    assert res.exit_code == 0, res.output
+    assert installs == []
+
+
+def test_the_reexecd_child_leaves_it_to_the_root_parent(_repair_env, monkeypatch) -> None:
+    import os
+
+    _unit, installs = _repair_env
+    monkeypatch.setattr(os, "geteuid", lambda: 999)
+    monkeypatch.setenv(ac._RESTART_OWNER_ENV, "parent")
+    res = _reprovision("--repair")
+    assert res.exit_code == 0, res.output
+    assert installs == []
+    assert "missing" not in res.output
+
+
+def test_repair_not_as_root_names_the_command_that_can(_repair_env, monkeypatch) -> None:
+    import os
+
+    _unit, installs = _repair_env
+    monkeypatch.setattr(os, "geteuid", lambda: 999)
+    res = _reprovision("--repair")
+    assert res.exit_code == 0, res.output
+    assert installs == []
+    assert "hermes-gateway unit missing" in res.output
+    assert "sudo hal0 agent reprovision hermes --repair" in res.output
+
+
+def test_a_failed_repair_does_not_touch_the_gateway(_repair_env, monkeypatch) -> None:
+    import os
+
+    _unit, installs = _repair_env
+    monkeypatch.setattr(ac, "_provision_hermes", lambda **_k: 4)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    res = _reprovision("--repair")
+    assert res.exit_code == 4
+    assert installs == []
