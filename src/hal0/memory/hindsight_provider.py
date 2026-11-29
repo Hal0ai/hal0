@@ -33,12 +33,13 @@ Maps hal0's engine-neutral MemoryProvider contract onto the shared
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import re
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -648,8 +649,9 @@ _NO_SUCH_TAG = "hal0:no-such-tag"
 #: Documents read per tag when deciding whether a tag that other agents'
 #: private documents carry is also on a document the caller can see.
 _TAG_CHECK_LIMIT = 50
-#: Engine reads at a time when a model listing's rows need their trigger.
-_TRIGGER_READS = 8
+#: Engine requests in flight at a time from one list call that checks its
+#: rows one by one (operations, tags, mental models, the document fallback).
+_ENGINE_FAN_OUT = 8
 #: Operation types that carry or produce memory content: a retain's submitted
 #: text, a document or bank import's archive, an export of one.
 _CONTENT_OP_TYPES = frozenset(
@@ -696,6 +698,42 @@ _STATS_HEALTH_FIELDS = (
     "pending_consolidation",
     "failed_consolidation",
 )
+
+
+async def _bounded[T](
+    calls: Iterable[Callable[[], Awaitable[T]]], *, limit: int = _ENGINE_FAN_OUT
+) -> list[T]:
+    """Run ``calls`` with at most ``limit`` in flight; results in call order.
+
+    A list that checks each row with an engine request must not start one
+    request per row at once: a page of 500 rows was 500 simultaneous requests
+    to an engine with two language-model workers (#3577). The first call that
+    raises cancels the ones still running, none that was waiting is started,
+    and its exception is raised as it is.
+    """
+    gate = asyncio.Semaphore(limit)
+    failed = False
+
+    async def _run(call: Callable[[], Awaitable[T]]) -> T:
+        nonlocal failed
+        async with gate:
+            if failed:
+                # The slot a failed call gave back: do not start another.
+                raise asyncio.CancelledError
+            try:
+                return await call()
+            except BaseException:
+                failed = True
+                raise
+
+    tasks = [asyncio.ensure_future(_run(call)) for call in calls]
+    try:
+        return list(await asyncio.gather(*tasks))
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 def _visible_total(offset: int | None, shown: int, limit: int | None) -> int:
@@ -1957,54 +1995,91 @@ class HindsightProvider(MemoryProvider):
         return False
 
     async def _readable_models(
-        self, bank: str, models: list[Any], caller: str, *, listed: bool = False
+        self,
+        bank: str,
+        models: list[Any],
+        caller: str,
+        *,
+        relist: Callable[[], Awaitable[Any]] | None = None,
     ) -> list[dict[str, Any]]:
         """The mental models (or knowledge-page nodes) ``caller`` may read.
 
         See the section comment above. The bank is scanned only when some
-        model's scope is not confined to the caller. ``listed`` marks rows
-        from the engine's model listing, which at its default ``metadata``
-        detail carries ``trigger: null`` (Hindsight 1.2.0, #3584): once the
-        scan finds another agent's private memory, such a row is judged on
-        the trigger a GET of the model returns, and dropped if it is gone.
+        model's scope is not confined to the caller. ``relist`` marks rows
+        from the engine's model listing at its default ``metadata`` detail,
+        which carries ``trigger: null`` (Hindsight 1.2.0, #3584): once the
+        scan finds another agent's private memory, such rows are judged on a
+        second read that carries the trigger (:meth:`_judged_on_one_read`).
         """
         kept = [m for m in models if isinstance(m, dict) and self._is_visible_to(m, caller)]
         if any(not model_scope_confined_to(m, caller) for m in kept):
             present, _ = await self._foreign_private(bank, caller)
             if present:
-                if listed:
-                    kept = await self._with_stored_triggers(bank, kept)
+                if relist is not None:
+                    kept = await self._judged_on_one_read(bank, kept, caller, relist)
                 kept = [m for m in kept if model_scope_confined_to(m, caller)]
         return kept
 
-    async def _with_stored_triggers(
-        self, bank: str, models: list[dict[str, Any]]
+    async def _judged_on_one_read(
+        self,
+        bank: str,
+        models: list[dict[str, Any]],
+        caller: str,
+        relist: Callable[[], Awaitable[Any]],
     ) -> list[dict[str, Any]]:
-        """``models`` with each missing ``trigger`` read from the engine, at
-        most :data:`_TRIGGER_READS` at a time. Only the trigger is taken, so a
-        row keeps the detail it was listed at. A model that is 404 by now is
-        dropped."""
-        import asyncio
+        """``models`` (rows listed without their trigger), each with the tags
+        and trigger of one later read, less those that read hides.
 
-        sem = asyncio.Semaphore(_TRIGGER_READS)
+        ``relist`` is the same page at ``detail=content``: one engine request
+        for every trigger, where a GET per row was up to a page of requests,
+        each returning a whole model (#3593). A row the second listing no
+        longer holds (the page moved, or the model went) is read by id,
+        :data:`_ENGINE_FAN_OUT` at a time, and dropped when that is 404.
 
-        async def _fill(model: dict[str, Any]) -> dict[str, Any] | None:
-            if isinstance(model.get("trigger"), dict):
-                return model
-            async with sem:
-                try:
-                    one = await self._call(
-                        "get_mental_model", bank_id=bank, mental_model_id=model.get("id")
-                    )
-                except Exception as exc:
-                    if _http_status(exc) == 404:
-                        return None
-                    raise
-            trigger = one.get("trigger") if isinstance(one, dict) else None
-            return {**model, "trigger": trigger}
+        A row's tags and its trigger are taken from the same read, and the
+        visibility rule is applied to those tags again: a model re-tagged
+        between the two listings is judged on what it is now, never on its
+        old tags with its new trigger. The row keeps the detail it was listed
+        at; only ``tags`` and ``trigger`` are replaced.
+        """
+        again = await relist()
+        items = again.get("items") if isinstance(again, dict) else None
+        current = {
+            m["id"]: m for m in items or [] if isinstance(m, dict) and m.get("id") is not None
+        }
 
-        filled = await asyncio.gather(*[_fill(m) for m in models])
-        return [m for m in filled if m is not None]
+        async def _read(model: dict[str, Any]) -> dict[str, Any] | None:
+            try:
+                one = await self._call(
+                    "get_mental_model", bank_id=bank, mental_model_id=model.get("id")
+                )
+            except Exception as exc:
+                if _http_status(exc) == 404:
+                    return None
+                raise
+            return one if isinstance(one, dict) else None
+
+        missing = [m for m in models if m.get("id") not in current]
+        for model, one in zip(
+            missing, await _bounded(functools.partial(_read, m) for m in missing), strict=True
+        ):
+            if one is not None:
+                current[model.get("id")] = one
+
+        judged: list[dict[str, Any]] = []
+        for model in models:
+            now = current.get(model.get("id"))
+            if now is None or not self._is_visible_to(now, caller):
+                continue
+            tags = now.get("tags")
+            judged.append(
+                {
+                    **model,
+                    "tags": list(tags) if isinstance(tags, list) else [],
+                    "trigger": now.get("trigger"),
+                }
+            )
+        return judged
 
     async def _operation_visible(
         self, bank: str, op: dict[str, Any], caller: str, *, depth: int = 0
@@ -2943,8 +3018,6 @@ class HindsightProvider(MemoryProvider):
         across the fanned-out banks) as ``.entities``/``.chunks``/
         ``.source_facts`` attributes, instead of silently discarding them.
         """
-        import asyncio
-
         banks = list(
             dict.fromkeys(self._bank_of(ns) for ns in self._allowed_namespaces(dataset, client_id))
         )
@@ -3553,7 +3626,20 @@ class HindsightProvider(MemoryProvider):
         if isinstance(resp, dict) and isinstance(resp.get("items"), list):
             caller = self._caller_agent(client_id)
             items = resp["items"]
-            kept = await self._readable_models(bank, items, caller, listed=True)
+            # At ``content`` and ``full`` the rows carry their own trigger.
+            relist = None
+            if detail in (None, "metadata"):
+                relist = functools.partial(
+                    self._call,
+                    "list_mental_models",
+                    bank_id=bank,
+                    tags=tags,
+                    tags_match=tags_match,
+                    detail="content",
+                    limit=limit,
+                    offset=offset,
+                )
+            kept = await self._readable_models(bank, items, caller, relist=relist)
             resp = {**resp, "items": [_drop_stale_reflect(m) for m in kept]}
             if "total" in resp:
                 resp["total"] = _visible_total(offset, len(kept), limit)
@@ -3907,8 +3993,6 @@ class HindsightProvider(MemoryProvider):
         """The bank's operations, less those over memory the caller may not
         see (#3573, :meth:`_operation_visible`). ``total`` stays the engine's
         count, an upper bound."""
-        import asyncio
-
         bank = self._bank_of(self._write_namespace(dataset, client_id))
         resp = await self._call(
             "list_operations",
@@ -3923,7 +4007,9 @@ class HindsightProvider(MemoryProvider):
             return resp
         caller = self._caller_agent(client_id)
         rows = [r for r in resp["operations"] if isinstance(r, dict)]
-        verdicts = await asyncio.gather(*[self._operation_visible(bank, r, caller) for r in rows])
+        verdicts = await _bounded(
+            functools.partial(self._operation_visible, bank, r, caller) for r in rows
+        )
         kept = [r for r, ok in zip(rows, verdicts, strict=True) if ok]
         out = {**resp, "operations": kept}
         if "total" in resp:
@@ -4030,8 +4116,6 @@ class HindsightProvider(MemoryProvider):
         private documents carry (#3573). A tag those documents carry stays
         when a document the caller can see carries it too. Counts are the
         engine's, over the whole bank: an upper bound."""
-        import asyncio
-
         bank = self._bank_of(self._write_namespace(dataset, client_id))
         resp = await self._call(
             "list_tags", bank_id=bank, q=q, source=source, limit=limit, offset=offset
@@ -4066,7 +4150,7 @@ class HindsightProvider(MemoryProvider):
                 for d in items or []
             )
 
-        verdicts = await asyncio.gather(*[_keep(r["tag"]) for r in rows])
+        verdicts = await _bounded(functools.partial(_keep, r["tag"]) for r in rows)
         kept = [r for r, ok in zip(rows, verdicts, strict=True) if ok]
         out = {**resp, "items": kept}
         if "total" in resp:
@@ -4359,7 +4443,6 @@ class HindsightProvider(MemoryProvider):
         that can't answer ``list_documents``/``get_document`` (older build,
         outage) yields no fallback items rather than erroring the recall.
         """
-        import asyncio
 
         async def _bank_docs(bank: str) -> list[tuple[str, dict[str, Any]]]:
             try:
@@ -4383,7 +4466,7 @@ class HindsightProvider(MemoryProvider):
                 return None
             return (bank, doc)
 
-        fetched = await asyncio.gather(*[_fetch(b, m) for b, m in candidates])
+        fetched = await _bounded(functools.partial(_fetch, b, m) for b, m in candidates)
 
         remaining = {t.lower() for t in tokens}
         out: list[dict[str, Any]] = []
