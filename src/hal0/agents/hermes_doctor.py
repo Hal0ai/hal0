@@ -375,14 +375,15 @@ def _unit_present(unit: Path) -> bool:
 
 def _standalone_profiles(home: Path) -> list[str]:
     """Profiles whose ``config.yaml`` sets ``gateway.standalone: true``."""
+    from hal0.agents import agent_files
     from hal0.agents import hermes_api as ha
     from hal0.agents import hermes_provision as hp
 
     found: list[str] = []
     for name in ha.profile_dirs(home):
         try:
-            text = (home / "profiles" / name / "config.yaml").read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            text = agent_files.read_untrusted_text(home / "profiles" / name / "config.yaml")
+        except OSError:
             continue
         cfg = hp._parse_yaml_config(text) or {}
         gateway = cfg.get("gateway") if isinstance(cfg, dict) else None

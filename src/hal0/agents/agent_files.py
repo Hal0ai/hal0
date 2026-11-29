@@ -44,6 +44,7 @@ __all__ = [
     "UntrustedYAMLError",
     "cap_for",
     "dotenv_get",
+    "dump_yaml",
     "load_yaml",
     "parse_dotenv",
     "read_untrusted",
@@ -179,6 +180,19 @@ def load_yaml(text: str | bytes) -> Any:
     """``text`` parsed as YAML with :class:`_NoAliasLoader`. Raises a
     ``yaml.YAMLError`` (:class:`UntrustedYAMLError` for an anchor or alias)."""
     return yaml.load(text, Loader=_NoAliasLoader)
+
+
+class _NoAliasDumper(yaml.SafeDumper):
+    """``yaml.SafeDumper`` that writes a repeated object out in full each time."""
+
+    def ignore_aliases(self, data: Any) -> bool:
+        return True
+
+
+def dump_yaml(data: Any) -> str:
+    """``data`` as block YAML in key order, with no anchors or aliases, so
+    :func:`load_yaml` reads back what hal0 writes."""
+    return yaml.dump(data, Dumper=_NoAliasDumper, sort_keys=False, default_flow_style=False)
 
 
 # ── .env ────────────────────────────────────────────────────────────────────

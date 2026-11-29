@@ -9,6 +9,7 @@ import pytest
 import typer
 from rich.console import Console
 
+from hal0.agents import agent_files
 from hal0.cli import doctor_all as da
 from hal0.cli.doctor_verify import Check
 
@@ -72,6 +73,7 @@ def test_read_errors_warn(
 ) -> None:
     monkeypatch.setattr(Path, "exists", lambda path: True)
     monkeypatch.setattr(Path, "read_text", _denied)
+    monkeypatch.setattr(agent_files, "read_untrusted_text", _denied)
     row = check(**kwargs)
     assert row.status == "warn"
     assert "sudo hal0 doctor all" in row.detail

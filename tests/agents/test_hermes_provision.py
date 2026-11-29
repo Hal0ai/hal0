@@ -6503,6 +6503,36 @@ def test_wire_named_profiles_refuses_a_fifo_config(tmp_path: Path, monkeypatch) 
     assert report["wired"] == ["ok"]
 
 
+def test_wire_named_profiles_refuses_a_hard_linked_config(tmp_path: Path, monkeypatch) -> None:
+    """A profile config.yaml with a second link is not read (#4179)."""
+    import os
+
+    monkeypatch.setattr("hal0.service_identity.service_key", lambda prefer=None: None)
+    home = _profiles(tmp_path, ok="a: 1\n", linked=None)
+    other = tmp_path / "other.yaml"
+    other.write_text("a: 2\n")
+    os.link(other, home / "profiles" / "linked" / "config.yaml")
+    report = hp.wire_named_profiles(home)
+    assert report["errors"]["linked"] == "config.yaml has more than one link"
+    assert report["wired"] == ["ok"]
+    assert other.read_text() == "a: 2\n"
+
+
+def test_wire_named_profiles_refuses_an_oversized_config(tmp_path: Path, monkeypatch) -> None:
+    """A profile config.yaml over its 256 KiB cap is not read (#4179)."""
+    monkeypatch.setattr("hal0.service_identity.service_key", lambda prefer=None: None)
+    home = _profiles(tmp_path, ok="a: 1\n", big="#" * (256 * 1024 + 1))
+    report = hp.wire_named_profiles(home)
+    assert "larger than" in report["errors"]["big"]
+    assert report["wired"] == ["ok"]
+
+
+def test_parse_yaml_config_refuses_anchors() -> None:
+    """config.yaml from the agent's home is parsed with anchors and aliases refused."""
+    assert hp._parse_yaml_config("a: &x 1\nb: *x\n") is None
+    assert hp._parse_yaml_config("a: 1\n") == {"a": 1}
+
+
 def test_wire_named_profiles_contains_a_stat_failure_to_that_profile(
     tmp_path: Path, monkeypatch
 ) -> None:

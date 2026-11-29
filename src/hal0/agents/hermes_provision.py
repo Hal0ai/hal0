@@ -57,7 +57,7 @@ from typing import Any, NamedTuple
 
 import structlog
 
-from hal0.agents import hermes_cli_runner
+from hal0.agents import agent_files, hermes_cli_runner
 from hal0.agents.anchor_window import (
     AnchorWindow,
     read_hermes_minimum_context,
@@ -1550,6 +1550,8 @@ def _read_env_probe() -> dict[str, Any]:
 
 
 ENV_SNAPSHOT_NAME = "env.json"
+#: Cap on an environment snapshot read back from ``HERMES_HOME``.
+ENV_SNAPSHOT_CAP = 1024 * 1024
 
 
 def _phase_env_probe(ctx: _StepCtx) -> PhaseResult:
@@ -1963,15 +1965,12 @@ _FALSEY = {"0", "false", "no", "off", "n"}
 
 
 def _parse_yaml_config(config_text: str | None) -> dict[str, Any] | None:
-    """Parse a config.yaml body, or ``None`` if absent/unusable."""
+    """Parse a config.yaml body, or ``None`` if absent/unusable (anchors and
+    aliases included: :func:`agent_files.load_yaml`)."""
     if not config_text:
         return None
     try:
-        import yaml  # type: ignore[import-untyped]
-    except ImportError:  # pragma: no cover — PyYAML is a hard dep of hal0
-        return None
-    try:
-        data = yaml.safe_load(config_text) or {}
+        data = agent_files.load_yaml(config_text) or {}
     except Exception:  # a corrupt config must never decide the security posture
         return None
     return data if isinstance(data, dict) else None
@@ -2099,7 +2098,9 @@ def profile_backends(hermes_home: Path | str) -> dict[str, str | None]:
     out: dict[str, str | None] = {}
     for path in sorted((Path(hermes_home) / "profiles").glob("*/config.yaml")):
         try:
-            out[path.parent.name] = _terminal_backend_in_config(path.read_text(encoding="utf-8"))
+            out[path.parent.name] = _terminal_backend_in_config(
+                agent_files.read_untrusted_text(path)
+            )
         except (OSError, UnicodeDecodeError):
             out[path.parent.name] = None
     return out
@@ -2141,7 +2142,7 @@ def apply_terminal_gate_to_profiles(hermes_home: Path | str, *, terminal_enabled
 
 def _read_text_or_none(path: Path) -> str | None:
     try:
-        return path.read_text(encoding="utf-8")
+        return agent_files.read_untrusted_text(path)
     except (OSError, UnicodeDecodeError):
         return None
 
@@ -2158,7 +2159,7 @@ def box_terminal_decision(hermes_home: Path | str) -> bool | None:
     existing-config / default-off rule applies. ``None`` only with no config.
     """
     try:
-        text = (Path(hermes_home) / "config.yaml").read_text(encoding="utf-8")
+        text = agent_files.read_untrusted_text(Path(hermes_home) / "config.yaml")
     except (OSError, UnicodeDecodeError):
         text = None
     if text is not None and _terminal_backend_in_config(text) == TERMINAL_OFF_BACKEND:
@@ -2283,7 +2284,7 @@ def persist_terminal_decision(
     """
     config_path = Path(hermes_home) / "config.yaml"
     try:
-        config_text: str | None = config_path.read_text(encoding="utf-8")
+        config_text: str | None = agent_files.read_untrusted_text(config_path)
     except (OSError, UnicodeDecodeError):
         config_text = None
     enabled, why = terminal_tool_enabled(
@@ -2905,7 +2906,7 @@ def _prune_model_aliases_yaml(
         return [], "PyYAML unavailable"
     try:
         with root_config_lock(config_path.parent):
-            data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            data = agent_files.load_yaml(agent_files.read_untrusted_text(config_path))
             if not isinstance(data, dict):
                 return [], "config.yaml is not a YAML mapping"
             aliases = data.get("model_aliases", {})
@@ -2945,9 +2946,7 @@ def _prune_model_aliases_yaml(
             if removed or tracked != owned:
                 hal0["model_aliases"] = tracked
                 data["hal0"] = hal0
-                _atomic_write(
-                    config_path, yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
-                )
+                _atomic_write(config_path, agent_files.dump_yaml(data))
             return removed, None
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         return [], _yaml_error_summary(exc)
@@ -3047,9 +3046,7 @@ def _sync_model_context_length(
     if not config_path.exists():
         return None, None
     try:
-        import yaml
-
-        data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        data = agent_files.load_yaml(agent_files.read_untrusted_text(config_path))
     except Exception:  # unreadable: the reconcile reports it under the lock
         data = None
     window, discoverable = None, False
@@ -3098,7 +3095,7 @@ def _reconcile_model_context_length_yaml(
         return None, "PyYAML unavailable"
     try:
         with root_config_lock(config_path.parent):
-            data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            data = agent_files.load_yaml(agent_files.read_untrusted_text(config_path))
             if not isinstance(data, dict):
                 return None, "config.yaml is not a YAML mapping"
             model = data.get("model")
@@ -3133,9 +3130,7 @@ def _reconcile_model_context_length_yaml(
                     data["hal0"] = hal0
                     changed = True
             if changed:
-                _atomic_write(
-                    config_path, yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
-                )
+                _atomic_write(config_path, agent_files.dump_yaml(data))
             return result, None
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         return None, _yaml_error_summary(exc)
@@ -3164,7 +3159,7 @@ def _prune_mcp_servers_yaml(
     try:
         # Read, edit and replace as one transaction (#2995).
         with root_config_lock(config_path.parent):
-            data = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+            data = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
             if not isinstance(data, dict):
                 return [], f"{config_path} is not a YAML mapping"
             servers = data.get("mcp_servers")
@@ -3180,9 +3175,7 @@ def _prune_mcp_servers_yaml(
                         del headers[key]
                         pruned = True
             if removed or pruned:
-                _atomic_write(
-                    config_path, yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
-                )
+                _atomic_write(config_path, agent_files.dump_yaml(data))
             return removed, None
     except (OSError, yaml.YAMLError) as exc:
         return [], _yaml_error_summary(exc)
@@ -3244,7 +3237,7 @@ def persisted_mcp_servers(
     except ImportError:
         return PersistedMcpServers(None, "PyYAML unavailable")
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = agent_files.load_yaml(agent_files.read_untrusted_text(path)) or {}
     except (OSError, yaml.YAMLError) as exc:
         return PersistedMcpServers(None, _yaml_error_summary(exc))
     if not isinstance(data, dict):
@@ -3310,8 +3303,8 @@ def apply_brain_profile_mcp_entries(
         # file inside the verified directory (not on a pathname a rename could
         # point elsewhere): the provisioning phase and the sweep take it too.
         with _profile_lock(dir_fd):
-            current = path.read_text(encoding="utf-8")
-            data = yaml.safe_load(current) or {}
+            current = agent_files.read_untrusted_text(path)
+            data = agent_files.load_yaml(current) or {}
             servers = (
                 data.setdefault("mcp_servers", {})
                 if entries or remove_ids
@@ -3338,7 +3331,7 @@ def apply_brain_profile_mcp_entries(
                     # the key — nothing stale survives a header removal.
                     if spec.get("skip_preflight"):
                         servers[sid]["skip_preflight"] = True
-            out = yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
+            out = agent_files.dump_yaml(data)
             changed = out != current
             if changed:
                 _atomic_write(path, out)
@@ -3452,7 +3445,7 @@ def _merge_config_yaml_layers(
     with root_config_lock(config_path.parent):
         base: dict[str, Any] = {}
         if config_path.exists():
-            base = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+            base = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
         _carry_prelude_to_system_prompt(base)
         for dotted in RETIRED_HAL0_CONFIG_KEYS:
             _drop_dotted_key(base, dotted)
@@ -3487,9 +3480,12 @@ def _merge_config_yaml_layers(
                         _hdrs["X-hal0-Private"] = (
                             str(_val).lower() if isinstance(_val, bool) else str(_val)
                         )
-        out = yaml.safe_dump(merged, sort_keys=False, default_flow_style=False)
-        if config_path.exists() and config_path.read_text(encoding="utf-8") == out:
-            return False
+        out = agent_files.dump_yaml(merged)
+        try:
+            if agent_files.read_untrusted_text(config_path) == out:
+                return False
+        except OSError:
+            pass  # absent or refused: replaced below
         _atomic_write(config_path, out)
         return True
 
@@ -3570,13 +3566,12 @@ def apply_release_config_invariants(
     config = home / "config.yaml"
     if not config.is_file():
         return False
-    import yaml
 
     # The read that decides the layers and the merge that applies them are one
     # transaction under the root lock (#2995). ``_merge_config_yaml_layers``
     # takes the lock again; it is re-entrant.
     with root_config_lock(home):
-        loaded = yaml.safe_load(config.read_text(encoding="utf-8"))
+        loaded = agent_files.load_yaml(agent_files.read_untrusted_text(config))
         if loaded is not None and not isinstance(loaded, dict):
             raise ValueError(f"{config} is not a YAML mapping")
         layers: dict[str, Any] = dict(RELEASE_CONFIG_INVARIANTS)
@@ -3623,7 +3618,7 @@ def apply_release_config_invariants(
     # gateway's side agents keep the terminal tool until the override goes.
     if decision is False:
         try:
-            final = config.read_text(encoding="utf-8")
+            final = agent_files.read_untrusted_text(config)
         except (OSError, UnicodeDecodeError):
             final = None
         if _terminal_backend_in_config(final) != TERMINAL_OFF_BACKEND:
@@ -3830,7 +3825,7 @@ def _disable_honcho_hermes_host(hermes_home: Path) -> bool:
     if not path.is_file():
         return False
     try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
+        loaded = json.loads(agent_files.read_untrusted_text(path, limit=64 * 1024))
     except (OSError, json.JSONDecodeError):
         return False
     if not isinstance(loaded, dict):
@@ -3952,7 +3947,7 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
     config_before = None
     if config_path.is_file():
         with contextlib.suppress(OSError):
-            config_before = config_path.read_text(encoding="utf-8")
+            config_before = agent_files.read_untrusted_text(config_path)
         with contextlib.suppress(OSError):
             shutil.copy2(config_path, config_path.with_name("config.yaml.bak"))
     # Terminal-tool posture (#1863). Decided from hal0's recorded state plus the
@@ -4120,7 +4115,7 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
     # transaction under the root lock (#2995); the merge takes it again
     # (re-entrant). The ``config set`` calls above each held it on their own.
     with root_config_lock(hermes_home):
-        pre_merge = config_path.read_text(encoding="utf-8") if config_path.exists() else None
+        pre_merge = agent_files.read_untrusted_text(config_path) if config_path.exists() else None
         list_merge_changed = _merge_config_yaml_layers(
             config_path,
             list_keys=_deep_merge(
@@ -4168,7 +4163,7 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
     # Legacy honcho.json cleanup — see _disable_honcho_hermes_host.
     honcho_json_changed = _disable_honcho_hermes_host(hermes_home)
 
-    config_after = config_path.read_text(encoding="utf-8") if config_path.exists() else None
+    config_after = agent_files.read_untrusted_text(config_path) if config_path.exists() else None
     new_hash = content_hash(config_after) if config_after is not None else None
     # Convergence signal: the overlay changed the file content, a list key was
     # merged, or a stale pre-removal honcho.json was disabled. A no-drift
@@ -4905,7 +4900,7 @@ def _latest_env_snapshot(hermes_home: Path) -> dict[str, Any]:
     if not candidates:
         return {}
     try:
-        return json.loads(candidates[-1].read_text(encoding="utf-8"))
+        return json.loads(agent_files.read_untrusted_text(candidates[-1], limit=ENV_SNAPSHOT_CAP))
     except (OSError, json.JSONDecodeError):
         return {}
 
@@ -6099,8 +6094,21 @@ def _merge_profile_config_at(
                             "changed": False,
                             "error": "config.yaml is not a regular file",
                         }
-                    current = fh.read().decode("utf-8")
-                base = yaml.safe_load(current)
+                    if st.st_nlink != 1:
+                        return {
+                            "wired": False,
+                            "changed": False,
+                            "error": "config.yaml has more than one link",
+                        }
+                    raw = fh.read(agent_files.CONFIG_CAP + 1)
+                    if len(raw) > agent_files.CONFIG_CAP:
+                        return {
+                            "wired": False,
+                            "changed": False,
+                            "error": f"config.yaml is larger than {agent_files.CONFIG_CAP} bytes",
+                        }
+                    current = raw.decode("utf-8")
+                base = agent_files.load_yaml(current)
                 if base is None:  # an empty file is an empty mapping; ``[]``/``false`` are not
                     base = {}
                 if not isinstance(base, dict):
@@ -6127,7 +6135,7 @@ def _merge_profile_config_at(
                 changed = merged != base
                 if not changed:
                     break
-                out = yaml.safe_dump(merged, sort_keys=False, default_flow_style=False)
+                out = agent_files.dump_yaml(merged)
                 # The identity in ``desired`` was derived from the profile's
                 # name: it must still be this directory's name, or an older
                 # sweep would stamp a renamed profile with the wrong one.
@@ -6312,7 +6320,7 @@ def read_profile_memory_private(config_path: Path) -> bool:
     the same rule.
     """
     try:
-        text = Path(config_path).read_text(encoding="utf-8")
+        text = agent_files.read_untrusted_text(Path(config_path))
     except FileNotFoundError:
         return False
     except (OSError, UnicodeDecodeError) as exc:
@@ -6323,9 +6331,7 @@ def read_profile_memory_private(config_path: Path) -> bool:
         )
         return True
     try:
-        import yaml  # type: ignore[import-untyped]
-
-        data = yaml.safe_load(text)
+        data = agent_files.load_yaml(text)
     except Exception as exc:
         log.warning(
             "hermes.memory_private_unparseable",
@@ -7463,9 +7469,7 @@ def _refresh_context_stamp(
     if not config_path.exists():
         return
     try:
-        import yaml
-
-        data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        data = agent_files.load_yaml(agent_files.read_untrusted_text(config_path))
     except Exception:
         return
     hal0 = data.get("hal0") if isinstance(data, dict) else None
@@ -7531,7 +7535,7 @@ def render_live_context(
     # HERMES.md names it too.
     try:
         kept_for_template = _foreign_model_wiring(
-            (hermes_home / "config.yaml").read_text(encoding="utf-8")
+            agent_files.read_untrusted_text(hermes_home / "config.yaml")
         )
     except (OSError, UnicodeDecodeError):
         kept_for_template = None
@@ -8927,13 +8931,15 @@ def _smoke_chat_completions(state: BootstrapState, _io: InstallIO) -> tuple[bool
     if not config_path.exists():
         return (False, "config.yaml missing — bootstrap incomplete")
     try:
-        cfg = yaml.safe_load(config_path.read_text()) or {}
+        cfg = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
     except (OSError, yaml.YAMLError) as exc:
         return (False, f"config parse: {exc}")
     model_cfg = cfg.get("model") or {}
     base_url = model_cfg.get("base_url", "")
     model_name = model_cfg.get("default", "")
-    kept = state.operator_model_kept or _foreign_model_wiring(config_path.read_text())
+    kept = state.operator_model_kept or _foreign_model_wiring(
+        agent_files.read_untrusted_text(config_path)
+    )
     if kept:
         # The operator's own pick (#3309): hal0 does not own its endpoint or
         # credentials, so a failed round-trip is not a hal0 wiring defect.
@@ -9040,7 +9046,7 @@ def _anchor_window(state: BootstrapState, io: InstallIO) -> AnchorWindow | str:
     if not config_path.exists():
         return "config.yaml missing — bootstrap incomplete"
     try:
-        cfg = yaml.safe_load(config_path.read_text()) or {}
+        cfg = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
     except (OSError, yaml.YAMLError) as exc:
         return f"config parse: {exc}"
     model_cfg = cfg.get("model") or {}
@@ -9167,11 +9173,13 @@ def _smoke_hermes_md_contains_primary(
     try:
         import yaml
 
-        cfg = yaml.safe_load(config.read_text()) or {}
+        cfg = agent_files.load_yaml(agent_files.read_untrusted_text(config)) or {}
     except (OSError, yaml.YAMLError) as exc:
         return (False, f"config parse: {exc}")
     primary = str((cfg.get("model") or {}).get("default") or "").strip()
-    kept = state.operator_model_kept or _foreign_model_wiring(config.read_text())
+    kept = state.operator_model_kept or _foreign_model_wiring(
+        agent_files.read_untrusted_text(config)
+    )
     if kept:
         return (None, f"operator model kept ({kept}); not compared with HERMES.md")
     if not primary:
@@ -9393,7 +9401,7 @@ def _read_model_wiring(state: BootstrapState) -> tuple[str, str] | str:
     if not config_path.exists():
         return "config.yaml missing"
     try:
-        cfg = yaml.safe_load(config_path.read_text()) or {}
+        cfg = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
     except (OSError, yaml.YAMLError) as exc:
         return f"config parse: {exc}"
     model_cfg = cfg.get("model") or {}
@@ -9612,9 +9620,7 @@ def _phase_self_report(ctx: _StepCtx) -> PhaseResult:
     config_path = Path(state.hermes_home) / "config.yaml"
     if config_path.exists():
         try:
-            import yaml  # type: ignore[import-untyped]
-
-            cfg = yaml.safe_load(config_path.read_text()) or {}
+            cfg = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
             primary_alias = (cfg.get("model") or {}).get("default", "")
         except (OSError, Exception):
             pass

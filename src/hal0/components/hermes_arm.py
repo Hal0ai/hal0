@@ -181,6 +181,7 @@ def _config_backstop(result: dict[str, Any], *, job_id: str | None) -> None:
     says how to make the running agent pick it up now. Never fails the
     converge.
     """
+    from hal0.agents import agent_files
     from hal0.agents import hermes_provision as hermes
 
     home = var_lib() / ".hermes"
@@ -193,9 +194,9 @@ def _config_backstop(result: dict[str, Any], *, job_id: str | None) -> None:
         for path in paths:
             try:
                 out[str(path)] = hermes._terminal_backend_in_config(
-                    path.read_text(encoding="utf-8")
+                    agent_files.read_untrusted_text(path)
                 )
-            except (OSError, UnicodeDecodeError):
+            except OSError:
                 out[str(path)] = None
         return out
 

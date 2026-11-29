@@ -28,6 +28,10 @@ Verified against Hermes 0.23.3 (commit ``caafe538``; first written at 0.22.2,
   ``hermes_cli/env_loader.py:735`` loads with ``override=True``), else the
   environment the unit inherits from hal0's root-only vault.
 * Dotenv semantics mirror ``agent/secret_scope.py:321-391``.
+
+Every file read here is one the agent can write, so it is read through
+:mod:`hal0.agents.agent_files` (by descriptor, one link, capped, strict
+parsers).
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ from typing import Any
 
 import structlog
 
+from hal0.agents import agent_files
 from hal0.agents import hermes_provision as hp
 from hal0.config.locking import file_lock
 from hal0.security import nofollow
@@ -65,8 +70,8 @@ def hermes_home() -> Path:
 
 def _config(home: Path) -> dict[str, Any]:
     try:
-        text = (home / "config.yaml").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = agent_files.read_untrusted_text(home / "config.yaml")
+    except OSError:
         return {}
     return hp._parse_yaml_config(text) or {}
 
@@ -170,66 +175,10 @@ def _usable(value: str | None) -> bool:
     return len(v) >= _MIN_KEY_LENGTH and v.lower() not in _UNUSABLE_KEYS
 
 
-def _strip_inline_comment(value: str) -> str:
-    """Hermes's rule (``agent/secret_scope.py:271-292``): a quoted value scans
-    to its closing quote (backslash-aware for double quotes) and drops a
-    trailing ``# ...``; an unquoted one is cut at a ``#`` preceded by whitespace."""
-    value = value.strip()
-    if not value:
-        return value
-    quote = value[0]
-    if quote in ("'", '"'):
-        i = 1
-        while i < len(value):
-            ch = value[i]
-            if quote == '"' and ch == "\\":
-                i += 2
-                continue
-            if ch == quote:
-                return value[: i + 1] if value[i + 1 :].lstrip().startswith("#") else value
-            i += 1
-        return value
-    return re.split(r"\s+#", value, maxsplit=1)[0].strip()
-
-
-def _parse_env_value(raw: str) -> str:
-    """Hermes's rule (``agent/secret_scope.py:294-304``): bare, ``'single'`` or
-    ``"double"`` with ``\\"`` / ``\\\\`` escapes."""
-    value = raw.strip()
-    if len(value) >= 2 and value[0] == value[-1] == '"':
-        quoted = value[1:-1]
-        parsed: list[str] = []
-        i = 0
-        while i < len(quoted):
-            escaped = quoted[i] == "\\" and quoted[i + 1 : i + 2] in ('"', "\\")
-            parsed.append(quoted[i + 1] if escaped else quoted[i])
-            i += 2 if escaped else 1
-        return "".join(parsed)
-    if len(value) >= 2 and value[0] == value[-1] == "'":
-        return value[1:-1]
-    return value
-
-
-def _unquote(raw: str) -> str:
-    return _parse_env_value(_strip_inline_comment(raw))
-
-
 def _dotenv_get(path: Path, name: str) -> str | None:
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
-    found: str | None = None
-    for line in text.splitlines():
-        s = line.strip()
-        if s.startswith("export "):
-            s = s[len("export ") :].strip()
-        if not s or s.startswith("#") or "=" not in s:
-            continue
-        key, value = s.split("=", 1)
-        if key.strip() == name:
-            found = _unquote(value)
-    return found
+    """``name`` from the ``.env`` at ``path`` (:func:`agent_files.dotenv_get`):
+    no expansion, no command substitution; ``None`` when absent or refused."""
+    return agent_files.dotenv_get(path, name)
 
 
 def api_key_for(profile: str, home: Path) -> str | None:
@@ -261,9 +210,13 @@ def _append_env_key(target: Path, value: str) -> bool:
     # provisioning prelude (agent_commands._mirror_default_key_as_root), and
     # the hal0 account can swap .hermes for a link. Every step goes by
     # descriptor and refuses a link, so the vault's key never lands elsewhere.
+    # The read is agent_files': one link, capped, by descriptor.
+    existing: bytes | None
     try:
-        existing = nofollow.read_bytes(target)
-    except OSError as exc:  # unreadable / not a file / a link: skip, never abort the sweep
+        existing = agent_files.read_untrusted(target)
+    except FileNotFoundError:
+        existing = None
+    except OSError as exc:  # unreadable / refused: skip, never abort the sweep
         log.warning("hermes_api.key_skipped", path=str(target), error=str(exc))
         return False
     prefix = existing if not existing or existing.endswith(b"\n") else existing + b"\n"

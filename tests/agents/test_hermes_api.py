@@ -65,6 +65,32 @@ def test_api_server_endpoint_from_hermes_env_file(
     assert hermes_api.api_server_endpoint(home) == ("0.0.0.0", 9100)
 
 
+def test_linked_config_and_env_read_as_absent(home: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("gateway:\n  platforms:\n    api_server:\n      port: 9333\n")
+    cfg = home / "config.yaml"
+    cfg.unlink(missing_ok=True)
+    cfg.symlink_to(outside)
+    env = home / ".env"
+    env.unlink(missing_ok=True)
+    real_env = tmp_path / "real.env"
+    real_env.write_text("API_SERVER_PORT=9444\n")
+    os.link(real_env, env)
+    assert hermes_api.api_server_endpoint(home) == ("127.0.0.1", 8642)
+
+
+def test_oversized_env_read_as_absent(home: Path) -> None:
+    (home / ".env").write_text("API_SERVER_PORT=9555\n" + "#" * (16 * 1024))
+    assert hermes_api.api_server_endpoint(home) == ("127.0.0.1", 8642)
+
+
+def test_config_with_alias_read_as_absent(home: Path) -> None:
+    (home / "config.yaml").write_text(
+        "p: &p 9666\ngateway:\n  platforms:\n    api_server:\n      port: *p\n"
+    )
+    assert hermes_api.api_server_endpoint(home) == ("127.0.0.1", 8642)
+
+
 def test_authority_brackets_ipv6() -> None:
     assert hermes_api.authority("127.0.0.1", 8642) == "127.0.0.1:8642"
     assert hermes_api.authority("::1", 8642) == "[::1]:8642"

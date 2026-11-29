@@ -2477,17 +2477,19 @@ def test_check_hermes_api_upstreams_warns_on_collision(tmp_path) -> None:
 def test_check_hermes_api_upstreams_warns_on_unreadable_env(tmp_path) -> None:
     home = _hermes_home(tmp_path)
     env = home / "profiles" / "alpha" / ".env"
-    orig = da.Path.read_text
+    from hal0.agents import agent_files
 
-    def _deny(self, *a, **k):
-        if self == env:
+    orig = agent_files.read_untrusted_text
+
+    def _deny(path, *a, **k):
+        if Path(path) == env:
             raise PermissionError("denied")
-        return orig(self, *a, **k)
+        return orig(path, *a, **k)
 
     import pytest as _pt
 
     with _pt.MonkeyPatch.context() as mp:
-        mp.setattr(da.Path, "read_text", _deny)
+        mp.setattr(agent_files, "read_untrusted_text", _deny)
         c = _api(home)
     assert c.status == "warn"
     assert "cannot read" in c.detail and "run hal0 doctor as hal0 or root" in c.detail

@@ -189,3 +189,12 @@ def test_dotenv_get_refused_is_none(tmp_path):
     assert af.dotenv_get(link, "API_SERVER_KEY") is None
     assert af.dotenv_get(real, "API_SERVER_KEY") == "abc"
     assert af.dotenv_get(tmp_path / "missing.env", "X") is None
+
+
+def test_dump_yaml_writes_no_aliases_and_reads_back():
+    shared = {"k": [1, 2]}
+    data = {"a": shared, "b": shared, "z": 1, "c": 2}
+    text = af.dump_yaml(data)
+    assert "&" not in text and "*" not in text
+    assert list(af.load_yaml(text)) == ["a", "b", "z", "c"]
+    assert af.load_yaml(text) == data

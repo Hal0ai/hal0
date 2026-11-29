@@ -3391,6 +3391,7 @@ def check_hermes_api_upstreams(
 
     ADVISORY (never critical). Checks the API path only, not the MCP tools.
     """
+    from hal0.agents import agent_files
     from hal0.agents import hermes_api as ha
 
     key, label = "hermes-api", "Hermes API upstreams"
@@ -3460,7 +3461,7 @@ def check_hermes_api_upstreams(
                 else root / "profiles" / profile / ".env"
             )
             try:
-                env.read_text(encoding="utf-8")
+                agent_files.read_untrusted_text(env)
             except PermissionError:
                 warns.append(f"cannot read {env}; run hal0 doctor as hal0 or root")
             except (OSError, UnicodeDecodeError):
@@ -4753,9 +4754,11 @@ def check_hermes_anchor_window(
 
     import yaml
 
+    from hal0.agents import agent_files
+
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as exc:
+        data = agent_files.load_yaml(agent_files.read_untrusted_text(path)) or {}
+    except (agent_files.RefusedFile, yaml.YAMLError) as exc:
         return Check(name, title, _WARN, f"could not read {path}: {exc}")
     model_cfg = (data.get("model") or {}) if isinstance(data, dict) else {}
     model_name = str(model_cfg.get("default") or "").strip()
@@ -4811,7 +4814,12 @@ def check_hermes_model_choice(
     path = config_path if config_path is not None else (hp.HERMES_HOME_DEFAULT / "config.yaml")
     if not path.exists():
         return Check(name, title, _PASS, "hermes not provisioned — nothing to check")
-    text = path.read_text(encoding="utf-8")
+    from hal0.agents import agent_files
+
+    try:
+        text = agent_files.read_untrusted_text(path)
+    except agent_files.RefusedFile as exc:
+        return Check(name, title, _WARN, f"could not read {path}: {exc}")
     kept = hp._operator_model_choice(
         text,
         primary_model_id="",
