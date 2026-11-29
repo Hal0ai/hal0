@@ -1469,8 +1469,16 @@ def agent_uninstall(
             die("pi was provisioned into the invoking user's home — run as root to uninstall.")
             return
         from hal0.agents.manager import AgentManager
+        from hal0.system.owner_fs import OwnerWorkTimeout
 
-        if AgentManager().uninstall("pi"):
+        try:
+            removed = AgentManager().uninstall("pi")
+        except OwnerWorkTimeout as exc:
+            # The work in the home was stopped part-way; the record stays, so
+            # the uninstall can be run again (#4312).
+            die(f"pi uninstall stopped: {exc}")
+            return
+        if removed:
             console.print("[bold]Uninstalled[/bold] pi.")
         else:
             console.print("[dim]pi was not installed.[/dim]")
