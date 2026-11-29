@@ -314,6 +314,18 @@ async def test_memory_add_document_id_grammar_enforced(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("document_id", ["conv-abc_1\n", "private:alice:notes\n", "conv\t"])
+async def test_memory_add_refuses_a_document_id_with_a_newline_or_control_character(
+    wrapper: _FakeWrapper, dispatcher: Any, document_id: str
+) -> None:
+    """#4158: ``conv-abc_1\\n`` used to pass the grammar and reach the engine."""
+    out = await dispatcher("memory_add", {"text": "x", "document_id": document_id})
+    assert out["status"] == "error"
+    assert out["error"]["code"] == "mcp.memory_schema"
+    assert not wrapper.add_calls
+
+
+@pytest.mark.asyncio
 async def test_memory_add_surfaces_async_operation_id(dispatcher_factory: Any = None) -> None:
     """Engines that ingest asynchronously return operation_id — it must
     survive to the caller so ingestion can be polled."""

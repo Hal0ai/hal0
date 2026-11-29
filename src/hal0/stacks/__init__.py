@@ -146,7 +146,8 @@ class StacksCatalog:
             )
 
     def _validate_name(self, slug: str) -> None:
-        if not _STACK_NAME_RE.match(slug):
+        # fullmatch: with match, the trailing "$" also passes "name\n" (#4157).
+        if not _STACK_NAME_RE.fullmatch(slug):
             raise Conflict(
                 "stack slug must be kebab-case (a-z0-9_-), ≤32 chars, start with alphanumeric",
                 code="stacks.invalid_name",

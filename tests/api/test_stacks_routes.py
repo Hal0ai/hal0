@@ -140,6 +140,25 @@ def test_create_invalid_slug_409(client: TestClient) -> None:
     assert r.json()["error"]["code"] == "stacks.invalid_name"
 
 
+@pytest.mark.parametrize("slug", ["coding\n", "coding\r\n", "coding\t", "coding\x00"])
+def test_create_refuses_a_slug_with_a_newline_or_control_character_409(
+    client: TestClient, slug: str
+) -> None:
+    """#4157: ``coding\\n`` used to be stored as a stacks.toml key."""
+    r = client.post("/api/stacks", json={"slug": slug, "stack": _stack_body()})
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["code"] == "stacks.invalid_name"
+    assert all(s["slug"] != slug for s in client.get("/api/stacks").json()["stacks"])
+
+
+def test_create_refuses_a_stack_slot_name_ending_in_a_newline_422(client: TestClient) -> None:
+    """#4157: a slot entry named ``web\\n`` used to be stored with the stack."""
+    body = _stack_body(slots=[{"slot": "agent\n", "model": "new-model"}])
+    r = client.post("/api/stacks", json={"slug": "newline-slot", "stack": body})
+    assert r.status_code == 422, r.text
+    assert all(s["slug"] != "newline-slot" for s in client.get("/api/stacks").json()["stacks"])
+
+
 def test_create_unknown_body_field_422(client: TestClient) -> None:
     r = client.post(
         "/api/stacks",
