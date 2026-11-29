@@ -3464,6 +3464,12 @@ def check_hermes_api_upstreams(
                 agent_files.read_untrusted_text(env)
             except PermissionError:
                 warns.append(f"cannot read {env}; run hal0 doctor as hal0 or root")
+            except agent_files.RefusedFile as exc:
+                warns.append(
+                    f"profile {profile}: {env} is refused, so hal0 reads no key from it "
+                    f"({agent_files.refusal_reason(exc)}); make it one regular file with one "
+                    "link under 16 KiB, then run sudo hal0 agent reprovision hermes --repair"
+                )
             except (OSError, UnicodeDecodeError):
                 warns.append(nokey)
             else:

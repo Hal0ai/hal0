@@ -1,0 +1,88 @@
+"""A refused ``.env`` is told apart from one with no key (#4179)."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from hal0.agents import agent_files as af
+from hal0.agents import hermes_api as ha
+
+KEY = "k" * 32
+
+
+def _refused_env(path: Path, tmp_path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"API_SERVER_KEY={KEY}\n", encoding="utf-8")
+    os.link(path, tmp_path / "second-name")
+
+
+def test_dotenv_get_raises_for_a_refused_file_and_returns_none_when_absent(
+    tmp_path: Path,
+) -> None:
+    env = tmp_path / "home" / ".env"
+    assert af.dotenv_get(env, "API_SERVER_KEY") is None
+    assert af.dotenv_refusal(env) is None
+    _refused_env(env, tmp_path)
+    with pytest.raises(af.RefusedFile):
+        af.dotenv_get(env, "API_SERVER_KEY")
+    assert af.dotenv_refusal(env) == "more than one link"
+    assert ha.api_key_for(ha.DEFAULT_PROFILE, env.parent) is None
+    assert ha.env_refusal(ha.DEFAULT_PROFILE, env.parent) == "more than one link"
+
+
+def test_the_key_repair_skips_a_refused_file_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = tmp_path / "home" / "profiles" / "alpha" / ".env"
+    _refused_env(env, tmp_path)
+    before = env.read_bytes()
+    events: list[tuple[str, dict]] = []
+    monkeypatch.setattr(ha.log, "warning", lambda event, **kw: events.append((event, kw)))
+    assert ha._append_env_key(env, KEY) is False
+    assert env.read_bytes() == before
+    assert events == [
+        ("hermes_api.key_skipped", {"path": str(env), "refused": "more than one link"})
+    ]
+
+
+def test_the_root_mirror_names_the_refused_default_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.cli import agent_commands as ac
+
+    home = tmp_path / "home"
+    env = home / ".env"
+    env.parent.mkdir(parents=True)
+    env.write_text("OTHER=1\n", encoding="utf-8")
+    os.link(env, tmp_path / "second-name")
+    monkeypatch.setattr(ha, "hermes_home", lambda: home)
+    printed: list[str] = []
+    monkeypatch.setattr(ac.console, "print", lambda msg, *a, **k: printed.append(str(msg)))
+    ac._mirror_default_key_as_root()
+    assert any(f"skipped {env}" in p and "more than one link" in p for p in printed)
+
+
+def test_the_doctor_row_says_the_env_was_refused_and_why(tmp_path: Path) -> None:
+    from hal0.cli import doctor_all as da
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("model: x\n", encoding="utf-8")
+    (home / ".env").write_text(f"API_SERVER_KEY={KEY}\n", encoding="utf-8")
+    _refused_env(home / "profiles" / "alpha" / ".env", tmp_path)
+
+    c = da.check_hermes_api_upstreams(
+        home=home,
+        probe=lambda url: 200,
+        http_get=lambda url, headers: (200, {"data": [{"id": "x"}]}),
+        upstreams_payload=[{"name": "hermes"}, {"name": "hermes.alpha"}],
+        slots_payload=None,
+        gateway_expected=lambda: True,
+    )
+    assert c.status == "warn"
+    assert "profile alpha:" in c.detail
+    assert "is refused, so hal0 reads no key from it (more than one link)" in c.detail
+    assert "has no usable API key" not in c.detail

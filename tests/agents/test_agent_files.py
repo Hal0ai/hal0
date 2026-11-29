@@ -184,12 +184,14 @@ def test_dotenv_literal_no_expansion():
     }
 
 
-def test_dotenv_get_refused_is_none(tmp_path):
+def test_dotenv_get_refused_raises_and_absent_is_none(tmp_path):
     real = tmp_path / "real"
     real.write_text("API_SERVER_KEY=abc\n")
     link = tmp_path / ".env"
     link.symlink_to(real)
-    assert af.dotenv_get(link, "API_SERVER_KEY") is None
+    with pytest.raises(af.RefusedFile):
+        af.dotenv_get(link, "API_SERVER_KEY")
+    assert af.dotenv_refusal(link) == "a symlink"
     assert af.dotenv_get(real, "API_SERVER_KEY") == "abc"
     assert af.dotenv_get(tmp_path / "missing.env", "X") is None
 

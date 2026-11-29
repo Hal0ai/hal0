@@ -122,9 +122,19 @@ def test_oversized_env_read_as_absent(home: Path) -> None:
     assert hermes_api.api_server_endpoint(home) == ("127.0.0.1", 8642)
 
 
-def test_config_with_alias_read_as_absent(home: Path) -> None:
+def test_config_with_an_ordinary_alias_is_read(home: Path) -> None:
     (home / "config.yaml").write_text(
         "p: &p 9666\ngateway:\n  platforms:\n    api_server:\n      port: *p\n"
+    )
+    assert hermes_api.api_server_endpoint(home) == ("127.0.0.1", 9666)
+
+
+def test_config_over_the_alias_budget_read_as_absent(home: Path) -> None:
+    bomb = "a0: &a0 [x, x, x, x, x, x, x, x, x]\n" + "".join(
+        f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 9)}]\n" for i in range(1, 10)
+    )
+    (home / "config.yaml").write_text(
+        bomb + "gateway:\n  platforms:\n    api_server:\n      port: 9666\n"
     )
     assert hermes_api.api_server_endpoint(home) == ("127.0.0.1", 8642)
 

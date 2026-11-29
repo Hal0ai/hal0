@@ -768,11 +768,21 @@ def _mirror_default_key_as_root() -> None:
     """
     from hal0.agents import hermes_api
 
+    home = hermes_api.hermes_home()
     try:
-        if hermes_api.ensure_default_key(hermes_api.hermes_home()):
+        if hermes_api.ensure_default_key(home):
             console.print("[dim]mirrored the Hermes gateway API key into $HERMES_HOME/.env[/dim]")
+            return
     except OSError as exc:
         console.print(f"[yellow]hermes API key mirror hint:[/yellow] {exc}")
+        return
+    refused = hermes_api.env_refusal(hermes_api.DEFAULT_PROFILE, home)
+    if refused is not None:
+        console.print(
+            f"[yellow]skipped {home / '.env'}: hal0 does not read it ({refused}); "
+            "make it one regular file with one link under 16 KiB, then re-run this "
+            "command[/yellow]"
+        )
 
 
 def _agent_home() -> str:

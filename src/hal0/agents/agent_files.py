@@ -53,6 +53,7 @@ __all__ = [
     "UntrustedYAMLError",
     "cap_for",
     "dotenv_get",
+    "dotenv_refusal",
     "dump_yaml",
     "load_yaml",
     "parse_dotenv",
@@ -365,9 +366,28 @@ def parse_dotenv(text: str) -> dict[str, str]:
 
 def dotenv_get(path: Path | str, name: str) -> str | None:
     """``name`` from the ``.env`` file at ``path``, read with
-    :func:`read_untrusted_text`; ``None`` when absent, unreadable or refused."""
+    :func:`read_untrusted_text`; ``None`` when the file is absent or unreadable
+    or has no such key.
+
+    A file that is refused (a link, not a regular file, more than one link,
+    over :data:`ENV_CAP`, not UTF-8) raises :class:`RefusedFile`, so a caller
+    can tell "refused" from "no key"; :func:`dotenv_refusal` gives the reason."""
     try:
         text = read_untrusted_text(path)
+    except RefusedFile:
+        raise
     except OSError:
         return None
     return parse_dotenv(text).get(name)
+
+
+def dotenv_refusal(path: Path | str) -> str | None:
+    """Why the ``.env`` file at ``path`` is refused, or ``None`` when it is not
+    (read fine, absent or unreadable)."""
+    try:
+        read_untrusted_text(path)
+    except RefusedFile as exc:
+        return refusal_reason(exc)
+    except OSError:
+        return None
+    return None

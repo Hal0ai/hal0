@@ -216,8 +216,22 @@ def _usable(value: str | None) -> bool:
 
 def _dotenv_get(path: Path, name: str) -> str | None:
     """``name`` from the ``.env`` at ``path`` (:func:`agent_files.dotenv_get`):
-    no expansion, no command substitution; ``None`` when absent or refused."""
-    return agent_files.dotenv_get(path, name)
+    no expansion, no command substitution; ``None`` when absent or refused.
+    :func:`env_refusal` tells the two apart."""
+    try:
+        return agent_files.dotenv_get(path, name)
+    except agent_files.RefusedFile:
+        return None
+
+
+def profile_env_path(profile: str, home: Path) -> Path:
+    """The ``.env`` file hal0 reads ``profile``'s API server key from."""
+    return home / ".env" if profile == DEFAULT_PROFILE else home / "profiles" / profile / ".env"
+
+
+def env_refusal(profile: str, home: Path) -> str | None:
+    """Why ``profile``'s ``.env`` is refused, or ``None`` when it is not."""
+    return agent_files.dotenv_refusal(profile_env_path(profile, home))
 
 
 def api_key_for(profile: str, home: Path) -> str | None:
@@ -255,7 +269,14 @@ def _append_env_key(target: Path, value: str) -> bool:
         existing = agent_files.read_untrusted(target)
     except FileNotFoundError:
         existing = None
-    except OSError as exc:  # unreadable / refused: skip, never abort the sweep
+    except agent_files.RefusedFile as exc:  # refused: skipped, never written through
+        log.warning(
+            "hermes_api.key_skipped",
+            path=str(target),
+            refused=agent_files.refusal_reason(exc),
+        )
+        return False
+    except OSError as exc:  # unreadable: skip, never abort the sweep
         log.warning("hermes_api.key_skipped", path=str(target), error=str(exc))
         return False
     prefix = existing if not existing or existing.endswith(b"\n") else existing + b"\n"
