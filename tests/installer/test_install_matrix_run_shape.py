@@ -2707,6 +2707,28 @@ def test_a_run_without_the_flag_has_a_null_proof_block(host):
     assert _result(host)["proof"] is None
 
 
+def test_the_smoke_proof_prints_the_signals_it_was_started_with(tmp_path):
+    """A first real run records what the guest's exec path left ignored (SigIgn)."""
+    out = tmp_path / "proofdir"
+    proc = subprocess.run(
+        ["bash", SMOKE], env={**os.environ, "HAL0_PROOF_DIR": str(out)},
+        capture_output=True, text=True, timeout=30, check=False,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stderr
+    assert re.search(r"^PROOF smoke PASS .*SigIgn=[0-9a-f]{16}$", proc.stdout, re.MULTILINE)
+    assert (out / "smoke.txt").exists()
+
+
+def test_a_proof_cut_off_by_the_harness_is_sent_term_and_then_kill_and_nothing_else(host):
+    r = _proof_run(host, FAKE_PROOF_SLEEP="60", HAL0_MATRIX_TIMEOUT_PROOF="2")
+    assert r.returncode == 0, r.stderr
+    script = (host.state / "proof-kill.cmds").read_text().replace("\\", "")
+    signals = re.findall(r"\bkill -([A-Z0-9]+) --", script)
+    assert signals == ["TERM", "KILL"], script
+    # TERM first, then a pause that lets the proof's own trap run, then KILL
+    assert script.index("kill -TERM") < script.index("sleep") < script.index("kill -KILL")
+
+
 def test_a_run_without_the_flag_makes_no_proof_calls(host):
     r = host.run(UNATT, "--vmid", "172", "--out", str(host.out))
     assert r.returncode == 0, r.stderr
