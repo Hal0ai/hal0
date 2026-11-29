@@ -132,3 +132,10 @@ def test_profile_config_rows(key: str, state: str, tmp_path: Path) -> None:
         assert row.status != "fail"  # an empty profile is reported, not an error
         return
     _assert_state(row, state)
+
+
+def test_hermes_api_warns_on_a_config_that_is_not_valid_yaml(tmp_path: Path) -> None:
+    home, f, _ = _place("absent", tmp_path, "config.yaml")
+    f.write_text("a: [1, 2\n", encoding="utf-8")
+    row = ROOT_ROWS["hermes-api"](home, f)
+    assert row.status == "warn" and "is not valid YAML (ParserError at line" in row.detail

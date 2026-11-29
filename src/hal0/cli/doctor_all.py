@@ -74,6 +74,24 @@ console = Console()
 _P = ParamSpec("_P")
 
 
+def _file_problem(exc: BaseException) -> str:
+    """What is wrong with a file, for a doctor detail, never its text.
+
+    A refusal gives its reason; a YAML error gives its type and the line and
+    column only (PyYAML's own message quotes lines of the file, which in a
+    Hermes config.yaml can hold a key); anything else gives its type."""
+    import yaml
+
+    from hal0.agents import agent_files
+    from hal0.agents import hermes_provision as hp
+
+    if isinstance(exc, agent_files.REFUSED_ERRORS):
+        return agent_files.refusal_reason(exc)
+    if isinstance(exc, yaml.YAMLError):
+        return hp._yaml_error_summary(exc)
+    return type(exc).__name__
+
+
 def _can_list(path: Path) -> bool:
     """Whether this account can list directory ``path``, tried by descriptor
     (no link followed); only a permission error answers ``False``."""
@@ -3463,6 +3481,8 @@ def check_hermes_api_upstreams(
         return Check(key, label, _PASS, "no Hermes agent installed")
     # The API server's address and the default key come from config.yaml: a file
     # hal0 refuses is named, never read as "no key" or "default address".
+    import yaml
+
     try:
         agent_files.load_yaml(agent_files.read_untrusted_text(root / "config.yaml"))
     except PermissionError:
@@ -3474,6 +3494,14 @@ def check_hermes_api_upstreams(
             _WARN,
             f"{root / 'config.yaml'} is refused ({agent_files.refusal_reason(exc)}), so the "
             "API path is not checked; see hermes_config_files",
+        )
+    except yaml.YAMLError as exc:
+        return Check(
+            key,
+            label,
+            _WARN,
+            f"{root / 'config.yaml'} is not valid YAML ({_file_problem(exc)}), so the API "
+            "path is not checked; see hermes_config_files",
         )
     except (OSError, UnicodeError):
         return unreadable
