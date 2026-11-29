@@ -414,3 +414,25 @@ def test_a_failed_refresh_is_named_in_the_update_summary() -> None:
     assert "refresh-openwebui-unit" in label
     assert "hal0-update predates this verb" in label
     assert "install.sh" in label
+
+
+def test_an_update_gives_a_box_the_auto_update_order_without_a_restart(
+    monkeypatch: pytest.MonkeyPatch, unit_dst: Path, release: Path
+) -> None:
+    """#3467: a box installed before the order line gets it from the next update.
+
+    The refresh compares bytes, so a unit that differs only by the missing line
+    is rewritten and systemd reloaded; the container is not restarted, and the
+    order takes effect at Open WebUI's next start (the next boot, where the race was).
+    """
+    order = "After=podman-auto-update.service\n"
+    assert order in SHIPPED
+    before = SHIPPED.replace(order, "")
+    unit_dst.write_text(before, encoding="utf-8")
+    run = FakeRun()
+    _patch_run(monkeypatch, run)
+
+    assert updater_mod.refresh_openwebui_unit(release) == "installed"
+    assert order in unit_dst.read_text(encoding="utf-8")
+    assert ["systemctl", "daemon-reload"] in run.calls
+    assert not any("restart" in " ".join(c) for c in run.calls)
