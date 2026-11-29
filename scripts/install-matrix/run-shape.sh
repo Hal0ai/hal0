@@ -11,7 +11,10 @@
 # hermes_reply_ok=0, run post and diag, then neither uninstall nor destroy: the
 # container is left in place as with --keep (and still holds its memory limit),
 # run.txt gets ended=held_agent_no_reply and uninstall_exit=skipped_held, and the
-# run exits 1. The memory watch ends with the run, as it does under --keep.
+# run exits 1. The memory watch ends with the run, as it does under --keep. Only a
+# probe that recorded exactly hermes_reply_ok=0 holds. A run aborted by the memory
+# watch (host memory low, watchdog or sentinel died) destroys the container even
+# when it was to be held; plain --keep leaves it in place in that case too.
 #
 # Exit 0: the install exited 0 and the chat probe answered. 1: anything else
 # after the run began. 2: usage error, a shape that is not runnable here, or a
@@ -153,7 +156,7 @@ die2() {
   log "$*"
   exit 2
 }
-usage() { sed -n '2,23p' "${BASH_SOURCE[0]}" >&2; }
+usage() { sed -n '2,26p' "${BASH_SOURCE[0]}" >&2; }
 
 # end_run <reason> <detail> <message>: the run ends before the install (a failed
 # create, start, network wait, precondition or push). The reason key and a
@@ -169,7 +172,7 @@ end_run() {
 }
 
 # ── arguments ────────────────────────────────────────────────────────────────
-SHAPE_ID="" SOURCE="stable" VMID="" KEEP=0 UNINSTALL="none" OUT="" TIMEOUT=5400 DRY_RUN=0 HOLD=0
+SHAPE_ID="" SOURCE="stable" VMID="" KEEP=0 UNINSTALL="none" OUT="" TIMEOUT=5400 DRY_RUN=0 HOLD=0 HELD=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --source | --vmid | --out | --timeout | --uninstall)
@@ -854,6 +857,12 @@ cleanup() {
           note_abort
         fi
       fi
+      # A hold yields to an abort (host memory low, a dead watchdog): the container
+      # goes. Plain --keep does not yield: its text promises the container is left.
+      if [[ "$HELD" == "1" && -n "$ABORT_REASON" ]]; then
+        KEEP=0
+        log "the run was aborted (${ABORT_REASON}): the held container is destroyed after all"
+      fi
       if [[ "$KEEP" == "1" ]]; then
         log "--keep: container ${VMID} left in place; destroy it with: $(destroy_hint)"
       elif ct_destroy "$VMID" "$NONCE"; then
@@ -1141,8 +1150,11 @@ if [[ "$INSTALL_RC" == "0" ]]; then
   # --hold-on-agent-fail: an agent that did not reply keeps the guest. The run
   # behaves as --keep from here (cleanup collects, then leaves the container in
   # place and prints the destroy command), and ends with reason held_agent_no_reply.
-  if [[ "$HOLD" == "1" && "$DRY_RUN" != "1" ]] && ! grep -qx 'hermes_reply_ok=1' "${ART}/probe.txt" 2>/dev/null; then
+  # Only a probe that recorded hermes_reply_ok=0 holds: missing or empty output
+  # says nothing about the agent.
+  if [[ "$HOLD" == "1" && "$DRY_RUN" != "1" ]] && grep -qx 'hermes_reply_ok=0' "${ART}/probe.txt" 2>/dev/null; then
     KEEP=1
+    HELD=1
     printf 'uninstall_exit=skipped_held\n' >>"${ART}/run.txt"
     UNINSTALL_EXIT_NOTED=1
     log "container ${VMID} is held: the agent did not reply, so it is neither uninstalled nor destroyed and it still holds its memory limit; destroy it with: $(destroy_hint)"

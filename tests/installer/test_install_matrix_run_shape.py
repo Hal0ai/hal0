@@ -222,6 +222,8 @@ case "$plain" in
   *"collect.sh probe"*)
     date +%s.%N > "$FAKE_STATE/probe-started"
     [[ -z "${FAKE_PROBE_SLEEP:-}" ]] || exec sleep "$FAKE_PROBE_SLEEP"
+    # FAKE_PROBE_EMPTY: the probe printed nothing (a probe that died, no reply line at all).
+    [[ -z "${FAKE_PROBE_EMPTY:-}" ]] || exit 0
     printf 'api_health_s=3\ndoctor_ok=10\ndoctor_warn=1\ndoctor_critical=0\ndoctor_exit=0\nchat_ok=1\nchat_first_token_s=0.5\nchat_model=m\nmemory_write_ok=1\nmemory_read_ok=1\nhermes_reply_ok=%s\nhermes_reply_s=2\n' "${FAKE_HERMES_OK:-1}"
     exit 0 ;;
   *"collect.sh diag"*)
@@ -2409,6 +2411,57 @@ def test_a_held_run_whose_agent_replied_goes_on_as_usual(host):
     note = (host.out / "run.txt").read_text().splitlines()
     assert "uninstall_exit=0" in note and "destroyed=172" in note
     assert not [n for n in note if "held" in n]
+
+
+def test_a_probe_with_no_output_does_not_hold_the_container(host):
+    """Only a recorded hermes_reply_ok=0 holds: a probe that printed nothing says
+    nothing about the agent, and the run goes on as without the flag."""
+    host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--hold-on-agent-fail",
+        "--out", str(host.out), FAKE_PROBE_EMPTY="1",
+    )  # fmt: skip
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert "destroyed=172" in note
+    assert not (host.state / "present").exists()
+    assert not [n for n in note if "held" in n or n.startswith("ended=held")]
+
+
+def test_a_probe_that_says_the_reply_was_something_else_does_not_hold(host):
+    r = host.run(
+        UNATT, "--vmid", "172", "--hold-on-agent-fail", "--out", str(host.out),
+        FAKE_HERMES_OK="2",
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    assert "destroyed=172" in (host.out / "run.txt").read_text().splitlines()
+
+
+def test_a_memory_abort_destroys_a_container_that_was_to_be_held(host):
+    """The agent did not reply, so the run would hold the container, but the host
+    runs short of memory while cleanup collects: the container goes anyway."""
+    r = host.run(
+        UNATT, "--vmid", "172", "--hold-on-agent-fail", "--out", str(host.out),
+        FAKE_HERMES_OK="0",
+        **_watch_env(HAL0_MATRIX_WATCH_SECONDS="2", FAKE_SUM_SLEEP="8"),
+    )  # fmt: skip
+    assert r.returncode == 1, r.stderr
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert "aborted=host_memory_low" in note
+    assert "destroyed=172" in note
+    assert not (host.state / "present").exists()
+    assert "--keep: container 172 left in place" not in r.stderr
+
+
+def test_a_memory_abort_still_leaves_a_plain_keep_container_in_place(host):
+    """--keep's own text promises the container is left; a watchdog abort does not
+    change that (only --hold-on-agent-fail yields to it)."""
+    r = host.run(
+        UNATT, "--vmid", "172", "--keep", "--out", str(host.out),
+        **_watch_env(HAL0_MATRIX_WATCH_SECONDS="2", FAKE_SUM_SLEEP="8"),
+    )  # fmt: skip
+    assert r.returncode == 1, r.stderr
+    assert "aborted=host_memory_low" in (host.out / "run.txt").read_text().splitlines()
+    assert (host.state / "present").exists()
+    assert "--keep: container 172 left in place" in r.stderr
 
 
 def test_without_the_flag_a_silent_agent_changes_nothing(host):

@@ -191,8 +191,7 @@ def memory_queue_line(res: dict) -> str:
     age = f"oldest {d(oldest)} s" if is_num(oldest) else "oldest age unknown"
     return (
         f"- {d(res.get('shape'))} ({d(started(res))}): the write was accepted and its token was "
-        f"not recalled within the bound; {pending}, {age}; the engine was still working "
-        "through its queue, so this is slowness, not a lost write"
+        f"not recalled within the bound; at the last reading {pending}, {age}"
     )
 
 

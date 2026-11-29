@@ -112,6 +112,9 @@ if args[:3] == ["memory", "ops", "list"]:
     if os.path.exists(d + "/ops.count"):
         n = int(open(d + "/ops.count").read()) + 1
     open(d + "/ops.count", "w").write(str(n))
+    if os.path.exists(d + "/ops_fail_after") and n > int(open(d + "/ops_fail_after").read()):
+        sys.stderr.write("Error: the API is not reachable\\n")
+        sys.exit(1)
     src = d + "/ops.json"
     after = int(open(d + "/ops_after_at").read()) if os.path.exists(d + "/ops_after_at") else 1
     if os.path.exists(d + "/ops_after.json") and n > after:
@@ -197,6 +200,10 @@ class Guest:
             "journalctl",
             "#!/usr/bin/env bash\n"
             'printf \'%s\\n\' "$*" >> "$STUB_DIR/journalctl.calls"\n'
+            'if [[ -e "$STUB_DIR/journal_fail" ]]; then\n'
+            "  echo 'No journal files were found.' >&2\n"
+            "  exit 1\n"
+            "fi\n"
             '[[ -e "$STUB_DIR/journal.txt" ]] && cat "$STUB_DIR/journal.txt"\n'
             "exit 0\n",
         )
@@ -504,6 +511,77 @@ def test_memory_probe_drained_and_absent_is_a_real_fail(guest: Guest):
     assert kv["memory_read_state"] == "not_recalled_after_drain"
     assert kv["memory_queue_depth"] == "0"
     assert kv["memory_write_op_done"] == "1"
+
+
+def test_memory_probe_an_empty_operation_list_is_not_a_drained_queue(guest: Guest):
+    """The list is paged and unordered, and an empty list exits 0: depth 0 without
+    the probe's own operation seen done says nothing about the write."""
+    (guest.stubs / "recall_empty").write_text("")
+    _ops(guest, "ops.json")
+    proc, kv = guest.run("probe", {"HAL0_COLLECT_MEMORY_TIMEOUT": "1"})
+    assert proc.returncode == 0
+    assert kv["memory_read_ok"] == "0"
+    assert kv["memory_read_state"] == "unknown"
+    assert kv["memory_queue_depth"] == "0"
+    assert kv["memory_write_op_done"] == "-1"
+
+
+def test_memory_probe_a_list_without_the_probes_operation_is_not_a_drained_queue(guest: Guest):
+    (guest.stubs / "recall_empty").write_text("")
+    _ops(
+        guest,
+        "ops.json",
+        _op("op-other", "completed"),
+        _op("op-c", "completed", task="consolidation"),
+    )
+    _, kv = guest.run("probe", {"HAL0_COLLECT_MEMORY_TIMEOUT": "1"})
+    assert kv["memory_read_state"] == "unknown"
+    assert kv["memory_write_op_done"] == "-1"
+
+
+def test_memory_probe_the_operation_seen_pending_then_done_is_drained(guest: Guest):
+    (guest.stubs / "recall_empty").write_text("")
+    _ops(guest, "ops.json", _op("op-write", "pending", age=40))
+    _ops(guest, "ops_after.json", _op("op-write", "completed"))
+    (guest.stubs / "ops_after_at").write_text("3")
+    _, kv = guest.run("probe", {"HAL0_COLLECT_MEMORY_TIMEOUT": "20"})
+    assert kv["memory_read_state"] == "not_recalled_after_drain"
+    assert kv["memory_write_op_done"] == "1"
+    assert int((guest.stubs / "ops.count").read_text()) >= 4, "it kept waiting while it was pending"
+
+
+def test_memory_probe_a_write_with_no_operation_id_still_ends_on_an_empty_queue(guest: Guest):
+    """No id came back, so the own-operation check cannot be made: an empty queue ends it."""
+    (guest.stubs / "recall_empty").write_text("")
+    guest.write_bin(
+        "curl",
+        CURL_STUB.replace(
+            """body '{"id":"mem-1","operation_id":"op-write"}'""", """body '{"id":"mem-1"}'"""
+        ),
+    )
+    _ops(guest, "ops.json")
+    _, kv = guest.run("probe", {"HAL0_COLLECT_MEMORY_TIMEOUT": "20"})
+    assert kv["memory_read_state"] == "not_recalled_after_drain"
+
+
+def test_memory_probe_a_failed_last_read_keeps_the_last_good_reading(guest: Guest):
+    (guest.stubs / "recall_empty").write_text("")
+    _ops(guest, "ops.json", _op("op-write", "pending", age=90), _op("op-a", "pending", age=200))
+    (guest.stubs / "ops_fail_after").write_text("2")
+    _, kv = guest.run("probe", {"HAL0_COLLECT_MEMORY_TIMEOUT": "1"})
+    assert kv["memory_read_state"] == "queue_not_drained"
+    assert kv["memory_queue_depth"] == "2"
+    assert 200 <= int(kv["memory_queue_oldest_s"]) <= 230
+
+
+def test_memory_probe_guest_calls_have_a_kill_after():
+    for line in COLLECT.read_text().splitlines():
+        if (
+            "timeout" in line
+            and ('"$HAL0_BIN" memory' in line)
+            and not line.lstrip().startswith("#")
+        ):
+            assert "timeout -k 2 " in line, line
 
 
 def test_memory_probe_bound_hit_with_retains_pending_reports_depth_and_age(guest: Guest):
@@ -1515,6 +1593,40 @@ def test_diag_worker_lines_are_asked_of_the_engine_unit_alone_in_the_probe_windo
     mine = [c for c in calls if c.startswith("-u hindsight-api --since")]
     assert mine, calls
     assert f"--since {start}" in mine[0] and mine[0].endswith("-o short-iso --no-pager")
+
+
+def _worker_part(recall: str) -> str:
+    """The text of the worker-line command: from its header to the full journal command."""
+    start = recall.index("| grep -E")
+    return recall[start : recall.index("$ journalctl -u hindsight-api -u hal0-api", start)]
+
+
+def test_diag_worker_lines_show_the_commands_exit_status(guest: Guest):
+    guest.run("probe")
+    _engine_journal(guest, filler=3, workers=3)
+    _, s = _diag(guest)
+    assert _worker_part(s["recall"]).rstrip().endswith("(exit 0)")
+
+
+def test_diag_worker_lines_keep_the_status_and_one_error_line_of_a_failed_journalctl(guest: Guest):
+    guest.run("probe")
+    (guest.stubs / "journal_fail").write_text("")
+    _, s = _diag(guest)
+    part = _worker_part(s["recall"])
+    assert "(exit 1)" in part
+    assert "No journal files were found." in part
+    assert part.count("No journal files were found.") == 1, "one line, not the whole stderr"
+
+
+def test_diag_worst_case_fits_the_deadline_run_shape_gives_it(guest: Guest):
+    """14 bounded commands (the recall command counts twice) plus the reply poll's
+    wait and one pass of its sleep stay 30 s inside the harness's 180 s."""
+    src = COLLECT.read_text()
+    per = int(re.search(r'DIAG_TIMEOUT="\$\{HAL0_COLLECT_DIAG_TIMEOUT:-(\d+)\}"', src).group(1))
+    wait = int(
+        re.search(r'DIAG_HERMES_WAIT="\$\{HAL0_COLLECT_DIAG_HERMES_WAIT:-(\d+)\}"', src).group(1)
+    )
+    assert 14 * per + wait + 6 <= 180 - 30
 
 
 def test_diag_still_redacts_the_worker_lines(guest: Guest):

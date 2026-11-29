@@ -298,13 +298,13 @@ probe_chat() {
 # bank's /operations the way recall does: no new credentials). Q_DEPTH counts the
 # pending or running retain-type operations and Q_OLDEST is the age of the oldest,
 # in seconds; Q_OWN is 1 when the probe's own write's operation is completed, 0
-# when it is still queued and -1 when it is not in the list. -1 is unknown.
+# when it is still queued and -1 when it is not in the list. -1 is unknown. A read
+# that fails leaves the last good reading in place.
 Q_DEPTH=-1 Q_OLDEST=-1 Q_OWN=-1
 memory_queue_read() {
     local out="" parsed=""
-    Q_DEPTH=-1 Q_OLDEST=-1 Q_OWN=-1
     [[ -n "$HAL0_BIN" && -n "$PY" ]] || return 1
-    out="$(timeout 30 "$HAL0_BIN" memory ops list --json 2>/dev/null)" || return 1
+    out="$(timeout -k 2 30 "$HAL0_BIN" memory ops list --json 2>/dev/null)" || return 1
     parsed="$(printf '%s' "$out" | "$PY" -I -c '
 import json, sys
 from datetime import datetime, timezone
@@ -345,8 +345,9 @@ except Exception:
 # the engine's queue, because on a CPU-only box the write waits behind the
 # retains the install queued (#4220). memory_read_state is one of
 #   recalled                  the token came back
-#   not_recalled_after_drain  no retain was left pending, one more recall still
-#                             did not return it: a real fail
+#   not_recalled_after_drain  no retain was left pending and the probe's own
+#                             operation was seen done, one more recall still did
+#                             not return the token: a real fail
 #   queue_not_drained         the bound ran out with retains still pending (the
 #                             depth and the oldest age say how far behind)
 #   unknown                   no write, or the queue could not be read
@@ -370,20 +371,24 @@ probe_memory() {
         while :; do
             out=""
             if [[ -n "$HAL0_BIN" ]]; then
-                out="$(timeout 60 "$HAL0_BIN" memory recall "$RECALL_QUERY" --json 2>/dev/null)" || out=""
+                out="$(timeout -k 2 60 "$HAL0_BIN" memory recall "$RECALL_QUERY" --json 2>/dev/null)" || out=""
             fi
             if [[ "$out" == *"$tok"* ]]; then
                 rok=1
                 state=recalled
                 break
             fi
-            # a queue seen empty before this recall, and the token still absent
+            # a queue seen drained before this recall, and the token still absent
             if ((drained)); then
                 state=not_recalled_after_drain
                 break
             fi
+            # Drained means no retain pending AND the probe's own operation seen
+            # done (or, when no operation id came back, nothing to look for). The
+            # list is paged and unordered and an empty one exits 0, so a depth of
+            # 0 alone says nothing about this write.
             if memory_queue_read "$opid"; then
-                ((Q_DEPTH == 0)) && drained=1
+                if ((Q_DEPTH == 0)) && { [[ -z "$opid" ]] || ((Q_OWN == 1)); }; then drained=1; fi
             fi
             if ((!drained)) && (($(now_ns) >= deadline_ns)); then break; fi
             sleep "$POLL_SLEEP"
@@ -847,13 +852,19 @@ measure_setsid() {
 # Not key=value: text in two sections, `### recall` and `### agent`, each cut at
 # 300 lines and 64 KiB (the cut says so on a last line). Run by run-shape.sh after
 # `probe` and `post`, before the uninstall, and never part of the verdict. Every
-# command runs under its own `timeout` (HAL0_COLLECT_DIAG_TIMEOUT, default 12 s;
+# command runs under its own `timeout` (HAL0_COLLECT_DIAG_TIMEOUT, default 8 s;
 # the recall command itself gets twice that, the reply poll HAL0_COLLECT_DIAG_
 # HERMES_WAIT, default 25 s), so the whole run stays inside run-shape.sh's 180 s
-# deadline (HAL0_MATRIX_TIMEOUT_DIAG). Nothing here prints a key or a token: the
+# deadline (HAL0_MATRIX_TIMEOUT_DIAG). The arithmetic at T = 8: 14 bounded commands
+# (recall section: the recall command 2T, the API recall, auth status, the worker
+# lines and the journal, 6T in all; agent section: status, two systemctl, journal,
+# stat, find, the first reply request, 7T; the reply poll's last request, T) is
+# 14 x 8 = 112 s, plus the reply poll's wait of 25 s and one 5 s sleep = 142 s,
+# 38 s inside 180. At 12 s it was 199 s, past the deadline.
+# Nothing here prints a key or a token: the
 # Hermes key goes to curl on stdin as in probe_hermes, and every section is
 # redacted before it is cut (diag_redact).
-DIAG_TIMEOUT="${HAL0_COLLECT_DIAG_TIMEOUT:-12}"
+DIAG_TIMEOUT="${HAL0_COLLECT_DIAG_TIMEOUT:-8}"
 DIAG_HERMES_WAIT="${HAL0_COLLECT_DIAG_HERMES_WAIT:-25}"
 DIAG_MAX_LINES=300
 DIAG_MAX_BYTES=65536
@@ -960,11 +971,20 @@ diag_probe_window() {
 DIAG_WORKER_LINES=150
 DIAG_WORKER_PATTERN='WORKER_TASK|PENDING_BREAKDOWN|WORKER_STATS|retain|extract'
 diag_workers() {
-    local rc=0
+    local rc=0 err=/dev/null
+    [[ -z "$DIAG_TMP" ]] || err="$DIAG_TMP/worker-err"
     printf '$ %s | grep -E %s | tail -n %s\n' "$*" "'$DIAG_WORKER_PATTERN'" "$DIAG_WORKER_LINES"
-    timeout -k 2 "$DIAG_TIMEOUT" "$@" 2>&1 </dev/null |
-        { grep -E "$DIAG_WORKER_PATTERN" || true; } | tail -n "$DIAG_WORKER_LINES" | end_nl || rc=$?
+    # stderr goes apart so the filter cannot drop it; the status is the command's.
+    if timeout -k 2 "$DIAG_TIMEOUT" "$@" 2>"$err" </dev/null |
+        { grep -E "$DIAG_WORKER_PATTERN" || true; } | tail -n "$DIAG_WORKER_LINES" | end_nl; then
+        rc=0
+    else
+        rc="${PIPESTATUS[0]}"
+    fi
     printf '(exit %s)\n' "$rc"
+    if ((rc != 0)) && [[ "$err" != /dev/null ]]; then
+        head -n 1 "$err" 2>/dev/null | head -c 300 | end_nl || true
+    fi
 }
 
 diag_recall() {
@@ -1079,7 +1099,7 @@ diag_agent() {
 
 diag_main() {
     local s
-    [[ "$DIAG_TIMEOUT" =~ ^[1-9][0-9]{0,3}$ ]] || DIAG_TIMEOUT=12
+    [[ "$DIAG_TIMEOUT" =~ ^[1-9][0-9]{0,3}$ ]] || DIAG_TIMEOUT=8
     [[ "$DIAG_HERMES_WAIT" =~ ^[0-9]{1,4}$ ]] || DIAG_HERMES_WAIT=25
     hermes_resolve || true
     DIAG_SECRETS=()

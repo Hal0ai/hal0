@@ -259,6 +259,21 @@ def test_a_queue_that_was_not_drained_does_not_change_the_runs_verdict(tmp_path)
     )  # fmt: skip
     out = run(tmp_path).stdout
     assert "## Failed runs\n\nNone." in out
+    section = out.split("## Memory read not confirmed", 1)[1]
+    assert "3 retain operations still pending" in section and "oldest 70 s" in section
+
+
+def test_the_queue_section_says_what_was_seen_and_not_why(tmp_path):
+    put(
+        tmp_path, "q",
+        make_result(
+            "u2604-cpu-unattended", "2026-11-28T11:00:00Z",
+            **_queued(read_state="queue_not_drained", queue_depth=3, queue_oldest_s=70),
+        ),
+    )  # fmt: skip
+    section = run(tmp_path).stdout.split("## Memory read not confirmed", 1)[1]
+    assert "at the last reading" in section
+    assert "slowness" not in section and "lost write" not in section
 
 
 def test_a_queue_with_an_unknown_age_still_reports_the_depth(tmp_path):
@@ -279,6 +294,9 @@ def test_memory_queue_values_are_neutralised(tmp_path):
         **_queued(read_state="queue_not_drained", queue_depth=HOSTILE, queue_oldest_s=HOSTILE),
     )
     _is_clean(out)
+    section = out.split("## Memory read not confirmed", 1)[1]
+    assert "retain operations still pending (count unknown)" in section
+    assert "oldest age unknown" in section
 
 
 def test_an_aborted_run_is_failed_and_shows_reason_and_detail(tmp_path):
