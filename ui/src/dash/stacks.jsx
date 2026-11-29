@@ -19,6 +19,7 @@ import {
   useStackUpdate,
   useStackDelete,
   useStackApply,
+  stackApplyUrl,
   useStackExport,
   useStackImport,
   useStackSnapshot,
@@ -212,7 +213,38 @@ export function previewFromDryRun(r) {
   // `creates` / `warnings` are advisory extras (#2348): absent or malformed
   // means "nothing to show", never a failed preview.
   const list = (v) => (Array.isArray(v) ? v.map(String) : []);
-  return { status: 'ok', unloads: r.unloads, creates: list(r.creates), warnings: list(r.warnings) };
+  const out = { status: 'ok', unloads: r.unloads, creates: list(r.creates), warnings: list(r.warnings) };
+  // `kept_pinned` / `pinned` (#4198): left off when the field is absent (an
+  // older API), so the dialog offers nothing; [] = no pinned slot is involved.
+  if (Array.isArray(r.kept_pinned)) out.keptPinned = r.kept_pinned.map(String);
+  if (Array.isArray(r.pinned)) out.pinned = r.pinned.map(String);
+  return out;
+}
+
+/** Arguments for committing a Load: carries the operator's pinned-slot choice. */
+export function applyRequest(vm, unloadPinned) {
+  return { slug: vm.slug, dryRun: false, unloadPinned: !!unloadPinned };
+}
+
+/** Pinned slots the stack does not name, or [] when the preview cannot say. */
+export function pinnedSlots(preview) {
+  return preview?.status === 'ok' && Array.isArray(preview.pinned) ? preview.pinned : [];
+}
+
+/** "Pinned slots that stay running: a, b" — null unless some stay (and the
+ * operator has not asked to unload them). */
+export function keptPinnedNotice(preview, unloadPinned) {
+  if (unloadPinned || pinnedSlots(preview).length === 0) return null;
+  const kept = Array.isArray(preview.keptPinned) ? preview.keptPinned : [];
+  if (kept.length === 0) return null;
+  return `Pinned slots that stay running: ${formatSlotNames(kept)}.`;
+}
+
+/** Shown when the box is ticked: which pinned slots go too. */
+export function unloadPinnedNotice(preview, unloadPinned) {
+  const pinned = pinnedSlots(preview);
+  if (!unloadPinned || pinned.length === 0) return null;
+  return `Pinned slots that will also be unloaded: ${formatSlotNames(pinned)}.`;
 }
 
 /** Max warning lines shown before the "+N more" tail (the list also scrolls). */
@@ -254,16 +286,24 @@ export function loadResultToast(name, result) {
   const unloaded = result?.converged?.unloaded || [];
   let msg = errs ? `Loaded ${name} with ${plural(errs, 'slot error')}` : `Stack “${name}” loaded`;
   if (unloaded.length) msg += ` — unloaded ${plural(unloaded.length, 'slot')}: ${formatSlotNames(unloaded)}`;
+  const keptPinned = result?.converged?.kept_pinned || [];
+  if (keptPinned.length) msg += ` — kept pinned: ${formatSlotNames(keptPinned)}`;
   const warnings = Array.isArray(result?.warnings) ? result.warnings : [];
   if (warnings.length) msg += ` — ${plural(warnings.length, 'warning')}: ${formatSlotNames(warnings, 2)}`;
   return [msg, errs || warnings.length ? 'warn' : 'ok'];
 }
 
-export function LoadDialog({ vm, preview, onLoad, onPull, busy, onClose }) {
+export function LoadDialog({ vm, preview, unloadPinned = false, onUnloadPinnedChange = () => {}, onLoad, onPull, busy, onClose }) {
   const missing = vm.slots.filter(s => !s.available);
   const hasMissing = missing.length > 0;
-  const notice = unloadNotice(preview);
-  const checking = !preview || preview.status === 'loading';
+  // A re-run after the checkbox flips keeps the last answer on screen (so the
+  // box does not vanish under the click) but counts as still checking.
+  const refreshing = !!preview?.refreshing;
+  const notice = unloadNotice(refreshing ? { status: 'loading' } : preview);
+  const checking = !preview || preview.status === 'loading' || refreshing;
+  const keptNote = keptPinnedNotice(preview, unloadPinned);
+  const unloadPinnedNote = unloadPinnedNotice(preview, unloadPinned);
+  const hasPinned = pinnedSlots(preview).length > 0;
   const creates = createsNotice(preview);
   const { shown: warnShown, more: warnMore } = warningLines(preview);
   return (
@@ -288,6 +328,28 @@ export function LoadDialog({ vm, preview, onLoad, onPull, busy, onClose }) {
             {notice.tone === 'warn' && Icons.alert}
             {notice.text}
           </div>
+          {hasPinned && (
+            <div className="stk-dlg-pinned" data-testid="st-load-pinned">
+              {keptNote && (
+                <div className="stk-dlg-hint" data-testid="st-load-kept-pinned">
+                  <div className="stk-dlg-eye">Pinned slots</div>
+                  {keptNote}
+                </div>
+              )}
+              <label className="stk-dlg-hint" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input type="checkbox" checked={!!unloadPinned} disabled={busy}
+                  onChange={e => onUnloadPinnedChange(e.target.checked)}
+                  data-testid="st-load-unload-pinned" />
+                Also unload pinned slots (replace the whole line-up)
+              </label>
+              {unloadPinnedNote && (
+                <div className="stk-dlg-warn" data-testid="st-load-unload-pinned-note">
+                  {Icons.alert}
+                  {unloadPinnedNote}
+                </div>
+              )}
+            </div>
+          )}
           {creates && (
             <div className="stk-dlg-hint" data-testid="st-load-creates">{creates}</div>
           )}
@@ -751,22 +813,28 @@ function StacksView() {
   const [importing, setImporting] = useState(false);
   const [loadBusy, setLoadBusy] = useState(false);
   const [loadPreview, setLoadPreview] = useState(null);
+  // Off by default (#4198): pinned slots stay running unless the operator ticks it.
+  const [unloadPinned, setUnloadPinned] = useState(false);
 
   // Dry-run the stack whenever the Load dialog opens so it can name the
   // running slots the apply will unload (#1511). Read-only server-side.
   const loadSlug = loadTgt?.slug;
+  // The choice is per dialog: reset when it closes or another stack opens.
+  useEffect(() => { setUnloadPinned(false); }, [loadSlug]);
   useEffect(() => {
     if (!loadSlug) { setLoadPreview(null); return undefined; }
     let live = true;
-    setLoadPreview({ status: 'loading' });
-    api(ENDPOINTS.stackApply(loadSlug) + '?dry_run=true', { method: 'POST', raw: true })
+    setLoadPreview(prev => (prev?.status === 'ok' && prev.slug === loadSlug
+      ? { ...prev, refreshing: true } : { status: 'loading' }));
+    api(stackApplyUrl(loadSlug, { dryRun: true, unloadPinned }), { method: 'POST', raw: true })
       .then(r => {
         if (!live) return;
-        setLoadPreview(previewFromDryRun(r));
+        const p = previewFromDryRun(r);
+        setLoadPreview(p.status === 'ok' ? { ...p, slug: loadSlug } : p);
       })
       .catch(() => { if (live) setLoadPreview({ status: 'error' }); });
     return () => { live = false; };
-  }, [loadSlug]);
+  }, [loadSlug, unloadPinned]);
 
   const modelSet = new Set((modelsQuery.data ?? []).map(m => m.id));
   const liveByName = {};
@@ -815,7 +883,7 @@ function StacksView() {
   async function confirmLoad(vm) {
     setLoadBusy(true);
     try {
-      const r = await apply.mutateAsync({ slug: vm.slug, dryRun: false });
+      const r = await apply.mutateAsync(applyRequest(vm, unloadPinned && pinnedSlots(loadPreview).length > 0));
       toast(...loadResultToast(vm.name, r));
       setLoadTgt(null);
     } catch (err) {
@@ -913,7 +981,7 @@ function StacksView() {
       {drawer && <StackDrawer mode={drawer.mode} source={drawer.source} existing={existing}
         onClose={() => setDrawer(null)} onSaved={() => setDrawer(null)} />}
       {confirm && <DeleteConfirm vm={confirm} onCancel={() => setConfirm(null)} onConfirmed={() => setConfirm(null)} />}
-      {loadTgt && <LoadDialog vm={loadTgt} preview={loadPreview} busy={loadBusy} onLoad={confirmLoad} onPull={openPull} onClose={() => setLoadTgt(null)} />}
+      {loadTgt && <LoadDialog vm={loadTgt} preview={loadPreview} unloadPinned={unloadPinned} onUnloadPinnedChange={setUnloadPinned} busy={loadBusy} onLoad={confirmLoad} onPull={openPull} onClose={() => setLoadTgt(null)} />}
       {pullTgt && <PullDialog vm={pullTgt} pulled={pulledQ} onPull={queuePull} onClose={() => setPullTgt(null)} />}
       {importing && <ImportModal existing={existing} onClose={() => setImporting(false)} onImported={() => setImporting(false)} />}
     </div>
