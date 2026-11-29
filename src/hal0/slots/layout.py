@@ -62,7 +62,7 @@ def slot_state_path(data_dir: Path | str, key: str | int) -> Path:
 
     base = Path(data_dir)
     slot_dir = slot_path_inside(base, base / slot_path_component(str(key)))
-    return slot_dir / "state.json"
+    return slot_path_inside(base, slot_dir / "state.json")
 
 
 def classify_layout(config_dir: Path | str) -> dict[str, str]:
@@ -190,9 +190,32 @@ def resolve_slot_stem(config_dir: Path | str, key: str) -> str | None:
     except Hal0Error:
         return None  # a key that is not one path component names no slot file
     d = Path(config_dir)
-    if slot_toml_path(d, key).exists():
-        return key
+    try:
+        if slot_toml_path(d, key).exists():
+            return key
+    except Hal0Error as exc:
+        # A link planted in the slots directory: a read-only lookup finds
+        # nothing rather than raising, and says so once per path.
+        _log_outside_once(d, key, exc)
+        return None
     return slot_stems_by_name(d).get(key)
+
+
+_LOGGED_OUTSIDE: set[tuple[str, str]] = set()
+
+
+def _log_outside_once(config_dir: Path, key: str, exc: Exception) -> None:
+    marker = (str(config_dir), key)
+    if marker in _LOGGED_OUTSIDE:
+        return
+    _LOGGED_OUTSIDE.add(marker)
+    import logging
+
+    logging.getLogger(__name__).warning(
+        "slot lookup skipped a path outside the slots directory: %s",
+        exc,
+        extra={"event": "slot.path_outside", "slot": key},
+    )
 
 
 __all__ = [

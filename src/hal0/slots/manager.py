@@ -838,7 +838,7 @@ class SlotManager:
         return SLOT_ALIASES.get(name, name)
 
     def _state_file(self, name: str) -> Path:
-        return paths.slot_data_dir(name) / "state.json"
+        return paths.slot_state_file(name)
 
     def _config_file(self, name: str) -> Path:
         return paths.slot_config_file(name)
@@ -887,7 +887,7 @@ class SlotManager:
         sid = self._slot_id_if_id_keyed(canonical)
         if sid is None:
             return self._state_file(canonical)
-        id_state = paths.slot_data_dir(str(sid)) / "state.json"
+        id_state = paths.slot_state_file(sid)
         if id_state.exists():
             return id_state
         name_state = self._state_file(canonical)
@@ -1407,7 +1407,7 @@ class SlotManager:
                 #    same handle. Id-keyed → rewrite <id>/state.json in place;
                 #    name-keyed → move <oldname>/state.json → <newname>/.
                 if id_keyed:
-                    old_state = new_state = paths.slot_data_dir(str(row.id)) / "state.json"
+                    old_state = new_state = paths.slot_state_file(row.id)
                 else:
                     old_state = self._state_file(canonical)
                     new_state = self._state_file(new_name)

@@ -76,3 +76,20 @@ def test_the_layout_builders_check_the_same_way(tmp_hal0_home: str, tmp_path: Pa
         slot_state_path(base, "a/b")
     assert slot_toml_path(base, "ok") == base / "ok.toml"
     assert slot_state_path(base, 9) == base / "9" / "state.json"
+
+
+def test_a_state_file_link_planted_in_a_slot_directory_is_not_followed(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    from hal0.slots.layout import slot_state_path
+
+    data_root = Path(tmp_hal0_home) / "var-lib" / "hal0" / "slots"
+    (data_root / "s").mkdir(parents=True)
+    (data_root / "s" / "state.json").symlink_to(tmp_path / "elsewhere.json")
+
+    with pytest.raises(Hal0Error) as exc:
+        paths.slot_state_file("s")
+    assert exc.value.code == "slot.path_outside"
+    with pytest.raises(Hal0Error):
+        slot_state_path(data_root, "s")
+    assert paths.slot_state_file("plain") == data_root / "plain" / "state.json"

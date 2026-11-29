@@ -172,3 +172,43 @@ def test_a_slot_stored_under_a_name_outside_the_rule_still_lists_and_deletes(
     assert r.status_code in (200, 204), r.text
     assert not (slot_root / f"{legacy}.toml").exists()
     assert legacy not in [s.get("name") for s in isolated_client.get("/api/slots").json()]
+
+
+@pytest.mark.parametrize("legacy", ["Not Valid", "fresh\n", "dot.name", "UPPER"])
+def test_a_slot_stored_under_a_bad_name_lists_unloads_and_deletes_end_to_end(
+    legacy: str,
+    slot_root: Path,  # noqa: F811
+    container_stub: dict[str, Any],  # noqa: F811
+    isolated_client: TestClient,  # noqa: F811
+    tmp_hal0_home: str,
+) -> None:
+    """Written the way the old create path wrote it: the TOML and the state
+    directory. List, unload and delete answer below 500, and nothing outside
+    the two slot directories changes."""
+    home = Path(tmp_hal0_home)
+    data_root = home / "var-lib" / "hal0" / "slots"
+    text = (slot_root / "chat.toml").read_text(encoding="utf-8")
+    escaped = legacy.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    (slot_root / f"{legacy}.toml").write_text(
+        text.replace('name = "chat"', f'name = "{escaped}"').replace("port = 8081", "port = 8099"),
+        encoding="utf-8",
+    )
+    (data_root / legacy).mkdir(parents=True, exist_ok=True)
+
+    def outside() -> set[str]:
+        return {
+            p for p in _tree(home) if not p.startswith(("etc/hal0/slots", "var-lib/hal0/slots"))
+        }
+
+    before = outside()
+    listed = isolated_client.get("/api/slots")
+    assert listed.status_code == 200, listed.text
+    assert legacy in [s.get("name") for s in listed.json()]
+
+    unload = isolated_client.post(_url(legacy) + "/unload")
+    assert unload.status_code < 500, unload.text
+    delete = isolated_client.delete(_url(legacy))
+    assert delete.status_code in (200, 204), delete.text
+
+    assert not (slot_root / f"{legacy}.toml").exists()
+    assert outside() == before

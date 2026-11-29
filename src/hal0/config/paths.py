@@ -481,6 +481,16 @@ def slot_data_dir(slot_name: str | int) -> Path:
     return slot_path_inside(base, base / slot_path_component(slot_name))
 
 
+def slot_state_file(slot_name: str | int) -> Path:
+    """Return a slot's state file (/var/lib/hal0/slots/<name>/state.json).
+
+    The file itself is resolved and compared too, so a link planted at
+    ``<dir>/state.json`` is not followed for a read or a write.
+    """
+    base = var_lib() / "slots"
+    return slot_path_inside(base, slot_data_dir(slot_name) / "state.json")
+
+
 def openwebui_data_dir() -> Path:
     """Return the OpenWebUI state directory (/var/lib/hal0/openwebui/)."""
     return var_lib() / "openwebui"
