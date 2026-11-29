@@ -19,12 +19,17 @@ under `[memory.lanes.<op>]`. The engine reads these as its own
 | Key | Type | Default | Constraints |
 |---|---|---|---|
 | `llm_max_concurrent` | int | unset | `1-32`. `HINDSIGHT_API_LLM_MAX_CONCURRENT` global cap. Unset follows the effective `[memory.graph].extraction_max_concurrent`, and the consolidation lane then takes one fewer (minimum 1) so retain and page refresh always have a permit. An explicit value is rendered as min(this, effective `[memory.graph].extraction_max_concurrent`) and every lane inherits it unchanged: an explicit global cap gets no automatic "consolidation minus one", so set `[memory.lanes.consolidation].max_concurrent` yourself if you want it. "Effective" means held to the extraction slot's `--parallel`; `GET /api/memory/lanes` reports the same values the drop-in carries. |
-| `timeout_s` | int | `600` | `30-3600`. Not rendered. Engine-wide timeout: `[memory.graph].llm_timeout_s` (`HINDSIGHT_API_LLM_TIMEOUT`); see [#3631](https://github.com/Hal0ai/hal0/issues/3631). |
 | `reasoning_effort` | str | `"none"` | `HINDSIGHT_API_LLM_REASONING_EFFORT`. |
 | `strict_schema` | bool | `false` | `HINDSIGHT_API_LLM_STRICT_SCHEMA`. |
 
 The per-operation tables `retain`, `consolidation`, `reflect` and
 `mental_model_refresh` sit under this one and are documented further down this page.
+
+There is no engine-wide timeout in this section. `HINDSIGHT_API_LLM_TIMEOUT` comes from
+`[memory.graph].llm_timeout_s` ([Config schema: memory](/docs/reference/config-schema-memory/)). A
+`timeout_s` key directly under `[memory.lanes]` was accepted up to 1.8.x and never reached the
+engine; it was removed in 1.9.0 and one left in `hal0.toml` is ignored. To give one operation its
+own timeout, set `[memory.lanes.<op>].timeout_s`.
 
 ## `[memory.lanes.<op>]` output caps
 
@@ -34,7 +39,7 @@ The per-operation tables `retain`, `consolidation`, `reflect` and
 |---|---|---|---|
 | `max_concurrent` | int | unset | `1-32`. `HINDSIGHT_API_{OP}_LLM_MAX_CONCURRENT` for this op; unset falls back to `[memory.lanes].llm_max_concurrent`. Shared-model ops use the same ceiling. |
 | `virtual_model` | str | unset | Optional per-op hal0 virtual model override (for example `hal0/utility` for a burst lane) instead of the shared `hal0/memory` alias. |
-| `timeout_s` | int | unset | `30-3600`. `HINDSIGHT_API_{OP}_LLM_TIMEOUT`; unset falls back to `HINDSIGHT_API_LLM_TIMEOUT` from `[memory.graph].llm_timeout_s` (not `[memory.lanes].timeout_s`). |
+| `timeout_s` | int | unset | `30-3600`. `HINDSIGHT_API_{OP}_LLM_TIMEOUT`; unset falls back to `HINDSIGHT_API_LLM_TIMEOUT` from `[memory.graph].llm_timeout_s`. |
 | `reasoning_effort` | str | unset | Per-op `HINDSIGHT_API_{OP}_LLM_REASONING_EFFORT` override; unset falls back to `[memory.lanes].reasoning_effort`. |
 | `strict_schema` | bool | unset | Per-op `HINDSIGHT_API_{OP}_LLM_STRICT_SCHEMA` override; unset falls back to `[memory.lanes].strict_schema`. |
 | `max_completion_tokens` | int | unset; `consolidation` and `reflect` then render `8192` | `0-131072`; `0` leaves the engine uncapped. Rendered as `HINDSIGHT_API_CONSOLIDATION_MAX_COMPLETION_TOKENS` or `HINDSIGHT_API_REFLECT_MAX_COMPLETION_TOKENS`. Mental-model refresh runs through reflect, so the reflect cap bounds it; a mental model whose `max_tokens` is near the cap leaves no headroom, because the engine fails the call on `finish_reason=length` instead of truncating, and on a thinking model reasoning tokens count inside the cap. Setting it on `retain` (use `[memory.graph].extraction_max_tokens`) or on `mental_model_refresh` is refused |

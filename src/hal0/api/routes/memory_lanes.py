@@ -247,7 +247,8 @@ async def get_lanes(request: Request) -> dict[str, Any]:
     llm: dict[str, Any] = {
         "model": "hal0/memory",
         "max_concurrent": global_cap,
-        "timeout": lanes_cfg.timeout_s,
+        # The engine-wide LLM timeout has one owner, [memory.graph] (#3631).
+        "timeout": cfg.memory.graph.llm_timeout_s,
         "per_op": {op: _lane_op(getattr(lanes_cfg, op), cap) for op, cap in op_caps.items()},
         "effective": None,
         "drift": [],

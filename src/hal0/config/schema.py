@@ -3427,6 +3427,12 @@ class MemoryLanesConfig(BaseModel):
     section is the single hal0-rendered source for the global cap AND every
     per-op override, retiring the hand-maintained
     ``zz-h0-98-llm-global-cap.conf`` drop-in.
+
+    There is no engine-wide timeout here: ``HINDSIGHT_API_LLM_TIMEOUT`` is
+    ``[memory.graph].llm_timeout_s``, which the dispatcher's own timeouts and
+    the retain wall clock are derived from. A ``timeout_s`` key this section
+    once carried was never rendered (#3631); one left in a ``hal0.toml`` is
+    ignored. A per-operation timeout is ``[memory.lanes.<op>].timeout_s``.
     """
 
     model_config = {"populate_by_name": True, "extra": "ignore"}
@@ -3446,7 +3452,6 @@ class MemoryLanesConfig(BaseModel):
             "An explicit value is still held to that same ceiling."
         ),
     )
-    timeout_s: int = Field(default=600, ge=30, le=3600, description="HINDSIGHT_API_LLM_TIMEOUT.")
     reasoning_effort: str = Field(default="none", description="HINDSIGHT_API_LLM_REASONING_EFFORT.")
     strict_schema: bool = Field(default=False, description="HINDSIGHT_API_LLM_STRICT_SCHEMA.")
     retain: MemoryLaneOpConfig = Field(default_factory=MemoryLaneOpConfig)
