@@ -172,13 +172,27 @@ class EffectiveTune:
         return out
 
 
+def tune_applies(slot_cfg: Mapping[str, Any]) -> bool:
+    """Whether a slot's ``[tune]`` table applies to it (ADR-0045).
+
+    It does on an llm slot, except one on the NPU off the xdna runner. For any
+    other slot the stored table is kept but inert: the launch ignores it
+    (#3182) and the read surfaces report no tune.
+    """
+    if str(slot_cfg.get("type") or "llm").strip().lower() != "llm":
+        return False
+    return str(slot_cfg.get("device") or "").strip().lower() != "npu" or is_xdna_slot(slot_cfg)
+
+
 def effective_tune(slot_cfg: Mapping[str, Any], profile: Any) -> EffectiveTune:
     """Merge ``profile`` with the slot's ``[tune]`` overrides.
 
     ``profile`` may be a ``ProfileConfig``, a ``ResolvedProfile`` or any object
     with the same attributes; missing ones fall back to the profile defaults.
+    A slot the table does not apply to (:func:`tune_applies`) gets the
+    profile's values alone, whatever its table holds (#3182).
     """
-    table = slot_tune_table_valid(slot_cfg)
+    table = slot_tune_table_valid(slot_cfg) if tune_applies(slot_cfg) else {}
     values: dict[str, Any] = {}
     sources: dict[str, str] = {}
     for key in TUNE_KEYS:

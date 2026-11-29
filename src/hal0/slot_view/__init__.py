@@ -591,9 +591,10 @@ def resolve_tune_effective(cfg: Any) -> dict[str, Any] | None:
     (not an llm slot, or on the NPU off the xdna runner) and for one whose
     profile does not resolve.
     """
-    if str(cfg.get("type") or "llm") != "llm":
-        return None
-    if str(cfg.get("device") or "") == "npu" and not _is_xdna_cfg(cfg):
+    from hal0.slots.tune import tune_applies
+
+    # The same test the launch applies (#3182), so view and launch cannot drift.
+    if not tune_applies(cfg):
         return None
     try:
         from hal0.providers.container import tune_effective_for_slot
