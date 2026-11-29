@@ -968,8 +968,13 @@ def perms(
                         console.print(flm_mod._printable(action), markup=False, highlight=False)
                     try:
                         flm_drift = has_ownership_drift(flm_mod.audit_host_flm_store_link())
-                    except Exception:  # an audit bug must not end perms here either
-                        flm_drift = False
+                    except Exception as exc:  # an audit bug must not end perms here either
+                        # Could not re-check: say so, and do not report the store clean.
+                        console.print(
+                            "[yellow]![/yellow]  FLM store link not checked after the repair "
+                            f"({type(exc).__name__}); run `hal0 doctor perms` again."
+                        )
+                        flm_drift = True
 
     hermes_drift = has_ownership_drift(hermes_rows)
     if hermes_drift:

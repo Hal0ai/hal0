@@ -988,7 +988,7 @@ def audit_host_flm_store_link(*, run: Any = None) -> list[dict[str, str]]:
                 "path": "hal0.toml",
                 "label": "FLM stores",
                 "status": "unknown",
-                "detail": (
+                "detail": _printable(
                     f"cannot read the config ({_config_failure(exc)}): "
                     f"the FLM stores were not checked"
                 ),
@@ -1000,7 +1000,17 @@ def audit_host_flm_store_link(*, run: Any = None) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
 
     def _row(path: Path, label: str, status: str, detail: str) -> None:
-        rows.append({"path": str(path), "label": label, "status": status, "detail": detail})
+        # The one place every row's text leaves this function: paths come from
+        # hal0.toml or a link the service account can write, and reasons from a
+        # child's output, so control characters never reach a root terminal.
+        rows.append(
+            {
+                "path": _printable(str(path)),
+                "label": _printable(label),
+                "status": status,
+                "detail": _printable(detail),
+            }
+        )
 
     try:
         ids: tuple[int, int] | None = _service_ids()
@@ -1108,6 +1118,16 @@ def audit_host_flm_store_link(*, run: Any = None) -> list[dict[str, str]]:
         problems = []
         if not _container_can_write(st):
             problems.append(f"container uid {_FLM_CONTAINER_UID} cannot write")
+        blocked, unreadable = _folders_the_container_cannot_write(store)
+        if unreadable:
+            problems.append(
+                f"{unreadable} folder(s) inside could not be listed and were not checked"
+            )
+        if blocked:
+            problems.append(
+                f"{blocked} folder(s) inside that container uid {_FLM_CONTAINER_UID} cannot "
+                f"write, so an in-slot pull into them fails; `sudo hal0 doctor perms --fix` hands them over"
+            )
         if ids is not None and not _writable_by(st, *ids):
             problems.append(f"{_HOST_FLM_USER} cannot write (host flm pull)")
         _row(
@@ -1216,7 +1236,10 @@ def _chown_store_for_container(store: str, uid: int, gid: int, *, fchown: Any) -
     try:
         st = os.fstat(fd)
         if st.st_uid == _FLM_CONTAINER_UID and st.st_gid == gid:
-            return f"{store} already uid {_FLM_CONTAINER_UID}:{_HOST_FLM_USER}; left alone"
+            return _with_folders(
+                f"{store} already uid {_FLM_CONTAINER_UID}:{_HOST_FLM_USER}; left alone",
+                _own_model_folders_for_container(fd, uid, gid, fchown=fchown),
+            )
         if st.st_uid != uid:
             # Not proof hal0 made it: the path comes from hal0.toml, which the
             # service user can edit, and uid 1000 is often a human's account.
@@ -1227,9 +1250,115 @@ def _chown_store_for_container(store: str, uid: int, gid: int, *, fchown: Any) -
             )
         fchown(fd, _FLM_CONTAINER_UID, gid)
         os.fchmod(fd, 0o2775)
+        owned = _own_model_folders_for_container(fd, uid, gid, fchown=fchown)
     finally:
         os.close(fd)
-    return f"{store} → uid {_FLM_CONTAINER_UID}:{_HOST_FLM_USER} mode 2775"
+    return _with_folders(f"{store} → uid {_FLM_CONTAINER_UID}:{_HOST_FLM_USER} mode 2775", owned)
+
+
+def _with_folders(action: str, owned: int) -> str:
+    if not owned:
+        return action
+    return (
+        f"{action}; {owned} entr{'y' if owned == 1 else 'ies'} inside written by "
+        f"{_HOST_FLM_USER} → uid {_FLM_CONTAINER_UID}:{_HOST_FLM_USER}"
+    )
+
+
+def _own_model_folders_for_container(store_fd: int, uid: int, gid: int, *, fchown: Any) -> int:
+    """Hand what the service user wrote inside the store to ``1000:<group>`` (#3479).
+
+    A model folder that host ``flm`` (the service user) created is owned by
+    that user, and the container uid is not in its group, so an in-slot pull
+    into that folder fails with ``EACCES``. Walks the store from ``store_fd``
+    without following symlinks and changes only directories and regular files
+    the service user owns, each opened ``O_NOFOLLOW`` and re-checked by
+    ``fstat`` on the same fd; anything else (uid 1000 already, another owner,
+    symlinks, devices, and files with more than one hard link, whose inode is
+    shared with a file outside the store) is left alone. Directories also get mode 2775 so the
+    service user keeps write access through the group, and files get group
+    read and write added to their permission bits, with set-uid, set-gid and
+    sticky bits dropped. Safe to re-run: a second pass finds nothing to change.
+    Returns how many entries changed.
+    """
+    import stat as _stat
+
+    changed = 0
+    for _dirpath, dirnames, filenames, dirfd in os.fwalk(
+        ".", dir_fd=store_fd, follow_symlinks=False
+    ):
+        for name in (*dirnames, *filenames):
+            try:
+                st = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
+            except OSError:
+                continue
+            is_dir = _stat.S_ISDIR(st.st_mode)
+            if st.st_uid != uid or not (is_dir or _stat.S_ISREG(st.st_mode)):
+                continue
+            if not is_dir and st.st_nlink != 1:
+                # A hard link shares its inode with a file elsewhere (say one of the
+                # service account's own config files): changing it changes that too.
+                continue
+            if st.st_uid == _FLM_CONTAINER_UID and st.st_gid == gid:
+                # Already the container's (a box whose hal0 account is uid 1000).
+                continue
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            if is_dir:
+                flags |= os.O_DIRECTORY
+            try:
+                fd = os.open(name, flags, dir_fd=dirfd)
+            except OSError:
+                continue
+            try:
+                again = os.fstat(fd)
+                if (again.st_ino, again.st_dev, again.st_uid) != (st.st_ino, st.st_dev, uid):
+                    continue
+                if not is_dir and again.st_nlink != 1:
+                    continue
+                fchown(fd, _FLM_CONTAINER_UID, gid)
+                if is_dir:
+                    os.fchmod(fd, 0o2775)
+                else:
+                    # Group read and write, so host flm (the service account, in
+                    # the group) can still rewrite the file; set-uid, set-gid and
+                    # sticky bits are dropped, never set.
+                    os.fchmod(fd, (again.st_mode & 0o777) | 0o060)
+                changed += 1
+            finally:
+                os.close(fd)
+    return changed
+
+
+def _folders_the_container_cannot_write(store: str) -> tuple[int, int]:
+    """``(blocked, unreadable)`` directories inside ``store``.
+
+    ``blocked``: ones the FLM container uid cannot create entries in.
+    ``unreadable``: ones the walk could not list, which were not checked.
+    Walked from the store's own ``O_NOFOLLOW`` descriptor with
+    ``os.fwalk(follow_symlinks=False)``, which checks each directory it enters
+    against what it listed, so a folder swapped for a link mid-walk is never
+    entered. Entries are read with ``lstat`` relative to their directory.
+    """
+    count = 0
+    errors: list[OSError] = []
+    try:
+        top = os.open(store, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return 0, 1
+    try:
+        for _dirpath, dirnames, _files, dirfd in os.fwalk(
+            ".", dir_fd=top, follow_symlinks=False, onerror=errors.append
+        ):
+            for name in dirnames:
+                try:
+                    st = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
+                except OSError:
+                    continue
+                if not _container_can_write(st):
+                    count += 1
+    finally:
+        os.close(top)
+    return count, len(errors)
 
 
 def repair_host_flm_store_link(*, fchown: Any = os.fchown, link: Any = None) -> list[str]:
@@ -1245,7 +1374,10 @@ def repair_host_flm_store_link(*, fchown: Any = os.fchown, link: Any = None) -> 
          if needed, moves models stranded in flm's default dir into it, and
          replaces that dir with the symlink;
       3. gives the store ``1000:<hal0 group>`` mode 2775 if the service user
-         owns it (:func:`_chown_store_for_container`).
+         owns it (:func:`_chown_store_for_container`), then does the same for
+         the folders and files inside that the service user wrote, so an
+         in-slot pull can write into them (:func:`_own_model_folders_for_container`,
+         #3479).
 
     Does nothing when neither the store nor flm's cache (or its parent)
     exists. Raises :class:`FLMStoreLinkError` on a symlinked HOME parent, a

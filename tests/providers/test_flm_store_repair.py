@@ -755,3 +755,298 @@ def test_the_bounded_runner_ends_the_whole_group(tmp_path: Path) -> None:
     else:
         os.kill(grandchild, 9)
         raise AssertionError("the grandchild outlived its group")
+
+
+# ── Folders inside the store written by the service user (#3479) ─────────────
+
+
+def _host_written_model(store: Path) -> Path:
+    """A model folder host flm (the service user) wrote, as on CT143."""
+    model = store / "D3-Lite-NPU2"
+    (model / "sub").mkdir(parents=True)
+    (model / "model.q4nx").write_text("weights", encoding="utf-8")
+    (model / "sub" / "config.json").write_text("{}", encoding="utf-8")
+    model.chmod(0o2755)
+    return model
+
+
+def test_folders_the_service_user_wrote_are_flagged_and_handed_to_the_container(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _default, store = layout
+    monkeypatch.setattr(flm, "_FLM_CONTAINER_UID", os.getuid() + 7)
+    store.mkdir(parents=True)
+    model = _host_written_model(store)
+
+    rows = [r for r in _drift(flm.audit_host_flm_store_link()) if r["path"] == str(store)]
+    assert len(rows) == 1 and "folder(s) inside" in rows[0]["detail"]
+
+    fchown = _FChown()
+    actions = flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+
+    target = (flm._FLM_CONTAINER_UID, os.getgid())
+    chowned = {p for p, u, g in fchown.calls if (u, g) == target}
+    assert {str(store), str(model), str(model / "sub")} <= chowned
+    assert {str(model / "model.q4nx"), str(model / "sub" / "config.json")} <= chowned
+    assert stat.S_IMODE(model.stat().st_mode) == 0o2775
+    assert any("inside written by" in a for a in actions)
+    # Contents are untouched.
+    assert (model / "model.q4nx").read_text(encoding="utf-8") == "weights"
+
+
+def test_links_inside_the_store_are_not_followed(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _default, store = layout
+    monkeypatch.setattr(flm, "_FLM_CONTAINER_UID", os.getuid() + 7)
+    store.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret").write_text("x", encoding="utf-8")
+    (store / "escape").symlink_to(outside)
+
+    fchown = _FChown()
+    flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+
+    touched = {p for p, _u, _g in fchown.calls}
+    assert str(outside) not in touched and str(outside / "secret") not in touched
+
+
+def test_folders_owned_by_someone_else_are_left_alone(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Here the test user plays the container uid, and the service user is
+    someone else: entries the container already owns are not touched, and a
+    second run changes nothing either."""
+    _default, store = layout
+    monkeypatch.setattr(flm, "_service_ids", lambda: (os.getuid() + 5, os.getgid()))
+    store.mkdir(parents=True)
+    store.chmod(0o2775)
+    (store / "Gemma3-1B-NPU2").mkdir()
+
+    for _ in range(2):
+        fchown = _FChown()
+        actions = flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+        # HOME-side dirs still go to the service user; nothing in the store moves.
+        assert not [p for p, _u, _g in fchown.calls if p.startswith(str(store))]
+        assert not any("inside written by" in a for a in actions)
+
+
+def test_a_store_the_container_can_write_throughout_audits_clean(
+    layout: tuple[Path, Path],
+) -> None:
+    _default, store = layout
+    store.mkdir(parents=True)
+    store.chmod(0o2775)
+    (store / "Gemma3-1B-NPU2").mkdir(mode=0o2775)
+    rows = [r for r in flm.audit_host_flm_store_link() if r["path"] == str(store)]
+    assert rows and all(r["status"] == "ok" for r in rows)
+
+
+def test_a_box_whose_hal0_account_is_uid_1000_changes_nothing(
+    layout: tuple[Path, Path],
+) -> None:
+    """The fixture's test user is both the service user and the container uid."""
+    _default, store = layout
+    store.mkdir(parents=True)
+    store.chmod(0o2775)
+    (store / "Gemma3-1B-NPU2").mkdir(mode=0o755)
+    before = (store / "Gemma3-1B-NPU2").stat().st_mode
+
+    fchown = _FChown()
+    actions = flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+
+    assert not [p for p, _u, _g in fchown.calls if p.startswith(str(store) + os.sep)]
+    assert (store / "Gemma3-1B-NPU2").stat().st_mode == before
+    assert not any("inside written by" in a for a in actions)
+
+
+def test_a_hard_link_into_the_store_is_never_handed_over(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A file the service account owns elsewhere, hard-linked into the store, keeps
+    its owner: re-owning the link would re-own that file too."""
+    _default, store = layout
+    monkeypatch.setattr(flm, "_FLM_CONTAINER_UID", os.getuid() + 7)
+    store.mkdir(parents=True)
+    model = _host_written_model(store)
+    outside = tmp_path / "etc-hal0-hal0.toml"
+    outside.write_text("secret = 1", encoding="utf-8")
+    os.link(outside, model / "planted.toml")
+
+    fchown = _FChown()
+    flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+
+    touched = {p for p, _u, _g in fchown.calls}
+    assert str(model / "planted.toml") not in touched and str(outside) not in touched
+    assert str(model / "model.q4nx") in touched  # an ordinary file is still handed over
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists a mode-000 directory")
+def test_a_folder_the_audit_cannot_list_is_reported(layout: tuple[Path, Path]) -> None:
+    _default, store = layout
+    store.mkdir(parents=True)
+    store.chmod(0o2775)
+    hidden = store / "Locked-NPU2"
+    hidden.mkdir(mode=0o2775)
+    (hidden / "inner").mkdir()
+    hidden.chmod(0)
+    try:
+        rows = [r for r in flm.audit_host_flm_store_link() if r["path"] == str(store)]
+    finally:
+        hidden.chmod(0o2775)
+    assert rows and "could not be listed and were not checked" in rows[0]["detail"]
+
+
+def test_every_audit_row_reaches_the_terminal_without_control_characters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store path from hal0.toml and a child's error line, both carrying an
+    escape byte and a newline, come out of the audit cleaned."""
+    home = tmp_path / "var-lib-hal0"
+    default = home / ".config" / "flm" / "models"
+    store = tmp_path / "evil\x1b[2J\nstore" / "flm" / "models"
+    store.mkdir(parents=True)
+    default.parent.mkdir(parents=True)
+    other = tmp_path / "old"
+    (other / "D3-Mini-NPU2").mkdir(parents=True)
+    default.symlink_to(other)
+    monkeypatch.setattr("hal0.config.paths.default_flm_models_dir", lambda: str(default))
+    monkeypatch.setattr("hal0.config.paths.flm_models_dir", lambda: str(store))
+    monkeypatch.setattr(flm, "_service_ids", lambda: (os.getuid(), os.getgid()))
+    monkeypatch.setattr(flm.os, "geteuid", lambda: 0)
+
+    def _run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="boom\x1b]0;owned\x07\n")
+
+    rows = flm.audit_host_flm_store_link(run=_run)
+
+    assert rows
+    for row in rows:
+        for field in ("path", "label", "detail"):
+            assert "\x1b" not in row[field] and "\n" not in row[field] and "\x07" not in row[field]
+    assert any("boom" in r["detail"] for r in rows)
+
+
+def test_a_handed_over_file_gets_group_read_and_write(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Host flm (in the group) can still rewrite a file the container now owns."""
+    _default, store = layout
+    monkeypatch.setattr(flm, "_FLM_CONTAINER_UID", os.getuid() + 7)
+    store.mkdir(parents=True)
+    model = _host_written_model(store)
+    (model / "model.q4nx").chmod(0o644)
+
+    flm.repair_host_flm_store_link(fchown=_FChown(), link=_link_in_process)
+
+    assert stat.S_IMODE((model / "model.q4nx").stat().st_mode) == 0o664
+
+
+def test_a_set_uid_file_is_handed_over_without_the_bit(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _default, store = layout
+    monkeypatch.setattr(flm, "_FLM_CONTAINER_UID", os.getuid() + 7)
+    store.mkdir(parents=True)
+    model = _host_written_model(store)
+    tool = model / "tool"
+    tool.write_text("#!/bin/sh\n", encoding="utf-8")
+    tool.chmod(0o4755)
+
+    fchown = _FChown()
+    flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+
+    assert str(tool) in {p for p, _u, _g in fchown.calls}
+    mode = stat.S_IMODE(tool.stat().st_mode)
+    assert not mode & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)
+    assert mode == 0o775
+
+
+def test_an_entry_swapped_between_the_lstat_and_the_open_is_left_alone(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _default, store = layout
+    monkeypatch.setattr(flm, "_FLM_CONTAINER_UID", os.getuid() + 7)
+    store.mkdir(parents=True)
+    model = _host_written_model(store)
+    real_open = os.open
+    swapped: list[str] = []
+
+    def _open(path: Any, flags: int, *a: Any, **k: Any) -> int:
+        if path == "model.q4nx" and flags & os.O_NOFOLLOW and not swapped:
+            os.rename(model / "model.q4nx", model / "moved.bin")
+            (model / "model.q4nx").write_text("other", encoding="utf-8")
+            swapped.append(path)
+        return real_open(path, flags, *a, **k)
+
+    monkeypatch.setattr(flm.os, "open", _open)
+    fchown = _FChown()
+    flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+
+    assert swapped == ["model.q4nx"]
+    assert str(model / "model.q4nx") not in {p for p, _u, _g in fchown.calls}
+
+
+def test_the_walk_does_not_start_when_the_top_directory_is_refused(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store is owned by neither the service account nor the container uid."""
+    _default, store = layout
+    monkeypatch.setattr(flm, "_service_ids", lambda: (os.getuid() + 5, os.getgid()))
+    monkeypatch.setattr(flm, "_FLM_CONTAINER_UID", os.getuid() + 7)
+    store.mkdir(parents=True)
+    _host_written_model(store)
+
+    fchown = _FChown()
+    actions = flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+
+    assert not [p for p, _u, _g in fchown.calls if p.startswith(str(store))]
+    assert any("left alone" in a for a in actions)
+
+
+def test_the_audit_count_never_enters_a_folder_swapped_for_a_link(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Swap a folder for a link to an outside tree right after the store is listed:
+    the count must not list or count anything out there."""
+    _default, store = layout
+    store.mkdir(parents=True)
+    store.chmod(0o2775)
+    (store / "A-NPU2").mkdir(mode=0o2775)
+    outside = tmp_path / "outside"
+    (outside / "locked").mkdir(parents=True)
+    (outside / "locked").chmod(0o555)  # would count as blocked if entered
+    outside_ino = outside.stat().st_ino
+    listed: list[int] = []
+    real_scandir = os.scandir
+    swapped: list[bool] = []
+
+    class _Listing(list):  # type: ignore[type-arg]
+        def __enter__(self) -> _Listing:
+            return self
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    def _scandir(path: Any = ".") -> Any:
+        listed.append(os.stat(path).st_ino)
+        entries = _Listing(real_scandir(path))
+        if not swapped and any(e.name == "A-NPU2" for e in entries):
+            os.rmdir(store / "A-NPU2")
+            (store / "A-NPU2").symlink_to(outside)
+            swapped.append(True)
+        return entries
+
+    monkeypatch.setattr(os, "scandir", _scandir)
+    try:
+        blocked, _unreadable = flm._folders_the_container_cannot_write(str(store))
+    finally:
+        monkeypatch.undo()
+        (outside / "locked").chmod(0o755)
+    assert swapped
+    assert outside_ino not in listed
+    assert blocked == 0
