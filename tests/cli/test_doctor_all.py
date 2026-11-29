@@ -1716,7 +1716,7 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
     assert set(projects_kwargs) == {"memory", "base"}
     assert set(owners_kwargs) == {"memory", "base"}
     # Verify rows plus the extra evidence rows (gtt-leak, api-unit).
-    assert keys[-56:] == [
+    assert keys[-57:] == [
         "auth",
         "models",
         "registry-toml",
@@ -1769,6 +1769,7 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
         "memory_embedder",
         "memory_extraction_throughput",
         "memory_retain_chunk",
+        "memory_queue",
         "memory_retain_strategies",
         "memory_decision_lane",
         "memory_projects",
@@ -3235,6 +3236,127 @@ def test_retain_chunk_skips_without_a_live_engine() -> None:
         {"enabled": True, "engine": "hindsight", "reachable": False},
     ):
         assert da.check_memory_retain_chunk(memory=memory, fetch=_never).status == "pass"
+
+
+# ── memory queue (#3588, advisory) ──────────────────────────────────────────
+
+
+def _queue_row(bank: str = "hal0:shared", **over):
+    return {
+        "bank_id": bank,
+        "waiting": 0,
+        "failed": 0,
+        "oldest_waiting_s": None,
+        "completed_1h": 0,
+        "completed_24h": 0,
+        "completed_is_floor": False,
+        "drain_eta_s": None,
+        **over,
+    }
+
+
+def test_memory_queue_warns_when_the_oldest_write_has_waited_over_a_day() -> None:
+    """The reported box: 1,478 waiting, the oldest six days old, about one
+    completion an hour, and nothing on any health surface."""
+    rows = [
+        _queue_row(
+            "coding",
+            waiting=1478,
+            oldest_waiting_s=6 * 86400.0,
+            completed_1h=1,
+            completed_24h=22,
+            drain_eta_s=1478 * 3600.0,
+        ),
+        _queue_row("quiet", waiting=2, oldest_waiting_s=40.0, completed_1h=9, completed_24h=30),
+    ]
+    check = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: rows)
+    assert check.key == "memory_queue" and check.label == "Memory queue"
+    assert check.status == "warn"
+    assert "coding: 1478 waiting, oldest 6 d" in check.detail
+    assert "1 completed in the last hour, 22 in 24 h" in check.detail
+    assert "about 62 d to drain" in check.detail
+    assert "quiet" not in check.detail
+    assert "hal0 memory ops list" in check.detail
+
+
+def test_memory_queue_warns_when_nothing_completed_and_a_write_waits_over_an_hour() -> None:
+    rows = [_queue_row(waiting=12, oldest_waiting_s=5400.0, completed_1h=0, completed_24h=4)]
+    check = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: rows)
+    assert check.status == "warn"
+    assert "12 waiting, oldest 90 min" in check.detail
+    assert "nothing completed in the last hour" in check.detail
+
+
+def test_memory_queue_passes_while_the_queue_drains() -> None:
+    rows = [
+        _queue_row(waiting=300, oldest_waiting_s=5 * 3600.0, completed_1h=80, completed_24h=900),
+        _queue_row("hal0:private"),
+    ]
+    check = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: rows)
+    assert check.status == "pass" and "300 write(s) waiting on 2 bank(s)" in check.detail
+
+
+def test_memory_queue_does_not_call_a_young_wait_stuck() -> None:
+    rows = [_queue_row(waiting=3, oldest_waiting_s=600.0, completed_1h=0)]
+    assert da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: rows).status == "pass"
+
+
+def test_memory_queue_does_not_say_nothing_completed_when_only_part_was_looked_at() -> None:
+    """The completed operations read are the most recent few hundred. With
+    none of them in the last hour the row says what was looked at; it does
+    not claim that nothing completed, nor "at least 0". The age rule still
+    raises the warning."""
+    rows = [
+        _queue_row(
+            waiting=900,
+            oldest_waiting_s=3 * 86400.0,
+            completed_1h=0,
+            completed_24h=0,
+            completed_is_floor=True,
+        )
+    ]
+    check = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: rows)
+    assert check.status == "warn"
+    assert "none among the most recent completed operations read" in check.detail
+    assert "nothing completed" not in check.detail and "at least 0" not in check.detail
+    # Without the floor, the same counts say plainly that nothing completed.
+    rows[0]["completed_is_floor"] = False
+    plain = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: rows).detail
+    assert "0 completed in the last hour" in plain and "nothing completed in the last hour" in plain
+
+
+def test_memory_queue_says_when_the_rate_is_a_floor_or_unknown() -> None:
+    floor = [
+        _queue_row(
+            waiting=9000,
+            oldest_waiting_s=3 * 86400.0,
+            completed_1h=300,
+            completed_24h=300,
+            completed_is_floor=True,
+            drain_eta_s=108000.0,
+        )
+    ]
+    detail = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: floor).detail
+    assert "at least 300 completed in the last hour" in detail and "about 30 h to drain" in detail
+    unknown = [
+        _queue_row(waiting=5, oldest_waiting_s=2 * 86400.0, completed_1h=None, completed_24h=None)
+    ]
+    check = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: unknown)
+    assert check.status == "warn" and "completions unknown" in check.detail
+
+
+def test_memory_queue_unreadable_is_a_warn_and_a_dead_engine_is_skipped() -> None:
+    assert da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: None).status == "warn"
+
+    def _never(_b: object) -> None:  # pragma: no cover — a call here is the bug
+        raise AssertionError("no fetch without a reachable memory engine")
+
+    for memory in (
+        {"enabled": True, "engine": None},
+        {"enabled": False, "engine": "hindsight"},
+        {"enabled": True, "engine": "hindsight", "reachable": False},
+    ):
+        assert da.check_memory_queue(memory=memory, fetch=_never).status == "pass"
 
 
 # ── memory model owners (#3576, advisory) ───────────────────────────────────
