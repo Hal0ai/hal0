@@ -383,6 +383,24 @@ copy in the old directory is removed.
 A move re-points the moved models' registry paths into the new directory, so
 slots keep loading them.
 
+The FLM (NPU) store moves too when it lies inside the model store, as the
+installer puts it (`<store>/flm/models`). The move rewrites `[models].flm_store`
+to the same place in the new directory, in the same step as `[models].store`,
+and points flm's cache link (`/var/lib/hal0/.config/flm/models`) at it when it
+pointed at the old place. Unload the NPU slot first: a move does not start while
+one runs over that store, and it cannot start while the move runs. hal0 leaves
+the FLM store where it is in two cases:
+
+- it is outside the model store;
+- `HAL0_FLM_MODELS_DIR` names it. If that directory is inside the model store,
+  the move is refused, since hal0 cannot rewrite the variable.
+
+`hal0 model store` shows what became of the FLM store. After a move to another
+filesystem, run `sudo hal0 doctor perms --fix` if it says the NPU container
+cannot write the moved folders. If hal0-api stops a move after the FLM folder
+has moved, the NPU slot does not start until you run the same move again (or
+move the folder back): it would mount an empty folder at the old place.
+
 ### Models an older release's move left behind
 
 A move made with hal0 1.8.x left every moved model's registry entry pointing at
@@ -427,6 +445,14 @@ left, with a reason that says what to do:
 
 A model that the same scan removes as missing is reported as removed, not as
 left.
+
+A 1.8.x move also left `[models].flm_store` naming the old directory, while the
+FLM files moved with the rest. Nothing repairs that by itself, and the scan
+leaves FLM models alone, since they follow that setting. `hal0 doctor perms`
+reports the model folders under `<store>/flm/models` that the FLM store lacks.
+Set `[models].flm_store` to that directory (`hal0 config edit`), then run
+`sudo hal0 doctor perms --fix`. If that leaves flm's cache link where it was, it
+says why and what to do.
 
 ## List, inspect, and remove
 

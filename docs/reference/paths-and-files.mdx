@@ -144,7 +144,12 @@ deduplicated, form the full scan set (`scan_roots()`).
 
 The FLM store resolves from `HAL0_FLM_MODELS_DIR`, then `[models].flm_store`, then
 `/var/lib/hal0/.config/flm/models` (`config.paths.flm_models_dir()`). The NPU slot
-bind-mounts the resolved store. The host `flm` binary always writes to
+bind-mounts the resolved store. A move of the model store carries an FLM store that
+lies inside it, rewrites `[models].flm_store` in the same write as `[models].store`,
+and re-points flm's cache link when it pointed at the old place, under the rule below.
+It refuses while an NPU slot uses that store, and when `HAL0_FLM_MODELS_DIR` names a
+directory inside the model store. See
+[Change or inspect the model store](/docs/guides/pull-and-register-models/#change-or-inspect-the-model-store). The host `flm` binary always writes to
 `$HOME/.config/flm/models`, so when the store is elsewhere hal0 replaces that path with a
 symlink to the store when `sudo hal0 doctor perms --fix` runs (the installer runs it on every install and update). `.config` and `.config/flm` must be owned by
 `hal0` for that to work; `hal0 doctor perms` reports a link it cannot make and why. `sudo hal0 doctor perms --fix` hands `.config` and
