@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any
 from hal0.errors import Hal0Error
 from hal0.providers.container import _CTX_DENSE_CAP
 from hal0.slots.metrics_collect import systemd_props
-from hal0.slots.naming import slot_unit_name
+from hal0.slots.naming import slot_container_name, slot_instance_token, slot_unit_name
 from hal0.slots.state import SlotError
 
 if TYPE_CHECKING:
@@ -578,7 +578,10 @@ async def _runtime_inspect_mem_bytes(slot_name: str) -> int:
     if runtime is None:
         return 0
 
-    container_name = f"{_CONTAINER_NAME_PREFIX}{slot_name}"
+    try:
+        container_name = slot_container_name(_instance_token(slot_name))
+    except Hal0Error:
+        return 0  # a token that is not one path component names no container
     try:
         proc = await asyncio.create_subprocess_exec(
             runtime,
@@ -617,6 +620,29 @@ async def _runtime_inspect_mem_bytes(slot_name: str) -> int:
         return 0
 
 
+def _instance_token(slot_name: str) -> str:
+    """The slot's runtime instance token: its ``id`` when id-keyed, else its name.
+
+    The unit and the container are named from the token
+    (:func:`hal0.slots.naming.slot_instance_token`), not the display name, so
+    a probe that used the name would miss an id-keyed slot. Falls back to
+    the name when the slot's config cannot be read.
+    """
+    from hal0.config import paths
+    from hal0.config.loader import _flatten_slot_toml, _read_toml
+    from hal0.slots.layout import resolve_slot_stem, slot_toml_path
+
+    try:
+        base = paths.slots_config_dir()
+        stem = resolve_slot_stem(base, slot_name)
+        if stem is None:
+            return slot_name
+        cfg = _flatten_slot_toml(_read_toml(slot_toml_path(base, stem)), slot_name=slot_name)
+        return slot_instance_token(cfg) or slot_name
+    except Exception:
+        return slot_name
+
+
 async def _systemd_unit_mem_bytes(slot_name: str) -> int:
     """``MemoryCurrent`` of the slot's own ``hal0-slot@<name>.service`` unit.
 
@@ -637,7 +663,10 @@ async def _systemd_unit_mem_bytes(slot_name: str) -> int:
     ``max(cgroup_mb, estimate_mb)`` it would render ~16 EiB of resident
     memory. Anything at or above 2^63 is a sentinel, not a measurement.
     """
-    unit = slot_unit_name(slot_name)
+    try:
+        unit = slot_unit_name(_instance_token(slot_name))
+    except Hal0Error:
+        return 0  # a token that is not one path component names no unit
     props = await systemd_props(unit, "MemoryCurrent")
     try:
         mem = int(props.get("MemoryCurrent", "") or 0)
@@ -686,7 +715,7 @@ def _artefact_token(slot: Any) -> str:
     try:
         from hal0.config import paths
 
-        if (paths.slots_config_dir() / f"{slot_id}.toml").exists():
+        if paths.slot_config_file(str(slot_id)).exists():
             return str(slot_id)
     except Exception:  # pragma: no cover - defensive
         return name

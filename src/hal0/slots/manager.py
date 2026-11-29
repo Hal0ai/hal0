@@ -42,6 +42,7 @@ from hal0.config import paths
 from hal0.errors import Hal0Error
 from hal0.registry import fallback as _registry_fallback
 from hal0.slot_config import (
+    reject_identity_change,
     slot_write_lock,
     write_slot_toml,
 )
@@ -77,6 +78,7 @@ from hal0.slots.drift import _CONFIG_DRIFT_KEYS, _argv_values
 from hal0.slots.drift import compute_config_drift as _compute_config_drift
 from hal0.slots.drift import load_would_restart as _load_would_restart
 from hal0.slots.layout import is_id_stem, resolve_slot_stem, shadowed_slot_files
+from hal0.slots.naming import SLOT_NAME_RULE, is_valid_slot_name
 from hal0.slots.npu.trio import is_npu_trio_shadow
 from hal0.slots.npu.trio import reconcile_trio_slots as _npu_reconcile_trio_slots
 from hal0.slots.preload_evict import (
@@ -862,10 +864,10 @@ class SlotManager:
         return SLOT_ALIASES.get(name, name)
 
     def _state_file(self, name: str) -> Path:
-        return paths.slot_data_dir(name) / "state.json"
+        return paths.slot_state_file(name)
 
     def _config_file(self, name: str) -> Path:
-        return paths.slots_config_dir() / f"{name}.toml"
+        return paths.slot_config_file(name)
 
     # ── bilingual (name-or-id) on-disk key resolution (P3-runtime-db) ─────────
     #
@@ -887,7 +889,7 @@ class SlotManager:
         sid = self._peek_key(self._resolve_alias(name))
         if sid is None or sid < 1:
             return None
-        if (paths.slots_config_dir() / f"{sid}.toml").exists():
+        if paths.slot_config_file(str(sid)).exists():
             return sid
         return None
 
@@ -895,7 +897,7 @@ class SlotManager:
         """Bilingual config path: ``<id>.toml`` when id-keyed, else ``<name>.toml``."""
         sid = self._slot_id_if_id_keyed(name)
         if sid is not None:
-            return paths.slots_config_dir() / f"{sid}.toml"
+            return paths.slot_config_file(str(sid))
         return self._config_file(self._resolve_alias(name))
 
     def _state_file_for(self, name: str) -> Path:
@@ -911,7 +913,7 @@ class SlotManager:
         sid = self._slot_id_if_id_keyed(canonical)
         if sid is None:
             return self._state_file(canonical)
-        id_state = paths.slot_data_dir(str(sid)) / "state.json"
+        id_state = paths.slot_state_file(sid)
         if id_state.exists():
             return id_state
         name_state = self._state_file(canonical)
@@ -1366,6 +1368,12 @@ class SlotManager:
         if not isinstance(new_name, str) or not new_name.strip():
             raise SlotConfigError("new name must be a non-empty string")
         new_name = new_name.strip()
+        if not is_valid_slot_name(new_name):
+            raise SlotConfigError(
+                f"slot name {new_name!r} is not allowed: use {SLOT_NAME_RULE}",
+                details={"slot": new_name},
+                code="slot.invalid_name",
+            )
         canonical = self._resolve_alias(slot_name)
         self._ensure_known(canonical)
         if canonical == new_name:
@@ -1400,7 +1408,7 @@ class SlotManager:
                 # by the STABLE id, so a rename never moves a file — it only
                 # rewrites the embedded display ``name`` in place. A name-keyed
                 # slot still moves <oldname>.* → <newname>.* as before.
-                id_toml = paths.slots_config_dir() / f"{row.id}.toml"
+                id_toml = paths.slot_config_file(str(row.id))
                 id_keyed = id_toml.exists()
                 # 2. TOML: rewrite the name field (in place for id-keyed, moved
                 #    for name-keyed).
@@ -1425,7 +1433,7 @@ class SlotManager:
                 #    same handle. Id-keyed → rewrite <id>/state.json in place;
                 #    name-keyed → move <oldname>/state.json → <newname>/.
                 if id_keyed:
-                    old_state = new_state = paths.slot_data_dir(str(row.id)) / "state.json"
+                    old_state = new_state = paths.slot_state_file(row.id)
                 else:
                     old_state = self._state_file(canonical)
                     new_state = self._state_file(new_name)
@@ -4099,8 +4107,21 @@ class SlotManager:
         TOML serialisation routes through
         :func:`hal0.slot_config.write_slot_toml` — the single
         slots/*.toml write path (issue #697).
+
+        The name must match the slot name rule
+        (:func:`hal0.slots.naming.is_valid_slot_name`) for every caller, not
+        only the HTTP route: it becomes file names and the unit name.
         """
+        if not is_valid_slot_name(slot_name):
+            raise SlotConfigError(
+                f"slot name {slot_name!r} is not allowed: use {SLOT_NAME_RULE}",
+                details={"slot": slot_name},
+                code="slot.invalid_name",
+            )
         cfg_dict = _cfg_to_dict(slot_cfg)
+        # The name is the slot_name argument and the id is hal0's: a body that
+        # carries another name, or any id, is refused (slot.identity_key_denied).
+        reject_identity_change({"name": slot_name}, cfg_dict)
         # The in-process write boundary (ADR-0029 §5): a payload carrying a
         # profile-owned tuning key (slot.tuning_key_denied), a llama-server
         # option in [server].env (slot.llama_env_denied) or a key removed from

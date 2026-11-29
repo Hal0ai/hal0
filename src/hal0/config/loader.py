@@ -494,7 +494,7 @@ def load_slot_config(slot_name: str, path: Path | None = None) -> SlotConfig:
         ConfigParseError: If the TOML is malformed, fails validation or
             carries a key the schema does not declare.
     """
-    target = path if path is not None else paths.slots_config_dir() / f"{slot_name}.toml"
+    target = path if path is not None else paths.slot_config_file(slot_name)
     raw = _read_toml(Path(target))
     flattened = _flatten_slot_toml(raw, slot_name=slot_name)
     try:
@@ -527,7 +527,7 @@ def load_slot_config_by_id(slot_id: int, path: Path | None = None) -> SlotConfig
         ConfigNotFound: If the id TOML doesn't exist.
         ConfigParseError: If the TOML is malformed or fails validation.
     """
-    target = path if path is not None else paths.slots_config_dir() / f"{slot_id}.toml"
+    target = path if path is not None else paths.slot_config_file(str(slot_id))
     raw = _read_toml(Path(target))
     flattened = _flatten_slot_toml(raw, slot_name=str(slot_id))
     try:
@@ -569,7 +569,7 @@ def save_slot_config(cfg: SlotConfig, path: Path | None = None) -> None:
         target = path
     else:
         stem = cfg.id if cfg.id is not None else cfg.name
-        target = paths.slots_config_dir() / f"{stem}.toml"
+        target = paths.slot_config_file(stem)
     data = _unflatten_slot_toml(cfg)
     write_toml_atomic(target, data)
 
@@ -587,7 +587,7 @@ def read_slot_profile_ref(slot_name: str) -> tuple[str, str | None]:
         ConfigNotFound: If the slot TOML doesn't exist.
         ConfigParseError: If the file cannot be parsed as TOML at all.
     """
-    raw = _read_toml(paths.slots_config_dir() / f"{slot_name}.toml")
+    raw = _read_toml(paths.slot_config_file(slot_name))
     flat = _flatten_slot_toml(raw, slot_name=slot_name)
     name = flat.get("name")
     profile = flat.get("profile")

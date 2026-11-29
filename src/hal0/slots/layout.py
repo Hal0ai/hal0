@@ -28,6 +28,7 @@ wired.
 
 from __future__ import annotations
 
+import logging
 import tomllib
 from pathlib import Path
 
@@ -43,13 +44,26 @@ def is_id_stem(stem: str) -> bool:
 
 
 def slot_toml_path(config_dir: Path | str, key: str | int) -> Path:
-    """The ``<key>.toml`` config path under *config_dir* for a name-or-id key."""
-    return Path(config_dir) / f"{key}.toml"
+    """The ``<key>.toml`` config path under *config_dir* for a name-or-id key.
+
+    The key must be one path component (:func:`hal0.config.paths.slot_path_component`).
+    """
+    from hal0.config.paths import slot_path_component, slot_path_inside
+
+    base = Path(config_dir)
+    return slot_path_inside(base, base / f"{slot_path_component(str(key))}.toml")
 
 
 def slot_state_path(data_dir: Path | str, key: str | int) -> Path:
-    """The ``<key>/state.json`` state path under *data_dir* for a name-or-id key."""
-    return Path(data_dir) / str(key) / "state.json"
+    """The ``<key>/state.json`` state path under *data_dir* for a name-or-id key.
+
+    The key must be one path component (:func:`hal0.config.paths.slot_path_component`).
+    """
+    from hal0.config.paths import slot_path_component, slot_path_inside
+
+    base = Path(data_dir)
+    slot_dir = slot_path_inside(base, base / slot_path_component(str(key)))
+    return slot_path_inside(base, slot_dir / "state.json")
 
 
 def classify_layout(config_dir: Path | str) -> dict[str, str]:
@@ -169,10 +183,44 @@ def resolve_slot_stem(config_dir: Path | str, key: str) -> str | None:
     """
     if not key:
         return None
+    from hal0.config.paths import slot_path_component
+    from hal0.errors import Hal0Error
+
+    try:
+        slot_path_component(key)
+    except Hal0Error:
+        return None  # a key that is not one path component names no slot file
     d = Path(config_dir)
-    if (d / f"{key}.toml").exists():
-        return key
+    try:
+        if slot_toml_path(d, key).exists():
+            return key
+    except Hal0Error as exc:
+        # A link planted in the slots directory: a read-only lookup finds
+        # nothing rather than raising, and says so once per path.
+        _log_outside_once(d, key, exc)
+        return None
     return slot_stems_by_name(d).get(key)
+
+
+_log = logging.getLogger(__name__)
+
+#: At most this many distinct (directory, key) pairs are remembered and logged,
+#: so a caller that can reach a lookup with many keys can neither grow the set
+#: nor flood the journal.
+_LOGGED_OUTSIDE_MAX = 256
+_LOGGED_OUTSIDE: set[tuple[str, str]] = set()
+
+
+def _log_outside_once(config_dir: Path, key: str, exc: Exception) -> None:
+    marker = (str(config_dir), key)
+    if marker in _LOGGED_OUTSIDE or len(_LOGGED_OUTSIDE) >= _LOGGED_OUTSIDE_MAX:
+        return
+    _LOGGED_OUTSIDE.add(marker)
+    _log.warning(
+        "slot lookup skipped a path outside the slots directory: %s",
+        exc,
+        extra={"event": "slot.path_outside", "slot": key},
+    )
 
 
 __all__ = [

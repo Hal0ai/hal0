@@ -1329,13 +1329,13 @@ def _extraction_slot_config(name: str, slots_dir: Path) -> dict[str, Any] | None
     typed loader would reject.
     """
     from hal0.config.loader import _flatten_slot_toml, _read_toml
-    from hal0.slots.layout import resolve_slot_stem
+    from hal0.slots.layout import resolve_slot_stem, slot_toml_path
 
     try:
         stem = resolve_slot_stem(slots_dir, name)
         if stem is None:
             return None
-        raw = _read_toml(Path(slots_dir) / f"{stem}.toml")
+        raw = _read_toml(slot_toml_path(slots_dir, stem))
         return _flatten_slot_toml(raw, slot_name=name)
     except Exception:
         log.debug("hal0.memory.extraction_slot_unreadable", slot=name)

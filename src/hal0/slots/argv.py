@@ -34,6 +34,7 @@ without restructuring how they build the list.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from hal0.errors import BadRequest, UnprocessableEntity
@@ -537,6 +538,43 @@ def llama_env_offenders(env: object) -> list[str]:
     return sorted(
         str(k) for k in env if str(k).startswith(LLAMA_ENV_PREFIX) or str(k) in LLAMA_ENV_NAMES
     )
+
+
+#: An environment variable name, matched in full (``match`` with a trailing
+#: ``$`` would also pass a final newline).
+_ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def env_shape_offenders(env: object) -> list[str]:
+    """The keys of ``env`` that are not plain environment assignments.
+
+    A key must be an environment variable name; a value may not hold a line
+    break or a NUL. The env is rendered into the slot's unit one assignment per
+    line, so either would split or end that line. Returns the offending keys
+    only, never the values (a value may be a secret).
+    """
+    if not isinstance(env, dict):
+        return []
+    offenders: list[str] = []
+    for key, value in env.items():
+        name = str(key)
+        text = "" if value is None else str(value)
+        if _ENV_NAME_RE.fullmatch(name) is None or any(c in text for c in "\r\n\x00"):
+            offenders.append(name)
+    return offenders
+
+
+def deny_bad_env(env: object, *, segment: str) -> None:
+    """Raise :class:`~hal0.errors.BadRequest` if ``env`` is not plain
+    environment assignments (``slot.env_invalid``). Names the keys only."""
+    offenders = env_shape_offenders(env)
+    if offenders:
+        raise BadRequest(
+            f"{segment}: {', '.join(map(repr, offenders))} must be an environment variable "
+            "name ([A-Za-z_][A-Za-z0-9_]*) with a value that holds no line break or NUL",
+            code="slot.env_invalid",
+            details={"segment": segment, "keys": offenders},
+        )
 
 
 def deny_llama_env(env: object, *, segment: str) -> None:

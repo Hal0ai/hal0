@@ -1160,7 +1160,7 @@ def check_img_custom_nodes() -> Check:
     """Report ComfyUI startup failures from this unit invocation only (#3132)."""
     from rich.text import Text
 
-    from hal0.slots.layout import resolve_slot_stem
+    from hal0.slots.layout import resolve_slot_stem, slot_toml_path
     from hal0.slots.naming import slot_instance_token, slot_unit_name
 
     key, label = "img-custom-nodes", "Image custom nodes"
@@ -1173,7 +1173,7 @@ def check_img_custom_nodes() -> Check:
     if stem is None:
         return Check(key, label, _PASS, "no img slot configured")
     try:
-        cfg = tomllib.loads((directory / f"{stem}.toml").read_text())
+        cfg = tomllib.loads(slot_toml_path(directory, stem).read_text())
     except ValueError:
         return skipped("img slot config could not be parsed")
     unit = slot_unit_name(slot_instance_token(cfg) or stem)

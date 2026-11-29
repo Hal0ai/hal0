@@ -19,7 +19,6 @@ paths): ``SEEDED_SLOTS``, ``NPU_SEEDED_SLOTS``, ``SLOT_ALIASES``,
 from __future__ import annotations
 
 import logging
-import re
 import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -28,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from hal0.model_meta import SLOT_TYPES
 from hal0.slots.activation import slot_binary
 from hal0.slots.config_write import _cfg_effective_provider
+from hal0.slots.naming import is_valid_slot_name
 from hal0.slots.state import SlotConfigError
 
 if TYPE_CHECKING:
@@ -92,9 +92,6 @@ SLOT_ALIASES: dict[str, str] = {
 #: taxonomy (:data:`hal0.model_meta.SLOT_TYPES`) so validation, profiles,
 #: and /api/meta/enums can never drift.
 _VALID_SLOT_TYPES: frozenset[str] = frozenset(SLOT_TYPES)
-
-#: Slot-name policy: kebab-case, max 32 chars, leading alphanumeric.
-_SLOT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -429,7 +426,7 @@ async def add_slot(
             :class:`hal0.ports.authority.PortAuthority`, ``create`` then
             re-issues the authoritative claim on top of this seed.
     """
-    if not _SLOT_NAME_RE.match(name):
+    if not is_valid_slot_name(name):
         raise SlotConfigError(
             f"slot name {name!r}: use lowercase alphanumeric, hyphens, underscores; "
             f"start with alphanumeric; max 32 chars",
