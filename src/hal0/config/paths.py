@@ -431,6 +431,87 @@ def model_mount_roots() -> list[str]:
     return result
 
 
+def model_roots() -> list[str]:
+    """Every directory hal0 manages model files in, from configuration only.
+
+    The mount roots (:func:`model_mount_roots`: the effective store and
+    ``[models].pull_root``) plus each ``[models].roots`` entry the scan walks,
+    normalised, absolute only, order-preserving and deduped.
+    """
+    roots = list(model_mount_roots())
+    try:
+        from hal0.config.loader import load_hal0_config
+
+        roots.extend(str(r) for r in (load_hal0_config().models.roots or []))
+    except Exception:
+        pass
+    result: list[str] = []
+    for r in roots:
+        s = str(r).strip()
+        if not s:
+            continue
+        s = os.path.normpath(os.path.expanduser(s))
+        if os.path.isabs(s) and s not in result:
+            result.append(s)
+    return result
+
+
+def _within(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def inside_model_roots(path: str | os.PathLike[str], roots: list[str] | None = None) -> str | None:
+    """The real path of ``path`` when it lies inside a model root, else ``None``.
+
+    ``path`` is a ``str`` or a path-like object whose path is a ``str``; any
+    other value (``bytes`` included) is outside. ``~`` is not expanded: a path
+    starting with ``~`` is relative, and a relative path is outside. ``roots``
+    defaults to :func:`model_roots`. Inside means:
+
+    * first, from the text alone: the absolute, normalised path is a root or
+      below one, either as configured or as the root's real path (a store that
+      is a link to a data disk records its models under the disk's path). A
+      path under neither is refused without being looked up on disk; only the
+      roots are resolved;
+    * then, once links are resolved: the path's real path is a root's real path
+      or below it, so a link inside a root that leads elsewhere is refused.
+
+    The value returned is the path that was checked: its real path, with no
+    link left in it. Callers open, read or register that value, never the
+    string they were given, so the decision and the use are about one file.
+    ``..`` is folded by text before links are resolved, so ``store/linkdir/../x``
+    is decided, and returned, as ``store/x``; that is safe only because callers
+    use the returned value. A path that does not exist yet is checked through
+    its existing parent; a link loop, or a component that cannot be looked up,
+    is outside.
+    """
+    roots = model_roots() if roots is None else roots
+    try:
+        raw = os.fspath(path)
+    except TypeError:
+        return None
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        return None
+    if not os.path.isabs(raw):
+        return None
+    candidate = os.path.normpath(raw)
+    if candidate.startswith("//"):  # POSIX keeps a leading "//"; on Linux it is "/"
+        candidate = "/" + candidate.lstrip("/")
+    configured = [os.path.normpath(r) for r in roots if os.path.isabs(r)]
+    real_roots = [os.path.realpath(r) for r in configured]
+    if not any(_within(candidate, r) for r in configured + real_roots):
+        return None
+    try:
+        real = os.path.realpath(candidate, strict=True)
+    except FileNotFoundError:  # not there yet: checked through its existing parent
+        real = os.path.realpath(candidate)
+    except OSError:  # a link loop, or a component that cannot be looked up
+        return None
+    if any(_within(real, r) for r in real_roots):
+        return real
+    return None
+
+
 def default_flm_models_dir() -> str:
     """Return FLM's default model cache (/var/lib/hal0/.config/flm/models).
 

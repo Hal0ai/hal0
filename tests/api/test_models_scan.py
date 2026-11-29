@@ -74,11 +74,25 @@ def test_scan_idempotent(
     assert second["added"] == []
 
 
+def _in_store(name: str) -> Path:
+    """A file path under the model store: rows register only under a model root (#4261)."""
+    from hal0.config.paths import hal0_toml, model_store_root
+
+    # No start-up scan: the row commit under test must be what registers the file.
+    toml = hal0_toml()
+    if not toml.exists():
+        toml.parent.mkdir(parents=True, exist_ok=True)
+        toml.write_text("[models]\nauto_scan_on_start = false\n", encoding="utf-8")
+    store = Path(model_store_root())
+    store.mkdir(parents=True, exist_ok=True)
+    return store / name
+
+
 def test_commit_rows_stamps_provider_alongside_backends(tmp_hal0_home: str) -> None:
     """Task 3: committing a preview row (POST /api/models/scan {"rows": [...]})
     stamps ``provider`` on the new registry row alongside the operator-edited
     (or detection-derived) ``backends`` tag — not left ``None``."""
-    fp = Path(tmp_hal0_home) / "kokoro-voice.gguf"
+    fp = _in_store("kokoro-voice.gguf")
     fp.write_bytes(b"\x00" * 8)
 
     app: FastAPI = create_app()
@@ -100,7 +114,7 @@ def test_scan_commit_rejects_out_of_vocab_provider(tmp_hal0_home: str) -> None:
     against RUNTIME_FAMILIES same as the POST /api/models create path — an
     out-of-vocab token like "whispercpp" (a retired engine tag, never valid on
     a registry row) must be skipped, not persisted unscreened."""
-    fp = Path(tmp_hal0_home) / "mystery-voice.gguf"
+    fp = _in_store("mystery-voice.gguf")
     fp.write_bytes(b"\x00" * 8)
 
     app: FastAPI = create_app()
@@ -124,7 +138,7 @@ def test_scan_commit_rejects_out_of_vocab_provider(tmp_hal0_home: str) -> None:
 
 
 def test_scan_commit_persists_valid_explicit_provider(tmp_hal0_home: str) -> None:
-    fp = Path(tmp_hal0_home) / "explicit-qwen.gguf"
+    fp = _in_store("explicit-qwen.gguf")
     fp.write_bytes(b"\x00" * 8)
 
     app: FastAPI = create_app()
@@ -142,3 +156,69 @@ def test_scan_commit_persists_valid_explicit_provider(tmp_hal0_home: str) -> Non
 
         row = client.get("/api/models/explicit-qwen").json()
         assert row["provider"] == "qwen3tts"
+
+
+def _commit(client: TestClient, path: str) -> dict:
+    r = client.post("/api/models/scan", json={"rows": [{"path": path}]})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_commit_rows_registers_a_file_under_a_model_root(tmp_hal0_home: str) -> None:
+    fp = _in_store("inside-root.gguf")
+    fp.write_bytes(b"\x00" * 8)
+    with TestClient(create_app()) as client:
+        body = _commit(client, str(fp))
+    assert body["added"], body
+
+
+def test_commit_rows_refuses_and_names_a_file_outside_every_model_root(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """#4261: a row outside the model roots is refused, named, and nothing is registered."""
+    outside = tmp_path / "not-a-root"
+    outside.mkdir()
+    fp = outside / "outside-root.gguf"
+    fp.write_bytes(b"\x00" * 8)
+    with TestClient(create_app()) as client:
+        body = _commit(client, str(fp))
+        assert body["added"] == []
+        assert {"path": str(fp), "reason": "outside_model_roots"} in body["skipped"]
+        ids = {m["id"] for m in client.get("/api/models").json().get("models", [])}
+    assert "outside-root" not in ids
+
+
+def test_commit_rows_refuses_a_link_in_a_root_that_leads_outside(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "leaked.gguf").write_bytes(b"\x00" * 8)
+    link = _in_store("leaked.gguf")
+    link.symlink_to(outside / "leaked.gguf")
+    with TestClient(create_app()) as client:
+        body = _commit(client, str(link))
+    assert body["added"] == []
+    assert {"path": str(link), "reason": "outside_model_roots"} in body["skipped"]
+
+
+def test_commit_rows_accepts_a_configured_scan_root(isolated_client_with_root) -> None:
+    client, root = isolated_client_with_root
+    fp = Path(root) / "scan-root-row.gguf"
+    fp.write_bytes(b"\x00" * 8)
+    body = _commit(client, str(fp))
+    assert body["added"], body
+
+
+def test_commit_rows_records_the_link_target_for_a_link_inside_a_root(tmp_hal0_home: str) -> None:
+    """The row's ``path`` is the path the containment check decided on (#4261)."""
+    target = _in_store("sub/real-target.gguf")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"\x00" * 8)
+    link = _in_store("alias-target.gguf")
+    link.symlink_to(target)
+    with TestClient(create_app()) as client:
+        body = _commit(client, str(link))
+        assert len(body["added"]) == 1, body
+        row = client.get(f"/api/models/{body['added'][0]}").json()
+    assert row["path"] == str(target.resolve())

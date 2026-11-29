@@ -411,11 +411,13 @@ async def commit_scan_rows(
     not given, so a freshly-committed row always carries an explicit
     provider (Task 3) instead of leaving it for lazy derivation.
     """
+    from hal0.config.paths import inside_model_roots, model_roots
     from hal0.errors import Hal0Error
     from hal0.registry.discover import is_comfyui_asset
     from hal0.registry.model import MODEL_FACT_FIELDS, Model
     from hal0.registry.store import ModelAlreadyExists
 
+    roots = model_roots()
     added: list[str] = []
     skipped: list[dict[str, Any]] = []
     for row in rows:
@@ -426,14 +428,20 @@ async def commit_scan_rows(
         if not isinstance(raw_path, str) or not raw_path.strip():
             skipped.append({"path": "", "reason": "missing_path"})
             continue
-        path = Path(raw_path).expanduser()
-        try:
-            resolved = path.resolve() if path.exists() else path
-        except OSError:
-            resolved = path
+        # A row registers only a file under a model root (#4261); registering a
+        # file by path anywhere else is what add-from-path is for.
+        inside = inside_model_roots(raw_path, roots)
+        if inside is None:
+            skipped.append({"path": raw_path, "reason": "outside_model_roots"})
+            continue
+        # Every file operation below uses ``resolved``, the real path that was
+        # checked. ``path`` is the name as typed, used only for its name (a
+        # hub-cache link's file name) and for the tombstone entry.
+        resolved = Path(inside)
+        path = Path(os.path.normpath(raw_path))
 
         # ComfyUI's tree belongs to the image catalog: skip the row, keep the batch.
-        if is_comfyui_asset(path):
+        if is_comfyui_asset(resolved):
             skipped.append({"path": str(resolved), "reason": "image_asset"})
             continue
 

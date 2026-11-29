@@ -233,7 +233,10 @@ def test_explicit_add_clears_tombstone(registry: ModelRegistry, root: Path) -> N
     assert tombstones.load() == set()
 
 
-def test_scan_commit_clears_tombstone(registry: ModelRegistry, root: Path) -> None:
+def test_scan_commit_clears_tombstone(
+    registry: ModelRegistry, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HAL0_MODEL_STORE", str(root))  # rows register only under a root
     f = _write(root / "committed.gguf")
     tombstones.add([f])
 
