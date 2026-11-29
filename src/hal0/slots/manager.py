@@ -35,13 +35,22 @@ import os
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from hal0.config import paths
-from hal0.errors import Hal0Error
+from hal0.errors import Conflict, Hal0Error
 from hal0.registry import fallback as _registry_fallback
-from hal0.registry.model_store import StoreHold, deferred_store_hold, refuse_during_store_change
+from hal0.registry.model_store import (
+    StoreHold,
+    deferred_store_hold,
+    flm_store_inside_model_store,
+    flm_store_moved_away,
+    flm_store_moving,
+    refuse_during_store_change,
+    same_flm_store,
+)
 from hal0.slot_config import (
     reject_identity_change,
     slot_write_lock,
@@ -54,8 +63,10 @@ from hal0.slots._cfg_helpers import (
     _cfg_provider,
     _cfg_to_dict,
     _model_default,
+    flm_slot_by_config,
     heal_missing_llm_type,
     image_editor_by_config,
+    is_flm_slot_cfg,
     is_image_editor_cfg,
 )
 from hal0.slots.abandon import abandon_probe, is_abandoned, wait_for_load
@@ -201,6 +212,32 @@ def _snapshot_model_id(
     if observed in (SlotState.OFFLINE, SlotState.ERROR):
         return binding
     return model_id
+
+
+@dataclass(frozen=True)
+class _StoreUse:
+    """How a slot's start touches the model store (#3987, #4174).
+
+    ``kind`` is ``"editor"`` (the image editor), ``"flm"`` (an NPU slot over
+    the FLM store) or ``None``. For an NPU slot, ``in_store`` says whether its
+    FLM store lies below the model store, so that a move would carry it,
+    ``mounted`` is the FLM store it mounts (its own ``[_paths].flm_models``
+    first), and ``moved_away`` holds the facts when a change that never
+    switched the setting moved that store (:func:`flm_store_moved_away`).
+    """
+
+    kind: str | None
+    in_store: bool = False
+    moved_away: dict[str, str] | None = None
+    mounted: str | None = None
+
+
+def _flm_store_facts(cfg: Any) -> tuple[bool, dict[str, str] | None, str]:
+    """``(in_store, moved_away, mounted)`` for :class:`_StoreUse`; reads files, so off the loop."""
+    from hal0.providers.flm import slot_flm_store
+
+    mounted = slot_flm_store(_cfg_to_dict(cfg))
+    return flm_store_inside_model_store(), flm_store_moved_away(mounted), mounted
 
 
 class RegistryUnavailableError(Hal0Error):
@@ -2225,20 +2262,52 @@ class SlotManager:
         return await self.status(self._resolve_alias(slot_name))
 
     @staticmethod
-    def _hold_store_for_image_editor(is_editor: bool, slot_name: str, hold: StoreHold) -> None:
-        """For a start of the image editor: refuse during a store change, else hold the store.
+    def _hold_store_for_slot(use: _StoreUse, slot_name: str, hold: StoreHold) -> None:
+        """For a start of a slot that mounts the store: refuse during a change, else hold it.
 
-        The editor writes under ``<store>/comfyui`` and mounts folders from it;
-        a store change moves that tree, and only starts while the editor is
-        stopped (#3987). Checked under the slot's lock, after a change could
-        have claimed the store while this load queued. Until the slot reports
-        ``starting`` it still reads ``offline``, which is all the move's own
-        check sees, so the load holds the store in between (409
-        ``models.store_busy`` for a change that would start meanwhile).
+        The image editor writes under ``<store>/comfyui`` and mounts folders
+        from it; a store change moves that tree, and only starts while the
+        editor is stopped (#3987). An NPU slot mounts the FLM store, which a
+        change carries when it lies below the store (#4174). Checked under the
+        slot's lock, after a change could have claimed the store while this
+        load queued. Until the slot reports ``starting`` it still reads
+        ``offline``, which is all the move's own check sees, so the load holds
+        the store in between (409 ``models.store_busy`` for a change that would
+        start meanwhile).
+
+        An NPU slot also refuses when a change that never switched the setting
+        moved the FLM store ``[models].flm_store`` still names
+        (:func:`~hal0.registry.model_store.flm_store_moved_away`): a start would
+        re-create an empty folder there and mount it.
         """
-        if is_editor:
+        if use.kind == "editor":
             refuse_during_store_change("start the image editor")
             hold.take(f"image editor load {slot_name}")
+            return
+        if use.kind != "flm":
+            return
+        moving = flm_store_moving()
+        if moving and (use.mounted is None or same_flm_store(moving, use.mounted)):
+            raise Conflict(
+                f"the NPU slot {slot_name!r} cannot start while the model store change "
+                f"moves its FLM store {moving}; retry once the change has finished",
+                code="models.store_migration_running",
+                details={"slot": slot_name, "flm_store": moving},
+            )
+        if use.moved_away is not None:
+            # Every fact in the message is one the check found true just now.
+            facts = use.moved_away
+            raise Conflict(
+                f"the NPU slot {slot_name!r} cannot start: hal0.toml names the FLM store "
+                f"{facts['from']}, which a model store change from {facts['source']} to "
+                f"{facts['target']} moved to {facts['to']} before it could switch the "
+                f"setting. Run the same move again (`hal0 model store {facts['target']} "
+                f"--migrate`) to finish it, or move {facts['to']} back to {facts['from']}",
+                code="models.flm_store_moved_away",
+                details={"slot": slot_name, **facts},
+            )
+        if use.in_store:
+            hold.take(f"NPU slot load {slot_name}")
 
     async def _load(
         self,
@@ -2295,24 +2364,37 @@ class SlotManager:
                 self._check_readmit_still_wanted(slot_name)
             cfg = await self._load_slot_config(slot_name)
             resolved_model = model_id or _model_default(cfg)
-            editor_known: bool | None = None
+            use_known: _StoreUse | None = None
 
-            async def is_editor() -> bool:
-                # Whether this slot is the image editor, resolved once; the
-                # provider lookup reads the profile catalog, so off the loop.
-                nonlocal editor_known
-                if editor_known is None:
-                    editor_known = image_editor_by_config(cfg) or await asyncio.to_thread(
+            async def store_use() -> _StoreUse:
+                # How this slot's start touches the model store, resolved once;
+                # the provider lookup reads the profile catalog and the FLM
+                # facts read hal0.toml and the change record, so off the loop.
+                nonlocal use_known
+                if use_known is None:
+                    if image_editor_by_config(cfg) or await asyncio.to_thread(
                         is_image_editor_cfg, cfg
-                    )
-                return editor_known
+                    ):
+                        use_known = _StoreUse("editor")
+                    elif flm_slot_by_config(cfg) or await asyncio.to_thread(is_flm_slot_cfg, cfg):
+                        in_store, moved_away, mounted = await asyncio.to_thread(
+                            _flm_store_facts, cfg
+                        )
+                        use_known = _StoreUse(
+                            "flm", in_store=in_store, moved_away=moved_away, mounted=mounted
+                        )
+                    else:
+                        use_known = _StoreUse(None)
+                return use_known
 
             current = self._current_state(slot_name)
             if current not in (SlotState.READY, SlotState.SERVING, SlotState.IDLE):
-                # A start of the image editor: refused while the model store is
-                # being changed, and holding the store from here until the slot
-                # reports STARTING, where the move's own check sees it (#3987).
-                self._hold_store_for_image_editor(await is_editor(), slot_name, store_hold)
+                # A start of a slot that mounts the store (the image editor, an
+                # NPU slot over an FLM store below it): refused while the model
+                # store is being changed, and holding the store from here until
+                # the slot reports STARTING, where the move's own check sees it
+                # (#3987, #4174).
+                self._hold_store_for_slot(await store_use(), slot_name, store_hold)
             if current in (SlotState.READY, SlotState.SERVING, SlotState.IDLE):
                 # Already loaded — return snapshot without restarting.
                 # Re-register the upstream first (#732): the registry is
@@ -2374,7 +2456,7 @@ class SlotManager:
                 await self._transition(slot_name, SlotState.OFFLINE, force=True)
                 # Offline now and going on to a start: hold the store for the
                 # image editor from here too (#3987; idempotent).
-                self._hold_store_for_image_editor(await is_editor(), slot_name, store_hold)
+                self._hold_store_for_slot(await store_use(), slot_name, store_hold)
                 # Fall through into the normal load below, which re-renders
                 # the unit from the current TOML.
             elif current == SlotState.ERROR:
@@ -2414,7 +2496,7 @@ class SlotManager:
                 await self._transition(slot_name, SlotState.OFFLINE, force=True)
                 # Offline now and going on to a start: hold the store for the
                 # image editor from here too (#3987; idempotent).
-                self._hold_store_for_image_editor(await is_editor(), slot_name, store_hold)
+                self._hold_store_for_slot(await store_use(), slot_name, store_hold)
             elif current in (SlotState.PULLING, SlotState.STARTING, SlotState.WARMING):
                 # STALE mid-lifecycle state (#1791). We hold the slot lock and
                 # every load/restart/unload holds it for its whole run, so no
@@ -2495,7 +2577,7 @@ class SlotManager:
                 await self._transition(slot_name, SlotState.OFFLINE, force=True)
                 # Offline now and going on to a start: hold the store for the
                 # image editor from here too (#3987; idempotent).
-                self._hold_store_for_image_editor(await is_editor(), slot_name, store_hold)
+                self._hold_store_for_slot(await store_use(), slot_name, store_hold)
 
             # Configuration check: a slot with no resolvable model is
             # NOT an ERROR (which would render red and flag for operator

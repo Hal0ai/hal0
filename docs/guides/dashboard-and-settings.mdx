@@ -429,8 +429,10 @@ without waiting for a restart.
 
 Unload the image editor (the `img` slot) before a move: the move does not
 start while it is loaded, and the editor cannot be started until the move
-is over. Downloads and other changes to the models are refused while a
-move runs.
+is over. The same holds for an NPU slot when its FLM store sits inside the
+model store, as the installer puts it: the FLM store moves with the rest,
+and `[models].flm_store` follows it. Downloads and other changes to the
+models are refused while a move runs.
 
 <Aside type="caution">
 Moving files does **not** touch already-running slots. A slot that has a

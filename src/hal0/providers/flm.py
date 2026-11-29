@@ -32,6 +32,7 @@ haloai's lib/providers/flm.py.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
@@ -735,6 +736,78 @@ def ensure_host_flm_store_link() -> str:
     """
     with _FLM_STORE_LINK_LOCK:
         return _reconcile_flm_store_link()
+
+
+def slot_flm_store(slot_cfg: dict[str, Any]) -> str:
+    """The host FLM store a slot mounts: its own ``[_paths].flm_models``, else the shared one.
+
+    The shared one resolves ``HAL0_FLM_MODELS_DIR`` > ``[models].flm_store`` >
+    FLM's default HOME cache (:func:`_host_flm_models_dir`). One rule for the
+    mount (:meth:`FLMProvider.models_store`) and for an NPU slot's start check
+    after a store change (#4174).
+    """
+    paths = slot_cfg.get("_paths", {}) or {}
+    return str(paths.get("flm_models") or _host_flm_models_dir())
+
+
+def repoint_flm_link_after_store_move(old_store: str, new_store: str) -> dict[str, str]:
+    """Point flm's host cache at the FLM store a model store change just moved (#4174).
+
+    The cache (:func:`~hal0.config.paths.default_flm_models_dir`) is a link to
+    the FLM store. A change of ``[models].store`` that carries the FLM store
+    rewrites ``[models].flm_store``; this follows with the link, and only when
+    the link pointed at the FLM store that moved. A link to anything else is
+    the operator's, and is left. When the old place still exists (an old copy
+    the move could not remove), the rule of :func:`_check_link_target` holds as
+    for any re-point: a link that would hide model folders the new store lacks
+    is left and the reply names them.
+
+    Returns ``{"link": <outcome>, ...}``: ``repointed``, ``not_a_link`` (a
+    directory or nothing; the next pull reconciles it), ``points_elsewhere``,
+    ``left`` (with ``reason``) or ``failed`` (with ``error``). Never raises.
+    Not for the event loop's thread.
+    """
+    from hal0.config.paths import default_flm_models_dir
+
+    log = logging.getLogger(__name__)
+    default = default_flm_models_dir()
+    default_p = Path(default)
+    if os.path.normpath(new_store) == os.path.normpath(default):
+        return {"link": "not_a_link"}
+    with _FLM_STORE_LINK_LOCK:
+        try:
+            if not default_p.is_symlink():
+                return {"link": "not_a_link"}
+            text = os.readlink(default_p)
+            pointed = os.path.normpath(os.path.join(default_p.parent, text))
+            old_forms = {os.path.normpath(old_store)}
+            with contextlib.suppress(OSError):
+                old_forms.add(os.path.realpath(old_store))
+            if pointed not in old_forms:
+                return {"link": "points_elsewhere", "target": pointed}
+            if os.path.lexists(old_store):
+                home = str(default_p.parent.parent.parent)
+                try:
+                    _check_link_target(default, old_store, Path(new_store), home)
+                except FLMStoreLinkError as exc:
+                    return {"link": "left", "reason": exc.message}
+            # Replaced in one rename, so the link is never missing.
+            staged = default_p.with_name(f".{default_p.name}.hal0-relink")
+            with contextlib.suppress(FileNotFoundError):
+                staged.unlink()
+            os.symlink(new_store, staged)
+            os.replace(staged, default_p)
+        except OSError as exc:
+            log.warning(
+                "flm.store_link_repoint_failed",
+                extra={"link": default, "target": new_store, "error": str(exc)},
+            )
+            return {
+                "link": "failed",
+                "error": f"cannot point {default} at {new_store}: {exc}; {_FLM_STORE_REPAIR_HINT}",
+            }
+    log.info("flm.store_link_repointed", extra={"link": default, "target": new_store})
+    return {"link": "repointed", "target": new_store}
 
 
 def _service_ids() -> tuple[int, int]:
@@ -1837,8 +1910,7 @@ class FLMProvider(Provider):
         (:func:`hal0.providers.flm_cli.resolve_target`) both mount this, so a
         pull lands where the slot reads.
         """
-        paths = slot_cfg.get("_paths", {}) or {}
-        return str(paths.get("flm_models") or _host_flm_models_dir())
+        return slot_flm_store(slot_cfg)
 
     def prepare_load(self, slot_cfg: dict[str, Any]) -> None:
         """What only a load does: drop the cached FLM catalog (#3442).

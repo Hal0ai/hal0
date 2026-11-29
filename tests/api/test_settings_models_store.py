@@ -83,11 +83,21 @@ def test_set_store_happy_path_no_prior_data(
     assert body["state"]["effective"] == str(target)
     # No migration needed → migration block is None.
     assert body["migration"] is None
-    # The response envelope is exactly the five documented keys — the
-    # old external-propagation block is gone (slot containers pick up
-    # the new mount on their next restart); ``scan`` reports the
-    # immediate post-change discovery pass.
-    assert set(body.keys()) == {"status", "config", "state", "migration", "repointed", "scan"}
+    # The response envelope is exactly the documented keys — the old
+    # external-propagation block is gone (slot containers pick up the new
+    # mount on their next restart); ``scan`` reports the immediate
+    # post-change discovery pass; ``flm_store`` says what became of the FLM
+    # store (#4174).
+    assert set(body.keys()) == {
+        "status",
+        "config",
+        "state",
+        "migration",
+        "repointed",
+        "flm_store",
+        "scan",
+    }
+    assert body["flm_store"]["state"] == "not_in_store"
 
     # hal0.toml persisted.
     toml_path = cfg_paths.hal0_toml()

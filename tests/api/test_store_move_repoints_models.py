@@ -1056,3 +1056,23 @@ def test_the_guides_hand_step_for_a_file_another_row_holds(
     assert not ModelRegistry().has("rescanned")
     assert after["added"] == []
     assert not [r for r in after["relink_refused"] if r["id"] == "moved"]
+
+
+def test_an_flm_row_left_under_a_former_store_is_neither_repaired_nor_reported(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """FLM rows follow [models].flm_store (#4174); a 1.8.x move's folder is not a file to offer."""
+    old_store, new_store = tmp_path / "custom-a", tmp_path / "custom-b"
+    _record_settings_change({"store": str(old_store)})
+    _set_store(new_store)
+    moved = new_store / "flm" / "models" / "qwen3-0.6b"
+    moved.mkdir(parents=True)
+    (moved / "model.q4nx").write_bytes(b"FLM")
+    old = old_store / "flm" / "models" / "qwen3-0.6b"
+    _stale_row("qwen3:0.6b", old, provider="flm", metadata={"runtime": "flm"})
+
+    scan = _scan()
+
+    assert not [r for r in scan["relinked"] if r["id"] == "qwen3:0.6b"]
+    assert not [r for r in scan["relink_refused"] if r["id"] == "qwen3:0.6b"]
+    assert ModelRegistry().get("qwen3:0.6b").path == str(old)

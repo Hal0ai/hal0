@@ -338,11 +338,13 @@ async def deferred_store_hold() -> AsyncIterator[StoreHold]:
         hold.release()
 
 
-def begin_store_change(*, source: str | None, target: str) -> None:
+def begin_store_change(*, source: str | None, target: str, flm_store: str | None = None) -> None:
     """Claim the store for one change; 409 when another change or a writer holds it.
 
     Synchronous, so a caller that checks for downloads first and claims next
-    has no await in between.
+    has no await in between. ``flm_store`` names the FLM store the change
+    carries with it (:func:`plan_flm_store_move`), so an NPU slot start can
+    refuse while it moves (#4174).
     """
     refuse_during_store_change("retry the change")
     if _STORE_WRITERS:
@@ -354,11 +356,191 @@ def begin_store_change(*, source: str | None, target: str) -> None:
             details={"writers": writers},
         )
     _STORE_CHANGE.update({"source": source or "", "target": target})
+    if flm_store:
+        _STORE_CHANGE["flm_store"] = flm_store
 
 
 def end_store_change() -> None:
     """Release the claim :func:`begin_store_change` took."""
     _STORE_CHANGE.clear()
+
+
+def flm_store_moving() -> str | None:
+    """The FLM store the running change carries with it, or ``None`` (#4174)."""
+    return _STORE_CHANGE.get("flm_store") or None
+
+
+# ── The FLM (NPU) store in a store change (#4174) ───────────────────────
+
+
+@dataclass(frozen=True)
+class FlmStorePlan:
+    """What a change of ``[models].store`` does with the FLM store.
+
+    ``state``:
+
+    * ``moves``: the FLM store lies below the store being moved, so its files
+      move with it, and the switch rewrites ``[models].flm_store`` to
+      ``target``, the same place below the new store;
+    * ``left_alone``: it lies elsewhere (``reason`` ``outside_the_store``),
+      or ``HAL0_FLM_MODELS_DIR`` sets it outside the store (``environment``);
+      nothing of it is touched;
+    * ``pinned``: ``HAL0_FLM_MODELS_DIR`` sets it below the store. hal0
+      cannot rewrite an environment variable, so a move that would carry it
+      is refused;
+    * ``not_in_store``: ``[models].flm_store`` is not set, so FLM keeps its
+      own cache under the hal0 home.
+
+    ``entry`` is the top-level store entry that holds it (``""`` when the FLM
+    store is the store itself).
+    """
+
+    state: str
+    current: str
+    target: str | None = None
+    entry: str | None = None
+    reason: str | None = None
+
+
+def _below(path: str, root: str) -> str | None:
+    """``path`` relative to ``root`` when it is ``root`` or below it, else ``None``."""
+    path_n, root_n = os.path.normpath(path), os.path.normpath(root)
+    if path_n == root_n:
+        return "."
+    if path_n.startswith(root_n.rstrip(os.sep) + os.sep):
+        return os.path.relpath(path_n, root_n)
+    return None
+
+
+def plan_flm_store_move(
+    flm_store: str, *, environment: str, default: str, source: str | None, target: str
+) -> FlmStorePlan:
+    """Whether a change from ``source`` to ``target`` carries the FLM store (#4174).
+
+    ``flm_store`` is ``[models].flm_store`` as written, ``environment`` the
+    ``HAL0_FLM_MODELS_DIR`` value (it wins over the key, as in
+    :func:`hal0.config.paths.flm_models_dir`), ``default`` FLM's own cache.
+    Paths are compared as written and resolved, so a store reached through a
+    link still counts as below it.
+    """
+
+    def below_source(path: str) -> str | None:
+        if not source:
+            return None
+        rel = _below(path, source)
+        if rel is None:
+            with contextlib.suppress(OSError):
+                rel = _below(os.path.realpath(path), os.path.realpath(source))
+        return rel
+
+    if environment:
+        state = "pinned" if below_source(environment) is not None else "left_alone"
+        return FlmStorePlan(state, environment, reason="environment")
+    if not flm_store:
+        return FlmStorePlan("not_in_store", default)
+    rel = below_source(flm_store)
+    if rel is None:
+        return FlmStorePlan("left_alone", flm_store, reason="outside_the_store")
+    moved_to = target if rel == "." else os.path.join(target, rel)
+    entry = "" if rel == "." else rel.split(os.sep, 1)[0]
+    return FlmStorePlan("moves", flm_store, target=moved_to, entry=entry)
+
+
+def flm_store_inside_model_store() -> bool:
+    """Whether the FLM store the setting names lies below the model store (#4174).
+
+    A move of the model store then carries it. Reads hal0.toml: call it off
+    the event loop. ``False`` when the config cannot be read.
+    """
+    try:
+        from hal0.config.loader import load_hal0_config
+
+        models = load_hal0_config().models
+        store = models.effective_store()
+        plan = plan_flm_store_move(
+            (models.flm_store or "").strip(),
+            environment=os.environ.get("HAL0_FLM_MODELS_DIR", "").strip(),
+            default=paths.default_flm_models_dir(),
+            source=store,
+            target=store,
+        )
+    except Exception:
+        return False
+    return plan.state == "moves"
+
+
+#: How a change ended that may not have switched the setting: cut off by a
+#: kill (``interrupted``), or stopped by a shutdown or an error (``failed``).
+NOT_FINISHED = ("interrupted", "failed")
+
+
+def same_flm_store(a: str, b: str) -> bool:
+    """Whether two FLM store paths name the same place, as written or resolved (#4174).
+
+    A setting rewritten to the same place through another path (around or
+    through a link) is the same store. ``realpath`` resolves what exists of a
+    path, so a store that is gone still compares by the links above it.
+    """
+    if os.path.normpath(a) == os.path.normpath(b):
+        return True
+    try:
+        return os.path.realpath(a) == os.path.realpath(b)
+    except OSError:
+        return False
+
+
+def _holds_model_folders(path: str) -> bool:
+    """Whether ``path`` holds a model folder, counted as #4217's comparison counts one.
+
+    Hidden entries, partial downloads, ``lost+found`` and plain files are not
+    model folders (:func:`hal0.providers.flm._model_folders`). ``False`` when
+    it cannot be read.
+    """
+    try:
+        from hal0.providers.flm import _model_folders
+
+        folders, _ignored = _model_folders(Path(path))
+    except Exception:
+        return False
+    return bool(folders)
+
+
+def flm_store_moved_away(mounted: str | None = None) -> dict[str, str] | None:
+    """The facts when a change that never switched took away the FLM store a slot mounts (#4174).
+
+    Decided from what is true now, not from how the change ended: the last
+    change did not finish (killed, stopped by a shutdown, or failed, for
+    instance on its config write; a worker thread a stop cannot cancel may
+    still have finished moving the folder), the FLM store the slot mounts
+    (``mounted``: its own ``[_paths].flm_models``, else the setting) is the
+    one that change was moving, as written or resolved, that place is gone,
+    and the place it was moving it to holds a model folder. An NPU slot
+    started then would re-create an empty folder where it points and mount
+    it. A setting changed since (a later switch, or an operator who set the
+    key by hand), a slot whose own override points elsewhere, or a target
+    holding no model folder is no such case.
+
+    Returns ``{"source", "target", "from", "to"}``, else ``None``.
+    """
+    record = recorded_store_change()
+    if not record or record.get("state") not in NOT_FINISHED:
+        return None
+    flm = record.get("flm_store")
+    if not isinstance(flm, dict):
+        return None
+    old, new = flm.get("from"), flm.get("to")
+    if not isinstance(old, str) or not isinstance(new, str) or not old or not new:
+        return None
+    if not same_flm_store(mounted if mounted is not None else paths.flm_models_dir(), old):
+        return None
+    if os.path.lexists(old) or not os.path.isdir(new) or not _holds_model_folders(new):
+        return None
+    return {
+        "source": str(record.get("source") or ""),
+        "target": str(record.get("target") or ""),
+        "from": old,
+        "to": new,
+    }
 
 
 # ── Migration plan ──────────────────────────────────────────────────────
