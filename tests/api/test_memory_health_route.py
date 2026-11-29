@@ -93,6 +93,8 @@ class _Engine:
         #: False = answer the operations list without ``total``.
         self.totals = True
         self.delays: dict[str, float] = {}
+        #: Seconds to hold an operations list answer, by its ``status`` filter.
+        self.status_delays: dict[str, float] = {}
         self.overrides: dict[str, tuple[int, Any]] = {}
 
     def add_bank(
@@ -132,6 +134,8 @@ class _Engine:
             raise httpx.ConnectError("connection refused", request=request)
         if path in self.delays:
             await asyncio.sleep(self.delays[path])
+        if path.endswith("/operations") and params.get("status") in self.status_delays:
+            await asyncio.sleep(self.status_delays[params["status"]])
         if path in self.overrides:
             status, body = self.overrides[path]
             return httpx.Response(status, json=body)
@@ -695,6 +699,34 @@ def test_more_completed_rows_than_are_read_makes_the_rate_a_floor(
     row = _health(client)["queue"]["by_bank"][0]
     assert row["completed_1h"] == cap and row["completed_is_floor"] is True
     assert engine.offsets("busy", "completed") == list(range(0, cap, 100))
+
+
+def test_a_slow_engine_costs_the_drain_figures_first_and_nothing_else(
+    client: TestClient, engine: _Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The completed reads are the biggest the engine has to count, and they
+    share eight request slots and the time budget with every other read.
+    They are queued after all of them, so when the budget ends the waiting,
+    failed and knowledge figures are as complete as without them and only
+    the completed figures are missing. Twelve banks, so that the completed
+    reads of the first banks would otherwise hold every slot."""
+    for i in range(12):
+        engine.add_bank(
+            f"bank-{i:02d}",
+            ops=[_op("pending", 30.0), _op("failed", 3000.0, error="boom")],
+            models=[_model(page=True, refreshed_s=60.0)],
+        )
+    engine.status_delays = {"completed": 5.0}
+    monkeypatch.setattr(collect, "TOTAL_BUDGET_S", 1.0)
+    body = _health(client)
+    assert body["partial"] == []
+    queue = body["queue"]
+    assert (queue["waiting"], queue["failed"]) == (12, 12)
+    assert body["knowledge"]["pages"] == 12
+    assert queue["completed_1h"] == 0 and queue["completed_24h"] == 0
+    for row in queue["by_bank"]:
+        assert (row["completed_1h"], row["completed_24h"]) == (None, None)
+        assert (row["completed_is_floor"], row["drain_eta_s"]) == (None, None)
 
 
 # ── fail-soft ────────────────────────────────────────────────────────────

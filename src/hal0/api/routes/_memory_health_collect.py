@@ -75,7 +75,11 @@ OPERATIONS_CAP_PER_BANK = 2000
 #: Completed rows read from one bank to count what finished lately (#3588).
 #: The list is ordered by creation, newest first, and a queue is worked
 #: roughly in that order, so what finished lately is near the top. Past the
-#: cap the counts are a floor.
+#: cap the counts are a floor. The rows are read in pages of 100, so one bank
+#: costs up to three requests per collection (the first page, then the
+#: other two together), and those reads are queued after every other read of
+#: every bank: under the time budget the figures that come from them are the
+#: first to go missing, never the older ones.
 COMPLETED_CAP_PER_BANK = 300
 #: The windows the drain rate is counted over.
 DRAIN_WINDOW_SHORT_S = 3600.0
@@ -769,6 +773,10 @@ async def collect(request: Request) -> tuple[dict[str, Any], HealthFacts]:
     for bank in retired:
         work.append(("stats", _read_stats(reader, bank)))
     grace_s = _stale_grace(cfg, now)
+    #: Read after every other read of every bank (the slots are handed out in
+    #: the order the reads are queued), so a slow engine costs the new figures
+    #: first.
+    late_work: list[tuple[str, Coroutine[Any, Any, None]]] = []
     for bank in banks:
         bank.knowledge.grace_s, bank.knowledge.now = grace_s, now
         work.append(("stats", _read_stats(reader, bank)))
@@ -788,7 +796,8 @@ async def collect(request: Request) -> tuple[dict[str, Any], HealthFacts]:
                 ),
             )
         )
-        work.append(
+        work.append(("knowledge", read_knowledge(reader, bank.bank_id, bank.knowledge)))
+        late_work.append(
             (
                 "completed",
                 read_operations(
@@ -802,9 +811,8 @@ async def collect(request: Request) -> tuple[dict[str, Any], HealthFacts]:
                 ),
             )
         )
-        work.append(("knowledge", read_knowledge(reader, bank.bank_id, bank.knowledge)))
 
-    tasks = [asyncio.ensure_future(_soft(what, coro)) for what, coro in work]
+    tasks = [asyncio.ensure_future(_soft(what, coro)) for what, coro in [*work, *late_work]]
     if tasks:
         _done, late = await asyncio.wait(tasks, timeout=max(0.0, deadline - time.monotonic()))
         for task in late:

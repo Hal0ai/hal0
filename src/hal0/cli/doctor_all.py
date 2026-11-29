@@ -4155,18 +4155,22 @@ def check_memory_queue(
         still = last_hour == 0 and oldest > MEMORY_QUEUE_STILL_S
         if oldest <= MEMORY_QUEUE_OLD_S and not still:
             continue
-        floor = "at least " if row.get("completed_is_floor") else ""
-        rate = (
-            "completions unknown"
-            if last_hour is None
-            else f"{floor}{last_hour} completed in the last hour, {floor}{last_day} in 24 h"
-        )
+        is_floor = bool(row.get("completed_is_floor"))
+        floor = "at least " if is_floor else ""
+        if last_hour is None:
+            rate = "completions unknown"
+        elif is_floor and last_hour == 0:
+            # Only the most recent completed operations were read: say what
+            # was looked at, not that nothing completed.
+            rate = "none among the most recent completed operations read"
+        else:
+            rate = f"{floor}{last_hour} completed in the last hour, {floor}{last_day} in 24 h"
         eta = row.get("drain_eta_s")
         drain = (
             f", about {_span(eta)} to drain at that rate"
             if isinstance(eta, int | float) and not isinstance(eta, bool)
             else ", nothing completed in the last hour"
-            if last_hour == 0
+            if last_hour == 0 and not is_floor
             else ""
         )
         behind.append(

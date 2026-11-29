@@ -3301,6 +3301,30 @@ def test_memory_queue_does_not_call_a_young_wait_stuck() -> None:
     assert da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: rows).status == "pass"
 
 
+def test_memory_queue_does_not_say_nothing_completed_when_only_part_was_looked_at() -> None:
+    """The completed operations read are the most recent few hundred. With
+    none of them in the last hour the row says what was looked at; it does
+    not claim that nothing completed, nor "at least 0". The age rule still
+    raises the warning."""
+    rows = [
+        _queue_row(
+            waiting=900,
+            oldest_waiting_s=3 * 86400.0,
+            completed_1h=0,
+            completed_24h=0,
+            completed_is_floor=True,
+        )
+    ]
+    check = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: rows)
+    assert check.status == "warn"
+    assert "none among the most recent completed operations read" in check.detail
+    assert "nothing completed" not in check.detail and "at least 0" not in check.detail
+    # Without the floor, the same counts say plainly that nothing completed.
+    rows[0]["completed_is_floor"] = False
+    plain = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: rows).detail
+    assert "0 completed in the last hour" in plain and "nothing completed in the last hour" in plain
+
+
 def test_memory_queue_says_when_the_rate_is_a_floor_or_unknown() -> None:
     floor = [
         _queue_row(
