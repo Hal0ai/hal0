@@ -2019,6 +2019,12 @@ async def memory_list(
 #: when its ``ids`` is not exactly one id (ADR-0065).
 AGENT_BULK_DELETE_CODE = "memory.delete.agent_single_id"
 
+#: The code ``POST /api/memory/delete`` refuses an agent principal's one-id
+#: body with when its ``dataset`` would make the MCP ``memory_delete`` wait for
+#: approval: a list, or a namespace other than ``shared`` or the caller's own
+#: (:func:`hal0.mcp.admin.is_gated`, #4178).
+AGENT_DATASET_DELETE_CODE = "memory.delete.agent_dataset"
+
 
 @router.post("/delete")
 async def memory_delete(request: Request) -> dict[str, int]:
@@ -2055,11 +2061,15 @@ async def memory_delete(request: Request) -> dict[str, int]:
     A caller of the ``agent`` tier (ADR-0065) deletes one id per call: a body
     whose ``ids`` is not a list of exactly one id is refused with 403
     :data:`AGENT_BULK_DELETE_CODE`, as the admin MCP tool surface gates a
-    delete of more than one id.
+    delete of more than one id. Its one-id body is refused with 403
+    :data:`AGENT_DATASET_DELETE_CODE` when its ``dataset`` would make the MCP
+    ``memory_delete`` wait for approval (:func:`hal0.mcp.admin.is_gated`): a
+    list, or a namespace other than ``shared`` or the caller's own.
     """
     body = await _read_json_body(request)
     ids = body.get("ids")
-    if judged_principal(request).tier == "agent" and not (isinstance(ids, list) and len(ids) == 1):
+    is_agent = judged_principal(request).tier == "agent"
+    if is_agent and not (isinstance(ids, list) and len(ids) == 1):
         raise Forbidden(
             "an agent key deletes one memory id per call",
             code=AGENT_BULK_DELETE_CODE,
@@ -2071,6 +2081,20 @@ async def memory_delete(request: Request) -> dict[str, int]:
             details={"path": "/api/memory/delete"},
         )
     agent_id = _agent_id(request)
+    if is_agent:
+        from hal0.mcp.admin import is_gated
+
+        if is_gated(
+            "memory_delete",
+            {"ids": ids, "dataset": body.get("dataset")},
+            client_id=agent_id if agent_id != "anonymous" else None,
+            tier="agent",
+        ):
+            raise Forbidden(
+                "an agent key deletes from shared memory or its own private memory only",
+                code=AGENT_DATASET_DELETE_CODE,
+                details={"path": "/api/memory/delete"},
+            )
     private = _is_private(request)
     requested = body.get("dataset")
     dataset: str | list[str] | None

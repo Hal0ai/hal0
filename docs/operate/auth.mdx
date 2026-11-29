@@ -70,8 +70,8 @@ Hermes memory plugin calls: `POST /api/memory/add`, `/search`, `/recall`,
 answers 403, with enforcement on or off: the other admin routes, the bridge
 routes, the bootstrap (installer) routes and the approval routes. On
 `/mcp/admin` its calls reach the REST API as hal0's own service identity,
-recorded as `agent:<name>`. Read tools run, except that a model read given a
-file path waits for approval: `model_scan_preview` with `paths`,
+recorded as `agent:<name>`. On both mounts, read tools run, except that a
+model read given a file path waits for approval: `model_scan_preview` with `paths`,
 `model_validate` with `path`, `mmproj` or `draft`, and `model_store_probe`
 with `path`. Of the write tools, only a short
 list runs without approval: `slot_load` without a model, `slot_unload` (any
@@ -83,7 +83,9 @@ and refreshing a mental model, `memory_operation_cancel`,
 including one added later, waits in the approval inbox, and no persona setting
 lets it run without approval. Over REST, `POST /api/memory/delete` takes one
 id per call from this tier and answers 403 `memory.delete.agent_single_id`
-otherwise. A revoked agent key counts as no key.
+otherwise, and 403 `memory.delete.agent_dataset` to a `dataset` list or a
+namespace other than `shared` or the caller's own. A revoked agent key counts
+as no key.
 
 The tier limits what an agent key opens. It is not containment until
 [ADR-0065](/docs/adr/0065-the-bundled-agent-runs-as-its-own-account) section 5

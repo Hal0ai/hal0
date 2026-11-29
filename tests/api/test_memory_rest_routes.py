@@ -794,6 +794,55 @@ def test_agent_key_bulk_or_empty_delete_is_refused(
     assert stub_wrapper.delete_calls == []
 
 
+@pytest.mark.parametrize(
+    "dataset",
+    [["shared"], ["shared", "private:someone-else"], "private:someone-else", "elsewhere"],
+    ids=["list-one", "list-two", "foreign-private", "unknown"],
+)
+def test_agent_key_one_id_delete_with_a_gated_dataset_is_refused(
+    agent_box: tuple[TestClient, str], stub_wrapper: StubWrapper, dataset: Any
+) -> None:
+    """The ``dataset`` the MCP ``memory_delete`` waits for approval on is a 403 here (#4178)."""
+    from hal0.mcp.admin import is_gated
+
+    assert is_gated("memory_delete", {"ids": ["a"], "dataset": dataset}, tier="agent")
+    client, key = agent_box
+    r = client.post(
+        "/api/memory/delete",
+        json={"ids": ["a"], "dataset": dataset},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert r.status_code == 403, r.text
+    assert r.json()["error"]["code"] == memory_routes.AGENT_DATASET_DELETE_CODE
+    assert stub_wrapper.delete_calls == []
+
+
+def test_agent_key_one_id_delete_from_shared_runs(
+    agent_box: tuple[TestClient, str], stub_wrapper: StubWrapper
+) -> None:
+    client, key = agent_box
+    r = client.post(
+        "/api/memory/delete",
+        json={"ids": ["a"], "dataset": "shared"},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert r.status_code == 200, r.text
+    assert [c["ids"] for c in stub_wrapper.delete_calls] == [["a"]]
+
+
+def test_admin_key_one_id_delete_with_a_dataset_list_is_unaffected(
+    agent_box: tuple[TestClient, str], stub_wrapper: StubWrapper
+) -> None:
+    client, _key = agent_box
+    r = client.post(
+        "/api/memory/delete",
+        json={"ids": ["a"], "dataset": ["shared"]},
+        headers={"Authorization": f"Bearer {AGENT_ADMIN_KEY}"},
+    )
+    assert r.status_code == 200, r.text
+    assert stub_wrapper.delete_calls[0]["ids"] == ["a"]
+
+
 def test_admin_key_bulk_delete_is_unaffected(
     agent_box: tuple[TestClient, str], stub_wrapper: StubWrapper
 ) -> None:

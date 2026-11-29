@@ -314,8 +314,10 @@ def bearer_resolver() -> tuple[str | None, str]:
 def caller_tier_resolver() -> str | None:
     """Return the judged tier of the current MCP request, or ``None`` outside one.
 
-    Wired into :func:`hal0.mcp.admin.build_server`, which holds an ``agent``
-    caller to the agent tier's tool split (:func:`hal0.mcp.admin.is_gated`).
+    Wired into :func:`hal0.mcp.admin.build_server` and
+    :func:`hal0.mcp.memory.build_server`, which both hold an ``agent`` caller
+    to the agent tier's tool split (:func:`hal0.mcp.admin.is_gated`), so one
+    memory tool is judged alike on ``/mcp/admin`` and ``/mcp/memory``.
     It reads the principal the auth middleware judged
     (:func:`hal0.api.auth.judged_principal`), the same one
     :func:`bearer_resolver` reads.
@@ -607,7 +609,9 @@ def mount_mcp_servers(
         # deletes exactly like ``/mcp/admin`` does (#1302). The
         # ``memory_dispatcher`` the admin server uses deliberately does NOT
         # carry the queue: admin gates first, then runs the approved call
-        # through it.
+        # through it. It takes ``caller_tier_resolver`` as the admin server
+        # does, so an agent caller waits for approval on the same memory
+        # tools on both mounts (ADR-0065 section 4, #4178).
         #
         # #1930: the same extraction-window preflight /api/memory/add runs
         # (#1903) — this is the path agents actually retain through.
@@ -617,6 +621,7 @@ def mount_mcp_servers(
             client_id_resolver=client_id_resolver,
             private_resolver=private_resolver,
             provenance_resolver=provenance_resolver,
+            caller_tier_resolver=caller_tier_resolver,
         )
         memory_server.settings.transport_security = transport_security
         memory_app: ASGIApp = guard_agent_claim(memory_server.streamable_http_app())

@@ -1291,10 +1291,10 @@ _MEMORY_HANDLERS = {
 # standalone memory mount must stay importable on its own.
 
 _PENDING_APPROVAL_DETAIL = (
-    "bulk memory delete queued for operator approval — the call runs only "
+    "memory call queued for operator approval — the call runs only "
     "after the operator approves it (top-bar bell / approvals inbox). "
     "Nothing waits on this transport, so the outcome is NOT returned here; "
-    "re-check with memory_search or memory_list once approved."
+    "re-check with the matching list or search tool once approved."
 )
 
 
@@ -1316,13 +1316,22 @@ _LOCAL_GATED_TOOLS: frozenset[str] = frozenset(
 )
 
 
-def _needs_approval(tool: str, args: dict[str, Any], *, client_id: str | None = None) -> bool:
+def _needs_approval(
+    tool: str,
+    args: dict[str, Any],
+    *,
+    client_id: str | None = None,
+    tier: str | None = None,
+) -> bool:
     """True when this memory call must gate through the approval queue.
 
     Delegates to ``admin.is_gated`` so ``/mcp/memory`` and ``/mcp/admin``
     can never drift on what counts as a bulk delete. ``client_id`` lets
     the namespace check (#8) recognise the caller's own ``private:<id>``
-    dataset as autonomous instead of over-gating it. ``_LOCAL_GATED_TOOLS``
+    dataset as autonomous instead of over-gating it. ``tier`` is the
+    caller's judged tier, passed through unchanged, so an ``agent`` caller
+    is held to the agent tier's tool split here exactly as on
+    ``/mcp/admin`` (ADR-0065 section 4, #4178). ``_LOCAL_GATED_TOOLS``
     (above) is checked first for tools admin.py's classification doesn't
     cover yet.
     """
@@ -1330,7 +1339,21 @@ def _needs_approval(tool: str, args: dict[str, Any], *, client_id: str | None = 
         return True
     from hal0.mcp.admin import is_gated
 
-    return is_gated(tool, args, client_id=client_id)
+    return is_gated(tool, args, client_id=client_id, tier=tier)
+
+
+def _live_caller_tier() -> str | None:
+    """The judged tier of the live MCP request: the default tier hook.
+
+    :func:`build_server` uses it when no ``caller_tier_resolver`` is passed,
+    so a server built without the hook still judges an ``agent`` caller at
+    its tier rather than more freely. Outside an MCP request it is ``None``.
+    The import is call-time for the same reason as ``is_gated``'s: this
+    module stays importable on its own.
+    """
+    from hal0.api.mcp_mount import caller_tier_resolver
+
+    return caller_tier_resolver()
 
 
 def make_dispatcher(
@@ -1341,6 +1364,7 @@ def make_dispatcher(
     approval_queue: Any = None,
     add_preflight: Callable[[], Awaitable[None]] | None = None,
     provenance_resolver: Any = None,
+    caller_tier_resolver: Callable[[], str | None] | None = None,
 ):
     """Return an async dispatcher closure bound to ``wrapper``.
 
@@ -1373,6 +1397,12 @@ def make_dispatcher(
 
     ``provenance_resolver`` returns the ``{"user", "chat_id"}`` annotations
     for the current request; applied to ``memory_add`` only.
+
+    ``caller_tier_resolver`` returns the caller's judged tier, read only when
+    ``approval_queue`` arms the gate and passed to :func:`_needs_approval`.
+    ``None`` judges every call with no tier, which is right only for the
+    unarmed dispatcher ``admin.dispatch`` calls after gating with the tier
+    itself; the standalone mount gets the hook from :func:`build_server`.
     """
 
     async def _dispatch(tool: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -1408,7 +1438,12 @@ def make_dispatcher(
                 # extraction preflight. Every other mutating tool is refused
                 # by the provider with the same code.
                 require_writes_allowed()
-            if approval_queue is not None and _needs_approval(tool, args, client_id=client_id):
+            if approval_queue is not None and _needs_approval(
+                tool,
+                args,
+                client_id=client_id,
+                tier=caller_tier_resolver() if caller_tier_resolver is not None else None,
+            ):
                 approval_id = await approval_queue.enqueue(
                     tool=tool,
                     args=args,
@@ -1613,6 +1648,7 @@ def build_server(
     approval_queue: Any = None,
     add_preflight: Callable[[], Awaitable[None]] | None = None,
     state: Any = None,
+    caller_tier_resolver: Callable[[], str | None] | None = None,
 ) -> FastMCP:
     """Construct a focused memory-only FastMCP server.
 
@@ -1641,6 +1677,15 @@ def build_server(
 
     ``add_preflight`` is passed through to :func:`make_dispatcher` so
     ``memory_add`` refuses a write the extraction slot cannot fit (#1930).
+
+    ``caller_tier_resolver`` is the caller's judged tier, the same hook
+    :func:`hal0.mcp.admin.build_server` takes
+    (:func:`hal0.api.mcp_mount.caller_tier_resolver`). This server gates
+    with it, so one memory tool waits for approval for one caller on this
+    mount exactly when it does on ``/mcp/admin`` (ADR-0065 section 4,
+    #4178). Left out, the server reads the live request's tier itself
+    (:func:`_live_caller_tier`): a missing hook never lets an ``agent``
+    caller run more freely.
     """
     if state is None:
         state = SimpleNamespace(
@@ -1658,6 +1703,7 @@ def build_server(
             "client_id_resolver": client_id_resolver,
             "private_resolver": private_resolver,
             "provenance_resolver": provenance_resolver,
+            "caller_tier_resolver": caller_tier_resolver or _live_caller_tier,
         },
     )
 
@@ -1685,6 +1731,7 @@ async def _dispatch(ctx: ToolContext | None, tool: str, args: dict[str, Any]) ->
         client_id_resolver=server.hal0_hooks.get("client_id_resolver"),
         private_resolver=server.hal0_hooks.get("private_resolver"),
         provenance_resolver=server.hal0_hooks.get("provenance_resolver"),
+        caller_tier_resolver=server.hal0_hooks.get("caller_tier_resolver", _live_caller_tier),
         approval_queue=getattr(state, "approval_queue", None),
         add_preflight=getattr(state, "mcp_memory_add_preflight", None),
     )
