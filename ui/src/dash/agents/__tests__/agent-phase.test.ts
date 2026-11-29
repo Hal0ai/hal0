@@ -764,6 +764,15 @@ describe('downProfiles', () => {
     expect(downProfiles(ov({ profiles: [{ name: 'default', healthy: true }] }))).toEqual([])
   })
 
+  it('leaves out a directory whose name starts with a dot (#4134)', () => {
+    const profiles = [
+      { name: 'default', healthy: true },
+      { name: '.coder-removed', healthy: false },
+      { name: 'coder', healthy: false },
+    ]
+    expect(downProfiles(ov({ profiles }))).toEqual(['coder'])
+  })
+
   it('is empty while the api server itself is not healthy: the gateway is the fault, not the profiles', () => {
     const profiles = [{ name: 'default', healthy: false }, { name: 'coder', healthy: false }]
     const sick = { ...READY_OVERVIEW, api_server: { ...api, healthy: false }, profiles } as AgentOverview

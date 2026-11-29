@@ -119,6 +119,12 @@ export function useNotifications() {
   // #4124: "nothing needs you" is a finding, so it waits for the two sources that can say a
   // slot is broken. Until both have answered (or failed) the bell says it is still checking.
   const settled = !slotsQ.isLoading && !drift.isLoading
+  // #4134: a read that failed with no earlier answer to fall back on was not a finding either.
+  // The bell names it instead of saying nothing needs attention.
+  const unread = [
+    slotsQ.isError && slotsQ.data == null ? 'the slot list' : null,
+    drift.isError && drift.data == null ? 'slot drift' : null,
+  ].filter(Boolean)
   const driftErrors = (drift.data?.slots ?? []).filter((s) => s.render_error).map((s) => `${s.slot}: ${s.render_error}`).join('; ')
   const restartDrifted = useRestartDriftedSlots()
 
@@ -295,6 +301,7 @@ export function useNotifications() {
     devMsgs, clearJob, restartDrifted,
     count,
     settled,
+    unread,
     // normalized actionable subset — the dashboard card renders these
     actionableItems,
   }

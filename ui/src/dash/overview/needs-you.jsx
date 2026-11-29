@@ -1,5 +1,7 @@
 // hal0 Overview v2 — Needs you: one inbox for notifications, doctor diagnoses, failing health
-// checks and post-update slot drift. Replaces the old "Needs attention" card and SlotDriftBanner.
+// checks, a Hermes outage, agent profiles that are down, the memory verdict and post-update slot
+// drift. Replaces
+// the old "Needs attention" card and SlotDriftBanner.
 // Window-global module (OvNeedsYou); the merge rules live in needs-you-pure.ts.
 
 import { useNotifications } from '../notifications.jsx'
@@ -8,8 +10,13 @@ import { useNextStepRunner } from '../diagnostics/useNextStepRunner.js'
 import { useHealthSystem, failingChecks } from '@/api/hooks/useRuntime'
 import { useSlotDrift, useRestartDriftedSlots, useUpdateState } from '@/api/hooks/useUpdates'
 import { useSlots } from '@/api/hooks/useSlots'
+import { useAgentOverview } from '@/api/hooks/useAgents'
+import { useMemoryEnabledState, useMemoryHealth } from '@/api/hooks/useMemory'
+import { downProfiles } from '../agents/agent-phase'
+import { readHealth } from '../memory-area/area-pure'
 import { slotIndicatorFromPhase } from '../slot-status.js'
-import { mergeAttention, allClearLine } from './needs-you-pure'
+import { hermesOutage } from './agents-pure'
+import { mergeAttention, allClearLine, clearState, memoryAttention } from './needs-you-pure'
 
 const { useMemo } = React
 
@@ -47,6 +54,19 @@ export function OvNeedsYou({ onGo }) {
   const restart = useRestartDriftedSlots()
   const updates = useUpdateState()
   const slotsQ = useSlots()
+  // The same two reads the Agents card and the Memory page make, under the same query keys.
+  const hermesQ = useAgentOverview('hermes')
+  // Whether memory is on is itself a read: until /api/status answers, memory has not answered.
+  const gate = useMemoryEnabledState()
+  const memoryOn = gate.enabled
+  const memoryQ = useMemoryHealth({ enabled: memoryOn })
+  const memoryView = gate.pending
+    ? { kind: 'loading' }
+    : gate.failed
+      ? { kind: 'failed' }
+      : memoryOn
+        ? readHealth({ data: memoryQ.data, isError: memoryQ.isError })
+        : { kind: 'off' }
 
   const failing = failingChecks(health.data)
   const driftCount = driftQ.data?.count ?? 0
@@ -60,11 +80,21 @@ export function OvNeedsYou({ onGo }) {
     diagnoses,
     failing,
     drift,
-    handlers: { runStep: run, restartDrift: () => restart.mutate(undefined), driftPending: restart.isPending, openDoctor },
+    hermesOutage: hermesOutage(hermesQ.data),
+    profilesDown: downProfiles(hermesQ.data),
+    memory: memoryAttention(memoryView),
+    handlers: {
+      runStep: run,
+      restartDrift: () => restart.mutate(undefined),
+      driftPending: restart.isPending,
+      openDoctor,
+      openAgents: () => go('agent'),
+      openMemoryHealth: () => go('memory/health'),
+    },
   })
 
   // The clock only moves when a source refreshes, not on every render.
-  const checkedAt = useMemo(() => new Date(), [diagnoses, health.data, driftQ.data])
+  const checkedAt = useMemo(() => new Date(), [diagnoses, health.data, driftQ.data, hermesQ.data, memoryQ.data])
 
   const doctorLink = <button className="ov-lnk" onClick={openDoctor}>Run doctor →</button>
 
@@ -72,15 +102,20 @@ export function OvNeedsYou({ onGo }) {
     const slots = slotsQ.data ?? []
     const healthy = slots.filter((s) => slotIndicatorFromPhase(s).cls !== 'error').length
     const hal0 = updates.data?.hal0
-    // #4124: an empty list is "All clear" only once the health feed and the slot list have
-    // answered. Before that nothing was measured; after a failure nothing could be.
-    const state = health.isLoading || slotsQ.isLoading
-      ? 'checking'
-      : health.isError && !health.data
-        ? 'unknown'
-        : 'known'
+    // #4124, #4134: an empty list is "All clear" only once every source the list is merged from
+    // has answered. Before that nothing was measured; after a failure part of it could not be.
+    // A source that failed but still holds an earlier answer is read from that answer.
+    const source = (name, q) => ({ name, loading: !!q.isLoading, failed: !!q.isError && q.data == null })
+    const { state, unread } = clearState([
+      source('health checks', health),
+      source('slot list', slotsQ),
+      source('slot drift', driftQ),
+      source('agents', hermesQ),
+      { name: 'memory', loading: memoryView.kind === 'loading', failed: memoryView.kind === 'failed' },
+    ])
     const line = allClearLine({
       state,
+      unread,
       doctorKnown: !isLoading && !isError && !doctorFeedPending,
       slotsHealthy: [healthy, slots.length],
       diskFreeMb: health.data?.checks?.disk_state?.free_mb ?? null,

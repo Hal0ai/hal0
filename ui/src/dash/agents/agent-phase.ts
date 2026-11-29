@@ -197,7 +197,8 @@ export function downProfiles(overview: AgentOverview | null | undefined): string
   const down: string[] = []
   for (const p of overview.profiles as unknown[]) {
     const row = p as { name?: unknown; healthy?: unknown } | null
-    if (row && typeof row.name === 'string' && row.healthy === false) down.push(row.name)
+    // A directory whose name starts with a dot is not a profile the operator runs (#4134).
+    if (row && typeof row.name === 'string' && !row.name.startsWith('.') && row.healthy === false) down.push(row.name)
   }
   return down
 }
