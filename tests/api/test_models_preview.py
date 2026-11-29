@@ -348,7 +348,11 @@ class _FsSpy:
             real = getattr(os, name)
             label = "os.open" if name == "open" else name
             monkeypatch.setattr(os, name, self._wrap(label, real))
+        import io
+
         monkeypatch.setattr(builtins, "open", self._wrap("open", builtins.open))
+        # ``Path.open`` goes through ``io.open``.
+        monkeypatch.setattr(io, "open", self._wrap("open", io.open))
 
     def _wrap(self, label, real):  # type: ignore[no-untyped-def]
         def spy(path, *args, **kwargs):  # type: ignore[no-untyped-def]
