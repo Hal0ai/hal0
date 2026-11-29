@@ -117,7 +117,9 @@ async def test_no_other_listing_surface_reaches_an_agent() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tier", [None, "admin"])
-async def test_an_admin_or_in_process_caller_sees_every_entry(queue: ApprovalQueue, tier: str | None) -> None:
+async def test_an_admin_or_in_process_caller_sees_every_entry(
+    queue: ApprovalQueue, tier: str | None
+) -> None:
     await _call(queue, "slot_delete", {"name": "spare"}, client_id=AGENT, tier="agent")
     await _call(queue, "slot_restart", {"name": "primary"}, client_id=ADMIN_LABEL, tier="admin")
     listed = await _call(queue, "approval_list", {}, client_id=ADMIN_LABEL, tier=tier)
