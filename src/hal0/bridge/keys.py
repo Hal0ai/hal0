@@ -21,6 +21,13 @@ from types import MappingProxyType
 
 KEY_PREFIX = "hal0bk_"
 
+#: The prefix of an agent key (ADR-0065 section 4): ``hal0ag_<agent>.<token>``,
+#: the key of one of the box's own agents at the ``agent`` credential tier. Same
+#: shape and alphabet as a bridge key, so the same name rule and separator hold;
+#: distinct from ``hal0bk_`` (a bridge client) and ``hal0ak_`` (ADR-0062's
+#: memory identity key, which is not a credential tier).
+AGENT_KEY_PREFIX = "hal0ag_"
+
 # Lowercase, starts with a letter or digit, at most 32 characters. No ``.``,
 # so a name can never swallow the key's separator.
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -107,6 +114,34 @@ def mint(name: str) -> tuple[str, str]:
         raise ValueError(f"invalid bridge client name {name!r}")
     plain = f"{KEY_PREFIX}{name}.{secrets.token_urlsafe(32)}"
     return plain, hash_key(plain)
+
+
+def mint_agent(name: str) -> tuple[str, str]:
+    """Create an agent key for ``name``; return ``(plaintext, sha256 hex)``.
+
+    Raises ``ValueError`` when ``name`` fails :func:`valid_name`.
+    """
+    if not valid_name(name):
+        raise ValueError(f"invalid agent name {name!r}")
+    plain = f"{AGENT_KEY_PREFIX}{name}.{secrets.token_urlsafe(32)}"
+    return plain, hash_key(plain)
+
+
+def _embedded_name(key: str, prefix: str) -> str | None:
+    if not key.startswith(prefix):
+        return None
+    head, sep, token = key[len(prefix) :].partition(".")
+    if not sep or not token or not valid_name(head):
+        return None
+    return head
+
+
+def agent_name_of(key: str) -> str | None:
+    """Return the agent name embedded in an agent key, or None when the shape is wrong.
+
+    Shape only, as :func:`name_of`; the stored digest decides whether it is genuine.
+    """
+    return _embedded_name(key, AGENT_KEY_PREFIX)
 
 
 def name_of(key: str) -> str | None:
