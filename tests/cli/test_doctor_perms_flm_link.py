@@ -157,3 +157,23 @@ def test_a_refusal_with_markup_and_escapes_prints_as_plain_text(
     assert result.exception is None or isinstance(result.exception, SystemExit), result.output
     assert "[bold red]X[/]" in result.output
     assert "\x1b[2J" not in result.output
+
+
+def test_a_re_audit_that_fails_after_a_repair_is_not_reported_clean(
+    isolated: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = {"n": 0}
+
+    def _audit() -> list[dict[str, str]]:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _DRIFT
+        raise RuntimeError("audit bug")
+
+    monkeypatch.setattr(flm_mod, "audit_host_flm_store_link", _audit)
+    monkeypatch.setattr(dc.os, "geteuid", lambda: 0)
+    result = _run("--fix", "--force")
+    assert isolated["repairs"] == 1
+    assert "not checked after the repair" in result.output
+    assert result.exit_code == 1, result.output
+    assert "ownership clean" not in result.output
