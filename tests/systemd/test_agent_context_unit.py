@@ -120,3 +120,58 @@ def test_install_writes_the_oneshot_next_to_the_template(tmp_path: Path) -> None
 def test_uninstall_removes_the_oneshot() -> None:
     text = UNINSTALL_SH.read_text(encoding="utf-8")
     assert re.search(r'"\$\{UNIT_DIR\}/hal0-agent-context@\.service" \\$', text, re.MULTILINE)
+
+
+def test_the_oneshot_loads_the_operators_override_file_last() -> None:
+    """#4298: the renderer states the addresses the agent really runs with.
+
+    The override file is where an operator changes a key the generated env
+    file sets. systemd reads ``EnvironmentFile=`` lines in order and ranks all
+    of them above ``Environment=``, so the override must come after every
+    other file to win, and the built-in inference base stays a default.
+    """
+    text = CONTEXT_UNIT.read_text(encoding="utf-8")
+    files = _values(text, "Service", "EnvironmentFile")
+    assert files[-1] == "-/etc/hal0/agents/%i.override.env"  # optional, and last
+    assert files.index("-/etc/hal0/agents/%i.env") < len(files) - 1
+    # The address defaults are never set by a later directive kind that would
+    # beat the files: only Environment= carries the built-in base.
+    assert '"HAL0_INFERENCE_BASE=http://127.0.0.1:8080"' in _values(text, "Service", "Environment")
+    assert not [v for v in files if "INFERENCE" in v]
+
+
+def test_the_agent_unit_loads_the_same_override_file_last() -> None:
+    """Both units load the file, each after its other files, so the agent and
+    its rendered context never disagree on an address set there."""
+    template = _values(TEMPLATE.read_text(encoding="utf-8"), "Service", "EnvironmentFile")
+    dropin = _values(DROPIN.read_text(encoding="utf-8"), "Service", "EnvironmentFile")
+    # systemd applies the template first, then the drop-in, in file order.
+    agent_files = template + dropin
+    assert agent_files[-1] == "-/etc/hal0/agents/%i.override.env"
+    assert agent_files.count("-/etc/hal0/agents/%i.override.env") == 1
+    context = _values(CONTEXT_UNIT.read_text(encoding="utf-8"), "Service", "EnvironmentFile")
+    assert context == agent_files
+
+
+def test_the_units_say_how_an_agent_drop_in_reaches_the_renderer() -> None:
+    for text in (CONTEXT_UNIT.read_text(encoding="utf-8"), DROPIN.read_text(encoding="utf-8")):
+        assert "systemctl edit hal0-agent-context@" in text
+
+
+def test_nothing_hal0_ships_writes_the_override_file() -> None:
+    """The override file is the operator's (root-owned ``/etc/hal0/agents``).
+
+    hal0 names it in comments and loads it from units, and never creates,
+    rewrites or removes it, so an override survives install, reprovision and
+    update. The one mention in ``src`` is the comment header of the generated
+    env file; the uninstaller's keep rule has its own test
+    (``tests/installer/test_uninstall_keeps_agent_state.py``).
+    """
+    hits = [
+        (path.relative_to(REPO).as_posix(), line.strip())
+        for path in sorted((REPO / "src" / "hal0").rglob("*.py"))
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if "override.env" in line
+    ]
+    assert [name for name, _ in hits] == ["src/hal0/agents/hermes_provision.py"]
+    assert hits[0][1].startswith('"# To override a key set below')

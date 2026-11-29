@@ -2189,6 +2189,8 @@ if [[ -f "${AGENT_UNIT_SRC}" ]]; then
                     else
                         dpat="^[[:space:]]*${dkey}="
                     fi
+                    # 10-hal0.conf may set a key on several lines; name it once.
+                    case ", ${LEGACY_DUPES}, " in *", ${dkey}, "*) continue ;; esac
                     if grep -Eq "${dpat}" "${LEGACY_OVERRIDE}" 2>/dev/null; then
                         LEGACY_DUPES="${LEGACY_DUPES:+${LEGACY_DUPES}, }${dkey}"
                     fi
