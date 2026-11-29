@@ -439,7 +439,7 @@ def test_backoff_fails_when_a_wait_ran_out(box):
 
 
 def test_backoff_says_what_it_saw_after_the_manual_restart(box):
-    res, why = only(box, "backoff", **BACKOFF_ENV)["backoff"]
+    _res, why = only(box, "backoff", **BACKOFF_ENV)["backoff"]
     assert re.search(r"after a manual restart: [0-9]+,[0-9]+", why), why
 
 
@@ -447,14 +447,18 @@ def test_backoff_says_what_it_saw_after_the_manual_restart(box):
 
 
 @pytest.mark.parametrize("unit", ["owner-mode", "owner-mode-boot"])
-@pytest.mark.parametrize("stat_dir", ["hal0:hal0 755", "root:root 777", "root:root 700", "root:root 775"])
+@pytest.mark.parametrize(
+    "stat_dir", ["hal0:hal0 755", "root:root 777", "root:root 700", "root:root 775"]
+)
 def test_owner_mode_fails_for_a_wrong_directory(box, unit, stat_dir):
     res, why = only(box, unit, FAKEBOX_STAT_DIR=stat_dir)[unit]
     assert res == "FAIL" and stat_dir in why
 
 
 @pytest.mark.parametrize("unit", ["owner-mode", "owner-mode-boot"])
-@pytest.mark.parametrize("stat_file", ["root:root 600", "hal0:hal0 644", "hal0:hal0 660", "hal0:hal0 666"])
+@pytest.mark.parametrize(
+    "stat_file", ["root:root 600", "hal0:hal0 644", "hal0:hal0 660", "hal0:hal0 666"]
+)
 def test_owner_mode_fails_for_a_wrong_file(box, unit, stat_file):
     res, why = only(box, unit, FAKEBOX_STAT_FILE=stat_file)[unit]
     assert res == "FAIL" and stat_file in why
@@ -509,7 +513,8 @@ def test_the_refused_start_empties_the_runtime_file_by_the_gate_itself(box):
 def test_the_refused_start_check_fails_when_the_gate_leaves_the_file_filled(box):
     got = only(box, "incomplete-offline", FAKEBOX_BUG="gate_keeps_file")
     res, why = got["stop-hook-refused"]
-    assert res == "FAIL" and "STALE" in why or "other" in why
+    assert res == "FAIL" and "STALE" in why
+    assert "offline.env is other after a refused start" in why
     assert not (box.unit_dir / "zz-proof-nostop.conf").exists()
 
 
@@ -688,7 +693,7 @@ def test_the_switch_check_fails_when_its_after_report_disagrees_with_the_files(b
 def test_the_boot_check_fails_when_its_after_report_disagrees_with_the_files(box):
     _booted(box)
     res, why = only(box, "complete-boot", FAKEBOX_BUG="late_report_online")["complete-boot"]
-    assert res == "FAIL"
+    assert res == "FAIL" and "after-report online" in why
 
 
 def test_the_cut_check_after_a_switch_fails_when_the_start_is_not_offline(box):
@@ -723,7 +728,9 @@ def test_a_command_that_is_not_refused_at_all_is_a_failure_even_if_it_did_nothin
 def test_a_refusal_that_still_changed_the_directory_is_a_failure(box, bug, word):
     res, why = only(box, "account-cannot", FAKEBOX_BUG=bug)["account-cannot"]
     assert res == "FAIL" and word in why, why
-    assert sorted(p.name for p in box.run_dir.iterdir()) == ["offline.env"], "what it made is undone"
+    assert sorted(p.name for p in box.run_dir.iterdir()) == ["offline.env"], (
+        "what it made is undone"
+    )
 
 
 def test_an_account_that_cannot_write_the_file_is_a_failure(box):
@@ -759,7 +766,7 @@ def test_backoff_fails_when_the_first_delays_are_too_long_until_reset_failed(box
     """Delays that never shrink (so the stepping check passes), long at the start, right
     again after reset-failed: only the first-delay bound can catch it."""
     res, why = only(box, "backoff", FAKEBOX_BUG="slow_start_until_reset", **BACKOFF_ENV)["backoff"]
-    assert res == "FAIL" and "first delay 150s" in why
+    assert res == "FAIL" and "first delay 100s" in why
     assert "stepped up" in why and "restarted from the bottom" in why
 
 
@@ -829,6 +836,18 @@ def test_leftover_fails_when_the_fix_writes_through_a_stray_link(box):
     res, why = only(box, "leftover", FAKEBOX_BUG="fix_follows_link")["leftover"]
     assert res == "FAIL" and "the hostname file changed" in why
     assert (box.t / "hostname").read_text() == "proofbox\nchanged\n"
+
+
+def test_a_child_of_a_check_that_ignores_term_is_killed_with_the_group(box):
+    """The restart a check was inside has a child that ignores TERM and that the restart's
+    own timeout cannot see: only the KILL of the check's whole group ends it."""
+    proc = box.run(
+        "--after-reboot", FAKEBOX_BUG="hang,grandchild_ignores_term",
+        HAL0_PROOF_UNIT_TIMEOUT="2", timeout=150,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stderr
+    child = int((box.state / "hang.child.pid").read_text().split()[0])
+    assert _wait_dead(child), "a child that ignores TERM was left running"
 
 
 def test_a_check_that_will_not_stop_for_term_is_killed_after_the_pause(box):
@@ -1142,6 +1161,7 @@ def _signalled(box, unit, sig, marker, *, group=True, bug="", **env):
     )
     try:
         _wait_for(marker, f"the step {marker.name}")
+        proc.resolv_at_signal = box.resolv.read_text()  # what the guest had when it was signalled
         if group:
             os.killpg(proc.pid, sig)
         else:
@@ -1201,10 +1221,13 @@ def test_a_signal_to_the_script_alone_ends_its_background_switch_by_its_recorded
     _booted(box)
     marker = box.state / "switch.pid"
     marker.unlink(missing_ok=True)
-    _signalled(
+    proc = _signalled(
         box, "switch-refused-first", sig, marker, group=False,
         HAL0_PROOF_SWITCH_RESTORE_AFTER="30", HAL0_PROOF_SWITCH_WAIT="120",
     )  # fmt: skip
+    # the signal came while the script was still waiting out the 30 s with the cut in place,
+    # and it was out at once: the wait is one a trapped signal ends
+    assert "127.0.0.9" in proc.resolv_at_signal
     pid = int(marker.read_text())
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
@@ -1216,6 +1239,69 @@ def test_a_signal_to_the_script_alone_ends_its_background_switch_by_its_recorded
     else:
         os.kill(pid, signal.SIGKILL)  # the test's own recorded pid, never a pattern
         pytest.fail("the background switch was left running")
+    assert box.resolv.read_text() == ORIGINAL_RESOLV
+
+
+def _wait_dead(pid: int, limit: float = 10) -> bool:
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)  # the test's own recorded pid, never a pattern
+    return False
+
+
+def test_a_signal_to_the_script_alone_ends_a_switch_child_that_ignores_term(box):
+    """The group KILL after the pause: a timeout above the switch sees only its own child."""
+    _booted(box)
+    marker = box.state / "switch.child.pid"
+    marker.unlink(missing_ok=True)
+    _signalled(
+        box, "switch-refused-first", signal.SIGTERM, marker, group=False,
+        bug="switch_grandchild_ignores_term",
+        HAL0_PROOF_SWITCH_RESTORE_AFTER="30", HAL0_PROOF_SWITCH_WAIT="120",
+    )  # fmt: skip
+    assert _wait_dead(int(marker.read_text())), "a child that ignores TERM was left running"
+
+
+def test_a_signal_to_the_script_alone_gives_the_switch_a_TERM_before_the_KILL(box):
+    _booted(box)
+    marker = box.state / "switch.pid"
+    marker.unlink(missing_ok=True)
+    (box.state / "switch.term-seen").unlink(missing_ok=True)
+    _signalled(
+        box, "switch-refused-first", signal.SIGTERM, marker, group=False,
+        bug="switch_marks_term",
+        HAL0_PROOF_SWITCH_RESTORE_AFTER="30", HAL0_PROOF_SWITCH_WAIT="120",
+    )  # fmt: skip
+    assert _wait_dead(int(marker.read_text()))
+    assert (box.state / "switch.term-seen").exists(), "it was killed without being asked to stop"
+
+
+def test_a_check_cut_off_by_its_deadline_restores_what_it_changed_itself(box):
+    """TERM first: the check's own trap restores the resolver and ends its switch, so the
+    script has nothing left to undo and says nothing; a straight KILL would leave a cut."""
+    _booted(box)
+    proc = box.run(
+        "--after-reboot", FAKEBOX_BUG="switch_hangs", HAL0_PROOF_UNIT_TIMEOUT="8",
+        HAL0_PROOF_SWITCH_RESTORE_AFTER="60", HAL0_PROOF_SWITCH_WAIT="120", timeout=150,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stderr
+    assert not [x for x in proc.stdout.splitlines() if x.startswith("PROOF cleanup-")], proc.stdout
+    assert box.resolv.read_text() == ORIGINAL_RESOLV
+    assert _wait_dead(int((box.state / "switch.pid").read_text()))
+
+
+def test_a_term_inside_the_stop_hook_phase_of_the_refused_start_check_removes_the_drop_in(box):
+    """The drop-in exists only while the engine is stopped and started again: the hang is
+    in that start, not in the first restart."""
+    marker = box.state / "hang.pid"
+    _signalled(box, "incomplete-offline", signal.SIGTERM, marker, bug="hang_on_start_only")
+    assert not (box.unit_dir / "zz-proof-nostop.conf").exists()
     assert box.resolv.read_text() == ORIGINAL_RESOLV
 
 

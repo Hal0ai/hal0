@@ -198,7 +198,7 @@ def delay(idx: int, box: dict | None = None) -> float:
         return 300
     if "slow_start_until_reset" in BUGS and box is not None and not box.get("reset_seen"):
         # the first delays are long (but never shrink) until reset-failed puts them right
-        return [150, 150, 150, 190, 190, 300][min(idx, 5)]
+        return [100, 100, 100, 200, 300, 300][min(idx, 5)]
     steps = DIP_DELAYS if "dip_delay" in BUGS else DELAYS
     if "ceiling_600" in BUGS:
         steps = [3, 5, 8, 12, 19, 30, 48, 76, 120, 190, 300, 450, 600]
@@ -238,6 +238,21 @@ def begin(box: dict) -> int:
     return 1
 
 
+def spawn_term_proof_child(pid_file: str) -> None:
+    """A child that ignores TERM and sleeps: only a KILL of the whole group ends it
+    (a timeout above this process sees and kills only this process)."""
+    pid = os.fork()
+    if pid == 0:
+        quiet = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(quiet, fd)  # holds no pipe of the test open
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        with open(os.path.join(os.environ["FAKEBOX_DIR"], pid_file), "w") as fh:
+            fh.write(f"{os.getpid()}\n")
+        time.sleep(60)
+        os._exit(0)
+
+
 def systemctl(argv: list[str]) -> int:
     box = load()
     verb = argv[0] if argv else ""
@@ -263,9 +278,11 @@ def systemctl(argv: list[str]) -> int:
     elif verb == "start" and "start_dead" in BUGS:
         pass  # the start does nothing: the unit stays down
     elif verb in ("start", "restart"):
-        if "hang" in BUGS:
+        if "hang" in BUGS or ("hang_on_start_only" in BUGS and verb == "start"):
             with open(os.path.join(os.environ["FAKEBOX_DIR"], "hang.pid"), "a") as fh:
                 fh.write(f"{os.getpid()}\n")
+            if "grandchild_ignores_term" in BUGS:
+                spawn_term_proof_child("hang.child.pid")
             if "hang_ignores_term" in BUGS:
                 signal.signal(signal.SIGTERM, signal.SIG_IGN)
             time.sleep(60)
@@ -278,7 +295,9 @@ def systemctl(argv: list[str]) -> int:
             box["idx"] = 0
         box["reset_seen"] = True
         if "reset_stalls" in BUGS and box["unit"] == "retrying":
-            box["next"] = time.time() + 2000 / RATE  # the waiting attempt is 20 s away (past the wait)
+            box["next"] = (
+                time.time() + 2000 / RATE
+            )  # the waiting attempt is 20 s away (past the wait)
     save(box)
     return rc
 
@@ -413,6 +432,16 @@ def hal0(argv: list[str]) -> int:
             fh.write(" ".join(argv) + "\n")
         with open(os.path.join(os.environ["FAKEBOX_DIR"], "switch.pid"), "w") as fh:
             fh.write(f"{os.getpid()}\n")
+        if "switch_grandchild_ignores_term" in BUGS:
+            spawn_term_proof_child("switch.child.pid")
+        if "switch_marks_term" in BUGS:
+
+            def on_term(_sig, _frame):
+                with open(os.path.join(os.environ["FAKEBOX_DIR"], "switch.term-seen"), "w") as mark:
+                    mark.write("TERM\n")
+                os._exit(143)
+
+            signal.signal(signal.SIGTERM, on_term)
         if "switch_fails" in BUGS:
             sys.stderr.write("switch failed\n")
             return 1
