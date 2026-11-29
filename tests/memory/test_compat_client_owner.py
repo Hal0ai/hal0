@@ -2,9 +2,9 @@
 config inside a directory tree another user controls.
 
 In a home owned by someone else the work runs in a forked child dropped to the
-home owner (``_run_as_owner``); in a root-owned home root writes directly, and
+home owner (``owner_fs.run_as_owner``); in a root-owned home root writes directly, and
 only when every directory down to the file is root's and writable by nobody
-else. The suite cannot run as root, so ``_is_root`` and ``_home_owner`` are
+else. The suite cannot run as root, so ``owner_fs.is_root`` and ``owner_fs.tree_owner`` are
 faked where a test needs root's branch; the fork itself is exercised for real
 with the suite's own uid."""
 
@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from hal0.memory import compat_client as cc
+from hal0.system import owner_fs
 
 
 def _as_root_in(
@@ -34,10 +35,10 @@ def _as_root_in(
         dropped.append((uid, gid))
         return fn()
 
-    monkeypatch.setattr(cc, "_is_root", lambda: True)
-    monkeypatch.setattr(cc, "_run_as_owner", run)
+    monkeypatch.setattr(owner_fs, "is_root", lambda: True)
+    monkeypatch.setattr(owner_fs, "run_as_owner", run)
     if home_owner is not None:
-        monkeypatch.setattr(cc, "_home_owner", lambda home: home_owner)
+        monkeypatch.setattr(owner_fs, "tree_owner", lambda home: home_owner)
     return dropped
 
 
@@ -83,7 +84,7 @@ def test_a_symlinked_parent_leaving_an_operator_home_is_refused(
     (home / ".hindsight").symlink_to(elsewhere)
     dropped = _as_root_in(monkeypatch)
 
-    with pytest.raises(cc.UnsafeConfigPath):
+    with pytest.raises(owner_fs.UnsafePath):
         cc.write_client_config(home / ".hindsight" / "coding-agent.json", {}, home=home)
 
     # Even the refusal ran as the owner, and nothing landed outside the home.
@@ -102,7 +103,7 @@ def test_root_refuses_a_root_home_with_a_directory_someone_else_owns(
     dropped = _as_root_in(monkeypatch, home_owner=(0, 0))
     cfg = home / ".hindsight" / "coding-agent.json"
 
-    with pytest.raises(cc.UnsafeConfigPath, match="symlink root does not own"):
+    with pytest.raises(owner_fs.UnsafePath, match="symlink root does not own"):
         cc.write_client_config(cfg, {}, home=home)
 
     assert dropped == [] and not (home / "dotfiles" / "coding-agent.json").exists()
@@ -143,7 +144,7 @@ def test_the_tmp_file_is_fsynced_before_the_rename(
     monkeypatch.setattr(
         cc.os, "replace", lambda a, b: (order.append("replace"), real_replace(a, b))[1]
     )
-    monkeypatch.setattr(cc, "_is_root", lambda: False)
+    monkeypatch.setattr(owner_fs, "is_root", lambda: False)
 
     cc.write_client_config(tmp_path / ".hindsight" / "x.json", {}, home=tmp_path)
 
@@ -154,7 +155,7 @@ def test_the_tmp_file_is_fsynced_before_the_rename(
 
 
 def test_run_as_owner_returns_the_childs_bytes() -> None:
-    assert cc._run_as_owner(os.getuid(), os.getgid(), lambda: b"hello") == b"hello"
+    assert owner_fs.run_as_owner(os.getuid(), os.getgid(), lambda: b"hello") == b"hello"
 
 
 def test_run_as_owner_raises_the_childs_error_with_its_errno(tmp_path: Path) -> None:
@@ -162,20 +163,20 @@ def test_run_as_owner_raises_the_childs_error_with_its_errno(tmp_path: Path) -> 
         return (tmp_path / "nope").read_bytes()
 
     with pytest.raises(OSError) as exc:
-        cc._run_as_owner(os.getuid(), os.getgid(), missing)
+        owner_fs.run_as_owner(os.getuid(), os.getgid(), missing)
     assert exc.value.errno == errno.ENOENT
 
     def unsafe() -> bytes:
-        raise cc.UnsafeConfigPath("refused")
+        raise owner_fs.UnsafePath("refused")
 
-    with pytest.raises(cc.UnsafeConfigPath, match="refused"):
-        cc._run_as_owner(os.getuid(), os.getgid(), unsafe)
+    with pytest.raises(owner_fs.UnsafePath, match="refused"):
+        owner_fs.run_as_owner(os.getuid(), os.getgid(), unsafe)
 
 
 def test_run_as_owner_a_child_that_cannot_drop_is_an_error() -> None:
     # Not root: setuid to another uid fails in the child, and the parent says so.
     with pytest.raises(OSError):
-        cc._run_as_owner(os.getuid() + 4242, os.getgid(), lambda: b"never")
+        owner_fs.run_as_owner(os.getuid() + 4242, os.getgid(), lambda: b"never")
 
 
 def test_is_managed_section() -> None:
@@ -239,7 +240,7 @@ def test_root_refuses_a_link_inside_its_home_held_by_another_users_directory(
     _as_root_in(monkeypatch, home_owner=(0, 0))
     _owned_by(monkeypatch, {home / "shared"})
 
-    with pytest.raises(cc.UnsafeConfigPath, match="root-owned directory"):
+    with pytest.raises(owner_fs.UnsafePath, match="root-owned directory"):
         cc.write_client_config(home / ".hindsight" / "coding-agent.json", {"a": 1}, home=home)
     assert not (home / "safe" / "coding-agent.json").exists()
 
@@ -254,7 +255,7 @@ def test_root_refuses_a_link_it_does_not_own(
     _as_root_in(monkeypatch, home_owner=(0, 0))
     _owned_by(monkeypatch, {home / ".hindsight"})
 
-    with pytest.raises(cc.UnsafeConfigPath, match="symlink root does not own"):
+    with pytest.raises(owner_fs.UnsafePath, match="symlink root does not own"):
         cc.write_client_config(home / ".hindsight" / "coding-agent.json", {"a": 1}, home=home)
 
 
@@ -267,13 +268,13 @@ def test_home_owner_uses_the_accounts_own_group(
     home = tmp_path / "op"
     home.mkdir()
     uid = os.stat(home).st_uid
-    assert cc._home_owner(home) == (uid, pwd.getpwuid(uid).pw_gid)
+    assert owner_fs.tree_owner(home) == (uid, pwd.getpwuid(uid).pw_gid)
 
     class _NoAccount:
         @staticmethod
         def getpwuid(_uid: int) -> object:
             raise KeyError(_uid)
 
-    monkeypatch.setattr(cc, "pwd", _NoAccount)
-    with pytest.raises(cc.UnsafeConfigPath, match="no account"):
-        cc._home_owner(home)
+    monkeypatch.setattr(owner_fs, "pwd", _NoAccount)
+    with pytest.raises(owner_fs.UnsafePath, match="no account"):
+        owner_fs.tree_owner(home)

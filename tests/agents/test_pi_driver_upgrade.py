@@ -20,7 +20,7 @@ import pytest
 from hal0.agents.manager import AgentError
 from hal0.agents.pi_coder import PiDriver
 from hal0.agents.pi_coder import driver as driver_mod
-from hal0.memory import compat_client
+from hal0.system import owner_fs
 
 _REAL_MANAGED_COMPAT_KEY = PiDriver._managed_compat_key
 _REAL_KNOWN_HOMES = driver_mod._known_homes
@@ -379,7 +379,7 @@ def _no_real_compat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str
     monkeypatch.setattr(PiDriver, "_managed_compat_key", no_key)
     # tests/agents/conftest.py fakes euid 0 for the whole directory; the
     # shared file is written as the suite's own user unless a test says not.
-    monkeypatch.setattr(compat_client, "_is_root", lambda: False)
+    monkeypatch.setattr(owner_fs, "is_root", lambda: False)
     # No real state dir: the wiring lock is exercised by its own tests.
     monkeypatch.setattr(driver_mod._paths, "var_lib", lambda: tmp_path / "no-state-dir")
     monkeypatch.delenv("HAL0_API_URL", raising=False)
@@ -492,8 +492,8 @@ def test_root_writes_pis_section_in_an_operator_home_as_the_operator(
         dropped.append((uid, gid))
         return fn()
 
-    monkeypatch.setattr(compat_client, "_is_root", lambda: True)
-    monkeypatch.setattr(compat_client, "_run_as_owner", run)
+    monkeypatch.setattr(owner_fs, "is_root", lambda: True)
+    monkeypatch.setattr(owner_fs, "run_as_owner", run)
     _key(monkeypatch)
 
     assert d._wire_memory_compat() == driver_mod.COMPAT_MINTED

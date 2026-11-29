@@ -1,0 +1,373 @@
+"""``hal0.system.owner_fs``: root's work in a tree another account owns (#4024).
+
+The suite cannot run as root: ``is_root`` and ``tree_owner`` are seams, and
+the forked child of ``run_as_owner`` is exercised for real as the test user
+dropping to its own ids. No test runs ``runuser``, ``setpriv`` or ``sudo``.
+Every path, including the "outside" sentinels links point at, is under
+``tmp_path``.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from hal0.system import owner_fs
+
+
+@pytest.fixture()
+def outside(tmp_path: Path) -> Path:
+    d = tmp_path / "outside"
+    d.mkdir()
+    (d / "sentinel").write_text("keep me\n")
+    return d
+
+
+def _sentinel_intact(outside: Path) -> bool:
+    return (
+        sorted(p.name for p in outside.iterdir()) == ["sentinel"]
+        and (outside / "sentinel").read_text() == "keep me\n"
+    )
+
+
+# ── write_atomic ───────────────────────────────────────────────────────────
+
+
+def test_write_replaces_a_link_at_the_target_instead_of_writing_through(tmp_path, outside):
+    target = tmp_path / "home" / "mcp.json"
+    target.parent.mkdir()
+    target.symlink_to(outside / "sentinel")
+    owner_fs.write_atomic(target, b"{}\n", mode=0o600)
+    assert not target.is_symlink() and target.read_bytes() == b"{}\n"
+    assert _sentinel_intact(outside)
+    assert (target.stat().st_mode & 0o777) == 0o600
+
+
+def test_write_never_uses_a_planted_fixed_temp_name(tmp_path, outside):
+    """The old writers used ``<name>.tmp``; a link planted there is ignored."""
+    target = tmp_path / "home" / "mcp.json"
+    target.parent.mkdir()
+    (target.parent / "mcp.tmp").symlink_to(outside / "sentinel")
+    owner_fs.write_atomic(target, b"{}\n")
+    assert target.read_bytes() == b"{}\n"
+    assert _sentinel_intact(outside)
+    assert not [
+        p for p in target.parent.iterdir() if p.name.endswith(".tmp") and p.name != "mcp.tmp"
+    ]
+
+
+def test_write_keeps_an_existing_mode_or_uses_0644(tmp_path):
+    f = tmp_path / "settings.json"
+    owner_fs.write_atomic(f, b"a")
+    assert (f.stat().st_mode & 0o777) == 0o644
+    f.chmod(0o640)
+    owner_fs.write_atomic(f, b"b")
+    assert (f.stat().st_mode & 0o777) == 0o640 and f.read_bytes() == b"b"
+
+
+# ── read_regular / remove_tree ─────────────────────────────────────────────
+
+
+def test_read_refuses_a_link_a_fifo_and_an_oversized_file(tmp_path, outside):
+    link = tmp_path / "link"
+    link.symlink_to(outside / "sentinel")
+    with pytest.raises(owner_fs.UnsafePath, match="symlink"):
+        owner_fs.read_regular(link)
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    with pytest.raises(owner_fs.UnsafePath, match="not a regular file"):
+        owner_fs.read_regular(fifo)  # O_NONBLOCK: returns at once, never blocks
+    big = tmp_path / "big"
+    big.write_bytes(b"x" * 101)
+    with pytest.raises(owner_fs.UnsafePath, match="larger than 100"):
+        owner_fs.read_regular(big, limit=100)
+    with pytest.raises(FileNotFoundError):
+        owner_fs.read_regular(tmp_path / "missing")
+
+
+def test_remove_tree_unlinks_a_link_and_never_its_target(tmp_path, outside):
+    link = tmp_path / "extensions" / "hindsight"
+    link.parent.mkdir()
+    link.symlink_to(outside, target_is_directory=True)
+    owner_fs.remove_tree(link)
+    assert not os.path.lexists(link) and _sentinel_intact(outside)
+    real = tmp_path / "real"
+    (real / "sub").mkdir(parents=True)
+    (real / "sub" / "back").symlink_to(outside, target_is_directory=True)
+    owner_fs.remove_tree(real)
+    assert not real.exists() and _sentinel_intact(outside)
+    owner_fs.remove_tree(tmp_path / "missing")  # fine
+
+
+# ── as_owner ───────────────────────────────────────────────────────────────
+
+
+def _root(monkeypatch, *, owner: tuple[int, int] | None, calls: list | None = None):
+    monkeypatch.setattr(owner_fs, "is_root", lambda: True)
+    if owner is not None:
+        monkeypatch.setattr(owner_fs, "tree_owner", lambda tree: owner)
+    if calls is not None:
+        real = owner_fs.run_as_owner
+
+        def run(uid, gid, fn):
+            calls.append((uid, gid))
+            return real(os.getuid(), os.getgid(), fn)
+
+        monkeypatch.setattr(owner_fs, "run_as_owner", run)
+
+
+def test_not_root_works_directly(tmp_path, monkeypatch):
+    monkeypatch.setattr(owner_fs, "is_root", lambda: False)
+    monkeypatch.setattr(owner_fs, "run_as_owner", lambda *a: pytest.fail("dropped"))
+    assert owner_fs.as_owner(tmp_path, tmp_path / "f", lambda: b"ok") == b"ok"
+
+
+def test_root_in_another_accounts_tree_always_works_in_the_child(tmp_path, monkeypatch):
+    calls: list = []
+    _root(monkeypatch, owner=(4242, 4243), calls=calls)
+    target = tmp_path / "f"
+    pid = owner_fs.as_owner(tmp_path, target, lambda: str(os.getpid()).encode())
+    assert calls == [(4242, 4243)]
+    assert int(pid) != os.getpid()  # really ran in a forked child
+
+
+def test_the_childs_errors_come_back_with_their_kind(tmp_path, monkeypatch):
+    _root(monkeypatch, owner=(4242, 4243), calls=[])
+
+    def missing() -> bytes:
+        return owner_fs.read_regular(tmp_path / "nope")
+
+    with pytest.raises(FileNotFoundError):
+        owner_fs.as_owner(tmp_path, tmp_path / "nope", missing)
+
+    def unsafe() -> bytes:
+        raise owner_fs.UnsafePath("refused here")
+
+    with pytest.raises(owner_fs.UnsafePath, match="refused here"):
+        owner_fs.as_owner(tmp_path, tmp_path / "x", unsafe)
+
+
+def test_a_child_that_cannot_drop_is_an_error() -> None:
+    with pytest.raises(OSError):
+        owner_fs.run_as_owner(os.getuid() + 4242, os.getgid(), lambda: b"never")
+
+
+class _RootStat:
+    def __init__(self, st):
+        self._st = st
+
+    def __getattr__(self, name):
+        return 0 if name == "st_uid" else getattr(self._st, name)
+
+
+def _all_root_owned(monkeypatch):
+    real = os.lstat
+    monkeypatch.setattr(owner_fs.os, "lstat", lambda p, **kw: _RootStat(real(p, **kw)))
+
+
+def test_root_in_its_own_tree_refuses_a_directory_others_can_write(tmp_path, monkeypatch):
+    _root(monkeypatch, owner=(0, 0))
+    _all_root_owned(monkeypatch)
+    (tmp_path / "agent").mkdir()
+    (tmp_path / "agent").chmod(0o777)
+    with pytest.raises(owner_fs.UnsafePath, match="only root can write"):
+        owner_fs.as_owner(tmp_path, tmp_path / "agent" / "f", lambda: b"")
+    (tmp_path / "agent").chmod(0o755)
+
+
+def test_root_in_its_own_tree_refuses_a_link_it_does_not_own(tmp_path, outside, monkeypatch):
+    _root(monkeypatch, owner=(0, 0))
+    (tmp_path / "agent").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(owner_fs.UnsafePath, match="symlink root does not own"):
+        owner_fs.as_owner(tmp_path, tmp_path / "agent" / "f", lambda: b"")
+    assert _sentinel_intact(outside)
+
+
+def test_root_in_its_own_tree_refuses_a_path_resolving_outside(tmp_path, outside, monkeypatch):
+    _root(monkeypatch, owner=(0, 0))
+    _all_root_owned(monkeypatch)  # the link is "root's", but it leaves the tree
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "agent").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(owner_fs.UnsafePath):
+        owner_fs.as_owner(home, home / "agent" / "f", lambda: b"")
+    assert _sentinel_intact(outside)
+
+
+def test_tree_owner_refuses_an_owner_with_no_account(tmp_path, monkeypatch):
+    class _NoAccount:
+        @staticmethod
+        def getpwuid(uid):
+            raise KeyError(uid)
+
+    monkeypatch.setattr(owner_fs, "pwd", _NoAccount)
+    with pytest.raises(owner_fs.UnsafePath, match="no account"):
+        owner_fs.tree_owner(tmp_path)
+
+
+# ── commands ───────────────────────────────────────────────────────────────
+
+
+@pytest.fixture()
+def tools(monkeypatch):
+    """Which drop tool exists, as owner_argv sees it. Never executed."""
+    found: dict[str, str | None] = {"runuser": None, "setpriv": None, "sudo": None}
+    real = owner_fs.shutil.which
+
+    def which(name, path=None, **kw):
+        if name in found:
+            return found[name]
+        return real(name, path=path)
+
+    monkeypatch.setattr(owner_fs.shutil, "which", which)
+    return found
+
+
+@pytest.mark.parametrize("tool", ["runuser", "setpriv", "sudo"])
+def test_owner_argv_builds_the_same_environment_on_every_tool(tools, tool):
+    tools[tool] = f"/usr/sbin/{tool}"
+    argv = owner_fs.owner_argv("op", 4243, "/home/op", ["/usr/bin/npm", "install"], env={"A": "1"})
+    assert argv[0] == f"/usr/sbin/{tool}"
+    at = argv.index("env")
+    assert argv[at : at + 2] == ["env", "-i"]
+    assert argv[at + 2 :] == [
+        "HOME=/home/op",
+        "USER=op",
+        "LOGNAME=op",
+        f"PATH={owner_fs.SYSTEM_PATH}",
+        "A=1",
+        "/usr/bin/npm",
+        "install",
+    ]
+
+
+def test_owner_command_is_unchanged_when_not_root_or_in_roots_tree(tmp_path, monkeypatch):
+    monkeypatch.setattr(owner_fs, "is_root", lambda: False)
+    assert owner_fs.owner_command(tmp_path, ["npm", "install"]) == ["npm", "install"]
+    monkeypatch.setattr(owner_fs, "is_root", lambda: True)
+    monkeypatch.setattr(owner_fs, "tree_owner", lambda tree: (0, 0))
+    assert owner_fs.owner_command(tmp_path, ["npm", "install"]) == ["npm", "install"]
+
+
+def test_owner_command_runs_as_the_owner_with_the_owners_home_and_no_path_from_it(
+    tmp_path, monkeypatch, tools
+):
+    """The binary is found on root's PATH minus the owner's home: an ``npm``
+    planted in the owner's home is never chosen, and the child's PATH holds
+    nothing from that home."""
+    import pwd
+
+    me = pwd.getpwuid(os.getuid())
+    owner_home = Path(me.pw_dir)
+    tools["runuser"] = "/usr/sbin/runuser"
+    planted = tmp_path / "planted-bin"
+    planted.mkdir()
+    sysbin = tmp_path / "sysbin"
+    sysbin.mkdir()
+    for d in (planted, sysbin):
+        npm = d / "npm"
+        npm.write_text("#!/bin/sh\necho 'stand-in npm must never run' >&2\nexit 99\n")
+        npm.chmod(0o755)
+    monkeypatch.setattr(owner_fs, "is_root", lambda: True)
+    monkeypatch.setattr(owner_fs, "tree_owner", lambda tree: (me.pw_uid, me.pw_gid))
+    # The "owner's home" for this test is where the planted npm sits.
+    monkeypatch.setattr(
+        owner_fs.pwd,
+        "getpwuid",
+        lambda uid: type(
+            "P",
+            (),
+            {"pw_name": me.pw_name, "pw_gid": me.pw_gid, "pw_dir": str(tmp_path / "planted-bin")},
+        ),
+    )
+    monkeypatch.setenv("PATH", f"{planted}:{sysbin}")
+    argv = owner_fs.owner_command(owner_home, ["npm", "install", "--omit=dev"])
+    assert argv[:4] == ["/usr/sbin/runuser", "-u", me.pw_name, "--"]
+    assert f"HOME={tmp_path / 'planted-bin'}" in argv
+    assert argv[-3:] == [str(sysbin / "npm"), "install", "--omit=dev"]
+    path = next(a for a in argv if a.startswith("PATH="))
+    assert str(planted) not in path and str(sysbin) in path
+
+
+def test_owner_command_refuses_when_the_binary_is_only_in_the_owners_home(
+    tmp_path, monkeypatch, tools
+):
+    import pwd
+
+    me = pwd.getpwuid(os.getuid())
+    home = tmp_path / "home"
+    (home / "bin").mkdir(parents=True)
+    (home / "bin" / "npm").write_text("#!/bin/sh\nexit 99\n")
+    (home / "bin" / "npm").chmod(0o755)
+    monkeypatch.setattr(owner_fs, "is_root", lambda: True)
+    monkeypatch.setattr(owner_fs, "tree_owner", lambda tree: (me.pw_uid, me.pw_gid))
+    monkeypatch.setattr(
+        owner_fs.pwd,
+        "getpwuid",
+        lambda uid: type(
+            "P", (), {"pw_name": me.pw_name, "pw_gid": me.pw_gid, "pw_dir": str(home)}
+        ),
+    )
+    monkeypatch.setenv("PATH", str(home / "bin"))
+    with pytest.raises(owner_fs.UnsafePath, match="not found outside"):
+        owner_fs.owner_command(home, ["npm", "install"])
+
+
+def test_setpriv_gets_the_numeric_gid(tools):
+    """The account's primary group need not share its name."""
+    tools["setpriv"] = "/usr/bin/setpriv"
+    argv = owner_fs.owner_argv("op", 4243, "/home/op", ["/bin/true"])
+    assert argv[:7] == [
+        "/usr/bin/setpriv",
+        "--reuid",
+        "op",
+        "--regid",
+        "4243",
+        "--init-groups",
+        "--",
+    ]
+
+
+def test_a_tree_that_is_a_link_another_account_placed_is_refused(tmp_path, outside, monkeypatch):
+    """The tree's own entry: a home that is itself a symlink the owner put
+    there is never followed by root."""
+    calls: list = []
+    _root(monkeypatch, owner=None, calls=calls)
+    home = tmp_path / "home"
+    home.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(owner_fs.UnsafePath, match="symlink another account"):
+        owner_fs.as_owner(home, home / "f", lambda: b"")
+    with pytest.raises(owner_fs.UnsafePath, match="symlink another account"):
+        owner_fs.owner_command(home, ["npm", "install"])
+    assert calls == [] and _intact_dir(outside)
+
+
+def test_roots_own_link_in_a_root_only_directory_is_followed(tmp_path, outside, monkeypatch):
+    _root(monkeypatch, owner=(4242, 4243), calls=[])
+    _all_root_owned(monkeypatch)
+    home = tmp_path / "home"
+    home.symlink_to(outside, target_is_directory=True)
+    owner_fs.check_tree_entry(home)  # root's link, parent root-only (faked): passes
+
+
+def test_a_real_directory_passes_the_entry_check(tmp_path):
+    owner_fs.check_tree_entry(tmp_path)
+    owner_fs.check_tree_entry(tmp_path / "missing")
+
+
+def _intact_dir(outside: Path) -> bool:
+    return _sentinel_intact(outside)
+
+
+def test_write_atomic_creates_missing_directories_with_the_given_mode(tmp_path):
+    old = os.umask(0o022)
+    try:
+        owner_fs.write_atomic(tmp_path / "a" / "b" / "f", b"x", dir_mode=0o755)
+        owner_fs.write_atomic(tmp_path / "c" / "f", b"x")
+    finally:
+        os.umask(old)
+    assert (os.stat(tmp_path / "a").st_mode & 0o777) == 0o755
+    assert (os.stat(tmp_path / "a" / "b").st_mode & 0o777) == 0o755
+    assert (os.stat(tmp_path / "c").st_mode & 0o777) == 0o700

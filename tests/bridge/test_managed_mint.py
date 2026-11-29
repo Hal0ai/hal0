@@ -172,12 +172,12 @@ _URL = "http://127.0.0.1:8080/api/memory/compat"
 
 
 def _hal0_file(tmp_path: Path, monkeypatch, data: dict | None) -> Path:
-    from hal0.memory import compat_client
+    from hal0.system import owner_fs
 
     home = tmp_path / "hal0-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(compat_client, "_is_root", lambda: False)
+    monkeypatch.setattr(owner_fs, "is_root", lambda: False)
     cfg = home / ".hindsight" / "coding-agent.json"
     if data is not None:
         cfg.parent.mkdir()
