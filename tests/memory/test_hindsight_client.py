@@ -526,3 +526,34 @@ async def test_retain_batch_and_recall_take_a_read_budget_of_their_own():
         ("/v1/default/banks/shared/memories/recall", 60.0),
         ("/v1/default/banks/shared/memories/recall", 120.0),
     ]
+
+
+@pytest.mark.asyncio
+async def test_list_documents_sends_the_tag_filter_it_was_given():
+    """The foreign-private check (#3594) compares document counts taken with
+    a tag filter. They mean something only if the filter reaches the engine:
+    every tag, and the match mode, as query parameters."""
+    seen: list[httpx.URL] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url)
+        return httpx.Response(200, json={"items": [], "total": 0})
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:9177") as http:
+        client = HindsightRestClient(http_client=http, api_key="hal0-local-noauth")
+        await client.list_documents(
+            bank_id="shared",
+            tags=["visibility:private", "agent:alice"],
+            tags_match="all_strict",
+            limit=1,
+            offset=0,
+        )
+        await client.list_documents(bank_id="shared", limit=1, offset=0)
+
+    filtered, unfiltered = seen
+    assert filtered.path == "/v1/default/banks/shared/documents"
+    assert filtered.params.get_list("tags") == ["visibility:private", "agent:alice"]
+    assert filtered.params["tags_match"] == "all_strict"
+    assert (filtered.params["limit"], filtered.params["offset"]) == ("1", "0")
+    assert "tags" not in unfiltered.params and "tags_match" not in unfiltered.params

@@ -637,6 +637,14 @@ _AUTO_RETRY_MAX_OPS = 100
 #: owns. Past the cap the scan answers "present" (fail closed).
 _PRIVATE_SCAN_PAGE = 100
 _PRIVATE_SCAN_PAGES = 10
+#: Pages (of :data:`_PRIVATE_SCAN_PAGE`) of the bank's ``agent:`` tags read
+#: when checking that no document has two owners' tags. A bank with more
+#: agent tags than that is scanned instead.
+_OWNER_TAG_PAGES = 5
+#: A tag no document is expected to carry. A count filtered by it must be
+#: zero; anything else means the engine did not apply the tag filter, and
+#: every other count taken with one is worthless.
+_NO_SUCH_TAG = "hal0:no-such-tag"
 #: Documents read per tag when deciding whether a tag that other agents'
 #: private documents carry is also on a document the caller can see.
 _TAG_CHECK_LIMIT = 50
@@ -1774,11 +1782,12 @@ class HindsightProvider(MemoryProvider):
 
         The engine has no exclusion filter, so a scan alone costs a page per
         hundred of the caller's own documents and gave up, "present", past a
-        thousand of them (#3594). For an identified caller two counts decide
-        first (:meth:`_only_callers_private`): when every private document
-        carries the caller's ``agent:`` tag there is nothing to scan for, and
-        when some do not, one of them is another agent's. The pages are then
-        read only to collect tags.
+        thousand of them (#3594). For an identified caller engine counts
+        decide first (:meth:`_only_callers_private`): when every private
+        document carries the caller's ``agent:`` tag and no other agent's,
+        there is nothing to scan for, and when some do not carry it, one of
+        them is another agent's. The pages are read to collect tags, and
+        whenever the counts cannot say.
         """
         tags: set[str] = set()
         present = False
@@ -1834,17 +1843,30 @@ class HindsightProvider(MemoryProvider):
         self, bank: str, caller: str, scan_tags: list[str]
     ) -> bool | None:
         """Whether every document the foreign-private scan would read
-        (``scan_tags``) carries ``agent:<caller>``; ``None`` when the engine's
-        counts cannot say.
+        (``scan_tags``) is the caller's; ``None`` when counts cannot say and
+        the scan has to.
 
-        A document without that tag is not the caller's by
+        Two things must hold. Every such document carries ``agent:<caller>``:
+        one without that tag is not the caller's by
         :meth:`_private_readable`, so unequal counts mean another agent's
-        private document is in the bank. The caller's count is read before
-        and after the whole count, and the three must agree: a write landing
-        between two reads then answers "not only the caller's", never the
-        other way. Every write through hal0 carries exactly one ``agent:``
-        tag (:mod:`hal0.memory.envelope`), which is what makes "carries the
-        caller's tag" the same as "is the caller's".
+        private document is in the bank (``False``). The caller's count is
+        read before and after the whole count, and the three must agree: a
+        write landing between two reads then answers "not only the
+        caller's", never the other way.
+
+        And none of them carries another agent's tag as well
+        (:meth:`_second_owner_possible`). The per-row rule takes a
+        document's FIRST ``agent:`` tag as its owner, and a count cannot see
+        tag order. The write envelope stamps exactly one ``agent:`` tag
+        (:mod:`hal0.memory.envelope`), but a private document written before
+        callers' own ``agent:`` tags were dropped (#3168), edited through the
+        operator's document route, imported, or written straight to the
+        engine can carry two. Where one might, the answer is ``None`` and
+        the page scan, which reads the tags in order, decides.
+
+        Both rest on the engine applying the tag filter to its document
+        listing. A count for :data:`_NO_SUCH_TAG` that is not zero shows it
+        did not, and the answer is ``None`` again.
         """
         own_tags = [*scan_tags, f"{_AGENT_TAG_PREFIX}{caller}"]
         own_before = await self._document_count(bank, own_tags)
@@ -1855,7 +1877,68 @@ class HindsightProvider(MemoryProvider):
             return None
         if everyone != own_before:
             return False
-        return await self._document_count(bank, own_tags) == own_before
+        if await self._document_count(bank, own_tags) != own_before:
+            return False
+        # Equal counts are also what an engine that ignored the tag filter
+        # would return, and the page scan rechecks every row where a count
+        # cannot. A count for a tag nothing carries says which it is.
+        if everyone and await self._document_count(bank, [*own_tags, _NO_SUCH_TAG]) != 0:
+            return None
+        if await self._second_owner_possible(bank, caller, own_tags):
+            return None
+        return True
+
+    async def _other_owner_tags(self, bank: str, caller: str) -> list[str] | None:
+        """The ``agent:`` tags in ``bank`` other than the caller's, or
+        ``None`` when they cannot all be listed (the listing failed, came
+        back malformed, or ran past :data:`_OWNER_TAG_PAGES`).
+
+        From the engine's tag listing with the pattern ``agent:*``. The
+        engine matches that pattern without regard to case and
+        :func:`_agent_of` does not, so only tags that start with the exact
+        prefix are taken. The listing is built from memory units: the tags
+        of a document that produced no fact are not in it.
+        """
+        own = f"{_AGENT_TAG_PREFIX}{caller}"
+        others: list[str] = []
+        try:
+            for page in range(_OWNER_TAG_PAGES):
+                resp = await self._call(
+                    "list_tags",
+                    bank_id=bank,
+                    q=f"{_AGENT_TAG_PREFIX}*",
+                    limit=_PRIVATE_SCAN_PAGE,
+                    offset=page * _PRIVATE_SCAN_PAGE,
+                )
+                items = resp.get("items") if isinstance(resp, dict) else None
+                if not isinstance(items, list):
+                    return None
+                for row in items:
+                    tag = row.get("tag") if isinstance(row, dict) else None
+                    if isinstance(tag, str) and tag.startswith(_AGENT_TAG_PREFIX) and tag != own:
+                        others.append(tag)
+                if len(items) < _PRIVATE_SCAN_PAGE:
+                    return others
+        except Exception:
+            return None
+        return None
+
+    async def _second_owner_possible(self, bank: str, caller: str, own_tags: list[str]) -> bool:
+        """Whether a document matching ``own_tags`` (which include the
+        caller's ``agent:`` tag) may also carry another agent's. True when
+        one does, and whenever it cannot be ruled out: the bank's agent tags
+        could not all be listed, or a count failed or gave no exact figure.
+        """
+        others = await self._other_owner_tags(bank, caller)
+        if others is None:
+            return True
+        try:
+            for other in others:
+                if await self._document_count(bank, [*own_tags, other]) != 0:
+                    return True
+        except Exception:
+            return True
+        return False
 
     async def _readable_models(
         self, bank: str, models: list[Any], caller: str, *, listed: bool = False

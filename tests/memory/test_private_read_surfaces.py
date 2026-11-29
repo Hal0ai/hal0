@@ -641,8 +641,16 @@ class _CountingEngine(_Engine):
     def __init__(self) -> None:
         super().__init__()
         self.listings: list[dict[str, Any]] = []
+        self.tag_listings: list[dict[str, Any]] = []
+        self.tags_down = False
         self.estimate = False
         self.on_listing: Any = None
+
+    async def list_tags(self, **kwargs):
+        self.tag_listings.append(kwargs)
+        if self.tags_down:
+            raise RuntimeError("503")
+        return await super().list_tags(**kwargs)
 
     async def list_documents(self, **kwargs):
         self.listings.append(kwargs)
@@ -688,9 +696,13 @@ async def test_many_own_private_documents_are_not_taken_for_another_agents(layou
     stats = await p.bank_stats(dataset=dataset, client_id="alice")
     assert "counts_withheld" not in stats
     assert stats["total_documents"] == len(engine.docs[bank])
-    # Two counts, the caller's read twice; no page of documents.
-    assert len(engine.listings) == 3
+    # Two counts, the caller's read twice, the count that proves the filter
+    # is applied, and one more for bob's tag, which the seed's shared document
+    # puts in the unified bank; no page of documents.
+    others = 0 if layout.get("two_bank") else 1
+    assert len(engine.listings) == 4 + others
     assert all(call["limit"] == 1 for call in engine.listings)
+    assert [c["q"] for c in engine.tag_listings] == ["agent:*"]
     listed = await p.list_mental_models(dataset=dataset, client_id="alice")
     assert {m["id"] for m in listed["items"]} == {"mm-whole", "mm-topic", "mm-alice"}
     tags = {r["tag"] for r in (await p.list_tags(dataset=dataset, client_id="alice"))["items"]}
@@ -720,6 +732,111 @@ async def test_a_private_document_with_no_owner_counts_as_another_agents(layout)
     assert (await p.bank_stats(client_id="alice"))["counts_withheld"] is True
 
 
+# A private document can carry two agents' tags: written before callers' own
+# agent: tags were dropped (#3168), edited through the operator's document
+# route, imported, or written straight to the engine. The row rule takes the
+# first agent: tag as the owner; a count sees no order.
+BOBS_WITH_ALICES_TAG = ["visibility:private", "agent:bob", "agent:alice", "topic:both"]
+ALICES_WITH_BOBS_TAG = ["visibility:private", "agent:alice", "agent:bob", "topic:both"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", BUSY_LAYOUTS)
+async def test_another_agents_document_that_also_carries_the_callers_tag_is_foreign(layout):
+    """Every private document carries agent:alice, so the counts agree. One
+    of them is bob's by the row rule. Behind 1,200 of alice's own it is past
+    the scan's cap, and the answer is "present"."""
+    p, engine, bank = _busy_provider(layout)
+    engine.doc(bank, "z-two-owners", BOBS_WITH_ALICES_TAG)
+    if layout.get("two_bank"):
+        del engine.docs[bank]["b-shared"]
+    dataset = _dataset(layout)
+    stats = await p.bank_stats(dataset=dataset, client_id="alice")
+    assert stats["counts_withheld"] is True
+    listed = await p.list_mental_models(dataset=dataset, client_id="alice")
+    assert {m["id"] for m in listed["items"]} == {"mm-alice"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize(
+    ("tags", "foreign_to_alice"),
+    [(BOBS_WITH_ALICES_TAG, True), (ALICES_WITH_BOBS_TAG, False)],
+    ids=["bob-first", "alice-first"],
+)
+async def test_a_two_owner_document_is_judged_by_the_scan_on_its_first_owner(
+    layout, tags, foreign_to_alice
+):
+    """In a bank small enough to scan, the answer is the row rule's, exactly
+    as before the counts: the first agent: tag owns the document."""
+    engine = _CountingEngine()
+    bank = layout["bank"]
+    _seed(engine, bank)
+    engine.doc(bank, "two-owners", tags)
+    p = HindsightProvider(client=engine, **layout)
+    stats = await p.bank_stats(client_id="alice")
+    assert ("counts_withheld" in stats) is foreign_to_alice
+    # The scan ran: a page of documents was read, not only counts.
+    assert any(call["limit"] > 1 for call in engine.listings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_agent_tags_that_cannot_be_listed_fall_back_to_the_scan(layout):
+    p, engine, _bank = _busy_provider(layout)
+    engine.tags_down = True
+    assert (await p.bank_stats(client_id="alice"))["counts_withheld"] is True
+    assert len(engine.listings) == 4 + 10  # the counts, then the capped scan
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("answer", [None, {"items": "nope"}, {"total": 3}, []])
+async def test_a_malformed_agent_tag_listing_falls_back_to_the_scan(layout, answer):
+    p, engine, _bank = _busy_provider(layout)
+
+    async def malformed(**_kw):
+        return answer
+
+    engine.list_tags = malformed
+    assert (await p.bank_stats(client_id="alice"))["counts_withheld"] is True
+    assert len(engine.listings) == 4 + 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_a_failing_second_owner_count_falls_back_to_the_scan(layout):
+    p, engine, _bank = _busy_provider(layout)
+    real = engine.list_documents
+
+    async def flaky(**kw):
+        if "agent:bob" in (kw.get("tags") or []) and "agent:alice" in kw["tags"]:
+            raise RuntimeError("503")
+        return await real(**kw)
+
+    engine.list_documents = flaky
+    assert (await p.bank_stats(client_id="alice"))["counts_withheld"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_an_agent_whose_name_starts_another_agents_name_owns_nothing_of_it(layout):
+    """Tags are matched whole: agent:al is not agent:alice."""
+    p, _engine, _bank = _busy_provider(layout)
+    for name in ("al", "ali", "alice-2", "Alice"):
+        assert (await p.bank_stats(client_id=name))["counts_withheld"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_more_agent_tags_than_are_read_fall_back_to_the_scan(layout):
+    p, engine, bank = _busy_provider(layout)
+    for n in range(500):
+        engine.doc(bank, f"s-{n}", [f"agent:worker-{n}", "scope:global"])
+    assert (await p.bank_stats(client_id="alice"))["counts_withheld"] is True
+    assert len(engine.tag_listings) == 5
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("layout", LAYOUTS)
 async def test_counts_that_are_estimates_fall_back_to_the_scan(layout):
@@ -729,6 +846,77 @@ async def test_counts_that_are_estimates_fall_back_to_the_scan(layout):
     engine.estimate = True
     assert (await p.bank_stats(client_id="alice"))["counts_withheld"] is True
     assert len(engine.listings) == 1 + 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("total", ["absent", None, True, "1201", 1201.0, [1201]])
+async def test_a_total_that_is_missing_or_not_an_integer_falls_back_to_the_scan(layout, total):
+    p, engine, _bank = _busy_provider(layout)
+    real = engine.list_documents
+
+    async def odd_total(**kw):
+        resp = await real(**kw)
+        if total == "absent":
+            del resp["total"]
+        else:
+            resp["total"] = total
+        return resp
+
+    engine.list_documents = odd_total
+    assert (await p.bank_stats(client_id="alice"))["counts_withheld"] is True
+    assert len(engine.listings) == 1 + 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("failing_read", [1, 2, 3, 4])
+async def test_an_engine_error_on_any_count_is_an_error_not_an_answer(layout, failing_read):
+    """A count that fails raises to the caller. It is never read as "nothing
+    foreign", and the stats are not returned."""
+    p, engine, _bank = _busy_provider(layout)
+
+    class _CountFailed(Exception):
+        pass
+
+    def fail(n: int) -> None:
+        if n == failing_read:
+            raise _CountFailed
+
+    engine.on_listing = fail
+    with pytest.raises(_CountFailed):
+        await p.bank_stats(client_id="alice")
+    assert len(engine.listings) == failing_read
+
+
+class _FilterBlindEngine(_CountingEngine):
+    """An engine that ignores the tag filter on its document listing."""
+
+    async def list_documents(self, **kwargs):
+        blind = {k: v for k, v in kwargs.items() if k not in ("tags", "tags_match")}
+        self.sent.append(kwargs)
+        return await super().list_documents(**blind)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("foreign", [True, False])
+async def test_an_engine_that_ignores_the_tag_filter_cannot_make_the_counts_agree(layout, foreign):
+    """Every count comes back as the bank's size, so the caller's count
+    equals the whole count whatever the bank holds. The count for a tag
+    nothing carries is not zero either, and the page scan, which rechecks
+    each row, gives the answer."""
+    engine = _FilterBlindEngine()
+    engine.sent = []
+    bank = layout["bank"]
+    _seed(engine, bank)
+    if foreign:
+        engine.doc(bank, "b-priv", ["visibility:private", "agent:bob"])
+    p = HindsightProvider(client=engine, **layout)
+    stats = await p.bank_stats(client_id="alice")
+    assert ("counts_withheld" in stats) is foreign
+    assert any("hal0:no-such-tag" in (call.get("tags") or []) for call in engine.sent)
+    assert any(call["limit"] > 1 for call in engine.sent)  # the scan ran
 
 
 @pytest.mark.asyncio
