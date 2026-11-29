@@ -1,0 +1,258 @@
+"""Reads of files the agent account can write (ADR-0065 section 3, #4179).
+
+Everything under ``HERMES_HOME`` is untrusted input to hal0 and to root. Each
+read here:
+
+* walks to the file's directory by descriptor (:func:`hal0.security.nofollow.open_dir`)
+  and opens the file relative to it with ``O_NOFOLLOW|O_NONBLOCK|O_NOCTTY``,
+  so no link is followed and a FIFO cannot block;
+* accepts only a regular file with exactly one link;
+* refuses a file larger than its cap: :data:`CONFIG_CAP` for ``config.yaml``,
+  :data:`ENV_CAP` for a ``.env`` file, and a per-call cap of at most
+  :data:`STATE_CAP_MAX` for anything else.
+
+A refused file raises :class:`RefusedFile`, an ``OSError``, so a caller that
+treats an unreadable file as absent treats a refused one the same way. Each
+refusal is logged once per path and reason.
+
+Parsing is as strict: :func:`load_yaml` is ``yaml.SafeLoader`` with anchors
+and aliases refused, and :func:`parse_dotenv` reads ``KEY=value`` lines with
+no variable expansion and no command substitution. Nothing here runs a shell.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import re
+import stat
+import threading
+from pathlib import Path
+from typing import Any
+
+import structlog
+import yaml
+
+from hal0.security import nofollow
+from hal0.system.owner_fs import UnsafePath
+
+__all__ = [
+    "CONFIG_CAP",
+    "ENV_CAP",
+    "STATE_CAP_MAX",
+    "RefusedFile",
+    "UntrustedYAMLError",
+    "cap_for",
+    "dotenv_get",
+    "load_yaml",
+    "parse_dotenv",
+    "read_untrusted",
+    "read_untrusted_text",
+]
+
+log = structlog.get_logger(__name__)
+
+#: Cap on ``config.yaml``.
+CONFIG_CAP = 256 * 1024
+#: Cap on a ``.env`` file.
+ENV_CAP = 16 * 1024
+#: Largest cap any other file read here may be given.
+STATE_CAP_MAX = 1024 * 1024
+
+_FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
+
+
+class RefusedFile(UnsafePath):
+    """A file in the agent's home that is not read: a link, not a regular
+    file, more than one link, over its cap, or not UTF-8."""
+
+
+class UntrustedYAMLError(yaml.YAMLError):
+    """YAML from the agent's home that uses an anchor or an alias."""
+
+
+# ── logging, once per path and reason ───────────────────────────────────────
+
+_LOGGED_MAX = 512
+_logged: set[tuple[str, str]] = set()
+_logged_lock = threading.Lock()
+
+
+def _log_once(path: Path, reason: str) -> None:
+    key = (str(path), reason)
+    with _logged_lock:
+        if key in _logged:
+            return
+        if len(_logged) >= _LOGGED_MAX:
+            _logged.clear()
+        _logged.add(key)
+    log.warning("agent_files.refused", path=str(path), reason=reason)
+
+
+def _refuse(path: Path, reason: str) -> RefusedFile:
+    _log_once(path, reason)
+    return RefusedFile(f"{path}: {reason}; not read")
+
+
+# ── reads ───────────────────────────────────────────────────────────────────
+
+
+def cap_for(path: Path | str) -> int:
+    """The cap for ``path`` by its name: :data:`CONFIG_CAP` for ``config.yaml``,
+    :data:`ENV_CAP` for ``.env`` or ``*.env``, else :data:`STATE_CAP_MAX`."""
+    name = Path(path).name
+    if name == "config.yaml":
+        return CONFIG_CAP
+    if name == ".env" or name.endswith(".env"):
+        return ENV_CAP
+    return STATE_CAP_MAX
+
+
+def read_untrusted(path: Path | str, *, limit: int | None = None) -> bytes:
+    """``path``'s bytes, read under the rules in the module docstring.
+
+    ``limit`` narrows the cap :func:`cap_for` gives ``path``; it never widens
+    it. Raises ``FileNotFoundError`` when the file or a directory on the way is
+    missing, :class:`RefusedFile` when the file is refused, and
+    :class:`hal0.security.nofollow.UnsafePathError` when a directory on the way
+    is a link in a directory another account can write."""
+    path = Path(path)
+    cap = cap_for(path)
+    if limit is not None:
+        cap = max(0, min(cap, limit))
+    dfd = nofollow.open_dir(path.parent)
+    try:
+        try:
+            fd = os.open(path.name, _FILE_FLAGS, dir_fd=dfd)
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise _refuse(path, "a symlink") from None
+            raise
+    finally:
+        os.close(dfd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise _refuse(path, "not a regular file")
+        if st.st_nlink != 1:
+            raise _refuse(path, "more than one link")
+        if st.st_size > cap:
+            raise _refuse(path, f"larger than {cap} bytes")
+        chunks: list[bytes] = []
+        size = 0
+        while chunk := os.read(fd, min(65536, cap + 1 - size)):
+            size += len(chunk)
+            if size > cap:
+                raise _refuse(path, f"larger than {cap} bytes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks)
+
+
+def read_untrusted_text(path: Path | str, *, limit: int | None = None) -> str:
+    """:func:`read_untrusted` decoded as UTF-8; text that is not UTF-8 is
+    refused (:class:`RefusedFile`)."""
+    data = read_untrusted(path, limit=limit)
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _refuse(Path(path), "not UTF-8") from None
+
+
+# ── YAML ────────────────────────────────────────────────────────────────────
+
+
+class _NoAliasLoader(yaml.SafeLoader):
+    """``yaml.SafeLoader`` that refuses every anchor and alias."""
+
+    def compose_node(self, parent: Any, index: Any) -> Any:
+        event = self.peek_event()
+        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
+            raise UntrustedYAMLError(
+                f"anchors and aliases are not accepted (line {event.start_mark.line + 1})"
+            )
+        return super().compose_node(parent, index)
+
+
+def load_yaml(text: str | bytes) -> Any:
+    """``text`` parsed as YAML with :class:`_NoAliasLoader`. Raises a
+    ``yaml.YAMLError`` (:class:`UntrustedYAMLError` for an anchor or alias)."""
+    return yaml.load(text, Loader=_NoAliasLoader)
+
+
+# ── .env ────────────────────────────────────────────────────────────────────
+
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def strip_inline_comment(value: str) -> str:
+    """Hermes's rule (``agent/secret_scope.py:271-292``): a quoted value scans
+    to its closing quote (backslash-aware for double quotes) and drops a
+    trailing ``# ...``; an unquoted one is cut at a ``#`` preceded by whitespace."""
+    value = value.strip()
+    if not value:
+        return value
+    quote = value[0]
+    if quote in ("'", '"'):
+        i = 1
+        while i < len(value):
+            ch = value[i]
+            if quote == '"' and ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                return value[: i + 1] if value[i + 1 :].lstrip().startswith("#") else value
+            i += 1
+        return value
+    return re.split(r"\s+#", value, maxsplit=1)[0].strip()
+
+
+def parse_env_value(raw: str) -> str:
+    """Hermes's rule (``agent/secret_scope.py:294-304``): bare, ``'single'`` or
+    ``"double"`` with ``\\"`` / ``\\\\`` escapes. ``$VAR``, ``${VAR}`` and
+    ``$(...)`` stay literal text."""
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        quoted = value[1:-1]
+        parsed: list[str] = []
+        i = 0
+        while i < len(quoted):
+            escaped = quoted[i] == "\\" and quoted[i + 1 : i + 2] in ('"', "\\")
+            parsed.append(quoted[i + 1] if escaped else quoted[i])
+            i += 2 if escaped else 1
+        return "".join(parsed)
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1]
+    return value
+
+
+def parse_dotenv(text: str) -> dict[str, str]:
+    """``KEY=value`` pairs of a ``.env`` body; the last assignment of a key wins.
+
+    An ``export`` prefix is accepted, comments and blank lines skipped, and a
+    line whose key is not a shell identifier ignored. Values are literal text:
+    no expansion and no command substitution."""
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("export "):
+            s = s[len("export ") :].strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        key, value = s.split("=", 1)
+        key = key.strip()
+        if not _ENV_KEY_RE.fullmatch(key):
+            continue
+        out[key] = parse_env_value(strip_inline_comment(value))
+    return out
+
+
+def dotenv_get(path: Path | str, name: str) -> str | None:
+    """``name`` from the ``.env`` file at ``path``, read with
+    :func:`read_untrusted_text`; ``None`` when absent, unreadable or refused."""
+    try:
+        text = read_untrusted_text(path)
+    except OSError:
+        return None
+    return parse_dotenv(text).get(name)
