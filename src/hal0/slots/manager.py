@@ -348,16 +348,28 @@ _ADOPTED_WARMING_PROBE_MAX_S: float = 5.0
 #: and adoption after an api restart keeps them owed. Like
 #: ``_ADOPTED_WARMING_KEY``, any transition that does not set it again drops it.
 _READY_WAIT_TIMED_OUT_KEY = "ready_wait_timed_out"
-#: The record message of a load whose readiness wait timed out (#3985). It names
-#: the one bound on that state: the fail-watcher restarts a slot that has been
-#: WARMING for ``_WARMING_STALE_AFTER_S`` without answering.
-_READY_WAIT_TIMED_OUT_MESSAGE = (
-    f"model server still loading after {HEALTH_TIMEOUT_S:.0f} s; it was left running and "
-    "the slot becomes ready once it answers and passes its readiness check. A server that "
-    f"has not answered {_WARMING_STALE_AFTER_S:.0f} s from now is restarted, so a model "
-    "that loads more slowly than that never comes up: move it to faster storage or use "
-    "a smaller file"
+#: The record message of a timed-out load whose readiness gates could not run
+#: because the slot's configuration could not be read (#3985).
+_READY_WAIT_CONFIG_UNREADABLE_MESSAGE = (
+    "model server answered, but the slot's configuration could not be read, so its "
+    "readiness check did not run; the next load restarts the slot, and so does the "
+    f"fail-watcher {_WARMING_STALE_AFTER_S:.0f} s from now if nothing asks"
 )
+
+
+def _ready_wait_timed_out_message(wait_s: float) -> str:
+    """The record message of a load whose readiness wait of ``wait_s`` timed out (#3985).
+
+    It names the one bound on that state: the fail-watcher restarts a slot that
+    has been WARMING for ``_WARMING_STALE_AFTER_S`` without answering.
+    """
+    return (
+        f"model server still loading after {wait_s:.0f} s; it was left running and the "
+        "slot becomes ready once it answers and passes its readiness check. A server that "
+        f"has not answered {_WARMING_STALE_AFTER_S:.0f} s from now is restarted, so a model "
+        "that loads more slowly than that never comes up: move it to faster storage or use "
+        "a smaller file"
+    )
 
 
 def _event(name: str, **fields: Any) -> str:
@@ -646,9 +658,10 @@ class SlotManager:
         # an engine systemd restarted (#4104) or a load whose readiness wait
         # timed out (#3985). Any later transition cancels it.
         self._adopt_promoters: dict[int, asyncio.Task[None]] = {}
-        # #3985: names of the slots whose last ``_await_ready`` gave up waiting
-        # for /health. Set and read inside one load, under the slot lock.
-        self._ready_wait_timeouts: set[str] = set()
+        # #3985: the slots whose last ``_await_ready`` gave up waiting for
+        # /health, with how long that wait was. Set and read inside one load,
+        # under the slot lock.
+        self._ready_wait_timeouts: dict[str, float] = {}
         # #3502 / ADR-0063: one in-flight re-admission per slot. The reaper
         # tick only schedules these, so a slow load never stalls its sweeps.
         self._readmit_tasks: dict[int, asyncio.Task[bool]] = {}
@@ -2765,8 +2778,7 @@ class SlotManager:
                     resolved_state = await self._await_ready(
                         slot_name, _cfg_port(cfg), model_id=resolved_model
                     )
-                    wait_timed_out = slot_name in self._ready_wait_timeouts
-                    self._ready_wait_timeouts.discard(slot_name)
+                    timed_out_after_s = self._ready_wait_timeouts.pop(slot_name, None)
                     if resolved_state is SlotState.WARMING:
                         # The readiness wait gave up. That is ambiguous on its
                         # own — a huge model can legitimately still be loading —
@@ -2783,7 +2795,7 @@ class SlotManager:
                                 reason,
                                 details={"slot": slot_name, "model_id": resolved_model},
                             )
-                    if resolved_state is SlotState.WARMING and wait_timed_out:
+                    if resolved_state is SlotState.WARMING and timed_out_after_s is not None:
                         # #3985: the unit is up and the model server has not
                         # answered yet; a large model on a slow disk or a CPU
                         # box legitimately takes longer than the wait. Leave
@@ -2797,7 +2809,7 @@ class SlotManager:
                             SlotState.WARMING,
                             model_id=resolved_model,
                             port=_cfg_port(cfg),
-                            message=_READY_WAIT_TIMED_OUT_MESSAGE,
+                            message=_ready_wait_timed_out_message(timed_out_after_s),
                             extra={
                                 "health_ok": False,
                                 _ADOPTED_WARMING_KEY: True,
@@ -5848,7 +5860,7 @@ class SlotManager:
                 branch (red dot, actionable message, crash-loop bookkeeping)
                 instead of parking the slot in a retryable WARMING.
         """
-        self._ready_wait_timeouts.discard(slot_name)
+        self._ready_wait_timeouts.pop(slot_name, None)
         cfg = await self._maybe_load_config(slot_name)
         if not cfg:
             return SlotState.READY  # nothing more to verify
@@ -5880,7 +5892,13 @@ class SlotManager:
             # recovery instead of live traffic hitting a wedged server.
             # #3985: and tell ``load`` it was the wait that gave up, not a
             # gate, so it leaves this engine running for the promotion poll.
-            self._ready_wait_timeouts.add(slot_name)
+            # The figure is the wait that applied: a provider with its own
+            # waiter declares its bound (halogen's is 600 s), every other
+            # waiter uses the generic health budget.
+            bound = getattr(spec_provider, "READY_TIMEOUT_S", None)
+            self._ready_wait_timeouts[slot_name] = (
+                float(bound) if isinstance(bound, int | float) and bound > 0 else HEALTH_TIMEOUT_S
+            )
             return SlotState.WARMING
 
         return await self._ready_gates(slot_name, cfg, slot_port, model_id=model_id)
@@ -6477,7 +6495,8 @@ class SlotManager:
         * failure: the load's own failure path (:meth:`_record_failed_load`:
           unit stopped, verdict stamped, failure counted, ERROR), then the
           exception propagates;
-        * inconclusive (an answer that did not arrive in time): the slot stays
+        * inconclusive (an answer that did not arrive in time, or a slot
+          configuration that could not be read, so no gate could run): the slot stays
           WARMING with only the timed-out mark. The adopted-WARMING mark goes,
           so the next load restarts the slot, as it does after any load whose
           gate was inconclusive, and the fail-watcher's stale-WARMING ceiling
@@ -6494,6 +6513,22 @@ class SlotManager:
         rec = self._states.get(self._key(slot_name))
         model_id = rec.model_id if rec is not None else None
         port = _cfg_port(cfg) if cfg else 0
+        if not cfg:
+            # No configuration, no gates: nothing can say this slot passed
+            # them, so it is inconclusive, never READY.
+            log.warning(
+                _event("slot.timed_out_load_config_unreadable", slot=slot_name),
+                extra={"slot": slot_name},
+            )
+            await self._transition(
+                slot_name,
+                SlotState.WARMING,
+                model_id=model_id,
+                port=port,
+                message=_READY_WAIT_CONFIG_UNREADABLE_MESSAGE,
+                extra={"health_ok": True, _READY_WAIT_TIMED_OUT_KEY: True},
+            )
+            return SlotState.WARMING
         await self._transition(
             slot_name,
             SlotState.WARMING,
@@ -6506,13 +6541,11 @@ class SlotManager:
                 _READY_WAIT_TIMED_OUT_KEY: True,
             },
         )
-        state = SlotState.READY
-        if cfg:
-            try:
-                state = await self._ready_gates(slot_name, cfg, port, model_id=model_id)
-            except Exception as exc:
-                await self._record_failed_load(slot_name, cfg, model_id, exc)
-                raise
+        try:
+            state = await self._ready_gates(slot_name, cfg, port, model_id=model_id)
+        except Exception as exc:
+            await self._record_failed_load(slot_name, cfg, model_id, exc)
+            raise
         if state is SlotState.WARMING:
             log.warning(
                 _event("slot.timed_out_load_inconclusive", slot=slot_name),

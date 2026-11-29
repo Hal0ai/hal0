@@ -93,8 +93,8 @@ Each is an HTTP-status-bearing error under the `slot.*` namespace:
 Health-probe resolution on timeout: unresolved health checks resolve to `WARMING`, not
 `ERROR` — an ambiguous outcome is treated as "still loading," not "failed."
 
-A load whose model server has not answered `/health` within the 180-second wait leaves
-the engine running. The next load of the same model answers `SlotNotReady` (503, retryable)
+A load whose model server has not answered `/health` within the readiness wait (180
+seconds for most runners; halogen waits 600) leaves the engine running. The next load of the same model answers `SlotNotReady` (503, retryable)
 without touching it, and hal0 checks `/health` every 5 seconds. Once it answers, the slot
 runs the same readiness check as any other load (the output-sanity gate below, the halogen
 check or the NPU inference check) before it becomes `READY`. A failed check is handled like

@@ -419,3 +419,175 @@ async def test_adoption_after_an_api_restart_keeps_the_check_owed(
     assert await _wait_for(lambda: sm._current_state("chat") is SlotState.READY)
     assert container_stub.sanity_probes, "the output check ran first"
     assert container_stub.unload_calls == [] and container_stub.load_calls == []
+
+
+# ── review round: no config, the wait that applied, both race orders, FLM ───
+
+
+async def test_an_unreadable_config_leaves_it_warming_never_ready(
+    slot_root: Path, container_stub: FakeContainerProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No configuration means no gate can run: inconclusive, not READY."""
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+    await _timed_out_load(sm, container_stub)
+    container_stub.healthy = True
+
+    async def no_config(_name: str) -> None:
+        return None
+
+    monkeypatch.setattr(sm, "_maybe_load_config", no_config)
+    async with sm._lock("chat"):
+        state = await sm._finish_timed_out_load("chat")
+
+    assert state is SlotState.WARMING
+    rec = sm._states[sm._key("chat")]
+    assert rec.state is SlotState.WARMING
+    assert rec.extra.get(_TIMED_OUT) is True and _ADOPTED not in rec.extra
+    assert "configuration could not be read" in rec.message
+    assert container_stub.sanity_probes == []
+
+
+async def test_the_message_names_the_wait_that_applied(
+    slot_root: Path, container_stub: FakeContainerProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A provider with its own waiter declares its bound (halogen waits 600 s)."""
+    from types import SimpleNamespace
+
+    async def never_ready(port: int) -> None:
+        raise TimeoutError("not ready")
+
+    waiter = SimpleNamespace(READY_TIMEOUT_S=600.0, wait_ready=never_ready)
+    monkeypatch.setattr("hal0.providers.container._spec_provider_for", lambda _cfg: waiter)
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+
+    assert await sm._await_ready("chat", 8081) is SlotState.WARMING
+    assert sm._ready_wait_timeouts["chat"] == 600.0
+    assert "still loading after 600 s" in mgr_mod._ready_wait_timed_out_message(600.0)
+
+
+async def test_a_load_that_arrives_while_the_poll_runs_the_check_runs_none(
+    slot_root: Path,
+    container_stub: FakeContainerProvider,
+    fast_promote: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+    await _timed_out_load(sm, container_stub)
+    entered, release = asyncio.Event(), asyncio.Event()
+    probes: list[int] = []
+
+    async def slow_probe(port: int, **_kw: Any) -> Any:
+        probes.append(port)
+        entered.set()
+        await release.wait()
+        return output_sanity.classify("Paris")
+
+    monkeypatch.setattr("hal0.slots.output_sanity.probe", slow_probe)
+    container_stub.healthy = True
+    await asyncio.wait_for(entered.wait(), timeout=3.0)  # the poll holds the lock
+
+    load = asyncio.create_task(sm.load("chat"))
+    await asyncio.sleep(0.1)
+    assert not load.done(), "the load waits for the lock the poll holds"
+    release.set()
+    slot = await asyncio.wait_for(load, timeout=3.0)
+
+    assert slot.state is SlotState.READY
+    assert len(probes) == 1, "the check ran once"
+    assert container_stub.unload_calls == [] and container_stub.load_calls == []
+
+
+async def test_a_poll_that_wakes_while_a_load_runs_the_check_runs_none(
+    slot_root: Path,
+    container_stub: FakeContainerProvider,
+    fast_promote: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+    await _timed_out_load(sm, container_stub)
+    poll = sm._adopt_promoters[sm._key("chat")]
+    poll_probing = asyncio.Event()
+    entered, release = asyncio.Event(), asyncio.Event()
+    probes: list[int] = []
+
+    async def health(_slot: str, *, strict: bool = False) -> bool:
+        if asyncio.current_task() is poll:
+            poll_probing.set()
+            await asyncio.Event().wait()  # the poll's /health read is in flight
+        return True
+
+    async def slow_probe(port: int, **_kw: Any) -> Any:
+        probes.append(port)
+        entered.set()
+        await release.wait()
+        return output_sanity.classify("Paris")
+
+    monkeypatch.setattr(sm, "_probe_health", health)
+    monkeypatch.setattr("hal0.slots.output_sanity.probe", slow_probe)
+    await asyncio.wait_for(poll_probing.wait(), timeout=3.0)
+
+    load = asyncio.create_task(sm.load("chat"))
+    await asyncio.wait_for(entered.wait(), timeout=3.0)  # the load is in the check
+    await asyncio.sleep(0.05)
+    assert poll.cancelled() or poll.done(), "the load's stamp ends the poll"
+    release.set()
+    slot = await asyncio.wait_for(load, timeout=3.0)
+
+    assert slot.state is SlotState.READY
+    assert len(probes) == 1, "the check ran once"
+
+
+def _write_npu_slot(root: Path) -> None:
+    (root / "npu.toml").write_text(
+        "\n".join(
+            [
+                'name = "npu"',
+                "port = 8088",
+                'device = "npu"',
+                'runtime = "container"',
+                'profile = "flm"',
+                "[model]",
+                'default = "gemma3:4b"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+
+async def test_an_npu_slot_with_an_inconclusive_inference_check(
+    slot_root: Path, container_stub: FakeContainerProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The FLM gate on the timed-out path: run once, and its own wording."""
+    from unittest.mock import AsyncMock
+
+    from hal0.providers.flm import FLMProvider
+
+    _write_npu_slot(slot_root)
+    gate = AsyncMock(return_value={"ok": False, "status": "timeout", "detail": "no token"})
+    monkeypatch.setattr(FLMProvider, "verify_inference", gate)
+    monkeypatch.setattr(
+        "hal0.providers.flm.flm_served_models",
+        lambda *a, **k: [{"tag": "gemma3:4b", "installed": True}],
+    )
+    monkeypatch.setattr("hal0.agents.hermes_refresh.spawn_context_refresh", lambda *a, **k: None)
+
+    async def never_ready(port: int, timeout_s: float | None = None) -> None:
+        raise TimeoutError("health wait exceeded")
+
+    container_stub.wait_ready = never_ready  # type: ignore[method-assign]
+    container_stub.healthy = False
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+    await sm.load("npu", "gemma3:4b")
+    rec = sm._states[sm._key("npu")]
+    assert rec.state is SlotState.WARMING and rec.extra.get(_TIMED_OUT) is True
+    assert gate.call_count == 0, "no inference check before /health answers"
+
+    container_stub.healthy = True
+    slot = await sm.load("npu", "gemma3:4b")
+
+    assert slot.state is SlotState.WARMING
+    assert gate.call_count == 1, "the NPU check runs once"
+    rec = sm._states[sm._key("npu")]
+    assert "did not pass its NPU inference check" in rec.message
+    assert "output_sanity" not in rec.message, "an NPU slot has no output-check switch"
