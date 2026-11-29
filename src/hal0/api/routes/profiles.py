@@ -60,6 +60,8 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 #: Mirror of manager._SLOT_NAME_RE — kebab-case, leading alphanumeric, ≤32 chars.
+#: Applied with ``re.fullmatch``: ``re.match`` lets the trailing ``$`` match
+#: just before a final newline, so ``"dense\n"`` passed (#4152).
 _PROFILE_NAME_RE = r"^[a-z0-9][a-z0-9_-]{0,31}$"
 
 
@@ -140,7 +142,7 @@ class ProfileBody(BaseModel):
     @field_validator("name")
     @classmethod
     def name_kebab(cls, v: str) -> str:
-        if not re.match(_PROFILE_NAME_RE, v):
+        if not re.fullmatch(_PROFILE_NAME_RE, v):
             raise ValueError(
                 "profile name must be kebab-case (a-z0-9_-), ≤32 chars, start with alphanumeric"
             )

@@ -4,6 +4,8 @@
 
 import type { Diagnosis, NextStep } from '@/api/hooks/useDiagnoses'
 import { actionForNextStep } from '../diagnostics/next-step-actions'
+import type { HealthView } from '../memory-area/area-pure'
+import { healthVerdict } from '../memory-area/health-pure'
 import { freeGb } from './overview-pure'
 
 export type InboxTone = 'accent' | 'warn' | 'err' | 'info'
@@ -43,6 +45,14 @@ export interface AttentionHandlers {
   /** The drift restart mutation is in flight: the action shows `restarting…` and is disabled. */
   driftPending?: boolean
   openDoctor?: () => void
+  openAgents?: () => void
+  openMemoryHealth?: () => void
+}
+
+/** What the Memory page's Health tab says, cut down to one inbox row. */
+export interface MemoryAttention {
+  tone: 'warn' | 'err'
+  body: string
 }
 
 export interface AttentionInput {
@@ -50,6 +60,12 @@ export interface AttentionInput {
   diagnoses: DiagnosisRow[]
   failing: string[]
   drift: { count: number; slots: string[]; renderErrors?: Array<{ slot: string; error: string }> } | null
+  /** What stops Hermes serving (`hermesOutage`); `null` when nothing does. */
+  hermesOutage?: string | null
+  /** Configured Hermes profiles whose server is not answering (`downProfiles`). */
+  profilesDown?: string[]
+  /** `memoryAttention` of the memory health answer; `null` when memory needs nothing. */
+  memory?: MemoryAttention | null
   handlers?: AttentionHandlers
 }
 
@@ -90,7 +106,37 @@ function driftItem(drift: NonNullable<AttentionInput['drift']>, h: AttentionHand
   }
 }
 
-/** Merge notifications, doctor diagnoses, failing health checks and slot drift into one inbox. */
+/**
+ * The Memory page's own verdict as one row (#4134), so the banner cannot say "All clear" while
+ * that page says something needs the operator. It is `healthVerdict`, not a second rule. Memory
+ * switched off, another engine, a read still loading or a failed read give no row: the last two
+ * are the banner's `checking` and `unknown`, said by `clearState`.
+ */
+export function memoryAttention(view: HealthView): MemoryAttention | null {
+  if (view.kind === 'unreachable') return { tone: 'err', body: 'The memory engine is not answering.' }
+  if (view.kind !== 'ready') return null
+  const verdict = healthVerdict(view.report)
+  if (verdict.kind !== 'attention') return null
+  return { tone: 'warn', body: `${verdict.lead}. ${verdict.detail}` }
+}
+
+function profilesItem(down: string[], h: AttentionHandlers): InboxItem {
+  return {
+    key: 'agents:hermes:profiles',
+    tone: 'err',
+    eyebrow: 'agents · hermes',
+    body:
+      down.length === 1
+        ? `Profile ${down[0]} is not answering.`
+        : `${down.length} profiles are not answering: ${down.join(', ')}.`,
+    actions: [{ label: 'open agents', run: h.openAgents ?? noop }],
+  }
+}
+
+/**
+ * Merge notifications, doctor diagnoses, failing health checks, a Hermes outage, agent profiles
+ * that are down, the memory verdict and slot drift into one inbox.
+ */
 export function mergeAttention(input: AttentionInput): InboxItem[] {
   const h = input.handlers ?? {}
   const hasDrift = !!input.drift && input.drift.count > 0
@@ -121,6 +167,25 @@ export function mergeAttention(input: AttentionInput): InboxItem[] {
       actions: [{ label: 'open doctor', run: h.openDoctor ?? noop }],
     })
   }
+  if (input.hermesOutage) {
+    items.push({
+      key: 'agents:hermes:outage',
+      tone: 'err',
+      eyebrow: 'agents · hermes',
+      body: `Hermes is not serving: ${input.hermesOutage}.`,
+      actions: [{ label: 'open agents', run: h.openAgents ?? noop }],
+    })
+  }
+  if (input.profilesDown && input.profilesDown.length > 0) items.push(profilesItem(input.profilesDown, h))
+  if (input.memory) {
+    items.push({
+      key: 'memory:health',
+      tone: input.memory.tone,
+      eyebrow: 'memory',
+      body: input.memory.body,
+      actions: [{ label: 'open memory health', run: h.openMemoryHealth ?? noop }],
+    })
+  }
   if (hasDrift && input.drift) items.push(driftItem(input.drift, h))
 
   // Array.prototype.sort is stable: sources keep their relative order inside a tone.
@@ -128,12 +193,32 @@ export function mergeAttention(input: AttentionInput): InboxItem[] {
 }
 
 /**
- * Whether the banner may say "All clear" (#4124).
+ * Whether the banner may say "All clear" (#4124, #4134).
  *
- * `checking`: the health feed has not answered yet. An empty list then means "nothing loaded",
- * not "nothing wrong". `unknown`: it failed, and nothing was measured. `known`: it answered.
+ * `checking`: a source has not answered yet. An empty list then means "nothing loaded", not
+ * "nothing wrong". `unknown`: a source failed, so part of the box was not measured. `known`:
+ * every source answered.
  */
 export type ClearState = 'checking' | 'known' | 'unknown'
+
+/** One thing the banner's statement rests on, by the name the operator reads. */
+export interface ClearSource {
+  name: string
+  /** Asked, and no answer yet. */
+  loading: boolean
+  /** The request failed and there is no earlier answer to read. */
+  failed: boolean
+}
+
+/**
+ * The banner's state and the sources that could not be read. A failed source outranks one
+ * still loading: "Status unknown" is already true and will stay true when the other answers.
+ */
+export function clearState(sources: ClearSource[]): { state: ClearState; unread: string[] } {
+  const unread = sources.filter((s) => s.failed).map((s) => s.name)
+  if (unread.length > 0) return { state: 'unknown', unread }
+  return { state: sources.some((s) => s.loading) ? 'checking' : 'known', unread }
+}
 
 const CLEAR_LEAD: Record<ClearState, string> = {
   checking: 'Checking…',
@@ -144,6 +229,8 @@ const CLEAR_LEAD: Record<ClearState, string> = {
 export interface AllClearInput {
   /** Defaults to `known`. */
   state?: ClearState
+  /** Sources that could not be read, named after the lead. */
+  unread?: string[]
   /** True only when the doctor feed answered; otherwise the line must not claim `doctor ok`. */
   doctorKnown: boolean
   slotsHealthy: [number, number]
@@ -163,7 +250,9 @@ export function allClearLine(i: AllClearInput): string {
   const state = i.state ?? 'known'
   // While checking, the doctor feed is simply not in yet: saying "unavailable" would be a guess.
   const doctor = i.doctorKnown ? 'doctor ok' : state === 'checking' ? 'doctor pending' : 'doctor unavailable'
-  const parts = [CLEAR_LEAD[state], doctor]
+  const parts = [CLEAR_LEAD[state]]
+  if (i.unread && i.unread.length > 0) parts.push(`could not read ${i.unread.join(', ')}`)
+  parts.push(doctor)
   // No slot list yet (still loading, or none configured): say nothing rather than "0/0".
   if (i.slotsHealthy[1] > 0) parts.push(`${i.slotsHealthy[0]}/${i.slotsHealthy[1]} slots healthy`)
   parts.push(`disk ${disk} free`)

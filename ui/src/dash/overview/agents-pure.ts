@@ -115,6 +115,22 @@ function phaseToState(phase: CardPhase | undefined, reasons?: { reason?: string 
   }
 }
 
+/**
+ * What stops Hermes serving, in the overview route's own words, or `null` (#4134). The same
+ * rule the panel's `down` word follows: a degraded reason that is an outage, or a server phase
+ * of `down` or `broken`. A job in flight (`working`) and a box without Hermes give `null`.
+ */
+export function hermesOutage(ov: AgentOverview | null | undefined): string | null {
+  if (!ov) return null
+  const details = (ov.degraded ?? [])
+    .filter((r) => OUTAGE_REASONS.has(r?.reason ?? ''))
+    .map((r) => text(r.detail) ?? r.reason)
+  if (details.length > 0) return details.join('; ')
+  if (ov.phase === 'down') return 'the Hermes agent unit is not running'
+  if (ov.phase === 'broken') return 'the Hermes install is broken'
+  return null
+}
+
 function slotServing(slot: SlotLike | null): boolean {
   return slot?.state === 'serving' || (slot?.metrics?.toks ?? 0) > 0
 }

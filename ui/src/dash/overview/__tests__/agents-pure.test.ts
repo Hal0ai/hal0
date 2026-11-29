@@ -2,7 +2,8 @@
 // hermesRow / runRow / inProgress: the Agents panel's pure model.
 import { afterEach, describe, expect, it } from 'vitest'
 import { OV_HERMES, RUN } from './agents-fixtures'
-import { hermesRow, inProgress, piRow, runRow } from '../agents-pure'
+import type { AgentOverview } from '@/api/hooks/useAgents'
+import { hermesOutage, hermesRow, inProgress, piRow, runRow } from '../agents-pure'
 
 afterEach(() => {
   delete (window as any).__hal0DeriveCardModel
@@ -189,4 +190,32 @@ describe('inProgress', () => {
     expect(inProgress(undefined)).toBeNull()
     expect(inProgress({})).toBeNull()
   })
+})
+
+describe('hermesOutage (#4134)', () => {
+  const ov = (over: Record<string, unknown>) => ({ ...OV_HERMES, ...over }) as AgentOverview
+  const reason = (name: string, detail?: string) => ({ reason: name, detail, fix: 'none' as const })
+
+  it('is null without an overview, and for a Hermes that serves', () => {
+    expect(hermesOutage(null)).toBeNull()
+    expect(hermesOutage(undefined)).toBeNull()
+    expect(hermesOutage(ov({ phase: 'ready', degraded: [] }))).toBeNull()
+  })
+
+  it.each(['gateway_down', 'api_unhealthy', 'provision_failed'])('names the detail of %s', (name) =>
+    expect(hermesOutage(ov({ phase: 'degraded', degraded: [reason(name, 'the detail')] }))).toBe('the detail'))
+
+  it('joins several outages and falls back to the reason word when there is no detail', () =>
+    expect(hermesOutage(ov({ phase: 'degraded', degraded: [reason('gateway_down', 'a'), reason('provision_failed')] }))).toBe('a; provision_failed'))
+
+  it.each(['provision_warn', 'doctor_drift', 'approvals_drift', 'a_reason_added_later'])('%s is not an outage', (name) =>
+    expect(hermesOutage(ov({ phase: 'degraded', degraded: [reason(name, 'x')] }))).toBeNull())
+
+  it('reads the server phases down and broken', () => {
+    expect(hermesOutage(ov({ phase: 'down', degraded: [] }))).toBe('the Hermes agent unit is not running')
+    expect(hermesOutage(ov({ phase: 'broken', degraded: [] }))).toBe('the Hermes install is broken')
+  })
+
+  it.each(['working', 'not_installed', 'unknown', 'installed', 'serving'])('phase %s is not an outage', (phase) =>
+    expect(hermesOutage(ov({ phase, degraded: [] }))).toBeNull())
 })
