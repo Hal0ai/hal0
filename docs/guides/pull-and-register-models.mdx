@@ -356,10 +356,6 @@ hal0 model store /mnt/models --migrate  # move existing files there too
 There's exactly one directory hal0 pulls to, scans, and bind-mounts into
 containers — this is how you point it somewhere with more room.
 
-On 1.8.x, do not use `--migrate`: after the move a slot that uses a moved
-model fails to load. See the known issue under
-[Upgrading to 1.8.4](/docs/guides/update-and-rollback-release-notes/#known-issue).
-
 A move to another filesystem copies every model and can take a while. Unload
 the image editor first (`hal0 slot unload img`): a move does not start while it
 is loaded, and it cannot be started until the move is over. Downloads, model
@@ -371,6 +367,12 @@ how the last one ended. A model that cannot be moved, such as one whose name is
 already taken in the new directory, stays where it was, and the move reports
 `partial` and lists it. If hal0-api stops during a move, run the same command
 again: it moves the rest and switches the store.
+
+A move re-points the moved models' registry paths into the new directory, so
+slots keep loading them. A model that an older release's move left pointing
+at the old directory is re-pointed by the next `hal0 model scan`, or by the
+scan at start-up, when the same file sits at the same place in the store; the
+scan lists it as re-pointed.
 
 ## List, inspect, and remove
 

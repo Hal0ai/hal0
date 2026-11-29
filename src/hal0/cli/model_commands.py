@@ -453,6 +453,10 @@ def model_scan() -> None:
     console.print(f"Scanned: {', '.join(roots) or '—'}")
     for mid in added:
         console.print(f"  [green]+[/green] {mid}")
+    # Rows whose file had moved with the store, re-pointed at it (#4206).
+    relinked = result.get("relinked", []) or []
+    for mid in relinked:
+        console.print(f"  [green]~[/green] {mid} [dim](re-pointed to its file in the store)[/dim]")
     # Auto-scan rows whose path is now under a skipped dir (e.g. ComfyUI
     # custom_nodes/) are removed at scan time; say so, never silently.
     reconciled = result.get("reconciled", []) or []
@@ -461,7 +465,7 @@ def model_scan() -> None:
     console.print(f"[bold]{len(added)}[/bold] added, {skipped} skipped.")
     if reconciled:
         console.print(f"[bold]{len(reconciled)}[/bold] removed (under a skipped directory).")
-    if not added:
+    if not added and not relinked:
         console.print(
             "[dim]Nothing new. If your files live elsewhere, check the scanned "
             "roots above against the actual directory — `hal0 model store` shows "

@@ -699,3 +699,25 @@ def test_model_store_show_reports_the_running_or_last_change(
     assert result.exit_code == 0, result.output
     for text in expected:
         assert text in result.output
+
+
+def test_model_scan_lists_models_re_pointed_to_their_moved_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row whose file moved with the store is re-pointed, and the scan says so (#4206)."""
+    monkeypatch.setattr(
+        shared,
+        "api_post",
+        lambda path, **_kw: {
+            "added": [],
+            "relinked": ["used-model-q4-k-m"],
+            "skipped": [],
+            "scanned_roots": ["/mnt/new"],
+        },
+    )
+    result = runner.invoke(model_commands.app, ["scan"])
+
+    assert result.exit_code == 0, result.output
+    assert "used-model-q4-k-m" in result.output
+    assert "re-pointed" in result.output
+    assert "Nothing new" not in result.output

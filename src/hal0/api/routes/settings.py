@@ -71,6 +71,7 @@ from hal0.api.deps import holds_model_store
 from hal0.api.middleware.error_codes import BadRequest, Conflict, Hal0Error
 from hal0.config.loader import hal0_config_txn, load_hal0_config
 from hal0.config.schema import Hal0Config, normalise_origin
+from hal0.registry import tombstones
 from hal0.registry.model_store import (
     MigrationPlan,
     begin_store_change,
@@ -1149,6 +1150,26 @@ async def _move_then_switch(
                 details={"error": str(exc), "errno": getattr(exc, "errno", None)},
             ) from exc
 
+    registry = getattr(request.app.state, "model_registry", None)
+    # The moved models' registry paths follow them, still inside the change's
+    # hold: each row pointed at its file in the old store, and the rescan below
+    # skipped the moved file as an id collision, so no slot could load a model
+    # that moved (#4206). Only entries that moved are re-pointed, and only to a
+    # file that is there.
+    repointed: list[str] = []
+    if migration_result_dict and migration_result_dict["moved"] and plan.source:
+        moves = [
+            (os.path.join(plan.source, name), os.path.join(path, name))
+            for name in migration_result_dict["moved"]
+        ]
+        rebase = getattr(registry, "rebase_paths", None)
+        if callable(rebase):
+            try:
+                repointed = await asyncio.to_thread(rebase, moves)
+            except Exception:
+                log.warning("settings.store_rebase_failed", exc_info=True)
+        await asyncio.to_thread(tombstones.rebase, moves)
+
     # A store change usually means model files already live at the new path
     # (that's why the operator pointed hal0 there). Register them NOW —
     # auto_scan_on_start was the only other automatic trigger, so without
@@ -1156,7 +1177,6 @@ async def _move_then_switch(
     # restart and slots kept failing with "model file not found" against
     # stale registry paths.
     scan_result: dict[str, Any] | None = None
-    registry = getattr(request.app.state, "model_registry", None)
     if registry is not None:
         try:
             from hal0.registry.discover import scan_and_register
@@ -1189,5 +1209,7 @@ async def _move_then_switch(
         "config": _config_to_dict(merged),
         "state": await asyncio.to_thread(_store_state_payload, merged),
         "migration": migration_result_dict,
+        # Models whose registry paths now point into the new store (#4206).
+        "repointed": repointed,
         "scan": scan_result,
     }

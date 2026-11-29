@@ -1347,6 +1347,9 @@ def _scan_and_register_locked(
     # still scans where the models actually are.
     roots = cfg.scan_roots()
 
+    # Before the prune below, which would drop a row whose file only moved (#4206).
+    relinked = _relink_moved_rows(registry, cfg)
+
     reconciled: list[str] = []
     reconcile_referenced: list[str] = []
     root_paths = [Path(r).expanduser() for r in roots]
@@ -1475,6 +1478,7 @@ def _scan_and_register_locked(
         "added": added,
         "backfilled": backfilled,
         "paired_drafts": paired_drafts,
+        "relinked": relinked,
         "skipped": skipped,
         "scanned_roots": [str(r) for r in roots],
         "pruned": pruned,
@@ -1483,6 +1487,68 @@ def _scan_and_register_locked(
         "reconciled": reconciled,
         "reconcile_referenced": reconcile_referenced,
     }
+
+
+def _relink_moved_rows(registry: ModelRegistry, cfg: ModelsConfig) -> list[str]:
+    """Re-point rows whose file is gone at the same file in the current store; return their ids.
+
+    A store move before #4206 moved the files but left every row pointing at
+    the old store, and files moved by hand do the same. For a row whose file is
+    gone, the longest tail of its path that names a file below the current
+    store is taken as that file, moved: the row and its projector, drafter and
+    parts are re-pointed from the old store root to the current one, keeping
+    the row's id and every slot binding. Nothing is guessed: a file another row
+    already points at, or that two rows would share, is left alone, and so is
+    one whose size differs from a row that counts nothing else in its size.
+    """
+    store_root = cfg.effective_store()
+    rebase = getattr(registry, "rebase_paths", None)
+    if not store_root or not callable(rebase):
+        return []
+    root = Path(store_root)
+    rows = registry.list()
+    known = {m.path for m in rows if m.path}
+    plans: dict[str, tuple[Any, Path]] = {}
+    shared: set[str] = set()
+    for row in rows:
+        if not row.path or not os.path.isabs(row.path) or os.path.lexists(row.path):
+            continue
+        old = Path(row.path)
+        found: tuple[Path, Path] | None = None
+        for keep in range(len(old.parts) - 1, 0, -1):
+            candidate = root.joinpath(*old.parts[-keep:])
+            if candidate.is_file():
+                found = (candidate, Path(*old.parts[:-keep]))
+                break
+        if found is None:
+            continue
+        candidate, old_root = found
+        key = str(candidate)
+        if key in known:
+            continue
+        counts_more = bool(row.mmproj or row.draft or row.metadata.get("shards"))
+        with contextlib.suppress(OSError):
+            if not counts_more and row.size_bytes and candidate.stat().st_size != row.size_bytes:
+                continue
+        if key in plans:
+            shared.add(key)
+            continue
+        plans[key] = (row, old_root)
+    relinked: list[str] = []
+    for key, (row, old_root) in plans.items():
+        if key in shared:
+            continue
+        try:
+            changed = rebase([(str(old_root), str(root))], model_ids={row.id})
+        except Exception as exc:  # pragma: no cover — defensive
+            log.warning("discover.relink_failed model=%s err=%s", row.id, exc)
+            continue
+        if row.id in changed:
+            # A file deleted from the registry with its files kept moved too.
+            tombstones.rebase([(str(old_root), str(root))])
+            log.info("discover.relinked model=%s path=%s", row.id, key)
+            relinked.append(row.id)
+    return sorted(relinked)
 
 
 def is_skippable(p: Path) -> bool:

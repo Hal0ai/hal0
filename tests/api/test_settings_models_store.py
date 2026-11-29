@@ -87,7 +87,7 @@ def test_set_store_happy_path_no_prior_data(
     # old external-propagation block is gone (slot containers pick up
     # the new mount on their next restart); ``scan`` reports the
     # immediate post-change discovery pass.
-    assert set(body.keys()) == {"status", "config", "state", "migration", "scan"}
+    assert set(body.keys()) == {"status", "config", "state", "migration", "repointed", "scan"}
 
     # hal0.toml persisted.
     toml_path = cfg_paths.hal0_toml()
