@@ -150,10 +150,29 @@ _VOCAB_FILES = (
     "tokenizer.model",
 )
 _TOKENIZER_FILE_KEYS = ("vocab_file", "merges_file", "tokenizer_file")
-#: sentence-transformers configuration the embedder needs besides modules.json.
-_EMBEDDER_CONFIGS = ("sentence_bert_config.json", "config_sentence_transformers.json")
+#: sentence-transformers files the embedder is loaded with when the model
+#: ships them, and without, silently and on the library's defaults, when it
+#: does not (``load_file_path`` turns "not found" into ``None``). Each must be
+#: in the snapshot or recorded as absent upstream (:meth:`_Snapshot.marker`).
+SENTENCE_BERT_CONFIG = "sentence_bert_config.json"
+ST_CONFIG = "config_sentence_transformers.json"
+MODULES_FILE = "modules.json"
+#: Where huggingface_hub records "the hub said 404 for this file at this
+#: commit": ``<repo cache>/.no_exist/<commit>/<file>``, an empty file.
+NO_EXIST_DIR = ".no_exist"
 #: The hub answers a resolve with this header: the commit, 40 hex digits.
 _COMMIT_HEADER = "X-Repo-Commit"
+#: The hub's reason for a refusal ("GatedRepo", ...): sent on a gated repo's 401.
+_ERROR_CODE_HEADER = "X-Error-Code"
+#: What :func:`probe_endpoint` returns (instead of ``False``) when the hub is
+#: there but the repository is gated or private and the engine has no token.
+NEEDS_TOKEN = "needs_token"
+#: Where huggingface_hub reads the token from, in this order: ``HF_TOKEN``,
+#: ``HUGGING_FACE_HUB_TOKEN``, then the file named by ``HF_TOKEN_PATH`` (else
+#: ``$HF_HOME/token``); ``HF_HUB_DISABLE_IMPLICIT_TOKEN`` turns all three off
+#: (huggingface_hub utils/_auth.py ``get_token``, utils/_headers.py
+#: ``get_token_to_send``, constants.py ``HF_TOKEN_PATH``).
+_TOKEN_VARIABLES = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")
 #: sentence-transformers modules that load no file of their own.
 _FILELESS_MODULE_SUFFIXES = (".Normalize",)
 
@@ -170,6 +189,10 @@ class UnsafePath(OSError):
 
 class Incomplete(Exception):
     """The snapshot lacks something the engine will load; the message says what."""
+
+
+class Absent(Incomplete):
+    """Nothing at all is there under that name (not a broken link or a gone blob)."""
 
 
 class Deadline(Exception):
@@ -257,7 +280,7 @@ def _subdir(dfd: int, name: str, label: str) -> int:
     try:
         return os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=dfd)
     except FileNotFoundError:
-        raise Incomplete(f"{label} is missing") from None
+        raise Absent(f"{label} is missing") from None
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.ENOTDIR):
             raise Incomplete(f"{label} is a link or not a directory") from None
@@ -270,7 +293,7 @@ class _Snapshot:
     def __init__(self) -> None:
         self.fds: list[int] = []
         self.revision: str | None = None
-        self.snap = self.blobs = -1
+        self.model = self.snap = self.blobs = -1
 
     def open(self, hf_home: str, repo: str) -> None:
         try:
@@ -282,6 +305,7 @@ class _Snapshot:
         self.fds.append(home)
         hub = self._open(home, "hub", "hub/")
         model = self._open(hub, "models--" + repo.replace("/", "--"), "the model's cache entry")
+        self.model = model
         refs = self._open(model, "refs", "refs/")
         try:
             raw = _read_at(refs, "main", "refs/main", REF_CAP)
@@ -329,7 +353,7 @@ class _Snapshot:
             try:
                 target = os.readlink(parts[-1], dir_fd=dfd)
             except FileNotFoundError:
-                raise Incomplete(f"{name} is missing") from None
+                raise Absent(f"{name} is missing") from None
             except OSError as exc:
                 if exc.errno == errno.EINVAL:
                     raise Incomplete(f"{name} is not a link into the cache's blobs") from None
@@ -358,6 +382,45 @@ class _Snapshot:
 
     def need(self, name: str) -> None:
         self._blob(name)
+
+    def marker(self, name: str) -> bool:
+        """True when huggingface_hub recorded ``name`` as absent upstream at this revision.
+
+        The library writes ``<repo cache>/.no_exist/<commit>/<name>`` as an
+        empty file when the hub answers 404 for the file (and sends the commit
+        in ``X-Repo-Commit``). The cache belongs to the engine's account, so
+        the marker is read with lstat only: an empty regular file counts; a
+        link (at any step), a FIFO, a directory or a file with content does
+        not, and nothing is opened but directories.
+        """
+        if not _NAME_RE.fullmatch(name) or self.revision is None:
+            return False
+        *directories, last = name.split("/")
+        opened: list[int] = []
+        try:
+            dfd = self.model
+            for part in (NO_EXIST_DIR, self.revision, *directories):
+                dfd = os.open(part, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=dfd)
+                opened.append(dfd)
+            st = os.stat(last, dir_fd=dfd, follow_symlinks=False)
+        except OSError:
+            return False
+        finally:
+            for fd in reversed(opened):
+                os.close(fd)
+        return stat.S_ISREG(st.st_mode) and st.st_size == 0
+
+    def need_or_absent_upstream(self, name: str) -> None:
+        """``name`` is in the snapshot, or the hub is on record as not having it.
+
+        A marker excuses only a name with nothing there at all: a link that
+        points the wrong way, or a gone blob, is still incomplete.
+        """
+        try:
+            self._blob(name)
+        except Absent:
+            if not self.marker(name):
+                raise
 
     def json(self, name: str) -> object:
         blob = self._blob(name)
@@ -402,43 +465,64 @@ def _weights(snap: _Snapshot, where: str = "") -> None:
     raise Incomplete(f"{where}{_WEIGHTS[0]} (the weights) is missing")
 
 
-def _tokenizer(snap: _Snapshot) -> None:
-    if snap.has("tokenizer.json"):
+def _tokenizer(snap: _Snapshot, where: str = "") -> None:
+    if snap.has(where + "tokenizer.json"):
         return
-    if not snap.has("tokenizer_config.json"):
-        raise Incomplete("tokenizer.json (the tokenizer) is missing")
-    data = snap.json("tokenizer_config.json")
+    if not snap.has(where + "tokenizer_config.json"):
+        raise Incomplete(f"{where}tokenizer.json (the tokenizer) is missing")
+    data = snap.json(where + "tokenizer_config.json")
     named = [data.get(k) for k in _TOKENIZER_FILE_KEYS] if isinstance(data, dict) else []
     named = [n for n in named if isinstance(n, str) and n]
     if named:
         for name in named:
-            if not snap.has(name):
-                raise Incomplete(f"{name}, which the tokenizer config names, is missing")
+            if not snap.has(where + name):
+                raise Incomplete(f"{where}{name}, which the tokenizer config names, is missing")
         return
-    vocab = [name for name in _VOCAB_FILES if snap.has(name)]
+    vocab = [name for name in _VOCAB_FILES if snap.has(where + name)]
     if not vocab:
-        raise Incomplete("the tokenizer's vocabulary is missing")
-    if vocab == ["vocab.json"] and not snap.has("merges.txt"):
-        raise Incomplete("merges.txt, which the tokenizer's vocab.json needs, is missing")
+        raise Incomplete(f"{where}the tokenizer's vocabulary is missing")
+    if vocab == ["vocab.json"] and not snap.has(where + "merges.txt"):
+        raise Incomplete(f"{where}merges.txt, which the tokenizer's vocab.json needs, is missing")
 
 
-def _modules(snap: _Snapshot) -> None:
-    """``modules.json`` and, for every module it lists, its directory and configuration.
-
-    Without ``modules.json`` sentence-transformers does not fail: it builds a
-    Transformer with mean pooling and no Normalize, which for
-    ``BAAI/bge-small-en-v1.5`` (CLS pooling and Normalize) gives other vectors.
-    """
-    data = snap.json("modules.json")
+def _module_list(snap: _Snapshot) -> list[dict]:
+    """The modules ``modules.json`` lists, each checked to be a path and a type."""
+    data = snap.json(MODULES_FILE)
     if not isinstance(data, list) or not data:
         raise Incomplete("modules.json lists no modules")
     for module in data:
         if not isinstance(module, dict):
             raise Incomplete("modules.json has an entry that is not a module")
-        path = module.get("path")
-        kind = module.get("type")
-        if not isinstance(path, str) or not isinstance(kind, str):
+        if not isinstance(module.get("path"), str) or not isinstance(module.get("type"), str):
             raise Incomplete("modules.json has a module with no path or type")
+    return data
+
+
+def _transformer_dir(modules: list[dict]) -> str:
+    """Where the Transformer's own files are: ``""`` (the root) or ``<dir>/``.
+
+    Models saved by older sentence-transformers keep them under
+    ``0_Transformer`` and list that as the first module's path.
+    """
+    first = modules[0]
+    path = first["path"]
+    if not first["type"].endswith(".Transformer") or path == "":
+        return ""
+    if not _NAME_RE.fullmatch(path):
+        raise Incomplete(f"modules.json names a module path the gate cannot check: {path!r}")
+    return path + "/"
+
+
+def _modules(snap: _Snapshot, modules: list[dict]) -> None:
+    """For every module ``modules.json`` lists: its directory and its configuration.
+
+    Without ``modules.json`` sentence-transformers does not fail: it builds a
+    Transformer with mean pooling and no Normalize, which for
+    ``BAAI/bge-small-en-v1.5`` (CLS pooling and Normalize) gives other vectors.
+    A module directory is never excused by a marker.
+    """
+    for module in modules:
+        path, kind = module["path"], module["type"]
         if path == "" or kind.endswith(_FILELESS_MODULE_SUFFIXES):
             continue  # the root Transformer (config.json, checked) or a module with no files
         if not _NAME_RE.fullmatch(path):
@@ -454,15 +538,27 @@ def check_model(hf_home: str, repo: str, role: str) -> tuple[str | None, str | N
     snap = _Snapshot()
     try:
         snap.open(hf_home, repo)
-        snap.need("config.json")
-        _weights(snap)
-        _tokenizer(snap)
+        modules: list[dict] | None = None
+        where = ""
+        if role == "embedder" and snap.has(MODULES_FILE):
+            modules = _module_list(snap)
+            where = _transformer_dir(modules)
+        snap.need(where + "config.json")
+        _weights(snap, where)
+        _tokenizer(snap, where)
         if role == "embedder":
-            # Both pinned embedders (hindsight-ai/hs-embed-1, BAAI/bge-small-en-v1.5)
-            # ship these; sentence-transformers loads on silently without them.
-            for name in _EMBEDDER_CONFIGS:
-                snap.need(name)
-            _modules(snap)
+            # sentence-transformers loads each of these when the model ships it
+            # and, silently, on its defaults when the hub says it does not: so
+            # each is in the snapshot or on record as absent upstream (a marker).
+            # A model with no modules.json at all gets the default modules; the
+            # marker is accepted for modules.json only in that case, never for
+            # a modules.json that is there.
+            snap.need_or_absent_upstream(where + SENTENCE_BERT_CONFIG)
+            snap.need_or_absent_upstream(ST_CONFIG)
+            if modules is None:
+                snap.need_or_absent_upstream(MODULES_FILE)
+            else:
+                _modules(snap, modules)
     except Incomplete as exc:
         return snap.revision, str(exc)
     finally:
@@ -577,12 +673,47 @@ def _proxies(environ: dict[str, str], host: str) -> dict[str, str]:
     return out
 
 
-def _answers(status: int, headers: object, require_commit_header: bool) -> bool:
+def token_visible(environ: dict[str, str]) -> bool:
+    """Whether the engine would send a Hugging Face token, seen without reading it.
+
+    huggingface_hub sends ``HF_TOKEN``, else ``HUGGING_FACE_HUB_TOKEN``, else
+    the contents of the file ``HF_TOKEN_PATH`` names (default
+    ``$HF_HOME/token``), unless ``HF_HUB_DISABLE_IMPLICIT_TOKEN`` is on. The
+    variables are tested for being non-empty and the file with lstat: a
+    regular, non-empty file. No value is read, kept or printed, and the file
+    is never opened.
+    """
+    if environ.get("HF_HUB_DISABLE_IMPLICIT_TOKEN", "").strip().upper() in _TRUTHY:
+        return False
+    if any((environ.get(name) or "").strip() for name in _TOKEN_VARIABLES):
+        return True
+    if "HF_TOKEN_PATH" in environ:
+        path = environ["HF_TOKEN_PATH"]
+    else:
+        path = os.path.join(environ.get("HF_HOME", ""), "token")
+    try:
+        st = os.lstat(os.path.expandvars(os.path.expanduser(path)))
+    except (OSError, ValueError):
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_size > 0
+
+
+def _answers(
+    status: int, headers: object, require_commit_header: bool, token: bool = False
+) -> bool | str:
+    """``True`` when the host answers; :data:`NEEDS_TOKEN` for a gated repo and no token; else ``False``."""
+    get = getattr(headers, "get", None)
     if not 200 <= status < 400:
+        # The default endpoint only: the hub says why it refuses (X-Error-Code,
+        # "GatedRepo" for a gated repository), a captive portal or a proxy does not.
+        if require_commit_header and status in (401, 403) and get is not None:
+            code = get(_ERROR_CODE_HEADER)
+            if isinstance(code, str) and code.strip():
+                return True if token else NEEDS_TOKEN
         return False
     if not require_commit_header:
         return True
-    value = headers.get(_COMMIT_HEADER) if headers is not None else None  # type: ignore[attr-defined]
+    value = get(_COMMIT_HEADER) if get is not None else None
     return isinstance(value, str) and _REV_RE.fullmatch(value) is not None
 
 
@@ -592,13 +723,18 @@ def probe_endpoint(
     *,
     require_commit_header: bool = False,
     opener: object = None,
-) -> bool:
+) -> bool | str:
     """One ``HEAD`` to ``url``, bounded by :data:`PROBE_TIMEOUT_S`; True when the host answers.
 
     The host answers with a 2xx or 3xx status; with ``require_commit_header``
     (the default hub endpoint) the response must also carry ``X-Repo-Commit``
     of exactly 40 hex digits, as the hub's resolve answers do, so a captive
-    portal or a proxy's error page does not count. No retry, no redirect
+    portal or a proxy's error page does not count. On that endpoint a 401 or
+    403 that carries the hub's ``X-Error-Code`` header also answers when the
+    engine would send a token (:func:`token_visible`): the hub is there, and
+    whether the engine's token gets the file is the engine's business, as
+    before this gate. With no token visible it is :data:`NEEDS_TOKEN`, which
+    is not an answer. No retry, no redirect
     followed, the proxies from ``environ`` (the unit's) honoured. The attempt
     runs in a thread the gate stops waiting for, so a name lookup that never
     returns is bounded too.
@@ -611,18 +747,21 @@ def probe_endpoint(
             urllib.request.ProxyHandler(_proxies(environ, parsed.hostname)), _NoRedirect()
         )
     request = urllib.request.Request(url, method="HEAD")
-    result: list[bool] = []
+    result: list[bool | str] = []
+    token = token_visible(environ)
 
     def attempt() -> None:
         try:
             response = opener.open(request, timeout=PROBE_TIMEOUT_S)  # type: ignore[attr-defined]
             try:
-                result.append(_answers(response.status, response.headers, require_commit_header))
+                result.append(
+                    _answers(response.status, response.headers, require_commit_header, token)
+                )
             finally:
                 response.close()
         except urllib.error.HTTPError as exc:
             try:
-                result.append(_answers(exc.code, exc.headers, require_commit_header))
+                result.append(_answers(exc.code, exc.headers, require_commit_header, token))
             finally:
                 exc.close()
         except Exception:
@@ -631,7 +770,7 @@ def probe_endpoint(
     thread = threading.Thread(target=attempt, daemon=True)
     thread.start()
     thread.join(PROBE_TIMEOUT_S)
-    return bool(result and result[0])
+    return result[0] if result else False
 
 
 # ── the decision ────────────────────────────────────────────────────────────
@@ -695,13 +834,26 @@ def decide(
             "models": models,
         }
     endpoint = (environ.get(ENDPOINT_VARIABLE) or DEFAULT_ENDPOINT).rstrip("/")
-    # The embedder's config at the revision refs/main names (or main): a
-    # path only the hub, or a mirror of it, answers.
+    # The embedder's config at ``main``, always: after an upstream history
+    # rewrite the hub has no record of the commit refs/main names and answers
+    # 404 for it, while ``main`` still answers. A path only the hub, or a
+    # mirror of it, answers.
     embedder = models[0]
-    url = f"{endpoint}/{embedder['repo']}/resolve/{embedder['revision'] or 'main'}/config.json"
+    url = f"{endpoint}/{embedder['repo']}/resolve/main/config.json"
     answered = (probe or probe_endpoint)(  # type: ignore[operator]
         url, environ, require_commit_header=endpoint == DEFAULT_ENDPOINT
     )
+    if answered == NEEDS_TOKEN:
+        return {
+            "outcome": "refuse",
+            "item": None,
+            "reason": f"{role} {repo}: {missing}, and {embedder['repo']} needs a token: {endpoint} "
+            "refuses it with a 401 or 403 and the engine has none (HF_TOKEN, "
+            "HUGGING_FACE_HUB_TOKEN or a token file); the engine will start when the file "
+            "returns or a token is set",
+            "models": models,
+            "endpoint": endpoint,
+        }
     if answered:
         return {
             "outcome": "online",

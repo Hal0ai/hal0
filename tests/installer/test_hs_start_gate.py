@@ -116,6 +116,17 @@ class Cache:
             (model / "refs" / "main").write_text(rev, encoding="utf-8")
         return snap
 
+    def mark_absent(self, repo: str, name: str, *, rev: str = REV) -> Path:
+        """What huggingface_hub writes when the hub answered 404 for ``name`` at ``rev``."""
+        marker = self.model_dir(repo) / ".no_exist" / rev / name
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+        return marker
+
+    def drop(self, repo: str, name: str) -> None:
+        """Remove a snapshot entry (the link only; the blob stays, as after a partial cleanup)."""
+        (self.snap(repo) / name).unlink()
+
     def env(self, **extra: str | None) -> dict[str, str]:
         env = {
             "HF_HOME": str(self.hf_home),
@@ -269,6 +280,207 @@ def test_a_plain_transformers_snapshot_is_not_a_complete_embedder(
 def test_a_missing_embedder_config_with_a_host_that_answers_starts_online(cache: Cache) -> None:
     (cache.snap(EMBED) / "sentence_bert_config.json").unlink()
     assert cache.decide(probe=_answers)["outcome"] == "online"
+
+
+# ── files the model does not ship: huggingface_hub's "absent upstream" markers ──
+#
+# huggingface_hub writes an empty file at ``<repo cache>/.no_exist/<commit>/<file>``
+# when the hub answers 404 for a file at that commit (file_download.py,
+# ``_get_metadata_or_catch_error``: ``no_exist_file_path.touch()``). The gate
+# accepts it for the optional sentence-transformers files and nothing else.
+
+OPTIONAL_NAMES = ["config_sentence_transformers.json", "sentence_bert_config.json"]
+
+
+@pytest.mark.parametrize("name", OPTIONAL_NAMES)
+def test_a_marker_stands_in_for_an_optional_file_the_model_does_not_ship(
+    cache: Cache, name: str
+) -> None:
+    cache.drop(EMBED, name)
+    cache.mark_absent(EMBED, name)
+    assert cache.run() == (0, "")  # complete: the probe is never called
+    assert cache.env_file.read_text(encoding="utf-8") == gate.OFFLINE_ENV_TEXT
+
+
+@pytest.mark.parametrize("name", OPTIONAL_NAMES)
+def test_neither_the_file_nor_a_marker_is_incomplete(cache: Cache, name: str) -> None:
+    cache.drop(EMBED, name)
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and name in decision["reason"]
+
+
+@pytest.mark.parametrize("name", ["config.json", "model.safetensors", "tokenizer.json"])
+def test_a_marker_never_makes_config_weights_or_tokenizer_complete(cache: Cache, name: str) -> None:
+    cache.drop(EMBED, name)
+    cache.mark_absent(EMBED, name)
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and name in decision["reason"]
+
+
+def test_a_marker_never_makes_a_module_file_complete(cache: Cache) -> None:
+    cache.drop(EMBED, "1_Pooling/config.json")
+    cache.mark_absent(EMBED, "1_Pooling/config.json")
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "1_Pooling" in decision["reason"]
+
+
+def test_a_missing_module_directory_is_not_excused_by_a_marker(cache: Cache) -> None:
+    cache.drop(EMBED, "1_Pooling/config.json")
+    (cache.snap(EMBED) / "1_Pooling").rmdir()
+    cache.mark_absent(EMBED, "1_Pooling")
+    assert cache.decide(probe=_silent)["outcome"] == "refuse"
+
+
+def test_a_marker_for_modules_json_does_not_hide_a_modules_json_that_is_there(
+    cache: Cache,
+) -> None:
+    """The file wins: it lists ``1_Pooling``, which is checked as ever."""
+    cache.mark_absent(EMBED, "modules.json")
+    cache.drop(EMBED, "1_Pooling/config.json")
+    assert cache.decide(probe=_silent)["outcome"] == "refuse"
+
+
+def _model_without_modules_json(tmp_path: Path, *, marker: bool) -> Cache:
+    """A plain transformers model: no ``modules.json`` upstream, so the hub said 404 for it."""
+    c = Cache(tmp_path)
+    c.add(
+        EMBED, ["config.json", "model.safetensors", "tokenizer.json", "sentence_bert_config.json"]
+    )
+    c.add(RERANK, RERANK_FILES)
+    c.mark_absent(EMBED, "config_sentence_transformers.json")
+    if marker:
+        c.mark_absent(EMBED, "modules.json")
+    return c
+
+
+def test_a_model_with_no_modules_at_all_is_complete_once_modules_json_is_marked(
+    tmp_path: Path,
+) -> None:
+    c = _model_without_modules_json(tmp_path, marker=True)
+    assert c.run() == (0, "")
+    assert c.env_file.read_text(encoding="utf-8") == gate.OFFLINE_ENV_TEXT
+
+
+def test_modules_json_that_is_just_gone_is_incomplete(tmp_path: Path) -> None:
+    c = _model_without_modules_json(tmp_path, marker=False)
+    decision = c.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "modules.json" in decision["reason"]
+
+
+def test_with_no_modules_the_transformer_files_are_still_needed(tmp_path: Path) -> None:
+    c = _model_without_modules_json(tmp_path, marker=True)
+    c.drop(EMBED, "model.safetensors")
+    assert c.decide(probe=_silent)["outcome"] == "refuse"
+
+
+def test_a_marker_for_another_revision_counts_for_nothing(cache: Cache) -> None:
+    cache.drop(EMBED, "sentence_bert_config.json")
+    cache.mark_absent(EMBED, "sentence_bert_config.json", rev=NEW_REV)
+    assert cache.decide(probe=_silent)["outcome"] == "refuse"
+
+
+def _plant(cache: Cache, kind: str, name: str = "sentence_bert_config.json") -> None:
+    cache.drop(EMBED, name)
+    path = cache.model_dir(EMBED) / ".no_exist" / REV / name
+    if kind == "dir_link":
+        # a real marker, but behind a link in the middle of the path
+        real = cache.root / "real-no-exist"
+        (real / REV).mkdir(parents=True)
+        (real / REV / name).touch()
+        (cache.model_dir(EMBED) / ".no_exist").symlink_to(real)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "empty":
+        path.touch()
+    elif kind == "non_empty":
+        path.write_text("x", encoding="utf-8")
+    elif kind == "symlink":
+        target = cache.root / "elsewhere"
+        target.touch()
+        path.symlink_to(target)
+    elif kind == "directory":
+        path.mkdir()
+    elif kind == "fifo":
+        os.mkfifo(path)
+    else:
+        raise AssertionError(kind)
+
+
+def test_only_an_empty_regular_file_is_a_marker(cache: Cache) -> None:
+    _plant(cache, "empty")
+    assert cache.decide()["outcome"] == "offline"
+
+
+@pytest.mark.parametrize("kind", ["non_empty", "symlink", "directory", "fifo", "dir_link"])
+def test_a_link_fifo_directory_or_non_empty_file_is_no_marker(cache: Cache, kind: str) -> None:
+    _plant(cache, kind)
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "sentence_bert_config.json" in decision["reason"]
+
+
+def test_a_marker_that_is_a_fifo_is_never_opened(cache: Cache) -> None:
+    """The type is read with lstat; opening a FIFO with no writer would block."""
+    _plant(cache, "fifo")
+    started = time.monotonic()
+    cache.decide(probe=_silent)
+    assert time.monotonic() - started < 2.0
+
+
+def _old_layout(tmp_path: Path, *, drop: str | None = None) -> Cache:
+    """The Transformer under ``0_Transformer`` (older sentence-transformers saves)."""
+    modules = [
+        {"idx": 0, "name": "0", "path": "0_Transformer", "type": "x.models.Transformer"},
+        {"idx": 1, "name": "1", "path": "1_Pooling", "type": "x.models.Pooling"},
+    ]
+    names = [
+        "0_Transformer/config.json",
+        "0_Transformer/model.safetensors",
+        "0_Transformer/tokenizer.json",
+        "0_Transformer/sentence_bert_config.json",
+        "1_Pooling/config.json",
+        "modules.json",
+        "config_sentence_transformers.json",
+    ]
+    c = Cache(tmp_path)
+    c.add(EMBED, names, contents={"modules.json": json.dumps(modules)})
+    c.add(RERANK, RERANK_FILES)
+    if drop:
+        c.drop(EMBED, drop)
+    return c
+
+
+def test_a_zero_transformer_layout_is_complete(tmp_path: Path) -> None:
+    c = _old_layout(tmp_path)
+    assert c.run() == (0, "")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "0_Transformer/config.json",
+        "0_Transformer/model.safetensors",
+        "0_Transformer/tokenizer.json",
+        "0_Transformer/sentence_bert_config.json",
+    ],
+)
+def test_each_file_of_a_zero_transformer_layout_is_needed(tmp_path: Path, name: str) -> None:
+    c = _old_layout(tmp_path, drop=name)
+    decision = c.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and name.split("/")[-1] in decision["reason"]
+
+
+def test_a_zero_transformer_layout_can_have_no_sentence_bert_config(tmp_path: Path) -> None:
+    c = _old_layout(tmp_path, drop="0_Transformer/sentence_bert_config.json")
+    c.mark_absent(EMBED, "0_Transformer/sentence_bert_config.json")
+    assert c.run() == (0, "")
+
+
+def test_the_root_transformer_still_needs_its_files_at_the_root(tmp_path: Path) -> None:
+    c = Cache(tmp_path)
+    c.add(EMBED, EMBED_FILES)
+    c.add(RERANK, RERANK_FILES)
+    c.drop(EMBED, "model.safetensors")
+    assert c.decide(probe=_silent)["outcome"] == "refuse"
 
 
 def test_the_reranker_does_not_need_modules_json(cache: Cache) -> None:
@@ -711,14 +923,54 @@ def _closed_port() -> str:
     return f"http://127.0.0.1:{port}"
 
 
-def test_the_probe_is_one_attempt_to_the_embedders_config_on_hf_endpoint(cache: Cache) -> None:
+def test_the_probe_is_one_attempt_to_the_embedders_config_at_main_on_hf_endpoint(
+    cache: Cache,
+) -> None:
     (cache.snap(EMBED) / "modules.json").unlink()
     with _endpoint() as (url, hits):
         decision = gate.decide(
             cache.env(HF_ENDPOINT=url), cwd=str(cache.workdir), dotenv_top=str(cache.root)
         )
     assert decision["outcome"] == "online"
-    assert hits == [f"/{EMBED}/resolve/{REV}/config.json"]
+    assert hits == [f"/{EMBED}/resolve/main/config.json"]
+
+
+class _AtMainOnly(http.server.BaseHTTPRequestHandler):
+    """A hub that rewrote history: the old commit is gone, ``main`` answers."""
+
+    hits: ClassVar[list[str]] = []
+
+    def do_HEAD(self) -> None:
+        type(self).hits.append(self.path)
+        if "/resolve/main/" in self.path:
+            self.send_response(307)
+            self.send_header("X-Repo-Commit", "e" * 40)
+            self.send_header("Location", "/elsewhere")
+        else:
+            self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *_a: object) -> None:
+        return
+
+
+def test_a_partial_snapshot_of_a_rewritten_history_is_probed_at_main(cache: Cache) -> None:
+    """After an upstream rewrite the hub has no such commit: asking for it is a 404, for ever."""
+    (cache.snap(EMBED) / "modules.json").unlink()
+    handler = type("H", (_AtMainOnly,), {"hits": []})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        decision = gate.decide(
+            cache.env(HF_ENDPOINT=url), cwd=str(cache.workdir), dotenv_top=str(cache.root)
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert decision["outcome"] == "online"
+    assert handler.hits == [f"/{EMBED}/resolve/main/config.json"]
 
 
 def _recording() -> tuple[list[tuple[str, bool]], Callable[..., bool]]:
@@ -736,14 +988,14 @@ def test_the_default_endpoint_demands_the_commit_header(cache: Cache, endpoint: 
     (cache.snap(EMBED) / "modules.json").unlink()
     seen, probe = _recording()
     assert cache.decide(probe=probe, HF_ENDPOINT=endpoint)["outcome"] == "refuse"
-    assert seen == [(f"https://huggingface.co/{EMBED}/resolve/{REV}/config.json", True)]
+    assert seen == [(f"https://huggingface.co/{EMBED}/resolve/main/config.json", True)]
 
 
 def test_a_custom_endpoint_does_not_demand_the_header(cache: Cache) -> None:
     (cache.snap(EMBED) / "modules.json").unlink()
     seen, probe = _recording()
     cache.decide(probe=probe, HF_ENDPOINT="https://mirror.example/")
-    assert seen == [(f"https://mirror.example/{EMBED}/resolve/{REV}/config.json", False)]
+    assert seen == [(f"https://mirror.example/{EMBED}/resolve/main/config.json", False)]
 
 
 def test_an_embedder_never_fetched_is_probed_at_main(tmp_path: Path) -> None:
@@ -778,6 +1030,170 @@ def test_a_407_from_the_hub_does_not_answer() -> None:
 def test_a_malformed_commit_header_does_not_answer(value: str) -> None:
     with _endpoint(200, {"X-Repo-Commit": value}) as (url, _hits):
         assert gate.probe_endpoint(url, {}, require_commit_header=True) is False
+
+
+# ── gated and private repositories (the hub's own answer) ──────────────────
+#
+# An unauthenticated HEAD of a gated repo's file answers 401 with
+# ``X-Error-Code: GatedRepo`` (seen with curl, 2026-11-29); a repo that does
+# not exist answers 401 with no such header. The gate counts the first as the
+# hub being there only when the engine would send a token.
+
+_GATED = {"X-Error-Code": "GatedRepo"}
+SECRET = "hf_planted_secret_value_0123456789"
+
+
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("variable", ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"])
+def test_a_gated_answer_counts_when_the_engine_has_a_token(status: int, variable: str) -> None:
+    with _endpoint(status, _GATED) as (url, hits):
+        assert gate.probe_endpoint(url, {variable: SECRET}, require_commit_header=True) is True
+    assert len(hits) == 1
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_gated_answer_without_a_token_says_the_repository_needs_one(status: int) -> None:
+    with _endpoint(status, _GATED) as (url, _hits):
+        answer = gate.probe_endpoint(url, {}, require_commit_header=True)
+    assert answer == gate.NEEDS_TOKEN
+    assert answer is not True
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-Error-Code": ""}, {"X-Error-Code": "  "}])
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_401_or_403_without_the_error_code_does_not_answer(
+    status: int, headers: dict[str, str]
+) -> None:
+    with _endpoint(status, headers) as (url, _hits):
+        assert gate.probe_endpoint(url, {"HF_TOKEN": SECRET}, require_commit_header=True) is False
+
+
+def test_a_custom_endpoint_does_not_count_a_gated_answer() -> None:
+    with _endpoint(401, _GATED) as (url, _hits):
+        assert gate.probe_endpoint(url, {"HF_TOKEN": SECRET}, require_commit_header=False) is False
+
+
+@pytest.mark.parametrize(
+    ("environ", "visible"),
+    [
+        ({}, False),
+        ({"HF_TOKEN": SECRET}, True),
+        ({"HUGGING_FACE_HUB_TOKEN": SECRET}, True),
+        ({"HF_TOKEN": ""}, False),
+        ({"HF_TOKEN": "  "}, False),
+        ({"HF_TOKEN": SECRET, "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1"}, False),
+        ({"HF_TOKEN": SECRET, "HF_HUB_DISABLE_IMPLICIT_TOKEN": "0"}, True),
+    ],
+)
+def test_the_token_the_engine_would_send_is_seen_from_its_environment(
+    tmp_path: Path, environ: dict[str, str], visible: bool
+) -> None:
+    assert gate.token_visible({"HF_HOME": str(tmp_path), **environ}) is visible
+
+
+def _token_file(tmp_path: Path, kind: str) -> Path:
+    path = tmp_path / "token"
+    if kind == "regular":
+        path.write_text(SECRET, encoding="utf-8")
+    elif kind == "empty":
+        path.touch()
+    elif kind == "symlink":
+        real = tmp_path / "real-token"
+        real.write_text(SECRET, encoding="utf-8")
+        path.symlink_to(real)
+    elif kind == "directory":
+        path.mkdir()
+    elif kind == "fifo":
+        os.mkfifo(path)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("kind", "visible"),
+    [
+        ("regular", True),
+        ("empty", False),
+        ("symlink", False),
+        ("directory", False),
+        ("fifo", False),
+        ("missing", False),
+    ],
+)
+def test_a_token_file_under_hf_home_counts_only_as_a_regular_non_empty_file(
+    tmp_path: Path, kind: str, visible: bool
+) -> None:
+    _token_file(tmp_path, kind)
+    started = time.monotonic()
+    assert gate.token_visible({"HF_HOME": str(tmp_path)}) is visible
+    assert time.monotonic() - started < 2.0, "a FIFO is never opened"
+
+
+def test_hf_token_path_moves_where_the_token_file_is_looked_for(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "token").write_text(SECRET, encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text(SECRET, encoding="utf-8")
+    assert gate.token_visible({"HF_HOME": str(home), "HF_TOKEN_PATH": str(elsewhere)}) is True
+    # the file under HF_HOME is not looked at once HF_TOKEN_PATH names another
+    assert (
+        gate.token_visible({"HF_HOME": str(home), "HF_TOKEN_PATH": str(tmp_path / "no")}) is False
+    )
+
+
+def test_a_gated_repo_with_no_token_refuses_and_says_it_needs_one(cache: Cache) -> None:
+    (cache.snap(EMBED) / "modules.json").unlink()
+    code, err = cache.run(probe=lambda *_a, **_k: gate.NEEDS_TOKEN)
+    assert code == 1 and err.count("\n") == 1
+    assert "needs a token" in err and EMBED in err
+    assert not cache.env_file.exists()
+
+
+def _gated_probe(real_url: str) -> Callable[..., object]:
+    def probe(_url: str, environ: dict, **kwargs: object) -> object:
+        return gate.probe_endpoint(real_url, environ, **kwargs)  # type: ignore[arg-type]
+
+    return probe
+
+
+def test_a_gated_repo_with_a_token_starts_online_and_the_token_is_printed_nowhere(
+    cache: Cache, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (cache.snap(EMBED) / "modules.json").unlink()
+    with _endpoint(401, _GATED) as (url, _hits):
+        code, err = cache.run(probe=_gated_probe(url), HF_TOKEN=SECRET)
+        assert code == 0
+        decision = cache.decide(probe=_gated_probe(url), HF_TOKEN=SECRET)
+        gate.main(
+            ["--report"],
+            environ=cache.env(HF_TOKEN=SECRET),
+            cwd=str(cache.workdir),
+            dotenv_top=str(cache.root),
+            probe=_gated_probe(url),
+        )
+    out = capsys.readouterr().out
+    assert decision["outcome"] == "online"
+    assert cache.env_file.read_bytes() == b""
+    for text in (err, out, json.dumps(decision)):
+        assert SECRET not in text
+
+
+def test_a_gated_repo_without_a_token_prints_no_secret_and_names_the_need(
+    cache: Cache, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (cache.snap(EMBED) / "modules.json").unlink()
+    with _endpoint(401, _GATED) as (url, _hits):
+        code, err = cache.run(probe=_gated_probe(url), HF_TOKEN_PATH=str(cache.root / "nope"))
+        gate.main(
+            ["--report"],
+            environ=cache.env(HF_TOKEN_PATH=str(cache.root / "nope")),
+            cwd=str(cache.workdir),
+            dotenv_top=str(cache.root),
+            probe=_gated_probe(url),
+        )
+    out = capsys.readouterr().out
+    assert code == 1 and "needs a token" in err
+    assert "needs a token" in json.loads(out.strip().splitlines()[-1])["reason"]
 
 
 def test_a_custom_endpoint_answering_200_answers() -> None:
