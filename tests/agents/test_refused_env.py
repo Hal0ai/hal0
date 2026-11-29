@@ -86,3 +86,33 @@ def test_the_doctor_row_says_the_env_was_refused_and_why(tmp_path: Path) -> None
     assert "profile alpha:" in c.detail
     assert "is refused, so hal0 reads no key from it (more than one link)" in c.detail
     assert "has no usable API key" not in c.detail
+
+
+def test_the_key_append_refuses_a_result_over_the_env_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = tmp_path / ".env"
+    body = "# padding\n" * ((af.ENV_CAP - 40) // 10)
+    env.write_text(body, encoding="utf-8")
+    assert len(body) <= af.ENV_CAP
+    events: list[tuple[str, dict]] = []
+    monkeypatch.setattr(ha.log, "warning", lambda event, **kw: events.append((event, kw)))
+    assert ha._append_env_key(env, KEY) is False
+    assert env.read_text(encoding="utf-8") == body
+    assert events == [
+        (
+            "hermes_api.key_skipped",
+            {"path": str(env), "refused": f"the file would be larger than {af.ENV_CAP} bytes"},
+        )
+    ]
+
+
+def test_the_control_character_log_names_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = tmp_path / "profile.env"
+    env.write_bytes(b"API_SERVER_KEY=a\x01b\n")
+    seen: list[tuple[str, str]] = []
+    monkeypatch.setattr(af, "_log_once", lambda path, reason: seen.append((str(path), reason)))
+    assert af.dotenv_get(env, "API_SERVER_KEY") is None
+    assert seen == [(str(env), "API_SERVER_KEY: a control character in the value")]

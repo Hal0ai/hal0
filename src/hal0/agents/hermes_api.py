@@ -291,6 +291,14 @@ def _append_env_key(target: Path, value: str) -> bool:
         return False
     prefix = existing if not existing or existing.endswith(b"\n") else existing + b"\n"
     line = f"{_KEY_NAME}={value}\n".encode()
+    if len((prefix or b"") + line) > agent_files.ENV_CAP:
+        # The reader refuses a .env over its cap, so the key would never be read.
+        log.warning(
+            "hermes_api.key_skipped",
+            path=str(target),
+            refused=f"the file would be larger than {agent_files.ENV_CAP} bytes",
+        )
+        return False
     try:
         if existing is None:
             # New file: 0600, owned like its directory (as root), so the gateway

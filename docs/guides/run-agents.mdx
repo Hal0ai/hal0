@@ -92,6 +92,19 @@ The token is created the first time `hal0-agent@hermes` starts; before that the 
 
 Each named Hermes profile is wired to hal0's `hal0-admin` and `hal0-memory` MCP servers (identity `hermes__<profile>`) at the `profile_mcp_wire` provisioning phase and on every hal0-api reconcile sweep. Hermes picks the change up on its own 60-second reconcile, so no restart follows. Opt a profile out with `hal0: {wire_mcp: false}` in its `config.yaml`. `hal0 doctor all` reports this on the `hermes_profiles_mcp` row and warns on `hermes_generation` when the live release lacks extras such as `mcp`. Each profile is also a model on hal0's `/v1`; see [Talking to Hermes](/docs/guides/open-webui#talking-to-hermes).
 
+hal0 reads each Hermes `config.yaml`, the root one and every profile's, only
+when it is a regular file with one link and at most 256 KiB, and parses it
+with YAML anchors and aliases allowed within two budgets: at most 100,000
+nodes and at most 256 KiB of values once aliases are expanded, each aliased
+node counted every time it is reached, nested at most 64 deep. A file over
+either budget is refused as too large even when the file itself is small. hal0
+also never writes a `config.yaml` larger than 256 KiB. A refused file is left
+as it is; `hal0 doctor all` names it on the "Hermes config files hal0 reads"
+row with the reason. To fix it, fix or move the file aside, then run
+`sudo hal0 agent reprovision hermes --repair`. On a box with the terminal tool
+off, a refused profile `config.yaml` stops a release activation, because that
+profile would keep the terminal tool.
+
 A release build installs upstream's extras for each messaging platform the box configures (for example Telegram, Discord and Slack), plus `sms` (aiohttp) because hal0 always enables the gateway API server. They install from upstream's lock with hashes and are recorded as `platform_extras` in the release's `release.json`. `matrix` is never added. If Hermes installs a platform lazily into its own environment, the next `hal0 update` or repair folds that extra into a fresh release.
 
 ## Hermes' terminal tool — off by default
@@ -447,9 +460,9 @@ Three consequences of the move:
 
 - The store is `0750`, so `hal0 agent personas list` and `show` need an
   account in the `hal0` group, or `sudo hal0 agent personas list`.
-- A root-run persona command, or `hal0 agent install hermes --reset-personas`,
-  before `hal0-api` first starts on the new release writes the default
-  `hermes.toml` and `active.txt` into the new store. The move then does not
+- `hal0 agent install hermes --reset-personas` before `hal0-api` first starts
+  on the new release writes the default `hermes.toml` and `active.txt` into the
+  new store. The move then does not
   carry an edited `hermes.toml` or the old active pointer; custom personas are
   still carried.
 - A rollback to an earlier release reads the old files as they were at the

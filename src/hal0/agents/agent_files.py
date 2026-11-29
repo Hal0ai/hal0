@@ -501,14 +501,15 @@ def parse_env_value(raw: str) -> str:
     return value
 
 
-def parse_dotenv(text: str) -> dict[str, str]:
+def parse_dotenv(text: str, *, path: Path | str | None = None) -> dict[str, str]:
     """``KEY=value`` pairs of a ``.env`` body; the last assignment of a key wins.
 
     An ``export`` prefix is accepted, comments and blank lines skipped, and a
     line whose key is not a shell identifier ignored. Values are literal text:
     no expansion and no command substitution. A value holding NUL or another
     control character (tab allowed) is refused: the key is dropped, an earlier
-    assignment of it included, and the refusal is logged once."""
+    assignment of it included, and the refusal is logged once, naming
+    ``path`` (the file the text came from) when given."""
     out: dict[str, str] = {}
     for line in text.splitlines():
         s = line.strip()
@@ -523,7 +524,10 @@ def parse_dotenv(text: str) -> dict[str, str]:
         parsed = parse_env_value(strip_inline_comment(value))
         if has_control_char(parsed):
             out.pop(key, None)
-            _log_once(Path(".env"), f"{key}: a control character in the value")
+            _log_once(
+                Path(path) if path is not None else Path("(.env text)"),
+                f"{key}: a control character in the value",
+            )
             continue
         out[key] = parsed
     return out
@@ -552,7 +556,7 @@ def dotenv_get(path: Path | str, name: str) -> str | None:
         raise
     except OSError:
         return None
-    return parse_dotenv(text).get(name)
+    return parse_dotenv(text, path=path).get(name)
 
 
 def dotenv_refusal(path: Path | str) -> str | None:

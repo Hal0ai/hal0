@@ -184,9 +184,12 @@ names a missing one.
   - a clean environment, `env -i` plus the few variables the work names;
   - a new session and no controlling terminal, so it cannot push input to
     the terminal of the root caller;
-  - `no_new_privs`. For a command, the argv chain carries `setsid` and
-    `setpriv --no-new-privs`. For in-process work, the forked child calls
-    `os.setsid()` and sets `PR_SET_NO_NEW_PRIVS` before the drop;
+  - `no_new_privs`, set after the switch to the account and before the
+    work runs. For a command, the argv chain carries `setsid` and
+    `setpriv --no-new-privs` after the switch, so only `env -i` and `setsid`
+    run in between and none of the agent's code. For in-process work, the
+    forked child switches to the account, then calls `os.setsid()` and sets
+    `PR_SET_NO_NEW_PRIVS`, with nothing else run in between;
   - the agent's own groups only.
 
   The agent account is denied `cron` and `at` (`cron.deny`, `at.deny`), gets
