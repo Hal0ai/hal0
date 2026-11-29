@@ -16,11 +16,19 @@ model on [Authentication](/docs/operate/auth) governs *who* can call the API, no
 encrypted. If you're reaching hal0 over anything other than a trusted LAN,
 put a reverse proxy in front that owns TLS:
 
+A reverse proxy on the same machine as hal0 must set `X-Forwarded-For`. hal0
+decides whether a caller is on the box itself from the client address it is
+given, and `hal0 serve` takes that address from `X-Forwarded-For` when the
+connection comes from 127.0.0.1. Without the header, every request through a
+same-machine proxy arrives from the box's own address and the caller is treated
+as local. The Caddy and nginx examples below both set it.
+
 <Tabs>
 <TabItem label="Caddy">
 
 ```txt
 hal0.example.com {
+    # reverse_proxy sets X-Forwarded-For by default; leave that in place.
     reverse_proxy 127.0.0.1:8080
 }
 ```
@@ -68,7 +76,9 @@ server {
 </TabItem>
 </Tabs>
 
-If your proxy forwards `X-Forwarded-For`, set `HAL0_TRUST_FORWARDED_FOR=true`
+Separately from the requirement above, which has no setting to turn on, hal0's
+rate limiter reads `X-Forwarded-For` only when you opt in. If your proxy
+forwards it, set `HAL0_TRUST_FORWARDED_FOR=true`
 (see Rate limiting on [Authentication](/docs/operate/auth)) once you've confirmed the proxy itself
 strips any client-supplied value — otherwise treat hal0's own admin-key auth
 as the access control and skip proxy-level basic auth entirely.

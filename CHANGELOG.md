@@ -33,6 +33,9 @@ applying. Add those subsections to a version's section to surface them; see
 ### Added
 
 - **The Profiles page lists the profiles you can import, beside the ones already on the box.** The page is laid out like the gallery at hal0.dev/profiles: one grid, every card labelled built in, custom or import, filters for kind and runtime, and the settings a profile makes shown as chips. "settings" on a card opens its flags, its typed settings and its `[profile.<name>]` table. Import on a catalog card opens the usual import dialog on that profile. The catalog comes from `GET /api/profile-addons`, which reads the addon index hal0.dev publishes, at most once an hour, with a plain request that carries nothing about the box. With no network the page lists the four addons the release ships. A catalog profile is held to the same checks as an imported file, and one that fails is listed with the reason and cannot be imported. Set `HAL0_PROFILE_ADDONS_URL=off` to stop the request, or to another `https` URL to read a different index. The flag string is no longer printed on the card; it is in the card's settings view.
+### Docs
+
+- **The TLS proxy page now says a reverse proxy on the same machine as hal0 must set `X-Forwarded-For`.** hal0 decides whether a caller is on the box itself from the client address it is given, and behind a same-machine proxy that address is the box's own unless the header carries the real one; the Caddy and nginx examples show it (#4155).
 
 ### Fixed
 
