@@ -2226,6 +2226,14 @@ def check_hermes_brain_memory(*, home: Path | None = None) -> Check:
 
     root = home if home is not None else ha.hermes_home()
     brain_dir = root / "profiles" / "hal0-brain"
+    if agent_files.is_link(root):
+        return Check(
+            "hermes_brain_memory",
+            "Hermes hal0-brain profile memory",
+            _WARN,
+            f"{root} is refused (a link), so hal0 reads nothing through it; make it a "
+            "real directory, then run `sudo hal0 agent reprovision hermes --repair`",
+        )
     if agent_files.is_link(brain_dir):
         return Check(
             "hermes_brain_memory",

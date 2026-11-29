@@ -446,6 +446,15 @@ def check_hermes_gateway_unit(
 
     root = home if home is not None else ha.hermes_home()
     unit = unit_path if unit_path is not None else GATEWAY_UNIT_PATH
+    if agent_files.is_link(root):
+        # A linked home is refused up front, as in hermes_config_files: hal0
+        # reads no profile through it, so it cannot say none is standalone.
+        return {
+            "status": "unreadable",
+            "detail": f"{root} is refused (a link): hal0 reads no profile config through it, "
+            "so standalone profiles are not checked. To fix: make it a real directory, then "
+            "run `sudo hal0 agent reprovision hermes --repair`",
+        }
     try:
         if not agent_files.lexists(root / "config.yaml"):
             raise FileNotFoundError(root / "config.yaml")

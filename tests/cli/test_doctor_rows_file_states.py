@@ -235,3 +235,37 @@ def test_a_linked_home_is_refused_without_a_sudo_hint(tmp_path: Path) -> None:
     row = da.check_hermes_config_files(hermes_home=home)
     assert row.status == "warn"
     assert "is refused (a link)" in row.detail and "sudo hal0 doctor all" not in row.detail
+
+
+def test_a_linked_home_is_refused_by_the_gateway_unit_row(tmp_path: Path) -> None:
+    """A standalone profile behind a linked home is not reported as fine."""
+    real = tmp_path / "real-home"
+    (real / "profiles" / "coder").mkdir(parents=True)
+    (real / "config.yaml").write_text("model: x\n", encoding="utf-8")
+    (real / "profiles" / "coder" / "config.yaml").write_text(
+        "gateway:\n  standalone: true\n", encoding="utf-8"
+    )
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "hermes-gateway.service").write_text("[Unit]\n", encoding="utf-8")
+    home = tmp_path / "home"
+    home.symlink_to(real, target_is_directory=True)
+    row = da.check_hermes_gateway_unit(
+        home=home, unit_path=units / "hermes-gateway.service", proc=tmp_path / "proc"
+    )
+    assert row.status == "warn", row.detail
+    assert f"{home} is refused (a link)" in row.detail
+    assert "no unmanaged gateway" not in row.detail
+    assert "sudo hal0 doctor all" not in row.detail
+
+
+def test_a_linked_home_is_named_by_the_brain_memory_row(tmp_path: Path) -> None:
+    real = tmp_path / "real-home"
+    (real / "profiles" / "hal0-brain").mkdir(parents=True)
+    (real / "profiles" / "hal0-brain" / "config.yaml").write_text(GOOD, encoding="utf-8")
+    home = tmp_path / "home"
+    home.symlink_to(real, target_is_directory=True)
+    row = da.check_hermes_brain_memory(home=home)
+    assert row.status == "warn", row.detail
+    assert f"{home} is refused (a link)" in row.detail
+    assert "profiles/hal0-brain is refused" not in row.detail
