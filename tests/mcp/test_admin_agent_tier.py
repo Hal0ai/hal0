@@ -89,7 +89,53 @@ GATED_FOR_AGENT: list[tuple[str, dict[str, Any]]] = [
     ("slot_load", {"name": "primary", "model_id": OTHER_MODEL}),
     ("slot_load", {"name": "primary", "model": OTHER_MODEL}),
     ("model_swap", {"name": "primary", "model_id": OTHER_MODEL}),
+    # Gated for an agent by the second Decision on #4178: a directive shapes
+    # what every caller of the bank gets back, and the other three stop or
+    # remove work someone else may have started.
+    ("memory_directive_create", {"bank_id": "shared", "name": "d", "content": "c"}),
+    ("memory_directive_update", {"bank_id": "shared", "directive_id": "d1", "content": "c"}),
+    ("model_pull_cancel", {"model_id": OTHER_MODEL}),
+    ("model_pull_delete", {"model_id": OTHER_MODEL}),
+    ("comfyui_job_cancel", {"model_id": OTHER_MODEL}),
 ]
+
+#: The write tools a caller of the agent tier runs only after approval, by the
+#: two Decisions on #4178. Every autonomous write tool is either here or in
+#: ``admin.AGENT_FREE_WRITE_TOOLS``; a new tool must be added to one of them.
+AGENT_GATED_WRITES: frozenset[str] = frozenset(
+    {
+        "slot_edit",
+        "model_assign",
+        "model_edit",
+        "model_set_default",
+        "memory_directive_create",
+        "memory_directive_update",
+        "model_pull_cancel",
+        "model_pull_delete",
+        "comfyui_job_cancel",
+    }
+)
+
+#: The agent free-list, as the second Decision on #4178 names it.
+EXPECTED_FREE: frozenset[str] = frozenset(
+    {
+        "slot_load",
+        "slot_unload",
+        "model_swap",
+        "settings_reload",
+        "hardware_reprobe",
+        "model_scan",
+        "memory_add",
+        "memory_delete",
+        "memory_curate",
+        "memory_mental_model_create",
+        "memory_mental_model_update",
+        "memory_mental_model_refresh",
+        "memory_operation_cancel",
+        "memory_operation_retry",
+        "memory_bank_consolidate",
+    }
+)
 
 #: (tool, args) the agent tier runs without approval.
 FREE_FOR_AGENT: list[tuple[str, dict[str, Any]]] = [
@@ -100,6 +146,15 @@ FREE_FOR_AGENT: list[tuple[str, dict[str, Any]]] = [
     ("hardware_reprobe", {}),
     ("model_scan", {}),
     ("model_scan", {"prune": False}),
+    ("memory_add", {"text": "a fact"}),
+    ("memory_delete", {"ids": ["a"]}),
+    ("memory_curate", {}),
+    ("memory_mental_model_create", {"name": "m", "source_query": "q"}),
+    ("memory_mental_model_update", {"model_id": "m1", "name": "m"}),
+    ("memory_mental_model_refresh", {"model_id": "m1"}),
+    ("memory_operation_cancel", {"operation_id": "op1"}),
+    ("memory_operation_retry", {"operation_id": "op1"}),
+    ("memory_bank_consolidate", {}),
 ]
 
 
@@ -120,12 +175,27 @@ async def _dispatch(
         approval_queue=queue,
         policy=policy,
         caller_tier=caller_tier,
+        memory_dispatcher=_memory_dispatcher(queue),
     )
 
 
-def _ran(rest: dict[str, Any]) -> bool:
-    """True iff the tool's own REST call went out (a slot config read alone does not count)."""
-    return any(not (m == "GET" and url.endswith("/config")) for m, url, _ in rest["calls"])
+_MEMORY_CALLS: dict[int, list[str]] = {}
+
+
+def _memory_dispatcher(queue: ApprovalQueue) -> Any:
+    calls = _MEMORY_CALLS.setdefault(id(queue), [])
+
+    async def _run(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        calls.append(tool)
+        return {"ok": tool}
+
+    return _run
+
+
+def _ran(rest: dict[str, Any], queue: ApprovalQueue) -> bool:
+    """True iff the tool's own call went out (a slot config read alone does not count)."""
+    rest_call = any(not (m == "GET" and url.endswith("/config")) for m, url, _ in rest["calls"])
+    return rest_call or bool(_MEMORY_CALLS.get(id(queue)))
 
 
 @pytest.mark.asyncio
@@ -137,7 +207,7 @@ async def test_agent_caller_waits_for_approval(
     assert result["status"] == "pending_approval", result
     pending = queue.list_pending()
     assert [(e["tool"], e["client_id"]) for e in pending] == [(tool, "agent:hermes")]
-    assert not _ran(rest)
+    assert not _ran(rest, queue)
 
 
 @pytest.mark.asyncio
@@ -148,7 +218,7 @@ async def test_agent_caller_runs_without_approval(
     result = await _dispatch(queue, tool, args, caller_tier="agent")
     assert result.get("status") != "pending_approval", result
     assert queue.list_pending() == []
-    assert _ran(rest)
+    assert _ran(rest, queue)
 
 
 @pytest.mark.asyncio
@@ -253,10 +323,40 @@ async def test_the_mounted_tool_reads_the_caller_tier_hook(
     assert [e["tool"] for e in queue.list_pending()] == ["slot_edit"]
 
 
-def test_agent_gated_tools_are_autonomous_for_everyone_else() -> None:
-    """The split only adds approval; every tool in it is in the autonomous write set."""
-    assert admin.AGENT_GATED_TOOLS <= admin.AUTONOMOUS_WRITE_TOOLS
-    for tool in ("model_swap", "model_scan", "slot_load", "slot_unload"):
-        assert tool in admin.AUTONOMOUS_WRITE_TOOLS
-    for tool in ("settings_reload", "hardware_reprobe"):
-        assert tool in admin.AUTONOMOUS_WRITE_TOOLS
+def test_the_free_list_is_exactly_the_decided_set() -> None:
+    assert admin.AGENT_FREE_WRITE_TOOLS == EXPECTED_FREE
+
+
+def test_every_registered_tool_is_classified_for_an_agent() -> None:
+    """Read-only, free-listed, or gated: a tool added without a decision fails here."""
+    catalog = set(admin.TOOL_DESCRIPTIONS)
+    reads = admin.AUTONOMOUS_READ_TOOLS
+    gated = admin.GATED_TOOLS | AGENT_GATED_WRITES
+    free = admin.AGENT_FREE_WRITE_TOOLS
+    assert reads.isdisjoint(free | gated)
+    assert free.isdisjoint(gated)
+    assert catalog == reads | free | gated, sorted(catalog ^ (reads | free | gated))
+    writes = admin.AUTONOMOUS_WRITE_TOOLS
+    assert writes == free | AGENT_GATED_WRITES
+
+
+def test_a_bulk_memory_delete_gates_for_an_agent_as_for_everyone() -> None:
+    assert admin.is_gated("memory_delete", {"ids": ["a", "b"]}, tier="agent")
+    assert not admin.is_gated("memory_delete", {"ids": ["a"]}, tier="agent")
+
+
+@pytest.mark.parametrize("tool", sorted(AGENT_GATED_WRITES))
+def test_every_agent_gated_write_gates_by_default(tool: str) -> None:
+    assert admin.is_gated(tool, {}, tier="agent")
+
+
+def test_an_unlisted_write_tool_gates_for_an_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A write tool not on the free-list gates for an agent without any other change."""
+    monkeypatch.setattr(admin, "AUTONOMOUS_WRITE_TOOLS", admin.AUTONOMOUS_WRITE_TOOLS | {"new_w"})
+    assert admin.is_gated("new_w", {}, tier="agent")
+    assert not admin.is_gated("new_w", {}, tier="admin")
+
+
+@pytest.mark.parametrize("tool", sorted(admin.AUTONOMOUS_READ_TOOLS))
+def test_read_tools_never_gate_for_an_agent(tool: str) -> None:
+    assert admin.is_gated(tool, {}, tier="agent") == admin.is_gated(tool, {}, tier=None)

@@ -607,17 +607,36 @@ AUTONOMOUS_WRITE_TOOLS: frozenset[str] = frozenset(
     }
 )
 
-#: Tools that run without approval for an admin caller and require it for a
-#: caller of the ``agent`` tier (ADR-0065 section 4): each changes a slot's
-#: configuration or the model registry. :func:`is_gated` adds the
-#: argument-dependent cases (``model_scan`` with ``prune``, ``slot_load`` with
-#: a model, ``model_swap`` to a model other than the slot's configured one).
-AGENT_GATED_TOOLS: frozenset[str] = frozenset(
+# ── The agent tier's tool split (ADR-0065 section 4, #4178) ─────────────────
+#
+# For a caller of the ``agent`` tier, every read tool runs, and a write tool
+# runs without approval only when it is in AGENT_FREE_WRITE_TOOLS and meets
+# that tool's argument condition (:func:`_agent_gated`). Every other write
+# tool, current or added later, waits for approval.
+# ``tests/mcp/test_admin_agent_tier.py`` names each gated write tool, so a new
+# tool is classified on purpose.
+
+#: Write tools an ``agent`` caller runs without approval, each under its
+#: argument condition: ``slot_load`` without a model, ``model_swap`` to the
+#: slot's configured model, ``model_scan`` without ``prune``, ``memory_delete``
+#: of a single id (the rule every caller gets, :func:`is_gated`).
+AGENT_FREE_WRITE_TOOLS: frozenset[str] = frozenset(
     {
-        "slot_edit",
-        "model_assign",
-        "model_edit",
-        "model_set_default",
+        "slot_load",
+        "slot_unload",
+        "model_swap",
+        "settings_reload",
+        "hardware_reprobe",
+        "model_scan",
+        "memory_add",
+        "memory_delete",
+        "memory_curate",
+        "memory_mental_model_create",
+        "memory_mental_model_update",
+        "memory_mental_model_refresh",
+        "memory_operation_cancel",
+        "memory_operation_retry",
+        "memory_bank_consolidate",
     }
 )
 
@@ -2556,7 +2575,8 @@ class ToolPolicy:
 def _agent_gated(tool: str, args: dict[str, Any], slot_model: str | None) -> bool:
     """True iff the agent tier's tool split gates this call (ADR-0065 section 4).
 
-    * :data:`AGENT_GATED_TOOLS` always gate.
+    * A read tool never gates here.
+    * A tool outside :data:`AGENT_FREE_WRITE_TOOLS` always gates.
     * ``model_scan`` gates when ``prune`` is truthy, the test the scan route
       applies to its body (``bool(body.get("prune"))``).
     * ``slot_load`` gates when it carries a model, as ``model_id`` or
@@ -2566,7 +2586,9 @@ def _agent_gated(tool: str, args: dict[str, Any], slot_model: str | None) -> boo
       as the slot's default, so a swap to any other model is a model
       assignment. An unknown ``slot_model`` (``None``) gates.
     """
-    if tool in AGENT_GATED_TOOLS:
+    if tool in AUTONOMOUS_READ_TOOLS:
+        return False
+    if tool not in AGENT_FREE_WRITE_TOOLS:
         return True
     if tool == "model_scan":
         return bool(args.get("prune", False))
@@ -4446,7 +4468,7 @@ def build_server(
 
 
 __all__ = [
-    "AGENT_GATED_TOOLS",
+    "AGENT_FREE_WRITE_TOOLS",
     "AUTONOMOUS_READ_TOOLS",
     "AUTONOMOUS_WRITE_TOOLS",
     "EXCLUDED_ROUTES",
