@@ -168,9 +168,9 @@ import json
 import re
 import time
 import unicodedata
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 from urllib.parse import quote
 
@@ -609,17 +609,28 @@ AUTONOMOUS_WRITE_TOOLS: frozenset[str] = frozenset(
 
 # ── The agent tier's tool split (ADR-0065 section 4, #4178) ─────────────────
 #
-# For a caller of the ``agent`` tier, every read tool runs, and a write tool
-# runs without approval only when it is in AGENT_FREE_WRITE_TOOLS and meets
-# that tool's argument condition (:func:`_agent_gated`). Every other write
-# tool, current or added later, waits for approval.
+# For a caller of the ``agent`` tier, a read tool runs unless it is given a
+# filesystem path (AGENT_PATH_ARGS), and a write tool runs without approval
+# only when it is in AGENT_FREE_WRITE_TOOLS and meets that tool's argument
+# condition (:func:`_agent_gated`). Every other write tool, current or added
+# later, waits for approval.
 # ``tests/mcp/test_admin_agent_tier.py`` names each gated write tool, so a new
 # tool is classified on purpose.
 
+#: Read tools that wait for approval for an ``agent`` caller when the call
+#: carries one of these arguments, each a filesystem path the tool reads.
+AGENT_PATH_ARGS: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        "model_scan_preview": frozenset({"paths"}),
+        "model_validate": frozenset({"mmproj", "draft", "path"}),
+    }
+)
+
 #: Write tools an ``agent`` caller runs without approval, each under its
 #: argument condition: ``slot_load`` without a model, ``model_swap`` to the
-#: slot's configured model, ``model_scan`` without ``prune``, ``memory_delete``
-#: of a single id (the rule every caller gets, :func:`is_gated`).
+#: slot's configured model, ``model_scan`` without ``prune`` or ``rows``,
+#: ``memory_delete`` of a single id (the rule every caller gets,
+#: :func:`is_gated`).
 AGENT_FREE_WRITE_TOOLS: frozenset[str] = frozenset(
     {
         "slot_load",
@@ -1478,6 +1489,24 @@ TOOL_PARAM_HINTS: dict[str, dict[str, Any]] = {
                     "listed under 'reconciled'."
                 ),
             },
+        },
+    },
+    "model_scan_preview": {
+        "properties": {
+            "paths": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Absolute directories or files to inspect (required by the route)",
+            },
+            "recursive": {"type": "boolean", "description": "Walk directories (default true)"},
+        },
+    },
+    "model_validate": {
+        "properties": {
+            "id": {"type": "string", "description": "Model id when screening an edit"},
+            "path": {"type": "string", "description": "The model file the body describes"},
+            "mmproj": {"type": "string", "description": "Vision projector file path"},
+            "draft": {"type": "string", "description": "Speculative-decoding drafter file path"},
         },
     },
     "model_swap": {
@@ -2575,10 +2604,13 @@ class ToolPolicy:
 def _agent_gated(tool: str, args: dict[str, Any], slot_model: str | None) -> bool:
     """True iff the agent tier's tool split gates this call (ADR-0065 section 4).
 
-    * A read tool never gates here.
+    * A read tool gates only when it is in :data:`AGENT_PATH_ARGS` and the
+      call carries one of its path arguments with any value but ``None``,
+      ``""`` or an empty list.
     * A tool outside :data:`AGENT_FREE_WRITE_TOOLS` always gates.
     * ``model_scan`` gates when ``prune`` is truthy, the test the scan route
-      applies to its body (``bool(body.get("prune"))``).
+      applies to its body (``bool(body.get("prune"))``), and when it carries
+      ``rows`` with any value but ``None``, as ``model_add`` gates.
     * ``slot_load`` gates when it carries a model, as ``model_id`` or
       ``model`` (the route reads either), with any value but ``None`` or ``""``.
     * ``model_swap`` gates unless its ``model_id`` is ``slot_model``, the
@@ -2587,11 +2619,12 @@ def _agent_gated(tool: str, args: dict[str, Any], slot_model: str | None) -> boo
       assignment. An unknown ``slot_model`` (``None``) gates.
     """
     if tool in AUTONOMOUS_READ_TOOLS:
-        return False
+        named = AGENT_PATH_ARGS.get(tool, frozenset())
+        return any(args.get(arg) not in (None, "", []) for arg in named)
     if tool not in AGENT_FREE_WRITE_TOOLS:
         return True
     if tool == "model_scan":
-        return bool(args.get("prune", False))
+        return bool(args.get("prune", False)) or args.get("rows") is not None
     if tool == "slot_load":
         return any(args.get(key) not in (None, "") for key in ("model_id", "model"))
     if tool == "model_swap":
@@ -4469,6 +4502,7 @@ def build_server(
 
 __all__ = [
     "AGENT_FREE_WRITE_TOOLS",
+    "AGENT_PATH_ARGS",
     "AUTONOMOUS_READ_TOOLS",
     "AUTONOMOUS_WRITE_TOOLS",
     "EXCLUDED_ROUTES",

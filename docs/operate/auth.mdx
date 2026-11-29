@@ -70,10 +70,12 @@ Hermes memory plugin calls: `POST /api/memory/add`, `/search`, `/recall`,
 answers 403, with enforcement on or off: the other admin routes, the bridge
 routes, the bootstrap (installer) routes and the approval routes. On
 `/mcp/admin` its calls reach the REST API as hal0's own service identity,
-recorded as `agent:<name>`. Read tools run. Of the write tools, only a short
+recorded as `agent:<name>`. Read tools run, except that a model read given a
+file path waits for approval: `model_scan_preview` with `paths`, and
+`model_validate` with `path`, `mmproj` or `draft`. Of the write tools, only a short
 list runs without approval: `slot_load` without a model, `slot_unload` (any
 unpinned slot), `model_swap` to the slot's configured model,
-`settings_reload`, `hardware_reprobe`, `model_scan` without `prune`,
+`settings_reload`, `hardware_reprobe`, `model_scan` without `prune` or `rows`,
 `memory_add`, `memory_delete` of one id, `memory_curate`, creating, updating
 and refreshing a mental model, `memory_operation_cancel`,
 `memory_operation_retry` and `memory_bank_consolidate`. Every other write tool,

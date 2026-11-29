@@ -86,6 +86,11 @@ GATED_FOR_AGENT: list[tuple[str, dict[str, Any]]] = [
     ("model_edit", {"model_id": OTHER_MODEL, "name": "renamed"}),
     ("model_set_default", {"model_id": OTHER_MODEL}),
     ("model_scan", {"prune": True}),
+    ("model_scan", {"rows": [{"path": "/models/a.gguf"}]}),
+    ("model_scan_preview", {"paths": ["/models"]}),
+    ("model_validate", {"mmproj": "/models/mmproj.gguf"}),
+    ("model_validate", {"draft": "/models/draft.gguf"}),
+    ("model_validate", {"path": "/models/a.gguf", "name": "a"}),
     ("slot_load", {"name": "primary", "model_id": OTHER_MODEL}),
     ("slot_load", {"name": "primary", "model": OTHER_MODEL}),
     ("model_swap", {"name": "primary", "model_id": OTHER_MODEL}),
@@ -146,6 +151,11 @@ FREE_FOR_AGENT: list[tuple[str, dict[str, Any]]] = [
     ("hardware_reprobe", {}),
     ("model_scan", {}),
     ("model_scan", {"prune": False}),
+    ("model_scan", {"rows": None}),
+    ("model_scan_preview", {}),
+    ("model_scan_preview", {"paths": []}),
+    ("model_validate", {"name": "a", "capabilities": ["chat"]}),
+    ("model_validate", {"mmproj": None, "draft": ""}),
     ("memory_add", {"text": "a fact"}),
     ("memory_delete", {"ids": ["a"]}),
     ("memory_curate", {}),
@@ -358,5 +368,44 @@ def test_an_unlisted_write_tool_gates_for_an_agent(monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.parametrize("tool", sorted(admin.AUTONOMOUS_READ_TOOLS))
-def test_read_tools_never_gate_for_an_agent(tool: str) -> None:
+def test_read_tools_without_a_path_never_gate_for_an_agent(tool: str) -> None:
     assert admin.is_gated(tool, {}, tier="agent") == admin.is_gated(tool, {}, tier=None)
+
+
+#: Name fragments and names that make an argument path-like for the check below.
+_PATH_LIKE_FRAGMENTS = ("path", "dir")
+_PATH_LIKE_NAMES = frozenset({"mmproj", "drafter", "draft", "file", "source", "dest"})
+
+#: Read tools whose path-like argument names are not filesystem paths, each
+#: marked here on purpose. Empty: no registered read tool has one today.
+READ_PATH_LIKE_NOT_A_PATH: dict[str, frozenset[str]] = {}
+
+
+def _path_like(name: str) -> bool:
+    lowered = name.lower()
+    return any(f in lowered for f in _PATH_LIKE_FRAGMENTS) or lowered in _PATH_LIKE_NAMES
+
+
+def test_every_path_like_read_argument_is_classified_for_an_agent() -> None:
+    """A read tool's path-like argument gates for an agent, or is marked as not a path.
+
+    Read off the registered tool schemas, so a new read tool, or a new argument
+    on one, fails here until it is put in ``admin.AGENT_PATH_ARGS`` or in
+    :data:`READ_PATH_LIKE_NOT_A_PATH`.
+    """
+    unclassified: dict[str, list[str]] = {}
+    for tool in sorted(admin.AUTONOMOUS_READ_TOOLS):
+        properties = admin.tool_param_schema(tool)["properties"]
+        marked = admin.AGENT_PATH_ARGS.get(tool, frozenset()) | READ_PATH_LIKE_NOT_A_PATH.get(
+            tool, frozenset()
+        )
+        missing = [name for name in properties if _path_like(name) and name not in marked]
+        if missing:
+            unclassified[tool] = missing
+    assert unclassified == {}
+
+
+def test_the_path_args_table_names_read_tools_and_advertised_arguments() -> None:
+    for tool, names in admin.AGENT_PATH_ARGS.items():
+        assert tool in admin.AUTONOMOUS_READ_TOOLS, tool
+        assert names <= set(admin.tool_param_schema(tool)["properties"]), tool
