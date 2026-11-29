@@ -365,23 +365,48 @@ def install_key(src: Path) -> str:
     return hashlib.sha256(str(Path(src).resolve()).encode("utf-8")).hexdigest()[:16]
 
 
+#: What reading an install's ``facts.json`` can raise for a file the agent's
+#: account wrote: unreadable or refused (``OSError``), not JSON (``ValueError``),
+#: nested past what the parser can finish (``RecursionError``), or the wrong
+#: shape (``KeyError``, ``TypeError``). Each means "no generation recorded".
+_FACTS_ERRORS: tuple[type[Exception], ...] = (
+    OSError,
+    ValueError,
+    RecursionError,
+    KeyError,
+    TypeError,
+)
+
+#: What resolving a path the agent's ``facts.json`` names can raise: a link
+#: loop is ``RuntimeError`` on Python 3.12 and ``OSError`` later; a path that
+#: cannot be built is ``ValueError``. Each means "not a generation".
+_RESOLVE_ERRORS: tuple[type[Exception], ...] = (OSError, RuntimeError, RecursionError, ValueError)
+
+
+def _facts(state: Path) -> Any:
+    """The parsed ``facts.json`` under ``state``; raises one of :data:`_FACTS_ERRORS`."""
+    import json
+
+    return json.loads(
+        agent_files.read_untrusted_text(state / "facts.json", limit=FACTS_CAP).removeprefix(
+            "\ufeff"
+        )
+    )
+
+
 def committed_generation(hermes_home: Path, src: Path) -> Path | None:
     """The pm generation Hermes boots into for ``src``, or ``None``.
 
     Read from ``<hermes_home>/installs/<key>/facts.json`` the way upstream's
     ``_recorded_venv`` reads it (``pm/environments.py:297-318``), never imported.
     """
-    import json
-
-    state = Path(hermes_home) / "installs" / install_key(src)
     try:
-        data = json.loads(
-            agent_files.read_untrusted_text(state / "facts.json", limit=FACTS_CAP).removeprefix(
-                "\ufeff"
-            )
-        )
-        value = data["packages"]["venv"]["environment"]
-    except (OSError, ValueError, KeyError, TypeError):
+        state = Path(hermes_home) / "installs" / install_key(src)
+    except _RESOLVE_ERRORS:
+        return None
+    try:
+        value = _facts(state)["packages"]["venv"]["environment"]
+    except _FACTS_ERRORS:
         return None
     if not isinstance(value, str):
         return None
@@ -389,7 +414,7 @@ def committed_generation(hermes_home: Path, src: Path) -> Path | None:
     generations = state / "environments"
     try:
         inside = environment.resolve().is_relative_to(generations.resolve())
-    except OSError:
+    except _RESOLVE_ERRORS:
         return None
     if not inside or not agent_files.is_regular(environment / "pyvenv.cfg"):
         return None
@@ -411,19 +436,15 @@ def generation_extras(hermes_home: Path, src: Path) -> tuple[str, ...]:
     or not (a TTS engine, a search provider). :data:`NEVER_CARRY` is dropped.
     ``()`` when no generation is committed.
     """
-    import json
-
     if committed_generation(hermes_home, src) is None:
         return ()
-    state = Path(hermes_home) / "installs" / install_key(src)
     try:
-        data = json.loads(
-            agent_files.read_untrusted_text(state / "facts.json", limit=FACTS_CAP).removeprefix(
-                "\ufeff"
-            )
-        )
-        extras = data["packages"]["venv"]["extras"]
-    except (OSError, ValueError, KeyError, TypeError):
+        state = Path(hermes_home) / "installs" / install_key(src)
+    except _RESOLVE_ERRORS:
+        return ()
+    try:
+        extras = _facts(state)["packages"]["venv"]["extras"]
+    except _FACTS_ERRORS:
         return ()
     if not isinstance(extras, list):
         return ()
