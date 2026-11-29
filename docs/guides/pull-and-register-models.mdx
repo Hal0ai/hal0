@@ -358,10 +358,20 @@ containers — this is how you point it somewhere with more room.
 
 A move to another filesystem copies every model and can take a while. Unload
 the image editor first (`hal0 slot unload img`): a move does not start while it
-is loaded, and it cannot be started until the move is over. Downloads, model
-registrations, scans and deletes are refused while a move runs, and a move
-waits for none of them: it is refused while one is still running, so retry
-once it has finished. `--migrate` waits up to 30 minutes for the move and then
+is loaded, and it cannot be started until the move is over. While a move runs,
+hal0 refuses everything else that writes in the store:
+
+- another store change;
+- a `[models]` config write;
+- the setup's apply;
+- a new chat template;
+- a model scan, registration, edit, drafter removal, delete or repoint;
+- an FLM or image model removal, or an image-file delete;
+- a download, update or image-model install;
+- a start of the image editor.
+
+A move waits for none of them: it is refused while one is still running, so
+retry once it has finished. `--migrate` waits up to 30 minutes for the move and then
 says it is still running; `hal0 model store` shows a move while it runs and
 how the last one ended. A model that cannot be moved, such as one whose name is
 already taken in the new directory, stays where it was, and the move reports
