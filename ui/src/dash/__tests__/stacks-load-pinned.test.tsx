@@ -96,6 +96,23 @@ describe('LoadDialog pinned section', () => {
     expect(html).toContain('Pinned slots that will also be unloaded: agent, memory-extract')
     expect(html).not.toContain('st-load-kept-pinned')
   })
+  it('ticked: pinned names appear once, in the pinned note, not in the unloads list', () => {
+    const html = render({ ...KEPT, keptPinned: [], unloads: ['img', 'agent', 'memory-extract'] }, true)
+    expect(html).toContain('1 running slot not in this stack will be unloaded: img.')
+    expect(html.match(/memory-extract/g)?.length).toBe(1)
+  })
+  it('ticked with only pinned slots to unload: the unloads list does not say none go', () => {
+    const html = render({ ...KEPT, keptPinned: [], unloads: ['agent', 'memory-extract'] }, true)
+    expect(html).not.toContain('No other running slots will be unloaded.')
+    expect(html).toContain('No unpinned running slots will be unloaded.')
+    expect(html.match(/memory-extract/g)?.length).toBe(1)
+  })
+  it('a box that cannot converge (all three lists empty) shows no pinned section', () => {
+    const html = render(previewFromDryRun({ unloads: [], kept_pinned: [], pinned: [] }))
+    expect(html).not.toContain('st-load-pinned')
+    expect(html).not.toContain('st-load-unload-pinned')
+    expect(html).toContain('No other running slots will be unloaded.')
+  })
 })
 
 describe('stackApplyUrl', () => {

@@ -263,16 +263,22 @@ export function warningLines(preview) {
   return { shown: all.slice(0, MAX_WARNINGS), more: Math.max(0, all.length - MAX_WARNINGS) };
 }
 
-export function unloadNotice(preview) {
+export function unloadNotice(preview, unloadPinned = false) {
   if (!preview || preview.status === 'loading') {
     return { tone: 'muted', text: 'Checking which running slots this stack replaces…' };
   }
   if (preview.status === 'error') {
     return { tone: 'warn', text: 'Could not preview the change — loading a stack unloads every running slot it does not include.' };
   }
-  const unloads = preview.unloads || [];
+  // With the box ticked the server's `unloads` includes the pinned slots; the
+  // pinned note names those, so list each slot once (#4198).
+  const pinned = unloadPinned ? new Set(pinnedSlots(preview)) : new Set();
+  const unloads = (preview.unloads || []).filter(s => !pinned.has(String(s)));
   if (unloads.length === 0) {
-    return { tone: 'muted', text: 'No other running slots will be unloaded.' };
+    return {
+      tone: 'muted',
+      text: pinned.size ? 'No unpinned running slots will be unloaded.' : 'No other running slots will be unloaded.',
+    };
   }
   return {
     tone: 'warn',
@@ -299,7 +305,7 @@ export function LoadDialog({ vm, preview, unloadPinned = false, onUnloadPinnedCh
   // A re-run after the checkbox flips keeps the last answer on screen (so the
   // box does not vanish under the click) but counts as still checking.
   const refreshing = !!preview?.refreshing;
-  const notice = unloadNotice(refreshing ? { status: 'loading' } : preview);
+  const notice = unloadNotice(refreshing ? { status: 'loading' } : preview, unloadPinned);
   const checking = !preview || preview.status === 'loading' || refreshing;
   const keptNote = keptPinnedNotice(preview, unloadPinned);
   const unloadPinnedNote = unloadPinnedNotice(preview, unloadPinned);
