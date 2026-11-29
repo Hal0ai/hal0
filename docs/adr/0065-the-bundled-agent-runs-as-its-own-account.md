@@ -2,7 +2,10 @@
 
 ## Status
 
-**PROPOSED (2026-11-29).** Design only; nothing below is built. It settles
+**PROPOSED (2026-11-29).** Design only; nothing below is built.
+**Revised the same day** after an independent security read and three reviews.
+The managing session has approved building PRs 2, 3 and 7 (see "Release").
+Sections 5 and 7 wait for its approval of this revision. It settles
 issue #3134, which carries out ADR-0002 Option B and ADR-0024 items 1, 3
 and 4 for the box's own agents.
 
@@ -155,67 +158,94 @@ its venv at runtime. Provisioning installs the extras hal0's config needs, as
 `hal0 agent reprovision hermes --repair` does today, and `hal0 agent status`
 names a missing one.
 
-**Two rules for hal0 code near the agent's files:**
+**Five rules for hal0 code near the agent's files:**
 
+- **hal0 never takes configuration, policy or a prompt from a file the agent
+  can write.** No file hal0 reads as its own configuration lives in the
+  agent's home: no approval or tool policy, no persona or system prompt that
+  hal0's own code applies, no setting that changes what hal0 does. Each such
+  file moves to a path hal0 owns and the agent can only read (under
+  `/var/lib/hal0`, outside `HERMES_HOME`). When Hermes needs its own copy,
+  hal0 renders that copy from hal0's file. PR 7 inventories every hal0 read
+  under `HERMES_HOME` and moves every configuration file out, and PR 8 cannot
+  merge until that is done. What hal0 may still read from the agent's home is
+  data that only the agent's own conduct depends on: its API server keys,
+  model wiring and environment snapshot, read under the rule for reads below.
 - **hal0 never runs Hermes code against a tree the agent can write.** Every
-  `hermes` CLI call provisioning makes runs as `hal0-agent`:
-  - From root, through `runuser`.
-  - From hal0-api, through a new `hal0-agentenv` verb that runs only an
-    allow-listed argv (`config migrate`, and `config set` for keys hal0 owns)
-    as `hal0-agent`.
+  `hermes` CLI call that provisioning makes runs as `hal0-agent`:
+  - from root, through the rule for root's drop below;
+  - from hal0-api, through a new `hal0-agentenv` verb that runs only an
+    allow-listed argv (`config migrate`, and `config set` for the keys hal0
+    owns) as `hal0-agent`.
 
-  Root runs only `runuser`. Wherever hal0 can write `config.yaml` keys
-  itself, as `_discovery_key_layer` already does, the CLI call goes away.
-  The MCP client probe may still run the venv's interpreter as `hal0`, but
-  with an empty, hal0-owned `HERMES_HOME`.
-- **No write into the agent's home reaches past what the agent could
-  reach.** Each writer has its own rule:
-  - **Root writes as the owner.** Root writes into the agent's home by
-    dropping to the agent account for the write. It uses the owner-drop
-    helper that wave B (#4024) adds for trees another account owns, where a
-    forked child takes the owner's groups, gid and uid. A write done that
-    way can reach only what the agent account could reach anyway, and the
-    files it creates are already the agent's.
-  - **hal0 writes by descriptor.** hal0 cannot drop to another account, so it
-    writes through the group bits, by descriptor with `O_NOFOLLOW` (the
-    `nofollow` module, as `perms.commit()` already does).
-  - **Root's chowns refuse hard links.** The chowns root itself still does
-    are the handover in section 7, phase 2, and its reverse. They also go by
-    descriptor, and they refuse a regular file with more than one hard link,
-    because a chown follows a hard link to its inode.
+  Wherever hal0 can write a `config.yaml` key itself, as
+  `_discovery_key_layer` already does, the CLI call goes away. The MCP client
+  probe may still run the venv's interpreter as `hal0`, with an empty,
+  hal0-owned `HERMES_HOME`.
+- **Root drops to the agent account cleanly.** Root runs work as
+  `hal0-agent` only through wave B's owner-drop helper (`as_owner`,
+  `owner_command` and `owner_argv` in `src/hal0/system/owner_fs.py`, #4177),
+  and the dropped process gets:
+  - a clean environment, `env -i` plus the few variables the work names;
+  - a new session and no controlling terminal, so it cannot push input to
+    the terminal of the root caller;
+  - `no_new_privs`;
+  - the agent's own groups only.
 
-  Two checks back these rules:
-  - A CI test fails on a path-based write under `HERMES_HOME` in
-    `src/hal0/agents/`.
-  - `hal0 doctor` checks that `fs.protected_symlinks` and
-    `fs.protected_hardlinks` are on, and the agent unit does not start while
-    either is off.
+  The agent account is denied `cron` and `at` (`cron.deny`, `at.deny`), gets
+  no systemd user instance (`loginctl` linger is off), and has no login shell.
+  So nothing it schedules runs outside its units.
+- **No write into the agent's home reaches past what the agent could reach.**
+  Each writer has its own rule:
+  - **Root writes as the owner**, through `as_owner` with `write_atomic`. A
+    write done that way reaches only what the agent account could reach
+    anyway, and the files it creates are already the agent's.
+  - **hal0 writes by descriptor.** hal0 cannot drop to another account. It
+    writes through the group bits, by descriptor with `O_NOFOLLOW`, and always
+    by atomic replace (write a new file, then rename it over the old). A
+    planted hard link is therefore replaced and never written through.
+  - **Root's chowns refuse hard links.** The chowns root still does itself are
+    the handover in section 7 and its reverse. They go by descriptor and refuse
+    a regular file with more than one hard link, because a chown follows a hard
+    link to its inode.
 - **Everything read from the agent's home is untrusted input.** This covers
   every hal0 or root read of a file the agent can write: `config.yaml`, the
   profile `.env` files hal0-api reads the API server keys from, the
-  environment snapshot render-context reads, and any state file under
+  environment snapshot render-context reads, and every state file under
   `HERMES_HOME`. Each read must:
   - open the file by descriptor without following links;
-  - accept a regular file only;
+  - accept only a regular file with one link;
   - refuse a file larger than a stated cap (256 KiB for `config.yaml`, 16 KiB
     for a `.env` file);
-  - parse it with a safe parser: `yaml.safe_load` (as
-    `_parse_yaml_config` already does), and the `.env` reader with no
-    variable expansion and no command substitution;
-  - take no path, URL or command from the content. A value is data. One that
-    names a path or a URL is checked against an allow-list before use, and a
-    key is checked against its expected shape.
+  - parse it with a safe parser: `yaml.safe_load`, as `_parse_yaml_config`
+    already does, and a `.env` reader that does no variable expansion and no
+    command substitution;
+  - treat every value as data. A value that names a host must be loopback.
+    The Hermes API server's host and port, which `api_server_endpoint` takes
+    from the agent's config today (`src/hal0/agents/hermes_api.py:95-100`), are
+    accepted only as a loopback address with a valid port, the way the bridge's
+    skill paths are already checked. A value that names a path is checked
+    against an allow-list. A key is checked against its expected shape.
 
   None of today's readers meets the whole rule:
   - `nofollow.read_bytes` (`src/hal0/security/nofollow.py:147`) meets the link
-    and regular-file parts but has no size cap.
+    and regular-file parts, but has no size cap and no link-count check. Wave
+    B's `read_regular` is the reader to build on.
   - `hermes_api._config` and `_dotenv_get` (`src/hal0/agents/hermes_api.py:68`,
     `:219`) read by path, and so does render-context's read of `config.yaml`.
   - `_parse_yaml_config` (`src/hal0/agents/hermes_provision.py:1963`) is the
-    only part already safe as written.
+    only part that is already safe as written.
 
-  PR 7 adds a capped `nofollow` read and moves every reader to it. The CI test
-  covers reads under `HERMES_HOME` as well as writes.
+Two checks back these rules:
+
+- A CI test fails on a path-based read or write under `HERMES_HOME` in
+  `src/hal0/`.
+- `hal0 doctor` reports `fs.protected_symlinks` and `fs.protected_hardlinks`.
+  The rules above do not depend on either one: links are refused by
+  descriptor, writes are by atomic replace, and reads and chowns refuse a
+  second link. In an LXC guest these settings belong to the host and the
+  guest cannot change them, so a value of off is a WARN that names the host
+  setting, and the agent still starts.
 
 ### 4. The agent key
 
@@ -274,85 +304,133 @@ admin key. This is ADR-0024 item 1, built with ADR-0043's machinery.
   put it, in the `X-hal0-Agent` and `X-hal0-Agent-Key` headers. This record
   does not change memory identity.
 
-### 5. Loopback trust follows the account, at every posture
+### 5. Loopback stops being a credential
 
-Two rules change how hal0-api judges a caller on the box itself.
+Two rules change how hal0-api judges a caller on the box. The first is the
+boundary. The second is a second line, and on a box with no admin key it is the
+only line.
 
-**The loopback exemption is granted by allow-list.** Today, any local
-connection gets the dev-open bypass with `require_auth` off, and the LAN admin
-gate's loopback exemption. After this change, only a connection whose socket
-belongs to one of these accounts gets them:
+#### Rule 1: once an admin key exists, ADMIN needs a credential from loopback too
 
-- `root`;
-- `hal0`;
-- a person's login account, meaning a uid between `UID_MIN` and `UID_MAX` in
-  `/etc/login.defs`, other than `nobody`;
-- a system account the operator names in a new `[security]` list,
-  `loopback_trusted_accounts`, which is empty by default.
+On a box with an admin key, every ADMIN-class and BOOTSTRAP-class request
+must present a credential that the class admits. This applies from loopback
+and from the box's own addresses as from anywhere else, whatever the
+`require_auth` setting. The LAN admin gate's loopback exemption ends there.
+CLIENT and OPEN routes are unchanged.
 
-Every other local account is judged as a network caller would be, whether hal0
-knows about it or not: by its credential and the LAN gate. Allow-listing is
-better than lowering one named account:
+This closes the agent account without depending on attribution:
 
-- An account nobody planned for does not inherit the console's trust.
-- A local service that forwards requests for others is closed by default. A
-  reverse proxy on the box in front of hal0-api is the usual case. Today such a
-  proxy makes its network callers look like the console.
-- An operator who runs a proxy on purpose names its account, and the doctor
-  row shows it.
+- An agent that sends no key is refused.
+- An agent that sends its own key gets the `agent` tier.
+- A local service that forwards requests for someone else gains nothing by
+  being local.
+- A service that runs code as `hal0` gets no console trust from its account.
 
-This is a behaviour change for a box that already has a local forwarder. The
-release notes of the PR that ships it (PR 6) must say so.
+The operator at the console signs in, as from any other machine. The dashboard
+already does that: it opens its sign-in drawer on `admin_sign_in_required`
+(`ui/src/dash/auth/gateDecision.js`), and that flag turns true for a browser on
+the box itself.
 
-**The agent account has a ceiling.** hal0-api judges every request from
-`hal0-agent` at the `agent` tier at most, whatever credential it presents and
-whatever the posture:
+**Every keyless loopback caller hal0 ships, and how each gets a credential.**
+From an inventory of main. Callers that already send a credential, or that
+call only OPEN or CLIENT routes, are left out.
 
-- It never gets the dev-open bypass or the loopback exemption. `hal0-agent` is
-  a system account, so the allow-list already excludes it, and it can never be
-  added to `loopback_trusted_accounts`.
-- It never reaches the installer routes (the BOOTSTRAP class), at any posture.
-  Other callers are held to the admin rule there once an admin key exists. The
-  agent account is refused even before one does.
-- Its request is judged as the lower of its credential's tier and `agent`. An
-  admin key presented from the agent account counts as an agent principal. A
-  request with no key is anonymous, and is refused wherever enforcement refuses
-  anonymous. This is how the BRIDGE class is already judged.
+| Caller | Runs as | Today | After |
+|---|---|---|---|
+| The Hermes memory plugin (`src/hal0/agents/hermes/plugins/memory_hindsight/_client.py`), calling six `/api/memory/*` routes, which are ADMIN | the agent | no bearer | sends the agent key (PR 3); the agent tier is admitted on those six routes (PR 2) |
+| `hal0-pi-setup` (`installer/hal0-pi-setup`), whose probe of `/mcp/admin/mcp` decides whether Pi is on a hal0 box | the operator | no bearer | probes `GET /api/health` (OPEN) instead |
+| The `hal0` CLI, run as an operator's own account with no key exported | the operator | no bearer, because `api.env` is `0600` and unreadable to that account | 401 `auth.required`. The message names `sudo hal0 …` or exporting `HAL0_ADMIN_KEY` (`src/hal0/cli/_shared.py`). As root or `hal0` the CLI reads `api.env` and is unaffected |
+| render-context, slot list and model contexts | `hal0` (section 2) | CLIENT routes only | unaffected; it attaches the client key anyway |
+| A local MCP client with no bearer | its own account | no bearer | needs a key: an agent key, a bridge key, or the admin key |
 
-**How hal0-api knows the account.**
+Every other caller the inventory found already sends a credential:
 
-- **When it asks.** It asks once per connection, when the connection is
-  accepted and before the first request on it is read. The hook is in the
-  server protocol hal0-api runs under. The answer is attached to that
-  connection, and every request on the connection carries it. It is never
-  cached by address across connections, and it is never read from a header.
-- **Which peers.** The kernel is asked about a peer whose address belongs to
-  the box: loopback, or an address on one of the box's interfaces. Any other
-  peer is a network caller and is judged as one.
-- **What it asks.** The kernel reports which account owns the peer socket for
-  that address and port pair. hal0-api asks through a `sock_diag` lookup and
-  falls back to reading `/proc/net/tcp` and `/proc/net/tcp6`. Neither needs a
-  capability: both report socket owners to an unprivileged reader in its own
-  network namespace. The `sock_diag` path also needs the kernel's TCP
-  diagnostics support. A container cannot load that module itself, which is
-  why the `/proc` fallback exists.
-- **No answer.** If the peer has already closed, or the socket is not found,
-  the connection is unattributed. An unattributed connection from a box address
-  gets no exemption and is judged with the agent ceiling. A closed peer has no
-  request left to serve, so this costs nothing.
-- **Checked at start.** hal0-api checks at start that one of the two paths
-  works. If neither does, hal0-api keeps serving, but every local caller loses
-  the exemption, the agent units do not start (the context oneshot fails and
-  says why), and `hal0 doctor` fails the `local-attribution` row. Agent units
-  that never start would be a regression on the Proxmox script's default
-  guest, an unprivileged LXC. So the real-box proof of attribution there gates
-  PR 6, not PR 8.
+- the CLI as root or `hal0`, through `api.env`;
+- the bench timer and its workers;
+- provisioning's slot reads;
+- the installer's smoke test;
+- the memory engine;
+- the image editor's gate credential, which is not a tier and admits its four
+  requests only;
+- Open WebUI;
+- hal0-api's own self-calls.
 
-**What it does not cover.** A request that leaves the box and comes back is
-judged by its credential and the LAN gate, like any network caller. A
-container on its own network reaches hal0-api from an address that is not the
-box's, so it is a network caller too. That covers Open WebUI, which presents
-its own keys.
+The memory engine, the installer's health waits and the self-calls are on
+CLIENT or OPEN routes. hal0's timers and other units make no ADMIN call
+without a key.
+
+**Operators' own keyless local scripts.** A script on the box that calls an
+ADMIN route without a key starts receiving `401 auth.required` once this rule
+is enforced. The release before enforcement warns about it:
+
+- hal0-api logs each keyless ADMIN request from loopback on a box with an admin
+  key, once a minute at most. The log line names the route and the account the
+  kernel attributes the connection to, and it never carries a credential.
+- A doctor row, `loopback-keyless`, counts those requests since the last start.
+- The release notes say what will change.
+
+This warn-only mode is temporary, and it carries a `HAL0-SUNSET` marker for the
+release that enforces the rule.
+
+**A box with no admin key.** Rule 1 does nothing there. ADMIN routes stay open
+to every caller, including callers from the network. #4048 keeps that posture
+for an upgraded box that has no key. On such a box, rule 2 below is the only
+thing that holds the agent account back, and the boundary is weaker: a request
+that leaves the box and comes back is a network caller, and a keyless box
+admits it. `SECURITY.md` and the `agent-uid` row say so. The account split's
+claims hold in full only on a box with an admin key.
+
+#### Rule 2: the agent account has a ceiling, and everything not attributed sits under it
+
+hal0-api asks the kernel which account owns the peer socket of every connection
+from one of the box's addresses. The answer decides between two outcomes:
+
+- **Escapes the ceiling.** The kernel attributes an established socket to an
+  allow-listed account: `root`, `hal0`, or a person's login account (a uid from
+  `UID_MIN` to `UID_MAX` in `/etc/login.defs`, other than `nobody`). Such a
+  connection is judged normally.
+- **Judged under the ceiling.** Everything else is judged at the `agent` tier
+  at most, whatever credential it presents:
+  - the agent account itself;
+  - any other system account;
+  - the overflow uid an unmapped owner reads as;
+  - a socket the kernel cannot find;
+  - a socket that is not established. A socket that is closing can read as
+    uid 0, so a caller that sends and closes at once never passes as root.
+
+  A connection under the ceiling never gets the dev-open bypass. It never
+  reaches the installer routes (the BOOTSTRAP class), and it never gets more
+  than the `agent` tier, even when it presents the admin key. This is how the
+  BRIDGE class is already judged: deny by default, not single out one account.
+
+**How the lookup is made.**
+
+- **When.** Once per connection, when the connection is accepted and before
+  its first request is read, through a hook in the server protocol hal0-api
+  runs under. The answer is attached to the connection, and every request on
+  it carries it. It is never cached by address across connections, and never
+  read from a header.
+- **Which peers.** A peer is asked about when its address is loopback or
+  belongs to one of the box's interfaces. Both address families are checked.
+  An IPv4-mapped address arriving on an IPv6 socket (`::ffff:127.0.0.1`) is
+  looked up as the IPv4 address it is. Any other peer is a network caller.
+- **How.** A `sock_diag` lookup by the connection's address and port pair,
+  with the socket state checked. The fallback is a read of `/proc/net/tcp` and
+  `/proc/net/tcp6`, which carry the state too. Neither needs a capability:
+  both report socket owners to an unprivileged reader inside its own network
+  namespace. The `sock_diag` path also needs the kernel's TCP diagnostics
+  support, which a container cannot load itself. That is why the fallback
+  exists.
+- **When it cannot work.** hal0-api checks at start that one of the two paths
+  works. If neither does:
+  - every local connection is judged under the ceiling;
+  - the agent units do not start, and the context oneshot fails and says why;
+  - `hal0 doctor` fails the `local-attribution` row.
+
+  On a box with an admin key, the console is not locked out: it signs in under
+  rule 1. Agent units that never start would still be a regression on the
+  Proxmox script's default guest, an unprivileged LXC. So the real-box proof
+  of attribution gates PR 6, not PR 8.
 
 ### 6. Sudo grants and privileged helpers
 
@@ -428,40 +506,78 @@ still has a pre-layout shape (`LEGACY_PYTHON_ROOT`, a venv outside
 made it. Converge depends on no state that only a release after the floor
 creates.
 
-**The phases, in this order:**
+**The phases, in this order.** The agent units are stopped from phase 1 until
+phase 6, and they start only when every phase before has succeeded:
 
-1. Stop the agent units. Create the group and the account, and add `hal0` to
-   `hal0-agent`.
-2. Hand `HERMES_HOME` to the agent account. The chown goes by descriptor and
-   follows no link:
-   - Only entries that `hal0` owns change owner. An entry root owns stays
+1. **Stop.** Stop every `hal0-agent@` unit and the gateway, and confirm that no
+   process of theirs is left.
+2. **Account.** Create the group and the account, add `hal0` to `hal0-agent`,
+   deny the account `cron` and `at`, and confirm linger is off.
+3. **Hand-over.** Hand `HERMES_HOME` to the agent account. The chown goes by
+   descriptor and follows no link:
+   - Only entries that `hal0` owns change owner. An entry that root owns stays
      root's.
    - A regular file with more than one hard link is refused and listed, and
      the phase fails.
    - Modes become those of section 3.
-3. Mint the agent key as `hal0` (`runuser`, with the new release's code) and
-   render it (section 4).
-4. Write the units, then run `daemon-reload`. The units are the agent template
-   and its drop-in, the context oneshot, and the gateway unit, which
-   `hermes_gateway_regen` writes with the new user.
-5. After the update's own restart of hal0-api, the new hal0-api starts the
-   agent and the gateway through the existing `hal0-systemctl` agent verbs.
-   That restart is also when hal0-api gains the `hal0-agent` group. On a
-   fresh install or a reprovision, the caller starts them itself after
-   restarting hal0-api.
+   - Files that hal0 reads as configuration (section 3) move out of the home
+     before it changes hands.
+4. **Credentials.** Mint the agent key as `hal0` and render it (section 4).
+   Then rotate every secret the agent could have read before the split, in the
+   three groups below.
+5. **Units.** Write the units: the agent template and its drop-in, the context
+   oneshot, and the gateway unit, written by `hermes_gateway_regen` with the
+   new user. Then run `daemon-reload`, and then run phase 3 once more. That
+   second pass catches anything created in the home between the first pass and
+   this point.
+6. **Start.** After hal0-api has restarted (on an update, the update's own
+   restart; that restart is also when hal0-api gains the group), the new
+   hal0-api starts the agent and the gateway through the existing
+   `hal0-systemctl` agent verbs. On a fresh install or a reprovision, the
+   caller restarts hal0-api and then starts them itself.
 
-**A box where it fails half way** keeps running and says so:
+**The secrets rotated in phase 4.**
 
-- Before phase 4, the units on disk still say `User=hal0`. hal0 is in the
-  agent's group, so the agent runs in the old posture against a home that is
-  partly handed over.
+- **Secrets only hal0's own components hold.** Rotated without asking anyone:
+  - the session secret, which signs out every dashboard session;
+  - the identity secret behind ADR-0062's agent identity keys, after which
+    every derived identity key is rendered again (Hermes's `config.yaml`, Pi's
+    `mcp.json`) and memory identities, which are names, are unchanged;
+  - the client key, after which `openwebui.env` and the memory engine's env
+    are rendered again, as a client-key rotation does today;
+  - the managed bridge clients' keys;
+  - the image editor's gate credential.
+- **The admin key.** Rotated as well. Its holders are people and their remote
+  clients, and those clients stop working, so these warn before the update
+  starts:
+  - the release notes;
+  - the update's confirmation, in the dashboard and in `hal0 update`.
+
+  The new key is shown only where ADR-0066 shows one: on the terminal of an
+  interactive run, never in a log. A run without a terminal, such as the
+  dashboard's updater, shows no key. Its closing summary and the dashboard's
+  sign-in say to run `sudo hal0 auth rotate admin` on the box to get one. Until
+  then, signing in from another machine needs a console or SSH visit. That is
+  accepted (see "Risks accepted").
+- **Credentials hal0 cannot mint.** Provider keys, `HF_TOKEN` and the
+  gateway's platform tokens are not rotated. A doctor row lists them by name
+  so the operator can rotate the ones they care about.
+
+**A box where it fails half way** stays safe and says so:
+
+- The agent units stay stopped until a run of converge completes. Its chat,
+  tools and gateway platforms are down until then. That is the price of never
+  running the agent half-migrated.
 - `hal0 doctor` fails the `agent-uid` row and names the phase that failed. The
-  next run of any caller resumes from that phase.
-- If phase 2 fails on a hard link, nothing resumes it automatically. The row
+  next run of any caller resumes from that phase. Each phase checks the box,
+  not only the record.
+- If phase 3 fails on a hard link, nothing resumes it automatically. The row
   names the files. The operator removes them and runs
   `sudo hal0 agent reprovision hermes`.
 - A box whose agent was already compromised before the migration is not
-  cleaned by it. The remedy is a reinstall, and `SECURITY.md` says so.
+  cleaned by it. The rotation in phase 4 ends the old secrets, but not what
+  the agent may have planted under hal0's own account before the split. The
+  remedy for that is a reinstall, and `SECURITY.md` says so.
 
 **An older installer run on a migrated box.** Reinstalling from an older
 release's install.sh, or re-running one, without first running the revert
@@ -469,40 +585,63 @@ from the newer release, leaves this state:
 
 - **The units:** `User=hal0` again, with the old `ReadWritePaths=` and
   `RuntimeDirectory=hal0`.
-- **The home:** the older ownership table puts `HERMES_HOME` itself back to
+- **The home:** the older ownership table sets `HERMES_HOME` itself back to
   `hal0:hal0 0700`. The files inside stay `hal0-agent`'s.
-- **The key:** the older code writes the admin key back into the agent's env
-  file and headers.
+- **The key:** the older code writes the admin key into the agent's env file
+  and headers again.
 
 What works: hal0 is still in `hal0-agent`, and the files hal0 wrote are
 group-writable, so chat, the MCP tools and the gateway keep working in the old
 posture.
 
-What does not work: files the agent account created owner-only stay unreadable
-to the agent, which now runs as `hal0`. These are Hermes's own `auth.json`, its
-MCP OAuth tokens, and any `.env` Hermes rewrote `0600`. The features that need
-them fail.
+What does not work: files the agent account created owner-only stay
+unreadable to the agent, which now runs as `hal0` again. These are Hermes's own
+`auth.json`, its MCP OAuth tokens, and any `.env` file Hermes rewrote with mode
+`0600`. Features that need them fail.
 
-What doctor reports: the older release's `agent-uid` row WARNs exactly as it
-does today. A roll forward to a release with this change converges again,
-because each phase checks the box and not the record, and that repairs it.
-`SECURITY.md` and the upgrade guide say to run `sudo hal0 agent account revert`
-before installing an older release over a migrated box.
+What doctor reports: the older release's `agent-uid` row WARNs, as it does
+today. A roll forward converges again, because each phase checks the box, and
+that repairs it. `SECURITY.md` and the upgrade guide say to run
+`sudo hal0 agent account revert` before installing an older release over a
+migrated box.
+
+**A restore from backup.**
+
+- **A backup taken before the migration** brings back a home owned by `hal0`,
+  with the admin key in it, under units that say `hal0-agent`. The agent
+  cannot write its own files, and the `agent-key` row fails. Converge,
+  triggered by the next reprovision or by `hal0 doctor perms --fix`, hands the
+  home over and renders the agent key again. The restored copies of the old
+  admin key are dead, because phase 4 rotated it.
+- **A backup taken after the migration** restores into the same state, with
+  nothing left to do.
 
 **Rollback** runs in the outgoing release, because `activate_release` is the
 single activation primitive (`src/hal0/updater/updater.py:4320`). When the
 release it returns to predates this change, the outgoing release first runs
 `revert-agent-account`:
 
+- The agent units stop, and they stay stopped until the revert is done.
 - The units go back to `User=hal0`.
 - `HERMES_HOME` goes back to `hal0:hal0`, by the same descriptor rules.
 - The agent key is revoked.
-- `hermes.env` and the `config.yaml` headers are rendered as the older
+- `hermes.env` and the `config.yaml` headers are rendered the way the older
   release expects them.
+- The revert lists every plugin under `HERMES_HOME` that hal0 did not ship,
+  because the older release runs Hermes code as `hal0` again (see "Risks
+  accepted").
 
 The account and group stay. They are inert, and deleting an account during a
 rollback is riskier than leaving it. A roll forward converges again. Rolling
 back to a release that already has this change reverts nothing.
+
+**When the outgoing release cannot run** (a broken venv, for example), the
+revert cannot run either. The operator then installs the older release with
+its own installer, which is the "older installer" state above. That state is
+functional in the old posture, and the old doctor warns about it.
+`sudo hal0 agent account revert` is also a stand-alone root script in the
+release tree, and it needs only the Python standard library. The operator can
+run it from the newer tree even when that tree's venv is broken.
 
 **Uninstall** removes `hal0-agent` along with `hal0`, after its processes have
 stopped (`installer/uninstall.sh`, #4159).
@@ -514,8 +653,14 @@ stopped (`installer/uninstall.sh`, #4159).
   `hal0-agent`: an operator's own coding agent runs with the operator's own
   rights. Its `mcp.json` stops carrying the admin key and carries an `agent`
   key named `pi`, minted by hal0-api over REST when Pi is installed. The
-  ceiling of section 5 does not apply to it, because it is not the agent
-  account. Its boundary is the key.
+  agent account's ceiling (section 5) does not apply to Pi, because Pi does
+  not run as that account.
+  - On a box with an admin key, Pi gets admin authority only by presenting the
+    admin key, from loopback as from anywhere else (section 5). Its own key
+    opens what the `agent` tier opens.
+  - On a box with no admin key, Pi gets what every caller on the box gets
+    there. That posture is open by design, and this record does not narrow it
+    (section 5).
 - **`hal0-brain` and every named profile** are Hermes profiles, run by the
   same gateway, so they are covered by `hal0-agent` and the `hermes` key.
 - **Open WebUI** keeps its managed bridge client (ADR-0043). It is not an
@@ -532,7 +677,8 @@ stopped (`installer/uninstall.sh`, #4159).
 | `agent-uid` (`check_agent_uid_isolation`, `src/hal0/cli/doctor_all.py:705`) | WARN: an agent unit runs as hal0-api's user | **PASS** only when all of the following hold. **FAIL** when the units name `hal0-agent` but one does not, or when the migration stopped at a phase (named). **WARN** on a box not yet migrated. |
 | `agent-key` (new) | none | PASS when every agent file holds a key that verifies at the `agent` tier and none holds the admin key. FAIL otherwise. |
 | `local-attribution` (new) | none | PASS when hal0-api can attribute local connections, and names the path it uses (`sock_diag` or `/proc/net/tcp`). FAIL when it can do neither, which also keeps the agent units stopped. |
-| `loopback-trust` (new) | none | Lists the accounts that hold the loopback exemption: root, `hal0`, the login range and `loopback_trusted_accounts`. Since start, it also lists every local account hal0-api has judged without the exemption, so a forwarder in front of hal0-api shows up here. WARN when `loopback_trusted_accounts` names an account. FAIL when it names `hal0-agent`, which the config also refuses. |
+| `loopback-keyless` (new) | none | Counts the keyless ADMIN requests from loopback since start on a box with an admin key, and names the account each one is attributed to. WARN in the warn-only release when the count is not zero; after enforcement it counts the refusals. |
+| `agent-secrets` (new) | none | Lists, by name only, the credentials hal0 cannot mint that the agent could read before the split (provider keys, `HF_TOKEN`, platform tokens), until the operator dismisses it. |
 
 The conditions the `agent-uid` row checks:
 
@@ -540,7 +686,8 @@ The conditions the `agent-uid` row checks:
 - The account is in no group of section 1.
 - No sudoers file names it.
 - No unit grants it `/etc/hal0`.
-- `fs.protected_*` are on.
+- The box has an admin key. Without one, the row WARNs that rule 2 of section
+  5 is the only control.
 
 ### 10. What `SECURITY.md` will say
 
@@ -554,11 +701,13 @@ agent is root-equivalent. The new text says:
 - It holds an `agent` key that opens the admin and memory MCP servers, the
   model API and its memory plugin's routes, and nothing else on the REST
   surface.
-- hal0-api judges every request from the agent's account at that tier at
-  most, on loopback and with `require_auth` off.
-- Only root, `hal0`, people's login accounts and the accounts the operator
-  names hold the loopback exemption. Every other local account, and anything
-  forwarding for it, is judged as a network caller.
+- On a box with an admin key, an ADMIN request needs a credential from
+  loopback too, so being on the box is not a credential.
+- hal0-api judges every request from the agent's account, and from any local
+  account it cannot attribute to root, `hal0` or a person, at the agent tier at
+  most. That holds on loopback and with `require_auth` off.
+- On a box with no admin key, the second rule is the only control, and the
+  claims above are weaker. Set an admin key.
 - What it still can do:
   - Everything the admin MCP server's tools allow. Gated tools wait in the
     approval inbox.
@@ -573,6 +722,70 @@ agent is root-equivalent. The new text says:
 `tests/docs/test_security_md_documents_agent_boundary.py` pins the old
 wording (`1.1`, `accepted`, `Agent UID split`) and changes in the same PR.
 
+### 11. What the split does not reach
+
+The record claims one boundary: between the agent account and what `hal0`
+holds. It makes no claim about the following. `SECURITY.md` lists them as
+outside the boundary.
+
+- **What every local account can read.** World-readable files (`hal0.db` and
+  `activity.db` are `0644`, ADR-0043; `/etc/hal0` is `2775`), other
+  processes' command lines unless the agent unit hides them, the system bus,
+  and abstract Unix sockets.
+- **Services on the box that hal0-api does not authenticate.** These are the
+  slot servers' own ports and the memory engine's own port. They are judged by
+  their own rules, not hal0's. The agent account's reach to them is listed
+  as it stands. PR 6 files one issue for each one that accepts a local caller
+  without a credential of its own, through `SECURITY.md`'s process.
+- **Services that run code as `hal0`.** No service that runs user-supplied or
+  untrusted code gets hal0-api's trust because of the account it runs as. On
+  a box with an admin key that holds by section 5's first rule. What such a
+  service can do as the `hal0` account, outside hal0-api, is that service's
+  own decision, and its own records cover it.
+- **Persuasion.** The approval inbox stops a gated tool until a person
+  decides. It does not stop the agent asking.
+
+### 12. Risks accepted
+
+- **A rollback hands agent-written plugins back to `hal0`.** After the revert,
+  the older release runs Hermes code as `hal0` against a home the agent wrote.
+  The revert lists every plugin that hal0 did not ship, and `SECURITY.md`
+  names the risk. It does not delete them, because an operator's own plugins
+  live there too.
+- **A half-reverted box.** If a revert stops after the units are rewritten but
+  before the older release's code is active, the agent runs as `hal0-agent`
+  under an auth layer with no ceiling and no agent tier. The account split
+  still holds: the agent reads none of hal0's files. It is a short window, and
+  the next run of the revert or of converge ends it.
+- **Rotating the admin key at migration** locks remote sign-in out until the
+  operator gets the new key on the box (section 7). The release notes and the
+  update confirmation warn first.
+- **One kernel lookup per local connection**, made once, at accept.
+- **The agent can still ask for approvals.** See section 11.
+
+### 13. Questions the record answers
+
+- **Account mapping inside a user namespace.** In an unprivileged LXC, and in
+  the rootless podman box (ADR-0051), hal0-api and the agent share one user
+  namespace and one network namespace. The kernel reports socket owners
+  mapped into the reader's namespace, so `hal0` and `hal0-agent` appear as
+  themselves. An owner that cannot be mapped reads as the overflow uid
+  (65534), and section 5 treats that as unattributed. The PR 6 proof checks
+  this in both guests.
+- **Hosts where `fs.protected_*` are off and the guest cannot change them.**
+  The agent still starts and doctor warns. The section 3 rules do not depend
+  on those settings.
+- **What "local peer" means for containers.** A container on a bridged
+  network reaches hal0-api from its own address, not one of the box's, so it
+  is a network caller. A connection forwarded into the rootless box by its
+  network helper (pasta) may arrive from loopback inside the box. Where the
+  kernel attributes it, it is attributed to the helper's account as seen
+  inside the box. Section 5's first rule does not depend on attribution, so
+  on a box with an admin key such a caller needs a credential either way. The
+  PR 6 proof records what the helper's connections attribute to.
+- **A downgrade by an older installer, a restore from backup, and a revert
+  when the outgoing release cannot run.** See section 7.
+
 ## Rejected
 
 - **A second account with no key change.** ADR-0002's open question and
@@ -585,12 +798,18 @@ wording (`1.1`, `accepted`, `Agent UID split`) and changes in the same PR.
 - **A narrower key and a new account, without the account ceiling.** On the
   default posture an agent that sends no key is judged as the console
   (Context, point 3).
-- **A bridge key for Hermes.** A bridge key is refused on `/v1/*`, which
-  Hermes needs for chat. It always opens `/mcp/agents`, which would let the
-  agent start runs on itself. `hermes` is a reserved bridge name. And
-  `SECURITY.md` defines a bridge client as a remote agent. The machinery (the
-  store, hash lookup, service identity behind `/mcp/admin`) is reused; the
-  tier is not.
+- **A bridge key for Hermes.** The deciding reason is what the agent account
+  must not escape. A bridge principal is judged by its scopes, and nothing
+  ties it to the account it comes from. The agent tier is what the agent
+  account's ceiling (section 5) is set to, and `SECURITY.md` promises that
+  ceiling, not a scope set an operator can widen with `hal0 bridge scopes`.
+  There are smaller reasons too:
+  - A bridge key is refused on `/v1/*`, which Hermes needs for chat.
+  - It always opens `/mcp/agents`.
+  - `hermes` is a reserved bridge name.
+
+  The machinery is reused: the store, the hash lookup, and the service
+  identity behind `/mcp/admin`. The tier is not.
 - **The ADR-0062 identity key as the credential.** It is derived from one
   secret for every agent, so it cannot be revoked for one agent alone.
   ADR-0062 defines it as a memory identity, not an authorization tier.
@@ -618,11 +837,19 @@ wording (`1.1`, `accepted`, `Agent UID split`) and changes in the same PR.
   attribution in section 5.
 - **Handing the release tree and the venv to the agent.** The agent could
   rewrite code hal0 runs, and its own interpreter (section 3).
-- **Lowering only the agent account and keeping the loopback exemption for
-  every other local account.** An account nobody listed, and a local
-  forwarder in front of hal0-api, would keep the console's trust, and the
-  forwarder would hand it to its network callers. The allow-list closes both
-  by default (section 5).
+- **Attribution as the boundary.** A design whose only control is the kernel
+  lookup has these problems:
+  - It depends on how socket owners are reported in every guest type.
+  - It ties console trust to the account a service runs as, whatever that
+    service runs.
+  - It leaves a local forwarder handing that trust to its callers.
+
+  Requiring a credential on loopback once an admin key exists (section 5,
+  rule 1) closes these without trusting the lookup. The lookup stays as the
+  second line, and as the only line on a keyless box.
+- **Singling out the agent account and keeping the loopback exemption for
+  every other local account.** An account nobody listed would keep the
+  console's trust. The ceiling denies by default instead (section 5, rule 2).
 - **A per-request lookup, or a cache keyed by address.** A per-request lookup
   races a peer that has already closed. A cache keyed by address can hand one
   connection's answer to a later connection from the same address and port.
@@ -644,19 +871,22 @@ Each PR merges alone and leaves the box working. Sizes are XS to L.
 | 3 | Mint and render the `hermes` key. Its merge is gated on the live-home proof (below). Every `service_key(prefer="admin")` site under `src/hal0/agents/` (Context, point 1) moves to it. Provider `api_key`, the memory plugin's bearer, `hal0 agent key rotate`, the `agent-key` doctor row | M | **yes**, it rewrites agent env and config files on upgrade | the agent's files stop holding the admin key, though it can still read that key from disk |
 | 4 | Pi's `pi` key in place of the admin key in `mcp.json` | S | **yes**, it rewrites an operator-home file | may ship apart from the rest |
 | 5 | Hermes code runs only as the agent account: the `hal0-agentenv` run verb, direct YAML writes, the context oneshot, the probe with an empty home. Still `User=hal0` everywhere, so behaviour does not change | M | no, but it adds a sudo-seam verb | security review |
-| 6 | Local attribution, the loopback allow-list with `[security].loopback_trusted_accounts`, and the agent account ceiling (section 5). Also the start-up check and the `local-attribution` and `loopback-trust` rows | M | no migration. It changes behaviour for a box with a local forwarder, so it gets a release note and the operator's merge | the attribution proof in an unprivileged LXC gates its merge (below) |
+| 6a | Local attribution and the deny-by-default ceiling (section 5, rule 2); rule 1 in warn-only mode (the log line and the `loopback-keyless` row); the start-up check and the `local-attribution` row; the `hal0-pi-setup` probe moved to `/api/health` | M | no migration. The operator merges it, because it changes how local callers are judged | the attribution proof gates its merge (below). It must ship one release before 6b, because it is the warning |
+| 6b | Rule 1 enforced: ADMIN and BOOTSTRAP need a credential from loopback once an admin key exists; the `HAL0-SUNSET` warn-only path removed | S | no migration. It changes the default posture for every keyed box, so the operator merges it | needs PR 3 (the memory plugin's key) and a release of 6a before it |
 | 7 | The section 3 write and read rules for every hal0 and root access under `HERMES_HOME`: the capped `nofollow` read, readers moved to it, and the CI test | S–M | no | builds on wave B's owner-drop helper (#4024), so it lands after wave B |
 | 8 | The account: `agent_account.converge()` and its four callers, the units and the gateway unit, `perms.py` rows, the `hermes` wrapper, uninstall, the `agent-uid` row flipped, the `SECURITY.md` rewrite with its test, and status lines in ADR-0002 and ADR-0024 | L | **yes**, an ownership migration | the boundary starts here. The installer's Hermes stop and lift logic (#4083) follows the new unit user, and the real-install harness's uninstall check (#4100) checks the `hal0-agent` account and its processes as well |
 | 9 | `revert-agent-account` on rollback to an older release | M | **yes**, an ownership migration | merges with or before PR 8 in the same release |
 
-PRs 2, 3, 4, 6, 8 and 9 need the operator's merge. Under `CLAUDE.md` none of
+PRs 2, 3, 4, 6a, 6b, 8 and 9 need the operator's merge. Under `CLAUDE.md` none of
 them may automerge, and PR 5 changes a sudo seam.
 
 Order:
 
 - PR 3 needs PR 2.
-- PR 6 needs PR 2.
-- PR 8 needs PRs 3, 5, 6 and 7.
+- PR 6a needs PR 2.
+- PR 6b needs PR 3, and 6a in an earlier release.
+- PR 8 needs PRs 3, 5, 6a, 6b and 7. The boundary `SECURITY.md` claims
+  with PR 8 rests on rule 1, so 6b ships with PR 8 or before it.
 - PR 9 ships in the same release as PR 8.
 
 ### Proofs on a real box
@@ -664,7 +894,7 @@ Order:
 None of these can be proven in CI. Two of them gate a merge rather than
 following it.
 
-**Gates PR 6's merge.** Attribution must work, through at least one of its two
+**Gates PR 6a's merge.** Attribution must work, through at least one of its two
 paths, in each of these:
 
 - a privileged LXC;
@@ -672,8 +902,12 @@ paths, in each of these:
 - the rootless podman box (`install.sh --box`, ADR-0051);
 - a bare-metal install.
 
-The doctor row has to name the working path in each, and a box with a local
-forwarder in front of hal0-api has to show up in the `loopback-trust` row.
+The doctor row has to name the working path in each. Each guest also records:
+
+- what the rootless box's network helper's forwarded connections attribute
+  to;
+- that a socket in the closing state is refused;
+- that an IPv4-mapped loopback peer is attributed.
 
 **Gates PR 3's merge.** On an upgraded box with a live Hermes home, after the
 key is rendered, each of these must work:
@@ -690,8 +924,19 @@ key is rendered, each of these must work:
 - **An upgraded box with a live Hermes home** (profiles, plugins, gateway
   platforms in use) migrates, and every platform and every MCP tool works
   afterwards.
-- **A migration killed between each pair of phases** resumes, and the box
-  works in between.
+- **A migration killed between each pair of phases** resumes. The agent
+  units stay stopped in between, and everything else on the box works.
+- **Phase 4's rotation:**
+  - Dashboard sessions end.
+  - Hermes and Pi still prove their memory identities.
+  - Open WebUI and the memory engine work on the new client key.
+  - The image editor's gate works.
+  - A run with no terminal shows no admin key and names the command to get
+    one.
+- **The configuration files moved out of the agent's home** are the ones
+  hal0 reads after the hand-over, and Hermes's rendered copies work.
+- **With 6b enforced:** the dashboard on the box asks for sign-in, and the CLI
+  as root and as `hal0` works.
 - **Rollback to the previous release** and a roll forward: the agent works
   each time.
 - **From the agent account:**
@@ -709,54 +954,42 @@ key is rendered, each of these must work:
 
 ## Release
 
-**Recommendation: split the work across two releases.**
+The managing session decided the following on 2026-11-29. This record stays
+PROPOSED until it approves the revised sections 5 and 7.
 
-- **v1.9.0 (freeze about 2026-12-11, tag by 2026-12-18): PRs 2, 6 and 7
-  for certain, and PR 3 only if its live-home proof is done before the
-  freeze.** None of these changes an account or an owner.
-  - **PR 6** needs its attribution proof before it merges.
-  - **PR 3** rewrites live agent credentials on every upgraded box, so it
-    merges only after its proof on a real box. That proof needs a test box,
-    and a test box needs the operator's word. Without the proof before the
-    freeze, PR 3 moves to v1.10.0.
+- **v1.9.0 (freeze about 2026-12-11, tag by 2026-12-18), if each is read clear
+  before the freeze:**
+  - **PR 2** (#4178).
+  - **PR 7** (#4179), after wave B's helper (#4177) has merged.
+  - **PR 3** (#4180) is built now. It merges only after its live-home proof
+    on a real box, and it moves to v1.10.0 if that proof cannot be done before
+    the freeze.
+- **Not yet:** PRs 5, 6a, 6b, 8 and 9 wait for the revised record to be
+  approved.
 
-  What PR 3 buys in v1.9.0 without PR 8 is modest, and it is not a boundary:
-  - The agent's own files and anything copied from them (a `config.yaml`
-    shared while debugging, a backup of the Hermes home, a profile export) no
-    longer carry the admin key.
-  - Rotating the admin key no longer leaves the agent holding a stale key.
-  - The admin MCP audit trail names `agent:hermes` instead of a hash of the
-    admin key.
-  - The credential change is proven one release before the ownership
-    migration, so v1.10.0 does not carry both failure surfaces at once.
+The record recommends the following for the rest:
 
-  Unblocking #4048 is not among those gains, because #4048 waits for PR 8
-  (below). If the proof cannot be had in time, nothing that v1.9.0 needs is
-  lost.
-- **v1.10.0: PRs 5, 8 and 9, and PR 4 if it has not shipped.** Three reasons:
-  - The ownership migration needs the real-box proofs above while the test
-    boxes are stopped, and twelve days is not enough for an L change with an
-    operator-merged migration.
-  - v1.10.0 is the installer overhaul. It is already rewriting the install.sh
-    paths PR 8 touches and brings the real-install harness PR 8's proofs can
-    run on.
-  - The release tracking issue (#4041) already allows v1.10.0 at the latest.
+- **PR 6a goes in v1.9.0 if it is approved and its proof is done in time.** It
+  is the warn-only release that rule 1 needs before enforcement.
+- **PRs 5, 6b, 8 and 9, and PR 4, go in v1.10.0.** That release is the
+  installer overhaul, which brings the real-install harness PR 8's proofs can
+  run on.
+- **If 6a slips to v1.10.0, then 6b and PR 8 slip to the release after it.**
+  PR 8's boundary claim rests on rule 1.
 
-**What #4048 needs from this: PRs 2 and 3 at the letter, PR 8 for its
-purpose.** The Decision of 2026-11-28 on #4048 holds the admin key at install
-until "the separate agent account (#3134) or a scoped agent credential" is in
-place.
+What PR 3 buys in v1.9.0 without PR 8 is modest, and it is not a boundary:
 
-- **The letter.** PRs 2 and 3 are the scoped credential: a fresh install that
-  creates an admin key never writes it into the agent's files.
-- **The purpose.** While the agent still runs as `hal0`, it can read the
-  admin key from `api.env` or from hal0-api's environment. With that key it
-  can sign in and decide approvals. Only PR 8 stops that.
+- The agent's own files, and anything copied from them, no longer carry the
+  admin key. That covers a `config.yaml` shared while debugging, a backup of
+  the Hermes home, and a profile export.
+- Rotating the admin key no longer leaves the agent with a stale copy.
+- The admin MCP audit trail names `agent:hermes`.
+- The credential change is proven one release before the ownership migration.
 
-The recommendation is that #4048 lands with or after PR 8, in v1.10.0, the
-release it is already on. If it lands on PRs 2 and 3 alone, that is the
-managing session's choice to make knowingly, and #4048's own record must say
-what stays open until PR 8.
+**#4048 is decided on its own issue: it lands with or after PR 8.** PRs 2 and
+3 meet the letter of its 2026-11-28 Decision ("or a scoped agent credential")
+but not its purpose. While the agent still runs as `hal0`, it can read the
+admin key from disk.
 
 ## Consequences
 
@@ -775,9 +1008,9 @@ what stays open until PR 8.
   feature that installs packages at runtime fails until provisioning installs
   them.
 - hal0-api makes one kernel lookup per connection from a local peer.
-- A box with a local forwarder in front of hal0-api loses the exemption for
-  that forwarder's callers. The operator either names the forwarder's account
-  or gives its callers a key. The `loopback-trust` row shows which applies.
+- On a box with an admin key, the console signs in, and an operator's keyless
+  local scripts that call ADMIN routes need a key. The release before
+  enforcement logs them and counts them in the `loopback-keyless` row.
 - ADR-0050's question about rootless slots reopens once PR 8 has shipped.
   #3126 (the account inside a slot container) is a separate item.
 
