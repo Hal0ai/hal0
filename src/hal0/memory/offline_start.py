@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -48,6 +49,17 @@ LOUD = (
     "vectors written now may not match the stored ones; restart the engine when the network is back"
 )
 
+#: The oldest systemd the fixed drop-in is delivered to: RestartSteps= and
+#: RestartMaxDelaySec= arrived in 254, and without them a refusing gate would
+#: be retried every 3 s for ever. installer/install.sh's
+#: offline_gate_systemd_ok holds the same rule.
+MIN_SYSTEMD = 254
+#: The command that installs the gate and its drop-in now, through the same
+#: function as ``hal0 update`` (updater.refresh_privileged_wrappers).
+TURN_ON_COMMAND = "sudo hal0 doctor wrappers --fix"
+
+_SYSTEMD_VERSION_RE = re.compile(r"systemd ([0-9]{1,6})(?: .*)?")
+
 #: Above the gate's own 10 s deadline.
 _REPORT_TIMEOUT_S = 20.0
 _SYSTEMCTL_TIMEOUT_S = 5.0
@@ -56,8 +68,50 @@ _SECRET_PARTS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL")
 
 _NOT_INSTALLED = (
     "the start gate is not installed on this box, so the engine starts online, as before; "
-    "an installer run or `hal0 update` puts it in place"
+    f"run `{TURN_ON_COMMAND}` to turn offline start on now (the next `hal0 update` or an "
+    "installer re-run also does)"
 )
+
+
+def parse_systemd_version(text: str | None) -> int | None:
+    """The integer of ``systemctl --version``'s first line (``systemd <N> ...``); ``None`` else."""
+    first = (text or "").split("\n", 1)[0]
+    match = _SYSTEMD_VERSION_RE.fullmatch(first)
+    return int(match.group(1)) if match else None
+
+
+def systemd_version() -> int | None:
+    """This box's systemd version, or ``None`` when ``systemctl`` is missing or says otherwise.
+
+    The test suite replaces this name; :func:`_read_systemd_version` is the reader.
+    """
+    return _read_systemd_version()
+
+
+def _read_systemd_version() -> int | None:
+    try:
+        done = subprocess.run(
+            ["systemctl", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=_SYSTEMCTL_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_systemd_version(done.stdout) if done.returncode == 0 else None
+
+
+def needs_newer_systemd(version: int | None) -> str:
+    """The line for a box whose systemd is too old (or unreadable) for the drop-in."""
+    if version is not None:
+        running = f"this box runs systemd {version}"
+    else:
+        running = "this box's systemd version could not be read"
+    return (
+        f"offline start needs systemd {MIN_SYSTEMD} or newer ({running}), so the engine "
+        "starts online, as before"
+    )
 
 
 def gate_path() -> Path:
@@ -187,6 +241,9 @@ def report() -> dict[str, Any]:
     }
     gate = gate_path()
     if not gate.is_file() or not GATE_DROPIN_PATH.is_file():
+        version = systemd_version()
+        if version is None or version < MIN_SYSTEMD:
+            result["reason"] = needs_newer_systemd(version)
         result["line"] = describe(result)
         return result
     facts = _unit_facts()
@@ -219,7 +276,7 @@ def describe(result: dict[str, Any]) -> str:
     state = result.get("state")
     reason = str(result.get("reason") or "")
     if state == "not_installed":
-        line = _NOT_INSTALLED
+        line = reason or _NOT_INSTALLED
     elif state == "offline":
         line = f"next start: offline ({reason})"
     elif state == "online":

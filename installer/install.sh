@@ -194,6 +194,21 @@ install_root_file_atomic() {
     return 1
 }
 
+# offline_gate_systemd_ok — true when this box's systemd is 254 or newer (#4003).
+# The memory engine's offline-gate drop-in relies on RestartSteps= and
+# RestartMaxDelaySec=, which systemd 254 added; an older one ignores them and
+# would retry a refusing gate every 3 s for ever. The first line of
+# `systemctl --version` must be exactly `systemd <N>` or `systemd <N> ...`;
+# anything else, or no systemctl, counts as too old. Same rule as
+# hal0.memory.offline_start.parse_systemd_version.
+offline_gate_systemd_ok() {
+    local out="" first="" re='^systemd ([0-9]{1,6})( .*)?$'
+    out="$(systemctl --version 2>/dev/null)" || return 1
+    first="${out%%$'\n'*}"
+    [[ "${first}" =~ ${re} ]] || return 1
+    (( 10#${BASH_REMATCH[1]} >= 254 ))
+}
+
 # Report the exit of `hermes_gateway_regen install|migrate`. Exit 3 means the
 # gateway moved onto hermes-gateway.service and only the old suffixed unit
 # file is left (GatewayCleanupError); any other non-zero exit warns `failed`.
@@ -2467,18 +2482,35 @@ PYEOF
     # The `systemctl daemon-reload` after this seam section picks the drop-in
     # up, before the engine's own block below starts the engine. `hal0 update`
     # refreshes both the same way (updater.refresh_privileged_wrappers). Fixed
-    # text, nothing per box; only root writes either.
+    # text, nothing per box; only root writes either. The drop-in goes only to
+    # systemd 254 or newer (offline_gate_systemd_ok); on an older one an
+    # earlier run's drop-in is removed, and the same reload picks that up.
     START_GATE_SRC="${REPO_ROOT}/installer/wrappers/hal0-hs-start-gate"
     OFFLINE_GATE_DROPIN_SRC="${REPO_ROOT}/installer/systemd/hindsight-api.service.d/zzzz-hal0-offline-gate.conf"
     if [[ "${DEV_MODE}" -eq 0 && -f "${START_GATE_SRC}" && -f "${OFFLINE_GATE_DROPIN_SRC}" ]]; then
+        OFFLINE_GATE_DROPIN_DST="${UNIT_DIR}/hindsight-api.service.d/zzzz-hal0-offline-gate.conf"
+        offline_gate_ok=0
+        offline_gate_systemd_ok && offline_gate_ok=1
+        if [[ "${offline_gate_ok}" -eq 0 ]]; then
+            info "the memory engine keeps starting online: offline start needs systemd 254 or newer"
+            if [[ -e "${OFFLINE_GATE_DROPIN_DST}" || -L "${OFFLINE_GATE_DROPIN_DST}" ]]; then
+                if rm -f -- "${OFFLINE_GATE_DROPIN_DST}"; then
+                    info "removed ${OFFLINE_GATE_DROPIN_DST}"
+                else
+                    warn "could not remove ${OFFLINE_GATE_DROPIN_DST}"
+                fi
+            fi
+        fi
         if install -d -m 0755 -o root -g root "${LIB_DIR}/bin" \
             && install_root_file_atomic "${START_GATE_SRC}" "${LIB_DIR}/bin/hal0-hs-start-gate" 0755; then
             info "wrote ${LIB_DIR}/bin/hal0-hs-start-gate"
-            if install -d -m 0755 -o root -g root "${UNIT_DIR}/hindsight-api.service.d" \
-                && install_root_file_atomic "${OFFLINE_GATE_DROPIN_SRC}" "${UNIT_DIR}/hindsight-api.service.d/zzzz-hal0-offline-gate.conf" 0644; then
-                info "wrote ${UNIT_DIR}/hindsight-api.service.d/zzzz-hal0-offline-gate.conf"
-            else
-                warn "could not write the memory engine's offline-gate drop-in; it keeps starting online"
+            if [[ "${offline_gate_ok}" -eq 1 ]]; then
+                if install -d -m 0755 -o root -g root "${UNIT_DIR}/hindsight-api.service.d" \
+                    && install_root_file_atomic "${OFFLINE_GATE_DROPIN_SRC}" "${OFFLINE_GATE_DROPIN_DST}" 0644; then
+                    info "wrote ${OFFLINE_GATE_DROPIN_DST}"
+                else
+                    warn "could not write the memory engine's offline-gate drop-in; it keeps starting online"
+                fi
             fi
         else
             warn "could not install ${LIB_DIR}/bin/hal0-hs-start-gate; the memory engine keeps starting online"

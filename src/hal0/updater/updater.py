@@ -2300,6 +2300,15 @@ def run_post_activation_migrations(
             # Non-fatal: the engine keeps its current cap and saving the graph
             # settings (or `hal0 doctor`'s chunk row) names the way out.
 
+    # #4003: say in the end summary when the memory engine's offline start is
+    # not set up (the first update from an older release cannot set it up).
+    # Reads only; not at boot (converge_companions is False there).
+    if converge_companions:
+        try:
+            note_offline_start(job_id=job_id)
+        except Exception as exc:
+            log.debug("updater.offline_start_note_failed", job_id=job_id, error=str(exc))
+
     # Retire a leftover registry.toml: back it up, rename it, never import
     # it (every box at the 1.3.0 floor already did its first-boot import).
     # Non-fatal: nothing reads the file, so a box that cannot retire it
@@ -4390,9 +4399,21 @@ def _refresh_offline_gate(
     box. Skipped unless the release ships both. The gate goes first and the
     drop-in only once the gate is in place, so the drop-in never names a gate
     that is not there; then one ``daemon-reload`` when the drop-in changed.
-    Returns ``"refreshed"``, ``"unchanged"``, ``"skipped"`` or ``"failed"``;
-    a failure is recorded in ``errors``, never raised.
+
+    The drop-in goes only to systemd 254 or newer
+    (:data:`hal0.memory.offline_start.MIN_SYSTEMD`): older ones ignore its
+    ``RestartSteps=``/``RestartMaxDelaySec=`` and would retry a refusing gate
+    every 3 s for ever. There the gate is still refreshed (harmless without
+    the drop-in), a drop-in an earlier run left is removed with a reload, and
+    the result is ``"needs_systemd_254"``.
+
+    Returns ``"refreshed"``, ``"unchanged"``, ``"skipped"``,
+    ``"needs_systemd_254"`` or ``"failed"``; a failure is recorded in
+    ``errors``, never raised. ``sudo hal0 doctor wrappers --fix`` reaches this
+    same function through :func:`refresh_privileged_wrappers`.
     """
+    from hal0.memory import offline_start
+
     gate_src = target / "installer" / "wrappers" / OFFLINE_GATE_NAME
     dropin_src = (
         target / "installer" / "systemd" / "hindsight-api.service.d" / OFFLINE_GATE_DROPIN_NAME
@@ -4400,11 +4421,36 @@ def _refresh_offline_gate(
     if not (gate_src.is_file() and dropin_src.is_file()):
         return "skipped"
     dropin_dest = SYSTEMD_UNIT_DIR / "hindsight-api.service.d" / OFFLINE_GATE_DROPIN_NAME
+    version = offline_start.systemd_version()
+    systemd_ok = version is not None and version >= offline_start.MIN_SYSTEMD
+    steps = [(OFFLINE_GATE_NAME, gate_src, bin_dir / OFFLINE_GATE_NAME, 0o755)]
+    if systemd_ok:
+        steps.append((OFFLINE_GATE_DROPIN_NAME, dropin_src, dropin_dest, 0o644))
+    else:
+        log.warning(
+            "updater.offline_gate_needs_systemd_254",
+            job_id=job_id,
+            systemd=version,
+            detail="the memory engine keeps starting online",
+        )
+        if dropin_dest.exists() or dropin_dest.is_symlink():
+            try:
+                dropin_dest.unlink()
+            except OSError as exc:
+                errors[OFFLINE_GATE_DROPIN_NAME] = str(exc)
+                log.warning(
+                    "updater.wrapper_refresh_failed",
+                    job_id=job_id,
+                    seam=OFFLINE_GATE_DROPIN_NAME,
+                    error=str(exc),
+                )
+                return "failed"
+            reload_error = _systemctl_error("daemon-reload")
+            if reload_error is not None:
+                errors[OFFLINE_GATE_DROPIN_NAME] = f"daemon-reload: {reload_error}"
+                return "failed"
     changed = False
-    for name, src, dest, mode in (
-        (OFFLINE_GATE_NAME, gate_src, bin_dir / OFFLINE_GATE_NAME, 0o755),
-        (OFFLINE_GATE_DROPIN_NAME, dropin_src, dropin_dest, 0o644),
-    ):
+    for name, src, dest, mode in steps:
         try:
             wrote = _install_root_file(src, dest, mode)
         except OSError as exc:
@@ -4423,7 +4469,43 @@ def _refresh_offline_gate(
                     error=f"daemon-reload: {reload_error}",
                 )
                 return "failed"
+    if not systemd_ok:
+        return "needs_systemd_254"
     return "refreshed" if changed else "unchanged"
+
+
+def note_offline_start(*, job_id: str | None = None) -> str | None:
+    """Say, in the update's end summary, when offline start is not set up on this box (#4003).
+
+    The first ``hal0 update`` from a release without the start gate runs the
+    outgoing release's :func:`refresh_privileged_wrappers`, which knows
+    nothing of the gate, so the gate and its drop-in are not installed then;
+    they arrive with the next update, an installer re-run, or
+    ``sudo hal0 doctor wrappers --fix``. This post-activation note (new code)
+    logs ``updater.offline_start_not_set_up`` naming that command, or
+    ``updater.offline_start_needs_systemd_254`` on an older systemd. Only on
+    a real install with the memory engine's unit. Returns the event, or
+    ``None``. Reads only.
+    """
+    from hal0.memory import offline_start
+    from hal0.system.seam_check import SEAM_BIN_DIR
+
+    if _is_editable_install() or not (SYSTEMD_UNIT_DIR / "hindsight-api.service").is_file():
+        return None
+    gate = Path(SEAM_BIN_DIR) / OFFLINE_GATE_NAME
+    dropin = SYSTEMD_UNIT_DIR / "hindsight-api.service.d" / OFFLINE_GATE_DROPIN_NAME
+    if gate.is_file() and dropin.is_file():
+        return None
+    version = offline_start.systemd_version()
+    if version is None or version < offline_start.MIN_SYSTEMD:
+        log.warning("updater.offline_start_needs_systemd_254", job_id=job_id, systemd=version)
+        return "updater.offline_start_needs_systemd_254"
+    log.warning(
+        "updater.offline_start_not_set_up",
+        job_id=job_id,
+        remedy=offline_start.TURN_ON_COMMAND,
+    )
+    return "updater.offline_start_not_set_up"
 
 
 #: Where ``install.sh`` symlinks the CLI onto PATH (installer/install.sh:1078,
@@ -4800,6 +4882,9 @@ _NON_FATAL_MIGRATION_FAILURE_EVENTS: tuple[str, ...] = (
     "updater.embedder_record_failed",
     "updater.hermes_plugin_mirror_failed",
     "updater.hermes_plugin_mirror_pass_failed",
+    # Not failures: the memory engine's offline start is not set up (#4003).
+    "updater.offline_start_not_set_up",
+    "updater.offline_start_needs_systemd_254",
     # Not a failure: an operator-facing note that the update changed a stored
     # lane limit or adopted a hand-made drop-in value (config migration v5).
     "updater.lane_limits_converted",

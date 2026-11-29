@@ -506,6 +506,9 @@ def _isolate_privileged_host_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
         "hal0.memory.offline_start.RUNTIME_ENV_FILE",
         tmp_path / "run-hal0-hindsight" / "offline.env",
     )
+    # ... and the host's systemd version (`systemctl --version`), read by the
+    # report and by the updater's drop-in delivery: a box new enough by default.
+    monkeypatch.setattr("hal0.memory.offline_start.systemd_version", lambda: 259)
 
 
 @contextlib.contextmanager

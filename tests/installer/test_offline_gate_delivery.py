@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import stat
 import subprocess
 from pathlib import Path
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 DROPIN = REPO / "installer" / "systemd" / "hindsight-api.service.d" / "zzzz-hal0-offline-gate.conf"
@@ -165,9 +168,78 @@ def test_the_installer_writes_the_gate_before_the_drop_in() -> None:
     dropin = block.index('install_root_file_atomic "${OFFLINE_GATE_DROPIN_SRC}"')
     assert gate < dropin
     assert '"${LIB_DIR}/bin/hal0-hs-start-gate" 0755' in block
-    assert '"${UNIT_DIR}/hindsight-api.service.d/zzzz-hal0-offline-gate.conf" 0644' in block
+    assert '"${OFFLINE_GATE_DROPIN_DST}" 0644' in block
+    assert (
+        'OFFLINE_GATE_DROPIN_DST="${UNIT_DIR}/hindsight-api.service.d/zzzz-hal0-offline-gate.conf"'
+        in block
+    )
     # the drop-in is only written once the gate went in
     assert block.index("then", gate) < dropin
+
+
+def test_the_installer_writes_the_drop_in_only_on_systemd_254_or_newer() -> None:
+    block = _gate_block()
+    check = block.index("offline_gate_systemd_ok && offline_gate_ok=1")
+    gate_if = block.index('if [[ "${offline_gate_ok}" -eq 1 ]]; then')
+    dropin = block.index('install_root_file_atomic "${OFFLINE_GATE_DROPIN_SRC}"')
+    assert check < gate_if < dropin
+    # below 254: say so, and take away a drop-in an earlier run left
+    old = block.index('if [[ "${offline_gate_ok}" -eq 0 ]]; then')
+    removal = block.index('rm -f -- "${OFFLINE_GATE_DROPIN_DST}"', old)
+    assert check < old < removal < block.index("install_root_file_atomic")
+    assert "offline start needs systemd 254 or newer" in block
+
+
+def _drive_version(tmp_path: Path, version_output: str | None) -> int:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    if version_output is not None:
+        fake = bin_dir / "systemctl"
+        fake.write_text(
+            "#!/bin/sh\n"
+            '[ "$1" = "--version" ] || exit 9\n'
+            f"printf '%s\\n' {shlex.quote(version_output)}\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+    script = tmp_path / "drive.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        f"{_extract_function(_INSTALL, 'offline_gate_systemd_ok')}\n"
+        "if offline_gate_systemd_ok; then echo OK; else echo OLD; fi\n",
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        ["/bin/bash", str(script)],
+        env={"PATH": str(bin_dir)},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return {"OK\n": 1, "OLD\n": 0}[done.stdout]
+
+
+@pytest.mark.parametrize(
+    ("output", "ok"),
+    [
+        ("systemd 253 (253.5-1)\n+PAM +AUDIT", 0),
+        ("systemd 254 (254)\n+PAM", 1),
+        ("systemd 259 (259.5-0ubuntu3.4)\n+PAM +AUDIT", 1),
+        ("systemd 1000", 1),
+        ("systemd 25x (25x)", 0),
+        ("systemd  259", 0),
+        ("libsystemd 259", 0),
+        ("", 0),
+        (None, 0),
+    ],
+    ids=["253", "254", "259", "1000", "unparsable", "two-spaces", "other-name", "empty", "missing"],
+)
+def test_the_installer_reads_the_systemd_version_strictly(
+    tmp_path: Path, output: str | None, ok: int
+) -> None:
+    assert _drive_version(tmp_path, output) == ok
 
 
 def test_the_existing_daemon_reload_follows_the_gate_block() -> None:

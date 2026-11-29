@@ -251,9 +251,182 @@ def _ship_gate(target: Path, *, gate: bool = True, dropin: bool = True) -> None:
 
 @pytest.fixture
 def unit_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The unit directory under tmp_path, on a box whose systemd is 259."""
     path = tmp_path / "etc-systemd-system"
     monkeypatch.setattr("hal0.updater.updater.SYSTEMD_UNIT_DIR", path)
+    monkeypatch.setattr("hal0.memory.offline_start.systemd_version", lambda: 259)
     return path
+
+
+@pytest.mark.parametrize("version", [253, None], ids=["253", "unreadable"])
+def test_below_systemd_254_the_gate_goes_in_but_the_drop_in_does_not(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seam_dirs: tuple[Path, Path],
+    unit_dir: Path,
+    version: int | None,
+) -> None:
+    monkeypatch.setattr("hal0.updater.updater.os.geteuid", lambda: 0)
+    monkeypatch.setattr("hal0.memory.offline_start.systemd_version", lambda: version)
+    fake_run = FakeRun()
+    monkeypatch.setattr("hal0.updater.updater.subprocess.run", fake_run)
+    target = _release_tree(tmp_path, seams=())
+    _ship_gate(target)
+
+    result = refresh_privileged_wrappers(target)
+
+    assert result["offline_gate"] == "needs_systemd_254"
+    assert (seam_dirs[0] / _GATE).is_file()
+    assert not (unit_dir / "hindsight-api.service.d" / _GATE_DROPIN).exists()
+    assert ["systemctl", "daemon-reload"] not in fake_run.calls
+
+
+def test_below_systemd_254_an_earlier_drop_in_is_removed_with_a_reload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seam_dirs: tuple[Path, Path],
+    unit_dir: Path,
+) -> None:
+    monkeypatch.setattr("hal0.updater.updater.os.geteuid", lambda: 0)
+    monkeypatch.setattr("hal0.memory.offline_start.systemd_version", lambda: 252)
+    fake_run = FakeRun()
+    monkeypatch.setattr("hal0.updater.updater.subprocess.run", fake_run)
+    target = _release_tree(tmp_path, seams=())
+    _ship_gate(target)
+    old = unit_dir / "hindsight-api.service.d" / _GATE_DROPIN
+    old.parent.mkdir(parents=True)
+    old.write_text("[Service]\n# v1\n", encoding="utf-8")
+
+    assert refresh_privileged_wrappers(target)["offline_gate"] == "needs_systemd_254"
+    assert not old.exists()
+    assert ["systemctl", "daemon-reload"] in fake_run.calls
+
+
+def test_at_systemd_254_the_drop_in_is_written(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seam_dirs: tuple[Path, Path],
+    unit_dir: Path,
+) -> None:
+    monkeypatch.setattr("hal0.updater.updater.os.geteuid", lambda: 0)
+    monkeypatch.setattr("hal0.memory.offline_start.systemd_version", lambda: 254)
+    monkeypatch.setattr("hal0.updater.updater.subprocess.run", FakeRun())
+    target = _release_tree(tmp_path, seams=())
+    _ship_gate(target)
+    assert refresh_privileged_wrappers(target)["offline_gate"] == "refreshed"
+    assert (unit_dir / "hindsight-api.service.d" / _GATE_DROPIN).is_file()
+
+
+def test_doctor_wrappers_fix_runs_the_same_refresh_gate_first(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seam_dirs: tuple[Path, Path],
+    unit_dir: Path,
+) -> None:
+    """`sudo hal0 doctor wrappers --fix` is the command that turns offline start on now."""
+    from typer.testing import CliRunner
+
+    from hal0.cli import doctor_commands
+    from hal0.updater import updater
+
+    monkeypatch.setattr("hal0.updater.updater.os.geteuid", lambda: 0)
+    monkeypatch.setattr("hal0.cli.doctor_commands.os.geteuid", lambda: 0)
+    monkeypatch.setattr("hal0.updater.updater.subprocess.run", FakeRun())
+    target = _release_tree(tmp_path, seams=())
+    _ship_gate(target)
+    monkeypatch.setattr(updater, "_editable_install_path", lambda: str(target))
+    # The PATH links are refused from a venv that is not the installed one.
+    monkeypatch.setattr(updater, "refresh_path_links", lambda *_a, **_k: {})
+    calls: list[Path] = []
+    real = updater._refresh_offline_gate
+
+    def spy(tree: Path, *a: Any, **k: Any) -> str:
+        calls.append(tree)
+        return real(tree, *a, **k)
+
+    monkeypatch.setattr(updater, "_refresh_offline_gate", spy)
+    order: list[str] = []
+    real_install = updater._install_root_file
+
+    def recording(src: Path, dest: Path, mode: int) -> bool:
+        order.append(dest.name)
+        return real_install(src, dest, mode)
+
+    monkeypatch.setattr(updater, "_install_root_file", recording)
+
+    out = CliRunner().invoke(doctor_commands.app, ["wrappers", "--fix"])
+
+    assert out.exit_code == 0, out.output
+    assert calls == [target], "the update step's own function, not a copy"
+    assert order == [_GATE, _GATE_DROPIN]
+    assert (seam_dirs[0] / _GATE).is_file()
+    assert (unit_dir / "hindsight-api.service.d" / _GATE_DROPIN).is_file()
+    assert "start gate" in out.output
+
+
+# ── the update's end summary names the command that turns it on ────────────
+
+
+def _unit_installed(unit_dir: Path) -> None:
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    (unit_dir / "hindsight-api.service").write_text("[Service]\n", encoding="utf-8")
+
+
+def test_an_update_that_did_not_set_up_offline_start_says_how(
+    monkeypatch: pytest.MonkeyPatch, seam_dirs: tuple[Path, Path], unit_dir: Path
+) -> None:
+    from hal0.updater import updater
+
+    monkeypatch.setattr(updater, "_is_editable_install", lambda: False)
+    _unit_installed(unit_dir)
+    assert updater.note_offline_start(job_id="j") == "updater.offline_start_not_set_up"
+
+
+def test_below_systemd_254_the_update_says_so(
+    monkeypatch: pytest.MonkeyPatch, seam_dirs: tuple[Path, Path], unit_dir: Path
+) -> None:
+    from hal0.updater import updater
+
+    monkeypatch.setattr(updater, "_is_editable_install", lambda: False)
+    monkeypatch.setattr("hal0.memory.offline_start.systemd_version", lambda: 249)
+    _unit_installed(unit_dir)
+    assert updater.note_offline_start(job_id="j") == "updater.offline_start_needs_systemd_254"
+
+
+def test_no_note_when_set_up_or_no_engine_or_dev(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seam_dirs: tuple[Path, Path],
+    unit_dir: Path,
+) -> None:
+    from hal0.updater import updater
+
+    monkeypatch.setattr(updater, "_is_editable_install", lambda: False)
+    assert updater.note_offline_start(job_id="j") is None  # no engine unit
+    _unit_installed(unit_dir)
+    seam_dirs[0].mkdir(parents=True)
+    (seam_dirs[0] / _GATE).write_text("x", encoding="utf-8")
+    (unit_dir / "hindsight-api.service.d").mkdir()
+    (unit_dir / "hindsight-api.service.d" / _GATE_DROPIN).write_text("x", encoding="utf-8")
+    assert updater.note_offline_start(job_id="j") is None  # set up
+    (seam_dirs[0] / _GATE).unlink()
+    monkeypatch.setattr(updater, "_is_editable_install", lambda: True)
+    assert updater.note_offline_start(job_id="j") is None  # a dev checkout
+
+
+def test_the_notes_reach_the_update_summary_with_the_command() -> None:
+    import inspect
+
+    from hal0.cli import update_commands
+    from hal0.updater import updater
+
+    for event in ("updater.offline_start_not_set_up", "updater.offline_start_needs_systemd_254"):
+        assert event in updater._NON_FATAL_MIGRATION_FAILURE_EVENTS
+    labels = update_commands._MIGRATION_PASS_LABELS
+    assert "sudo hal0 doctor wrappers --fix" in labels["updater.offline_start_not_set_up"]
+    assert "systemd 254" in labels["updater.offline_start_needs_systemd_254"]
+    source = inspect.getsource(updater.run_post_activation_migrations)
+    assert "note_offline_start(job_id=job_id)" in source
 
 
 def test_the_gate_then_its_drop_in_are_written_and_systemd_reloaded(

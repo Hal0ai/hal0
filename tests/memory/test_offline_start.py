@@ -252,11 +252,71 @@ def test_no_loud_line_when_the_engine_is_down_or_the_snapshot_complete(box: Box)
     assert offline_start.report()["loud"] is None  # up, complete
 
 
-def test_without_the_gate_the_engine_starts_online_as_before(box: Box) -> None:
+def test_without_the_gate_the_engine_starts_online_and_the_row_names_the_command(
+    box: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(offline_start, "systemd_version", lambda: 259)
     box.gate.unlink()
     result = offline_start.report()
     assert result["state"] == "not_installed"
     assert "starts online" in result["line"]
+    assert "`sudo hal0 doctor wrappers --fix`" in result["line"]
+    assert "the next `hal0 update`" in result["line"] and "installer re-run" in result["line"]
+
+
+@pytest.mark.parametrize("version", [253, None])
+def test_below_systemd_254_the_row_names_the_minimum(
+    box: Box, monkeypatch: pytest.MonkeyPatch, version: int | None
+) -> None:
+    monkeypatch.setattr(offline_start, "systemd_version", lambda: version)
+    box.dropin.unlink()
+    result = offline_start.report()
+    assert result["state"] == "not_installed"
+    assert "offline start needs systemd 254 or newer" in result["line"]
+    assert "doctor wrappers" not in result["line"]
+
+
+@pytest.mark.parametrize(
+    ("output", "version"),
+    [
+        ("systemd 253 (253.5-1)\n+PAM", 253),
+        ("systemd 254 (254)\n", 254),
+        ("systemd 259 (259.5-0ubuntu3.4)\n+PAM +AUDIT", 259),
+        ("systemd 25x\n", None),
+        ("systemd  259\n", None),
+        ("libsystemd 259\n", None),
+        ("", None),
+    ],
+)
+def test_the_systemd_version_is_parsed_strictly(output: str, version: int | None) -> None:
+    assert offline_start.parse_systemd_version(output) == version
+
+
+def test_the_systemd_version_of_a_box_without_systemctl_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missing(*_a: object, **_k: object) -> object:
+        raise FileNotFoundError("systemctl")
+
+    monkeypatch.setattr(offline_start.subprocess, "run", missing)
+    assert offline_start._read_systemd_version() is None
+
+
+def test_the_systemd_version_comes_from_systemctl_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess as sp
+
+    seen: list[list[str]] = []
+
+    def fake(argv: list[str], **_k: object) -> sp.CompletedProcess[str]:
+        seen.append(argv)
+        return sp.CompletedProcess(argv, 0, "systemd 255 (255.4-1ubuntu8)\n+PAM\n", "")
+
+    monkeypatch.setattr(offline_start.subprocess, "run", fake)
+    assert offline_start._read_systemd_version() == 255
+    assert seen == [["systemctl", "--version"]]
+    assert offline_start.MIN_SYSTEMD == 254
 
 
 def test_without_the_drop_in_the_gate_does_not_run(box: Box) -> None:
