@@ -265,3 +265,19 @@ def test_non_ascii_text_near_the_cap_round_trips_under_the_cap() -> None:
     assert len(out.encode("utf-8")) <= af.CONFIG_CAP
     assert "\\u" not in out and line in out
     assert af.load_yaml(out) == data
+
+
+# ── text that is not valid, and characters that do not read back ────────────
+
+
+def test_a_lone_surrogate_is_refused_at_load_as_not_valid_text() -> None:
+    with pytest.raises(af.UntrustedYAMLError, match="not valid text"):
+        af.load_yaml('k: "\\ud800"\n')
+    assert af.UntrustedYAMLError in af.REFUSED_ERRORS
+
+
+def test_a_lone_surrogate_in_hal0_built_data_is_refused_at_dump() -> None:
+    with pytest.raises(af.UntrustedYAMLError, match="not valid text"):
+        af.dump_yaml({"k": "\ud800"})
+    with pytest.raises(af.UntrustedYAMLError, match="not valid text"):
+        af.dump_yaml({"\udfff": 1})

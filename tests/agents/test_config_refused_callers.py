@@ -337,3 +337,88 @@ def test_a_reprovision_whose_merge_is_refused_records_it_and_does_not_crash(
     errors = result.details["config_set_errors"]
     assert any(e.startswith("config.yaml not merged: ") for e in errors), errors
     assert result.details["list_merge_changed"] is False
+
+
+# ── a lone surrogate (not valid text) at every caller ───────────────────────
+
+_SURROGATE = 'k: "\\ud800"\n'
+
+
+@pytest.mark.parametrize("terminal_on", [False, True], ids=["terminal off", "terminal on"])
+def test_release_invariants_refuse_a_root_config_that_is_not_valid_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal_on: bool
+) -> None:
+    monkeypatch.setattr(hp, "OVERRIDES_PATH", tmp_path / "absent.yaml")
+    home = tmp_path / "home"
+    home.mkdir()
+    config = home / "config.yaml"
+    config.write_text(_SURROGATE, encoding="utf-8")
+    monkeypatch.setattr(hp, "box_terminal_decision", lambda _h: terminal_on)
+    events: list[dict] = []
+    monkeypatch.setattr(
+        hp.log, "warning", lambda event, **kw: events.append({"event": event, **kw})
+    )
+    if terminal_on:
+        assert hp.apply_release_config_invariants(home) is False
+    else:
+        with pytest.raises(hp.TerminalGateError, match=r"\(not valid text\)"):
+            hp.apply_release_config_invariants(home)
+    assert {
+        "event": "hermes.config_refused",
+        "config": str(config),
+        "reason": "not valid text",
+    } in events
+    assert config.read_text(encoding="utf-8") == _SURROGATE
+
+
+def test_the_terminal_gate_refuses_a_profile_that_is_not_valid_text(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    (home / "profiles" / "coder").mkdir(parents=True)
+    cfg = home / "profiles" / "coder" / "config.yaml"
+    cfg.write_text(_SURROGATE, encoding="utf-8")
+    with pytest.raises(hp.TerminalGateError) as err:
+        hp.apply_terminal_gate_to_profiles(home, terminal_enabled=False)
+    assert f"{cfg} (not valid text)" in str(err.value)
+    assert hp.apply_terminal_gate_to_profiles(home, terminal_enabled=True) is False
+
+
+def test_the_profile_merge_returns_an_error_for_text_that_is_not_valid(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    (home / "profiles" / "coder").mkdir(parents=True)
+    cfg = home / "profiles" / "coder" / "config.yaml"
+    cfg.write_text(_SURROGATE, encoding="utf-8")
+    result = hp._merge_profile_config(cfg, {"hal0": {"x": 1}})
+    assert result == {"wired": False, "changed": False, "error": "not valid text"}
+
+
+def test_the_wiring_sweep_goes_on_to_later_profiles(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    for name in ("aaa", "zzz"):
+        (home / "profiles" / name).mkdir(parents=True)
+    (home / "profiles" / "aaa" / "config.yaml").write_text(_SURROGATE, encoding="utf-8")
+    (home / "profiles" / "zzz" / "config.yaml").write_text("model: x\n", encoding="utf-8")
+    report = hp.wire_named_profiles(home)
+    assert report["errors"].get("aaa") == "not valid text"
+    assert "zzz" in report["wired"]
+
+
+def test_a_reprovision_over_a_root_config_that_is_not_valid_text_records_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.agents import personas
+
+    monkeypatch.setattr(personas, "PERSONAS_ROOT", tmp_path / "personas")
+    monkeypatch.setattr(hp, "OVERRIDES_PATH", tmp_path / "overrides.yaml")
+    state = hp.BootstrapState(hermes_home=str(tmp_path / "hh"))
+    ctx = hp._StepCtx(
+        state=state,
+        io=hp.InstallIO(
+            fetch_slots=lambda: [{"name": "chat", "type": "llm", "model": "m"}],
+            fetch_model_contexts=lambda: {},
+            run=fake_hermes_run(),
+        ),
+    )
+    path = Path(hp._phase_config_write(ctx).details["config_path"])
+    path.write_text(_SURROGATE, encoding="utf-8")
+    result = hp._phase_config_write(ctx)
+    assert "config.yaml not merged: not valid text" in result.details["config_set_errors"]

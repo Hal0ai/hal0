@@ -398,21 +398,21 @@ def load_yaml(text: str | bytes, *, max_bytes: int = CONFIG_CAP) -> Any:
     module docstring. ``max_bytes`` caps the scalar bytes once aliases are
     expanded, counted with multiplicity; it defaults to :data:`CONFIG_CAP`,
     the cap on the file itself. Raises a ``yaml.YAMLError``:
-    :class:`UntrustedYAMLError` past a budget or the depth limit, or for a
-    recursive alias."""
+    :class:`UntrustedYAMLError` past a budget or the depth limit, for a
+    recursive alias, or for text that is not valid (a lone surrogate from an
+    escape such as ``"\\ud800"``)."""
     loader = _BoundedLoader(text)
     try:
         try:
             node = loader.get_single_node()
-        except RecursionError:
-            raise UntrustedYAMLError(f"nested deeper than {YAML_MAX_DEPTH} levels") from None
-        if node is None:
-            return None
-        _check_bounds(node, max_bytes=max_bytes)
-        try:
+            if node is None:
+                return None
+            _check_bounds(node, max_bytes=max_bytes)
             return loader.construct_document(node)
         except RecursionError:
             raise UntrustedYAMLError(f"nested deeper than {YAML_MAX_DEPTH} levels") from None
+        except UnicodeError:
+            raise UntrustedYAMLError("not valid text") from None
     finally:
         loader.dispose()
 
@@ -450,12 +450,42 @@ class _CappedStream:
 def dump_yaml(data: Any, *, cap: int = CONFIG_CAP, path: Path | str | None = None) -> str:
     """``data`` as block YAML in key order, with no anchors or aliases and
     non-ASCII text written as is (not escaped), so :func:`load_yaml` reads back
-    what hal0 writes.
+    what hal0 writes. Text that is not valid (a lone surrogate) raises
+    :class:`UntrustedYAMLError`. It raises :class:`OversizedYAMLError` (an
+    :class:`UntrustedYAMLError`) as soon as the output passes ``cap`` bytes,
+    :data:`CONFIG_CAP` by default. Nothing is returned on a refusal, so the
+    caller writes nothing. ``path`` names the file in the log line."""
+    try:
+        return _dump_capped(data, cap, allow_unicode=True)
+    except UntrustedYAMLError as exc:
+        if path is not None:
+            _log_once(Path(path), str(exc))
+        raise
 
-    Raises :class:`OversizedYAMLError` (an :class:`UntrustedYAMLError`) as
-    soon as the output passes ``cap`` bytes, :data:`CONFIG_CAP` by default:
-    nothing is returned, so the caller writes nothing. ``path`` names the file
-    in the log line."""
+
+def _require_valid_text(data: Any) -> None:
+    """Raise :class:`UntrustedYAMLError` when a key or value in ``data`` is
+    text that cannot be written as UTF-8 (a lone surrogate)."""
+    stack = [data]
+    seen: set[int] = set()
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            try:
+                item.encode("utf-8")
+            except UnicodeError:
+                raise UntrustedYAMLError("not valid text") from None
+        elif isinstance(item, (dict, list, set, tuple)) and id(item) not in seen:
+            seen.add(id(item))
+            if isinstance(item, dict):
+                stack.extend(item.keys())
+                stack.extend(item.values())
+            else:
+                stack.extend(item)
+
+
+def _dump_capped(data: Any, cap: int, *, allow_unicode: bool) -> str:
+    _require_valid_text(data)
     sink = _CappedStream(cap)
     try:
         yaml.dump(
@@ -464,12 +494,10 @@ def dump_yaml(data: Any, *, cap: int = CONFIG_CAP, path: Path | str | None = Non
             Dumper=_NoAliasDumper,
             sort_keys=False,
             default_flow_style=False,
-            allow_unicode=True,
+            allow_unicode=allow_unicode,
         )
-    except OversizedYAMLError as exc:
-        if path is not None:
-            _log_once(Path(path), str(exc))
-        raise
+    except UnicodeError:
+        raise UntrustedYAMLError("not valid text") from None
     return "".join(sink.parts)
 
 
