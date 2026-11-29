@@ -1126,7 +1126,7 @@ def audit_host_flm_store_link(*, run: Any = None) -> list[dict[str, str]]:
         if blocked:
             problems.append(
                 f"{blocked} folder(s) inside that container uid {_FLM_CONTAINER_UID} cannot "
-                f"write, so an in-slot pull into them fails"
+                f"write, so an in-slot pull into them fails; `sudo hal0 doctor perms --fix` hands them over"
             )
         if ids is not None and not _writable_by(st, *ids):
             problems.append(f"{_HOST_FLM_USER} cannot write (host flm pull)")
@@ -1276,8 +1276,10 @@ def _own_model_folders_for_container(store_fd: int, uid: int, gid: int, *, fchow
     ``fstat`` on the same fd; anything else (uid 1000 already, another owner,
     symlinks, devices, and files with more than one hard link, whose inode is
     shared with a file outside the store) is left alone. Directories also get mode 2775 so the
-    service user keeps write access through the group. Safe to re-run: a
-    second pass finds nothing to change. Returns how many entries changed.
+    service user keeps write access through the group, and files get group
+    read and write added to their permission bits, with set-uid, set-gid and
+    sticky bits dropped. Safe to re-run: a second pass finds nothing to change.
+    Returns how many entries changed.
     """
     import stat as _stat
 
@@ -1316,6 +1318,11 @@ def _own_model_folders_for_container(store_fd: int, uid: int, gid: int, *, fchow
                 fchown(fd, _FLM_CONTAINER_UID, gid)
                 if is_dir:
                     os.fchmod(fd, 0o2775)
+                else:
+                    # Group read and write, so host flm (the service account, in
+                    # the group) can still rewrite the file; set-uid, set-gid and
+                    # sticky bits are dropped, never set.
+                    os.fchmod(fd, (again.st_mode & 0o777) | 0o060)
                 changed += 1
             finally:
                 os.close(fd)
@@ -1327,17 +1334,30 @@ def _folders_the_container_cannot_write(store: str) -> tuple[int, int]:
 
     ``blocked``: ones the FLM container uid cannot create entries in.
     ``unreadable``: ones the walk could not list, which were not checked.
+    Walked from the store's own ``O_NOFOLLOW`` descriptor with
+    ``os.fwalk(follow_symlinks=False)``, which checks each directory it enters
+    against what it listed, so a folder swapped for a link mid-walk is never
+    entered. Entries are read with ``lstat`` relative to their directory.
     """
     count = 0
     errors: list[OSError] = []
-    for root, dirnames, _files in os.walk(store, followlinks=False, onerror=errors.append):
-        for name in dirnames:
-            try:
-                st = os.stat(os.path.join(root, name), follow_symlinks=False)
-            except OSError:
-                continue
-            if not _container_can_write(st):
-                count += 1
+    try:
+        top = os.open(store, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return 0, 1
+    try:
+        for _dirpath, dirnames, _files, dirfd in os.fwalk(
+            ".", dir_fd=top, follow_symlinks=False, onerror=errors.append
+        ):
+            for name in dirnames:
+                try:
+                    st = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
+                except OSError:
+                    continue
+                if not _container_can_write(st):
+                    count += 1
+    finally:
+        os.close(top)
     return count, len(errors)
 
 

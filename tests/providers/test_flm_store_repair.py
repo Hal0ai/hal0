@@ -926,3 +926,127 @@ def test_every_audit_row_reaches_the_terminal_without_control_characters(
         for field in ("path", "label", "detail"):
             assert "\x1b" not in row[field] and "\n" not in row[field] and "\x07" not in row[field]
     assert any("boom" in r["detail"] for r in rows)
+
+
+def test_a_handed_over_file_gets_group_read_and_write(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Host flm (in the group) can still rewrite a file the container now owns."""
+    _default, store = layout
+    monkeypatch.setattr(flm, "_FLM_CONTAINER_UID", os.getuid() + 7)
+    store.mkdir(parents=True)
+    model = _host_written_model(store)
+    (model / "model.q4nx").chmod(0o644)
+
+    flm.repair_host_flm_store_link(fchown=_FChown(), link=_link_in_process)
+
+    assert stat.S_IMODE((model / "model.q4nx").stat().st_mode) == 0o664
+
+
+def test_a_set_uid_file_is_handed_over_without_the_bit(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _default, store = layout
+    monkeypatch.setattr(flm, "_FLM_CONTAINER_UID", os.getuid() + 7)
+    store.mkdir(parents=True)
+    model = _host_written_model(store)
+    tool = model / "tool"
+    tool.write_text("#!/bin/sh\n", encoding="utf-8")
+    tool.chmod(0o4755)
+
+    fchown = _FChown()
+    flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+
+    assert str(tool) in {p for p, _u, _g in fchown.calls}
+    mode = stat.S_IMODE(tool.stat().st_mode)
+    assert not mode & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX)
+    assert mode == 0o775
+
+
+def test_an_entry_swapped_between_the_lstat_and_the_open_is_left_alone(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _default, store = layout
+    monkeypatch.setattr(flm, "_FLM_CONTAINER_UID", os.getuid() + 7)
+    store.mkdir(parents=True)
+    model = _host_written_model(store)
+    real_open = os.open
+    swapped: list[str] = []
+
+    def _open(path: Any, flags: int, *a: Any, **k: Any) -> int:
+        if path == "model.q4nx" and flags & os.O_NOFOLLOW and not swapped:
+            os.rename(model / "model.q4nx", model / "moved.bin")
+            (model / "model.q4nx").write_text("other", encoding="utf-8")
+            swapped.append(path)
+        return real_open(path, flags, *a, **k)
+
+    monkeypatch.setattr(flm.os, "open", _open)
+    fchown = _FChown()
+    flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+
+    assert swapped == ["model.q4nx"]
+    assert str(model / "model.q4nx") not in {p for p, _u, _g in fchown.calls}
+
+
+def test_the_walk_does_not_start_when_the_top_directory_is_refused(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store is owned by neither the service account nor the container uid."""
+    _default, store = layout
+    monkeypatch.setattr(flm, "_service_ids", lambda: (os.getuid() + 5, os.getgid()))
+    monkeypatch.setattr(flm, "_FLM_CONTAINER_UID", os.getuid() + 7)
+    store.mkdir(parents=True)
+    _host_written_model(store)
+
+    fchown = _FChown()
+    actions = flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+
+    assert not [p for p, _u, _g in fchown.calls if p.startswith(str(store))]
+    assert any("left alone" in a for a in actions)
+
+
+def test_the_audit_count_never_enters_a_folder_swapped_for_a_link(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Swap a folder for a link to an outside tree right after the store is listed:
+    the count must not list or count anything out there."""
+    _default, store = layout
+    store.mkdir(parents=True)
+    store.chmod(0o2775)
+    (store / "A-NPU2").mkdir(mode=0o2775)
+    outside = tmp_path / "outside"
+    (outside / "locked").mkdir(parents=True)
+    (outside / "locked").chmod(0o555)  # would count as blocked if entered
+    outside_ino = outside.stat().st_ino
+    listed: list[int] = []
+    real_scandir = os.scandir
+    swapped: list[bool] = []
+
+    class _Listing(list):  # type: ignore[type-arg]
+        def __enter__(self) -> _Listing:
+            return self
+
+        def __exit__(self, *exc: Any) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    def _scandir(path: Any = ".") -> Any:
+        listed.append(os.stat(path).st_ino)
+        entries = _Listing(real_scandir(path))
+        if not swapped and any(e.name == "A-NPU2" for e in entries):
+            os.rmdir(store / "A-NPU2")
+            (store / "A-NPU2").symlink_to(outside)
+            swapped.append(True)
+        return entries
+
+    monkeypatch.setattr(os, "scandir", _scandir)
+    try:
+        blocked, _unreadable = flm._folders_the_container_cannot_write(str(store))
+    finally:
+        monkeypatch.undo()
+        (outside / "locked").chmod(0o755)
+    assert swapped
+    assert outside_ino not in listed
+    assert blocked == 0
