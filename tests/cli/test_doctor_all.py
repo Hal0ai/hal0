@@ -4961,3 +4961,50 @@ def test_decision_lane_four_states_name_the_next_step(monkeypatch: pytest.Monkey
         memory=_LIVE_MEMORY, decision=local, probe=lambda _u: False
     )
     assert down.status == "warn" and "installed but not answering" in down.detail
+
+
+def test_one_row_raising_does_not_end_doctor_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        da,
+        "gather_payloads",
+        lambda base=None: {
+            "health": None,
+            "urls": None,
+            "system": None,
+            "capabilities": None,
+            "memory": None,
+            "services": None,
+        },
+    )
+    monkeypatch.setattr(da, "_get_any", lambda *a, **k: None)
+    monkeypatch.setattr(da, "build_checks", lambda **_k: [])
+
+    def boom(**_kw):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    def boom_check_hermes_config_files(**_kw):
+        return boom()
+
+    boom_check_hermes_config_files.__name__ = "check_hermes_config_files"
+    monkeypatch.setattr(da, "check_hermes_config_files", boom_check_hermes_config_files)
+    for name in [
+        n for n in da.__all__ if n.startswith("check_") and n != "check_hermes_config_files"
+    ]:
+        monkeypatch.setattr(da, name, lambda *a, _n=name, **k: Check(_n, _n, "pass", "stubbed"))
+    rows = da.build_all_checks()
+    failed = [c for c in rows if c.status == "fail"]
+    assert [c.key for c in failed] == ["hermes_config_files"]
+    assert "RecursionError" in failed[0].detail
+    assert len(rows) > 10
+
+
+def test_mcp_config_auth_reads_a_refused_file_as_refused(tmp_path) -> None:
+    import os
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("mcp_servers: {}\n")
+    os.link(cfg, tmp_path / "second")
+    c = da.check_hermes_mcp_config_auth(auth={"auth_required": True}, config_path=cfg)
+    assert c.status == "warn"
+    assert "is refused (more than one link)" in c.detail
+    assert "sudo" not in c.detail

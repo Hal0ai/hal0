@@ -2096,12 +2096,26 @@ def check_hermes_mcp_config_auth(
             _PASS,
             "auth not required — a tokenless config.yaml is expected",
         )
-    text = _read(path)
-
     import yaml
 
     try:
-        data = yaml.safe_load(text) or {}
+        text = _read(path)
+    except agent_files.RefusedFile as exc:
+        return Check(
+            "hermes_mcp_auth",
+            "Hermes MCP config auth",
+            _WARN,
+            f"{path} is refused ({agent_files.refusal_reason(exc)}); see hermes_config_files",
+        )
+    try:
+        data = agent_files.load_yaml(text) or {}
+    except agent_files.UntrustedYAMLError as exc:
+        return Check(
+            "hermes_mcp_auth",
+            "Hermes MCP config auth",
+            _WARN,
+            f"{path} is refused ({agent_files.refusal_reason(exc)}); see hermes_config_files",
+        )
     except yaml.YAMLError as exc:
         return Check(
             "hermes_mcp_auth", "Hermes MCP config auth", _WARN, f"could not parse {path}: {exc}"
@@ -4995,6 +5009,16 @@ def _get_any(path: str, base: str | None, *, timeout: float = 10.0) -> Any:
         return None
 
 
+def _row(check: Callable[..., Check], *args: Any, **kwargs: Any) -> Check:
+    """Run one doctor row; an exception it raises becomes that row's ``fail``
+    with the error, and never ends ``hal0 doctor all``."""
+    try:
+        return check(*args, **kwargs)
+    except Exception as exc:  # one row's bug (RecursionError included) must not hide the others
+        name = getattr(check, "__name__", "check").removeprefix("check_")
+        return Check(name, name, _FAIL, f"this check raised {type(exc).__name__}: {exc}")
+
+
 def build_all_checks(base: str | None = None) -> list[Check]:
     """Fetch every read-only source and compose the full ordered check list."""
     payloads = gather_payloads(base)
@@ -5012,67 +5036,69 @@ def build_all_checks(base: str | None = None) -> list[Check]:
     # it twice would double the roll-up's slowest leg.
     slots_payload = _get_any("/api/slots", base, timeout=SLOTS_PROBE_TIMEOUT_S)
     extra_rows = [
-        check_auth_posture(auth_payload),
-        check_model_store(_get_any("/api/models", base)),
-        check_leftover_registry_toml(),
-        check_ui_dist(),
-        check_stale_hermes_session_token(),
-        check_api_env_entries(),
-        check_ports(slots_payload),
-        check_port_dnat(slots_payload),
-        check_netns_durability(),
-        check_box_boundary(),
-        check_hal0_target(),
-        check_secret_file_modes(),
-        check_hardware_freshness(),
-        check_gtt_leak(slots_payload),
-        check_fabric_clock(slots_payload),
-        check_npu_liveness(slots_payload),
-        check_seed_context_envelope(),
-        check_agent_uid_isolation(),
-        check_api_journal_access(),
-        check_img_custom_nodes(),
-        check_api_unit_current(),
-        check_migration_015(),
-        check_voice_stt_weights(),
-        check_seams(),
-        check_mcp_mounts(),
-        check_hermes_api_upstreams(
-            upstreams_payload=_get_any("/api/upstreams", base), slots_payload=slots_payload
+        _row(check_auth_posture, auth_payload),
+        _row(check_model_store, _get_any("/api/models", base)),
+        _row(check_leftover_registry_toml),
+        _row(check_ui_dist),
+        _row(check_stale_hermes_session_token),
+        _row(check_api_env_entries),
+        _row(check_ports, slots_payload),
+        _row(check_port_dnat, slots_payload),
+        _row(check_netns_durability),
+        _row(check_box_boundary),
+        _row(check_hal0_target),
+        _row(check_secret_file_modes),
+        _row(check_hardware_freshness),
+        _row(check_gtt_leak, slots_payload),
+        _row(check_fabric_clock, slots_payload),
+        _row(check_npu_liveness, slots_payload),
+        _row(check_seed_context_envelope),
+        _row(check_agent_uid_isolation),
+        _row(check_api_journal_access),
+        _row(check_img_custom_nodes),
+        _row(check_api_unit_current),
+        _row(check_migration_015),
+        _row(check_voice_stt_weights),
+        _row(check_seams),
+        _row(check_mcp_mounts),
+        _row(
+            check_hermes_api_upstreams,
+            upstreams_payload=_get_any("/api/upstreams", base),
+            slots_payload=slots_payload,
         ),
-        check_hermes_mcp_config_auth(auth=auth_payload),
-        check_hermes_profiles_mcp(auth=auth_payload),
-        check_hermes_default_memory(),
-        check_hermes_brain_memory(),
-        check_agent_identity_secret(),
-        check_bridge_store(api_running=payloads["health"] is not None),
-        check_agent_bridge(base=base),
-        check_openwebui_mcp(),
-        check_openwebui_memory_filter(),
-        check_openwebui_task_model(slots_payload),
-        check_hermes_generation_extras(),
-        check_hermes_command_approvals(),
-        check_hermes_delegation_slot(slots_payload),
-        check_hermes_gateway_unit(),
-        check_hermes_dashboard_token(),
-        check_hermes_kanban_reachable(),
-        check_hermes_config_files(),
-        check_persona_store(),
-        check_hermes_anchor_window(base=base),
-        check_hermes_model_choice(),
-        check_hal0_linger(),
-        check_hindsight_llm_auth(auth=auth_payload),
-        check_memory_engine_version(memory=payloads["memory"]),
-        check_memory_engine_env(),
-        check_memory_layout(memory=payloads["memory"]),
-        check_memory_embedder(),
-        check_memory_extraction_throughput(memory=payloads["memory"], base=base),
-        check_memory_retain_chunk(memory=payloads["memory"], base=base),
-        check_memory_queue(memory=payloads["memory"], base=base),
-        check_memory_retain_strategies(memory=payloads["memory"], base=base),
-        check_memory_decision_lane(memory=payloads["memory"]),
-        check_memory_projects(memory=payloads["memory"], base=base),
-        check_memory_model_owners(memory=payloads["memory"], base=base),
+        _row(check_hermes_mcp_config_auth, auth=auth_payload),
+        _row(check_hermes_profiles_mcp, auth=auth_payload),
+        _row(check_hermes_default_memory),
+        _row(check_hermes_brain_memory),
+        _row(check_agent_identity_secret),
+        _row(check_bridge_store, api_running=payloads["health"] is not None),
+        _row(check_agent_bridge, base=base),
+        _row(check_openwebui_mcp),
+        _row(check_openwebui_memory_filter),
+        _row(check_openwebui_task_model, slots_payload),
+        _row(check_hermes_generation_extras),
+        _row(check_hermes_command_approvals),
+        _row(check_hermes_delegation_slot, slots_payload),
+        _row(check_hermes_gateway_unit),
+        _row(check_hermes_dashboard_token),
+        _row(check_hermes_kanban_reachable),
+        _row(check_hermes_config_files),
+        _row(check_persona_store),
+        _row(check_hermes_anchor_window, base=base),
+        _row(check_hermes_model_choice),
+        _row(check_hal0_linger),
+        _row(check_hindsight_llm_auth, auth=auth_payload),
+        _row(check_memory_engine_version, memory=payloads["memory"]),
+        _row(check_memory_engine_env),
+        _row(check_memory_layout, memory=payloads["memory"]),
+        _row(check_memory_embedder),
+        _row(check_memory_extraction_throughput, memory=payloads["memory"], base=base),
+        _row(check_memory_retain_chunk, memory=payloads["memory"], base=base),
+        _row(check_memory_queue, memory=payloads["memory"], base=base),
+        _row(check_memory_retain_strategies, memory=payloads["memory"], base=base),
+        _row(check_memory_decision_lane, memory=payloads["memory"]),
+        _row(check_memory_projects, memory=payloads["memory"], base=base),
+        _row(check_memory_model_owners, memory=payloads["memory"], base=base),
     ]
     return verify_rows + extra_rows
 
