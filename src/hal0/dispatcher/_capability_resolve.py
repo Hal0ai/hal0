@@ -139,6 +139,7 @@ def resolve_by_capability(  # TIER1
     upstreams: UpstreamRegistry,
     *,
     tts_slot: str | None = None,
+    embed_slot: str | None = None,
 ) -> Upstream:
     """Resolve a request to a slot Upstream using path+name heuristics.
 
@@ -205,7 +206,10 @@ def resolve_by_capability(  # TIER1
 
     # Rule 1 — path-based pin (embeddings → embed slot).
     if any(frag in path for frag in _EMBED_PATHS):
-        candidate = "embed"
+        # The dispatcher picks WHICH embedding slot by type and bound model, as
+        # it does for speech (#4017): a box with two embedding slots routes a
+        # request for the second slot's model to it, not to the seeded one.
+        candidate = embed_slot or "embed"
         path_pinned = True
     # Rule 2 — rerank path pin (/rerankings or /rerank → rerank slot, Phase C).
     # The public route is /v1/rerankings; the upstream rewrite
@@ -476,10 +480,148 @@ def guard_chat_slot_capability(
     )
 
 
+# ── Model substitution (#4017) ────────────────────────────────────────────────
+
+#: ``[dispatcher].unknown_model`` values (hal0.config.schema.DispatcherConfig).
+UNKNOWN_MODEL_FALLBACK = "fallback"
+UNKNOWN_MODEL_ERROR = "error"
+
+
+class ModelNotServed(Hal0Error):
+    """404 ``model_not_found``: the slot a request lands on does not serve the model it named.
+
+    The code is OpenAI's own, so a client that checks ``error.code`` for a
+    missing model reads it as one.
+    """
+
+    code = "model_not_found"
+    status = 404
+
+
+def _family(path: str) -> str:
+    """``embedding``, ``transcription`` or ``""`` (every other family) for a request path."""
+    if any(frag in path for frag in _EMBED_PATHS):
+        return "embedding"
+    if any(frag in path for frag in _STT_PATHS):
+        return "transcription"
+    return ""
+
+
+def _names_the_slot(requested: str, slot: str, lane_slot: str) -> bool:
+    """The request addressed the slot itself, not a model: its name, an alias, its lane."""
+    name = requested.lower()
+    name = name.removeprefix("hal0/")
+    if name in (slot.lower(), lane_slot.lower()) and name:
+        return True
+    if SLOT_ALIASES.get(name) == slot:
+        return True
+    from hal0.services.models_service import is_alias
+
+    # A hal0 routing alias (``embed``, ``whisper``, ``tts-1``, ...) names a role,
+    # which the slot capability routing picked for it serves.
+    return is_alias(name)
+
+
+def guard_model_substitution(
+    *,
+    path: str,
+    requested: str,
+    slot: str,
+    slot_cfg: dict[str, Any] | None,
+    served: Iterable[str],
+    substituted: bool,
+    lane_slot: str = "",
+    unknown_model: str = UNKNOWN_MODEL_FALLBACK,
+    resolution_path: str = "",
+) -> None:
+    """Refuse a request the slot it lands on would answer with another model (#4017).
+
+    Runs at the dispatch choke point after the capability gates, on a request
+    resolved to a local slot. ``served`` holds the model ids the slot answers
+    for (its advertised ``/v1/models`` and its configured model);
+    ``substituted`` is true when resolution rewrote the request's model to the
+    slot's (the registry's slot-as-truth remap, unreachable with today's
+    registry; see ``UpstreamCall.substituted``).
+
+    * A transcription request on a slot that cannot transcribe is refused,
+      whatever the setting: an unknown name used to end at the ``agent``
+      chat slot.
+    * An embeddings or transcription request naming a model the slot does not
+      serve is refused, whatever the setting: another model's vectors or
+      transcript answer a different question.
+    * Any other request naming a model the slot does not serve is refused only
+      with ``unknown_model = "error"``; the default lets the slot answer, as
+      ADR-0023's fallback always has.
+
+    Requests that name no model, name the slot itself (its name, ``hal0/<slot>``,
+    an alias, the lane the route layer pinned), and slots whose engine picks
+    the model from the request (FastFlowLM) are never refused for the model.
+    Nor is a request to a slot whose type or models hal0 cannot read: an
+    inventory gap never blocks a request.
+
+    Raises:
+        ModelNotServed: 404 ``model_not_found``.
+    """
+    if not slot:
+        return  # a remote provider answers for its own models
+    family = _family(path)
+    picks_by_request = slot_cfg is not None and slot_is_flm(slot_cfg)
+    serves = sorted({m for m in served if m})
+    serves_lower = {m.lower() for m in serves}
+    details: dict[str, Any] = {
+        "model": requested,
+        "path": path,
+        "slot": slot,
+        "serves": serves,
+        "unknown_model": unknown_model,
+        "resolution_path": resolution_path,
+    }
+    slot_type = slot_type_of(slot_cfg)
+    if (
+        family == "transcription"
+        and slot_type  # an unknown type is not evidence either way
+        and slot_type != "transcription"
+        and not picks_by_request
+    ):
+        raise ModelNotServed(
+            f"no transcription slot serves model {requested!r}: it resolved to the "
+            f"{slot!r} slot, which cannot transcribe; name a transcription slot or its model",
+            details={**details, "reason": "not_a_transcription_slot"},
+        )
+    if not requested or picks_by_request or _names_the_slot(requested, slot, lane_slot):
+        return
+    if not serves:
+        # Nothing is known about what the slot serves (cold cache, no config):
+        # like the capability gates, an inventory gap never blocks a request.
+        return
+    # Model ids are matched without case, like the slot names above: an engine
+    # answers "BGE-M3" and "bge-m3" with the same model.
+    if requested.lower() in serves_lower and not substituted:
+        return
+    if family:
+        raise ModelNotServed(
+            f"the {slot!r} slot does not serve model {requested!r}; it serves "
+            f"{', '.join(serves) or 'no model it can name'}. hal0 never answers "
+            f"an {family} request with another model than the one it names",
+            details={**details, "reason": f"other_{family}_model"},
+        )
+    if unknown_model == UNKNOWN_MODEL_ERROR:
+        raise ModelNotServed(
+            f"the model {requested!r} does not exist on this box: the {slot!r} slot it "
+            f"routes to serves {', '.join(serves) or 'another model'}. "
+            "[dispatcher].unknown_model is 'error', so no other model answers",
+            details={**details, "reason": "unknown_model"},
+        )
+
+
 __all__ = [
+    "UNKNOWN_MODEL_ERROR",
+    "UNKNOWN_MODEL_FALLBACK",
     "LegacyResolutionFailed",
+    "ModelNotServed",
     "guard_capability_mismatch",
     "guard_chat_slot_capability",
+    "guard_model_substitution",
     "resolve_by_capability",
     "select_slot_by_type",
     "slot_type_of",

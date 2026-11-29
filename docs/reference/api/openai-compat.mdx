@@ -207,8 +207,11 @@ carry two hal0 headers that name what answered:
   | A remote provider | The model id hal0 sent to the provider. If the provider picks a model itself (an auto-routing id, an agent profile), this is what hal0 asked for, not necessarily what answered. |
 
 It can differ from the `model` you sent: a slot name or alias resolves to the
-slot's model, and a request for a model no slot is bound to can be answered by
-the default slot of the right kind, which serves its own model. The `model`
+slot's model, and a chat, completions or rerank request for a model no slot is
+bound to can be answered by the default slot of the right kind, which serves its
+own model. Embeddings and transcription requests are never answered that way, and
+`[dispatcher].unknown_model = "error"` refuses the rest too; see
+[When the slot does not serve the model](#when-the-slot-does-not-serve-the-model). The `model`
 field in the response body is whatever the backend returns and may echo your
 request, so read this header when the exact model matters, for example before
 storing embeddings, and treat its absence as "unknown".
@@ -258,6 +261,43 @@ request type goes through the dispatcher):
 If `model` is omitted entirely, the path decides the default: `/embeddings` → `embed`,
 `/rerank` → `rerank`, `/audio/speech` → `tts`, `/images/*` → `img`, everything else →
 `agent`.
+
+### When the slot does not serve the model
+
+Resolution can end on a slot that serves another model than the one the request
+names: a name nothing advertises falls back to the default slot for the path, and
+a registry binding whose slot now has another model loaded is answered by that
+model. What happens then depends on the request and on `[dispatcher].unknown_model`
+(`fallback` by default, or `error`):
+
+| Request | `fallback` (default) | `error` |
+|---|---|---|
+| `/v1/embeddings` naming another model | refused | refused |
+| `/v1/audio/transcriptions` naming another model, or landing on a slot that cannot transcribe | refused | refused |
+| chat, completions and rerank naming another model | answered by the slot's own model, as before | refused |
+
+A refusal is `404` with the OpenAI code `model_not_found`. `error.details` carries
+`model` (the name sent), `path`, `slot` (where it resolved), `serves` (the models that
+slot answers for), `unknown_model`, `resolution_path` and `reason`: `other_embedding_model`,
+`other_transcription_model`, `not_a_transcription_slot` or `unknown_model`. Model ids
+are compared without case.
+
+These are never refused for the model they name:
+
+- a request that names no model, or names the slot itself: its name, `hal0/<slot>`,
+  or a hal0 alias such as `embed`, `whisper` or `tts-1`. A transcription request must
+  still land on a slot that transcribes: on a box with no slot called `whisper`, that
+  name resolves to the chat slot and gets `not_a_transcription_slot`;
+- a FastFlowLM (NPU) slot, which picks the model from the request;
+- `/v1/audio/speech` and `/v1/images/*`, which resolve their own names;
+- a remote provider;
+- a slot whose type and models hal0 cannot read at the time: a gap in the slot
+  inventory never blocks a request.
+
+To get embeddings or a transcript, name the slot or the model it serves (`GET
+/v1/models?show_all=true` lists them). On a box with more than one embedding slot, an
+embeddings request is routed to the loaded embedding slot bound to the model it names.
+The setting applies to the next request after a save, with no restart.
 
 For the full slot-addressing mechanics and how a slot's state gates whether it's
 eligible for dispatch, see [Slot lifecycle](/docs/reference/slot-lifecycle/) and

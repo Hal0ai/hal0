@@ -2177,6 +2177,18 @@ class DispatcherConfig(BaseModel):
             "this bound is independent of [dispatcher].direct_read_timeout_s."
         ),
     )
+    unknown_model: Literal["fallback", "error"] = Field(
+        default="fallback",
+        description=(
+            "What a /v1 request gets when it names a model the slot it routes "
+            "to does not serve (#4017). 'fallback' (the default) lets that "
+            "slot answer with its own model, as before; 'error' refuses with "
+            "404 model_not_found. Either way an embeddings or transcription "
+            "request is never answered by a model other than the one it "
+            "names, and a transcription request never by a slot that cannot "
+            "transcribe."
+        ),
+    )
 
 
 class TelemetryConfig(BaseModel):

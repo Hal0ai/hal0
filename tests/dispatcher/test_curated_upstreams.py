@@ -151,13 +151,24 @@ async def test_disabled_canonical_ref_is_404() -> None:
 
 
 @pytest.mark.asyncio
-async def test_disabled_bare_embedding_id_reaches_the_local_embed_slot() -> None:
+async def test_disabled_bare_embedding_id_reaches_the_local_embed_slot_which_refuses_it() -> None:
+    """The id still routes by path to the local embed slot (not a curated 404).
+
+    That slot serves another embedding model, so since #4017 it does not answer
+    with that model's vectors: the request gets 404 ``model_not_found``.
+    """
+    from hal0.errors import Hal0Error
+
     embed = make_slot("embed", "http://127.0.0.1:8090/v1")
     openai = make_curated("openai", ("gpt-5", True), ("text-embedding-3-small", False))
     d = _dispatcher([embed, openai], extra_cache={"embed": ["nomic-embed-text"]})
-    call = await d.dispatch(
-        make_request("/v1/embeddings"), body={"model": "text-embedding-3-small", "input": "x"}
-    )
+    with pytest.raises(Hal0Error) as exc:
+        await d.dispatch(
+            make_request("/v1/embeddings"), body={"model": "text-embedding-3-small", "input": "x"}
+        )
+    assert exc.value.code == "model_not_found"
+    assert exc.value.details["reason"] == "other_embedding_model"
+    call = exc.value.upstream_call  # type: ignore[attr-defined]
     assert call.upstream_name == "embed"
     assert call.resolution_path == "legacy_slot:embed"
 
