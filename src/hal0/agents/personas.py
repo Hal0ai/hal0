@@ -89,6 +89,30 @@ class PersonaError(ValueError):
     """Raised when a persona TOML is malformed or fails validation."""
 
 
+class StoreUnreadable(PermissionError):
+    """This account cannot read (or, to activate, write) the persona store.
+
+    The store is ``0750`` ``hal0:hal0``: an account outside the ``hal0`` group
+    runs the persona commands with ``sudo``."""
+
+    def __init__(self, root: Path, *, write: bool = False) -> None:
+        what = "write" if write else "read"
+        super().__init__(f"cannot {what} the persona store {root}")
+        self.root = root
+
+
+def _require_store_access(root: Path, *, write: bool = False) -> None:
+    """Raise :class:`StoreUnreadable` when ``root`` exists and this account
+    cannot list (or, with ``write``, change) it."""
+    mode = os.R_OK | os.X_OK | (os.W_OK if write else 0)
+    try:
+        present = os.path.lexists(root)
+    except OSError:
+        present = True
+    if present and not os.access(root, mode):
+        raise StoreUnreadable(root, write=write)
+
+
 @dataclass
 class PersonaApproval:
     """Subset of the ``[persona.approval]`` TOML table.
@@ -274,6 +298,7 @@ def load_persona(persona_id: str, *, root: Path | None = None) -> Persona:
     """
     import tomllib
 
+    _require_store_access(_personas_root(root))
     target = _personas_root(root) / f"{persona_id}.toml"
     if not target.exists():
         raise FileNotFoundError(f"persona {persona_id!r} not found at {target}")
@@ -316,6 +341,7 @@ def list_personas(*, root: Path | None = None) -> list[Persona]:
     target_root = _personas_root(root)
     if not target_root.exists():
         return []
+    _require_store_access(target_root)
     out: list[Persona] = []
     for path in sorted(target_root.glob("*.toml")):
         try:
@@ -349,6 +375,7 @@ def set_active(persona_id: str, *, root: Path | None = None) -> Path:
     provisioner from rendering an empty system prompt later.
     """
     target_root = _personas_root(root)
+    _require_store_access(target_root, write=True)
     _ensure_store(target_root)
     persona_path = target_root / f"{persona_id}.toml"
     if not persona_path.exists():

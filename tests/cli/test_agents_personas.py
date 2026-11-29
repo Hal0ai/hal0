@@ -165,3 +165,46 @@ def test_personas_activate_missing_persona_exits_nonzero(
 ) -> None:
     result = cli_runner.invoke(agent_app, ["personas", "activate", "ghost"])
     assert result.exit_code != 0
+
+
+@pytest.fixture
+def unreadable_store(isolated_personas: Path):
+    P.seed_default_personas(agent_id="hermes-agent", root=isolated_personas)
+    isolated_personas.chmod(0o000)
+    try:
+        yield isolated_personas
+    finally:
+        isolated_personas.chmod(0o750)
+
+
+@pytest.mark.parametrize(
+    ("argv", "sudo_form"),
+    [
+        (["personas", "list"], "sudo hal0 agent personas list"),
+        (["personas", "show", "hermes"], "sudo hal0 agent personas show hermes"),
+        (["personas", "activate", "hermes"], "sudo hal0 agent personas activate hermes"),
+    ],
+)
+def test_persona_commands_on_a_store_this_account_cannot_read_say_to_use_sudo(
+    cli_runner: CliRunner, unreadable_store: Path, argv: list[str], sudo_form: str
+) -> None:
+    import os
+
+    if os.access(unreadable_store, os.R_OK):
+        pytest.skip("running as an account that reads any directory")
+    result = cli_runner.invoke(agent_app, argv)
+    out = " ".join(result.output.split())
+    assert result.exit_code != 0
+    assert f"`{sudo_form}`" in out
+    assert "No personas seeded" not in out
+
+
+def test_list_personas_raises_store_unreadable(unreadable_store: Path) -> None:
+    import os
+
+    if os.access(unreadable_store, os.R_OK):
+        pytest.skip("running as an account that reads any directory")
+    with pytest.raises(P.StoreUnreadable):
+        P.list_personas()
+    with pytest.raises(P.StoreUnreadable):
+        P.load_persona("hermes")

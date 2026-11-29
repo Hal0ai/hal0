@@ -2513,6 +2513,14 @@ def _restore_missing_gateway_unit() -> None:
 # ── Personas (PR-3, v0.3) ───────────────────────────────────────────────────
 
 
+def _store_unreadable_hint(exc: Exception, command: str) -> str:
+    """What to run when this account cannot use the 0750 persona store."""
+    return (
+        f"{exc}: it is readable by hal0 and its group only; run "
+        f"`sudo hal0 agent personas {command}`"
+    )
+
+
 @personas_app.command("list")
 def personas_list() -> None:
     """List personas + mark the active one.
@@ -2523,7 +2531,11 @@ def personas_list() -> None:
     """
     from hal0.agents import personas as _personas
 
-    items = _personas.list_personas()
+    try:
+        items = _personas.list_personas()
+    except _personas.StoreUnreadable as exc:
+        die(_store_unreadable_hint(exc, "list"))
+        return
     if not items:
         console.print(
             "[dim]No personas seeded yet. Run "
@@ -2563,6 +2575,9 @@ def personas_show(
 
     try:
         persona = _personas.load_persona(persona_id)
+    except _personas.StoreUnreadable as exc:
+        die(_store_unreadable_hint(exc, f"show {persona_id}"))
+        return
     except FileNotFoundError as exc:
         die(str(exc))
         return
@@ -2608,6 +2623,9 @@ def personas_activate(
 
     try:
         result = _personas.activate(persona_id)
+    except _personas.StoreUnreadable as exc:
+        die(_store_unreadable_hint(exc, f"activate {persona_id}"))
+        return
     except FileNotFoundError as exc:
         die(str(exc))
         return
