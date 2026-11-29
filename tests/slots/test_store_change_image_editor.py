@@ -177,3 +177,127 @@ def test_a_renamed_profile_that_runs_comfyui_is_the_editor(monkeypatch: pytest.M
     )
     assert is_image_editor_cfg({"profile": "my-comfy"}) is True
     assert is_image_editor_cfg({"profile": "my-llama"}) is False
+
+
+async def test_a_store_move_does_not_start_while_a_ready_editor_is_reconverged(
+    slot_root: Path,
+    container_stub: FakeContainerProvider,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ready editor whose config drifted is torn down and started again inside the load.
+
+    Between the teardown to ``offline`` and ``starting`` the load holds the
+    store too, so a move asked for meanwhile gets 409 ``models.store_busy``.
+    """
+    import httpx
+
+    from hal0.api import create_app
+    from hal0.config import paths as cfg_paths
+
+    monkeypatch.setattr("hal0.templates.seed_chat_templates", lambda: None)
+    _write_img_slot(slot_root)
+    store = cfg_paths.models_dir()
+    (store / "Model").mkdir(parents=True, exist_ok=True)
+    (store / "Model" / "x.gguf").write_bytes(b"x" * 1024)
+    target = tmp_path / "new-store"
+    target.mkdir()
+    sm = _manager()
+    assert (await asyncio.wait_for(sm.load("img"), 5.0)).state == SlotState.READY
+
+    async def drifted(slot_name: str, cfg: dict[str, object]) -> bool:
+        return True
+
+    monkeypatch.setattr(sm, "_should_converge", drifted)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    real_guard = sm._guard_fabric_clock
+
+    async def held_guard(slot_name: str, cfg: dict[str, object]) -> object:
+        entered.set()
+        await asyncio.wait_for(release.wait(), 5.0)
+        return await real_guard(slot_name, cfg)
+
+    monkeypatch.setattr(sm, "_guard_fabric_clock", held_guard)
+    app = create_app()
+    app.state.slot_manager = sm
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        load = asyncio.create_task(sm.load("img"))
+        try:
+            await asyncio.wait_for(entered.wait(), 5.0)
+            assert (await sm.status("img")).state == SlotState.OFFLINE
+            refused = await asyncio.wait_for(
+                client.post(
+                    "/api/settings/models/store", json={"path": str(target), "migrate": True}
+                ),
+                5.0,
+            )
+        finally:
+            release.set()
+        await asyncio.wait_for(load, 5.0)
+
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"]["details"]["writers"] == ["image editor load img"]
+    assert (store / "Model" / "x.gguf").exists()
+    assert dict(model_store._STORE_WRITERS) == {}
+
+
+@pytest.mark.parametrize("step", ["_resolve_model_info", "_check_load", "_guard_fabric_clock"])
+@pytest.mark.parametrize("how", ["raises", "cancelled"])
+async def test_the_editor_hold_is_released_however_the_load_ends(
+    slot_root: Path,
+    container_stub: FakeContainerProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    how: str,
+) -> None:
+    _write_img_slot(slot_root)
+    sm = _manager()
+    seen: dict[str, object] = {}
+
+    async def fails(*_args: object, **_kwargs: object) -> object:
+        seen["writers"] = dict(model_store._STORE_WRITERS)
+        if how == "cancelled":
+            raise asyncio.CancelledError()
+        raise RuntimeError(f"{step} failed")
+
+    monkeypatch.setattr(sm, step, fails)
+    expected = asyncio.CancelledError if how == "cancelled" else RuntimeError
+    with pytest.raises(expected):
+        await asyncio.wait_for(sm.load("img"), 5.0)
+
+    assert seen["writers"] == {"image editor load img": 1}
+    assert dict(model_store._STORE_WRITERS) == {}
+
+
+async def test_the_moves_unit_probe_raises_when_it_cannot_tell(
+    slot_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The status probe reads a failed ``is-active`` as "not running"; the move's probe raises."""
+    import subprocess
+
+    from hal0.providers import container
+
+    _write_img_slot(slot_root)
+    sm = _manager()
+
+    def no_answer(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            list(args), 1, stdout="", stderr="Failed to connect to bus"
+        )
+
+    monkeypatch.setattr(
+        container.ContainerProvider, "_run", lambda self, *a, **kw: no_answer(*a, **kw)
+    )
+    assert await sm._is_active("img") is False  # the status probe, unchanged
+    with pytest.raises(RuntimeError, match="gave no state"):
+        await sm.unit_is_active("img")
+
+    def inactive(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(list(args), 3, stdout="inactive\n", stderr="")
+
+    monkeypatch.setattr(
+        container.ContainerProvider, "_run", lambda self, *a, **kw: inactive(*a, **kw)
+    )
+    assert await sm.unit_is_active("img") is False

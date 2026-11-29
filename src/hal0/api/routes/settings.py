@@ -824,11 +824,14 @@ async def _running_image_slots(request: Request) -> list[str] | None:
     try:
         configs, unreadable = await slot_manager.iter_configs_detailed()
         snapshots = await slot_manager.list()
-        editor = {
-            str(c.get("name") or "")
-            for c in configs
-            if isinstance(c, dict) and is_image_editor_cfg(c)
-        }
+        # The editor test may read the profile catalog: off the event loop.
+        editor = await asyncio.to_thread(
+            lambda: {
+                str(c.get("name") or "")
+                for c in configs
+                if isinstance(c, dict) and is_image_editor_cfg(c)
+            }
+        )
         editor.update(unreadable)
         running: list[str] = []
         unit_is_active = getattr(slot_manager, "unit_is_active", None)
@@ -1056,16 +1059,19 @@ async def _apply_store_change(
     (a copy cut off part-way sits under a temporary name the next move
     removes), and running the change again moves the rest and switches.
     """
-    # The one await of the checks comes first; from the check below to the
-    # claim nothing awaits, so no other change can get in between.
-    images = await _running_image_slots(request) if plan.needed else []
-    # Again: the plan before this awaited a thread.
+    # Again: the plan before this awaited a thread. From this check to the
+    # claim nothing awaits, so no other change or download can get in between.
     refuse_during_store_change("retry the change")
     if plan.needed:
         _refuse_while_downloading(request)
-        _refuse_while_image_editor_runs(images)
     begin_store_change(source=plan.source or planned_from, target=path)
     try:
+        if plan.needed:
+            # Claimed first, then looked: an editor load that starts from now on
+            # refuses on the claim, and one already on its way holds the store,
+            # which the claim refused; so the look cannot miss an editor that
+            # started while it awaited the slot list.
+            _refuse_while_image_editor_runs(await _running_image_slots(request))
         # A change that ran while this request was planning moved the store
         # under the plan: its source is no longer where the models are.
         fresh = await asyncio.to_thread(load_hal0_config)
@@ -1076,7 +1082,7 @@ async def _apply_store_change(
                 code="models.store_changed",
                 details={"planned_from": planned_from, "now": fresh.models.effective_store()},
             )
-        record_store_change(
+        kept = record_store_change(
             {
                 "state": "running",
                 "source": plan.source or planned_from,
@@ -1094,7 +1100,19 @@ async def _apply_store_change(
             _store_change_done, app=request.app, source=plan.source or planned_from, target=path
         )
     )
-    return await asyncio.shield(task)
+    result = await asyncio.shield(task)
+    if not kept:
+        # The record on disk could not be written: say so, since last_change
+        # will be lost with this process.
+        result = {
+            **result,
+            "outcome_kept": False,
+            "warning": (
+                "the outcome of this change could not be written to disk, so "
+                "GET /api/settings/models/store will not report it after a restart"
+            ),
+        }
+    return result
 
 
 async def _move_then_switch(
@@ -1156,6 +1174,8 @@ async def _move_then_switch(
             "target": mig.target,
             "moved": list(mig.moved),
             "failed": list(mig.failed),
+            # Moved whole, but the old copy could not be removed (#3987).
+            "left_behind": list(mig.left_behind),
         }
 
     # Persist hal0.toml — short critical section, fresh read (see the
@@ -1190,13 +1210,27 @@ async def _move_then_switch(
     # what this run moved and what a run stopped before its switch had already
     # moved (its copy ends on a worker thread hal0-api cannot cancel). An entry
     # still in the old store, or not at the new one, keeps its path.
+    # What this change moved whole is the store's now, also where its old copy
+    # could not be removed (``left_behind``): the operator named this move, so
+    # those rows follow without waiting for the old place to be gone.
     repointed: list[str] = []
     if plan.source and os.path.normpath(plan.source) != os.path.normpath(path):
         moves = [(plan.source, path)]
         rebase = getattr(registry, "rebase_paths", None)
         if callable(rebase):
             try:
-                repointed = await asyncio.to_thread(rebase, moves)
+                changed: set[str] = set()
+                moved_names = (migration_result_dict or {}).get("moved") or []
+                if moved_names:
+                    entry_moves = [
+                        (os.path.join(plan.source, name), os.path.join(path, name))
+                        for name in moved_names
+                    ]
+                    changed.update(
+                        await asyncio.to_thread(rebase, entry_moves, require_old_gone=False)
+                    )
+                changed.update(await asyncio.to_thread(rebase, moves))
+                repointed = sorted(changed)
             except Exception:
                 log.warning("settings.store_rebase_failed", exc_info=True)
         await asyncio.to_thread(tombstones.rebase, moves)
@@ -1234,9 +1268,13 @@ async def _move_then_switch(
         )
 
     return {
-        # Some entries failed and stay in the old store (listed under
-        # migration.failed): the switch went ahead for the rest (#3987).
-        "status": "partial" if migration_result_dict and migration_result_dict["failed"] else "ok",
+        # Some entries failed and stay in the old store (migration.failed), or
+        # moved but left their old copy behind (migration.left_behind): the
+        # switch went ahead for the rest (#3987).
+        "status": "partial"
+        if migration_result_dict
+        and (migration_result_dict["failed"] or migration_result_dict["left_behind"])
+        else "ok",
         "config": _config_to_dict(merged),
         "state": await asyncio.to_thread(_store_state_payload, merged),
         "migration": migration_result_dict,

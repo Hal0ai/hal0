@@ -218,12 +218,13 @@ def store_change_record_path() -> Path:
     return paths.var_lib() / "state" / "model-store-change.json"
 
 
-def record_store_change(record: dict[str, Any]) -> None:
+def record_store_change(record: dict[str, Any]) -> bool:
     """Keep how the store change stands on disk, so it outlives hal0-api (#3987).
 
     Written when a change starts (``state: running``) and when it ends, with
-    its outcome. Atomic, and best-effort: a failed write is logged and never
-    fails the change.
+    its outcome. Atomic, and best-effort: a failed write is logged, never
+    fails the change, and is returned as ``False`` so the reply can say the
+    outcome will not survive a restart.
     """
     target = store_change_record_path()
     tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
@@ -238,6 +239,15 @@ def record_store_change(record: dict[str, Any]) -> None:
             "model_store.change_record_failed",
             extra={"path": str(target), "error": str(exc)},
         )
+        return False
+    return True
+
+
+#: What a change cut off by a stop says: the instruction, not only the state.
+INTERRUPTED_CHANGE = (
+    "the change was cut off by a stop of hal0-api before it finished; "
+    "run the same move again to finish it"
+)
 
 
 def recorded_store_change() -> dict[str, Any] | None:
@@ -256,7 +266,7 @@ def recorded_store_change() -> dict[str, Any] | None:
     if raw.get("state") == "running":
         if _STORE_CHANGE:
             return None  # the change this process is running, not a past one
-        return {**raw, "state": "interrupted"}
+        return {**raw, "state": "interrupted", "error": INTERRUPTED_CHANGE}
     return raw
 
 
@@ -430,6 +440,10 @@ class MigrationResult:
     target: str
     moved: list[str] = field(default_factory=list)
     failed: list[dict[str, str]] = field(default_factory=list)
+    #: Entries that moved whole but whose old copy could not be removed
+    #: (``name``, ``path``, ``error``); they are also in ``moved``. A rerun
+    #: finds them whole in both stores and drops the old copy then (#3987).
+    left_behind: list[dict[str, str]] = field(default_factory=list)
 
 
 #: Suffix of the temporary name a cross-filesystem copy is written under, beside
@@ -478,7 +492,7 @@ def _remove_leftovers(directory: Path, suffix: str) -> None:
             )
 
 
-def _move_entry(entry: Path, dest: Path) -> None:
+def _move_entry(entry: Path, dest: Path) -> str | None:
     """Move one top-level store entry to ``dest``, never leaving a partial copy under its name.
 
     On one filesystem this is a rename. Across filesystems the entry is copied
@@ -494,7 +508,7 @@ def _move_entry(entry: Path, dest: Path) -> None:
     """
     try:
         os.rename(entry, dest)
-        return
+        return None
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
@@ -512,27 +526,38 @@ def _move_entry(entry: Path, dest: Path) -> None:
             _remove_tree_or_file(partial)
         raise
     # The copy is complete at its final name, so the source is a duplicate.
-    _drop_source(entry)
+    return _drop_source(entry)
 
 
-def _drop_source(entry: Path) -> None:
+def _drop_source(entry: Path) -> str | None:
     """Delete a source entry whose whole copy is at the target, renaming it aside first.
 
     Deleting a large folder takes a while; renamed aside first, a stop part-way
     leaves a dot-entry the next move removes, not a half-deleted folder under
-    the model's name.
+    the model's name. Returns ``None`` once the source is gone, else why it
+    stayed: the caller reports it as left behind.
     """
     done = _done_name(entry)
     try:
         if done.exists() or done.is_symlink():
             _remove_tree_or_file(done)
         os.rename(entry, done)
-        _remove_tree_or_file(done)
     except OSError as exc:
         log.warning(
             "model_store.migrate_source_kept",
             extra={"entry": entry.name, "src": str(entry), "error": str(exc)},
         )
+        return str(exc)
+    try:
+        _remove_tree_or_file(done)
+    except OSError as exc:
+        # Renamed aside already: no longer under the model's name; the next
+        # move removes the leftover.
+        log.warning(
+            "model_store.migrate_source_kept",
+            extra={"entry": entry.name, "src": str(done), "error": str(exc)},
+        )
+    return None
 
 
 #: How far apart two modification times may be and still count as the same
@@ -610,8 +635,12 @@ def execute_migration(plan: MigrationPlan) -> MigrationResult:
                 # A whole copy is already at the target, as a run killed between
                 # its rename into place and its rename aside leaves one: drop the
                 # source copy and count the entry as moved, so a rerun finishes.
-                _drop_source(entry)
+                kept = _drop_source(entry)
                 result.moved.append(entry.name)
+                if kept is not None:
+                    result.left_behind.append(
+                        {"name": entry.name, "path": str(entry), "error": kept}
+                    )
                 log.info("model_store.migrate_copy_already_there", extra={"entry": entry.name})
                 continue
             result.failed.append(
@@ -623,8 +652,10 @@ def execute_migration(plan: MigrationPlan) -> MigrationResult:
             )
             continue
         try:
-            _move_entry(entry, dest_path)
+            kept = _move_entry(entry, dest_path)
             result.moved.append(entry.name)
+            if kept is not None:
+                result.left_behind.append({"name": entry.name, "path": str(entry), "error": kept})
         except OSError as exc:
             result.failed.append({"name": entry.name, "reason": str(exc)})
             log.warning(
@@ -636,6 +667,7 @@ def execute_migration(plan: MigrationPlan) -> MigrationResult:
 
 
 __all__ = [
+    "INTERRUPTED_CHANGE",
     "MigrationPlan",
     "MigrationResult",
     "StoreHold",

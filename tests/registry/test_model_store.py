@@ -415,3 +415,74 @@ def test_a_different_entry_of_the_same_name_still_fails(tmp_path: Path) -> None:
     assert result.moved == []
     assert [row["reason"] for row in result.failed] == ["target_exists"]
     assert (src / "Model" / "a.gguf").exists()
+
+
+@pytest.mark.parametrize("change", ["extra_file", "other_size", "other_mtime"])
+def test_a_target_that_is_not_the_same_copy_still_fails(tmp_path: Path, change: str) -> None:
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    _model_dir(src)
+    dst.mkdir()
+    shutil.copytree(src / "Model", dst / "Model")
+    if change == "extra_file":
+        (dst / "Model" / "extra.gguf").write_bytes(b"e")
+    elif change == "other_size":
+        (dst / "Model" / "a.gguf").write_bytes(b"a" * 4095)
+        st = (src / "Model" / "a.gguf").stat()
+        os.utime(dst / "Model" / "a.gguf", (st.st_atime, st.st_mtime))
+    else:
+        st = (src / "Model" / "a.gguf").stat()
+        os.utime(dst / "Model" / "a.gguf", (st.st_atime, st.st_mtime - 3))
+
+    result = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert result.moved == []
+    assert [row["reason"] for row in result.failed] == ["target_exists"]
+    assert (src / "Model" / "a.gguf").exists()
+
+
+def test_a_single_file_and_a_symlink_found_whole_at_the_target_count_as_moved(
+    tmp_path: Path,
+) -> None:
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    src.mkdir()
+    dst.mkdir()
+    (src / "single.gguf").write_bytes(b"s" * 64)
+    shutil.copy2(src / "single.gguf", dst / "single.gguf")
+    (src / "link.gguf").symlink_to("single.gguf")
+    (dst / "link.gguf").symlink_to("single.gguf")
+
+    result = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert sorted(result.moved) == ["link.gguf", "single.gguf"]
+    assert result.failed == []
+    assert result.left_behind == []
+    assert sorted(p.name for p in src.iterdir()) == []
+
+
+def test_a_source_that_cannot_be_removed_is_reported_as_left_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    _model_dir(src)
+    _two_filesystems(monkeypatch)
+    monkeypatch.setattr(model_store, "_drop_source", lambda entry: "Permission denied")
+
+    result = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert result.moved == ["Model"]
+    assert [row["name"] for row in result.left_behind] == ["Model"]
+    assert (dst / "Model" / "a.gguf").exists()
+    assert (src / "Model" / "a.gguf").exists()
+
+
+def test_a_path_directly_below_the_filesystem_root_is_rebased(tmp_path: Path) -> None:
+    """``/dir/x.gguf`` with ``/`` as the old root: the root already ends in a separator."""
+    from hal0.registry.sqlite_store import _rebased
+
+    gone = "/hal0-no-such-dir-4206/x.gguf"
+    assert not os.path.lexists(gone)
+    assert _rebased(gone, [("/", str(tmp_path))]) is None  # nothing at the new place yet
+    moved = tmp_path / "hal0-no-such-dir-4206" / "x.gguf"
+    moved.parent.mkdir()
+    moved.write_bytes(b"x")
+    assert _rebased(gone, [("/", str(tmp_path))]) == str(moved)

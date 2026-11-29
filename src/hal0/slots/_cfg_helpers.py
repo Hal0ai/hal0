@@ -58,6 +58,18 @@ def _cfg_provider(cfg: SlotConfig | dict[str, Any]) -> str:
     return str(d.get("provider") or d.get("slot", {}).get("provider") or "llama-server")
 
 
+def image_editor_by_config(cfg: SlotConfig | dict[str, Any]) -> bool:
+    """The part of :func:`is_image_editor_cfg` the slot config alone answers, with no I/O."""
+    d = _cfg_to_dict(cfg)
+    slot = d.get("slot")
+    nested: dict[str, Any] = slot if isinstance(slot, dict) else {}
+    return (
+        _cfg_provider(d) == "comfyui"
+        or str(d.get("profile") or nested.get("profile") or "") == "comfyui"
+        or str(d.get("type") or nested.get("type") or "") == "image"
+    )
+
+
 def is_image_editor_cfg(cfg: SlotConfig | dict[str, Any]) -> bool:
     """True for the image editor's slot (ComfyUI), in either config shape.
 
@@ -68,16 +80,11 @@ def is_image_editor_cfg(cfg: SlotConfig | dict[str, Any]) -> bool:
     move (#3987).
     """
     d = _cfg_to_dict(cfg)
-    slot = d.get("slot")
-    nested: dict[str, Any] = slot if isinstance(slot, dict) else {}
-    if (
-        _cfg_provider(d) == "comfyui"
-        or str(d.get("profile") or nested.get("profile") or "") == "comfyui"
-        or str(d.get("type") or nested.get("type") or "") == "image"
-    ):
+    if image_editor_by_config(d):
         return True
     # A profile of another name that runs the ComfyUI runner (a renamed clone)
-    # launches the editor too: ask the launch's own provider resolution.
+    # launches the editor too: ask the launch's own provider resolution, which
+    # reads the profile catalog from disk (call this off the event loop).
     try:
         from hal0.slots.config_write import _cfg_effective_provider
 

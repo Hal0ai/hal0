@@ -10,6 +10,8 @@ if the code regresses, a test fails in seconds instead of hanging.
 from __future__ import annotations
 
 import asyncio
+import errno
+import os
 import threading
 import tomllib
 from collections.abc import Iterable
@@ -418,3 +420,89 @@ async def test_a_change_a_stop_cut_off_reads_interrupted(tmp_hal0_home: str) -> 
     assert state["running_change"] is None
     assert state["last_change"]["state"] == "interrupted"
     assert state["last_change"]["target"] == "/new"
+    assert "run the same move again" in state["last_change"]["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_failing_unit_probe_refuses_the_move(tmp_hal0_home: str, tmp_path: Path) -> None:
+    """A probe that cannot answer is not "not running": the move is refused, the files stay."""
+    old = _seed_default_store()
+    target = tmp_path / "new-store"
+    target.mkdir()
+    slots = _Slots([{"name": "img", "type": "image"}], {"img": SlotState.OFFLINE})
+
+    async def unit_is_active(name: str) -> bool:
+        raise RuntimeError("systemctl did not answer")
+
+    slots.unit_is_active = unit_is_active  # type: ignore[attr-defined]
+    app = create_app()
+    app.state.slot_manager = slots
+
+    async with _asgi_client(app) as client:
+        r = await asyncio.wait_for(
+            client.post(_STORE, json={"path": str(target), "migrate": True}), _BOUND_S
+        )
+
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["details"]["image_slots"] is None
+    assert (old / "Model" / "x.gguf").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_change_whose_outcome_cannot_be_kept_says_so(
+    tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seed_default_store()
+    target = tmp_path / "new-store"
+    target.mkdir()
+    state_dir = model_store.store_change_record_path().parent
+    state_dir.parent.mkdir(parents=True, exist_ok=True)
+    state_dir.write_text("a file where the state folder should be", encoding="utf-8")
+
+    async with _asgi_client(create_app()) as client:
+        r = await asyncio.wait_for(
+            client.post(_STORE, json={"path": str(target), "migrate": True}), _BOUND_S
+        )
+
+    assert r.status_code == 200, r.text
+    assert r.json()["outcome_kept"] is False
+    assert "will not report it after a restart" in r.json()["warning"]
+    assert (target / "Model" / "x.gguf").exists()
+
+
+@pytest.mark.asyncio
+async def test_a_move_that_leaves_an_old_copy_behind_says_partial_and_re_points(
+    tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Moved whole but the old copy stayed: reported, and the model follows the move."""
+    from hal0.registry.model import Model
+    from hal0.registry.store import ModelRegistry
+
+    old = _seed_default_store()
+    target = tmp_path / "new-store"
+    target.mkdir()
+    real_rename = os.rename
+
+    def rename(src: Any, dst: Any) -> None:  # the two stores on two filesystems
+        if Path(src).parent != Path(dst).parent:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real_rename(src, dst)
+
+    monkeypatch.setattr(model_store.os, "rename", rename)
+    monkeypatch.setattr(model_store, "_drop_source", lambda entry: "Permission denied")
+    registry = ModelRegistry()
+    registry.add(Model(id="m", path=str(old / "Model" / "x.gguf"), size_bytes=1024))
+    app = create_app()
+    app.state.model_registry = registry
+
+    async with _asgi_client(app) as client:
+        r = await asyncio.wait_for(
+            client.post(_STORE, json={"path": str(target), "migrate": True}), _BOUND_S
+        )
+
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "partial"
+    assert [e["name"] for e in r.json()["migration"]["left_behind"]] == ["Model"]
+    assert r.json()["repointed"] == ["m"]
+    assert registry.get("m").path == str(target / "Model" / "x.gguf")
+    assert (old / "Model" / "x.gguf").exists()

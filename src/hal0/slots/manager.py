@@ -55,6 +55,7 @@ from hal0.slots._cfg_helpers import (
     _cfg_to_dict,
     _model_default,
     heal_missing_llm_type,
+    image_editor_by_config,
     is_image_editor_cfg,
 )
 from hal0.slots.abandon import abandon_probe, is_abandoned, wait_for_load
@@ -1903,13 +1904,25 @@ class SlotManager:
         return await self._watchdog.is_active(slot_name)
 
     async def unit_is_active(self, slot_name: str) -> bool:
-        """Whether the slot's unit runs, whatever its recorded state says.
+        """Whether the slot's unit runs, whatever its recorded state says; raises when unsure.
 
         A start-up adoption that finds nothing to adopt (no model configured, a
         failed output check) leaves a slot ``offline`` over a live unit; the
-        model store's move asks this for the image editor (#3987).
+        model store's move asks this for the image editor (#3987). Unlike the
+        status probe, a config that cannot be read or a probe that cannot
+        answer raises instead of reading as "not running", which for the move
+        is the unsafe answer. Only ``inactive``, ``failed`` and ``unknown`` (a
+        unit systemd has not loaded) count as not running.
         """
-        return await self._is_active(slot_name)
+        cfg = await self._maybe_load_config(slot_name)
+        if not cfg:
+            raise RuntimeError(f"slot {slot_name!r}: config could not be read")
+        from hal0.providers.container import container_provider
+
+        state = await asyncio.get_running_loop().run_in_executor(
+            None, container_provider().unit_active_state, cfg
+        )
+        return state not in ("inactive", "failed", "unknown")
 
     async def _probe_health(self, slot_name: str, *, strict: bool = False) -> bool:
         """See :meth:`hal0.slots.watchdog.SlotWatchdog.probe_health`."""
@@ -2206,7 +2219,7 @@ class SlotManager:
         return await self.status(self._resolve_alias(slot_name))
 
     @staticmethod
-    def _hold_store_for_image_editor(cfg: dict[str, Any], slot_name: str, hold: StoreHold) -> None:
+    def _hold_store_for_image_editor(is_editor: bool, slot_name: str, hold: StoreHold) -> None:
         """For a start of the image editor: refuse during a store change, else hold the store.
 
         The editor writes under ``<store>/comfyui`` and mounts folders from it;
@@ -2217,7 +2230,7 @@ class SlotManager:
         check sees, so the load holds the store in between (409
         ``models.store_busy`` for a change that would start meanwhile).
         """
-        if is_image_editor_cfg(cfg):
+        if is_editor:
             refuse_during_store_change("start the image editor")
             hold.take(f"image editor load {slot_name}")
 
@@ -2276,13 +2289,24 @@ class SlotManager:
                 self._check_readmit_still_wanted(slot_name)
             cfg = await self._load_slot_config(slot_name)
             resolved_model = model_id or _model_default(cfg)
+            editor_known: bool | None = None
+
+            async def is_editor() -> bool:
+                # Whether this slot is the image editor, resolved once; the
+                # provider lookup reads the profile catalog, so off the loop.
+                nonlocal editor_known
+                if editor_known is None:
+                    editor_known = image_editor_by_config(cfg) or await asyncio.to_thread(
+                        is_image_editor_cfg, cfg
+                    )
+                return editor_known
 
             current = self._current_state(slot_name)
             if current not in (SlotState.READY, SlotState.SERVING, SlotState.IDLE):
                 # A start of the image editor: refused while the model store is
                 # being changed, and holding the store from here until the slot
                 # reports STARTING, where the move's own check sees it (#3987).
-                self._hold_store_for_image_editor(cfg, slot_name, store_hold)
+                self._hold_store_for_image_editor(await is_editor(), slot_name, store_hold)
             if current in (SlotState.READY, SlotState.SERVING, SlotState.IDLE):
                 # Already loaded — return snapshot without restarting.
                 # Re-register the upstream first (#732): the registry is
@@ -2342,6 +2366,9 @@ class SlotManager:
                 with contextlib.suppress(Exception):
                     await self.terminate(slot_name)
                 await self._transition(slot_name, SlotState.OFFLINE, force=True)
+                # Offline now and going on to a start: hold the store for the
+                # image editor from here too (#3987; idempotent).
+                self._hold_store_for_image_editor(await is_editor(), slot_name, store_hold)
                 # Fall through into the normal load below, which re-renders
                 # the unit from the current TOML.
             elif current == SlotState.ERROR:
@@ -2379,6 +2406,9 @@ class SlotManager:
                 with contextlib.suppress(Exception):
                     await self.terminate(slot_name)
                 await self._transition(slot_name, SlotState.OFFLINE, force=True)
+                # Offline now and going on to a start: hold the store for the
+                # image editor from here too (#3987; idempotent).
+                self._hold_store_for_image_editor(await is_editor(), slot_name, store_hold)
             elif current in (SlotState.PULLING, SlotState.STARTING, SlotState.WARMING):
                 # STALE mid-lifecycle state (#1791). We hold the slot lock and
                 # every load/restart/unload holds it for its whole run, so no
@@ -2457,6 +2487,9 @@ class SlotManager:
                 with contextlib.suppress(Exception):
                     await self.terminate(slot_name)
                 await self._transition(slot_name, SlotState.OFFLINE, force=True)
+                # Offline now and going on to a start: hold the store for the
+                # image editor from here too (#3987; idempotent).
+                self._hold_store_for_image_editor(await is_editor(), slot_name, store_hold)
 
             # Configuration check: a slot with no resolvable model is
             # NOT an ERROR (which would render red and flag for operator

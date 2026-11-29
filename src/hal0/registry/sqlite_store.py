@@ -272,7 +272,11 @@ class SqliteModelRegistry:
             return [dict(r) for r in repository.list_model_files(conn, model_id)]
 
     def rebase_paths(
-        self, moves: Sequence[tuple[str, str]], *, model_ids: set[str] | None = None
+        self,
+        moves: Sequence[tuple[str, str]],
+        *,
+        model_ids: set[str] | None = None,
+        require_old_gone: bool = True,
     ) -> list[str]:
         """Re-point every registry path below a moved directory to where it now is (#4206).
 
@@ -284,8 +288,11 @@ class SqliteModelRegistry:
         given as a file path, the ``metadata["shards"]`` list, the per-file
         ``model_file`` records and the shared ``store_blob`` files, in one
         transaction. ``model_ids`` limits all of it to those models: their rows,
-        their file records, and the blobs their file records name. Returns the
-        ids of the models whose paths changed.
+        their file records, and the blobs their file records name.
+        ``require_old_gone=False`` re-points even while the old place still
+        holds something: for entries a move just moved whole, whose old copy
+        could not be removed. Returns the ids of the models whose paths
+        changed.
         """
         pairs = _normalise_moves(moves)
         if not pairs:
@@ -300,13 +307,14 @@ class SqliteModelRegistry:
                     model = self._row_to_model(conn, row)
                     updates: dict[str, Any] = {}
                     for name in ("path", "mmproj", "draft", "chat_template"):
-                        moved = _rebased(getattr(model, name, None), pairs)
+                        moved = _rebased(getattr(model, name, None), pairs, require_old_gone)
                         if moved is not None:
                             updates[name] = moved
                     shards = model.metadata.get("shards")
                     if isinstance(shards, list) and shards:
                         new_shards = [
-                            (_rebased(s, pairs) or s) if isinstance(s, str) else s for s in shards
+                            (_rebased(s, pairs, require_old_gone) or s) if isinstance(s, str) else s
+                            for s in shards
                         ]
                         if new_shards != shards:
                             updates["metadata"] = {**model.metadata, "shards": new_shards}
@@ -323,7 +331,7 @@ class SqliteModelRegistry:
                 ).fetchall():
                     if model_ids is not None and frow["model_id"] not in model_ids:
                         continue
-                    moved = _rebased(frow["dest"], pairs)
+                    moved = _rebased(frow["dest"], pairs, require_old_gone)
                     if moved is not None:
                         conn.execute(
                             "UPDATE model_file SET dest = ? WHERE model_id = ? AND rel = ?",
@@ -346,7 +354,7 @@ class SqliteModelRegistry:
                 for brow in conn.execute("SELECT sha256, blob_path FROM store_blob").fetchall():
                     if own_blobs is not None and brow["sha256"] not in own_blobs:
                         continue
-                    moved = _rebased(brow["blob_path"], pairs)
+                    moved = _rebased(brow["blob_path"], pairs, require_old_gone)
                     if moved is not None:
                         conn.execute(
                             "UPDATE store_blob SET blob_path = ? WHERE sha256 = ?",
@@ -395,7 +403,9 @@ def _normalise_moves(moves: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
     return pairs
 
 
-def _rebased(value: Any, pairs: Sequence[tuple[str, str]]) -> str | None:
+def _rebased(
+    value: Any, pairs: Sequence[tuple[str, str]], require_old_gone: bool = True
+) -> str | None:
     """``value`` re-pointed below the first move it falls under, or ``None``.
 
     ``None`` too when it falls under none, when something is still at the old
@@ -407,10 +417,13 @@ def _rebased(value: Any, pairs: Sequence[tuple[str, str]]) -> str | None:
         return None
     path = os.path.normpath(value)
     for old, new in pairs:
-        if path == old or path.startswith(old + os.sep):
-            if os.path.lexists(path):
+        # The filesystem root is the one prefix that already ends in a separator.
+        below = old if old.endswith(os.sep) else old + os.sep
+        if path == old or path.startswith(below):
+            if require_old_gone and os.path.lexists(path):
                 return None
-            moved = new + path[len(old) :]
+            rel = os.path.relpath(path, old)
+            moved = new if rel == "." else os.path.join(new, rel)
             return moved if os.path.lexists(moved) else None
     return None
 
