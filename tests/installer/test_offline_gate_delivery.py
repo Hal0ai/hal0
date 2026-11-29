@@ -714,6 +714,97 @@ def test_uninstall_removes_the_drop_in_then_reloads_then_the_gate() -> None:
     assert dropin < reload_at < gate < lib
 
 
+def _uninstall_gate_script(tmp_path: Path) -> tuple[str, dict[str, Path]]:
+    """The uninstaller's offline-gate lines, taken from the file, over a temp tree.
+
+    The pieces run are the drop-in removal, the ``daemon-reload`` block and the
+    gate / tmpfiles-entry / runtime-directory removals, in the file's order,
+    with ``rm_path`` as the file defines it. The two absolute system paths are
+    rewritten to ``tmp_path`` here, in the test only; ``systemctl`` is a fake on
+    PATH that prints ``RELOAD`` and records the call.
+    """
+    tree = {
+        "unit_dir": tmp_path / "units",
+        "lib_dir": tmp_path / "lib-hal0",
+        "tmpfiles": tmp_path / "etc-tmpfiles.d" / "hal0-hindsight.conf",
+        "runtime": tmp_path / "run-hal0-hindsight",
+    }
+    dropin = tree["unit_dir"] / "hindsight-api.service.d" / "zzzz-hal0-offline-gate.conf"
+    gate = tree["lib_dir"] / "bin" / "hal0-hs-start-gate"
+    for path in (dropin, gate, tree["tmpfiles"], tree["runtime"] / "offline.env"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x\n", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "systemctl"
+    fake.write_text(
+        f'#!/bin/sh\necho RELOAD\necho "$@" >> {shlex.quote(str(tmp_path / "systemctl.log"))}\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+
+    drop_line = 'rm_path "${UNIT_DIR}/hindsight-api.service.d/zzzz-hal0-offline-gate.conf"'
+    reload_start = _UNINSTALL.index(
+        'if [[ "${DEV_MODE}" -eq 0 ]]; then\n    if systemctl daemon-reload',
+        _UNINSTALL.index(drop_line),
+    )
+    reload_block = _UNINSTALL[reload_start : _UNINSTALL.index("\nfi\n", reload_start) + 4]
+    gate_start = _UNINSTALL.index('rm_path "${LIB_DIR}/bin/hal0-hs-start-gate"')
+    gate_block = _UNINSTALL[gate_start : _UNINSTALL.index('if [[ -d "${LIB_DIR}"', gate_start)]
+    gate_block = gate_block.replace(
+        "/etc/tmpfiles.d/hal0-hindsight.conf", str(tree["tmpfiles"])
+    ).replace('"/run/hal0-hindsight', f'"{tree["runtime"]}')
+    script = "\n".join(
+        [
+            "set -u",
+            "DEV_MODE=0",
+            f'UNIT_DIR="{tree["unit_dir"]}"',
+            f'LIB_DIR="{tree["lib_dir"]}"',
+            "SOFT_FAILURES=0",
+            'info() { printf "%s\\n" "$*"; }',
+            'warn() { printf "%s\\n" "$*" >&2; }',
+            'soft_fail() { warn "$*"; SOFT_FAILURES=$((SOFT_FAILURES + 1)); }',
+            _extract_function(_UNINSTALL, "rm_path"),
+            drop_line,
+            reload_block,
+            gate_block,
+            'exit "${SOFT_FAILURES}"',
+        ]
+    )
+    tree.update(dropin=dropin, gate=gate)
+    return script, tree
+
+
+def test_the_uninstaller_removes_the_gate_its_drop_in_the_tmpfiles_entry_and_the_directory(
+    tmp_path: Path,
+) -> None:
+    script, tree = _uninstall_gate_script(tmp_path)
+    done = subprocess.run(
+        ["/bin/bash", "-c", script],
+        env={"PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    for name in ("dropin", "gate", "tmpfiles", "runtime"):
+        assert not tree[name].exists(), f"{name} is still there"
+    removed = [
+        line.removeprefix("Removed ") if line.startswith("Removed ") else line
+        for line in done.stdout.splitlines()
+        if line.startswith("Removed ") or line == "RELOAD"
+    ]
+    assert removed == [
+        str(tree["dropin"]),
+        "RELOAD",
+        str(tree["gate"]),
+        str(tree["tmpfiles"]),
+        str(tree["runtime"]),
+    ], "drop-in, reload, gate, then the tmpfiles entry and the directory"
+    assert (tmp_path / "systemctl.log").read_text(encoding="utf-8").strip() == "daemon-reload"
+
+
 def test_the_drop_in_is_on_the_purge_list_of_hal0_drop_ins() -> None:
     start = _UNINSTALL.index("remove_hal0_leftovers() {")
     body = _UNINSTALL[start : _UNINSTALL.index("\n}\n", start)]
