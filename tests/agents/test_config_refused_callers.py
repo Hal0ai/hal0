@@ -297,3 +297,43 @@ def test_a_refused_root_config_stops_the_activation_only_on_a_terminal_off_box(
     # The profile gate runs either way.
     backend = af.load_yaml(profile.read_text(encoding="utf-8"))["terminal"]["backend"]
     assert (backend == hp.TERMINAL_OFF_BACKEND) is (not terminal_on)
+
+
+def test_a_profile_whose_merged_output_is_too_big_fails_the_gate_on_a_terminal_off_box(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    (home / "profiles" / "coder").mkdir(parents=True)
+    cfg = home / "profiles" / "coder" / "config.yaml"
+    cfg.write_text(_DUMPS_OVER_CAP, encoding="utf-8")
+    af.load_yaml(_DUMPS_OVER_CAP)  # loads: only the write-back is over the cap
+    with pytest.raises(hp.TerminalGateError) as err:
+        hp.apply_terminal_gate_to_profiles(home, terminal_enabled=False)
+    msg = str(err.value)
+    assert f"{cfg} (the YAML hal0 would write is larger than {af.CONFIG_CAP} bytes)" in msg
+    assert msg.endswith(f"To fix: {_FIX}")
+    assert cfg.read_text(encoding="utf-8") == _DUMPS_OVER_CAP
+
+
+def test_a_reprovision_whose_merge_is_refused_records_it_and_does_not_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.agents import personas
+
+    monkeypatch.setattr(personas, "PERSONAS_ROOT", tmp_path / "personas")
+    monkeypatch.setattr(hp, "OVERRIDES_PATH", tmp_path / "overrides.yaml")
+    state = hp.BootstrapState(hermes_home=str(tmp_path / "hh"))
+    ctx = hp._StepCtx(
+        state=state,
+        io=hp.InstallIO(
+            fetch_slots=lambda: [{"name": "chat", "type": "llm", "model": "m"}],
+            fetch_model_contexts=lambda: {},
+            run=fake_hermes_run(),
+        ),
+    )
+    path = Path(hp._phase_config_write(ctx).details["config_path"])
+    path.write_text(_DUMPS_OVER_CAP, encoding="utf-8")
+    result = hp._phase_config_write(ctx)  # does not raise
+    errors = result.details["config_set_errors"]
+    assert any(e.startswith("config.yaml not merged: ") for e in errors), errors
+    assert result.details["list_merge_changed"] is False
