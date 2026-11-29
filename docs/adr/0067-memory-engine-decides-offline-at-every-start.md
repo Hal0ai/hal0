@@ -43,7 +43,11 @@ The engine decides at every start, and nothing is recorded.
 - A fixed drop-in for `hindsight-api.service` gives the unit a runtime
   directory, an optional environment file inside it, a start gate as
   `ExecStartPre=`, a stepped restart back-off with no start limit. Its text
-  is fixed in the release tree; nothing about it varies per box.
+  is fixed in the release tree; nothing about it varies per box. The
+  runtime directory is not preserved across restarts: systemd removes it
+  whenever the service stops, an automatic restart included, so the gate's
+  environment never holds the previous start's file, and an offline
+  variable it sees is the unit's own.
 - The start gate is a standard-library script run by the engine's own
   interpreter with `-I`. On every start it reads, from its own environment
   (the unit's), which models the engine will load and where their cache is;
@@ -91,6 +95,10 @@ runs as the engine's own account and writes a file that account owns.
     the engine starts online and the library can still fall back as above;
     this is the behaviour before this record, narrowed to that window, and
     the status row names it when it happens;
+  - the same window by another door: a custom `HF_ENDPOINT` mirror counts as
+    answering with any 2xx or 3xx, so one behind a captive portal that
+    answers that way starts the engine online (the default endpoint must
+    also send the hub's `X-Repo-Commit` header);
   - the gate checks that files are present and linked as the hub cache links
     them, not their contents; a blob truncated in place passes;
   - a configuration on the cannot-tell list behaves as before this record;
@@ -104,4 +112,9 @@ runs as the engine's own account and writes a file that account owns.
   which the update's summary and the status row name. The drop-in is written
   only on systemd 254 or newer, whose stepped restart back-off it relies on;
   an older systemd keeps starting online.
+- An operator who sets `HF_HUB_OFFLINE=1` in the unit gets what they asked
+  for on a complete snapshot: the engine starts offline. On an incomplete
+  one the start is refused with one line saying the unit forces offline;
+  the gate's own file can never be mistaken for that setting, because the
+  runtime directory is not preserved.
 - Every start reads the cache metadata once; no model file is opened.
