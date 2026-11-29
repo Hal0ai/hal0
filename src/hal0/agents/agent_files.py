@@ -47,10 +47,12 @@ from hal0.system.owner_fs import UnsafePath
 __all__ = [
     "CONFIG_CAP",
     "ENV_CAP",
+    "NOT_A_MAPPING",
     "REFUSED_ERRORS",
     "STATE_CAP_MAX",
     "YAML_MAX_DEPTH",
     "YAML_NODE_BUDGET",
+    "NotAMappingYAMLError",
     "OversizedYAMLError",
     "RefusedFile",
     "UntrustedYAMLError",
@@ -66,6 +68,7 @@ __all__ = [
     "lexists",
     "list_dir",
     "load_yaml",
+    "load_yaml_mapping",
     "parse_dotenv",
     "read_untrusted",
     "read_untrusted_text",
@@ -433,6 +436,30 @@ class _NoAliasDumper(yaml.SafeDumper):
 
     def ignore_aliases(self, data: Any) -> bool:
         return True
+
+
+#: The reason a document that is not a mapping at the top is refused with,
+#: the same text in the doctor and in the activation's error.
+NOT_A_MAPPING = "not a mapping"
+
+
+class NotAMappingYAMLError(UntrustedYAMLError):
+    """A config document whose top level is not a mapping (a list, a scalar,
+    ``false``); an empty document is an empty mapping."""
+
+    def __init__(self) -> None:
+        super().__init__(NOT_A_MAPPING)
+
+
+def load_yaml_mapping(text: str | bytes, *, max_bytes: int = CONFIG_CAP) -> dict[str, Any]:
+    """:func:`load_yaml` for a config file: an empty document is ``{}``, and a
+    top level that is not a mapping raises :class:`NotAMappingYAMLError`."""
+    data = load_yaml(text, max_bytes=max_bytes)
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise NotAMappingYAMLError()
+    return data
 
 
 class OversizedYAMLError(UntrustedYAMLError):

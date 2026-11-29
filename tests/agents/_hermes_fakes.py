@@ -96,6 +96,8 @@ def apply_hermes_config_cli(argv: list[str], env: dict[str, str] | None) -> bool
             data = (yaml.safe_load(cfg.read_text()) if cfg.exists() else None) or {}
         except Exception:  # Hermes cannot read the file either: it exits 1, writes nothing
             return True
+        if not isinstance(data, dict):  # nor a config that is not a mapping
+            return True
         _set_dotted(data, argv[3], _coerce(argv[4]))
         cfg.parent.mkdir(parents=True, exist_ok=True)
         cfg.write_text(yaml.safe_dump(data, sort_keys=False))

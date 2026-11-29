@@ -2839,7 +2839,7 @@ def test_profiles_mcp_reports_a_falsy_document_as_unreadable(tmp_path) -> None:
     home = _profiles_home(tmp_path, coder="[]\n", lab="")
     c = da.check_hermes_profiles_mcp(auth={"auth_required": True}, home=home)
     assert c.status == "warn"
-    assert "coder (not a mapping)" in c.detail and "fix it by hand" in c.detail
+    assert "coder (refused: not a mapping)" in c.detail and "fix it by hand" in c.detail
     assert "lab not wired" in c.detail.replace("profile(s) ", "")
 
 

@@ -3473,7 +3473,7 @@ def _merge_config_yaml_layers(
     with root_config_lock(config_path.parent):
         base: dict[str, Any] = {}
         if agent_files.lexists(config_path):
-            base = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
+            base = agent_files.load_yaml_mapping(agent_files.read_untrusted_text(config_path))
         _carry_prelude_to_system_prompt(base)
         for dotted in RETIRED_HAL0_CONFIG_KEYS:
             _drop_dotted_key(base, dotted)
@@ -3602,7 +3602,7 @@ def apply_release_config_invariants(
     # takes the lock again; it is re-entrant.
     with root_config_lock(home):
         try:
-            loaded = agent_files.load_yaml(agent_files.read_untrusted_text(config))
+            loaded = agent_files.load_yaml_mapping(agent_files.read_untrusted_text(config))
         except agent_files.REFUSED_ERRORS as exc:
             # A config.yaml hal0 does not read is left as it is; `hal0 doctor`
             # names it (hermes_config_files). The profiles below still get the
@@ -3673,7 +3673,7 @@ def _apply_root_release_invariants(
     """The root ``config.yaml`` part of :func:`apply_release_config_invariants`,
     under the root lock its caller holds."""
     if loaded is not None and not isinstance(loaded, dict):
-        raise ValueError(f"{config} is not a YAML mapping")
+        raise agent_files.NotAMappingYAMLError()
     layers: dict[str, Any] = dict(RELEASE_CONFIG_INVARIANTS)
     agent = (loaded or {}).get("agent")
     agent = agent if isinstance(agent, dict) else {}
@@ -6219,7 +6219,7 @@ def _merge_profile_config_at(
                     return {
                         "wired": False,
                         "changed": False,
-                        "error": "config.yaml is not a mapping",
+                        "error": agent_files.NOT_A_MAPPING,
                     }
                 # ``desired`` may depend on the document (the terminal gate
                 # replaces only hal0's own sentinel, never an operator's backend).

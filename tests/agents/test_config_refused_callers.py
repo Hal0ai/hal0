@@ -483,3 +483,72 @@ def test_a_reprovision_over_a_date_typo_records_the_refusal(
     path.write_text(_DATE_TYPO, encoding="utf-8")
     result = hp._phase_config_write(ctx)
     assert f"config.yaml not merged: {_DATE_REASON}" in result.details["config_set_errors"]
+
+
+# ── valid YAML that is not a mapping ────────────────────────────────────────
+
+_NOT_A_MAPPING = "- a\n- b\n"
+
+
+@pytest.mark.parametrize("terminal_on", [False, True], ids=["terminal off", "terminal on"])
+def test_a_root_config_that_is_not_a_mapping_follows_the_refused_file_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal_on: bool
+) -> None:
+    monkeypatch.setattr(hp, "OVERRIDES_PATH", tmp_path / "absent.yaml")
+    home = tmp_path / "home"
+    home.mkdir()
+    config = home / "config.yaml"
+    config.write_text(_NOT_A_MAPPING, encoding="utf-8")
+    monkeypatch.setattr(hp, "box_terminal_decision", lambda _h: terminal_on)
+    events: list[dict] = []
+    monkeypatch.setattr(
+        hp.log, "warning", lambda event, **kw: events.append({"event": event, **kw})
+    )
+    if terminal_on:
+        assert hp.apply_release_config_invariants(home) is False
+        activation_text = next(e["reason"] for e in events if e["event"] == "hermes.config_refused")
+    else:
+        with pytest.raises(hp.TerminalGateError) as err:
+            hp.apply_release_config_invariants(home)
+        activation_text = str(err.value)
+    assert config.read_text(encoding="utf-8") == _NOT_A_MAPPING
+    # The doctor row and the activation give the same reason text.
+    row = doctor_all.check_hermes_config_files(hermes_home=home)
+    assert af.NOT_A_MAPPING == "not a mapping"
+    assert "not a mapping" in activation_text and "not a mapping" in row.detail
+
+
+def test_a_reprovision_over_a_root_config_that_is_not_a_mapping_records_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.agents import personas
+
+    monkeypatch.setattr(personas, "PERSONAS_ROOT", tmp_path / "personas")
+    monkeypatch.setattr(hp, "OVERRIDES_PATH", tmp_path / "overrides.yaml")
+    state = hp.BootstrapState(hermes_home=str(tmp_path / "hh"))
+    ctx = hp._StepCtx(
+        state=state,
+        io=hp.InstallIO(
+            fetch_slots=lambda: [{"name": "chat", "type": "llm", "model": "m"}],
+            fetch_model_contexts=lambda: {},
+            run=fake_hermes_run(),
+        ),
+    )
+    path = Path(hp._phase_config_write(ctx).details["config_path"])
+    path.write_text(_NOT_A_MAPPING, encoding="utf-8")
+    result = hp._phase_config_write(ctx)
+    assert "config.yaml not merged: not a mapping" in result.details["config_set_errors"]
+
+
+def test_the_profile_merge_returns_not_a_mapping(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    (home / "profiles" / "coder").mkdir(parents=True)
+    cfg = home / "profiles" / "coder" / "config.yaml"
+    cfg.write_text(_NOT_A_MAPPING, encoding="utf-8")
+    assert hp._merge_profile_config(cfg, {"hal0": {"x": 1}}) == {
+        "wired": False,
+        "changed": False,
+        "error": "not a mapping",
+    }
+    with pytest.raises(hp.TerminalGateError, match=r"\(not a mapping\)"):
+        hp.apply_terminal_gate_to_profiles(home, terminal_enabled=False)

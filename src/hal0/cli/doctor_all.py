@@ -2140,7 +2140,7 @@ def check_hermes_mcp_config_auth(
             f"{path} is refused ({agent_files.refusal_reason(exc)}); see hermes_config_files",
         )
     try:
-        data = agent_files.load_yaml(text) or {}
+        data = agent_files.load_yaml_mapping(text)
     except agent_files.UntrustedYAMLError as exc:
         return Check(
             "hermes_mcp_auth",
@@ -2246,7 +2246,7 @@ def _memory_headers_check(key: str, label: str, path: Path, *, subject: str) -> 
     import yaml
 
     try:
-        data = agent_files.load_yaml(text) or {}
+        data = agent_files.load_yaml_mapping(text)
     except yaml.YAMLError as exc:
         return Check(key, label, _WARN, f"cannot parse {path}: {_file_problem(exc)}")
     if not isinstance(data, dict):
@@ -2366,7 +2366,7 @@ def check_hermes_profiles_mcp(
         # Read the way the writer reads it (agent_files: by descriptor, no
         # link followed, one link, capped) and parsed with the same bound.
         try:
-            data = agent_files.load_yaml(agent_files.read_untrusted_text(cfg))
+            data = agent_files.load_yaml_mapping(agent_files.read_untrusted_text(cfg))
         except FileNotFoundError:
             no_config.append(name)  # the writer skips it too: Hermes owns creation
             continue
@@ -3336,7 +3336,7 @@ def check_hermes_command_approvals(
         # Absent key, or a file hal0 does not read: only the first is a pass.
         # A PermissionError goes up to the row's sudo hint.
         try:
-            agent_files.load_yaml(agent_files.read_untrusted_text(path))
+            agent_files.load_yaml_mapping(agent_files.read_untrusted_text(path))
         except (*agent_files.REFUSED_ERRORS, yaml.YAMLError, UnicodeError) as exc:
             reason = (
                 agent_files.refusal_reason(exc)
@@ -3487,7 +3487,7 @@ def check_hermes_api_upstreams(
     import yaml
 
     try:
-        agent_files.load_yaml(agent_files.read_untrusted_text(root / "config.yaml"))
+        agent_files.load_yaml_mapping(agent_files.read_untrusted_text(root / "config.yaml"))
     except PermissionError:
         return unreadable
     except agent_files.REFUSED_ERRORS as exc:
@@ -4860,7 +4860,7 @@ def check_hermes_anchor_window(
     from hal0.agents import agent_files
 
     try:
-        data = agent_files.load_yaml(agent_files.read_untrusted_text(path)) or {}
+        data = agent_files.load_yaml_mapping(agent_files.read_untrusted_text(path))
     except (agent_files.RefusedFile, yaml.YAMLError, RecursionError, UnicodeError) as exc:
         # The whole refused/unparsable family, the node budget and the depth
         # limit (UntrustedYAMLError is a YAMLError) included.
@@ -4993,7 +4993,7 @@ def check_hermes_config_files(*, hermes_home: Path | None = None) -> Check:
     seen = 0
     for path in paths:
         try:
-            data = agent_files.load_yaml(agent_files.read_untrusted_text(path))
+            data = agent_files.load_yaml_mapping(agent_files.read_untrusted_text(path))
             # What hal0 writes back is held to the same cap (capped, so cheap).
             agent_files.dump_yaml(data)
         except FileNotFoundError:
@@ -5056,7 +5056,7 @@ def check_hermes_model_choice(
     errors = (agent_files.RefusedFile, yaml.YAMLError, RecursionError, UnicodeError)
     try:
         text = agent_files.read_untrusted_text(path)
-        agent_files.load_yaml(text)  # a refused document is a warn, not "no pick"
+        agent_files.load_yaml_mapping(text)  # refused or not a mapping: a warn
         kept = hp._operator_model_choice(
             text,
             primary_model_id="",
