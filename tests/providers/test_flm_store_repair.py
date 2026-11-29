@@ -319,3 +319,55 @@ def test_write_without_search_permission_is_not_writable() -> None:
     assert flm._writable_by(st, uid, gid)
     container_owned = os.stat_result((stat.S_IFDIR | 0o600, 0, 0, 0, 1000, 0, 0, 0, 0, 0))
     assert not flm._container_can_write(container_owned)
+
+
+def _link_to_populated_dir(default: Path, store: Path) -> Path:
+    other = store.parent.parent / "pull-root-flm-models"
+    (other / "D3-Mini-NPU2").mkdir(parents=True)
+    (other / "D3-Mini-NPU2" / "model.q4nx").write_text("weights", encoding="utf-8")
+    store.mkdir(parents=True)
+    default.parent.mkdir(parents=True)
+    default.symlink_to(other)
+    return other
+
+
+def test_link_to_a_populated_dir_is_audited_with_its_models(layout: tuple[Path, Path]) -> None:
+    """The CT143 shape (#3480): flm's cache links to another directory full of models."""
+    default, store = layout
+    _link_to_populated_dir(default, store)
+    rows = [r for r in _drift(flm.audit_host_flm_store_link()) if r["path"] == str(default)]
+    assert len(rows) == 1
+    assert "1 model folder(s) there are not in the store" in rows[0]["detail"]
+    assert "[models].flm_store" in rows[0]["detail"]
+
+
+def test_repair_leaves_a_populated_link_but_still_owns_the_store(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    default, store = layout
+    monkeypatch.setattr(flm, "_FLM_CONTAINER_UID", os.getuid() + 7)
+    other = _link_to_populated_dir(default, store)
+
+    for _ in range(2):  # safe to re-run: same refusal, same state
+        fchown = _FChown()
+        with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+            flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+        assert "D3-Mini-NPU2" in exc_info.value.message
+        assert (str(store), flm._FLM_CONTAINER_UID, os.getgid()) in fchown.calls
+        assert os.readlink(default) == str(other)
+        assert (other / "D3-Mini-NPU2" / "model.q4nx").read_text(encoding="utf-8") == "weights"
+        assert list(store.iterdir()) == []
+
+
+def test_repointing_an_empty_link_does_not_claim_a_move(layout: tuple[Path, Path]) -> None:
+    default, store = layout
+    other = store.parent.parent / "empty-old-store"
+    other.mkdir(parents=True)
+    default.parent.mkdir(parents=True)
+    default.symlink_to(other)
+
+    actions = flm.repair_host_flm_store_link(fchown=_FChown(), link=_link_in_process)
+
+    assert default.resolve() == store.resolve()
+    assert f"{default} → {store}" in actions
+    assert not any("moved" in a for a in actions)

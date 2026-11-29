@@ -188,3 +188,86 @@ def test_idempotent_when_symlink_already_correct(stores: tuple[Path, Path]) -> N
     flm.ensure_host_flm_store_link()
     assert default.is_symlink()
     assert Path(default).resolve() == store.resolve()
+
+
+# ── A link to another populated directory (#3480) ────────────────────────────
+
+
+def _link_to_other_dir(default: Path, store: Path, *folders: str) -> Path:
+    """flm's default path links to a second directory that holds ``folders``."""
+    other = store.parent / "pull-root-flm-models"
+    for name in folders:
+        (other / name).mkdir(parents=True)
+        (other / name / "model.q4nx").write_text(f"{name} weights", encoding="utf-8")
+    other.mkdir(parents=True, exist_ok=True)
+    default.parent.mkdir(parents=True)
+    default.symlink_to(other)
+    return other
+
+
+def test_link_to_a_dir_with_models_the_store_lacks_is_left_alone(
+    stores: tuple[Path, Path],
+) -> None:
+    default, store = stores
+    store.mkdir(parents=True)
+    other = _link_to_other_dir(default, store, "D3-Mini-NPU2", "Qwen3.5-4B-NPU2")
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    message = exc_info.value.message
+    assert "D3-Mini-NPU2" in message and "Qwen3.5-4B-NPU2" in message
+    assert str(other) in message and "[models].flm_store" in message
+    assert exc_info.value.details["stranded"] == ["D3-Mini-NPU2", "Qwen3.5-4B-NPU2"]
+    # Nothing changed: the link, the old directory and the store are as they were.
+    assert os.readlink(default) == str(other)
+    assert _read(other / "D3-Mini-NPU2" / "model.q4nx") == "D3-Mini-NPU2 weights"
+    assert list(store.iterdir()) == []
+
+
+def test_refusal_is_the_same_on_every_run(stores: tuple[Path, Path]) -> None:
+    default, store = stores
+    store.mkdir(parents=True)
+    other = _link_to_other_dir(default, store, "D3-Mini-NPU2")
+    for _ in range(2):
+        with pytest.raises(flm.FLMStoreLinkError):
+            flm.ensure_host_flm_store_link()
+    assert os.readlink(default) == str(other)
+
+
+def test_link_to_a_dir_whose_models_the_store_has_is_repointed(
+    stores: tuple[Path, Path],
+) -> None:
+    default, store = stores
+    (store / "D3-Mini-NPU2").mkdir(parents=True)
+    other = _link_to_other_dir(default, store, "D3-Mini-NPU2")
+
+    flm.ensure_host_flm_store_link()
+
+    assert Path(default).resolve() == store.resolve()
+    # The duplicate in the old directory is not moved or deleted.
+    assert _read(other / "D3-Mini-NPU2" / "model.q4nx") == "D3-Mini-NPU2 weights"
+
+
+def test_dangling_link_is_repointed(stores: tuple[Path, Path]) -> None:
+    default, store = stores
+    default.parent.mkdir(parents=True)
+    default.symlink_to(store.parent / "gone")
+
+    flm.ensure_host_flm_store_link()
+
+    assert Path(default).resolve() == store.resolve()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
+def test_unreadable_link_target_is_refused(stores: tuple[Path, Path]) -> None:
+    """A directory hal0 cannot list may still hold models: refuse, don't guess."""
+    default, store = stores
+    other = _link_to_other_dir(default, store, "D3-Mini-NPU2")
+    other.chmod(0)
+    try:
+        with pytest.raises(flm.FLMStoreLinkError):
+            flm.ensure_host_flm_store_link()
+        assert os.readlink(default) == str(other)
+    finally:
+        other.chmod(0o755)

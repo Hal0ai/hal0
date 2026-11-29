@@ -35,6 +35,7 @@ import asyncio
 import os
 import re
 import threading
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -197,6 +198,33 @@ def require_flm_store(store: str) -> None:
         )
 
 
+def _folders_missing_from_store(old_target: Path, store: Path) -> list[str]:
+    """Names in ``old_target`` that have no entry of the same name in ``store``.
+
+    An absent or non-directory ``old_target`` (a dangling link) holds nothing.
+    An unreadable one raises ``OSError``, which the caller treats as a refusal:
+    a directory hal0 cannot list may still hold models.
+    """
+    if not old_target.is_dir():
+        return []
+    return sorted(
+        child.name for child in old_target.iterdir() if not os.path.lexists(store / child.name)
+    )
+
+
+def _stranded_link_message(default: str, old_target: str, store: str, stranded: list[str]) -> str:
+    shown = ", ".join(stranded[:5]) + (
+        f" and {len(stranded) - 5} more" if len(stranded) > 5 else ""
+    )
+    return (
+        f"{default} links to {old_target}, which holds {len(stranded)} model folder(s) "
+        f"that the FLM store {store} does not have: {shown}. The NPU slot reads only "
+        f"{store}, so it cannot use them. Nothing was changed. Either set "
+        f"[models].flm_store to {old_target} (no files move), or move those folders "
+        f"into {store}; then run `hal0 doctor perms --fix` again."
+    )
+
+
 def _reconcile_flm_store_link() -> str:
     """Reconcile flm's hardcoded host cache with the resolved store; return the store.
 
@@ -223,9 +251,16 @@ def _reconcile_flm_store_link() -> str:
     into the store first (never clobbering existing store files), then replace
     it with the symlink.
 
+    When the default path is already a symlink to a different directory, that
+    directory is somewhere else on the box (often a shared mount), so nothing is
+    moved out of it. The link is re-pointed only when that directory holds no
+    model folder the store lacks; otherwise the link is left as it is and the
+    error names the folders (#3480).
+
     Idempotent: a no-op when the store IS the default, or when the link already
     points at the store. Raises :class:`FLMStoreLinkError` when the link cannot
-    be made — a name present in both dirs, a file where the dir should be, or
+    be made — a name present in both dirs, an old link target holding model
+    folders the store lacks, a file where the dir should be, or
     an ``OSError`` such as a root-owned ``.config/flm`` under ``User=hal0``
     (#2446). Nothing is deleted on any of those paths. Raising stops the pull
     before it can write weights where the slot never looks; the old behaviour
@@ -256,9 +291,17 @@ def _reconcile_flm_store_link() -> str:
     try:
         require_flm_store(store)
 
-        # Already a symlink → repoint only if it aims elsewhere.
+        # Already a symlink → repoint only if it aims elsewhere, and never
+        # past model folders the store lacks (#3480).
         if default_p.is_symlink():
             if os.path.realpath(default_p) != os.path.realpath(store_p):
+                old_target = os.path.realpath(default_p)
+                stranded = _folders_missing_from_store(Path(old_target), store_p)
+                if stranded:
+                    raise FLMStoreLinkError(
+                        _stranded_link_message(default, old_target, store, stranded),
+                        details={**details, "old_target": old_target, "stranded": stranded},
+                    )
                 default_p.unlink()
                 default_p.symlink_to(store_p)
                 log.info(
@@ -428,7 +471,21 @@ def audit_host_flm_store_link() -> list[dict[str, str]]:
             if os.path.realpath(default_p) == os.path.realpath(store_p):
                 _row(default_p, label, "ok", f"links to {store}")
             else:
-                _row(default_p, label, "drift", f"links to {os.readlink(default_p)}, not {store}")
+                detail = f"links to {os.readlink(default_p)}, not {store}"
+                try:
+                    stranded = _folders_missing_from_store(
+                        Path(os.path.realpath(default_p)), store_p
+                    )
+                except OSError as exc:
+                    detail += f"; cannot list the link's target ({exc.strerror})"
+                else:
+                    if stranded:
+                        detail += (
+                            f"; {len(stranded)} model folder(s) there are not in the store,"
+                            f" so the NPU slot cannot use them: set [models].flm_store to"
+                            f" {os.path.realpath(default_p)} or move them into {store}"
+                        )
+                _row(default_p, label, "drift", detail)
         elif default_p.is_dir():
             n = sum(1 for _ in default_p.iterdir())
             _row(
@@ -611,7 +668,9 @@ def repair_host_flm_store_link(*, fchown: Any = os.fchown, link: Any = None) -> 
 
     Does nothing when neither the store nor flm's cache (or its parent)
     exists. Raises :class:`FLMStoreLinkError` on a symlinked HOME parent, a
-    name present in both dirs, or a store the service user cannot create.
+    name present in both dirs, a store the service user cannot create, or a
+    link to another directory that holds model folders the store lacks (#3480;
+    step 3 still runs first, and the link is left as it was).
     Nothing is deleted. ``fchown`` and ``link`` are injectable so the logic is
     testable unprivileged.
     """
@@ -629,11 +688,26 @@ def repair_host_flm_store_link(*, fchown: Any = os.fchown, link: Any = None) -> 
         was_linked = default_p.is_symlink() and os.path.realpath(default_p) == os.path.realpath(
             store_p
         )
-        (link or _link_as_service_user)(uid, gid)
-        if not was_linked:
-            actions.append(f"{default} → {store} (stranded models moved into the store)")
+        was_real_dir = default_p.is_dir() and not default_p.is_symlink()
+        try:
+            (link or _link_as_service_user)(uid, gid)
+        except FLMStoreLinkError as exc:
+            # The store's own ownership does not depend on the link: repair it
+            # anyway, then report why the link was left alone.
+            link_error = exc
+        else:
+            link_error = None
+            if not was_linked:
+                # Only a real directory has its models moved; a link to another
+                # directory is re-pointed only when it holds nothing the store lacks.
+                moved = " (models found there moved into the store)" if was_real_dir else ""
+                actions.append(f"{default} → {store}{moved}")
+    else:
+        link_error = None
     if store_p.is_dir():
         actions.append(_chown_store_for_container(store, uid, gid, fchown=fchown))
+    if link_error is not None:
+        raise link_error
     return actions
 
 
