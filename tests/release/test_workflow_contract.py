@@ -163,9 +163,12 @@ def test_resolve_uses_only_tag_namespace_and_exports_target_sha() -> None:
 
 
 def test_release_checkouts_pin_canonical_repository_tag_and_sha() -> None:
+    # The dry-run job checks out the dispatched ref, not a tag, and publishes
+    # nothing; its checkout is pinned in test_dry_run_job_is_read_only_and_isolated.
     checkouts = [
         step
-        for job in _yaml()["jobs"].values()
+        for job_id, job in _yaml()["jobs"].items()
+        if job_id != "dry-run"
         for step in job.get("steps", [])
         if step.get("uses", "").startswith("actions/checkout@")
     ]
@@ -720,3 +723,175 @@ def test_runbook_does_not_widen_which_tags_emit_a_stable_manifest() -> None:
         Path("CONTRIBUTING.md").read_text().split("## Release delivery", 1)[1].split("\n## ", 1)[0]
     )
     assert "do not widen it" in section
+
+
+# ── Dry run (#4224) ──────────────────────────────────────────────────────────
+# A dry run must publish nothing. The proof is the job graph: the dry-run job
+# stands alone and is read-only, and every other job sits behind `resolve`,
+# which a dry run skips. The table below is the whole graph; a job added,
+# removed or re-wired fails it, so the table is what a reader checks.
+
+_DRY = "github.event_name == 'workflow_dispatch' && inputs.dry_run == true"
+
+#: job -> (needs, if, uses always(), runs on failure or cancel)
+_JOB_GRAPH = {
+    "dry-run": ((), "${{ " + _DRY + " }}", False, False),
+    "resolve": ((), "${{ !(" + _DRY + ") }}", False, False),
+    "release": (("resolve",), None, False, False),
+    "pypi-publish": (
+        ("resolve", "release"),
+        "needs.resolve.outputs.publish_pypi == 'true'",
+        False,
+        False,
+    ),
+    "authorize-pointer": (
+        ("resolve", "release", "pypi-publish"),
+        "${{ always() && needs.resolve.result == 'success' && needs.release.result == 'success'"
+        " && ((needs.resolve.outputs.publish_pypi == 'true'"
+        " && needs.pypi-publish.result == 'success')"
+        " || (needs.resolve.outputs.publish_pypi == 'false'"
+        " && needs.pypi-publish.result == 'skipped')) }}",
+        True,
+        False,
+    ),
+    "trigger-mirror-bootstrap": (("release", "authorize-pointer"), None, False, False),
+}
+
+
+def _needs(job: dict[str, Any]) -> tuple[str, ...]:
+    needs = job.get("needs", ())
+    return (needs,) if isinstance(needs, str) else tuple(needs)
+
+
+def _if(job: dict[str, Any]) -> str | None:
+    condition = job.get("if")
+    return None if condition is None else " ".join(str(condition).split())
+
+
+def test_job_graph_is_exactly_the_reviewed_table() -> None:
+    jobs = _yaml()["jobs"]
+    actual = {
+        job_id: (
+            _needs(job),
+            _if(job),
+            "always()" in (_if(job) or ""),
+            any(word in (_if(job) or "") for word in ("failure()", "cancelled()")),
+        )
+        for job_id, job in jobs.items()
+    }
+    assert actual == _JOB_GRAPH
+
+
+def test_every_job_but_dry_run_sits_behind_resolve() -> None:
+    jobs = _yaml()["jobs"]
+
+    def upstream(job_id: str) -> set[str]:
+        seen: set[str] = set()
+        stack = list(_needs(jobs[job_id]))
+        while stack:
+            name = stack.pop()
+            if name not in seen:
+                seen.add(name)
+                stack.extend(_needs(jobs[name]))
+        return seen
+
+    for job_id, job in jobs.items():
+        if job_id in {"dry-run", "resolve"}:
+            continue
+        assert "resolve" in upstream(job_id), job_id
+        condition = _if(job) or ""
+        # A skipped need skips a job unless its `if` overrides that. Any job
+        # that overrides it must still require resolve (and the build) to
+        # have succeeded, so a skipped resolve still stops it.
+        if any(word in condition for word in ("always()", "failure()", "cancelled()")):
+            assert "needs.resolve.result == 'success'" in condition, job_id
+            assert "needs.release.result == 'success'" in condition, job_id
+    # No job needs the dry-run job, so nothing is started by it.
+    assert all("dry-run" not in _needs(job) for job in jobs.values())
+
+
+def test_dry_run_input_exists_only_on_hand_dispatch() -> None:
+    on = _yaml()[True]
+    dispatch = on["workflow_dispatch"]["inputs"]["dry_run"]
+    assert dispatch["type"] == "boolean"
+    assert dispatch["default"] is False
+    assert dispatch.get("required") is False
+    # Nightly calls through workflow_call; a tag push carries no inputs.
+    assert "dry_run" not in on["workflow_call"]["inputs"]
+    assert set(on["push"]) == {"tags"}
+
+
+def test_dry_run_job_is_read_only_and_isolated() -> None:
+    job = _job("dry-run")
+    assert job["permissions"] == {"contents": "read"}
+    for key in ("needs", "environment", "secrets", "uses", "outputs"):
+        assert key not in job, key
+    serialized = yaml.safe_dump(job).lower()
+    for forbidden in ("id-token", "secrets.", "environment:", "pypi-publish", "password"):
+        assert forbidden not in serialized, forbidden
+    scripts = "\n".join(value for _, value in _executable_scalars(job))
+    for verb in (
+        "gh release",
+        "cosign",
+        "gh-action-pypi-publish",
+        "twine",
+        "git push",
+        "git tag",
+        "curl",
+        "--method",
+        "-X POST",
+        "-X PATCH",
+        "-X PUT",
+        "-X DELETE",
+    ):
+        assert verb not in scripts, verb
+    checkouts = [s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@")]
+    assert len(checkouts) == 1
+    assert checkouts[0]["with"] == {
+        "repository": "Hal0ai/hal0",
+        "ref": "${{ github.sha }}",
+        "persist-credentials": False,
+    }
+    # The only API read is the published-release list, as a GET.
+    newest = _step("dry-run", "Find the newest published final release")["run"]
+    assert 'gh api --paginate "repos/Hal0ai/hal0/releases?per_page=100"' in newest
+    assert "select(.draft == false and .prerelease == false)" in newest
+    assert "set -euo pipefail" in newest
+    # Inputs reach scripts through env only, never interpolated into `run`.
+    assert "${{" not in scripts
+
+
+def _expectation_block(run: str) -> list[str]:
+    lines = [line.strip() for line in run.splitlines()]
+    start = next(i for i, line in enumerate(lines) if line.startswith("expected_targets = tuple("))
+    end = next(
+        i
+        for i, line in enumerate(lines)
+        if 'raise SystemExit("resolved latest flag differs from ReleasePolicy")' in line
+    )
+    return lines[start : end + 1]
+
+
+def test_dry_run_expectation_check_is_the_authorizers_copy() -> None:
+    authorizer = _step("authorize-pointer", "Download and verify exact remote publication")["run"]
+    dry_run = _step("dry-run", "Run the authorizer's expectation check")["run"]
+    block = _expectation_block(authorizer)
+    assert len(block) == 8
+    assert _expectation_block(dry_run) == block
+    assert "policy = ReleasePolicy.from_tag(tag)" in authorizer
+    assert "policy = ReleasePolicy.from_tag(tag)" in dry_run
+    env = _step("dry-run", "Run the authorizer's expectation check")["env"]
+    assert env == {
+        "TAG": "${{ inputs.tag }}",
+        "MANIFEST_TARGETS": "${{ steps.policy.outputs.manifest_targets }}",
+        "EXPECTED_PRERELEASE": "${{ steps.policy.outputs.github_prerelease }}",
+        "EXPECTED_LATEST": "${{ steps.policy.outputs.github_latest }}",
+    }
+
+
+def test_dry_run_computes_policy_from_the_dispatched_ref() -> None:
+    run = _step("dry-run", "Compute release policy for the requested tag")["run"]
+    assert 'PYTHONPATH=src python3 -m hal0.release.policy "${TAG}" --format github' in run
+    assert _step("dry-run", "Compute release policy for the requested tag")["env"] == {
+        "TAG": "${{ inputs.tag }}"
+    }
