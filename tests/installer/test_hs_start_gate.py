@@ -59,12 +59,13 @@ EMBED_FILES = [
     "config.json",
     "model.safetensors",
     "tokenizer.json",
+    "tokenizer_config.json",
     "modules.json",
     "1_Pooling/config.json",
     "config_sentence_transformers.json",
     "sentence_bert_config.json",
 ]
-RERANK_FILES = ["config.json", "model.safetensors", "tokenizer.json"]
+RERANK_FILES = ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json"]
 MODULES = [
     {"idx": 0, "name": "0", "path": "", "type": "sentence_transformers.models.Transformer"},
     {"idx": 1, "name": "1", "path": "1_Pooling", "type": "sentence_transformers.models.Pooling"},
@@ -77,8 +78,12 @@ class Cache:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.hf_home = root / "hf-cache"
+        # What systemd-tmpfiles makes at boot: a directory root owns (here: this
+        # test's own uid, passed as the owner the gate expects) and in it the
+        # one empty file, mode 0600, that the engine's account may write.
         self.run_dir = root / "run-hal0-hindsight"
         self.run_dir.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / gate.ENV_FILE_NAME).touch(mode=0o600)
         self.workdir = root / "engine"
         self.workdir.mkdir(parents=True, exist_ok=True)
 
@@ -106,6 +111,8 @@ class Cache:
             body = (contents or {}).get(name)
             if body is None:
                 body = json.dumps(MODULES) if name == "modules.json" else "x"
+                if name.endswith("tokenizer_config.json"):
+                    body = "{}"
             blob = hashlib.sha256(f"{repo}/{rev}/{name}/{body}".encode()).hexdigest()
             (model / "blobs" / blob).write_text(body, encoding="utf-8")
             link = snap / name
@@ -154,7 +161,7 @@ class Cache:
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             code = gate.main(
-                ["--runtime-dir", str(self.run_dir)],
+                self.runtime_args(),
                 environ=self.env(**extra),
                 cwd=str(self.workdir),
                 dotenv_top=str(self.root),
@@ -162,9 +169,15 @@ class Cache:
             )
         return code, err.getvalue()
 
+    def runtime_args(self) -> list[str]:
+        return ["--runtime-dir", str(self.run_dir), "--runtime-owner-uid", str(os.geteuid())]
+
     @property
     def env_file(self) -> Path:
         return self.run_dir / gate.ENV_FILE_NAME
+
+    def empty_file_left(self) -> bool:
+        return self.env_file.read_bytes() == b""
 
 
 def _never_called(*_a: object, **_k: object) -> bool:
@@ -209,7 +222,7 @@ def test_an_incomplete_cache_with_no_answer_is_refused_with_one_line(cache: Cach
     assert err.count("\n") == 1, "exactly one line"
     assert f"embedder {EMBED}" in err and "modules.json" in err
     assert "the engine will start when the network or the file returns" in err
-    assert not cache.env_file.exists()
+    assert cache.empty_file_left()
 
 
 def test_a_stale_offline_file_is_gone_after_a_refused_start(cache: Cache) -> None:
@@ -217,7 +230,7 @@ def test_a_stale_offline_file_is_gone_after_a_refused_start(cache: Cache) -> Non
     (cache.snap(RERANK) / "tokenizer.json").unlink()
     code, err = cache.run(probe=_silent)
     assert code == 1 and f"reranker {RERANK}" in err and "tokenizer.json" in err
-    assert not cache.env_file.exists()
+    assert cache.empty_file_left()
 
 
 def test_refs_main_moved_to_a_partial_snapshot_is_judged_on_the_new_one(cache: Cache) -> None:
@@ -271,7 +284,10 @@ def test_a_plain_transformers_snapshot_is_not_a_complete_embedder(
     tmp_path: Path, present: list[str], named: str
 ) -> None:
     c = Cache(tmp_path)
-    c.add(EMBED, ["config.json", "model.safetensors", "tokenizer.json", *present])
+    c.add(
+        EMBED,
+        ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json", *present],
+    )
     c.add(RERANK, RERANK_FILES)
     decision = c.decide(probe=_silent)
     assert decision["outcome"] == "refuse" and named in decision["reason"]
@@ -344,7 +360,14 @@ def _model_without_modules_json(tmp_path: Path, *, marker: bool) -> Cache:
     """A plain transformers model: no ``modules.json`` upstream, so the hub said 404 for it."""
     c = Cache(tmp_path)
     c.add(
-        EMBED, ["config.json", "model.safetensors", "tokenizer.json", "sentence_bert_config.json"]
+        EMBED,
+        [
+            "config.json",
+            "model.safetensors",
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "sentence_bert_config.json",
+        ],
     )
     c.add(RERANK, RERANK_FILES)
     c.mark_absent(EMBED, "config_sentence_transformers.json")
@@ -436,6 +459,7 @@ def _old_layout(tmp_path: Path, *, drop: str | None = None) -> Cache:
         "0_Transformer/config.json",
         "0_Transformer/model.safetensors",
         "0_Transformer/tokenizer.json",
+        "0_Transformer/tokenizer_config.json",
         "0_Transformer/sentence_bert_config.json",
         "1_Pooling/config.json",
         "modules.json",
@@ -460,6 +484,7 @@ def test_a_zero_transformer_layout_is_complete(tmp_path: Path) -> None:
         "0_Transformer/config.json",
         "0_Transformer/model.safetensors",
         "0_Transformer/tokenizer.json",
+        "0_Transformer/tokenizer_config.json",
         "0_Transformer/sentence_bert_config.json",
     ],
 )
@@ -481,6 +506,36 @@ def test_the_root_transformer_still_needs_its_files_at_the_root(tmp_path: Path) 
     c.add(RERANK, RERANK_FILES)
     c.drop(EMBED, "model.safetensors")
     assert c.decide(probe=_silent)["outcome"] == "refuse"
+
+
+# tokenizer_config.json carries model_max_length (transformers
+# tokenization_utils_base.py 1057 at 5.22.1: without it the tokenizer's maximum
+# length is VERY_LARGE_INTEGER, and 2415-2424 then stops truncating to it), so
+# a tokenizer.json alone is not a complete tokenizer. special_tokens_map.json
+# is read only when the config has no added_tokens_decoder (1892); the post
+# processor and added tokens live in tokenizer.json, and a missing pad token
+# raises (2429), so it is not required.
+
+
+@pytest.mark.parametrize("repo", [EMBED, RERANK])
+def test_a_tokenizer_json_alone_is_not_a_complete_tokenizer(cache: Cache, repo: str) -> None:
+    cache.drop(repo, "tokenizer_config.json")
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "tokenizer_config.json" in decision["reason"]
+
+
+@pytest.mark.parametrize("repo", [EMBED, RERANK])
+def test_a_marker_stands_in_for_a_tokenizer_config_the_model_does_not_ship(
+    cache: Cache, repo: str
+) -> None:
+    cache.drop(repo, "tokenizer_config.json")
+    cache.mark_absent(repo, "tokenizer_config.json")
+    assert cache.run() == (0, "")
+
+
+def test_special_tokens_map_json_is_not_required(cache: Cache) -> None:
+    assert not (cache.snap(EMBED) / "special_tokens_map.json").exists()
+    assert cache.decide()["outcome"] == "offline"
 
 
 def test_the_reranker_does_not_need_modules_json(cache: Cache) -> None:
@@ -505,7 +560,7 @@ def test_pytorch_weights_count_as_weights(tmp_path: Path) -> None:
 
 def test_a_tokenizer_config_with_its_vocabulary_counts_as_a_tokenizer(tmp_path: Path) -> None:
     names = [n for n in EMBED_FILES if n != "tokenizer.json"]
-    names += ["tokenizer_config.json", "vocab.txt"]
+    names += ["vocab.txt"]
     c = Cache(tmp_path)
     c.add(EMBED, names, contents={"tokenizer_config.json": json.dumps({"do_lower_case": True})})
     c.add(RERANK, RERANK_FILES)
@@ -513,7 +568,7 @@ def test_a_tokenizer_config_with_its_vocabulary_counts_as_a_tokenizer(tmp_path: 
 
 
 def test_a_tokenizer_config_without_its_vocabulary_is_incomplete(tmp_path: Path) -> None:
-    names = [n for n in EMBED_FILES if n != "tokenizer.json"] + ["tokenizer_config.json"]
+    names = [n for n in EMBED_FILES if n != "tokenizer.json"]
     c = Cache(tmp_path)
     c.add(
         EMBED,
@@ -747,7 +802,7 @@ def test_a_unit_set_offline_variable_is_never_taken_for_the_previous_file(cache:
     (cache.snap(EMBED) / "modules.json").unlink()
     code, err = cache.run(probe=_answers, HF_HUB_OFFLINE="1")
     assert code == 1 and "HF_HUB_OFFLINE" in err and err.count("\n") == 1
-    assert not cache.env_file.exists()
+    assert cache.empty_file_left()
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         gate.main(
@@ -773,7 +828,7 @@ _NASTY = "vo\x1b]0;owned\x07cab\n\x9bx.txt"
 
 def _nasty_tokenizer(tmp_path: Path) -> Cache:
     c = Cache(tmp_path)
-    names = [n for n in EMBED_FILES if n != "tokenizer.json"] + ["tokenizer_config.json"]
+    names = [n for n in EMBED_FILES if n != "tokenizer.json"]
     c.add(EMBED, names, contents={"tokenizer_config.json": json.dumps({"vocab_file": _NASTY})})
     c.add(RERANK, RERANK_FILES)
     return c
@@ -834,15 +889,17 @@ def test_a_planted_fifo_refuses_within_the_deadline(cache: Cache, where: str) ->
     code, err = cache.run(probe=_silent)
     assert code == 1 and err.count("\n") == 1
     assert time.monotonic() - started < gate.DEADLINE_S
-    assert not cache.env_file.exists()
+    assert cache.empty_file_left()
 
 
-def test_a_fifo_as_the_previous_runtime_file_is_removed_not_read(cache: Cache) -> None:
+def test_a_fifo_at_the_runtime_file_name_is_refused_and_never_opened(cache: Cache) -> None:
+    cache.env_file.unlink()
     os.mkfifo(cache.env_file)
     started = time.monotonic()
-    assert cache.run() == (0, "")
+    code, err = cache.run()
+    assert code == 1 and err.count("\n") == 1 and "not a regular file" in err
     assert time.monotonic() - started < gate.DEADLINE_S
-    assert stat.S_ISREG(os.lstat(cache.env_file).st_mode)
+    assert stat.S_ISFIFO(os.lstat(cache.env_file).st_mode)
 
 
 def test_the_reader_checks_the_type_before_it_opens(
@@ -1068,6 +1125,38 @@ def test_a_401_or_403_without_the_error_code_does_not_answer(
         assert gate.probe_endpoint(url, {"HF_TOKEN": SECRET}, require_commit_header=True) is False
 
 
+# A model whose Transformer lives under 0_Transformer has no config.json at
+# the root, so ``resolve/main/config.json`` is a 404 on the hub; the 404 carries
+# the commit the hub knows, which is the hub answering.
+
+
+def test_a_404_that_carries_a_valid_commit_header_is_the_hub_answering() -> None:
+    with _endpoint(404, _COMMIT) as (url, hits):
+        assert gate.probe_endpoint(url, {}, require_commit_header=True) is True
+    assert len(hits) == 1
+
+
+@pytest.mark.parametrize("value", ["d" * 39, "D" * 40, "g" * 40, "d" * 40 + ",d"])
+def test_a_404_with_a_malformed_commit_header_does_not_answer(value: str) -> None:
+    with _endpoint(404, {"X-Repo-Commit": value}) as (url, _hits):
+        assert gate.probe_endpoint(url, {}, require_commit_header=True) is False
+
+
+def test_a_404_without_the_commit_header_does_not_answer() -> None:
+    with _endpoint(404) as (url, _hits):
+        assert gate.probe_endpoint(url, {}, require_commit_header=True) is False
+
+
+def test_a_404_from_a_custom_endpoint_is_still_no_answer() -> None:
+    with _endpoint(404, _COMMIT) as (url, _hits):
+        assert gate.probe_endpoint(url, {}, require_commit_header=False) is False
+
+
+def test_a_5xx_with_the_commit_header_does_not_answer() -> None:
+    with _endpoint(503, _COMMIT) as (url, _hits):
+        assert gate.probe_endpoint(url, {}, require_commit_header=True) is False
+
+
 def test_a_custom_endpoint_does_not_count_a_gated_answer() -> None:
     with _endpoint(401, _GATED) as (url, _hits):
         assert gate.probe_endpoint(url, {"HF_TOKEN": SECRET}, require_commit_header=False) is False
@@ -1146,7 +1235,34 @@ def test_a_gated_repo_with_no_token_refuses_and_says_it_needs_one(cache: Cache) 
     code, err = cache.run(probe=lambda *_a, **_k: gate.NEEDS_TOKEN)
     assert code == 1 and err.count("\n") == 1
     assert "needs a token" in err and EMBED in err
-    assert not cache.env_file.exists()
+    assert cache.empty_file_left()
+
+
+def test_a_token_file_that_cannot_be_looked_at_is_named_in_the_refusal(
+    cache: Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An account that cannot lstat the file must not be told "no token"."""
+    token_path = str(cache.hf_home / "token")
+    real = os.lstat
+
+    def lstat(path: object, *a: object, **k: object) -> os.stat_result:
+        if str(path) == token_path:
+            raise PermissionError(13, "Permission denied", token_path)
+        return real(path, *a, **k)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(gate.os, "lstat", lstat)
+    assert gate.token_lookup(cache.env()) == (False, "permission denied")
+    (cache.snap(EMBED) / "modules.json").unlink()
+    decision = cache.decide(probe=lambda *_a, **_k: gate.NEEDS_TOKEN)
+    assert decision["outcome"] == "refuse"
+    assert "could not check for a token file: permission denied" in decision["reason"]
+
+
+def test_a_token_file_that_is_simply_absent_is_not_a_permission_note(cache: Cache) -> None:
+    assert gate.token_lookup(cache.env()) == (False, None)
+    (cache.snap(EMBED) / "modules.json").unlink()
+    decision = cache.decide(probe=lambda *_a, **_k: gate.NEEDS_TOKEN)
+    assert "could not check" not in decision["reason"] and "needs a token" in decision["reason"]
 
 
 def _gated_probe(real_url: str) -> Callable[..., object]:
@@ -1252,6 +1368,67 @@ def test_the_default_endpoint_is_the_hub() -> None:
     assert gate.PROBE_TIMEOUT_S == 3.0
 
 
+# ── what reaches root's terminal and the journal ───────────────────────────
+
+_FORMAT_CHARS = [
+    *(chr(c) for c in range(0x202A, 0x202F)),
+    *(chr(c) for c in range(0x2066, 0x206A)),
+    chr(0x200E),
+    chr(0x200F),
+    chr(0x2028),
+    chr(0x2029),
+    chr(0x200B),
+    chr(0x00AD),
+    chr(0xFEFF),
+    chr(0xE0041),
+]
+
+
+@pytest.mark.parametrize("char", _FORMAT_CHARS)
+def test_unicode_format_characters_are_escaped_not_printed(char: str) -> None:
+    out = gate.clean(f"a{char}b")
+    assert char not in out
+    assert out.startswith(("a\\u", "a\\U")) and out.endswith("b")
+    assert out.isascii()
+
+
+def test_ordinary_non_ascii_text_is_left_alone() -> None:
+    assert gate.clean("é模型") == "é模型"
+
+
+def _stderr_of(decision: dict) -> str:
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        assert gate._emit(decision, report=False) == 1
+    return err.getvalue()
+
+
+def test_a_bidi_override_in_a_reason_is_escaped_on_the_stderr_path() -> None:
+    override = chr(0x202E)
+    text = _stderr_of({"outcome": "refuse", "reason": f"file {override}gnp.txt is missing"})
+    assert override not in text and "\\u202e" in text and text.count("\n") == 1
+
+
+def test_a_long_reason_is_capped_with_a_marker() -> None:
+    text = _stderr_of({"outcome": "refuse", "reason": "x" * 5000})
+    assert len(text) < gate.REASON_CAP + 200 and text.count("\n") == 1
+    assert gate.CUT_MARKER in text
+
+
+def test_a_short_reason_is_not_cut() -> None:
+    text = _stderr_of({"outcome": "refuse", "reason": "short"})
+    assert gate.CUT_MARKER not in text and "short" in text
+
+
+def test_the_report_json_is_ascii_only() -> None:
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        reason = f"a{chr(0x202E)}b {chr(0xE9)} \x1b"
+        gate._emit({"outcome": "refuse", "reason": reason}, report=True)
+    assert out.getvalue().isascii()
+    assert json.loads(out.getvalue())["outcome"] == "refuse"
+
+
 # ── errors, the deadline, and the one file it writes ───────────────────────
 
 
@@ -1265,7 +1442,7 @@ def test_an_internal_error_refuses_with_one_line(
     cache.env_file.write_text("HF_HUB_OFFLINE=1\n", encoding="utf-8")
     code, err = cache.run()
     assert code == 1 and err.count("\n") == 1 and "RuntimeError" in err
-    assert not cache.env_file.exists()
+    assert cache.empty_file_left()
 
 
 def test_the_gate_has_its_own_deadline(cache: Cache, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1288,21 +1465,96 @@ def test_the_deadline_is_ten_seconds_well_under_the_units_start_timeout() -> Non
     assert gate.DEADLINE_S == 10 and timeout >= gate.DEADLINE_S * 10
 
 
-def test_the_runtime_file_is_created_exclusively_with_mode_0600(
+def test_the_gate_writes_only_the_content_of_the_one_existing_file(cache: Cache) -> None:
+    before = os.lstat(cache.env_file)
+    assert cache.run() == (0, "")
+    after = os.lstat(cache.env_file)
+    assert (after.st_ino, stat.S_IMODE(after.st_mode)) == (before.st_ino, 0o600)
+    assert cache.env_file.read_text(encoding="utf-8") == gate.OFFLINE_ENV_TEXT
+    assert sorted(p.name for p in cache.run_dir.iterdir()) == [gate.ENV_FILE_NAME]
+
+
+def test_the_content_is_replaced_not_appended_on_every_start(cache: Cache) -> None:
+    cache.env_file.write_text("X=" + "y" * 500 + "\n", encoding="utf-8")
+    assert cache.run() == (0, "")
+    assert cache.env_file.read_text(encoding="utf-8") == gate.OFFLINE_ENV_TEXT
+    (cache.snap(EMBED) / "modules.json").unlink()
+    assert cache.run(probe=_answers) == (0, "")
+    assert cache.env_file.read_bytes() == b""
+
+
+def _refused_with_one_line(cache: Cache, needle: str) -> None:
+    code, err = cache.run()
+    assert code == 1 and err.count("\n") == 1, err
+    assert needle in err and "doctor wrappers --fix" in err, err
+
+
+def test_a_missing_runtime_file_refuses_the_start(cache: Cache) -> None:
+    cache.env_file.unlink()
+    _refused_with_one_line(cache, "is missing")
+    assert not cache.env_file.exists(), "the gate does not create it"
+
+
+def test_a_link_at_the_runtime_file_name_is_refused_and_not_followed(
     cache: Cache, tmp_path: Path
 ) -> None:
     victim = tmp_path / "victim"
     victim.write_text("keep", encoding="utf-8")
+    cache.env_file.unlink()
     cache.env_file.symlink_to(victim)
-    os.umask(old := os.umask(0o077))
+    _refused_with_one_line(cache, "link")
+    assert victim.read_text(encoding="utf-8") == "keep"
+
+
+def test_a_directory_at_the_runtime_file_name_is_refused(cache: Cache) -> None:
+    cache.env_file.unlink()
+    cache.env_file.mkdir()
+    _refused_with_one_line(cache, "not a regular file")
+
+
+def test_a_runtime_file_with_a_second_link_is_refused(cache: Cache, tmp_path: Path) -> None:
+    other = tmp_path / "second-name"
+    os.link(cache.env_file, other)
+    _refused_with_one_line(cache, "link count")
+    assert other.read_bytes() == b""
+
+
+def test_a_runtime_file_owned_by_another_account_is_refused(
+    cache: Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = os.geteuid()
+    monkeypatch.setattr(gate.os, "geteuid", lambda: real + 1)
+    code, err = gate_main_with_owner(cache, real)  # the directory is "root's"; the file is not ours
+    assert code == 1 and err.count("\n") == 1 and "owned by" in err, err
+    assert cache.env_file.read_bytes() == b""
+
+
+def test_a_runtime_directory_another_account_owns_is_refused(cache: Cache) -> None:
+    """The gate expects the directory to be root's: here it is told root is someone else."""
+    code, err = gate_main_with_owner(cache, os.geteuid() + 1)
+    assert code == 1 and err.count("\n") == 1 and "doctor wrappers --fix" in err
+    assert "directory" in err
+
+
+def test_a_runtime_directory_others_can_write_is_refused(cache: Cache) -> None:
+    cache.run_dir.chmod(0o777)
     try:
-        assert cache.run() == (0, "")
+        _refused_with_one_line(cache, "directory")
     finally:
-        os.umask(old)
-    st = os.lstat(cache.env_file)
-    assert stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o600
-    assert victim.read_text(encoding="utf-8") == "keep", "the link was removed, not followed"
-    assert sorted(p.name for p in cache.run_dir.iterdir()) == [gate.ENV_FILE_NAME]
+        cache.run_dir.chmod(0o755)
+
+
+def gate_main_with_owner(cache: Cache, uid: int) -> tuple[int, str]:
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        code = gate.main(
+            ["--runtime-dir", str(cache.run_dir), "--runtime-owner-uid", str(uid)],
+            environ=cache.env(),
+            cwd=str(cache.workdir),
+            dotenv_top=str(cache.root),
+            probe=_never_called,
+        )
+    return code, err.getvalue()
 
 
 def test_nothing_else_is_written(cache: Cache) -> None:
@@ -1342,7 +1594,7 @@ def test_the_gate_runs_for_real_with_the_isolated_interpreter(cache: Cache) -> N
     assert not any((d / ".env").exists() for d in (cache.workdir, *cache.workdir.parents))
     env = {**cache.env(), "PATH": "/usr/bin:/bin"}
     done = subprocess.run(
-        [sys.executable, "-I", str(GATE_PATH), "--runtime-dir", str(cache.run_dir)],
+        [sys.executable, "-I", str(GATE_PATH), *cache.runtime_args()],
         env=env,
         cwd=cache.workdir,
         capture_output=True,
@@ -1356,7 +1608,7 @@ def test_the_gate_runs_for_real_with_the_isolated_interpreter(cache: Cache) -> N
     (cache.snap(EMBED) / "modules.json").unlink()
     env["HF_ENDPOINT"] = _closed_port()
     done = subprocess.run(
-        [sys.executable, "-I", str(GATE_PATH), "--runtime-dir", str(cache.run_dir)],
+        [sys.executable, "-I", str(GATE_PATH), *cache.runtime_args()],
         env=env,
         cwd=cache.workdir,
         capture_output=True,
@@ -1365,7 +1617,7 @@ def test_the_gate_runs_for_real_with_the_isolated_interpreter(cache: Cache) -> N
         check=False,
     )
     assert done.returncode == 1 and "modules.json" in done.stderr
-    assert not cache.env_file.exists()
+    assert cache.empty_file_left()
 
 
 def test_the_gate_is_executable_in_git() -> None:
