@@ -8,6 +8,7 @@ terminal is a path whose directory does not exist.
 
 from __future__ import annotations
 
+import os
 import re
 import shlex
 import subprocess
@@ -20,6 +21,12 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UI_SH = REPO_ROOT / "installer" / "lib" / "ui.sh"
 INSTALL_SH = REPO_ROOT / "installer" / "install.sh"
+
+# As root the closing screen ignores UI_TTY_OUT and writes to the real terminal, so the
+# fake key would land on the screen of whoever runs the tests.
+pytestmark = pytest.mark.skipif(
+    os.geteuid() == 0, reason="as root the closing screen writes to the real terminal"
+)
 
 KEY = "hk_test_1234567890abcdef"
 NOT_SHOWN = (

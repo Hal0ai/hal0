@@ -1012,10 +1012,12 @@ fi
 # the same floor as hal0 itself: when ${PY} is not usable, the interpreter is
 # resolved now, before the seam, and installed when the box has none (said in
 # one line first).
+_HAL0_PYTHON_INSTALLED_FIRST=0
 if [[ "${_main_python_usable}" -eq 0 ]]; then
     if ! command -v python3.14 >/dev/null 2>&1 && ! command -v python3.13 >/dev/null 2>&1 \
         && ! command -v python3.12 >/dev/null 2>&1; then
         info "Installing Python, which hal0 needs before it can ask anything."
+        _HAL0_PYTHON_INSTALLED_FIRST=1
     fi
     # An interrupt here ends the install the way one in the seam does: status
     # 130, quietly (no failure report), and the install does not carry on.
@@ -1042,11 +1044,16 @@ _pre_seam_flm="${HAL0_FLM_MODELS_DIR:-}"
 _seam_rc=0
 hal0_collect_answers || _seam_rc=$?
 if (( _seam_rc != 0 )); then
-    # The setup screens already said why. Quitting and an interrupt changed
-    # nothing, so they leave no failure report; anything else may.
+    # The setup screens already said why. Quitting and an interrupt leave no
+    # failure report; anything else may. Quitting changed nothing, except that
+    # Python itself may have been installed above so the screens could run.
     case "${_seam_rc}" in
         10)
-            info "Nothing was changed."
+            if [[ "${_HAL0_PYTHON_INSTALLED_FIRST:-0}" == "1" ]]; then
+                info "Python was installed so the setup screens could run; nothing else was changed."
+            else
+                info "Nothing was changed."
+            fi
             _HAL0_REPORT_WRITTEN=1
             exit 10
             ;;
@@ -3505,9 +3512,10 @@ fi
 # answer is validated by `--resolve`: bash never hardcodes a figure or parses
 # the grammar itself.
 #
-# HAL0_IMAGE_MODELS opts in: `recommended`, or catalog ids (`--resolve` also
-# takes their 1-based positions in the offered list) separated by commas or
-# spaces. `none` or `0` forces the skip. --no-start
+# HAL0_IMAGE_MODELS opts in: `recommended`, or catalog ids separated by commas
+# or spaces. The answers reader refuses anything else, numbers included, before
+# this step runs (`--resolve` still accepts 1-based positions, but no value that
+# reaches it here can be one). `none` or `0` forces the skip. --no-start
 # skips the step: it starts the img slot. The first model that lands becomes the
 # image-generation model, and
 # Open WebUI's environment is re-rendered for it (a running Open WebUI restarts;

@@ -1072,6 +1072,31 @@ def test_exit_code_mapping(
     assert TOKEN not in proc.stdout + proc.stderr
 
 
+@pytest.mark.parametrize("installed_first", ["1", "0"])
+def test_quitting_says_when_python_was_installed_first(
+    tmp_path: Path, stub: dict[str, str], installed_first: str
+) -> None:
+    # The Python-first step may install Python before the screens run; quitting then
+    # must not claim that nothing was changed.
+    proc = _run_group(
+        [
+            "bash",
+            "-c",
+            _seam_script(tmp_path, pre=f"_HAL0_PYTHON_INSTALLED_FIRST={installed_first}"),
+        ],
+        timeout=60,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={"PATH": os.environ["PATH"], "HAL0_PLAIN": "1", **stub, "STUB_RC": "10"},
+        cwd=tmp_path,
+    )
+    assert proc.returncode == 10, proc.stdout + proc.stderr
+    installed = "Python was installed so the setup screens could run; nothing else was changed."
+    assert (installed in proc.stdout) is (installed_first == "1")
+    assert ("Nothing was changed." in proc.stdout) is (installed_first == "0")
+
+
 def test_exit_0_goes_past_the_seam(tmp_path: Path, stub: dict[str, str]) -> None:
     proc = _seam_run(tmp_path, {**stub, "STUB_DOC": DOC})
     assert proc.returncode == 0, proc.stdout + proc.stderr

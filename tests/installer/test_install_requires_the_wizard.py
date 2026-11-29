@@ -20,6 +20,14 @@ import pytest
 REPO = Path(__file__).resolve().parents[2]
 INSTALLER = REPO / "installer"
 
+# These tests run the real install.sh. Were the completeness check ever to regress,
+# the script would carry on toward its pre-flight re-exec under sudo, so it runs with
+# stand-ins for every way up to root and never as root itself.
+pytestmark = pytest.mark.skipif(
+    os.geteuid() == 0, reason="runs the real install.sh, which must never run as root here"
+)
+_NO_ROOT = ("sudo", "doas", "su", "pkexec", "run0")
+
 MISSING_LINE = (
     "this release tree is incomplete: the setup screens are missing "
     "(src/hal0/install/wizard/__main__.py, installer/manifests/setup-catalog.json, installer/manifests/setup-models.json)"
@@ -48,6 +56,11 @@ def _run(
 ) -> subprocess.CompletedProcess[str]:
     """Run the tree's install.sh from an empty working directory.
 
+    It is the real script, so ``sudo`` and every other way up to root are replaced by
+    stand-ins that fail, and ``HAL0_NONINTERACTIVE=1`` keeps the setup screens away:
+    a regression of the completeness check then fails the test instead of starting a
+    real root install.
+
     ``log`` presets HAL0_INSTALL_LOG, which makes ``hal0_install_log_init`` a
     no-op: a run that is expected to get past the log set-up (an unknown flag)
     then creates no file under /tmp. A run that must stop BEFORE the log
@@ -55,11 +68,20 @@ def _run(
     """
     work.mkdir()
     (work / "tmp").mkdir()
+    # Every way up to root fails loudly, first on PATH, so a regressed check cannot
+    # start a real root install from this scratch tree.
+    stubs = work.parent / f"{work.name}-no-root-bin"
+    stubs.mkdir()
+    for name in _NO_ROOT:
+        stub = stubs / name
+        stub.write_text(f"#!/bin/sh\necho 'test stand-in: {name} refused' >&2\nexit 97\n")
+        stub.chmod(0o755)
     env = {
-        "PATH": os.environ["PATH"],
+        "PATH": f"{stubs}:{os.environ['PATH']}",
         "HOME": str(work),
         "TMPDIR": str(work / "tmp"),
         "HAL0_PLAIN": "1",
+        "HAL0_NONINTERACTIVE": "1",
     }
     if log is not None:
         env["HAL0_INSTALL_LOG"] = str(log)

@@ -1667,7 +1667,7 @@ _hal0_cpu_lane_has_runner_image() {
 
 # Called at the TOP of every CPU-only branch in install.sh's Stage-1 GPU gate,
 # BEFORE anything tells the operator the install is proceeding.
-# HAL0_ALLOW_CPU_ONLY=1 (and the TTY confirm) chooses `device = "cpu"` for
+# HAL0_ALLOW_CPU_ONLY=1 (set directly, or from the setup screens' answer) chooses `device = "cpu"` for
 # every seeded slot — it does not choose a CPU IMAGE. So: refuse, rather than
 # complete an install that cannot serve a token. The gate stands aside on its
 # own once manifest.json pins a published `cpu` image, with no edit here.
