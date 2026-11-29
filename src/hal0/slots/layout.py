@@ -47,9 +47,10 @@ def slot_toml_path(config_dir: Path | str, key: str | int) -> Path:
 
     The key must be one path component (:func:`hal0.config.paths.slot_path_component`).
     """
-    from hal0.config.paths import slot_path_component
+    from hal0.config.paths import slot_path_component, slot_path_inside
 
-    return Path(config_dir) / f"{slot_path_component(str(key))}.toml"
+    base = Path(config_dir)
+    return slot_path_inside(base, base / f"{slot_path_component(str(key))}.toml")
 
 
 def slot_state_path(data_dir: Path | str, key: str | int) -> Path:
@@ -57,9 +58,11 @@ def slot_state_path(data_dir: Path | str, key: str | int) -> Path:
 
     The key must be one path component (:func:`hal0.config.paths.slot_path_component`).
     """
-    from hal0.config.paths import slot_path_component
+    from hal0.config.paths import slot_path_component, slot_path_inside
 
-    return Path(data_dir) / slot_path_component(str(key)) / "state.json"
+    base = Path(data_dir)
+    slot_dir = slot_path_inside(base, base / slot_path_component(str(key)))
+    return slot_dir / "state.json"
 
 
 def classify_layout(config_dir: Path | str) -> dict[str, str]:
@@ -179,8 +182,15 @@ def resolve_slot_stem(config_dir: Path | str, key: str) -> str | None:
     """
     if not key:
         return None
+    from hal0.config.paths import slot_path_component
+    from hal0.errors import Hal0Error
+
+    try:
+        slot_path_component(key)
+    except Hal0Error:
+        return None  # a key that is not one path component names no slot file
     d = Path(config_dir)
-    if (d / f"{key}.toml").exists():
+    if slot_toml_path(d, key).exists():
         return key
     return slot_stems_by_name(d).get(key)
 

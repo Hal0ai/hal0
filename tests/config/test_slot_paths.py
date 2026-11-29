@@ -37,3 +37,42 @@ def test_anything_that_could_leave_the_directory_is_refused(tmp_hal0_home: str, 
 def test_an_id_keyed_slot_stem_resolves(tmp_hal0_home: str) -> None:
     assert paths.slot_config_file(143).name == "143.toml"
     assert paths.slot_data_dir(143).name == "143"
+
+
+def test_a_symlink_planted_in_the_slots_directory_is_not_followed(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """The final path is resolved and compared, so a link inside the directory
+    that points elsewhere is refused for a read or a write."""
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "target.toml").write_text("x = 1\n", encoding="utf-8")
+    paths.slots_config_dir().mkdir(parents=True, exist_ok=True)
+    (paths.slots_config_dir() / "planted.toml").symlink_to(outside / "target.toml")
+    data_root = Path(tmp_hal0_home) / "var-lib" / "hal0" / "slots"
+    data_root.mkdir(parents=True, exist_ok=True)
+    (data_root / "planted").symlink_to(outside)
+
+    with pytest.raises(Hal0Error) as cfg:
+        paths.slot_config_file("planted")
+    assert cfg.value.code == "slot.path_outside"
+    with pytest.raises(Hal0Error) as data:
+        paths.slot_data_dir("planted")
+    assert data.value.code == "slot.path_outside"
+
+
+def test_the_layout_builders_check_the_same_way(tmp_hal0_home: str, tmp_path: Path) -> None:
+    from hal0.slots.layout import slot_state_path, slot_toml_path
+
+    base = tmp_path / "slots"
+    base.mkdir()
+    (base / "linked.toml").symlink_to(tmp_path / "nowhere.toml")
+    with pytest.raises(Hal0Error) as exc:
+        slot_toml_path(base, "linked")
+    assert exc.value.code == "slot.path_outside"
+    with pytest.raises(Hal0Error):
+        slot_toml_path(base, "../x")
+    with pytest.raises(Hal0Error):
+        slot_state_path(base, "a/b")
+    assert slot_toml_path(base, "ok") == base / "ok.toml"
+    assert slot_state_path(base, 9) == base / "9" / "state.json"

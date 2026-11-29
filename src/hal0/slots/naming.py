@@ -71,6 +71,20 @@ def slot_instance_token(slot_cfg: Mapping[str, Any]) -> str:
     return str(token or "")
 
 
+def _checked_token(token: str) -> str:
+    """*token* if it is one path component, else refuse it (``slot.invalid_name``).
+
+    The token is :func:`slot_instance_token`'s output: the slot's ``id`` when
+    set, else its name. Every artefact name below becomes a file or directory
+    name (the Quadlet file, its drop-in directory) or a unit or container name,
+    so the token is checked here, where those names are built, whatever wrote
+    the slot's config.
+    """
+    from hal0.config.paths import slot_path_component
+
+    return slot_path_component(token)
+
+
 def slot_unit_name(token: str) -> str:
     """The systemd **service** name for a slot (what ``systemctl`` verbs target).
 
@@ -78,12 +92,12 @@ def slot_unit_name(token: str) -> str:
     ``hal0-systemctl`` privilege seam already validate. Quadlet generates this
     unit from :func:`slot_quadlet_name` on ``daemon-reload``.
     """
-    return f"hal0-slot@{token}.service"
+    return f"hal0-slot@{_checked_token(token)}.service"
 
 
 def slot_quadlet_name(token: str) -> str:
     """The Podman Quadlet ``.container`` source filename for a slot."""
-    return f"hal0-slot@{token}.container"
+    return f"hal0-slot@{_checked_token(token)}.container"
 
 
 def slot_container_name(token: str) -> str:
@@ -92,7 +106,7 @@ def slot_container_name(token: str) -> str:
     ``hal0-slot-<token>`` — unchanged from the pre-Quadlet ``--name=`` value, so
     ``running_image`` / ``running_argv`` inspect the same container.
     """
-    return f"hal0-slot-{token}"
+    return f"hal0-slot-{_checked_token(token)}"
 
 
 async def slot_token_for(manager: Any, name: str) -> str:

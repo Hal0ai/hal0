@@ -1676,14 +1676,14 @@ def _served_by_anchor_cfg(name: str) -> dict[str, Any] | None:
     (serves itself), else ``None``."""
     from hal0.config import paths
     from hal0.config.loader import _flatten_slot_toml, _read_toml
-    from hal0.slots.layout import resolve_slot_stem
+    from hal0.slots.layout import resolve_slot_stem, slot_toml_path
 
     try:
         slots_dir = paths.slots_config_dir()
         stem = resolve_slot_stem(slots_dir, name)
         if stem is None:
             return None
-        cfg = _flatten_slot_toml(_read_toml(slots_dir / f"{stem}.toml"), slot_name=name)
+        cfg = _flatten_slot_toml(_read_toml(slot_toml_path(slots_dir, stem)), slot_name=name)
     except Exception:
         return None
     if cfg.get("device") != "npu" or cfg.get("type") in ("transcription", "embedding"):

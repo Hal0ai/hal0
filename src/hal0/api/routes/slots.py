@@ -58,6 +58,7 @@ from hal0.slots import port_alloc as _port_alloc
 from hal0.slots import voices as _voices
 from hal0.slots.manager import Slot, SlotManager
 from hal0.slots.naming import SLOT_NAME_RULE, is_valid_slot_name, slot_token_for, slot_unit_name
+from hal0.slots.routing import SLOT_ALIASES
 from hal0.slots.state import SlotNotFound
 
 log = structlog.get_logger(__name__)
@@ -85,6 +86,8 @@ async def _slot_name_in_path(request: Request) -> None:
     name = request.path_params.get("name")
     if name is None or is_valid_slot_name(name):
         return
+    if name in SLOT_ALIASES:
+        return  # an alias names its canonical slot, which is what gets used
     sm = getattr(request.app.state, "slot_manager", None)
     if sm is not None:
         try:
