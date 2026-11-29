@@ -399,8 +399,10 @@ def load_yaml(text: str | bytes, *, max_bytes: int = CONFIG_CAP) -> Any:
     expanded, counted with multiplicity; it defaults to :data:`CONFIG_CAP`,
     the cap on the file itself. Raises a ``yaml.YAMLError``:
     :class:`UntrustedYAMLError` past a budget or the depth limit, for a
-    recursive alias, or for text that is not valid (a lone surrogate from an
-    escape such as ``"\\ud800"``)."""
+    recursive alias, for text that is not valid (a lone surrogate from an
+    escape such as ``"\\ud800"``), or for a value a constructor cannot build
+    (a date such as ``2024-13-45``); nothing but a ``yaml.YAMLError`` (and
+    ``MemoryError``) comes out for well-formed input."""
     loader = _BoundedLoader(text)
     try:
         try:
@@ -413,6 +415,15 @@ def load_yaml(text: str | bytes, *, max_bytes: int = CONFIG_CAP) -> Any:
             raise UntrustedYAMLError(f"nested deeper than {YAML_MAX_DEPTH} levels") from None
         except UnicodeError:
             raise UntrustedYAMLError("not valid text") from None
+        except (yaml.YAMLError, MemoryError):
+            raise
+        except Exception as exc:
+            # A well-formed scalar a constructor cannot build (a date such as
+            # 2024-13-45, an !!int or !!bool it cannot parse): the caller gets
+            # one error type. The message names the type only, never the text.
+            raise UntrustedYAMLError(
+                f"a value that cannot be read ({type(exc).__name__})"
+            ) from None
     finally:
         loader.dispose()
 
@@ -508,6 +519,12 @@ def _dump_capped(data: Any, cap: int, *, allow_unicode: bool) -> str:
         )
     except UnicodeError:
         raise UntrustedYAMLError("not valid text") from None
+    except (UntrustedYAMLError, MemoryError):
+        raise
+    except Exception as exc:
+        # A value the dumper cannot write (a tuple, an int too long for str):
+        # one error type for the caller, naming the type only.
+        raise UntrustedYAMLError(f"a value that cannot be written ({type(exc).__name__})") from None
     return "".join(sink.parts)
 
 

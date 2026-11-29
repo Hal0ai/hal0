@@ -92,7 +92,10 @@ def apply_hermes_config_cli(argv: list[str], env: dict[str, str] | None) -> bool
         if _refused_by_config_set(argv[4]):
             # v0.22.2 exits 1 and writes nothing; the caller only collects it.
             return True
-        data = (yaml.safe_load(cfg.read_text()) if cfg.exists() else None) or {}
+        try:
+            data = (yaml.safe_load(cfg.read_text()) if cfg.exists() else None) or {}
+        except Exception:  # Hermes cannot read the file either: it exits 1, writes nothing
+            return True
         _set_dotted(data, argv[3], _coerce(argv[4]))
         cfg.parent.mkdir(parents=True, exist_ok=True)
         cfg.write_text(yaml.safe_dump(data, sort_keys=False))

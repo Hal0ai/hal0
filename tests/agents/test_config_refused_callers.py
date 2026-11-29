@@ -422,3 +422,64 @@ def test_a_reprovision_over_a_root_config_that_is_not_valid_text_records_it(
     path.write_text(_SURROGATE, encoding="utf-8")
     result = hp._phase_config_write(ctx)
     assert "config.yaml not merged: not valid text" in result.details["config_set_errors"]
+
+
+# ── a well-formed value the loader cannot build (a date typo) ───────────────
+
+_DATE_TYPO = "created: 2024-13-45\n"
+_DATE_REASON = "a value that cannot be read (ValueError)"
+
+
+@pytest.mark.parametrize("terminal_on", [False, True], ids=["terminal off", "terminal on"])
+def test_a_date_typo_in_the_root_config_at_every_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal_on: bool
+) -> None:
+    monkeypatch.setattr(hp, "OVERRIDES_PATH", tmp_path / "absent.yaml")
+    home = tmp_path / "home"
+    for name in ("aaa", "zzz"):
+        (home / "profiles" / name).mkdir(parents=True)
+    config = home / "config.yaml"
+    config.write_text(_DATE_TYPO, encoding="utf-8")
+    (home / "profiles" / "aaa" / "config.yaml").write_text(_DATE_TYPO, encoding="utf-8")
+    (home / "profiles" / "zzz" / "config.yaml").write_text("model: x\n", encoding="utf-8")
+    monkeypatch.setattr(hp, "box_terminal_decision", lambda _h: terminal_on)
+    events: list[dict] = []
+    monkeypatch.setattr(
+        hp.log, "warning", lambda event, **kw: events.append({"event": event, **kw})
+    )
+    # The activation: terminal on logs and goes on; terminal off stops.
+    if terminal_on:
+        hp.apply_release_config_invariants(home)
+    else:
+        with pytest.raises(hp.TerminalGateError, match=r"\(a value that cannot be read"):
+            hp.apply_release_config_invariants(home)
+    assert {"event": "hermes.config_refused", "config": str(config), "reason": _DATE_REASON} in (
+        events
+    )
+    assert config.read_text(encoding="utf-8") == _DATE_TYPO
+    # The wiring sweep goes on to later profiles.
+    report = hp.wire_named_profiles(home)
+    assert report["errors"].get("aaa") == _DATE_REASON
+    assert "zzz" in report["wired"]
+
+
+def test_a_reprovision_over_a_date_typo_records_the_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.agents import personas
+
+    monkeypatch.setattr(personas, "PERSONAS_ROOT", tmp_path / "personas")
+    monkeypatch.setattr(hp, "OVERRIDES_PATH", tmp_path / "overrides.yaml")
+    state = hp.BootstrapState(hermes_home=str(tmp_path / "hh"))
+    ctx = hp._StepCtx(
+        state=state,
+        io=hp.InstallIO(
+            fetch_slots=lambda: [{"name": "chat", "type": "llm", "model": "m"}],
+            fetch_model_contexts=lambda: {},
+            run=fake_hermes_run(),
+        ),
+    )
+    path = Path(hp._phase_config_write(ctx).details["config_path"])
+    path.write_text(_DATE_TYPO, encoding="utf-8")
+    result = hp._phase_config_write(ctx)
+    assert f"config.yaml not merged: {_DATE_REASON}" in result.details["config_set_errors"]

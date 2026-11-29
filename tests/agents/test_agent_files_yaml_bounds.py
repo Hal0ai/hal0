@@ -292,3 +292,42 @@ def test_u0085_round_trips_exactly(data: dict) -> None:
     out = af.dump_yaml(data)
     assert af.load_yaml(out) == data
     assert "\x85" not in out  # written escaped, since raw it reads back folded
+
+
+# ── the loader's one error type ─────────────────────────────────────────────
+
+_UNBUILDABLE = [
+    "created: 2024-13-45\n",
+    "k: !!bool maybe\n",
+    "k: !!int +_\n",
+    'k: !!timestamp "x"\n',
+    'k: "\\U00110000"\n',
+    "k: " + "9" * 4400 + "\n",
+    "k: 0x" + "f" * 4400 + "\n",
+    "k: 0000-01-01\n",
+    "k: 2024-02-30\n",
+    "k: 2024-01-01 25:00:00\n",
+    "k: 2024-01-01T10:00:00+99:99\n",
+    'k: !!int "abc"\n',
+    'k: !!float "abc"\n',
+    "k: 0x_\n",
+    "k: !!int 0b\n",
+    "k: !!int 0x\n",
+    "k: !!float _\n",
+]
+
+
+@pytest.mark.parametrize("text", _UNBUILDABLE, ids=[t[:28] for t in _UNBUILDABLE])
+def test_only_untrusted_yaml_error_comes_out_of_load_and_dump(text: str) -> None:
+    try:
+        data = af.load_yaml(text)
+    except Exception as exc:
+        assert type(exc) is af.UntrustedYAMLError, type(exc)
+        assert text.strip() not in str(exc)  # never the file's text
+        return
+    # A value that loads (a long hex int) must not escape as another type when
+    # hal0 writes it back either.
+    try:
+        af.dump_yaml(data)
+    except Exception as exc:
+        assert isinstance(exc, af.UntrustedYAMLError), type(exc)
