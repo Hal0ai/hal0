@@ -99,7 +99,9 @@ def test_upgrade_reruns_installer_and_redeploys(
     env = fake_runner.calls[0][1]["env"]
     assert env["HAL0_AGENT_DATA_DIR"] == str(d._data_dir())
     assert "HAL0_BEARER_TOKEN" not in env
-    assert any(argv == ["npm", "install", "--omit=dev"] for argv, _ in fake_runner.calls)
+    [(npm, npm_kw)] = [(a, kw) for a, kw in fake_runner.calls if a and a[0] == "npm"]
+    assert npm == ["npm", "--prefix", str(d._hindsight_ext_dst()), "install", "--omit=dev"]
+    assert npm_kw["cwd"] == "/"  # root's process never enters the home (#4313)
     assert json.loads(d._settings_file().read_text())["packages"] == [
         "npm:other@1",
         "npm:pi-mcp-adapter@7.0.1",

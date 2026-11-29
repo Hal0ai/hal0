@@ -208,9 +208,9 @@ def test_install_runs_script_and_npm_install_for_hindsight_ext(home: Path) -> No
     drv, runner = _driver()
     drv.install()
     assert runner.calls[0][0] == "bash"  # installer script first
-    assert any(c[:3] == ["npm", "install", "--omit=dev"] for c in runner.calls), (
-        f"expected npm install in deployed hindsight extension, got {runner.calls}"
-    )
+    assert any(
+        c[:2] == ["npm", "--prefix"] and c[3:] == ["install", "--omit=dev"] for c in runner.calls
+    ), f"expected npm install in deployed hindsight extension, got {runner.calls}"
 
 
 def test_status_and_uninstall(home: Path) -> None:

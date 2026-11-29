@@ -242,7 +242,13 @@ def test_root_does_every_home_operation_as_the_homes_owner(home, tmp_path, monke
     npm = runner.calls[-1]
     assert npm[:4] == [str(bin_dir / "runuser"), "-u", me.pw_name, "--"]
     assert f"HOME={me.pw_dir}" in npm
-    assert npm[-3:] == [str(bin_dir / "npm"), "install", "--omit=dev"]
+    assert npm[-5:] == [
+        str(bin_dir / "npm"),
+        "--prefix",
+        str(home / ".pi" / "agent" / "extensions" / "hindsight"),
+        "install",
+        "--omit=dev",
+    ]
 
 
 def test_root_in_a_root_owned_home_refuses_a_directory_others_can_write(home, monkeypatch):
@@ -772,3 +778,99 @@ def test_root_runs_the_check_as_the_homes_owner(home, monkeypatch):
     monkeypatch.setattr(owner_fs, "check_tree_entry", lambda tree: None)
     PiDriver(runner=_FakeRunner())._require_profile_owned("install")
     assert calls == [(os.getuid(), pwd.getpwuid(os.getuid()).pw_gid)]
+
+
+# ── #4313: the last by-path spots run as the home's owner ──────────────────
+
+
+#: Every path-taking call root's process could use to look at, open, list,
+#: follow or change something in the home by path. A call relative to a
+#: directory descriptor (``dir_fd=``) names no path in the home and passes.
+_BY_PATH = (
+    (os, ("stat", "lstat", "open", "scandir", "listdir", "readlink", "access")),
+    (os.path, ("exists", "lexists", "isfile", "isdir", "islink", "realpath")),
+    (Path, ("resolve", "exists", "is_symlink", "is_file", "is_dir", "stat", "lstat", "open")),
+    (__import__("shutil"), ("rmtree", "copytree", "copy", "copy2", "copyfile", "move")),
+)
+
+
+def _forbid_root_by_path(monkeypatch, home: Path) -> None:
+    """In the parent (root's process), any by-path look at, open of, listing
+    of or change to a path in ``home`` fails the test; the forked child, which
+    is the owner, may do all of it."""
+    parent = os.getpid()
+    home_s = str(home)
+
+    def _wrap(real, name):  # type: ignore[no-untyped-def]
+        def guarded(*args, **kwargs):  # type: ignore[no-untyped-def]
+            if os.getpid() == parent and args and kwargs.get("dir_fd") is None:
+                first = args[0]
+                if isinstance(first, (str, Path)) and str(first).startswith(home_s):
+                    raise AssertionError(f"root called {name}({first}) by path")
+            return real(*args, **kwargs)
+
+        return guarded
+
+    for owner, names in _BY_PATH:
+        for name in names:
+            monkeypatch.setattr(owner, name, _wrap(getattr(owner, name), name))
+
+
+def _as_root_in_own_home(monkeypatch) -> None:
+    monkeypatch.setattr(owner_fs, "is_root", lambda: True)
+    monkeypatch.setattr(owner_fs, "check_tree_entry", lambda tree: None)
+    monkeypatch.setattr(owner_fs, "tree_owner", lambda tree: (os.getuid(), os.getgid()))
+    monkeypatch.setattr(os, "geteuid", os.getuid)  # the child must not setgroups
+
+
+def test_status_looks_into_the_home_as_its_owner(home, monkeypatch):
+    drv = PiDriver(runner=_FakeRunner())
+    drv._write_profile_marker()
+    agent = _agent_dir(home)
+    deployed = (
+        "extensions/hal0-provider/index.ts",
+        "extensions/hindsight/index.ts",
+        "themes/hal0.json",
+    )
+    for rel in deployed:
+        (agent / rel).parent.mkdir(parents=True, exist_ok=True)
+        (agent / rel).write_text("x")
+    monkeypatch.setattr(driver_mod, "_pi_binary_on_path", lambda: True)
+    _as_root_in_own_home(monkeypatch)
+    _forbid_root_by_path(monkeypatch, home)
+    assert drv.status() == "installed"
+    (agent / deployed[0]).unlink()
+    assert drv.status() == "broken"
+
+
+def test_the_hindsight_config_check_runs_as_the_homes_owner(home, monkeypatch):
+    existing = home / ".hindsight" / "coding-agent.json"
+    existing.parent.mkdir()
+    existing.write_text('{"mine": true}')
+    _as_root_in_own_home(monkeypatch)
+    _forbid_root_by_path(monkeypatch, home)
+    PiDriver(runner=_FakeRunner())._write_hindsight_config()
+    monkeypatch.undo()  # the test's own read is by path
+    assert existing.read_text() == '{"mine": true}'
+
+
+def test_npm_starts_outside_the_home_and_names_the_package_dir(home):
+    runner = _FakeRunner()
+    calls: list[dict] = []
+    real_run = runner.run
+
+    def run(argv, **kwargs):
+        calls.append(kwargs)
+        return real_run(argv, **kwargs)
+
+    runner.run = run  # type: ignore[method-assign]
+    drv = PiDriver(runner=runner)
+    drv._npm_install_hindsight_ext()
+    assert calls[0]["cwd"] == "/"
+    assert runner.calls[0] == [
+        "npm",
+        "--prefix",
+        str(drv._hindsight_ext_dst()),
+        "install",
+        "--omit=dev",
+    ]

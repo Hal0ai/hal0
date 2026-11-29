@@ -52,6 +52,7 @@ NOT_AGENT_HOME: frozenset[tuple[str, str]] = frozenset(
         ("agents/pi_coder/driver.py", "_home_read_meta"),
         ("agents/pi_coder/driver.py", "_read_home_file"),
         ("agents/pi_coder/driver.py", "_foreign_owned_entries"),
+        ("agents/pi_coder/driver.py", "_deployed_files_present"),
         ("agents/pi_coder/driver.py", "_require_profile_owned"),
         ("agents/pi_coder/driver.py", "_in_home"),
         ("agents/pi_coder/driver.py", "_home_write"),
