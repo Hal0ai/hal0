@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, Any
 from hal0.config import paths
 from hal0.errors import Hal0Error
 from hal0.registry import fallback as _registry_fallback
+from hal0.registry.model_store import StoreHold, deferred_store_hold, refuse_during_store_change
 from hal0.slot_config import (
     reject_identity_change,
     slot_write_lock,
@@ -1901,6 +1902,15 @@ class SlotManager:
         """See :meth:`hal0.slots.watchdog.SlotWatchdog.is_active`."""
         return await self._watchdog.is_active(slot_name)
 
+    async def unit_is_active(self, slot_name: str) -> bool:
+        """Whether the slot's unit runs, whatever its recorded state says.
+
+        A start-up adoption that finds nothing to adopt (no model configured, a
+        failed output check) leaves a slot ``offline`` over a live unit; the
+        model store's move asks this for the image editor (#3987).
+        """
+        return await self._is_active(slot_name)
+
     async def _probe_health(self, slot_name: str, *, strict: bool = False) -> bool:
         """See :meth:`hal0.slots.watchdog.SlotWatchdog.probe_health`."""
         return await self._watchdog.probe_health(slot_name, strict=strict)
@@ -2196,18 +2206,20 @@ class SlotManager:
         return await self.status(self._resolve_alias(slot_name))
 
     @staticmethod
-    def _refuse_image_editor_during_store_change(cfg: dict[str, Any]) -> None:
-        """Raise 409 ``models.store_migration_running`` for the image editor during a store change.
+    def _hold_store_for_image_editor(cfg: dict[str, Any], slot_name: str, hold: StoreHold) -> None:
+        """For a start of the image editor: refuse during a store change, else hold the store.
 
         The editor writes under ``<store>/comfyui`` and mounts folders from it;
         a store change moves that tree, and only starts while the editor is
         stopped (#3987). Checked under the slot's lock, after a change could
-        have claimed the store while this load queued.
+        have claimed the store while this load queued. Until the slot reports
+        ``starting`` it still reads ``offline``, which is all the move's own
+        check sees, so the load holds the store in between (409
+        ``models.store_busy`` for a change that would start meanwhile).
         """
-        from hal0.registry.model_store import refuse_during_store_change
-
         if is_image_editor_cfg(cfg):
             refuse_during_store_change("start the image editor")
+            hold.take(f"image editor load {slot_name}")
 
     async def _load(
         self,
@@ -2234,7 +2246,11 @@ class SlotManager:
                 slot_name, model_id, unload_holder=unload_npu_holder, token=npu_token
             )
             npu_admitted = True
-        async with self._npu_reservation(slot_name, npu_token), self._lock(slot_name):
+        async with (
+            self._npu_reservation(slot_name, npu_token),
+            self._lock(slot_name),
+            deferred_store_hold() as store_hold,
+        ):
             if not npu_admitted and self._current_state(slot_name) not in _READY_STATES:
                 # The slot was loaded at the check above and went down while
                 # this call queued for the lock. Check now, under the lock, but
@@ -2260,9 +2276,13 @@ class SlotManager:
                 self._check_readmit_still_wanted(slot_name)
             cfg = await self._load_slot_config(slot_name)
             resolved_model = model_id or _model_default(cfg)
-            self._refuse_image_editor_during_store_change(cfg)
 
             current = self._current_state(slot_name)
+            if current not in (SlotState.READY, SlotState.SERVING, SlotState.IDLE):
+                # A start of the image editor: refused while the model store is
+                # being changed, and holding the store from here until the slot
+                # reports STARTING, where the move's own check sees it (#3987).
+                self._hold_store_for_image_editor(cfg, slot_name, store_hold)
             if current in (SlotState.READY, SlotState.SERVING, SlotState.IDLE):
                 # Already loaded — return snapshot without restarting.
                 # Re-register the upstream first (#732): the registry is
@@ -2556,6 +2576,9 @@ class SlotManager:
                             "fabric_clock_warning": fabric_clock_warning,
                         },
                     )
+                    # The slot is no longer offline, so a store move's check
+                    # refuses on its state from here on (#3987).
+                    store_hold.release()
                     # STARTING is now visible to `list()` on its own (every
                     # other caller of `_guard_fabric_clock` sees this slot as
                     # a live counterpart via its state, not via the pending

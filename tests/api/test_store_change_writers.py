@@ -154,7 +154,7 @@ async def test_a_store_change_does_not_start_while_a_writer_request_runs(
 
     assert refused.status_code == 409, refused.text
     assert refused.json()["error"]["code"] == _BUSY
-    assert refused.json()["error"]["details"]["requests"] == ["POST /api/models/scan"]
+    assert refused.json()["error"]["details"]["writers"] == ["POST /api/models/scan"]
     assert nothing_moved
     assert scanned.status_code == 200, scanned.text
     assert moved.status_code == 200, moved.text
@@ -360,3 +360,61 @@ async def test_a_running_change_is_reported_while_it_runs(
     assert done.status_code == 200, done.text
     assert after["running_change"] is None
     assert after["last_change"]["state"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_an_offline_editor_slot_whose_unit_runs_counts_as_running(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """A start-up adoption that found nothing to adopt leaves ``offline`` over a live unit."""
+    _seed_default_store()
+    target = tmp_path / "new-store"
+    target.mkdir()
+    slots = _Slots([{"name": "img", "type": "image"}], {"img": SlotState.OFFLINE})
+
+    async def unit_is_active(name: str) -> bool:
+        return name == "img"
+
+    slots.unit_is_active = unit_is_active  # type: ignore[attr-defined]
+    app = create_app()
+    app.state.slot_manager = slots
+
+    async with _asgi_client(app) as client:
+        r = await asyncio.wait_for(
+            client.post(_STORE, json={"path": str(target), "migrate": True}), _BOUND_S
+        )
+
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["details"]["image_slots"] == ["img"]
+
+
+@pytest.mark.asyncio
+async def test_the_last_change_outlives_a_restart(tmp_hal0_home: str, tmp_path: Path) -> None:
+    """A caller told "still running" learns how the change ended after hal0-api restarts too."""
+    _seed_default_store()
+    target = tmp_path / "new-store"
+    target.mkdir()
+    async with _asgi_client(create_app()) as client:
+        moved = await client.post(_STORE, json={"path": str(target), "migrate": True})
+    assert moved.status_code == 200, moved.text
+
+    async with _asgi_client(create_app()) as client:  # a new process: nothing in memory
+        after = (await client.get(_STORE)).json()
+
+    assert after["last_change"]["state"] == "completed"
+    assert after["last_change"]["target"] == str(target)
+
+
+@pytest.mark.asyncio
+async def test_a_change_a_stop_cut_off_reads_interrupted(tmp_hal0_home: str) -> None:
+    """A record still ``running`` with no change running in this process was cut off."""
+    model_store.record_store_change(
+        {"state": "running", "source": "/old", "target": "/new", "started_at": 1.0}
+    )
+
+    async with _asgi_client(create_app()) as client:
+        state = (await client.get(_STORE)).json()
+
+    assert state["running_change"] is None
+    assert state["last_change"]["state"] == "interrupted"
+    assert state["last_change"]["target"] == "/new"

@@ -80,6 +80,8 @@ from hal0.registry.model_store import (
     end_store_change,
     execute_migration,
     plan_migration,
+    record_store_change,
+    recorded_store_change,
     refuse_during_store_change,
     running_store_change,
 )
@@ -750,11 +752,12 @@ async def get_model_store(request: Request) -> dict[str, Any]:
       * ``suggestions`` — preset chips for firstrun + settings.
       * ``running_change`` — the store change running now (its ``source``
         and ``target``), or ``None``.
-      * ``last_change`` — the outcome of the last store change this hal0-api
-        process ran (``state`` ``completed``, ``partial`` or ``failed``, its
-        ``source`` and ``target``, and ``migration`` or ``error``), or
-        ``None``. A caller that dropped its request, or stopped waiting,
-        learns the result here (#3987).
+      * ``last_change`` — the outcome of the last store change (``state``
+        ``completed``, ``partial`` or ``failed``, its ``source`` and
+        ``target``, and ``migration`` or ``error``), or ``None``. It is kept on
+        disk, so it outlives a restart; a change that a stop cut off before it
+        could record its end reads ``interrupted``. A caller that dropped its
+        request, or stopped waiting, learns the result here (#3987).
     """
     cfg = getattr(request.app.state, "hal0_config", None)
     if cfg is None:
@@ -762,7 +765,11 @@ async def get_model_store(request: Request) -> dict[str, Any]:
         request.app.state.hal0_config = cfg
     payload = await asyncio.to_thread(_store_state_payload, cfg)
     payload["running_change"] = running_store_change()
-    payload["last_change"] = getattr(request.app.state, "model_store_last_change", None)
+    # This process's last change, else the one on record: a caller that got
+    # "still running" learns the outcome after a restart too (#3987).
+    payload["last_change"] = getattr(
+        request.app.state, "model_store_last_change", None
+    ) or await asyncio.to_thread(recorded_store_change)
     return payload
 
 
@@ -802,8 +809,11 @@ async def _running_image_slots(request: Request) -> list[str] | None:
     folders from it, so a move while it runs copies past files it is still
     writing and leaves its mounts on folders the move then removes (#3987).
     Only ``offline`` counts as stopped: a slot in ``error`` may still have its
-    container up, or be restarted. A slot whose config cannot be read may be
-    the editor, so it counts too.
+    container up, or be restarted. An ``offline`` slot whose unit is active
+    counts too (a start-up adoption that found nothing to adopt leaves one),
+    and so does a slot whose config cannot be read, which may be the editor.
+    A load of the editor that has passed its check holds the store itself
+    until its slot reports ``starting``.
     """
     from hal0.slots._cfg_helpers import is_image_editor_cfg
     from hal0.slots.state import SlotState
@@ -814,13 +824,24 @@ async def _running_image_slots(request: Request) -> list[str] | None:
     try:
         configs, unreadable = await slot_manager.iter_configs_detailed()
         snapshots = await slot_manager.list()
+        editor = {
+            str(c.get("name") or "")
+            for c in configs
+            if isinstance(c, dict) and is_image_editor_cfg(c)
+        }
+        editor.update(unreadable)
+        running: list[str] = []
+        unit_is_active = getattr(slot_manager, "unit_is_active", None)
+        for snap in snapshots:
+            if snap.name not in editor:
+                continue
+            if snap.state != SlotState.OFFLINE or (
+                callable(unit_is_active) and await unit_is_active(snap.name)
+            ):
+                running.append(snap.name)
     except Exception:
         return None
-    editor = {
-        str(c.get("name") or "") for c in configs if isinstance(c, dict) and is_image_editor_cfg(c)
-    }
-    editor.update(unreadable)
-    return sorted(s.name for s in snapshots if s.name in editor and s.state != SlotState.OFFLINE)
+    return sorted(running)
 
 
 def _refuse_while_image_editor_runs(running: list[str] | None) -> None:
@@ -1009,6 +1030,7 @@ def _store_change_done(
         state = "partial" if result.get("status") == "partial" else "completed"
         outcome.update(state=state, migration=result.get("migration"))
     app.state.model_store_last_change = outcome
+    record_store_change(outcome)
 
 
 async def _apply_store_change(
@@ -1054,6 +1076,14 @@ async def _apply_store_change(
                 code="models.store_changed",
                 details={"planned_from": planned_from, "now": fresh.models.effective_store()},
             )
+        record_store_change(
+            {
+                "state": "running",
+                "source": plan.source or planned_from,
+                "target": path,
+                "started_at": time.time(),
+            }
+        )
         task = asyncio.create_task(_move_then_switch(request=request, path=path, plan=plan))
     except BaseException:
         end_store_change()

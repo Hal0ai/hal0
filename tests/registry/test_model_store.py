@@ -380,3 +380,38 @@ def test_a_rename_that_fails_for_another_reason_fails_the_entry_without_a_copy(
     assert result.moved == []
     assert [row["name"] for row in result.failed] == ["Model"]
     assert (src / "Model" / "a.gguf").exists()
+
+
+def test_a_whole_copy_already_at_the_target_counts_as_moved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a kill between the rename into place and the rename aside leaves: the entry in both stores.
+
+    The rerun sees the same copy at the target, drops the source copy and
+    finishes, instead of failing with ``target_exists`` on every run.
+    """
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    _model_dir(src)
+    dst.mkdir()
+    shutil.copytree(src / "Model", dst / "Model")  # keeps sizes and modification times
+    _two_filesystems(monkeypatch)
+
+    result = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert result.moved == ["Model"]
+    assert result.failed == []
+    assert not (src / "Model").exists()
+    assert (dst / "Model" / "a.gguf").read_bytes() == b"a" * 4096
+
+
+def test_a_different_entry_of_the_same_name_still_fails(tmp_path: Path) -> None:
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    _model_dir(src)
+    (dst / "Model").mkdir(parents=True)
+    (dst / "Model" / "a.gguf").write_bytes(b"other")
+
+    result = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert result.moved == []
+    assert [row["reason"] for row in result.failed] == ["target_exists"]
+    assert (src / "Model" / "a.gguf").exists()
