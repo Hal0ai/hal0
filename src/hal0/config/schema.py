@@ -830,14 +830,12 @@ class SlotConfig(BaseModel):
     @field_validator("name")
     @classmethod
     def name_valid(cls, v: str) -> str:
-        import re
-
         if not v or not v.strip():
             raise ValueError("slot name must not be empty")
-        # Mirror haloai's slot-name policy: lowercase alphanumeric + - + _,
-        # max 32 chars, must start with alphanumeric.  This is the same
-        # regex used in haloai lib/config.py:create_slot_config().
-        if not re.match(r"^[a-z0-9][a-z0-9_-]{0,31}$", v):
+        # The slot name rule (hal0.slots.naming), matched in full.
+        from hal0.slots.naming import is_valid_slot_name
+
+        if not is_valid_slot_name(v):
             raise ValueError(
                 f"slot name {v!r}: use lowercase alphanumeric, hyphens, underscores; "
                 f"start with alphanumeric; max 32 chars"

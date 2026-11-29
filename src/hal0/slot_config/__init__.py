@@ -510,7 +510,9 @@ class SlotConfigStore:
         from hal0.slots.layout import resolve_slot_stem
 
         base = self._slots_dir or paths.slots_config_dir()
-        return base / f"{resolve_slot_stem(base, slot_name) or slot_name}.toml"
+        from hal0.slots.layout import slot_toml_path
+
+        return slot_toml_path(base, resolve_slot_stem(base, slot_name) or slot_name)
 
     # ── apply (compute-only) ─────────────────────────────────────────────────
 

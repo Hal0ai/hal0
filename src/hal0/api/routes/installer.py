@@ -562,7 +562,7 @@ async def update_slot_model(name: str, request: Request) -> dict[str, Any]:
         )
     model_id = model_id.strip()
 
-    slot_path = paths.slots_config_dir() / f"{name}.toml"
+    slot_path = paths.slot_config_file(name)
     if not slot_path.exists():
         raise SlotTomlNotFound(
             f"slot TOML for {name!r} does not exist; create the slot first",

@@ -25,8 +25,27 @@ the seam can all import it without an import cycle.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
+
+#: The slot name rule: lowercase letters and digits, ``-`` and ``_``, at most
+#: 32 characters, starting with a letter or digit. A slot name becomes file and
+#: directory names and the slot's unit and container names, so it is always
+#: matched in full: with ``re.match`` a trailing ``$`` would also pass a final
+#: newline.
+_SLOT_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+
+#: How the rule reads in an error message.
+SLOT_NAME_RULE = (
+    "lowercase letters and digits, '-' and '_', at most 32 characters, "
+    "starting with a letter or digit"
+)
+
+
+def is_valid_slot_name(name: object) -> bool:
+    """True when *name* is a slot name the rule allows, matched in full."""
+    return isinstance(name, str) and _SLOT_NAME_RE.fullmatch(name) is not None
 
 
 def slot_instance_token(slot_cfg: Mapping[str, Any]) -> str:

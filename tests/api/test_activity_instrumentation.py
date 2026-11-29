@@ -16,18 +16,18 @@ def _activity(client: TestClient, **params):
 
 
 def test_delete_unknown_slot_records_error_outcome(client: TestClient) -> None:
-    r = client.delete("/api/slots/__nope__")
+    r = client.delete("/api/slots/nope-unknown")
     assert r.status_code >= 400  # typed error surfaced
     rows = _activity(client, action="slot.delete")
     assert rows, "expected a slot.delete audit row"
     row = rows[0]
     assert row["outcome"] == "error"
     assert row["severity"] == "error"
-    assert row["target"] == "__nope__"
+    assert row["target"] == "nope-unknown"
     assert row["actor"] == "dashboard"
 
 
 def test_actor_from_agent_header(client: TestClient) -> None:
-    client.delete("/api/slots/__nope2__", headers={"X-hal0-Agent": "claude-dev"})
+    client.delete("/api/slots/nope-unknown-2", headers={"X-hal0-Agent": "claude-dev"})
     rows = _activity(client, action="slot.delete", actor="mcp:claude-dev")
-    assert rows and rows[0]["target"] == "__nope2__"
+    assert rows and rows[0]["target"] == "nope-unknown-2"

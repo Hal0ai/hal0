@@ -43,13 +43,23 @@ def is_id_stem(stem: str) -> bool:
 
 
 def slot_toml_path(config_dir: Path | str, key: str | int) -> Path:
-    """The ``<key>.toml`` config path under *config_dir* for a name-or-id key."""
-    return Path(config_dir) / f"{key}.toml"
+    """The ``<key>.toml`` config path under *config_dir* for a name-or-id key.
+
+    The key must be one path component (:func:`hal0.config.paths.slot_path_component`).
+    """
+    from hal0.config.paths import slot_path_component
+
+    return Path(config_dir) / f"{slot_path_component(str(key))}.toml"
 
 
 def slot_state_path(data_dir: Path | str, key: str | int) -> Path:
-    """The ``<key>/state.json`` state path under *data_dir* for a name-or-id key."""
-    return Path(data_dir) / str(key) / "state.json"
+    """The ``<key>/state.json`` state path under *data_dir* for a name-or-id key.
+
+    The key must be one path component (:func:`hal0.config.paths.slot_path_component`).
+    """
+    from hal0.config.paths import slot_path_component
+
+    return Path(data_dir) / slot_path_component(str(key)) / "state.json"
 
 
 def classify_layout(config_dir: Path | str) -> dict[str, str]:

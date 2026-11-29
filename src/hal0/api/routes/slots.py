@@ -31,7 +31,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, BackgroundTasks, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
 
@@ -57,14 +57,46 @@ from hal0.slots import metrics_collect as _metrics_collect
 from hal0.slots import port_alloc as _port_alloc
 from hal0.slots import voices as _voices
 from hal0.slots.manager import Slot, SlotManager
-from hal0.slots.naming import slot_token_for, slot_unit_name
+from hal0.slots.naming import SLOT_NAME_RULE, is_valid_slot_name, slot_token_for, slot_unit_name
 from hal0.slots.state import SlotNotFound
 
 log = structlog.get_logger(__name__)
 
 # Auth was removed by design. All routes are open on the local network.
 
-router = APIRouter()
+
+def _invalid_slot_name(name: object) -> BadRequest:
+    return BadRequest(
+        f"slot name {name!r} is not allowed: use {SLOT_NAME_RULE}",
+        code="slot.invalid_name",
+        details={"slot": name},
+    )
+
+
+async def _slot_name_in_path(request: Request) -> None:
+    """Hold the ``{name}`` of every route on this router to the slot name rule.
+
+    A name that breaks the rule is refused with 400 ``slot.invalid_name``
+    unless it names a slot that already exists: a slot stored under such a
+    name before the rule was enforced must still list, load and delete. The
+    path builders (:func:`hal0.config.paths.slot_path_component`) refuse any
+    name that would leave the slots directories, whatever reaches them.
+    """
+    name = request.path_params.get("name")
+    if name is None or is_valid_slot_name(name):
+        return
+    sm = getattr(request.app.state, "slot_manager", None)
+    if sm is not None:
+        try:
+            known = {getattr(s, "name", None) for s in await sm.list()}
+        except Hal0Error:
+            known = set()
+        if name in known:
+            return
+    raise _invalid_slot_name(name)
+
+
+router = APIRouter(dependencies=[Depends(_slot_name_in_path)])
 
 
 @router.get("/flm/models")
@@ -758,6 +790,8 @@ async def create_slot(request: Request, background_tasks: BackgroundTasks) -> di
             "slot 'name' is required (non-empty string)",
             code="slot.name_required",
         )
+    if not is_valid_slot_name(name):
+        raise _invalid_slot_name(name)
 
     # "Set as default" from the create modal: a top-level ``default: true`` here
     # means "promote this slot's MODEL as its type's default" (the model-layer
@@ -933,6 +967,8 @@ async def rename_slot(name: str, request: Request) -> dict[str, object]:
             code="slot.name_required",
             details={"slot": name},
         )
+    if not is_valid_slot_name(new_name.strip()):
+        raise _invalid_slot_name(new_name)
     async with record_action(
         request,
         category="slot",

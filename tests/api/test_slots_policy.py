@@ -180,7 +180,7 @@ def test_create_slot_custom_pool_outside_slot_range_still_auto_assigns(
         r = isolated_client.post(
             "/api/slots",
             json={
-                "name": f"pool{len(body_extra)}{body_extra.get('port', 'x')}",
+                "name": f"pool{len(body_extra)}{body_extra.get('port', 'x')}".lower(),
                 "model": "qwen3-4b-q4_k_m",
                 "device": "gpu-vulkan",
                 **body_extra,
