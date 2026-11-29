@@ -529,7 +529,7 @@ def _two_docs() -> list[Doc]:
     ("external_id", "step"),
     [
         # The case of #4151: every page synced, then one section's index topic failed.
-        ("hal0-docs--index--getting-started", "create"),
+        ("hal0-docs--index--getting-started--2", "create"),
         ("hal0-docs--guides--b", "create"),
         ("hal0-docs--guides--b", "lookup"),
         ("hal0-docs--index--guides", "lookup"),

@@ -37,7 +37,8 @@ def test_one_index_topic_per_section_present_in_docs() -> None:
     }
     topics = build_index_topics(docs, url_map)
     assert {t.external_id for t in topics} == {
-        "hal0-docs--index--getting-started",
+        # Re-keyed by INDEX_ID_OVERRIDES (#4151).
+        "hal0-docs--index--getting-started--2",
         "hal0-docs--index--concepts",
     }
     assert all("/" not in t.external_id for t in topics)
@@ -82,3 +83,16 @@ def test_unresolved_doc_shows_placeholder_not_a_crash() -> None:
     docs = [_doc("guides", None, "a", "Alpha", 10)]
     [topic] = build_index_topics(docs, url_map={})
     assert "unresolved" in topic.body_md
+
+
+def test_the_getting_started_index_is_re_keyed_and_the_others_are_not() -> None:
+    """#4151: the old Getting started index id is held by a topic removed on
+    the forum, so that one section's index is keyed under a new id."""
+    from scripts.docs_discourse_sync.index_topics import INDEX_ID_OVERRIDES, index_external_id
+
+    assert index_external_id("getting-started") == "hal0-docs--index--getting-started--2"
+    for section in ("concepts", "guides", "operate", "reference"):
+        assert index_external_id(section) == f"hal0-docs--index--{section}"
+    assert set(INDEX_ID_OVERRIDES) == {"getting-started"}
+    # Within Discourse's external_id rules: no "/", at most 50 characters.
+    assert all("/" not in v and len(v) <= 50 for v in INDEX_ID_OVERRIDES.values())
