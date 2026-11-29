@@ -739,3 +739,68 @@ def test_delete_without_dataset_keeps_default_sweep(
     )
     assert r.status_code == 200, r.text
     assert stub_wrapper.delete_calls[0]["dataset"] is None
+
+
+# ── ADR-0065: an agent key deletes one id per call ─────────────────────────
+
+AGENT_ADMIN_KEY = "admin-key-for-agent-delete"
+
+
+@pytest.fixture
+def agent_box(
+    stub_wrapper: StubWrapper, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[TestClient, str]]:
+    """The memory routes behind the real auth gate, sign-in on, an agent key issued."""
+    from hal0.api import auth as auth_mod
+    from hal0.bridge.store import BridgeStore
+
+    monkeypatch.setenv("HAL0_REQUIRE_AUTH", "1")
+    monkeypatch.setenv("HAL0_ADMIN_KEY", AGENT_ADMIN_KEY)
+    auth_mod._require_auth_cache = None
+    store = BridgeStore(tmp_path / "bridge.db")
+    store.open()
+    monkeypatch.setattr(auth_mod, "bridge_store", lambda: store)
+    _row, key = store.issue_agent_key("hermes", created_by="t")
+    app = _build_app(stub_wrapper)
+    app.add_middleware(auth_mod.AuthEnforcementMiddleware)
+    with TestClient(app) as c:
+        yield c, key
+    auth_mod._require_auth_cache = None
+
+
+def test_agent_key_deletes_one_id(
+    agent_box: tuple[TestClient, str], stub_wrapper: StubWrapper
+) -> None:
+    client, key = agent_box
+    r = client.post(
+        "/api/memory/delete", json={"ids": ["a"]}, headers={"Authorization": f"Bearer {key}"}
+    )
+    assert r.status_code == 200, r.text
+    assert [c["ids"] for c in stub_wrapper.delete_calls] == [["a"]]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"ids": ["a", "b"]}, {"ids": []}, {}, {"ids": "a"}],
+    ids=["two-ids", "zero-ids", "no-ids", "not-a-list"],
+)
+def test_agent_key_bulk_or_empty_delete_is_refused(
+    agent_box: tuple[TestClient, str], stub_wrapper: StubWrapper, body: dict[str, Any]
+) -> None:
+    client, key = agent_box
+    r = client.post("/api/memory/delete", json=body, headers={"Authorization": f"Bearer {key}"})
+    assert r.status_code == 403, r.text
+    assert r.json()["error"]["code"] == memory_routes.AGENT_BULK_DELETE_CODE
+    assert stub_wrapper.delete_calls == []
+
+
+def test_admin_key_bulk_delete_is_unaffected(
+    agent_box: tuple[TestClient, str], stub_wrapper: StubWrapper
+) -> None:
+    client, _key = agent_box
+    headers = {"Authorization": f"Bearer {AGENT_ADMIN_KEY}"}
+    r = client.post("/api/memory/delete", json={"ids": ["a", "b"]}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert stub_wrapper.delete_calls[0]["ids"] == ["a", "b"]
+    empty = client.post("/api/memory/delete", json={"ids": []}, headers=headers)
+    assert empty.status_code == 400

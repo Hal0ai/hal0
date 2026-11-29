@@ -32,7 +32,8 @@ from fastapi import APIRouter, Request, Response
 from pydantic import ValidationError
 
 from hal0.api._audit import record_action
-from hal0.api.middleware.error_codes import BadRequest, Hal0Error
+from hal0.api.auth import judged_principal
+from hal0.api.middleware.error_codes import BadRequest, Forbidden, Hal0Error
 from hal0.config.loader import hal0_config_txn, load_hal0_config
 from hal0.config.schema import MemoryGraphConfig
 from hal0.errors import MemoryEngineUnavailable
@@ -2014,6 +2015,11 @@ async def memory_list(
     )
 
 
+#: The code ``POST /api/memory/delete`` refuses an agent principal's body with
+#: when its ``ids`` is not exactly one id (ADR-0065).
+AGENT_BULK_DELETE_CODE = "memory.delete.agent_single_id"
+
+
 @router.post("/delete")
 async def memory_delete(request: Request) -> dict[str, int]:
     """Delete by id. Body: ``{ids: [...], dataset?}``. Returns ``{deleted: int}``.
@@ -2045,9 +2051,20 @@ async def memory_delete(request: Request) -> dict[str, int]:
     enforce (``_deletable_ids``) — a doc the caller could not have read in
     this call is withheld. The wrapper's audit log stamps the call with the
     agent identity either way.
+
+    A caller of the ``agent`` tier (ADR-0065) deletes one id per call: a body
+    whose ``ids`` is not a list of exactly one id is refused with 403
+    :data:`AGENT_BULK_DELETE_CODE`, as the admin MCP tool surface gates a
+    delete of more than one id.
     """
     body = await _read_json_body(request)
     ids = body.get("ids")
+    if judged_principal(request).tier == "agent" and not (isinstance(ids, list) and len(ids) == 1):
+        raise Forbidden(
+            "an agent key deletes one memory id per call",
+            code=AGENT_BULK_DELETE_CODE,
+            details={"path": "/api/memory/delete"},
+        )
     if not isinstance(ids, list) or not ids:
         raise BadRequest(
             "memory_delete requires 'ids' (non-empty list)",
