@@ -4,6 +4,7 @@
 // so a refused switch really goes through the patch hook's rollback.
 import React, { act, createElement, useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { settleQueries } from '@/test/settle-queries'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, click, mount } from '@/dash/memory-area/shared/test-harness'
 import type { UpstreamEntry, UpstreamModelRow } from '@/api/hooks/useUpstreams'
@@ -135,35 +136,8 @@ const tick = () =>
     await new Promise((r) => setTimeout(r, 4))
   })
 
-// Wait for what the test set in motion, not for a fixed time (#3953). react-query hands results
-// to React through a zero-delay timer, so waiting is real time; how much depends on the machine.
-// One 4 ms tick was enough on an idle one and not on a loaded CI runner, where the provider list
-// arrived late and every read of it found nothing. So: tick until no query or mutation is in
-// flight, then once more for the result to reach React.
-//
-// Bounded at SETTLE_TICKS. Hitting the bound is a failure that names what never finished: a
-// request that hangs must not pass as "nothing arrived", and must not hang the suite either.
-const SETTLE_TICKS = 250
-
-function unfinished(): string {
-  const queries = qc
-    .getQueryCache()
-    .findAll({ fetchStatus: 'fetching' })
-    .map((query) => JSON.stringify(query.queryKey))
-  const mutations = qc.isMutating()
-  return [...queries, ...(mutations ? [`${mutations} mutation(s)`] : [])].join(', ')
-}
-
-async function settle() {
-  for (let i = 0; i < SETTLE_TICKS; i++) {
-    await tick()
-    if (!qc.isFetching() && !qc.isMutating()) {
-      await tick()
-      return
-    }
-  }
-  throw new Error(`settle(): still waiting after ${SETTLE_TICKS} ticks for ${unfinished()}`)
-}
+// Wait for what the test set in motion, not for a fixed time (#3953); the helper is shared (#4114).
+const settle = () => settleQueries(qc)
 
 const q = <T extends Element = HTMLElement>(sel: string) => document.querySelector(sel) as T | null
 const qa = (sel: string) => Array.from(document.querySelectorAll<HTMLElement>(sel))

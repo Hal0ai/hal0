@@ -4,6 +4,7 @@
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { settleQueries } from '@/test/settle-queries'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 ;(globalThis as unknown as { window: typeof globalThis }).window = globalThis
@@ -94,15 +95,8 @@ function mount(open = true) {
     )
   })
 }
-async function settle() {
-  // The catalog and the provider list load through react-query: wait for both before acting.
-  await act(async () => {
-    await vi.waitFor(() => {
-      if (qc.getQueryCache().getAll().some((q) => q.state.status === 'pending')) throw new Error('queries still loading')
-    })
-    await new Promise((r) => setTimeout(r, 0))
-  })
-}
+// The catalog and the provider list load through react-query: wait for both before acting (#4114).
+const settle = () => settleQueries(qc)
 const $ = (sel: string) => document.body.querySelector(sel) as HTMLElement | null
 const byText = (tag: string, text: string) =>
   Array.from(document.body.querySelectorAll(tag)).find((e) => e.textContent?.trim().startsWith(text)) as HTMLElement | undefined
@@ -689,7 +683,8 @@ describe('AddProviderModal', () => {
     if (stage === 'create') box.handlers['/api/upstreams'] = () => d.promise
     else box.handlers['/api/providers/mm/credentials'] = () => d.promise
     click(submitBtn())
-    await settle()
+    // The request is held open on purpose: wait for the queries, not for it.
+    await settleQueries(qc, { mutations: false })
     act(() => root.unmount())
     root = createRoot(host)
     if (how === 'resolve') d.resolve({ name: 'mm', auth_value_env: 'MM_API_KEY' })

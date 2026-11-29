@@ -3,6 +3,7 @@
 // Models → Providers: the detail panel. Real hooks and query cache; only the HTTP client is replaced.
 import React, { act, createElement } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { settleQueries } from '@/test/settle-queries'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, click, mount } from '@/dash/memory-area/shared/test-harness'
 import type { UpstreamEntry, UpstreamModelRow } from '@/api/hooks/useUpstreams'
@@ -99,12 +100,8 @@ function view(selected: Sel) {
   const m = mount(ui(selected))
   return { ...m, onSelect, rerender: (s: Sel) => m.render(ui(s)) }
 }
-// react-query hands results to React through a zero-delay timer, so waiting is real time.
-async function settle() {
-  await act(async () => {
-    await new Promise((r) => setTimeout(r, 4))
-  })
-}
+// react-query hands results to React through a zero-delay timer, so waiting is real time (#4114).
+const settle = () => settleQueries(qc)
 
 const q = <T extends Element = HTMLElement>(sel: string) => document.querySelector(sel) as T | null
 const qa = (sel: string) => Array.from(document.querySelectorAll<HTMLElement>(sel))

@@ -22,6 +22,7 @@ import * as ReactDOMClient from 'react-dom/client'
 import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { settleQueries } from '@/test/settle-queries'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -83,10 +84,11 @@ let list: { agent_id: string; active: string | null; personas: unknown[] }
 // Every root is unmounted in afterEach, so a failed assertion cannot leak a
 // mounted modal (and its QueryClient) into the next test.
 const roots: ReactDOMClient.Root[] = []
+let qc: QueryClient
 function mount(el: React.ReactElement) {
   const host = document.createElement('div')
   document.body.appendChild(host)
-  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const root = createRoot(host)
   roots.push(root)
   act(() => {
@@ -94,14 +96,8 @@ function mount(el: React.ReactElement) {
   })
 }
 
-// Let react-query resolve the faked fetches and React commit the result.
-async function settle() {
-  for (let i = 0; i < 5; i++) {
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0))
-    })
-  }
-}
+// Wait for the faked fetches to resolve and React to commit them (#4114).
+const settle = () => settleQueries(qc)
 
 function field(match: (el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement) => boolean) {
   return Array.from(
