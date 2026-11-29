@@ -2381,6 +2381,12 @@ PYEOF
             for _bench_unit in hal0-bench-worker.service hal0-bench.timer; do
                 if unit_state_off "${_bench_state[${_bench_unit}]}"; then
                     unit_left_off_note "${_bench_unit}" "${_bench_state[${_bench_unit}]}"
+                elif [[ "${_bench_unit}" == "hal0-bench.timer" && "${_bench_state[${_bench_unit}]}" == "not-found" ]]; then
+                    # A fresh install does not schedule the weekly benchmark
+                    # (#3988): its exclusive window stops loaded slots for up
+                    # to four hours. The worker above stays on, so a run can be
+                    # started from the dashboard; a re-run keeps an enabled timer.
+                    info "hal0-bench.timer is not turned on: the weekly benchmark stops loaded slots for up to four hours. Start a run from the dashboard's Benchmarks page, or schedule it weekly with 'systemctl enable --now hal0-bench.timer'"
                 else
                     systemctl enable --now "${_bench_unit}" >/dev/null 2>&1 || true
                 fi
