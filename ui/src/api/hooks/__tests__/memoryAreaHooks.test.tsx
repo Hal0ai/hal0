@@ -15,6 +15,7 @@
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { settleQueries } from '@/test/settle-queries'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -69,14 +70,8 @@ function mountHooks<T>(useHooks: () => T) {
   return () => latest
 }
 
-/** Let queued fetches resolve and their renders commit. */
-async function settle() {
-  for (let i = 0; i < 3; i++) {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
-  }
-}
+/** Let queued fetches resolve and their renders commit (#4114). */
+const settle = () => settleQueries(qc)
 
 const gets = () => calls.filter((c: Call) => c.method === 'GET').map((c: Call) => c.url)
 const countGets = (url: string) => gets().filter((u: string) => u === url).length
