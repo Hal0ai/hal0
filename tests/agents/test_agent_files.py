@@ -8,7 +8,6 @@ import pytest
 import yaml
 
 from hal0.agents import agent_files as af
-from hal0.security.nofollow import UnsafePathError
 
 
 def test_reads_a_regular_file(tmp_path):
@@ -60,7 +59,8 @@ def test_refuses_symlinked_directory_in_untrusted_parent(tmp_path):
     real.mkdir()
     (real / "config.yaml").write_text("a: 1\n")
     (shared / "home").symlink_to(real)
-    with pytest.raises(UnsafePathError):
+    # Refused like the file itself would be, so callers handle one type.
+    with pytest.raises(af.RefusedFile, match="a directory on the way is a symlink"):
         af.read_untrusted(shared / "home" / "config.yaml")
 
 

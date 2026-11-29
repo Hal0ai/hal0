@@ -2221,9 +2221,19 @@ def check_hermes_brain_memory(*, home: Path | None = None) -> Check:
     row reports it: shared unless ``hal0: {memory_private: true}``. A profile
     that is not there passes. ADVISORY (never critical).
     """
+    from hal0.agents import agent_files
     from hal0.agents import hermes_api as ha
 
     root = home if home is not None else ha.hermes_home()
+    brain_dir = root / "profiles" / "hal0-brain"
+    if agent_files.is_link(brain_dir):
+        return Check(
+            "hermes_brain_memory",
+            "Hermes hal0-brain profile memory",
+            _WARN,
+            f"{brain_dir} is refused (a link), so hal0 reads nothing through it; make it a "
+            "real directory, then run `sudo hal0 agent reprovision hermes --repair`",
+        )
     return _memory_headers_check(
         "hermes_brain_memory",
         "Hermes hal0-brain profile memory",
@@ -4984,13 +4994,28 @@ def check_hermes_config_files(*, hermes_home: Path | None = None) -> Check:
 
     name, title = "hermes_config_files", "Hermes config files hal0 reads"
     home = hermes_home if hermes_home is not None else hp.HERMES_HOME_DEFAULT
+    if agent_files.is_link(home):
+        return Check(
+            name,
+            title,
+            _WARN,
+            f"{home} is refused (a link): hal0 reads nothing through it. To fix: make it a "
+            "real directory, then run `sudo hal0 agent reprovision hermes --repair`",
+        )
     for directory in (home, home / "profiles"):
         if agent_files.lexists(directory) and not _can_list(directory):
             raise PermissionError(13, "Permission denied", str(directory))
-    paths = [home / "config.yaml"]
-    paths += [home / "profiles" / p / "config.yaml" for p in ha.profile_dirs(home)]
     refused: list[str] = []
+    unreadable: list[str] = []
     seen = 0
+    paths = [home / "config.yaml"]
+    for profile in ha.profile_dirs(home):
+        directory = home / "profiles" / profile
+        if agent_files.is_link(directory):
+            seen += 1
+            refused.append(f"{directory}: a link")
+            continue
+        paths.append(directory / "config.yaml")
     for path in paths:
         try:
             data = agent_files.load_yaml_mapping(agent_files.read_untrusted_text(path))
@@ -4999,7 +5024,9 @@ def check_hermes_config_files(*, hermes_home: Path | None = None) -> Check:
         except FileNotFoundError:
             continue
         except PermissionError:
-            raise
+            seen += 1
+            unreadable.append(str(path))
+            continue
         except (*agent_files.REFUSED_ERRORS, yaml.YAMLError, RecursionError, UnicodeError) as exc:
             seen += 1
             reason = (
@@ -5009,17 +5036,38 @@ def check_hermes_config_files(*, hermes_home: Path | None = None) -> Check:
             )
             refused.append(f"{path}: {reason}")
             continue
+        except OSError as exc:
+            seen += 1
+            refused.append(f"{path}: {_file_problem(exc)}")
+            continue
         seen += 1
+    if unreadable and not refused:
+        return Check(
+            name,
+            title,
+            _WARN,
+            "not readable by this account: "
+            + "; ".join(unreadable)
+            + " — re-run with `sudo hal0 doctor all`",
+        )
     if not seen:
         return Check(name, title, _PASS, "hermes not provisioned — nothing to check")
     if refused:
+        tail = (
+            "; not readable by this account: "
+            + "; ".join(unreadable)
+            + " — re-run with `sudo hal0 doctor all`"
+            if unreadable
+            else ""
+        )
         return Check(
             name,
             title,
             _WARN,
             "hal0 does not read, and leaves as they are: "
             + "; ".join(refused)
-            + f". To fix: {_config_refused_fix()}",
+            + f". To fix: {_config_refused_fix()}"
+            + tail,
         )
     return Check(name, title, _PASS, f"{seen} config.yaml file(s) read")
 

@@ -161,14 +161,17 @@ def read_untrusted(path: Path | str, *, limit: int | None = None) -> bytes:
 
     ``limit`` narrows the cap :func:`cap_for` gives ``path``; it never widens
     it. Raises ``FileNotFoundError`` when the file or a directory on the way is
-    missing, :class:`RefusedFile` when the file is refused, and
-    :class:`hal0.security.nofollow.UnsafePathError` when a directory on the way
-    is a link in a directory another account can write."""
+    missing, and :class:`RefusedFile` when the file is refused, a directory on
+    the way that is a link in a directory another account can write included
+    ("a directory on the way is a symlink")."""
     path = Path(path)
     cap = cap_for(path)
     if limit is not None:
         cap = max(0, min(cap, limit))
-    dfd = nofollow.open_dir(path.parent)
+    try:
+        dfd = nofollow.open_dir(path.parent)
+    except nofollow.UnsafePathError:
+        raise _refuse(path, "a directory on the way is a symlink") from None
     try:
         try:
             fd = os.open(path.name, _FILE_FLAGS, dir_fd=dfd)
