@@ -215,6 +215,10 @@ def _probe_here(path: Path, home: Path) -> bytes:
         os.lstat(path)
     except FileNotFoundError:
         return _ABSENT
+    except NotADirectoryError:
+        # Something other than a directory is where the config's directory
+        # should be: name that, not the file that cannot be under it.
+        raise owner_fs.UnsafePath(f"{path.parent} is not a directory; not read") from None
     return _PRESENT + _read_here(path, home)
 
 

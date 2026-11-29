@@ -412,3 +412,76 @@ def test_a_wide_console_gets_the_bank_table_with_reasons_under_it(monkeypatch) -
     rows = [line for line in out.output.splitlines() if "hal0:shared" in line and "│" in line]
     assert rows and "a target" not in rows[0]
     assert "hal0:shared: none: a target" in " ".join(out.output.split())
+
+
+# ── #4312 review: nothing another account chose reaches root's terminal raw ──
+
+_ESC = "\x1b]8;;evil\x07link\x1b[31m"
+
+
+def _printed(monkeypatch: pytest.MonkeyPatch, plan: dict[str, Any]) -> str:
+    import io
+
+    from rich.console import Console
+
+    buf = io.StringIO()
+    monkeypatch.setattr(cmd, "console", Console(file=buf, force_terminal=True, width=200))
+    cmd._print_plan(plan, applied=False)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("kind", ["link out of the home", "link to a directory in the home"])
+def test_a_hostile_name_in_a_client_config_refusal_prints_no_escape(
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pwd as _pwd
+
+    home = tmp_path / "me"
+    (home / ".hindsight").mkdir(parents=True)
+    if kind == "link out of the home":
+        target = tmp_path / f"out{_ESC}.json"
+        target.write_text("{}")
+    else:
+        target = home / f"dir{_ESC}"
+        target.mkdir()
+    (home / ".hindsight" / "coding-agent.json").symlink_to(target)
+    monkeypatch.setattr(fi.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(_pwd, "getpwuid", lambda uid: (_ for _ in ()).throw(KeyError(uid)))
+    monkeypatch.setattr(_pwd, "getpwnam", lambda name: (_ for _ in ()).throw(KeyError(name)))
+    with pytest.raises(fi.ClientConfigsUnreadable) as caught:
+        fi._default_client_configs()
+    [(path, why)] = caught.value.unreadable
+    assert "\x1b" not in why and "\\x1b" in why  # quoted where the reason is built
+    plan = {"refusals": [{"code": "client_configs_unreadable", "message": f"{path}: {why}"}]}
+    out = _printed(monkeypatch, plan)
+    assert "\x1b]8;;evil" not in out and "link\x1b[31m" not in out
+
+
+def test_a_warning_or_refusal_line_with_control_characters_is_cleaned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = {
+        "warnings": [f"a name {_ESC} here\nrefused: forged"],
+        "refusals": [{"code": "x", "message": f"also {_ESC}"}],
+    }
+    out = _printed(monkeypatch, plan)
+    assert "\x1b]8;;evil" not in out and "link\x1b[31m" not in out
+    assert "⏎" in out  # the line break is shown, not kept
+    assert not any(line.lstrip("│ ").startswith("refused: forged") for line in out.splitlines())
+
+
+def test_a_file_where_the_config_directory_should_be_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pwd as _pwd
+
+    home = tmp_path / "me"
+    home.mkdir()
+    (home / ".hindsight").write_text("not a directory")
+    monkeypatch.setattr(fi.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(_pwd, "getpwuid", lambda uid: (_ for _ in ()).throw(KeyError(uid)))
+    monkeypatch.setattr(_pwd, "getpwnam", lambda name: (_ for _ in ()).throw(KeyError(name)))
+    with pytest.raises(fi.ClientConfigsUnreadable) as caught:
+        fi._default_client_configs()
+    [(_path, why)] = caught.value.unreadable
+    assert why == f"{home / '.hindsight'} is not a directory; not read"

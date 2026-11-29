@@ -546,8 +546,12 @@ def _start_time(pid: int) -> str | None:
 
 
 def _record_self(path: Path) -> None:
-    """Written by a child: its pid and start time, for :func:`_kill_recorded`."""
-    path.write_text(f"{os.getpid()} {_start_time(os.getpid())}")
+    """Written by a child: its pid and start time, for :func:`_kill_recorded`.
+    Written to a temporary name and renamed, so a reader never sees it half
+    written (the parent may kill the child at any moment)."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(f"{os.getpid()} {_start_time(os.getpid())}")
+    os.replace(tmp, path)
 
 
 def _recorded_pid(path: Path) -> int:

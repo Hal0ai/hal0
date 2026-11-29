@@ -2689,6 +2689,14 @@ class ClientConfigsUnreadable(Exception):
         self.unreadable = unreadable
 
 
+def _quoted(text: str) -> str:
+    """``text`` as it is when it is all printable, else in Python's quoted
+    form, so a name another account chose (a link's target, a directory's
+    name) carries no control character into a refusal, wherever that is later
+    printed, logged or put into JSON (#4312 review)."""
+    return text if text.isprintable() else repr(text)
+
+
 def _default_client_configs() -> list[tuple[str, dict[str, Any]]]:
     """Every ``~/.hindsight/coding-agent.json`` a coding agent on this box may read."""
     import pwd
@@ -2712,10 +2720,10 @@ def _default_client_configs() -> list[tuple[str, dict[str, Any]]]:
         try:
             data = read_client_config_for_check(path, home)
         except (OSError, ValueError) as exc:
-            unreadable.append((str(path), str(exc) or type(exc).__name__))
+            unreadable.append((_quoted(str(path)), _quoted(str(exc) or type(exc).__name__)))
             continue
         except Exception as exc:
-            unreadable.append((str(path), f"{type(exc).__name__}: {exc}"))
+            unreadable.append((_quoted(str(path)), _quoted(f"{type(exc).__name__}: {exc}")))
             continue
         if data is not None:
             out.append((str(path), data))
@@ -3399,7 +3407,7 @@ class FoldIn(em.EngineMaintenance):
                     "client_configs_unreadable",
                     f"{path} cannot be checked ({why}); the fold-in needs to know whether a "
                     "coding agent there writes to the memory engine's own port. Fix or "
-                    "remove the file, then run it again",
+                    "remove what the reason names, then run it again",
                 )
         except Exception as exc:
             configs = []
