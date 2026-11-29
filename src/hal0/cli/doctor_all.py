@@ -4836,16 +4836,33 @@ def check_persona_store(
     uid = service_uid if service_uid is not None else nofollow.dir_owner(paths.var_lib())[0]
     summary = personas.check_migration(service_uid=uid, old_root=old_root, new_root=new_root)
     store = new_root if new_root is not None else personas.personas_root()
+    old = old_root if old_root is not None else personas.legacy_personas_root()
+    restart = "sudo systemctl restart hal0-api"
     if summary.status == "failed":
         reason = summary.refused[0]["reason"] if summary.refused else "cannot be opened"
-        return Check(name, title, _FAIL, f"{store}: {reason}; personas cannot be moved there")
+        return Check(
+            name,
+            title,
+            _FAIL,
+            f"{store}: {reason}; personas cannot be moved there. To fix: make {store} a "
+            f"directory (not a link) owned by hal0, then {restart}",
+        )
     if summary.pending:
         return Check(
             name,
             title,
             _FAIL,
-            f"not yet in {store}: {', '.join(summary.pending)}; hal0-api copies them when it "
-            "starts: sudo systemctl restart hal0-api",
+            f"not yet in {store}: {', '.join(summary.pending)}. hal0-api copies them when it "
+            f"starts: {restart}",
+        )
+    if summary.status == "refused":
+        reason = summary.refused[0]["reason"] if summary.refused else "refused"
+        return Check(
+            name,
+            title,
+            _WARN,
+            f"the old store {old} is left alone: {reason}. To fix: make it a directory (not a "
+            f"link) owned by hal0, or move it aside if its personas are not needed, then {restart}",
         )
     if summary.refused:
         listed = "; ".join(f"{r['name']}: {r['reason']}" for r in summary.refused)
@@ -4853,7 +4870,9 @@ def check_persona_store(
             name,
             title,
             _WARN,
-            f"not moved to {store}, left where they are: {listed}",
+            f"not moved to {store}, left where they are in {old}: {listed}. To fix: remove or "
+            "rename each stray file there (for example a .bak or an editor's backup), or make "
+            f"it a regular file with one link owned by hal0, then {restart}",
         )
     if summary.status == "no-old-store":
         return Check(name, title, _PASS, f"personas live in {store}; nothing to move")

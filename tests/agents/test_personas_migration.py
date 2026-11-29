@@ -482,3 +482,51 @@ def test_root_first_reset_seeds_defaults_then_the_move_carries_only_custom_perso
     assert set(summary.skipped_existing) == {"hermes.toml", "active.txt"}
     assert personas.get_active() == "hermes"
     assert (old / "hermes.toml").read_bytes() == EDITED_TOML
+
+
+def test_the_doctor_row_says_rerun_with_sudo_when_it_cannot_read_the_store(
+    old: Path, new: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.cli import doctor_all
+
+    def deny(_root: Path) -> int:
+        raise PermissionError(13, "Permission denied", str(new))
+
+    monkeypatch.setattr(personas, "_open_dir_nofollow", deny)
+    row = _row()
+    assert row.status == doctor_all._WARN
+    assert "re-run with `sudo hal0 doctor all`" in row.detail
+
+
+def test_a_new_store_another_account_owns_is_refused(
+    old: Path, new: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.cli import doctor_all
+
+    new.mkdir(parents=True)
+    store_ino = new.stat().st_ino
+    monkeypatch.setattr(personas, "_owned_by_service", lambda st: st.st_ino != store_ino)
+    summary = personas.migrate_out_of_agent_home()
+    assert summary.status == "failed"
+    assert summary.refused == [
+        {"name": "personas", "reason": "new store: not owned by the service account"}
+    ]
+    assert list(new.iterdir()) == []
+    row = doctor_all.check_persona_store(service_uid=_SUITE_EUID + 1, old_root=old)
+    assert row.status == doctor_all._FAIL
+    assert "not owned by the service account" in row.detail
+    assert "owned by hal0, then sudo systemctl restart hal0-api" in row.detail
+
+
+def test_every_doctor_state_names_its_remedy(old: Path, new: Path) -> None:
+    from hal0.cli import doctor_all
+
+    pending = _row()
+    assert "hal0-api copies them when it starts: sudo systemctl restart hal0-api" in pending.detail
+    (old / "hermes.toml.bak").write_bytes(b"x")
+    personas.migrate_out_of_agent_home()
+    refused = _row()
+    assert refused.status == doctor_all._WARN
+    assert "hermes.toml.bak: invalid id" in refused.detail
+    assert "remove or rename each stray file there (for example a .bak" in refused.detail
+    assert "sudo systemctl restart hal0-api" in refused.detail

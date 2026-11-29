@@ -612,6 +612,16 @@ def migrate_out_of_agent_home(
             summary.status = "failed"
             log.warning("personas.migrate_failed", path=str(new), error=str(exc))
             return summary
+        if not _owned_by_service(os.fstat(new_fd)):
+            os.close(new_fd)
+            summary.status = "failed"
+            summary.refused.append(
+                {"name": new.name, "reason": "new store: not owned by the service account"}
+            )
+            log.warning(
+                "personas.migrate_failed", path=str(new), error="not owned by the service account"
+            )
+            return summary
         try:
             for name in names:
                 _carry(summary, old, old_fd, new_fd, name)
@@ -689,9 +699,10 @@ def check_migration(
 
     For ``hal0 doctor``: the old store is walked with the same checks, with
     ``service_uid`` as the service account. ``status`` is ``failed`` when the
-    new store cannot be opened (a symlink included), ``pending`` names files
-    the store still lacks, ``refused`` the entries the move does not carry.
-    Nothing is logged and nothing is written."""
+    new store cannot be opened (a symlink included) or the service account
+    does not own it, ``pending`` names files the store still lacks, ``refused``
+    the entries the move does not carry. A ``PermissionError`` (this account
+    cannot look) is raised. Nothing is logged and nothing is written."""
     summary = MigrationSummary()
     old = old_root if old_root is not None else legacy_personas_root()
     new = new_root if new_root is not None else personas_root()
@@ -704,10 +715,19 @@ def check_migration(
         new_fd = _open_dir_nofollow(new)
     except FileNotFoundError:
         new_fd = None
+    except PermissionError:
+        raise  # this account cannot look: the caller says to re-run with sudo
     except (OSError, _Refused) as exc:
         summary.status = "failed"
         reason = exc.reason if isinstance(exc, _Refused) else str(exc)
         summary.refused.append({"name": new.name, "reason": f"new store: {reason}"})
+        return summary
+    if new_fd is not None and not owned(os.fstat(new_fd)):
+        os.close(new_fd)
+        summary.status = "failed"
+        summary.refused.append(
+            {"name": new.name, "reason": "new store: not owned by the service account"}
+        )
         return summary
     try:
         try:
