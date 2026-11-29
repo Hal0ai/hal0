@@ -2790,8 +2790,9 @@ async def dispatch(
     reads it with :func:`hal0.api.mcp_mount.client_id_resolver`). It, not the
     audit label ``client_id``, decides which ``private:<id>`` namespace is the
     caller's own (:func:`is_gated`), the judgment ``/mcp/memory`` and the
-    REST routes make (#4178). ``None`` falls back to ``client_id``, for the
-    in-process callers that pass no identity.
+    REST routes make (#4178). ``None`` is no identity, as ``anonymous`` and
+    ``""`` are (:func:`hal0.memory.namespace.is_callers_namespace`), so only
+    ``shared`` is the caller's own; an in-process caller names its identity.
     """
     if tool not in (AUTONOMOUS_READ_TOOLS | AUTONOMOUS_WRITE_TOOLS | GATED_TOOLS):
         return {"status": "error", "error": {"code": "mcp.unknown_tool", "tool": tool}}
@@ -2805,7 +2806,7 @@ async def dispatch(
     gated = is_gated(
         tool,
         args,
-        client_id=memory_identity if memory_identity is not None else client_id,
+        client_id=memory_identity,
         tier=caller_tier,
         slot_model=slot_model,
     )

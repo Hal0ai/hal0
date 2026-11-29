@@ -299,3 +299,39 @@ def test_the_mount_passes_the_tier_hook_to_the_memory_server(
     assert hooks["caller_tier_resolver"] is mcp_mount.caller_tier_resolver
     admin_hooks = app.state.mcp_servers["hal0-admin"].hal0_hooks
     assert admin_hooks["caller_tier_resolver"] is hooks["caller_tier_resolver"]
+
+
+@pytest.mark.asyncio
+async def test_no_memory_identity_is_judged_alike_on_both_mounts() -> None:
+    """With no memory identity, only ``shared`` is the caller's own, on both mounts.
+
+    The admin server used to fall back to the audit label (``agent:<name>``)
+    when its identity hook gave ``None``, so ``private:agent:<name>`` was the
+    caller's own there and not on ``/mcp/memory``.
+    """
+
+    async def _memory_dispatcher(_tool: str, _args: dict[str, Any]) -> dict[str, Any]:
+        return {"status": "ok"}
+
+    admin_server = admin.build_server(
+        state=SimpleNamespace(
+            approval_queue=ApprovalQueue(),
+            mcp_base_url="http://127.0.0.1:8080",
+            memory_dispatcher=_memory_dispatcher,
+        ),
+        bearer_resolver=lambda: ("service-key", _audit_label("agent")),
+        caller_tier_resolver=lambda: "agent",
+        memory_identity_resolver=lambda: None,
+    )
+    memory_server = memory.build_server(
+        wrapper=_Provider(),
+        approval_queue=ApprovalQueue(),
+        client_id_resolver=lambda: None,
+        caller_tier_resolver=lambda: "agent",
+    )
+    for dataset in ("shared", f"private:{CLIENT_ID}", f"private:agent:{CLIENT_ID}"):
+        args = {"ids": ["m-1"], "dataset": dataset}
+        on_admin = await _queued(admin_server, "memory_delete", args)
+        on_memory = await _queued(memory_server, "memory_delete", args)
+        assert on_admin == on_memory, (dataset, on_admin, on_memory)
+        assert on_admin is (dataset != "shared"), dataset
