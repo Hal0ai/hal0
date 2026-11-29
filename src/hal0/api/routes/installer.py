@@ -53,6 +53,7 @@ from hal0.install.orchestrate import (
     run_pull_and_activate,
 )
 from hal0.registry.curated import CURATED_MODELS
+from hal0.services.public_url import declared_public_url
 from hal0.slot_config import write_slot_toml
 from hal0.slots.config_write import check_model_registered
 from hal0.upstreams.huggingface import hf_token_from_env
@@ -686,9 +687,7 @@ async def install_services() -> dict[str, Any]:
     dots and offer the one-click repair below when a unit is down.
     """
     owui = "hal0-openwebui.service"
-    hermes_active = bool(os.environ.get("HAL0_HERMES_PUBLIC_URL")) or _unit_active(
-        "hal0-agent@hermes.service"
-    )
+    hermes_active = bool(declared_public_url("hermes")) or _unit_active("hal0-agent@hermes.service")
     services = [
         {
             "unit": owui,

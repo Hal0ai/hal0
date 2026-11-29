@@ -122,10 +122,10 @@ services exist. Each card shows:
   default, and under `[network].comfyui_listen = "loopback"` only from a page on
   the box itself, disabled anywhere else beside an SSH tunnel command), and mDNS
   `.local` URL when advertised. Behind a reverse proxy there is no browser URL
-  at all — the proxy's `:3001` and `:8188` are not the apps — so the card names
-  the variable to set instead (`HAL0_OPENWEBUI_PUBLIC_URL` or
-  `HAL0_COMFYUI_PUBLIC_URL`, in `/etc/hal0/api.env`) rather than linking a dead
-  address (see [Environment variables](/docs/reference/env-vars/));
+  at all — the proxy's `:3001` and `:8188` are not the apps — so the card says
+  to set the app's address on **Settings → Network** rather than linking a dead
+  address; the Open WebUI hint is itself a link to that page (see
+  [`[network]`](/docs/reference/config-schema/#network));
 - a LAN-IP fallback link — "Can't reach it? Try the IP link" — beside the
   name-based link, for clients that cannot resolve a `.local` name: the same app
   on the box's main LAN address, at the same port;
@@ -316,6 +316,11 @@ one line and a link here rather than a repeat.
   `hal0 network`. A dashboard whose buttons answer `403 auth.origin_forbidden`
   was opened through a name that is not on this list yet. See
   [Allow the public URL](/docs/operate/tls-and-listeners/#allow-the-public-url).
+  **App links** on the same page holds the addresses of Open WebUI, ComfyUI
+  and the Hermes dashboard behind that proxy (`[network].openwebui_public_url`,
+  `comfyui_public_url`, `hermes_public_url`). They are where the dashboard's
+  links point, they apply on the next request, and they add nothing to the
+  origin list.
 - **Doctor** — runs and renders `hal0 doctor`'s typed diagnoses (id,
   severity, evidence, next steps) over HTTP. Every fail/warn row carries at
   least one real next step, not just a description of the problem: a

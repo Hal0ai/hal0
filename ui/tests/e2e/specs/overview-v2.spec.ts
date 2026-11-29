@@ -219,8 +219,8 @@ test.describe('Overview v2 (#dashboard)', () => {
       comfyui: '', comfyui_ip: '', comfyui_lan: true, comfyui_public: false, comfyui_reason: 'proxy_needs_public_url',
     }
     await page.reload()
-    await expect(services.getByTestId('ov-svc-open-openwebui-hint')).toHaveText('Set HAL0_OPENWEBUI_PUBLIC_URL in /etc/hal0/api.env')
-    await expect(services.getByTestId('ov-svc-open-comfyui-hint')).toHaveText('Set HAL0_COMFYUI_PUBLIC_URL in /etc/hal0/api.env')
+    await expect(services.getByTestId('ov-svc-open-openwebui-hint')).toHaveText('Set the Open WebUI address in Settings → Network')
+    await expect(services.getByTestId('ov-svc-open-comfyui-hint')).toHaveText('Set the ComfyUI address in Settings → Network')
     await expect(services.getByTestId('ov-svc-openwebui-ip')).toHaveCount(0)
     await expect(services.getByTestId('ov-svc-open-comfyui')).toHaveCount(0)
     await expect(services.getByTestId('ov-svc-open-comfyui-ip')).toHaveCount(0)

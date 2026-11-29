@@ -23,7 +23,8 @@ export interface EditorAccess {
   tunnel: string
   /**
    * Set when hal0 gave no link because the dashboard is behind a proxy and no
-   * HAL0_COMFYUI_PUBLIC_URL is declared: the hint to show in place of the link, else null.
+   * ComfyUI address is declared ([network].comfyui_public_url): the hint to show in place of the
+   * link, else null.
    */
   needsPublicUrl: string | null
 }

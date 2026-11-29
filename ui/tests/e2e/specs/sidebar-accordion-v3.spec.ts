@@ -158,7 +158,7 @@ test.describe('sidebar Services zone', () => {
     await expect(svc.locator('[data-testid="svc-openwebui"]')).toHaveAttribute('rel', /noopener/)
   })
 
-  test('behind a proxy with no HAL0_OPENWEBUI_PUBLIC_URL the OpenWebUI row is a visible hint, not a link', async ({
+  test('behind a proxy with no Open WebUI address the OpenWebUI row is a hint that opens Settings ▸ Network, not a dead link', async ({
     page,
   }) => {
     await page.route('**/api/config/urls', (route) =>
@@ -180,9 +180,10 @@ test.describe('sidebar Services zone', () => {
     await expect(svc).toBeVisible({ timeout: FIVE_S })
 
     await expect(svc.locator('[data-testid="svc-openwebui"]')).toHaveCount(0)
-    await expect(svc.locator('[data-testid="svc-openwebui-hint"]')).toContainText(
-      'Set HAL0_OPENWEBUI_PUBLIC_URL in /etc/hal0/api.env',
-    )
+    const hint = svc.locator('[data-testid="svc-openwebui-hint"]')
+    await expect(hint).toContainText('Set the Open WebUI address in Settings → Network')
+    // #4185: the row leads to the page that stores the address.
+    await expect(hint).toHaveAttribute('href', '#settings/network')
   })
 
   test('sidebar Services Kanban option routes to the Operator Board', async ({ page }) => {

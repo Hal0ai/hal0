@@ -167,6 +167,29 @@ def test_list_services_behind_proxy_has_no_dead_host_port_links(
     assert listed()["openwebui"]["url"] == "https://chat.example.com"
 
 
+def test_list_services_behind_proxy_links_the_address_in_network_settings(
+    svc_client: TestClient, monkeypatch, tmp_path
+) -> None:
+    """The declared address is a ``[network]`` setting (#4185): it alone brings the link back,
+    and it wins over the variable that used to hold it."""
+    monkeypatch.setenv("HAL0_OPENWEBUI_PUBLIC_URL", "https://old-chat.example.com")
+    monkeypatch.delenv("HAL0_COMFYUI_PUBLIC_URL", raising=False)
+    etc = tmp_path / "etc" / "hal0"
+    etc.mkdir(parents=True, exist_ok=True)
+    (etc / "hal0.toml").write_text(
+        '[network]\nopenwebui_public_url = "https://chat.example.com"\n', encoding="utf-8"
+    )
+    proxy = {"x-forwarded-host": "hal0.example.com", "x-forwarded-proto": "https"}
+
+    with contextlib.ExitStack() as stack:
+        for p in _stub_all_down():
+            stack.enter_context(p)
+        by_id = _services_by_id(svc_client.get("/api/services", headers=proxy).json())
+
+    assert by_id["openwebui"]["url"] == "https://chat.example.com"
+    assert by_id["comfyui"]["url"] is None
+
+
 # ── 1b. OpenWebUI wired chips ───────────────────────────────────────────────
 
 

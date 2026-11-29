@@ -57,7 +57,14 @@ class ServiceDef:
     #: None when hal0 has no port to link (hermes, hindsight).
 
     port: int | None = None
-    #: Env var carrying an operator-declared public URL (reverse proxy).
+    #: ``[network]`` key (hal0.toml) holding the address the operator declared
+    #: for this service behind a reverse proxy. None = no such setting (the
+    #: service has no browser page of its own). Read through
+    #: :func:`hal0.services.public_url.declared_public_url`, never directly.
+    public_url_key: str | None = None
+    #: Variable in ``api.env`` that held the same address before the setting
+    #: existed (#4185). ``declared_public_url`` reads it only while the setting
+    #: is empty, so a box that declared it there keeps its links.
     public_url_env: str | None = None
     #: Probe strategy: "http" | "systemd" | "comfyui" | "tcp" | "none".
     #: "none" is honest-by-construction: services_health/_probe never
@@ -105,6 +112,7 @@ SERVICES: tuple[ServiceDef, ...] = (
         description="Chat UI companion (podman container, LAN :3001).",
         unit="hal0-openwebui.service",
         port=3001,
+        public_url_key="openwebui_public_url",
         public_url_env="HAL0_OPENWEBUI_PUBLIC_URL",
         probe="http",
         probe_url="http://127.0.0.1:3001/health",
@@ -119,6 +127,7 @@ SERVICES: tuple[ServiceDef, ...] = (
         description="Image generation engine (img slot container, LAN :8188 by default).",
         unit="hal0-slot@img.service",
         port=8188,
+        public_url_key="comfyui_public_url",
         public_url_env="HAL0_COMFYUI_PUBLIC_URL",
         probe="comfyui",
         # "start" here does NOT run `systemctl start` — the route special-cases
@@ -142,6 +151,7 @@ SERVICES: tuple[ServiceDef, ...] = (
         name="Hermes",
         description="Bundled agent + dashboard (loopback :9119).",
         unit="hal0-agent@hermes.service",
+        public_url_key="hermes_public_url",
         public_url_env="HAL0_HERMES_PUBLIC_URL",
         probe="systemd",
         actions=_FULL,

@@ -3,6 +3,8 @@
 import { describe, expect, it } from 'vitest'
 import { NAV_GROUPS, VALID_IDS } from '../../SettingsNav.jsx'
 import {
+  APP_URL_FIELDS,
+  appUrlSourceNote,
   networkFormDirty,
   networkFormsEqual,
   networkEditBody,
@@ -13,8 +15,9 @@ import {
 
 describe('network origins form', () => {
   it('reads a box with no [network] section as empty', () => {
-    expect(networkFormFromSettings({ security: {} })).toEqual({ publicUrl: '', origins: '' })
-    expect(networkFormFromSettings(null)).toEqual({ publicUrl: '', origins: '' })
+    const empty = { publicUrl: '', origins: '', openwebuiUrl: '', comfyuiUrl: '', hermesUrl: '' }
+    expect(networkFormFromSettings({ security: {} })).toEqual(empty)
+    expect(networkFormFromSettings(null)).toEqual(empty)
   })
 
   it('sends nothing when the form matches the live section', () => {
@@ -58,6 +61,94 @@ describe('network origins form', () => {
   it('compares forms by normalised content', () => {
     expect(networkFormsEqual({ publicUrl: ' https://x ', origins: 'a\n\nb' }, { publicUrl: 'https://x', origins: 'a, b' })).toBe(true)
     expect(networkFormsEqual({ publicUrl: '', origins: 'a' }, { publicUrl: '', origins: 'a\nb' })).toBe(false)
+  })
+})
+
+// #4185 — the companion apps' addresses behind a reverse proxy live in the same section.
+describe('network app links form', () => {
+  const live = {
+    network: {
+      public_url: 'https://hal0.example.com',
+      extra_origins: ['http://box.lan:8080'],
+      openwebui_public_url: 'https://chat.example.com',
+      comfyui_public_url: null,
+    },
+  }
+
+  it('names the three [network] keys the server accepts, each with a form field', () => {
+    expect(APP_URL_FIELDS.map((f) => f.key)).toEqual(['openwebui_public_url', 'comfyui_public_url', 'hermes_public_url'])
+    const seeded: Record<string, string> = networkFormFromSettings({
+      network: Object.fromEntries(APP_URL_FIELDS.map((f) => [f.key, `https://${f.form}.example.com`])),
+    })
+    for (const f of APP_URL_FIELDS) expect(seeded[f.form]).toBe(`https://${f.form}.example.com`)
+  })
+
+  it('seeds each field from its key, empty when unset or absent', () => {
+    const form = networkFormFromSettings(live)
+    expect(form.openwebuiUrl).toBe('https://chat.example.com')
+    expect(form.comfyuiUrl).toBe('')
+    expect(form.hermesUrl).toBe('')
+    expect(networkEditBody(form, live)).toBeNull()
+    expect(networkFormDirty(form, live)).toBe(false)
+  })
+
+  it('sends only the address that changed, and clears one with null', () => {
+    const form = networkFormFromSettings(live)
+    expect(networkEditBody({ ...form, comfyuiUrl: ' https://comfyui.example.com ' }, live)).toEqual({
+      comfyui_public_url: 'https://comfyui.example.com',
+    })
+    expect(networkEditBody({ ...form, openwebuiUrl: '  ' }, live)).toEqual({ openwebui_public_url: null })
+    expect(networkEditBody({ ...form, hermesUrl: 'https://hermes.example.com', openwebuiUrl: '' }, live)).toEqual({
+      openwebui_public_url: null,
+      hermes_public_url: 'https://hermes.example.com',
+    })
+  })
+
+  it('marks an address edit dirty and compares it trimmed', () => {
+    const form = networkFormFromSettings(live)
+    expect(networkFormDirty({ ...form, hermesUrl: 'https://hermes.example.com' }, live)).toBe(true)
+    expect(networkFormsEqual({ ...form, openwebuiUrl: ' https://chat.example.com ' }, form)).toBe(true)
+    expect(networkFormsEqual({ ...form, openwebuiUrl: 'https://talk.example.com' }, form)).toBe(false)
+  })
+
+  it('says under the field when the link still comes from api.env', () => {
+    const [openwebui, comfyui, hermes] = APP_URL_FIELDS
+    const urls = {
+      openwebui: 'https://old-chat.example.com',
+      openwebui_source: 'env',
+      comfyui: 'https://comfyui.example.com',
+      comfyui_source: 'setting',
+      hermes: '',
+      hermes_source: '',
+    }
+    expect(appUrlSourceNote(openwebui, urls)).toBe(
+      'Currently from HAL0_OPENWEBUI_PUBLIC_URL in api.env: https://old-chat.example.com. An address saved here replaces it.',
+    )
+    // The setting holds the address, or nothing is declared: the field speaks for itself.
+    expect(appUrlSourceNote(comfyui, urls)).toBeNull()
+    expect(appUrlSourceNote(hermes, urls)).toBeNull()
+  })
+
+  it('says nothing before the links load, or on a hal0 that sends no source', () => {
+    for (const f of APP_URL_FIELDS) {
+      expect(appUrlSourceNote(f, undefined)).toBeNull()
+      expect(appUrlSourceNote(f, { openwebui: 'http://hal0.example:3001', comfyui: '', hermes: '' })).toBeNull()
+    }
+  })
+
+  it('names each app\'s own variable', () => {
+    expect(APP_URL_FIELDS.map((f) => [f.app, f.env])).toEqual([
+      ['openwebui', 'HAL0_OPENWEBUI_PUBLIC_URL'],
+      ['comfyui', 'HAL0_COMFYUI_PUBLIC_URL'],
+      ['hermes', 'HAL0_HERMES_PUBLIC_URL'],
+    ])
+  })
+
+  it('surfaces the server reason for a refused address', () => {
+    const err = Object.assign(new Error('hal0 config failed schema validation'), {
+      details: { 'network.openwebui_public_url': "Value error, openwebui_public_url 'chat.example.com' must start with http:// or https://" },
+    })
+    expect(networkSaveError(err)).toBe("openwebui_public_url 'chat.example.com' must start with http:// or https://")
   })
 })
 

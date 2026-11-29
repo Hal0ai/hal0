@@ -48,6 +48,7 @@ from hal0.api.routes.services_health import (
 from hal0.errors import BadRequest, NotFound
 from hal0.services import mdns
 from hal0.services import systemd as svc_systemd
+from hal0.services.public_url import declared_public_url
 from hal0.services.registry import (
     SERVICES,
     ServiceDef,
@@ -66,21 +67,20 @@ router = APIRouter()
 
 def _public_url(sdef: ServiceDef) -> str | None:
     """Operator-declared public URL (reverse-proxy deploys), or None."""
-    if not sdef.public_url_env:
-        return None
-    return os.environ.get(sdef.public_url_env, "").strip().rstrip("/") or None
+    return declared_public_url(sdef.id) or None
 
 
 def _browser_url(request: Request, sdef: ServiceDef) -> str | None:
     """Browser-reachable URL for a service, mirroring config.py semantics.
 
-    Public-URL env wins; otherwise a service with a ``port`` falls back to
+    The declared address (``[network].<app>_public_url``) wins; otherwise a
+    service with a ``port`` falls back to
     ``http://<request-host>:<port>``, except behind a reverse proxy, where the
     forwarded host is the proxy and not the service, so there is no link (the
     dashboard's hint comes from ``*_reason`` in ``GET /api/config/urls``).
     Loopback-only services (hermes,
-    hindsight) have no ``port`` and no fallback — link only when the env is
-    set. ComfyUI's ``port=8188`` answers on the LAN by default and, under
+    hindsight) have no ``port`` and no fallback — link only when an address
+    is declared. ComfyUI's ``port=8188`` answers on the LAN by default and, under
     ``[network].comfyui_listen = "loopback"``, on the box itself only (or
     through an SSH tunnel); the dashboard decides whether to open the derived
     link (``ui/src/dash/image/editor-reach.ts``) from ``comfyui_lan`` and

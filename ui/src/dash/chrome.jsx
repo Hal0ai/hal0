@@ -13,7 +13,7 @@ import { useMemoryEnabled } from '@/api/hooks/useMemory'
 import { useUpdateState, useSlotDrift, useRestartDriftedSlots } from '@/api/hooks/useUpdates'
 import { useApprovalList, useApproveApproval, useDenyApproval } from '@/api/hooks/useAgents'
 import { useConfigUrls } from '@/api/hooks/useConfigUrls'
-import { PROXY_NEEDS_PUBLIC_URL, publicUrlHint } from '@/api/publicUrlHint'
+import { PROXY_NEEDS_PUBLIC_URL, PUBLIC_URL_SETTINGS_HASH, publicUrlHint } from '@/api/publicUrlHint'
 import { useNotifications, hal0Notify, dismissNotifMessage, NOTIF_KIND_HUE } from './notifications.jsx'
 import { SessionChip } from './auth/SessionChip.jsx'
 import { GpuModeToggle } from './dock/GpuModeToggle.jsx'
@@ -685,6 +685,7 @@ function ServiceLinks({ route, onGo, onLaunch, testPrefix }) {
   const owui = cfg.data?.openwebui_enabled ? (cfg.data.openwebui || "") : "";
   const owuiIp = cfg.data?.openwebui_enabled ? (cfg.data.openwebui_ip || "") : "";
   // Behind a proxy with no declared URL hal0 sends no link: say what to set, not a dead link.
+  // The row opens the page that sets it (Settings ▸ Network, #4185).
   const owuiHint = cfg.data?.openwebui_enabled && !owui && cfg.data?.openwebui_reason === PROXY_NEEDS_PUBLIC_URL
     ? publicUrlHint("OPENWEBUI") : "";
   const hermes = cfg.data?.hermes_enabled ? (cfg.data.hermes || "") : "";
@@ -726,17 +727,18 @@ function ServiceLinks({ route, onGo, onLaunch, testPrefix }) {
           </a>
         )}
         {owuiHint && (
-          <div
+          <a
             className="sb-row sb-svc sb-svc-hint"
-            role="note"
+            href={PUBLIC_URL_SETTINGS_HASH}
             data-testid={testPrefix + "openwebui-hint"}
+            onClick={() => onLaunch && onLaunch()}
           >
             {Icons.chat}
             <span className="lbl">
               OpenWebUI
               <span className="sb-svc-hint-text">{owuiHint}</span>
             </span>
-          </div>
+          </a>
         )}
         {hermes && (
           <a

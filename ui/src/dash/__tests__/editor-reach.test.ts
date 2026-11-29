@@ -26,8 +26,8 @@ describe('isOnBox', () => {
   })
 
   it('a LAN page is not on the box while ComfyUI is fenced: the derived link does not answer there', () => {
-    // GET /api/config/urls answers http://<request host>:8188 unless HAL0_COMFYUI_PUBLIC_URL is
-    // set. Under [network].comfyui_listen = "loopback" ComfyUI binds loopback only (container.py
+    // GET /api/config/urls answers http://<request host>:8188 unless [network].comfyui_public_url
+    // is set. Under [network].comfyui_listen = "loopback" ComfyUI binds loopback only (container.py
     // _loopback_fence_command) and the server says so: `comfyui_lan` false, `comfyui_public`
     // false for the derived link.
     expect(isOnBox('192.0.2.10', false, false)).toBe(false)

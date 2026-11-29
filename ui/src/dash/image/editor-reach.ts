@@ -4,7 +4,7 @@
 //
 // `GET /api/config/urls` answers `comfyui`, the editor link, plus two flags. The link is
 // `http://<the host the dashboard was reached on>:8188` unless the operator declared
-// HAL0_COMFYUI_PUBLIC_URL (a reverse proxy in front of the editor); `comfyui_public` is true only
+// [network].comfyui_public_url (a reverse proxy in front of the editor); `comfyui_public` is true only
 // for that declared URL, which answers wherever the operator declared it for. `comfyui_lan` says
 // whether ComfyUI binds the LAN ([network].comfyui_listen = "lan", the default, ADR-0041): then
 // the derived link answers from any machine. Under "loopback" (the host-net fence in

@@ -66,9 +66,10 @@ them. Pi's has the first four. It opens on **Controls**.
 
 ## Controls
 
-- **Open Hermes desktop** links to the Hermes desktop once
-  `HAL0_HERMES_PUBLIC_URL` is set (see the
-  [environment variables](/docs/reference/env-vars)); until then the tab says so.
+- **Open Hermes desktop** links to the Hermes desktop once its address is set
+  on **Settings → Network** (`[network].hermes_public_url`, see
+  [`[network]`](/docs/reference/config-schema/#network)); until then the tab
+  says so and links to that page.
 - **Restart agent** and **Restart gateway** restart `hal0-agent@hermes` or the
   Hermes gateway unit. **Restart agent** toasts "Hermes is restarting" or
   "Hermes restarted", and `Hermes restart failed: <reason>` when it fails.

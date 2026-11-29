@@ -12,6 +12,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiGet, apiPost, apiPut, Hal0Error } from '../client'
 import { ENDPOINTS } from '../endpoints'
+import { CONFIG_URLS_KEY } from './useConfigUrls'
 
 export interface ModelsSettings {
   roots: string[]
@@ -62,8 +63,13 @@ export function useSettingsUpdate() {
 // POST /api/settings/network (#2382) — a [network] edit the server applies
 // to the extra_origins list it reads under the config lock, so a stale page
 // can't write back an origin removed elsewhere (a whole-list PUT would).
+// The *_public_url keys are the companion apps' addresses behind a reverse
+// proxy (#4185); each is set whole, or cleared with null.
 export type NetworkEdit = {
   public_url?: string | null
+  openwebui_public_url?: string | null
+  comfyui_public_url?: string | null
+  hermes_public_url?: string | null
   add_origins?: string[]
   remove_origins?: string[]
 }
@@ -75,6 +81,9 @@ export function useSettingsNetworkEdit() {
     onSuccess: (next) => {
       qc.setQueryData(SETTINGS_KEY, next)
       qc.invalidateQueries({ queryKey: SETTINGS_FIELDS_KEY })
+      // The app addresses decide the links GET /api/config/urls hands out, which is cached for
+      // a minute: refetch so the sidebar link appears with the save, not up to a minute later.
+      qc.invalidateQueries({ queryKey: CONFIG_URLS_KEY })
     },
   })
 }

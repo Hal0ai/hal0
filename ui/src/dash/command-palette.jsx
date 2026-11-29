@@ -71,7 +71,7 @@ function CommandPaletteInner({ onClose }) {
   const slots = useSlots().data || [];
   const models = useModels().data || [];
   // OpenWebUI deep-link resolved from the backend (request-host derived +
-  // HAL0_OPENWEBUI_PUBLIC_URL override), not hardcoded — empty when the unit
+  // the declared [network].openwebui_public_url), not hardcoded — empty when the unit
   // is down or not reachably linkable, in which case the action is hidden.
   const cfgUrls = useConfigUrls().data;
   const owuiUrl = cfgUrls?.openwebui_enabled ? (cfgUrls.openwebui || "") : "";
