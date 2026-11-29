@@ -40,13 +40,15 @@ desc_line() {
 # "key=value" words applied on top.
 snapshot() {
   local -a keys=(hal0_uid_procs hal0_uid_proc_names hal0_user hal0_group units_loaded unit_files
-    quadlet_slot_files podman_containers podman_images podman_images_hal0ai memory_dropins
+    unit_dropin_dirs quadlet_slot_files podman_containers podman_images podman_images_hal0ai memory_dropins
     path_etc_hal0 path_var_lib_hal0 path_usr_lib_hal0 path_var_log_hal0 path_run_hal0
     path_usr_local_bin_hal0 path_opt_hal0 path_usr_local_bin_hal0_agent
     path_usr_local_bin_hermes path_usr_local_bin_hal0_hermes sudoers_files wants_links
-    containers_conf_sha256 avahi_conf_sha256 avahi_hal0_services apparmor_record)
+    containers_conf_sha256 avahi_conf_sha256 avahi_conf_active_hostname avahi_conf_hal0_marker
+    avahi_hal0_services apparmor_record)
   local -A v=([hal0_uid_procs]=0 [hal0_uid_proc_names]= [hal0_user]=absent [hal0_group]=absent
-    [units_loaded]= [unit_files]= [quadlet_slot_files]= [podman_containers]=0 [podman_images]=0
+    [units_loaded]= [unit_files]= [unit_dropin_dirs]= [avahi_conf_active_hostname]=absent
+    [avahi_conf_hal0_marker]=absent [quadlet_slot_files]= [podman_containers]=0 [podman_images]=0
     [podman_images_hal0ai]=0 [memory_dropins]= [path_etc_hal0]=absent [path_var_lib_hal0]=absent
     [path_usr_lib_hal0]=absent [path_var_log_hal0]=absent [path_run_hal0]=absent
     [path_usr_local_bin_hal0]=absent [path_opt_hal0]=absent [path_usr_local_bin_hal0_agent]=absent
@@ -207,6 +209,9 @@ case "$plain" in
     if [[ -n "${FAKE_UNINSTALL_SLEEP:-}" ]]; then exec sleep "$FAKE_UNINSTALL_SLEEP"; fi
     # FAKE_UNINSTALL_SSH_FAILS: the transport fails (ssh's own 255, nothing from the guest).
     [[ -z "${FAKE_UNINSTALL_SSH_FAILS:-}" ]] || exit 255
+    # FAKE_UNINSTALL_NO_LINE: the call ends with status 1 and the guest printed no status line
+    # (what a refused ownership check or a lost connection looks like from here).
+    [[ -z "${FAKE_UNINSTALL_NO_LINE:-}" ]] || exit 1
     # the guest's own shell reports the uninstaller's status on its last line
     printf 'hal0-matrix-uninstall-rc=%s\n' "${FAKE_UNINSTALL_RC:-0}"
     exit "${FAKE_UNINSTALL_RC:-0}" ;;
@@ -2044,11 +2049,69 @@ def test_an_ssh_failure_is_not_recorded_as_the_uninstallers_own_exit(host):
         FAKE_UNINSTALL_SSH_FAILS="1",
     )  # fmt: skip
     note = (host.out / "run.txt").read_text().splitlines()
-    assert "uninstall_exit=ssh_failed" in note
+    assert "uninstall_exit=no_report" in note
     assert not [n for n in note if n == "uninstall_exit=255"]
-    assert _result(host)["uninstall"]["exit"] == "ssh_failed"
+    assert _result(host)["uninstall"]["exit"] == "no_report"
     assert (host.state / "leftovers-started").exists()
     assert "destroyed=172" in note
+
+
+def test_a_call_that_ends_without_the_guests_status_line_is_no_report_not_its_own_status(host):
+    # a refused ownership check makes the call return 1 before anything ran
+    host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        FAKE_UNINSTALL_NO_LINE="1",
+    )  # fmt: skip
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert "uninstall_exit=no_report" in note
+    assert "uninstall_exit=1" not in note
+    assert _result(host)["uninstall"]["exit"] == "no_report"
+
+
+def test_the_exit_is_the_number_on_the_guests_status_line(host):
+    host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        FAKE_UNINSTALL_RC="3",
+    )  # fmt: skip
+    assert "uninstall_exit=3" in (host.out / "run.txt").read_text().splitlines()
+    assert _result(host)["uninstall"]["exit"] == 3
+
+
+def test_no_report_ends_the_uninstalls_session_in_the_guest_before_the_leftovers(host):
+    host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        FAKE_UNINSTALL_SSH_FAILS="1",
+    )  # fmt: skip
+    assert (host.state / "uninstall-killed").exists()
+    calls = _plain_calls(host)
+    assert _first(calls, "kill -KILL -- -") < _first(calls, "collect.sh leftovers")
+
+
+def test_a_reported_exit_does_not_kill_anything(host):
+    host.run(
+        UNATT, "--vmid", "172", "--uninstall", "default", "--out", str(host.out),
+        FAKE_UNINSTALL_RC="1",
+    )  # fmt: skip
+    assert not (host.state / "uninstall-killed").exists()
+
+
+def test_a_cap_that_cuts_the_collection_in_cleanup_still_leaves_a_result_that_says_so(host):
+    proc = spawn(
+        host, UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        FAKE_UNINSTALL_SLEEP="60", FAKE_LEFTOVERS_SLEEP="60",
+        HAL0_MATRIX_TIMEOUT_FINISH="3", HAL0_MATRIX_TIMEOUT_LEFTOVERS="40",
+    )  # fmt: skip
+    try:
+        _wait_for(host.state / "uninstall-started", proc)
+        os.killpg(proc.pid, signal.SIGINT)
+        err = proc.communicate(timeout=120)[1]
+    finally:
+        kill_group(proc)
+    assert proc.returncode == 130, err
+    res = _result(host)
+    assert res["aborted"] == "collection_cut"
+    assert "cut short" in res["abort_detail"]
+    assert "destroyed=172" in (host.out / "run.txt").read_text()
 
 
 def test_an_uninstaller_that_itself_exits_255_is_recorded_as_255(host):

@@ -27,22 +27,26 @@
 # the same tree that installed hal0, that is /root/hal0-src for --source tree:<dir>
 # (uninstall_source=tree) and /usr/lib/hal0/current/installer for every other source
 # (uninstall_source=installed). Its output goes to uninstall.log, its exit to run.txt
-# (uninstall_exit=<n>; `ssh_failed` when the call to the host failed and the guest
-# never reported, `interrupted` when a signal ended the run first). It runs in its
+# (uninstall_exit=<n>, taken only from the guest's own status line,
+# `hal0-matrix-uninstall-rc=<n>`; `no_report` whenever that line is missing: the call
+# to the host failed, the ownership check refused, the line was cut off, and the guest
+# never reported; `interrupted` when a signal ended the run first). It runs in its
 # own session in the guest (setsid), under its own deadline,
 # HAL0_MATRIX_TIMEOUT_UNINSTALL (default 900 s), with the same kill as the install;
-# on expiry run.txt says uninstall_exit=timeout and ended=uninstall_timeout and the
-# uninstaller's whole process group is killed in the guest (a bounded, guarded exec
-# of 30 s at most). Then `collect.sh leftovers` (deadline HAL0_MATRIX_TIMEOUT_LEFTOVERS,
-# 120 s) writes leftovers.txt, which result.py judges against the pre_ keys of
-# pre.txt into result.json's `uninstall`. Whatever the uninstall does, the leftovers
-# are collected and the container destroyed under the usual rules, and the memory
-# watch stays on.
+# on expiry, and on no_report, the uninstaller's whole process group is killed in
+# the guest (its session outlives a lost connection): a guarded exec, which first runs
+# an ownership check under its own deadline (60 s) and then the command (30 s), 90 s
+# at most. On expiry run.txt says uninstall_exit=timeout and ended=uninstall_timeout.
+# Then `collect.sh leftovers` (deadline HAL0_MATRIX_TIMEOUT_LEFTOVERS, 120 s, plus its
+# own 60 s ownership check) writes leftovers.txt, which result.py judges against the
+# pre_ keys of pre.txt into result.json's `uninstall`. Whatever the uninstall does,
+# the leftovers are collected and the container destroyed under the usual rules, and
+# the memory watch stays on.
 #
 # Time: --timeout (default 5400 s) covers only the install. The uninstall phase adds,
-# at its defaults and worst case, about 20 minutes: 900 s for the uninstaller, 30 s for
-# the kill, 120 s for the leftovers, and the copy-out of the install's artifacts, which
-# is normally seconds.
+# at its defaults and worst case, about 20 minutes: 900 s for the uninstaller, 90 s for
+# the kill (60 + 30), 180 s for the leftovers (60 + 120), and the copy-out of the
+# install's artifacts, which is normally seconds.
 #
 # Operating note: the guest takes a DHCP address on the host's bridge
 # (HAL0_MATRIX_BRIDGE), and the product the install starts listens on all of its
@@ -83,6 +87,18 @@ T_SLOW=300      # package install, unpacking a tree, downloading install.sh
 T_PROBE="$(_pve_t PROBE 900)"  # collect.sh probe (a chat, a memory write, a Hermes reply); HAL0_MATRIX_TIMEOUT_PROBE
 T_UNINSTALL="$(_pve_t UNINSTALL 900)"      # the uninstaller; HAL0_MATRIX_TIMEOUT_UNINSTALL
 T_LEFTOVERS="$(_pve_t LEFTOVERS 120)"      # collect.sh leftovers; HAL0_MATRIX_TIMEOUT_LEFTOVERS
+T_READ="$(_pve_t READ 60)"                 # the ownership check every guarded exec runs first; HAL0_MATRIX_TIMEOUT_READ
+T_KILL=30                                  # the guest-side kill itself, after its ownership check
+# The cap on cleanup's collection (finish_result). Its worst case is the interrupted
+# uninstall: the kill (ownership check + T_KILL = 60 + 30 = 90 s) and the leftovers
+# (ownership check + T_LEFTOVERS = 60 + 120 = 180 s) = 270 s at the defaults, and the
+# result is written locally after them. The cap is that sum plus 60 s of margin
+# (330 s), and never below 240 s, which the shorter paths (the post collection and
+# the copy-out) have always had.
+# HAL0_MATRIX_TIMEOUT_FINISH sets it outright (the tests use a short one).
+T_FINISH=$(((T_READ + T_KILL) + (T_READ + T_LEFTOVERS) + 60))
+((T_FINISH >= 240)) || T_FINISH=240
+T_FINISH="$(_pve_t FINISH "$T_FINISH")"
 
 # The uninstaller runs in its own session in the guest; the first thing that
 # session's shell does is write its pid here (as a session leader it is also the
@@ -479,9 +495,10 @@ collect_leftovers() {
 }
 
 # kill_guest_uninstall: end the uninstaller's process group in the guest. One
-# guarded exec, 30 s at most; whatever goes wrong here is lost.
+# guarded exec: its ownership check (own deadline, T_READ = 60 s) and then the
+# command (T_KILL = 30 s), so 90 s at most, not 30; whatever goes wrong here is lost.
 kill_guest_uninstall() {
-  CT_EXEC_TIMEOUT=30 ct_exec "$VMID" "$(uninstall_kill_script "$UNINSTALL_PIDFILE")" >/dev/null 2>&1 || true
+  CT_EXEC_TIMEOUT=$T_KILL ct_exec "$VMID" "$(uninstall_kill_script "$UNINSTALL_PIDFILE")" >/dev/null 2>&1 || true
 }
 
 finish_result() {
@@ -719,7 +736,7 @@ note_abort() {
 
 # ── cleanup: runs once, on EXIT and (via on_signal) on INT, TERM and HUP ─────
 cleanup() {
-  local rc=$? state="absent" foreign=0 unsure=0
+  local rc=$? state="absent" foreign=0 unsure=0 cut_rc=0
   # First of all, before anything else can run: no further signal and no broken
   # pipe may end this function. A write to a closed terminal then fails with an
   # error status (and set +e below makes that harmless) instead of killing the
@@ -787,8 +804,18 @@ cleanup() {
         log "saving what the run measured before the container goes"
         # The memory watch is still running: a verdict from it ends the collection.
         CUT_ON_VERDICT=1
-        run_bounded 240 finish_result
+        run_bounded "$T_FINISH" finish_result
+        cut_rc=$?
         CUT_ON_VERDICT=0
+        # The cap cut the collection (not the memory watch: that is handled below):
+        # say so, and make sure a result is still written, from what is on this side.
+        if [[ "$cut_rc" == "124" && -z "$ABORT_REASON" && -z "$END_REASON" && -n "$ART" ]]; then
+          END_REASON="collection_cut"
+          printf 'ended=collection_cut\nended_detail=the collection in cleanup passed its %ss limit and was cut short\n' \
+            "$T_FINISH" >>"${ART}/run.txt" 2>/dev/null || true
+          log "the collection passed its ${T_FINISH}s limit and was cut short"
+          [[ -s "${ART}/result.json" ]] || RESULT_WRITTEN=0
+        fi
         if [[ -z "$ABORT_REASON" ]] && load_verdict; then
           log "aborting: ${ABORT_DETAIL}; the collection was cut short"
           POST_DONE=1
@@ -1115,10 +1142,17 @@ if [[ "$UNINSTALL" != "none" ]]; then
     # process group, so the leftovers show a settled guest.
     kill_guest_uninstall
   else
-    # 255 is ssh's own status: it is the uninstaller's only when the guest's shell
-    # got to print its status line.
-    if [[ "$uninstall_rc" == "255" ]] && ! grep -qx "${UNINSTALL_RC_MARK}255" "${ART}/uninstall.log" 2>/dev/null; then
-      uninstall_rc="ssh_failed"
+    # The uninstaller's exit is only what the guest's own shell printed (its last
+    # status line). The status of the call is never used: a failed ownership check
+    # returns 1 before anything ran, ssh has its own 255, and neither is the
+    # uninstaller's. No line (a log cut at the stream cap loses it too): no_report.
+    uninstall_rc="$(grep -x "${UNINSTALL_RC_MARK}[0-9]\{1,3\}" "${ART}/uninstall.log" 2>/dev/null | tail -n 1)" || uninstall_rc=""
+    uninstall_rc="${uninstall_rc#"${UNINSTALL_RC_MARK}"}"
+    if [[ -z "$uninstall_rc" ]]; then
+      uninstall_rc="no_report"
+      log "the guest never reported the uninstall's exit status"
+      # Its session survives a lost connection: end it before the leftovers.
+      kill_guest_uninstall
     fi
     printf 'uninstall_exit=%s\n' "$uninstall_rc" >>"${ART}/run.txt"
     log "uninstall exited ${uninstall_rc}"

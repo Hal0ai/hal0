@@ -398,6 +398,8 @@ PRE_SNAPSHOT = {
     "path_usr_local_bin_hal0_agent": "absent", "path_usr_local_bin_hermes": "absent",
     "path_usr_local_bin_hal0_hermes": "absent", "sudoers_files": "", "wants_links": "",
     "containers_conf_sha256": "absent", "avahi_conf_sha256": "a" * 64, "avahi_hal0_services": "", "apparmor_record": "absent",
+    "unit_dropin_dirs": "", "avahi_conf_active_hostname": "absent",
+    "avahi_conf_hal0_marker": "absent",
 }  # fmt: skip
 # After a clean purge: what the pre snapshot said, nothing else.
 CLEAN_PURGE = dict(PRE_SNAPSHOT)
@@ -560,6 +562,8 @@ def test_a_failing_item_names_itself_and_the_value_found(tmp_path):
         ("apparmor_record", "present"),
         ("containers_conf_sha256", "b" * 64),
         ("avahi_conf_sha256", "absent"),
+        ("unit_dropin_dirs", "hal0-slot@agent.service.d,hermes-gateway.service.d"),
+        ("avahi_conf_hal0_marker", "present"),
     ],
 )
 def test_each_both_mode_expectation_can_fail_on_its_own(tmp_path, key, value):
@@ -592,6 +596,41 @@ def test_a_changed_config_checksum_fails_and_shows_both_values(tmp_path):
     assert got["pass"] is False and got["expect"] == "a" * 64 and got["found"] == "d" * 64
 
 
+def test_the_drop_in_directories_and_the_avahi_marker_are_expected_gone(tmp_path):
+    res = uninstall_result(tmp_path, left=CLEAN_PURGE)
+    assert item(res, "unit_dropin_dirs")["expect"] == "none"
+    assert item(res, "avahi_conf_hal0_marker")["expect"] == "absent"
+
+
+def test_a_guests_own_avahi_host_name_that_the_install_replaced_is_not_judged_by_checksum(tmp_path):
+    pre = {**PRE_SNAPSHOT, "avahi_conf_active_hostname": "present"}
+    left = {**CLEAN_PURGE, "avahi_conf_sha256": "d" * 64}
+    res = uninstall_result(tmp_path, left=left, pre=pre)
+    got = item(res, "avahi_conf_sha256")
+    assert got["pass"] is True and got["expect"] == "n/a"
+    assert "d" * 64 in got["found"] and "a" * 64 in got["found"], "both values stay shown"
+    assert failing(res) == []
+
+
+def test_the_marker_is_still_judged_when_the_guest_had_its_own_avahi_host_name(tmp_path):
+    pre = {**PRE_SNAPSHOT, "avahi_conf_active_hostname": "present"}
+    left = {**CLEAN_PURGE, "avahi_conf_sha256": "d" * 64, "avahi_conf_hal0_marker": "present"}
+    res = uninstall_result(tmp_path, left=left, pre=pre)
+    assert failing(res) == ["avahi_conf_hal0_marker"]
+
+
+def test_without_an_own_avahi_host_name_the_checksum_stays_strict(tmp_path):
+    pre = {**PRE_SNAPSHOT, "avahi_conf_active_hostname": "absent"}
+    res = uninstall_result(tmp_path, left={**CLEAN_PURGE, "avahi_conf_sha256": "d" * 64}, pre=pre)
+    assert failing(res) == ["avahi_conf_sha256"]
+
+
+def test_an_unreadable_avahi_host_name_state_keeps_the_checksum_strict(tmp_path):
+    pre = {k: v for k, v in PRE_SNAPSHOT.items() if k != "avahi_conf_active_hostname"}
+    res = uninstall_result(tmp_path, left={**CLEAN_PURGE, "avahi_conf_sha256": "d" * 64}, pre=pre)
+    assert failing(res) == ["avahi_conf_sha256"]
+
+
 def test_a_missing_pre_snapshot_cannot_vouch_for_a_checksum(tmp_path):
     pre = {k: v for k, v in PRE_SNAPSHOT.items() if k != "avahi_conf_sha256"}
     res = uninstall_result(tmp_path, left=CLEAN_PURGE, pre=pre)
@@ -622,7 +661,7 @@ def test_no_leftovers_file_gives_one_failing_item_never_a_clean_bill(tmp_path):
 
 @pytest.mark.parametrize(
     ("exit_text", "want"), [("0", 0), ("7", 7), ("255", 255), ("timeout", "timeout"),
-                            ("interrupted", "interrupted"), ("ssh_failed", "ssh_failed"),
+                            ("interrupted", "interrupted"), ("no_report", "no_report"), ("ssh_failed", None),
                             ("x", None), ("", None), ("9999", None), ("-1", None),
                             ("1; id", None), ("Timeout", None)],
 )  # fmt: skip

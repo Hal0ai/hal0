@@ -432,6 +432,9 @@ LO_TIMEOUT="${HAL0_COLLECT_LEFTOVERS_TIMEOUT:-15}"
 LO_PODMAN_TIMEOUT="${HAL0_COLLECT_PODMAN_TIMEOUT:-25}"
 LO_UID_FILE="root/.hal0-matrix-uid"
 LO_FILES_ONLY=0 # 1: lo_glob_names leaves out directories
+LO_DIRS_ONLY=0 # 1: lo_glob_names leaves out everything but directories
+LO_AVAHI_MARKER=absent # lo_avahi_scan: the installer's marker comment is in the file
+LO_AVAHI_ACTIVE=absent # lo_avahi_scan: an active host-name= under [server] the installer did not write
 LO_PREFIX=""
 LO_MAX_NAMES=20
 LO_LIST_CAP=170
@@ -488,10 +491,40 @@ lo_glob_names() {
             # a directory (a unit's drop-in directory, a .wants directory) is
             # not a unit file: when asked, leave directories out
             [[ "$LO_FILES_ONLY" == 1 && -d "$f" && ! -L "$f" ]] && continue
+            [[ "$LO_DIRS_ONLY" == 1 && ! -d "$f" ]] && continue
             list="$(lo_add "$list" "${f##*/}")"
         done
     done
     printf '%s' "$list"
+}
+
+# lo_avahi_scan FILE: sets LO_AVAHI_MARKER and LO_AVAHI_ACTIVE (present|absent).
+# The marker is the comment sync_avahi_hostname (installer/install.sh) writes above
+# the host-name= line it manages; matched without its dash so the script stays
+# ASCII. An active host-name= under [server] that the marker does not precede is
+# the guest's own (a template's): the install replaces it and the uninstaller
+# does not put it back. Reads at most 2000 lines.
+lo_avahi_scan() {
+    local line section="" prev="" n=0
+    LO_AVAHI_MARKER=absent
+    LO_AVAHI_ACTIVE=absent
+    [[ -r "$1" ]] || return 0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        ((++n > 2000)) && break
+        if [[ "$line" == "# managed by hal0 install.sh "*"HAL0_HOSTNAME sync"* ]]; then
+            LO_AVAHI_MARKER=present
+            prev="marker"
+            continue
+        fi
+        case "$line" in
+            "["*"]"*) section="${line%%]*}]" ;;
+        esac
+        if [[ "$section" == "[server]" && "$prev" != marker && "$line" =~ ^[[:space:]]*host-name[[:space:]]*= ]]; then
+            LO_AVAHI_ACTIVE=present
+        fi
+        prev=""
+    done <"$1" 2>/dev/null || true
+    return 0
 }
 
 # lo_account FILE NAME -> present|absent|unknown, from a passwd or group file
@@ -645,6 +678,10 @@ measure_leftovers() { # [key prefix]
     # files only: a drop-in directory (hindsight-api.service.d) is reported
     # through memory_dropins, by the names of hal0's own files in it
     lo_emit unit_files "$(LO_FILES_ONLY=1 lo_glob_names "$ROOT/etc/systemd/system" 'hal0*' 'hindsight*' 'hermes*')"
+    # the drop-in directories the uninstaller removes in both modes (the memory
+    # engine's own, hindsight-api.service.d, is memory_dropins; hal0.target.wants
+    # is left alone by the uninstaller)
+    lo_emit unit_dropin_dirs "$(LO_DIRS_ONLY=1 lo_glob_names "$ROOT/etc/systemd/system" 'hal0-slot@*.service.d' 'hal0-agent@*.service.d' 'hermes-gateway.service.d')"
     lo_emit quadlet_slot_files "$(lo_glob_names "$ROOT/etc/containers/systemd" 'hal0-slot@*.container')"
     lo_podman || true
     read -r c i h <<<"$LO_PODMAN"
@@ -662,6 +699,9 @@ measure_leftovers() { # [key prefix]
     lo_emit wants_links "$(lo_glob_names "$ROOT/etc/systemd/system/multi-user.target.wants" 'hal0*' 'hindsight*' 'hermes*')"
     lo_emit containers_conf_sha256 "$(lo_sha "$ROOT/etc/containers/containers.conf")"
     lo_emit avahi_conf_sha256 "$(lo_sha "$ROOT/etc/avahi/avahi-daemon.conf")"
+    lo_avahi_scan "$ROOT/etc/avahi/avahi-daemon.conf" || true
+    lo_emit avahi_conf_active_hostname "$LO_AVAHI_ACTIVE"
+    lo_emit avahi_conf_hal0_marker "$LO_AVAHI_MARKER"
     lo_emit avahi_hal0_services "$(lo_glob_names "$ROOT/etc/avahi/services" 'hal0.service' 'hal0-addon-*.service')"
     lo_emit apparmor_record "$(lo_state "$ROOT/etc/hal0/containers-apparmor-previous")"
 }

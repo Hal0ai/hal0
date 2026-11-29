@@ -235,12 +235,13 @@ PROBE_KEYS = {
 
 LEFTOVER_KEYS = [
     "hal0_uid_procs", "hal0_uid_proc_names", "hal0_user", "hal0_group", "units_loaded",
-    "unit_files", "quadlet_slot_files", "podman_containers", "podman_images",
+    "unit_files", "unit_dropin_dirs", "quadlet_slot_files", "podman_containers", "podman_images",
     "podman_images_hal0ai", "memory_dropins", "path_etc_hal0", "path_var_lib_hal0",
     "path_usr_lib_hal0", "path_var_log_hal0", "path_run_hal0", "path_usr_local_bin_hal0",
     "path_opt_hal0", "path_usr_local_bin_hal0_agent", "path_usr_local_bin_hermes",
     "path_usr_local_bin_hal0_hermes", "sudoers_files", "wants_links",
-    "containers_conf_sha256", "avahi_conf_sha256", "avahi_hal0_services", "apparmor_record",
+    "containers_conf_sha256", "avahi_conf_sha256", "avahi_conf_active_hostname",
+    "avahi_conf_hal0_marker", "avahi_hal0_services", "apparmor_record",
 ]  # fmt: skip
 PRE_ALL_KEYS = PRE_KEYS | {f"pre_{k}" for k in LEFTOVER_KEYS}
 
@@ -628,8 +629,8 @@ def test_leftovers_of_a_clean_guest(guest: Guest):
     assert kv["hal0_uid_procs"] == "0" and kv["hal0_uid_proc_names"] == ""
     assert kv["hal0_user"] == "absent" and kv["hal0_group"] == "absent"
     for key in (
-        "units_loaded", "unit_files", "quadlet_slot_files", "memory_dropins", "sudoers_files",
-        "wants_links",
+        "units_loaded", "unit_files", "unit_dropin_dirs", "quadlet_slot_files", "memory_dropins",
+        "sudoers_files", "wants_links",
     ):  # fmt: skip
         assert kv[key] == "", key
     assert (kv["podman_containers"], kv["podman_images"], kv["podman_images_hal0ai"]) == (
@@ -640,6 +641,8 @@ def test_leftovers_of_a_clean_guest(guest: Guest):
             assert kv[key] == "absent", key
     assert kv["containers_conf_sha256"] == "absent" and kv["avahi_conf_sha256"] == "absent"
     assert kv["avahi_hal0_services"] == "" and kv["apparmor_record"] == "absent"
+    assert kv["avahi_conf_active_hostname"] == "absent"
+    assert kv["avahi_conf_hal0_marker"] == "absent"
 
 
 def test_leftovers_count_the_processes_of_the_hal0_uid(guest: Guest):
@@ -767,6 +770,62 @@ def test_a_leftover_hal0_directory_in_the_unit_directory_is_not_a_unit_file(gues
         (guest.root / "etc/systemd/system" / rel).mkdir(parents=True)
     _, kv = guest.run("leftovers")
     assert kv["unit_files"] == "hal0-api.service"
+
+
+def test_leftover_drop_in_directories_are_named_apart_from_the_unit_files(guest: Guest):
+    _clean_guest(guest)
+    unit_dir = guest.root / "etc/systemd/system"
+    _touch(guest, "etc/systemd/system/hal0-slot@plain.service.d")  # a file: not a directory
+    for rel in (
+        "hal0-slot@agent.service.d", "hal0-agent@main.service.d", "hermes-gateway.service.d",
+        "hindsight-api.service.d", "hal0.target.wants", "ssh.service.d",
+    ):  # fmt: skip
+        (unit_dir / rel).mkdir(parents=True)
+    _, kv = guest.run("leftovers")
+    assert kv["unit_dropin_dirs"] == (
+        "hal0-slot@agent.service.d,hal0-agent@main.service.d,hermes-gateway.service.d"
+    ), "the three the uninstaller removes; not the memory engine's, the target's or another unit's"
+    assert kv["unit_files"] == "hal0-slot@plain.service.d"
+
+
+def test_pre_snapshots_the_drop_in_directories_too(guest: Guest):
+    _clean_guest(guest)
+    (guest.root / "etc/systemd/system/hermes-gateway.service.d").mkdir(parents=True)
+    _, kv = guest.run("pre")
+    assert kv["pre_unit_dropin_dirs"] == "hermes-gateway.service.d"
+
+
+AVAHI_MARKER = "# managed by hal0 install.sh — HAL0_HOSTNAME sync (#2060)"
+
+
+@pytest.mark.parametrize(
+    ("conf", "active", "marker"),
+    [
+        ("[server]\nhost-name=template\n", "present", "absent"),
+        ("[server]\n  host-name = template\n", "present", "absent"),
+        ("[server]\n#host-name=foo\n", "absent", "absent"),
+        ("[wide-area]\nhost-name=x\n[server]\nuse-ipv4=yes\n", "absent", "absent"),
+        (f"[server]\n{AVAHI_MARKER}\nhost-name=hal0box\n", "absent", "present"),
+        (f"[server]\n{AVAHI_MARKER}\nhost-name=hal0box\nhost-name=other\n", "present", "present"),
+        ("", "absent", "absent"),
+    ],
+)  # fmt: skip
+def test_leftovers_tell_a_guests_own_avahi_host_name_from_the_installers(
+    guest: Guest, conf: str, active: str, marker: str
+):
+    _clean_guest(guest)
+    _touch(guest, "etc/avahi/avahi-daemon.conf", conf)
+    _, kv = guest.run("leftovers")
+    assert kv["avahi_conf_active_hostname"] == active
+    assert kv["avahi_conf_hal0_marker"] == marker
+
+
+def test_pre_snapshots_the_avahi_host_name_state(guest: Guest):
+    _clean_guest(guest)
+    _touch(guest, "etc/avahi/avahi-daemon.conf", "[server]\nhost-name=template\n")
+    _, kv = guest.run("pre")
+    assert kv["pre_avahi_conf_active_hostname"] == "present"
+    assert kv["pre_avahi_conf_hal0_marker"] == "absent"
 
 
 def test_leftovers_checksum_the_two_config_files(guest: Guest):

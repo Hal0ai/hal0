@@ -370,6 +370,20 @@ def _lo_sha_item(key: str, left, pre) -> dict:
     return _lo_item(key, before, found or _UNKNOWN, found == before)
 
 
+def _lo_avahi_sha_item(left, pre) -> dict:
+    """The Avahi config checksum. When the guest had its own active host-name=
+    under [server] before the install, the install replaced it and the uninstaller
+    does not restore it (it withdraws only the line it wrote), so the checksum
+    cannot match: not judged then, both values still shown."""
+    key = "avahi_conf_sha256"
+    strict = _lo_sha_item(key, left, pre)
+    if _lo_state(pre, _pre_key("avahi_conf_active_hostname")) != "present":
+        return strict
+    return _lo_item(
+        key, "n/a", f"{strict['found']} (before: {_lo_sha(pre, _pre_key(key)) or _UNKNOWN})", True
+    )
+
+
 def _lo_na_item(key: str, left, kind: str = "state") -> dict:
     """Not judged in this mode: the value is shown, and the item passes."""
     if kind == "names":
@@ -401,6 +415,7 @@ def uninstall_items(mode: str, left: dict[str, str] | None, pre: dict[str, str] 
         _lo_count_item("hal0_uid_procs", left, pre, names=procs),
         _lo_names_item("units_loaded", left, pre),
         _lo_names_item("unit_files", left, pre),
+        _lo_names_item("unit_dropin_dirs", left, pre),
         _lo_names_item("quadlet_slot_files", left, pre),
         _lo_names_item("sudoers_files", left, pre),
         _lo_names_item("wants_links", left, pre),
@@ -412,7 +427,8 @@ def uninstall_items(mode: str, left: dict[str, str] | None, pre: dict[str, str] 
         _lo_state_item("path_usr_local_bin_hermes", left, pre),
         _lo_state_item("path_usr_local_bin_hal0_hermes", left, pre),
         _lo_sha_item("containers_conf_sha256", left, pre),
-        _lo_sha_item("avahi_conf_sha256", left, pre),
+        _lo_avahi_sha_item(left, pre),
+        _lo_state_item("avahi_conf_hal0_marker", left, pre, expect="absent"),
         _lo_names_item("avahi_hal0_services", left, pre),
         _lo_state_item("apparmor_record", left, pre),
     ]
@@ -441,7 +457,7 @@ def uninstall_items(mode: str, left: dict[str, str] | None, pre: dict[str, str] 
 
 def uninstall_exit(note: dict[str, str] | None):
     value = text(note, "uninstall_exit")
-    if value in ("timeout", "interrupted", "ssh_failed"):
+    if value in ("timeout", "interrupted", "no_report"):
         return value
     if value is not None and re.fullmatch(r"[0-9]{1,3}", value):
         return int(value)
