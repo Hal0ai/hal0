@@ -145,9 +145,13 @@ of them (up to 2,000), and normally one or two for waiting operations however de
 the queue is, since the engine returns the total and lists newest first. A quiet
 box with 20 banks costs 83 requests.
 
+The completed-operation reads behind the drain figures start only after every other read,
+further pages included, has finished, and they get what is left of the 8 seconds. On a slow
+engine, the drain figures are the ones that go missing.
+
 `GET /api/memory/lanes` takes its per-bank `pending`, `processing`, `failed` and
 `oldest_pending_age_s` from the same reads.
 
 ## The `memory_queue` doctor row
 
-`hal0 doctor all` reads `queue.by_bank` and warns (row `memory_queue`, "Memory queue") when a bank's write queue is falling behind: its oldest waiting write is more than 24 hours old, or more than one hour old with no write completed in the last hour. The detail gives, for each such bank, how many writes wait, the age of the oldest, the completions in the last hour and the last 24 hours, and the time to drain at the last hour's rate. A queue that is long but draining passes. The row is advisory and changes nothing.
+`hal0 doctor all` reads `queue.by_bank` and warns (row `memory_queue`, "Memory queue") when a bank's write queue is falling behind: its oldest waiting write is more than 24 hours old, or more than one hour old with no write completed in the last hour. The detail gives, for each such bank, how many writes wait, the age of the oldest, the completions in the last hour and the last 24 hours, and the time to drain at the last hour's rate. A queue that is long but draining passes. When the hour rule fires on a zero that is only a lower bound (`completed_is_floor`), the row says the queue may be stalled rather than falling behind, and it still warns. A bank whose queue could not be read, a bank list that did not load, or a queue section listed in `partial` also warns, and is never counted as an empty queue. The row is advisory and changes nothing.

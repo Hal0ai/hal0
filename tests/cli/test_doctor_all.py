@@ -3273,7 +3273,7 @@ def test_memory_queue_warns_when_the_oldest_write_has_waited_over_a_day() -> Non
         ),
         _queue_row("quiet", waiting=2, oldest_waiting_s=40.0, completed_1h=9, completed_24h=30),
     ]
-    check = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: rows)
+    check = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: (rows, False))
     assert check.key == "memory_queue" and check.label == "Memory queue"
     assert check.status == "warn"
     assert "coding: 1478 waiting, oldest 6 d" in check.detail
@@ -3285,7 +3285,7 @@ def test_memory_queue_warns_when_the_oldest_write_has_waited_over_a_day() -> Non
 
 def test_memory_queue_warns_when_nothing_completed_and_a_write_waits_over_an_hour() -> None:
     rows = [_queue_row(waiting=12, oldest_waiting_s=5400.0, completed_1h=0, completed_24h=4)]
-    check = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: rows)
+    check = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: (rows, False))
     assert check.status == "warn"
     assert "12 waiting, oldest 90 min" in check.detail
     assert "nothing completed in the last hour" in check.detail
@@ -3296,13 +3296,15 @@ def test_memory_queue_passes_while_the_queue_drains() -> None:
         _queue_row(waiting=300, oldest_waiting_s=5 * 3600.0, completed_1h=80, completed_24h=900),
         _queue_row("hal0:private"),
     ]
-    check = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: rows)
+    check = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: (rows, False))
     assert check.status == "pass" and "300 write(s) waiting on 2 bank(s)" in check.detail
 
 
 def test_memory_queue_does_not_call_a_young_wait_stuck() -> None:
     rows = [_queue_row(waiting=3, oldest_waiting_s=600.0, completed_1h=0)]
-    assert da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: rows).status == "pass"
+    assert (
+        da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: (rows, False)).status == "pass"
+    )
 
 
 def test_memory_queue_does_not_say_nothing_completed_when_only_part_was_looked_at() -> None:
@@ -3319,13 +3321,13 @@ def test_memory_queue_does_not_say_nothing_completed_when_only_part_was_looked_a
             completed_is_floor=True,
         )
     ]
-    check = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: rows)
+    check = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: (rows, False))
     assert check.status == "warn"
     assert "none among the most recent completed operations read" in check.detail
     assert "nothing completed" not in check.detail and "at least 0" not in check.detail
     # Without the floor, the same counts say plainly that nothing completed.
     rows[0]["completed_is_floor"] = False
-    plain = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: rows).detail
+    plain = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: (rows, False)).detail
     assert "0 completed in the last hour" in plain and "nothing completed in the last hour" in plain
 
 
@@ -3340,13 +3342,96 @@ def test_memory_queue_says_when_the_rate_is_a_floor_or_unknown() -> None:
             drain_eta_s=108000.0,
         )
     ]
-    detail = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: floor).detail
+    detail = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: (floor, False)).detail
     assert "at least 300 completed in the last hour" in detail and "about 30 h to drain" in detail
     unknown = [
         _queue_row(waiting=5, oldest_waiting_s=2 * 86400.0, completed_1h=None, completed_24h=None)
     ]
-    check = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: unknown)
+    check = da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: (unknown, False))
     assert check.status == "warn" and "completions unknown" in check.detail
+
+
+def _queue_check(rows, *, partial: bool = False):  # type: ignore[no-untyped-def]
+    return da.check_memory_queue(memory=_LIVE_MEMORY, fetch=lambda _b: (rows, partial))
+
+
+def test_memory_queue_a_bank_it_could_not_read_is_not_counted_as_empty() -> None:
+    """#4290: a bank whose operations read failed or ran out of budget comes
+    back with ``waiting`` null. It was counted as zero and the row passed."""
+    check = _queue_check(
+        [_queue_row("hal0:shared", waiting=3), _queue_row("coding", waiting=None)], partial=True
+    )
+    assert check.status == "warn"
+    assert "could not read the write queue of bank(s) coding" in check.detail
+    assert "3 waiting on the 1 bank(s) that were read" in check.detail
+
+
+def test_memory_queue_a_failed_bank_listing_is_not_an_empty_box() -> None:
+    """#4290: the bank list did not load, so ``by_bank`` is empty and the
+    queue section is partial. It read "0 write(s) waiting on 0 bank(s)"."""
+    check = _queue_check([], partial=True)
+    assert check.status == "warn"
+    assert "the bank list did not load" in check.detail
+
+
+def test_memory_queue_partial_figures_are_not_a_pass() -> None:
+    check = _queue_check([_queue_row(waiting=2)], partial=True)
+    assert check.status == "warn" and "partial" in check.detail
+
+
+def test_memory_queue_only_refreshes_waiting_still_passes() -> None:
+    """A null oldest beside an integer count is legitimate: only refreshes wait."""
+    check = _queue_check([_queue_row(waiting=4, oldest_waiting_s=None)])
+    assert check.status == "pass"
+
+
+def test_memory_queue_names_an_unread_bank_beside_one_falling_behind() -> None:
+    detail = _queue_check(
+        [
+            _queue_row("hal0:shared", waiting=40, oldest_waiting_s=3 * 86400.0, completed_1h=1),
+            _queue_row("coding", waiting=None),
+        ],
+        partial=True,
+    ).detail
+    assert "falling behind" in detail and "bank(s) coding" in detail
+
+
+def test_memory_queue_a_floor_zero_says_may_be_stalled_and_still_warns() -> None:
+    """#4291: the one-hour rule keeps firing on a zero that is only a lower
+    bound (every bank with more than the sampled number of completed
+    operations has one), in words that do not claim it is stalled."""
+    check = _queue_check(
+        [
+            _queue_row(
+                waiting=12,
+                oldest_waiting_s=5 * 3600.0,
+                completed_1h=0,
+                completed_24h=0,
+                completed_is_floor=True,
+            )
+        ]
+    )
+    assert check.status == "warn", "a floor zero on an old write is not passed silently"
+    assert "may be stalled" in check.detail
+    assert "no completion among the newest completed operations read" in check.detail
+    assert "falling behind" not in check.detail
+
+
+def test_memory_queue_an_exact_zero_says_falling_behind() -> None:
+    check = _queue_check(
+        [
+            _queue_row(
+                waiting=12,
+                oldest_waiting_s=5 * 3600.0,
+                completed_1h=0,
+                completed_24h=0,
+                completed_is_floor=False,
+            )
+        ]
+    )
+    assert check.status == "warn"
+    assert "falling behind" in check.detail and "may be stalled" not in check.detail
+    assert "nothing completed in the last hour" in check.detail
 
 
 def test_memory_queue_unreadable_is_a_warn_and_a_dead_engine_is_skipped() -> None:

@@ -4287,8 +4287,13 @@ MEMORY_QUEUE_OLD_S = 86400.0
 MEMORY_QUEUE_STILL_S = 3600.0
 
 
-def _fetch_memory_queue(base: str | None) -> list[dict[str, Any]] | None:
-    """``queue.by_bank`` of ``GET /api/memory/health``, or ``None``."""
+def _fetch_memory_queue(base: str | None) -> tuple[list[dict[str, Any]], bool] | None:
+    """``(queue.by_bank, queue is partial)`` of ``GET /api/memory/health``, or ``None``.
+
+    ``partial`` is carried because the rows alone cannot say the bank listing
+    failed: that leaves ``by_bank`` empty, which reads like a box with no
+    queue at all (#4290).
+    """
     from hal0.cli._shared import CliApiError, api_get
 
     try:
@@ -4297,7 +4302,11 @@ def _fetch_memory_queue(base: str | None) -> list[dict[str, Any]] | None:
         return None
     queue = payload.get("queue") if isinstance(payload, dict) else None
     rows = queue.get("by_bank") if isinstance(queue, dict) else None
-    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
+    if not isinstance(rows, list):
+        return None
+    marked = payload.get("partial") if isinstance(payload, dict) else None
+    partial = isinstance(marked, list) and "queue" in marked
+    return [r for r in rows if isinstance(r, dict)], partial
 
 
 def _span(seconds: float) -> str:
@@ -4313,7 +4322,7 @@ def check_memory_queue(
     *,
     memory: dict[str, Any] | None,
     base: str | None = None,
-    fetch: Callable[[str | None], list[dict[str, Any]] | None] | None = None,
+    fetch: Callable[[str | None], tuple[list[dict[str, Any]], bool] | None] | None = None,
 ) -> Check:
     """Is a bank's write queue falling behind? (#3588)
 
@@ -4324,7 +4333,13 @@ def check_memory_queue(
     with no write completed in the last hour. The detail gives, per such
     bank, how many wait, how old the oldest is, the completions in the last
     hour and the last 24, and the time to drain at the last hour's rate.
-    Advisory, read-only, from ``GET /api/memory/health``.
+
+    A zero that is only a lower bound (``completed_is_floor``: the collector
+    reads the newest completed operations only) still warns, but says the
+    queue *may* be stalled (#4291). A queue the collector could not read
+    (a bank with no ``waiting`` count, or ``queue`` partial) warns and is
+    never counted as empty (#4290). Advisory, read-only, from
+    ``GET /api/memory/health``.
     """
     name, title = "memory_queue", "Memory queue"
     if memory is None:
@@ -4333,22 +4348,38 @@ def check_memory_queue(
         return Check(name, title, _PASS, "memory disabled — nothing to check")
     if not memory.get("reachable"):
         return Check(name, title, _PASS, "engine unreachable — see the memory row")
-    rows = (fetch or _fetch_memory_queue)(base)
-    if rows is None:
+    fetched = (fetch or _fetch_memory_queue)(base)
+    if fetched is None:
         return Check(name, title, _WARN, "could not read the memory queue")
+    rows, partial = fetched
     behind: list[str] = []
+    maybe: list[str] = []
+    unread: list[str] = []
     waiting_total = 0
     for row in rows:
         waiting = row.get("waiting")
         oldest = row.get("oldest_waiting_s")
-        waiting_total += waiting if isinstance(waiting, int) else 0
+        if not isinstance(waiting, int) or isinstance(waiting, bool):
+            # Not read in the collector's budget: an unknown backlog, not an
+            # empty one (#4290). A null oldest beside an integer count is
+            # different: only refreshes wait.
+            unread.append(str(row.get("bank_id")))
+            continue
+        waiting_total += waiting
         if not isinstance(oldest, int | float) or isinstance(oldest, bool):
             continue
         last_hour, last_day = row.get("completed_1h"), row.get("completed_24h")
+        is_floor = bool(row.get("completed_is_floor"))
         still = last_hour == 0 and oldest > MEMORY_QUEUE_STILL_S
         if oldest <= MEMORY_QUEUE_OLD_S and not still:
             continue
-        is_floor = bool(row.get("completed_is_floor"))
+        head = f"{row.get('bank_id')}: {waiting} waiting, oldest {_span(oldest)}"
+        if oldest <= MEMORY_QUEUE_OLD_S and is_floor:
+            # Only the hour rule fired, on a zero that is a lower bound: an
+            # older-created write that just finished can be outside the sample
+            # read (#4291). Still a warning, in words that do not claim more.
+            maybe.append(f"{head}; no completion among the newest completed operations read")
+            continue
         floor = "at least " if is_floor else ""
         if last_hour is None:
             rate = "completions unknown"
@@ -4366,19 +4397,34 @@ def check_memory_queue(
             if last_hour == 0 and not is_floor
             else ""
         )
-        behind.append(
-            f"{row.get('bank_id')}: {waiting} waiting, oldest {_span(oldest)}; {rate}{drain}"
-        )
+        behind.append(f"{head}; {rate}{drain}")
+    parts: list[str] = []
     if behind:
-        return Check(
-            name,
-            title,
-            _WARN,
-            "the write queue is falling behind — "
-            + "; ".join(behind)
-            + ". `hal0 memory ops list` shows the operations; see the Memory page's "
-            "Operations tab",
+        parts.append("the write queue is falling behind — " + "; ".join(behind))
+    if maybe:
+        parts.append("the write queue may be stalled — " + "; ".join(maybe))
+    read = len(rows) - len(unread)
+    if unread or (partial and not rows):
+        what = (
+            f"bank(s) {', '.join(unread)}" if unread else "the banks (the bank list did not load)"
         )
+        parts.append(
+            f"could not read the write queue of {what}; "
+            f"{waiting_total} waiting on the {read} bank(s) that were read"
+        )
+    elif partial:
+        # Every count came back, but a figure the queue section is built from
+        # (a failed list, a bank's stats) did not: say so rather than pass.
+        parts.append(
+            f"the memory queue figures are partial; {waiting_total} waiting on {read} bank(s)"
+        )
+    if parts:
+        tail = (
+            ". `hal0 memory ops list` shows the operations; see the Memory page's Operations tab"
+            if behind or maybe
+            else ". Re-run `hal0 doctor all`, or see the Memory page"
+        )
+        return Check(name, title, _WARN, ". ".join(parts) + tail)
     return Check(name, title, _PASS, f"{waiting_total} write(s) waiting on {len(rows)} bank(s)")
 
 
