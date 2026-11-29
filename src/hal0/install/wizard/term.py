@@ -27,7 +27,16 @@ _ESCAPE_WAIT = 0.05  # seconds to wait for the rest of an escape sequence
 _FALLBACK_WIDTH = 80
 _FALLBACK_HEIGHT = 24
 
-_ARROWS = {ord("A"): "UP", ord("B"): "DOWN"}
+_ARROWS = {ord("A"): "UP", ord("B"): "DOWN", ord("H"): "HOME", ord("F"): "END"}
+# ESC [ <number> ~ : Home and End have two common spellings each.
+_TILDE_KEYS = {
+    b"1": "HOME",
+    b"7": "HOME",
+    b"4": "END",
+    b"8": "END",
+    b"5": "PAGE_UP",
+    b"6": "PAGE_DOWN",
+}
 _CLOSE_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
@@ -123,8 +132,11 @@ def _escape(data: bytes, i: int) -> tuple[str | None, int] | None:
         if j >= len(data):
             return None
         if 0x40 <= data[j] <= 0x7E:
-            plain = j == i + 2  # only a bare final byte is an arrow
-            return (_ARROWS.get(data[j]) if plain else None), j + 1
+            if j == i + 2:  # a bare final byte is an arrow, Home or End
+                return _ARROWS.get(data[j]), j + 1
+            if data[j] == ord("~"):  # a number and a tilde: Page Up, Page Down, Home, End
+                return _TILDE_KEYS.get(data[i + 2 : j]), j + 1
+            return None, j + 1
         return None, j  # not a valid final byte: drop what was read
     if kind == ord("O"):
         if i + 2 >= len(data):
@@ -277,7 +289,7 @@ class Terminal:
         except OSError:
             return _FALLBACK_WIDTH
 
-    def _height(self) -> int:
+    def height(self) -> int:
         try:
             return os.get_terminal_size(self._fd).lines or _FALLBACK_HEIGHT
         except OSError:
@@ -287,7 +299,7 @@ class Terminal:
         if not self._raw:
             self.write("".join(f"{line}\n" for line in lines) + "\n")
             return
-        height = self._height()
+        height = self.height()
         if len(lines) >= height or self._rows >= height:
             # Too tall to climb back over: start from a clean screen instead.
             self._rows = len(lines)

@@ -22,10 +22,14 @@ from .catalog import Catalog
 from .document import Document, DocumentError, Override, get, write_document
 from .facts import Facts
 from .flow_model import Outcome, Row, Screen, State, View
-from .render import render
+from .render import Parts, render, render_parts
 from .term import Terminal, TerminalUnavailable
+from .window import Frame, clamp, row_top, show
 
 _SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+# Up and Down first; the four after them move by a window.
+_SCROLL_KEYS = ("UP", "DOWN", "PAGE_UP", "PAGE_DOWN", "HOME", "END")
 
 MakeDocument = Callable[[Mapping[str, object]], Document]
 
@@ -130,6 +134,10 @@ class Session:
         self.term = term
         self.plain = plain
         self.notice: str | None = None
+        self._screen: flow.Screen | None = None  # the screen of the last draw
+        self._top = 0  # the first row line shown, on a screen taller than the terminal
+        self._seen = False  # this visit of the review has shown its last row
+        self._frame_info: tuple[Frame, Parts] | None = None
 
     def _view(self, state: State, first: Screen, notes: tuple[str, ...]) -> View:
         shown = flow.view(state)
@@ -184,6 +192,122 @@ class Session:
             self._save_copy(after)
         return after
 
+    def _frame(self, state: State, shown: View) -> list[str]:
+        """The lines to draw: the whole screen, or a window onto a tall one.
+
+        Only the cursor form windows; the plain form always prints the whole
+        screen. A window follows the cursor row; on the review, which has no
+        cursor, it moves only with the scroll keys. On the review the key hint
+        says how to see the rest until the last row has been on screen.
+        """
+        width = self._terminal_call(self.term.width)
+        if self.plain:
+            return render(shown, width=width, plain=True, color=False)
+        if state.screen is not self._screen:  # a new visit: start at the top, nothing seen
+            self._screen, self._top, self._seen, self._frame_info = state.screen, 0, False, None
+        height = self._terminal_call(self.term.height)
+        review = state.screen is flow.Screen.REVIEW
+        parts = render_parts(shown, width=width, plain=False, color=True)
+        gated = review and not self._seen and state.editing is None
+        if gated and len(parts.lines()) > height - 1:
+            parts = render_parts(
+                replace(shown, hint=flow.HINT_REVIEW_UNSEEN), width=width, plain=False, color=True
+            )
+        frame = self._window(state, parts, width, height, review)
+        if review and frame.fallback:
+            # No room for a window: the review cannot be seen, so Enter is held (see `_key`).
+            if state.editing is None:
+                parts = render_parts(
+                    replace(shown, hint=flow.HINT_REVIEW_TALLER),
+                    width=width,
+                    plain=False,
+                    color=True,
+                )
+                frame = self._window(state, parts, width, height, review)
+        elif review and frame.at_bottom and not self._seen:
+            self._seen = True
+            if frame.windowed:  # the hint now says Enter installs
+                parts = render_parts(shown, width=width, plain=False, color=True)
+                frame = self._window(state, parts, width, height, review)
+        self._frame_info = (frame, parts)
+        return frame.lines
+
+    def _window(self, state: State, parts: Parts, width: int, height: int, review: bool) -> Frame:
+        span = None
+        if not review and state.cursor < len(parts.spans):
+            span = parts.spans[state.cursor]
+        frame = show(
+            parts,
+            height=height,
+            width=width,
+            top=self._top,
+            color=True,
+            span=span,
+            bottom=state.editing is not None,
+        )
+        self._top = frame.top
+        return frame
+
+    def _gated(self, state: State) -> bool:
+        """Whether Enter on the review must wait: its last row has not been shown."""
+        info = self._frame_info
+        return (
+            state.screen is flow.Screen.REVIEW
+            and info is not None
+            and info[0].windowed
+            and not self._seen
+            and state.editing is None
+        )
+
+    def _scroll(self, key: str) -> None:
+        """Move the review's window; the next draw clamps it."""
+        info = self._frame_info
+        assert info is not None
+        frame, parts = info
+        count, room = len(parts.body), frame.room
+        page = max(room - 2, 1)
+        if key == "HOME":
+            top = 0
+        elif key == "END":
+            top = count
+        elif key == "PAGE_UP":
+            top = self._top - page
+        elif key == "PAGE_DOWN":
+            top = self._top + page
+        else:
+            top = row_top(parts.spans, self._top, count, room, down=key == "DOWN")
+        self._top = clamp(top, count, room)
+
+    def _key(self, state: State, key: str) -> State:
+        """One key: a scroll or a held Enter on a window, else the screens' own."""
+        info = self._frame_info
+        if self.plain or info is None:
+            return self._press(state, key)
+        frame = info[0]
+        if key in _SCROLL_KEYS[2:] and (not frame.windowed or state.editing is not None):
+            return state  # nothing to scroll: as before these keys were decoded
+        if state.editing is not None:
+            return self._press(state, key)
+        if state.screen is flow.Screen.REVIEW and frame.fallback and key == "ENTER":
+            return state  # the review cannot be shown: it cannot be confirmed
+        if not frame.windowed:
+            return self._press(state, key)
+        if state.screen is flow.Screen.REVIEW:
+            if key in _SCROLL_KEYS:
+                self._scroll(key)
+                return state
+            if key == "ENTER" and self._gated(state):
+                self._scroll("PAGE_DOWN")
+                return state
+            return self._press(state, key)
+        if key in _SCROLL_KEYS[2:]:  # a window of rows is a number of cursor moves
+            rows = len(info[1].spans)
+            count = {"HOME": rows, "END": rows}.get(key, max(info[0].room - 2, 1))
+            for _ in range(count):
+                state = self._press(state, "UP" if key in ("HOME", "PAGE_UP") else "DOWN")
+            return state
+        return self._press(state, key)
+
     def run(self) -> State:
         inp = self.inp
         state = flow.start(
@@ -192,13 +316,12 @@ class Session:
         first, notes = state.screen, _intro_notes(inp)
         while flow.outcome(state) is Outcome.RUNNING:
             shown = self._view(state, first, notes)
-            width = self._terminal_call(self.term.width)
-            lines = render(shown, width=width, plain=self.plain, color=not self.plain)
+            lines = self._frame(state, shown)
             self._terminal_call(partial(self.term.draw, lines))
             state, keys = self._keys(state, shown)
             self.notice = None  # a failed save is shown once, until the next key
             for key in keys:
-                state = self._press(state, key)
+                state = self._key(state, key)
         return state
 
 

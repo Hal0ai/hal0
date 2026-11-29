@@ -72,6 +72,8 @@ from .paths import validate_folder
 from .render import has_unsafe_text
 
 __all__ = [
+    "HINT_REVIEW_TALLER",
+    "HINT_REVIEW_UNSEEN",
     "SAVE_COPY_KEY",
     "Outcome",
     "Row",
@@ -94,6 +96,10 @@ _HINT_CHOICE = "Up/Down move, Enter choose, b back, ? explain, q quit"
 _HINT_GO_ON = "Enter go on, b back, ? explain, q quit"
 _HINT_ROWS = "Up/Down move, Space change, Enter go on, b back, ? explain, q quit"
 _HINT_REVIEW = "Enter start the install, b back, s save a copy, q quit"
+# What the review says while a taller-than-the-terminal review has not been seen to its end.
+HINT_REVIEW_UNSEEN = "Down to see the rest, then Enter to install, b back, s save a copy, q quit"
+# What the review says on a terminal too short to show any window of it.
+HINT_REVIEW_TALLER = "make the terminal taller to see the whole review, or q to quit"
 _HINT_STOP = "Enter or q to leave"
 _HINT_FIELD = "Enter confirm, Enter on an empty line cancels"
 _HINT_TOKEN = (
