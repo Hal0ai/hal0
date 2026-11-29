@@ -364,9 +364,12 @@ def test_update_slot_config_unknown_key_still_400s(
 
 
 @pytest.fixture
-def preview_client(tmp_hal0_home: str) -> Iterator[tuple[TestClient, Path]]:
+def preview_client(
+    tmp_hal0_home: str, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[TestClient, Path]]:
     extra_root = Path(tmp_hal0_home) / "preview-models"
     extra_root.mkdir(parents=True)
+    monkeypatch.setenv("HAL0_MODEL_STORE", str(extra_root))  # preview reads only under a root
     etc = Path(tmp_hal0_home) / "etc" / "hal0"
     etc.mkdir(parents=True, exist_ok=True)
     (etc / "hal0.toml").write_text(

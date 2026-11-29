@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -15,16 +16,18 @@ from hal0.api import create_app
 @pytest.fixture
 def preview_client(
     tmp_hal0_home: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[tuple[TestClient, Path]]:
     """App + a tmp directory to drop fixture files into for preview.
 
-    Mirrors test_models_scan's bootstrap but does NOT auto-register the
-    tmp dir as a root — preview operates on caller-supplied paths, so
-    leaving the config minimal proves the endpoint walks the request body
-    rather than the configured roots.
+    Mirrors test_models_scan's bootstrap but does NOT add the tmp dir to
+    ``[models].roots`` — preview walks the request body's paths rather than
+    the configured roots. The directory is the model store, because preview
+    examines only paths under a model root (#4262).
     """
     extra_root = Path(tmp_hal0_home) / "preview-models"
     extra_root.mkdir(parents=True)
+    monkeypatch.setenv("HAL0_MODEL_STORE", str(extra_root))
     etc = Path(tmp_hal0_home) / "etc" / "hal0"
     etc.mkdir(parents=True, exist_ok=True)
     (etc / "hal0.toml").write_text(
@@ -261,3 +264,68 @@ def test_preview_mismatched_drafter_is_skipped(
     drafter = _write_drafter(root / "tgt-dflash.gguf", width=2048)
     body = client.post("/api/models/scan/preview", json={"paths": [str(root)]}).json()
     assert body["skipped"] == [{"path": str(drafter.resolve()), "reason": "drafter_mismatch"}]
+
+
+def _preview(client: TestClient, path: str, recursive: bool = True) -> dict:
+    r = client.post("/api/models/scan/preview", json={"paths": [path], "recursive": recursive})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_preview_lists_a_file_under_a_model_root(preview_client: tuple[TestClient, Path]) -> None:
+    client, root = preview_client
+    (root / "in-root-q4_k_m.gguf").write_bytes(b"\x00" * 64)
+    body = _preview(client, str(root))
+    assert [Path(r["path"]).name for r in body["preview"]] == ["in-root-q4_k_m.gguf"]
+
+
+def test_preview_refuses_a_path_outside_every_root_before_reading_it(
+    preview_client: tuple[TestClient, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#4262: named in ``skipped``; no existence check, listing or header read."""
+    client, _root = preview_client
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "x-q4_k_m.gguf").write_bytes(b"GGUF" + b"\x00" * 60)
+
+    touched: list[str] = []
+    real_stat = os.stat
+
+    def spy_stat(p, *a, **k):  # type: ignore[no-untyped-def]
+        if str(p).startswith(str(outside)):
+            touched.append(str(p))
+        return real_stat(p, *a, **k)
+
+    monkeypatch.setattr(os, "stat", spy_stat)
+    from hal0.registry import gguf_header
+
+    monkeypatch.setattr(gguf_header, "read_gguf_header", lambda p: touched.append(str(p)))
+    body = _preview(client, str(outside))
+    assert body["preview"] == []
+    assert {"path": str(outside), "reason": "outside_model_roots"} in body["skipped"]
+    assert touched == []
+
+
+def test_preview_refuses_a_link_in_a_root_that_leads_outside(
+    preview_client: tuple[TestClient, Path], tmp_path: Path
+) -> None:
+    client, root = preview_client
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "leak-q4_k_m.gguf").write_bytes(b"\x00" * 64)
+    (root / "leak-q4_k_m.gguf").symlink_to(outside / "leak-q4_k_m.gguf")
+    (root / "kept-q4_k_m.gguf").write_bytes(b"\x00" * 64)
+
+    body = _preview(client, str(root))
+    assert [Path(r["path"]).name for r in body["preview"]] == ["kept-q4_k_m.gguf"]
+    assert {"path": str(root / "leak-q4_k_m.gguf"), "reason": "outside_model_roots"} in body[
+        "skipped"
+    ]
+    # Named directly, the link is refused the same way.
+    direct = _preview(client, str(root / "leak-q4_k_m.gguf"))
+    assert direct["preview"] == []
+    assert {"path": str(root / "leak-q4_k_m.gguf"), "reason": "outside_model_roots"} in direct[
+        "skipped"
+    ]
