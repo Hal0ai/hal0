@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -2754,6 +2756,45 @@ class _BrainLaneReplay:
         return not self.pending
 
 
+def _card_fingerprint(card: dict[str, Any]) -> str:
+    """SHA-256 of a card's content, without the time it was built at.
+
+    ``registered_at`` is the build time, so it differs on every start; every
+    other field (text, tags, roles, the hal0 and Hermes versions) is content.
+    """
+    import copy
+    import hashlib
+
+    content = copy.deepcopy(card)
+    hal0_state = (content.get("metadata") or {}).get("hal0_state")
+    if isinstance(hal0_state, dict):
+        hal0_state.pop("registered_at", None)
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _brain_lane_keys(state: Any) -> dict[str, str]:
+    """What each publish would write now, as the value its record entry holds.
+
+    A step whose key matches the record is skipped: the cards by content, the
+    self-report once per hal0 and Hermes version. A step whose key cannot be
+    built is left out, so it runs as before.
+    """
+    from hal0.agents import hermes_provision as hp
+
+    builders: dict[str, Callable[[], str]] = {
+        "namespace_register": lambda: _card_fingerprint(hp._build_identity_card(state)),
+        "brain_profile_seed": lambda: _card_fingerprint(hp._build_brain_identity_card()),
+        "self_report": lambda: f"{hp._hal0_version_string()}|{hp._hermes_version_pin()}",
+    }
+    keys: dict[str, str] = {}
+    for name, build in builders.items():
+        try:
+            keys[name] = build()
+        except Exception as exc:  # never block boot on a key
+            log.warning("brain_lane.key_failed", step=name, error=str(exc))
+    return keys
+
+
 async def _boot_brain_lane(
     app: FastAPI,
     ctx: BootState,
@@ -2809,6 +2850,16 @@ async def _boot_brain_lane(
     would leave a second private self-report per tick).
     """
     import functools
+
+    from hal0.memory import write_gate
+
+    if write_gate.read_gate() is not None:
+        # Memory writes are paused (``hal0 memory embedder switch`` or a fold-in):
+        # every publish would be refused, so nothing is written and nothing is
+        # armed for replay. The record is untouched, so the next start writes
+        # whatever is still owed.
+        log.info("brain_lane.skipped_writes_paused")
+        return ()
 
     provider = getattr(app.state, "memory_provider", None)
     degraded_on_entry = bool(getattr(provider, "degraded", False))
@@ -2885,8 +2936,18 @@ async def _boot_brain_lane(
     # volatile data loss (rc-validate greps the journal for exactly that key).
     volatile: list[str] = []
     failed: list[str] = []
+    # #4225: skip a publish whose last durable write already holds what it would
+    # write now; record each one that lands durably.
+    from hal0.memory import brain_lane_record
+
+    keys = _brain_lane_keys(state)
+    record = brain_lane_record.read_record()
+    recorded = False
     for name, phase, done_key, prior in steps:
         if only is not None and name not in only:
+            continue
+        if name in keys and record.get(name) == keys[name]:
+            log.debug(f"brain_lane.{name}_unchanged")
             continue
         before = _volatile_writes()
         step_ctx = (
@@ -2907,6 +2968,11 @@ async def _boot_brain_lane(
             log.warning(f"brain_lane.{name}_failed", error=str(exc))
         if _volatile_writes() > before:
             volatile.append(name)
+        elif name not in failed and name in keys:
+            record[name] = keys[name]
+            recorded = True
+    if recorded:
+        await asyncio.to_thread(brain_lane_record.write_record, record)
 
     # Owed a replay when a step's write was swallowed by the volatile fallback,
     # or when it did not land at all — in both cases no durable card exists, so

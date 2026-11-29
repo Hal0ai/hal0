@@ -41,6 +41,7 @@ from hal0.api._audit import record_action
 from hal0.api.routes import _memory_subgraph as _sg
 from hal0.api.routes.memory import MemoryUnavailable
 from hal0.errors import BadRequest, Hal0Error, NotFound, UnprocessableEntity
+from hal0.memory import brain_lane_record
 from hal0.memory.hindsight_provider import annotate_retain_yield
 from hal0.memory.write_gate import engine_call_writes, require_writes_allowed
 
@@ -729,7 +730,10 @@ async def delete_bank(request: Request, bank_id: str) -> Any:
     async with record_action(
         request, category="memory", action="memory.bank.delete", target=bank_id
     ):
-        return await _forward(client, "DELETE", f"/v1/default/banks/{bank_id}")
+        out = await _forward(client, "DELETE", f"/v1/default/banks/{bank_id}")
+    # The boot brain lane's cards may have lived here: publish them again (#4225).
+    brain_lane_record.forget(f"bank {bank_id} deleted")
+    return out
 
 
 @router.delete("/banks/{bank_id}/memories")
@@ -759,9 +763,12 @@ async def delete_bank_memories(request: Request, bank_id: str) -> Any:
     async with record_action(
         request, category="memory", action="memory.memories.delete", target=bank_id
     ):
-        return await _forward(
+        out = await _forward(
             client, "DELETE", f"/v1/default/banks/{bank_id}/memories", params=params
         )
+    # The boot brain lane's cards may have lived here: publish them again (#4225).
+    brain_lane_record.forget(f"memories in bank {bank_id} deleted")
+    return out
 
 
 # ── /banks/{bank_id}/document-transfer — cross-bank migration (NOT a table

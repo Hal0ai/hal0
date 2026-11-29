@@ -379,6 +379,11 @@ async def seed_missing_banks(
     seeded = [bank for bank, status in out.items() if status == SEEDED]
     if seeded:
         log.info("hal0.memory.banks_seeded", banks=seeded)
+        # A seeded bank was missing or empty, so it no longer holds what the
+        # boot brain lane recorded writing: publish everything again (#4225).
+        from hal0.memory import brain_lane_record
+
+        brain_lane_record.forget(f"banks seeded: {', '.join(seeded)}")
     return out
 
 
