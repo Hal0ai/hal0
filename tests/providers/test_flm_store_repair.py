@@ -755,3 +755,107 @@ def test_the_bounded_runner_ends_the_whole_group(tmp_path: Path) -> None:
     else:
         os.kill(grandchild, 9)
         raise AssertionError("the grandchild outlived its group")
+
+
+# ── Folders inside the store written by the service user (#3479) ─────────────
+
+
+def _host_written_model(store: Path) -> Path:
+    """A model folder host flm (the service user) wrote, as on CT143."""
+    model = store / "D3-Lite-NPU2"
+    (model / "sub").mkdir(parents=True)
+    (model / "model.q4nx").write_text("weights", encoding="utf-8")
+    (model / "sub" / "config.json").write_text("{}", encoding="utf-8")
+    model.chmod(0o2755)
+    return model
+
+
+def test_folders_the_service_user_wrote_are_flagged_and_handed_to_the_container(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _default, store = layout
+    monkeypatch.setattr(flm, "_FLM_CONTAINER_UID", os.getuid() + 7)
+    store.mkdir(parents=True)
+    model = _host_written_model(store)
+
+    rows = [r for r in _drift(flm.audit_host_flm_store_link()) if r["path"] == str(store)]
+    assert len(rows) == 1 and "folder(s) inside" in rows[0]["detail"]
+
+    fchown = _FChown()
+    actions = flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+
+    target = (flm._FLM_CONTAINER_UID, os.getgid())
+    chowned = {p for p, u, g in fchown.calls if (u, g) == target}
+    assert {str(store), str(model), str(model / "sub")} <= chowned
+    assert {str(model / "model.q4nx"), str(model / "sub" / "config.json")} <= chowned
+    assert stat.S_IMODE(model.stat().st_mode) == 0o2775
+    assert any("inside written by" in a for a in actions)
+    # Contents are untouched.
+    assert (model / "model.q4nx").read_text(encoding="utf-8") == "weights"
+
+
+def test_links_inside_the_store_are_not_followed(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _default, store = layout
+    monkeypatch.setattr(flm, "_FLM_CONTAINER_UID", os.getuid() + 7)
+    store.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret").write_text("x", encoding="utf-8")
+    (store / "escape").symlink_to(outside)
+
+    fchown = _FChown()
+    flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+
+    touched = {p for p, _u, _g in fchown.calls}
+    assert str(outside) not in touched and str(outside / "secret") not in touched
+
+
+def test_folders_owned_by_someone_else_are_left_alone(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Here the test user plays the container uid, and the service user is
+    someone else: entries the container already owns are not touched, and a
+    second run changes nothing either."""
+    _default, store = layout
+    monkeypatch.setattr(flm, "_service_ids", lambda: (os.getuid() + 5, os.getgid()))
+    store.mkdir(parents=True)
+    store.chmod(0o2775)
+    (store / "Gemma3-1B-NPU2").mkdir()
+
+    for _ in range(2):
+        fchown = _FChown()
+        actions = flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+        # HOME-side dirs still go to the service user; nothing in the store moves.
+        assert not [p for p, _u, _g in fchown.calls if p.startswith(str(store))]
+        assert not any("inside written by" in a for a in actions)
+
+
+def test_a_store_the_container_can_write_throughout_audits_clean(
+    layout: tuple[Path, Path],
+) -> None:
+    _default, store = layout
+    store.mkdir(parents=True)
+    store.chmod(0o2775)
+    (store / "Gemma3-1B-NPU2").mkdir(mode=0o2775)
+    rows = [r for r in flm.audit_host_flm_store_link() if r["path"] == str(store)]
+    assert rows and all(r["status"] == "ok" for r in rows)
+
+
+def test_a_box_whose_hal0_account_is_uid_1000_changes_nothing(
+    layout: tuple[Path, Path],
+) -> None:
+    """The fixture's test user is both the service user and the container uid."""
+    _default, store = layout
+    store.mkdir(parents=True)
+    store.chmod(0o2775)
+    (store / "Gemma3-1B-NPU2").mkdir(mode=0o755)
+    before = (store / "Gemma3-1B-NPU2").stat().st_mode
+
+    fchown = _FChown()
+    actions = flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+
+    assert not [p for p, _u, _g in fchown.calls if p.startswith(str(store) + os.sep)]
+    assert (store / "Gemma3-1B-NPU2").stat().st_mode == before
+    assert not any("inside written by" in a for a in actions)
