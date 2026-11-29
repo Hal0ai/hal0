@@ -746,6 +746,12 @@ def preview_scan_rows(
         if inside is None:
             _refuse(raw)
             continue
+        # The commit refuses such a path (``Model`` strips whitespace, so it
+        # would store a different path); the preview says the same up front.
+        if inside != inside.strip():
+            if skipped is not None:
+                skipped.append({"path": raw, "reason": "path_has_surrounding_whitespace"})
+            continue
         root = Path(inside)
         if not root.exists():
             continue
@@ -758,19 +764,28 @@ def preview_scan_rows(
             it = root.rglob("*") if recursive else root.iterdir()
             try:
                 for p in it:
-                    # Reuse the discovery skip rules so the preview list
-                    # obeys the same filters as the on-disk auto-scan:
-                    # mmproj sidecars, multi-file shards, hex blobs,
-                    # HF/ComfyUI accessory dirs, etc.
-                    if is_skippable(p):
-                        continue
+                    # The extension is read from the name alone.
                     if p.suffix.lower() not in extensions:
                         continue
                     # A link under the root that leads out of every model
-                    # root is refused before its target is looked at.
+                    # root is refused before its target is looked at; only
+                    # resolving the link itself reads anything.
                     checked = inside_model_roots(p, roots)
                     if checked is None:
                         _refuse(str(p))
+                        continue
+                    if checked != checked.strip():
+                        if skipped is not None:
+                            skipped.append(
+                                {"path": str(p), "reason": "path_has_surrounding_whitespace"}
+                            )
+                        continue
+                    # Reuse the discovery skip rules so the preview list
+                    # obeys the same filters as the on-disk auto-scan:
+                    # mmproj sidecars, multi-file shards, hex blobs,
+                    # HF/ComfyUI accessory dirs, etc. (after the check: the
+                    # ComfyUI rule resolves the path).
+                    if is_skippable(p):
                         continue
                     resolved_p = Path(checked)
                     try:

@@ -299,9 +299,12 @@ def test_preview_refuses_a_path_outside_every_root_before_reading_it(
         return real_stat(p, *a, **k)
 
     monkeypatch.setattr(os, "stat", spy_stat)
-    from hal0.registry import gguf_header
+    # Patched where it is used: detect and discover import the name directly.
+    from hal0.registry import detect, discover
 
-    monkeypatch.setattr(gguf_header, "read_gguf_header", lambda p: touched.append(str(p)))
+    for module in (detect, discover):
+        if hasattr(module, "read_gguf_header"):
+            monkeypatch.setattr(module, "read_gguf_header", lambda p: touched.append(str(p)))
     body = _preview(client, str(outside))
     assert body["preview"] == []
     assert {"path": str(outside), "reason": "outside_model_roots"} in body["skipped"]
@@ -329,3 +332,99 @@ def test_preview_refuses_a_link_in_a_root_that_leads_outside(
     assert {"path": str(root / "leak-q4_k_m.gguf"), "reason": "outside_model_roots"} in direct[
         "skipped"
     ]
+
+
+class _FsSpy:
+    """Records the filesystem calls that read or follow a path, so a test can
+    say that a target outside the roots was never touched, also through a link."""
+
+    FOLLOWING = ("stat", "open", "os.open", "access", "scandir", "listdir")
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import builtins
+
+        self.calls: list[tuple[str, str]] = []
+        for name in ("stat", "lstat", "scandir", "listdir", "open", "access", "readlink"):
+            real = getattr(os, name)
+            label = "os.open" if name == "open" else name
+            monkeypatch.setattr(os, name, self._wrap(label, real))
+        monkeypatch.setattr(builtins, "open", self._wrap("open", builtins.open))
+
+    def _wrap(self, label, real):  # type: ignore[no-untyped-def]
+        def spy(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+            if isinstance(path, (str, os.PathLike)):
+                follow = kwargs.get("follow_symlinks", True)
+                self.calls.append((label if follow else "lstat", os.fspath(path)))
+            return real(path, *args, **kwargs)
+
+        return spy
+
+    def touched(self, outside: Path) -> list[tuple[str, str]]:
+        """Calls that read ``outside`` or follow a link to it. Resolving a link
+        (``lstat`` and ``readlink`` along its target) is not a read of it."""
+        out = str(outside)
+        return [
+            (label, path)
+            for label, path in self.calls
+            if label in self.FOLLOWING
+            and (path.startswith(out) or os.path.realpath(path).startswith(out))
+        ]
+
+
+def test_preview_walk_checks_a_link_before_anything_reads_its_target(
+    preview_client: tuple[TestClient, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4262: the containment check runs before the skip rules, so a link that
+    leads out of the roots is refused without its target being looked at."""
+    client, root = preview_client
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "leak-q4_k_m.gguf").write_bytes(b"\x00" * 64)
+    (root / "leak-q4_k_m.gguf").symlink_to(outside / "leak-q4_k_m.gguf")
+    spy = _FsSpy(monkeypatch)
+    body = _preview(client, str(root))
+    assert {"path": str(root / "leak-q4_k_m.gguf"), "reason": "outside_model_roots"} in body[
+        "skipped"
+    ]
+    assert spy.touched(outside) == []
+
+
+def test_preview_refuses_a_path_whose_name_ends_in_whitespace(
+    preview_client: tuple[TestClient, Path],
+) -> None:
+    """The commit refuses such a path; the preview says the same (#4262)."""
+    client, root = preview_client
+    fp = root / "trailing-q4_k_m.gguf "
+    fp.write_bytes(b"\x00" * 64)
+    body = _preview(client, str(fp))
+    assert body["preview"] == []
+    assert {"path": str(fp), "reason": "path_has_surrounding_whitespace"} in body["skipped"]
+    # In a walk the trailing space is part of the extension, so the file is
+    # not a candidate at all.
+    walked = _preview(client, str(root))
+    assert [r for r in walked["preview"] if r["path"] == str(fp)] == []
+
+
+def test_halogen_companion_links_out_of_the_roots_are_not_followed(
+    preview_client: tuple[TestClient, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A companion named beside a checkpoint is examined only through its real
+    path under a model root: a link to an outside file is left out, as a
+    missing companion is, and its target is not looked at (#4262)."""
+    from hal0.registry.detect import HALOGEN_NGRAM_TABLE, HALOGEN_VISION_SIDECAR, HGN_MAGIC
+
+    client, root = preview_client
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "secret.bin").write_bytes(b"\x00" * 1234)
+    ckpt = root / "qwen38-flash-next-ht43.hgn"
+    ckpt.write_bytes(HGN_MAGIC + b"\x00" * 60)
+    (root / HALOGEN_NGRAM_TABLE).write_bytes(HGN_MAGIC + b"\x00" * 10)
+    (root / HALOGEN_VISION_SIDECAR).symlink_to(outside / "secret.bin")
+    spy = _FsSpy(monkeypatch)
+    body = _preview(client, str(ckpt))
+    (row,) = body["preview"]
+    companions = row["raw_hints"]["companions"]
+    assert HALOGEN_NGRAM_TABLE in companions
+    assert HALOGEN_VISION_SIDECAR not in companions
+    assert spy.touched(outside) == []

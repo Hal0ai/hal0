@@ -61,6 +61,7 @@ Detection strategy, cheapest first:
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -449,19 +450,51 @@ def has_hgn_magic(path: Path) -> bool:
         return False
 
 
+def _companion_target(sibling: Path, checkpoint_inside: bool) -> Path | None:
+    """The path to examine for one companion file, or ``None`` to leave it out.
+
+    A companion is examined only through its real path, and only when that
+    lies under a model root (:func:`hal0.config.paths.inside_model_roots`) or,
+    for a checkpoint that is not under one, in the checkpoint's own real
+    directory. A link next to a checkpoint that points anywhere else is left
+    out exactly as a missing companion is.
+    """
+    from hal0.config.paths import inside_model_roots
+
+    checked = inside_model_roots(sibling)
+    if checked is not None:
+        return Path(checked)
+    if checkpoint_inside:
+        return None
+    real = Path(os.path.realpath(sibling))
+    return real if real.parent == Path(os.path.realpath(sibling.parent)) else None
+
+
 def _halogen_companions(path: Path) -> dict[str, int]:
-    """``{name: bytes}`` for every companion file in ``path``'s directory."""
+    """``{name: bytes}`` for every companion file in ``path``'s directory.
+
+    Each companion is examined through :func:`_companion_target`, never
+    through the name in the listing, so a link that leads out of the model
+    roots is not followed. This covers every caller of :func:`detect`: the
+    scan preview, the scan commit and add-from-path.
+    """
+    from hal0.config.paths import inside_model_roots
+
     found: dict[str, int] = {}
     try:
         siblings = sorted(path.parent.iterdir())
     except OSError:
         return found
+    checkpoint_inside = inside_model_roots(path) is not None
     for sibling in siblings:
         if not is_halogen_companion(sibling.name):
             continue
+        target = _companion_target(sibling, checkpoint_inside)
+        if target is None:
+            continue
         try:
-            if sibling.is_file():
-                found[sibling.name] = sibling.stat().st_size
+            if target.is_file():
+                found[sibling.name] = target.stat().st_size
         except OSError:
             continue
     return found
