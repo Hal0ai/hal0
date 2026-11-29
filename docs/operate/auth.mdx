@@ -20,7 +20,8 @@ caller that can reach the port — until an operator configures an admin key
 or explicitly enables enforcement (see the Enabling auth section below).
 Since v1.3.0, configuring an admin key on a LAN-bound box is enough to gate
 the ADMIN-class routes — the control plane: changes to the box, plus the
-reads that can expose configuration or box activity — for off-box callers
+reads that can expose configuration or box activity — and the installer
+routes for off-box callers
 even with enforcement off — see the ADMIN routes on a LAN-bound box section below. Leaving
 enforcement off by default is a deliberate v1.0 decision: an earlier
 auto-on-when-non-loopback design locked operators out of a dashboard that
@@ -106,7 +107,7 @@ only if the rendered file changed and Open WebUI is running.
 
 To go back to open access: `hal0 auth require off`. On a box bound past
 loopback that still has an admin key, this does not re-open ADMIN-class
-routes to off-box callers — see the next section.
+or installer routes to off-box callers — see the next section.
 
 ### ComfyUI's GPU gate credential
 
@@ -152,8 +153,9 @@ answered and refused stays refused. See
 ## ADMIN routes on a LAN-bound box
 
 Since v1.3.0, `require_auth = false` no longer waves every request through.
-An **ADMIN**-class request is enforced exactly as if auth were on whenever all
-three of these hold:
+An **ADMIN**-class request, or a request to an installer route under
+`/api/install/` (the **bootstrap** class once an admin key exists), is enforced
+exactly as if auth were on whenever all three of these hold:
 
 1. an admin key is configured (`HAL0_ADMIN_KEY`);
 2. the API listener is not loopback-bound — `HAL0_BIND_HOST` is anything
@@ -295,7 +297,7 @@ which happened: `false` when sessions were signed out, `true` with
 The last two fields are verdicts for the caller that asked, because the
 LAN-bound rule above depends on that request's own peer:
 
-- `admin_gated` — are ADMIN-class requests from you enforced at all? True when
+- `admin_gated` — are ADMIN-class (and installer) requests from you enforced at all? True when
   enforcement is on, or the LAN-bound rule applies to your peer. It does not
   change when you sign in.
 - `admin_sign_in_required` — would one be refused right now? True when
@@ -436,7 +438,8 @@ under `hal0.auth.origin_rejected`.
 ## Route classification
 
 Every route falls into one of five classes — **open** (no auth), **bootstrap**
-(open until an admin key exists, then treated as admin), **client**,
+(open until an admin key exists, then treated as admin, including the LAN-bound
+rule above), **client**,
 **bridge** (`/mcp/agents`, `GET /api/bridge/me` and `/api/memory/compat`,
 enforced even with auth off), or **admin**. An unclassified path defaults to **admin** —
 deny-by-default, not allow-by-default. The full live table is served at `GET /api/auth/exposure`

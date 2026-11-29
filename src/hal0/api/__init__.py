@@ -3171,9 +3171,10 @@ def create_app() -> FastAPI:
     # (exposure.py "realtime ws" row); reaches STT/TTS/chat over loopback only.
     app.include_router(realtime_routes.router, prefix="/v1", tags=["realtime"])
 
-    # /api/install drives the first-run wizard. Auth was removed
-    # so these endpoints are open; the installer surface is admin-only by
-    # convention (network-level access control).
+    # /api/install drives the first-run wizard. These endpoints are open
+    # until an admin key exists. After that the installer surface is held to
+    # the admin rule, including from another machine while enforcement is
+    # off (see _lan_admin_gate in hal0.api.auth).
     app.include_router(
         installer.router,
         prefix="/api/install",

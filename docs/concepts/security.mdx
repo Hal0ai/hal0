@@ -73,7 +73,8 @@ first-match-wins per request path:
   shell (same bundle for every visitor, carries no server data).
 - **`BOOTSTRAP`** — open *only* until an admin key is configured (the
   installer surface); once `HAL0_ADMIN_KEY` is set, these routes behave
-  exactly like `ADMIN`. This three-state design (unconfigured / configured /
+  exactly like `ADMIN`, reads included, and that includes the network gate
+  described below for a box bound past loopback. This three-state design (unconfigured / configured /
   dev-open) exists specifically to avoid a first-run chicken-and-egg lockout.
 - **`CLIENT`** — the inference surface plus a short list of genuinely
   read-only introspection `GET`s.
@@ -105,8 +106,8 @@ dashboard that shipped no login UI, so the fix was to make enforcement
 **explicit-enable only**. If you're troubleshooting an unexpected 401/403,
 check whether something set `HAL0_REQUIRE_AUTH` or the config toggle before
 assuming a bug — and, on a LAN-bound box with an admin key configured, whether
-the request is an ADMIN-class call from off the box, which is gated regardless
-of the toggle.
+the request is an ADMIN-class call, or a call to an installer route under
+`/api/install/`, from off the box, which is gated regardless of the toggle.
 </Aside>
 
 Once enabled: configure `HAL0_ADMIN_KEY` (and optionally `HAL0_CLIENT_KEY`
