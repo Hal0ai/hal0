@@ -135,3 +135,56 @@ def test_the_doctor_row_passes_on_readable_files_and_an_unprovisioned_box(
     (home / "config.yaml").write_text("a: &x 1\nb: *x\n", encoding="utf-8")
     check = doctor_all.check_hermes_config_files(hermes_home=home)
     assert check.status == doctor_all._PASS
+
+
+def test_the_backup_is_the_bytes_read_written_without_following_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import stat
+
+    from hal0.agents import personas
+
+    monkeypatch.setattr(personas, "PERSONAS_ROOT", tmp_path / "personas")
+    monkeypatch.setattr(hp, "OVERRIDES_PATH", tmp_path / "overrides.yaml")
+    state = hp.BootstrapState(hermes_home=str(tmp_path / "hh"))
+    ctx = hp._StepCtx(
+        state=state,
+        io=hp.InstallIO(
+            fetch_slots=lambda: [{"name": "chat", "type": "llm", "model": "m"}],
+            fetch_model_contexts=lambda: {},
+            run=fake_hermes_run(),
+        ),
+    )
+    path = Path(hp._phase_config_write(ctx).details["config_path"])
+    before = path.read_bytes()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text("not hal0's\n", encoding="utf-8")
+    backup = path.with_name("config.yaml.bak")
+    backup.unlink(missing_ok=True)
+    backup.symlink_to(elsewhere)
+    hp._phase_config_write(ctx)
+    assert not backup.is_symlink()
+    assert backup.read_bytes() == before
+    assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+    assert elsewhere.read_text(encoding="utf-8") == "not hal0's\n"
+
+
+def test_no_backup_is_written_from_a_refused_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.agents import personas
+
+    monkeypatch.setattr(personas, "PERSONAS_ROOT", tmp_path / "personas")
+    monkeypatch.setattr(hp, "OVERRIDES_PATH", tmp_path / "overrides.yaml")
+    state = hp.BootstrapState(hermes_home=str(tmp_path / "hh"))
+    ctx = hp._StepCtx(
+        state=state,
+        io=hp.InstallIO(
+            fetch_slots=lambda: [], fetch_model_contexts=lambda: {}, run=fake_hermes_run()
+        ),
+    )
+    path = Path(hp._phase_config_write(ctx).details["config_path"])
+    path.with_name("config.yaml.bak").unlink(missing_ok=True)
+    os.link(path, tmp_path / "second-name")
+    hp._phase_config_write(ctx)
+    assert not path.with_name("config.yaml.bak").exists()

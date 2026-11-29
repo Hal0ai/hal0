@@ -3971,8 +3971,16 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
     if config_path.is_file():
         with contextlib.suppress(OSError):
             config_before = agent_files.read_untrusted_text(config_path)
+    if config_before is not None:
+        # The backup is the bytes just read, written by descriptor with atomic
+        # replace (never a copy by path), 0600: it carries the same keys.
         with contextlib.suppress(OSError):
-            shutil.copy2(config_path, config_path.with_name("config.yaml.bak"))
+            nofollow.write_file(
+                config_path.with_name("config.yaml.bak"),
+                config_before,
+                mode=0o600,
+                create_dirs=False,
+            )
     # Terminal-tool posture (#1863). Decided from hal0's recorded state plus the
     # PRE-migrate content — `hermes config migrate` materialises hermes' own
     # ``terminal.backend`` default, so reading after it would make a fresh box
