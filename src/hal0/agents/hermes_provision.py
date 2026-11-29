@@ -3604,17 +3604,15 @@ def apply_release_config_invariants(
         try:
             loaded = agent_files.load_yaml(agent_files.read_untrusted_text(config))
         except agent_files.REFUSED_ERRORS as exc:
-            # A config.yaml hal0 does not read is left as it is and never fails
-            # the activation; `hal0 doctor` names it (hermes_config_files). The
-            # profiles below still get the terminal decision.
-            log.warning(
-                "hermes.config_refused",
-                config=str(config),
-                reason=agent_files.refusal_reason(exc),
-            )
+            # A config.yaml hal0 does not read is left as it is; `hal0 doctor`
+            # names it (hermes_config_files). The profiles below still get the
+            # terminal decision; on a terminal-off box the refusal then stops
+            # the activation, as a refused profile does.
+            root_refused: str | None = agent_files.refusal_reason(exc)
+            log.warning("hermes.config_refused", config=str(config), reason=root_refused)
             loaded, refused = None, True
         else:
-            refused = False
+            root_refused, refused = None, False
         # The terminal gate reaches an existing box through this path (#2878):
         # ``hal0 update`` never runs the overlay, so a terminal-off box would keep
         # its ``local`` backend, and the gateway's side agents the shell, until
@@ -3627,19 +3625,22 @@ def apply_release_config_invariants(
                     home, config, loaded, decision=decision, overrides_path=overrides_path
                 )
             except agent_files.REFUSED_ERRORS as exc:
-                # The merged result would be over the cap: nothing is written,
-                # the file stays as it was, and the activation goes on.
-                log.warning(
-                    "hermes.config_refused",
-                    config=str(config),
-                    reason=agent_files.refusal_reason(exc),
-                )
+                # The merged result would be over the cap: nothing is written
+                # and the file stays as it was.
+                root_refused = agent_files.refusal_reason(exc)
+                log.warning("hermes.config_refused", config=str(config), reason=root_refused)
     # Every profile too, hal0-brain included: the profile phases run only on a
     # provision or a hal0-api start, and a release activation restarts the
     # gateway, not hal0-api, so a brain or clone profile would keep its live
     # backend indefinitely after an upgrade (#2878 review).
     if decision is not None:
         changed = apply_terminal_gate_to_profiles(home, terminal_enabled=decision) or changed
+    if decision is False and root_refused is not None:
+        # Fail closed, as for a profile: the root would keep its backend.
+        raise TerminalGateError(
+            f"the terminal is off and {config} did not receive the terminal gate "
+            f"({root_refused}). To fix: {CONFIG_REFUSED_FIX}"
+        )
     # overrides.yaml lays on top by design, so a ``terminal.backend`` there can
     # displace the sentinel. Activation cannot fail on it (that would flip the
     # release back for a config the operator wrote), so say so loudly: the

@@ -46,6 +46,7 @@ def test_release_invariants_leave_a_refused_root_config_and_do_not_raise(
     config.write_text("agent:\n  max_turns: 60\n", encoding="utf-8")
     _refuse(config, how, tmp_path)
     before = config.read_bytes()
+    monkeypatch.setattr(hp, "box_terminal_decision", lambda _h: True)  # terminal on
     assert hp.apply_release_config_invariants(home) is False
     assert config.read_bytes() == before
 
@@ -62,7 +63,9 @@ def test_release_invariants_still_gate_profiles_when_the_root_is_refused(
         "terminal:\n  backend: local\n", encoding="utf-8"
     )
     monkeypatch.setattr(hp, "box_terminal_decision", lambda _h: False)
-    hp.apply_release_config_invariants(home)
+    with pytest.raises(hp.TerminalGateError):
+        hp.apply_release_config_invariants(home)
+    # The profiles were gated before the root's refusal stopped the activation.
     profile = af.load_yaml((home / "profiles" / "coder" / "config.yaml").read_text())
     assert profile["terminal"]["backend"] == hp.TERMINAL_OFF_BACKEND
 
@@ -248,3 +251,49 @@ def test_a_symlinked_profile_is_listed_and_fails_the_gate_on_a_terminal_off_box(
         hp.apply_terminal_gate_to_profiles(home, terminal_enabled=False)
     assert str(home / "profiles" / "coder" / "config.yaml") in str(err.value)
     assert (real / "config.yaml").read_text(encoding="utf-8") == "terminal:\n  backend: local\n"
+
+
+_FIX = "fix or move the file aside, then `sudo hal0 agent reprovision hermes --repair`"
+_BYTES_BOMB = f"a: &big {'x' * 60_000}\nrefs: [{', '.join(['*big'] * 1_000)}]\n"
+_BLOCK = "{" + ", ".join(f"key_{i:04d}: v" for i in range(400)) + "}"
+_DUMPS_OVER_CAP = f"base: &b {_BLOCK}\n" + "".join(f"copy{i}: *b\n" for i in range(60))
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (BOMB, f"more than {af.YAML_NODE_BUDGET} nodes, aliases counted"),
+        (_BYTES_BOMB, f"more than {af.CONFIG_CAP} bytes of values once aliases are expanded"),
+        (_DUMPS_OVER_CAP, f"the YAML hal0 would write is larger than {af.CONFIG_CAP} bytes"),
+    ],
+    ids=["node budget", "byte budget", "dump over the cap"],
+)
+@pytest.mark.parametrize("terminal_on", [False, True], ids=["terminal off", "terminal on"])
+def test_a_refused_root_config_stops_the_activation_only_on_a_terminal_off_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str, reason: str, terminal_on: bool
+) -> None:
+    monkeypatch.setattr(hp, "OVERRIDES_PATH", tmp_path / "absent.yaml")
+    home = tmp_path / "home"
+    (home / "profiles" / "coder").mkdir(parents=True)
+    config = home / "config.yaml"
+    config.write_text(body, encoding="utf-8")
+    profile = home / "profiles" / "coder" / "config.yaml"
+    profile.write_text("terminal:\n  backend: local\n", encoding="utf-8")
+    monkeypatch.setattr(hp, "box_terminal_decision", lambda _h: terminal_on)
+    events: list[dict] = []
+    monkeypatch.setattr(
+        hp.log, "warning", lambda event, **kw: events.append({"event": event, **kw})
+    )
+    if terminal_on:
+        hp.apply_release_config_invariants(home)
+    else:
+        with pytest.raises(hp.TerminalGateError) as err:
+            hp.apply_release_config_invariants(home)
+        msg = str(err.value)
+        assert f"{config} did not receive the terminal gate ({reason})" in msg
+        assert msg.endswith(f"To fix: {_FIX}")
+    assert config.read_text(encoding="utf-8") == body
+    assert {"event": "hermes.config_refused", "config": str(config), "reason": reason} in events
+    # The profile gate runs either way.
+    backend = af.load_yaml(profile.read_text(encoding="utf-8"))["terminal"]["backend"]
+    assert (backend == hp.TERMINAL_OFF_BACKEND) is (not terminal_on)

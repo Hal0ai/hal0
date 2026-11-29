@@ -102,8 +102,9 @@ also never writes a `config.yaml` larger than 256 KiB. A refused file is left
 as it is; `hal0 doctor all` names it on the "Hermes config files hal0 reads"
 row with the reason. To fix it, fix or move the file aside, then run
 `sudo hal0 agent reprovision hermes --repair`. On a box with the terminal tool
-off, a refused profile `config.yaml` stops a release activation, because that
-profile would keep the terminal tool.
+off, a refused root or profile `config.yaml` stops a release activation, because
+that config would keep the terminal tool; with the terminal tool on, the
+activation carries on and leaves the file as it is.
 
 A release build installs upstream's extras for each messaging platform the box configures (for example Telegram, Discord and Slack), plus `sms` (aiohttp) because hal0 always enables the gateway API server. They install from upstream's lock with hashes and are recorded as `platform_extras` in the release's `release.json`. `matrix` is never added. If Hermes installs a platform lazily into its own environment, the next `hal0 update` or repair folds that extra into a fresh release.
 
