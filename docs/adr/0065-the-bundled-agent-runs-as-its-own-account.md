@@ -536,32 +536,52 @@ phase 6, and they start only when every phase before has succeeded:
    `hal0-systemctl` agent verbs. On a fresh install or a reprovision, the
    caller restarts hal0-api and then starts them itself.
 
-**The secrets rotated in phase 4.**
+**The secrets rotated in phase 4.** Phase 4 rotates a secret automatically
+only when hal0 both mints it and renders it again everywhere it is used, so
+that no person and no other machine holds a copy. Everything else waits for
+the operator.
 
-- **Secrets only hal0's own components hold.** Rotated without asking anyone:
-  - the session secret, which signs out every dashboard session;
-  - the identity secret behind ADR-0062's agent identity keys, after which
-    every derived identity key is rendered again (Hermes's `config.yaml`, Pi's
-    `mcp.json`) and memory identities, which are names, are unchanged;
-  - the client key, after which `openwebui.env` and the memory engine's env
-    are rendered again, as a client-key rotation does today;
-  - the managed bridge clients' keys;
-  - the image editor's gate credential.
-- **The admin key.** Rotated as well. Its holders are people and their remote
-  clients, and those clients stop working, so these warn before the update
-  starts:
-  - the release notes;
-  - the update's confirmation, in the dashboard and in `hal0 update`.
+- **Rotated automatically.** For each one, the list says what happens to
+  whatever uses it:
+  - **The session secret.** Every dashboard session ends. On a box with an
+    admin key, a signed-in browser gets the sign-in drawer on its next ADMIN
+    call. On a box with no admin key, nothing changes for the browser.
+  - **The image editor's gate credential.** hal0 renders it again into the
+    place the gate node reads it from. A render that is running across the
+    switch may be refused once and retried.
+  - **The keys of the managed bridge clients whose every copy hal0 renders.**
+    For Open WebUI's client this is the existing rotate flow: `openwebui.env`
+    is rendered again and Open WebUI is try-restarted. Open chats lose their
+    hal0 tools until the restart has finished.
+  - **The agent key.** It is minted in this phase anyway.
+- **Not rotated on update.** A person, or another machine, may hold a copy of
+  each of these, so the operator rotates them:
+  - the admin key;
+  - the client key, which may have been handed to other machines;
+  - bridge keys that hal0 does not manage, and managed ones whose copy sits in
+    an operator's home directory (Pi's memory client);
+  - the identity secret behind ADR-0062's agent identity keys, because Pi's
+    copy of its derived key sits in the operator's home directory.
 
-  The new key is shown only where ADR-0066 shows one: on the terminal of an
-  interactive run, never in a log. A run without a terminal, such as the
-  dashboard's updater, shows no key. Its closing summary and the dashboard's
-  sign-in say to run `sudo hal0 auth rotate admin` on the box to get one. Until
-  then, signing in from another machine needs a console or SSH visit. That is
-  accepted (see "Risks accepted").
-- **Credentials hal0 cannot mint.** Provider keys, `HF_TOKEN` and the
-  gateway's platform tokens are not rotated. A doctor row lists them by name
-  so the operator can rotate the ones they care about.
+  For each of these, phase 4 records the fingerprint at the migration. The
+  `agent-secrets` doctor row WARNs, naming the secret and its one rotation
+  command, until the fingerprint changes or the operator dismisses the row:
+  - `sudo hal0 auth rotate admin` for the admin key;
+  - `sudo hal0 auth rotate client` for the client key;
+  - `hal0 bridge rotate <name>` for a bridge key;
+  - the identity-secret rotation command, which PR 8 adds if none exists.
+
+  The release notes explain why: before the split, the agent could read
+  these secrets. A fresh install is unaffected, because it starts split.
+- **Credentials hal0 cannot mint.** Provider keys, `HF_TOKEN` and the gateway's
+  platform tokens. The same row lists them by name.
+
+Automatic rotation of the admin key was weighed and rejected. It would lock
+out, without warning and in the middle of an unattended update, every holder
+off the box: the operator's dashboard sign-in from another machine, remote
+MCP and memory clients, and scripts. The migration does not clean a box whose
+agent was already compromised (below), so an automatic rotation would cost a
+lock-out without buying a clean box.
 
 **A box where it fails half way** stays safe and says so:
 
@@ -575,7 +595,7 @@ phase 6, and they start only when every phase before has succeeded:
   names the files. The operator removes them and runs
   `sudo hal0 agent reprovision hermes`.
 - A box whose agent was already compromised before the migration is not
-  cleaned by it. The rotation in phase 4 ends the old secrets, but not what
+  cleaned by it. Rotating the secrets ends the old ones, but not what
   the agent may have planted under hal0's own account before the split. The
   remedy for that is a reinstall, and `SECURITY.md` says so.
 
@@ -612,7 +632,8 @@ migrated box.
   cannot write its own files, and the `agent-key` row fails. Converge,
   triggered by the next reprovision or by `hal0 doctor perms --fix`, hands the
   home over and renders the agent key again. The restored copies of the old
-  admin key are dead, because phase 4 rotated it.
+  admin key stay live until the operator rotates the admin key, and the
+  `agent-secrets` row says so.
 - **A backup taken after the migration** restores into the same state, with
   nothing left to do.
 
@@ -666,6 +687,24 @@ stopped (`installer/uninstall.sh`, #4159).
 - **Open WebUI** keeps its managed bridge client (ADR-0043). It is not an
   agent account. The memory engine, ComfyUI and the bench workers are hal0
   services and stay `hal0`.
+- **Two rules for companions and the memory engine.** A companion is a front
+  end that reaches hal0 with a key hal0 gives it, such as Open WebUI through
+  its managed bridge client. Both rules must hold before PR 8's boundary
+  claim, so PR 8 cannot merge until they do:
+  - **A companion's key opens no agent profile with autonomous admin tools
+    to an unauthenticated front end.** If a companion lets people in without
+    signing them in, its bridge key does not reach a Hermes profile whose
+    tools include admin tools that run without approval. hal0 checks this
+    when it renders the companion's key. It refuses to grant `agents` for
+    such a profile while the companion's own sign-in is off. The doctor row
+    for the companion fails if the two are ever combined.
+  - **The memory engine needs a credential from the agent account and from
+    every companion.** Neither reaches the memory engine except through hal0
+    with its own key, or with a credential the engine itself checks. Being on
+    the box is not that credential.
+
+  Each rule gets its own issue, filed through `SECURITY.md`'s process, and is
+  listed with PR 8 in the build plan.
 - **A future bundled agent with a unit** gets its own account by a record of
   its own (anti-scar rule 3). This record does not build a general scheme for
   agents that do not exist.
@@ -732,11 +771,11 @@ outside the boundary.
   `activity.db` are `0644`, ADR-0043; `/etc/hal0` is `2775`), other
   processes' command lines unless the agent unit hides them, the system bus,
   and abstract Unix sockets.
-- **Services on the box that hal0-api does not authenticate.** These are the
-  slot servers' own ports and the memory engine's own port. They are judged by
-  their own rules, not hal0's. The agent account's reach to them is listed
-  as it stands. PR 6 files one issue for each one that accepts a local caller
-  without a credential of its own, through `SECURITY.md`'s process.
+- **Services on the box that hal0-api does not authenticate**, other than
+  the memory engine, which section 8 covers. The slot servers' own ports are
+  judged by their own rules, not hal0's. PR 6a files one issue for each such
+  service that accepts a local caller without a credential of its own,
+  through `SECURITY.md`'s process.
 - **Services that run code as `hal0`.** No service that runs user-supplied or
   untrusted code gets hal0-api's trust because of the account it runs as. On
   a box with an admin key that holds by section 5's first rule. What such a
@@ -757,9 +796,9 @@ outside the boundary.
   under an auth layer with no ceiling and no agent tier. The account split
   still holds: the agent reads none of hal0's files. It is a short window, and
   the next run of the revert or of converge ends it.
-- **Rotating the admin key at migration** locks remote sign-in out until the
-  operator gets the new key on the box (section 7). The release notes and the
-  update confirmation warn first.
+- **Secrets that people hold are not rotated on update** (section 7). Until
+  the operator rotates them, a copy the agent took before the split stays
+  valid. The `agent-secrets` row and the release notes say so.
 - **One kernel lookup per local connection**, made once, at accept.
 - **The agent can still ask for approvals.** See section 11.
 
@@ -888,6 +927,8 @@ Order:
 - PR 8 needs PRs 3, 5, 6a, 6b and 7. The boundary `SECURITY.md` claims
   with PR 8 rests on rule 1, so 6b ships with PR 8 or before it.
 - PR 9 ships in the same release as PR 8.
+- PR 8 also needs the two companion and memory-engine rules of section 8.
+  Each is its own issue.
 
 ### Proofs on a real box
 
@@ -927,12 +968,11 @@ key is rendered, each of these must work:
 - **A migration killed between each pair of phases** resumes. The agent
   units stay stopped in between, and everything else on the box works.
 - **Phase 4's rotation:**
-  - Dashboard sessions end.
-  - Hermes and Pi still prove their memory identities.
-  - Open WebUI and the memory engine work on the new client key.
+  - Dashboard sessions end, and a browser signs in again.
   - The image editor's gate works.
-  - A run with no terminal shows no admin key and names the command to get
-    one.
+  - Open WebUI works after its restart.
+  - The `agent-secrets` row names every secret that waits for the operator,
+    with its command, and clears once that secret is rotated.
 - **The configuration files moved out of the agent's home** are the ones
   hal0 reads after the hand-over, and Hermes's rendered copies work.
 - **With 6b enforced:** the dashboard on the box asks for sign-in, and the CLI
