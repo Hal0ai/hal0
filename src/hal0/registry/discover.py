@@ -1347,6 +1347,9 @@ def _scan_and_register_locked(
     # still scans where the models actually are.
     roots = cfg.scan_roots()
 
+    # Before the prune below, which would drop a row whose file only moved (#4206).
+    relinked, relink_refused = _relink_moved_rows(registry, cfg, list(roots))
+
     reconciled: list[str] = []
     reconcile_referenced: list[str] = []
     root_paths = [Path(r).expanduser() for r in roots]
@@ -1382,6 +1385,11 @@ def _scan_and_register_locked(
         pruned = prune_result["pruned"]
         missing_referenced = prune_result["missing_referenced"]
         missing_unverified = prune_result["missing_unverified"]
+    # A row this scan removed is reported as removed (``pruned``, or
+    # ``reconciled`` as under a skipped folder), not also as left to repair.
+    removed = {*pruned, *reconciled}
+    relink_refused = [left for left in relink_refused if left["id"] not in removed]
+    _log_relink_refused(relink_refused)
 
     known_paths: set[str] = set()
     known_inodes: set[tuple[int, int]] = set()
@@ -1475,6 +1483,8 @@ def _scan_and_register_locked(
         "added": added,
         "backfilled": backfilled,
         "paired_drafts": paired_drafts,
+        "relinked": relinked,
+        "relink_refused": relink_refused,
         "skipped": skipped,
         "scanned_roots": [str(r) for r in roots],
         "pruned": pruned,
@@ -1483,6 +1493,412 @@ def _scan_and_register_locked(
         "reconciled": reconciled,
         "reconcile_referenced": reconcile_referenced,
     }
+
+
+def _resolved(path: str | Path) -> str:
+    try:
+        return os.path.realpath(path)
+    except OSError:  # pragma: no cover — defensive
+        return str(path)
+
+
+def _scan_would_skip(candidate: Path, root: Path, extensions: set[str], *, split: bool) -> bool:
+    """Whether the scan would leave ``candidate`` alone: the rules of :func:`_is_skippable`.
+
+    A split model's first part matches the shard pattern, which the scan
+    groups into one candidate; for a split row that rule does not apply.
+    """
+    name = candidate.name
+    if candidate.suffix.lower() not in extensions or is_comfyui_asset(candidate):
+        return True
+    if name.startswith(".") or name.endswith(".tmp") or "mmproj" in name.lower():
+        return True
+    if is_halogen_companion(name) or _HEX_BLOB_RE.match(candidate.stem):
+        return True
+    if SHARD_RE.match(name) and not split:
+        return True
+    rel = candidate.parent.relative_to(root).parts
+    return any(part.startswith(".") or part in _SKIP_DIR_NAMES for part in rel)
+
+
+def _moved_part(path: str, old_root: Path, root: Path) -> Path | None:
+    """Where ``path``, below ``old_root``, would be below ``root``; ``None`` if not below it."""
+    try:
+        return root / Path(path).relative_to(old_root)
+    except ValueError:
+        return None
+
+
+def _relink_refusal(
+    row: Any, parts: list[str], new_parts: list[Path | None], records: list[dict[str, Any]]
+) -> str | None:
+    """Why the sizes do not prove ``new_parts`` are ``row``'s files, or ``None`` when they do.
+
+    A pull keeps each file's size in its records; a model registered from a
+    file on disk has none, and its own size is its model file's (a split
+    model's: its parts' total). No size on record is no proof.
+    """
+    if any(p is None or not p.is_file() for p in new_parts):
+        return "parts_missing"
+    found = [p for p in new_parts if p is not None]
+    by_dest = {r.get("dest"): r for r in records if r.get("dest")}
+    sizes = [by_dest.get(part, {}).get("size_bytes") for part in parts]
+    if all(sizes):
+        same = all(f.stat().st_size == int(size) for f, size in zip(found, sizes, strict=True))
+        return None if same else "size_differs"
+    if any(r.get("role") in ("model", "shard") for r in records):
+        return "size_unknown"  # a pulled model whose records do not name these files
+    if not row.size_bytes:
+        return "size_unknown"
+    total = sum(f.stat().st_size for f in found)
+    return None if total == row.size_bytes else "size_differs"
+
+
+#: How many of the newest settings-change events a scan reads for the store
+#: paths they name (#4206). Bounded: the activity log can be large.
+_FORMER_STORE_EVENTS = 200
+
+
+def former_stores(
+    cfg: ModelsConfig, *, operator: str | None = None
+) -> list[tuple[Path, list[str]]]:
+    """The stores the setting named before the current one, each with where it came from.
+
+    A row that lived under one of them is no guess to re-point (#4206). Sources,
+    each checked as data, never trusted as it stands:
+
+    * ``default_store``: hal0's own default model directory;
+    * ``store_change_record``: the source and target in the persisted record
+      of the last store change;
+    * ``activity_log``: ``store`` and ``previous_store`` of the newest
+      settings-change events (bounded; an unreadable log adds nothing);
+    * ``operator``: a path the operator names (``hal0 model repoint --from``).
+
+    A value is kept only as an absolute, normalised path that is neither the
+    current store, an ancestor of it, nor ``/``. Logged once with its sources.
+    """
+    from hal0.activity import recent_event_data
+    from hal0.config import paths as cfg_paths
+    from hal0.registry.model_store import recorded_store_change
+
+    candidates: list[tuple[str, str]] = []
+    if operator is not None:
+        candidates.append((operator, "operator"))
+    else:
+        candidates.append((str(cfg_paths.models_dir()), "default_store"))
+        record = recorded_store_change() or {}
+        for key in ("source", "target"):
+            if isinstance(record.get(key), str):
+                candidates.append((record[key], "store_change_record"))
+        for data in recent_event_data("system.config_save", limit=_FORMER_STORE_EVENTS):
+            for key in ("store", "previous_store"):
+                if isinstance(data.get(key), str):
+                    candidates.append((data[key], "activity_log"))
+    current = cfg.effective_store()
+    current_forms = {os.path.normpath(current), _resolved(current)} if current else set()
+    named: dict[str, list[str]] = {}
+    for value, source in candidates:
+        if not value or not os.path.isabs(value):
+            continue
+        norm = os.path.normpath(value)
+        if norm == os.sep:
+            continue
+        forms = {norm, _resolved(norm)}
+        if any(
+            f == c or c.startswith(f.rstrip(os.sep) + os.sep) for f in forms for c in current_forms
+        ):
+            continue  # the current store, or above it
+        sources = named.setdefault(norm, [])
+        if source not in sources:
+            sources.append(source)
+    out = [(Path(path), sources) for path, sources in named.items()]
+    if out:
+        log.info(
+            "discover.former_stores stores=%s",
+            "; ".join(f"{path} ({', '.join(src)})" for path, src in out),
+        )
+    return out
+
+
+def _under(path: Path, base: Path) -> bool:
+    try:
+        path.relative_to(base)
+    except ValueError:
+        return False
+    return True
+
+
+def _absence_proven(path: Path, roots: list[Path], trusted: Callable[[str | Path], bool]) -> bool:
+    """Whether ``path`` is surely gone, not only on a disk that is not mounted.
+
+    As the prune proves it (:func:`miss_checker`), and stricter outside every
+    scan root: there the folder that held the file must hold something or be a
+    mount point, since an unmounted disk's mount point is an empty folder.
+    """
+    if not trusted(path):
+        return False
+    if any(_under(path, r) for r in roots):
+        return True
+    return _root_is_live(path.parent)
+
+
+def _plan_relinks(
+    registry: ModelRegistry,
+    cfg: ModelsConfig,
+    roots: list[str],
+    formers: list[tuple[Path, list[str]]],
+    *,
+    only_former: bool = False,
+) -> tuple[list[tuple[Any, Path, Path, str]], list[dict[str, str]]]:
+    """Which rows to re-point where, and which rows to leave, with why.
+
+    A row under a former store ``F`` (:func:`former_stores`) is re-pointed to the
+    same place below the current store: the setting has left ``F``, so its
+    paths are served whether ``F`` is mounted or not, and no absence check is
+    needed. With no file at that place it is left as ``not_in_the_store`` (or
+    ``not_a_file``), since only the operator can say where it went. Any other
+    row goes by the narrowed rule: its absence proven
+    (:func:`_absence_proven`), a file in the same folder with the same name in
+    the store. Either way the candidate must be a file the scan would register,
+    hidden by no tombstone, held by no other row (resolved path and inode), with
+    the size on record (:func:`_relink_refusal`), and wanted by no second row.
+    """
+    store_root = cfg.effective_store()
+    if not store_root:
+        return [], []
+    root = Path(store_root)
+    file_records = getattr(registry, "file_records", None)
+    rows = registry.list()
+    # Every file a row already points at, to the row: by resolved path and by
+    # inode (a hard link is the same file under another name).
+    known: dict[str, str] = {}
+    known_inodes: dict[tuple[int, int], str] = {}
+    for m in rows:
+        shards = m.metadata.get("shards") if isinstance(m.metadata, dict) else None
+        for path in [m.path, m.mmproj, m.draft, *(shards if isinstance(shards, list) else [])]:
+            if isinstance(path, str) and path:
+                known.setdefault(_resolved(path), m.id)
+                ino = _inode(Path(path))
+                if ino is not None:
+                    known_inodes.setdefault(ino, m.id)
+    trusted = miss_checker(list(roots))
+    root_paths = [Path(_resolved(r)) for r in roots]
+    hidden = tombstones.load()
+    extensions = {e.lower() for e in cfg.file_extensions}
+    former_forms = [
+        (form, path, sources)
+        for path, sources in formers
+        for form in dict.fromkeys((path, Path(_resolved(path))))
+    ]
+    plans: dict[str, tuple[Any, Path, Path, str]] = {}
+    refused: list[dict[str, str]] = []
+
+    def refuse(row: Any, candidate: Path, reason: str, held_by: str | None = None) -> None:
+        entry = {"id": row.id, "path": row.path, "candidate": str(candidate), "reason": reason}
+        if held_by is not None:
+            # A row the scan registered for the moved file is a usual one: the
+            # operator removes it (``hal0 model rm <id> --keep-files``) and the
+            # next scan re-points this one.
+            entry["held_by"] = held_by
+        refused.append(entry)
+
+    for row in rows:
+        if not row.path or not os.path.isabs(row.path):
+            continue
+        old = Path(os.path.normpath(row.path))  # no ``..`` can climb out of the store
+        if os.path.lexists(old):
+            continue
+        under = [(form, sources) for form, _p, sources in former_forms if _under(old, form)]
+        candidate: Path | None = None
+        old_root: Path | None = None
+        via = ""
+        if under:
+            form, sources = max(under, key=lambda item: len(item[0].parts))
+            maybe = root / old.relative_to(form)
+            if maybe.is_file():
+                candidate, old_root, via = maybe, form, sources[0]
+            else:
+                # Gone from the former store, and the store has no file at the
+                # same place: a leftover only the operator can place or remove.
+                reason = "not_a_file" if os.path.lexists(maybe) else "not_in_the_store"
+                refuse(row, maybe, reason)
+                continue
+        elif only_former:
+            continue
+        else:
+            for keep in range(len(old.parts) - 1, 1, -1):
+                maybe = root.joinpath(*old.parts[-keep:])
+                if maybe.is_file():
+                    candidate, old_root, via = maybe, Path(*old.parts[:-keep]), "same_place"
+                    break
+            if candidate is None:
+                flat = root / old.name
+                if flat.is_file():
+                    refuse(row, flat, "only_the_file_name_matches")
+                continue
+            if not _absence_proven(old, root_paths, trusted):
+                refuse(row, candidate, "absence_not_verified")
+                continue
+        assert candidate is not None and old_root is not None
+        key = _resolved(candidate)
+        shards = row.metadata.get("shards") if isinstance(row.metadata, dict) else None
+        parts = [s for s in shards if isinstance(s, str)] if isinstance(shards, list) else []
+        split = len(parts) > 1
+        if not split:
+            parts = [str(old)]
+        holder = known.get(key) or known_inodes.get(_inode(candidate) or (-1, -1))
+        if holder is not None:
+            refuse(row, candidate, "another_row_points_at_it", holder)
+            continue
+        if tombstones.is_tombstoned(key, hidden):
+            refuse(row, candidate, "hidden_by_a_tombstone")
+            continue
+        if _scan_would_skip(candidate, root, extensions, split=split):
+            refuse(row, candidate, "not_a_model_file_the_scan_registers")
+            continue
+        records = file_records(row.id) if callable(file_records) else []
+        reason = _relink_refusal(
+            row,
+            parts,
+            [_moved_part(os.path.normpath(part), old_root, root) for part in parts],
+            records,
+        )
+        if reason is not None:
+            refuse(row, candidate, reason)
+            continue
+        if key in plans:
+            first, first_candidate, _root, _via = plans.pop(key)
+            refuse(first, first_candidate, "another_row_would_share_it")
+            refuse(row, candidate, "another_row_would_share_it")
+            known[key] = first.id  # a third row for the same file is refused above
+            continue
+        plans[key] = (row, candidate, old_root, via)
+    return list(plans.values()), refused
+
+
+def _apply_relinks(
+    registry: ModelRegistry,
+    plans: list[tuple[Any, Path, Path, str]],
+    root: Path,
+    refused: list[dict[str, str]],
+) -> list[dict[str, Any]]:
+    """Re-point each planned row; return ``{id, from, to, via}`` per row re-pointed."""
+    rebase = getattr(registry, "rebase_paths", None)
+    if not callable(rebase):
+        return []
+    relinked: list[dict[str, Any]] = []
+    for row, candidate, old_root, via in plans:
+        try:
+            changed = rebase([(str(old_root), str(root))], model_ids={row.id})
+        except Exception as exc:  # pragma: no cover — defensive
+            log.warning("discover.relink_failed model=%s err=%s", row.id, exc)
+            changed = []
+        if row.id not in changed:
+            refused.append(
+                {
+                    "id": row.id,
+                    "path": row.path,
+                    "candidate": str(candidate),
+                    "reason": "repoint_failed",
+                }
+            )
+            continue
+        entry: dict[str, Any] = {"id": row.id, "from": row.path, "to": str(candidate), "via": via}
+        try:
+            after = registry.get(row.id)
+        except Exception:  # pragma: no cover — defensive
+            after = None
+        missing = [
+            name
+            for name in ("mmproj", "draft")
+            if after is not None
+            and isinstance(getattr(after, name, None), str)
+            and getattr(after, name)
+            and not os.path.lexists(getattr(after, name))
+        ]
+        if missing:
+            # Its model file moved, but this side file is at neither place.
+            entry["side_files_missing"] = missing
+        log.info(
+            "discover.relinked model=%s from=%s to=%s via=%s%s",
+            row.id,
+            row.path,
+            candidate,
+            via,
+            f" side_files_missing={','.join(missing)}" if missing else "",
+        )
+        relinked.append(entry)
+    return relinked
+
+
+def _relink_moved_rows(
+    registry: ModelRegistry, cfg: ModelsConfig, roots: list[str]
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """Re-point rows whose file moved into the current store; return what moved and what did not.
+
+    Runs at every scan, before the prune. Rows under a store the setting named
+    before (:func:`former_stores`) follow it; any other row goes by the
+    narrowed rule (:func:`_plan_relinks`). Returns ``(relinked, refused)``:
+    ``{"id", "from", "to", "via"}`` for each row re-pointed (``via`` names the
+    source of its former store, or ``same_place``), and ``{"id", "path",
+    "candidate", "reason"}`` for each row that was left, so the operator can
+    re-point it by hand: a row with a likely file, and a row under a former
+    store with nothing at the same place (``candidate`` is that place). The
+    scan drops from the second list the rows its prune then removes, and logs
+    the rest (:func:`_log_relink_refused`).
+    """
+    store_root = cfg.effective_store()
+    if not store_root or not callable(getattr(registry, "rebase_paths", None)):
+        return [], []
+    plans, refused = _plan_relinks(registry, cfg, roots, former_stores(cfg))
+    relinked = _apply_relinks(registry, plans, Path(store_root), refused)
+    return relinked, refused
+
+
+def _log_relink_refused(refused: list[dict[str, str]]) -> None:
+    """One log line per row the scan left for the operator, as for each row re-pointed."""
+    for left in refused:
+        log.info(
+            "discover.relink_refused model=%s path=%s candidate=%s reason=%s%s",
+            left["id"],
+            left["path"],
+            left["candidate"],
+            left["reason"],
+            f" held_by={left['held_by']}" if left.get("held_by") else "",
+        )
+
+
+def repoint_from(
+    registry: ModelRegistry, cfg: ModelsConfig, old_store: str, *, apply: bool
+) -> dict[str, Any]:
+    """Re-point the rows that lived under ``old_store``, which the operator names (#4206).
+
+    ``hal0 model repoint --from <old store>``: the operator's statement that the
+    setting once named that directory makes it a former store. Only rows under
+    it are looked at, by the former-store rule of :func:`_plan_relinks`. With
+    ``apply=False`` nothing changes and the reply lists what would. The path is
+    used as a prefix and for existence checks only; nothing under it is opened.
+    """
+    formers = former_stores(cfg, operator=old_store)
+    if not formers:
+        from hal0.errors import BadRequest
+
+        raise BadRequest(
+            f"{old_store!r} cannot be a former model store: give the absolute path of a "
+            "directory that is not the current store or above it",
+            code="models.repoint_invalid_from",
+            details={"from": old_store, "store": cfg.effective_store()},
+        )
+    with SCAN_DELETE_LOCK:
+        plans, refused = _plan_relinks(registry, cfg, cfg.scan_roots(), formers, only_former=True)
+        if not apply:
+            planned = [
+                {"id": row.id, "from": row.path, "to": str(candidate), "via": via}
+                for row, candidate, _old_root, via in plans
+            ]
+            return {"applied": False, "would_repoint": planned, "refused": refused}
+        relinked = _apply_relinks(registry, plans, Path(cfg.effective_store()), refused)
+    return {"applied": True, "repointed": relinked, "refused": refused}
 
 
 def is_skippable(p: Path) -> bool:

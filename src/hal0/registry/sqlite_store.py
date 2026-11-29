@@ -24,8 +24,9 @@ pass it: it selects where this instance's SQLite file lives
 from __future__ import annotations
 
 import logging
+import os
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -261,6 +262,108 @@ class SqliteModelRegistry:
         self._notify_change()
         return new_model
 
+    def file_records(self, model_id: str) -> list[dict[str, Any]]:
+        """The per-file records a pull keeps for ``model_id`` (``dest``, ``size_bytes``, ``role``, …).
+
+        Empty for a model registered from a file on disk, which has none.
+        """
+        with self._connect() as conn:
+            self._ensure_migrated(conn)
+            return [dict(r) for r in repository.list_model_files(conn, model_id)]
+
+    def rebase_paths(
+        self,
+        moves: Sequence[tuple[str, str]],
+        *,
+        model_ids: set[str] | None = None,
+        require_old_gone: bool = True,
+    ) -> list[str]:
+        """Re-point every registry path below a moved directory to where it now is (#4206).
+
+        ``moves`` pairs a directory with the directory it was moved to. A path
+        at or below an old directory is rewritten to the same place below the
+        new one, and only when nothing is left at the old place and something
+        is at the new one, so an entry that did not move keeps its path. Covers
+        each model's ``path``, ``mmproj`` and ``draft``, a ``chat_template``
+        given as a file path, the ``metadata["shards"]`` list, the per-file
+        ``model_file`` records and the shared ``store_blob`` files, in one
+        transaction. ``model_ids`` limits all of it to those models: their rows,
+        their file records, and the blobs their file records name.
+        ``require_old_gone=False`` re-points even while the old place still
+        holds something: for entries a move just moved whole, whose old copy
+        could not be removed. Returns the ids of the models whose paths
+        changed.
+        """
+        pairs = _normalise_moves(moves)
+        if not pairs:
+            return []
+        changed: list[str] = []
+        with self._connect() as conn:
+            self._ensure_migrated(conn)
+            with tx(conn):
+                for row in conn.execute("SELECT * FROM model ORDER BY id").fetchall():
+                    if model_ids is not None and row["id"] not in model_ids:
+                        continue
+                    model = self._row_to_model(conn, row)
+                    updates: dict[str, Any] = {}
+                    for name in ("path", "mmproj", "draft", "chat_template"):
+                        moved = _rebased(getattr(model, name, None), pairs, require_old_gone)
+                        if moved is not None:
+                            updates[name] = moved
+                    shards = model.metadata.get("shards")
+                    if isinstance(shards, list) and shards:
+                        new_shards = [
+                            (_rebased(s, pairs, require_old_gone) or s) if isinstance(s, str) else s
+                            for s in shards
+                        ]
+                        if new_shards != shards:
+                            updates["metadata"] = {**model.metadata, "shards": new_shards}
+                    if updates:
+                        new_model = merge_update(model, model.id, updates)
+                        new_row = repository.model_to_row(new_model, created_at=row["created_at"])
+                        assignments = ", ".join(f"{col} = ?" for col in new_row if col != "id")
+                        params: list[Any] = [v for k, v in new_row.items() if k != "id"]
+                        params.append(model.id)
+                        conn.execute(f"UPDATE model SET {assignments} WHERE id = ?", params)
+                        changed.append(model.id)
+                for frow in conn.execute(
+                    "SELECT model_id, rel, dest FROM model_file WHERE dest IS NOT NULL"
+                ).fetchall():
+                    if model_ids is not None and frow["model_id"] not in model_ids:
+                        continue
+                    moved = _rebased(frow["dest"], pairs, require_old_gone)
+                    if moved is not None:
+                        conn.execute(
+                            "UPDATE model_file SET dest = ? WHERE model_id = ? AND rel = ?",
+                            (moved, frow["model_id"], frow["rel"]),
+                        )
+                        if frow["model_id"] not in changed:
+                            changed.append(frow["model_id"])
+                own_blobs: set[str] | None = None
+                if model_ids is not None:
+                    own_blobs = set()
+                    for model_id in model_ids:
+                        own_blobs.update(
+                            r["sha256"]
+                            for r in conn.execute(
+                                "SELECT sha256 FROM model_file WHERE model_id = ? "
+                                "AND sha256 IS NOT NULL",
+                                (model_id,),
+                            ).fetchall()
+                        )
+                for brow in conn.execute("SELECT sha256, blob_path FROM store_blob").fetchall():
+                    if own_blobs is not None and brow["sha256"] not in own_blobs:
+                        continue
+                    moved = _rebased(brow["blob_path"], pairs, require_old_gone)
+                    if moved is not None:
+                        conn.execute(
+                            "UPDATE store_blob SET blob_path = ? WHERE sha256 = ?",
+                            (moved, brow["sha256"]),
+                        )
+        if changed:
+            self._notify_change()
+        return sorted(changed)
+
     def route_for(self, model_id: str) -> str | None:
         """Return the upstream URL for a model, or ``None`` if not assigned.
 
@@ -281,6 +384,48 @@ class SqliteModelRegistry:
         Part of the §0.2 interface; callers invoke it defensively.
         """
         return None
+
+
+def _normalise_moves(moves: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Each move as (old, new) absolute normalised paths, the old one also in its resolved form.
+
+    A registry path may have been stored through a symlink or resolved, so
+    both forms of the old directory are matched.
+    """
+    pairs: list[tuple[str, str]] = []
+    for old, new in moves:
+        if not old or not new or not os.path.isabs(old) or not os.path.isabs(new):
+            continue
+        target = os.path.normpath(new)
+        for form in dict.fromkeys((os.path.normpath(old), os.path.realpath(old))):
+            if form != target:
+                pairs.append((form, target))
+    return pairs
+
+
+def _rebased(
+    value: Any, pairs: Sequence[tuple[str, str]], require_old_gone: bool = True
+) -> str | None:
+    """``value`` re-pointed below the first move it falls under, or ``None``.
+
+    ``None`` too when it falls under none, when something is still at the old
+    place (a projector or drafter that did not move is never pointed at a
+    same-named file elsewhere), or when nothing exists at the new place: a
+    path is only ever pointed at a file that is there.
+    """
+    if not isinstance(value, str) or not value or not os.path.isabs(value):
+        return None
+    path = os.path.normpath(value)
+    for old, new in pairs:
+        # The filesystem root is the one prefix that already ends in a separator.
+        below = old if old.endswith(os.sep) else old + os.sep
+        if path == old or path.startswith(below):
+            if require_old_gone and os.path.lexists(path):
+                return None
+            rel = os.path.relpath(path, old)
+            moved = new if rel == "." else os.path.join(new, rel)
+            return moved if os.path.lexists(moved) else None
+    return None
 
 
 __all__ = ["SqliteModelRegistry"]

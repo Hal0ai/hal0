@@ -60,6 +60,7 @@ from hal0.api import auth as auth_layer
 from hal0.api import memory_source
 from hal0.api._redact import redact_log_line
 from hal0.api.auth import GATE_SCOPE_KEY, admin_gated, gate_path_refused_at
+from hal0.api.deps import holds_model_store
 from hal0.api.middleware.error_codes import Conflict, Forbidden, NotFound, UnprocessableEntity
 from hal0.api.routes.power import _probe_power
 from hal0.capabilities.catalog import COMFYUI_NO_ENGINE_REASON, comfyui_backends
@@ -92,6 +93,7 @@ from hal0.hardware.memory_budget import MemoryBudget
 from hal0.http_client import async_client
 from hal0.providers import comfyui as comfyui_provider
 from hal0.providers.comfyui_workflows import effective_size
+from hal0.registry.model_store import refuse_during_store_change
 from hal0.registry.pull import PullJob, make_job
 from hal0.slots.naming import slot_container_name, slot_token_for, slot_unit_name
 from hal0.upstreams.huggingface import hf_token_from_env
@@ -1295,6 +1297,8 @@ async def start_image_install(app: FastAPI, model_id: str) -> PullJob:
                 comfyui_install.require_one_filesystem()
                 comfyui_install.require_writable_destinations(model)
                 comfyui_install.preflight_disk(model)
+        # An install that lands during a model store move ends up in the old store (#3987).
+        refuse_during_store_change("start the install")
         comfyui_install.clear_removed(model.id)  # asking for it is the operator changing their mind
         job = make_job(model_id)
         jobs[model_id] = job
@@ -1325,7 +1329,7 @@ async def comfyui_model_install(model_id: str, request: Request) -> JSONResponse
     return JSONResponse(status_code=202, content={"job": job.as_dict()})
 
 
-@router.delete("/models/{model_id}")
+@router.delete("/models/{model_id}", dependencies=[Depends(holds_model_store)])
 async def comfyui_model_remove(
     model_id: str,
     request: Request,
@@ -1354,6 +1358,8 @@ async def comfyui_model_remove(
     ``complete``, and without the record the next startup or install would give it its
     workflow back; installing the model again clears it.
     """
+    # The model store is being changed: its files are in flight (#3987).
+    refuse_during_store_change("remove the image model")
     model = _require_model(model_id)
     try:
         async with _tree_lock(request.app):
@@ -1434,7 +1440,7 @@ async def _was_the_selected_checkpoint(request: Request, subdir: str, relpath: s
     return selected == inventory.ckpt_api_id(relpath)
 
 
-@router.delete("/files/{subdir}/{relpath:path}")
+@router.delete("/files/{subdir}/{relpath:path}", dependencies=[Depends(holds_model_store)])
 async def comfyui_file_delete(
     subdir: str, relpath: str, request: Request, background_tasks: BackgroundTasks
 ) -> dict[str, Any]:
@@ -1454,6 +1460,8 @@ async def comfyui_file_delete(
     wired to a model that is gone. No lock with the installs is needed: an install only writes
     catalog files, which this route never deletes, and its partials are hidden.
     """
+    # The model store is being changed: its files are in flight (#3987).
+    refuse_during_store_change("delete the file")
     await asyncio.to_thread(inventory.delete_file, subdir, relpath)
     if await _was_the_selected_checkpoint(request, subdir, relpath):
         background_tasks.add_task(_rewire_open_webui, inventory.ckpt_api_id(relpath))

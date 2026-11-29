@@ -39,8 +39,9 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, FastAPI, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Request
 
+from hal0.api.deps import holds_model_store
 from hal0.api.middleware.error_codes import BadRequest, Hal0Error
 from hal0.api.routes.comfyui import start_image_install
 from hal0.bundles import tiers as bundle_tiers
@@ -53,6 +54,7 @@ from hal0.install.orchestrate import (
     run_pull_and_activate,
 )
 from hal0.registry.curated import CURATED_MODELS
+from hal0.registry.model_store import refuse_during_store_change
 from hal0.services.public_url import declared_public_url
 from hal0.slot_config import write_slot_toml
 from hal0.slots.config_write import check_model_registered
@@ -400,6 +402,9 @@ async def _apply_selections_core(
     never called ``/complete``. ``mark_first_run_done`` is idempotent, so a
     later ``/complete`` call (the wizard still makes one) is a harmless no-op.
     """
+    # Setup writes [models].store and flm_store and starts downloads: none of
+    # that may happen while a model store change runs (#3987).
+    refuse_during_store_change("run the setup")
     hf_token = hf_token_from_env()
     result = await apply_setup(
         selections,
@@ -420,7 +425,7 @@ async def _apply_selections_core(
     return result, image_installs
 
 
-@router.post("/apply")
+@router.post("/apply", dependencies=[Depends(holds_model_store)])
 async def install_apply(request: Request, background: BackgroundTasks) -> dict[str, Any]:
     """Orchestrated FirstRun install (design D3).
 
@@ -478,7 +483,7 @@ async def install_apply(request: Request, background: BackgroundTasks) -> dict[s
     }
 
 
-@router.post("/apply-selections")
+@router.post("/apply-selections", dependencies=[Depends(holds_model_store)])
 async def install_apply_selections(request: Request, background: BackgroundTasks) -> dict[str, Any]:
     """Tier-less orchestrated install: accepts a Selections JSON directly and
     provisions exactly the chosen slots (no tier manifest expansion). Used by

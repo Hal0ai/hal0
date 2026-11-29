@@ -47,6 +47,7 @@ from hal0.comfyui.catalog import (
 from hal0.config.paths import var_lib
 from hal0.errors import Hal0Error
 from hal0.install.perms import ensure_shared_dir
+from hal0.registry.model_store import StoreHold
 from hal0.registry.pull import (
     _CONNECT_TIMEOUT_S,
     _READ_TIMEOUT_S,
@@ -471,49 +472,62 @@ async def run_install(
     ``failed`` with ``comfyui.install_failed``. Only the task's own cancellation
     propagates, after the job is marked ``cancelled``. ``on_complete`` runs after the
     job is ``completed``; if it raises, the install stays completed and the error is
-    logged. A client is created and closed here when none is passed.
+    logged. From the last file until ``on_complete`` ends the install holds the model
+    store, so a store change does not start under its follow-up steps (#3987). A
+    client is created and closed here when none is passed.
     """
-    job.state = "running"
-    job.started_at = time.time()
-    job._signal()
-
-    owns_client = client is None
-    if client is None:
-        client = _new_client()
+    follow_up = StoreHold()
     try:
-        missing = install_state(model).missing
-        if missing:
-            require_one_filesystem()
-            require_writable_destinations(model)
-        await _download_missing(
-            job, missing, client=client, hf_token=hf_token, staging_key=_staging_key(model)
-        )
-        if job.cancel_requested:
-            raise _PullCancelled()  # cancelled while the last file landed
-        _write_workflow(model)
-        _finish(job, "completed")
-    except _PullCancelled:
-        _finish(job, "cancelled")
-    except asyncio.CancelledError:
-        _finish(job, "cancelled")
-        raise
-    except Hal0Error as exc:
-        _finish(job, "failed", error=exc.message, error_code=exc.code)
-        log.warning(
-            "comfyui.install_failed", extra={"model_id": job.model_id, "error": exc.message}
-        )
-    except Exception as exc:
-        _finish(job, "failed", error=f"{type(exc).__name__}: {exc}", error_code=_INSTALL_FAILED)
-        log.exception("comfyui.install_unexpected_error", extra={"model_id": job.model_id})
-    finally:
-        if owns_client:
-            await client.aclose()
+        job.state = "running"
+        job.started_at = time.time()
+        job._signal()
 
-    if job.state == "completed" and on_complete is not None:
+        owns_client = client is None
+        if client is None:
+            client = _new_client()
         try:
-            await on_complete(model)
-        except Exception:
-            log.exception("comfyui.install_on_complete_failed", extra={"model_id": job.model_id})
+            missing = install_state(model).missing
+            if missing:
+                require_one_filesystem()
+                require_writable_destinations(model)
+            await _download_missing(
+                job, missing, client=client, hf_token=hf_token, staging_key=_staging_key(model)
+            )
+            if job.cancel_requested:
+                raise _PullCancelled()  # cancelled while the last file landed
+            _write_workflow(model)
+            if on_complete is not None:
+                # The follow-up steps still write under <store>/comfyui and may load
+                # the editor; from here the job no longer counts as a download, so
+                # hold the store until they end (#3987).
+                follow_up.take(f"image install {job.model_id}")
+            _finish(job, "completed")
+        except _PullCancelled:
+            _finish(job, "cancelled")
+        except asyncio.CancelledError:
+            _finish(job, "cancelled")
+            raise
+        except Hal0Error as exc:
+            _finish(job, "failed", error=exc.message, error_code=exc.code)
+            log.warning(
+                "comfyui.install_failed", extra={"model_id": job.model_id, "error": exc.message}
+            )
+        except Exception as exc:
+            _finish(job, "failed", error=f"{type(exc).__name__}: {exc}", error_code=_INSTALL_FAILED)
+            log.exception("comfyui.install_unexpected_error", extra={"model_id": job.model_id})
+        finally:
+            if owns_client:
+                await client.aclose()
+
+        if job.state == "completed" and on_complete is not None:
+            try:
+                await on_complete(model)
+            except Exception:
+                log.exception(
+                    "comfyui.install_on_complete_failed", extra={"model_id": job.model_id}
+                )
+    finally:
+        follow_up.release()
 
 
 # ── remove ──────────────────────────────────────────────────────────────────

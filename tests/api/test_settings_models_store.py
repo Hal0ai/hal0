@@ -87,7 +87,7 @@ def test_set_store_happy_path_no_prior_data(
     # old external-propagation block is gone (slot containers pick up
     # the new mount on their next restart); ``scan`` reports the
     # immediate post-change discovery pass.
-    assert set(body.keys()) == {"status", "config", "state", "migration", "scan"}
+    assert set(body.keys()) == {"status", "config", "state", "migration", "repointed", "scan"}
 
     # hal0.toml persisted.
     toml_path = cfg_paths.hal0_toml()
@@ -99,8 +99,9 @@ def test_set_store_emits_config_save_event_with_store_data(
     isolated_client: TestClient, tmp_hal0_home: str, tmp_path: Path
 ) -> None:
     """The store change surfaces a ``system.config_save`` footer chip
-    whose data carries the new path + migrated-file count — and
-    nothing else (no external-service propagation keys)."""
+    whose data carries the new path, the store it replaced (#4206) and the
+    migrated-file count — and nothing else (no external-service
+    propagation keys)."""
     target = tmp_path / "evt-store"
     target.mkdir()
 
@@ -118,7 +119,12 @@ def test_set_store_emits_config_save_event_with_store_data(
     ]
     assert saves, f"expected a system.config_save event for the store change, got {events}"
     data = saves[-1]["data"]
-    assert data == {"store": str(target), "migrated_files": 0, "scan_added": 0}
+    assert data == {
+        "store": str(target),
+        "previous_store": str(cfg_paths.models_dir()),
+        "migrated_files": 0,
+        "scan_added": 0,
+    }
 
 
 def test_set_store_registers_models_already_at_new_path(

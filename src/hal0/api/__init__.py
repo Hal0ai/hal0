@@ -1294,9 +1294,17 @@ async def _boot_registries(app: FastAPI, ctx: BootState) -> None:
                 prune=refs_complete,
                 protected_ids=ref_ids,
             )
+            from hal0.services.models_service import emit_relink_events
+
+            await emit_relink_events(
+                getattr(ctx, "events", None), scan_result, source="start-up scan"
+            )
             log.info(
                 "models.auto_scan_complete",
                 added=len(scan_result.get("added", [])),
+                # Rows re-pointed at their file after a store move (#4206).
+                relinked=len(scan_result.get("relinked", [])),
+                relink_refused=len(scan_result.get("relink_refused", [])),
                 skipped=len(scan_result.get("skipped", [])),
                 pruned=len(scan_result.get("pruned", [])),
                 missing_referenced=len(scan_result.get("missing_referenced", [])),

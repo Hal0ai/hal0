@@ -12,6 +12,7 @@ from rich.table import Table
 
 from hal0.cli._shared import (
     CliApiError,
+    CliApiTimeout,
     _api_base,
     _api_unreachable,
     api_delete,
@@ -424,6 +425,30 @@ def model_show(
     console.print(table)
 
 
+def _left_line(left: dict[str, Any]) -> str:
+    """One row a store repair left, and what the operator can do about it (#4206)."""
+    mid, cand, reason = left.get("id"), left.get("candidate"), left.get("reason")
+    if reason in ("not_in_the_store", "not_a_file"):
+        return (
+            f"  [yellow]?[/yellow] {mid} [dim]its file is gone from the old store, and the "
+            f"store has no file at {cand} ({reason}). Put the file there and scan again, "
+            f"point the model at it with PUT /api/models/{mid}, or remove it with "
+            f"hal0 model rm {mid}.[/dim]"
+        )
+    if left.get("held_by"):
+        holder = left["held_by"]
+        return (
+            f"  [yellow]?[/yellow] {mid} [dim]its file is gone; it may be {cand} ({reason}, "
+            f"held by {holder}). If so, point {mid} at it with PUT /api/models/{mid}, then "
+            f"run hal0 model rm {holder} --keep-files.[/dim]"
+        )
+    return (
+        f"  [yellow]?[/yellow] {mid} [dim]its file is gone; it may be {cand} ({reason}). "
+        f"If so, re-point it: PUT /api/models/{mid} with that path, or hal0 model repoint "
+        f"--from <the old store>.[/dim]"
+    )
+
+
 @app.command("scan")
 def model_scan() -> None:
     """Walk the configured model roots + store and register new files.
@@ -452,6 +477,16 @@ def model_scan() -> None:
     console.print(f"Scanned: {', '.join(roots) or '—'}")
     for mid in added:
         console.print(f"  [green]+[/green] {mid}")
+    # Rows whose file had moved with the store, re-pointed at it, and the ones
+    # a scan found a likely file for but would not re-point by itself (#4206).
+    relinked = result.get("relinked", []) or []
+    for moved in relinked:
+        console.print(
+            f"  [green]~[/green] {moved.get('id')} [dim]re-pointed: {moved.get('from')} "
+            f"→ {moved.get('to')}[/dim]"
+        )
+    for left in result.get("relink_refused", []) or []:
+        console.print(_left_line(left))
     # Auto-scan rows whose path is now under a skipped dir (e.g. ComfyUI
     # custom_nodes/) are removed at scan time; say so, never silently.
     reconciled = result.get("reconciled", []) or []
@@ -460,7 +495,7 @@ def model_scan() -> None:
     console.print(f"[bold]{len(added)}[/bold] added, {skipped} skipped.")
     if reconciled:
         console.print(f"[bold]{len(reconciled)}[/bold] removed (under a skipped directory).")
-    if not added:
+    if not added and not relinked:
         console.print(
             "[dim]Nothing new. If your files live elsewhere, check the scanned "
             "roots above against the actual directory — `hal0 model store` shows "
@@ -584,6 +619,39 @@ def model_set(
         )
 
 
+#: How long ``hal0 model store <path>`` waits for the API to answer. The API
+#: answers once the files have moved and the setting has switched, and a move
+#: to another filesystem copies every model (#3987). Past this, the command
+#: says the change is still running rather than that it failed.
+_STORE_CHANGE_WAIT_S = 1800.0
+
+
+def _print_store_change(state: dict[str, Any]) -> None:
+    """Print the store change running now, or how the last one ended (#3987)."""
+    running = state.get("running_change")
+    if running:
+        console.print(
+            f"[yellow]change running:[/yellow] {running.get('source') or '?'} → "
+            f"{running.get('target') or '?'}"
+        )
+        return
+    last = state.get("last_change")
+    if not last:
+        return
+    outcome = last.get("state", "?")
+    colour = {"completed": "green", "partial": "yellow"}.get(outcome, "red")
+    console.print(
+        f"last change: [{colour}]{outcome}[/{colour}] {last.get('source') or '?'} → "
+        f"{last.get('target') or '?'}"
+    )
+    if last.get("error"):
+        console.print(f"  {last['error']}")
+    for failed in (last.get("migration") or {}).get("failed", []) or []:
+        console.print(
+            f"  [yellow]not moved:[/yellow] {failed.get('name')} ({failed.get('reason')})"
+        )
+
+
 @app.command("store")
 def model_store(
     path: str | None = typer.Argument(
@@ -620,13 +688,33 @@ def model_store(
             console.print(f"store: [bold]{eff}[/bold]")
         for s in state.get("suggestions", []) or []:
             console.print(f"  [dim]candidate:[/dim] {s.get('path')}  {s.get('note', '')}")
+        _print_store_change(state)
         return
 
+    if migrate:
+        console.print(
+            "[dim]Moving the files can take a while when the new store is on another "
+            "filesystem. Ctrl-C stops the wait, not the move.[/dim]"
+        )
+    still_running = (
+        "The change carries on in hal0-api: [bold]hal0 model store[/bold] shows it while "
+        "it runs, and how it ended."
+    )
     try:
         result = api_post(
             "/api/settings/models/store",
             json={"path": path, "migrate": migrate},
+            timeout=_STORE_CHANGE_WAIT_S,
         )
+    except CliApiTimeout:
+        console.print(
+            f"[yellow]hal0-api did not answer within {_STORE_CHANGE_WAIT_S / 60:g} minutes.[/yellow] "
+            + still_running
+        )
+        raise typer.Exit(1) from None
+    except KeyboardInterrupt:
+        console.print("[yellow]Stopped waiting.[/yellow] " + still_running)
+        raise typer.Exit(130) from None
     except CliApiError as exc:
         die(str(exc))
         return
@@ -644,6 +732,10 @@ def model_store(
         console.print(
             f"  moved {len(mig.get('moved', []))} file(s), {len(mig.get('failed', []))} failed"
         )
+        if result.get("status") == "partial":
+            console.print(f"  [yellow]These stay in the old store, {mig.get('source')}:[/yellow]")
+            for failed in mig.get("failed", []) or []:
+                console.print(f"    {failed.get('name')} ({failed.get('reason')})")
     scan = result.get("scan") or {}
     added = scan.get("added", []) or []
     if added:
@@ -651,6 +743,57 @@ def model_store(
         for mid in added:
             console.print(f"    [green]+[/green] {mid}")
     console.print("[dim]Running slots pick up the new mount on their next restart.[/dim]")
+
+
+@app.command("repoint")
+def model_repoint(
+    from_store: str = typer.Option(
+        ..., "--from", help="The model store the setting named before (absolute path)."
+    ),
+    apply: bool = typer.Option(
+        False, "--apply", help="Re-point the models; without it, only show what would change."
+    ),
+) -> None:
+    """Re-point the models that lived under a former model store (#4206).
+
+    For a box whose store was moved before hal0 re-pointed models itself:
+    each model under the old store whose file is gone is pointed at the same
+    place in the current store, when that file is there with the size on
+    record and nothing else points at it. Shows what it would do unless
+    ``--apply`` is given.
+    """
+    url = _api_base()
+    if _api_unreachable(url):
+        raise typer.Exit(1)
+    from hal0.cli._shared import api_post
+
+    try:
+        result = api_post(
+            "/api/models/repoint",
+            json={"from": from_store, "apply": apply},
+            timeout=_RM_TIMEOUT_S,
+        )
+    except CliApiError as exc:
+        die(str(exc))
+        return
+    moved = result.get("repointed" if apply else "would_repoint", []) or []
+    verb = "re-pointed" if apply else "would re-point"
+    for entry in moved:
+        console.print(
+            f"  [green]~[/green] {entry.get('id')} [dim]{verb}: {entry.get('from')} "
+            f"→ {entry.get('to')}[/dim]"
+        )
+    for left in result.get("refused", []) or []:
+        console.print(_left_line(left))
+    if not moved:
+        console.print(f"Nothing to re-point under {from_store}.")
+    elif not apply:
+        console.print(
+            f"[bold]{len(moved)}[/bold] model(s) would be re-pointed. "
+            "Run again with [bold]--apply[/bold] to do it."
+        )
+    else:
+        console.print(f"[bold]{len(moved)}[/bold] model(s) re-pointed.")
 
 
 def _is_general_llm_slot(row: Any) -> bool:

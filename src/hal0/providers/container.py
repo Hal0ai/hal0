@@ -2804,6 +2804,28 @@ class ContainerProvider(Provider):
         )
         return result.returncode == 0
 
+    def unit_active_state(self, slot: Mapping[str, Any] | str) -> str:
+        """The unit's ``systemctl is-active`` state word (``active``, ``inactive``, …).
+
+        Unlike :meth:`is_active`, a probe that cannot answer is not read as
+        "not running": a timeout raises, and so does a reply with no state
+        word, such as a systemd bus that cannot be reached (#3987).
+        """
+        result = self._run(
+            "systemctl",
+            "is-active",
+            self._unit_name(_artefact_token(slot)),
+            check=False,
+            timeout=_UNIT_STOP_TIMEOUT_S,
+        )
+        state = (result.stdout or "").strip().splitlines()
+        if not state or not state[0].strip():
+            raise RuntimeError(
+                f"systemctl is-active gave no state (exit {result.returncode}): "
+                f"{(result.stderr or '').strip()[:200]}"
+            )
+        return state[0].strip()
+
     def unit_status(self, slot: Mapping[str, Any] | str) -> dict[str, str]:
         """Return the slot unit's systemd properties (``systemctl show``).
 

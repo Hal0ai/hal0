@@ -407,12 +407,6 @@ through. Alongside it:
 
 ### Changing the location: the migration flow
 
-<Aside type="caution">
-On 1.8.x, do not move the model store: after the move a slot that uses a
-moved model fails to load. See the known issue under
-[Upgrading to 1.8.4](/docs/guides/update-and-rollback-release-notes/#known-issue).
-</Aside>
-
 If you change **Storage location** to a path that doesn't yet hold your
 existing model files, Saving doesn't move anything right away. hal0 first
 does a dry run and shows a confirmation dialog: it will move a specific
@@ -421,12 +415,22 @@ source and target are on the same filesystem the move is effectively
 instant; across filesystems it's a real copy and can take a while. Only
 after you confirm does hal0 actually touch disk.
 
-On confirm, hal0 moves the files first and persists the new path to
-`hal0.toml` second — deliberately in that order, so a failed move leaves
-your prior config and your files exactly where they were; you can safely
-re-run the move. Once the new path is saved, hal0 immediately rescans it
-and registers any files it finds, so newly-visible models show up in the
-registry without waiting for a restart.
+On confirm, hal0 moves the files first and saves the new path to
+`hal0.toml` second, so the setting never points at a directory the files
+have not reached. Across filesystems each model is copied under a temporary
+name and takes its own name only once the copy is complete, so a move that
+stops part-way (when hal0-api is stopped, for example) leaves every model
+whole in one place or the other and the setting unchanged: run the move
+again to finish it. A model the stop left whole in both places counts as
+moved, and its old copy is removed. Once the new path is saved, hal0 points the registry
+entries of the models it moved at their new paths, so slots keep loading
+them, and rescans the new path to register any other files it finds,
+without waiting for a restart.
+
+Unload the image editor (the `img` slot) before a move: the move does not
+start while it is loaded, and the editor cannot be started until the move
+is over. Downloads and other changes to the models are refused while a
+move runs.
 
 <Aside type="caution">
 Moving files does **not** touch already-running slots. A slot that has a
@@ -440,6 +444,8 @@ afterward — from the Slots page, or with **Restart &lt;slot&gt;** in the
 command palette.
 </Aside>
 
-If a move partially fails, the files that already moved are **not**
-rolled back — the operator can re-run the same move (now effectively a
-no-op for what already succeeded) to finish it safely.
+If some files cannot be moved (a name already taken in the new directory,
+for example), the move switches the setting for the rest and reports
+*partial*, listing what stayed in the old directory; the files that moved
+are not rolled back. If nothing could be moved, the setting and the files
+stay where they were.

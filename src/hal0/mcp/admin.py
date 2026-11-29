@@ -2322,6 +2322,14 @@ _SLOT_LIFECYCLE_TIMEOUT_S: dict[str, float] = {
     "stack_apply": slot_lifecycle_timeout_s(loads=1, unloads=1, slots=STACK_APPLY_SLOT_ALLOWANCE),
 }
 
+#: Store changes: the route answers once the files have moved and the setting
+#: has switched, which takes minutes when the new store is on another
+#: filesystem (#3987). Past this budget the tool answers that the change is
+#: still running, and where to read how it ended, instead of reporting a
+#: failure (or an approval as failed) while the change carries on.
+_STORE_CHANGE_TOOLS: frozenset[str] = frozenset({"model_store_set", "model_store_migrate"})
+_STORE_CHANGE_TIMEOUT_S = 120.0
+
 #: TCP connect bound for the REST forward, kept short and independent of the
 #: per-call read budget above — the same split ``hal0.cli._shared`` applies, for
 #: the same reason: a local hal0-api either accepts immediately or is not there,
@@ -2811,14 +2819,30 @@ async def _execute_tool(
     call: dict[str, Any] = {}
     if tool in _SLOT_LIFECYCLE_TIMEOUT_S:
         call["timeout_s"] = _SLOT_LIFECYCLE_TIMEOUT_S[tool]
-    result = await _call_rest(
-        base_url=base_url,
-        bearer=bearer,
-        method=method,
-        url=url,
-        payload=payload,
-        **call,
-    )
+    elif tool in _STORE_CHANGE_TOOLS:
+        call["timeout_s"] = _STORE_CHANGE_TIMEOUT_S
+    try:
+        result = await _call_rest(
+            base_url=base_url,
+            bearer=bearer,
+            method=method,
+            url=url,
+            payload=payload,
+            **call,
+        )
+    except httpx.ReadTimeout:
+        if tool not in _STORE_CHANGE_TOOLS:
+            raise
+        # The request reached hal0-api, which is still moving the files.
+        return {
+            "status": "running",
+            "detail": (
+                f"the model store change is still running in hal0-api after "
+                f"{_STORE_CHANGE_TIMEOUT_S:g}s (a move to another filesystem copies every "
+                "model). It carries on: call model_store, whose running_change shows it "
+                "while it runs and last_change how it ended."
+            ),
+        }
     # Redact every Bearer / HAL0_BEARER_TOKEN occurrence before a
     # journald-backed response leaves this process. The REST routes
     # themselves stay unredacted — REST consumers on the same host
@@ -3483,7 +3507,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "model_store": (
         "Show the operator's configured model-store directory ([models].store) and "
-        "candidate paths. Pulls always download into this store."
+        "candidate paths. Pulls always download into this store. running_change is a "
+        "store change running now; last_change says how the last one ended."
     ),
     "hardware_probe": "Live hardware probe — backends, memory, accelerators.",
     "system_info": (
@@ -3687,7 +3712,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Set or change the model-store directory — future pulls download there; existing "
         "files stay until model_store_migrate (gated)."
     ),
-    "model_store_migrate": "Migrate model files from the current store to a new path (gated).",
+    "model_store_migrate": (
+        "Migrate model files from the current store to a new path (gated). A move to "
+        "another filesystem can outlast the call: the reply then says it is still running, "
+        "and model_store shows how it ended."
+    ),
     "model_update": "Re-pull a model's HF file over its installed bytes (in place) (gated).",
     "slot_create": (
         "Create a new slot config (gated). Args pass through to POST /api/slots "

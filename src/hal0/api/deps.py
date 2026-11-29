@@ -13,9 +13,12 @@ that don't need the dependency can omit the lifespan).
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Annotated, cast
 
 from fastapi import Depends, Request
+
+from hal0.registry.model_store import hold_store
 
 if TYPE_CHECKING:
     from hal0.capabilities.orchestrator import CapabilityOrchestrator
@@ -27,6 +30,19 @@ if TYPE_CHECKING:
 
 def _state(request: Request, attr: str) -> object | None:
     return getattr(request.app.state, attr, None)
+
+
+async def holds_model_store(request: Request) -> AsyncIterator[None]:
+    """Route dependency for a writer of the model store (#3987).
+
+    Holds the store for the whole request, so a store change does not start
+    while it runs (409 ``models.store_busy`` names the request). The route
+    still refuses, in its body, while a change that was already running
+    holds the store. Async, so the hold is taken and released on the event
+    loop, like the change's own claim.
+    """
+    with hold_store(f"{request.method} {request.url.path}"):
+        yield
 
 
 def get_slot_manager(request: Request) -> SlotManager:

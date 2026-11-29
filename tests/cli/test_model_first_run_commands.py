@@ -604,3 +604,207 @@ def test_model_add_refuses_a_halogen_companion_and_prints_the_checkpoint_hint(
     assert "halogen companion" in result.output
     assert "qwen38-flash-next-ht43.hgn" in result.output
     assert registry.list() == []
+
+
+# ── A store change that takes a while (#3987) ─────────────────────────────
+
+
+def test_model_store_migrate_waits_long_and_says_when_the_change_is_still_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_post(path: str, *, json: Any = None, **kwargs: Any) -> dict[str, Any]:
+        seen.update(kwargs)
+        raise shared.CliApiTimeout("POST /api/settings/models/store did not respond")
+
+    monkeypatch.setattr(shared, "api_post", fake_post)
+    result = runner.invoke(model_commands.app, ["store", "/mnt/new", "--migrate"])
+
+    assert result.exit_code == 1, result.output
+    assert seen["timeout"] == model_commands._STORE_CHANGE_WAIT_S
+    assert model_commands._STORE_CHANGE_WAIT_S >= 600
+    assert "did not answer" in result.output
+    assert "carries on" in result.output
+    assert "hal0 model store" in result.output
+
+
+def test_model_store_migrate_lists_what_stayed_in_the_old_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_post(path: str, *, json: Any = None, **_kw: Any) -> dict[str, Any]:
+        return {
+            "status": "partial",
+            "migration": {
+                "source": "/mnt/old",
+                "target": "/mnt/new",
+                "moved": ["Moved"],
+                "failed": [{"name": "Stayed", "reason": "target_exists"}],
+            },
+            "scan": None,
+        }
+
+    monkeypatch.setattr(shared, "api_post", fake_post)
+    result = runner.invoke(model_commands.app, ["store", "/mnt/new", "--migrate"])
+
+    assert result.exit_code == 0, result.output
+    assert "/mnt/old" in result.output
+    assert "Stayed (target_exists)" in result.output
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        (
+            {"running_change": {"source": "/mnt/old", "target": "/mnt/new"}, "last_change": None},
+            ["change running", "/mnt/old", "/mnt/new"],
+        ),
+        (
+            {
+                "running_change": None,
+                "last_change": {
+                    "state": "partial",
+                    "source": "/mnt/old",
+                    "target": "/mnt/new",
+                    "migration": {"failed": [{"name": "Stayed", "reason": "target_exists"}]},
+                },
+            },
+            ["last change", "partial", "Stayed (target_exists)"],
+        ),
+        (
+            {
+                "running_change": None,
+                "last_change": {
+                    "state": "failed",
+                    "source": "/mnt/old",
+                    "target": "/mnt/new",
+                    "error": "migration failed: disk full",
+                },
+            },
+            ["last change", "failed", "disk full"],
+        ),
+    ],
+    ids=["running", "partial", "failed"],
+)
+def test_model_store_show_reports_the_running_or_last_change(
+    monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], expected: list[str]
+) -> None:
+    monkeypatch.setattr(
+        model_commands,
+        "api_get",
+        lambda path, **_kw: {"store": "/mnt/new", "effective": "/mnt/new", **state},
+    )
+    result = runner.invoke(model_commands.app, ["store"])
+
+    assert result.exit_code == 0, result.output
+    for text in expected:
+        assert text in result.output
+
+
+def test_model_scan_lists_models_re_pointed_to_their_moved_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row whose file moved with the store is re-pointed, and the scan says so (#4206)."""
+    monkeypatch.setattr(
+        shared,
+        "api_post",
+        lambda path, **_kw: {
+            "added": [],
+            "relinked": [
+                {"id": "used-model-q4-k-m", "from": "/mnt/old/U/u.gguf", "to": "/mnt/new/U/u.gguf"}
+            ],
+            "relink_refused": [
+                {
+                    "id": "other",
+                    "path": "/mnt/old/O/o.gguf",
+                    "candidate": "/mnt/new/O/o.gguf",
+                    "reason": "size_differs",
+                }
+            ],
+            "skipped": [],
+            "scanned_roots": ["/mnt/new"],
+        },
+    )
+    result = runner.invoke(model_commands.app, ["scan"])
+
+    assert result.exit_code == 0, result.output
+    out = " ".join(result.output.split())
+    assert "used-model-q4-k-m re-pointed: /mnt/old/U/u.gguf → /mnt/new/U/u.gguf" in out
+    assert "other its file is gone; it may be /mnt/new/O/o.gguf (size_differs)" in out
+    assert "PUT /api/models/other" in out
+    assert "Nothing new" not in result.output
+
+
+def test_model_scan_says_what_to_do_with_each_row_it_left(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nothing at the same place, and a file another model holds: each gets its own step."""
+    monkeypatch.setattr(
+        shared,
+        "api_post",
+        lambda path, **_kw: {
+            "added": [],
+            "relinked": [],
+            "relink_refused": [
+                {
+                    "id": "gone",
+                    "path": "/old/G/g.gguf",
+                    "candidate": "/new/G/g.gguf",
+                    "reason": "not_in_the_store",
+                },
+                {
+                    "id": "moved",
+                    "path": "/old/U/u.gguf",
+                    "candidate": "/new/U/u.gguf",
+                    "reason": "another_row_points_at_it",
+                    "held_by": "u-q4",
+                },
+            ],
+            "skipped": [],
+            "scanned_roots": ["/new"],
+        },
+    )
+    result = runner.invoke(model_commands.app, ["scan"])
+
+    assert result.exit_code == 0, result.output
+    out = " ".join(result.output.split())
+    assert "the store has no file at /new/G/g.gguf (not_in_the_store)" in out
+    assert "it may be /new/G/g.gguf" not in out
+    assert "hal0 model rm gone." in out
+    assert "(another_row_points_at_it, held by u-q4)" in out
+    assert "PUT /api/models/moved, then run hal0 model rm u-q4 --keep-files" in out
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_model_repoint_shows_first_and_applies_on_request(
+    monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    seen: dict[str, Any] = {}
+    entry = {"id": "m", "from": "/old/U/u.gguf", "to": "/new/U/u.gguf", "via": "operator"}
+
+    def fake_post(path: str, *, json: Any = None, **_kw: Any) -> dict[str, Any]:
+        seen.update(path=path, json=json)
+        key = "repointed" if json["apply"] else "would_repoint"
+        return {
+            "applied": json["apply"],
+            key: [entry],
+            "refused": [
+                {
+                    "id": "dup",
+                    "path": "/old/D/d.gguf",
+                    "candidate": "/new/D/d.gguf",
+                    "reason": "another_row_points_at_it",
+                    "held_by": "d-q4",
+                }
+            ],
+        }
+
+    monkeypatch.setattr(shared, "api_post", fake_post)
+    args = ["repoint", "--from", "/old"] + (["--apply"] if apply else [])
+    result = runner.invoke(model_commands.app, args)
+
+    assert result.exit_code == 0, result.output
+    assert seen == {"path": "/api/models/repoint", "json": {"from": "/old", "apply": apply}}
+    out = " ".join(result.output.split())
+    verb = "re-pointed" if apply else "would re-point"
+    assert f"m {verb}: /old/U/u.gguf → /new/U/u.gguf" in out
+    assert "held by d-q4" in out
+    assert ("--apply" in out) is (not apply)

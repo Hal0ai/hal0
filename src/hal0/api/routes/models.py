@@ -15,11 +15,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
 
 from hal0.api._audit import record_action
+from hal0.api.deps import holds_model_store
 from hal0.api.middleware.error_codes import BadRequest, NotFound
 from hal0.config.loader import load_hal0_config
 from hal0.model_meta import derive_model_provider
@@ -27,6 +28,7 @@ from hal0.registry import pull_jobs as _pull_jobs
 from hal0.registry.curated import CURATED_MODELS
 from hal0.registry.discover import is_comfyui_asset
 from hal0.registry.fileset import SHARD_RE
+from hal0.registry.model_store import refuse_during_store_change
 from hal0.registry.pull import ImageAsset, PullInvalidSource
 from hal0.registry.update_check import (
     evaluate_model_update,
@@ -319,7 +321,7 @@ async def scan_preview(request: Request) -> dict[str, Any]:
     }
 
 
-@router.post("/scan")
+@router.post("/scan", dependencies=[Depends(holds_model_store)])
 async def scan_models(request: Request) -> dict[str, Any]:
     """Walk model roots and register new files — legacy auto-scan, or
     commit a user-edited preview when ``rows`` is supplied.
@@ -350,9 +352,14 @@ async def scan_models(request: Request) -> dict[str, Any]:
 
     Returns ``{added, skipped, scanned_roots}`` in both modes (plus
     ``pruned`` / ``missing_referenced`` / ``reconciled`` /
-    ``reconcile_referenced`` on the auto-scan path) so the UI's
-    toast-render path is unchanged.
+    ``reconcile_referenced``, and ``relinked`` / ``relink_refused`` for rows
+    re-pointed at a file that moved into the store or left with the file
+    found, on the auto-scan path; #4206) so the UI's toast-render path is
+    unchanged.
     """
+    # Mid-move a model is in neither store, or both: a scan would register or
+    # prune the wrong rows (#3987).
+    refuse_during_store_change("scan the models")
     registry = request.app.state.model_registry
     event_bus = getattr(request.app.state, "events", None)
 
@@ -369,7 +376,60 @@ async def scan_models(request: Request) -> dict[str, Any]:
     return await _svc.auto_scan_and_register(registry, cfg.models, event_bus, prune=prune)
 
 
-@router.post("/add-from-path", status_code=201)
+@router.post("/repoint", dependencies=[Depends(holds_model_store)])
+async def repoint_models(request: Request) -> dict[str, Any]:
+    """Re-point the models that lived under a former store the operator names (#4206).
+
+    Body: ``{"from": "/old/store", "apply": false}``. For a box whose store was
+    moved before hal0 re-pointed models itself, and whose old store no scan can
+    name: the operator's statement that the setting once named ``from`` makes
+    it a former store. Each row under it whose file is gone is re-pointed to
+    the same place below the current store, with the same checks as the scan
+    (a file the scan would register, no tombstone, no other model on it, the
+    size on record). ``apply`` false (the default) changes nothing and lists
+    under ``would_repoint`` what would change; true does it and lists
+    ``repointed``. ``refused`` lists the rows under ``from`` that were left,
+    and why. ``from`` is used as a path prefix and for existence checks only.
+
+    Errors: 400 ``models.repoint_invalid_from`` (no ``from``, or one that cannot
+    be a former store), 400 ``models.repoint_invalid_apply`` (``apply`` is not a
+    JSON boolean); a request with no JSON body is a 400, never an apply.
+    """
+    refuse_during_store_change("re-point the models")
+    try:
+        body = await request.json()
+    except Exception as exc:
+        raise BadRequest("body must be valid JSON", details={"error": str(exc)}) from exc
+    if not isinstance(body, dict) or not isinstance(body.get("from"), str):
+        raise BadRequest(
+            "body must be a JSON object with 'from', the former store's absolute path",
+            code="models.repoint_invalid_from",
+        )
+    apply = body.get("apply", False)
+    if not isinstance(apply, bool):
+        # ``"false"`` or ``0`` must never read as a yes: only JSON true applies.
+        raise BadRequest(
+            "'apply' must be true or false",
+            code="models.repoint_invalid_apply",
+            details={"type": type(apply).__name__},
+        )
+    from hal0.registry.discover import repoint_from
+
+    registry = request.app.state.model_registry
+    cfg = load_hal0_config()
+    result = await asyncio.to_thread(repoint_from, registry, cfg.models, body["from"], apply=apply)
+    if apply:
+        from hal0.services.models_service import emit_relink_events
+
+        await emit_relink_events(
+            getattr(request.app.state, "events", None),
+            {"relinked": result.get("repointed", [])},
+            source="repoint",
+        )
+    return result
+
+
+@router.post("/add-from-path", status_code=201, dependencies=[Depends(holds_model_store)])
 async def add_model_from_path(request: Request) -> dict[str, Any]:
     """Register a single already-downloaded model file by absolute path.
 
@@ -407,6 +467,8 @@ async def add_model_from_path(request: Request) -> dict[str, Any]:
     Detection + derivation + registry write + event emit live in
     :func:`hal0.services.models_service.add_from_path`.
     """
+    # The model store is being changed: its files are in flight (#3987).
+    refuse_during_store_change("register the model")
     registry = request.app.state.model_registry
     try:
         body = await request.json()
@@ -429,7 +491,7 @@ def _refuse_comfyui_path(body: dict[str, Any]) -> None:
         raise ImageAsset(details={"path": raw_path})
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, dependencies=[Depends(holds_model_store)])
 async def create_model(request: Request) -> dict[str, Any]:
     """Register a new model in the local ModelRegistry.
 
@@ -448,6 +510,8 @@ async def create_model(request: Request) -> dict[str, Any]:
     explicit non-empty ``provider`` in the body is never overridden; a null
     or blank ``provider`` is replaced with the derived value (#2199).
     """
+    # The model store is being changed: its files are in flight (#3987).
+    refuse_during_store_change("register the model")
     from hal0.registry.store import Model
 
     registry = request.app.state.model_registry
@@ -877,7 +941,7 @@ async def get_model(model_id: str, request: Request) -> dict[str, Any]:
     )
 
 
-@router.put("/{model_id}")
+@router.put("/{model_id}", dependencies=[Depends(holds_model_store)])
 async def update_model(model_id: str, request: Request) -> dict[str, Any]:
     """Apply partial updates to a registered model's metadata.
 
@@ -923,6 +987,8 @@ async def update_model(model_id: str, request: Request) -> dict[str, Any]:
         which the image catalog owns.
       * ``404 model.not_found`` — ``model_id`` not registered.
     """
+    # The model store is being changed: its files are in flight (#3987).
+    refuse_during_store_change("change the model")
     registry = request.app.state.model_registry
     try:
         body = await request.json()
@@ -994,7 +1060,7 @@ async def update_model(model_id: str, request: Request) -> dict[str, Any]:
     return _model_to_dict(model)
 
 
-@router.delete("/{model_id}/draft")
+@router.delete("/{model_id}/draft", dependencies=[Depends(holds_model_store)])
 async def delete_model_draft(model_id: str, request: Request) -> dict[str, Any]:
     """Unpair a model's speculative-decoding drafter and delete the file.
 
@@ -1006,6 +1072,8 @@ async def delete_model_draft(model_id: str, request: Request) -> dict[str, Any]:
     Errors: ``404 model.not_found`` (unknown model), ``404 model.draft_not_found``
     (no drafter paired).
     """
+    # The model store is being changed: its files are in flight (#3987).
+    refuse_during_store_change("remove the drafter")
     registry = request.app.state.model_registry
     async with record_action(
         request, category="model", action="model.draft_delete", target=model_id
@@ -1097,7 +1165,7 @@ async def set_model_default(model_id: str, request: Request) -> dict[str, Any]:
 # the 404/409 policy checks, and the terminal ``model.deleted`` emit.
 
 
-@router.delete("/{model_id}")
+@router.delete("/{model_id}", dependencies=[Depends(holds_model_store)])
 async def delete_model(
     model_id: str,
     request: Request,
@@ -1138,6 +1206,9 @@ async def delete_model(
     async with record_action(
         request, category="model", action="model.delete", target=model_id
     ) as rec:
+        # The store is being moved: its files are in flight (#3987). Inside the
+        # audit block, so the refusal leaves an audit row like any other.
+        refuse_during_store_change("delete the model")
         if not registry.has(model_id):
             # Mirror the registry's typed envelope. We don't raise ModelNotFound
             # directly to avoid importing it at module scope; the registry's

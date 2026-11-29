@@ -49,12 +49,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import ValidationError
 
 from hal0.api._redact import redact_config
@@ -65,15 +67,23 @@ from hal0.api._settings_changeset import (
     dotted_leaf_keys,
 )
 from hal0.api._settings_fields import build_settings_fields
-from hal0.api.middleware.error_codes import BadRequest, Hal0Error
+from hal0.api.deps import holds_model_store
+from hal0.api.middleware.error_codes import BadRequest, Conflict, Hal0Error
 from hal0.config.loader import hal0_config_txn, load_hal0_config
 from hal0.config.schema import Hal0Config, normalise_origin
+from hal0.registry import tombstones
 from hal0.registry.model_store import (
     MigrationPlan,
+    begin_store_change,
     build_suggestions,
     describe_store_state,
+    end_store_change,
     execute_migration,
     plan_migration,
+    record_store_change,
+    recorded_store_change,
+    refuse_during_store_change,
+    running_store_change,
 )
 
 log = logging.getLogger(__name__)
@@ -293,7 +303,7 @@ def _kick_refresh_policy(request: Request, cs: Any) -> dict[str, Any] | None:
     return {"reconcile": "queued"}
 
 
-@router.put("")
+@router.put("", dependencies=[Depends(holds_model_store)])
 async def update_settings(request: Request) -> dict[str, Any]:
     """Apply a partial update to hal0.toml.
 
@@ -316,6 +326,9 @@ async def update_settings(request: Request) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise BadRequest("request body must be a JSON object", code="request.invalid_json")
     _refuse_memory_graph_keys(body)
+    if "models" in body:
+        # A model store change switches [models].store when its move ends (#3987).
+        refuse_during_store_change("change the models settings")
 
     # One serialized RMW path for every hal0.toml writer (#1721). The txn
     # holds the shared in-process lock AND the cross-process advisory lock,
@@ -708,6 +721,9 @@ def _store_state_payload(cfg: Hal0Config) -> dict[str, Any]:
     The UI calls this on mount; firstrun calls it to render its preset
     chips. Keeping it in one helper means the dry-run POST response
     embeds the same shape so callers don't fork their render paths.
+
+    It walks every candidate store to count its files, so routes call it
+    on a worker thread, never on the event loop (#3987).
     """
     effective = cfg.models.effective_store()
     state = describe_store_state(effective)
@@ -734,12 +750,119 @@ async def get_model_store(request: Request) -> dict[str, Any]:
       * ``current_state`` — probe of the effective path (exists / files
         / size / free).
       * ``suggestions`` — preset chips for firstrun + settings.
+      * ``running_change`` — the store change running now (its ``source``
+        and ``target``), or ``None``.
+      * ``last_change`` — the outcome of the last store change (``state``
+        ``completed``, ``partial`` or ``failed``, its ``source`` and
+        ``target``, and ``migration`` or ``error``), or ``None``. It is kept on
+        disk, so it outlives a restart; a change that a stop cut off before it
+        could record its end reads ``interrupted``. A caller that dropped its
+        request, or stopped waiting, learns the result here (#3987).
     """
     cfg = getattr(request.app.state, "hal0_config", None)
     if cfg is None:
         cfg = load_hal0_config()
         request.app.state.hal0_config = cfg
-    return _store_state_payload(cfg)
+    payload = await asyncio.to_thread(_store_state_payload, cfg)
+    payload["running_change"] = running_store_change()
+    # This process's last change, else the one on record: a caller that got
+    # "still running" learns the outcome after a restart too (#3987).
+    payload["last_change"] = getattr(
+        request.app.state, "model_store_last_change", None
+    ) or await asyncio.to_thread(recorded_store_change)
+    return payload
+
+
+def _active_downloads(request: Request) -> list[str]:
+    """Ids of the model pulls and image-model installs still running in this process."""
+    active: list[str] = []
+    for attr in ("model_pull_jobs", "image_install_jobs"):
+        jobs = getattr(request.app.state, attr, None) or {}
+        for model_id, job in list(jobs.items()):
+            if getattr(job, "state", None) in ("queued", "running"):
+                active.append(str(model_id))
+    return sorted(active)
+
+
+def _refuse_while_downloading(request: Request) -> None:
+    """Answer 409 ``models.store_busy`` while a download could still land in the store.
+
+    A pull resolves the store when it starts and renames its file into place
+    when it ends, so one that finishes during a move lands in the old store
+    after the move has passed it, and one that spans the switch renames across
+    filesystems (#3987).
+    """
+    active = _active_downloads(request)
+    if active:
+        raise Conflict(
+            "the model store cannot be moved while a download is running; wait for "
+            f"{', '.join(active)} to finish, or cancel it, then move the store",
+            code="models.store_busy",
+            details={"downloads": active},
+        )
+
+
+async def _running_image_slots(request: Request) -> list[str] | None:
+    """Image editor slots that are not stopped, or ``None`` when the slots cannot be read.
+
+    The image editor keeps its data under ``<store>/comfyui`` and bind-mounts
+    folders from it, so a move while it runs copies past files it is still
+    writing and leaves its mounts on folders the move then removes (#3987).
+    Only ``offline`` counts as stopped: a slot in ``error`` may still have its
+    container up, or be restarted. An ``offline`` slot whose unit is active
+    counts too (a start-up adoption that found nothing to adopt leaves one),
+    and so does a slot whose config cannot be read, which may be the editor.
+    A load of the editor that has passed its check holds the store itself
+    until its slot reports ``starting``.
+    """
+    from hal0.slots._cfg_helpers import is_image_editor_cfg
+    from hal0.slots.state import SlotState
+
+    slot_manager = getattr(request.app.state, "slot_manager", None)
+    if slot_manager is None:
+        return []
+    try:
+        configs, unreadable = await slot_manager.iter_configs_detailed()
+        snapshots = await slot_manager.list()
+        # The editor test may read the profile catalog: off the event loop.
+        editor = await asyncio.to_thread(
+            lambda: {
+                str(c.get("name") or "")
+                for c in configs
+                if isinstance(c, dict) and is_image_editor_cfg(c)
+            }
+        )
+        editor.update(unreadable)
+        running: list[str] = []
+        unit_is_active = getattr(slot_manager, "unit_is_active", None)
+        for snap in snapshots:
+            if snap.name not in editor:
+                continue
+            if snap.state != SlotState.OFFLINE or (
+                callable(unit_is_active) and await unit_is_active(snap.name)
+            ):
+                running.append(snap.name)
+    except Exception:
+        return None
+    return sorted(running)
+
+
+def _refuse_while_image_editor_runs(running: list[str] | None) -> None:
+    """Answer 409 ``models.store_busy`` while the image editor's container runs (#3987)."""
+    if running is None:
+        raise Conflict(
+            "the model store cannot be moved now: the slot list could not be read to "
+            "check that the image editor is stopped; retry shortly",
+            code="models.store_busy",
+            details={"image_slots": None},
+        )
+    if running:
+        raise Conflict(
+            "the model store cannot be moved while the image editor is running: unload "
+            f"the {', '.join(running)} slot, then move the store",
+            code="models.store_busy",
+            details={"image_slots": running},
+        )
 
 
 @router.post("/models/store")
@@ -777,6 +900,9 @@ async def set_model_store(request: Request) -> dict[str, Any]:
         raise BadRequest("body must be valid JSON", details={"error": str(exc)}) from exc
     if not isinstance(body, dict):
         raise BadRequest("body must be a JSON object")
+    # Before the move ran off the event loop nothing else ran during one; now
+    # the API stays up, so no second change may start while one runs (#3987).
+    refuse_during_store_change("retry the change")
 
     raw_path = body.get("path")
     if not isinstance(raw_path, str) or not raw_path.strip():
@@ -819,12 +945,13 @@ async def set_model_store(request: Request) -> dict[str, Any]:
             details={"path": path},
         )
 
-    current = getattr(request.app.state, "hal0_config", None)
-    if current is None:
-        current = load_hal0_config()
+    # Read from disk, not the startup cache: the change compares this store
+    # with a fresh read once it holds the store, and both must agree (#3987).
+    current = await asyncio.to_thread(load_hal0_config)
     prev_effective = current.models.effective_store()
 
-    plan = plan_migration(current=prev_effective, target=path)
+    # The plan walks the whole current store to count it (#3987).
+    plan = await asyncio.to_thread(plan_migration, current=prev_effective, target=path)
 
     # Dry-run: confirm needed-migration before touching anything.
     if plan.needed and not migrate:
@@ -837,13 +964,13 @@ async def set_model_store(request: Request) -> dict[str, Any]:
                 "size_bytes": plan.size_bytes,
                 "same_filesystem": plan.same_filesystem,
             },
-            "state": _store_state_payload(current),
+            "state": await asyncio.to_thread(_store_state_payload, current),
         }
 
     return await _apply_store_change(
         request=request,
         path=path,
-        current=current,
+        planned_from=prev_effective,
         plan=plan,
     )
 
@@ -878,19 +1005,129 @@ async def migrate_model_store(request: Request) -> dict[str, Any]:
     return await set_model_store(request)
 
 
+# Store changes running now. The loop keeps only weak references to tasks, and
+# a change outlives its request once the caller goes away (#3987).
+_STORE_CHANGES: set[asyncio.Task[dict[str, Any]]] = set()
+
+
+def _store_change_done(
+    task: asyncio.Task[dict[str, Any]], *, app: Any, source: str | None, target: str
+) -> None:
+    """Release the store, and record how the change ended for ``GET /models/store``."""
+    _STORE_CHANGES.discard(task)
+    end_store_change()
+    outcome: dict[str, Any] = {"source": source, "target": target, "finished_at": time.time()}
+    if task.cancelled():
+        outcome.update(state="failed", error="the change was stopped before it finished")
+    elif (exc := task.exception()) is not None:
+        # Also seen by the request when it is still waiting; logged here for
+        # the case where nobody is.
+        log.warning("settings.store_change_failed", exc_info=exc)
+        outcome.update(
+            state="failed",
+            error=getattr(exc, "message", None) or str(exc),
+            code=getattr(exc, "code", None),
+        )
+    else:
+        result = task.result()
+        state = "partial" if result.get("status") == "partial" else "completed"
+        outcome.update(state=state, migration=result.get("migration"))
+    app.state.model_store_last_change = outcome
+    record_store_change(outcome)
+
+
 async def _apply_store_change(
     *,
     request: Request,
     path: str,
-    current: Hal0Config,
+    planned_from: str | None,
+    plan: MigrationPlan,
+) -> dict[str, Any]:
+    """Move the files (if any), then switch ``[models].store``, off the event loop.
+
+    The move, the rescan and the state probe run on worker threads, so the
+    API keeps answering while a move to another filesystem copies for
+    minutes (#3987). The change holds the store for its whole run
+    (:func:`hal0.registry.model_store.begin_store_change`): another store
+    change, a ``[models]`` write, a model delete or scan, and a new download
+    all get a 409 meanwhile, and a move does not start while a download runs.
+    The change runs in its own task, shielded from this request: once files
+    start to move, the setting has to follow them even if the caller goes
+    away, or the models would sit where hal0.toml does not point. It does not
+    outlive hal0-api: a stop ends it before the setting switches, with the
+    entries moved so far at the new store and the rest still in the old one
+    (a copy cut off part-way sits under a temporary name the next move
+    removes), and running the change again moves the rest and switches.
+    """
+    # Again: the plan before this awaited a thread. From this check to the
+    # claim nothing awaits, so no other change or download can get in between.
+    refuse_during_store_change("retry the change")
+    if plan.needed:
+        _refuse_while_downloading(request)
+    begin_store_change(source=plan.source or planned_from, target=path)
+    try:
+        if plan.needed:
+            # Claimed first, then looked: an editor load that starts from now on
+            # refuses on the claim, and one already on its way holds the store,
+            # which the claim refused; so the look cannot miss an editor that
+            # started while it awaited the slot list.
+            _refuse_while_image_editor_runs(await _running_image_slots(request))
+        # A change that ran while this request was planning moved the store
+        # under the plan: its source is no longer where the models are.
+        fresh = await asyncio.to_thread(load_hal0_config)
+        if fresh.models.effective_store() != planned_from:
+            raise Conflict(
+                "the model store changed while this request was being planned; "
+                "check the store and retry",
+                code="models.store_changed",
+                details={"planned_from": planned_from, "now": fresh.models.effective_store()},
+            )
+        kept = record_store_change(
+            {
+                "state": "running",
+                "source": plan.source or planned_from,
+                "target": path,
+                "started_at": time.time(),
+            }
+        )
+        task = asyncio.create_task(_move_then_switch(request=request, path=path, plan=plan))
+    except BaseException:
+        end_store_change()
+        raise
+    _STORE_CHANGES.add(task)
+    task.add_done_callback(
+        functools.partial(
+            _store_change_done, app=request.app, source=plan.source or planned_from, target=path
+        )
+    )
+    result = await asyncio.shield(task)
+    if not kept:
+        # The record on disk could not be written: say so, since last_change
+        # will be lost with this process.
+        result = {
+            **result,
+            "outcome_kept": False,
+            "warning": (
+                "the outcome of this change could not be written to disk, so "
+                "GET /api/settings/models/store will not report it after a restart"
+            ),
+        }
+    return result
+
+
+async def _move_then_switch(
+    *,
+    request: Request,
+    path: str,
     plan: MigrationPlan,
 ) -> dict[str, Any]:
     """Move files (if any) → persist hal0.toml.
 
     Failure semantics:
-      * Move fails → return 500-style envelope; hal0.toml untouched.
-        Files already moved are NOT rolled back — operator can re-run
-        with the new path as both source + target (no-op).
+      * Every entry fails → 500 envelope; hal0.toml untouched.
+      * Some entries fail → the store switches for the rest, and the reply
+        and ``last_change`` say ``partial``; the failed entries stay in the
+        old store, listed under ``migration.failed`` (#3987).
 
     Slot containers mount the store path; they observe the new value on
     their next restart (the apply-plan badge tells the operator).
@@ -911,7 +1148,7 @@ async def _apply_store_change(
     migration_result_dict: dict[str, Any] | None = None
     if plan.needed:
         try:
-            mig = execute_migration(plan)
+            mig = await asyncio.to_thread(execute_migration, plan)
         except OSError as exc:
             raise Hal0Error(
                 f"migration failed: {exc}",
@@ -937,6 +1174,8 @@ async def _apply_store_change(
             "target": mig.target,
             "moved": list(mig.moved),
             "failed": list(mig.failed),
+            # Moved whole, but the old copy could not be removed (#3987).
+            "left_behind": list(mig.left_behind),
         }
 
     # Persist hal0.toml — short critical section, fresh read (see the
@@ -961,6 +1200,41 @@ async def _apply_store_change(
                 details={"error": str(exc), "errno": getattr(exc, "errno", None)},
             ) from exc
 
+    registry = getattr(request.app.state, "model_registry", None)
+    # The moved models' registry paths follow them, still inside the change's
+    # hold: each row pointed at its file in the old store, and the rescan below
+    # skipped the moved file as an id collision, so no slot could load a model
+    # that moved (#4206). The old store is the one the setting named until
+    # now, so this is no guess: every path below it whose file has left it and
+    # sits at the same place below the new store is re-pointed. That covers
+    # what this run moved and what a run stopped before its switch had already
+    # moved (its copy ends on a worker thread hal0-api cannot cancel). An entry
+    # still in the old store, or not at the new one, keeps its path.
+    # What this change moved whole is the store's now, also where its old copy
+    # could not be removed (``left_behind``): the operator named this move, so
+    # those rows follow without waiting for the old place to be gone.
+    repointed: list[str] = []
+    if plan.source and os.path.normpath(plan.source) != os.path.normpath(path):
+        moves = [(plan.source, path)]
+        rebase = getattr(registry, "rebase_paths", None)
+        if callable(rebase):
+            try:
+                changed: set[str] = set()
+                moved_names = (migration_result_dict or {}).get("moved") or []
+                if moved_names:
+                    entry_moves = [
+                        (os.path.join(plan.source, name), os.path.join(path, name))
+                        for name in moved_names
+                    ]
+                    changed.update(
+                        await asyncio.to_thread(rebase, entry_moves, require_old_gone=False)
+                    )
+                changed.update(await asyncio.to_thread(rebase, moves))
+                repointed = sorted(changed)
+            except Exception:
+                log.warning("settings.store_rebase_failed", exc_info=True)
+        await asyncio.to_thread(tombstones.rebase, moves)
+
     # A store change usually means model files already live at the new path
     # (that's why the operator pointed hal0 there). Register them NOW —
     # auto_scan_on_start was the only other automatic trigger, so without
@@ -968,14 +1242,20 @@ async def _apply_store_change(
     # restart and slots kept failing with "model file not found" against
     # stale registry paths.
     scan_result: dict[str, Any] | None = None
-    registry = getattr(request.app.state, "model_registry", None)
     if registry is not None:
         try:
             from hal0.registry.discover import scan_and_register
 
-            scan_result = scan_and_register(registry, merged.models)
+            # Reads the header of every model file under the new store.
+            scan_result = await asyncio.to_thread(scan_and_register, registry, merged.models)
         except Exception:
             log.warning("settings.store_rescan_failed", exc_info=True)
+    if scan_result is not None:
+        from hal0.services.models_service import emit_relink_events
+
+        await emit_relink_events(
+            getattr(request.app.state, "events", None), scan_result, source="store change"
+        )
 
     event_bus = getattr(request.app.state, "events", None)
     if event_bus is not None:
@@ -986,6 +1266,9 @@ async def _apply_store_change(
             f"models.store → {path}",
             data={
                 "store": path,
+                # The store it replaced, so a later scan can name it as a
+                # former store (#4206).
+                "previous_store": plan.source,
                 "migrated_files": len(migration_result_dict["moved"])
                 if migration_result_dict
                 else 0,
@@ -994,9 +1277,17 @@ async def _apply_store_change(
         )
 
     return {
-        "status": "ok",
+        # Some entries failed and stay in the old store (migration.failed), or
+        # moved but left their old copy behind (migration.left_behind): the
+        # switch went ahead for the rest (#3987).
+        "status": "partial"
+        if migration_result_dict
+        and (migration_result_dict["failed"] or migration_result_dict["left_behind"])
+        else "ok",
         "config": _config_to_dict(merged),
-        "state": _store_state_payload(merged),
+        "state": await asyncio.to_thread(_store_state_payload, merged),
         "migration": migration_result_dict,
+        # Models whose registry paths now point into the new store (#4206).
+        "repointed": repointed,
         "scan": scan_result,
     }

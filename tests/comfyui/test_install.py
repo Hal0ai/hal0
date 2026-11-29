@@ -2044,3 +2044,28 @@ def test_write_workflow_file_is_world_readable() -> None:
     written = install._write_workflow(CATALOG["sdxl-turbo"])
 
     assert written.stat().st_mode & 0o777 == 0o644
+
+
+async def test_an_install_holds_the_store_until_its_follow_up_steps_end() -> None:
+    """After the last file the job reads ``completed``, but its follow-up still writes in the store."""
+    from hal0.errors import Conflict
+    from hal0.registry import model_store
+
+    model = _fake_model()
+    seen: dict[str, Any] = {}
+
+    async def on_complete(m: ImageModel) -> None:
+        seen["writers"] = dict(model_store._STORE_WRITERS)
+        try:
+            model_store.begin_store_change(source="/old", target="/new")
+        except Conflict as exc:
+            seen["refused"] = exc.code
+        else:  # pragma: no cover — the failure this test exists to catch
+            model_store.end_store_change()
+
+    job = await _install(model, _Hub().transport, on_complete=on_complete)
+
+    assert job.state == "completed"
+    assert seen["writers"] == {f"image install {model.id}": 1}
+    assert seen["refused"] == "models.store_busy"
+    assert dict(model_store._STORE_WRITERS) == {}

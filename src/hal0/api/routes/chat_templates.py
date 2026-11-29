@@ -20,13 +20,15 @@ import re
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 from pydantic import BaseModel
 
+from hal0.api.deps import holds_model_store
 from hal0.api.middleware.error_codes import BadRequest, Hal0Error
 from hal0.config.paths import model_store_root
 from hal0.install.perms import ensure_shared_dir
+from hal0.registry.model_store import refuse_during_store_change
 
 router = APIRouter()
 
@@ -120,13 +122,15 @@ class _TemplateBody(BaseModel):
     content: str
 
 
-@router.post("")
+@router.post("", dependencies=[Depends(holds_model_store)])
 async def create_chat_template(body: _TemplateBody) -> dict[str, Any]:
     """Write a custom chat template to the model store.
 
     The ``id`` must match ``[a-z0-9][a-z0-9_-]{0,40}``; any path-traversal
     attempt or uppercase character is rejected with HTTP 400.
     """
+    # The model store is being changed: its files are in flight (#3987).
+    refuse_during_store_change("create the chat template")
     if not _VALID_ID_RE.fullmatch(body.id):
         raise BadRequest(f"Invalid template id: {body.id!r}", code="chat_template.invalid_id")
 

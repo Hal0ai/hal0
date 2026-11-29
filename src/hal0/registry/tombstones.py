@@ -167,6 +167,44 @@ def clear(path: str | Path) -> list[str]:
         return []
 
 
+def rebase(moves: Iterable[tuple[str | Path, str | Path]]) -> list[str]:
+    """Move every tombstone at or below an old directory below its new one; return the new entries.
+
+    A file deleted from the registry with its files kept moves with the model
+    store. Without this the next scan would find it at its new path and
+    register it again (#4206). An entry moves only when something is at its
+    new place and nothing is left at the old one, so a file that stayed
+    behind stays hidden. Never raises.
+    """
+    try:
+        pairs = [(Path(_norm(old)), Path(_norm(new))) for old, new in moves if old and new]
+        if not pairs:
+            return []
+        with _locked():
+            current = load()
+            if not current:
+                return []
+            kept: set[str] = set()
+            moved: list[str] = []
+            for entry in current:
+                target = entry
+                for old, new in pairs:
+                    path = Path(entry)
+                    if path == old or path.is_relative_to(old):
+                        candidate = new / path.relative_to(old)
+                        if os.path.lexists(candidate) and not os.path.lexists(path):
+                            target = str(candidate)
+                            moved.append(target)
+                        break
+                kept.add(target)
+            if moved:
+                _write(kept)
+        return sorted(moved)
+    except Exception as exc:  # pragma: no cover — defensive
+        log.warning("tombstones.rebase_failed err=%s", exc)
+        return []
+
+
 def is_tombstoned(path: str | Path, entries: set[str]) -> bool:
     """True when ``path`` or any of its parents is in ``entries``.
 

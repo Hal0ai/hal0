@@ -37,8 +37,10 @@ from pydantic import BaseModel, ValidationError
 
 from hal0.api._audit import record_action
 from hal0.api._redact import redact_log_line
+from hal0.api.deps import holds_model_store
 from hal0.api.middleware.error_codes import BadRequest, Hal0Error
 from hal0.model_meta import is_resolvable
+from hal0.registry.model_store import refuse_during_store_change
 from hal0.slot_view import (
     SlotViewAggregator,
     config_enrichment,
@@ -160,7 +162,7 @@ async def _live_slot_models(request: Request) -> list[tuple[str, str | None]]:
         return []
 
 
-@router.delete("/flm/models/{tag}")
+@router.delete("/flm/models/{tag}", dependencies=[Depends(holds_model_store)])
 async def remove_flm_model(tag: str, request: Request) -> dict[str, Any]:
     """Delete a downloaded FLM model's files with ``flm remove <tag>``.
 
@@ -190,6 +192,8 @@ async def remove_flm_model(tag: str, request: Request) -> dict[str, Any]:
     1.0.12 exits 0 on a failed remove, so the directory is checked); 503
     ``model.flm_runner_unavailable`` when the seam cannot be reached.
     """
+    # The model store is being changed: its files are in flight (#3987).
+    refuse_during_store_change("remove the FLM model")
     from hal0.slots import flm_remove as _flm_remove
 
     live = await _live_slot_models(request)

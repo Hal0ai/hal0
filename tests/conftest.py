@@ -327,6 +327,27 @@ def _no_boot_openwebui_reconcile(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_store_change_left_over() -> Iterator[None]:
+    """Start and end every test with the model store neither claimed nor held (#3987).
+
+    The claim and the writers' holds are process-wide state in
+    ``hal0.registry.model_store``. A test that stops in the middle of a change
+    or a writer (a failed assertion, a cancelled task, a loop torn down under
+    it) would otherwise leave every later test in the run refused with 409
+    ``models.store_migration_running`` or ``models.store_busy``.
+    """
+    from hal0.api.routes import settings as settings_routes
+    from hal0.registry import model_store
+
+    model_store._STORE_CHANGE.clear()
+    model_store._STORE_WRITERS.clear()
+    yield
+    model_store._STORE_CHANGE.clear()
+    model_store._STORE_WRITERS.clear()
+    settings_routes._STORE_CHANGES.clear()
+
+
+@pytest.fixture(autouse=True)
 def _slot_output_sanity_passes_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """Answer the slot output-sanity gate (#1922) without a model server.
 

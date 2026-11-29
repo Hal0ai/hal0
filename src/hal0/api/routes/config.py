@@ -18,10 +18,11 @@ import asyncio
 import ipaddress
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import ValidationError
 
 from hal0.api._redact import redact_config
+from hal0.api.deps import holds_model_store
 from hal0.api.middleware.error_codes import BadRequest, Hal0Error
 from hal0.comfyui.reach import editor_on_lan
 from hal0.config import network
@@ -29,6 +30,7 @@ from hal0.config.loader import hal0_config_txn, load_hal0_config
 from hal0.config.network import api_port
 from hal0.config.schema import ModelsConfig
 from hal0.registry.discover import scan_and_register
+from hal0.registry.model_store import refuse_during_store_change
 from hal0.services.public_url import declared_public_url, declared_public_url_and_source
 
 router = APIRouter()
@@ -374,7 +376,7 @@ async def get_models_config() -> dict[str, Any]:
     return redact_config(cfg.models.model_dump(mode="json"))
 
 
-@router.put("/models")
+@router.put("/models", dependencies=[Depends(holds_model_store)])
 async def update_models_config(request: Request) -> dict[str, Any]:
     """Replace the [models] section, persist hal0.toml, then re-scan.
 
@@ -383,7 +385,11 @@ async def update_models_config(request: Request) -> dict[str, Any]:
     as ``config.invalid``. After a successful save the discovery scan
     runs immediately so newly-added roots show up in the registry without
     a manual extra POST.
+
+    Refused with 409 while a model store change runs: that change switches
+    ``[models].store`` when its move ends (#3987).
     """
+    refuse_during_store_change("change the models config")
     try:
         body = await request.json()
     except Exception as exc:
@@ -438,6 +444,11 @@ async def update_models_config(request: Request) -> dict[str, Any]:
         scan_result = await asyncio.to_thread(scan_and_register, registry, new_models)
     except Exception as exc:  # pragma: no cover — defensive
         scan_result = {"added": [], "skipped": [], "scanned_roots": [], "error": str(exc)}
+    from hal0.services.models_service import emit_relink_events
+
+    await emit_relink_events(
+        getattr(request.app.state, "events", None), scan_result, source="roots change"
+    )
 
     out = new_models.model_dump(mode="json")
     out["scan"] = scan_result

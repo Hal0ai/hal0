@@ -23,15 +23,20 @@ half-written file on disk.
 
 from __future__ import annotations
 
+import collections
 import contextlib
+import errno
+import json
 import logging
 import os
 import shutil
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from hal0.config import paths
+from hal0.errors import Conflict
 from hal0.install.perms import ensure_shared_dir
 
 log = logging.getLogger(__name__)
@@ -179,6 +184,183 @@ def build_suggestions(current: str | None = None) -> list[dict[str, Any]]:
     return out
 
 
+# ── One store change at a time (#3987) ──────────────────────────────────
+
+# Set while a change of ``[models].store`` runs in this hal0-api process, to the
+# change's ``source`` and ``target``. The move runs off the event loop, so the
+# API keeps serving during it; while it runs, nothing may start a second
+# change, write ``[models]`` under it, delete or scan models in the store being
+# moved, or start a download, which could land in the old store after the move
+# had passed it. The settings routes set and clear it; every other writer asks
+# :func:`refuse_during_store_change` first.
+_STORE_CHANGE: dict[str, str] = {}
+
+# Requests that work in the store and are still running, by what they are
+# (``DELETE /api/models/x``). A writer checks for a running change when it
+# starts and may then await (read its body, take a lock, work on a thread), so
+# a change that started meanwhile would move files under it. A writer is held
+# from before its check to its end, and a change does not start while one is.
+_STORE_WRITERS: collections.Counter[str] = collections.Counter()
+
+
+def store_change_running() -> bool:
+    """True while a change of ``[models].store`` runs in this process."""
+    return bool(_STORE_CHANGE)
+
+
+def running_store_change() -> dict[str, str] | None:
+    """The change of ``[models].store`` running now (``source``, ``target``), or ``None``."""
+    return dict(_STORE_CHANGE) or None
+
+
+def store_change_record_path() -> Path:
+    """``/var/lib/hal0/state/model-store-change.json`` (sandboxed under ``HAL0_HOME``)."""
+    return paths.var_lib() / "state" / "model-store-change.json"
+
+
+def record_store_change(record: dict[str, Any]) -> bool:
+    """Keep how the store change stands on disk, so it outlives hal0-api (#3987).
+
+    Written when a change starts (``state: running``) and when it ends, with
+    its outcome. Atomic, and best-effort: a failed write is logged, never
+    fails the change, and is returned as ``False`` so the reply can say the
+    outcome will not survive a restart.
+    """
+    target = store_change_record_path()
+    tmp = target.with_name(f".{target.name}.tmp-{os.getpid()}")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(record, default=str), encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        log.warning(
+            "model_store.change_record_failed",
+            extra={"path": str(target), "error": str(exc)},
+        )
+        return False
+    return True
+
+
+#: What a change cut off by a stop says: the instruction, not only the state.
+INTERRUPTED_CHANGE = (
+    "the change was cut off by a stop of hal0-api before it finished; "
+    "run the same move again to finish it"
+)
+
+
+def recorded_store_change() -> dict[str, Any] | None:
+    """The store change on record, or ``None`` when there is none or it cannot be read.
+
+    A record still ``running`` when this process runs no change was cut off
+    by a stop of hal0-api that left no time to record its end: it reads
+    ``interrupted``, and running the change again finishes it.
+    """
+    try:
+        raw = json.loads(store_change_record_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    if raw.get("state") == "running":
+        if _STORE_CHANGE:
+            return None  # the change this process is running, not a past one
+        return {**raw, "state": "interrupted", "error": INTERRUPTED_CHANGE}
+    return raw
+
+
+def refuse_during_store_change(action: str) -> None:
+    """Raise 409 ``models.store_migration_running`` while a store change runs.
+
+    ``action`` completes the message ("start the download", ...): what to do
+    once the change has finished.
+    """
+    if _STORE_CHANGE:
+        raise Conflict(
+            f"the model store is being changed; {action} once that has finished",
+            code="models.store_migration_running",
+            details=dict(_STORE_CHANGE),
+        )
+
+
+@contextlib.contextmanager
+def hold_store(writer: str) -> Iterator[None]:
+    """Keep a store change from starting while the block runs (#3987).
+
+    ``writer`` names the holder in the refusal a change gets meanwhile. This
+    does not refuse anything itself: the writer still calls
+    :func:`refuse_during_store_change`, inside the block, for a change that
+    was already running when it started.
+    """
+    hold = StoreHold()
+    hold.take(writer)
+    try:
+        yield
+    finally:
+        hold.release()
+
+
+class StoreHold:
+    """A hold on the store taken at one point and released at a later one (#3987).
+
+    For a writer whose work in the store starts after its check and ends
+    before its block does: an image-editor load holds the store from its check
+    until its slot reports ``starting``, an image install from its last file
+    until its follow-up steps end. :meth:`take` and :meth:`release` are
+    idempotent, and :func:`deferred_store_hold` releases on every exit.
+    """
+
+    def __init__(self) -> None:
+        self._writer: str | None = None
+
+    def take(self, writer: str) -> None:
+        if self._writer is None:
+            _STORE_WRITERS[writer] += 1
+            self._writer = writer
+
+    def release(self) -> None:
+        writer, self._writer = self._writer, None
+        if writer is None:
+            return
+        _STORE_WRITERS[writer] -= 1
+        if _STORE_WRITERS[writer] <= 0:
+            del _STORE_WRITERS[writer]
+
+
+@contextlib.asynccontextmanager
+async def deferred_store_hold() -> AsyncIterator[StoreHold]:
+    """A :class:`StoreHold` the block takes when it needs to, released when the block ends."""
+    hold = StoreHold()
+    try:
+        yield hold
+    finally:
+        hold.release()
+
+
+def begin_store_change(*, source: str | None, target: str) -> None:
+    """Claim the store for one change; 409 when another change or a writer holds it.
+
+    Synchronous, so a caller that checks for downloads first and claims next
+    has no await in between.
+    """
+    refuse_during_store_change("retry the change")
+    if _STORE_WRITERS:
+        writers = sorted(_STORE_WRITERS)
+        raise Conflict(
+            "the model store cannot be changed while something that works in it is still "
+            f"running ({', '.join(writers)}); retry once it has finished",
+            code="models.store_busy",
+            details={"writers": writers},
+        )
+    _STORE_CHANGE.update({"source": source or "", "target": target})
+
+
+def end_store_change() -> None:
+    """Release the claim :func:`begin_store_change` took."""
+    _STORE_CHANGE.clear()
+
+
 # ── Migration plan ──────────────────────────────────────────────────────
 
 
@@ -258,6 +440,160 @@ class MigrationResult:
     target: str
     moved: list[str] = field(default_factory=list)
     failed: list[dict[str, str]] = field(default_factory=list)
+    #: Entries that moved whole but whose old copy could not be removed
+    #: (``name``, ``path``, ``error``); they are also in ``moved``. A rerun
+    #: finds them whole in both stores and drops the old copy then (#3987).
+    left_behind: list[dict[str, str]] = field(default_factory=list)
+
+
+#: Suffix of the temporary name a cross-filesystem copy is written under, beside
+#: its destination, until it is complete (#3987). A leading dot keeps the
+#: partial copy out of model scans and moves; the next move removes a leftover.
+MOVE_PARTIAL_SUFFIX = ".hal0-move-partial"
+
+#: Suffix of the name a source entry is renamed to, beside itself, once its copy
+#: is complete at the destination and before it is deleted (#3987). A stop while
+#: a large folder is being deleted then leaves a dot-entry that scans and moves
+#: skip, not a half-deleted folder under the model's name; the next move from
+#: that store removes it.
+MOVE_DONE_SUFFIX = ".hal0-move-done"
+
+
+def _partial_name(dest: Path) -> Path:
+    return dest.with_name(f".{dest.name}{MOVE_PARTIAL_SUFFIX}")
+
+
+def _done_name(entry: Path) -> Path:
+    return entry.with_name(f".{entry.name}{MOVE_DONE_SUFFIX}")
+
+
+def _remove_tree_or_file(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _remove_leftovers(directory: Path, suffix: str) -> None:
+    """Remove the dot-entries a cut-off move left in ``directory`` under ``suffix``."""
+    try:
+        leftovers = [
+            e for e in directory.iterdir() if e.name.startswith(".") and e.name.endswith(suffix)
+        ]
+    except OSError:
+        return
+    for leftover in leftovers:
+        try:
+            _remove_tree_or_file(leftover)
+        except OSError as exc:
+            log.warning(
+                "model_store.migrate_leftover_kept",
+                extra={"path": str(leftover), "error": str(exc)},
+            )
+
+
+def _move_entry(entry: Path, dest: Path) -> str | None:
+    """Move one top-level store entry to ``dest``, never leaving a partial copy under its name.
+
+    On one filesystem this is a rename. Across filesystems the entry is copied
+    to a temporary name beside ``dest`` and renamed into place only once the
+    copy is complete; only then is the source renamed aside and deleted. A copy
+    that fails, or one a stopped hal0-api left behind, is never mistaken for
+    the entry: this run removes a failed copy, and the next run removes a
+    leftover before it copies again (#3987).
+
+    A process killed between the rename into place and the rename aside
+    leaves the entry whole in both stores; the next move finds the same copy
+    at the target (:func:`_same_copy`) and drops the source.
+    """
+    try:
+        os.rename(entry, dest)
+        return None
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    partial = _partial_name(dest)
+    if partial.exists() or partial.is_symlink():
+        _remove_tree_or_file(partial)  # a leftover of an interrupted run
+    try:
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.copytree(entry, partial, symlinks=True)
+        else:
+            shutil.copy2(entry, partial, follow_symlinks=False)
+        os.rename(partial, dest)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            _remove_tree_or_file(partial)
+        raise
+    # The copy is complete at its final name, so the source is a duplicate.
+    return _drop_source(entry)
+
+
+def _drop_source(entry: Path) -> str | None:
+    """Delete a source entry whose whole copy is at the target, renaming it aside first.
+
+    Deleting a large folder takes a while; renamed aside first, a stop part-way
+    leaves a dot-entry the next move removes, not a half-deleted folder under
+    the model's name. Returns ``None`` once the source is gone, else why it
+    stayed: the caller reports it as left behind.
+    """
+    done = _done_name(entry)
+    try:
+        if done.exists() or done.is_symlink():
+            _remove_tree_or_file(done)
+        os.rename(entry, done)
+    except OSError as exc:
+        log.warning(
+            "model_store.migrate_source_kept",
+            extra={"entry": entry.name, "src": str(entry), "error": str(exc)},
+        )
+        return str(exc)
+    try:
+        _remove_tree_or_file(done)
+    except OSError as exc:
+        # Renamed aside already: no longer under the model's name; the next
+        # move removes the leftover.
+        log.warning(
+            "model_store.migrate_source_kept",
+            extra={"entry": entry.name, "src": str(done), "error": str(exc)},
+        )
+    return None
+
+
+#: How far apart two modification times may be and still count as the same
+#: file's: a copy keeps the time, but some filesystems store it coarsely.
+_MTIME_SLACK_S = 2.0
+
+
+def _same_file(a: os.stat_result, b: os.stat_result) -> bool:
+    return a.st_size == b.st_size and abs(a.st_mtime - b.st_mtime) <= _MTIME_SLACK_S
+
+
+def _same_copy(source: Path, target: Path) -> bool:
+    """Whether ``target`` is a whole copy of ``source``, as this module's copy makes one.
+
+    Files: the same size and modification time (a copy keeps the time).
+    Symlinks: the same link text. Folders: the same names all the way down,
+    each the same as its counterpart. Anything else, or an unreadable tree,
+    is not the same copy.
+    """
+    try:
+        if source.is_symlink() or target.is_symlink():
+            return (
+                source.is_symlink()
+                and target.is_symlink()
+                and os.readlink(source) == os.readlink(target)
+            )
+        if source.is_file() and target.is_file():
+            return _same_file(source.stat(), target.stat())
+        if not (source.is_dir() and target.is_dir()):
+            return False
+        names = sorted(os.listdir(source))
+        if names != sorted(os.listdir(target)):
+            return False
+        return all(_same_copy(source / name, target / name) for name in names)
+    except OSError:
+        return False
 
 
 def execute_migration(plan: MigrationPlan) -> MigrationResult:
@@ -269,11 +605,12 @@ def execute_migration(plan: MigrationPlan) -> MigrationResult:
     Failures DO NOT remove the source entry; the operator can re-run
     after fixing whatever blocked the move (permissions, disk full).
 
-    Uses :func:`shutil.move` which prefers ``os.rename`` for same-FS
-    moves and falls back to recursive copy + remove for cross-FS. We
-    don't pre-flight free-space because cross-FS moves can fail
-    half-way regardless; we just bail loudly when the copy fails and
-    leave the source intact.
+    Each entry moves through :func:`_move_entry`: a rename on one
+    filesystem, else a copy under a temporary name that is renamed into
+    place when complete. A copy that fails half-way (disk full, a stopped
+    hal0-api) therefore never sits under the entry's name, and running the
+    change again copies that entry afresh. We don't pre-flight free space,
+    because a cross-filesystem copy can fail half-way regardless.
     """
     if not plan.needed:
         return MigrationResult(source=plan.source or "", target=plan.target, moved=[], failed=[])
@@ -282,6 +619,10 @@ def execute_migration(plan: MigrationPlan) -> MigrationResult:
     dst = Path(plan.target)
     ensure_shared_dir(dst)  # 2775, umask-proof (#1896)
     result = MigrationResult(source=str(src), target=str(dst))
+    # What a move cut off part-way left behind: copies that never completed at
+    # the target, and source entries whose copy had completed (#3987).
+    _remove_leftovers(dst, MOVE_PARTIAL_SUFFIX)
+    _remove_leftovers(src, MOVE_DONE_SUFFIX)
 
     for entry in sorted(src.iterdir()):
         # Skip dot-entries — they're hal0 internals (``.tmp`` staging,
@@ -289,7 +630,19 @@ def execute_migration(plan: MigrationPlan) -> MigrationResult:
         if entry.name.startswith("."):
             continue
         dest_path = dst / entry.name
-        if dest_path.exists():
+        if dest_path.exists() or dest_path.is_symlink():
+            if _same_copy(entry, dest_path):
+                # A whole copy is already at the target, as a run killed between
+                # its rename into place and its rename aside leaves one: drop the
+                # source copy and count the entry as moved, so a rerun finishes.
+                kept = _drop_source(entry)
+                result.moved.append(entry.name)
+                if kept is not None:
+                    result.left_behind.append(
+                        {"name": entry.name, "path": str(entry), "error": kept}
+                    )
+                log.info("model_store.migrate_copy_already_there", extra={"entry": entry.name})
+                continue
             result.failed.append(
                 {
                     "name": entry.name,
@@ -299,24 +652,38 @@ def execute_migration(plan: MigrationPlan) -> MigrationResult:
             )
             continue
         try:
-            shutil.move(str(entry), str(dest_path))
+            kept = _move_entry(entry, dest_path)
             result.moved.append(entry.name)
+            if kept is not None:
+                result.left_behind.append({"name": entry.name, "path": str(entry), "error": kept})
         except OSError as exc:
             result.failed.append({"name": entry.name, "reason": str(exc)})
             log.warning(
                 "model_store.migrate_failed",
-                extra={"name": entry.name, "src": str(entry), "error": str(exc)},
+                extra={"entry": entry.name, "src": str(entry), "error": str(exc)},
             )
 
     return result
 
 
 __all__ = [
+    "INTERRUPTED_CHANGE",
     "MigrationPlan",
     "MigrationResult",
+    "StoreHold",
     "StoreStateProbe",
+    "begin_store_change",
     "build_suggestions",
+    "deferred_store_hold",
     "describe_store_state",
+    "end_store_change",
     "execute_migration",
+    "hold_store",
     "plan_migration",
+    "record_store_change",
+    "recorded_store_change",
+    "refuse_during_store_change",
+    "running_store_change",
+    "store_change_record_path",
+    "store_change_running",
 ]
