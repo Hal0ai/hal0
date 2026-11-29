@@ -2,14 +2,13 @@
 
 ## Status
 
-**PROPOSED (2026-11-29).** Design only; nothing below is built.
-**Revised the same day** after an independent security read and three reviews.
-The managing session has approved building PRs 2, 3 and 7 (see "Release").
-Sections 5 and 7 wait for its approval of this revision. It settles
+**ACCEPTED (2026-11-29)** on the operator's delegation, which is recorded on
+#4041; the Decision comment is on #3134. The operator may amend this record
+before the changes that enforce it merge. Nothing below is built yet. It settles
 issue #3134, which carries out ADR-0002 Option B and ADR-0024 items 1, 3
 and 4 for the box's own agents.
 
-When accepted, it amends:
+It amends:
 
 - **ADR-0002.** Option B is decided here.
 - **ADR-0024.** Item 1 (the `agent` key tier), item 3 (the admin MCP server
