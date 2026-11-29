@@ -110,7 +110,7 @@ from hal0.slot_lifecycle_budget import (
     UNIT_START_TIMEOUT_S,
 )
 from hal0.slots.activation import autoload_enabled, is_xdna_slot
-from hal0.slots.argv import ResolvedArgv, deny_llama_env, resolve_argv
+from hal0.slots.argv import ResolvedArgv, deny_bad_env, deny_llama_env, resolve_argv
 from hal0.slots.model_fit import model_runtime_mismatch
 from hal0.slots.naming import (
     slot_container_name,
@@ -1841,8 +1841,11 @@ def _resolve_llama_scalars(
     server_env = server_table.get("env") if isinstance(server_table, dict) else None
     if not isinstance(server_env, dict):
         server_env = None
-    # llama-server reads every option from LLAMA_ARG_* env too: a slot env may
-    # not set what the profile screen refuses (a hand-edited file included).
+    # The env is rendered into the unit one assignment per line, and
+    # llama-server reads every option from LLAMA_ARG_* env too: a slot env must
+    # be plain assignments and may not set what the profile screen refuses (a
+    # hand-edited file included).
+    deny_bad_env(server_env, segment="slot [server].env")
     deny_llama_env(server_env, segment="slot [server].env")
 
     model_table = slot_cfg.get("model") if isinstance(slot_cfg.get("model"), dict) else {}
