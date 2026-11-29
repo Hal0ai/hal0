@@ -34,6 +34,15 @@ as they are. So, per model, in this order:
    so nothing of the old content survives. If it fails, a cleared model
    stays empty, not stale.
 
+A full refresh is a reflect run behind the engine's queue and can fail (a
+busy queue, the reflect wall clock). The engine then stamps
+``last_refresh_failed_at`` and stops refreshing the model by itself, so a
+cleared model stays empty with no sign of it (#3598). The survey therefore
+also lists every agent-owned, flagged model that is empty and whose last
+refresh failed (``Survey.empty``): the command prints them and, with
+``--apply``, queues their refresh again, and the doctor row names
+``hal0 memory mm refresh <bank> <id>`` for each.
+
 Everything goes through hal0-api's admin memory routes
 (``/api/memory/banks/...``), which forward to the engine without the agent
 read rules. The work is done through one injected ``request`` callable, so
@@ -55,6 +64,8 @@ from hal0.memory.read_scope import VISIBILITY_PRIVATE_TAG, model_scope_confined_
 
 #: The command that applies the repair, named by the doctor row.
 REPAIR_COMMAND = "hal0 memory mm repair"
+#: The command that rebuilds one model, named for each model left empty.
+REFRESH_COMMAND = "hal0 memory mm refresh"
 
 #: ``request(method, path, *, params=None, json=None) -> parsed JSON``. Raises
 #: on a non-2xx answer.
@@ -88,6 +99,9 @@ class Survey:
     findings: list[Finding] = field(default_factory=list)
     #: Models that would qualify but are left alone, with the reason.
     skipped: list[tuple[Finding, str]] = field(default_factory=list)
+    #: Agent-owned models that carry the flag, hold no content, and whose
+    #: last refresh failed (#3598). ``hidden`` is always False for these.
+    empty: list[Finding] = field(default_factory=list)
     #: ``(bank, message)`` for every bank that could not be read.
     errors: list[tuple[str, str]] = field(default_factory=list)
     banks: int = 0
@@ -180,6 +194,27 @@ def _needs_flag(model: dict[str, Any]) -> str | None:
     return model_owner(model)
 
 
+def _left_empty(model: dict[str, Any]) -> str | None:
+    """The owner of a flagged model that a failed refresh left empty, else
+    ``None``.
+
+    Empty with a failed last refresh, not merely empty: a model just created
+    or just cleared is empty until its first refresh lands, and that is not a
+    fault. The engine stamps ``last_refresh_failed_at`` when a refresh fails
+    and clears it when one succeeds or the model is cleared. A row that
+    carries no ``content`` field (a listing at ``metadata`` detail) cannot be
+    judged and is not reported.
+    """
+    if _trigger(model).get("exclude_mental_models") is not True:
+        return None
+    if "content" not in model or not model.get("last_refresh_failed_at"):
+        return None
+    content = model.get("content")
+    if content is not None and (not isinstance(content, str) or content.strip()):
+        return None
+    return model_owner(model)
+
+
 def _bank_path(bank: str) -> str:
     return f"{_ADMIN}/{quote(bank, safe='')}"
 
@@ -230,6 +265,10 @@ class _Reader:
         """
         if isinstance(model.get("trigger"), dict):
             return model
+        return self.full(bank, model)
+
+    def full(self, bank: str, model: dict[str, Any]) -> dict[str, Any]:
+        """``model`` as a read of it alone returns it, content included."""
         one = self.get(_model_path(bank, str(model.get("id"))))
         return one if isinstance(one, dict) else model
 
@@ -313,6 +352,7 @@ def survey(
                 continue
             listed = reader.paged(f"{_bank_path(bank)}/mental-models", "items", {}, _LIST_PAGES)
             todo: list[tuple[dict[str, Any], str]] = []
+            left_empty: list[tuple[dict[str, Any], str]] = []
             for row in listed:
                 if not isinstance(row, dict):
                     continue
@@ -320,6 +360,13 @@ def survey(
                 owner = _needs_flag(model)
                 if owner is not None:
                     todo.append((model, owner))
+                    continue
+                if isinstance(row.get("trigger"), dict) and "content" not in row:
+                    # Listed with its trigger but without content: read it.
+                    model = reader.full(bank, row)
+                owner = _left_empty(model)
+                if owner is not None:
+                    left_empty.append((model, owner))
         except _Deadline:
             report.incomplete = True
             return report
@@ -330,6 +377,16 @@ def survey(
             report.errors.append((bank, str(exc) or type(exc).__name__))
             continue
         report.banks += 1
+        report.empty.extend(
+            Finding(
+                bank=bank,
+                model_id=str(model.get("id")),
+                name=str(model.get("name") or ""),
+                owner=owner,
+                hidden=False,
+            )
+            for model, owner in left_empty
+        )
         for model, owner in todo:
             foreign = None if docs is None else _foreign(docs, owner)
             finding = Finding(
@@ -396,12 +453,36 @@ def apply_repairs(
     return results
 
 
+def refresh_empty(request: Request, empty: Iterable[Finding]) -> list[Result]:
+    """Queue a full refresh of each model a failed refresh left empty
+    (``Survey.empty``). A failure is recorded and the next is still tried."""
+    results: list[Result] = []
+    for finding in empty:
+        path = _model_path(finding.bank, finding.model_id)
+        try:
+            resp = request("POST", f"{path}/refresh", json={"mode": "full"})
+        except Exception as exc:
+            results.append(
+                Result(
+                    finding,
+                    error=f"refresh failed: {str(exc) or type(exc).__name__}",
+                    flagged=True,
+                )
+            )
+            continue
+        op_id = resp.get("operation_id") if isinstance(resp, dict) else None
+        results.append(Result(finding, operation_id=op_id, flagged=True))
+    return results
+
+
 __all__ = [
+    "REFRESH_COMMAND",
     "REPAIR_COMMAND",
     "Finding",
     "Result",
     "Survey",
     "apply_repairs",
     "model_owner",
+    "refresh_empty",
     "survey",
 ]

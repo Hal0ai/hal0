@@ -155,8 +155,17 @@ def mm_repair_cmd(
     owner cannot read now is emptied first, and every repaired model gets a
     full refresh. Shared, project-wide and whole-bank models are never
     touched. Safe to run again.
+
+    A refresh is queued, not awaited, and can fail behind a busy engine. A
+    repaired model that a failed refresh left empty is listed on every run,
+    and ``--apply`` queues its refresh again (#3598).
     """
-    from hal0.memory.model_owner_repair import apply_repairs, survey
+    from hal0.memory.model_owner_repair import (
+        REFRESH_COMMAND,
+        apply_repairs,
+        refresh_empty,
+        survey,
+    )
 
     _require_api()
     try:
@@ -166,7 +175,9 @@ def mm_repair_cmd(
         return
     results = apply_repairs(_admin_request, report.findings, refresh=refresh) if apply else []
     by_key = {(r.finding.bank, r.finding.model_id): r for r in results}
-    failed = [r for r in results if r.error]
+    requeued = refresh_empty(_admin_request, report.empty) if apply and refresh else []
+    requeued_by_key = {(r.finding.bank, r.finding.model_id): r for r in requeued}
+    failed = [r for r in [*results, *requeued] if r.error]
 
     if json_out:
         rows = []
@@ -195,6 +206,20 @@ def mm_repair_cmd(
                 for f, why in report.skipped
             ],
             "errors": [{"bank": b, "error": e} for b, e in report.errors],
+            "empty": [
+                {
+                    "bank": f.bank,
+                    "id": f.model_id,
+                    "name": f.name,
+                    "owner": f.owner,
+                    **(
+                        {"error": r.error, "operation_id": r.operation_id}
+                        if (r := requeued_by_key.get((f.bank, f.model_id))) is not None
+                        else {}
+                    ),
+                }
+                for f in report.empty
+            ],
         }
         typer.echo(jsonlib.dumps(payload, indent=2, sort_keys=True))
     else:
@@ -225,11 +250,32 @@ def mm_repair_cmd(
                 f"[yellow]skipped[/yellow] {escape(f.bank)} {escape(f.model_id)} "
                 f"owner {escape(f.owner)}: {escape(why)}"
             )
-        if not report.findings:
+        for f in report.empty:
+            where = (
+                f"{escape(f.bank)} {escape(f.model_id)} ({escape(f.name)}) owner {escape(f.owner)}"
+            )
+            r = requeued_by_key.get((f.bank, f.model_id))
+            if r is None:
+                console.print(
+                    f"[yellow]empty, its last refresh failed:[/yellow] {where}. Run "
+                    f"`{REFRESH_COMMAND} {escape(f.bank)} {escape(f.model_id)}`"
+                    + ("." if apply else ", or this command with --apply.")
+                )
+            elif r.error:
+                console.print(f"[red]still empty, {escape(r.error)}:[/red] {where}")
+            else:
+                console.print(f"was empty, full refresh queued {r.operation_id}: {where}")
+        if not report.findings and not report.empty:
             console.print(f"Nothing to repair in {report.banks} bank(s).")
-        elif not apply:
+        elif report.findings and not apply:
             console.print(
                 f"[dim]{len(report.findings)} model(s) to repair; run again with --apply.[/dim]"
+            )
+        if any(r.operation_id for r in [*results, *requeued]):
+            console.print(
+                "[dim]A queued refresh can fail behind a busy engine, and a cleared model "
+                "stays empty until one lands. Run this command again later, or `hal0 doctor "
+                "all`: both list a model a failed refresh left empty.[/dim]"
             )
     if failed or report.errors:
         raise typer.Exit(1)

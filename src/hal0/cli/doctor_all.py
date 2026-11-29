@@ -4381,6 +4381,10 @@ def _decision_health_ok(url: str) -> bool:
 MODEL_OWNERS_BUDGET_S: float = 20.0
 
 
+#: Empty models the doctor row names one by one; the rest are counted.
+_EMPTY_MODELS_NAMED = 3
+
+
 def _survey_model_owners(base: str | None) -> Any:
     """The banks' mental models that lack the owner flag, or ``None``.
 
@@ -4428,7 +4432,7 @@ def check_memory_model_owners(
     (:func:`hal0.memory.model_owner_repair.survey`), and only banks that hold
     private memory.
     """
-    from hal0.memory.model_owner_repair import REPAIR_COMMAND
+    from hal0.memory.model_owner_repair import REFRESH_COMMAND, REPAIR_COMMAND
 
     name, title = "memory_model_owners", "Memory model owners"
     if memory is None:
@@ -4449,6 +4453,17 @@ def check_memory_model_owners(
         unread += (
             f"; {len(report.skipped)} mental model(s) the repair cannot repair (another "
             f"agent's private memory carries the owner's tag): `{REPAIR_COMMAND}` names them"
+        )
+    if report.empty:
+        # #3598: a repair's queued refresh failed and left the model empty.
+        named = ", ".join(
+            f"`{REFRESH_COMMAND} {f.bank} {f.model_id}`" for f in report.empty[:_EMPTY_MODELS_NAMED]
+        )
+        more = len(report.empty) - _EMPTY_MODELS_NAMED
+        unread += (
+            f"; {len(report.empty)} agent-owned mental model(s) are empty after a failed "
+            f"refresh: run {named}"
+            + (f" and {more} more (`{REPAIR_COMMAND}` lists them)" if more > 0 else "")
         )
     if report.hidden:
         return Check(

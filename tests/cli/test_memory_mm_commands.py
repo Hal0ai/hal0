@@ -202,3 +202,80 @@ def test_mm_repair_reports_a_skipped_model(repair_api, monkeypatch) -> None:
     assert repair_api == []
     out = " ".join(result.output.split())
     assert "skipped shared bob-own owner bob" in out and "agent:bob" in out
+
+
+# ── mm repair: a model a failed refresh left empty (#3598) ──────────────────
+
+
+@pytest.fixture
+def empty_api(repair_api, monkeypatch: pytest.MonkeyPatch):
+    """``repair_api`` after a repair whose refresh failed: bob's model is
+    flagged and empty, and the engine has stamped the failure."""
+    real_get = mmc.api_get
+    stuck = {
+        "id": "bob-own",
+        "name": "Bob",
+        "tags": ["agent:bob"],
+        "trigger": {"exclude_mental_models": True},
+        "content": "",
+        "last_refresh_failed_at": "2026-11-12T10:00:00+00:00",
+    }
+
+    def fake_get(path: str, **kw: Any) -> Any:
+        if path == "/api/memory/banks/shared/mental-models":
+            return {"items": [{**stuck, "trigger": None, "content": None}], "total": 1}
+        if path == "/api/memory/banks/shared/mental-models/bob-own":
+            return dict(stuck)
+        return real_get(path, **kw)
+
+    monkeypatch.setattr(mmc, "api_get", fake_get)
+    return repair_api
+
+
+def test_mm_repair_dry_run_names_a_model_left_empty(empty_api) -> None:
+    result = runner.invoke(mmc.app, ["repair"])
+    assert result.exit_code == 0, result.output
+    out = " ".join(result.output.split())
+    assert "nothing to repair" not in out.lower()
+    assert "empty, its last refresh failed" in out and "bob-own" in out
+    assert "hal0 memory mm refresh shared bob-own" in out
+    assert empty_api == []
+
+
+def test_mm_repair_apply_queues_the_refresh_of_an_empty_model_again(empty_api) -> None:
+    result = runner.invoke(mmc.app, ["repair", "--apply"])
+    assert result.exit_code == 0, result.output
+    assert empty_api == [("POST", f"{BOB}/refresh", {"mode": "full"})]
+    out = " ".join(result.output.split())
+    assert "was empty, full refresh queued op-1" in out
+    assert "A queued refresh can fail" in out
+
+
+def test_mm_repair_apply_no_refresh_only_names_the_empty_model(empty_api) -> None:
+    result = runner.invoke(mmc.app, ["repair", "--apply", "--no-refresh"])
+    assert result.exit_code == 0, result.output
+    assert empty_api == []
+    assert "hal0 memory mm refresh shared bob-own" in " ".join(result.output.split())
+
+
+def test_mm_repair_json_lists_empty_models(empty_api) -> None:
+    payload = json.loads(runner.invoke(mmc.app, ["repair", "--json"]).output)
+    assert payload["models"] == []
+    assert payload["empty"] == [{"bank": "shared", "id": "bob-own", "name": "Bob", "owner": "bob"}]
+    applied = json.loads(runner.invoke(mmc.app, ["repair", "--apply", "--json"]).output)
+    assert applied["empty"][0]["operation_id"] == "op-1" and applied["empty"][0]["error"] is None
+
+
+def test_mm_repair_a_refresh_that_cannot_be_queued_exits_nonzero(empty_api, monkeypatch) -> None:
+    def busy(path: str, **kw: Any) -> Any:
+        raise mmc.CliApiError("engine busy", status=503)
+
+    monkeypatch.setattr(mmc, "api_post", busy)
+    result = runner.invoke(mmc.app, ["repair", "--apply"])
+    assert result.exit_code == 1, result.output
+    assert "still empty" in result.output and "engine busy" in result.output
+
+
+def test_mm_repair_tells_the_operator_a_queued_refresh_can_fail(repair_api) -> None:
+    result = runner.invoke(mmc.app, ["repair", "--apply"])
+    assert "A queued refresh can fail" in " ".join(result.output.split())
