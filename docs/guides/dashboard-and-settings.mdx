@@ -421,7 +421,8 @@ have not reached. Across filesystems each model is copied under a temporary
 name and takes its own name only once the copy is complete, so a move that
 stops part-way (when hal0-api is stopped, for example) leaves every model
 whole in one place or the other and the setting unchanged: run the move
-again to finish it. Once the new path is saved, hal0 points the registry
+again to finish it. A model the stop left whole in both places counts as
+moved, and its old copy is removed. Once the new path is saved, hal0 points the registry
 entries of the models it moved at their new paths, so slots keep loading
 them, and rescans the new path to register any other files it finds,
 without waiting for a restart.

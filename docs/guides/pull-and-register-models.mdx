@@ -366,29 +366,57 @@ says it is still running; `hal0 model store` shows a move while it runs and
 how the last one ended. A model that cannot be moved, such as one whose name is
 already taken in the new directory, stays where it was, and the move reports
 `partial` and lists it. If hal0-api stops during a move, run the same command
-again: it moves the rest and switches the store.
+again: it moves the rest and switches the store. A model the stop left whole in
+both directories (the same names, sizes and times) counts as moved, and its
+copy in the old directory is removed.
 
 A move re-points the moved models' registry paths into the new directory, so
-slots keep loading them. A model that an older release's move left pointing at
-the old directory is put right by the next `hal0 model scan`, or by the scan at
-start-up:
+slots keep loading them.
 
-- by itself, when it lived under a directory hal0 knows was the store: its
-  default store (`/var/lib/hal0/models`), the store the last move recorded, or
-  a store the activity log names;
-- by itself, too, when its file is certainly gone from the old place and the
-  store holds a file in the same folder with the same name;
-- with `hal0 model repoint --from <old directory>` for any other. It shows what
-  it would change, and `--apply` does it.
+### Models an older release's move left behind
 
-In every case the file must be one the scan would register, of the size on
-record, and not used by another model. The scan prints each model it
-re-pointed, with both paths, and each model it found a likely file for but
-left, with the reason. When another model already uses that file, which happens
-when a scan registered the moved file a second time, it names that model. Then
-point the old model at the file by hand (`PUT /api/models/<id>` with its
-`path`) and remove the second one with `hal0 model rm <second id> --keep-files`;
-removing the second one first would hide the file from the next scan.
+A move made with hal0 1.8.x left every moved model's registry entry pointing at
+the old directory. The next `hal0 model scan`, or the scan at start-up, puts a
+model right by itself when it lived under a directory hal0 knows was the store:
+
+- the default store, `/var/lib/hal0/models`;
+- the store the last move recorded (a move made with this release or later);
+- a store the activity log names. A 1.8.x move recorded only the directory it
+  moved to, and the log keeps 30 days by default. So the log names a 1.8.x
+  store only if `hal0 model store` or the dashboard set the setting to it
+  within that time, never one that the installer or an edit of `hal0.toml` set.
+
+It does the same for any other model whose file is certainly gone from its old
+place while the store holds a file in the same folder with the same name. In
+every case the file must be one the scan would register, of the size on
+record, and not used by another model.
+
+The scan prints each model it re-pointed, with both paths, and each model it
+left, with a reason that says what to do:
+
+- `not_in_the_store` (or `not_a_file`): the model was under a former store, and
+  the store has no file at the same place. Put the file there and scan again,
+  point the model at its file (`PUT /api/models/<id>` with its `path`), or
+  remove it (`hal0 model rm <id>`).
+- `absence_not_verified` or `only_the_file_name_matches`: hal0 does not know
+  that the old directory was the store. If it was, name it:
+  `hal0 model repoint --from <old directory>` shows what it would change, and
+  `--apply` does it. The old directory is the one `hal0 model store` showed
+  before the move. For a store the installer set, `hal0.toml` still names it
+  as `pull_root` under `[models]`. hal0-api's log lists the directories it
+  already treats as former stores (`discover.former_stores`).
+- `another_row_points_at_it`, naming the model that holds the file: a scan
+  registered the moved file a second time. Point the old model at the file
+  (`PUT /api/models/<id>` with its `path`), then remove the second one with
+  `hal0 model rm <second id> --keep-files`. Removing the second one first would
+  hide the file from the next scan.
+- Any other reason (`size_differs`, `size_unknown`, `parts_missing`,
+  `hidden_by_a_tombstone`, `not_a_model_file_the_scan_registers`,
+  `another_row_would_share_it`): the file it found is not proven to be the
+  model's. Point the model at the right file by hand, or remove it.
+
+A model that the same scan removes as missing is reported as removed, not as
+left.
 
 ## List, inspect, and remove
 
@@ -431,7 +459,8 @@ the reason:
 A file with other hardlinks is removed, but its space is not freed.
 
 `--keep-files` leaves every file where it is. hal0 also hides those files
-from future scans, so the model does not come back on the next restart.
+from future scans, so the model does not come back on the next restart,
+except a file that another registered model uses.
 `hal0 model add <path>` brings one back.
 
 If a slot has this model as its default, the API cascades: it unloads the
