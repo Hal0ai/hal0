@@ -55,7 +55,7 @@ Five more facts from the tree shape this record.
    `[security].require_auth` off (the default, `require_auth_enabled()` in
    `src/hal0/api/auth.py`), a request from loopback passes every ADMIN route
    without a credential. The LAN admin gate exempts loopback callers by
-   design (`_lan_admin_gate`, `src/hal0/api/auth.py:703-715`). The agent
+   design (`_lan_admin_gate`, same file). The agent
    reaches hal0-api over loopback, so an agent that drops its key is
    judged like the operator at the console. A new account and a narrower key
    do nothing about that on their own. The judgement has to follow the
@@ -168,21 +168,35 @@ names a missing one.
   itself, as `_discovery_key_layer` already does, the CLI call goes away.
   The MCP client probe may still run the venv's interpreter as `hal0`, but
   with an empty, hal0-owned `HERMES_HOME`.
-- **hal0 and root never follow a link the agent made.** Every hal0 or root
-  write, chown or chmod inside the agent's home is done by descriptor with
-  `O_NOFOLLOW` (the `nofollow` module, as `perms.commit()` already does).
-  Each one refuses a regular file with more than one hard link. A CI test
-  fails on a path-based write under `HERMES_HOME` in `src/hal0/agents/`.
-  `hal0 doctor` checks that `fs.protected_symlinks` and
-  `fs.protected_hardlinks` are on, and the agent unit does not start while
-  either is off.
+- **No write into the agent's home reaches past what the agent could
+  reach.** Each writer has its own rule:
+  - **Root writes as the owner.** Root writes into the agent's home by
+    dropping to the agent account for the write. It uses the owner-drop
+    helper that wave B (#4024) adds for trees another account owns, where a
+    forked child takes the owner's groups, gid and uid. A write done that
+    way can reach only what the agent account could reach anyway, and the
+    files it creates are already the agent's.
+  - **hal0 writes by descriptor.** hal0 cannot drop to another account, so it
+    writes through the group bits, by descriptor with `O_NOFOLLOW` (the
+    `nofollow` module, as `perms.commit()` already does).
+  - **Root's chowns refuse hard links.** The chowns root itself still does
+    are the handover in section 7, phase 3, and its reverse. They also go by
+    descriptor, and they refuse a regular file with more than one hard link,
+    because a chown follows a hard link to its inode.
+
+  Two checks back these rules:
+  - A CI test fails on a path-based write under `HERMES_HOME` in
+    `src/hal0/agents/`.
+  - `hal0 doctor` checks that `fs.protected_symlinks` and
+    `fs.protected_hardlinks` are on, and the agent unit does not start while
+    either is off.
 
 ### 4. The agent key
 
 The agent holds a key of its own, at a new tier. It no longer holds the
 admin key. This is ADR-0024 item 1, built with ADR-0043's machinery.
 
-- **The tier.** `Tier` (`src/hal0/api/auth.py:144`) gains `"agent"`. The key
+- **The tier.** `Tier` (`src/hal0/api/auth.py`) gains `"agent"`. The key
   is `hal0ag_<agent>.<token>`, where `<token>` is `secrets.token_urlsafe(32)`.
   The prefix is distinct from the bridge key (`hal0bk_`) and from ADR-0062's
   identity key (`hal0ak_`).
@@ -240,9 +254,11 @@ hal0-api judges every request whose socket belongs to `hal0-agent` at the
 `agent` tier at most, whatever credential the request presents and whatever
 the posture. The rules:
 
-- **No exemption for the agent account.** It never gets the dev-open bypass,
-  the loopback exemption of the LAN admin gate, or BOOTSTRAP's "open until a
-  key exists".
+- **No exemption for the agent account.** It never gets the dev-open bypass
+  or the loopback exemption of the LAN admin gate. It never reaches the
+  installer routes (the BOOTSTRAP class) at any posture: other callers are
+  held to the admin rule there once an admin key exists, and the agent account
+  is refused even before one does.
 - **The lower of two judgements wins.** The request is judged as the lower of
   its credential's tier and `agent`. An admin key presented from the agent
   account is an agent principal. A request with no key from the agent account
@@ -298,7 +314,17 @@ is idempotent. It records the last phase it completed in
   from a fresh interpreter of the new release (as `refresh-api-unit` is run
   today).
 - The root prelude of `hal0 agent reprovision hermes`.
-- `hal0 doctor perms --fix`, for the ownership rows only.
+- `hal0 doctor perms --fix`, for the ownership rows only. Those rows live in
+  `install/perms.py`'s ownership table, which the installer applies too, so
+  there is one source of what the agent owns.
+
+**Conditions from the installer:**
+
+- In install.sh, converge runs after the permissions step and before any
+  agent unit starts, on a fresh install and on a re-run alike.
+- It needs no network and no Python beyond hal0's main venv.
+- A re-run of an unfinished first install is a fresh install to it, and
+  converge is idempotent for that case too.
 
 **The phases, in this order:**
 
@@ -470,8 +496,8 @@ Each PR merges alone and leaves the box working. Sizes are XS to L.
 | 4 | Pi's `pi` key in place of the admin key in `mcp.json` | S | **yes**, it rewrites an operator-home file | may ship apart from the rest |
 | 5 | Hermes code runs only as the agent account: the `hal0-agentenv` run verb, direct YAML writes, the context oneshot, the probe with an empty home. Still `User=hal0` everywhere, so behaviour does not change | M | no, but it adds a sudo-seam verb | security review |
 | 6 | Local attribution and the account ceiling (section 5), the start-up check, the `local-attribution` row, and the list of local credential-holding services | M | no | a no-op while no `hal0-agent` account exists |
-| 7 | The `nofollow` and hard-link rules for every hal0 and root write under `HERMES_HOME`, and the CI test | S | no | |
-| 8 | The account: `agent_account.converge()` and its four callers, the units and the gateway unit, `perms.py` rows, the `hermes` wrapper, uninstall, the `agent-uid` row flipped, the `SECURITY.md` rewrite with its test, and status lines in ADR-0002 and ADR-0024 | L | **yes**, an ownership migration | the boundary starts here |
+| 7 | The section 3 write rules for every hal0 and root write under `HERMES_HOME`, and the CI test | S | no | builds on wave B's owner-drop helper (#4024), so it lands after wave B |
+| 8 | The account: `agent_account.converge()` and its four callers, the units and the gateway unit, `perms.py` rows, the `hermes` wrapper, uninstall, the `agent-uid` row flipped, the `SECURITY.md` rewrite with its test, and status lines in ADR-0002 and ADR-0024 | L | **yes**, an ownership migration | the boundary starts here. The installer's Hermes stop and lift logic (#4083) follows the new unit user, and the real-install harness's uninstall check (#4100) checks the `hal0-agent` account and its processes as well |
 | 9 | `revert-agent-account` on rollback to an older release | M | **yes**, an ownership migration | merges with or before PR 8 in the same release |
 
 PRs 2, 3, 4, 8 and 9 need the operator's merge. Under `CLAUDE.md` none of
@@ -524,14 +550,21 @@ None of these can be proven in CI:
     run on.
   - The release tracking issue (#4041) already allows v1.10.0 at the latest.
 
-**What #4048 needs from this, at the minimum: PRs 2 and 3.** The Decision of
-2026-11-28 on #4048 holds the admin key at install until "the separate agent
-account (#3134) or a scoped agent credential" is in place. PRs 2 and 3 are
-the scoped credential: a fresh install that creates an admin key never writes
-it into the agent's files. They do not stop the agent reading that key from
-`api.env` while it still runs as `hal0`; only PR 8 does. If the operator
-wants the account arm, #4048 merges with or after PR 8 in v1.10.0. That is
-the release #4048 is already on.
+**What #4048 needs from this: PRs 2 and 3 at the letter, PR 8 for its
+purpose.** The Decision of 2026-11-28 on #4048 holds the admin key at install
+until "the separate agent account (#3134) or a scoped agent credential" is in
+place.
+
+- **The letter.** PRs 2 and 3 are the scoped credential: a fresh install that
+  creates an admin key never writes it into the agent's files.
+- **The purpose.** While the agent still runs as `hal0`, it can read the
+  admin key from `api.env` or from hal0-api's environment. With that key it
+  can sign in and decide approvals. Only PR 8 stops that.
+
+The recommendation is that #4048 lands with or after PR 8, in v1.10.0, the
+release it is already on. If it lands on PRs 2 and 3 alone, that is the
+managing session's choice to make knowingly, and #4048's own record must say
+what stays open until PR 8.
 
 ## Consequences
 
