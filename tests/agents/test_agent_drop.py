@@ -127,6 +127,7 @@ def child_steps(monkeypatch):
     monkeypatch.setattr(agent_drop, "_setsid", lambda: calls.append("setsid"))
     monkeypatch.setattr(agent_drop, "_set_no_new_privs", lambda: calls.append("nnp"))
     monkeypatch.setattr(agent_drop, "_reset_environ", lambda env: calls.append(("env", dict(env))))
+    monkeypatch.setattr(agent_drop, "_reset_process", lambda umask: calls.append(("reset", umask)))
     return calls
 
 
@@ -176,7 +177,8 @@ def test_as_agent_child_sets_session_nnp_env_before_work(monkeypatch, tmp_path, 
         "PATH": owner_fs.SYSTEM_PATH,
         "HERMES_HOME": "/h/agent/.hermes",
     }
-    assert child_steps[3] == "work"
+    assert child_steps[3] == ("reset", 0o077)
+    assert child_steps[4] == "work"
 
 
 def test_as_agent_child_step_failure_fails_work(monkeypatch, tmp_path, child_steps):
@@ -232,3 +234,61 @@ def test_root_owned_tree_runs_directly(monkeypatch, tmp_path, child_steps):
     assert agent_drop.as_agent(tmp_path, tmp_path / "f", lambda: b"x") == b"x"
     assert child_steps == []
     assert Path(tmp_path).exists()
+
+
+# ── the dropped process: stdin, cwd, umask, descriptors ────────────────────
+
+
+def test_run_dropped_gives_devnull_stdin_root_cwd_umask_and_no_extra_fds(tmp_path):
+    import os
+
+    leaked_r, leaked_w = os.pipe()
+    os.set_inheritable(leaked_r, True)
+    try:
+        out = agent_drop.run_dropped(
+            ["/bin/sh", "-c", "umask; pwd; readlink /proc/self/fd/0; ls /proc/self/fd; cat"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    finally:
+        os.close(leaked_r)
+        os.close(leaked_w)
+    lines = out.stdout.split()
+    assert lines[0] == "0077"
+    assert lines[1] == "/"
+    assert lines[2] == "/dev/null"
+    fds = {int(x) for x in lines[3:]}
+    # 0-2, plus the descriptor ls opens on /proc/self/fd itself.
+    assert leaked_r not in fds or leaked_r <= 2
+    assert len(fds - {0, 1, 2}) == 1
+
+
+def test_run_dropped_takes_an_umask_and_input(tmp_path):
+    out = agent_drop.run_dropped(
+        ["/bin/sh", "-c", "umask; cat"],
+        umask=0o007,
+        input="secret",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert out.stdout.split() == ["0007", "secret"]
+
+
+def test_the_forked_child_resets_stdin_cwd_and_umask(monkeypatch, tmp_path):
+    import json
+    import os
+
+    real_euid = os.getuid()
+    monkeypatch.setattr(os, "geteuid", lambda: real_euid)
+
+    def probe() -> bytes:
+        agent_drop._reset_process(0o077)
+        mask = os.umask(0o077)
+        return json.dumps(
+            {"umask": mask, "cwd": os.getcwd(), "stdin": os.readlink("/proc/self/fd/0")}
+        ).encode()
+
+    data = json.loads(owner_fs.run_as_owner(os.getuid(), os.getgid(), probe))
+    assert data == {"umask": 0o077, "cwd": "/", "stdin": "/dev/null"}

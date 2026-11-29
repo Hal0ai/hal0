@@ -9,8 +9,22 @@ tree's owner and how. A process dropped to that account here also gets:
 * a new session with no controlling terminal: ``setsid --wait`` for a command,
   ``os.setsid()`` in the forked child for in-process work;
 * ``no_new_privs``: ``setpriv --no-new-privs`` for a command,
-  ``prctl(PR_SET_NO_NEW_PRIVS)`` in the forked child for in-process work;
-* the account's own groups only (``owner_fs``).
+  ``prctl(PR_SET_NO_NEW_PRIVS)`` in the forked child for in-process work. It is
+  set in the dropped process, after the switch to the account and before the
+  work runs: in a command's argv ``setpriv --no-new-privs`` comes after
+  ``runuser``/``setpriv``/``sudo``, and the forked child sets it after
+  ``setuid``. ADR-0065 section 3 lists it before the drop;
+* the account's own groups only (``owner_fs``);
+* stdin from ``/dev/null``, the working directory ``/`` and the umask
+  :data:`DEFAULT_UMASK` (``0o077``). A command run through :func:`run_dropped`
+  also inherits no descriptor beyond 0-2 (``close_fds=True``, no
+  ``pass_fds``); in-process work execs nothing and keeps the forked child's
+  descriptors, among them the pipe its result goes back on.
+
+``0o077`` is the default because nothing the dropped work creates needs to be
+readable by another account unless the caller says so; a caller whose work
+must leave a file the ``hal0`` group reads in ``HERMES_HOME`` (``2770``) passes
+``umask=0o007``.
 
 ``setsid`` and ``setpriv`` are taken from fixed system directories, never from
 ``PATH``. Work that is not dropped (this is not root, or the tree is root's)
@@ -22,18 +36,31 @@ from __future__ import annotations
 import ctypes
 import os
 import pwd
+import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from hal0.system import owner_fs
 from hal0.system.owner_fs import UnsafePath
 
-__all__ = ["SYSTEM_BIN_DIRS", "as_agent", "drop_argv", "drop_command", "system_binary"]
+__all__ = [
+    "DEFAULT_UMASK",
+    "SYSTEM_BIN_DIRS",
+    "as_agent",
+    "drop_argv",
+    "drop_command",
+    "run_dropped",
+    "system_binary",
+]
 
 #: Where ``setsid`` and ``setpriv`` are looked for, in order.
 SYSTEM_BIN_DIRS: tuple[str, ...] = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
 PR_SET_NO_NEW_PRIVS = 38
+
+#: The umask the dropped work runs under unless the caller names another.
+DEFAULT_UMASK = 0o077
 
 
 def system_binary(name: str) -> str:
@@ -82,6 +109,34 @@ def drop_command(tree: Path, argv: Sequence[str], *, keep_env: Sequence[str] = (
     return [*wrapped[:at], *_session_prefix(), *wrapped[at:]]
 
 
+def run_dropped(
+    argv: Sequence[str],
+    *,
+    umask: int = DEFAULT_UMASK,
+    input: bytes | str | None = None,
+    timeout: float | None = None,
+    capture_output: bool = False,
+    text: bool = False,
+    check: bool = False,
+) -> subprocess.CompletedProcess[Any]:
+    """Run ``argv`` (from :func:`drop_argv` or :func:`drop_command`) with stdin
+    from ``/dev/null`` (or ``input``, for a secret), cwd ``/``, ``umask``, and
+    no inherited descriptor beyond 0-2."""
+    return subprocess.run(
+        list(argv),
+        stdin=subprocess.DEVNULL if input is None else None,
+        input=input,
+        cwd="/",
+        umask=umask,
+        close_fds=True,
+        pass_fds=(),
+        timeout=timeout,
+        capture_output=capture_output,
+        text=text,
+        check=check,
+    )
+
+
 # ── in-process ──────────────────────────────────────────────────────────────
 
 # Loaded here, in the parent: the forked child imports and resolves nothing.
@@ -101,6 +156,18 @@ def _set_no_new_privs() -> None:
 def _reset_environ(env: Mapping[str, str]) -> None:
     os.environ.clear()
     os.environ.update(env)
+
+
+def _reset_process(umask: int) -> None:
+    """stdin from ``/dev/null``, cwd ``/`` and ``umask``, in the forked child."""
+    devnull = os.open(os.devnull, os.O_RDONLY)
+    try:
+        os.dup2(devnull, 0)
+    finally:
+        if devnull != 0:
+            os.close(devnull)
+    os.chdir("/")
+    os.umask(umask)
 
 
 def _child_env(tree: Path, extra: Mapping[str, str] | None) -> dict[str, str] | None:
@@ -128,11 +195,13 @@ def as_agent(
     *,
     check: Callable[[Path], Path] | None = None,
     env: Mapping[str, str] | None = None,
+    umask: int = DEFAULT_UMASK,
 ) -> bytes:
     """``fn()`` through :func:`owner_fs.as_owner`. When that runs it in a forked
-    child dropped to the tree's owner, the child first starts a new session,
-    sets ``no_new_privs`` and resets its environment (``env`` adds to it), and
-    only then runs ``fn``. Any of those failing fails the work."""
+    child dropped to the tree's owner, the child, after the drop, starts a new
+    session, sets ``no_new_privs``, resets its environment (``env`` adds to
+    it), takes stdin from ``/dev/null``, cwd ``/`` and ``umask``, and only then
+    runs ``fn``. Any of those failing fails the work."""
     parent = _getpid()
     child_env = _child_env(tree, env)
 
@@ -141,6 +210,7 @@ def as_agent(
             _setsid()
             _set_no_new_privs()
             _reset_environ(child_env if child_env is not None else {"PATH": owner_fs.SYSTEM_PATH})
+            _reset_process(umask)
         return fn()
 
     return owner_fs.as_owner(tree, path, guarded, check=check)
