@@ -193,10 +193,27 @@ def test_doctor_secret_mode_check_is_clean_when_the_file_is_absent(
     assert check_secret_file_modes().status == _PASS
 
 
-def test_doctor_all_includes_the_secret_mode_row() -> None:
-    """Wired into the roll-up, not merely defined."""
-    import inspect
-
+def test_doctor_all_includes_the_secret_mode_row(monkeypatch) -> None:
+    """Wired into the roll-up, not merely defined: build_all_checks runs each
+    row through ``_row``, which records the row it was given here."""
     from hal0.cli import doctor_all
+    from hal0.cli.doctor_verify import Check
 
-    assert "check_secret_file_modes()" in inspect.getsource(doctor_all.build_all_checks)
+    wrapped: list[object] = []
+
+    def record(check, *args, **kwargs):
+        wrapped.append(check)
+        return Check("stub", "stub", "pass", "recorded")
+
+    monkeypatch.setattr(doctor_all, "_row", record)
+    monkeypatch.setattr(
+        doctor_all,
+        "gather_payloads",
+        lambda base=None: dict.fromkeys(
+            ("health", "urls", "system", "capabilities", "memory", "services")
+        ),
+    )
+    monkeypatch.setattr(doctor_all, "build_checks", lambda **_kw: [])
+    monkeypatch.setattr(doctor_all, "_get_any", lambda *a, **k: None)
+    doctor_all.build_all_checks()
+    assert doctor_all.check_secret_file_modes in wrapped
