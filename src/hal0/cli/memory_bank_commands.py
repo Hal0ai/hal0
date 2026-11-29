@@ -487,16 +487,46 @@ def bank_consolidate_cmd(
         "scope; only memories with every tag in that scope are processed. "
         "Omit to consolidate every unconsolidated memory in the bank.",
     ),
+    retry_failed: bool = typer.Option(
+        False,
+        "--retry-failed",
+        help="First give the memories whose consolidation failed for good another pass: "
+        "the engine counts them as failed and never tries them again by itself. Cannot "
+        "be combined with --scope.",
+    ),
     json_out: bool = typer.Option(False, "--json", help="Emit raw JSON instead of a panel."),
 ) -> None:
-    """Trigger consolidation for a bank (async — returns an operation id)."""
+    """Trigger consolidation for a bank (async — returns an operation id).
+
+    A consolidation batch whose answer overflows the output cap is split and
+    retried; a memory that still fails is marked failed, shown as
+    ``consolidation_failed`` on the Memory health page, and left out of every
+    later run (#3762). ``--retry-failed`` clears that mark on all of them
+    (the engine's ``consolidation/recover``) before it queues the run.
+    """
     _require_api()
+    if retry_failed and scope:
+        die("--retry-failed applies to the whole bank and cannot be combined with --scope")
+        return
     body: dict[str, Any] | None = {"observation_scopes": [list(scope)]} if scope else None
+    recovered: Any = None
     try:
+        if retry_failed:
+            reset = api_post(f"/api/memory/banks/{bank}/consolidation/recover")
+            recovered = reset.get("retried_count") if isinstance(reset, dict) else None
         result = api_post(f"/api/memory/banks/{bank}/consolidate", json=body)
     except CliApiError as exc:
+        if recovered is not None:
+            die(
+                f"{recovered} failed memories were marked for another pass, but the "
+                f"consolidation run could not be queued: {exc}. Run "
+                f"`hal0 memory bank consolidate {bank}` to queue it."
+            )
+            return
         die(str(exc))
         return
+    if retry_failed and isinstance(result, dict):
+        result = {**result, "retried_count": recovered}
 
     def render(payload: dict[str, Any]) -> None:
         dedup = (
@@ -504,10 +534,18 @@ def bank_consolidate_cmd(
             if payload.get("deduplicated")
             else ""
         )
+        again = ""
+        if retry_failed:
+            count = payload.get("retried_count")
+            again = (
+                f"\n{count} failed memories marked for another pass"
+                if isinstance(count, int)
+                else "\nfailed memories marked for another pass"
+            )
         console.print(
             Panel(
                 f"[bold green]Consolidation queued[/bold green]\n"
-                f"operation_id = [bold]{payload.get('operation_id')}[/bold]{dedup}",
+                f"operation_id = [bold]{payload.get('operation_id')}[/bold]{dedup}{again}",
                 border_style="green",
             )
         )
