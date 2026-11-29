@@ -137,7 +137,10 @@ def test_detect_has_no_comfyui_special_case(store: Path) -> None:
     assert result.raw_hints.get("source") != "comfyui-tree"
 
 
-def test_scan_commit_skips_comfyui_path(store: Path, registry: ModelRegistry) -> None:
+def test_scan_commit_skips_comfyui_path(
+    store: Path, registry: ModelRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HAL0_MODEL_STORE", str(store))  # rows register only under a root
     image = _write(comfyui_paths.models_root() / "checkpoints" / "sdxl-turbo.safetensors")
     chat = _write(store / "chat-q4.gguf")
 
@@ -213,10 +216,11 @@ def test_scan_and_register_drops_stale_row_without_a_scan_root_over_it(
 
 
 def test_scan_commit_skips_halogen_companion_keeps_checkpoint(
-    store: Path, registry: ModelRegistry
+    store: Path, registry: ModelRegistry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A companion .hgn row is skipped with ``models.halogen_companion`` (same
     refusal as add-from-path); the checkpoint beside it still registers."""
+    monkeypatch.setenv("HAL0_MODEL_STORE", str(store))  # rows register only under a root
     ckpt = _write(store / "qwen38-flash-next-ht43.hgn")
     ckpt.write_bytes(b"HGN1" + b"\x00" * 60)
     table = _write(store / "qwen38-flash-next-ngram.hgn")
