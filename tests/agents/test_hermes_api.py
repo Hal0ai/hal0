@@ -172,6 +172,23 @@ def test_profile_dirs(home: Path, tmp_path: Path) -> None:
     assert hermes_api.profile_dirs(tmp_path / "nowhere") == []
 
 
+@pytest.mark.parametrize("name", [".hidden", "Upper", "-dash", "has space", "nl\n", "x" * 65])
+def test_profile_dirs_skips_names_hermes_would_not_serve(home: Path, name: str) -> None:
+    """#4141: a directory or link whose name breaks the profile id rule is not a profile."""
+    (home / "profiles" / name).mkdir()
+    (home / "profiles" / f"{name}-link").symlink_to(home / "profiles" / "coder")
+    assert hermes_api.profile_dirs(home) == ["coder", "nokey", "parked"]
+
+
+def test_ensure_profile_keys_writes_nothing_into_a_non_profile(home: Path) -> None:
+    """#4141: no lock file and no key in a directory Hermes would not serve."""
+    odd = home / "profiles" / ".leftover"
+    odd.mkdir()
+    assert hermes_api.ensure_profile_keys(home) == ["nokey", "parked"]
+    assert hermes_api.ensure_profile_key(".leftover", home) is False
+    assert list(odd.iterdir()) == []
+
+
 def test_served_profiles_skips_404(home: Path) -> None:
     seen: list[str] = []
 

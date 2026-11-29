@@ -2146,9 +2146,7 @@ def apply_terminal_gate_to_profiles(hermes_home: Path | str, *, terminal_enabled
     home = Path(hermes_home)
     changed = False
     failed: dict[str, str] = {}
-    for name in ha.profile_dirs(home):
-        if not HERMES_PROFILE_ID_RE.match(name):
-            continue
+    for name in ha.profile_dirs(home):  # profile ids only (#4141)
         result = _merge_profile_config(
             home / "profiles" / name / "config.yaml",
             lambda base: _terminal_profile_keys(base, terminal_enabled=terminal_enabled),
