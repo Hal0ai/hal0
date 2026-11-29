@@ -89,7 +89,10 @@ that is empty or not a list is refused (`memory.mental_model_scope_invalid`):
 the engine reads it as the whole bank. A listing's `total` counts only what
 the caller can see. A tag that
 appears only on other agents' private documents is left out of
-`memory_tags_list`. `memory_bank_stats` returns only its health fields, with
+`memory_tags_list`. A tag those documents share with documents the caller can
+read is listed as `{"tag", "documents", "count_withheld": true}`: `documents`
+counts the documents the caller can read, and the engine's `count`, which
+covers the whole bank, is left out. `memory_bank_stats` returns only its health fields, with
 `counts_withheld: true`, while the bank holds another agent's private memory.
 The dashboard's admin API (`/api/memory/banks/{bank}/...`) is not filtered.
 
