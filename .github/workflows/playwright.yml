@@ -72,11 +72,50 @@ jobs:
             echo "::notice::no ui/ change — γ shards skipped, summary reports."
           fi
 
+  # The browser image the shards run in, named from the @playwright/test version
+  # locked in ui/package-lock.json (#3745). Before, the tag was written by hand
+  # below and a guard failed the shards when it drifted from the lockfile, so
+  # every Dependabot bump of @playwright/test arrived red and needed a hand edit
+  # to this file. Now the lockfile decides, and this job is the only place the
+  # value is read. Because it chooses which image runs, it accepts only a plain
+  # x.y.z version (digits and dots) and builds the image name itself; anything
+  # else, and a missing entry, fails here, which turns the required check red.
+  # Runs on pushes and pull requests alike: it takes seconds.
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.pick.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: ui/package-lock.json
+          sparse-checkout-cone-mode: false
+      - name: Name the browser image from the lockfile
+        id: pick
+        run: |
+          set -euo pipefail
+          LOCK=ui/package-lock.json
+          # `// empty`: a missing package or version reads as "", never "null".
+          VERSION="$(jq -r '.packages["node_modules/@playwright/test"].version // empty' "${LOCK}")"
+          if [[ -z "${VERSION}" ]]; then
+            echo "::error::${LOCK} has no version for node_modules/@playwright/test; cannot name the browser image."
+            exit 1
+          fi
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            # Not echoed raw: the value came from a file a pull request can edit.
+            echo "::error::${LOCK} pins @playwright/test to a version that is not x.y.z (digits and dots only, ${#VERSION} characters); refusing to build an image name from it."
+            exit 1
+          fi
+          IMAGE="mcr.microsoft.com/playwright:v${VERSION}-noble"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "browser image: ${IMAGE}"
+
   shards:
     name: γ-shard ${{ matrix.shard }}/4
     runs-on: ubuntu-latest
-    needs: [changes]
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.ui == 'true') }}
+    needs: [changes, image]
+    if: ${{ !cancelled() && needs.image.result == 'success' && (github.event_name == 'push' || needs.changes.outputs.ui == 'true') }}
     # The shards run inside Microsoft's Playwright image, which ships Chromium
     # AND its system libraries already installed. That removes the per-shard
     # `npx playwright install-deps chromium` (an apt download) that ran on
@@ -84,11 +123,11 @@ jobs:
     # step took 11m53s on a stalled Ubuntu mirror and shard 4/4 was then
     # cancelled at the 15-minute job limit before a single test ran, so the
     # required check failed on a cancelled shard, not on an assertion
-    # (#3469). The image tag is pinned to the @playwright/test version in
-    # ui/package-lock.json and must be bumped with it — the check below
-    # fails the shard if the two ever drift apart.
+    # (#3469). The image is the one the `image` job named from the
+    # @playwright/test version in ui/package-lock.json (#3745), so the browser
+    # build always matches the test runner and there is no tag to bump here.
     container:
-      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      image: ${{ needs.image.outputs.image }}
       # Chromium needs the host IPC namespace or it can run out of shared
       # memory and crash (Playwright's own Docker guidance).
       options: --ipc=host
@@ -119,15 +158,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: The browser image must match the locked @playwright/test
-        run: |
-          set -euo pipefail
-          LOCKED="$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")"
-          if ! grep -qF "mcr.microsoft.com/playwright:v${LOCKED}-noble" ../.github/workflows/playwright.yml; then
-            echo "::error::ui/package-lock.json pins @playwright/test ${LOCKED} but the shards do not run in mcr.microsoft.com/playwright:v${LOCKED}-noble — bump the image tag with the lockfile."
-            exit 1
-          fi
-
       - name: Run γ tests (shard ${{ matrix.shard }} of 4)
         run: npx playwright test --shard=${{ matrix.shard }}/4
         env:
@@ -151,19 +181,26 @@ jobs:
 
   # The one check branch protection requires. Green when every shard passed,
   # or when the shards were skipped for a PR with no ui/ change; red when any
-  # shard failed, timed out or was cancelled.
+  # shard failed, timed out or was cancelled, and red whenever the browser image
+  # could not be named (#3745): a skipped shard after a failed `image` job is not
+  # a pass.
   e2e:
     name: γ-suite (chromium)
     runs-on: ubuntu-latest
-    needs: [changes, shards]
+    needs: [changes, image, shards]
     if: always()
     timeout-minutes: 5
     steps:
       - name: Summarise the shards
         env:
+          IMAGE: ${{ needs.image.result }}
           RESULT: ${{ needs.shards.result }}
         run: |
-          echo "shards: ${RESULT}"
+          echo "image: ${IMAGE}, shards: ${RESULT}"
+          if [ "${IMAGE}" != "success" ]; then
+            echo "::error::γ-suite failed: the browser image could not be named from ui/package-lock.json (image job: '${IMAGE}')"
+            exit 1
+          fi
           case "${RESULT}" in
             success|skipped) exit 0 ;;
             *) echo "::error::γ-suite failed: shards result is '${RESULT}'"; exit 1 ;;
