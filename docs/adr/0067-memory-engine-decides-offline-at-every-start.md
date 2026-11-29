@@ -21,7 +21,12 @@ pipeline is a Transformer with mean pooling and no Normalize, and its
 sequence lengths agree). For `BAAI/bge-small-en-v1.5`, the engine's own
 default and a model a box can be switched to, it does not (CLS pooling and
 Normalize): every vector written in that state silently differs from the
-stored ones and stays wrong after the file comes back.
+stored ones and stays wrong after the file comes back. Both embedders also
+ship `sentence_bert_config.json` and `config_sentence_transformers.json`
+(the hub's file lists at `main`, 2026-11-29: `hindsight-ai/hs-embed-1` at
+`241c31fa81801ed1fedc5370a008b89d8ccba025`, `BAAI/bge-small-en-v1.5` at
+`5c38ec7c405ec4b44b94cc5a9bb96e735b38267a`), which the library also does
+without in silence, so the gate requires them for the embedder too.
 
 A first design wrote a drop-in with the two variables once a start had been
 proven healthy, recorded which files it had proven, and kept that record in
@@ -92,6 +97,11 @@ runs as the engine's own account and writes a file that account owns.
   - a box that stays offline with an incomplete snapshot keeps retrying at
     the back-off's ceiling; memory is on the volatile fallback until then,
     as before.
-- The first update that carries this writes the gate and the drop-in through
-  the wrapper refresh; a box on an older release keeps starting online.
+- The first `hal0 update` from a release without this code does not install
+  the gate or the drop-in: that update runs the older release's wrapper
+  refresh. The engine keeps starting online as before; they arrive with the
+  next update, an installer re-run, or `sudo hal0 doctor wrappers --fix`,
+  which the update's summary and the status row name. The drop-in is written
+  only on systemd 254 or newer, whose stepped restart back-off it relies on;
+  an older systemd keeps starting online.
 - Every start reads the cache metadata once; no model file is opened.
