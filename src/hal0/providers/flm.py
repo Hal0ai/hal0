@@ -1281,7 +1281,13 @@ def _repoint_locked(default: str, old_store: str, new_store: str) -> dict[str, s
         old_forms = {os.path.normpath(old_store)}
         with contextlib.suppress(OSError):
             old_forms.add(os.path.realpath(old_store))
-        if pointed not in old_forms:
+        # Both sides as written and with every link followed: a link made
+        # through a directory link that leads to the old store points at
+        # it as surely as one that names it (#4294).
+        pointed_forms = {pointed}
+        with contextlib.suppress(OSError):
+            pointed_forms.add(os.path.realpath(pointed))
+        if not pointed_forms & old_forms:
             return {"link": "points_elsewhere", "target": pointed}
         if os.path.lexists(old_store):
             home = str(default_p.parent.parent.parent)
