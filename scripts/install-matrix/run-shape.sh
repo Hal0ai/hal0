@@ -5,7 +5,13 @@
 #
 #   run-shape.sh <shape-id> [--source stable|preview|nightly|tree:<dir>]
 #                [--vmid N] [--keep] [--uninstall none|default|purge] [--out DIR]
-#                [--timeout SECONDS] [--dry-run]
+#                [--timeout SECONDS] [--dry-run] [--hold-on-agent-fail]
+#
+# --hold-on-agent-fail (default off): when the Hermes probe records
+# hermes_reply_ok=0, run post and diag, then neither uninstall nor destroy: the
+# container is left in place as with --keep (and still holds its memory limit),
+# run.txt gets ended=held_agent_no_reply and uninstall_exit=skipped_held, and the
+# run exits 1. The memory watch ends with the run, as it does under --keep.
 #
 # Exit 0: the install exited 0 and the chat probe answered. 1: anything else
 # after the run began. 2: usage error, a shape that is not runnable here, or a
@@ -19,6 +25,13 @@
 # machine; the terminal driver is printed, never started. The function prints
 # each command it would have sent and answers the read-only questions from
 # canned text. Nothing is created on the host or in the output directory.
+#
+# Diagnostics: after a successful install the probes and the post collection are
+# followed, before any uninstall (and with --uninstall none too), by `collect.sh
+# diag` (why the memory read or the Hermes reply failed), one guarded exec under its
+# own deadline, HAL0_MATRIX_TIMEOUT_DIAG (default 180 s), written to diag.txt. Its
+# exit goes to run.txt (diag_exit=<n>|timeout) and result.json `diag`; a failure or a
+# hang there never changes the verdict and never stops the uninstall or the destroy.
 #
 # --uninstall (default none: nothing more is done or called than without it):
 # after the install, the probes and the post collection, the artifacts are copied
@@ -88,7 +101,12 @@ source "${HERE}/lib/pve.sh"
 
 # Deadlines (seconds) for guest commands longer than ct_exec's default 120.
 T_SLOW=300      # package install, unpacking a tree, downloading install.sh
-T_PROBE="$(_pve_t PROBE 900)"  # collect.sh probe (a chat, a memory write, a Hermes reply); HAL0_MATRIX_TIMEOUT_PROBE
+# collect.sh probe (a chat, a memory write, a Hermes reply); HAL0_MATRIX_TIMEOUT_PROBE.
+# Worst case of its parts at their defaults: health 180 s + doctor 120 s + chat 300 s
+# + memory (write 60 + wait 600 + one last recall 60 = 720 s) + Hermes (start 60 +
+# wait 900 + one last poll 30 = 990 s) = 2310 s, so 2700 s leaves about 390 s of margin.
+T_PROBE="$(_pve_t PROBE 2700)"
+T_DIAG="$(_pve_t DIAG 180)"                # collect.sh diag; HAL0_MATRIX_TIMEOUT_DIAG
 T_UNINSTALL="$(_pve_t UNINSTALL 900)"      # the uninstaller; HAL0_MATRIX_TIMEOUT_UNINSTALL
 T_LEFTOVERS="$(_pve_t LEFTOVERS 120)"      # collect.sh leftovers; HAL0_MATRIX_TIMEOUT_LEFTOVERS
 T_READ="$(_pve_t READ 60)"                 # the ownership check every guarded exec runs first; HAL0_MATRIX_TIMEOUT_READ
@@ -133,7 +151,7 @@ die2() {
   log "$*"
   exit 2
 }
-usage() { sed -n '2,16p' "${BASH_SOURCE[0]}" >&2; }
+usage() { sed -n '2,23p' "${BASH_SOURCE[0]}" >&2; }
 
 # end_run <reason> <detail> <message>: the run ends before the install (a failed
 # create, start, network wait, precondition or push). The reason key and a
@@ -149,7 +167,7 @@ end_run() {
 }
 
 # ── arguments ────────────────────────────────────────────────────────────────
-SHAPE_ID="" SOURCE="stable" VMID="" KEEP=0 UNINSTALL="none" OUT="" TIMEOUT=5400 DRY_RUN=0
+SHAPE_ID="" SOURCE="stable" VMID="" KEEP=0 UNINSTALL="none" OUT="" TIMEOUT=5400 DRY_RUN=0 HOLD=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --source | --vmid | --out | --timeout | --uninstall)
@@ -164,6 +182,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --keep) KEEP=1; shift ;;
+    --hold-on-agent-fail) HOLD=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h | --help) usage; exit 0 ;;
     -*) usage; die2 "unknown option: $1" ;;
@@ -893,6 +912,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
   ART="$SCRATCH"
   plan "would write artifacts to ${OUT:-tests/harness/reports/install-matrix/<UTC timestamp>-${SHAPE_ID}}"
   plan "probe deadline: ${T_PROBE} s (HAL0_MATRIX_TIMEOUT_PROBE)"
+  plan "diag deadline: ${T_DIAG} s (HAL0_MATRIX_TIMEOUT_DIAG)"
   if [[ "$UNINSTALL" != "none" ]]; then
     plan "uninstall deadline: ${T_UNINSTALL} s (HAL0_MATRIX_TIMEOUT_UNINSTALL), leftovers deadline: ${T_LEFTOVERS} s (HAL0_MATRIX_TIMEOUT_LEFTOVERS)"
   fi
@@ -1106,6 +1126,26 @@ log "install exited ${INSTALL_RC}"
 collect_post
 if [[ "$INSTALL_RC" == "0" ]]; then
   CT_EXEC_TIMEOUT=$T_PROBE _PVE_STREAM=probe ct_exec "$VMID" "bash /root/collect.sh probe" >"${ART}/probe.txt" 2>>"${ART}/collect.err" || log "collect probe failed"
+  # collect_diag: why a probe failed, read while the guest still exists. One
+  # guarded exec under its own deadline. Whatever happens here (a failure, a hang
+  # cut at the deadline) is only noted: it never changes the run's verdict and
+  # never stops the uninstall or the destroy that follow. diag_exit is the call's
+  # status, or `timeout` when the deadline ended it.
+  diag_rc=0
+  CT_EXEC_TIMEOUT=$T_DIAG _PVE_STREAM=diag.txt ct_exec "$VMID" "bash /root/collect.sh diag" >"${ART}/diag.txt" 2>>"${ART}/collect.err" || diag_rc=$?
+  if [[ "$diag_rc" == "124" || "$diag_rc" == "137" ]]; then diag_rc="timeout"; fi
+  printf 'diag_exit=%s\n' "$diag_rc" >>"${ART}/run.txt"
+  [[ "$diag_rc" == "0" ]] || log "collect diag ended with ${diag_rc}"
+  # --hold-on-agent-fail: an agent that did not reply keeps the guest. The run
+  # behaves as --keep from here (cleanup collects, then leaves the container in
+  # place and prints the destroy command), and ends with reason held_agent_no_reply.
+  if [[ "$HOLD" == "1" && "$DRY_RUN" != "1" ]] && ! grep -qx 'hermes_reply_ok=1' "${ART}/probe.txt" 2>/dev/null; then
+    KEEP=1
+    printf 'uninstall_exit=skipped_held\n' >>"${ART}/run.txt"
+    UNINSTALL_EXIT_NOTED=1
+    log "container ${VMID} is held: the agent did not reply, so it is neither uninstalled nor destroyed and it still holds its memory limit; destroy it with: $(destroy_hint)"
+    end_run held_agent_no_reply "the Hermes probe recorded no reply; the container is held (--hold-on-agent-fail)" "held container ${VMID}: agent did not reply"
+  fi
 fi
 
 # ── step 10: optional uninstall, then what it left behind ────────────────────

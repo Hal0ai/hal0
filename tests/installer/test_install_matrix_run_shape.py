@@ -222,8 +222,16 @@ case "$plain" in
   *"collect.sh probe"*)
     date +%s.%N > "$FAKE_STATE/probe-started"
     [[ -z "${FAKE_PROBE_SLEEP:-}" ]] || exec sleep "$FAKE_PROBE_SLEEP"
-    printf 'api_health_s=3\ndoctor_ok=10\ndoctor_warn=1\ndoctor_critical=0\ndoctor_exit=0\nchat_ok=1\nchat_first_token_s=0.5\nchat_model=m\nmemory_write_ok=1\nmemory_read_ok=1\nhermes_reply_ok=1\nhermes_reply_s=2\n'
+    printf 'api_health_s=3\ndoctor_ok=10\ndoctor_warn=1\ndoctor_critical=0\ndoctor_exit=0\nchat_ok=1\nchat_first_token_s=0.5\nchat_model=m\nmemory_write_ok=1\nmemory_read_ok=1\nhermes_reply_ok=%s\nhermes_reply_s=2\n' "${FAKE_HERMES_OK:-1}"
     exit 0 ;;
+  *"collect.sh diag"*)
+    # The diagnostic collector: text in sections. FAKE_DIAG_SLEEP hangs it,
+    # FAKE_DIAG_RC is the status of the call.
+    touch "$FAKE_STATE/diag-started"
+    [[ -z "${FAKE_DIAG_SLEEP:-}" ]] || exec sleep "$FAKE_DIAG_SLEEP"
+    [[ -z "${FAKE_BIG_DIAG:-}" ]] || { head -c "$FAKE_BIG_DIAG" /dev/zero | tr '\0' x; exit 0; }
+    printf '### recall\nfake recall diag\n### agent\nfake agent diag\n'
+    exit "${FAKE_DIAG_RC:-0}" ;;
   *"cat /var/log/hal0/install-1.log"*)
     [[ -z "${FAKE_BIG_LOG:-}" ]] || head -c "$FAKE_BIG_LOG" /dev/zero | tr '\0' x
     echo "the install log"; exit 0 ;;
@@ -660,14 +668,14 @@ def test_the_report_row_of_a_run_that_ended_early_is_not_empty(host):
 
 def test_dry_run_plan_shows_the_probe_deadline_and_its_override(host):
     default = "\n".join(plan_lines(host.dry("u2604-cpu-unattended")))
-    assert "probe deadline: 900 s" in default
+    assert "probe deadline: 2700 s" in default
     set_to = "\n".join(
         plan_lines(host.dry("u2604-cpu-unattended", HAL0_MATRIX_TIMEOUT_PROBE="1200"))
     )
     assert "probe deadline: 1200 s" in set_to
     for bad in ("0", "12x", "-5", ""):
         got = "\n".join(plan_lines(host.dry("u2604-cpu-unattended", HAL0_MATRIX_TIMEOUT_PROBE=bad)))
-        assert "probe deadline: 900 s" in got, bad
+        assert "probe deadline: 2700 s" in got, bad
 
 
 def test_the_probe_deadline_override_ends_a_slow_probe(host):
@@ -1724,7 +1732,7 @@ def test_successful_terminal_run(host):
     assert result["disk_used_bytes"] == 4000
     assert result["uninstall"] is None and "vmid" not in result
     note = (host.out / "run.txt").read_text().splitlines()
-    assert note == ["vmid=172", "installed_version=1.8.2", "destroyed=172"]
+    assert note == ["vmid=172", "installed_version=1.8.2", "diag_exit=0", "destroyed=172"]
     assert result["harness_prereqs"] == []
     assert stat.S_IMODE(host.out.stat().st_mode) == 0o700
     for f in host.out.iterdir():
@@ -2360,3 +2368,165 @@ def test_wrapper_fails_when_the_destroy_failed(host):
     assert set(row) == {
         "row", "clone_id", "install_ok", "smoke_ok", "uninstall_ok", "residue", "ip", "elapsed_s",
     }  # fmt: skip
+
+
+# --- hold on an agent that does not reply ---------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["none", "purge"])
+def test_a_held_run_collects_post_and_diag_then_neither_uninstalls_nor_destroys(host, mode):
+    r = host.run(
+        UNATT, "--vmid", "172", "--uninstall", mode, "--hold-on-agent-fail", "--out", str(host.out),
+        FAKE_HERMES_OK="0",
+    )  # fmt: skip
+    assert r.returncode == 1
+    calls = _plain_calls(host)
+    assert _first(calls, "collect.sh post") < _first(calls, "collect.sh diag")
+    assert not [c for c in calls if "installer/uninstall.sh" in c or "collect.sh leftovers" in c]
+    assert not [c for c in calls if "pct destroy" in c]
+    assert (host.state / "present").exists(), "the container is still there"
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert "ended=held_agent_no_reply" in note
+    assert "uninstall_exit=skipped_held" in note
+    assert "diag_exit=0" in note
+    assert not [n for n in note if n.startswith(("destroyed=", "left_behind="))]
+    # as --keep: the container named, the destroy command given, and that it holds memory
+    assert "container 172 is held" in r.stderr and "memory limit" in r.stderr
+    assert "ssh testpve pct destroy 172 --force --purge" in r.stderr
+    assert "--keep: container 172 left in place" in r.stderr
+    assert (host.out / "diag.txt").exists() and (host.out / "post.txt").exists()
+    res = _result(host)
+    assert res["aborted"] == "held_agent_no_reply"
+    assert res["diag"] == {"exit": 0, "file": "diag.txt"}
+
+
+def test_a_held_run_whose_agent_replied_goes_on_as_usual(host):
+    r = host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--hold-on-agent-fail",
+        "--out", str(host.out),
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert "uninstall_exit=0" in note and "destroyed=172" in note
+    assert not [n for n in note if "held" in n]
+
+
+def test_without_the_flag_a_silent_agent_changes_nothing(host):
+    r = host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        FAKE_HERMES_OK="0",
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert "uninstall_exit=0" in note and "destroyed=172" in note
+    assert not [n for n in note if "held" in n or n.startswith("ended")]
+
+
+def test_the_usage_text_names_the_flag(host):
+    r = host.run("--help")
+    assert "--hold-on-agent-fail" in r.stderr
+
+
+# --- the diagnostic step before the uninstall ------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["none", "default", "purge"])
+def test_the_diag_runs_after_post_and_probe_and_before_the_uninstall(host, mode):
+    extra = {"FAKE_LEFT_OVERRIDE": "path_var_lib_hal0=present"} if mode == "default" else {}
+    r = host.run(UNATT, "--vmid", "172", "--uninstall", mode, "--out", str(host.out), **extra)
+    assert r.returncode == 0, r.stderr
+    calls = _plain_calls(host)
+    assert len([c for c in calls if "collect.sh diag" in c]) == 1
+    post = _first(calls, "collect.sh post")
+    probe = _first(calls, "collect.sh probe")
+    diag = _first(calls, "collect.sh diag")
+    destroy = _first(calls, "pct destroy 172")
+    assert post < probe < diag < destroy
+    if mode != "none":
+        uninstall = _first(calls, "installer/uninstall.sh")
+        leftovers = _first(calls, "collect.sh leftovers")
+        assert diag < uninstall < leftovers < destroy
+    # a guarded exec, like every other call into the guest
+    assert "pct config 172" in calls[diag] and "pct exec 172" in calls[diag]
+    assert (host.out / "diag.txt").read_text() == (
+        "### recall\nfake recall diag\n### agent\nfake agent diag\n"
+    )
+    assert "diag_exit=0" in (host.out / "run.txt").read_text().splitlines()
+    assert oct((host.out / "diag.txt").stat().st_mode & 0o777) == "0o600"
+
+
+def test_the_diag_is_recorded_in_result_json(host):
+    host.run(UNATT, "--vmid", "172", "--out", str(host.out))
+    assert _result(host)["diag"] == {"exit": 0, "file": "diag.txt"}
+
+
+def test_a_hung_diag_times_out_and_the_uninstall_and_the_destroy_still_happen(host):
+    started = time.monotonic()
+    r = host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        HAL0_MATRIX_TIMEOUT_DIAG="2", FAKE_DIAG_SLEEP="60",
+    )  # fmt: skip
+    assert time.monotonic() - started < 90
+    assert r.returncode == 0, "a diag that hung does not change the verdict"
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert "diag_exit=timeout" in note
+    assert not [n for n in note if n.startswith("ended")]
+    assert "uninstall_exit=0" in note and (host.state / "uninstall-started").exists()
+    assert (host.state / "leftovers-started").exists()
+    assert "destroyed=172" in note and not (host.state / "present").exists()
+    res = _result(host)
+    assert res["aborted"] is None and res["install_exit_code"] == 0
+    assert res["diag"] == {"exit": "timeout", "file": "diag.txt"}
+    assert res["chat"]["ok"] is True
+
+
+def test_a_failed_diag_is_recorded_and_changes_nothing_else(host):
+    r = host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        FAKE_DIAG_RC="3",
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert "diag_exit=3" in note and "uninstall_exit=0" in note and "destroyed=172" in note
+    assert _result(host)["diag"]["exit"] == 3
+    assert "LEFT BEHIND" not in r.stderr
+
+
+def test_the_diag_has_its_own_deadline_that_the_plan_shows(host):
+    default = "\n".join(plan_lines(host.dry(UNATT)))
+    assert "diag deadline: 180 s (HAL0_MATRIX_TIMEOUT_DIAG)" in default
+    set_to = "\n".join(plan_lines(host.dry(UNATT, HAL0_MATRIX_TIMEOUT_DIAG="240")))
+    assert "diag deadline: 240 s" in set_to
+
+
+def test_no_diag_runs_when_the_install_failed_and_the_result_says_not_run(host):
+    host.run(UNATT, "--vmid", "172", "--out", str(host.out), FAKE_INSTALL_RC="1")
+    assert not [c for c in _plain_calls(host) if "collect.sh diag" in c]
+    assert not (host.out / "diag.txt").exists()
+    assert not [n for n in (host.out / "run.txt").read_text().splitlines() if "diag_exit" in n]
+    assert _result(host)["diag"] is None
+
+
+def test_the_probe_deadline_covers_the_probes_worst_cases_with_margin():
+    collect = (REPO / "scripts" / "install-matrix" / "collect.sh").read_text()
+    shape = RUN_SHAPE.read_text()
+
+    def default(name: str) -> int:
+        return int(re.search(rf"{name}:-([0-9]+)", collect).group(1))
+
+    memory, hermes, chat = (
+        default(f"HAL0_COLLECT_{n}_TIMEOUT") for n in ("MEMORY", "HERMES", "CHAT")
+    )
+    assert (memory, hermes) == (600, 900)
+    # health 180 + doctor 120 + chat; memory: write 60 + wait + a last recall 60;
+    # hermes: start 60 + wait + a last poll 30
+    worst = 180 + 120 + chat + (60 + memory + 60) + (60 + hermes + 30)
+    probe = int(re.search(r'T_PROBE="\$\(_pve_t PROBE ([0-9]+)\)"', shape).group(1))
+    assert probe >= worst + 300, (probe, worst)
+
+
+def test_a_huge_diag_is_cut_at_the_stream_cap(host):
+    r = host.run(UNATT, "--vmid", "172", "--out", str(host.out), **_capped(FAKE_BIG_DIAG="20000"))
+    assert r.returncode == 0, r.stderr
+    assert (host.out / "diag.txt").stat().st_size == 4096
+    assert "truncated=diag.txt" in _notes(host)

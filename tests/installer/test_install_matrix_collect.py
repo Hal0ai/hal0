@@ -34,16 +34,29 @@ printf '%s\n' "$url" >> "$d/curl.urls"
 want_code=0
 hdr=""
 prev=""
+outf=""
 for a in "$@"; do
   [[ "$a" == -w ]] && want_code=1
   [[ "$prev" == -H && "$a" == @- ]] && hdr="$(cat)"
+  [[ "$prev" == -o ]] && outf="$a"
   prev="$a"
 done
-case "$url" in */v1/runs*)
-  [[ "$hdr" == *"Authorization: Bearer $STUB_KEY"* ]] || { printf '%s' '{"error":"unauthorized"}'; exit 0; } ;;
-esac
 code() { if ((want_code)); then printf '%s' "$1"; fi; }
+# a body goes to the -o file when there is one (not /dev/null), else to stdout
+body() { if [[ -n "$outf" && "$outf" != /dev/null ]]; then printf '%s' "$1" > "$outf"; else printf '%s' "$1"; fi; }
+case "$url" in */v1/runs*)
+  if [[ "$hdr" != *"Authorization: Bearer $STUB_KEY"* ]]; then
+    if [[ -e "$d/echo_key" ]]; then body '{"error":"unauthorized '"$hdr"'"}'; else body '{"error":"unauthorized"}'; fi
+    code 401
+    exit 0
+  fi ;;
+esac
 case "$url" in
+  */api/memory/recall)
+    for a in "$@"; do [[ "$a" == \{* ]] && printf '%s' "$a" > "$d/recall.body"; done
+    [[ -e "$d/recall_api_fail" ]] && exit 7
+    body "$(cat "$d/recall_api.json" 2>/dev/null || echo '{"items":[]}')"
+    code "$(cat "$d/recall_api.code" 2>/dev/null || echo 200)" ;;
   */api/health)
     [[ -e "$d/health_fail" ]] && exit 7
     code 200 ;;
@@ -56,34 +69,55 @@ case "$url" in
     code 200 ;;
   */v1/runs)
     [[ -e "$d/hermes_fail" ]] && exit 7
-    printf '%s' '{"run_id":"run_1","status":"queued"}' ;;
+    body '{"run_id":"run_1","status":"queued"}'
+    code 200 ;;
   */v1/runs/run_1)
-    printf '%s' "$(cat "$d/run.json")" ;;
+    body "$(cat "$d/run.json")"
+    code 200 ;;
   *) exit 22 ;;
 esac
 """
 
 HAL0_STUB = """#!{python}
-import os, sys
+import os, sys, time
 args = sys.argv[1:]
+with open(os.environ["STUB_DIR"] + "/hal0.calls", "a") as fh:
+    fh.write(" ".join(args) + "\\n")
 if args[:2] == ["doctor", "--json"]:
+    # `hal0 doctor` has no --json option on main: a usage error, nothing on stdout
+    sys.stderr.write("Error: No such option: --json\\n")
+    sys.exit(2)
+if args[:3] == ["doctor", "verify", "--json"]:
     print(open(os.environ["STUB_DIR"] + "/doctor.json").read())
     sys.exit(int(os.environ.get("STUB_DOCTOR_EXIT", "1")))
 if args[:2] == ["memory", "recall"]:
+    if os.path.exists(os.environ["STUB_DIR"] + "/recall_stderr"):
+        sys.stderr.write(open(os.environ["STUB_DIR"] + "/recall_stderr").read())
     if os.path.exists(os.environ["STUB_DIR"] + "/recall_empty"):
         print('{{"items":[]}}')
     else:
         body = open(os.environ["STUB_DIR"] + "/memory.body").read()
         print('{{"items":[{{"content":' + repr(body) + '}}]}}')
     sys.exit(0)
+if args[:2] == ["auth", "status"]:
+    if os.path.exists(os.environ["STUB_DIR"] + "/auth_hang"):
+        time.sleep(30)
+    print("auth_required  False")
+    sys.exit(0)
+if args[:2] == ["agent", "status"]:
+    print("hermes: provisioned")
+    sys.exit(0)
 sys.exit(3)
 """
 
 KEY = "0123456789abcdef0123"
 
+# What `hal0 doctor verify --json` prints (doctor_verify.run_verify): an object
+# with the verdict and one Diagnosis per check; a passing check is severity info.
 DOCTOR = (
-    '[{"id":"a","severity":"ok"},{"id":"b","severity":"ok"},'
-    '{"id":"c","severity":"warn"},{"id":"d","severity":"critical"}]'
+    '{"verdict":"critical","diagnoses":['
+    '{"id":"a","severity":"info"},{"id":"b","severity":"info"},'
+    '{"id":"c","severity":"warn"},{"id":"d","severity":"critical"}]}'
 )
 
 BARE_TOOLS = [
@@ -112,7 +146,7 @@ BARE_TOOLS = [
 # collector and the stubs call (never hal0, systemctl, podman, curl or python).
 GUEST_TOOLS = [
     *BARE_TOOLS, "sha256sum", "seq", "rm", "grep", "awk", "id", "cp", "mv", "chmod", "touch",
-    "wc", "stat", "true", "false", "printf", "uniq", "cut", "tee", "timeout",
+    "wc", "stat", "true", "false", "printf", "uniq", "cut", "tee", "timeout", "find", "mktemp",
 ]  # fmt: skip
 
 
@@ -127,8 +161,22 @@ class Guest:
         self.write_bin(
             "systemctl",
             "#!/usr/bin/env bash\n"
+            'printf \'%s\\n\' "$*" >> "$STUB_DIR/systemctl.calls"\n'
+            'if [[ "$1" == show ]]; then\n'
+            '  if [[ "$*" == *ActiveEnterTimestamp* ]]; then echo "Sat 2026-11-28 12:00:00 UTC"; '
+            "else printf '%s\\n' ActiveState=active SubState=running NRestarts=0 "
+            "ExecMainStatus=0 User=hal0 Group=hal0; fi\n"
+            "  exit 0\n"
+            "fi\n"
             "printf '%s\\n' '● hal0-api.service loaded failed failed hal0 API' "
             "'  hal0-slot@agent.service loaded failed failed slot'\n",
+        )
+        self.write_bin(
+            "journalctl",
+            "#!/usr/bin/env bash\n"
+            'printf \'%s\\n\' "$*" >> "$STUB_DIR/journalctl.calls"\n'
+            '[[ -e "$STUB_DIR/journal.txt" ]] && cat "$STUB_DIR/journal.txt"\n'
+            "exit 0\n",
         )
         self.write_bin("curl", CURL_STUB)
         self.write_bin(
@@ -438,7 +486,7 @@ def test_hermes_key_stays_out_of_arguments_and_output(guest: Guest):
     assert KEY not in (guest.stubs / "curl.args").read_text()
 
 
-@pytest.mark.parametrize("mode", ["pre", "post", "probe", "leftovers"])
+@pytest.mark.parametrize("mode", ["pre", "post", "probe", "leftovers", "diag"])
 def test_no_stray_stderr(guest: Guest, mode: str):
     guest.hermes_env()
     proc, _ = guest.run(mode)
@@ -1030,3 +1078,292 @@ def test_leftover_values_are_printable_and_capped(guest: Guest):
         assert all(" " <= ch <= "~" for ch in value), (key, value)
     assert kv["units_loaded"].endswith("+more"), "a list cut at the cap says so"
     assert "weird.service" in kv["unit_files"]
+
+
+# --- the doctor probe's command -------------------------------------------------
+
+
+def _hal0_calls(guest: Guest) -> list[str]:
+    return (guest.stubs / "hal0.calls").read_text().splitlines()
+
+
+def test_the_doctor_probe_calls_the_verify_form_that_has_json(guest: Guest):
+    """`hal0 doctor` has no --json option on main (src/hal0/cli/doctor_commands.py:
+    only `doctor verify` has); the probe asks for the form that does."""
+    guest.run("probe")
+    calls = _hal0_calls(guest)
+    assert "doctor verify --json" in calls
+    assert "doctor --json" not in calls
+
+
+def test_the_doctor_probe_counts_info_as_ok_and_fail_with_the_warnings(guest: Guest):
+    """The Diagnosis severities are info, warn, fail and critical (diagnostics.py);
+    a passing check is info. A fail is neither ok nor critical: counted with warn."""
+    (guest.stubs / "doctor.json").write_text(
+        '{"verdict":"critical","diagnoses":[{"severity":"info"},{"severity":"info"},'
+        '{"severity":"info"},{"severity":"warn"},{"severity":"fail"},{"severity":"critical"}]}'
+    )
+    _, kv = guest.run("probe")
+    assert (kv["doctor_ok"], kv["doctor_warn"], kv["doctor_critical"]) == ("3", "2", "1")
+
+
+# --- the probe's time window ----------------------------------------------------
+
+STAMP = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
+
+
+def _probe_times(guest: Guest) -> tuple[str, str]:
+    f = guest.root / "root" / ".hal0-matrix-probe-times"
+    lines = f.read_text().splitlines()
+    assert [ln.split("=")[0] for ln in lines] == ["start", "end"], lines
+    start, end = (ln.split("=", 1)[1] for ln in lines)
+    assert STAMP.fullmatch(start) and STAMP.fullmatch(end)
+    assert (f.stat().st_mode & 0o777) == 0o600, "root-only"
+    return start, end
+
+
+def test_the_probe_records_its_start_and_end_times_in_a_root_only_file(guest: Guest):
+    guest.run("probe")
+    start, end = _probe_times(guest)
+    assert start <= end
+
+
+# --- diag ------------------------------------------------------------------------
+
+
+def _sections(out: str) -> dict[str, str]:
+    """The text under each `### name` header."""
+    found: dict[str, str] = {}
+    name = None
+    for line in out.splitlines(keepends=True):
+        if line.startswith("### "):
+            name = line[4:].strip()
+            found[name] = ""
+        elif name is not None:
+            found[name] += line
+    return found
+
+
+def _diag(guest: Guest, extra: dict[str, str] | None = None, bare: bool = False):
+    proc, _ = guest.run("diag", extra, bare=bare)
+    assert proc.returncode == 0
+    return proc, _sections(proc.stdout)
+
+
+def test_diag_prints_the_recall_and_agent_sections_and_exits_zero(guest: Guest):
+    guest.hermes_env()
+    guest.run("probe")
+    proc, sections = _diag(guest)
+    assert list(sections) == ["recall", "agent"]
+    assert proc.stderr == ""
+
+
+def test_diag_recall_shows_the_cli_command_and_its_streams_apart(guest: Guest):
+    guest.run("probe")
+    (guest.stubs / "recall_stderr").write_text("recall warning on stderr\n")
+    _, s = _diag(guest)
+    recall = s["recall"]
+    assert 'hal0 memory recall "install check code" --json' in recall
+    assert "cli_exit=0" in recall
+    out_part = recall.split("--- stdout", 1)[1].split("--- stderr", 1)[0]
+    err_part = recall.split("--- stderr", 1)[1].split("api_recall_status", 1)[0]
+    assert '"items"' in out_part and "recall warning" not in out_part
+    assert "recall warning on stderr" in err_part and '"items"' not in err_part
+
+
+def test_diag_recall_runs_the_same_query_through_the_api_the_way_the_write_is_sent(guest: Guest):
+    (guest.stubs / "recall_api.json").write_text('{"items":[],"note":"api body"}')
+    (guest.stubs / "recall_api.code").write_text("503")
+    guest.run("probe")
+    _, s = _diag(guest)
+    assert "api_recall_status=503" in s["recall"]
+    assert '"note":"api body"' in s["recall"]
+    sent = (guest.stubs / "recall.body").read_text()
+    assert sent == '{"query":"install check code","max_tokens":4096}'
+    args = [
+        ln for ln in (guest.stubs / "curl.args").read_text().splitlines() if "/api/memory/" in ln
+    ]
+    write = next(a for a in args if a.endswith("/api/memory/add"))
+    recall = next(a for a in args if a.endswith("/api/memory/recall"))
+    # the same headers and no credentials, as probe_memory's write
+    assert "-H Content-Type: application/json" in write
+    assert "-H Content-Type: application/json" in recall
+    assert "Authorization" not in recall and "Bearer" not in recall
+
+
+def test_diag_recall_body_is_cut_at_4_kib(guest: Guest):
+    (guest.stubs / "recall_api.json").write_text("w " * 10000)
+    _, s = _diag(guest)
+    body = s["recall"].split("api_recall_status=", 1)[1]
+    first = body.split("\n", 1)[1]
+    api = first.split("$ hal0 auth status", 1)[0]
+    assert 4000 < len(api) <= 4096 + 200
+
+
+def test_diag_recall_includes_auth_status_and_the_journal_of_the_probe_window(guest: Guest):
+    guest.run("probe")
+    start, end = _probe_times(guest)
+    _, s = _diag(guest)
+    assert "auth_required  False" in s["recall"]
+    calls = (guest.stubs / "journalctl.calls").read_text().splitlines()
+    want_until = subprocess.run(
+        ["date", "-d", f"{end} + 60 seconds", "+%Y-%m-%d %H:%M:%S"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()  # fmt: skip
+    assert (
+        f"-u hindsight-api -u hal0-api --since {start} --until {want_until} -o short-iso --no-pager"
+        in calls
+    )
+
+
+def test_diag_without_probe_times_skips_the_journal_window_and_says_so(guest: Guest):
+    _, s = _diag(guest)
+    assert "probe times unknown" in s["recall"]
+    calls = (guest.stubs / "journalctl.calls").read_text().splitlines()
+    assert not [c for c in calls if "hindsight-api" in c]
+
+
+def test_diag_agent_section_shows_status_unit_journal_owners_and_the_reply_attempt(guest: Guest):
+    guest.hermes_env()
+    home = guest.root / "hermes"
+    (home / "config.yaml").write_text("gateway: {}\n")
+    (guest.root / "var/lib/hal0/state/agents/hermes").mkdir(parents=True)
+    (guest.root / "var/lib/hal0/hermes").mkdir(parents=True)
+    guest.run("probe")
+    _, s = _diag(guest)
+    agent = s["agent"]
+    assert "hermes: provisioned" in agent
+    assert "ActiveState=active" in agent and "NRestarts=0" in agent
+    show = (guest.stubs / "systemctl.calls").read_text().splitlines()
+    assert (
+        "show hal0-agent@hermes -p ActiveState,SubState,NRestarts,ExecMainStatus,User,Group" in show
+    )
+    jcalls = (guest.stubs / "journalctl.calls").read_text().splitlines()
+    assert (
+        "-u hal0-agent@hermes --since Sat 2026-11-28 12:00:00 UTC --no-pager -o short-iso" in jcalls
+    )
+    owner = subprocess.run(
+        ["id", "-un"], capture_output=True, text=True, check=True
+    ).stdout.strip()  # fmt: skip
+    for name in (".env", "config.yaml"):
+        assert re.search(rf"{owner}:\S+ \d{{3,4}} {re.escape(str(home))}/{re.escape(name)}", agent)
+    assert re.search(rf"{owner}:\S+ \d{{3,4}} {re.escape(str(home))}$", agent, re.M)
+    assert "var/lib/hal0/state/agents/hermes" in agent
+    assert "var/lib/hal0/hermes" in agent
+    assert "reply_status=200" in agent
+    assert '"run_id"' in agent
+
+
+def test_diag_reply_attempt_records_the_status_and_error_body(guest: Guest):
+    h = guest.root / "hermes"
+    h.mkdir()
+    (h / ".env").write_text("API_SERVER_KEY=wrongwrongwrongwrong\n")
+    _, s = _diag(guest)
+    assert "reply_status=401" in s["agent"]
+    assert '"error":"unauthorized"' in s["agent"]
+
+
+def test_diag_reply_attempt_without_a_usable_key_makes_no_request(guest: Guest):
+    _, s = _diag(guest)
+    assert "no usable key" in s["agent"]
+    assert "/v1/runs" not in (guest.stubs / "curl.urls").read_text()
+
+
+def test_diag_never_puts_the_key_in_a_process_argument(guest: Guest):
+    guest.hermes_env()
+    guest.run("probe")
+    proc, s = _diag(guest)
+    assert "reply_status=200" in s["agent"], "the attempt was made"
+    assert KEY not in (guest.stubs / "curl.args").read_text()
+    assert KEY not in proc.stdout + proc.stderr
+
+
+PLANTED = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcdE"  # 43 characters, token_urlsafe(32)'s shape
+
+
+def test_diag_redacts_keys_in_the_journal_and_in_what_the_reply_attempt_echoes(guest: Guest):
+    wrong = "wrongwrongwrongwrong"
+    h = guest.root / "hermes"
+    h.mkdir()
+    (h / ".env").write_text(f"API_SERVER_KEY={wrong}\n")
+    (guest.stubs / "echo_key").write_text("")  # the fake server echoes the Authorization header
+    (guest.stubs / "journal.txt").write_text(
+        "2026-11-28T12:00:01+0000 hal0-api started\n"
+        f"2026-11-28T12:00:02+0000 env API_SERVER_KEY={KEY}\n"
+        f"2026-11-28T12:00:03+0000 header Authorization: Bearer {PLANTED}\n"
+        f'2026-11-28T12:00:04+0000 body {{"api_key": "{KEY}", "x": 1}}\n'
+        f"2026-11-28T12:00:05+0000 bare {PLANTED}\n"
+        f"2026-11-28T12:00:06+0000 yaml key: {KEY}\n"
+        f"2026-11-28T12:00:07+0000 literal {wrong} in a free sentence\n"
+        "2026-11-28T12:00:08+0000 max_tokens: 4096\n"
+    )
+    guest.run("probe")
+    proc, s = _diag(guest)
+    everything = proc.stdout
+    for secret in (KEY, PLANTED, wrong):
+        assert secret not in everything, secret
+    assert everything.count("<redacted>") >= 6
+    assert "hal0-api started" in s["recall"] and "max_tokens: 4096" in s["recall"]
+    assert "reply_status=401" in s["agent"], "the attempt still shows its status"
+
+
+def test_diag_redacts_a_key_that_sits_in_config_yaml_only(guest: Guest):
+    h = guest.root / "hermes"
+    h.mkdir()
+    (h / "config.yaml").write_text(
+        f"gateway:\n  platforms:\n    api_server:\n      port: 9191\n      key: {KEY}\n"
+    )
+    (guest.stubs / "journal.txt").write_text(f"stray line with the value {KEY} in it\n")
+    guest.run("probe")
+    proc, s = _diag(guest)
+    assert "stray line with the value" in s["recall"], "the line is there, the key is not"
+    assert KEY not in proc.stdout
+
+
+def _body_lines(text: str) -> list[str]:
+    return text.splitlines()
+
+
+def test_diag_sections_are_cut_at_300_lines_with_a_marker(guest: Guest):
+    guest.run("probe")
+    (guest.stubs / "journal.txt").write_text("".join(f"journal line {i}\n" for i in range(1, 1001)))
+    _, s = _diag(guest)
+    for name in ("recall", "agent"):
+        lines = _body_lines(s[name])
+        assert len(lines) <= 301, (name, len(lines))
+        assert lines[-1] == "[cut: more than 300 lines]", name
+    assert "journal line 1000" not in s["recall"]
+
+
+def test_diag_sections_are_cut_at_64_kib_with_a_marker(guest: Guest):
+    guest.run("probe")
+    (guest.stubs / "journal.txt").write_text("".join("word " * 10000 + "\n" for _ in range(4)))
+    _, s = _diag(guest)
+    for name in ("recall", "agent"):
+        assert len(s[name].encode()) <= 65536 + 100, name
+        assert s[name].rstrip().endswith("[cut: more than 65536 bytes]"), name
+
+
+def test_diag_sections_under_the_caps_have_no_marker(guest: Guest):
+    guest.hermes_env()
+    guest.run("probe")
+    _, s = _diag(guest)
+    assert "[cut:" not in s["recall"] and "[cut:" not in s["agent"]
+
+
+def test_diag_gives_every_command_its_own_deadline(guest: Guest):
+    guest.run("probe")
+    (guest.stubs / "auth_hang").write_text("")
+    t0 = time.monotonic()
+    _, s = _diag(guest, {"HAL0_COLLECT_DIAG_TIMEOUT": "1"})
+    assert time.monotonic() - t0 < 25
+    assert re.search(r"\$ \S+ auth status\n\(exit 124\)", s["recall"]), s["recall"]
+    assert "ActiveState=active" in s["agent"], "the commands after the hung one still ran"
+
+
+def test_diag_with_no_tools_still_prints_both_sections_and_exits_zero(guest: Guest):
+    (guest.bin / "hal0").unlink()
+    proc, s = _diag(guest, bare=True)
+    assert list(s) == ["recall", "agent"]
+    assert "hal0 not found" in s["recall"]
+    assert proc.stderr == ""

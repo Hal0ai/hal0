@@ -169,7 +169,7 @@ def test_output_keys_are_exactly_the_documented_set(tmp_path):
         "slot_count", "slots", "doctor", "failed_units", "api_health_seconds", "chat", "memory",
         "hermes", "harness_prereqs", "warnings", "errors", "components", "aborted",
         "abort_detail", "collection_cut", "collection_cut_detail", "installed_version",
-        "guest_path", "hal0_bin", "uninstall",
+        "guest_path", "hal0_bin", "uninstall", "diag",
     }  # fmt: skip
 
 
@@ -329,6 +329,30 @@ def test_an_uninstall_timeout_leaves_the_install_verdict_alone(tmp_path):
     res = uninstall_result(tmp_path, left=CLEAN_PURGE, exit_text="timeout")
     assert res["aborted"] is None and res["abort_detail"] is None
     assert res["uninstall"]["exit"] == "timeout"
+
+
+@pytest.mark.parametrize(
+    ("note", "want"),
+    [
+        ("diag_exit=0\n", {"exit": 0, "file": "diag.txt"}),
+        ("diag_exit=3\n", {"exit": 3, "file": "diag.txt"}),
+        ("diag_exit=timeout\n", {"exit": "timeout", "file": "diag.txt"}),
+        ("vmid=172\n", None),
+        ("diag_exit=bogus\n", None),
+        ("diag_exit=1234\n", None),
+    ],
+)
+def test_the_diag_block_is_the_exit_and_file_or_null_when_not_run(tmp_path, note, want):
+    res = run_note(tmp_path, note)
+    assert res["diag"] == want
+    assert res["aborted"] is None, "a diag never touches the verdict"
+
+
+def test_a_held_run_keeps_its_reason_and_the_skipped_uninstall_exit(tmp_path):
+    res = uninstall_result(tmp_path, left=CLEAN_PURGE, exit_text="skipped_held")
+    assert res["uninstall"]["exit"] == "skipped_held"
+    res = run_note(tmp_path, "ended=held_agent_no_reply\nended_detail=the agent did not reply\n")
+    assert res["aborted"] == "held_agent_no_reply"
 
 
 def test_run_note_without_an_abort_gives_nulls(tmp_path):

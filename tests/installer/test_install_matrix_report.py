@@ -429,6 +429,29 @@ def test_a_cut_collection_is_one_line_and_not_a_failed_run(tmp_path):
     assert out.split("## Failed runs")[1].split("##")[0].strip() == "None."
 
 
+def test_a_run_that_took_diagnostics_gets_one_line(tmp_path):
+    put(
+        tmp_path, "a",
+        make_result(
+            "u2604-cpu-terminal", "2026-11-28T10:00:00Z", diag={"exit": "timeout", "file": "diag.txt"}
+        ),
+    )  # fmt: skip
+    put(tmp_path, "b", make_result("u2404-cpu", "2026-11-28T11:00:00Z", diag=None))
+    put(tmp_path, "c", make_result("u2604-gpu", "2026-11-28T12:00:00Z"))
+    out = run(tmp_path).stdout
+    section = out.split("## Diagnostics")[1]
+    lines = [ln for ln in section.splitlines() if ln.startswith("- ")]
+    assert len(lines) == 1
+    assert (
+        "u2604-cpu-terminal" in lines[0] and "exit timeout" in lines[0] and "diag.txt" in lines[0]
+    )
+
+
+def test_no_diagnostics_means_no_such_section(tmp_path):
+    put(tmp_path, "a", make_result("u2404-cpu", "2026-11-28T10:00:00Z"))
+    assert "Diagnostics" not in run(tmp_path).stdout
+
+
 def test_no_cut_collection_means_no_such_section(tmp_path):
     put(tmp_path, "a", make_result("u2404-cpu", "2026-11-28T10:00:00Z"))
     assert "Collection cut" not in run(tmp_path).stdout

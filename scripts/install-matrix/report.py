@@ -265,6 +265,15 @@ def render(results: list[dict]) -> str:
                 + (f" ({d(detail)})" if detail else "")
                 + "; some measurements may be missing"
             )
+    ran = [r for r in results if isinstance(r.get("diag"), dict)]
+    if ran:
+        lines += ["", "## Diagnostics", ""]
+        for res in ran:
+            dg = res["diag"]
+            lines.append(
+                f"- {d(res.get('shape'))} ({d(started(res))}): diagnostics taken, "
+                f"exit {d(dg.get('exit'))}, see {d(dg.get('file'))}"
+            )
     per_run = [ul for ul in (uninstall_lines(r) for r in results) if ul is not None]
     if per_run:
         lines += ["", "## Uninstall leftovers", ""]

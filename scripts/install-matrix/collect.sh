@@ -25,7 +25,7 @@
 #   HAL0_COLLECT_HEALTH_TRIES  health polls (default 90)
 #   HAL0_COLLECT_HEALTH_SLEEP  seconds between health polls (default 2)
 #   HAL0_COLLECT_POLL_SLEEP    seconds between memory/Hermes polls (default 5)
-#   HAL0_COLLECT_CHAT_TIMEOUT / _MEMORY_TIMEOUT / _HERMES_TIMEOUT  (300/180/300)
+#   HAL0_COLLECT_CHAT_TIMEOUT / _MEMORY_TIMEOUT / _HERMES_TIMEOUT  (300/600/900)
 #   HAL0_COLLECT_PYTHON        interpreter override (default: the hal0 shebang's)
 # HAL0_COLLECT_ROOT also prefixes the two fixed hal0 locations tried after
 # `command -v hal0` (usr/local/bin/hal0, usr/lib/hal0/venv/bin/hal0). The post
@@ -41,9 +41,13 @@ HEALTH_TRIES="${HAL0_COLLECT_HEALTH_TRIES:-90}"
 HEALTH_SLEEP="${HAL0_COLLECT_HEALTH_SLEEP:-2}"
 POLL_SLEEP="${HAL0_COLLECT_POLL_SLEEP:-5}"
 CHAT_TIMEOUT="${HAL0_COLLECT_CHAT_TIMEOUT:-300}"
-MEMORY_TIMEOUT="${HAL0_COLLECT_MEMORY_TIMEOUT:-180}"
-HERMES_TIMEOUT="${HAL0_COLLECT_HERMES_TIMEOUT:-300}"
+MEMORY_TIMEOUT="${HAL0_COLLECT_MEMORY_TIMEOUT:-600}"
+HERMES_TIMEOUT="${HAL0_COLLECT_HERMES_TIMEOUT:-900}"
 PROMPT="Reply with the single word ready."
+RECALL_QUERY="install check code" # the memory probe's recall query, and the diag's
+# The probe's start and end times, for the diag's journal window (root-only).
+PROBE_TIMES_FILE="root/.hal0-matrix-probe-times"
+H_HOME="" H_BASE="" H_KEY="" H_CKEY="" H_EKEY="" # set by hermes_resolve
 
 # The hal0 command by a resolved path: the first of `command -v hal0`, the
 # /usr/local/bin link the installer makes and the venv's own launcher that is
@@ -195,6 +199,19 @@ find_python() {
     return 0
 }
 
+# probe_stamp start|end: the local time, to the second, in the root-only file the
+# diag reads for its journal window. `start` begins the file, `end` adds to it.
+probe_stamp() {
+    local now
+    now="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" || return 0
+    mkdir -p "$ROOT/root" 2>/dev/null || true
+    case "$1" in
+        start) (umask 077 && printf 'start=%s\n' "$now" >"$ROOT/$PROBE_TIMES_FILE") 2>/dev/null || true ;;
+        end) (umask 077 && printf 'end=%s\n' "$now" >>"$ROOT/$PROBE_TIMES_FILE") 2>/dev/null || true ;;
+    esac
+    return 0
+}
+
 probe_health() {
     local i code start t=-1
     start="$(now_ns)"
@@ -210,10 +227,16 @@ probe_health() {
     emit api_health_s "$t"
 }
 
+# `hal0 doctor` itself has no --json option (src/hal0/cli/doctor_commands.py:
+# only `doctor verify` has one), so the probe asks `doctor verify --json`. Its
+# output is {"verdict": ..., "diagnoses": [...]} and each row's severity is one of
+# info, warn, fail, critical (src/hal0/diagnostics.py; a passing check is info).
+# The counts: ok = info, warn = warn and fail (a fail is neither ok nor critical),
+# critical = critical. A bare list of rows, as older builds printed, is read too.
 probe_doctor() {
     local out="" rc=0 counts="" ok=-1 warn=-1 crit=-1
     if [[ -n "$HAL0_BIN" ]]; then
-        out="$(timeout 120 "$HAL0_BIN" doctor --json 2>/dev/null)" || rc=$?
+        out="$(timeout 120 "$HAL0_BIN" doctor verify --json 2>/dev/null)" || rc=$?
     else
         rc=-1
     fi
@@ -222,8 +245,10 @@ probe_doctor() {
 import json, sys
 try:
     rows = json.load(sys.stdin)
+    if isinstance(rows, dict):
+        rows = rows.get("diagnoses")
     sev = [r.get("severity") for r in rows if isinstance(r, dict)]
-    print(sev.count("ok"), sev.count("warn"), sev.count("critical"))
+    print(sev.count("info") + sev.count("ok"), sev.count("warn") + sev.count("fail"), sev.count("critical"))
 except Exception:
     pass
 ' 2>/dev/null)" || counts=""
@@ -280,7 +305,7 @@ probe_memory() {
         while :; do
             out=""
             if [[ -n "$HAL0_BIN" ]]; then
-                out="$(timeout 60 "$HAL0_BIN" memory recall "install check code" --json 2>/dev/null)" || out=""
+                out="$(timeout 60 "$HAL0_BIN" memory recall "$RECALL_QUERY" --json 2>/dev/null)" || out=""
             fi
             if [[ "$out" == *"$tok"* ]]; then
                 rok=1
@@ -320,9 +345,12 @@ usable_key() {
     return 0
 }
 
-probe_hermes() {
-    local ok=0 secs=-1 home key host port base start deadline_ns resp rid st cfg
-    local chost="" cport="" ckey="" ekey
+# hermes_resolve: sets H_HOME, H_BASE (http://host:port) and H_KEY (empty when
+# no usable key), plus H_CKEY and H_EKEY, the raw config.yaml and .env values the
+# key came from (the diag redacts both). Used by probe_hermes and by diag.
+hermes_resolve() {
+    local home key host port base cfg
+    local chost="" cport="" ckey="" ekey=""
     home="${HERMES_HOME:-/var/lib/hal0/.hermes}"
     # Host, port and key resolve as hermes_api.py does: the api_server block of
     # config.yaml first, then .env, then the defaults. Reading the YAML needs
@@ -366,12 +394,25 @@ print(key.replace("\n", " "))
     fi
     base="http://${host}:${port:-8642}"
     key=""
+    ekey="$(dotenv_get "$home/.env" API_SERVER_KEY)"
     if usable_key "$ckey"; then
         key="$ckey"
     else
-        ekey="$(dotenv_get "$home/.env" API_SERVER_KEY)"
         usable_key "$ekey" && key="$ekey"
     fi
+    H_HOME="$home"
+    H_BASE="$base"
+    H_KEY="$key"
+    H_CKEY="$ckey"
+    H_EKEY="$ekey"
+    return 0
+}
+
+probe_hermes() {
+    local ok=0 secs=-1 key base start deadline_ns resp rid st
+    hermes_resolve
+    key="$H_KEY"
+    base="$H_BASE"
     start="$(now_ns)"
     deadline_ns=$((start + HERMES_TIMEOUT * 1000000000))
     if [[ -n "$key" ]]; then
@@ -721,6 +762,241 @@ measure_setsid() {
     if [[ "$out" =~ $re ]]; then emit setsid_wait yes; else emit setsid_wait no; fi
 }
 
+# ---------------------------------------------------------------------------
+# diag: why a probe failed, read before the guest is torn down
+# ---------------------------------------------------------------------------
+# Not key=value: text in two sections, `### recall` and `### agent`, each cut at
+# 300 lines and 64 KiB (the cut says so on a last line). Run by run-shape.sh after
+# `probe` and `post`, before the uninstall, and never part of the verdict. Every
+# command runs under its own `timeout` (HAL0_COLLECT_DIAG_TIMEOUT, default 12 s;
+# the recall command itself gets twice that, the reply poll HAL0_COLLECT_DIAG_
+# HERMES_WAIT, default 25 s), so the whole run stays inside run-shape.sh's 180 s
+# deadline (HAL0_MATRIX_TIMEOUT_DIAG). Nothing here prints a key or a token: the
+# Hermes key goes to curl on stdin as in probe_hermes, and every section is
+# redacted before it is cut (diag_redact).
+DIAG_TIMEOUT="${HAL0_COLLECT_DIAG_TIMEOUT:-12}"
+DIAG_HERMES_WAIT="${HAL0_COLLECT_DIAG_HERMES_WAIT:-25}"
+DIAG_MAX_LINES=300
+DIAG_MAX_BYTES=65536
+DIAG_READ_BYTES=1048576 # what one section may read before it is redacted and cut
+DIAG_SECRETS=()         # exact values to blank out: the Hermes key as read from config.yaml and .env
+DIAG_TMP=""             # scratch directory (root-only, under /root), removed at the end
+
+# diag_redact: stdin to stdout with keys blanked as <redacted>: the exact values
+# the probe resolved (DIAG_SECRETS), a Bearer credential, the value of anything
+# named *key, *token, *secret or *password (env, YAML and JSON forms), and any
+# run of 40 or more key characters (hal0 mints keys with token_urlsafe(32), 43).
+diag_redact() {
+    local LC_ALL=C text s
+    text="$(head -c "$DIAG_READ_BYTES"; printf x)"
+    text="${text%x}"
+    for s in ${DIAG_SECRETS[@]+"${DIAG_SECRETS[@]}"}; do
+        if [[ -n "$s" ]]; then text="${text//"$s"/<redacted>}"; fi
+    done
+    printf '%s' "$text" | sed -E \
+        -e "s/(Bearer[[:space:]]+)[^[:space:]\"',]+/\\1<redacted>/Ig" \
+        -e "s/([A-Za-z0-9_-]*(key|token|secret|password|passwd)[\"']?[[:space:]]*[=:][[:space:]]*[\"']?)[^[:space:]\"',}]+/\\1<redacted>/Ig" \
+        -e "s/[A-Za-z0-9_-]{40,}/<redacted>/g"
+}
+
+# diag_section NAME: stdin is the section's text. Prints the header, then the
+# text redacted and cut at DIAG_MAX_BYTES and DIAG_MAX_LINES, with a marker line
+# when it was cut.
+diag_section() {
+    local LC_ALL=C text cut=""
+    local -a lines=()
+    printf '### %s\n' "$1"
+    text="$(diag_redact | head -c $((DIAG_MAX_BYTES + 1)); printf x)"
+    text="${text%x}"
+    if ((${#text} > DIAG_MAX_BYTES)); then
+        text="${text:0:DIAG_MAX_BYTES}"
+        cut="[cut: more than ${DIAG_MAX_BYTES} bytes]"
+    fi
+    text="${text%$'\n'}"
+    if [[ -n "$text" ]]; then
+        mapfile -t -n $((DIAG_MAX_LINES + 1)) lines <<<"$text"
+        if ((${#lines[@]} > DIAG_MAX_LINES)); then
+            lines=("${lines[@]:0:DIAG_MAX_LINES}")
+            cut="[cut: more than ${DIAG_MAX_LINES} lines]"
+        fi
+        printf '%s\n' "${lines[@]}"
+    fi
+    if [[ -n "$cut" ]]; then printf '%s\n' "$cut"; fi
+    return 0
+}
+
+# end_nl: stdin to stdout, with a newline added when the last line lacks one.
+end_nl() {
+    sed -e "\$a\\"
+}
+
+# diag_cmd SECONDS ARGV...: one command with its own deadline, stdin closed,
+# stdout and stderr together, and its exit status on the line after (124: it ran
+# out of time; 127: there is no such command).
+diag_cmd() {
+    local secs="$1" rc=0 shown
+    shift
+    shown="$*"
+    shown="${shown/#"$HAL0_BIN"/hal0}"
+    printf '$ %s\n' "$shown"
+    if timeout -k 2 "$secs" "$@" 2>&1 </dev/null | end_nl; then
+        rc=0
+    else
+        rc="${PIPESTATUS[0]}"
+    fi
+    printf '(exit %s)\n' "$rc"
+}
+
+# diag_head FILE: the first 4096 bytes of a file, ended by a newline.
+diag_head() {
+    head -c 4096 "$1" 2>/dev/null | end_nl || true
+}
+
+# diag_probe_window: sets W_SINCE and W_UNTIL from the file the probe left: its
+# start time, and its end time plus 60 s. Empty when the probe left no usable
+# time (it did not run, or it was cut before its end: then there is no end).
+W_SINCE="" W_UNTIL=""
+diag_probe_window() {
+    local f="$ROOT/$PROBE_TIMES_FILE" line start="" end=""
+    local re='^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}$'
+    W_SINCE=""
+    W_UNTIL=""
+    [[ -r "$f" ]] || return 0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        case "$line" in
+            start=*) start="${line#start=}" ;;
+            end=*) end="${line#end=}" ;;
+        esac
+    done <"$f"
+    [[ "$start" =~ $re ]] || return 0
+    W_SINCE="$start"
+    if [[ "$end" =~ $re ]]; then
+        W_UNTIL="$(date -d "$end + 60 seconds" '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" || W_UNTIL=""
+    fi
+    return 0
+}
+
+diag_recall() {
+    local rc=0 code="" d="$DIAG_TMP"
+    local -a jargs
+    printf 'probe_recall_command: hal0 memory recall "%s" --json\n' "$RECALL_QUERY"
+    if [[ -z "$HAL0_BIN" ]]; then
+        printf 'hal0 not found: the recall command and auth status were not run\n'
+    elif [[ -z "$d" ]]; then
+        printf 'no scratch directory: the recall command was not run\n'
+    else
+        timeout -k 2 $((DIAG_TIMEOUT * 2)) "$HAL0_BIN" memory recall "$RECALL_QUERY" --json \
+            >"$d/out" 2>"$d/err" </dev/null || rc=$?
+        printf 'cli_exit=%s\n--- stdout\n' "$rc"
+        head -c "$DIAG_MAX_BYTES" "$d/out" 2>/dev/null | end_nl || true
+        printf -- '--- stderr\n'
+        head -c "$DIAG_MAX_BYTES" "$d/err" 2>/dev/null | end_nl || true
+    fi
+    # The same query through the API, sent as probe_memory sends its write:
+    # the same header and no credentials.
+    if [[ -n "$d" ]]; then
+        code="$(timeout -k 2 "$DIAG_TIMEOUT" curl -s -o "$d/api" -w '%{http_code}' --max-time "$DIAG_TIMEOUT" \
+            -H 'Content-Type: application/json' \
+            -d '{"query":"'"$RECALL_QUERY"'","max_tokens":4096}' \
+            "$API/api/memory/recall" 2>/dev/null </dev/null)" || code=""
+        printf 'api_recall_status=%s\n--- body (first 4096 bytes)\n' "${code:-none}"
+        diag_head "$d/api"
+    fi
+    if [[ -n "$HAL0_BIN" ]]; then diag_cmd "$DIAG_TIMEOUT" "$HAL0_BIN" auth status; fi
+    diag_probe_window
+    if [[ -n "$W_SINCE" ]]; then
+        jargs=(journalctl -u hindsight-api -u hal0-api --since "$W_SINCE")
+        if [[ -n "$W_UNTIL" ]]; then jargs+=(--until "$W_UNTIL"); fi
+        jargs+=(-o short-iso --no-pager)
+        diag_cmd "$DIAG_TIMEOUT" "${jargs[@]}"
+    else
+        printf 'probe times unknown: no journal window\n'
+    fi
+}
+
+# diag_reply: one reply attempt exactly as probe_hermes makes it (the key on
+# curl's stdin), with the HTTP status and the first 4 KiB of what came back.
+diag_reply() {
+    local d="$DIAG_TMP" code="" resp="" rid="" st="" deadline
+    printf 'reply attempt as probe_hermes makes it: POST %s/v1/runs\n' "$H_BASE"
+    if [[ -z "$H_KEY" ]]; then
+        printf 'no usable key: no request made\n'
+        return 0
+    fi
+    if [[ -z "$d" ]]; then
+        printf 'no scratch directory: no request made\n'
+        return 0
+    fi
+    code="$(printf 'Authorization: Bearer %s\n' "$H_KEY" | timeout -k 2 "$DIAG_TIMEOUT" curl -s \
+        -o "$d/run" -w '%{http_code}' --max-time "$DIAG_TIMEOUT" -H @- \
+        -H 'Content-Type: application/json' -d '{"input":"'"$PROMPT"'"}' \
+        "$H_BASE/v1/runs" 2>/dev/null)" || code=""
+    printf 'reply_status=%s\n--- body (first 4096 bytes)\n' "${code:-none}"
+    diag_head "$d/run"
+    resp="$(head -c 65536 "$d/run" 2>/dev/null)" || resp=""
+    if [[ "$resp" =~ \"run_id\":\ *\"([A-Za-z0-9_.:-]+)\" ]]; then
+        rid="${BASH_REMATCH[1]}"
+        deadline=$((SECONDS + DIAG_HERMES_WAIT))
+        while :; do
+            code="$(printf 'Authorization: Bearer %s\n' "$H_KEY" | timeout -k 2 "$DIAG_TIMEOUT" curl -s \
+                -o "$d/run" -w '%{http_code}' --max-time "$DIAG_TIMEOUT" -H @- \
+                "$H_BASE/v1/runs/$rid" 2>/dev/null)" || code=""
+            resp="$(head -c 65536 "$d/run" 2>/dev/null)" || resp=""
+            st=""
+            [[ "$resp" =~ \"status\":\ *\"([a-z_]+)\" ]] && st="${BASH_REMATCH[1]}"
+            case "$st" in failed | cancelled | interrupted | completed) break ;; esac
+            ((SECONDS >= deadline)) && break
+            sleep "$POLL_SLEEP"
+        done
+        printf 'run_status=%s run_http=%s\n--- run body (first 4096 bytes)\n' "${st:-unknown}" "${code:-none}"
+        diag_head "$d/run"
+    fi
+    return 0
+}
+
+diag_agent() {
+    local ts="" home="$H_HOME"
+    local re='^[A-Za-z0-9 :+.-]{1,60}$'
+    if [[ -n "$HAL0_BIN" ]]; then
+        diag_cmd "$DIAG_TIMEOUT" "$HAL0_BIN" agent status
+    else
+        printf 'hal0 not found: agent status was not run\n'
+    fi
+    diag_cmd "$DIAG_TIMEOUT" systemctl show hal0-agent@hermes -p ActiveState,SubState,NRestarts,ExecMainStatus,User,Group
+    ts="$(timeout -k 2 "$DIAG_TIMEOUT" systemctl show hal0-agent@hermes -p ActiveEnterTimestamp --value 2>/dev/null </dev/null)" || ts=""
+    if [[ "$ts" =~ $re ]]; then
+        diag_cmd "$DIAG_TIMEOUT" journalctl -u hal0-agent@hermes --since "$ts" --no-pager -o short-iso
+    else
+        printf 'no ActiveEnterTimestamp: the last 200 journal lines instead\n'
+        diag_cmd "$DIAG_TIMEOUT" journalctl -u hal0-agent@hermes -n 200 --no-pager -o short-iso
+    fi
+    # Who owns what the agent writes: the Hermes home the probe uses (its .env and
+    # config.yaml) and the agent's own state under /var/lib/hal0 (hermes_layout.py,
+    # the provision.json under state/agents), two levels deep and no more.
+    diag_cmd "$DIAG_TIMEOUT" stat -c '%U:%G %a %n' "$home" "$home/.env" "$home/config.yaml" \
+        "$ROOT/var/lib/hal0" "$ROOT/var/lib/hal0/state/agents/hermes" "$ROOT/var/lib/hal0/hermes" \
+        "$ROOT/var/lib/hal0/venvs/hermes" "$ROOT/etc/hal0/agents" "$ROOT/etc/hal0/agents/hermes.env"
+    diag_cmd "$DIAG_TIMEOUT" find "$ROOT/var/lib/hal0" -maxdepth 2 -exec stat -c '%U:%G %a %n' {} +
+    diag_reply
+}
+
+diag_main() {
+    local s
+    [[ "$DIAG_TIMEOUT" =~ ^[1-9][0-9]{0,3}$ ]] || DIAG_TIMEOUT=12
+    [[ "$DIAG_HERMES_WAIT" =~ ^[0-9]{1,4}$ ]] || DIAG_HERMES_WAIT=25
+    hermes_resolve || true
+    DIAG_SECRETS=()
+    for s in "$H_KEY" "$H_CKEY" "$H_EKEY"; do
+        if usable_key "$s"; then DIAG_SECRETS+=("$s"); fi
+    done
+    mkdir -p "$ROOT/root" 2>/dev/null || true
+    DIAG_TMP="$(umask 077 && mktemp -d "$ROOT/root/.hal0-diag.XXXXXX" 2>/dev/null)" || DIAG_TMP=""
+    diag_recall 2>&1 | diag_section recall || true
+    diag_agent 2>&1 | diag_section agent || true
+    if [[ -n "$DIAG_TMP" ]]; then rm -rf -- "$DIAG_TMP" 2>/dev/null || true; fi
+    return 0
+}
+
 main() {
     local mode="${1:-}"
     case "$mode" in
@@ -745,14 +1021,21 @@ main() {
         probe)
             PY=""
             find_python || true
+            probe_stamp start || true
             probe_health || true
             probe_doctor || true
             probe_chat || true
             probe_memory || true
             probe_hermes || true
+            probe_stamp end || true
+            ;;
+        diag)
+            PY=""
+            find_python || true
+            diag_main || true
             ;;
         *)
-            echo "usage: collect.sh pre|post|probe|leftovers" >&2
+            echo "usage: collect.sh pre|post|probe|leftovers|diag" >&2
             ;;
     esac
     return 0

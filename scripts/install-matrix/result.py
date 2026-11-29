@@ -472,7 +472,7 @@ def uninstall_items(mode: str, left: dict[str, str] | None, pre: dict[str, str] 
 
 def uninstall_exit(note: dict[str, str] | None):
     value = text(note, "uninstall_exit")
-    if value in ("timeout", "interrupted", "no_report"):
+    if value in ("timeout", "interrupted", "no_report", "skipped_held"):
         return value
     if value is not None and re.fullmatch(r"[0-9]{1,3}", value):
         return int(value)
@@ -493,6 +493,18 @@ def uninstall_block(note, pre, left):
         "exit": uninstall_exit(note),
         "items": uninstall_items(mode, left, pre),
     }
+
+
+def diag_block(note: dict[str, str] | None):
+    """``diag`` for result.json: null when the diagnostic step did not run. Else
+    its exit (a number, or ``timeout``; run.txt's ``diag_exit``) and the name of
+    the file it wrote in the run folder. Never part of any verdict."""
+    value = text(note, "diag_exit")
+    if value == "timeout":
+        return {"exit": "timeout", "file": "diag.txt"}
+    if value is not None and re.fullmatch(r"[0-9]{1,3}", value):
+        return {"exit": int(value), "file": "diag.txt"}
+    return None
 
 
 def assemble(args: argparse.Namespace) -> dict:
@@ -564,6 +576,7 @@ def assemble(args: argparse.Namespace) -> dict:
         "guest_path": diag_text(post, "guest_path"),
         "hal0_bin": diag_text(post, "hal0_bin"),
         "uninstall": uninstall_block(note, pre, leftovers),
+        "diag": diag_block(note),
     }
 
 
