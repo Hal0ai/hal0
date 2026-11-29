@@ -12,6 +12,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiGet, apiPost, apiPut, Hal0Error } from '../client'
 import { ENDPOINTS } from '../endpoints'
+import { CONFIG_URLS_KEY } from './useConfigUrls'
 
 export interface ModelsSettings {
   roots: string[]
@@ -80,6 +81,9 @@ export function useSettingsNetworkEdit() {
     onSuccess: (next) => {
       qc.setQueryData(SETTINGS_KEY, next)
       qc.invalidateQueries({ queryKey: SETTINGS_FIELDS_KEY })
+      // The app addresses decide the links GET /api/config/urls hands out, which is cached for
+      // a minute: refetch so the sidebar link appears with the save, not up to a minute later.
+      qc.invalidateQueries({ queryKey: CONFIG_URLS_KEY })
     },
   })
 }

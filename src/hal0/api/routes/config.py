@@ -29,7 +29,7 @@ from hal0.config.loader import hal0_config_txn, load_hal0_config
 from hal0.config.network import api_port
 from hal0.config.schema import ModelsConfig
 from hal0.registry.discover import scan_and_register
-from hal0.services.public_url import declared_public_url
+from hal0.services.public_url import declared_public_url, declared_public_url_and_source
 
 router = APIRouter()
 
@@ -61,7 +61,7 @@ _OPENWEBUI_PORT = 3001
 # providers/container.py). The ``http://<host>:8188`` fallback below is the
 # request host plus that port: it answers from other machines in the first case
 # and on the box itself alone in the second (``comfyui_lan`` tells the dashboard
-# which); HAL0_COMFYUI_PUBLIC_URL declares a URL that answers regardless.
+# which); [network].comfyui_public_url declares a URL that answers regardless.
 _COMFYUI_PORT = 8188
 
 
@@ -180,11 +180,6 @@ def _comfyui_public_url() -> str:
     return declared_public_url("comfyui")
 
 
-def openwebui_public_url() -> str:
-    """The URL the operator declared for Open WebUI (``[network].openwebui_public_url``), or ``""``."""
-    return declared_public_url("openwebui")
-
-
 def hermes_public_url() -> str:
     """The URL the operator declared for the Hermes dashboard (``[network].hermes_public_url``), or ``""``.
 
@@ -261,15 +256,25 @@ async def get_urls(request: Request) -> dict[str, object]:
           "openwebui":         "http://<host>:3001" | "https://chat.<host>",
           "openwebui_enabled": true | false,
           "openwebui_reason":  "" | "proxy_needs_public_url",
+          "openwebui_source":  "" | "setting" | "env",
           "openwebui_ip":      "" | "http://<LAN IP>:3001",
           "hermes":            "" | "https://hermes.<host>",
           "hermes_enabled":    true | false,
+          "hermes_source":     "" | "setting" | "env",
           "comfyui":           "http://<host>:8188" | "https://comfyui.<host>",
           "comfyui_public":    true | false,
           "comfyui_lan":       true | false,
           "comfyui_reason":    "" | "proxy_needs_public_url",
+          "comfyui_source":    "" | "setting" | "env",
           "comfyui_ip":        "" | "http://<LAN IP>:8188",
         }
+
+    ``<app>_source`` says where a declared address came from: ``"setting"`` for
+    ``[network].<app>_public_url`` (hal0.toml), ``"env"`` for
+    ``HAL0_<APP>_PUBLIC_URL`` in ``api.env``, which is read only while the
+    setting is empty, and ``""`` when none is declared (the link is then the
+    derived ``host:port`` one, or there is none). Settings, Network uses it to
+    say why a link exists while its field is empty.
 
     ``openwebui_ip`` / ``comfyui_ip`` are the fallback for clients that cannot resolve a
     ``.local`` name: the same app on the box's main LAN address
@@ -320,8 +325,9 @@ async def get_urls(request: Request) -> dict[str, object]:
     key is ``""`` / ``hermes_enabled = false`` so the dashboard renders the
     hermes health row without a dead-end link.
     """
-    public = openwebui_public_url()
-    hermes = hermes_public_url()
+    public, openwebui_source = declared_public_url_and_source("openwebui")
+    hermes, hermes_source = declared_public_url_and_source("hermes")
+    comfyui_source = declared_public_url_and_source("comfyui")[1]
     behind_proxy = _behind_proxy(request)
     comfyui = _comfyui_link(request)
     if public:
@@ -336,12 +342,15 @@ async def get_urls(request: Request) -> dict[str, object]:
         "openwebui": openwebui,
         "openwebui_enabled": await _openwebui_is_active(),
         "openwebui_reason": "" if openwebui else PROXY_NEEDS_PUBLIC_URL,
+        "openwebui_source": openwebui_source,
         "hermes": hermes,
         "hermes_enabled": bool(hermes),
+        "hermes_source": hermes_source,
         "comfyui": comfyui,
         "comfyui_public": bool(_comfyui_public_url()),
         "comfyui_lan": editor_on_lan(),
         "comfyui_reason": "" if comfyui else PROXY_NEEDS_PUBLIC_URL,
+        "comfyui_source": comfyui_source,
         "openwebui_ip": _lan_ip_link(request, _OPENWEBUI_PORT, openwebui),
         "comfyui_ip": (_lan_ip_link(request, _COMFYUI_PORT, comfyui) if editor_on_lan() else ""),
     }

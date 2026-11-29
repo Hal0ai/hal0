@@ -16,8 +16,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSettingsClient } from '../../data/settingsClient.js'
 import { useSettingsNetworkEdit } from '@/api/hooks/useSettings'
+import { useConfigUrls } from '@/api/hooks/useConfigUrls'
 import {
   APP_URL_FIELDS,
+  appUrlSourceNote,
   networkEditBody,
   networkFormDirty,
   networkFormFromSettings,
@@ -33,6 +35,9 @@ const inputStyle = {
 export function NetworkPanel() {
   const { settings } = useSettingsClient()
   const edit = useSettingsNetworkEdit()
+  // Says which app links still come from api.env (`<app>_source`), so an empty field with a
+  // working link explains itself.
+  const urls = useConfigUrls().data
   const live = settings.data || null
   const [form, setForm] = useState(() => networkFormFromSettings(live))
   const [error, setError] = useState(null)
@@ -110,19 +115,33 @@ export function NetworkPanel() {
           Where the dashboard&apos;s links to each app point when hal0 is reached through a reverse proxy.
           Behind a proxy there is no link until an address is set. Leave empty for none.
         </div>
-        {APP_URL_FIELDS.map((f) => (
-          <div key={f.key} className="s-row" style={{ display: 'block', padding: '13px 14px' }}>
-            <label htmlFor={`network-${f.key}`} style={{ fontSize: 13, color: 'var(--fg)' }}>{f.label}</label>
-            <input
-              id={`network-${f.key}`}
-              data-testid={`network-${f.key}`}
-              value={form[f.form]}
-              placeholder={f.example}
-              onChange={(e) => editForm({ [f.form]: e.target.value })}
-              style={{ ...inputStyle, marginTop: 6 }}
-            />
-          </div>
-        ))}
+        {APP_URL_FIELDS.map((f) => {
+          const fromEnv = appUrlSourceNote(f, urls)
+          return (
+            <div key={f.key} className="s-row" style={{ display: 'block', padding: '13px 14px' }}>
+              <label htmlFor={`network-${f.key}`} style={{ fontSize: 13, color: 'var(--fg)' }}>{f.label}</label>
+              <input
+                id={`network-${f.key}`}
+                data-testid={`network-${f.key}`}
+                value={form[f.form]}
+                placeholder={f.example}
+                aria-describedby={fromEnv ? `network-${f.key}-source` : undefined}
+                onChange={(e) => editForm({ [f.form]: e.target.value })}
+                style={{ ...inputStyle, marginTop: 6 }}
+              />
+              {fromEnv && (
+                <div
+                  id={`network-${f.key}-source`}
+                  data-testid={`network-${f.key}-source`}
+                  className="mono"
+                  style={{ fontSize: 10.5, color: 'var(--fg-4)', marginTop: 6, lineHeight: 1.55, overflowWrap: 'anywhere' }}
+                >
+                  {fromEnv}
+                </div>
+              )}
+            </div>
+          )
+        })}
         {error && (
           <div data-testid="network-error" className="mono err" style={{ fontSize: 10.5, padding: '0 14px 12px', lineHeight: 1.55 }}>
             {error}

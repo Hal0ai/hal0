@@ -265,6 +265,15 @@ def test_malformed_app_public_url_rejected(key: str, raw: str, reason: str) -> N
     assert f"{key} " in str(excinfo.value)
 
 
+@pytest.mark.parametrize("key", ("public_url", *_APP_URL_KEYS))
+def test_network_url_length_is_capped(key: str) -> None:
+    """2,000 characters is far above any real address and bounds what a save can store."""
+    longest = "https://example.com/" + "a" * (2000 - len("https://example.com/"))
+    assert getattr(NetworkConfig(**{key: longest}), key) == longest
+    with pytest.raises(pydantic.ValidationError, match=f"{key} is longer than 2000 characters"):
+        NetworkConfig(**{key: longest + "a"})
+
+
 def test_app_public_urls_default_to_unset_and_round_trip(tmp_path: Path) -> None:
     """A box with no such key loads to None; a saved address survives a reload."""
     assert all(getattr(NetworkConfig(), key) is None for key in _APP_URL_KEYS)

@@ -4544,6 +4544,12 @@ def _canonical_host(host: str) -> str | None:
     return ascii_host
 
 
+#: Longest ``[network]`` URL accepted (``public_url`` and the app addresses).
+#: Far above any real address; it bounds what a save can put in hal0.toml and
+#: what the dashboard is handed as a link.
+_URL_MAX_LENGTH = 2000
+
+
 def _split_http_url(value: str, *, what: str) -> tuple[str, str, SplitResult]:
     """Parse ``value`` as an absolute http(s) URL; return ``(scheme, netloc, parts)``.
 
@@ -4765,7 +4771,7 @@ class NetworkConfig(BaseModel):
             "has no sign-in of its own: anyone on the network can queue "
             "workflows and read what it rendered. ``loopback`` fences the "
             "port to 127.0.0.1 like every other slot (the box itself, an SSH "
-            "tunnel, or a reverse proxy you run with HAL0_COMFYUI_PUBLIC_URL). "
+            "tunnel, or a reverse proxy you run with comfyui_public_url). "
             "Applies at the next `hal0 slot restart img`."
         ),
     )
@@ -4797,6 +4803,8 @@ class NetworkConfig(BaseModel):
         if not value.strip():
             # An emptied Settings field means "unset", same as the key missing.
             return None
+        if len(value.strip()) > _URL_MAX_LENGTH:
+            raise ValueError(f"{what} is longer than {_URL_MAX_LENGTH} characters")
         scheme, netloc, parts = _split_http_url(value, what=what)
         if "?" in value or "#" in value:
             raise ValueError(f"{what} {value.strip()!r} must not carry a query or fragment")

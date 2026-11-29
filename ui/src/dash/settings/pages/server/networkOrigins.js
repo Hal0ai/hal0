@@ -13,12 +13,29 @@
 // allowlist. APP_URL_FIELDS is the one list of them for the form, the body
 // and the panel.
 
-/** The companion-app address fields: form key, `[network]` key, label, example. */
+/**
+ * The companion-app address fields: form key, `[network]` key, label, example, the app's key
+ * prefix in GET /api/config/urls (`<app>`, `<app>_source`), and the api.env variable that is
+ * read while the setting is empty.
+ */
 export const APP_URL_FIELDS = [
-  { form: 'openwebuiUrl', key: 'openwebui_public_url', label: 'Open WebUI', example: 'https://chat.example.com' },
-  { form: 'comfyuiUrl', key: 'comfyui_public_url', label: 'ComfyUI', example: 'https://comfyui.example.com' },
-  { form: 'hermesUrl', key: 'hermes_public_url', label: 'Hermes dashboard', example: 'https://hermes.example.com' },
+  { form: 'openwebuiUrl', key: 'openwebui_public_url', label: 'Open WebUI', example: 'https://chat.example.com', app: 'openwebui', env: 'HAL0_OPENWEBUI_PUBLIC_URL' },
+  { form: 'comfyuiUrl', key: 'comfyui_public_url', label: 'ComfyUI', example: 'https://comfyui.example.com', app: 'comfyui', env: 'HAL0_COMFYUI_PUBLIC_URL' },
+  { form: 'hermesUrl', key: 'hermes_public_url', label: 'Hermes dashboard', example: 'https://hermes.example.com', app: 'hermes', env: 'HAL0_HERMES_PUBLIC_URL' },
 ]
+
+/**
+ * What to say under an app's field when its link comes from api.env, else null.
+ *
+ * `urls` is GET /api/config/urls. `<app>_source` is 'env' only while the setting is empty and
+ * HAL0_<APP>_PUBLIC_URL still declares an address: the field is blank yet the dashboard links
+ * the app, and this line says why and what a save does.
+ */
+export function appUrlSourceNote(field, urls) {
+  if (!urls || urls[`${field.app}_source`] !== 'env') return null
+  const address = urls[field.app]
+  return `Currently from ${field.env} in api.env${address ? `: ${address}` : ''}. An address saved here replaces it.`
+}
 
 /** Form state from the live `[network]` section (missing section = defaults). */
 export function networkFormFromSettings(settings) {

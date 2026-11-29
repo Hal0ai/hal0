@@ -73,7 +73,7 @@ Hermes (`kind: "daemon"`):
 | `doctor` | Rows `{id, status, detail}` for `interpreter`, `plugins`, `ownership` and `gateway_unit`; `status` is `ok`, `warn`, `fail`, `absent` or `unreadable`. |
 | `approvals` | `mode`, `effective`, `in_sync` and the `pending` approval count. |
 | `memory` | `available`, `writes` and `last_write` of the agent's private namespace. |
-| `links` | `desktop`: the `HAL0_HERMES_PUBLIC_URL` value without a trailing slash, or `null`. |
+| `links` | `desktop`: the declared Hermes dashboard address (`[network].hermes_public_url`, or `HAL0_HERMES_PUBLIC_URL` while that is empty) without a trailing slash, or `null`. |
 | `job` | The newest queued or running Hermes build, `{id, kind, state}` with `kind` `converge` or `repair`, or `null`. |
 | `degraded` | Why a running Hermes is degraded: `{reason, detail, fix, command}`, where `fix` is one of `restart_gateway`, `repair`, `resync_approvals`, `cli` (a root command, in `command`) or `none`. A gateway the operator turned off (`gateway_enabled: false`) and a missing gateway unit raise no `gateway_down` (the `gateway_unit` doctor row names the install command), the API not answering is not raised while the gateway is starting, reloading or in maintenance, and `doctor_drift` is one reason per distinct fix (a `gateway_unit` row that is `unreadable`, because the check could not read Hermes' home, has fix `none`). |
 | `phase` | `working`, `broken`, `unknown`, `down`, `degraded` or `ready`. The dashboard shows `ready` as `serving` when the agent slot is up. |

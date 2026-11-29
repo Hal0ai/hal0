@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { NAV_GROUPS, VALID_IDS } from '../../SettingsNav.jsx'
 import {
   APP_URL_FIELDS,
+  appUrlSourceNote,
   networkFormDirty,
   networkFormsEqual,
   networkEditBody,
@@ -108,6 +109,39 @@ describe('network app links form', () => {
     expect(networkFormDirty({ ...form, hermesUrl: 'https://hermes.example.com' }, live)).toBe(true)
     expect(networkFormsEqual({ ...form, openwebuiUrl: ' https://chat.example.com ' }, form)).toBe(true)
     expect(networkFormsEqual({ ...form, openwebuiUrl: 'https://talk.example.com' }, form)).toBe(false)
+  })
+
+  it('says under the field when the link still comes from api.env', () => {
+    const [openwebui, comfyui, hermes] = APP_URL_FIELDS
+    const urls = {
+      openwebui: 'https://old-chat.example.com',
+      openwebui_source: 'env',
+      comfyui: 'https://comfyui.example.com',
+      comfyui_source: 'setting',
+      hermes: '',
+      hermes_source: '',
+    }
+    expect(appUrlSourceNote(openwebui, urls)).toBe(
+      'Currently from HAL0_OPENWEBUI_PUBLIC_URL in api.env: https://old-chat.example.com. An address saved here replaces it.',
+    )
+    // The setting holds the address, or nothing is declared: the field speaks for itself.
+    expect(appUrlSourceNote(comfyui, urls)).toBeNull()
+    expect(appUrlSourceNote(hermes, urls)).toBeNull()
+  })
+
+  it('says nothing before the links load, or on a hal0 that sends no source', () => {
+    for (const f of APP_URL_FIELDS) {
+      expect(appUrlSourceNote(f, undefined)).toBeNull()
+      expect(appUrlSourceNote(f, { openwebui: 'http://hal0.example:3001', comfyui: '', hermes: '' })).toBeNull()
+    }
+  })
+
+  it('names each app\'s own variable', () => {
+    expect(APP_URL_FIELDS.map((f) => [f.app, f.env])).toEqual([
+      ['openwebui', 'HAL0_OPENWEBUI_PUBLIC_URL'],
+      ['comfyui', 'HAL0_COMFYUI_PUBLIC_URL'],
+      ['hermes', 'HAL0_HERMES_PUBLIC_URL'],
+    ])
   })
 
   it('surfaces the server reason for a refused address', () => {

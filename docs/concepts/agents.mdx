@@ -62,7 +62,8 @@ its start check, and a box still on it, keep working.
 
 The agent process binds to **loopback only**. Chatting with Hermes happens in
 Hermes's own dashboard (its Chat tab), which the hal0 dashboard links to once
-`HAL0_HERMES_PUBLIC_URL` is set; hal0 does not proxy it. The old agent chat
+its address is set on Settings → Network (`[network].hermes_public_url`); hal0
+does not proxy it. The old agent chat
 proxy (`/api/agents/{id}/events`, `/submit`, `/session/*`) is gone and those
 paths return 404. The agent reaches
 hal0's own inference and admin surfaces through environment hal0 writes for

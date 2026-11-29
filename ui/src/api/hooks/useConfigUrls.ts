@@ -46,14 +46,25 @@ export interface ConfigUrls {
   comfyui_reason?: string
   /** Direct LAN-IP fallback when the name based link may not resolve. */
   comfyui_ip?: string
+  // Where each declared address came from (#4185): 'setting' for hal0.toml
+  // [network].<app>_public_url, 'env' for HAL0_<APP>_PUBLIC_URL in api.env (read only while the
+  // setting is empty), '' when none is declared. Settings ▸ Network shows 'env' under the empty
+  // field, so a link the page did not set explains itself. Absent from an older hal0.
+  openwebui_source?: PublicUrlSource
+  comfyui_source?: PublicUrlSource
+  hermes_source?: PublicUrlSource
 }
+
+export type PublicUrlSource = '' | 'setting' | 'env'
+
+export const CONFIG_URLS_KEY = ['config', 'urls'] as const
 
 export function useConfigUrls() {
   return useQuery({
-    queryKey: ['config', 'urls'],
+    queryKey: CONFIG_URLS_KEY,
     queryFn: () => apiGet<ConfigUrls>(ENDPOINTS.configUrls),
-    // Hostnames/ports only change on a redeploy — cache generously so the
-    // sidebar widget doesn't refetch on every mount.
+    // Hostnames/ports only change on a redeploy or a Settings ▸ Network save (which invalidates
+    // this key) — cache generously so the sidebar widget doesn't refetch on every mount.
     staleTime: 60_000,
   })
 }
