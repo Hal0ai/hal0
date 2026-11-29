@@ -768,7 +768,9 @@ remove_dangling_hal0_images() {
 #     extraction_env.py, installer/wrappers/hal0-systemctl; and the two
 #     isolation drop-ins an interrupted `hal0 memory embedder switch` or
 #     `migrate fold-in` leaves: zzzz-hal0-embedder-switch.conf, embedder_switch.py,
-#     zzzz-hal0-memory-fold-in.conf, fold_in.py). zz-h0-98-llm-global-cap.conf is
+#     zzzz-hal0-memory-fold-in.conf, fold_in.py; and the fixed offline-gate
+#     drop-in zzzz-hal0-offline-gate.conf, #4003, which every uninstall already
+#     removed above). zz-h0-98-llm-global-cap.conf is
 #     hand-maintained and stays. The directory goes only when nothing else is
 #     in it, and a file that is not hal0's is named;
 #   - /var/log/hal0 and /run/hal0, which the agent unit's LogsDirectory= and
@@ -782,7 +784,8 @@ remove_hal0_leftovers() {
     local name file removed=0
     if [[ -d "${dropin_dir}" ]]; then
         for name in extraction-model.conf showcase-lanes.conf \
-            zzzz-hal0-embedder-switch.conf zzzz-hal0-memory-fold-in.conf; do
+            zzzz-hal0-embedder-switch.conf zzzz-hal0-memory-fold-in.conf \
+            zzzz-hal0-offline-gate.conf; do
             file="${dropin_dir}/${name}"
             [[ -e "${file}" || -L "${file}" ]] || continue
             rm_path "${file}"
@@ -1028,6 +1031,12 @@ do
     rm_path "${UNIT_FILE}"
 done
 
+# #4003 (ADR-0067): the memory engine's fixed offline-gate drop-in goes on
+# every uninstall, before the gate it runs (removed below, after the reload):
+# a drop-in left behind would name a gate that is gone. hal0's other engine
+# drop-ins stay unless --purge (remove_hal0_leftovers).
+rm_path "${UNIT_DIR}/hindsight-api.service.d/zzzz-hal0-offline-gate.conf"
+
 # Per-instance slot/agent drop-in dirs the orchestrator renders at runtime
 # (hal0-slot@<name>.service.d/, hal0-agent@<name>.service.d/) plus the named
 # drop-ins the installer ships. Glob-sweep so extra agents/slots come clean.
@@ -1087,7 +1096,9 @@ step "Removing code"
 # shared venv (venv/), and the Hermes hooks (hermes-hooks/). Removing the whole
 # dir gets all of them in one shot (#495). The `[[ -L .../current ]]` test
 # catches the editable→FHS layout where `current` is a symlink into a
-# versioned dir even if LIB_DIR itself isn't a plain dir.
+# versioned dir even if LIB_DIR itself isn't a plain dir. The memory engine's
+# start gate goes first, by name, after its drop-in and the reload above (#4003).
+rm_path "${LIB_DIR}/bin/hal0-hs-start-gate"
 if [[ -d "${LIB_DIR}" || -L "${LIB_DIR}/current" ]]; then
     rm_path "${LIB_DIR}"
 else

@@ -4313,14 +4313,117 @@ def refresh_privileged_wrappers(target: Path, *, job_id: str | None = None) -> d
             )
             log.warning("updater.sudoers_refresh_failed", job_id=job_id, seam=seam.name, error=msg)
 
+    offline_gate = _refresh_offline_gate(target, SEAM_BIN_DIR, errors, job_id=job_id)
+
     log.info(
         "updater.wrappers_refreshed",
         job_id=job_id,
         refreshed=refreshed,
         sudoers_refreshed=sudoers_refreshed,
+        offline_gate=offline_gate,
         errors=errors or None,
     )
-    return {"refreshed": refreshed, "sudoers_refreshed": sudoers_refreshed, "errors": errors}
+    return {
+        "refreshed": refreshed,
+        "sudoers_refreshed": sudoers_refreshed,
+        "offline_gate": offline_gate,
+        "errors": errors,
+    }
+
+
+#: The memory engine's start gate (#4003, ADR-0067), beside the sudo wrappers
+#: but not one of them: no sudoers grant, not in ``SEAMS``, no wrapper verb.
+OFFLINE_GATE_NAME = "hal0-hs-start-gate"
+#: The fixed drop-in that runs the gate as ``ExecStartPre=``.
+OFFLINE_GATE_DROPIN_NAME = "zzzz-hal0-offline-gate.conf"
+
+
+def _install_root_file(src: Path, dest: Path, mode: int) -> bool:
+    """Put ``src``'s bytes at ``dest`` by rename from a fixed temp name; False when already so.
+
+    Root-only caller. The temp name ``.<name>.hal0-new`` in ``dest``'s own
+    directory is unlinked first (a link there is removed, never followed),
+    then created ``O_EXCL|O_NOFOLLOW``, written, given ``mode`` and fsynced,
+    and renamed over ``dest``: ``dest`` is the old file or the new one, and a
+    link at ``dest`` is replaced, not written through. A new file made by
+    root is root's.
+    """
+    data = src.read_bytes()
+    with contextlib.suppress(OSError):
+        st = os.lstat(dest)
+        if (
+            stat.S_ISREG(st.st_mode)
+            and stat.S_IMODE(st.st_mode) == mode
+            and dest.read_bytes() == data
+        ):
+            return False
+    dest.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    tmp = dest.parent / f".{dest.name}.hal0-new"
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view) :]
+            os.fchmod(fd, mode)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, dest)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    return True
+
+
+def _refresh_offline_gate(
+    target: Path, bin_dir: Path, errors: dict[str, str], *, job_id: str | None
+) -> str:
+    """Refresh the memory engine's start gate, then its drop-in, from the release tree (#4003).
+
+    Fixed sources (``installer/wrappers/hal0-hs-start-gate``,
+    ``installer/systemd/hindsight-api.service.d/zzzz-hal0-offline-gate.conf``),
+    fixed destinations (``bin_dir``, :data:`SYSTEMD_UNIT_DIR`), nothing per
+    box. Skipped unless the release ships both. The gate goes first and the
+    drop-in only once the gate is in place, so the drop-in never names a gate
+    that is not there; then one ``daemon-reload`` when the drop-in changed.
+    Returns ``"refreshed"``, ``"unchanged"``, ``"skipped"`` or ``"failed"``;
+    a failure is recorded in ``errors``, never raised.
+    """
+    gate_src = target / "installer" / "wrappers" / OFFLINE_GATE_NAME
+    dropin_src = (
+        target / "installer" / "systemd" / "hindsight-api.service.d" / OFFLINE_GATE_DROPIN_NAME
+    )
+    if not (gate_src.is_file() and dropin_src.is_file()):
+        return "skipped"
+    dropin_dest = SYSTEMD_UNIT_DIR / "hindsight-api.service.d" / OFFLINE_GATE_DROPIN_NAME
+    changed = False
+    for name, src, dest, mode in (
+        (OFFLINE_GATE_NAME, gate_src, bin_dir / OFFLINE_GATE_NAME, 0o755),
+        (OFFLINE_GATE_DROPIN_NAME, dropin_src, dropin_dest, 0o644),
+    ):
+        try:
+            wrote = _install_root_file(src, dest, mode)
+        except OSError as exc:
+            errors[name] = str(exc)
+            log.warning("updater.wrapper_refresh_failed", job_id=job_id, seam=name, error=str(exc))
+            return "failed"
+        changed = changed or wrote
+        if wrote and name == OFFLINE_GATE_DROPIN_NAME:
+            reload_error = _systemctl_error("daemon-reload")
+            if reload_error is not None:
+                errors[name] = f"daemon-reload: {reload_error}"
+                log.warning(
+                    "updater.wrapper_refresh_failed",
+                    job_id=job_id,
+                    seam=name,
+                    error=f"daemon-reload: {reload_error}",
+                )
+                return "failed"
+    return "refreshed" if changed else "unchanged"
 
 
 #: Where ``install.sh`` symlinks the CLI onto PATH (installer/install.sh:1078,

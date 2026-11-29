@@ -176,6 +176,24 @@ unit_left_off_note() {
     info "${unit} is ${state}; left as is (run '${turn_on}' to turn it on)"
 }
 
+# install_root_file_atomic SRC DST MODE — replace DST with a copy of SRC by
+# rename (#4003): a temp file made by mktemp in DST's own directory, the bytes,
+# the mode, fsync, then `mv -fT` over DST, so DST is the old file or the new
+# one and never half of either, and a link at DST is replaced, not written
+# through. A root caller's new file is root's. The temp file goes on failure.
+install_root_file_atomic() {
+    local src="$1" dst="$2" mode="$3" tmp=""
+    tmp="$(mktemp "$(dirname -- "${dst}")/.$(basename -- "${dst}").XXXXXX")" || return 1
+    if cat -- "${src}" > "${tmp}" \
+        && chmod "${mode}" "${tmp}" \
+        && sync -- "${tmp}" \
+        && mv -fT -- "${tmp}" "${dst}"; then
+        return 0
+    fi
+    rm -f -- "${tmp}"
+    return 1
+}
+
 # Report the exit of `hermes_gateway_regen install|migrate`. Exit 3 means the
 # gateway moved onto hermes-gateway.service and only the old suffixed unit
 # file is left (GatewayCleanupError); any other non-zero exit warns `failed`.
@@ -2436,6 +2454,35 @@ PYEOF
         die "${SYSTEMCTL_SRC} not found — the slot-lifecycle seam cannot be installed; hal0 would be unable to start any slot"
     else
         warn "${SYSTEMCTL_SRC} not found — systemctl seam helper not installed"
+    fi
+
+    # #4003 (ADR-0067): the memory engine's start gate and the fixed drop-in
+    # that runs it as ExecStartPre= before every engine start. The gate decides
+    # each time whether the engine starts offline, online, or not at all (a
+    # model file missing and no network). Real installs only: the drop-in names
+    # the gate at the fixed /usr/lib/hal0/bin (LIB_DIR is /usr/lib/hal0 whatever
+    # HAL0_PREFIX says), which a dev install does not have. The gate goes first
+    # and the drop-in second, each by atomic rename, so the drop-in never names
+    # a gate that is not there; a failed gate write leaves the drop-in alone.
+    # The `systemctl daemon-reload` after this seam section picks the drop-in
+    # up, before the engine's own block below starts the engine. `hal0 update`
+    # refreshes both the same way (updater.refresh_privileged_wrappers). Fixed
+    # text, nothing per box; only root writes either.
+    START_GATE_SRC="${REPO_ROOT}/installer/wrappers/hal0-hs-start-gate"
+    OFFLINE_GATE_DROPIN_SRC="${REPO_ROOT}/installer/systemd/hindsight-api.service.d/zzzz-hal0-offline-gate.conf"
+    if [[ "${DEV_MODE}" -eq 0 && -f "${START_GATE_SRC}" && -f "${OFFLINE_GATE_DROPIN_SRC}" ]]; then
+        if install -d -m 0755 -o root -g root "${LIB_DIR}/bin" \
+            && install_root_file_atomic "${START_GATE_SRC}" "${LIB_DIR}/bin/hal0-hs-start-gate" 0755; then
+            info "wrote ${LIB_DIR}/bin/hal0-hs-start-gate"
+            if install -d -m 0755 -o root -g root "${UNIT_DIR}/hindsight-api.service.d" \
+                && install_root_file_atomic "${OFFLINE_GATE_DROPIN_SRC}" "${UNIT_DIR}/hindsight-api.service.d/zzzz-hal0-offline-gate.conf" 0644; then
+                info "wrote ${UNIT_DIR}/hindsight-api.service.d/zzzz-hal0-offline-gate.conf"
+            else
+                warn "could not write the memory engine's offline-gate drop-in; it keeps starting online"
+            fi
+        else
+            warn "could not install ${LIB_DIR}/bin/hal0-hs-start-gate; the memory engine keeps starting online"
+        fi
     fi
 
     # sudoers grant for the systemctl seam. Real installs only; visudo-validate

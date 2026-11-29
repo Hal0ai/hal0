@@ -17,6 +17,7 @@ independent ``visudo -cf`` pass.
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -231,6 +232,179 @@ def test_sudoers_dropin_never_installed_when_visudo_rejects_it(
     assert result["sudoers_refreshed"] == []
     assert any(c[0] == "visudo" for c in calls)
     assert not any(c[0] == "install" and "0440" in c for c in calls)
+
+
+# ── #4003 (ADR-0067): the memory engine's start gate and its fixed drop-in ──
+
+_GATE = "hal0-hs-start-gate"
+_GATE_DROPIN = "zzzz-hal0-offline-gate.conf"
+
+
+def _ship_gate(target: Path, *, gate: bool = True, dropin: bool = True) -> None:
+    if gate:
+        (target / "installer" / "wrappers" / _GATE).write_text("#!gate v2\n", encoding="utf-8")
+    if dropin:
+        d = target / "installer" / "systemd" / "hindsight-api.service.d"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / _GATE_DROPIN).write_text("[Service]\n# v2\n", encoding="utf-8")
+
+
+@pytest.fixture
+def unit_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "etc-systemd-system"
+    monkeypatch.setattr("hal0.updater.updater.SYSTEMD_UNIT_DIR", path)
+    return path
+
+
+def test_the_gate_then_its_drop_in_are_written_and_systemd_reloaded(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seam_dirs: tuple[Path, Path],
+    unit_dir: Path,
+) -> None:
+    from hal0.updater import updater
+
+    monkeypatch.setattr("hal0.updater.updater.os.geteuid", lambda: 0)
+    fake_run = FakeRun()
+    monkeypatch.setattr("hal0.updater.updater.subprocess.run", fake_run)
+    events: list[str] = []
+    real_replace = os.replace
+
+    def recording_replace(src: Any, dst: Any, *a: Any, **k: Any) -> None:
+        events.append(f"rename {Path(dst).name} (from {Path(src).name})")
+        real_replace(src, dst, *a, **k)
+
+    monkeypatch.setattr(updater.os, "replace", recording_replace)
+    target = _release_tree(tmp_path, seams=())
+    _ship_gate(target)
+    bin_dir, _ = seam_dirs
+
+    result = refresh_privileged_wrappers(target)
+
+    assert result["offline_gate"] == "refreshed"
+    gate = bin_dir / _GATE
+    dropin = unit_dir / "hindsight-api.service.d" / _GATE_DROPIN
+    assert gate.read_text(encoding="utf-8") == "#!gate v2\n"
+    assert stat.S_IMODE(gate.stat().st_mode) == 0o755
+    assert dropin.read_text(encoding="utf-8") == "[Service]\n# v2\n"
+    assert stat.S_IMODE(dropin.stat().st_mode) == 0o644
+    assert events == [
+        f"rename {_GATE} (from .{_GATE}.hal0-new)",
+        f"rename {_GATE_DROPIN} (from .{_GATE_DROPIN}.hal0-new)",
+    ], "gate first, each by rename from a fixed temp name"
+    assert ["systemctl", "daemon-reload"] in fake_run.calls
+    assert sorted(os.listdir(bin_dir)) == [_GATE]
+    assert sorted(os.listdir(dropin.parent)) == [_GATE_DROPIN]
+
+
+def test_unchanged_files_are_not_rewritten_and_need_no_reload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seam_dirs: tuple[Path, Path],
+    unit_dir: Path,
+) -> None:
+    monkeypatch.setattr("hal0.updater.updater.os.geteuid", lambda: 0)
+    fake_run = FakeRun()
+    monkeypatch.setattr("hal0.updater.updater.subprocess.run", fake_run)
+    target = _release_tree(tmp_path, seams=())
+    _ship_gate(target)
+    assert refresh_privileged_wrappers(target)["offline_gate"] == "refreshed"
+    fake_run.calls.clear()
+
+    assert refresh_privileged_wrappers(target)["offline_gate"] == "unchanged"
+    assert ["systemctl", "daemon-reload"] not in fake_run.calls
+
+
+@pytest.mark.parametrize(
+    ("gate", "dropin"),
+    [(False, False), (False, True), (True, False)],
+    ids=["none", "no-gate", "no-dropin"],
+)
+def test_a_release_without_both_files_skips_them(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seam_dirs: tuple[Path, Path],
+    unit_dir: Path,
+    gate: bool,
+    dropin: bool,
+) -> None:
+    monkeypatch.setattr("hal0.updater.updater.os.geteuid", lambda: 0)
+    fake_run = FakeRun()
+    monkeypatch.setattr("hal0.updater.updater.subprocess.run", fake_run)
+    target = _release_tree(tmp_path, seams=())
+    _ship_gate(target, gate=gate, dropin=dropin)
+
+    result = refresh_privileged_wrappers(target)
+
+    assert result["offline_gate"] == "skipped"
+    assert not (seam_dirs[0] / _GATE).exists()
+    assert not (unit_dir / "hindsight-api.service.d" / _GATE_DROPIN).exists()
+    assert fake_run.calls == []
+
+
+def test_a_failed_gate_write_never_writes_the_drop_in(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seam_dirs: tuple[Path, Path],
+    unit_dir: Path,
+) -> None:
+    """The drop-in must never name a gate that is not there."""
+    monkeypatch.setattr("hal0.updater.updater.os.geteuid", lambda: 0)
+    fake_run = FakeRun()
+    monkeypatch.setattr("hal0.updater.updater.subprocess.run", fake_run)
+    target = _release_tree(tmp_path, seams=())
+    _ship_gate(target)
+    bin_dir, _ = seam_dirs
+    bin_dir.parent.mkdir(parents=True, exist_ok=True)
+    bin_dir.write_text("not a directory", encoding="utf-8")
+
+    result = refresh_privileged_wrappers(target)
+
+    assert result["offline_gate"] == "failed"
+    assert _GATE in result["errors"]
+    assert not (unit_dir / "hindsight-api.service.d" / _GATE_DROPIN).exists()
+    assert ["systemctl", "daemon-reload"] not in fake_run.calls
+
+
+def test_the_gate_refresh_does_not_follow_a_planted_temp_link(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seam_dirs: tuple[Path, Path],
+    unit_dir: Path,
+) -> None:
+    monkeypatch.setattr("hal0.updater.updater.os.geteuid", lambda: 0)
+    monkeypatch.setattr("hal0.updater.updater.subprocess.run", FakeRun())
+    target = _release_tree(tmp_path, seams=())
+    _ship_gate(target)
+    bin_dir, _ = seam_dirs
+    bin_dir.mkdir(parents=True)
+    victim = tmp_path / "victim"
+    victim.write_text("keep\n", encoding="utf-8")
+    (bin_dir / f".{_GATE}.hal0-new").symlink_to(victim)
+
+    assert refresh_privileged_wrappers(target)["offline_gate"] == "refreshed"
+    assert victim.read_text(encoding="utf-8") == "keep\n"
+    assert (bin_dir / _GATE).read_text(encoding="utf-8") == "#!gate v2\n"
+
+
+def test_the_gate_refresh_is_root_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seam_dirs: tuple[Path, Path],
+    unit_dir: Path,
+) -> None:
+    monkeypatch.setattr("hal0.updater.updater.os.geteuid", lambda: 1000)
+    target = _release_tree(tmp_path, seams=())
+    _ship_gate(target)
+    refresh_privileged_wrappers(target)
+    assert not (seam_dirs[0] / _GATE).exists()
+    assert not unit_dir.exists()
+
+
+def test_the_real_release_tree_ships_both_files() -> None:
+    repo = Path(__file__).resolve().parents[2]
+    assert (repo / "installer" / "wrappers" / _GATE).is_file()
+    assert (repo / "installer" / "systemd" / "hindsight-api.service.d" / _GATE_DROPIN).is_file()
 
 
 def test_activate_release_includes_wrappers_refreshed_key(

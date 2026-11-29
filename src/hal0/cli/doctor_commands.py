@@ -1104,6 +1104,9 @@ def wrappers(
         console.print(
             f"[green]✓[/green]  sudoers refreshed: {', '.join(wrappers_result['sudoers_refreshed'])}"
         )
+    if wrappers_result.get("offline_gate") == "refreshed":
+        # #4003: the memory engine's start gate and its fixed drop-in.
+        console.print("[green]✓[/green]  memory engine start gate and its drop-in refreshed")
     for seam, err in wrappers_result["errors"].items():
         console.print(f"[red]✗[/red]  {seam}: {err}")
 
