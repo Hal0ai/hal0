@@ -681,6 +681,8 @@ def _render_audit(title: str, rows: list[dict[str, str]]) -> None:
         # #1739: perms deliberately never follows a symlink, so its target
         # (outside the declared tree) is never chowned.
         "symlink": "[dim]symlink[/dim]",
+        # Could not be checked (e.g. hal0.toml unreadable): reported, never repaired.
+        "unknown": "[yellow]not checked[/yellow]",
     }
     table = Table(title=title)
     table.add_column("Check", style="bold")
@@ -813,7 +815,17 @@ def perms(
     # looks. Lazy import: the provider module is only loaded for this command.
     from hal0.providers import flm as flm_mod
 
-    flm_rows = flm_mod.audit_host_flm_store_link()
+    try:
+        flm_rows = flm_mod.audit_host_flm_store_link()
+    except Exception as exc:  # an audit bug must not skip the rest of perms
+        flm_rows = [
+            {
+                "path": "FLM store",
+                "label": "FLM store link",
+                "status": "unknown",
+                "detail": f"the FLM audit failed ({type(exc).__name__}): not checked",
+            }
+        ]
     if not json_output and flm_rows:
         _render_audit("FLM (NPU) store link (#2446)", flm_rows)
     flm_drift = has_ownership_drift(flm_rows)

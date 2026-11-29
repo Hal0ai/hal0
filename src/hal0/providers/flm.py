@@ -231,9 +231,10 @@ def _folder_signature(folder: Path) -> frozenset[tuple[str, int]]:
 def _model_folders(directory: Path) -> tuple[dict[str, frozenset[tuple[str, int]]], int]:
     """``({name: signature}, ignored)`` for the plausible model folders in ``directory``.
 
-    A model folder is a directory (not a link) whose name is not hidden and does
-    not end like a partial download; everything else is counted in ``ignored``.
-    Raises ``OSError`` on any error listing or reading it.
+    A model folder is a directory whose name is not hidden and does not end like
+    a partial download. A link with such a name counts too, by its link text,
+    since it may lead to a model; it is never followed. Everything else is
+    counted in ``ignored``. Raises ``OSError`` on any error listing or reading it.
     """
     import stat as _stat
 
@@ -242,14 +243,14 @@ def _model_folders(directory: Path) -> tuple[dict[str, frozenset[tuple[str, int]
     for child in directory.iterdir():
         name = child.name
         st = child.lstat()
-        if (
-            name.startswith(".")
-            or name.endswith(_PARTIAL_SUFFIXES)
-            or not _stat.S_ISDIR(st.st_mode)
-        ):
+        if name.startswith(".") or name.endswith(_PARTIAL_SUFFIXES):
             ignored += 1
-            continue
-        folders[name] = _folder_signature(child)
+        elif _stat.S_ISLNK(st.st_mode):
+            folders[name] = frozenset({("-> " + os.readlink(child), -2)})
+        elif _stat.S_ISDIR(st.st_mode):
+            folders[name] = _folder_signature(child)
+        else:
+            ignored += 1
     return folders, ignored
 
 
@@ -313,9 +314,36 @@ def _missing_target_message(default: str, old_target: str, home: str) -> str:
     )
 
 
+def _empty_target_message(default: str, old_target: str, home: str) -> str:
+    return (
+        f"{default} links to {old_target}, which is an empty directory outside {home}. "
+        f"An unmounted share looks exactly like that, and re-pointing the link now "
+        f"would leave its models behind when it is mounted again. The link was left as "
+        f"it is. If that directory is not used any more, remove the link {default} and "
+        f"run `sudo hal0 doctor perms --fix` again."
+    )
+
+
+def _unreachable_target_message(default: str, old_target: str, store: str, exc: OSError) -> str:
+    reason = exc.strerror or type(exc).__name__
+    return (
+        f"{default} links to {old_target}, which {_HOST_FLM_USER} cannot read ({reason}), "
+        f"so hal0 cannot tell whether it holds models. The link was left as it is. If it "
+        f"holds models the NPU slot should serve, either set [models].flm_store to "
+        f"{old_target} (no files move) or move them into {store}; if it is not used any "
+        f"more, remove the link {default}. Then run `sudo hal0 doctor perms --fix` again."
+    )
+
+
 def _inside(path: str, root: str) -> bool:
-    path, root = os.path.normpath(path), os.path.normpath(root)
-    return path == root or path.startswith(root + os.sep)
+    """Whether ``path`` is ``root`` or below it, comparing real paths.
+
+    Both sides are resolved, so a home that is itself a link, or a relative link
+    target, compares by where it really is; ``/var/lib/hal0x`` is not inside
+    ``/var/lib/hal0``.
+    """
+    path, root = os.path.realpath(path), os.path.realpath(root)
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
 def _check_link_target(default: str, old_target: str, store: Path, home: str) -> None:
@@ -323,27 +351,39 @@ def _check_link_target(default: str, old_target: str, store: Path, home: str) ->
 
     Re-pointing is allowed when the old target is a directory holding no model
     folder the store lacks or holds differently, when it is not a directory, or
-    when it is missing and lies inside the service account's home (hal0's own
-    tree). A missing target anywhere else may be a share that is not mounted,
-    so it is refused. Any other error reaching the target (permission, I/O, a
-    link loop) propagates as ``OSError``, which the caller turns into a refusal.
+    when it is missing or empty and lies inside the service account's home
+    (hal0's own tree). A missing or empty target anywhere else may be a share
+    that is not mounted, so it is refused; so is a target that cannot be read
+    (permission, I/O, a link loop), with both remedies named.
     """
     import stat as _stat
 
+    details = {"default": default, "old_target": old_target}
     try:
         st = _stat_link_target(old_target)
     except FileNotFoundError:
         if _inside(old_target, home):
             return
         raise FLMStoreLinkError(
-            _missing_target_message(default, old_target, home),
-            details={"default": default, "old_target": old_target},
+            _missing_target_message(default, old_target, home), details=details
         ) from None
     except NotADirectoryError:
         return
+    except OSError as exc:
+        raise FLMStoreLinkError(
+            _unreachable_target_message(default, old_target, str(store), exc), details=details
+        ) from exc
     if not _stat.S_ISDIR(st.st_mode):
         return
-    cmp = _compare_with_store(Path(old_target), store)
+    try:
+        empty = not any(True for _ in os.scandir(old_target))
+        cmp = _compare_with_store(Path(old_target), store)
+    except OSError as exc:
+        raise FLMStoreLinkError(
+            _unreachable_target_message(default, old_target, str(store), exc), details=details
+        ) from exc
+    if empty and not _inside(old_target, home):
+        raise FLMStoreLinkError(_empty_target_message(default, old_target, home), details=details)
     if cmp["stranded"]:
         raise FLMStoreLinkError(
             _stranded_link_message(default, old_target, str(store), cmp),
@@ -552,7 +592,7 @@ def _flm_dirs_outside_store(store: str, models: Any) -> list[str]:
 def _target_report(other: str, store: str) -> dict[str, Any]:
     """Counts only (no names): ``{state, stranded, store_only, ignored}`` for ``other``.
 
-    ``state`` is ``missing``, ``notdir`` or ``dir``; the counts are those of
+    ``state`` is ``missing``, ``notdir``, ``empty`` or ``dir``; the counts are those of
     :func:`_compare_with_store` and are zero unless ``state`` is ``dir``.
     Raises ``OSError`` on any other error reaching ``other`` or the store.
     """
@@ -570,11 +610,162 @@ def _target_report(other: str, store: str) -> dict[str, Any]:
     if not _stat.S_ISDIR(st.st_mode):
         report["state"] = "notdir"
         return report
+    if not any(True for _ in os.scandir(other)):
+        report["state"] = "empty"
+        return report
     cmp = _compare_with_store(Path(other), Path(store))
     report.update(
         stranded=len(cmp["stranded"]), store_only=len(cmp["store_only"]), ignored=cmp["ignored"]
     )
     return report
+
+
+#: The only variables a child run as the service account inherits from its root
+#: caller: the ones that decide which store and home hal0 resolves, so the child
+#: sees the same paths root does.
+_DROP_PASSTHROUGH = ("HAL0_HOME", "HAL0_FLM_MODELS_DIR", "HAL0_FLM_HOME", "HAL0_FLM_USER")
+
+
+def _service_user_env(uid: int) -> dict[str, str]:
+    """The whole environment of a child run as the service account.
+
+    Built from nothing (as ``env -i`` would), then the path variables in
+    :data:`_DROP_PASSTHROUGH` that are set. ``HOME`` is the account's own.
+    """
+    import pwd
+
+    try:
+        home = pwd.getpwuid(uid).pw_dir
+    except KeyError:
+        home = "/"
+    env = {
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "LANG": "C.UTF-8",
+        "HOME": home,
+    }
+    for name in _DROP_PASSTHROUGH:
+        value = os.environ.get(name)
+        if value is not None:
+            env[name] = value
+    return env
+
+
+#: Most bytes read from each output stream of a child run as the service
+#: account; more ends the child (:func:`_bounded_run`).
+_DROP_OUTPUT_LIMIT = 64 * 1024
+
+
+class _DropOutputTooLarge(OSError):
+    """A child run as the service account wrote more than :data:`_DROP_OUTPUT_LIMIT`."""
+
+
+def _bounded_run(argv: list[str], *, timeout: float | None = None, **kwargs: Any) -> Any:
+    """``subprocess.run`` for the service-account children, with bounded output.
+
+    Reads standard output and error as they come, ends the child (and raises
+    :class:`_DropOutputTooLarge`) once either passes :data:`_DROP_OUTPUT_LIMIT`
+    bytes, and ends it and raises ``subprocess.TimeoutExpired`` at ``timeout``.
+    ``capture_output``, ``text`` and ``check`` are accepted for the same call
+    shape as ``subprocess.run``; output is always captured and never checked.
+    """
+    import selectors
+    import subprocess
+    import time
+
+    kwargs.pop("capture_output", None)
+    kwargs.pop("check", None)
+    text = bool(kwargs.pop("text", False))
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs)
+    assert proc.stdout is not None and proc.stderr is not None
+    out_fd, err_fd = proc.stdout.fileno(), proc.stderr.fileno()
+    bufs = {out_fd: bytearray(), err_fd: bytearray()}
+    deadline = None if timeout is None else time.monotonic() + timeout
+    sel = selectors.DefaultSelector()
+    try:
+        for fd in bufs:
+            sel.register(fd, selectors.EVENT_READ)
+        while sel.get_map():
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and left <= 0:
+                raise subprocess.TimeoutExpired(argv, timeout or 0)
+            for key, _ in sel.select(left):
+                chunk = os.read(key.fd, 8192)
+                if not chunk:
+                    sel.unregister(key.fd)
+                    continue
+                buf = bufs[key.fd]
+                buf += chunk
+                if len(buf) > _DROP_OUTPUT_LIMIT:
+                    raise _DropOutputTooLarge(f"more than {_DROP_OUTPUT_LIMIT} bytes of output")
+        left = None if deadline is None else max(0.0, deadline - time.monotonic())
+        returncode = proc.wait(timeout=left)
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    finally:
+        sel.close()
+        proc.stdout.close()
+        proc.stderr.close()
+    out, err = bytes(bufs[out_fd]), bytes(bufs[err_fd])
+    if text:
+        return subprocess.CompletedProcess(
+            argv, returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+        )
+    return subprocess.CompletedProcess(argv, returncode, out, err)
+
+
+def _run_as_service_user(
+    code: str, args: list[str], uid: int, gid: int, *, run: Any = None, timeout: float | None = None
+) -> Any:
+    """Run ``code`` as the service account; return the completed process.
+
+    The interpreter is root's own (``sys.executable``) in isolated mode
+    (``-I``: no user site, no ``PYTHON*`` variables, no script or working
+    directory on the path), with the environment from
+    :func:`_service_user_env`, no supplementary groups, no terminal on standard
+    input, and ``/`` as the working directory. Its output is read up to
+    :data:`_DROP_OUTPUT_LIMIT` bytes per stream (:func:`_bounded_run`).
+    """
+    import subprocess
+    import sys
+
+    return (run or _bounded_run)(
+        [sys.executable, "-I", "-c", code, *args],
+        user=uid,
+        group=gid,
+        extra_groups=[],
+        env=_service_user_env(uid),
+        stdin=subprocess.DEVNULL,
+        cwd="/",
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=timeout,
+    )
+
+
+_REPORT_STATES = frozenset({"missing", "notdir", "empty", "dir"})
+
+
+def _valid_report(raw: str) -> dict[str, Any]:
+    """Parse and check what a count run as the service account printed.
+
+    Exactly ``state`` (one of :data:`_REPORT_STATES`) and the three counts as
+    non-negative integers; anything else raises ``ValueError``.
+    """
+    import json
+
+    data = json.loads(raw)
+    if not isinstance(data, dict) or set(data) != {"state", "stranded", "store_only", "ignored"}:
+        raise ValueError("unexpected answer from the count")
+    if not isinstance(data["state"], str) or data["state"] not in _REPORT_STATES:
+        raise ValueError("unexpected answer from the count")
+    for key in ("stranded", "store_only", "ignored"):
+        value = data[key]
+        if type(value) is not int or value < 0:
+            raise ValueError("unexpected answer from the count")
+    return data
 
 
 def _target_report_for_audit(other: str, store: str, *, run: Any = None) -> dict[str, Any]:
@@ -585,11 +776,7 @@ def _target_report_for_audit(other: str, store: str, *, run: Any = None) -> dict
     word: the count runs as that account and returns numbers only.
     """
     if os.geteuid() != 0:
-        return _target_report(other, store)
-    import json
-    import subprocess
-    import sys
-
+        return _target_report(other, store)  # raises OSError only
     try:
         uid, gid = _service_ids()
     except KeyError:  # no service account to run as (dev box)
@@ -599,21 +786,21 @@ def _target_report_for_audit(other: str, store: str, *, run: Any = None) -> dict
         "from hal0.providers.flm import _target_report\n"
         "print(json.dumps(_target_report(sys.argv[1], sys.argv[2])))\n"
     )
-    proc = (run or subprocess.run)(
-        [sys.executable, "-c", code, other, store],
-        user=uid,
-        group=gid,
-        extra_groups=[],
-        cwd="/",
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
+    import subprocess
+
+    try:
+        proc = _run_as_service_user(code, [other, store], uid, gid, run=run, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise OSError("the count took longer than 60 s") from None
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise OSError(f"the count could not run ({type(exc).__name__})") from None
     if proc.returncode != 0:
-        lines = (proc.stderr or "").strip().splitlines()
-        raise OSError(lines[-1] if lines else f"exit {proc.returncode}")
-    return dict(json.loads(proc.stdout))
+        lines = str(proc.stderr or "").strip().splitlines()
+        raise OSError(lines[-1][:200] if lines else f"exit {proc.returncode}")
+    try:
+        return _valid_report(str(proc.stdout))
+    except Exception:  # bad JSON, wrong shape, or nesting deep enough to recurse
+        raise OSError("unexpected answer from the count") from None
 
 
 def _report_detail(report: dict[str, Any], other: str, store: str) -> str:
@@ -667,6 +854,31 @@ def _creatable_by(path: str, uid: int, gid: int) -> bool:
     return False
 
 
+def _config_failure(exc: BaseException) -> str:
+    """What went wrong reading ``hal0.toml``, by kind and key name only.
+
+    Never the values: a validation error's text quotes every bad value, and
+    this goes to doctor output and installer logs.
+    """
+    cause = exc.__cause__ or exc
+    errors = getattr(cause, "errors", None)
+    if callable(errors):
+        try:
+            items = list(errors())
+        except Exception:
+            items = []
+        parts = [
+            ".".join(str(p) for p in item.get("loc", ())) + f": {item.get('type', 'invalid')}"
+            for item in items[:5]
+        ]
+        if parts:
+            more = f" and {len(items) - 5} more" if len(items) > 5 else ""
+            return "invalid settings: " + "; ".join(parts) + more
+    if type(cause).__name__ == "TOMLDecodeError":
+        return "not valid TOML"
+    return type(cause).__name__
+
+
 def audit_host_flm_store_link(*, run: Any = None) -> list[dict[str, str]]:
     """Audit rows (``{path,label,status,detail}``) for ``hal0 doctor perms`` (#2446).
 
@@ -688,12 +900,16 @@ def audit_host_flm_store_link(*, run: Any = None) -> list[dict[str, str]]:
     except Exception as exc:
         # The store path falls back to a default on the same error, so nothing
         # below would describe this box: say so instead of printing clean rows.
+        # "unknown", not "drift": a forced fix must not repair fallback paths.
         return [
             {
                 "path": "hal0.toml",
                 "label": "FLM stores",
-                "status": "drift",
-                "detail": f"cannot read the config ({exc}): the FLM stores were not checked",
+                "status": "unknown",
+                "detail": (
+                    f"cannot read the config ({_config_failure(exc)}): "
+                    f"the FLM stores were not checked"
+                ),
             }
         ]
 
@@ -721,13 +937,14 @@ def audit_host_flm_store_link(*, run: Any = None) -> list[dict[str, str]]:
                 home = str(default_p.parent.parent.parent)
                 try:
                     report = _target_report_for_audit(target, store, run=run)
-                except (OSError, ValueError) as exc:
+                except Exception as exc:  # the helper raises OSError; never crash doctor
                     detail += f"; cannot read the link's target as {_HOST_FLM_USER} ({exc}): --fix leaves the link"
                 else:
-                    if report["state"] == "missing" and not _inside(target, home):
+                    if report["state"] in ("missing", "empty") and not _inside(target, home):
                         detail += (
-                            f"; the target does not exist now and is outside {home} (a share"
-                            f" that is not mounted?): --fix leaves the link"
+                            f"; the target is {'missing' if report['state'] == 'missing' else 'empty'}"
+                            f" now and outside {home} (a share that is not mounted?): --fix"
+                            f" leaves the link"
                         )
                     elif report["stranded"]:
                         detail += (
@@ -777,7 +994,7 @@ def audit_host_flm_store_link(*, run: Any = None) -> list[dict[str, str]]:
         label = "FLM models outside the store"
         try:
             report = _target_report_for_audit(other, store, run=run)
-        except (OSError, ValueError) as exc:
+        except Exception as exc:  # the helper raises OSError; never crash doctor
             _row(
                 Path(other),
                 label,
@@ -812,12 +1029,9 @@ def _link_as_service_user(uid: int, gid: int, *, run: Any = None) -> None:
     and flm's default dir is in the service user's HOME. Creating dirs there and
     moving files into the store as root would let that user plant files or
     dirs anywhere root can write. As the service user, the move and the link
-    can only reach what that user could already write.
+    can only reach what that user could already write. The child runs with a
+    minimal environment and no terminal (:func:`_run_as_service_user`).
     """
-    import subprocess
-    import sys
-
-    runner = run or subprocess.run
     code = (
         "import sys\n"
         "from hal0.providers.flm import FLMStoreLinkError, ensure_host_flm_store_link\n"
@@ -827,16 +1041,15 @@ def _link_as_service_user(uid: int, gid: int, *, run: Any = None) -> None:
         "    sys.stderr.write(exc.message)\n"
         "    sys.exit(3)\n"
     )
-    proc = runner(
-        [sys.executable, "-c", code],
-        user=uid,
-        group=gid,
-        extra_groups=[],
-        cwd="/",
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    import subprocess
+
+    try:
+        proc = _run_as_service_user(code, [], uid, gid, run=run)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise FLMStoreLinkError(
+            f"could not run the FLM link step as {_HOST_FLM_USER} ({type(exc).__name__}); "
+            f"nothing was linked."
+        ) from exc
     if proc.returncode != 0:
         detail = (proc.stderr or "").strip() or f"exit {proc.returncode}"
         raise FLMStoreLinkError(detail.splitlines()[-1] if proc.returncode != 3 else detail)

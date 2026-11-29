@@ -167,8 +167,9 @@ def test_root_chowns_the_resolved_store_to_container_uid(
 
 
 def test_repoints_stale_symlink(stores: tuple[Path, Path]) -> None:
+    """An empty old directory inside the service account's home is hal0's own."""
     default, store = stores
-    stale = store.parent / "old-store"
+    stale = default.parent.parent.parent / "old-store"
     stale.mkdir(parents=True)
     default.parent.mkdir(parents=True)
     default.symlink_to(stale)
@@ -398,3 +399,86 @@ def test_target_under_a_directory_hal0_cannot_traverse_is_refused(
         assert os.readlink(default) == str(target)
     finally:
         mount.chmod(0o755)
+
+
+def test_empty_target_outside_the_home_is_left_alone(stores: tuple[Path, Path]) -> None:
+    """An unmounted share's mount point is an empty directory, not a missing one."""
+    default, store = stores
+    mount_point = store.parent / "share"
+    mount_point.mkdir(parents=True)
+    default.parent.mkdir(parents=True)
+    default.symlink_to(mount_point)
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    assert "empty directory outside" in exc_info.value.message
+    assert os.readlink(default) == str(mount_point)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root traverses a mode-000 directory")
+def test_an_unreachable_target_names_both_remedies(stores: tuple[Path, Path]) -> None:
+    default, store = stores
+    store.mkdir(parents=True)
+    mount = store.parent / "root-only"
+    target = mount / "flm" / "models"
+    target.mkdir(parents=True)
+    default.parent.mkdir(parents=True)
+    default.symlink_to(target)
+    mount.chmod(0)
+    try:
+        with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+            flm.ensure_host_flm_store_link()
+    finally:
+        mount.chmod(0o755)
+    message = exc_info.value.message
+    assert "cannot read" in message and "[models].flm_store" in message
+    assert f"move them into {store}" in message
+
+
+def test_a_linked_model_in_the_old_target_blocks_the_repoint(stores: tuple[Path, Path]) -> None:
+    default, store = stores
+    store.mkdir(parents=True)
+    elsewhere = store.parent / "big-disk" / "D3-Mini-NPU2"
+    elsewhere.mkdir(parents=True)
+    other = _link_to_other_dir(default, store)
+    (other / "D3-Mini-NPU2").symlink_to(elsewhere)
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    assert exc_info.value.details["stranded"] == ["D3-Mini-NPU2"]
+
+
+def test_a_relative_link_target_inside_the_home_is_repointed(stores: tuple[Path, Path]) -> None:
+    default, store = stores
+    default.parent.mkdir(parents=True)
+    default.symlink_to("../../old-cache-gone")  # relative, under the home, missing
+
+    flm.ensure_host_flm_store_link()
+
+    assert Path(default).resolve() == store.resolve()
+
+
+def test_a_home_that_is_a_link_still_counts_as_the_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_home = tmp_path / "real-home"
+    (real_home / ".config" / "flm").mkdir(parents=True)
+    home_link = tmp_path / "home-link"
+    home_link.symlink_to(real_home)
+    default = home_link / ".config" / "flm" / "models"
+    store = tmp_path / "mnt" / "flm-store"
+    monkeypatch.setattr("hal0.config.paths.default_flm_models_dir", lambda: str(default))
+    monkeypatch.setattr("hal0.config.paths.flm_models_dir", lambda: str(store))
+    default.symlink_to(real_home / "old-cache-gone")
+
+    flm.ensure_host_flm_store_link()
+
+    assert Path(default).resolve() == store.resolve()
+
+
+def test_a_sibling_with_the_home_as_prefix_is_not_inside_it() -> None:
+    assert not flm._inside("/var/lib/hal0x/flm", "/var/lib/hal0")
+    assert flm._inside("/var/lib/hal0/flm", "/var/lib/hal0")
+    assert flm._inside("/var/lib/hal0", "/var/lib/hal0/")

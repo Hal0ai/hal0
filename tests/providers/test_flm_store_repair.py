@@ -17,6 +17,7 @@ ids are patched, so the tests run unprivileged.
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import subprocess
@@ -420,17 +421,31 @@ def test_upgrade_from_a_silent_repoint_with_models_on_both_sides(
         assert not (store / "D3-Mini-NPU2").exists()
 
 
-def test_an_unreadable_config_is_one_row_not_a_clean_audit(
-    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "toml",
+    [
+        "[models]\nflm_store = 7349126583\n",
+        '[network]\ncomfyui_lisen = "SECRET-VALUE-7349126583"\n',
+        '[models\nflm_store = "SECRET-VALUE-7349126583"\n',
+    ],
+    ids=["wrong-type", "unknown-key", "not-toml"],
+)
+def test_an_unreadable_config_is_one_row_without_its_values(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, toml: str
 ) -> None:
-    def _broken(*_a: Any, **_k: Any) -> Any:
-        raise ValueError("unknown key models.flm_stor")
+    config = tmp_path / "hal0.toml"
+    config.write_text(toml, encoding="utf-8")
+    monkeypatch.setattr("hal0.config.paths.hal0_toml", lambda: config)
 
-    monkeypatch.setattr("hal0.config.loader.load_hal0_config", _broken)
     rows = flm.audit_host_flm_store_link()
+
     assert len(rows) == 1
-    assert rows[0]["status"] == "drift"
+    assert rows[0]["status"] == "unknown"  # reported, and a forced fix repairs nothing
     assert "the FLM stores were not checked" in rows[0]["detail"]
+    assert "7349126583" not in rows[0]["detail"]
+    from hal0.agents.hermes_doctor import has_ownership_drift
+
+    assert not has_ownership_drift(rows)
 
 
 def test_root_counts_a_link_target_as_the_service_account(
@@ -454,3 +469,200 @@ def test_root_counts_a_link_target_as_the_service_account(
     link = [r for r in rows if r["path"] == str(default)]
     assert "3 model folder(s)" in link[0]["detail"]
     assert "D3-Mini-NPU2" not in link[0]["detail"]  # counts only, no names
+
+
+# ── Children run as the service account (#3480 review) ───────────────────────
+
+
+def _drop_kwargs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Run the link step with a fake runner and return what it was given."""
+    for name in flm._DROP_PASSTHROUGH:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HAL0_FLM_MODELS_DIR", "/srv/flm/models")
+    monkeypatch.setenv("HAL0_ADMIN_KEY", "must-not-cross")
+    monkeypatch.setenv("PYTHONPATH", "/tmp/planted")
+    seen: dict[str, Any] = {}
+
+    def _run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        seen.update(kw, argv=argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    flm._link_as_service_user(990, 991, run=_run)
+    return seen
+
+
+def test_the_link_step_gets_a_built_environment_and_no_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _drop_kwargs(monkeypatch)
+    env = seen["env"]
+    assert set(env) == {"PATH", "LANG", "HOME", "HAL0_FLM_MODELS_DIR"}
+    assert env["HAL0_FLM_MODELS_DIR"] == "/srv/flm/models"
+    assert seen["stdin"] == subprocess.DEVNULL
+    assert seen["argv"][1] == "-I"
+    assert seen["cwd"] == "/"
+
+
+def test_root_count_uses_the_same_drop(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    default, store = layout
+    _link_to_populated_dir(default, store)
+    monkeypatch.setattr(flm.os, "geteuid", lambda: 0)
+    monkeypatch.setenv("HAL0_ADMIN_KEY", "must-not-cross")
+    seen: list[dict[str, Any]] = []
+
+    def _run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        seen.append({"argv": argv, **kw})
+        out = '{"state": "dir", "stranded": 1, "store_only": 0, "ignored": 0}'
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    flm.audit_host_flm_store_link(run=_run)
+
+    assert seen
+    for call in seen:
+        assert "HAL0_ADMIN_KEY" not in call["env"]
+        assert call["stdin"] == subprocess.DEVNULL and call["argv"][1] == "-I"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "not json",
+        "[]",
+        '{"state": "dir", "stranded": 1, "store_only": 0}',
+        '{"state": "dir", "stranded": -1, "store_only": 0, "ignored": 0}',
+        '{"state": "dir", "stranded": true, "store_only": 0, "ignored": 0}',
+        '{"state": "dir", "stranded": "3", "store_only": 0, "ignored": 0}',
+        '{"state": "elsewhere", "stranded": 0, "store_only": 0, "ignored": 0}',
+        '{"state": "dir", "stranded": 0, "store_only": 0, "ignored": 0, "names": ["x"]}',
+    ],
+)
+def test_an_unexpected_answer_from_the_count_is_a_cannot_read_row(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    default, store = layout
+    _link_to_populated_dir(default, store)
+    monkeypatch.setattr(flm.os, "geteuid", lambda: 0)
+
+    def _run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 0, stdout=answer, stderr="")
+
+    rows = flm.audit_host_flm_store_link(run=_run)
+
+    link = [r for r in rows if r["path"] == str(default)]
+    assert link and "cannot read the link's target" in link[0]["detail"]
+
+
+def test_a_failed_count_never_falls_back_to_root(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    default, store = layout
+    _link_to_populated_dir(default, store)
+    monkeypatch.setattr(flm.os, "geteuid", lambda: 0)
+
+    def _in_process(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("root counted in-process")
+
+    monkeypatch.setattr(flm, "_target_report", _in_process)
+
+    def _run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="PermissionError: denied")
+
+    rows = flm.audit_host_flm_store_link(run=_run)
+
+    link = [r for r in rows if r["path"] == str(default)]
+    assert link and "PermissionError: denied" in link[0]["detail"]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        subprocess.TimeoutExpired(["python"], 60),
+        OSError(errno.ENOMEM, "Cannot allocate memory"),
+        flm._DropOutputTooLarge("too much"),
+        subprocess.SubprocessError("odd"),
+    ],
+    ids=["timeout", "oserror", "too-much-output", "subprocess-error"],
+)
+def test_a_failed_drop_of_any_kind_is_a_row_not_a_crash(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, failure: BaseException
+) -> None:
+    default, store = layout
+    _link_to_populated_dir(default, store)
+    monkeypatch.setattr(flm.os, "geteuid", lambda: 0)
+
+    def _in_process(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("root counted in-process")
+
+    monkeypatch.setattr(flm, "_target_report", _in_process)
+
+    def _run(argv: list[str], **kw: Any) -> Any:
+        raise failure
+
+    rows = flm.audit_host_flm_store_link(run=_run)
+
+    link = [r for r in rows if r["path"] == str(default)]
+    assert link and "cannot read the link's target" in link[0]["detail"]
+
+
+@pytest.mark.parametrize("answer", ["5", "null", "{}", "[[[[[[[[[[" * 20000])
+def test_odd_output_shapes_are_rows_not_crashes(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, answer: str
+) -> None:
+    default, store = layout
+    _link_to_populated_dir(default, store)
+    monkeypatch.setattr(flm.os, "geteuid", lambda: 0)
+
+    def _run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 0, stdout=answer, stderr="")
+
+    rows = flm.audit_host_flm_store_link(run=_run)
+
+    link = [r for r in rows if r["path"] == str(default)]
+    assert link and "unexpected answer from the count" in link[0]["detail"]
+
+
+def test_without_a_service_account_root_counts_in_process(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    default, store = layout
+    _link_to_populated_dir(default, store)
+    monkeypatch.setattr(flm.os, "geteuid", lambda: 0)
+
+    def _no_account() -> tuple[int, int]:
+        raise KeyError("hal0")
+
+    def _run(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("tried to drop to an account that does not exist")
+
+    monkeypatch.setattr(flm, "_service_ids", _no_account)
+    rows = flm.audit_host_flm_store_link(run=_run)
+
+    link = [r for r in rows if r["path"] == str(default)]
+    assert link and "1 model folder(s)" in link[0]["detail"]
+
+
+def test_the_bounded_runner_stops_a_child_that_talks_too_much() -> None:
+    import sys
+
+    with pytest.raises(flm._DropOutputTooLarge):
+        flm._bounded_run([sys.executable, "-c", "print('x' * 1_000_000)"], timeout=30)
+
+
+def test_the_bounded_runner_stops_a_child_that_takes_too_long() -> None:
+    import sys
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        flm._bounded_run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.5)
+
+
+def test_the_bounded_runner_returns_what_a_normal_child_printed() -> None:
+    import sys
+
+    proc = flm._bounded_run(
+        [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"],
+        text=True,
+        timeout=30,
+    )
+    assert (proc.returncode, proc.stdout.strip(), proc.stderr.strip()) == (0, "out", "err")
