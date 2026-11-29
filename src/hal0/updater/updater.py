@@ -2193,6 +2193,7 @@ def run_post_activation_migrations(
         if converge_podman_forward:
             converge_podman_forward_unit(job_id=job_id)
         converge_openwebui_unit(job_id=job_id)
+        converge_agent_skills(job_id=job_id)
 
     # The runner-system conversion (ADR-0028) runs FIRST and is fatal: it
     # rewrites raw TOML before anything validates config, because a removed
@@ -4081,6 +4082,32 @@ def converge_openwebui_unit(*, job_id: str | None = None) -> str:
     return outcome
 
 
+def converge_agent_skills(*, job_id: str | None = None) -> str:
+    """Ship the activated release's bundled skills to /usr/share/hal0/skills (#4091).
+
+    Before this only ``install.sh`` copied ``installer/agent-skills``, so after
+    ``hal0 update`` the agents kept the skills of the last installer run. Same
+    route as :func:`converge_openwebui_unit`: a fresh interpreter of the
+    just-activated code, through the ``hal0-update`` wrapper the outgoing
+    ``activate_release`` has already re-installed (:func:`refresh_privileged_wrappers`),
+    so it works on the first update from a release that has never heard of it.
+    Never raises; returns the root side's ``status`` or ``"failed"``.
+    """
+    from hal0.updater.privileged import UpdateSeam
+
+    try:
+        result = UpdateSeam(job_id=job_id).refresh_agent_skills().get("agent_skills") or {}
+        outcome = str(result.get("status", "failed")) if isinstance(result, dict) else "failed"
+    except Exception as exc:
+        log.warning("updater.agent_skills_refresh_failed", job_id=job_id, error=str(exc))
+        return "failed"
+    if outcome == "failed":
+        log.warning("updater.agent_skills_refresh_failed", job_id=job_id, error="root side failed")
+    else:
+        log.info("updater.agent_skills_refreshed", job_id=job_id, status=outcome)
+    return outcome
+
+
 #: Where systemd unit files live; a module constant so tests redirect it.
 SYSTEMD_UNIT_DIR = Path("/etc/systemd/system")
 
@@ -4661,6 +4688,7 @@ _NON_FATAL_MIGRATION_FAILURE_EVENTS: tuple[str, ...] = (
     "updater.components_converge_failed",
     "updater.kokoro_bundle_pull_failed",
     "updater.openwebui_unit_refresh_failed",
+    "updater.agent_skills_refresh_failed",
     "components.hermes_gateway_regen_failed",
     "updater.api_unit_refresh_failed",
     "updater.podman_forward_unit_refresh_failed",

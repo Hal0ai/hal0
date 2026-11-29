@@ -352,6 +352,25 @@ class UpdateSeam:
             )
         }
 
+    def refresh_agent_skills(self) -> dict[str, Any]:
+        """Ship the active release's bundled skills to /usr/share/hal0/skills, as root (#4091).
+
+        Routed: ``sudo -n hal0-update refresh-agent-skills``, a fresh root
+        interpreter of the code ``activate`` just installed, through the wrapper
+        that same ``activate`` re-installed. Unrouted root runs the same
+        primitive in-process; anyone else cannot write the ship root and gets
+        ``{"agent_skills": {"status": "skipped"}}``.
+        """
+        if self.routed:
+            return self._invoke("refresh-agent-skills", timeout=_SHORT_TIMEOUT)
+        if os.geteuid() != 0:
+            return {"agent_skills": {"status": "skipped"}}
+        from hal0.agents.bundled_skills import ship_bundled_skills
+
+        target = _current_symlink().resolve()
+        assert_trusted_release_dir(target)
+        return {"agent_skills": ship_bundled_skills(target)}
+
     def discard(self, dir_name: str) -> None:
         """Remove a staged ``<usr_lib>/<dir_name>`` tree (idempotent)."""
         name = _validate_dir_name(dir_name)
@@ -472,7 +491,7 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args:
         print(
-            "usage: python -m hal0.updater.privileged <check|stage|activate|discard|hermes-gateway|refresh-api-unit|refresh-podman-forward|refresh-openwebui-unit>",
+            "usage: python -m hal0.updater.privileged <check|stage|activate|discard|hermes-gateway|refresh-api-unit|refresh-podman-forward|refresh-openwebui-unit|refresh-agent-skills>",
             file=sys.stderr,
         )
         return 64
@@ -553,6 +572,19 @@ def main(argv: list[str] | None = None) -> int:
             target = _current_symlink().resolve()
             assert_trusted_release_dir(target)
             _emit({"openwebui_unit": refresh_openwebui_unit(target)})
+            return 0
+        if verb == "refresh-agent-skills":
+            # No arguments cross this boundary, and nothing from the caller's
+            # environment names a path: the source is the tree `current` names,
+            # held to the same root-owned test as refresh-api-unit, and the
+            # destination is the fixed ship root, because root writes into it.
+            if rest:
+                raise UpdateError("refresh-agent-skills takes no arguments", details={"argv": rest})
+            from hal0.agents.bundled_skills import ship_bundled_skills
+
+            target = _current_symlink().resolve()
+            assert_trusted_release_dir(target)
+            _emit({"agent_skills": ship_bundled_skills(target)})
             return 0
         if verb == "discard":
             if len(rest) != 1:

@@ -218,6 +218,11 @@ case "${cmd}" in
     exec "${PY}" -I -m hal0.updater.privileged refresh-openwebui-unit
     ;;
 
+  refresh-agent-skills)       # no arguments: ship current's bundled skills to /usr/share/hal0/skills
+    [[ $# -eq 0 ]] || die "refresh-agent-skills takes no arguments"
+    exec "${PY}" -I -m hal0.updater.privileged refresh-agent-skills
+    ;;
+
   discard)                    # discard <hal0-VERSION>   (rm -rf semantics)
     dir_name="${1:-}"; validate_dir_name "${dir_name}"
     exec "${PY}" -I -m hal0.updater.privileged discard "${dir_name}"
@@ -240,6 +245,8 @@ usage: hal0-update <command> [args]
   refresh-openwebui-unit           refresh hal0-openwebui.service from the active
                                    release, keeping its image pin (daemon-reload
                                    only, never restarts it)
+  refresh-agent-skills             copy the active release's bundled agent skills
+                                   to /usr/share/hal0/skills and prune retired ones
 EOF
     ;;
 

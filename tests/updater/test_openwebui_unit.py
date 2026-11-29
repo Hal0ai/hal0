@@ -330,6 +330,7 @@ def test_first_update_reaches_the_root_side_through_the_migration_child(
     monkeypatch.setattr(
         updater_mod, "converge_podman_forward_unit", lambda *, job_id=None: "skipped"
     )
+    monkeypatch.setattr(updater_mod, "converge_agent_skills", lambda *, job_id=None: "skipped")
     argvs = _route_seam_to_root_side(monkeypatch)
     _stop_at_the_conversion(monkeypatch)
 

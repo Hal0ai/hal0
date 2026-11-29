@@ -326,6 +326,10 @@ _MIGRATION_PASS_LABELS: dict[str, str] = {
         "hal0-openwebui.service refresh (run: sudo /usr/lib/hal0/bin/hal0-update "
         f"refresh-openwebui-unit; if it reports 'bad cmd'{_STALE_UPDATE_WRAPPER_HINT})"
     ),
+    "updater.agent_skills_refresh_failed": (
+        "bundled agent skills refresh (run: sudo /usr/lib/hal0/bin/hal0-update "
+        f"refresh-agent-skills; if it reports 'bad cmd'{_STALE_UPDATE_WRAPPER_HINT})"
+    ),
     "updater.podman_forward_unit_refresh_failed": (
         "hal0-podman-forward.service refresh (see journalctl -u hal0-api)"
     ),
