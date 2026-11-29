@@ -2320,24 +2320,7 @@ def agent_status(
         if skipped_count:
             failure_bits.append(f"[dim]{skipped_count} skipped[/dim]")
         failures_cell = " ".join(failure_bits) or "—"
-        details_blob = entry.get("details") or {}
-        phase_failures = (
-            _report_items(details_blob.get("failures")) if isinstance(details_blob, dict) else None
-        )
-        phase_skipped = (
-            _report_items(details_blob.get("skipped")) if isinstance(details_blob, dict) else None
-        )
-        if entry.get("reason"):
-            detail = _report_text(entry["reason"])
-        elif phase_failures:
-            detail = _first_items(phase_failures)
-        elif phase_skipped:
-            # A skip is not a pass: say which probe skipped and why (a probe
-            # held back so it would not cold-load a model slot reads so here).
-            # profile_mcp_wire reports its skips as {profile: reason} (#4275).
-            detail = _first_items(phase_skipped)
-        else:
-            detail = _json.dumps(details_blob, default=str)[:60]
+        detail = _phase_detail(entry)
         at = entry.get("at", "—")
         # Reasons, failures and skips are plain text from the provisioner, not
         # Rich markup: ``[memory]`` in "could not read [memory] from hal0.toml"
@@ -2365,21 +2348,12 @@ def agent_status(
     console.print(
         "[dim]"
         + _escape_markup(
-            f"hal0={_report_text(data.get('hal0_version', '?'))} "
-            f"hermes={_report_text(data.get('hermes_version', '?'))} "
-            f"completed_at={_report_text(data.get('completed_at', '—'))}"
+            f"hal0={_report_scalar(data.get('hal0_version', '?'))} "
+            f"hermes={_report_scalar(data.get('hermes_version', '?'))} "
+            f"completed_at={_report_scalar(data.get('completed_at', '—'))}"
         )
         + "[/dim]"
     )
-
-
-def _report_text(value: object) -> str:
-    """A provision-report value as one line of plain text (#4275)."""
-    if isinstance(value, str):
-        return value
-    import json as _json
-
-    return _json.dumps(value, default=str)
 
 
 def _report_count(value: object) -> int | None:
@@ -2389,27 +2363,73 @@ def _report_count(value: object) -> int | None:
     return value
 
 
-def _report_items(value: object) -> list[str] | None:
-    """A phase's failures or skips as text lines, whatever shape they came in.
+#: How many entries of one value, and how many details keys, the Detail
+#: column prints before a "+N more" tail (#4275).
+_DETAIL_ITEMS = 2
+_DETAIL_KEYS = 3
 
-    Most phases write a list of strings; ``profile_mcp_wire`` writes a mapping
-    of profile name to reason, which reads as ``name (reason)``. A single
-    string is one item. Anything else is not a list of items (#4275).
-    """
+
+def _report_scalar(value: object) -> str:
+    """A scalar from the report as text; anything that is not one is "unknown"."""
     if isinstance(value, str):
-        return [value] if value else None
-    if isinstance(value, dict):
-        return [f"{_report_text(key)} ({_report_text(reason)})" for key, reason in value.items()]
+        return value
+    if value is None or isinstance(value, bool | int | float):
+        import json as _json
+
+        return _json.dumps(value)
+    return "unknown"
+
+
+def _report_items(value: object) -> list[str]:
+    """One report value as text entries, whatever shape it came in (#4275).
+
+    A list is its entries, a mapping its ``name: reason`` pairs, a scalar
+    itself. Inside a list or mapping, anything that is not a scalar reads as
+    "unknown", so a nested shape never reaches the screen as a structure.
+    """
     if isinstance(value, list | tuple):
-        return [_report_text(item) for item in value]
-    return None
+        return [_report_scalar(item) for item in value]
+    if isinstance(value, dict):
+        return [f"{_report_scalar(key)}: {_report_scalar(item)}" for key, item in value.items()]
+    return [_report_scalar(value)]
 
 
-def _first_items(items: list[str]) -> str:
-    """The first two items, joined, with a count of the rest."""
-    shown = "; ".join(items[:2])
-    more = len(items) - 2
+def _first_items(items: list[str], limit: int = _DETAIL_ITEMS) -> str:
+    """The first ``limit`` entries, joined, with a count of the rest."""
+    shown = "; ".join(items[:limit])
+    more = len(items) - limit
     return f"{shown} (+{more} more)" if more > 0 else shown
+
+
+def _phase_detail(entry: dict[str, Any]) -> str:
+    """The Detail cell for one phase, from whatever its report holds.
+
+    In order: the phase's ``reason``; its ``failures``; its ``skipped`` (a skip
+    is not a pass: say which probe skipped and why). Each may be a list, a
+    mapping of name to reason (``profile_mcp_wire`` reports its skipped
+    profiles so) or a scalar. Otherwise every ``details`` key is shown the
+    same generic way, so a key this release does not know is shown, never a
+    traceback. A ``details`` that is not a mapping is shown as its value.
+    """
+    reason = entry.get("reason")
+    if reason:
+        return _first_items(_report_items(reason))
+    details = entry.get("details")
+    if details in (None, {}, [], ""):
+        return "—"
+    if not isinstance(details, dict):
+        return "details: " + _first_items(_report_items(details))
+    for key in ("failures", "skipped"):
+        value = details.get(key)
+        if value:
+            return _first_items(_report_items(value))
+    parts = []
+    for key, value in list(details.items())[:_DETAIL_KEYS]:
+        items = _report_items(value)
+        parts.append(f"{_report_scalar(key)}: {_first_items(items) if items else 'none'}")
+    more = len(details) - _DETAIL_KEYS
+    joined = "; ".join(parts)
+    return f"{joined} (+{more} more)" if more > 0 else joined
 
 
 def _print_terminal_posture(config_write_entry: object) -> None:
@@ -2422,8 +2442,8 @@ def _print_terminal_posture(config_write_entry: object) -> None:
     effective = details.get("terminal_tool")
     if effective not in {"on", "off"}:
         return
-    decision = _escape_markup(_report_text(details.get("terminal_tool_decision", effective)))
-    reason = _escape_markup(_report_text(details.get("terminal_tool_reason", "?")))
+    decision = _escape_markup(_report_scalar(details.get("terminal_tool_decision", effective)))
+    reason = _escape_markup(_report_scalar(details.get("terminal_tool_reason", "?")))
     if effective == "on":
         console.print(
             f"[yellow]terminal tool: ON[/yellow] — the agent can run commands as the "

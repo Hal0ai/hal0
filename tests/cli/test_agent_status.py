@@ -360,8 +360,8 @@ def test_status_renders_skipped_given_as_a_mapping_of_profile_to_reason(
     result = _status_of(tmp_path, monkeypatch, report)
     assert result.exit_code == 0, result.output
     assert result.exception is None
-    assert ".deleted (symlinked profile directory)" in result.output
-    assert "old (invalid)" in result.output
+    assert ".deleted: symlinked profile directory" in result.output
+    assert "old: invalid" in result.output
 
 
 def test_status_counts_more_than_two_mapped_skips(
@@ -371,7 +371,7 @@ def test_status_counts_more_than_two_mapped_skips(
     report = {"phases": {"profile_mcp_wire": {"status": "ok", "details": {"skipped": skipped}}}}
     result = _status_of(tmp_path, monkeypatch, report)
     assert result.exit_code == 0, result.output
-    assert "p0 (invalid); p1 (invalid) (+2 more)" in result.output
+    assert "p0: invalid; p1: invalid (+2 more)" in result.output
 
 
 @pytest.mark.parametrize(
@@ -497,3 +497,67 @@ def test_status_json_of_an_unexpected_report_is_still_json(
     payload = json.loads(result.output)
     assert payload["name"] == "hermes"
     assert payload["provisioned"] is True
+
+
+# The rule is general, not a fix for one key: whatever a phase's details hold,
+# under any key, renders as text (#4275).
+
+
+def _detail_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, details: object) -> str:
+    report = {"phases": {"odd_phase": {"status": "ok", "details": details}}}
+    result = _status_of(tmp_path, monkeypatch, report)
+    assert result.exit_code == 0, result.output
+    assert result.exception is None
+    return next(line for line in result.output.splitlines() if "odd_phase" in line)
+
+
+def test_a_name_to_reason_mapping_under_a_key_never_seen_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = _detail_row(tmp_path, monkeypatch, {"declined_by_merge": {"work": "kept local edit"}})
+    assert "declined_by_merge: work: kept local edit" in row
+
+
+def test_a_list_under_an_unknown_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    row = _detail_row(tmp_path, monkeypatch, {"wired": ["a", "b", "c"]})
+    assert "wired: a; b (+1 more)" in row
+
+
+def test_an_empty_mapping_under_a_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    row = _detail_row(tmp_path, monkeypatch, {"skipped": {}, "wired": {}})
+    assert "skipped: none" in row
+    assert "wired: none" in row
+
+
+def test_a_mapping_with_values_that_are_not_strings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = _detail_row(tmp_path, monkeypatch, {"skipped": {"a": 3, "b": None, "c": {"deep": 1}}})
+    assert "a: 3; b: null (+1 more)" in row
+    row = _detail_row(tmp_path, monkeypatch, {"skipped": {"c": {"deep": 1}, "d": [1]}})
+    assert "c: unknown; d: unknown" in row
+
+
+@pytest.mark.parametrize(
+    ("details", "expected"),
+    [(["x", "y"], "details: x; y"), ("plain", "details: plain"), (5, "details: 5")],
+    ids=["list", "str", "int"],
+)
+def test_details_that_are_not_a_mapping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, details: object, expected: str
+) -> None:
+    assert expected in _detail_row(tmp_path, monkeypatch, details)
+
+
+def test_more_details_keys_than_the_bound_get_a_tail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = _detail_row(tmp_path, monkeypatch, {f"k{i}": i for i in range(5)})
+    assert "k0: 0; k1: 1; k2: 2 (+2 more)" in row
+
+
+def test_detail_values_are_printed_as_plain_text_not_markup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = _detail_row(tmp_path, monkeypatch, {"skipped": {"[bold]p[/bold]": "[red]x[/red]"}})
+    assert "[bold]p[/bold]: [red]x[/red]" in row
