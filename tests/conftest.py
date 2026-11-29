@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import os
 import shutil
 import tempfile
@@ -458,6 +459,35 @@ def _isolate_privileged_host_paths(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
         "hal0.updater.updater.GPU_PERMS_UNIT_DST",
         tmp_path / "etc-systemd-system" / "hal0-gpu-perms.service",
     )
+
+
+@contextlib.contextmanager
+def restore_hal0_logger() -> Iterator[None]:
+    """Put the ``hal0`` logger's handlers, propagate flag and level back afterwards.
+
+    ``hal0 serve`` installs hal0's own log handler and stops the ``hal0`` tree
+    propagating to the root (#4087). A test that runs the real ``serve``
+    through ``CliRunner`` would otherwise leave that for the rest of the
+    worker, bound to the runner's swapped stderr, and a later ``caplog`` test
+    on a ``hal0.*`` logger would capture nothing.
+    """
+    import logging
+
+    logger = logging.getLogger("hal0")
+    handlers, propagate, level = list(logger.handlers), logger.propagate, logger.level
+    try:
+        yield
+    finally:
+        logger.handlers[:] = handlers
+        logger.propagate = propagate
+        logger.setLevel(level)
+
+
+@pytest.fixture(autouse=True)
+def _hal0_logger_restored() -> Iterator[None]:
+    """Every test leaves the ``hal0`` logger as it found it (#4087)."""
+    with restore_hal0_logger():
+        yield
 
 
 @pytest.fixture(autouse=True)

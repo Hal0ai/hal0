@@ -199,3 +199,96 @@ def test_hal0_serve_installs_it_before_the_api_is_imported(monkeypatch: pytest.M
     monkeypatch.setattr(cli_main.uvicorn, "run", lambda *a, **k: order.append("uvicorn"))
     cli_main.serve(host="127.0.0.1", port=8080, reload=False)
     assert order == ["handler", "convert", "uvicorn"]
+
+
+# ── Review of #4164 ─────────────────────────────────────────────────────────
+
+
+def test_running_serve_does_not_take_hal0_records_away_from_caplog(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The real ``serve`` through ``CliRunner`` installs the handler; the
+    suite's restore puts the logger back, so ``caplog`` sees hal0 records."""
+    from typer.testing import CliRunner
+
+    from hal0.cli import main as cli_main
+    from tests.conftest import restore_hal0_logger
+
+    monkeypatch.setattr(cli_main, "_convert_runner_system_before_boot", lambda: None)
+    monkeypatch.setattr(cli_main.uvicorn, "run", lambda *a, **k: None)
+    with restore_hal0_logger():
+        result = CliRunner().invoke(cli_main.app, ["serve"])
+        assert result.exit_code == 0, result.output
+        assert logging.getLogger("hal0").propagate is False  # serve did install it
+    with caplog.at_level(logging.INFO, logger="hal0.slots"):
+        logging.getLogger("hal0.slots.manager").info("after.serve")
+    assert [r.getMessage() for r in caplog.records] == ["after.serve"]
+
+
+def test_a_value_that_cannot_be_rendered_does_not_lose_the_line(hal0_stream: io.StringIO) -> None:
+    class Bad:
+        def __str__(self) -> str:
+            raise RuntimeError("no str")
+
+        def __repr__(self) -> str:
+            raise RuntimeError("no repr")
+
+    logging.getLogger("hal0.x").info("evt", extra={"bad": Bad(), "inside": {"x": Bad()}, "ok": 1})
+    (line,) = _lines(hal0_stream)
+    assert 'bad="<unrenderable>"' in line
+    assert 'inside={"x":"<unrenderable>"}' in line
+    assert "ok=1" in line
+
+
+def test_the_no_repeat_rule_matches_the_whole_name(hal0_stream: io.StringIO) -> None:
+    logging.getLogger("hal0.x").info("evt slot_id=3", extra={"id": "abc", "slot_id": 3})
+    (line,) = _lines(hal0_stream)
+    assert "id=abc" in line  # not hidden by ``slot_id=`` in the message
+    assert line.count("slot_id=3") == 1
+
+
+@pytest.mark.parametrize("value", ["a\x1b[31mred", "bell\x07", "del\x7f", "c1\x9b"])
+def test_control_characters_are_escaped(hal0_stream: io.StringIO, value: str) -> None:
+    logging.getLogger("hal0.x").info("evt\x1b[2J", extra={"v": value})
+    out = hal0_stream.getvalue()
+    assert not any(not c.isprintable() and c not in "\n" for c in out)
+    assert "\\u001b" in out  # the message's ESC, escaped
+
+
+def test_a_long_value_is_cut_with_a_marker(hal0_stream: io.StringIO) -> None:
+    logging.getLogger("hal0.x").info("evt", extra={"error": "x" * 5000})
+    (line,) = _lines(hal0_stream)
+    assert "…(+" in line and " chars)" in line
+    assert len(line) < 2200
+
+
+def test_a_secret_in_a_long_value_is_masked_before_the_cut(hal0_stream: io.StringIO) -> None:
+    # The URL straddles the cut: redacting after cutting would miss the "@".
+    long = "x" * 1990 + " https://user:hunter2hunter2@up.example/v1"
+    logging.getLogger("hal0.x").info("evt", extra={"error": long})
+    assert "hunter2" not in hal0_stream.getvalue()
+
+
+def test_nested_secret_keys_and_flag_values_are_masked(hal0_stream: io.StringIO) -> None:
+    logging.getLogger("hal0.x").info(
+        "evt",
+        extra={
+            "headers": {
+                "Cookie": "session=abc123def",
+                "Accept": "json",
+                "inner": {"api_key": "k9k9"},
+            },
+            "argv": ["serve", "--api-key", "s3cr3t-value", "--name", "n1", "--token=t0k3n"],
+            "max": {"max_tokens": 512},
+        },
+    )
+    line = _lines(hal0_stream)[0]
+    for secret in ("abc123def", "k9k9", "s3cr3t-value", "t0k3n"):
+        assert secret not in line
+    assert '"Accept":"json"' in line and '"--name","n1"' in line
+    assert '"max_tokens":512' in line  # the count exception holds when nested too
+
+
+def test_a_top_level_authorization_field_is_masked(hal0_stream: io.StringIO) -> None:
+    logging.getLogger("hal0.x").info("evt", extra={"authorization": "Basic dXNlcjpwYXNz"})
+    assert "dXNlcjpwYXNz" not in hal0_stream.getvalue()
