@@ -107,3 +107,52 @@ def test_a_lookup_by_a_key_that_is_not_one_component_finds_nothing(tmp_hal0_home
 
     assert resolve_slot_stem(paths.slots_config_dir(), "../outside") is None
     assert resolve_slot_stem(paths.slots_config_dir(), "a/b") is None
+
+
+@pytest.mark.parametrize(
+    ("base", "updates"),
+    [
+        ({"name": "chat", "id": 4}, {"id": 4.0}),
+        ({"name": "chat", "id": 4}, {"id": "4"}),
+        ({"name": "chat", "id": 1}, {"id": True}),
+        ({"name": "chat", "id": 4}, {"slot": {"id": 4.0}}),
+        ({"name": "chat"}, {"id": False}),
+    ],
+)
+def test_reconcile_compares_identity_by_type_as_well_as_value(base: dict, updates: dict) -> None:
+    """``4.0 == 4`` and ``True == 1`` in Python; written to disk they would
+    make a token (``4.0``, ``True``) that names no unit or Quadlet file."""
+    from hal0.slots.config_write import reconcile_slot_updates
+
+    with pytest.raises(Hal0Error) as exc:
+        reconcile_slot_updates({**base, "port": 8081}, updates)
+    assert exc.value.code == "slot.identity_key_denied"
+
+
+def test_a_lookup_past_a_planted_link_finds_nothing(tmp_path: Path) -> None:
+    """A read-only lookup answers "not found" instead of raising."""
+    from hal0.slots.layout import resolve_slot_stem
+
+    base = tmp_path / "slots"
+    base.mkdir()
+    (base / "planted.toml").symlink_to(tmp_path / "elsewhere.toml")
+    assert resolve_slot_stem(base, "planted") is None
+    assert resolve_slot_stem(base, "planted") is None
+
+
+async def test_the_memory_probes_name_an_id_keyed_slot_by_its_id(tmp_hal0_home: str) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from hal0.config import paths
+    from hal0.slots import capacity
+
+    paths.slots_config_dir().mkdir(parents=True, exist_ok=True)
+    (paths.slots_config_dir() / "4.toml").write_text(
+        'id = 4\nname = "chat"\ndevice = "gpu-rocm"\nprofile = "chat"\n', encoding="utf-8"
+    )
+    props = AsyncMock(return_value={})
+    with patch("hal0.slots.capacity.systemd_props", props):
+        await capacity._systemd_unit_mem_bytes("chat")
+    assert props.await_args.args[0] == "hal0-slot@4.service"
+    assert capacity._instance_token("chat") == "4"
+    assert capacity._instance_token("no-such-slot") == "no-such-slot"

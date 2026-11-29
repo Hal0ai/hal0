@@ -84,13 +84,25 @@ def test_create_refuses_an_id_or_a_second_name_in_the_body(
     assert not (slot_root / "fresh.toml").exists()
 
 
-@pytest.mark.parametrize("alias", ["qwen3:4b", "qwen3-4b", "embed-rerank"])
-def test_a_slot_alias_resolves_before_the_name_rule(
+@pytest.mark.parametrize(
+    ("alias", "canonical"), [("qwen3:4b", "flm"), ("qwen3-4b", "flm"), ("embed-rerank", "rerank")]
+)
+def test_a_slot_alias_resolves_to_its_canonical_slot(
     alias: str,
+    canonical: str,
     slot_root: Path,  # noqa: F811
     container_stub: dict[str, Any],  # noqa: F811
     isolated_client: TestClient,  # noqa: F811
 ) -> None:
-    """An alias (hal0.slots.routing.SLOT_ALIASES) names its canonical slot."""
+    """An alias (hal0.slots.routing.SLOT_ALIASES) passes the name rule and
+    reaches the slot it stands for."""
+    text = (slot_root / "chat.toml").read_text(encoding="utf-8")
+    (slot_root / f"{canonical}.toml").write_text(
+        text.replace('name = "chat"', f'name = "{canonical}"').replace(
+            "port = 8081", "port = 8097"
+        ),
+        encoding="utf-8",
+    )
     r = isolated_client.get("/api/slots/" + alias)
-    assert r.status_code != 400 or r.json()["error"]["code"] != "slot.invalid_name", r.text
+    assert r.status_code == 200, r.text
+    assert r.json()["name"] == canonical

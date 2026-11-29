@@ -275,6 +275,13 @@ def _identity_value(cfg: dict[str, Any], key: str) -> Any:
     return nested.get(key) if isinstance(nested, dict) else None
 
 
+def _same_identity(new: Any, current: Any) -> bool:
+    """Same type and same value. ``4.0 == 4`` and ``True == 1`` in Python, but
+    written to disk either would make a token (``4.0``, ``True``) that names
+    no unit and no Quadlet file."""
+    return type(new) is type(current) and new == current
+
+
 def reject_identity_change(current: dict[str, Any], payload: dict[str, Any]) -> None:
     """400 when a slot write would set or change the slot's name or id.
 
@@ -294,7 +301,7 @@ def reject_identity_change(current: dict[str, Any], payload: dict[str, Any]) -> 
         tables.append(payload["slot"])
     for table in tables:
         for key in _IDENTITY_KEYS:
-            if key in table and table[key] != _identity_value(current, key):
+            if key in table and not _same_identity(table[key], _identity_value(current, key)):
                 how = (
                     "rename the slot with POST /api/slots/{name}/rename"
                     if key == "name"
