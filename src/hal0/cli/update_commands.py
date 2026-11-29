@@ -10,7 +10,9 @@ Surface:
     hal0 update                 # check + apply if newer
     hal0 update --check         # check only
     hal0 update --rollback      # roll back to previous tree
-    hal0 update --channel CH    # set channel (persists), then check
+    hal0 update --channel CH    # set channel (persists), then check and update
+    hal0 update --channel CH --check   # preview channel CH; saves nothing
+    hal0 update channel set CH  # set channel only
     hal0 update --target VER    # pin a specific version
 """
 
@@ -729,14 +731,8 @@ def _restart_drifted_slots() -> None:
             console.print(f"[yellow]could not restart {f.get('slot')}:[/yellow] {f.get('error')}")
 
 
-def _channel_saved_message(previous: str | None, new: str, *, check: bool) -> str:
-    """What ``--channel`` did, in words that cannot be read as a dry run (#3970).
-
-    ``--channel`` always saves, including alongside ``--check``, which is the
-    one way to switch channel without applying an update. The message names
-    the old and the new channel and says it was saved, so nobody mistakes the
-    pair for a preview.
-    """
+def _channel_saved_message(previous: str | None, new: str) -> str:
+    """What saving a channel did: the old and the new channel, and that it was saved (#3970)."""
     if previous is None:
         change = f"update channel set to [bold]{new}[/bold]"
     elif previous == new:
@@ -744,8 +740,29 @@ def _channel_saved_message(previous: str | None, new: str, *, check: bool) -> st
     else:
         change = f"update channel changed from [bold]{previous}[/bold] to [bold]{new}[/bold]"
     saved = "nothing to save" if previous == new else "saved; this box now follows it"
-    tail = " --check only stops the update from being applied." if check and previous != new else ""
-    return f"[green]{change}[/green] ({saved}).{tail}"
+    return f"[green]{change}[/green] ({saved})."
+
+
+def _saved_channel() -> str | None:
+    """The channel this box follows, or ``None`` when the daemon cannot say (an older one)."""
+    try:
+        current = api_get("/api/updates/channel")
+    except CliApiError:
+        return None
+    if isinstance(current, dict) and current.get("channel"):
+        return str(current["channel"])
+    return None
+
+
+def _save_channel(channel: str) -> None:
+    """Save ``channel`` as the box's update channel and say what changed."""
+    previous = _saved_channel()
+    try:
+        api_put("/api/updates/channel", json={"channel": channel})
+    except CliApiError as exc:
+        die(str(exc))
+        return
+    console.print(_channel_saved_message(previous, channel), soft_wrap=True)
 
 
 def _running_api_version() -> str | None:
@@ -857,15 +874,17 @@ def update(
         "--channel",
         help=(
             "Switch this box to an update channel (stable, preview, or nightly) and "
-            "save it, then check that channel. The switch is saved even with --check."
+            "save it, then check and update. With --check, preview that channel "
+            "instead: nothing is saved. To switch without updating, run "
+            "`hal0 update channel set <name>`."
         ),
     ),
     check: bool = typer.Option(
         False,
         "--check",
         help=(
-            "Check for updates and stop before applying. Does not undo --channel: "
-            "the two together switch the channel without updating."
+            "Check for updates and stop before applying. With --channel, previews "
+            "that channel and saves nothing."
         ),
     ),
     rollback: bool = typer.Option(
@@ -917,22 +936,8 @@ def update(
     if _api_unreachable(url):
         raise typer.Exit(1)
 
-    if channel is not None:
-        # Read the saved channel first so the message can say what changed.
-        # Fail-soft: an older daemon or a failed read just loses the "from".
-        previous: str | None = None
-        try:
-            current = api_get("/api/updates/channel")
-            if isinstance(current, dict) and current.get("channel"):
-                previous = str(current["channel"])
-        except CliApiError:
-            previous = None
-        try:
-            api_put("/api/updates/channel", json={"channel": channel.value})
-        except CliApiError as exc:
-            die(str(exc))
-            return
-        console.print(_channel_saved_message(previous, channel.value, check=check), soft_wrap=True)
+    if channel is not None and not check:
+        _save_channel(channel.value)
 
     # Standalone action: bounce drifted slots on demand, then stop. Kept
     # separate from the check/apply flow so an operator can clear post-update
@@ -986,11 +991,45 @@ def update(
         _render_rollback_result(body if isinstance(body, dict) else {})
         return
 
+    # `--check --channel X` previews X: the check endpoint reads that channel's
+    # manifest and nothing is saved (#3970).
+    preview = channel is not None and check
+    path = (
+        f"/api/updates/check?channel={channel.value}"
+        if preview and channel
+        else "/api/updates/check"
+    )
     try:
-        body = api_get("/api/updates/check")
+        body = api_get(path)
     except CliApiError as exc:
         die(str(exc))
         return
+    if preview and channel is not None:
+        answered = body.get("channel") if isinstance(body, dict) else None
+        if not isinstance(body, dict) or "preview" not in body or answered != channel.value:
+            # An API that has not restarted since the update ignores ?channel=
+            # and answers for the saved channel: never show that answer under
+            # the requested channel's name.
+            console.print(
+                f"[bold red]Error:[/bold red] the running hal0-api cannot preview the "
+                f"{channel.value} channel (it answered for {answered or 'another channel'}). "
+                "Restart it with `systemctl restart hal0-api`, then check again. Nothing was saved.",
+                soft_wrap=True,
+            )
+            raise typer.Exit(1)
+        follows = body.get("configured_channel") or "its saved channel"
+        if body.get("preview"):
+            console.print(
+                f"[cyan]preview of the {channel.value} channel[/cyan]; this box still follows "
+                f"[bold]{follows}[/bold] (nothing was saved). To switch, run "
+                f"`hal0 update channel set {channel.value}`.",
+                soft_wrap=True,
+            )
+        else:
+            console.print(
+                f"[dim]{channel.value} is the channel this box already follows.[/dim]",
+                soft_wrap=True,
+            )
     _print_check(body)
 
     if check:
@@ -1307,6 +1346,25 @@ def _unconverged_footer(rows: list[dict]) -> str:
         "(exit 2 = components not converged — run `hal0 update` "
         f"or `hal0 update component <id>`{tail})"
     )
+
+
+channel_app = typer.Typer(
+    help="Change the update channel this box follows: `set <name>`, without checking or updating."
+)
+update_app.add_typer(channel_app, name="channel")
+
+
+@channel_app.command("set")
+def channel_set_cmd(
+    channel: UpdateChannel = typer.Argument(
+        ..., help="The channel to follow: stable, preview, or nightly."
+    ),
+) -> None:
+    """Save the update channel this box follows, without checking or updating (#3970)."""
+    url = _api_base()
+    if _api_unreachable(url):
+        raise typer.Exit(1)
+    _save_channel(channel.value)
 
 
 @update_app.command("status")

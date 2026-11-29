@@ -1770,3 +1770,56 @@ def test_stale_repair_job_does_not_block_an_update(isolated_client: TestClient) 
     r = isolated_client.post("/api/updates/prepare", json={})
     assert r.status_code == 202, r.text
     assert isolated_client.app.state.update_jobs[stale_id]["state"] == "failed"
+
+
+# ── #3970: a check can preview another channel without switching to it ──────
+
+
+def test_check_previews_a_channel_without_saving_it(
+    isolated_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hal0.api.routes.updater as updater_routes
+
+    seen: list[str] = []
+    real = updater_routes.fetch_release_manifest
+
+    async def recording(channel: str, *args: object, **kwargs: object) -> object:
+        seen.append(channel)
+        return await real(channel, *args, **kwargs)
+
+    monkeypatch.setattr(updater_routes, "fetch_release_manifest", recording)
+    before = isolated_client.get("/api/updates/channel").json()["channel"]
+
+    r = isolated_client.get("/api/updates/check", params={"channel": "nightly"})
+
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert seen == ["nightly"]
+    assert body["channel"] == "nightly"
+    assert body["preview"] is True
+    assert body["configured_channel"] == before
+    assert isolated_client.get("/api/updates/channel").json()["channel"] == before
+
+
+def test_check_without_a_channel_is_not_a_preview(isolated_client: TestClient) -> None:
+    body = isolated_client.get("/api/updates/check").json()
+    assert body["preview"] is False
+    assert body["configured_channel"] == body["channel"]
+
+
+def test_check_refuses_an_unknown_preview_channel(isolated_client: TestClient) -> None:
+    r = isolated_client.get("/api/updates/check", params={"channel": "beta"})
+    assert r.status_code == 400, r.text
+    assert r.json()["error"]["code"] == "channel.unknown"
+
+
+def test_a_checked_channel_is_the_allow_lists_own_value() -> None:
+    """After the check a route carries on with the allow-list's value, never the caller's string."""
+    import hal0.api.routes.updater as updater_routes
+
+    asked = "".join(["stab", "le"])  # equal to "stable", but another object
+    known = updater_routes._known_channel(asked)
+    assert known == "stable"
+    assert known is updater_routes._CHANNELS_BY_NAME["stable"]
+    for other in ("beta", "../stable", "stable\n", "", None, 1):
+        assert updater_routes._known_channel(other) is None

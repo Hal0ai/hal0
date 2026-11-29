@@ -92,8 +92,8 @@ def test_update_channel_values_match_shared_release_kinds() -> None:
 
 
 @pytest.mark.parametrize("channel", get_args(ReleaseKind))
-def test_channel_posts_shared_release_kind_payload(channel: str, stub_api: dict) -> None:
-    result = runner.invoke(app, ["update", "--channel", channel, "--check"])
+def test_channel_set_posts_shared_release_kind_payload(channel: str, stub_api: dict) -> None:
+    result = runner.invoke(app, ["update", "channel", "set", channel])
 
     assert result.exit_code == 0, result.output
     assert stub_api["put_json"] == {"channel": channel}
@@ -2136,12 +2136,16 @@ def test_update_exits_0_on_a_pi_advisory_row(monkeypatch: pytest.MonkeyPatch, st
     assert "update applied." in result.output
 
 
-# #3970: --channel always saves, including with --check. The message must say
-# what changed and that it was saved, so the pair is not read as a dry run.
+# #3970: `hal0 update channel set` and `--channel` without --check save the
+# channel and say what changed; `--check --channel X` previews X and saves nothing.
 
 
 def _channel_run(
-    monkeypatch: pytest.MonkeyPatch, saved: str | None, args: list[str]
+    monkeypatch: pytest.MonkeyPatch,
+    saved: str | None,
+    args: list[str],
+    *,
+    checked: list[str] | None = None,
 ) -> tuple[str, list[object]]:
     puts: list[object] = []
     monkeypatch.setattr(uc, "_api_unreachable", lambda url: False)
@@ -2153,10 +2157,16 @@ def _channel_run(
             if saved is None:
                 raise uc.CliApiError("older daemon")
             return {"channel": saved}
+        if checked is not None:
+            checked.append(path)
+        previewed = path.partition("?channel=")[2]
         return {
             "current": "1.8.1",
             "latest": "1.8.1",
-            "channel": args[args.index("--channel") + 1],
+            "channel": previewed or saved or "stable",
+            "configured_channel": saved or "stable",
+            # As the route: a preview only when it reads another channel than the saved one.
+            "preview": bool(previewed) and previewed != (saved or "stable"),
             "update_available": False,
             "manifest": {},
         }
@@ -2167,12 +2177,26 @@ def _channel_run(
     return " ".join(result.output.split()), puts
 
 
-def test_channel_with_check_saves_and_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
-    out, puts = _channel_run(monkeypatch, "stable", ["--channel", "nightly", "--check"])
+def test_channel_with_check_previews_and_saves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#3970 step 2: the pair is a true preview, read from the check endpoint."""
+    checked: list[str] = []
+    out, puts = _channel_run(
+        monkeypatch, "stable", ["--channel", "nightly", "--check"], checked=checked
+    )
+    assert puts == []
+    assert checked == ["/api/updates/check?channel=nightly"]
+    assert "preview of the nightly channel" in out
+    assert "this box still follows stable" in out
+    assert "nothing was saved" in out
+
+
+def test_channel_set_saves_without_checking_or_updating(monkeypatch: pytest.MonkeyPatch) -> None:
+    checked: list[str] = []
+    out, puts = _channel_run(monkeypatch, "stable", ["channel", "set", "nightly"], checked=checked)
     assert puts == [{"channel": "nightly"}]
+    assert checked == []
     assert "update channel changed from stable to nightly" in out
     assert "saved" in out
-    assert "--check only stops the update from being applied" in out
 
 
 def test_channel_without_check_names_old_and_new(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2183,7 +2207,7 @@ def test_channel_without_check_names_old_and_new(monkeypatch: pytest.MonkeyPatch
 
 
 def test_channel_unchanged_says_already(monkeypatch: pytest.MonkeyPatch) -> None:
-    out, _ = _channel_run(monkeypatch, "stable", ["--channel", "stable", "--check"])
+    out, _ = _channel_run(monkeypatch, "stable", ["channel", "set", "stable"])
     assert "update channel is already stable" in out
     assert "nothing to save" in out
 
@@ -2191,17 +2215,21 @@ def test_channel_unchanged_says_already(monkeypatch: pytest.MonkeyPatch) -> None
 def test_channel_message_survives_an_unreadable_saved_channel(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    out, puts = _channel_run(monkeypatch, None, ["--channel", "nightly", "--check"])
+    out, puts = _channel_run(monkeypatch, None, ["channel", "set", "nightly"])
     assert puts == [{"channel": "nightly"}]
     assert "update channel set to nightly" in out
 
 
-def test_help_does_not_read_as_a_dry_run() -> None:
+def test_help_says_check_with_channel_is_a_preview() -> None:
     # Read the option definitions, not the rendered help: the rendering wraps
     # and colours the text differently from one terminal to the next.
     params = inspect.signature(uc.update).parameters
-    assert "saved even with --check" in params["channel"].default.help
-    assert "Does not undo --channel" in params["check"].default.help
+    assert "With --check, preview that channel instead: nothing is saved" in (
+        params["channel"].default.help
+    )
+    assert "With --channel, previews that channel and saves nothing" in (
+        params["check"].default.help
+    )
 
 
 def test_component_table_counts_a_broken_row_and_skips_the_converge_hint() -> None:
@@ -2243,3 +2271,39 @@ def test_status_footer_names_the_converge_verbs_only_when_they_help() -> None:
     assert "hal0 update component <id>" in mixed and "broken row" in mixed
     plain = m._unconverged_footer([pending])
     assert "hal0 update component <id>" in plain and "broken" not in plain
+
+
+def test_a_preview_answered_for_another_channel_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An API not yet restarted ignores ?channel= and answers like the old route.
+
+    The CLI must not show that answer under the requested channel's name.
+    """
+    monkeypatch.setattr(uc, "_api_unreachable", lambda url: False)
+    monkeypatch.setattr(uc, "_interactive", lambda: False)
+    monkeypatch.setattr(uc, "api_put", lambda path, **k: pytest.fail("nothing may be saved"))
+
+    def old_route(path: str, **kwargs: object) -> dict:
+        return {
+            "current": "1.8.1",
+            "latest": "1.8.1",
+            "channel": "stable",
+            "update_available": False,
+            "manifest": {},
+        }
+
+    monkeypatch.setattr(uc, "api_get", old_route)
+    result = runner.invoke(app, ["update", "--channel", "nightly", "--check"])
+    out = " ".join(result.output.split())
+    assert result.exit_code == 1
+    assert "cannot preview the nightly channel" in out
+    assert "systemctl restart hal0-api" in out
+    assert "preview of the nightly channel" not in out
+    assert "1.8.1" not in out
+
+
+def test_a_check_of_the_channel_the_box_follows_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    out, puts = _channel_run(monkeypatch, "stable", ["--channel", "stable", "--check"])
+    assert puts == []
+    assert "stable is the channel this box already follows" in out
+    assert "preview of the" not in out
+    assert "channel set" not in out
