@@ -18,8 +18,12 @@ tree's owner and how. A process dropped to that account here also gets:
 * stdin from ``/dev/null``, the working directory ``/`` and the umask
   :data:`DEFAULT_UMASK` (``0o077``). A command run through :func:`run_dropped`
   also inherits no descriptor beyond 0-2 (``close_fds=True``, no
-  ``pass_fds``); in-process work execs nothing and keeps the forked child's
-  descriptors, among them the pipe its result goes back on.
+  ``pass_fds``). In-process work keeps every descriptor the forked child
+  inherited, because the pipe its result goes back on is one of them. Before
+  the in-process path gets its first caller it must close every descriptor
+  but that pipe: pass the pipe's number down to the child and
+  ``os.closerange`` around it (``closerange(3, pipe)`` and
+  ``closerange(pipe + 1, max)``).
 
 ``0o077`` is the default because nothing the dropped work creates needs to be
 readable by another account unless the caller says so; a caller whose work
