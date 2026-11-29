@@ -32,7 +32,7 @@ from pathlib import Path
 
 from . import discovery, frontmatter, redirect_map, transform
 from .discourse_client import DiscourseClient
-from .sync import sync_docs
+from .sync import TopicSyncError, sync_docs
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -134,13 +134,19 @@ def main(argv: list[str] | None = None) -> int:
         dry_run=args.dry_run,
         requests_per_minute=args.requests_per_minute,
     ) as client:
-        report = sync_docs(
-            docs,
-            client=client,
-            category_id=args.category_id,
-            assets_root=args.assets_root,
-            site_base_url=args.site_base_url,
-        )
+        try:
+            report = sync_docs(
+                docs,
+                client=client,
+                category_id=args.category_id,
+                assets_root=args.assets_root,
+                site_base_url=args.site_base_url,
+            )
+        except TopicSyncError as exc:
+            # The run stops at the first topic the forum refuses (#4151).
+            # Name it on stderr and keep the traceback for the HTTP detail.
+            print(f"docs-discourse-sync: {exc}", file=sys.stderr)
+            raise
 
     for action in report.actions:
         prefix = "would " if args.dry_run and action.kind not in ("noop", "index-noop") else ""
