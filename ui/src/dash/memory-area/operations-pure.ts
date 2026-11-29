@@ -77,7 +77,7 @@ const STATUS_VIEWS: Record<string, StatusView> = {
   processing: { kind: 'running', word: 'running', tone: 'info' },
   failed: { kind: 'failed', word: 'failed', tone: 'err' },
   completed: { kind: 'done', word: 'done', tone: 'ok' },
-  cancelled: { kind: 'stopped', word: 'stopped', tone: 'neutral' },
+  cancelled: { kind: 'stopped', word: 'cancelled', tone: 'neutral' },
 }
 
 /** An engine status as the word the page uses. One this file does not know keeps its own word. */

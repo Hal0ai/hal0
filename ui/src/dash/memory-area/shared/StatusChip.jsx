@@ -19,14 +19,14 @@ export const STATUS_WORDS = Object.freeze([
   'waiting',
   'running',
   'done',
-  'stopped',
+  'cancelled',
   'not started',
   'empty',
   'off',
 ])
 
-// ok: working, done, fresh. warn: behind, stale, mixed; no data lost. err: failing, stopped,
-// unreachable. info: in progress. neutral: waiting, not started, off.
+// ok: working, done, fresh. warn: behind, stale, mixed; no data lost. err: failing,
+// unreachable. info: in progress. neutral: waiting, cancelled, not started, off.
 const TONE_CLASS = {
   ok: 'ok',
   warn: 'warn',

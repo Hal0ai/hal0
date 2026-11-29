@@ -135,7 +135,7 @@ written; reads return nothing.
 | `memory_mental_model_refresh` | `id` | triggers a mental model refresh (async) — `{operation_id, ...}` |
 | `memory_directive_create` | `name`, `content` | creates a directive |
 | `memory_directive_update` | `id` | updates name/content/priority/is_active/tags |
-| `memory_operation_cancel` | `id` | aborts pending/processing work |
+| `memory_operation_cancel` | `id` | cancels cooperatively: a pending operation never starts; one already processing stops at its next document or sub-batch boundary, and a single-document retain runs to the end and commits its facts even though its status reads `cancelled`. The reply carries a `note` saying so |
 | `memory_operation_retry` | `id` | re-queues a failed operation |
 | `memory_bank_consolidate` | none | triggers the engine's world/experience → observation consolidation pass early — `{operation_id, deduplicated}` |
 

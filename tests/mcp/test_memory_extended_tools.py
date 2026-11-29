@@ -378,7 +378,7 @@ async def test_operation_get_happy_path(wrapper: _FakeWrapper, dispatcher: Any) 
 
 @pytest.mark.asyncio
 async def test_operation_cancel_not_gated(wrapper: _FakeWrapper) -> None:
-    """Cancel aborts in-flight work but deletes no durable memory — it must
+    """Cancel is cooperative and deletes no durable memory — it must
     NOT gate like memory_delete."""
     from hal0.mcp.approval_queue import ApprovalQueue
 
@@ -392,6 +392,33 @@ async def test_operation_cancel_not_gated(wrapper: _FakeWrapper) -> None:
     out = await disp("memory_operation_cancel", {"id": "op-1"})
     assert out["status"] == "ok"
     assert queue.list_pending() == []
+
+
+@pytest.mark.asyncio
+async def test_operation_cancel_reply_says_in_flight_work_completes(
+    wrapper: _FakeWrapper, dispatcher: Any
+) -> None:
+    """#4051: the engine's cancel is cooperative, so the reply must not read as
+    an abort. The engine's own fields pass through; hal0 adds the note."""
+    out = await dispatcher("memory_operation_cancel", {"id": "op-1"})
+    assert out["success"] is True
+    note = out["note"]
+    assert "will not start" in note
+    assert "in flight completes" in note
+    assert "still commits its facts" in note
+
+
+@pytest.mark.asyncio
+async def test_operation_cancel_description_does_not_claim_an_abort(
+    wrapper: _FakeWrapper,
+) -> None:
+    """#4051: the tool description is honest about cooperative cancel."""
+    server = memory.build_server(wrapper=wrapper)
+    tool = {t.name: t for t in await server.list_tools()}["memory_operation_cancel"]
+    desc = tool.description or ""
+    assert "abort" not in desc.lower()
+    assert "never starts" in desc
+    assert "commits its facts" in desc
 
 
 @pytest.mark.asyncio

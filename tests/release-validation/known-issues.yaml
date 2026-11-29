@@ -478,7 +478,10 @@ known_issues:
       'processing', expected 'failed' or 'cancelled'". After the ladder exhausts, the op flips to
       `failed` and `--all-failed` picks it up — verified end to end on rc.5, no restart, no data
       loss. A cancel handle exists over REST (DELETE /api/memory/banks/{bank}/operations/{id})
-      and MCP (memory_operation_cancel); it is only missing as a CLI verb (rollup #1840).
+      and MCP (memory_operation_cancel); it is only missing as a CLI verb (rollup #1840). The
+      cancel is cooperative, not an abort: a pending op never starts, but a single-document
+      retain already `processing` runs to the end, commits its facts, and stays `cancelled`
+      (#4051).
     still_report_if: >-
       An op stays in `processing` with retry_count not advancing for >60 min; OR an op reaches
       `failed` and `--all-failed` still does not queue it; OR the 409 body stops naming the
