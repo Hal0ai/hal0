@@ -2150,7 +2150,10 @@ def check_hermes_mcp_config_auth(
         )
     except yaml.YAMLError as exc:
         return Check(
-            "hermes_mcp_auth", "Hermes MCP config auth", _WARN, f"could not parse {path}: {exc}"
+            "hermes_mcp_auth",
+            "Hermes MCP config auth",
+            _WARN,
+            f"could not parse {path}: {_file_problem(exc)}",
         )
     servers = data.get("mcp_servers") if isinstance(data, dict) else None
     servers = servers if isinstance(servers, dict) else {}
@@ -2239,13 +2242,13 @@ def _memory_headers_check(key: str, label: str, path: Path, *, subject: str) -> 
     except FileNotFoundError:
         return Check(key, label, _PASS, "not provisioned - nothing to check")
     except (agent_files.RefusedFile, UnicodeDecodeError) as exc:
-        return Check(key, label, _WARN, f"cannot read {path}: {exc}")
+        return Check(key, label, _WARN, f"cannot read {path}: {_file_problem(exc)}")
     import yaml
 
     try:
         data = agent_files.load_yaml(text) or {}
     except yaml.YAMLError as exc:
-        return Check(key, label, _WARN, f"cannot parse {path}: {exc}")
+        return Check(key, label, _WARN, f"cannot parse {path}: {_file_problem(exc)}")
     if not isinstance(data, dict):
         return Check(key, label, _WARN, f"{path} is not a mapping")
     if hp._wire_mcp_opted_out(data):
@@ -4861,7 +4864,7 @@ def check_hermes_anchor_window(
     except (agent_files.RefusedFile, yaml.YAMLError, RecursionError, UnicodeError) as exc:
         # The whole refused/unparsable family, the node budget and the depth
         # limit (UntrustedYAMLError is a YAMLError) included.
-        return Check(name, title, _WARN, f"could not read {path}: {exc}")
+        return Check(name, title, _WARN, f"could not read {path}: {_file_problem(exc)}")
     model_cfg = (data.get("model") or {}) if isinstance(data, dict) else {}
     model_name = str(model_cfg.get("default") or "").strip()
     if not model_name:
@@ -5062,7 +5065,7 @@ def check_hermes_model_choice(
         )
         block = hp._model_block(text) if kept is not None else None
     except errors as exc:
-        return Check(name, title, _WARN, f"could not read {path}: {exc}")
+        return Check(name, title, _WARN, f"could not read {path}: {_file_problem(exc)}")
     if kept is None:
         return Check(name, title, _PASS, "hal0 manages the Hermes model (no operator pick kept)")
     provider, base_url = (block[1], block[2]) if block else ("", "")

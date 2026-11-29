@@ -139,3 +139,25 @@ def test_hermes_api_warns_on_a_config_that_is_not_valid_yaml(tmp_path: Path) -> 
     f.write_text("a: [1, 2\n", encoding="utf-8")
     row = ROOT_ROWS["hermes-api"](home, f)
     assert row.status == "warn" and "is not valid YAML (ParserError at line" in row.detail
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        lambda f: da.check_hermes_model_choice(config_path=f, route_ready=lambda *a: True),
+        lambda f: da.check_hermes_mcp_config_auth(auth={"auth_required": True}, config_path=f),
+        lambda f: da.check_hermes_anchor_window(
+            config_path=f, fetch=lambda *a: (None, []), venv_python=f.parent / "py"
+        ),
+        lambda f: da.check_hermes_default_memory(home=f.parent),
+    ],
+    ids=["model_choice", "mcp_auth", "anchor_window", "default_memory"],
+)
+def test_a_yaml_error_in_a_detail_gives_type_and_position_never_file_text(
+    row: Callable[[Path], Check], tmp_path: Path
+) -> None:
+    f = tmp_path / "config.yaml"
+    f.write_text("model:\n  api_key: sk-hidden-value: [1, 2\n", encoding="utf-8")
+    detail = row(f).detail
+    assert "Error at line " in detail
+    assert "sk-hidden-value" not in detail and "api_key" not in detail and "^" not in detail
