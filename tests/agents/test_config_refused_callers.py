@@ -188,3 +188,24 @@ def test_no_backup_is_written_from_a_refused_config(
     os.link(path, tmp_path / "second-name")
     hp._phase_config_write(ctx)
     assert not path.with_name("config.yaml.bak").exists()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "model: " + "[" * 5000 + "]" * 5000 + "\n",
+        BOMB,
+        "model:\n  default: x\n" + "a: \x00\n",
+    ],
+)
+def test_anchor_window_and_model_choice_rows_warn_on_the_whole_error_family(
+    tmp_path: Path, body: str
+) -> None:
+    path = tmp_path / "config.yaml"
+    path.write_text(body, encoding="utf-8")
+    for check in (
+        doctor_all.check_hermes_anchor_window(config_path=path),
+        doctor_all.check_hermes_model_choice(config_path=path),
+    ):
+        assert check.status in (doctor_all._WARN, doctor_all._PASS)
+    assert doctor_all.check_hermes_anchor_window(config_path=path).status == doctor_all._WARN

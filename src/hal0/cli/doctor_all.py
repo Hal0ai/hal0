@@ -4764,7 +4764,9 @@ def check_hermes_anchor_window(
 
     try:
         data = agent_files.load_yaml(agent_files.read_untrusted_text(path)) or {}
-    except (agent_files.RefusedFile, yaml.YAMLError) as exc:
+    except (agent_files.RefusedFile, yaml.YAMLError, RecursionError, UnicodeError) as exc:
+        # The whole refused/unparsable family, the node budget and the depth
+        # limit (UntrustedYAMLError is a YAMLError) included.
         return Check(name, title, _WARN, f"could not read {path}: {exc}")
     model_cfg = (data.get("model") or {}) if isinstance(data, dict) else {}
     model_name = str(model_cfg.get("default") or "").strip()
@@ -4925,21 +4927,24 @@ def check_hermes_model_choice(
     path = config_path if config_path is not None else (hp.HERMES_HOME_DEFAULT / "config.yaml")
     if not path.exists():
         return Check(name, title, _PASS, "hermes not provisioned — nothing to check")
+    import yaml
+
     from hal0.agents import agent_files
 
+    errors = (agent_files.RefusedFile, yaml.YAMLError, RecursionError, UnicodeError)
     try:
         text = agent_files.read_untrusted_text(path)
-    except agent_files.RefusedFile as exc:
+        kept = hp._operator_model_choice(
+            text,
+            primary_model_id="",
+            live_resolve=hp._live_resolve_enabled(),
+            route_ready=lambda _m, _b: None,
+        )
+        block = hp._model_block(text) if kept is not None else None
+    except errors as exc:
         return Check(name, title, _WARN, f"could not read {path}: {exc}")
-    kept = hp._operator_model_choice(
-        text,
-        primary_model_id="",
-        live_resolve=hp._live_resolve_enabled(),
-        route_ready=lambda _m, _b: None,
-    )
     if kept is None:
         return Check(name, title, _PASS, "hal0 manages the Hermes model (no operator pick kept)")
-    block = hp._model_block(text)
     provider, base_url = (block[1], block[2]) if block else ("", "")
     where = f"provider {provider or 'custom'}" + (f", {base_url}" if base_url else "")
     notice = f"{hp.kept_model_notice(kept)} [{where}]"
