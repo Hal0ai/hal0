@@ -208,3 +208,194 @@ async def test_one_good_probe_clears_the_strikes(
     await asyncio.sleep(1.0)  # ~20 polls at 0.05 s
 
     assert sm._current_state("chat") is SlotState.READY
+
+
+# ── the start whose gates passed (#4086, #4274) ─────────────────────────────
+
+
+def _gated(sm: SlotManager) -> list[str] | None:
+    return sm._states[sm._key("chat")].extra.get(mgr_mod._GATED_INVOCATION_KEY)
+
+
+async def test_a_load_whose_gates_pass_records_its_unit_start(
+    slot_root: Path, container_stub: FakeContainerProvider
+) -> None:
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+    await sm.load("chat")
+    assert _gated(sm) == ["inv-chat-1", "2000"]
+    from hal0.slots.state import read_state
+
+    on_disk = read_state(sm._state_file_for("chat"))
+    assert on_disk is not None and on_disk.extra.get(mgr_mod._GATED_INVOCATION_KEY) == _gated(sm)
+
+
+@pytest.mark.parametrize("when", ["before the strikes", "after the strikes"])
+async def test_an_engine_systemd_restarted_is_reloaded_not_adopted(
+    slot_root: Path, container_stub: FakeContainerProvider, when: str
+) -> None:
+    """Two refused probes are what an engine reloading after a crash looks
+    like. Restarted before the ERROR or after it, the new start never ran the
+    gates, so the load tears it down and runs them."""
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+    if when == "before the strikes":
+        await sm.load("chat")
+        container_stub.restart_by_systemd("chat")
+        container_stub.healthy = False
+        assert await _wait_for(sm, SlotState.ERROR) is SlotState.ERROR
+        container_stub.unload_calls.clear()
+        container_stub.load_calls.clear()
+    else:
+        await _strike_into_error(sm, container_stub)
+        container_stub.restart_by_systemd("chat")
+    container_stub.healthy = True
+
+    slot = await sm.load("chat")
+
+    assert container_stub.unload_calls, "the restarted engine is torn down"
+    assert container_stub.load_calls, "and loaded again, through the gates"
+    assert slot.state is SlotState.READY
+
+
+async def test_a_manual_restart_with_an_unchanged_restart_count_is_not_adopted(
+    slot_root: Path, container_stub: FakeContainerProvider
+) -> None:
+    """A stop and start by hand leaves NRestarts at 0 but is a new start: a new
+    InvocationID and main start time."""
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+    await _strike_into_error(sm, container_stub)
+    container_stub.active.discard("chat")
+    container_stub.restart_by_systemd("chat")  # stopped and started again outside hal0
+    container_stub.healthy = True
+
+    await sm.load("chat")
+    assert container_stub.unload_calls
+
+
+@pytest.mark.parametrize("missing", ["unreadable now", "never recorded"])
+async def test_an_identity_that_cannot_be_compared_is_not_adopted(
+    slot_root: Path, container_stub: FakeContainerProvider, missing: str
+) -> None:
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+    await _strike_into_error(sm, container_stub)
+    if missing == "unreadable now":
+        container_stub.identity_unreadable = True
+    else:
+        sm._states[sm._key("chat")].extra.pop(mgr_mod._GATED_INVOCATION_KEY, None)
+    container_stub.healthy = True
+
+    await sm.load("chat")
+    assert container_stub.unload_calls, "cannot tell is never a match"
+
+
+async def test_the_same_start_is_adopted(
+    slot_root: Path, container_stub: FakeContainerProvider
+) -> None:
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+    await _strike_into_error(sm, container_stub)
+    assert _gated(sm) == ["inv-chat-1", "2000"], "the ERROR keeps the gated start"
+    container_stub.healthy = True
+
+    slot = await sm.load("chat")
+    assert slot.state is SlotState.READY
+    assert container_stub.unload_calls == [] and container_stub.load_calls == []
+
+
+async def test_a_quiet_engine_of_another_start_is_torn_down_not_left_warming(
+    slot_root: Path, container_stub: FakeContainerProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The adopted WARMING is promoted by its poll on /health alone, so it may
+    only be entered for the gated start; another start is the teardown."""
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+    await _strike_into_error(sm, container_stub)
+    container_stub.restart_by_systemd("chat")
+    answers = iter([True, False])
+
+    async def flaky(_slot: str, *, strict: bool = False) -> bool:
+        return next(answers, True)
+
+    monkeypatch.setattr(sm, "_probe_health", flaky)
+    await sm.load("chat")
+    assert container_stub.unload_calls, "torn down, not left in an adopted WARMING"
+
+
+async def test_a_halogen_slot_is_never_adopted_from_error_on_load(
+    slot_root: Path, container_stub: FakeContainerProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Named condition: halogen's in-container watchdog has not been read, so
+    the load path never brings a halogen slot back from ERROR."""
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+    await _strike_into_error(sm, container_stub)
+    container_stub.healthy = True
+    cfg = await sm._load_slot_config("chat")
+    rec = sm._states[sm._key("chat")]
+    assert await sm._gated_start_matches("chat", cfg, rec, refuse_halogen=True)
+
+    from hal0.providers import halogen
+
+    monkeypatch.setattr(
+        "hal0.providers.container._spec_provider_for", lambda _cfg: halogen.HalogenProvider()
+    )
+    assert not await sm._gated_start_matches("chat", cfg, rec, refuse_halogen=True)
+    assert await sm._gated_start_matches("chat", cfg, rec, refuse_halogen=False)
+
+
+# ── status() adopting an ERROR record (#4274) ───────────────────────────────
+
+
+async def test_status_does_not_publish_a_restarted_engine_as_ready(
+    slot_root: Path, container_stub: FakeContainerProvider
+) -> None:
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+    await _strike_into_error(sm, container_stub)
+    container_stub.restart_by_systemd("chat")
+    container_stub.healthy = True
+
+    snap = await sm.status("chat")
+    assert snap.state is SlotState.ERROR, "a new start waits for a load that runs the gates"
+
+
+async def test_status_still_adopts_the_gated_start(
+    slot_root: Path, container_stub: FakeContainerProvider
+) -> None:
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+    await _strike_into_error(sm, container_stub)
+    container_stub.healthy = True
+    assert (await sm.status("chat")).state is SlotState.READY
+
+
+async def test_status_does_not_adopt_a_load_whose_gate_raised(
+    slot_root: Path, container_stub: FakeContainerProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review's second way into #4274: a gate that raises something other
+    than SlotOutputSanityFailed leaves the unit running in ERROR. No gate
+    passed for it, so no identity was recorded and status() leaves it."""
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+
+    async def boom(*_a: object, **_k: object) -> SlotState:
+        raise RuntimeError("gate blew up")
+
+    monkeypatch.setattr(sm, "_run_ready_gates", boom)
+    with contextlib.suppress(Exception):
+        await sm.load("chat")
+    assert sm._current_state("chat") is SlotState.ERROR
+    assert "chat" in container_stub.active, "the unit was left running"
+
+    assert (await sm.status("chat")).state is not SlotState.READY
+
+
+async def test_a_ready_record_without_the_key_still_adopts_at_startup(
+    slot_root: Path, container_stub: FakeContainerProvider
+) -> None:
+    """Out of scope by design: a record written before the key existed, prior
+    READY, after an api restart. It keeps adopting as before, or every slot
+    would reload on the first start after an update."""
+    first = SlotManager(upstreams_registry=UpstreamRegistry())
+    await first.load("chat")
+    rec = first._states[first._key("chat")]
+    rec.extra.pop(mgr_mod._GATED_INVOCATION_KEY, None)
+    from hal0.slots.state import write_state_atomic as write_state
+
+    write_state(first._state_file_for("chat"), rec)
+
+    second = SlotManager(upstreams_registry=UpstreamRegistry())
+    assert (await second.status("chat")).state is SlotState.READY

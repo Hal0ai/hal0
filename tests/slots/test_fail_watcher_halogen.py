@@ -61,6 +61,13 @@ def _http(handler: Callable[[httpx.Request], Any]) -> Any:
 
 async def _ready(sm: SlotManager) -> None:
     await sm._transition("chat", SlotState.READY, model_id="m", port=8081, force=True)
+    # As a load whose readiness gates passed would leave it (#4086): the
+    # identity of this unit start, so the ceiling's ERROR may recover.
+    from hal0.slots import manager as mgr_mod
+
+    identity = await sm._unit_start_identity("chat")
+    assert identity is not None
+    sm._states[sm._key("chat")].extra[mgr_mod._GATED_INVOCATION_KEY] = identity
 
 
 async def _wait_for(sm: SlotManager, target: SlotState, *, timeout_s: float = 3.0) -> SlotState:

@@ -179,6 +179,14 @@ probes are enough to mark a slot that is serving requests `ERROR`, and the engin
 recovered by the next request. A dead unit or a silent engine is still torn down and loaded
 again. The stall ceiling's `ERROR` and a failed output check are refused as before (#4086).
 
+The engine answering must also be the same start of the unit whose readiness checks passed. When a
+load passes them, hal0 records the unit's start identity (systemd's `InvocationID` and the main
+process's start time). An `ERROR` slot comes back on `/health` alone only while the unit is still
+on that start, whether the next load or a slot listing brings it back. An engine that systemd
+restarted, one started again by hand, or one whose check never passed is loaded again through the
+checks instead. Identity that cannot be read counts as no match. A halogen slot is never brought
+back from `ERROR` by a load (#4274).
+
 The manager stamps the live view onto every slot snapshot as
 `metadata.breaker = {state, failures, retry_after_s}` while the breaker is
 non-closed, and omits the key entirely once it's closed — so the field's
