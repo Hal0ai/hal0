@@ -2039,8 +2039,9 @@ class HindsightProvider(MemoryProvider):
         A row's tags and its trigger are taken from the same read, and the
         visibility rule is applied to those tags again: a model re-tagged
         between the two listings is judged on what it is now, never on its
-        old tags with its new trigger. The row keeps the detail it was listed
-        at; only ``tags`` and ``trigger`` are replaced.
+        old tags with its new trigger. A second read that carries no tag
+        list cannot be judged, and the row is dropped. The row keeps the
+        detail it was listed at; only ``tags`` and ``trigger`` are replaced.
         """
         again = await relist()
         items = again.get("items") if isinstance(again, dict) else None
@@ -2069,16 +2070,13 @@ class HindsightProvider(MemoryProvider):
         judged: list[dict[str, Any]] = []
         for model in models:
             now = current.get(model.get("id"))
-            if now is None or not self._is_visible_to(now, caller):
+            if now is None:
                 continue
             tags = now.get("tags")
-            judged.append(
-                {
-                    **model,
-                    "tags": list(tags) if isinstance(tags, list) else [],
-                    "trigger": now.get("trigger"),
-                }
-            )
+            # No tag list is "cannot tell", never "not private": withhold.
+            if not isinstance(tags, list) or not self._is_visible_to(now, caller):
+                continue
+            judged.append({**model, "tags": list(tags), "trigger": now.get("trigger")})
         return judged
 
     async def _operation_visible(

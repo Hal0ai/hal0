@@ -479,6 +479,47 @@ async def test_a_model_retagged_between_the_listings_is_judged_on_one_read(layou
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("tags", ["absent", None, "agent:alice"])
+@pytest.mark.parametrize("source", ["second-listing", "read-by-id"])
+async def test_a_second_read_without_a_tag_list_withholds_the_model(layout, tags, source):
+    """A missing or malformed ``tags`` field on the second read is "cannot
+    tell". It is never taken for "not private": the row is left out, even
+    with a trigger that would confine it to the caller."""
+    p, engine, bank = _provider(layout)
+    engine.doc(bank, "b-priv", ["visibility:private", "agent:bob"])
+    engine.models[bank]["mm-alice"]["trigger"] = {
+        "exclude_mental_models": True,
+        "tag_groups": [{"tags": ["agent:alice"], "match": "all_strict"}],
+    }
+    real_list, real_get = engine.list_mental_models, engine.get_mental_model
+
+    def untagged(row: dict[str, Any]) -> dict[str, Any]:
+        row = dict(row)
+        if tags == "absent":
+            row.pop("tags", None)
+        else:
+            row["tags"] = tags
+        return row
+
+    async def listing(**kw):
+        out = await real_list(**kw)
+        if kw.get("detail") == "content":
+            if source == "read-by-id":
+                out["items"] = []
+            else:
+                out["items"] = [untagged(m) for m in out["items"]]
+        return out
+
+    async def get(**kw):
+        return untagged(await real_get(**kw))
+
+    engine.list_mental_models = listing
+    engine.get_mental_model = get
+    assert (await p.list_mental_models(client_id="alice"))["items"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
 async def test_rows_the_second_listing_lost_are_read_by_id_a_few_at_a_time(layout):
     """The page moved between the listings: what the second one no longer
     holds is read by id, never more than eight at once."""
@@ -826,6 +867,35 @@ async def test_bounded_keeps_order_and_stops_at_the_first_failure():
     assert len(started) <= 4 + 3  # what ran beside row 3, never the queue behind it
     assert running == 0
     assert await _bounded([]) == []
+
+
+@pytest.mark.asyncio
+async def test_bounded_lets_an_outside_cancellation_through_and_leaves_nothing_running():
+    from hal0.memory.hindsight_provider import _bounded
+
+    started = 0
+    finished = 0
+    cancelled = 0
+
+    async def work() -> None:
+        nonlocal started, finished, cancelled
+        started += 1
+        try:
+            await asyncio.sleep(3600)
+            finished += 1
+        except asyncio.CancelledError:
+            cancelled += 1
+            raise
+
+    before = len(asyncio.all_tasks())
+    # wait_for cancels what it waits on when the time is up: the cancellation
+    # comes from outside _bounded, as a client going away does.
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(_bounded([work for _ in range(20)], limit=3), timeout=0.05)
+    await asyncio.sleep(0)
+    # The three that ran were cancelled; the seventeen waiting never started.
+    assert (started, finished, cancelled) == (3, 0, 3)
+    assert len(asyncio.all_tasks()) == before
 
 
 # ── operations ───────────────────────────────────────────────────────────────
