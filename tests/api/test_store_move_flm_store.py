@@ -711,6 +711,40 @@ async def test_an_npu_slot_over_an_flm_store_elsewhere_does_not_hold_up_a_move(
 
 
 @pytest.mark.asyncio
+async def test_an_npu_slot_with_its_own_flm_store_elsewhere_does_not_hold_up_a_move(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """#4295: the move carries the shared FLM store, but this slot mounts its own
+    ``[_paths].flm_models`` outside the store, so nothing it uses moves."""
+    _old, _flm, _folder, _link = _co_located(tmp_path)
+    own = tmp_path / "own-flm"
+    _flm_folder(own)
+    slot = {"name": "npu", "provider": "flm", "_paths": {"flm_models": str(own)}}
+    slots = _Slots([slot], {"npu": SlotState.READY})
+
+    r = await _move(_app(slots), tmp_path / "new-store")
+
+    assert r.status_code == 200, r.text
+    assert _models()["flm_store"] == str(tmp_path / "new-store" / "flm" / "models")
+    assert (own / "qwen3-0.6b-npu").is_dir(), "the slot's own store was left alone"
+
+
+@pytest.mark.asyncio
+async def test_an_npu_slot_whose_own_flm_store_is_the_moving_one_still_holds_up_a_move(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    _old, flm, folder, _link = _co_located(tmp_path)
+    slot = {"name": "npu", "provider": "flm", "_paths": {"flm_models": str(flm)}}
+    slots = _Slots([slot], {"npu": SlotState.READY})
+
+    r = await _move(_app(slots), tmp_path / "new-store")
+
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["details"]["npu_slots"] == ["npu"]
+    assert (folder / "model.q4nx").is_file()
+
+
+@pytest.mark.asyncio
 async def test_an_xdna_slot_does_not_count_as_an_flm_slot(
     tmp_hal0_home: str, tmp_path: Path
 ) -> None:

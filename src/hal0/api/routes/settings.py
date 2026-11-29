@@ -862,18 +862,25 @@ async def _running_image_slots(request: Request) -> list[str] | None:
     return await _running_slots_that(request, is_image_editor_cfg)
 
 
-async def _running_flm_slots(request: Request) -> list[str] | None:
-    """FLM (NPU) slots that are not stopped, or ``None`` when the slots cannot be read.
+async def _running_flm_slots(request: Request, flm_store: str) -> list[str] | None:
+    """FLM (NPU) slots that mount ``flm_store`` and are not stopped, or ``None`` when unsure.
 
     They bind-mount the FLM store. When the move carries it, a copy across
     filesystems would delete files under a live mount, and on one filesystem
     the slot would mount the old place again on its next start (#4174). A load
     of such a slot that has passed its check holds the store itself until its
-    slot reports ``starting``.
+    slot reports ``starting``. A slot whose own ``[_paths].flm_models`` names
+    another place mounts nothing the move carries, so it does not count
+    (:func:`hal0.providers.flm.slot_flm_store`, as written or resolved, #4295).
     """
+    from hal0.providers.flm import slot_flm_store
+    from hal0.registry.model_store import same_flm_store
     from hal0.slots._cfg_helpers import is_flm_slot_cfg
 
-    return await _running_slots_that(request, is_flm_slot_cfg)
+    def mounts_it(cfg: dict[str, Any]) -> bool:
+        return is_flm_slot_cfg(cfg) and same_flm_store(slot_flm_store(cfg), flm_store)
+
+    return await _running_slots_that(request, mounts_it)
 
 
 def _refuse_while_image_editor_runs(running: list[str] | None) -> None:
@@ -1216,7 +1223,9 @@ async def _apply_store_change(
             # slot over an FLM store the move carries.
             _refuse_while_image_editor_runs(await _running_image_slots(request))
             if flm_moves:
-                _refuse_while_flm_slots_run(await _running_flm_slots(request), flm.current)
+                _refuse_while_flm_slots_run(
+                    await _running_flm_slots(request, flm.current), flm.current
+                )
         # A change that ran while this request was planning moved the store
         # under the plan: its source is no longer where the models are.
         fresh = await asyncio.to_thread(load_hal0_config)
