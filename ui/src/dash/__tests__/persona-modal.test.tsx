@@ -22,7 +22,7 @@ import * as ReactDOMClient from 'react-dom/client'
 import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { settleQueries } from '@/test/settle-queries'
+import { settleQueries, waitForDom } from '@/test/settle-queries'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -109,6 +109,10 @@ function field(match: (el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEl
 
 const byValue = (v: string) => field((el) => el.value === v)
 
+// The form is filled in an effect after the persona reaches React, a render
+// after the query settles; wait for that, not for quiet ticks (#4194).
+const formLoaded = () => waitForDom(() => !!byValue('Coder'), "the form holding the persona's name, Coder")
+
 // The textarea in the form row whose label starts with `label`.
 function areaFor(label: string): HTMLTextAreaElement {
   const row = Array.from(document.querySelectorAll('.form-row')).find((r) =>
@@ -179,6 +183,7 @@ describe('PersonaEditModal', () => {
   it('loads the persona and saves only API fields', async () => {
     mount(React.createElement(PersonaEditModal, { open: true, personaId: 'hal0-brain', onClose: () => {} }))
     await settle()
+    await formLoaded()
 
     expect(byValue('Coder')).toBeTruthy()
     expect(byValue('Be terse')).toBeTruthy()
@@ -225,6 +230,8 @@ describe('PersonaEditModal', () => {
     list = { agent_id: 'hermes', active: 'hal0-brain', personas: [] }
     mount(React.createElement(PersonaEditModal, { open: true, onClose: () => {} }))
     await settle()
+    // Two requests in a row: the list, then the active persona it names.
+    await formLoaded()
 
     expect(apiGet).toHaveBeenCalledWith('/api/agents/hermes/personas')
     expect(apiGet).toHaveBeenCalledWith('/api/agents/hermes/personas/hal0-brain')
@@ -275,6 +282,7 @@ describe('PersonaEditModal', () => {
     persona = { ...PERSONA, tools_allowed: ['*'] }
     mount(React.createElement(PersonaEditModal, { open: true, personaId: 'hal0-brain', onClose: () => {} }))
     await settle()
+    await formLoaded()
 
     expect(areaFor('Allowed tool patterns').value).toBe('*')
     act(() => saveButton().click())
@@ -289,6 +297,7 @@ describe('PersonaEditModal', () => {
     persona = { ...PERSONA, tools_allowed: ['*'] }
     mount(React.createElement(PersonaEditModal, { open: true, personaId: 'hal0-brain', onClose: () => {} }))
     await settle()
+    await formLoaded()
 
     typeIntoArea(areaFor('Allowed tool patterns'), '  slot_*  \n\nmodel_pull\n   \nmemory_?et\n')
     act(() => saveButton().click())
@@ -302,6 +311,7 @@ describe('PersonaEditModal', () => {
   it('a cleared pattern box posts ["*"], never an empty list', async () => {
     mount(React.createElement(PersonaEditModal, { open: true, personaId: 'hal0-brain', onClose: () => {} }))
     await settle()
+    await formLoaded()
 
     for (const blank of ['', '  \n \n']) {
       typeIntoArea(areaFor('Allowed tool patterns'), blank)
@@ -317,6 +327,7 @@ describe('PersonaEditModal', () => {
   it('picking a slot posts its hal0/<slot> model id; not set posts an empty string', async () => {
     mount(React.createElement(PersonaEditModal, { open: true, personaId: 'hal0-brain', onClose: () => {} }))
     await settle()
+    await formLoaded()
 
     pickSlot('hal0/agent')
     act(() => saveButton().click())
@@ -340,6 +351,7 @@ describe('PersonaEditModal', () => {
     persona = { ...PERSONA, preferred_model: '' }
     mount(React.createElement(PersonaEditModal, { open: true, personaId: 'hal0-brain', onClose: () => {} }))
     await settle()
+    await formLoaded()
 
     const slot = slotSelect()
     expect(slot.value).toBe('')
@@ -359,6 +371,7 @@ describe('PersonaEditModal', () => {
     persona = { ...PERSONA, preferred_model: 'agent' }
     mount(React.createElement(PersonaEditModal, { open: true, personaId: 'hal0-brain', onClose: () => {} }))
     await settle()
+    await formLoaded()
 
     const slot = slotSelect()
     expect(slot.value).toBe('agent')
