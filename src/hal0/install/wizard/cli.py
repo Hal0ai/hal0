@@ -34,7 +34,7 @@ from .document import (
 )
 from .facts import FactsError, load_facts
 from .flow_basic import GPU_REASON_OTHER
-from .flow_model import Outcome, State
+from .flow_model import Outcome, State, resolve_starter
 from .session import Inputs, Interrupted, run_screens
 from .term import can_open
 
@@ -319,6 +319,7 @@ def _finish(
     if status is Outcome.STOPPED:
         return EXIT_STOPPED
     doc = _document(inp, flow.chosen(state))
+    resolve_starter(state, doc)
     if shown_out is not None:
         # First of all the files: a failure here (a DocumentError, exit 2) leaves the
         # answers, token and folder files unwritten.

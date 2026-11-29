@@ -297,7 +297,7 @@ def test_no_usable_graphics_card_and_no_row_that_fits_is_too_small(
         r.id: r
         for r in view(run(start(ladder_catalog, facts, over=over), "ENTER", "ENTER", "ENTER")).rows
     }
-    assert rows["model"].detail == _TOO_SMALL
+    assert rows["model"].detail == "none: this box has no GPU hal0 can use"
     assert rows["downloads"].detail == "no chat model to download"
 
 
@@ -473,7 +473,7 @@ def test_a_box_without_podman_still_offers_web_chat(catalog: Catalog, usable_fac
     chat = next(r for r in jobs.rows if r.id == "openwebui")
     assert chat.state == "open" and chat.value is True
     review = {r.id: r for r in view(run(start(catalog, facts), "ENTER", "ENTER")).rows}
-    assert "Chat in your browser" in review["install"].detail
+    assert "Open WebUI" in review["install"].detail
 
 
 @pytest.mark.parametrize(

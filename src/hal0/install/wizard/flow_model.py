@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import NamedTuple
 
 from .catalog import Catalog, Component, ModelRow
-from .document import Document, Override, effective, get
+from .document import Document, Override, effective, get, put
 from .facts import Disk, Facts, satisfied
 
 
@@ -83,6 +84,10 @@ SAVE_COPY_KEY = "_save_copy_to"  # where a copy goes; never written to the docum
 SAVE_FIELD = "save"
 TOKEN_FIELD = "token"
 UNCHECKED = "could not be checked on this box"
+# The slot the starter chat model is loaded into. The wizard runs standalone
+# (python3 -I) and cannot import hal0's installer; this repeats AGENT_SLOT_NAME in
+# src/hal0/install/agent_model.py, and a test keeps the two equal.
+AGENT_SLOT = "agent"
 
 
 def make_row(
@@ -105,6 +110,13 @@ def fmt_gb(value: float) -> str:
     if tenths >= 10 or tenths.is_integer():
         return f"{tenths:.0f}"
     return f"{tenths:.1f}"
+
+
+def fmt_below(have: float) -> str:
+    """A figure known to be below a need, rounded down to one decimal so it never reads
+    as equal to the need (24.96 is `24.9`, never `25`)."""
+    tenths = math.floor(have * 10 + 1e-9) / 10
+    return f"{tenths:.0f}" if tenths.is_integer() else f"{tenths:.1f}"
 
 
 def disk_of(path: str, disks: Sequence[Disk]) -> Disk | None:
@@ -246,12 +258,17 @@ def _starter_need(s: State) -> float | None:
     return min(needs, default=None)
 
 
+NO_GPU_TEXT = "none: this box has no GPU hal0 can use"
+
+
 def no_chat_model_text(s: State, outcome: str) -> str:
     """Why the automatic pick installs no chat model: `too_small` or `unread`."""
     need = _starter_need(s)
     if outcome == "unread":
         # The kind of memory is not known either, so never the shared phrase.
         return "none: hal0 could not read how much GPU memory this box has"
+    if s.facts.gpu_outcome != "usable":
+        return NO_GPU_TEXT
     phrase = gpu_memory_phrase(s.facts)
     if need is None:
         return "none: no chat model fits this box"
@@ -285,6 +302,23 @@ def pick_model(s: State, doc: Document) -> Pick | None:
     return Pick(named.label, named.download_gb, False)
 
 
+def resolve_starter(s: State, doc: Document) -> None:
+    """Write what an `auto` chat model resolves to on this box into the document.
+
+    The review shows the automatic pick; the installer must act on the same answer, not
+    on a figure of its own. A pick that fits becomes its model id; one that does not fit,
+    or whose figure could not be read, becomes `none`. Any other value stays as it is.
+    """
+    question = s.catalog.questions.get("starter_model")
+    if question is None or get(doc, question.answer_key) != "auto":
+        return
+    row = auto_row(s)
+    if row is not None:
+        put(doc, question.answer_key, row.model)
+    elif auto_outcome(s) is not None:
+        put(doc, question.answer_key, "none")
+
+
 def gpu_memory_phrase(facts: Facts) -> str:
     """What to call the memory models run in on this box."""
     if facts.gpu_memory == "shared":
@@ -313,7 +347,7 @@ def model_requirement(row: ModelRow, facts: Facts) -> tuple[str, str]:
         if have is None:
             unchecked = unchecked or f"{text}; {UNCHECKED}"
         elif have < need:
-            return "unavailable", f"{text}; this box has {fmt_gb(have)}"
+            return "unavailable", f"{text}; this box has {fmt_below(have)}"
     return "open", unchecked
 
 
