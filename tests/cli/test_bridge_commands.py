@@ -108,7 +108,12 @@ class FakeApi:
                     "client hal0 manages is revived: add a new client instead",
                 )
             client = _client(name, ["agents", "memory"], created_by="system:pi-coder")
-            return {"client": client, "next": "sudo hal0 agent install pi"}
+            return {
+                "client": client,
+                "next": "sudo hal0 agent install pi",
+                "note": None,
+                "recorded": "activity log and journal",
+            }
         name = path.removeprefix("/api/bridge/clients/").removesuffix("/rotate")
         if name not in self.existing:
             raise _error("bridge.client_not_found", f"no bridge client named {name!r}")
@@ -491,6 +496,7 @@ def test_revive_prints_the_next_step_and_no_key(fake_api: FakeApi) -> None:
     out = _flat(res.output)
     assert "Revived bridge client pi-coder" in out
     assert "Give it a new key with: sudo hal0 agent install pi" in out
+    assert "Recorded in: activity log and journal" in out
     assert "hal0bk_" not in res.output
     assert fake_api.calls == [("POST", "/api/bridge/clients/pi-coder/revive", None)]
 

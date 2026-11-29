@@ -315,3 +315,34 @@ def test_revive_refuses_an_unknown_name(store: BridgeStore) -> None:
     with pytest.raises(BridgeStoreError) as exc:
         store.revive_client("nobody")
     assert exc.value.code == "bridge.client_not_found"
+
+
+def test_revive_refuses_a_system_owner_hal0_does_not_list(store: BridgeStore) -> None:
+    """Any process of the service account can mint a ``system:`` owner through
+    the mint helper; only hal0's own (name, owner) pairs are revived."""
+    for name, owner in (("evil", "system:anything"), ("evil2", "system:pi-coder")):
+        store.add_client(name, created_by=owner)
+        store.revoke_client(name)
+        with pytest.raises(BridgeStoreError) as exc:
+            store.revive_client(name)
+        assert exc.value.code == "bridge.client_not_managed"
+        assert store.get_client(name).revoked_at is not None  # type: ignore[union-attr]
+
+
+def test_every_system_owner_in_the_source_is_a_listed_managed_client() -> None:
+    """A new hal0-managed client must be added to MANAGED_CLIENTS, or revive
+    refuses it; a listed one must still exist in the source."""
+    import re
+
+    from hal0.bridge.store import MANAGED_CLIENTS
+
+    src = Path(__file__).resolve().parents[2] / "src" / "hal0"
+    owners: set[str] = set()
+    for path in src.rglob("*.py"):
+        if path.name == "store.py" and path.parent.name == "bridge":
+            continue
+        owners.update(re.findall(r'"(system:[a-z0-9_-]+)"', path.read_text(encoding="utf-8")))
+    listed = {owner for _name, owner in MANAGED_CLIENTS}
+    assert owners == listed, f"system: owners in src {sorted(owners)} != listed {sorted(listed)}"
+    for name, owner in MANAGED_CLIENTS:
+        assert owner == f"system:{name}"

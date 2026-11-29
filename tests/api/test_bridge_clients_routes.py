@@ -605,6 +605,69 @@ def test_revive_is_recorded_in_the_activity_log_without_a_key(admin_client: Test
     assert "pi-coder_" not in str(record.get("after"))
 
 
+def test_a_revival_the_activity_log_cannot_record_is_undone(
+    admin_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The decision says the audit log records every revival: when it cannot,
+    the client is revoked again and the request fails, with no key issued."""
+    old = _managed_revoked()
+    audit = admin_client.app.state.audit  # type: ignore[attr-defined]
+
+    async def broken(**_kw: Any) -> int:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(audit, "record", broken)
+    r = admin_client.post("/api/bridge/clients/pi-coder/revive")
+    assert r.status_code == 503, r.text
+    assert r.json()["error"]["code"] == "bridge.revive_unrecorded"
+    row = BridgeStore(paths.bridge_db()).get_client("pi-coder")
+    assert row is not None and row.revoked_at is not None
+    assert admin_client.get("/api/bridge/me", headers=bearer(old)).status_code == 401
+    assert admin_client.post("/api/bridge/clients/pi-coder/rotate").status_code == 409
+
+
+def test_every_revival_is_written_to_the_journal(
+    admin_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.api.routes import bridge as bridge_routes
+
+    lines: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(bridge_routes.log, "info", lambda event, **kw: lines.append((event, kw)))
+    _managed_revoked()
+    admin_client.post("/api/bridge/clients/pi-coder/revive")
+    revived = [kw for event, kw in lines if event == "bridge.client_revived"]
+    assert len(revived) == 1
+    assert revived[0]["name"] == "pi-coder"
+    assert revived[0]["created_by"] == "system:pi-coder"
+    assert revived[0]["revoked_at_before"] is not None
+    assert revived[0]["actor"] == "dashboard"
+
+
+def test_with_the_activity_log_off_the_journal_is_the_record(
+    admin_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.api.routes import bridge as bridge_routes
+
+    lines: list[str] = []
+    monkeypatch.setattr(bridge_routes.log, "info", lambda event, **kw: lines.append(event))
+    monkeypatch.setattr(admin_client.app.state, "audit", None)  # type: ignore[attr-defined]
+    _managed_revoked()
+    r = admin_client.post("/api/bridge/clients/pi-coder/revive")
+    assert r.status_code == 200, r.text
+    assert r.json()["client"]["revoked_at"] is None
+    assert r.json()["recorded"] == "journal only (the activity log is off)"
+    assert "bridge.client_revived" in lines
+
+
+def test_reviving_open_webui_says_its_key_waits_for_a_rotate(admin_client: TestClient) -> None:
+    _managed_revoked("openwebui")
+    body = admin_client.post("/api/bridge/clients/openwebui/revive").json()
+    assert "hal0 bridge rotate openwebui" in body["note"]
+    pi = _managed_revoked()
+    assert pi
+    assert admin_client.post("/api/bridge/clients/pi-coder/revive").json()["note"] is None
+
+
 def test_a_bridge_key_cannot_revive(admin_client: TestClient) -> None:
     """The revoked client cannot revive itself (its key verifies nowhere), and
     a live bridge key is refused before the handler runs: the route is ADMIN."""

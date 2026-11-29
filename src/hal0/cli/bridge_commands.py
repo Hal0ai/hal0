@@ -3,7 +3,7 @@
 The agent bridge lets a remote coding agent (Claude Code, Codex, ...) reach
 hal0's MCP servers with a per-client key instead of the box admin key. These
 verbs mint, list, revoke, rotate and re-scope those clients, revive a revoked
-client hal0 manages itself (such as ``pi-coder``),, and list the runs
+client hal0 manages itself (such as ``pi-coder``), and list the runs
 they have delegated to Hermes; hal0-api owns the store, so the CLI never opens
 ``bridge.db`` itself.
 
@@ -228,6 +228,10 @@ def revive_cmd(
     next_step = str(result.get("next") or f"hal0 bridge rotate {name}")
     console.print(Text(f"Revived bridge client {name}; its revoked key still does not work."))
     console.print(Text(f"Give it a new key with: {next_step}"))
+    if result.get("note"):
+        console.print(Text(str(result["note"])))
+    if result.get("recorded"):
+        console.print(Text(f"Recorded in: {result['recorded']}"))
 
 
 @app.command("scopes")

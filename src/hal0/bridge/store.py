@@ -44,9 +44,19 @@ LAST_SEEN_RESOLUTION_S = 60.0
 
 _CLIENT_COLUMNS = "name, created_at, created_by, revoked_at, last_seen_at, note, scopes"
 
-#: ``created_by`` of every client hal0 mints for itself (``system:pi-coder``,
-#: ``system:openwebui``): the clients :meth:`BridgeStore.revive_client` may revive.
-MANAGED_CREATED_BY_PREFIX = "system:"
+#: Every bridge client hal0 mints for itself, as ``(name, created_by)`` pairs:
+#: the only clients :meth:`BridgeStore.revive_client` revives (#3622). A pair,
+#: not an owner alone: any process of the service account can mint a client
+#: under any ``system:`` owner through :mod:`hal0.bridge.managed_mint`, so
+#: neither the prefix nor a real owner on another name makes a client hal0's.
+#: ``tests/bridge/test_store_clients.py`` fails when a ``system:`` owner in
+#: ``src/hal0`` is not listed here.
+MANAGED_CLIENTS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("pi-coder", "system:pi-coder"),  # hal0.agents.pi_coder.driver
+        ("openwebui", "system:openwebui"),  # hal0.components.openwebui_arm
+    }
+)
 
 #: Event rows kept per run: ``append_event`` deletes every row below the
 #: ``EVENT_CAP``-th newest. A count of rows, not a window of sequence numbers:
@@ -361,9 +371,10 @@ class BridgeStore:
     def revive_client(self, name: str) -> ClientRow:
         """Lift the revocation of a revoked hal0-managed client (#3622).
 
-        Only a client hal0 itself made (``created_by`` starting ``system:``,
-        such as ``pi-coder``) is revived; one an operator made is refused with
-        ``bridge.client_not_managed`` and a new client is added instead. A live
+        Only a client hal0 itself made (a ``(name, created_by)`` pair in
+        :data:`MANAGED_CLIENTS`, such as ``pi-coder``) is revived; any other is
+        refused with ``bridge.client_not_managed`` and a new client is added
+        instead. A live
         client is refused with ``bridge.client_not_revoked``, so this is never
         a second way to replace a working key.
 
@@ -375,7 +386,7 @@ class BridgeStore:
         """
         with connect(self.path) as conn, tx(conn):
             current = _require_client(conn, name)
-            if not current.created_by.startswith(MANAGED_CREATED_BY_PREFIX):
+            if (current.name, current.created_by) not in MANAGED_CLIENTS:
                 raise BridgeStoreError(
                     "bridge.client_not_managed",
                     f"bridge client {name!r} was made by {current.created_by!r}, not by hal0; "
