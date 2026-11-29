@@ -1911,8 +1911,12 @@ class SlotManager:
         model store's move asks this for the image editor (#3987). Unlike the
         status probe, a config that cannot be read or a probe that cannot
         answer raises instead of reading as "not running", which for the move
-        is the unsafe answer. Only ``inactive``, ``failed`` and ``unknown`` (a
-        unit systemd has not loaded) count as not running.
+        is the unsafe answer. Only ``inactive`` (a unit systemd has not loaded
+        reads so too) and ``failed`` count as not running. ``unknown`` raises:
+        no systemd hal0 runs on prints it (systemd 249's states are active,
+        reloading, inactive, failed, activating, deactivating and maintenance,
+        and it prints nothing when it cannot reach the manager), so whatever
+        prints it is not one to read as stopped.
         """
         cfg = await self._maybe_load_config(slot_name)
         if not cfg:
@@ -1922,7 +1926,9 @@ class SlotManager:
         state = await asyncio.get_running_loop().run_in_executor(
             None, container_provider().unit_active_state, cfg
         )
-        return state not in ("inactive", "failed", "unknown")
+        if state == "unknown":
+            raise RuntimeError(f"slot {slot_name!r}: systemd reports its unit state as unknown")
+        return state not in ("inactive", "failed")
 
     async def _probe_health(self, slot_name: str, *, strict: bool = False) -> bool:
         """See :meth:`hal0.slots.watchdog.SlotWatchdog.probe_health`."""

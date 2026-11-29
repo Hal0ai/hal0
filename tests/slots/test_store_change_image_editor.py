@@ -301,3 +301,107 @@ async def test_the_moves_unit_probe_raises_when_it_cannot_tell(
         container.ContainerProvider, "_run", lambda self, *a, **kw: inactive(*a, **kw)
     )
     assert await sm.unit_is_active("img") is False
+
+
+@pytest.mark.parametrize(
+    ("stdout", "running"),
+    [
+        ("activating\n", True),
+        ("deactivating\n", True),
+        ("reloading\n", True),
+        ("maintenance\n", True),
+        ("failed\n", False),
+    ],
+)
+async def test_the_moves_unit_probe_reads_each_state_word(
+    slot_root: Path, monkeypatch: pytest.MonkeyPatch, stdout: str, running: bool
+) -> None:
+    """A unit on its way up or down still runs: only ``inactive`` and ``failed`` are stopped."""
+    import subprocess
+
+    from hal0.providers import container
+
+    _write_img_slot(slot_root)
+    sm = _manager()
+
+    def answer(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(list(args), 0 if running else 3, stdout=stdout)
+
+    monkeypatch.setattr(container.ContainerProvider, "_run", lambda self, *a, **kw: answer(*a))
+    assert await sm.unit_is_active("img") is running
+
+
+async def test_the_moves_unit_probe_raises_on_unknown_and_on_a_timeout(
+    slot_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither is an answer: ``unknown`` comes from no systemd hal0 runs on, a timeout from none."""
+    import subprocess
+
+    from hal0.providers import container
+
+    _write_img_slot(slot_root)
+    sm = _manager()
+
+    def unknown(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(list(args), 3, stdout="unknown\n")
+
+    monkeypatch.setattr(container.ContainerProvider, "_run", lambda self, *a, **kw: unknown(*a))
+    with pytest.raises(RuntimeError, match="unknown"):
+        await sm.unit_is_active("img")
+
+    def wedged(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(list(args), kwargs.get("timeout") or 1.0)
+
+    monkeypatch.setattr(
+        container.ContainerProvider, "_run", lambda self, *a, **kw: wedged(*a, **kw)
+    )
+    with pytest.raises(subprocess.TimeoutExpired):
+        await sm.unit_is_active("img")
+
+
+async def test_a_move_that_lands_between_the_converge_and_the_loads_check_wins_cleanly(
+    slot_root: Path,
+    container_stub: FakeContainerProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The move claims while the reconverged editor is offline and holds nothing yet.
+
+    The claim succeeds (no writer holds the store), the load's check then sees
+    the change and refuses with ``store_migration_running``, and the slot is
+    left offline, holding nothing.
+    """
+    import hal0.slots.manager as manager_mod
+
+    _write_img_slot(slot_root)
+    sm = _manager()
+    assert (await asyncio.wait_for(sm.load("img"), 5.0)).state == SlotState.READY
+
+    async def drifted(slot_name: str, cfg: dict[str, object]) -> bool:
+        return True
+
+    monkeypatch.setattr(sm, "_should_converge", drifted)
+    looked = 0
+    claimed: dict[str, object] = {}
+    real_by_config = manager_mod.image_editor_by_config
+
+    def by_config(cfg: dict[str, object]) -> bool:
+        # A ready slot's load first looks after the converge's offline
+        # transition: the move claims there, before the load's check and hold.
+        nonlocal looked
+        looked += 1
+        if looked == 1:
+            assert sm._current_state("img") == SlotState.OFFLINE
+            claimed["writers"] = dict(model_store._STORE_WRITERS)
+            model_store.begin_store_change(source="/srv/old-store", target="/srv/new-store")
+        return real_by_config(cfg)
+
+    monkeypatch.setattr(manager_mod, "image_editor_by_config", by_config)
+    try:
+        with pytest.raises(Conflict) as refused:
+            await asyncio.wait_for(sm.load("img"), 5.0)
+        assert refused.value.code == "models.store_migration_running"
+        assert claimed["writers"] == {}
+        assert (await sm.status("img")).state == SlotState.OFFLINE
+        assert dict(model_store._STORE_WRITERS) == {}
+    finally:
+        model_store.end_store_change()

@@ -449,6 +449,67 @@ async def test_a_failing_unit_probe_refuses_the_move(tmp_hal0_home: str, tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_the_claim_ends_when_the_editor_look_fails(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """The move claims before it looks: a look that fails answers 409 and leaves no claim."""
+    _seed_default_store()
+    target = tmp_path / "new-store"
+    target.mkdir()
+    app = create_app()
+    app.state.slot_manager = _Slots([], {}, broken=True)
+
+    async with _asgi_client(app) as client:
+        r = await asyncio.wait_for(
+            client.post(_STORE, json={"path": str(target), "migrate": True}), _BOUND_S
+        )
+        assert not model_store.store_change_running()
+        app.state.slot_manager = _Slots([], {})
+        again = await asyncio.wait_for(
+            client.post(_STORE, json={"path": str(target), "migrate": True}), _BOUND_S
+        )
+
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["details"]["image_slots"] is None
+    assert again.status_code == 200, again.text
+
+
+@pytest.mark.asyncio
+async def test_the_claim_ends_when_the_request_is_cancelled_during_the_editor_look(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    old = _seed_default_store()
+    target = tmp_path / "new-store"
+    target.mkdir()
+    looking = asyncio.Event()
+    never = asyncio.Event()
+
+    class _SlowSlots(_Slots):
+        async def iter_configs_detailed(self) -> tuple[list[dict[str, Any]], list[str]]:
+            looking.set()
+            await never.wait()  # cancelled below; never set
+            return [], []
+
+    app = create_app()
+    app.state.slot_manager = _SlowSlots([], {})
+
+    async with _asgi_client(app) as client:
+        request = asyncio.create_task(
+            client.post(_STORE, json={"path": str(target), "migrate": True})
+        )
+        await asyncio.wait_for(looking.wait(), _BOUND_S)
+        assert model_store.store_change_running()
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, _BOUND_S)
+
+    assert not model_store.store_change_running()
+    assert dict(model_store._STORE_WRITERS) == {}
+    assert (old / "Model" / "x.gguf").exists()
+    assert not (target / "Model").exists()
+
+
+@pytest.mark.asyncio
 async def test_a_change_whose_outcome_cannot_be_kept_says_so(
     tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
