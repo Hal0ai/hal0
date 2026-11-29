@@ -198,3 +198,28 @@ def test_model_roots_fall_back_to_the_store_when_the_config_fails_to_load(
 
     monkeypatch.setattr(loader, "load_hal0_config", broken)
     assert paths.model_roots() == [str(store)]
+
+
+def test_model_roots_keep_a_store_nested_under_the_pull_root(
+    tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store under pull_root that links to another disk stays a root of its own,
+    so files in it are inside (``model_mount_roots`` would fold it into pull_root)."""
+    pool = tmp_path / "pool"
+    disk = tmp_path / "disk"
+    pool.mkdir()
+    disk.mkdir()
+    (pool / "store").symlink_to(disk)
+    (disk / "m.gguf").write_bytes(b"GGUF")
+    monkeypatch.setenv("HAL0_MODEL_STORE", str(pool / "store"))
+    from hal0.config import loader
+
+    cfg = loader.load_hal0_config()
+    cfg.models.pull_root = str(pool)
+    cfg.models.roots = []
+    monkeypatch.setattr(loader, "load_hal0_config", lambda: cfg)
+    roots = paths.model_roots()
+    assert roots == [str(pool / "store"), str(pool)]
+    assert paths.inside_model_roots(str(pool / "store" / "m.gguf"), roots) == str(
+        disk.resolve() / "m.gguf"
+    )

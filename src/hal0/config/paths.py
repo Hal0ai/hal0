@@ -434,15 +434,20 @@ def model_mount_roots() -> list[str]:
 def model_roots() -> list[str]:
     """Every directory hal0 manages model files in, from configuration only.
 
-    The mount roots (:func:`model_mount_roots`: the effective store and
-    ``[models].pull_root``) plus each ``[models].roots`` entry the scan walks,
-    normalised, absolute only, order-preserving and deduped.
+    The effective store (:func:`model_store_root`), ``[models].pull_root`` and
+    each ``[models].roots`` entry the scan walks, normalised, absolute only,
+    order-preserving, and deduped only when two are the same path. Unlike
+    :func:`model_mount_roots`, a root nested under another is kept: it may be a
+    link to somewhere else, and containment is decided on real paths.
     """
-    roots = list(model_mount_roots())
+    roots = [model_store_root()]
     try:
         from hal0.config.loader import load_hal0_config
 
-        roots.extend(str(r) for r in (load_hal0_config().models.roots or []))
+        models = load_hal0_config().models
+        if (models.pull_root or "").strip():
+            roots.append(models.pull_root)
+        roots.extend(str(r) for r in (models.roots or []))
     except Exception:
         pass
     result: list[str] = []

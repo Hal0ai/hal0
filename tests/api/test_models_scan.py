@@ -222,3 +222,14 @@ def test_commit_rows_records_the_link_target_for_a_link_inside_a_root(tmp_hal0_h
         assert len(body["added"]) == 1, body
         row = client.get(f"/api/models/{body['added'][0]}").json()
     assert row["path"] == str(target.resolve())
+
+
+def test_commit_rows_refuses_a_path_whose_name_ends_in_whitespace(tmp_hal0_home: str) -> None:
+    """The registry strips whitespace from a path, so the stored path would not be
+    the one checked; such a row is refused and nothing is registered (#4261)."""
+    fp = _in_store("trailing-space.gguf ")
+    fp.write_bytes(b"\x00" * 8)
+    with TestClient(create_app()) as client:
+        body = _commit(client, str(fp))
+    assert body["added"] == []
+    assert {"path": str(fp), "reason": "path_has_surrounding_whitespace"} in body["skipped"]

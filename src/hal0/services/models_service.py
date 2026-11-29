@@ -434,6 +434,12 @@ async def commit_scan_rows(
         if inside is None:
             skipped.append({"path": raw_path, "reason": "outside_model_roots"})
             continue
+        # ``Model`` strips whitespace from string fields, so a checked path
+        # with leading or trailing whitespace would be stored as a different
+        # path from the one checked. Refuse it rather than register that.
+        if inside != inside.strip():
+            skipped.append({"path": raw_path, "reason": "path_has_surrounding_whitespace"})
+            continue
         # Every file operation below uses ``resolved``, the real path that was
         # checked. ``path`` is the name as typed, used only for its name (a
         # hub-cache link's file name) and for the tombstone entry.
@@ -526,6 +532,10 @@ async def commit_scan_rows(
             )
         except (TypeError, ValueError) as exc:
             skipped.append({"path": str(resolved), "reason": f"invalid_model:{exc}"})
+            continue
+        # The stored path must be the checked one, whatever validation did.
+        if model.path != str(resolved):
+            skipped.append({"path": raw_path, "reason": "path_not_preserved"})
             continue
 
         try:
