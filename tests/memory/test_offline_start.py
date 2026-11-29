@@ -43,6 +43,8 @@ EMBED_FILES = [
     "tokenizer.json",
     "modules.json",
     "1_Pooling/config.json",
+    "sentence_bert_config.json",
+    "config_sentence_transformers.json",
 ]
 
 

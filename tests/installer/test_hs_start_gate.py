@@ -62,6 +62,7 @@ EMBED_FILES = [
     "modules.json",
     "1_Pooling/config.json",
     "config_sentence_transformers.json",
+    "sentence_bert_config.json",
 ]
 RERANK_FILES = ["config.json", "model.safetensors", "tokenizer.json"]
 MODULES = [
@@ -223,7 +224,15 @@ def test_refs_main_moved_to_a_partial_snapshot_is_judged_on_the_new_one(cache: C
 
 @pytest.mark.parametrize(
     "name",
-    ["config.json", "model.safetensors", "tokenizer.json", "modules.json", "1_Pooling/config.json"],
+    [
+        "config.json",
+        "model.safetensors",
+        "tokenizer.json",
+        "modules.json",
+        "1_Pooling/config.json",
+        "sentence_bert_config.json",
+        "config_sentence_transformers.json",
+    ],
 )
 def test_each_missing_embedder_file_makes_it_incomplete(cache: Cache, name: str) -> None:
     (cache.snap(EMBED) / name).unlink()
@@ -239,14 +248,27 @@ def test_a_missing_module_directory_makes_it_incomplete(cache: Cache) -> None:
     assert decision["outcome"] == "refuse" and "1_Pooling" in decision["reason"]
 
 
-def test_modules_json_is_required_even_without_sentence_transformers_markers(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("present", "named"),
+    [
+        ([], "sentence_bert_config.json"),
+        (["sentence_bert_config.json"], "config_sentence_transformers.json"),
+        (["sentence_bert_config.json", "config_sentence_transformers.json"], "modules.json"),
+    ],
+)
+def test_a_plain_transformers_snapshot_is_not_a_complete_embedder(
+    tmp_path: Path, present: list[str], named: str
 ) -> None:
     c = Cache(tmp_path)
-    c.add(EMBED, ["config.json", "model.safetensors", "tokenizer.json"])
+    c.add(EMBED, ["config.json", "model.safetensors", "tokenizer.json", *present])
     c.add(RERANK, RERANK_FILES)
     decision = c.decide(probe=_silent)
-    assert decision["outcome"] == "refuse" and "modules.json" in decision["reason"]
+    assert decision["outcome"] == "refuse" and named in decision["reason"]
+
+
+def test_a_missing_embedder_config_with_a_host_that_answers_starts_online(cache: Cache) -> None:
+    (cache.snap(EMBED) / "sentence_bert_config.json").unlink()
+    assert cache.decide(probe=_answers)["outcome"] == "online"
 
 
 def test_the_reranker_does_not_need_modules_json(cache: Cache) -> None:
@@ -520,10 +542,15 @@ def test_the_offline_variable_from_the_gates_own_previous_file_is_not_forcing(ca
 class _Counting(http.server.BaseHTTPRequestHandler):
     hits: ClassVar[list[str]] = []
     status = 200
+    headers_out: ClassVar[dict[str, str]] = {}
 
     def do_HEAD(self) -> None:
         type(self).hits.append(self.path)
         self.send_response(type(self).status)
+        for key, value in type(self).headers_out.items():
+            self.send_header(key, value)
+        if 300 <= type(self).status < 400:
+            self.send_header("Location", "/elsewhere")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -534,8 +561,12 @@ class _Counting(http.server.BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def _endpoint(status: int = 200) -> Iterator[tuple[str, list[str]]]:
-    handler = type("H", (_Counting,), {"hits": [], "status": status})
+def _endpoint(
+    status: int = 200, headers: dict[str, str] | None = None
+) -> Iterator[tuple[str, list[str]]]:
+    handler = type(
+        "H", (_Counting,), {"hits": [], "status": status, "headers_out": dict(headers or {})}
+    )
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -566,20 +597,86 @@ def _closed_port() -> str:
     return f"http://127.0.0.1:{port}"
 
 
-def test_the_probe_is_one_attempt_to_hf_endpoint(cache: Cache) -> None:
+def test_the_probe_is_one_attempt_to_the_embedders_config_on_hf_endpoint(cache: Cache) -> None:
     (cache.snap(EMBED) / "modules.json").unlink()
     with _endpoint() as (url, hits):
         decision = gate.decide(
             cache.env(HF_ENDPOINT=url), cwd=str(cache.workdir), dotenv_top=str(cache.root)
         )
     assert decision["outcome"] == "online"
-    assert len(hits) == 1
+    assert hits == [f"/{EMBED}/resolve/{REV}/config.json"]
 
 
-@pytest.mark.parametrize("status", [301, 404, 503])
-def test_any_http_answer_counts_and_is_not_followed_or_retried(status: int) -> None:
+def _recording() -> tuple[list[tuple[str, bool]], Callable[..., bool]]:
+    seen: list[tuple[str, bool]] = []
+
+    def probe(url: str, _environ: dict, *, require_commit_header: bool = False) -> bool:
+        seen.append((url, require_commit_header))
+        return False
+
+    return seen, probe
+
+
+@pytest.mark.parametrize("endpoint", [None, "https://huggingface.co", "https://huggingface.co/"])
+def test_the_default_endpoint_demands_the_commit_header(cache: Cache, endpoint: str | None) -> None:
+    (cache.snap(EMBED) / "modules.json").unlink()
+    seen, probe = _recording()
+    assert cache.decide(probe=probe, HF_ENDPOINT=endpoint)["outcome"] == "refuse"
+    assert seen == [(f"https://huggingface.co/{EMBED}/resolve/{REV}/config.json", True)]
+
+
+def test_a_custom_endpoint_does_not_demand_the_header(cache: Cache) -> None:
+    (cache.snap(EMBED) / "modules.json").unlink()
+    seen, probe = _recording()
+    cache.decide(probe=probe, HF_ENDPOINT="https://mirror.example/")
+    assert seen == [(f"https://mirror.example/{EMBED}/resolve/{REV}/config.json", False)]
+
+
+def test_an_embedder_never_fetched_is_probed_at_main(tmp_path: Path) -> None:
+    c = Cache(tmp_path)
+    c.add(RERANK, RERANK_FILES)
+    seen, probe = _recording()
+    c.decide(probe=probe)
+    assert seen == [(f"https://huggingface.co/{EMBED}/resolve/main/config.json", True)]
+
+
+_COMMIT = {"X-Repo-Commit": "d" * 40}
+
+
+def test_the_hub_answering_307_with_a_commit_header_answers() -> None:
+    with _endpoint(307, _COMMIT) as (url, hits):
+        assert gate.probe_endpoint(url + "/x", {}, require_commit_header=True) is True
+    assert len(hits) == 1, "the redirect is not followed"
+
+
+def test_a_200_without_the_commit_header_from_the_hub_does_not_answer() -> None:
+    """A captive portal or a proxy's own page."""
+    with _endpoint(200) as (url, _hits):
+        assert gate.probe_endpoint(url, {}, require_commit_header=True) is False
+
+
+def test_a_407_from_the_hub_does_not_answer() -> None:
+    with _endpoint(407, _COMMIT) as (url, _hits):
+        assert gate.probe_endpoint(url, {}, require_commit_header=True) is False
+
+
+@pytest.mark.parametrize("value", ["d" * 39, "d" * 41, "D" * 40, "g" * 40, "d" * 40 + ",d"])
+def test_a_malformed_commit_header_does_not_answer(value: str) -> None:
+    with _endpoint(200, {"X-Repo-Commit": value}) as (url, _hits):
+        assert gate.probe_endpoint(url, {}, require_commit_header=True) is False
+
+
+def test_a_custom_endpoint_answering_200_answers() -> None:
+    with _endpoint(200) as (url, _hits):
+        assert gate.probe_endpoint(url, {}, require_commit_header=False) is True
+
+
+@pytest.mark.parametrize(
+    ("status", "answers"), [(301, True), (204, True), (404, False), (503, False)]
+)
+def test_a_custom_endpoint_answers_with_2xx_or_3xx_only(status: int, answers: bool) -> None:
     with _endpoint(status) as (url, hits):
-        assert gate.probe_endpoint(url, {}) is True
+        assert gate.probe_endpoint(url, {}) is answers
     assert len(hits) == 1
 
 
@@ -661,7 +758,7 @@ def test_the_deadline_is_ten_seconds_well_under_the_units_start_timeout() -> Non
     assert gate.DEADLINE_S == 10 and timeout >= gate.DEADLINE_S * 10
 
 
-def test_the_runtime_file_is_created_exclusively_with_mode_0640(
+def test_the_runtime_file_is_created_exclusively_with_mode_0600(
     cache: Cache, tmp_path: Path
 ) -> None:
     victim = tmp_path / "victim"
@@ -673,7 +770,7 @@ def test_the_runtime_file_is_created_exclusively_with_mode_0640(
     finally:
         os.umask(old)
     st = os.lstat(cache.env_file)
-    assert stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o640
+    assert stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o600
     assert victim.read_text(encoding="utf-8") == "keep", "the link was removed, not followed"
     assert sorted(p.name for p in cache.run_dir.iterdir()) == [gate.ENV_FILE_NAME]
 

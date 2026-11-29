@@ -31,7 +31,8 @@ the hub links it. Then:
 * any internal error, or its own deadline: one line, exit 1.
 
 The one file it writes is the runtime file, created ``O_EXCL|O_NOFOLLOW``
-with mode 0640 after the previous one is unlinked. Nothing else is written,
+with mode 0600 (systemd, as root, and the gate are its only readers) after
+the previous one is unlinked. Nothing else is written,
 and no model file is opened (only the small JSON files that say which other
 files a model needs).
 
@@ -63,7 +64,7 @@ import urllib.request
 RUNTIME_DIR = "/run/hal0-hindsight"
 #: The drop-in's ``EnvironmentFile=-/run/hal0-hindsight/offline.env``.
 ENV_FILE_NAME = "offline.env"
-ENV_FILE_MODE = 0o640
+ENV_FILE_MODE = 0o600
 OFFLINE_ENV_TEXT = "HF_HUB_OFFLINE=1\nTRANSFORMERS_OFFLINE=1\n"
 #: The whole gate, well under the unit's ``TimeoutStartSec=120``.
 DEADLINE_S = 10
@@ -149,6 +150,10 @@ _VOCAB_FILES = (
     "tokenizer.model",
 )
 _TOKENIZER_FILE_KEYS = ("vocab_file", "merges_file", "tokenizer_file")
+#: sentence-transformers configuration the embedder needs besides modules.json.
+_EMBEDDER_CONFIGS = ("sentence_bert_config.json", "config_sentence_transformers.json")
+#: The hub answers a resolve with this header: the commit, 40 hex digits.
+_COMMIT_HEADER = "X-Repo-Commit"
 #: sentence-transformers modules that load no file of their own.
 _FILELESS_MODULE_SUFFIXES = (".Normalize",)
 
@@ -440,6 +445,10 @@ def check_model(hf_home: str, repo: str, role: str) -> tuple[str | None, str | N
         _weights(snap)
         _tokenizer(snap)
         if role == "embedder":
+            # Both pinned embedders (hindsight-ai/hs-embed-1, BAAI/bge-small-en-v1.5)
+            # ship these; sentence-transformers loads on silently without them.
+            for name in _EMBEDDER_CONFIGS:
+                snap.need(name)
             _modules(snap)
     except Incomplete as exc:
         return snap.revision, str(exc)
@@ -555,32 +564,54 @@ def _proxies(environ: dict[str, str], host: str) -> dict[str, str]:
     return out
 
 
-def probe_endpoint(endpoint: str, environ: dict[str, str], *, opener: object = None) -> bool:
-    """One ``HEAD`` to ``endpoint``, bounded by :data:`PROBE_TIMEOUT_S`; True when anything answers.
+def _answers(status: int, headers: object, require_commit_header: bool) -> bool:
+    if not 200 <= status < 400:
+        return False
+    if not require_commit_header:
+        return True
+    value = headers.get(_COMMIT_HEADER) if headers is not None else None  # type: ignore[attr-defined]
+    return isinstance(value, str) and _REV_RE.fullmatch(value) is not None
 
-    Any HTTP status is an answer. No retry, no redirect followed, the
-    proxies from ``environ`` (the unit's) honoured. The attempt runs in a
-    thread the gate stops waiting for, so a name lookup that never returns is
-    bounded too.
+
+def probe_endpoint(
+    url: str,
+    environ: dict[str, str],
+    *,
+    require_commit_header: bool = False,
+    opener: object = None,
+) -> bool:
+    """One ``HEAD`` to ``url``, bounded by :data:`PROBE_TIMEOUT_S`; True when the host answers.
+
+    The host answers with a 2xx or 3xx status; with ``require_commit_header``
+    (the default hub endpoint) the response must also carry ``X-Repo-Commit``
+    of exactly 40 hex digits, as the hub's resolve answers do, so a captive
+    portal or a proxy's error page does not count. No retry, no redirect
+    followed, the proxies from ``environ`` (the unit's) honoured. The attempt
+    runs in a thread the gate stops waiting for, so a name lookup that never
+    returns is bounded too.
     """
-    parsed = urllib.parse.urlsplit(endpoint)
+    parsed = urllib.parse.urlsplit(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return False
     if opener is None:
         opener = urllib.request.build_opener(
             urllib.request.ProxyHandler(_proxies(environ, parsed.hostname)), _NoRedirect()
         )
-    request = urllib.request.Request(endpoint, method="HEAD")
+    request = urllib.request.Request(url, method="HEAD")
     result: list[bool] = []
 
     def attempt() -> None:
         try:
             response = opener.open(request, timeout=PROBE_TIMEOUT_S)  # type: ignore[attr-defined]
-            response.close()
-            result.append(True)
+            try:
+                result.append(_answers(response.status, response.headers, require_commit_header))
+            finally:
+                response.close()
         except urllib.error.HTTPError as exc:
-            exc.close()
-            result.append(True)
+            try:
+                result.append(_answers(exc.code, exc.headers, require_commit_header))
+            finally:
+                exc.close()
         except Exception:
             result.append(False)
 
@@ -644,8 +675,14 @@ def decide(
             "engine would start offline without it; the engine will start when the file returns",
             "models": models,
         }
-    endpoint = environ.get(ENDPOINT_VARIABLE) or DEFAULT_ENDPOINT
-    answered = (probe or probe_endpoint)(endpoint, environ)  # type: ignore[operator]
+    endpoint = (environ.get(ENDPOINT_VARIABLE) or DEFAULT_ENDPOINT).rstrip("/")
+    # The embedder's config at the revision refs/main names (or main): a
+    # path only the hub, or a mirror of it, answers.
+    embedder = models[0]
+    url = f"{endpoint}/{embedder['repo']}/resolve/{embedder['revision'] or 'main'}/config.json"
+    answered = (probe or probe_endpoint)(  # type: ignore[operator]
+        url, environ, require_commit_header=endpoint == DEFAULT_ENDPOINT
+    )
     if answered:
         return {
             "outcome": "online",
