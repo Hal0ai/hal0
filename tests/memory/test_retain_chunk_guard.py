@@ -197,6 +197,28 @@ def test_put_graph_refuses_a_cap_at_or_below_a_bank_chunk(
     assert healthy_box.get("/api/memory/graph/chunk-check").json()["chunk_check"]["verdict"] == "ok"
 
 
+def test_a_chunk_size_no_allowed_cap_clears_names_no_value_to_choose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bank whose chunk size is at or above the key's own maximum: the
+    message proposes no value the schema would then refuse."""
+    bodies = {"shared": _cfg(3000), PLUGIN_BANK: _cfg(3000, gitlog=40000)}
+    (client,) = list(_client(tmp_path, monkeypatch, _Provider(bodies), {}))[:1]
+    r = client.put("/api/memory/graph", json={"extraction_max_tokens": 20000})
+    assert r.status_code == 422, r.text
+    error = r.json()["error"]
+    assert "40001" not in error["message"] and "or more" not in error["message"]
+    assert "lower those banks' retain chunk size first" in error["message"]
+    assert error["details"]["minimum"] is None
+    assert error["details"]["conflicts"] == [{"bank_id": PLUGIN_BANK, "chunk_size": 40000}]
+    assert _stored_cap(tmp_path) is None
+    # The boundary: a chunk size of 32767 still has a value that clears it.
+    bodies[PLUGIN_BANK] = _cfg(3000, gitlog=32767)
+    r = client.put("/api/memory/graph", json={"extraction_max_tokens": 20000})
+    assert r.status_code == 422 and r.json()["error"]["details"]["minimum"] == 32768
+    assert "32768 or more" in r.json()["error"]["message"]
+
+
 def test_put_graph_refuses_the_cap_and_everything_sent_with_it(
     healthy_box: TestClient, tmp_path: Path
 ) -> None:

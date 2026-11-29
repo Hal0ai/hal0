@@ -235,6 +235,15 @@ class MemoryGraphSlotInvalid(Hal0Error):
     status = 422
 
 
+#: The largest ``extraction_max_tokens`` the schema allows, read from the
+#: field so there is one owner of the number (#3595).
+_MAX_TOKENS_CEILING: int = next(
+    m.le
+    for m in MemoryGraphConfig.model_fields["extraction_max_tokens"].metadata
+    if getattr(m, "le", None) is not None
+)
+
+
 class MemoryGraphMaxTokensBelowChunk(Hal0Error):
     """Rejected: the new ``extraction_max_tokens`` does not clear a bank's
     retain chunk size (#3595).
@@ -1081,14 +1090,22 @@ async def update_graph_config(request: Request) -> dict[str, Any]:
         if cap_audit is not None and cap_audit.conflicts:
             worst = max(c.chunk_size for c in cap_audit.conflicts)
             names = ", ".join(f"{c.bank_id} ({c.chunk_size})" for c in cap_audit.conflicts)
+            # The smallest cap that clears them, if the setting allows one.
+            minimum = worst + 1 if worst + 1 <= _MAX_TOKENS_CEILING else None
+            advice = (
+                f"Choose a value of {minimum} or more, or lower those banks' retain chunk "
+                "size first."
+                if minimum is not None
+                else "No value this setting allows clears them: lower those banks' retain "
+                "chunk size first."
+            )
             raise MemoryGraphMaxTokensBelowChunk(
                 f"extraction_max_tokens = {requested_cap} is not above the retain chunk "
                 f"size of {len(cap_audit.conflicts)} bank(s): {names}. The engine would "
-                "refuse every retain into them, so nothing was changed. Choose a value "
-                f"of {worst + 1} or more, or lower those banks' retain chunk size first.",
+                f"refuse every retain into them, so nothing was changed. {advice}",
                 details={
                     "extraction_max_tokens": requested_cap,
-                    "minimum": worst + 1,
+                    "minimum": minimum,
                     "conflicts": [
                         {"bank_id": c.bank_id, "chunk_size": c.chunk_size}
                         for c in cap_audit.conflicts
