@@ -102,6 +102,8 @@ class Facts:
     install_version: str | None
     disks: tuple[Disk, ...]
     ram_gb: float | None
+    gpu_memory: str | None = None  # `shared`, `dedicated`, or None when not known
+    admin_key_at_install: bool | None = None  # whether the installer will create the key
 
 
 def _section(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -132,6 +134,15 @@ def _number(section: Mapping[str, Any], name: str, key: str) -> float | None:
     if not math.isfinite(value):
         raise FactsError(f"facts: {name} must be a finite number")
     return float(value)
+
+
+_GPU_MEMORY = frozenset({"shared", "dedicated"})
+
+
+def _gpu_memory(section: Mapping[str, Any]) -> str | None:
+    """The kind of memory the GPU uses; a word this reader does not know counts as unknown."""
+    value = _opt(section, "gpu.memory", "memory", str)
+    return value if value in _GPU_MEMORY else None
 
 
 def _choice(
@@ -275,6 +286,7 @@ def load_facts(
     npu = _section(data, "npu")
     install = _section(data, "install")
     hermes = _section(data, "hermes")
+    access = _section(data, "access")
     return Facts(
         container=_opt(data, "container", "container", str),
         podman_present=_opt(podman, "podman.present", "present", bool),
@@ -292,6 +304,10 @@ def load_facts(
         install_version=_opt(install, "install.version", "version", str),
         disks=tuple(_system_disks() if disks is None else disks),
         ram_gb=_system_ram_gb() if ram_gb is None else ram_gb,
+        gpu_memory=_gpu_memory(gpu),
+        admin_key_at_install=_opt(
+            access, "access.admin_key_at_install", "admin_key_at_install", bool
+        ),
     )
 
 

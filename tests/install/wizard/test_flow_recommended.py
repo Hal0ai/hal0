@@ -186,7 +186,8 @@ def test_a_fixed_type_row_is_kept_and_enter_goes_on(catalog: Catalog, usable_fac
 def test_review_states_admin_key_terminal_tool_and_address(
     catalog: Catalog, usable_facts: Facts
 ) -> None:
-    rows = {r.id: r for r in view(run(start(catalog, usable_facts), "ENTER", "ENTER")).rows}
+    facts = replace(usable_facts, admin_key_at_install=True)
+    rows = {r.id: r for r in view(run(start(catalog, facts), "ENTER", "ENTER")).rows}
     assert rows["admin_key"].detail == "created; shown once when the install ends"
     assert (rows["terminal_tool"].label, rows["terminal_tool"].detail) == ("Terminal tool", "off")
     assert rows["reachable"].detail == "http://hal0.local:8080 from this network"
@@ -245,7 +246,7 @@ def test_a_ladder_with_sizes_gives_the_download_line_total_and_minutes(
     rows = {r.id: r for r in view(run(start(ladder_catalog, facts), "ENTER", "ENTER")).rows}
     assert rows["downloads"].detail == "Small (2 GB)"
     assert rows["total"].detail == "2 GB, about 3 min on a 100 Mbit/s line"
-    assert rows["model"].detail == "Small, picked for this box"
+    assert rows["model"].detail == "Small"
     given: dict[str, object] = {"models": {"starter": "big-1"}}
     chosen_rows = view(run(start(ladder_catalog, facts, given=given), "ENTER", "ENTER")).rows
     rows = {r.id: r for r in chosen_rows}
@@ -259,23 +260,23 @@ def test_auto_takes_the_first_row_that_fits(ladder_catalog: Catalog, usable_fact
     assert rows["downloads"].detail == "Small (2 GB)"
 
 
-_TOO_SMALL = "no larger chat model fits this box; the small assistant model will be used"
+_TOO_SMALL = "none: this box has less than the 24 GB of GPU memory it needs"
 _FACTS_FOR = {
     "fits": {"gpu_pool_gb": 32.0},
     "too_small": {"gpu_pool_gb": 8.0, "ram_gb": None},
-    "unknown": {"gpu_pool_gb": None, "ram_gb": None},
+    "unread": {"gpu_pool_gb": None, "ram_gb": None},
 }
 _REVIEW = {
-    "fits": ("Small (2 GB)", "Small, picked for this box"),
+    "fits": ("Small (2 GB)", "Small"),
     "too_small": ("no chat model to download", _TOO_SMALL),
-    "unknown": (
-        "a chat model; its size is shown before it downloads",
-        "picked for this box once hal0 has checked it",
+    "unread": (
+        "no chat model to download",
+        "none: hal0 could not read how much GPU memory this box has",
     ),
 }
 
 
-@pytest.mark.parametrize("case", ["fits", "too_small", "unknown"])
+@pytest.mark.parametrize("case", ["fits", "too_small", "unread"])
 def test_the_review_says_what_auto_means_for_each_way_a_pick_can_turn_out(
     ladder_catalog: Catalog, usable_facts: Facts, case: str
 ) -> None:
@@ -351,12 +352,15 @@ def test_a_box_with_no_npu_says_nothing_about_the_npu(
     assert all("NPU" not in r.detail for r in rows if r.id == "warning")
 
 
-def test_a_box_with_an_npu_lists_it_once(catalog: Catalog, usable_facts: Facts) -> None:
+def test_a_box_with_an_npu_lists_it_once_in_the_installing_row(
+    catalog: Catalog, usable_facts: Facts
+) -> None:
     facts = Facts(**{**usable_facts.__dict__, "npu_device": True, "npu_flm_build": True})
     rows = _review(catalog, facts)
     install = next(r for r in rows if r.id == "install")
-    assert "Use the NPU" not in install.detail
-    assert [r.id for r in rows].count("npu") == 1
+    assert install.detail.endswith(", the NPU if it passes its check")
+    assert install.detail.count("NPU") == 1
+    assert all(r.id != "npu" for r in rows)
 
 
 def test_the_review_says_where_a_copy_will_be_saved(
@@ -428,7 +432,7 @@ def test_review_model_line_for_auto_with_a_row_that_fits(
     ladder_catalog: Catalog, usable_facts: Facts
 ) -> None:
     facts = Facts(**{**usable_facts.__dict__, "gpu_pool_gb": 32.0})
-    assert _model_line(ladder_catalog, facts, "auto") == "Small, picked for this box"
+    assert _model_line(ladder_catalog, facts, "auto") == "Small"
 
 
 def test_review_model_line_for_auto_with_no_row_that_fits(
@@ -436,7 +440,7 @@ def test_review_model_line_for_auto_with_no_row_that_fits(
 ) -> None:
     facts = Facts(**{**usable_facts.__dict__, "gpu_pool_gb": None, "ram_gb": None})
     assert _model_line(ladder_catalog, facts, "auto") == (
-        "picked for this box once hal0 has checked it"
+        "none: hal0 could not read how much GPU memory this box has"
     )
 
 

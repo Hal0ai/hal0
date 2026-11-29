@@ -127,16 +127,23 @@ def test_model_row_greyed_when_pool_known_and_too_small(
     assert "needs 24 GB of GPU memory; this box has 8" in big.note
 
 
-def test_model_row_open_with_requirement_when_pool_unknown_and_review_warns(
+def test_model_row_unavailable_when_pool_unread_and_a_named_model_still_warns(
     ladder_catalog: Catalog, unknown_pool_facts: Facts
 ) -> None:
     s = run(custom(ladder_catalog, unknown_pool_facts), "ENTER")
     big = next(r for r in view(s).rows if r.id == "big-1")
-    assert big.state == "open"
-    assert big.note == "needs 24 GB of GPU memory; could not be checked on this box"
-    # pick big-1 (two down), blank token, storage, network, assistant
-    review = view(run(s, "DOWN", "DOWN", "ENTER", "ENTER", "ENTER", "ENTER", "ENTER", "ENTER"))
-    assert any(r.id == "warning" and "big-1" in r.detail for r in review.rows)
+    assert big.state == "unavailable"
+    assert big.note == "needs 24 GB of GPU memory; hal0 could not read how much this box has"
+    stuck = run(s, "DOWN", "DOWN", "ENTER")
+    assert view(stuck).screen is Screen.MODELS
+    # A model named outside the screens is not blocked; the review warns about it.
+    given: dict[str, object] = {"models": {"starter": "big-1"}}
+    named = start(ladder_catalog, unknown_pool_facts, given=given)
+    rows = view(run(named, "ENTER", "ENTER")).rows
+    assert any(
+        r.id == "warning" and "big-1: needs 24 GB of GPU memory; hal0 could not read" in r.detail
+        for r in rows
+    )
 
 
 def test_token_is_asked_only_for_a_model_that_needs_an_account(
@@ -402,7 +409,7 @@ def test_the_auto_row_names_the_expected_pick_or_says_it_is_not_known_yet(
     assert fits.detail == "Small (2 GB)"
     unknown = replace(small_pool_facts, gpu_pool_gb=None, ram_gb=None)
     none_fit = view(_models(ladder_catalog, unknown)).rows[0]
-    assert none_fit.detail == "chosen after hal0 has checked this box"
+    assert none_fit.detail == "none: hal0 could not read how much GPU memory this box has"
 
 
 def test_one_unchanged_enter_leaves_the_starter_out_of_the_answers(
@@ -645,8 +652,8 @@ def test_a_fixed_recommended_set_marks_the_recommended_row(
 # ------------------------------------------ what auto means when no model fits
 
 _AUTO_DETAIL = {
-    "too_small": "no larger chat model fits this box; the small assistant model will be used",
-    "unknown": "chosen after hal0 has checked this box",
+    "too_small": "none: this box has less than the 24 GB of GPU memory it needs",
+    "unread": "none: hal0 could not read how much GPU memory this box has",
 }
 
 
@@ -677,7 +684,7 @@ def test_the_auto_row_when_the_memory_is_not_known(
     ladder_catalog: Catalog, usable_facts: Facts
 ) -> None:
     facts = replace(usable_facts, gpu_pool_gb=None, ram_gb=None)
-    assert view(_models(ladder_catalog, facts)).rows[0].detail == _AUTO_DETAIL["unknown"]
+    assert view(_models(ladder_catalog, facts)).rows[0].detail == _AUTO_DETAIL["unread"]
 
 
 def test_a_brain_row_is_in_the_ladder_but_offered_on_no_screen(

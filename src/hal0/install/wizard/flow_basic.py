@@ -9,6 +9,7 @@ import math
 import posixpath
 from dataclasses import replace
 
+from .catalog import Component
 from .document import ADMIN_KEY, Document, Override, get, preset
 from .facts import Disk, Facts
 from .flow_model import (
@@ -20,6 +21,7 @@ from .flow_model import (
     Row,
     State,
     assistant_change,
+    auto_row,
     current_type,
     disk_of,
     download_items,
@@ -30,6 +32,7 @@ from .flow_model import (
     fmt_gb,
     go_on,
     gpu_consent,
+    gpu_memory_phrase,
     jobs_on,
     jobs_wanted,
     key_of,
@@ -53,6 +56,9 @@ _ASSISTANT_CHANGE = {
     "start": "will be started again",
 }
 _TERMINAL_ON = "ON: the assistant can run commands as a root-equivalent user"
+_KEY_CREATED = "created; shown once when the install ends"
+_KEY_LATER = "not created at install; to add one: sudo hal0 auth reset-key"
+_KEY_CHOSEN_NONE = "not created, as you chose; to add one: sudo hal0 auth reset-key"
 _NO_DOWNLOADS = "nothing yet; models are added after install"
 _NO_CHAT_DOWNLOAD = "no chat model to download"
 _GPU_REASONS = {
@@ -271,7 +277,7 @@ def review_rows(s: State) -> tuple[Row, ...]:
         make_row(
             "install",
             "Installing",
-            ", ".join(c.label for c in jobs if c.id != _NPU_JOB) or "only the model server",
+            _installing_text(s, jobs),
         ),
         *_assistant_stop_rows(s, doc),
         *_terminal_rows(s, doc),
@@ -288,29 +294,52 @@ def review_rows(s: State) -> tuple[Row, ...]:
         )
     rows.append(make_row("folder", "Model folder", _folder_text(s, doc)))
     rows.append(make_row("model", "Chat model", _model_text(s, doc, pick)))
-    if s.facts.npu_device is True and any(c.id == _NPU_JOB for c in jobs):
-        rows.append(make_row("npu", "NPU", "set up if it passes its check"))
+    if pick is not None and pick.outcome == "unread":
+        rows.append(make_row("model_later", "Add it later", _add_later(s)))
     rows.extend(_access_rows(s, doc))
     rows.extend(make_row("warning", "Warning", w) for w in _skipped(s, doc) + _warnings(s, doc))
     return tuple(rows)
 
 
+def _installing_text(s: State, jobs: list[Component]) -> str:
+    """The jobs the setup installs; the NPU job joins the list when an NPU was found."""
+    parts = [c.label for c in jobs if c.id != _NPU_JOB] or ["only the model server"]
+    if s.facts.npu_device is True and any(c.id == _NPU_JOB for c in jobs):
+        parts.append("the NPU if it passes its check")
+    return ", ".join(parts)
+
+
 def _no_downloads(pick: Pick | None) -> str:
     """The downloads line when nothing has a size: say why no chat model is coming."""
-    return _NO_CHAT_DOWNLOAD if pick is not None and pick.outcome == "too_small" else _NO_DOWNLOADS
+    none = pick is not None and pick.outcome in ("too_small", "unread")
+    return _NO_CHAT_DOWNLOAD if none else _NO_DOWNLOADS
 
 
 def _model_text(s: State, doc: Document, pick: Pick | None) -> str:
     """What the review says about the chat model, for each way it can be set."""
     if pick is not None:
         if pick.auto:
-            return f"{pick.label}, picked for this box"
-        if pick.outcome == "unknown":
-            return "picked for this box once hal0 has checked it"
+            return _fits_text(s, pick)
         return pick.label
     if maybe_value(s, doc, "starter_model") == "auto":
         return "added after install"
     return "none"
+
+
+def _fits_text(s: State, pick: Pick) -> str:
+    """The automatic pick when it fits: its name and what it needs; the size and folder
+    are on the Downloads and Model folder rows."""
+    row = auto_row(s)
+    need = None if row is None else row.min_gpu_pool_gb
+    if need is None:
+        return pick.label
+    return f"{pick.label}, needs {fmt_gb(need)} GB of {gpu_memory_phrase(s.facts)}"
+
+
+def _add_later(s: State) -> str:
+    """The commands that add the starter model by hand, when its need could not be checked."""
+    model = next(r.model for r in s.catalog.model_ladder if r.role == "starter")
+    return f"hal0 model pull {model} && hal0 slot load agent --model {model}"
 
 
 def _folder_text(s: State, doc: Document) -> str:
@@ -325,7 +354,8 @@ def _access_rows(s: State, doc: Document) -> list[Row]:
     host = maybe_value(s, doc, "hostname") or DEFAULT_HOST
     port = maybe_value(s, doc, "port") or DEFAULT_PORT
     reach = f"http://{host}:{port} from this network"
-    admin = {"generate": "created; shown once when the install ends", "none": "not created"}
+    generate = _KEY_CREATED if s.facts.admin_key_at_install is True else _KEY_LATER
+    admin = {"generate": generate, "none": _KEY_CHOSEN_NONE}
     return [
         make_row("reachable", "Reachable at", reach),
         make_row("admin_key", "Admin key", admin.get(str(get(doc, ADMIN_KEY)), "unchanged")),
