@@ -172,7 +172,17 @@ class TestPinnedSlotsAreKept:
         stack = StackConfig(name="S", slots=[StackSlotEntry(slot="agent", model="ace-saber")])
         engine = _engine(sm)
         assert await engine.planned_unloads(stack) == ["img"]
-        assert await engine.planned_kept_pinned(stack) == ["memory"]
+        assert await engine.planned_sweep(stack) == (["img"], ["memory"])
+        assert await engine.planned_unloads(stack, unload_pinned=True) == ["img", "memory"]
+
+    async def test_unload_pinned_sweeps_the_whole_line_up(self) -> None:
+        """The explicit way to replace everything, as force is on a single unload."""
+        sm = _PinningSlotManager(self._snaps(), pinned={"memory"})
+        stack = StackConfig(name="S", slots=[StackSlotEntry(slot="agent", model="ace-saber")])
+        report = await _engine(sm).converge(stack, unload_pinned=True)
+        assert ("unload", "memory", None) in sm.calls
+        assert sorted(report.unloaded) == ["img", "memory"]
+        assert report.kept_pinned == []
 
     async def test_a_slot_whose_pin_cannot_be_read_is_kept(self) -> None:
         """Unloading on a guess could take a pinned slot offline: keep it, say why."""

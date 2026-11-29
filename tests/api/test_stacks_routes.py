@@ -351,9 +351,54 @@ def test_apply_dry_run_keeps_a_pinned_slot_out_of_the_unloads(
         app.state.capability_orchestrator = AsyncMock()
 
         r = c.post("/api/stacks/coding/apply", params={"dry_run": "true"})
+        swept = c.post(
+            "/api/stacks/coding/apply", params={"dry_run": "true", "unload_pinned": "true"}
+        )
     assert r.status_code == 200
     assert r.json()["unloads"] == ["coder"]
     assert r.json()["kept_pinned"] == ["memory"]
+    assert r.json()["pinned"] == ["memory"]
+    # The preview shows what the other choice would do.
+    assert swept.json()["unloads"] == ["coder", "memory"]
+    assert swept.json()["kept_pinned"] == []
+    assert swept.json()["pinned"] == ["memory"]
+
+
+def test_apply_with_unload_pinned_in_the_body_sweeps_pinned_slots(
+    app: FastAPI, tmp_hal0_home: str
+) -> None:
+    """The MCP tool sends POST args as a JSON body; the route reads the flag there too."""
+    from types import SimpleNamespace
+
+    from hal0.slots.state import SlotState
+
+    _seed_slot_toml(tmp_hal0_home, "agent", model="old-model")
+    with TestClient(app) as c:
+        c.post(
+            "/api/stacks",
+            json={
+                "slug": "coding",
+                "stack": _stack_body(slots=[{"slot": "agent", "model": "old-model"}]),
+            },
+        )
+        fake_sm = AsyncMock()
+        fake_sm.list = AsyncMock(
+            return_value=[
+                SimpleNamespace(name="agent", state=SlotState.READY, model_id="old-model"),
+                SimpleNamespace(name="memory", state=SlotState.READY, model_id="qwen3-4b"),
+            ]
+        )
+        fake_sm.is_pinned = AsyncMock(side_effect=lambda name: name == "memory")
+        app.state.slot_manager = fake_sm
+        app.state.capability_orchestrator = AsyncMock()
+
+        kept = c.post("/api/stacks/coding/apply")
+        swept = c.post("/api/stacks/coding/apply", json={"unload_pinned": True})
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["converged"]["kept_pinned"] == ["memory"]
+    assert swept.status_code == 200, swept.text
+    assert swept.json()["converged"]["unloaded"] == ["memory"]
+    assert swept.json()["converged"]["kept_pinned"] == []
 
 
 # ── apply (commit + converge with injected fakes) ──────────────────────────────

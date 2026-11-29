@@ -26,6 +26,7 @@ Phase B lifecycle convergence) goes through
 
 from __future__ import annotations
 
+import contextlib
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -391,10 +392,16 @@ async def delete_stack(slug: str, request: Request) -> None:
 
 
 @router.post("/{slug}/apply")
-async def apply_stack(slug: str, request: Request, dry_run: bool = False) -> dict[str, Any]:
+async def apply_stack(
+    slug: str, request: Request, dry_run: bool = False, unload_pinned: bool = False
+) -> dict[str, Any]:
     """Apply a stack declaratively.
 
     ``?dry_run=true`` computes the before→after diff and writes nothing.
+    ``unload_pinned`` (query, or ``{"unload_pinned": true}`` in the body, which
+    is how the MCP tool sends it) also unloads the pinned slots the stack does
+    not name, as ``force`` does on a single unload. Without it they are kept
+    running and listed under ``kept_pinned`` (#3984).
     Otherwise: commit the slot-config ChangeSet atomically (Phase A), record the
     active-stack pointer, then converge runtime lifecycle to match (Phase B).
     Phase-B per-slot failures are reported, never raised — a committed config is
@@ -403,6 +410,10 @@ async def apply_stack(slug: str, request: Request, dry_run: bool = False) -> dic
     Raises:
         404 stacks.not_found: no such stack.
     """
+    with contextlib.suppress(Exception):
+        body = await request.json()
+        if isinstance(body, dict) and body.get("unload_pinned") is True:
+            unload_pinned = True
     catalog = StacksCatalog()
     resolved = catalog.resolve(slug)
     cfg = _config_of(resolved)
@@ -414,6 +425,13 @@ async def apply_stack(slug: str, request: Request, dry_run: bool = False) -> dic
         orchestrator = getattr(request.app.state, "capability_orchestrator", None)
         engine = StackApplyEngine(slot_manager=slot_manager)
         plan = engine.plan(slug, cfg)
+        # Only when commit would converge: it needs both the slot manager and
+        # the capability orchestrator, so the preview applies the same guard.
+        unpinned, pinned = (
+            await engine.planned_sweep(cfg)
+            if slot_manager is not None and orchestrator is not None
+            else ([], [])
+        )
         return {
             "stack": slug,
             "dry_run": True,
@@ -425,18 +443,13 @@ async def apply_stack(slug: str, request: Request, dry_run: bool = False) -> dic
             # replace, so converge will unload them (#1511).
             # Only when commit would converge: it needs both the slot manager
             # and the capability orchestrator, so preview the same guard.
-            "unloads": (
-                await engine.planned_unloads(cfg)
-                if slot_manager is not None and orchestrator is not None
-                else []
-            ),
-            # Running slots the stack doesn't name that converge keeps because
-            # they are pinned (#3984): the same guard as `unloads`.
-            "kept_pinned": (
-                await engine.planned_kept_pinned(cfg)
-                if slot_manager is not None and orchestrator is not None
-                else []
-            ),
+            # With `unload_pinned`, the pinned ones are among them too (#3984).
+            "unloads": [*unpinned, *pinned] if unload_pinned else unpinned,
+            # Pinned slots the stack doesn't name that this apply keeps running.
+            "kept_pinned": [] if unload_pinned else pinned,
+            # Every pinned slot the stack doesn't name, whichever the choice:
+            # what `unload_pinned` would also unload.
+            "pinned": pinned,
             # Profile/model refs that won't resolve on this host (silent divergence).
             "warnings": engine.validate(cfg, _known_profile_names(), _known_model_ids(request)),
         }
@@ -468,7 +481,7 @@ async def apply_stack(slug: str, request: Request, dry_run: bool = False) -> dic
             # whose model didn't change so a profile/flags edit reaches the
             # running server instead of waiting for the next manual reload.
             changed_slots = {row["slot"] for row in _diff_rows(plan) if row["changed"]}
-            report = await engine.converge(cfg, changed_slots)
+            report = await engine.converge(cfg, changed_slots, unload_pinned=unload_pinned)
             converge_ok = converge_ok and not report.errors
             converged = {
                 "loaded": report.loaded,

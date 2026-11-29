@@ -450,7 +450,11 @@ class StackApplyEngine:
     # ── converge (Phase B — runtime lifecycle) ───────────────────────────────
 
     async def converge(
-        self, stack: StackConfig, changed_slots: set[str] | frozenset[str] = frozenset()
+        self,
+        stack: StackConfig,
+        changed_slots: set[str] | frozenset[str] = frozenset(),
+        *,
+        unload_pinned: bool = False,
     ) -> ConvergeReport:
         """Drive SlotManager/orchestrator so live runtime matches ``stack``.
 
@@ -483,38 +487,37 @@ class StackApplyEngine:
         # Pass 2 — capability children (enabled rows only).
         await self._converge_capabilities(stack, touched, report)
 
-        # Pass 3 — unload dispatchable slots the stack doesn't touch.
-        await self._converge_unload(snapshots, touched, report)
+        # Pass 3 — unload dispatchable slots the stack doesn't touch (pinned
+        # ones only with ``unload_pinned``, #3984).
+        await self._converge_unload(snapshots, touched, report, unload_pinned=unload_pinned)
 
         return report
 
-    async def planned_unloads(self, stack: StackConfig) -> list[str]:
-        """Running slots a commit of ``stack`` would unload right now (#1511).
+    async def planned_sweep(self, stack: StackConfig) -> tuple[list[str], list[str]]:
+        """``(unpinned, pinned)``: the running slots a commit of ``stack`` would sweep (#1511, #3984).
 
         Stack apply is a declarative replace: converge's pass 3 unloads every
-        dispatchable slot the stack does not touch. The dry-run preview reports
-        this list so the confirm dialog can disclose the teardown before the
-        operator commits. Reads one ``SlotManager.list()`` snapshot and changes
-        nothing; returns ``[]`` when no slot manager is wired (degraded), since
-        converge does not run then either.
+        dispatchable slot the stack does not touch, except pinned ones unless
+        the request asks with ``unload_pinned``. The dry-run preview reports
+        both lists so the confirm dialog can disclose the teardown, and the
+        choice, before the operator commits. Reads one ``SlotManager.list()``
+        snapshot and changes nothing; returns ``([], [])`` when no slot manager
+        is wired (degraded), since converge does not run then either.
         """
         if self._slot_manager is None:
-            return []
+            return [], []
         snapshots = {s.name: s for s in await self._slot_manager.list()}
-        unload, _keep = await self._split_pinned(
-            _unload_targets(snapshots, _stack_touched_slots(stack))
-        )
-        return unload
+        return await self._split_pinned(_unload_targets(snapshots, _stack_touched_slots(stack)))
 
-    async def planned_kept_pinned(self, stack: StackConfig) -> list[str]:
-        """Running slots the stack does not name that a commit would keep as pinned (#3984)."""
-        if self._slot_manager is None:
-            return []
-        snapshots = {s.name: s for s in await self._slot_manager.list()}
-        _unload, keep = await self._split_pinned(
-            _unload_targets(snapshots, _stack_touched_slots(stack))
-        )
-        return keep
+    async def planned_unloads(
+        self, stack: StackConfig, *, unload_pinned: bool = False
+    ) -> list[str]:
+        """Running slots a commit of ``stack`` would unload right now (#1511).
+
+        Pinned ones are among them only with ``unload_pinned`` (#3984).
+        """
+        unpinned, pinned = await self.planned_sweep(stack)
+        return [*unpinned, *pinned] if unload_pinned else unpinned
 
     async def _converge_primary(
         self,
@@ -613,16 +616,24 @@ class StackApplyEngine:
         return unload, keep
 
     async def _converge_unload(
-        self, snapshots: dict[str, Any], touched: set[str], report: ConvergeReport
+        self,
+        snapshots: dict[str, Any],
+        touched: set[str],
+        report: ConvergeReport,
+        *,
+        unload_pinned: bool = False,
     ) -> None:
         """Unload every dispatchable slot not touched by this stack, except pinned ones.
 
         Declarative replace: the snapshot is the PRE-converge state, so slots
         loaded/swapped in passes 1-2 are in ``touched`` and never swept.
         Offline/transitional slots are left alone, and pinned slots are kept
-        and listed in ``report.kept_pinned`` (#3984).
+        and listed in ``report.kept_pinned`` (#3984) unless ``unload_pinned``
+        asks for the whole line-up to go, as ``force`` does on a single unload.
         """
         unload, keep = await self._split_pinned(_unload_targets(snapshots, touched))
+        if unload_pinned:
+            unload, keep = [*unload, *keep], []
         report.kept_pinned.extend(keep)
         for name in unload:
             try:

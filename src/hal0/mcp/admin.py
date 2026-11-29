@@ -1696,6 +1696,20 @@ TOOL_PARAM_HINTS: dict[str, dict[str, Any]] = {
             },
         },
     },
+    "stack_apply": {
+        "properties": {
+            "slug": {"type": "string", "description": "Stack slug (path arg)"},
+            "unload_pinned": {
+                "type": "boolean",
+                "description": (
+                    "Also unload the pinned slots the stack does not name, as force does "
+                    "on a single unload. Default false: they stay running and the result "
+                    "lists them under kept_pinned"
+                ),
+            },
+        },
+        "required": [],
+    },
     "slot_rename": {
         "properties": {
             "name": {"type": "string", "description": "CURRENT slot name (slot must be OFFLINE)"},
