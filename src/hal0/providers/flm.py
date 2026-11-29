@@ -575,6 +575,9 @@ class _SourceTree:
         self._ids: dict[str, tuple[int, int]] = {}
         self._fds: dict[str, int] = {}
         self._stats: dict[str, os.stat_result] = {}
+        #: Inodes the mover has unlinked a name of: their change time moves with
+        #: the link count, so it says nothing about a write (hard links).
+        self._unlinked: set[tuple[int, int]] = set()
 
     def __enter__(self) -> _SourceTree:
         try:
@@ -718,6 +721,10 @@ class _SourceTree:
         # lands between this check and the unlink below cannot be caught: the
         # kernel has no "remove only if unchanged" call.
         was = self._stats[rel]
+        if (st.st_dev, st.st_ino) in self._unlinked:
+            # Another name of this inode was the mover's own unlink, which moved
+            # its ctime; a write still moves its mtime (or its size).
+            return (st.st_size, st.st_mtime_ns) == (was.st_size, was.st_mtime_ns)
         return (st.st_size, st.st_mtime_ns, st.st_ctime_ns) == (
             was.st_size,
             was.st_mtime_ns,
@@ -744,6 +751,7 @@ class _SourceTree:
                 continue
             parent_fd, name = self._parent(rel)
             os.unlink(name, dir_fd=parent_fd)
+            self._unlinked.add(self._ids[rel])
         dirs = sorted((r for r, e in self.entries.items() if e[0] == "d"), key=len, reverse=True)
         for rel in dirs:
             if not self._still(rel):

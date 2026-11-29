@@ -714,3 +714,29 @@ def test_a_file_rewritten_after_the_comparison_is_kept_and_the_next_run_says_why
     assert "model.q4nx" in advice and "do not delete the cache's copy" in advice
     assert "keep the larger copy, in the store" not in advice
     assert target.read_bytes() == b"n" * 4096
+
+
+@pytest.mark.parametrize("outside_name", [False, True], ids=["two-names", "third-name-outside"])
+def test_hard_linked_names_are_both_moved_and_nothing_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside_name: bool
+) -> None:
+    """Unlinking the first of two hard-linked names moves the shared inode's
+    change time. That is the mover's own doing, not a write, so the second name
+    is removed too: no "kept" error, and the next run is clean. With a third
+    name outside the tree the link count never reaches zero."""
+    default, store = _layout(tmp_path)
+    model = default / _NAME
+    os.link(model / "model.q4nx", model / "twin.q4nx")
+    outside = tmp_path / "outside.q4nx"
+    if outside_name:
+        os.link(model / "model.q4nx", outside)
+    _patch_paths(monkeypatch, default, store)
+
+    flm.ensure_host_flm_store_link()
+
+    for name in ("model.q4nx", "twin.q4nx"):
+        assert (store / _NAME / name).read_bytes() == b"w" * 4096
+    assert default.is_symlink(), "the cache was emptied and linked"
+    if outside_name:
+        assert outside.read_bytes() == b"w" * 4096
+    assert flm.ensure_host_flm_store_link() == str(store), "the next run is clean"
