@@ -2671,8 +2671,9 @@ def visible_approvals(result: Any, *, requester: str, tier: str | None) -> Any:
     the caller sends; ``tier`` its judged tier. For a tier in
     :data:`OWN_APPROVALS_ONLY` only the entries whose recorded requester is
     ``requester`` are kept, a ``requester`` without the tier's prefix matches
-    nothing, and a result of any other shape becomes an empty list. A
-    failure envelope passes through.
+    nothing, and a result of any other shape becomes an empty list. The
+    narrowed result is the list alone: every other key of ``result`` is
+    dropped. A failure envelope passes through.
     """
     prefix = OWN_APPROVALS_ONLY.get(tier) if tier is not None else None
     if prefix is None or _is_failure_envelope(result):
@@ -2681,7 +2682,7 @@ def visible_approvals(result: Any, *, requester: str, tier: str | None) -> Any:
     if not isinstance(entries, list) or not requester.startswith(prefix):
         return {"approvals": []}
     own = [e for e in entries if isinstance(e, dict) and e.get("client_id") == requester]
-    return {**result, "approvals": own}
+    return {"approvals": own}
 
 
 def is_gated(

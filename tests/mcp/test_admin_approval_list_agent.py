@@ -122,3 +122,17 @@ async def test_other_tiers_see_every_entry(queue: ApprovalQueue, tier: str | Non
     await _call(queue, "slot_restart", {"name": "primary"}, client_id=ADMIN_LABEL, tier="admin")
     listed = await _call(queue, "approval_list", {}, client_id=ADMIN_LABEL, tier=tier)
     assert sorted(e["tool"] for e in listed["approvals"]) == ["slot_delete", "slot_restart"]
+
+
+def test_a_narrowed_listing_carries_the_list_alone() -> None:
+    """Only the narrowed list goes back: no other key of the result, a count included."""
+    entries = {
+        "approvals": [
+            {"tool": "slot_delete", "client_id": AGENT},
+            {"tool": "slot_restart", "client_id": ADMIN_LABEL},
+        ],
+        "count": 2,
+        "pending": 2,
+    }
+    own = admin.visible_approvals(entries, requester=AGENT, tier="agent")
+    assert own == {"approvals": [{"tool": "slot_delete", "client_id": AGENT}]}
