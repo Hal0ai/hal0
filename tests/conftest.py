@@ -187,6 +187,21 @@ def _reject_privileged_systemctl(argv: object) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _brain_lane_record_in_tmp(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the brain lane's write record (#4225) out of the real state directory.
+
+    The lane runs in every app lifespan; without this a test run on a machine
+    with a writable /var/lib/hal0 would write its record there, and one test's
+    record would make the next one skip its publishes.
+    """
+    import hal0.api as _api
+
+    monkeypatch.setattr(
+        _api, "_brain_lane_record_path", lambda: tmp_path / "state" / "memory-brain-lane.json"
+    )
+
+
+@pytest.fixture(autouse=True)
 def _no_real_systemctl(monkeypatch: pytest.MonkeyPatch) -> None:
     """Hard-fail any test that shells out to a mutating ``systemctl``.
 
