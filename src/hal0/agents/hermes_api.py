@@ -155,9 +155,19 @@ def api_server_base(home: Path) -> str:
     return "http://" + authority(*api_server_endpoint(home))
 
 
+def is_profile_id(name: str) -> bool:
+    """Whether ``name`` is a profile id Hermes would serve
+    (:data:`hal0.agents.hermes_provision.HERMES_PROFILE_ID_RE`, matched whole)."""
+    return hp.HERMES_PROFILE_ID_RE.fullmatch(name) is not None
+
+
 def profile_dirs(home: Path) -> list[str]:
     """Sorted names of the profile entries under ``home/profiles``: real
-    directories and symlinks; ``[]`` when absent.
+    directories and symlinks whose name is a profile id; ``[]`` when absent.
+
+    An entry whose name breaks Hermes's profile id rule (:func:`is_profile_id`,
+    e.g. one starting with a dot) is not a profile Hermes serves, so it is not
+    listed: no caller probes it, reports it, or writes a key into it (#4141).
 
     Listed by descriptor. A symlinked profile is listed so its callers refuse
     it by name (the profile merge opens it ``O_NOFOLLOW`` and reports it), and
@@ -169,7 +179,9 @@ def profile_dirs(home: Path) -> list[str]:
     except OSError:
         return []
     real = set(agent_files.subdirs(profiles))
-    return [n for n in names if n in real or agent_files.is_link(profiles / n)]
+    return [
+        n for n in names if is_profile_id(n) and (n in real or agent_files.is_link(profiles / n))
+    ]
 
 
 def probe_status(url: str, *, timeout: float = 3.0) -> int:
@@ -322,6 +334,8 @@ def ensure_profile_key(profile: str, home: Path) -> bool:
     """
     if profile == DEFAULT_PROFILE:
         return False
+    if not is_profile_id(profile):
+        return False  # not a profile Hermes serves: never key it (#4141)
     if not _real_profile_dir(home, profile):
         return False  # a link or not a directory: no lock file, no .env there
     if api_key_for(profile, home) is not None:
