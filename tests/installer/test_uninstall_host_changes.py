@@ -216,6 +216,36 @@ def test_the_pin_the_installer_writes_is_removed_byte_for_byte(box: Box) -> None
     assert box.avahi_conf.read_bytes() == _CONF.encode()
 
 
+def test_a_conf_the_installer_created_from_nothing_is_removed_not_left_with_a_bare_header(
+    box: Box,
+) -> None:
+    """With no avahi-daemon.conf the installer writes [server], the marker and the pin."""
+    _exec(box.bin / "avahi-daemon", "exit 0")  # sync_avahi_hostname needs avahi to exist
+    assert not box.avahi_conf.exists()
+    sync = f"{_function(_INSTALL, 'sync_avahi_hostname')}\nsync_avahi_hostname jarvis\n"
+    proc = box.run(sync)
+    assert proc.returncode == 0, _out(proc)
+    assert (
+        box.avahi_conf.read_text(encoding="utf-8") == f"[server]\n{_marker()}\nhost-name=jarvis\n"
+    )
+    box.calls.unlink(missing_ok=True)
+    proc = box.undo_avahi()
+    assert proc.returncode == 0, _out(proc)
+    assert not box.avahi_conf.exists()
+    assert "systemctl try-restart avahi-daemon.service" in box.set_calls()
+    assert "soft=0" in proc.stdout
+    again = box.undo_avahi()
+    assert _out(again).strip() == "soft=0"
+
+
+def test_a_conf_with_anything_else_in_it_keeps_its_header(box: Box) -> None:
+    box.avahi_conf.write_text(
+        f"[server]\n{_marker()}\nhost-name=jarvis\n# written by the person\n", encoding="utf-8"
+    )
+    box.undo_avahi()
+    assert box.avahi_conf.read_text(encoding="utf-8") == "[server]\n# written by the person\n"
+
+
 def test_a_host_name_without_the_marker_is_left_alone_and_silently(box: Box) -> None:
     text = _CONF.replace("[server]\n", "[server]\nhost-name=mine\n")
     box.avahi_conf.write_text(text, encoding="utf-8")

@@ -340,9 +340,28 @@ directories, and only where hal0 can show it made them:
   `/etc/hal0/containers-apparmor-previous`. A value you changed since is left
   alone. On an install from before the record existed the uninstaller changes
   nothing and tells you the setting is there, that hal0 may have set it, and
-  which line to delete.
+  which line to delete. If `containers.conf` is a symlink, the installer and
+  the uninstaller write to the file it points at, but only when that file is
+  owned by root and sits in a directory only root can write; otherwise they
+  refuse, name the link and its target, and change nothing. If the uninstaller
+  cannot write the file, it prints the exact line to delete or put back by hand.
 
 `--dev` touches neither, because a dev install never wrote them.
+
+If the installer created `avahi-daemon.conf` from nothing (it had none), and the
+file still holds only the installer's `[server]` header, marker and pin, the
+uninstaller removes the file instead of leaving a bare `[server]` header.
+
+**Known limit.** The podman record is a file in `/etc/hal0`, a directory the
+`hal0` service account can write. The uninstaller believes only a record owned
+by root, of exactly the shape the installer writes, and only while
+`containers.conf` still holds the line hal0 wrote. It does not bind the record
+to one install, so an account that can write that directory could, after a
+later install, put back an older root-written record (renamed aside earlier).
+The worst result is that an earlier recorded value is restored, or the
+`unconfined` line is removed, in a file that held hal0's line. Binding the
+record to an install would need a second, root-only store, which the
+installer does not have.
 
 ## Next steps
 

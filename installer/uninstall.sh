@@ -147,7 +147,9 @@ rm_path() {
 #     install.sh's sync_avahi_hostname uses to recognise its own pin). A
 #     host-name= without the marker is the person's. If the installer replaced
 #     an earlier value, that value is not restored (the installer warns of
-#     this); the line says the name is back to the system default;
+#     this); the line says the name is back to the system default. When the file
+#     holds nothing but [server], the marker and the pin, the installer created
+#     it from nothing: it is removed rather than left with a bare [server];
 #   - the group and mode install.sh set on the services directory are NOT reset:
 #     install.sh keeps no record of what they were, so one line names the
 #     directory and what hal0 set, and the person decides.
@@ -172,7 +174,28 @@ undo_avahi_changes() {
         done
     fi
 
-    if [[ -f "${conf}" ]] && grep -qxF -- "${marker}" "${conf}" 2>/dev/null; then
+    # With no avahi-daemon.conf the installer creates one holding exactly
+    # [server], the marker and the pin (install.sh's sync_avahi_hostname). A file
+    # of just those three lines has nothing else in it: removing the pin would
+    # leave a bare [server] header, so the file the installer created goes
+    # instead. Any other content keeps the file (next branch).
+    if [[ -f "${conf}" ]] && grep -qxF -- "${marker}" "${conf}" 2>/dev/null \
+        && awk -v marker="${marker}" '
+            NF {
+                n++
+                if (n == 1 && $0 != "[server]") bad = 1
+                if (n == 2 && $0 != marker) bad = 1
+                if (n == 3 && $0 !~ /^host-name=[^ \t]+$/) bad = 1
+            }
+            END { exit (n == 3 && !bad) ? 0 : 1 }
+        ' "${conf}" 2>/dev/null; then
+        if rm -f "${conf}" 2>/dev/null; then
+            changed=1
+            info "avahi: removed ${conf}, which the installer created only to hold its host-name pin; the announced name is back to the system default"
+        else
+            soft_fail "Could not remove ${conf}, which the installer created only to hold its host-name pin"
+        fi
+    elif [[ -f "${conf}" ]] && grep -qxF -- "${marker}" "${conf}" 2>/dev/null; then
         tmp="$(mktemp "${conf}.XXXXXX" 2>/dev/null)" || tmp=""
         if [[ -z "${tmp}" ]]; then
             soft_fail "Could not write next to ${conf} to remove hal0's host-name pin"
