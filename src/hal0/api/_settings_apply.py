@@ -457,6 +457,8 @@ _HAL0_REGISTRY: dict[str, ApplyPlanEntry] = {
         "apply_class": "service-restart",
         "services": [SERVICE_HAL0_API],
     },
+    # Read from the live config on every dispatched request (#4017).
+    "dispatcher.unknown_model": {"apply_class": "immediate", "services": []},
     # [memory] — HindsightProvider constructor arg, built once at boot.
     "memory.private_bank": {"apply_class": "service-restart", "services": [SERVICE_HAL0_API]},
     "memory.bank": {"apply_class": "service-restart", "services": [SERVICE_HAL0_API]},

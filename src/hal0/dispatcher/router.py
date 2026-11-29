@@ -57,10 +57,13 @@ from hal0.dispatcher._capability_resolve import (
     _EMBED_PATHS,
     _IMAGE_PATHS,
     _RERANK_PATHS,
+    _STT_PATHS,
     _TTS_PATHS,
+    UNKNOWN_MODEL_FALLBACK,
     LegacyResolutionFailed,
     guard_capability_mismatch,
     guard_chat_slot_capability,
+    guard_model_substitution,
     resolve_by_capability,
     select_slot_by_type,
     slot_type_of,
@@ -78,6 +81,7 @@ from hal0.errors import Hal0Error
 from hal0.forwarded_headers import forwardable_request_headers
 from hal0.http_client import async_client
 from hal0.services.models_service import is_alias
+from hal0.slots.activation import slot_model_id
 from hal0.slots.state import SlotCrashLooping, SlotNotReady, SlotNpuConflict, SlotState
 from hal0.upstreams.catalog import NotEnabled, Resolved, participates, resolve_requested_model
 from hal0.upstreams.registry import Upstream, UpstreamRegistry
@@ -455,6 +459,14 @@ class UpstreamCall:
     ``passthrough-prefetched:anthropic``, ``legacy_slot:primary``.
     """
 
+    substituted: bool = False
+    """True when resolution rewrote the request's model to the one the slot serves.
+
+    The registry's slot-as-truth remap does this when the bound slot no longer
+    advertises the requested id. :func:`guard_model_substitution` reads it
+    (#4017).
+    """
+
     slot_name: str = ""
     """Local slot name when the upstream is ``kind=slot``, empty otherwise.
 
@@ -721,6 +733,37 @@ class Dispatcher:
             # to its slot/model instead of writing a null-attributed row.
             exc.upstream_call = call  # type: ignore[attr-defined]
             raise
+        # ── Model substitution choke point (#4017) ───────────────────────
+        # After the capability gates: never another model's answer for an
+        # embeddings or transcription request, and none at all for any other
+        # request when the operator set [dispatcher].unknown_model = "error".
+        if not any(frag in request.url.path for frag in (*_TTS_PATHS, *_IMAGE_PATHS)):
+            # Speech and image requests are not judged by name: kokoro answers
+            # any voice name, and images resolve their own model ids.
+            slot = call.slot_name or call.container_slot_name
+            try:
+                guard_model_substitution(
+                    path=request.url.path,
+                    requested=call.requested_model,
+                    slot=slot,
+                    slot_cfg=slot_cfg,
+                    served={*self._cached_models(call.upstream_name), slot_model_id(slot_cfg)},
+                    substituted=call.substituted,
+                    lane_slot=lane_slot_pin(request) or "",
+                    unknown_model=_unknown_model_setting(request),
+                    resolution_path=call.resolution_path,
+                )
+            except Hal0Error as exc:
+                log.warning(
+                    "dispatch.model_not_served",
+                    model=call.requested_model,
+                    slot=slot,
+                    path=request.url.path,
+                    resolution_path=call.resolution_path,
+                    reason=exc.details.get("reason"),
+                )
+                exc.upstream_call = call  # type: ignore[attr-defined]
+                raise
         call.read_timeout_s = read_timeout_override(request)
         return call
 
@@ -923,10 +966,12 @@ class Dispatcher:
                 # actually has loaded (required for strict backends like vLLM).
                 effective_body = body
                 resolved = upstream_model
+                substituted = False
                 if advertised and model_id not in advertised:
                     actual = next(iter(advertised))
                     effective_body = {**body, "model": actual}
                     resolved = actual
+                    substituted = True
                 call = UpstreamCall(
                     upstream_name=upstream.name,
                     target_url=_resolve_target_url(upstream, path),
@@ -937,6 +982,7 @@ class Dispatcher:
                     resolved_model=resolved,
                     requested_model=original_model,
                     resolution_path="registry",
+                    substituted=substituted,
                     slot_name=_slot_name_of(upstream),
                     container_slot_name=_container_slot_name_of(upstream),
                 )
@@ -2027,7 +2073,10 @@ class Dispatcher:
         slot = call.slot_name or call.container_slot_name
         if not slot or self._slot_manager is None:
             return None
-        if not any(frag in path for frag in (*_CHAT_SHAPED_PATHS, *_EMBED_PATHS, *_RERANK_PATHS)):
+        if not any(
+            frag in path
+            for frag in (*_CHAT_SHAPED_PATHS, *_EMBED_PATHS, *_RERANK_PATHS, *_STT_PATHS)
+        ):
             return None
         try:
             configs = await self._slot_manager.iter_configs()
@@ -2286,6 +2335,17 @@ _PATH_ROUTED_CAPABILITY_PATHS = (
     *_IMAGE_PATHS,
     "/audio/transcriptions",
 )
+
+
+def _unknown_model_setting(request: Request) -> str:
+    """``[dispatcher].unknown_model`` from the live config, ``"fallback"`` when unreadable.
+
+    Read per request, so a settings save applies to the next one.
+    """
+    app = request.scope.get("app")
+    config = getattr(getattr(app, "state", None), "hal0_config", None)
+    value = getattr(getattr(config, "dispatcher", None), "unknown_model", None)
+    return value if isinstance(value, str) else UNKNOWN_MODEL_FALLBACK
 
 
 def _local_heuristics_own(path: str, model_id: str) -> bool:

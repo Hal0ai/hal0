@@ -30,9 +30,14 @@ applying. Add those subsections to a version's section to surface them; see
 
 ## [Unreleased]
 
+### Breaking
+
+- **An embeddings or transcription request that names a model the slot does not serve is refused, not answered by another model.** `/v1/embeddings` naming a model the embed slot does not serve (for example `text-embedding-3-small` on a box whose embed slot runs another model) used to get that slot's own vectors with a 200: another vector space, stored by the client as if it were the one it asked for. `/v1/audio/transcriptions` naming a model no transcription slot serves fell back to the `agent` chat slot. Both now get `404 model_not_found`, with `error.details.reason` saying which (`other_embedding_model`, `other_transcription_model` or `not_a_transcription_slot`) and `error.details.serves` listing what the slot does serve. Name the slot or its model instead: a request that names no model, the slot (`embed`, `hal0/embed`), a hal0 alias, or a model the slot serves is answered as before, and so is any request to a FastFlowLM (NPU) slot. (#4017)
+
 ### Added
 
 - **The Profiles page lists the profiles you can import, beside the ones already on the box.** The page is laid out like the gallery at hal0.dev/profiles: one grid, every card labelled built in, custom or import, filters for kind and runtime, and the settings a profile makes shown as chips. "settings" on a card opens its flags, its typed settings and its `[profile.<name>]` table. Import on a catalog card opens the usual import dialog on that profile. The catalog comes from `GET /api/profile-addons`, which reads the addon index hal0.dev publishes, at most once an hour, with a plain request that carries nothing about the box. With no network the page lists the four addons the release ships. A catalog profile is held to the same checks as an imported file, and one that fails is listed with the reason and cannot be imported. Set `HAL0_PROFILE_ADDONS_URL=off` to stop the request, or to another `https` URL to read a different index. The flag string is no longer printed on the card; it is in the card's settings view.
+- **`[dispatcher].unknown_model = "error"` refuses every request for a model its slot does not serve.** The default, `fallback`, keeps answering a chat, completions or rerank request for an unknown model with the default slot's own model, as ADR-0023 describes. With `error`, such a request gets `404 model_not_found` instead, so a client that depends on which model answers is never served by another. It applies to the next request after a save, with no restart. (#4017)
 ### Docs
 
 - **The TLS proxy page now says a reverse proxy on the same machine as hal0 must set `X-Forwarded-For`.** hal0 decides whether a caller is on the box itself from the client address it is given, and behind a same-machine proxy that address is the box's own unless the header carries the real one; the Caddy and nginx examples show it (#4155).
