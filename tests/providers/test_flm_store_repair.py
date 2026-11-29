@@ -371,3 +371,45 @@ def test_repointing_an_empty_link_does_not_claim_a_move(layout: tuple[Path, Path
     assert default.resolve() == store.resolve()
     assert f"{default} → {store}" in actions
     assert not any("moved" in a for a in actions)
+
+
+def test_upgrade_from_a_silent_repoint_with_models_on_both_sides(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A box an older hal0 already re-pointed (#3480): flm's cache links to the
+    store, which holds some models, and the old target under the pull root still
+    holds others that nothing points at any more."""
+    from types import SimpleNamespace
+
+    default, store = layout
+    pull_root = tmp_path / "pull-root"
+    old = pull_root / "flm" / "models"
+    for name in ("Gemma3-1B-NPU2", "D3-Mini-NPU2"):
+        (old / name).mkdir(parents=True)
+        (old / name / "model.q4nx").write_text(f"old {name}", encoding="utf-8")
+    (store / "Gemma3-1B-NPU2").mkdir(parents=True)
+    (store / "Gemma3-1B-NPU2" / "model.q4nx").write_text("store copy", encoding="utf-8")
+    default.parent.mkdir(parents=True)
+    default.symlink_to(store)
+    config = SimpleNamespace(
+        models=SimpleNamespace(pull_root=str(pull_root), store=str(store.parent.parent))
+    )
+    monkeypatch.setattr("hal0.config.loader.load_hal0_config", lambda *a, **k: config)
+
+    rows = flm.audit_host_flm_store_link()
+    link_rows = [r for r in rows if r["path"] == str(default)]
+    assert link_rows and link_rows[0]["status"] == "ok"
+    outside = [r for r in _drift(rows) if r["path"] == str(old)]
+    assert len(outside) == 1
+    assert "1 model folder(s) here are not in the FLM store" in outside[0]["detail"]
+
+    for _ in range(2):  # the repair moves nothing, on every run
+        flm.repair_host_flm_store_link(fchown=_FChown(), link=_link_in_process)
+        assert default.resolve() == store.resolve()
+        assert (old / "D3-Mini-NPU2" / "model.q4nx").read_text(encoding="utf-8") == (
+            "old D3-Mini-NPU2"
+        )
+        assert (store / "Gemma3-1B-NPU2" / "model.q4nx").read_text(encoding="utf-8") == (
+            "store copy"
+        )
+        assert not (store / "D3-Mini-NPU2").exists()

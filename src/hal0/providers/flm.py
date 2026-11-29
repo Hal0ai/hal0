@@ -404,6 +404,33 @@ def _flm_link_paths() -> tuple[str, str, bool]:
     return store, default, os.path.normpath(store) != os.path.normpath(default)
 
 
+def _flm_dirs_outside_store(store: str) -> list[str]:
+    """FLM model dirs at hal0's other known places that are not the FLM store.
+
+    ``<pull_root>/flm/models`` and ``<store>/flm/models`` are where an earlier
+    store move or install put FLM models (#3480: on CT143 the store was
+    re-pointed and 15 packages stayed under the pull root, with nothing left
+    pointing at them). Read-only; an unreadable config yields nothing.
+    """
+    try:
+        from hal0.config.loader import load_hal0_config
+
+        models = load_hal0_config().models
+        roots = [models.pull_root, models.store]
+    except Exception:
+        return []
+    out: list[str] = []
+    store_real = os.path.realpath(store)
+    for root in roots:
+        root = (root or "").strip()
+        if not root:
+            continue
+        cand = os.path.join(root, "flm", "models")
+        if os.path.realpath(cand) != store_real and cand not in out:
+            out.append(cand)
+    return out
+
+
 def _container_can_write(st: os.stat_result) -> bool:
     """Whether the FLM container uid can write a dir with this stat.
 
@@ -523,6 +550,21 @@ def audit_host_flm_store_link() -> list[dict[str, str]]:
                 "drift",
                 f"missing, and {_HOST_FLM_USER} cannot create it: install -d -o "
                 f"{_FLM_CONTAINER_UID} -g {_HOST_FLM_USER} -m 2775 {store}",
+            )
+
+    for other in _flm_dirs_outside_store(store):
+        try:
+            stranded = _folders_missing_from_store(Path(other), store_p)
+        except OSError:
+            continue
+        if stranded:
+            _row(
+                Path(other),
+                "FLM models outside the store",
+                "drift",
+                f"{len(stranded)} model folder(s) here are not in the FLM store {store}, so "
+                f"the NPU slot cannot use them: set [models].flm_store to {other} or move "
+                f"them into {store}",
             )
 
     if store_p.is_dir():
