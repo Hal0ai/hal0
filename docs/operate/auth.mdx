@@ -81,7 +81,9 @@ unpinned slot), `model_swap` to the slot's configured model,
 and refreshing a mental model, `memory_operation_cancel`,
 `memory_operation_retry` and `memory_bank_consolidate`. Every other write tool,
 including one added later, waits in the approval inbox, and no persona setting
-lets it run without approval. Over REST, `POST /api/memory/delete` takes one
+lets it run without approval. `approval_list` shows this tier only the pending
+calls it queued itself, matched on the `agent:<name>` the key resolves to, never
+on a name the caller sends. Over REST, `POST /api/memory/delete` takes one
 id per call from this tier and answers 403 `memory.delete.agent_single_id`
 otherwise, and 403 `memory.delete.agent_dataset` to a `dataset` list or a
 namespace other than `shared` or the caller's own. A revoked agent key counts

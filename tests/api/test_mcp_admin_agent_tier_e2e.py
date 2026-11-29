@@ -183,6 +183,47 @@ def test_the_admin_key_runs_all_three(rest: list[tuple[str, str, str | None]]) -
         assert queue.list_pending() == []
 
 
+def _call_tool(client: TestClient, key: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    init = _rpc(client, key, "initialize", _INIT)
+    assert init.status_code == 200, init.text
+    resp = _rpc(
+        client,
+        key,
+        "tools/call",
+        {"name": tool, "arguments": {"args": args}},
+        rid=2,
+        session=init.headers["mcp-session-id"],
+    )
+    return _payload(resp)
+
+
+def test_an_agent_lists_only_the_approvals_it_queued(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An admin and the agent each queue a call; the agent lists only its own."""
+    with _client() as client:
+        queue = client.app.state.approval_queue  # type: ignore[attr-defined]
+
+        async def _stub(*, method: str, url: str, **_kw: Any) -> dict[str, Any]:
+            if method == "GET" and url.endswith("/api/agent/approvals"):
+                return {"approvals": queue.list_pending()}
+            return {"ok": True}
+
+        monkeypatch.setattr(admin, "_call_rest", _stub)
+        key = _agent_key()
+        queued = _call_tool(client, ADMIN_KEY, "model_pull", {"model_id": OTHER_MODEL})
+        assert queued["status"] == "pending_approval"
+        assert _call_tool(client, key, "slot_edit", CALLS["slot_edit"])["status"] == (
+            "pending_approval"
+        )
+
+        listed = _call_tool(client, key, "approval_list", {})
+        assert [(e["tool"], e["client_id"]) for e in listed["approvals"]] == [
+            ("slot_edit", "agent:hermes")
+        ]
+
+        everything = _call_tool(client, ADMIN_KEY, "approval_list", {})
+        assert sorted(e["tool"] for e in everything["approvals"]) == ["model_pull", "slot_edit"]
+
+
 def test_without_the_mount_wiring_the_agent_would_run_unchecked(
     rest: list[tuple[str, str, str | None]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

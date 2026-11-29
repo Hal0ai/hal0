@@ -2656,6 +2656,34 @@ def _agent_gated(tool: str, args: dict[str, Any], slot_model: str | None) -> boo
     return False
 
 
+#: Tiers whose callers list only the approvals they queued themselves, each
+#: mapped to the prefix its judged requester label carries
+#: (:func:`hal0.api.mcp_mount.bearer_resolver`).
+OWN_APPROVALS_ONLY: Mapping[str, str] = MappingProxyType({"agent": "agent:"})
+
+
+def visible_approvals(result: Any, *, requester: str, tier: str | None) -> Any:
+    """The approvals listing ``result`` as a caller of ``tier`` may see it (ADR-0065 section 4).
+
+    The one place an approvals listing is narrowed; :func:`dispatch` calls it
+    for every ``approval_list`` call. ``requester`` is the caller's judged
+    identity, the audit label its admitted principal resolves to, never a name
+    the caller sends; ``tier`` its judged tier. For a tier in
+    :data:`OWN_APPROVALS_ONLY` only the entries whose recorded requester is
+    ``requester`` are kept, a ``requester`` without the tier's prefix matches
+    nothing, and a result of any other shape becomes an empty list. A
+    failure envelope passes through.
+    """
+    prefix = OWN_APPROVALS_ONLY.get(tier) if tier is not None else None
+    if prefix is None or _is_failure_envelope(result):
+        return result
+    entries = result.get("approvals") if isinstance(result, dict) else None
+    if not isinstance(entries, list) or not requester.startswith(prefix):
+        return {"approvals": []}
+    own = [e for e in entries if isinstance(e, dict) and e.get("client_id") == requester]
+    return {**result, "approvals": own}
+
+
 def is_gated(
     tool: str,
     args: dict[str, Any],
@@ -2849,6 +2877,8 @@ async def dispatch(
         base_url=base_url,
         memory_dispatcher=memory_dispatcher,
     )
+    if tool == "approval_list":
+        result = visible_approvals(result, requester=client_id, tier=caller_tier)
     outcome = result.get("status", "ok") if isinstance(result, dict) else "ok"
     _audit(client_id=client_id, tool=tool, args=args, gated=False, outcome=outcome)
     return result
@@ -4531,6 +4561,7 @@ __all__ = [
     "EXCLUDED_ROUTES",
     "EXCLUDED_TOOLS",
     "GATED_TOOLS",
+    "OWN_APPROVALS_ONLY",
     "POLICY_NO_LOOSEN",
     "TOOL_DESCRIPTIONS",
     "TOOL_NAME_ALIASES",
@@ -4544,4 +4575,5 @@ __all__ = [
     "is_gated",
     "set_admin_route_map",
     "tool_param_schema",
+    "visible_approvals",
 ]
