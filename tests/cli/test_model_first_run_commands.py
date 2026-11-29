@@ -710,7 +710,17 @@ def test_model_scan_lists_models_re_pointed_to_their_moved_file(
         "api_post",
         lambda path, **_kw: {
             "added": [],
-            "relinked": ["used-model-q4-k-m"],
+            "relinked": [
+                {"id": "used-model-q4-k-m", "from": "/mnt/old/U/u.gguf", "to": "/mnt/new/U/u.gguf"}
+            ],
+            "relink_refused": [
+                {
+                    "id": "other",
+                    "path": "/mnt/old/O/o.gguf",
+                    "candidate": "/mnt/new/O/o.gguf",
+                    "reason": "size_differs",
+                }
+            ],
             "skipped": [],
             "scanned_roots": ["/mnt/new"],
         },
@@ -718,6 +728,8 @@ def test_model_scan_lists_models_re_pointed_to_their_moved_file(
     result = runner.invoke(model_commands.app, ["scan"])
 
     assert result.exit_code == 0, result.output
-    assert "used-model-q4-k-m" in result.output
-    assert "re-pointed" in result.output
+    out = " ".join(result.output.split())
+    assert "used-model-q4-k-m re-pointed: /mnt/old/U/u.gguf → /mnt/new/U/u.gguf" in out
+    assert "other its file is gone; it may be /mnt/new/O/o.gguf (size_differs)" in out
+    assert "PUT /api/models/other" in out
     assert "Nothing new" not in result.output

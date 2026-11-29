@@ -1297,6 +1297,9 @@ async def _boot_registries(app: FastAPI, ctx: BootState) -> None:
             log.info(
                 "models.auto_scan_complete",
                 added=len(scan_result.get("added", [])),
+                # Rows re-pointed at their file after a store move (#4206).
+                relinked=len(scan_result.get("relinked", [])),
+                relink_refused=len(scan_result.get("relink_refused", [])),
                 skipped=len(scan_result.get("skipped", [])),
                 pruned=len(scan_result.get("pruned", [])),
                 missing_referenced=len(scan_result.get("missing_referenced", [])),

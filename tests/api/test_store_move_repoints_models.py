@@ -13,6 +13,7 @@ import asyncio
 import os
 import tomllib
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -111,7 +112,8 @@ def test_a_row_an_earlier_move_left_behind_is_repaired_by_a_scan(
         scan = client.post("/api/models/scan", json={}).json()
         again = client.post("/api/models/scan", json={}).json()
 
-    assert scan["relinked"] == [_MODEL_ID]
+    assert [r["id"] for r in scan["relinked"]] == [_MODEL_ID]
+    assert scan["relinked"][0]["to"] == str(moved)
     assert again["relinked"] == []
     assert _path_a_slot_load_uses(_MODEL_ID) == str(moved)
     slot = (Path(tmp_hal0_home) / "etc" / "hal0" / "slots" / "chat.toml").read_text()
@@ -279,3 +281,246 @@ def test_a_tombstone_whose_file_stayed_is_not_moved(tmp_path: Path, tmp_hal0_hom
 
     assert tombstones.rebase([(old / "Stayed", new / "Stayed")]) == []
     assert str(stayed.resolve()) in tombstones.load()
+
+
+# ── The scan-time repair touches only what it can prove (#4206 read) ────────
+
+
+def _store_file(folder: str = "Used-GGUF", name: str = "used-model-Q4_K_M.gguf") -> Path:
+    return _seed(cfg_paths.models_dir(), folder, name)
+
+
+def _stale_row(model_id: str, path: Path, **kw: Any) -> None:
+    ModelRegistry().add(Model(id=model_id, path=str(path), **kw))
+
+
+def _scan() -> dict[str, Any]:
+    """One scan, as ``hal0 model scan`` runs it (no prune), without an app start's own scan."""
+    from hal0.config.loader import load_hal0_config
+    from hal0.registry.discover import scan_and_register
+
+    return scan_and_register(ModelRegistry(), load_hal0_config().models)
+
+
+def test_a_row_on_a_disk_that_is_not_mounted_is_left_alone(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """Registered from an external disk that is not mounted at start: its absence is not proven."""
+    store_copy = _store_file()
+    disk_file = tmp_path / "usb" / "Used-GGUF" / store_copy.name  # /tmp/.../usb is not there
+    _stale_row("on-the-disk", disk_file, size_bytes=store_copy.stat().st_size)
+
+    scan = _scan()
+
+    assert ModelRegistry().get("on-the-disk").path == str(disk_file)
+    assert scan["relinked"] == []
+    assert {
+        "id": "on-the-disk",
+        "path": str(disk_file),
+        "candidate": str(store_copy),
+        "reason": "absence_not_verified",
+    } in scan["relink_refused"]
+
+
+def test_a_bare_file_name_is_not_taken_for_the_rows_file(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """Only the same folder and name count: a file of that name loose in the store is not it."""
+    store_copy = _seed(cfg_paths.models_dir(), ".", "loose.gguf")
+    folder = tmp_path / "elsewhere"
+    folder.mkdir()  # the folder is there, so the absence is verified
+    _stale_row("hand-placed", folder / "loose.gguf", size_bytes=store_copy.stat().st_size)
+    _bind_slot(tmp_hal0_home, "hand-placed")  # so the prune keeps the row
+
+    scan = _scan()
+
+    assert ModelRegistry().get("hand-placed").path == str(folder / "loose.gguf")
+    assert scan["relinked"] == []
+    assert not [r for r in scan["relink_refused"] if r["id"] == "hand-placed"]
+
+
+def _verified_stale_path(tmp_path: Path, folder: str = "Used-GGUF") -> Path:
+    """A row path outside every scan root whose folder is still there: a verified absence."""
+    parent = tmp_path / "old-store" / folder
+    parent.mkdir(parents=True)
+    return parent / "used-model-Q4_K_M.gguf"
+
+
+def test_a_row_with_a_projector_and_another_main_file_size_is_left_alone(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """The model file's own size is compared even for a row with a projector."""
+    store_copy = _store_file()
+    stale = _verified_stale_path(tmp_path)
+    _stale_row(
+        "with-projector",
+        stale,
+        mmproj=str(stale.parent / "mmproj.gguf"),
+        size_bytes=store_copy.stat().st_size + 1,
+    )
+
+    scan = _scan()
+
+    assert ModelRegistry().get("with-projector").path == str(stale)
+    assert [r["reason"] for r in scan["relink_refused"] if r["id"] == "with-projector"] == [
+        "size_differs"
+    ]
+
+
+def test_a_pulled_row_is_checked_against_its_file_record(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    store_copy = _store_file()
+    stale = _verified_stale_path(tmp_path)
+    _stale_row("pulled", stale, size_bytes=999_999)  # the row's own size counts every file
+    with connect() as conn:
+        repository.insert_model_file(
+            conn,
+            model_id="pulled",
+            rel=stale.name,
+            dest=str(stale),
+            size_bytes=store_copy.stat().st_size,
+            role="model",
+        )
+        conn.commit()
+
+    scan = _scan()
+
+    assert [r["id"] for r in scan["relinked"]] == ["pulled"]
+    assert ModelRegistry().get("pulled").path == str(store_copy)
+
+
+def test_a_row_with_no_size_on_record_is_not_guessed_at(tmp_hal0_home: str, tmp_path: Path) -> None:
+    _store_file()
+    stale = _verified_stale_path(tmp_path)
+    _stale_row("no-size", stale, size_bytes=0)
+
+    scan = _scan()
+
+    assert ModelRegistry().get("no-size").path == str(stale)
+    assert [r["reason"] for r in scan["relink_refused"] if r["id"] == "no-size"] == ["size_unknown"]
+
+
+def test_a_candidate_a_tombstone_hides_is_left_alone(tmp_hal0_home: str, tmp_path: Path) -> None:
+    store_copy = _store_file()
+    tombstones.add([store_copy])
+    stale = _verified_stale_path(tmp_path)
+    _stale_row("hidden", stale, size_bytes=store_copy.stat().st_size)
+
+    scan = _scan()
+
+    assert ModelRegistry().get("hidden").path == str(stale)
+    assert [r["reason"] for r in scan["relink_refused"] if r["id"] == "hidden"] == [
+        "hidden_by_a_tombstone"
+    ]
+
+
+def test_a_file_another_row_has_through_a_symlinked_store_is_left_alone(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """Rows store resolved paths; the store may be named through a link."""
+    real = tmp_path / "real-store"
+    link = tmp_path / "link-store"
+    model = _seed(real)
+    link.symlink_to(real, target_is_directory=True)
+    cfg_paths.hal0_toml().parent.mkdir(parents=True, exist_ok=True)
+    cfg_paths.hal0_toml().write_text(f'[models]\nstore = "{link}"\n', encoding="utf-8")
+    _stale_row("owner", model.resolve(), size_bytes=model.stat().st_size)
+    stale = _verified_stale_path(tmp_path)
+    _stale_row("stale", stale, size_bytes=model.stat().st_size)
+
+    scan = _scan()
+
+    assert ModelRegistry().get("stale").path == str(stale)
+    assert [r["reason"] for r in scan["relink_refused"] if r["id"] == "stale"] == [
+        "another_row_points_at_it"
+    ]
+
+
+def test_a_relink_records_the_old_path_and_leaves_unrelated_tombstones(
+    tmp_hal0_home: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    store_copy = _store_file()
+    stale = _verified_stale_path(tmp_path)
+    _stale_row("moved", stale, size_bytes=store_copy.stat().st_size)
+    unrelated_old = stale.parent.parent / "Other-GGUF" / "other.gguf"
+    unrelated_new = _store_file("Other-GGUF", "other.gguf")
+    tombstones.add([unrelated_old])
+    before = tombstones.load()
+
+    with caplog.at_level("INFO", logger="hal0.registry.discover"):
+        scan = _scan()
+
+    assert scan["relinked"] == [{"id": "moved", "from": str(stale), "to": str(store_copy)}]
+    assert any(
+        str(stale) in r.getMessage() and str(store_copy) in r.getMessage()
+        for r in caplog.records
+        if "relinked" in r.getMessage()
+    )
+    assert tombstones.load() == before
+    assert unrelated_new.exists()
+
+
+def test_a_folder_an_older_move_took_whole_is_re_pointed_while_its_old_store_holds_something(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """The usual 1.8.x case: the default store kept its .tmp folder, so the absence is proven."""
+    store_copy = _store_file()
+    old_root = tmp_path / "old-default-store"
+    (old_root / ".tmp").mkdir(parents=True)
+    cfg = cfg_paths.hal0_toml()
+    _stale_row(
+        "moved-whole",
+        old_root / "Used-GGUF" / store_copy.name,
+        size_bytes=store_copy.stat().st_size,
+    )
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(f'[models]\nroots = ["{old_root}"]\n', encoding="utf-8")
+
+    scan = _scan()
+
+    assert [r["id"] for r in scan["relinked"]] == ["moved-whole"]
+
+
+def test_a_folder_an_older_move_took_whole_from_a_now_empty_store_is_only_reported(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """With nothing left in the old store the absence is not proven: report, do not re-point."""
+    store_copy = _store_file()
+    old_root = tmp_path / "old-empty-store"
+    old_root.mkdir()
+    stale = old_root / "Used-GGUF" / store_copy.name
+    _stale_row("moved-whole", stale, size_bytes=store_copy.stat().st_size)
+    cfg = cfg_paths.hal0_toml()
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(f'[models]\nroots = ["{old_root}"]\n', encoding="utf-8")
+
+    scan = _scan()
+
+    assert ModelRegistry().get("moved-whole").path == str(stale)
+    assert [r["reason"] for r in scan["relink_refused"] if r["id"] == "moved-whole"] == [
+        "absence_not_verified"
+    ]
+
+
+def test_a_switch_after_a_stopped_run_finished_its_copy_re_points_the_rows(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """hal0-api cannot cancel the copy's thread: a stopped run can move everything and never switch.
+
+    The rerun finds the old store empty and only switches; the store it
+    switches from is the one the setting named, so the rows below it are
+    re-pointed there and then, whatever the scan would make of them.
+    """
+    old_file = _seed(cfg_paths.models_dir())
+    target = tmp_path / "new-store"
+    with TestClient(create_app()) as client:  # registers the file in the old store
+        _bind_slot(tmp_hal0_home)
+        target.mkdir()
+        os.replace(old_file.parent, target / old_file.parent.name)  # what the thread finished
+        r = client.post(_STORE, json={"path": str(target)})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["migration"] is None  # nothing left to move
+    assert r.json()["repointed"] == [_MODEL_ID]
+    assert _path_a_slot_load_uses(_MODEL_ID) == str(target / "Used-GGUF" / old_file.name)

@@ -1348,7 +1348,7 @@ def _scan_and_register_locked(
     roots = cfg.scan_roots()
 
     # Before the prune below, which would drop a row whose file only moved (#4206).
-    relinked = _relink_moved_rows(registry, cfg)
+    relinked, relink_refused = _relink_moved_rows(registry, cfg, list(roots))
 
     reconciled: list[str] = []
     reconcile_referenced: list[str] = []
@@ -1479,6 +1479,7 @@ def _scan_and_register_locked(
         "backfilled": backfilled,
         "paired_drafts": paired_drafts,
         "relinked": relinked,
+        "relink_refused": relink_refused,
         "skipped": skipped,
         "scanned_roots": [str(r) for r in roots],
         "pruned": pruned,
@@ -1489,33 +1490,128 @@ def _scan_and_register_locked(
     }
 
 
-def _relink_moved_rows(registry: ModelRegistry, cfg: ModelsConfig) -> list[str]:
-    """Re-point rows whose file is gone at the same file in the current store; return their ids.
+def _resolved(path: str | Path) -> str:
+    try:
+        return os.path.realpath(path)
+    except OSError:  # pragma: no cover — defensive
+        return str(path)
+
+
+def _scan_would_skip(candidate: Path, root: Path, extensions: set[str], *, split: bool) -> bool:
+    """Whether the scan would leave ``candidate`` alone: the rules of :func:`_is_skippable`.
+
+    A split model's first part matches the shard pattern, which the scan
+    groups into one candidate; for a split row that rule does not apply.
+    """
+    name = candidate.name
+    if candidate.suffix.lower() not in extensions or is_comfyui_asset(candidate):
+        return True
+    if name.startswith(".") or name.endswith(".tmp") or "mmproj" in name.lower():
+        return True
+    if is_halogen_companion(name) or _HEX_BLOB_RE.match(candidate.stem):
+        return True
+    if SHARD_RE.match(name) and not split:
+        return True
+    rel = candidate.parent.relative_to(root).parts
+    return any(part.startswith(".") or part in _SKIP_DIR_NAMES for part in rel)
+
+
+def _moved_part(path: str, old_root: Path, root: Path) -> Path | None:
+    """Where ``path``, below ``old_root``, would be below ``root``; ``None`` if not below it."""
+    try:
+        return root / Path(path).relative_to(old_root)
+    except ValueError:
+        return None
+
+
+def _relink_refusal(
+    row: Any, parts: list[str], new_parts: list[Path | None], records: list[dict[str, Any]]
+) -> str | None:
+    """Why the sizes do not prove ``new_parts`` are ``row``'s files, or ``None`` when they do.
+
+    A pull keeps each file's size in its records; a model registered from a
+    file on disk has none, and its own size is its model file's (a split
+    model's: its parts' total). No size on record is no proof.
+    """
+    if any(p is None or not p.is_file() for p in new_parts):
+        return "parts_missing"
+    found = [p for p in new_parts if p is not None]
+    by_dest = {r.get("dest"): r for r in records if r.get("dest")}
+    sizes = [by_dest.get(part, {}).get("size_bytes") for part in parts]
+    if all(sizes):
+        same = all(f.stat().st_size == int(size) for f, size in zip(found, sizes, strict=True))
+        return None if same else "size_differs"
+    if any(r.get("role") in ("model", "shard") for r in records):
+        return "size_unknown"  # a pulled model whose records do not name these files
+    if not row.size_bytes:
+        return "size_unknown"
+    total = sum(f.stat().st_size for f in found)
+    return None if total == row.size_bytes else "size_differs"
+
+
+def _relink_moved_rows(
+    registry: ModelRegistry, cfg: ModelsConfig, roots: list[str]
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Re-point rows whose file moved into the current store; return what moved and what did not.
 
     A store move before #4206 moved the files but left every row pointing at
-    the old store, and files moved by hand do the same. For a row whose file is
-    gone, the longest tail of its path that names a file below the current
-    store is taken as that file, moved: the row and its projector, drafter and
-    parts are re-pointed from the old store root to the current one, keeping
-    the row's id and every slot binding. Nothing is guessed: a file another row
-    already points at, or that two rows would share, is left alone, and so is
-    one whose size differs from a row that counts nothing else in its size.
+    the old store, and files moved by hand do the same. This runs on every
+    scan, so a row is re-pointed only when nothing about it is a guess:
+
+    * its file's absence is verified as the prune verifies it
+      (:func:`miss_checker`): a row under a share that is not mounted, or
+      outside every root with its folder gone, is left exactly as it is;
+    * the current store holds a file at the same place as the row's own, its
+      folder and name at least (the longest such tail is taken);
+    * that file is one the scan would register (:func:`_scan_would_skip`),
+      not hidden by a tombstone, and no other row points at it (resolved
+      paths and inodes compared);
+    * its size is the size on record for the row's model file, and a split
+      model's parts are all there with theirs (:func:`_relink_refusal`);
+    * no second row would be re-pointed to the same file.
+
+    The row's own paths are then re-pointed from the old store root to the
+    current one (``rebase_paths`` limited to the row, and only where nothing
+    is left at the old place), keeping its id and every slot binding. Returns
+    ``(relinked, refused)``: ``{"id", "from", "to"}`` for each row re-pointed,
+    and ``{"id", "path", "candidate", "reason"}`` for each row with a
+    candidate that was not re-pointed (its absence not verified, or a check
+    failed), so the operator can re-point it by hand.
     """
     store_root = cfg.effective_store()
     rebase = getattr(registry, "rebase_paths", None)
     if not store_root or not callable(rebase):
-        return []
+        return [], []
     root = Path(store_root)
+    file_records = getattr(registry, "file_records", None)
     rows = registry.list()
-    known = {m.path for m in rows if m.path}
-    plans: dict[str, tuple[Any, Path]] = {}
-    shared: set[str] = set()
+    known: set[str] = set()
+    known_inodes: set[tuple[int, int]] = set()
+    for m in rows:
+        shards = m.metadata.get("shards") if isinstance(m.metadata, dict) else None
+        for path in [m.path, m.mmproj, m.draft, *(shards if isinstance(shards, list) else [])]:
+            if isinstance(path, str) and path:
+                known.add(_resolved(path))
+                ino = _inode(Path(path))
+                if ino is not None:
+                    known_inodes.add(ino)
+    trusted = miss_checker(list(roots))
+    hidden = tombstones.load()
+    extensions = {e.lower() for e in cfg.file_extensions}
+    plans: dict[str, tuple[Any, Path, Path]] = {}
+    refused: list[dict[str, str]] = []
+
+    def refuse(row: Any, candidate: Path, reason: str) -> None:
+        refused.append(
+            {"id": row.id, "path": row.path, "candidate": str(candidate), "reason": reason}
+        )
+
     for row in rows:
         if not row.path or not os.path.isabs(row.path) or os.path.lexists(row.path):
             continue
         old = Path(row.path)
         found: tuple[Path, Path] | None = None
-        for keep in range(len(old.parts) - 1, 0, -1):
+        for keep in range(len(old.parts) - 1, 1, -1):
             candidate = root.joinpath(*old.parts[-keep:])
             if candidate.is_file():
                 found = (candidate, Path(*old.parts[:-keep]))
@@ -1523,32 +1619,52 @@ def _relink_moved_rows(registry: ModelRegistry, cfg: ModelsConfig) -> list[str]:
         if found is None:
             continue
         candidate, old_root = found
-        key = str(candidate)
-        if key in known:
+        if not trusted(row.path):
+            # Maybe only not mounted: never re-pointed, but the operator
+            # learns where the file may be now.
+            refuse(row, candidate, "absence_not_verified")
             continue
-        counts_more = bool(row.mmproj or row.draft or row.metadata.get("shards"))
-        with contextlib.suppress(OSError):
-            if not counts_more and row.size_bytes and candidate.stat().st_size != row.size_bytes:
-                continue
+        key = _resolved(candidate)
+        shards = row.metadata.get("shards") if isinstance(row.metadata, dict) else None
+        parts = [s for s in shards if isinstance(s, str)] if isinstance(shards, list) else []
+        split = len(parts) > 1
+        if not split:
+            parts = [row.path]
+        if key in known or _inode(candidate) in known_inodes:
+            refuse(row, candidate, "another_row_points_at_it")
+            continue
+        if tombstones.is_tombstoned(key, hidden):
+            refuse(row, candidate, "hidden_by_a_tombstone")
+            continue
+        if _scan_would_skip(candidate, root, extensions, split=split):
+            refuse(row, candidate, "not_a_model_file_the_scan_registers")
+            continue
+        records = file_records(row.id) if callable(file_records) else []
+        reason = _relink_refusal(
+            row, parts, [_moved_part(part, old_root, root) for part in parts], records
+        )
+        if reason is not None:
+            refuse(row, candidate, reason)
+            continue
         if key in plans:
-            shared.add(key)
+            first, first_candidate, _ = plans.pop(key)
+            refuse(first, first_candidate, "another_row_would_share_it")
+            refuse(row, candidate, "another_row_would_share_it")
+            known.add(key)  # a third row for the same file is refused at the check above
             continue
-        plans[key] = (row, old_root)
-    relinked: list[str] = []
-    for key, (row, old_root) in plans.items():
-        if key in shared:
-            continue
+        plans[key] = (row, candidate, old_root)
+
+    relinked: list[dict[str, str]] = []
+    for row, candidate, old_root in plans.values():
         try:
             changed = rebase([(str(old_root), str(root))], model_ids={row.id})
         except Exception as exc:  # pragma: no cover — defensive
             log.warning("discover.relink_failed model=%s err=%s", row.id, exc)
             continue
         if row.id in changed:
-            # A file deleted from the registry with its files kept moved too.
-            tombstones.rebase([(str(old_root), str(root))])
-            log.info("discover.relinked model=%s path=%s", row.id, key)
-            relinked.append(row.id)
-    return sorted(relinked)
+            log.info("discover.relinked model=%s from=%s to=%s", row.id, row.path, candidate)
+            relinked.append({"id": row.id, "from": row.path, "to": str(candidate)})
+    return relinked, refused
 
 
 def is_skippable(p: Path) -> bool:

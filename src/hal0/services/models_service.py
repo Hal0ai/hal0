@@ -591,6 +591,17 @@ async def auto_scan_and_register(
                     "source": "scan",
                 },
             )
+        # A row re-pointed at its file after a store move (#4206): keep the old
+        # path in the event, since nothing else records it.
+        for moved in result.get("relinked", []):
+            with contextlib.suppress(Exception):
+                await event_bus.emit(
+                    "model.relinked",
+                    "info",
+                    f"model:{moved['id']}",
+                    f"{moved['id']}: re-pointed from {moved['from']} to {moved['to']} (scan)",
+                    data={**moved, "source": "scan"},
+                )
         # Best-effort: surface pruned rows as a distinct event so the UI /
         # audit trail records the reconcile (mirrors model.registered).
         for mid in result.get("pruned", []):

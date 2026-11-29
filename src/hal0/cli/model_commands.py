@@ -453,10 +453,20 @@ def model_scan() -> None:
     console.print(f"Scanned: {', '.join(roots) or '—'}")
     for mid in added:
         console.print(f"  [green]+[/green] {mid}")
-    # Rows whose file had moved with the store, re-pointed at it (#4206).
+    # Rows whose file had moved with the store, re-pointed at it, and the ones
+    # a scan found a likely file for but would not re-point by itself (#4206).
     relinked = result.get("relinked", []) or []
-    for mid in relinked:
-        console.print(f"  [green]~[/green] {mid} [dim](re-pointed to its file in the store)[/dim]")
+    for moved in relinked:
+        console.print(
+            f"  [green]~[/green] {moved.get('id')} [dim]re-pointed: {moved.get('from')} "
+            f"→ {moved.get('to')}[/dim]"
+        )
+    for left in result.get("relink_refused", []) or []:
+        console.print(
+            f"  [yellow]?[/yellow] {left.get('id')} [dim]its file is gone; it may be "
+            f"{left.get('candidate')} ({left.get('reason')}). If so, re-point it: "
+            f"PUT /api/models/{left.get('id')} with that path.[/dim]"
+        )
     # Auto-scan rows whose path is now under a skipped dir (e.g. ComfyUI
     # custom_nodes/) are removed at scan time; say so, never silently.
     reconciled = result.get("reconciled", []) or []

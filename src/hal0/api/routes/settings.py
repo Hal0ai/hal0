@@ -1184,14 +1184,15 @@ async def _move_then_switch(
     # The moved models' registry paths follow them, still inside the change's
     # hold: each row pointed at its file in the old store, and the rescan below
     # skipped the moved file as an id collision, so no slot could load a model
-    # that moved (#4206). Only entries that moved are re-pointed, and only to a
-    # file that is there.
+    # that moved (#4206). The old store is the one the setting named until
+    # now, so this is no guess: every path below it whose file has left it and
+    # sits at the same place below the new store is re-pointed. That covers
+    # what this run moved and what a run stopped before its switch had already
+    # moved (its copy ends on a worker thread hal0-api cannot cancel). An entry
+    # still in the old store, or not at the new one, keeps its path.
     repointed: list[str] = []
-    if migration_result_dict and migration_result_dict["moved"] and plan.source:
-        moves = [
-            (os.path.join(plan.source, name), os.path.join(path, name))
-            for name in migration_result_dict["moved"]
-        ]
+    if plan.source and os.path.normpath(plan.source) != os.path.normpath(path):
+        moves = [(plan.source, path)]
         rebase = getattr(registry, "rebase_paths", None)
         if callable(rebase):
             try:

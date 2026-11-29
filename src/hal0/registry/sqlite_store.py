@@ -262,6 +262,15 @@ class SqliteModelRegistry:
         self._notify_change()
         return new_model
 
+    def file_records(self, model_id: str) -> list[dict[str, Any]]:
+        """The per-file records a pull keeps for ``model_id`` (``dest``, ``size_bytes``, ``role``, …).
+
+        Empty for a model registered from a file on disk, which has none.
+        """
+        with self._connect() as conn:
+            self._ensure_migrated(conn)
+            return [dict(r) for r in repository.list_model_files(conn, model_id)]
+
     def rebase_paths(
         self, moves: Sequence[tuple[str, str]], *, model_ids: set[str] | None = None
     ) -> list[str]:
@@ -269,14 +278,14 @@ class SqliteModelRegistry:
 
         ``moves`` pairs a directory with the directory it was moved to. A path
         at or below an old directory is rewritten to the same place below the
-        new one, and only when something exists there, so an entry that did
-        not move keeps its path. Covers each model's ``path``, ``mmproj`` and
-        ``draft``, a ``chat_template`` given as a file path, the
-        ``metadata["shards"]`` list, the per-file ``model_file`` records and
-        the shared ``store_blob`` files, in one transaction. ``model_ids``
-        limits the models (and their file records) to those ids; the blob
-        table is keyed by content, so its rows are re-pointed whenever the new
-        path exists. Returns the ids of the models whose paths changed.
+        new one, and only when nothing is left at the old place and something
+        is at the new one, so an entry that did not move keeps its path. Covers
+        each model's ``path``, ``mmproj`` and ``draft``, a ``chat_template``
+        given as a file path, the ``metadata["shards"]`` list, the per-file
+        ``model_file`` records and the shared ``store_blob`` files, in one
+        transaction. ``model_ids`` limits all of it to those models: their rows,
+        their file records, and the blobs their file records name. Returns the
+        ids of the models whose paths changed.
         """
         pairs = _normalise_moves(moves)
         if not pairs:
@@ -322,7 +331,21 @@ class SqliteModelRegistry:
                         )
                         if frow["model_id"] not in changed:
                             changed.append(frow["model_id"])
+                own_blobs: set[str] | None = None
+                if model_ids is not None:
+                    own_blobs = set()
+                    for model_id in model_ids:
+                        own_blobs.update(
+                            r["sha256"]
+                            for r in conn.execute(
+                                "SELECT sha256 FROM model_file WHERE model_id = ? "
+                                "AND sha256 IS NOT NULL",
+                                (model_id,),
+                            ).fetchall()
+                        )
                 for brow in conn.execute("SELECT sha256, blob_path FROM store_blob").fetchall():
+                    if own_blobs is not None and brow["sha256"] not in own_blobs:
+                        continue
                     moved = _rebased(brow["blob_path"], pairs)
                     if moved is not None:
                         conn.execute(
@@ -375,14 +398,18 @@ def _normalise_moves(moves: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
 def _rebased(value: Any, pairs: Sequence[tuple[str, str]]) -> str | None:
     """``value`` re-pointed below the first move it falls under, or ``None``.
 
-    ``None`` too when it falls under none, or when nothing exists at the new
-    place: a path is only ever pointed at a file that is there.
+    ``None`` too when it falls under none, when something is still at the old
+    place (a projector or drafter that did not move is never pointed at a
+    same-named file elsewhere), or when nothing exists at the new place: a
+    path is only ever pointed at a file that is there.
     """
     if not isinstance(value, str) or not value or not os.path.isabs(value):
         return None
     path = os.path.normpath(value)
     for old, new in pairs:
         if path == old or path.startswith(old + os.sep):
+            if os.path.lexists(path):
+                return None
             moved = new + path[len(old) :]
             return moved if os.path.lexists(moved) else None
     return None
