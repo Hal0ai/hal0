@@ -328,7 +328,14 @@ def test_a_healthy_box_is_clear_and_fills_the_whole_shape(
         "failed": 0,
         "oldest_waiting_s": None,
         "oldest_waiting_any_s": None,
+        "completed_1h": 0,
+        "completed_24h": 0,
+        "completed_is_floor": False,
+        "drain_eta_s": None,
     }
+    # One retain completed 15 minutes ago on the shared bank, one is waiting.
+    assert (queue["completed_1h"], queue["completed_24h"]) == (1, 1)
+    assert queue["by_bank"][0]["drain_eta_s"] == 3600.0
     knowledge = body["knowledge"]
     assert {k: knowledge[k] for k in knowledge if k != "last_success_at"} == {
         "pages": 1,
@@ -636,14 +643,58 @@ def test_the_cap_holds_without_totals_too(client: TestClient, engine: _Engine) -
     assert engine.offsets("deep", "pending") == list(range(0, cap, 100))
 
 
-def test_twenty_quiet_banks_cost_four_requests_each(client: TestClient, engine: _Engine) -> None:
+def test_twenty_quiet_banks_cost_five_requests_each(client: TestClient, engine: _Engine) -> None:
     for i in range(20):
         engine.add_bank(f"bank-{i}")
     body = _health(client)
     assert body["banks"]["total"] == 20 and body["partial"] == []
     # /version and the bank list twice (engine status, then the full list),
-    # then stats + waiting + failed + mental models per bank.
-    assert len(engine.requests) == 3 + 20 * 4
+    # then stats + waiting + failed + completed + mental models per bank.
+    assert len(engine.requests) == 3 + 20 * 5
+
+
+# ── drain rate (#3588) ───────────────────────────────────────────────────
+
+
+def test_a_queue_that_falls_behind_shows_its_rate_and_time_to_drain(
+    client: TestClient, engine: _Engine
+) -> None:
+    """The reported case in small: a long queue, the oldest waiting for days,
+    and about one completion an hour. An old retain that completed just now
+    counts by when it completed, not by when it was created."""
+    waiting = [_op("pending", 6 * 86400.0 - i) for i in range(48)]
+    done = [
+        _op("completed", 6 * 86400.0 + 5, changed_s=1200.0),  # finished 20 min ago
+        _op("completed", 6 * 86400.0 + 6, changed_s=7200.0),  # 2 h ago
+        _op("completed", 6 * 86400.0 + 7, changed_s=30 * 3600.0),  # yesterday
+        # A refresh that finished is not a write landing.
+        _op("completed", 600.0, changed_s=60.0, task_type="refresh_mental_model"),
+    ]
+    engine.add_bank("shared", ops=[*waiting, *done])
+    row = _health(client)["queue"]["by_bank"][0]
+    assert row["waiting"] == 48
+    assert (row["completed_1h"], row["completed_24h"], row["completed_is_floor"]) == (1, 2, False)
+    assert row["drain_eta_s"] == 48 * 3600.0
+
+
+def test_nothing_completed_in_the_hour_gives_no_estimate(
+    client: TestClient, engine: _Engine
+) -> None:
+    engine.add_bank(
+        "shared", ops=[_op("pending", 7200.0), _op("completed", 9000.0, changed_s=8000.0)]
+    )
+    row = _health(client)["queue"]["by_bank"][0]
+    assert (row["completed_1h"], row["completed_24h"], row["drain_eta_s"]) == (0, 1, None)
+
+
+def test_more_completed_rows_than_are_read_makes_the_rate_a_floor(
+    client: TestClient, engine: _Engine
+) -> None:
+    cap = collect.COMPLETED_CAP_PER_BANK
+    engine.add_bank("busy", ops=[_op("completed", 60.0 + i) for i in range(cap + 50)])
+    row = _health(client)["queue"]["by_bank"][0]
+    assert row["completed_1h"] == cap and row["completed_is_floor"] is True
+    assert engine.offsets("busy", "completed") == list(range(0, cap, 100))
 
 
 # ── fail-soft ────────────────────────────────────────────────────────────
@@ -706,6 +757,10 @@ def test_a_slow_bank_makes_its_section_partial(
         "failed": None,
         "oldest_waiting_s": None,
         "oldest_waiting_any_s": None,
+        "completed_1h": None,
+        "completed_24h": None,
+        "completed_is_floor": None,
+        "drain_eta_s": None,
     }
     assert (by_bank["quick"]["waiting"], by_bank["quick"]["failed"]) == (1, 1)
     # What is known still decides the path.

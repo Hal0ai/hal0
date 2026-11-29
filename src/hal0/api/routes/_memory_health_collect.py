@@ -72,6 +72,14 @@ CACHE_TTL_S = 10.0
 OPERATIONS_PAGE = 100
 #: Rows read from one bank's operations list before giving up on its end.
 OPERATIONS_CAP_PER_BANK = 2000
+#: Completed rows read from one bank to count what finished lately (#3588).
+#: The list is ordered by creation, newest first, and a queue is worked
+#: roughly in that order, so what finished lately is near the top. Past the
+#: cap the counts are a floor.
+COMPLETED_CAP_PER_BANK = 300
+#: The windows the drain rate is counted over.
+DRAIN_WINDOW_SHORT_S = 3600.0
+DRAIN_WINDOW_LONG_S = 86400.0
 #: ``limit`` maximum of the engine's ``list_mental_models``.
 MENTAL_MODELS_PAGE = 1000
 MENTAL_MODELS_CAP_PER_BANK = 5000
@@ -80,6 +88,7 @@ MENTAL_MODELS_CAP_PER_BANK = 5000
 STATUS_WAITING = "pending"
 STATUS_PROCESSING = "processing"
 STATUS_FAILED = "failed"
+STATUS_COMPLETED = "completed"
 
 #: ``task_type`` values whose failure is a failed extraction. ``batch_retain``
 #: is the parent of ``retain`` and is listed for a batch that failed before it
@@ -460,7 +469,48 @@ class _Bank:
     retired: bool = False
     waiting: OperationsRead = field(default_factory=OperationsRead)
     failed: OperationsRead = field(default_factory=OperationsRead)
+    completed: OperationsRead = field(default_factory=OperationsRead)
     knowledge: KnowledgeRead = field(default_factory=KnowledgeRead)
+
+
+def drain_rate(completed: OperationsRead, waiting: int | None, now: float) -> dict[str, Any]:
+    """How fast one bank's write queue drains (#3588).
+
+    ``completed_1h`` and ``completed_24h`` count the retain operations whose
+    last update (their completion) falls in the last hour and the last 24
+    hours, over the completed rows that were read. ``completed_is_floor``
+    says more completed rows exist than were read, so the true figures can be
+    higher. ``drain_eta_s`` is ``waiting`` at the last hour's rate; ``None``
+    when nothing is waiting or nothing completed in that hour (no rate to
+    divide by). Every figure is ``None`` when the rows could not be read.
+    """
+    if not completed.complete:
+        return {
+            "completed_1h": None,
+            "completed_24h": None,
+            "completed_is_floor": None,
+            "drain_eta_s": None,
+        }
+    last_hour = last_day = 0
+    for row in completed.rows:
+        task_type = row.get("task_type") or row.get("operation_type")
+        if task_type is not None and task_type not in RETAIN_TASK_TYPES:
+            continue
+        done = _epoch(row.get("updated_at")) or _epoch(row.get("completed_at"))
+        if done is None:
+            continue
+        age = now - done
+        last_hour += age <= DRAIN_WINDOW_SHORT_S
+        last_day += age <= DRAIN_WINDOW_LONG_S
+    eta = None
+    if waiting and last_hour:
+        eta = round(waiting / last_hour * DRAIN_WINDOW_SHORT_S, 1)
+    return {
+        "completed_1h": last_hour,
+        "completed_24h": last_day,
+        "completed_is_floor": completed.truncated,
+        "drain_eta_s": eta,
+    }
 
 
 async def _read_stats(reader: EngineReader, bank: _Bank) -> None:
@@ -738,6 +788,20 @@ async def collect(request: Request) -> tuple[dict[str, Any], HealthFacts]:
                 ),
             )
         )
+        work.append(
+            (
+                "completed",
+                read_operations(
+                    reader,
+                    bank.bank_id,
+                    STATUS_COMPLETED,
+                    bank.completed,
+                    now=now,
+                    want=WANT_ROWS,
+                    cap=COMPLETED_CAP_PER_BANK,
+                ),
+            )
+        )
         work.append(("knowledge", read_knowledge(reader, bank.bank_id, bank.knowledge)))
 
     tasks = [asyncio.ensure_future(_soft(what, coro)) for what, coro in work]
@@ -753,6 +817,7 @@ async def collect(request: Request) -> tuple[dict[str, Any], HealthFacts]:
     oldest_any = [b.waiting.oldest_s for b in banks if b.waiting.oldest_s is not None]
     waiting_total = _known_sum([b.waiting.count for b in banks])
     failed_total = _known_sum([b.failed.count for b in banks])
+    drains = {b.bank_id: drain_rate(b.completed, b.waiting.count, now) for b in banks}
     status = embedder.get("status")
     listed = isinstance(bank_list, list)
 
@@ -807,6 +872,10 @@ async def collect(request: Request) -> tuple[dict[str, Any], HealthFacts]:
             "oldest_waiting_any_s": max(oldest_any) if oldest_any else None,
             "consolidation_pending": _known_sum([b.consolidation_pending for b in banks]),
             "consolidation_failed": _known_sum([b.consolidation_failed for b in banks]),
+            # #3588: how fast the queue drains. A bank whose completed rows
+            # could not be read reports None and is left out of the sums.
+            "completed_1h": _known_sum([d["completed_1h"] for d in drains.values()]),
+            "completed_24h": _known_sum([d["completed_24h"] for d in drains.values()]),
             "by_bank": [
                 {
                     "bank_id": b.bank_id,
@@ -814,6 +883,7 @@ async def collect(request: Request) -> tuple[dict[str, Any], HealthFacts]:
                     "failed": b.failed.count,
                     "oldest_waiting_s": b.waiting.oldest_retain_s,
                     "oldest_waiting_any_s": b.waiting.oldest_s,
+                    **drains[b.bank_id],
                 }
                 for b in banks
             ],

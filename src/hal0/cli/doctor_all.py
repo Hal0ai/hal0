@@ -4086,6 +4086,105 @@ def check_memory_retain_chunk(
     )
 
 
+#: A write that has waited this long is a queue falling behind, whatever its
+#: rate (#3588).
+MEMORY_QUEUE_OLD_S = 86400.0
+#: With nothing completed in the last hour, a write waiting this long means
+#: the queue is not moving.
+MEMORY_QUEUE_STILL_S = 3600.0
+
+
+def _fetch_memory_queue(base: str | None) -> list[dict[str, Any]] | None:
+    """``queue.by_bank`` of ``GET /api/memory/health``, or ``None``."""
+    from hal0.cli._shared import CliApiError, api_get
+
+    try:
+        payload = api_get("/api/memory/health", base=base, timeout=30.0)
+    except CliApiError:
+        return None
+    queue = payload.get("queue") if isinstance(payload, dict) else None
+    rows = queue.get("by_bank") if isinstance(queue, dict) else None
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
+
+
+def _span(seconds: float) -> str:
+    """``90 min``, ``5 h``, ``6 d``: a duration an operator reads at a glance."""
+    if seconds < 2 * 3600:
+        return f"{max(1, round(seconds / 60))} min"
+    if seconds < 2 * 86400:
+        return f"{round(seconds / 3600)} h"
+    return f"{round(seconds / 86400)} d"
+
+
+def check_memory_queue(
+    *,
+    memory: dict[str, Any] | None,
+    base: str | None = None,
+    fetch: Callable[[str | None], list[dict[str, Any]] | None] | None = None,
+) -> Check:
+    """Is a bank's write queue falling behind? (#3588)
+
+    A queue can grow for days with nothing failing: 1,478 writes waited, the
+    oldest for six days, at about one completion an hour, and every other row
+    read green. ``warn`` when a bank's oldest waiting write is older than
+    :data:`MEMORY_QUEUE_OLD_S`, or older than :data:`MEMORY_QUEUE_STILL_S`
+    with no write completed in the last hour. The detail gives, per such
+    bank, how many wait, how old the oldest is, the completions in the last
+    hour and the last 24, and the time to drain at the last hour's rate.
+    Advisory, read-only, from ``GET /api/memory/health``.
+    """
+    name, title = "memory_queue", "Memory queue"
+    if memory is None:
+        return Check(name, title, _WARN, "memory engine status unreachable")
+    if memory.get("engine") in (None, "") or not memory.get("enabled", True):
+        return Check(name, title, _PASS, "memory disabled — nothing to check")
+    if not memory.get("reachable"):
+        return Check(name, title, _PASS, "engine unreachable — see the memory row")
+    rows = (fetch or _fetch_memory_queue)(base)
+    if rows is None:
+        return Check(name, title, _WARN, "could not read the memory queue")
+    behind: list[str] = []
+    waiting_total = 0
+    for row in rows:
+        waiting = row.get("waiting")
+        oldest = row.get("oldest_waiting_s")
+        waiting_total += waiting if isinstance(waiting, int) else 0
+        if not isinstance(oldest, int | float) or isinstance(oldest, bool):
+            continue
+        last_hour, last_day = row.get("completed_1h"), row.get("completed_24h")
+        still = last_hour == 0 and oldest > MEMORY_QUEUE_STILL_S
+        if oldest <= MEMORY_QUEUE_OLD_S and not still:
+            continue
+        floor = "at least " if row.get("completed_is_floor") else ""
+        rate = (
+            "completions unknown"
+            if last_hour is None
+            else f"{floor}{last_hour} completed in the last hour, {floor}{last_day} in 24 h"
+        )
+        eta = row.get("drain_eta_s")
+        drain = (
+            f", about {_span(eta)} to drain at that rate"
+            if isinstance(eta, int | float) and not isinstance(eta, bool)
+            else ", nothing completed in the last hour"
+            if last_hour == 0
+            else ""
+        )
+        behind.append(
+            f"{row.get('bank_id')}: {waiting} waiting, oldest {_span(oldest)}; {rate}{drain}"
+        )
+    if behind:
+        return Check(
+            name,
+            title,
+            _WARN,
+            "the write queue is falling behind — "
+            + "; ".join(behind)
+            + ". `hal0 memory ops list` shows the operations; see the Memory page's "
+            "Operations tab",
+        )
+    return Check(name, title, _PASS, f"{waiting_total} write(s) waiting on {len(rows)} bank(s)")
+
+
 def _fetch_platform_bank_config(base: str | None) -> dict[str, Any] | None:
     """``{"bank": id, "strategies": {...}}`` for this box's platform bank, or ``None``.
 
@@ -4834,6 +4933,7 @@ def build_all_checks(base: str | None = None) -> list[Check]:
         check_memory_embedder(),
         check_memory_extraction_throughput(memory=payloads["memory"], base=base),
         check_memory_retain_chunk(memory=payloads["memory"], base=base),
+        check_memory_queue(memory=payloads["memory"], base=base),
         check_memory_retain_strategies(memory=payloads["memory"], base=base),
         check_memory_decision_lane(memory=payloads["memory"]),
         check_memory_projects(memory=payloads["memory"], base=base),
@@ -4937,6 +5037,7 @@ __all__ = [
     "check_memory_extraction_throughput",
     "check_memory_layout",
     "check_memory_projects",
+    "check_memory_queue",
     "check_memory_retain_chunk",
     "check_memory_retain_strategies",
     "check_model_store",
