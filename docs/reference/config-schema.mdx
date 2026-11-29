@@ -82,7 +82,7 @@ Root model `Hal0Config`, `extra="allow"`.
 | `stream_idle_timeout_s` | float | `300.0` | `0.0-86400.0` (`0` disables) |
 | `prefetch_parallel_cap` | int | `4` | `>= 1` |
 | `admission_wait_timeout_s` | float | `1800.0` | `1.0-86400.0`. Only `POST /v1/systemone` reads it; chat keeps its own 1800.0-second default (#3632). |
-| `unknown_model` | str | `"fallback"` | one of `fallback`, `error`. What a `/v1` request gets when it names a model the slot it routes to does not serve: `fallback` lets that slot answer with its own model, `error` refuses with `404 model_not_found`. Embeddings and transcription requests are refused either way. Applies to the next request, no restart ([When the slot does not serve the model](/docs/reference/api/openai-compat/#when-the-slot-does-not-serve-the-model), #4017) |
+| `unknown_model` | str | `"fallback"` | one of `fallback`, `error`. What a `/v1` request gets when it names a model the slot it routes to does not serve: `fallback` lets that slot answer with its own model, `error` refuses with `404 model_not_found`. Either way, an embeddings or transcription request that names another model, and a transcription request that lands on a slot that cannot transcribe, is refused. Applies to the next request, no restart ([When the slot does not serve the model](/docs/reference/api/openai-compat/#when-the-slot-does-not-serve-the-model), #4017) |
 
 Admission waits only for slots with an effective `max_inflight` (explicit, or
 `1` on FLM/ggml-xdna); on timeout the request is `503` with `Retry-After`

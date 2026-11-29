@@ -277,14 +277,17 @@ model. What happens then depends on the request and on `[dispatcher].unknown_mod
 | chat, completions and rerank naming another model | answered by the slot's own model, as before | refused |
 
 A refusal is `404` with the OpenAI code `model_not_found`. `error.details` carries
-`model` (the name sent), `slot` (where it resolved), `serves` (the models that slot
-answers for), `unknown_model`, `resolution_path` and `reason`: `other_embedding_model`,
-`other_transcription_model`, `not_a_transcription_slot` or `unknown_model`.
+`model` (the name sent), `path`, `slot` (where it resolved), `serves` (the models that
+slot answers for), `unknown_model`, `resolution_path` and `reason`: `other_embedding_model`,
+`other_transcription_model`, `not_a_transcription_slot` or `unknown_model`. Model ids
+are compared without case.
 
 These are never refused for the model they name:
 
 - a request that names no model, or names the slot itself: its name, `hal0/<slot>`,
-  or a hal0 alias such as `embed`, `whisper` or `tts-1`;
+  or a hal0 alias such as `embed`, `whisper` or `tts-1`. A transcription request must
+  still land on a slot that transcribes: on a box with no slot called `whisper`, that
+  name resolves to the chat slot and gets `not_a_transcription_slot`;
 - a FastFlowLM (NPU) slot, which picks the model from the request;
 - `/v1/audio/speech` and `/v1/images/*`, which resolve their own names;
 - a remote provider;
@@ -292,8 +295,9 @@ These are never refused for the model they name:
   inventory never blocks a request.
 
 To get embeddings or a transcript, name the slot or the model it serves (`GET
-/v1/models?show_all=true` lists them). The setting applies to the next request
-after a save, with no restart.
+/v1/models?show_all=true` lists them). On a box with more than one embedding slot, an
+embeddings request is routed to the loaded embedding slot bound to the model it names.
+The setting applies to the next request after a save, with no restart.
 
 For the full slot-addressing mechanics and how a slot's state gates whether it's
 eligible for dispatch, see [Slot lifecycle](/docs/reference/slot-lifecycle/) and

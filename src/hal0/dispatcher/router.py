@@ -464,7 +464,10 @@ class UpstreamCall:
 
     The registry's slot-as-truth remap does this when the bound slot no longer
     advertises the requested id. :func:`guard_model_substitution` reads it
-    (#4017).
+    (#4017). Unreachable with today's registry: ``SqliteModelRegistry.route_for``
+    answers a stored ``upstream_url`` that nothing in hal0 writes, so the
+    registry step never routes, and the substitutions the guard sees come from
+    capability routing.
     """
 
     slot_name: str = ""
@@ -1115,6 +1118,7 @@ class Dispatcher:
                 body,
                 self._upstreams,
                 tts_slot=await self._tts_slot_for(path, original_model),
+                embed_slot=await self._embed_slot_for(path, original_model),
             )
         except LegacyResolutionFailed as exc:
             # Bubble the typed error up after logging the decision point.
@@ -2087,6 +2091,38 @@ class Dispatcher:
         except Exception:  # TIER2 — inventory is best-effort; never block a request on it
             log.warning("dispatch.chat_slot_inventory_failed", slot=slot, path=path)
             return None
+
+    async def _embed_slot_for(self, path: str, model: str) -> str | None:
+        """Serving ``type = "embedding"`` slot bound to ``model``, for an embeddings request (#4017).
+
+        Matches the slot's configured model, not only its warm ``/v1/models``
+        cache, so a box with two embedding slots routes a request for the second
+        one's model there while its cache is still cold. ``None`` off the
+        embeddings path, without a slot manager, when no model was named or no
+        serving slot qualifies: rule 1 then keeps the seeded ``embed`` name.
+        """
+        if (
+            not model
+            or not any(frag in path for frag in _EMBED_PATHS)
+            or self._slot_manager is None
+        ):
+            return None
+        try:
+            configs = await self._slot_manager.iter_configs()
+        except Exception:  # TIER2 — slot inventory is best-effort; keep the name pin
+            log.warning("dispatch.embed_slot_inventory_failed", path=path)
+            return None
+        is_ready = getattr(self._slot_manager, "is_ready_for_dispatch", None)
+        if not callable(is_ready):
+            return None
+        return select_slot_by_type(
+            configs,
+            "embedding",
+            model,
+            seeded_name="embed",
+            is_serving=is_ready,
+            advertised=lambda name: self._cached_models(name),
+        )
 
     async def _tts_slot_for(self, path: str, model: str) -> str | None:
         """Serving ``type = "tts"`` slot for a speech request, picked by type (#2784).

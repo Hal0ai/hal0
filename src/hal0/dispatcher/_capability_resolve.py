@@ -139,6 +139,7 @@ def resolve_by_capability(  # TIER1
     upstreams: UpstreamRegistry,
     *,
     tts_slot: str | None = None,
+    embed_slot: str | None = None,
 ) -> Upstream:
     """Resolve a request to a slot Upstream using path+name heuristics.
 
@@ -205,7 +206,10 @@ def resolve_by_capability(  # TIER1
 
     # Rule 1 — path-based pin (embeddings → embed slot).
     if any(frag in path for frag in _EMBED_PATHS):
-        candidate = "embed"
+        # The dispatcher picks WHICH embedding slot by type and bound model, as
+        # it does for speech (#4017): a box with two embedding slots routes a
+        # request for the second slot's model to it, not to the seeded one.
+        candidate = embed_slot or "embed"
         path_pinned = True
     # Rule 2 — rerank path pin (/rerankings or /rerank → rerank slot, Phase C).
     # The public route is /v1/rerankings; the upstream rewrite
@@ -536,7 +540,8 @@ def guard_model_substitution(
     resolved to a local slot. ``served`` holds the model ids the slot answers
     for (its advertised ``/v1/models`` and its configured model);
     ``substituted`` is true when resolution rewrote the request's model to the
-    slot's (the registry's slot-as-truth remap).
+    slot's (the registry's slot-as-truth remap, unreachable with today's
+    registry; see ``UpstreamCall.substituted``).
 
     * A transcription request on a slot that cannot transcribe is refused,
       whatever the setting: an unknown name used to end at the ``agent``
@@ -562,6 +567,7 @@ def guard_model_substitution(
     family = _family(path)
     picks_by_request = slot_cfg is not None and slot_is_flm(slot_cfg)
     serves = sorted({m for m in served if m})
+    serves_lower = {m.lower() for m in serves}
     details: dict[str, Any] = {
         "model": requested,
         "path": path,
@@ -588,7 +594,9 @@ def guard_model_substitution(
         # Nothing is known about what the slot serves (cold cache, no config):
         # like the capability gates, an inventory gap never blocks a request.
         return
-    if requested in serves and not substituted:
+    # Model ids are matched without case, like the slot names above: an engine
+    # answers "BGE-M3" and "bge-m3" with the same model.
+    if requested.lower() in serves_lower and not substituted:
         return
     if family:
         raise ModelNotServed(

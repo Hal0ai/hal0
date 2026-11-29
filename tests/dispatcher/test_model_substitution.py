@@ -253,3 +253,124 @@ async def test_a_rerank_request_for_an_unknown_model_follows_the_setting() -> No
     assert call.slot_name == "rerank"
     exc = await _refused(RERANK, "rerank-english-v3.0", unknown_model="error")
     assert exc.code == "model_not_found"
+
+
+# ── fix round: case, safety valves, the production path, two embed slots ─────
+
+from hal0.dispatcher._capability_resolve import guard_model_substitution  # noqa: E402
+
+
+@pytest.mark.asyncio
+async def test_an_embeddings_request_names_the_slots_model_in_any_case() -> None:
+    call = await _routed(EMBED, _EMBED_MODEL.upper())
+    assert call.slot_name == "embed"
+
+
+def test_a_transcription_request_names_the_slots_model_in_any_case() -> None:
+    guard_model_substitution(
+        path=STT,
+        requested=_STT_MODEL.upper(),
+        slot="stt",
+        slot_cfg={"name": "stt", "type": "transcription"},
+        served={_STT_MODEL},
+        substituted=False,
+    )
+
+
+def test_a_remote_provider_is_never_refused_for_the_model() -> None:
+    """A provider that is not a slot answers for its own models."""
+    for path in (EMBED, STT, CHAT):
+        guard_model_substitution(
+            path=path,
+            requested="text-embedding-3-small",
+            slot="",
+            slot_cfg=None,
+            served=(),
+            substituted=False,
+            unknown_model="error",
+        )
+
+
+@pytest.mark.parametrize(
+    ("path", "cfg"),
+    [
+        (EMBED, {"name": "s", "type": "embedding"}),
+        (STT, {"name": "s", "type": "transcription"}),
+        (CHAT, {"name": "s", "type": "llm"}),
+        (RERANK, {"name": "s", "type": "reranking"}),
+    ],
+)
+def test_a_slot_whose_models_are_unknown_is_not_refused(path: str, cfg: dict[str, Any]) -> None:
+    """A cold cache and no configured model: an inventory gap never blocks a request."""
+    guard_model_substitution(
+        path=path,
+        requested="some-model",
+        slot="s",
+        slot_cfg=cfg,
+        served=(),
+        substituted=False,
+        unknown_model="error",
+    )
+
+
+def test_a_transcription_request_on_a_slot_of_unknown_type_is_not_refused() -> None:
+    for cfg in (None, {"name": "ears"}, {"name": "ears", "type": ""}):
+        guard_model_substitution(
+            path=STT,
+            requested="",
+            slot="ears",
+            slot_cfg=cfg,
+            served=(),
+            substituted=False,
+        )
+
+
+@pytest.mark.asyncio
+async def test_strict_mode_refuses_an_unknown_chat_model_on_the_production_path(
+    tmp_hal0_home: str,
+) -> None:
+    """With the real registry, an unknown name reaches the agent slot by capability routing.
+
+    ``SqliteModelRegistry.route_for`` answers only a stored ``upstream_url``,
+    which nothing writes today, so the registry step never routes and its
+    slot-as-truth remap never runs: the refusal comes from the fallback rule.
+    """
+    from hal0.registry.store import ModelRegistry
+
+    dispatcher = Dispatcher(
+        upstream_registry=_Registry([_slot("agent", 8081)]),
+        model_registry=ModelRegistry(),
+        cached_models=lambda name: _ADVERTISED.get(name, []),
+        slot_manager=_SlotManager(_CONFIGS),  # type: ignore[arg-type]
+    )
+    with pytest.raises(Hal0Error) as exc:
+        await dispatcher.dispatch(_request(CHAT, "error"), body={"model": "gpt-4o", "messages": []})
+    assert exc.value.code == "model_not_found"
+    assert exc.value.details["resolution_path"] == "legacy_slot:agent"
+    call = await dispatcher.dispatch(_request(CHAT), body={"model": "gpt-4o", "messages": []})
+    assert call.resolution_path == "legacy_slot:agent"
+
+
+class _ReadySlotManager(_SlotManager):
+    def is_ready_for_dispatch(self, name: str) -> bool:
+        return True
+
+
+@pytest.mark.asyncio
+async def test_a_second_embedding_slot_answers_for_its_model_while_its_cache_is_cold() -> None:
+    """Rule 1 picks the embedding slot bound to the named model, not only the seeded one."""
+    configs = [
+        *_CONFIGS,
+        {"name": "embed2", "type": "embedding", "model": {"default": "nomic-embed-text-v1.5"}},
+    ]
+    dispatcher = Dispatcher(
+        upstream_registry=_Registry([_slot("embed", 8082), _slot("embed2", 8092)]),
+        cached_models=lambda name: _ADVERTISED.get(name, []),  # embed2's cache is cold
+        slot_manager=_ReadySlotManager(configs),  # type: ignore[arg-type]
+    )
+    call = await dispatcher.dispatch(
+        _request(EMBED), body={"model": "nomic-embed-text-v1.5", "input": "x"}
+    )
+    assert call.slot_name == "embed2"
+    call = await dispatcher.dispatch(_request(EMBED), body={"model": _EMBED_MODEL, "input": "x"})
+    assert call.slot_name == "embed"
