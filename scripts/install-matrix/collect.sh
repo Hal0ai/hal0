@@ -23,6 +23,10 @@
 #   HAL0_COLLECT_POLL_SLEEP    seconds between memory/Hermes polls (default 5)
 #   HAL0_COLLECT_CHAT_TIMEOUT / _MEMORY_TIMEOUT / _HERMES_TIMEOUT  (300/180/300)
 #   HAL0_COLLECT_PYTHON        interpreter override (default: the hal0 shebang's)
+# HAL0_COLLECT_ROOT also prefixes the two fixed hal0 locations tried after
+# `command -v hal0` (usr/local/bin/hal0, usr/lib/hal0/venv/bin/hal0). The post
+# section prints guest_path (the PATH this ran with) and hal0_bin (the resolved
+# hal0, empty when none), each printable ASCII and at most 200 characters.
 set -euo pipefail
 
 ROOT="${HAL0_COLLECT_ROOT:-}"
@@ -35,11 +39,37 @@ MEMORY_TIMEOUT="${HAL0_COLLECT_MEMORY_TIMEOUT:-180}"
 HERMES_TIMEOUT="${HAL0_COLLECT_HERMES_TIMEOUT:-300}"
 PROMPT="Reply with the single word ready."
 
+# The hal0 command by a resolved path: the first of `command -v hal0`, the
+# /usr/local/bin link the installer makes and the venv's own launcher that is
+# executable, so a search path without /usr/local/bin cannot hide it. Empty when
+# none is found. $ROOT is empty in a guest; the tests point it at a temp tree.
+HAL0_BIN=""
+resolve_hal0() {
+    local cand
+    for cand in "$(command -v hal0 2>/dev/null || true)" \
+        "$ROOT/usr/local/bin/hal0" "$ROOT/usr/lib/hal0/venv/bin/hal0"; do
+        if [[ -n "$cand" && -f "$cand" && -x "$cand" ]]; then
+            HAL0_BIN="$cand"
+            return 0
+        fi
+    done
+    return 0
+}
+resolve_hal0
+
 emit() { # key value — value forced onto one line
     local v="${2-}"
     v="${v//$'\r'/ }"
     v="${v//$'\n'/ }"
     printf '%s=%s\n' "$1" "$v"
+}
+
+# clean_text VALUE -> VALUE with only printable ASCII, at most 200 characters.
+# The C locale makes [:print:] ASCII-only and the cap count bytes.
+clean_text() {
+    local LC_ALL=C v="${1-}"
+    v="${v//[^[:print:]]/}"
+    printf '%s' "${v:0:200}"
 }
 
 now_ns() { date +%s%N 2>/dev/null || echo 0; }
@@ -119,6 +149,13 @@ measure_failed_units() {
     emit failed_units "$units"
 }
 
+# Diagnostics, so an empty hal0 probe is explained: the search path this script
+# ran with and the hal0 it resolved (empty when none).
+measure_diagnostics() {
+    emit guest_path "$(clean_text "${PATH-}")"
+    emit hal0_bin "$(clean_text "$HAL0_BIN")"
+}
+
 measure_logs() {
     local log report
     log="$(newest "$ROOT"/var/log/hal0/install-*.log)"
@@ -138,8 +175,8 @@ find_python() {
         return 0
     fi
     local launcher first interp
-    launcher="$(command -v hal0 2>/dev/null)" || return 0
-    launcher="$(readlink -f "$launcher" 2>/dev/null)" || return 0
+    [[ -n "$HAL0_BIN" ]] || return 0
+    launcher="$(readlink -f "$HAL0_BIN" 2>/dev/null)" || return 0
     [[ -r "$launcher" ]] || return 0
     first=""
     read -r first <"$launcher" || true
@@ -169,8 +206,11 @@ probe_health() {
 
 probe_doctor() {
     local out="" rc=0 counts="" ok=-1 warn=-1 crit=-1
-    out="$(timeout 120 hal0 doctor --json 2>/dev/null)" || rc=$?
-    if [[ -z "$out" && $rc -ne 0 && -z "$(command -v hal0 2>/dev/null)" ]]; then rc=-1; fi
+    if [[ -n "$HAL0_BIN" ]]; then
+        out="$(timeout 120 "$HAL0_BIN" doctor --json 2>/dev/null)" || rc=$?
+    else
+        rc=-1
+    fi
     if [[ -n "$PY" && -n "$out" ]]; then
         counts="$(printf '%s' "$out" | "$PY" -I -c '
 import json, sys
@@ -232,7 +272,10 @@ probe_memory() {
     if [[ "$code" =~ ^2[0-9][0-9]$ ]]; then
         wok=1
         while :; do
-            out="$(timeout 60 hal0 memory recall "install check code" --json 2>/dev/null)" || out=""
+            out=""
+            if [[ -n "$HAL0_BIN" ]]; then
+                out="$(timeout 60 "$HAL0_BIN" memory recall "install check code" --json 2>/dev/null)" || out=""
+            fi
             if [[ "$out" == *"$tok"* ]]; then
                 rok=1
                 break
@@ -367,6 +410,7 @@ main() {
             measure_slots || true
             measure_failed_units || true
             measure_logs || true
+            measure_diagnostics || true
             ;;
         probe)
             PY=""

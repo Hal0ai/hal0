@@ -26,7 +26,10 @@ _PVE_FEATURES="nesting=1,keyctl=1,fuse=1,mknod=1"
 # setlocale warning can be mistaken for the error of a failed step, and the
 # installer's boxes line up as they do for a person (it counts bytes in plain C).
 # (The operator's own locale is not sent either; see _pve_ssh.)
-_PVE_GUEST_ENV="env LC_ALL=C.UTF-8 LANG=C.UTF-8"
+# PATH is fixed too: pct exec hands a guest command the container's init
+# environment, which can lack /usr/local/bin (where the installer links hal0).
+# It is set here, after the host-side ownership guard, and never on the ssh side.
+_PVE_GUEST_ENV="env LC_ALL=C.UTF-8 LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 _PVE_TAG="hal0-matrix"
 _PVE_HOST_PREFIX="hal0-mx-"
 # ct_create returns this when it refused before running `pct create`: nothing

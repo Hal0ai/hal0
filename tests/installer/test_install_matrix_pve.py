@@ -616,12 +616,18 @@ def test_pick_vmid_range_full(fake):
 
 ACTIONS = [
     ("ct_start 172", "pct start 172"),
-    ("ct_exec 172 'id'", "pct exec 172 -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 bash -c"),
+    (
+        "ct_exec 172 'id'",
+        "pct exec 172 -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash -c",
+    ),
     (
         "ct_push 172 /etc/hostname /root/x",
-        "pct exec 172 -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 bash -c",
+        "pct exec 172 -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash -c",
     ),
-    ("ct_pull 172 /root/x {tmp}", "pct exec 172 -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 bash -c"),
+    (
+        "ct_pull 172 /root/x {tmp}",
+        "pct exec 172 -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash -c",
+    ),
     ("ct_apply_device_rules 172 0 226", "lxc.cgroup2.devices.allow"),
     ("ct_destroy 172 $CT_NONCE", "pct destroy 172 --force --purge"),
 ]
@@ -1298,7 +1304,15 @@ def test_exec_quotes_command_as_one_argument(fake):
     fake.run(f"ct_exec 172 {shlex.quote(cmd)}")
     call = next(c for c in fake.calls() if "pct exec" in c)
     tokens = shlex.split(call)
-    assert tokens[-8:-2] == ["172", "--", "env", "LC_ALL=C.UTF-8", "LANG=C.UTF-8", "bash"]
+    assert tokens[-9:-2] == [
+        "172",
+        "--",
+        "env",
+        "LC_ALL=C.UTF-8",
+        "LANG=C.UTF-8",
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "bash",
+    ]
     assert tokens[-2:] == ["-c", cmd]
     assert " -t" not in call.replace("testpve", "")
 
@@ -1535,7 +1549,10 @@ def test_guest_commands_carry_lc_all_c_utf8_in_the_remote_command_text(fake, tmp
     execs = [c for c in fake.calls() if "pct exec" in c]
     assert len(execs) == 3
     for call in execs:
-        assert "pct exec 172 -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 bash -c" in call, call
+        assert (
+            "pct exec 172 -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash -c"
+            in call
+        ), call
 
 
 def test_the_local_locale_is_not_forwarded_to_the_host(fake):

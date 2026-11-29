@@ -570,7 +570,10 @@ def test_every_guest_command_runs_with_lc_all_c_whatever_the_operators_locale(ho
     execs = [c for c in host.calls() if "pct exec 172" in c]
     assert execs
     for call in execs:
-        assert "pct exec 172 -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 bash -c" in call, call
+        assert (
+            "pct exec 172 -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash -c"
+            in call
+        ), call
     seen = (host.state / "locale.log").read_text().split()
     assert seen and set(seen) == {"C"}, "no call to the host carries the operator's locale"
 
@@ -1198,7 +1201,10 @@ def test_oneliner_runs_in_a_terminal_and_passes_summary_flag(host):
     plan = "\n".join(plan_lines(r))
     assert "ssh -tt" in plan
     assert "| bash -s -- --summary-json=/root/hal0-summary.json" in plan
-    assert "pct exec 170 -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 bash -c '" in plan
+    assert (
+        "pct exec 170 -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash -c '"
+        in plan
+    )
     assert "HAL0_NONINTERACTIVE" not in plan
     assert "cpu-consent.tsv" in plan
 

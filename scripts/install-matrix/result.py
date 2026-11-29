@@ -233,6 +233,19 @@ def version_text(note: dict[str, str] | None):
     return None
 
 
+_DIAG = re.compile(r"[\x20-\x7e]{0,200}")
+
+
+def diag_text(kv: dict[str, str] | None, key: str):
+    """A diagnostic string collect.sh printed (guest_path, hal0_bin). The guest
+    wrote it, so it is checked again: printable ASCII, 200 characters at most,
+    else null. An empty value stays empty (hal0 was looked for and not found)."""
+    value = text(kv, key)
+    if value is not None and _DIAG.fullmatch(value):
+        return value
+    return None
+
+
 _REASON = re.compile(r"[a-z][a-z0-9_]{0,39}")
 _DETAIL = re.compile(r"[\x20-\x7e]{1,200}")
 
@@ -319,6 +332,8 @@ def assemble(args: argparse.Namespace) -> dict:
         "aborted": aborted,
         "abort_detail": abort_detail,
         "installed_version": version_text(note),
+        "guest_path": diag_text(post, "guest_path"),
+        "hal0_bin": diag_text(post, "hal0_bin"),
     }
 
 

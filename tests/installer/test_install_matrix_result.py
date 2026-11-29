@@ -168,8 +168,45 @@ def test_output_keys_are_exactly_the_documented_set(tmp_path):
         "step_durations_seconds", "last_step", "disk_used_bytes", "bytes_downloaded",
         "slot_count", "slots", "doctor", "failed_units", "api_health_seconds", "chat", "memory",
         "hermes", "harness_prereqs", "warnings", "errors", "components", "aborted",
-        "abort_detail", "installed_version",
+        "abort_detail", "installed_version", "guest_path", "hal0_bin",
     }  # fmt: skip
+
+
+DIAG_POST = POST + "guest_path=/usr/local/bin:/usr/bin\nhal0_bin=/usr/local/bin/hal0\n"
+
+
+def test_post_diagnostics_reach_result_json(tmp_path):
+    files = full_inputs()
+    files["post"] = DIAG_POST
+    _, res = assemble(tmp_path, **files)
+    assert res["guest_path"] == "/usr/local/bin:/usr/bin"
+    assert res["hal0_bin"] == "/usr/local/bin/hal0"
+
+
+def test_missing_diagnostics_are_null_and_empty_bin_is_kept(tmp_path):
+    _, res = assemble(tmp_path, **full_inputs())
+    assert res["guest_path"] is None and res["hal0_bin"] is None
+    files = full_inputs()
+    files["post"] = POST + "guest_path=/usr/bin\nhal0_bin=\n"
+    _, res = assemble(tmp_path, **files)
+    assert res["hal0_bin"] == ""
+
+
+@pytest.mark.parametrize(
+    "value", ["x" * 201, "a\x01b", "café", "tab\there"], ids=["long", "ctrl", "nonascii", "tab"]
+)
+def test_untrusted_diagnostics_are_nulled(tmp_path, value):
+    files = full_inputs()
+    files["post"] = POST + f"guest_path={value}\nhal0_bin={value}\n"
+    _, res = assemble(tmp_path, **files)
+    assert res["guest_path"] is None and res["hal0_bin"] is None
+
+
+def test_diagnostics_at_the_cap_are_kept(tmp_path):
+    files = full_inputs()
+    files["post"] = POST + "guest_path=" + "p" * 200 + "\n"
+    _, res = assemble(tmp_path, **files)
+    assert res["guest_path"] == "p" * 200
 
 
 def run_note(tmp_path: Path, text: str | None) -> dict:

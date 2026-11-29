@@ -207,7 +207,10 @@ def guest(tmp_path: Path) -> Guest:
 
 
 PRE_KEYS = {"disk_used_bytes", "net_rx_bytes"}
-POST_KEYS = PRE_KEYS | {"slot_count", "slots", "failed_units", "install_log", "failure_report"}
+POST_KEYS = PRE_KEYS | {
+    "slot_count", "slots", "failed_units", "install_log", "failure_report",
+    "guest_path", "hal0_bin",
+}  # fmt: skip
 PROBE_KEYS = {
     "api_health_s", "doctor_ok", "doctor_warn", "doctor_critical", "doctor_exit",
     "chat_ok", "chat_first_token_s", "chat_model", "memory_write_ok", "memory_read_ok",
@@ -448,6 +451,79 @@ def test_doctor_without_python_is_minus_one(guest: Guest):
     _, kv = guest.run("probe")
     assert (kv["doctor_ok"], kv["doctor_warn"], kv["doctor_critical"]) == ("-1", "-1", "-1")
     assert kv["doctor_exit"] == "1"
+
+
+def _hide_hal0_from_path(guest: Guest, where: str) -> Path:
+    """Move the hal0 stub off PATH to ``where`` under the collector's root."""
+    target = guest.root / where / "hal0"
+    target.parent.mkdir(parents=True)
+    shutil.move(str(guest.bin / "hal0"), str(target))
+    return target
+
+
+@pytest.mark.parametrize("where", ["usr/local/bin", "usr/lib/hal0/venv/bin"])
+def test_probes_find_hal0_by_full_path_when_path_lacks_it(guest: Guest, where: str):
+    target = _hide_hal0_from_path(guest, where)
+    _, kv = guest.run("probe")
+    assert (kv["doctor_ok"], kv["doctor_warn"], kv["doctor_critical"]) == ("2", "1", "1")
+    assert kv["doctor_exit"] == "1"
+    assert kv["memory_read_ok"] == "1"
+    _, post = guest.run("post")
+    assert post["hal0_bin"] == str(target)
+
+
+def test_hal0_on_path_wins_over_the_fixed_locations(guest: Guest):
+    other = guest.root / "usr/local/bin"
+    other.mkdir(parents=True)
+    (other / "hal0").write_text("#!/usr/bin/env bash\nexit 9\n")
+    (other / "hal0").chmod(0o755)
+    _, kv = guest.run("post")
+    assert kv["hal0_bin"] == str(guest.bin / "hal0")
+
+
+def test_a_non_executable_candidate_is_skipped(guest: Guest):
+    (guest.bin / "hal0").unlink()
+    local = guest.root / "usr/local/bin"
+    local.mkdir(parents=True)
+    (local / "hal0").write_text("not executable\n")
+    (local / "hal0").chmod(0o644)
+    _, kv = guest.run("post", bare=True)  # bare: no real hal0 on the PATH
+    assert kv["hal0_bin"] == ""
+
+
+def test_no_hal0_anywhere_reports_empty_bin_and_minus_one(guest: Guest):
+    (guest.bin / "hal0").unlink()
+    _, post = guest.run("post", bare=True)
+    assert post["hal0_bin"] == ""
+    _, kv = guest.run("probe", bare=True)
+    assert kv["doctor_exit"] == "-1"
+    assert kv["memory_read_ok"] == "0"
+
+
+def test_post_reports_the_guest_path(guest: Guest):
+    _, kv = guest.run("post")
+    assert kv["guest_path"] == f"{guest.bin}:{os.environ['PATH']}"[:200]
+
+
+def test_diagnostics_are_printable_and_capped(guest: Guest):
+    long_dir = "/d" * 300
+    proc, kv = guest.run("post", extra_env={"PATH": f"{guest.bin}:/a\tb\x01c:{long_dir}"})
+    assert proc.returncode == 0
+    assert set(kv) == POST_KEYS
+    assert kv["guest_path"].startswith(f"{guest.bin}:/abc:/d/d")
+    assert len(kv["guest_path"]) == 200
+    assert all(" " <= ch <= "~" for ch in kv["guest_path"])
+
+
+def test_hal0_bin_value_is_sanitised(guest: Guest):
+    weird = guest.bin.parent / "we\tird"
+    weird.mkdir()
+    (weird / "hal0").write_text("#!/usr/bin/env bash\nexit 0\n")
+    (weird / "hal0").chmod(0o755)
+    (guest.bin / "hal0").unlink()
+    _, kv = guest.run("post", extra_env={"PATH": f"{weird}:{guest.bin}:{os.environ['PATH']}"})
+    assert kv["hal0_bin"].endswith("/weird/hal0")
+    assert all(" " <= ch <= "~" for ch in kv["hal0_bin"] if ch.isascii())
 
 
 def test_unknown_mode_exits_zero(guest: Guest):
