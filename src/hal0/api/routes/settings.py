@@ -53,6 +53,7 @@ import functools
 import logging
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -73,12 +74,14 @@ from hal0.config.loader import hal0_config_txn, load_hal0_config
 from hal0.config.schema import Hal0Config, normalise_origin
 from hal0.registry import tombstones
 from hal0.registry.model_store import (
+    FlmStorePlan,
     MigrationPlan,
     begin_store_change,
     build_suggestions,
     describe_store_state,
     end_store_change,
     execute_migration,
+    plan_flm_store_move,
     plan_migration,
     record_store_change,
     recorded_store_change,
@@ -802,20 +805,17 @@ def _refuse_while_downloading(request: Request) -> None:
         )
 
 
-async def _running_image_slots(request: Request) -> list[str] | None:
-    """Image editor slots that are not stopped, or ``None`` when the slots cannot be read.
+async def _running_slots_that(
+    request: Request, mounts_the_store: Callable[[dict[str, Any]], bool]
+) -> list[str] | None:
+    """Slots ``mounts_the_store`` names that are not stopped, or ``None`` when unsure.
 
-    The image editor keeps its data under ``<store>/comfyui`` and bind-mounts
-    folders from it, so a move while it runs copies past files it is still
-    writing and leaves its mounts on folders the move then removes (#3987).
     Only ``offline`` counts as stopped: a slot in ``error`` may still have its
     container up, or be restarted. An ``offline`` slot whose unit is active
     counts too (a start-up adoption that found nothing to adopt leaves one),
-    and so does a slot whose config cannot be read, which may be the editor.
-    A load of the editor that has passed its check holds the store itself
-    until its slot reports ``starting``.
+    and so does a slot whose config cannot be read, which may be one. A unit
+    probe that cannot answer makes the whole answer ``None``.
     """
-    from hal0.slots._cfg_helpers import is_image_editor_cfg
     from hal0.slots.state import SlotState
 
     slot_manager = getattr(request.app.state, "slot_manager", None)
@@ -824,19 +824,19 @@ async def _running_image_slots(request: Request) -> list[str] | None:
     try:
         configs, unreadable = await slot_manager.iter_configs_detailed()
         snapshots = await slot_manager.list()
-        # The editor test may read the profile catalog: off the event loop.
-        editor = await asyncio.to_thread(
+        # The test may read the profile catalog: off the event loop.
+        named = await asyncio.to_thread(
             lambda: {
                 str(c.get("name") or "")
                 for c in configs
-                if isinstance(c, dict) and is_image_editor_cfg(c)
+                if isinstance(c, dict) and mounts_the_store(c)
             }
         )
-        editor.update(unreadable)
+        named.update(unreadable)
         running: list[str] = []
         unit_is_active = getattr(slot_manager, "unit_is_active", None)
         for snap in snapshots:
-            if snap.name not in editor:
+            if snap.name not in named:
                 continue
             if snap.state != SlotState.OFFLINE or (
                 callable(unit_is_active) and await unit_is_active(snap.name)
@@ -845,6 +845,34 @@ async def _running_image_slots(request: Request) -> list[str] | None:
     except Exception:
         return None
     return sorted(running)
+
+
+async def _running_image_slots(request: Request) -> list[str] | None:
+    """Image editor slots that are not stopped, or ``None`` when the slots cannot be read.
+
+    The image editor keeps its data under ``<store>/comfyui`` and bind-mounts
+    folders from it, so a move while it runs copies past files it is still
+    writing and leaves its mounts on folders the move then removes (#3987).
+    A load of the editor that has passed its check holds the store itself
+    until its slot reports ``starting``.
+    """
+    from hal0.slots._cfg_helpers import is_image_editor_cfg
+
+    return await _running_slots_that(request, is_image_editor_cfg)
+
+
+async def _running_flm_slots(request: Request) -> list[str] | None:
+    """FLM (NPU) slots that are not stopped, or ``None`` when the slots cannot be read.
+
+    They bind-mount the FLM store. When the move carries it, a copy across
+    filesystems would delete files under a live mount, and on one filesystem
+    the slot would mount the old place again on its next start (#4174). A load
+    of such a slot that has passed its check holds the store itself until its
+    slot reports ``starting``.
+    """
+    from hal0.slots._cfg_helpers import is_flm_slot_cfg
+
+    return await _running_slots_that(request, is_flm_slot_cfg)
 
 
 def _refuse_while_image_editor_runs(running: list[str] | None) -> None:
@@ -863,6 +891,38 @@ def _refuse_while_image_editor_runs(running: list[str] | None) -> None:
             code="models.store_busy",
             details={"image_slots": running},
         )
+
+
+def _refuse_while_flm_slots_run(running: list[str] | None, flm_store: str) -> None:
+    """Answer 409 ``models.store_busy`` while an FLM slot runs over a moving FLM store (#4174)."""
+    if running is None:
+        raise Conflict(
+            f"the model store cannot be moved now: it carries the FLM store {flm_store}, and "
+            "the slot list could not be read to check that no NPU slot uses it; retry shortly",
+            code="models.store_busy",
+            details={"npu_slots": None},
+        )
+    if running:
+        raise Conflict(
+            f"the model store cannot be moved while an NPU slot uses the FLM store "
+            f"{flm_store}, which moves with it: unload the {', '.join(running)} slot(s), "
+            "then move the store",
+            code="models.store_busy",
+            details={"npu_slots": running},
+        )
+
+
+def _flm_store_plan(models: Any, *, source: str | None, target: str) -> FlmStorePlan:
+    """What a change from ``source`` to ``target`` does with the FLM store (#4174)."""
+    from hal0.config.paths import default_flm_models_dir
+
+    return plan_flm_store_move(
+        (models.flm_store or "").strip(),
+        environment=os.environ.get("HAL0_FLM_MODELS_DIR", "").strip(),
+        default=default_flm_models_dir(),
+        source=source,
+        target=target,
+    )
 
 
 @router.post("/models/store")
@@ -1031,7 +1091,9 @@ def _store_change_done(
     else:
         result = task.result()
         state = "partial" if result.get("status") == "partial" else "completed"
-        outcome.update(state=state, migration=result.get("migration"))
+        outcome.update(
+            state=state, migration=result.get("migration"), flm_store=result.get("flm_store")
+        )
     app.state.model_store_last_change = outcome
     record_store_change(outcome)
 
@@ -1059,19 +1121,39 @@ async def _apply_store_change(
     (a copy cut off part-way sits under a temporary name the next move
     removes), and running the change again moves the rest and switches.
     """
+    source = plan.source or planned_from
+    # What the change does with the FLM store, read before the claim so the
+    # claim can name it, and checked against the fresh read after it (#4174).
+    before = await asyncio.to_thread(load_hal0_config)
+    flm = _flm_store_plan(before.models, source=source, target=path)
+    if plan.needed and flm.state == "pinned":
+        # The move would carry an FLM store that an environment variable names,
+        # and hal0 cannot rewrite the variable to follow it.
+        raise Conflict(
+            f"HAL0_FLM_MODELS_DIR names the FLM store {flm.current}, which lies inside the "
+            "model store and would move with it, but hal0 cannot rewrite an environment "
+            "variable. Move the FLM store out of the model store, or unset the variable "
+            "and set [models].flm_store instead, then move the store",
+            code="models.flm_store_pinned",
+            details={"flm_store": flm.current},
+        )
+    flm_moves = plan.needed and flm.state == "moves"
     # Again: the plan before this awaited a thread. From this check to the
     # claim nothing awaits, so no other change or download can get in between.
     refuse_during_store_change("retry the change")
     if plan.needed:
         _refuse_while_downloading(request)
-    begin_store_change(source=plan.source or planned_from, target=path)
+    begin_store_change(source=source, target=path, flm_store=flm.current if flm_moves else None)
     try:
         if plan.needed:
             # Claimed first, then looked: an editor load that starts from now on
             # refuses on the claim, and one already on its way holds the store,
             # which the claim refused; so the look cannot miss an editor that
-            # started while it awaited the slot list.
+            # started while it awaited the slot list. The same holds for an NPU
+            # slot over an FLM store the move carries.
             _refuse_while_image_editor_runs(await _running_image_slots(request))
+            if flm_moves:
+                _refuse_while_flm_slots_run(await _running_flm_slots(request), flm.current)
         # A change that ran while this request was planning moved the store
         # under the plan: its source is no longer where the models are.
         fresh = await asyncio.to_thread(load_hal0_config)
@@ -1082,23 +1164,33 @@ async def _apply_store_change(
                 code="models.store_changed",
                 details={"planned_from": planned_from, "now": fresh.models.effective_store()},
             )
-        kept = record_store_change(
-            {
-                "state": "running",
-                "source": plan.source or planned_from,
-                "target": path,
-                "started_at": time.time(),
-            }
+        if _flm_store_plan(fresh.models, source=source, target=path) != flm:
+            raise Conflict(
+                "the FLM store setting changed while this request was being planned; "
+                "check it and retry",
+                code="models.store_changed",
+                details={"planned_flm_store": flm.current},
+            )
+        running: dict[str, Any] = {
+            "state": "running",
+            "source": source,
+            "target": path,
+            "started_at": time.time(),
+        }
+        if flm.state == "moves":
+            # On disk, so a start of an NPU slot after a stop can tell whether
+            # this change had taken the FLM folder away from the setting.
+            running["flm_store"] = {"from": flm.current, "to": flm.target}
+        kept = record_store_change(running)
+        task = asyncio.create_task(
+            _move_then_switch(request=request, path=path, plan=plan, flm=flm)
         )
-        task = asyncio.create_task(_move_then_switch(request=request, path=path, plan=plan))
     except BaseException:
         end_store_change()
         raise
     _STORE_CHANGES.add(task)
     task.add_done_callback(
-        functools.partial(
-            _store_change_done, app=request.app, source=plan.source or planned_from, target=path
-        )
+        functools.partial(_store_change_done, app=request.app, source=source, target=path)
     )
     result = await asyncio.shield(task)
     if not kept:
@@ -1115,11 +1207,74 @@ async def _apply_store_change(
     return result
 
 
+def _flm_store_moved(
+    flm: FlmStorePlan, migration: dict[str, Any] | None
+) -> tuple[str | None, dict[str, Any]]:
+    """``(new flm_store or None, reply)``: whether the FLM store moved with the store (#4174).
+
+    It moved when this run moved the store entry that holds it (also where
+    its old copy could not be removed), or when an earlier run had: its old
+    place is gone and its new one is there. An FLM store that is the store
+    itself moved when nothing failed. Otherwise it is still at its old place,
+    and ``[models].flm_store`` keeps naming it.
+    """
+    # ``pinned`` only stops a move; a switch with nothing to move leaves it.
+    state = "left_alone" if flm.state == "pinned" else flm.state
+    reply: dict[str, Any] = {"state": state, "from": flm.current}
+    if flm.reason:
+        reply["reason"] = flm.reason
+    if flm.state != "moves" or not flm.target:
+        return None, reply
+    moved = set((migration or {}).get("moved") or [])
+    if flm.entry == "":
+        whole = not (migration and migration.get("failed"))
+    else:
+        whole = flm.entry in moved or (
+            not os.path.lexists(flm.current) and os.path.isdir(flm.target)
+        )
+    if not whole:
+        reply.update(state="left_alone", reason="not_moved")
+        return None, reply
+    reply.update(state="moved", to=flm.target)
+    return flm.target, reply
+
+
+async def _follow_moved_flm_store(
+    flm: FlmStorePlan, new_flm_store: str, plan: MigrationPlan, reply: dict[str, Any]
+) -> None:
+    """After the switch: point flm's host cache at the moved FLM store, and check ownership.
+
+    A copy across filesystems is written by hal0-api's account, which cannot
+    hand the folders to the FLM container's account; say so when the
+    container cannot write them, with the command that does (#4174).
+    """
+    from hal0.providers.flm import (
+        _folders_the_container_cannot_write,
+        repoint_flm_link_after_store_move,
+    )
+
+    reply["link"] = await asyncio.to_thread(
+        repoint_flm_link_after_store_move, flm.current, new_flm_store
+    )
+    if plan.needed and not plan.same_filesystem:
+        blocked, unreadable = await asyncio.to_thread(
+            _folders_the_container_cannot_write, new_flm_store
+        )
+        if blocked or unreadable:
+            reply["warning"] = (
+                f"the NPU container cannot write {blocked} folder(s) of the moved FLM store "
+                f"{new_flm_store}"
+                + (f" ({unreadable} could not be read)" if unreadable else "")
+                + "; run `sudo hal0 doctor perms --fix` before the next FLM pull"
+            )
+
+
 async def _move_then_switch(
     *,
     request: Request,
     path: str,
     plan: MigrationPlan,
+    flm: FlmStorePlan | None = None,
 ) -> dict[str, Any]:
     """Move files (if any) → persist hal0.toml.
 
@@ -1178,12 +1333,21 @@ async def _move_then_switch(
             "left_behind": list(mig.left_behind),
         }
 
+    # The FLM store follows the files when the move carried it (#4174): its key
+    # is rewritten in the same write as ``store``, so the two never disagree.
+    new_flm_store: str | None = None
+    flm_reply: dict[str, Any] | None = None
+    if flm is not None:
+        new_flm_store, flm_reply = _flm_store_moved(flm, migration_result_dict)
+
     # Persist hal0.toml — short critical section, fresh read (see the
     # lock-scope note in this function's docstring).
     async with hal0_config_txn(request) as txn:
         fresh = txn.config
         new_models_raw = dict(fresh.models.model_dump(mode="python"))
         new_models_raw["store"] = path
+        if new_flm_store is not None:
+            new_models_raw["flm_store"] = new_flm_store
         try:
             merged_models = fresh.models.__class__.model_validate(new_models_raw)
         except ValidationError as exc:
@@ -1199,6 +1363,11 @@ async def _move_then_switch(
                 f"could not persist hal0 config: {exc}",
                 details={"error": str(exc), "errno": getattr(exc, "errno", None)},
             ) from exc
+
+    # Only after the write: a failed write leaves the store, the FLM store and
+    # flm's host link as they were.
+    if flm is not None and new_flm_store is not None and flm_reply is not None:
+        await _follow_moved_flm_store(flm, new_flm_store, plan, flm_reply)
 
     registry = getattr(request.app.state, "model_registry", None)
     # The moved models' registry paths follow them, still inside the change's
@@ -1289,5 +1458,7 @@ async def _move_then_switch(
         "migration": migration_result_dict,
         # Models whose registry paths now point into the new store (#4206).
         "repointed": repointed,
+        # What the change did with the FLM (NPU) store (#4174).
+        "flm_store": flm_reply,
         "scan": scan_result,
     }

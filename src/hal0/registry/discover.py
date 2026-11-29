@@ -1705,6 +1705,11 @@ def _plan_relinks(
     for row in rows:
         if not row.path or not os.path.isabs(row.path):
             continue
+        if is_runtime_managed(row):
+            # An FLM row names a folder FLM manages, below ``[models].flm_store``:
+            # it follows that setting, which a store change rewrites (#4174),
+            # and is never a file for this repair to offer.
+            continue
         old = Path(os.path.normpath(row.path))  # no ``..`` can climb out of the store
         if os.path.lexists(old):
             continue

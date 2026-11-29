@@ -1,0 +1,479 @@
+"""A model store move carries the FLM (NPU) store when it lies below the store (#4174).
+
+The installer puts ``[models].flm_store`` at ``<store>/flm/models``. A move of the
+store moved those files with the rest, but rewrote ``[models].store`` only, so
+the NPU slot went on mounting the old place, re-created empty. The switch now
+rewrites ``flm_store`` in the same write and points flm's host cache link at the
+new place; an FLM store elsewhere is left alone; a move does not start while an
+NPU slot uses an FLM store it would carry.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import tomllib
+from collections.abc import Iterable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from hal0.api import create_app
+from hal0.config import paths as cfg_paths
+from hal0.registry.model import Model
+from hal0.registry.model_store import FlmStorePlan, MigrationPlan
+from hal0.registry.store import ModelRegistry
+from hal0.slots.state import SlotState
+
+_STORE = "/api/settings/models/store"
+_BOUND_S = 5.0
+_BUSY = "models.store_busy"
+
+
+@pytest.fixture(autouse=True)
+def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HAL0_FLM_MODELS_DIR", raising=False)
+    monkeypatch.setattr("hal0.templates.seed_chat_templates", lambda: None)
+
+
+class _Slots:
+    """A slot manager double: slot configs, their states, and the strict unit probe."""
+
+    def __init__(
+        self,
+        configs: Iterable[dict[str, Any]],
+        states: dict[str, SlotState],
+        *,
+        unit_active: bool = False,
+        unit_raises: bool = False,
+    ) -> None:
+        self._configs = list(configs)
+        self._states = states
+        self._unit_active = unit_active
+        self._unit_raises = unit_raises
+
+    async def iter_configs_detailed(self) -> tuple[list[dict[str, Any]], list[str]]:
+        return list(self._configs), []
+
+    async def list(self) -> list[SimpleNamespace]:
+        return [SimpleNamespace(name=n, state=s) for n, s in self._states.items()]
+
+    async def unit_is_active(self, name: str) -> bool:
+        if self._unit_raises:
+            raise RuntimeError("systemd reports its unit state as unknown")
+        return self._unit_active
+
+
+def _asgi_client(app: Any) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
+
+
+def _models() -> dict[str, Any]:
+    return tomllib.loads(cfg_paths.hal0_toml().read_text(encoding="utf-8")).get("models", {})
+
+
+def _write_models(**keys: str) -> None:
+    toml = cfg_paths.hal0_toml()
+    toml.parent.mkdir(parents=True, exist_ok=True)
+    body = "".join(f'{key} = "{value}"\n' for key, value in keys.items())
+    toml.write_text(f"[models]\n{body}", encoding="utf-8")
+
+
+def _flm_folder(flm: Path, name: str = "qwen3-0.6b-npu") -> Path:
+    folder = flm / name
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "model.q4nx").write_bytes(b"FLM" + b"\0" * 1024)
+    return folder
+
+
+def _gguf(store: Path) -> Path:
+    model = store / "Model" / "x.gguf"
+    model.parent.mkdir(parents=True, exist_ok=True)
+    model.write_bytes(b"GGUF" + b"\0" * 1024)
+    return model
+
+
+def _cache_link(target: Path) -> Path:
+    link = Path(cfg_paths.default_flm_models_dir())
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target)
+    return link
+
+
+def _app(slots: _Slots | None = None) -> Any:
+    app = create_app()
+    app.state.slot_manager = slots or _Slots([], {})
+    return app
+
+
+async def _move(app: Any, target: Path) -> httpx.Response:
+    target.mkdir(parents=True, exist_ok=True)  # the route moves into an existing directory
+    async with _asgi_client(app) as client:
+        return await asyncio.wait_for(
+            client.post(_STORE, json={"path": str(target), "migrate": True}), _BOUND_S
+        )
+
+
+def _co_located(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+    """``(old store, flm store, model folder, cache link)``: the installer's layout."""
+    old = cfg_paths.models_dir()
+    flm = old / "flm" / "models"
+    folder = _flm_folder(flm)
+    _write_models(flm_store=str(flm))
+    return old, flm, folder, _cache_link(flm)
+
+
+@pytest.mark.asyncio
+async def test_a_co_located_flm_store_moves_and_its_key_and_link_follow(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    old, flm, folder, link = _co_located(tmp_path)
+    target = tmp_path / "new-store"
+    app = _app()
+
+    r = await _move(app, target)
+
+    assert r.status_code == 200, r.text
+    new_flm = target / "flm" / "models"
+    assert _models()["store"] == str(target)
+    assert _models()["flm_store"] == str(new_flm)
+    assert (new_flm / folder.name / "model.q4nx").is_file()
+    assert not (old / "flm").exists()
+    assert os.readlink(link) == str(new_flm)
+    assert r.json()["flm_store"] == {
+        "state": "moved",
+        "from": str(flm),
+        "to": str(new_flm),
+        "link": {"link": "repointed", "target": str(new_flm)},
+    }
+    async with _asgi_client(app) as client:
+        last = (await client.get(_STORE)).json()["last_change"]
+    assert last["flm_store"]["state"] == "moved"
+    assert last["flm_store"]["to"] == str(new_flm)
+
+
+@pytest.mark.asyncio
+async def test_an_flm_store_deeper_below_the_store_moves_too(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    old = cfg_paths.models_dir()
+    flm = old / "npu" / "weights" / "flm"
+    folder = _flm_folder(flm)
+    _write_models(flm_store=str(flm))
+    target = tmp_path / "new-store"
+
+    r = await _move(_app(), target)
+
+    assert r.status_code == 200, r.text
+    new_flm = target / "npu" / "weights" / "flm"
+    assert _models()["flm_store"] == str(new_flm)
+    assert (new_flm / folder.name).is_dir()
+    assert r.json()["flm_store"]["state"] == "moved"
+
+
+@pytest.mark.asyncio
+async def test_an_flm_store_outside_the_store_is_left_alone(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    _gguf(cfg_paths.models_dir())
+    flm = tmp_path / "elsewhere" / "flm"
+    folder = _flm_folder(flm)
+    _write_models(flm_store=str(flm))
+    link = _cache_link(flm)
+
+    r = await _move(_app(), tmp_path / "new-store")
+
+    assert r.status_code == 200, r.text
+    assert _models()["flm_store"] == str(flm)
+    assert (folder / "model.q4nx").is_file()
+    assert os.readlink(link) == str(flm)
+    assert r.json()["flm_store"] == {
+        "state": "left_alone",
+        "from": str(flm),
+        "reason": "outside_the_store",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inside", [False, True])
+async def test_an_flm_store_the_environment_names_is_never_moved(
+    tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inside: bool
+) -> None:
+    """HAL0_FLM_MODELS_DIR wins over the key, and hal0 cannot rewrite it."""
+    old = cfg_paths.models_dir()
+    model = _gguf(old)
+    env_flm = old / "flm" / "models" if inside else tmp_path / "env-flm"
+    folder = _flm_folder(env_flm)
+    monkeypatch.setenv("HAL0_FLM_MODELS_DIR", str(env_flm))
+
+    r = await _move(_app(), tmp_path / "new-store")
+
+    assert (folder / "model.q4nx").is_file()
+    if inside:
+        assert r.status_code == 409, r.text
+        assert r.json()["error"]["code"] == "models.flm_store_pinned"
+        assert model.is_file()
+    else:
+        assert r.status_code == 200, r.text
+        assert r.json()["flm_store"] == {
+            "state": "left_alone",
+            "from": str(env_flm),
+            "reason": "environment",
+        }
+
+
+@pytest.mark.asyncio
+async def test_an_unset_flm_store_is_reported_as_not_in_the_store(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    _gguf(cfg_paths.models_dir())
+    _write_models()
+
+    r = await _move(_app(), tmp_path / "new-store")
+
+    assert r.status_code == 200, r.text
+    assert r.json()["flm_store"] == {
+        "state": "not_in_store",
+        "from": cfg_paths.default_flm_models_dir(),
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_cache_link_to_another_place_is_left(tmp_hal0_home: str, tmp_path: Path) -> None:
+    old = cfg_paths.models_dir()
+    flm = old / "flm" / "models"
+    _flm_folder(flm)
+    _write_models(flm_store=str(flm))
+    theirs = tmp_path / "operator-flm"
+    theirs.mkdir()
+    link = _cache_link(theirs)
+    target = tmp_path / "new-store"
+
+    r = await _move(_app(), target)
+
+    assert r.status_code == 200, r.text
+    assert _models()["flm_store"] == str(target / "flm" / "models")
+    assert os.readlink(link) == str(theirs)
+    assert r.json()["flm_store"]["link"] == {"link": "points_elsewhere", "target": str(theirs)}
+
+
+def test_the_link_is_not_repointed_past_model_folders_the_new_store_lacks(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """The rule of every re-point: a link that would hide model folders is left and named."""
+    from hal0.providers.flm import repoint_flm_link_after_store_move
+
+    old = tmp_path / "old-flm"
+    _flm_folder(old, "only-here")
+    new = tmp_path / "new-flm"
+    _flm_folder(new, "another")
+    link = _cache_link(old)
+
+    out = repoint_flm_link_after_store_move(str(old), str(new))
+
+    assert out["link"] == "left"
+    assert "only-here" in out["reason"]
+    assert os.readlink(link) == str(old)
+
+
+def test_the_link_follows_when_the_old_place_holds_only_the_same_folders(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """An old copy a move could not remove hides nothing the new store lacks."""
+    from hal0.providers.flm import repoint_flm_link_after_store_move
+
+    old, new = tmp_path / "old-flm", tmp_path / "new-flm"
+    _flm_folder(old, "same")
+    _flm_folder(new, "same")
+    link = _cache_link(old)
+
+    out = repoint_flm_link_after_store_move(str(old), str(new))
+
+    assert out == {"link": "repointed", "target": str(new)}
+    assert os.readlink(link) == str(new)
+
+
+def test_a_cache_that_is_no_link_is_left_for_the_next_pull(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    from hal0.providers.flm import repoint_flm_link_after_store_move
+
+    cache = Path(cfg_paths.default_flm_models_dir())
+    cache.mkdir(parents=True)
+
+    out = repoint_flm_link_after_store_move(str(tmp_path / "old"), str(tmp_path / "new"))
+
+    assert out == {"link": "not_a_link"}
+    assert cache.is_dir() and not cache.is_symlink()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_config_write_leaves_the_store_the_flm_store_and_the_link(
+    tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.config import loader
+
+    _old, flm, _folder, link = _co_located(tmp_path)
+    before = _models()
+
+    def no_space(self: Any, cfg: Any = None) -> Any:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(loader.Hal0ConfigTxn, "save", no_space)
+
+    r = await _move(_app(), tmp_path / "new-store")
+
+    assert r.status_code != 200
+    assert "could not persist hal0 config" in r.text
+    assert _models() == before
+    assert os.readlink(link) == str(flm)
+
+
+_NPU_UP = [
+    pytest.param(
+        _Slots([{"name": "npu", "provider": "flm"}], {"npu": SlotState.READY}),
+        ["npu"],
+        id="flm-provider-ready",
+    ),
+    pytest.param(
+        _Slots([{"name": "npu", "device": "npu", "type": "llm"}], {"npu": SlotState.STARTING}),
+        ["npu"],
+        id="npu-device-starting",
+    ),
+    pytest.param(
+        _Slots([{"name": "npu", "provider": "flm"}], {"npu": SlotState.ERROR}),
+        ["npu"],
+        id="error-may-still-run",
+    ),
+    pytest.param(
+        _Slots([{"name": "npu", "provider": "flm"}], {"npu": SlotState.OFFLINE}, unit_active=True),
+        ["npu"],
+        id="offline-but-its-unit-runs",
+    ),
+    pytest.param(
+        _Slots([{"name": "npu", "provider": "flm"}], {"npu": SlotState.OFFLINE}, unit_raises=True),
+        None,
+        id="unit-probe-cannot-tell",
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("slots", "named"), _NPU_UP)
+async def test_a_move_does_not_start_while_an_npu_slot_uses_the_flm_store_it_carries(
+    tmp_hal0_home: str, tmp_path: Path, slots: _Slots, named: list[str] | None
+) -> None:
+    _old, flm, folder, _link = _co_located(tmp_path)
+
+    r = await _move(_app(slots), tmp_path / "new-store")
+
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["code"] == _BUSY
+    assert r.json()["error"]["details"]["npu_slots"] == named
+    assert (folder / "model.q4nx").is_file()
+    assert _models()["flm_store"] == str(flm)
+
+
+@pytest.mark.asyncio
+async def test_an_npu_slot_over_an_flm_store_elsewhere_does_not_hold_up_a_move(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    _gguf(cfg_paths.models_dir())
+    flm = tmp_path / "elsewhere" / "flm"
+    _flm_folder(flm)
+    _write_models(flm_store=str(flm))
+    slots = _Slots([{"name": "npu", "provider": "flm"}], {"npu": SlotState.READY})
+
+    r = await _move(_app(slots), tmp_path / "new-store")
+
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.asyncio
+async def test_an_xdna_slot_does_not_count_as_an_flm_slot(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    _co_located(tmp_path)
+    xdna = {"name": "xd", "device": "npu", "type": "llm", "binary": "xdna"}
+    slots = _Slots([xdna], {"xd": SlotState.READY})
+
+    r = await _move(_app(slots), tmp_path / "new-store")
+
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.asyncio
+async def test_running_a_cut_off_move_again_rewrites_the_flm_store(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """A stopped run had already moved the FLM folder; the rerun moves the rest and switches."""
+    old, _flm, folder, link = _co_located(tmp_path)
+    _gguf(old)
+    target = tmp_path / "new-store"
+    target.mkdir()
+    os.replace(old / "flm", target / "flm")  # what the stopped run had moved
+
+    r = await _move(_app(), target)
+
+    assert r.status_code == 200, r.text
+    new_flm = target / "flm" / "models"
+    assert _models()["flm_store"] == str(new_flm)
+    assert (new_flm / folder.name).is_dir()
+    assert os.readlink(link) == str(new_flm)
+    assert r.json()["flm_store"]["state"] == "moved"
+
+
+def test_the_registry_flm_rows_follow_the_rewritten_key(tmp_hal0_home: str, tmp_path: Path) -> None:
+    """#4191 re-points the rows below the old store; they land under the new flm_store."""
+    _old, _flm, folder, _link = _co_located(tmp_path)
+    target = tmp_path / "new-store"
+    target.mkdir()
+    with TestClient(create_app()) as client:
+        ModelRegistry().add(
+            Model(
+                id="qwen3:0.6b",
+                name="qwen3:0.6b",
+                path=str(folder),
+                provider="flm",
+                metadata={"runtime": "flm"},
+            )
+        )
+        r = client.post(_STORE, json={"path": str(target), "migrate": True})
+
+    assert r.status_code == 200, r.text
+    assert ModelRegistry().get("qwen3:0.6b").path == os.path.join(
+        _models()["flm_store"], folder.name
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_filesystem", [False, True])
+async def test_a_move_across_filesystems_names_the_ownership_repair(
+    monkeypatch: pytest.MonkeyPatch, same_filesystem: bool
+) -> None:
+    """hal0-api cannot hand copied folders to the FLM container's account; it says who can."""
+    from hal0.api.routes import settings
+    from hal0.providers import flm as flm_mod
+
+    monkeypatch.setattr(
+        flm_mod,
+        "repoint_flm_link_after_store_move",
+        lambda old, new: {"link": "repointed", "target": new},
+    )
+    monkeypatch.setattr(flm_mod, "_folders_the_container_cannot_write", lambda store: (3, 0))
+    flm = FlmStorePlan("moves", "/s/flm/models", target="/t/flm/models", entry="flm")
+    plan = MigrationPlan(needed=True, source="/s", target="/t", same_filesystem=same_filesystem)
+    reply: dict[str, Any] = {}
+
+    await settings._follow_moved_flm_store(flm, "/t/flm/models", plan, reply)
+
+    assert reply["link"] == {"link": "repointed", "target": "/t/flm/models"}
+    if same_filesystem:
+        assert "warning" not in reply
+    else:
+        assert "3 folder(s)" in reply["warning"]
+        assert "sudo hal0 doctor perms --fix" in reply["warning"]

@@ -93,6 +93,39 @@ def is_image_editor_cfg(cfg: SlotConfig | dict[str, Any]) -> bool:
         return False
 
 
+def flm_slot_by_config(cfg: SlotConfig | dict[str, Any]) -> bool:
+    """The part of :func:`is_flm_slot_cfg` the slot config alone answers, with no I/O."""
+    d = _cfg_to_dict(cfg)
+    if _cfg_provider(d) == "flm":
+        return True
+    slot = d.get("slot")
+    nested: dict[str, Any] = slot if isinstance(slot, dict) else {}
+    if str(d.get("device") or nested.get("device") or "") != "npu":
+        return False
+    from hal0.slots.activation import is_xdna_slot
+
+    return not is_xdna_slot(d)
+
+
+def is_flm_slot_cfg(cfg: SlotConfig | dict[str, Any]) -> bool:
+    """True for a slot FastFlowLM serves, in either config shape (#4174).
+
+    Provider ``flm``, or ``device = "npu"`` off the xdna runner, read at the
+    top level or in a ``[slot]`` table, or a profile whose runner the launch
+    resolves to FLM. Such a slot bind-mounts the FLM store, so a change of the
+    model store that carries the FLM store does not start while one runs.
+    """
+    d = _cfg_to_dict(cfg)
+    if flm_slot_by_config(d):
+        return True
+    try:
+        from hal0.slots.config_write import _cfg_effective_provider
+
+        return _cfg_effective_provider(d) == "flm"
+    except Exception:  # pragma: no cover — defensive; an unknown profile is not FLM
+        return False
+
+
 def _model_default(cfg: SlotConfig | dict[str, Any]) -> str:
     d = _cfg_to_dict(cfg)
     model = d.get("model") or {}

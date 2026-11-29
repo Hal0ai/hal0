@@ -683,8 +683,46 @@ def test_model_store_migrate_lists_what_stayed_in_the_old_store(
             },
             ["last change", "failed", "disk full"],
         ),
+        (
+            {
+                "running_change": None,
+                "last_change": {
+                    "state": "completed",
+                    "source": "/mnt/old",
+                    "target": "/mnt/new",
+                    "flm_store": {
+                        "state": "moved",
+                        "from": "/mnt/old/flm/models",
+                        "to": "/mnt/new/flm/models",
+                        "link": {"link": "left", "reason": "it holds 1 model folder(s)"},
+                        "warning": "run `sudo hal0 doctor perms --fix` before the next FLM pull",
+                    },
+                },
+            },
+            [
+                "FLM store moved: /mnt/old/flm/models → /mnt/new/flm/models",
+                "flm's cache link was not moved",
+                "sudo hal0 doctor perms --fix",
+            ],
+        ),
+        (
+            {
+                "running_change": None,
+                "last_change": {
+                    "state": "completed",
+                    "source": "/mnt/old",
+                    "target": "/mnt/new",
+                    "flm_store": {
+                        "state": "left_alone",
+                        "from": "/srv/flm",
+                        "reason": "outside_the_store",
+                    },
+                },
+            },
+            ["FLM store left at /srv/flm (it is outside the model store)"],
+        ),
     ],
-    ids=["running", "partial", "failed"],
+    ids=["running", "partial", "failed", "flm-moved", "flm-left"],
 )
 def test_model_store_show_reports_the_running_or_last_change(
     monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], expected: list[str]

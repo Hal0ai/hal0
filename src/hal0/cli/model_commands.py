@@ -650,6 +650,36 @@ def _print_store_change(state: dict[str, Any]) -> None:
         console.print(
             f"  [yellow]not moved:[/yellow] {failed.get('name')} ({failed.get('reason')})"
         )
+    _print_flm_store(last.get("flm_store"))
+
+
+#: How a left-alone FLM store is explained (#4174).
+_FLM_LEFT = {
+    "outside_the_store": "it is outside the model store",
+    "environment": "HAL0_FLM_MODELS_DIR names it",
+    "not_moved": "its folder stayed in the old store",
+}
+
+
+def _print_flm_store(flm: dict[str, Any] | None) -> None:
+    """What a store change did with the FLM (NPU) store (#4174); nothing when it was not in it."""
+    if not isinstance(flm, dict) or flm.get("state") == "not_in_store":
+        return
+    if flm.get("state") == "moved":
+        console.print(f"  FLM store moved: {flm.get('from')} → {flm.get('to')}")
+        link = flm.get("link") or {}
+        if link.get("link") in ("left", "failed"):
+            console.print(
+                f"  [yellow]flm's cache link was not moved:[/yellow] "
+                f"{link.get('reason') or link.get('error')}"
+            )
+        elif link.get("link") == "points_elsewhere":
+            console.print(f"  [dim]flm's cache link points at {link.get('target')}; left.[/dim]")
+    else:
+        why = _FLM_LEFT.get(str(flm.get("reason")), str(flm.get("reason") or ""))
+        console.print(f"  FLM store left at {flm.get('from')} ({why})")
+    if flm.get("warning"):
+        console.print(f"  [yellow]{flm['warning']}[/yellow]")
 
 
 @app.command("store")
@@ -736,6 +766,7 @@ def model_store(
             console.print(f"  [yellow]These stay in the old store, {mig.get('source')}:[/yellow]")
             for failed in mig.get("failed", []) or []:
                 console.print(f"    {failed.get('name')} ({failed.get('reason')})")
+    _print_flm_store(result.get("flm_store"))
     scan = result.get("scan") or {}
     added = scan.get("added", []) or []
     if added:
