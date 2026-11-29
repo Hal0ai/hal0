@@ -714,7 +714,9 @@ class _SourceTree:
         if self.entries[rel][0] != "f":
             return True
         # Same inode is not enough for a file: flm may have rewritten it in
-        # place after the comparison. Any write moves its ctime.
+        # place after the comparison. Any write moves its ctime. A write that
+        # lands between this check and the unlink below cannot be caught: the
+        # kernel has no "remove only if unchanged" call.
         was = self._stats[rel]
         return (st.st_size, st.st_mtime_ns, st.st_ctime_ns) == (
             was.st_size,
