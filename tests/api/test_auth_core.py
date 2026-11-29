@@ -344,14 +344,27 @@ def test_is_loopback_peer_false_for_lan_or_missing() -> None:
     assert auth_mod._is_loopback_peer(_scope_with_client(("testclient", 50000))) is False
 
 
-def test_lan_admin_gate_only_applies_to_admin_class(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_lan_admin_gate_applies_to_admin_and_bootstrap_classes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BOOTSTRAP is ADMIN once a key exists, so the gate covers both."""
     monkeypatch.setenv("HAL0_ADMIN_KEY", "k")
     monkeypatch.setenv("HAL0_BIND_HOST", "0.0.0.0")
-    scope = _scope_with_client(("192.168.1.20", 5000))
+    scope = _scope_with_client(("192.0.2.20", 5000))
     assert auth_mod._lan_admin_gate(AuthClass.OPEN, scope) is False
     assert auth_mod._lan_admin_gate(AuthClass.CLIENT, scope) is False
-    assert auth_mod._lan_admin_gate(AuthClass.BOOTSTRAP, scope) is False
+    assert auth_mod._lan_admin_gate(AuthClass.BOOTSTRAP, scope) is True
     assert auth_mod._lan_admin_gate(AuthClass.ADMIN, scope) is True
+
+
+def test_lan_admin_gate_false_for_bootstrap_without_admin_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No admin key yet: the first-run installer stays open from any peer."""
+    monkeypatch.delenv("HAL0_ADMIN_KEY", raising=False)
+    monkeypatch.setenv("HAL0_BIND_HOST", "0.0.0.0")
+    scope = _scope_with_client(("192.0.2.20", 5000))
+    assert auth_mod._lan_admin_gate(AuthClass.BOOTSTRAP, scope) is False
 
 
 def test_lan_admin_gate_false_without_admin_key(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -969,6 +982,124 @@ def test_posture_gate_covers_approvals_route(
 
         allowed = c.get("/api/agent/approvals")
         assert allowed.status_code not in (401, 403), allowed.text
+
+
+# Installer routes (``/api/install/*``) are BOOTSTRAP: open until an admin key
+# exists, then held to the ADMIN rule, the posture-coupled gate included.
+
+_LAN_PEER = ("192.0.2.5", 51000)
+
+
+def _sentinel(tmp_path: Path) -> Path:
+    return tmp_path / "hal0_home" / "var-lib" / "hal0" / ".first_run_done"
+
+
+def test_posture_gate_refuses_installer_routes_from_lan_peer_without_credential(
+    auth_app_factory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("HAL0_ADMIN_KEY", "the-real-key")
+    monkeypatch.setenv("HAL0_BIND_HOST", "0.0.0.0")
+    monkeypatch.delenv("HAL0_REQUIRE_AUTH", raising=False)
+    app = auth_app_factory()
+    with TestClient(app, client=_LAN_PEER) as c:
+        state = c.get("/api/install/state")
+        complete = c.post("/api/install/complete")
+    assert state.status_code == 401, state.text
+    assert state.json()["error"]["code"] == "auth.required"
+    assert complete.status_code == 401, complete.text
+    assert not _sentinel(tmp_path).exists()
+
+
+def test_posture_gate_admits_installer_routes_with_admin_key_bearer(
+    auth_app_factory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("HAL0_ADMIN_KEY", "the-real-key")
+    monkeypatch.setenv("HAL0_BIND_HOST", "0.0.0.0")
+    monkeypatch.delenv("HAL0_REQUIRE_AUTH", raising=False)
+    app = auth_app_factory()
+    headers = {"Authorization": "Bearer the-real-key"}
+    with TestClient(app, client=_LAN_PEER, headers=headers) as c:
+        state = c.get("/api/install/state")
+        complete = c.post("/api/install/complete")
+    assert state.status_code == 200, state.text
+    assert complete.status_code == 200, complete.text
+    assert _sentinel(tmp_path).exists()
+
+
+def test_posture_gate_admits_installer_routes_with_dashboard_session(
+    auth_app_factory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("HAL0_ADMIN_KEY", "the-real-key")
+    monkeypatch.setenv("HAL0_BIND_HOST", "0.0.0.0")
+    monkeypatch.delenv("HAL0_REQUIRE_AUTH", raising=False)
+    app = auth_app_factory()
+    with TestClient(app, client=_LAN_PEER) as c:
+        login = c.post("/api/auth/login", json={"key": "the-real-key"})
+        assert login.status_code == 200
+        state = c.get("/api/install/state")
+    assert state.status_code == 200, state.text
+
+
+def test_posture_gate_refuses_installer_routes_to_client_key(
+    auth_app_factory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("HAL0_ADMIN_KEY", "the-real-key")
+    monkeypatch.setenv("HAL0_CLIENT_KEY", "a-client-key")
+    monkeypatch.setenv("HAL0_BIND_HOST", "0.0.0.0")
+    monkeypatch.delenv("HAL0_REQUIRE_AUTH", raising=False)
+    app = auth_app_factory()
+    headers = {"Authorization": "Bearer a-client-key"}
+    with TestClient(app, client=_LAN_PEER, headers=headers) as c:
+        state = c.get("/api/install/state")
+        complete = c.post("/api/install/complete")
+    assert state.status_code == 403, state.text
+    assert state.json()["error"]["code"] == "auth.forbidden"
+    assert complete.status_code == 403, complete.text
+    assert not _sentinel(tmp_path).exists()
+
+
+def test_installer_routes_open_from_lan_peer_without_admin_key(
+    auth_app_factory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """First run: no admin key exists, so there is nothing to sign in with."""
+    from fastapi.testclient import TestClient
+
+    monkeypatch.delenv("HAL0_ADMIN_KEY", raising=False)
+    monkeypatch.setenv("HAL0_BIND_HOST", "0.0.0.0")
+    monkeypatch.delenv("HAL0_REQUIRE_AUTH", raising=False)
+    app = auth_app_factory()
+    with TestClient(app, client=_LAN_PEER) as c:
+        state = c.get("/api/install/state")
+        complete = c.post("/api/install/complete")
+    assert state.status_code == 200, state.text
+    assert complete.status_code == 200, complete.text
+    assert _sentinel(tmp_path).exists()
+
+
+def test_installer_routes_open_from_loopback_peer_on_keyed_lan_bind(
+    auth_app_factory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The operator at the console reaches the installer without a credential."""
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("HAL0_ADMIN_KEY", "the-real-key")
+    monkeypatch.setenv("HAL0_BIND_HOST", "0.0.0.0")
+    monkeypatch.delenv("HAL0_REQUIRE_AUTH", raising=False)
+    app = auth_app_factory()
+    with TestClient(app, client=("127.0.0.1", 51000)) as c:
+        state = c.get("/api/install/state")
+        complete = c.post("/api/install/complete")
+    assert state.status_code == 200, state.text
+    assert complete.status_code == 200, complete.text
+    assert _sentinel(tmp_path).exists()
 
 
 # ---------------------------------------------------------------------------
