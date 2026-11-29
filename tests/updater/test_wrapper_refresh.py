@@ -414,7 +414,18 @@ def test_no_note_when_set_up_or_no_engine_or_dev(
     assert updater.note_offline_start(job_id="j") is None  # a dev checkout
 
 
-def test_the_notes_reach_the_update_summary_with_the_command() -> None:
+def test_a_later_updates_summary_can_carry_the_notes_with_the_command() -> None:
+    """Both halves, as this tree has them: the incoming release logs the note
+    (``run_post_activation_migrations`` calls ``note_offline_start``) and the
+    outgoing release's end summary scans the child's stderr for the events in
+    ``_NON_FATAL_MIGRATION_FAILURE_EVENTS`` and names the command.
+
+    That scan list is the outgoing release's. On the first update from a
+    release without this code it has no such entry, so that update's summary
+    cannot show the note: only the journal records it, and
+    ``hal0 memory status`` names the command afterwards. Updates from a release
+    that has this code show it in the summary.
+    """
     import inspect
 
     from hal0.cli import update_commands

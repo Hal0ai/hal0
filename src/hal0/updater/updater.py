@@ -4475,7 +4475,14 @@ def _refresh_offline_gate(
 
 
 def note_offline_start(*, job_id: str | None = None) -> str | None:
-    """Say, in the update's end summary, when offline start is not set up on this box (#4003).
+    """Log when offline start is not set up on this box, for the update's summary (#4003).
+
+    This runs in the incoming release's child process. The outgoing release's
+    end summary reads the child's stderr for the event names it knows
+    (``_NON_FATAL_MIGRATION_FAILURE_EVENTS``), so an update from a release
+    that has this code shows the note in its summary; the first update from an
+    older release records it in the journal only, and ``hal0 memory status``
+    names the command afterwards.
 
     The first ``hal0 update`` from a release without the start gate runs the
     outgoing release's :func:`refresh_privileged_wrappers`, which knows

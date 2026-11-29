@@ -335,9 +335,13 @@ WantedBy=multi-user.target
   (ADR-0067). Nothing is recorded: the decision is made again each time.
   - **What runs it:** a fixed drop-in,
     `hindsight-api.service.d/zzzz-hal0-offline-gate.conf`, the same on every
-    box. It runs the gate,
-    `/var/lib/hal0/memory/hindsight/.venv/bin/python -I /usr/lib/hal0/bin/hal0-hs-start-gate`,
-    as `ExecStartPre=` under the `hal0` account, and reads
+    box. It runs the gate as `ExecStartPre=` under the `hal0` account, through
+    a fixed shell guard,
+    `/bin/sh -c 'if [ -f /usr/lib/hal0/bin/hal0-hs-start-gate ]; then exec /var/lib/hal0/memory/hindsight/.venv/bin/python -I /usr/lib/hal0/bin/hal0-hs-start-gate; fi'`:
+    with the gate file there it runs under `exec` and its exit status is the
+    start's; with the file absent the guard exits 0 and the engine starts
+    online with no check at all, as before this feature (see **Limits**). The
+    drop-in also reads
     `/run/hal0-hindsight/offline.env` (the unit's runtime directory) as an
     optional `EnvironmentFile=`, which systemd reads again for `ExecStart=`.
   - **What the gate checks:** from the unit's environment, the embedder
@@ -348,24 +352,66 @@ WantedBy=multi-user.target
     for the embedder, `modules.json`, `sentence_bert_config.json`,
     `config_sentence_transformers.json` and the `config.json` of every module
     `modules.json` lists, each linked into `blobs/` as the library links it.
-    No link is followed and no model file is opened.
+    No link is followed and no model file is opened. A model that keeps its
+    Transformer under `0_Transformer` is checked there.
+  - **Files a model does not ship:** some embedders have no
+    `config_sentence_transformers.json` or no `modules.json` at all. When the
+    hub answers 404 for such a file, the Hugging Face library records it as an
+    empty file at `.no_exist/<commit>/<file>` in the model's cache folder, and
+    the gate accepts that record for those optional files only
+    (`config_sentence_transformers.json`, `sentence_bert_config.json`, and
+    `modules.json` when the model has none). It never accepts it for the
+    weights, `config.json`, the tokenizer, a module directory or anything a
+    `modules.json` lists, and a record that is a link, a directory, a FIFO or
+    has content in it does not count. A model without those files loads on
+    the library's own defaults, which is what its authors intend and what an
+    online start loads too.
   - **Complete:** the gate writes `HF_HUB_OFFLINE=1` and
     `TRANSFORMERS_OFFLINE=1` to the runtime file (mode 0600), and the engine
     starts offline.
   - **Not complete:** one `HEAD` of at most 3 seconds, no retry, no redirect
     followed, through the unit's proxy, for the embedder's
-    `<endpoint>/<repo>/resolve/<revision>/config.json`. With the default
-    endpoint (`https://huggingface.co`) the host answers only with a 2xx or
-    3xx status and an `X-Repo-Commit` header of 40 hex digits, so a captive
-    portal or a proxy's error page does not count; a custom `HF_ENDPOINT`
-    answers with any 2xx or 3xx. Answered: an empty file, and the engine
-    starts online and fetches. Not answered: the start is refused with one
-    journal line naming the model and the file, and retried with a back-off
-    from 3 seconds to 5 minutes over ten steps and no start limit, so the
-    engine starts by itself once the network or the file is back (memory is
-    on the volatile fallback until then). An estimate, to be measured: a day
-    offline with an incomplete snapshot is about 290 refused starts and about
-    1,800 journal lines (the gate's line and about five of systemd's each).
+    `<endpoint>/<repo>/resolve/main/config.json` (`main`, not the commit the
+    snapshot names, which the hub no longer has after an upstream history
+    rewrite). With the default endpoint (`https://huggingface.co`) the host
+    answers with a 2xx or 3xx status and an `X-Repo-Commit` header of 40 hex
+    digits, so a captive portal or a proxy's error page does not count; a
+    custom `HF_ENDPOINT` answers with any 2xx or 3xx. A gated or private
+    repository answers an unauthenticated request with a 401 or 403 and an
+    `X-Error-Code` header (`GatedRepo`, seen on 2026-11-29); that counts as
+    answering only when the engine has a token, which the gate sees without
+    reading it: `HF_TOKEN` or `HUGGING_FACE_HUB_TOKEN` set, or a regular,
+    non-empty token file (`HF_TOKEN_PATH`, else `$HF_HOME/token`), unless
+    `HF_HUB_DISABLE_IMPLICIT_TOKEN` is on. With no token the start is refused
+    and the journal line says the repository needs one. Answered: an empty
+    file, and the engine starts online and fetches. Not answered: the start is
+    refused with one journal line naming the model and the file, and retried
+    with a back-off from 3 seconds to 5 minutes over ten steps and no start
+    limit, so the engine starts by itself once the network or the file is
+    back (memory is on the volatile fallback until then). An estimate, to be
+    measured: a day offline with an incomplete snapshot is about 290 refused
+    starts and about 1,800 journal lines (the gate's line and about five of
+    systemd's each).
+  - **Try now, and the back-off:** `sudo systemctl restart hindsight-api`
+    makes one attempt at once. (A plain `start` does not: while a retry is
+    pending, systemd leaves the start queued and the timer decides.) systemd
+    counts the automatic retries and keeps counting while the engine runs and
+    across a manual `restart` that arrives during a wait; the count goes
+    back to zero when the service stops with no retry pending, or with
+    `sudo systemctl reset-failed hindsight-api`. So after about ten refused
+    starts every automatic retry waits the 5-minute ceiling, a `restart` by
+    hand gives one immediate attempt and the waits after it are still at the
+    ceiling, and running `reset-failed` first starts the back-off over. This is
+    read from systemd 254's `service.c` (see ADR-0067), not measured.
+  - **A file lost on an air-gapped box:** bring the box online once, so the
+    next start fetches it; or copy the model's folder from a box that has it,
+    its snapshot files and the blobs they link to, into the cache under
+    `HF_HOME` (`/var/lib/hal0/memory/hindsight/hf-cache`, set in the engine's
+    unit) with the same layout (`hub/models--<owner>--<name>/blobs`, `snapshots/<commit>`,
+    `refs/main`), owned by the `hal0` account, then
+    `sudo systemctl restart hindsight-api`. Each snapshot entry must be a
+    relative link into `blobs/`, as the library makes it; a copy that turns
+    the links into files is incomplete to the gate.
   - **Needs systemd 254:** the back-off settings arrived in systemd 254; an
     older one would retry every 3 seconds. The installer and `hal0 update`
     write the drop-in only on systemd 254 or newer (and remove one an earlier
@@ -393,8 +439,14 @@ WantedBy=multi-user.target
     file truncated in place passes. When the host answers the gate and then
     fails during the fetch, or a custom `HF_ENDPOINT` mirror sits behind a
     captive portal that answers 2xx, the engine is online and the library can
-    still fall back as above. It is a correctness guard, not a security
-    boundary: the gate runs as the engine's own account.
+    still fall back as above; a present but wrong token for a gated model is
+    in the same window (the gate knows a token is there, not that the hub
+    accepts it). If the gate file is absent the engine starts online with no
+    check at all, as before this feature: the drop-in's shell guard skips a
+    gate that is not there, only root can remove the file, and
+    `hal0 memory status` and the doctor row then say "gate not installed" and
+    name `sudo hal0 doctor wrappers --fix`. It is a correctness guard, not a
+    security boundary: the gate runs as the engine's own account.
   - **Who writes it:** only root: the installer, `hal0 update` when it
     refreshes the root wrappers, and `sudo hal0 doctor wrappers --fix` (the
     same function), the gate first, each by atomic rename. The `hal0` account
@@ -402,14 +454,20 @@ WantedBy=multi-user.target
     gate. The first `hal0 update` from a release without this code does not
     install the gate or the drop-in, and the engine keeps starting online as
     before; they arrive with the next update, an installer re-run, or
-    `sudo hal0 doctor wrappers --fix`, which the update's summary and the
-    `Offline start` row name.
+    `sudo hal0 doctor wrappers --fix`. That first update records a note
+    saying so in the journal only (the summary at the end of an update is made
+    by the release being replaced, which does not know the note), and the
+    `Offline start` row names the command afterwards; the summaries of later
+    updates name it too.
   - **Reports:** `sudo hal0 memory offline-check`, the `Offline start` row
     of `hal0 memory status` and the `memory_offline_start` doctor row run
     the gate in report mode and say what the next start would do and why.
-    While the engine runs on an incomplete snapshot they warn loudly: vectors
-    written now may not match the stored ones; restart the engine when the
-    network is back. None of them changes anything.
+    While the engine runs on an incomplete snapshot they warn loudly, by
+    model. Embedder: vectors written now may not match the stored ones;
+    restart the engine when the network is back. Reranker: its model files are
+    not all in the cache, so if the engine loaded it without them, search
+    results may be ordered differently; restart the engine when the network
+    is back. None of them changes anything.
 
 ### hal0-hs-decide.service (optional decision model)
 

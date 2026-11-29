@@ -26,7 +26,9 @@ ship `sentence_bert_config.json` and `config_sentence_transformers.json`
 (the hub's file lists at `main`, 2026-11-29: `hindsight-ai/hs-embed-1` at
 `241c31fa81801ed1fedc5370a008b89d8ccba025`, `BAAI/bge-small-en-v1.5` at
 `5c38ec7c405ec4b44b94cc5a9bb96e735b38267a`), which the library also does
-without in silence, so the gate requires them for the embedder too.
+without in silence, so the gate requires each of them for the embedder too:
+in the snapshot, or on record as absent upstream (see "Files a model does not
+ship" below).
 
 A first design wrote a drop-in with the two variables once a start had been
 proven healthy, recorded which files it had proven, and kept that record in
@@ -59,7 +61,19 @@ The engine decides at every start, and nothing is recorded.
     file and exits 0; the engine starts offline.
   - Not complete, and one bounded attempt to the endpoint the engine would
     use answers: it writes an empty file and exits 0; the engine starts
-    online and fetches.
+    online and fetches. The attempt asks for the embedder's `config.json` at
+    `main`, always, never at the revision `refs/main` names: after an
+    upstream history rewrite the hub has no record of that commit and answers
+    404 for it, for ever. On the default endpoint the hub answers with a 2xx
+    or 3xx status and an `X-Repo-Commit` header, or with a 401 or 403 that
+    carries an `X-Error-Code` header (the hub's reason, `GatedRepo` for a
+    gated repository) when the engine would send a token: the gate sees that
+    from its environment without reading it (`HF_TOKEN`,
+    `HUGGING_FACE_HUB_TOKEN`, or a regular, non-empty token file where the
+    library looks, `HF_TOKEN_PATH` or `$HF_HOME/token`, unless
+    `HF_HUB_DISABLE_IMPLICIT_TOKEN` is on; lstat only). A 401 or 403 with no
+    token visible is not an answer, and the refusal's line says the
+    repository needs a token.
   - Not complete, and that attempt fails: it refuses the start with one line
     naming the model and the file. systemd's retry runs the gate again, so
     the engine starts by itself once the network or the file returns.
@@ -68,6 +82,22 @@ The engine decides at every start, and nothing is recorded.
     in-process LLM that downloads, a non-hub provider): it starts online, as
     hal0 did before this record. The list is explicit and pinned by a test.
   - Any internal error refuses the start with one line.
+- The drop-in's `ExecStartPre=` is a fixed shell guard, not the gate's bare
+  command line: `/bin/sh -c 'if [ -f <gate> ]; then exec <python> -I <gate>;
+  fi'`. When the gate file is absent the guard exits 0 and the engine starts
+  online with no check at all (the behaviour before this record); a gate that
+  is there runs under `exec`, so its exit status passes through. It exists
+  because an older `uninstall.sh` removes `/usr/lib/hal0`, and so the gate,
+  without knowing the drop-in: a reinstall of an older release would
+  otherwise leave a drop-in naming a missing gate, and every engine start
+  would fail. Only root can bring about the state (the directory is
+  root-only), `hal0 memory status` and the doctor row call it "gate not
+  installed" and name `sudo hal0 doctor wrappers --fix`. The line contains no
+  `$`, `%` or backslash, which systemd expands in Exec lines, and the script
+  is one single-quoted word (`systemd.service`, "Command lines"). `/bin/sh`
+  is present on every distribution hal0 supports with systemd 254 or newer
+  (Debian and Ubuntu: `dash`, an essential package, which `/bin/sh` is on
+  this box; Fedora, Arch, openSUSE: `bash`, through the merged `/usr`).
 - The fixed drop-in and the gate are written only by root-run steps: the
   installer, in the block that installs the gate, and on update the step that
   already refreshes the root wrappers (`refresh_privileged_wrappers`). The
@@ -78,11 +108,90 @@ The engine decides at every start, and nothing is recorded.
 - `sudo hal0 memory offline-check`, `hal0 memory status` and the doctor's
   memory row only report what the next start would do and why. When the
   engine is running and the snapshot `refs/main` names is incomplete right
-  now, they say so loudly: vectors written now may not match the stored
-  ones, and the engine should be restarted once the network is back.
+  now, they say so loudly, by role. For the embedder: vectors written now may
+  not match the stored ones. For the reranker: the model's files are not all
+  in the cache, so if the engine loaded it without them, search results may be
+  ordered differently (the engine loads the reranker once, at its start,
+  `engine/cross_encoder.py` `initialize`, so a running engine keeps what it
+  loaded; a start without the weights or the tokenizer fails, and one without
+  the optional files loads on defaults); the vectors are not at risk. Both
+  say the engine should be restarted once the network is back.
 
 Starting offline is a correctness guard, not a security boundary: the gate
 runs as the engine's own account and writes a file that account owns.
+
+### Files a model does not ship
+
+Some embedders ship no `config_sentence_transformers.json` (read from the hub
+on 2026-11-29: `intfloat/e5-small-v2` at
+`ffb93f3bd4047442299a41ebb6fa998a38507c52` and `thenlper/gte-small` at
+`17e1f347d17fe144873b1201da91788898c639cd` list `modules.json`,
+`sentence_bert_config.json` and `1_Pooling/config.json` but not that file;
+`intfloat/multilingual-e5-small` is the same shape, from the same reader).
+Required unconditionally, their snapshot is never complete: online on every
+start while a network is there, refused for ever without one. The gate
+therefore takes huggingface_hub's own record of "the hub said this file does
+not exist at this commit": an empty file at
+`<repo cache>/.no_exist/<commit>/<file>`, for the optional
+sentence-transformers files only, and for nothing else:
+
+- `config_sentence_transformers.json`, and `sentence_bert_config.json` (in
+  the Transformer module's directory), each in the snapshot or marked;
+- `modules.json` only when the model has none at all: a `modules.json` that
+  is there is read and every module it lists is checked, marker or not;
+- never weights, `config.json`, the tokenizer, a module directory or any
+  file `modules.json` lists, and never an entry that exists but is broken (a
+  link out of the snapshot, a gone blob); a file absent with no marker is
+  incomplete, as before.
+
+The marker is read with lstat only, because the cache belongs to the
+engine's account: an empty regular file at exactly that path counts; a link
+at any step, a FIFO, a directory or a file with content does not. A
+Transformer kept under `0_Transformer` (older saves) is a module like the
+others: `modules.json` names its path and its `config.json`, weights,
+tokenizer and `sentence_bert_config.json` are checked there rather than at
+the root.
+
+Verified against the versions the engine's pin installs
+(`HINDSIGHT_API_PIN` 1.2.3 is `hindsight-api-slim[all]==1.2.3`, which asks
+for `sentence-transformers>=6.2.0`, `transformers>=5.22.1` and
+`huggingface-hub>=0.20.0`, and no upper bound; `sentence-transformers` 6.2.0
+and later need `huggingface-hub>=1.3.0`, `transformers` 5.22.1 and later
+`>=1.31.0`; read at `huggingface_hub` 2.5.0, the newest, and 1.31.0, the
+oldest those allow, and `sentence-transformers` 6.3.0 and 6.2.0):
+
+- the library writes the marker: `file_download.py` 1786-1795 (v2.5.0;
+  1736-1745 in v1.31.0), `except RemoteEntryNotFoundError`: when the hub
+  answered 404 and sent `X-Repo-Commit`, `Path(storage_folder) / ".no_exist"
+  / commit_hash / relative_filename` is created with `.touch()`;
+- offline, the library does not read the marker for these files.
+  `hf_hub_download` offline ends in `LocalEntryNotFoundError`
+  (`utils/_http.py` 294 raises `OfflineModeIsEnabled`; `file_download.py`
+  1841 catches it; `_raise_on_head_call_error` 1977-1981 raises), and
+  `try_to_load_from_cache`, the one reader of `.no_exist` (1538-1617), is not
+  on this path. What makes the load identical is what sentence-transformers
+  does with that error: `util/file_io.py` `load_file_path` (161-222, same in
+  6.2.0) turns `EntryNotFoundError` (the hub's 404, what an online load of a
+  file the model does not ship gets) and `LocalEntryNotFoundError` (offline)
+  into the same `None`, and `base/model.py` then goes on without the file:
+  `config_sentence_transformers.json` skipped (1326), `modules.json` absent
+  means the default modules (1240-1243), and the Transformer's
+  `sentence_bert_config.json` is looked up under that name and six legacy
+  ones (`base/modules/transformer.py` 2774-2787), each absent one `None`.
+  So an offline start without a file the hub does not have loads exactly
+  what an online start loads, on the defaults the model's authors intend.
+  That is the correct result, not the silent-wrong one: the silent-wrong case
+  is a file the hub has and the cache lost, and there the marker is absent
+  (a file in the cache and a 404 at the same commit are mutually exclusive),
+  so the gate calls the snapshot incomplete. The marker is the gate's
+  evidence that the hub, not the cache, lacks the file; the library need not
+  read it for the load to match.
+
+The gate does not look for the six legacy configuration names of the
+Transformer: a model that ships its configuration only under one of them
+(`sentence_roberta_config.json` and the like) and then loses that file passes
+if `sentence_bert_config.json` is marked. None of the engine's models ship
+that way.
 
 ## Consequences
 
@@ -102,14 +211,46 @@ runs as the engine's own account and writes a file that account owns.
   - the gate checks that files are present and linked as the hub cache links
     them, not their contents; a blob truncated in place passes;
   - a configuration on the cannot-tell list behaves as before this record;
+  - a gated or private repository: a present but wrong token is inside the
+    residual window above (the hub answers the gate, the fetch then fails
+    for the engine), because the gate knows a token is there, not that the
+    hub accepts it;
+  - when the gate file is absent the engine starts online with no check at
+    all (main's behaviour); only root can cause that state;
   - a box that stays offline with an incomplete snapshot keeps retrying at
     the back-off's ceiling; memory is on the volatile fallback until then,
-    as before.
+    as before. systemd v254 counts the retries (`n_restarts`,
+    `service.c` 2525-2526) and the delay of the next one is the step
+    position's (`service_restart_usec_next`, 284-320: after
+    `RestartSteps=` retries, `RestartMaxDelaySec=`). The count is reset when
+    the service ends with no restart pending (2020-2022, then at the next
+    start, 2745-2747) and by `reset-failed` (4786-4793), not by a manual
+    `start` (while a retry is pending it returns `EAGAIN` and the timer
+    decides, 2712-2717) and, read from the source and not run, not by a manual
+    `restart` that arrives during the wait (`service_stop` 2776-2780 gives up
+    the pending restart without flushing the count). So after about ten
+    refused starts every automatic retry waits the ceiling, and a
+    `restart` by hand gives one immediate attempt after which the waits are
+    still at the ceiling; `sudo systemctl reset-failed hindsight-api` first
+    starts the back-off over. The count also stays while the engine runs
+    (`service.c` 2523-2526: kept as long as the unit is not fully stopped), so a
+    crash long after an outage waits the ceiling too, until a stop or
+    `reset-failed`.
+- A refused start during an embedder switch is retried inside the switch's
+  own health wait: `systemctl restart` fails at the first refusal (the start
+  job finishes as failed, `unit.c` 2635-2651, `service.c` 2005-2012), so
+  `reload_and_restart_hindsight` asks systemd for the unit's state and, when
+  it is activating in `auto-restart`, counts the restart as made.
 - The first `hal0 update` from a release without this code does not install
   the gate or the drop-in: that update runs the older release's wrapper
   refresh. The engine keeps starting online as before; they arrive with the
-  next update, an installer re-run, or `sudo hal0 doctor wrappers --fix`,
-  which the update's summary and the status row name. The drop-in is written
+  next update, an installer re-run, or `sudo hal0 doctor wrappers --fix`.
+  The note saying so is logged by the incoming release's child process,
+  while the summary at the end of the update is made by the outgoing one,
+  which scans the child's output for the events it knows: so that first
+  update records the note in the journal only, `hal0 memory status` names the
+  command afterwards, and the summaries of later updates, whose outgoing
+  release knows the events, name it. The drop-in is written
   only on systemd 254 or newer, whose stepped restart back-off it relies on;
   an older systemd keeps starting online.
 - An operator who sets `HF_HUB_OFFLINE=1` in the unit gets what they asked
