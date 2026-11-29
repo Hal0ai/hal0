@@ -2244,13 +2244,45 @@ def agent_status(
                 "only Hermes writes one.[/dim]"
             )
         raise typer.Exit(0)
-    data = _json.loads(state_file.read_text())
+    try:
+        data = _json.loads(state_file.read_text())
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        console.print(
+            f"[red]{name}: the provision report at {state_file} could not be read "
+            f"({_escape_markup(type(exc).__name__)}).[/red]\n"
+            "[dim]run `sudo hal0 agent reprovision hermes` to write a new one.[/dim]"
+        )
+        raise typer.Exit(1) from None
     if json_out:
         # Same data the table below renders, just machine-readable — no
-        # separate source of truth to drift out of sync with the table.
-        payload = {"name": name, "provisioned": True, **data}
+        # separate source of truth to drift out of sync with the table. A
+        # report that is not an object is passed through under its own key.
+        payload = (
+            {"name": name, "provisioned": True, **data}
+            if isinstance(data, dict)
+            else {"name": name, "provisioned": True, "report": data}
+        )
         typer.echo(_json.dumps(payload, indent=2))
         return
+    # #4275: the report is input written by whichever release last
+    # provisioned the box, possibly half-way. Every field read below is
+    # checked for shape; one that is not what this release writes reads as
+    # "unknown", never as a traceback.
+    if not isinstance(data, dict):
+        console.print(
+            f"[yellow]{name}: unknown — the provision report at {state_file} is not "
+            "an object.[/yellow] [dim]`--json` shows it as written.[/dim]"
+        )
+        return
+    phases = data.get("phases")
+    if phases is None:
+        phases = {}
+    if not isinstance(phases, dict):
+        console.print(
+            f"[yellow]{name}: unknown — the provision report's phases are not an "
+            "object.[/yellow] [dim]`--json` shows them as written.[/dim]"
+        )
+        phases = {}
     table = Table(title=f"{name} bootstrap status")
     table.add_column("Phase", style="bold")
     table.add_column("Status")
@@ -2263,12 +2295,25 @@ def agent_status(
     # buried inside the (possibly truncated) Detail JSON blob.
     status_style = {"ok": "green", "warn": "yellow", "fail": "red bold", "skip": "dim"}
     warn_phases: list[str] = []
-    for phase, entry in (data.get("phases") or {}).items():
-        status = entry.get("status", "—")
+    for phase, entry in phases.items():
+        phase_name = _escape_markup(str(phase))
+        if not isinstance(entry, dict):
+            table.add_row(
+                phase_name,
+                "unknown",
+                "—",
+                "—",
+                _escape_markup(f"unrecognised phase entry ({type(entry).__name__})"),
+            )
+            continue
+        raw_status = entry.get("status", "—")
+        status = raw_status if isinstance(raw_status, str) else "unknown"
         style = status_style.get(status)
-        status_cell = f"[{style}]{status}[/{style}]" if style else status
-        failure_count = entry.get("failure_count")
-        skipped_count = entry.get("skipped_count")
+        status_cell = (
+            f"[{style}]{_escape_markup(status)}[/{style}]" if style else _escape_markup(status)
+        )
+        failure_count = _report_count(entry.get("failure_count"))
+        skipped_count = _report_count(entry.get("skipped_count"))
         failure_bits = []
         if failure_count:
             failure_bits.append(f"[red]{failure_count} failed[/red]")
@@ -2276,30 +2321,36 @@ def agent_status(
             failure_bits.append(f"[dim]{skipped_count} skipped[/dim]")
         failures_cell = " ".join(failure_bits) or "—"
         details_blob = entry.get("details") or {}
-        phase_failures = details_blob.get("failures") if isinstance(details_blob, dict) else None
-        phase_skipped = details_blob.get("skipped") if isinstance(details_blob, dict) else None
+        phase_failures = (
+            _report_items(details_blob.get("failures")) if isinstance(details_blob, dict) else None
+        )
+        phase_skipped = (
+            _report_items(details_blob.get("skipped")) if isinstance(details_blob, dict) else None
+        )
         if entry.get("reason"):
-            detail = entry["reason"]
+            detail = _report_text(entry["reason"])
         elif phase_failures:
-            shown = "; ".join(phase_failures[:2])
-            more = len(phase_failures) - 2
-            detail = f"{shown} (+{more} more)" if more > 0 else shown
+            detail = _first_items(phase_failures)
         elif phase_skipped:
             # A skip is not a pass: say which probe skipped and why (a probe
             # held back so it would not cold-load a model slot reads so here).
-            shown = "; ".join(phase_skipped[:2])
-            more = len(phase_skipped) - 2
-            detail = f"{shown} (+{more} more)" if more > 0 else shown
+            # profile_mcp_wire reports its skips as {profile: reason} (#4275).
+            detail = _first_items(phase_skipped)
         else:
-            detail = _json.dumps(details_blob)[:60]
+            detail = _json.dumps(details_blob, default=str)[:60]
+        at = entry.get("at", "—")
         # Reasons, failures and skips are plain text from the provisioner, not
         # Rich markup: ``[memory]`` in "could not read [memory] from hal0.toml"
         # would otherwise be swallowed as a style tag.
         table.add_row(
-            phase, status_cell, failures_cell, entry.get("at", "—"), _escape_markup(str(detail))
+            phase_name,
+            status_cell,
+            failures_cell,
+            _escape_markup(at if isinstance(at, str) else "—"),
+            _escape_markup(str(detail)),
         )
         if status == "warn":
-            warn_phases.append(phase)
+            warn_phases.append(phase_name)
     console.print(table)
     if warn_phases:
         console.print(
@@ -2310,24 +2361,69 @@ def agent_status(
     # truncated Detail blob: it is the one security-relevant setting an operator
     # is most likely to want to confirm at a glance, and `--json` should not be
     # the only way to see it.
-    _print_terminal_posture((data.get("phases") or {}).get("config_write") or {})
+    _print_terminal_posture(phases.get("config_write") or {})
     console.print(
-        f"[dim]hal0={data.get('hal0_version', '?')} "
-        f"hermes={data.get('hermes_version', '?')} "
-        f"completed_at={data.get('completed_at', '—')}[/dim]"
+        "[dim]"
+        + _escape_markup(
+            f"hal0={_report_text(data.get('hal0_version', '?'))} "
+            f"hermes={_report_text(data.get('hermes_version', '?'))} "
+            f"completed_at={_report_text(data.get('completed_at', '—'))}"
+        )
+        + "[/dim]"
     )
 
 
-def _print_terminal_posture(config_write_entry: dict[str, Any]) -> None:
+def _report_text(value: object) -> str:
+    """A provision-report value as one line of plain text (#4275)."""
+    if isinstance(value, str):
+        return value
+    import json as _json
+
+    return _json.dumps(value, default=str)
+
+
+def _report_count(value: object) -> int | None:
+    """A phase's failure or skip count, or None when it is not a count."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _report_items(value: object) -> list[str] | None:
+    """A phase's failures or skips as text lines, whatever shape they came in.
+
+    Most phases write a list of strings; ``profile_mcp_wire`` writes a mapping
+    of profile name to reason, which reads as ``name (reason)``. A single
+    string is one item. Anything else is not a list of items (#4275).
+    """
+    if isinstance(value, str):
+        return [value] if value else None
+    if isinstance(value, dict):
+        return [f"{_report_text(key)} ({_report_text(reason)})" for key, reason in value.items()]
+    if isinstance(value, list | tuple):
+        return [_report_text(item) for item in value]
+    return None
+
+
+def _first_items(items: list[str]) -> str:
+    """The first two items, joined, with a count of the rest."""
+    shown = "; ".join(items[:2])
+    more = len(items) - 2
+    return f"{shown} (+{more} more)" if more > 0 else shown
+
+
+def _print_terminal_posture(config_write_entry: object) -> None:
     """One line stating whether the agent can run commands on this box."""
+    if not isinstance(config_write_entry, dict):
+        return
     details = config_write_entry.get("details")
     if not isinstance(details, dict):
         return
     effective = details.get("terminal_tool")
     if effective not in {"on", "off"}:
         return
-    decision = details.get("terminal_tool_decision", effective)
-    reason = details.get("terminal_tool_reason", "?")
+    decision = _escape_markup(_report_text(details.get("terminal_tool_decision", effective)))
+    reason = _escape_markup(_report_text(details.get("terminal_tool_reason", "?")))
     if effective == "on":
         console.print(
             f"[yellow]terminal tool: ON[/yellow] — the agent can run commands as the "

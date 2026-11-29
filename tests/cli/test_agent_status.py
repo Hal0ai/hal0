@@ -321,3 +321,179 @@ def test_a_manager_that_cannot_read_falls_back_to_the_old_line(
     result = runner.invoke(agent_commands.app, ["status", "pi"])
     assert result.exit_code == 0, result.output
     assert "no provision.json yet" in _flat(result.output)
+
+
+# ── #4275: a provision report of an unexpected shape ─────────────────────────
+# The report is written by whichever release last provisioned the box, and a
+# phase may stop half-way. `status` renders what the report holds; an
+# unexpected shape reads as "unknown" with the phase name, never a traceback.
+
+
+def _status_of(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, report: object, *args: str):  # type: ignore[no-untyped-def]
+    state_dir = tmp_path / "hermes"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    text = report if isinstance(report, str) else json.dumps(report)
+    (state_dir / "provision.json").write_text(text)
+    monkeypatch.setattr(
+        agent_commands, "_agent_provision_state_file", lambda name: state_dir / "provision.json"
+    )
+    monkeypatch.setattr(agent_commands, "console", Console(width=400))
+    return runner.invoke(agent_commands.app, ["status", "hermes", *args])
+
+
+def test_status_renders_skipped_given_as_a_mapping_of_profile_to_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The issue's shape: profile_mcp_wire reports `skipped` as {profile: reason}."""
+    report = {
+        "phases": {
+            "profile_mcp_wire": {
+                "status": "ok",
+                "at": "2026-11-29T00:00:00Z",
+                "details": {
+                    "wired": ["default"],
+                    "skipped": {".deleted": "symlinked profile directory", "old": "invalid"},
+                },
+            }
+        }
+    }
+    result = _status_of(tmp_path, monkeypatch, report)
+    assert result.exit_code == 0, result.output
+    assert result.exception is None
+    assert ".deleted (symlinked profile directory)" in result.output
+    assert "old (invalid)" in result.output
+
+
+def test_status_counts_more_than_two_mapped_skips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    skipped = {f"p{i}": "invalid" for i in range(4)}
+    report = {"phases": {"profile_mcp_wire": {"status": "ok", "details": {"skipped": skipped}}}}
+    result = _status_of(tmp_path, monkeypatch, report)
+    assert result.exit_code == 0, result.output
+    assert "p0 (invalid); p1 (invalid) (+2 more)" in result.output
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "a string where an object belongs",
+        ["a", "list"],
+        None,
+        7,
+        {"status": ["not", "a", "string"]},
+        {"status": "ok", "at": 1732838400},
+        {"status": "ok", "failure_count": "three", "skipped_count": [1]},
+        {"status": "warn", "details": {"failures": {"probe": "timed out"}}},
+        {"status": "warn", "details": {"failures": [1, None, {"x": 1}]}},
+        {"status": "ok", "details": {"skipped": 5}},
+        {"status": "ok", "details": {"skipped": "one plain reason"}},
+        {"status": "ok", "details": ["not", "a", "mapping"]},
+        {"status": "fail", "reason": {"code": 3}},
+    ],
+    ids=[
+        "entry-str",
+        "entry-list",
+        "entry-null",
+        "entry-int",
+        "status-list",
+        "at-int",
+        "counts-wrong-type",
+        "failures-mapping",
+        "failures-non-str",
+        "skipped-int",
+        "skipped-str",
+        "details-list",
+        "reason-mapping",
+    ],
+)
+def test_status_never_raises_on_an_unexpected_phase_shape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: object
+) -> None:
+    report = {"phases": {"odd_phase": entry, "toolchain": {"status": "ok"}}}
+    result = _status_of(tmp_path, monkeypatch, report)
+    assert result.exit_code == 0, result.output
+    assert result.exception is None
+    assert "odd_phase" in result.output
+    assert "toolchain" in result.output
+
+
+@pytest.mark.parametrize("entry", ["text", ["a"], None, 7])
+def test_a_phase_that_is_not_an_object_reads_as_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: object
+) -> None:
+    result = _status_of(tmp_path, monkeypatch, {"phases": {"odd_phase": entry}})
+    assert result.exit_code == 0, result.output
+    row = next(line for line in result.output.splitlines() if "odd_phase" in line)
+    assert "unknown" in row
+
+
+def test_a_status_that_is_not_a_string_reads_as_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = _status_of(tmp_path, monkeypatch, {"phases": {"odd_phase": {"status": {"x": 1}}}})
+    assert result.exit_code == 0, result.output
+    row = next(line for line in result.output.splitlines() if "odd_phase" in line)
+    assert "unknown" in row
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        ["not", "an", "object"],
+        json.dumps("just text"),
+        42,
+        {"phases": ["a", "list"]},
+        {"phases": "text"},
+    ],
+    ids=["list", "str", "int", "phases-list", "phases-str"],
+)
+def test_a_report_that_is_not_the_expected_object_is_named_not_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, report: object
+) -> None:
+    result = _status_of(tmp_path, monkeypatch, report)
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.output
+    assert "unknown" in result.output
+    assert "Traceback" not in result.output
+
+
+def test_a_report_that_is_not_json_is_named_not_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = _status_of(tmp_path, monkeypatch, "{ not json")
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "could not be read" in result.output
+
+
+@pytest.mark.parametrize(
+    "config_write",
+    [
+        "text",
+        ["a"],
+        {"details": "text"},
+        {"details": {"terminal_tool": "on", "terminal_tool_reason": ["x"]}},
+    ],
+    ids=["entry-str", "entry-list", "details-str", "reason-list"],
+)
+def test_terminal_posture_tolerates_an_unexpected_config_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config_write: object
+) -> None:
+    result = _status_of(tmp_path, monkeypatch, {"phases": {"config_write": config_write}})
+    assert result.exit_code == 0, result.output
+    assert result.exception is None
+
+
+@pytest.mark.parametrize(
+    "report",
+    [["not", "an", "object"], {"phases": ["a"]}],
+    ids=["list", "phases-list"],
+)
+def test_status_json_of_an_unexpected_report_is_still_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, report: object
+) -> None:
+    result = _status_of(tmp_path, monkeypatch, report, "--json")
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["name"] == "hermes"
+    assert payload["provisioned"] is True
