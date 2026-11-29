@@ -510,7 +510,8 @@ def _ensure_hermes_writable_or_die() -> None:
         "root-owned /var/lib/hal0.\n\n"
         "Re-run as root:\n    sudo hal0 agent install hermes\n\n"
         f"(Provisioning runs as root, then drops to the "
-        f"'{_AGENT_RUNTIME_USER}' agent user to write the trees born-owned.)"
+        f"'{_AGENT_RUNTIME_USER}' agent user to write the trees born-owned.)",
+        multiline=True,
     )
 
 

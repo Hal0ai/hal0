@@ -475,23 +475,32 @@ def run_with_progress(
     return outcome.get("value")
 
 
-def plain_text(text: str) -> str:
+def plain_text(text: str, *, keep_newlines: bool = True) -> str:
     """``text`` with every control character but newline and tab replaced by
     U+FFFD, so an escape byte from a file name or a child's output never
-    reaches a terminal (#4292)."""
+    reaches a terminal (#4292). With ``keep_newlines=False`` a newline becomes
+    " ⏎ " as well, so the text stays one line: a name with a newline in it
+    cannot print a line that looks like one of hal0's own."""
+    if not keep_newlines:
+        text = text.replace("\r\n", "\n").replace("\n", " \u23ce ")
     return "".join(
         ch if ch in "\n\t" or (ch.isprintable() and not 0x80 <= ord(ch) < 0xA0) else "\ufffd"
         for ch in text
     )
 
 
-def die(msg: str, code: int = 1) -> None:
+def die(msg: str, code: int = 1, *, multiline: bool = False) -> None:
     """Print an error to stderr and exit.
 
     ``msg`` is printed as plain text, never read as console markup: it often
     carries a path or another program's text, and ``[memory]`` or a stray
-    ``[/red]`` in it would vanish or stop the print (#4292)."""
+    ``[/red]`` in it would vanish or stop the print (#4292). It is one error,
+    so it is printed on one line: a newline in it is shown as " ⏎ ", and a
+    file name that holds one cannot forge a second line. A caller whose own
+    message is laid out over several lines passes ``multiline=True``."""
     from rich.text import Text
 
-    _console.print(Text.assemble(("Error:", "bold red"), " ", plain_text(msg)))
+    _console.print(
+        Text.assemble(("Error:", "bold red"), " ", plain_text(msg, keep_newlines=multiline))
+    )
     sys.exit(code)

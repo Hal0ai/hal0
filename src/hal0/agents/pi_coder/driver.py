@@ -191,7 +191,7 @@ def _note(message: str) -> None:
     character never reaches root's terminal (#4292 review)."""
     safe = "".join(
         ch if ch == "\t" or (ch.isprintable() and not 0x80 <= ord(ch) < 0xA0) else "\ufffd"
-        for ch in message
+        for ch in message.replace("\n", " \u23ce ")
     )
     print(safe, file=sys.stderr)
 
@@ -297,10 +297,10 @@ def _resolved_in(home: Path, path: Path) -> Path:
         inside = parent.is_relative_to(home.resolve())
     except _RESOLVE_ERRORS as exc:
         raise owner_fs.UnsafePath(
-            f"{path} cannot be resolved ({type(exc).__name__}); not used"
+            f"{str(path)!r} cannot be resolved ({type(exc).__name__}); not used"
         ) from None
     if not inside:
-        raise owner_fs.UnsafePath(f"{path} resolves outside {home}; not used")
+        raise owner_fs.UnsafePath(f"{str(path)!r} resolves outside {str(home)!r}; not used")
     return parent / path.name
 
 
@@ -316,10 +316,12 @@ def _read_target_in(home: Path, path: Path) -> Path:
         inside = target.is_relative_to(home.resolve())
     except _RESOLVE_ERRORS as exc:
         raise owner_fs.UnsafePath(
-            f"{path} cannot be resolved ({type(exc).__name__}); not read"
+            f"{str(path)!r} cannot be resolved ({type(exc).__name__}); not read"
         ) from None
     if not inside:
-        raise owner_fs.UnsafePath(f"{path} resolves to {target}, outside {home}; not read")
+        raise owner_fs.UnsafePath(
+            f"{str(path)!r} resolves to {str(target)!r}, outside {str(home)!r}; not read"
+        )
     return target
 
 
@@ -337,13 +339,15 @@ def _read_home_file(home: Path, path: Path) -> bytes:
         data = owner_fs.read_regular(target)
     except FileNotFoundError:
         if os.path.islink(path):
-            raise owner_fs.UnsafePath(f"{path} is a link to a missing file; not read") from None
+            raise owner_fs.UnsafePath(
+                f"{str(path)!r} is a link to a missing file; not read"
+            ) from None
         raise
     except owner_fs.UnsafePath as exc:
         if str(path) in str(exc):
             raise
         # The refusal names the resolved target; say which file was asked for.
-        raise owner_fs.UnsafePath(f"{path}: {exc}") from None
+        raise owner_fs.UnsafePath(f"{str(path)!r}: {exc}") from None
     mode = stat.S_IMODE(os.stat(target, follow_symlinks=False).st_mode)
     was_link = 1 if os.path.islink(path) else 0
     return f"{mode:o} {was_link}\n".encode("ascii") + data

@@ -556,3 +556,39 @@ def test_a_path_resolve_cannot_handle_is_refused_not_raised_raw(home, monkeypatc
     drv._remove_mcp_config()  # no exception
     monkeypatch.undo()
     assert json.loads((agent / "mcp.json").read_text()) == {"mcpServers": {"hal0-admin": {}}}
+
+
+def test_uninstall_narrows_a_wider_mcp_json_to_0600(home):
+    """The clamp: a 0644 mcp.json that held a hal0 entry is written back 0600."""
+    agent = _agent_dir(home)
+    path = agent / "mcp.json"
+    path.write_text(json.dumps({"mcpServers": {"hal0-admin": {}, "mine": {}}}))
+    path.chmod(0o644)
+    PiDriver(runner=_FakeRunner())._remove_mcp_config()
+    assert (os.stat(path).st_mode & 0o777) == 0o600
+
+
+def test_install_keeps_the_mode_settings_json_had(home):
+    """Through an in-home link: the regular file that replaces the link gets
+    the mode the linked file had, not write_atomic's 0644 for a link."""
+    agent = _agent_dir(home)
+    target = home / "dotfiles-settings.json"
+    target.write_text(json.dumps({"editor": "vim"}))
+    target.chmod(0o640)
+    (agent / "settings.json").symlink_to(target)
+    PiDriver(runner=_FakeRunner())._write_pi_settings()
+    path = agent / "settings.json"
+    assert not path.is_symlink()
+    assert (os.stat(path).st_mode & 0o777) == 0o640
+
+
+def test_a_refusal_names_the_file_that_was_asked_for(home):
+    """mcp.json links to a FIFO in the home: the refusal is raised for the
+    FIFO's path, and the message still names mcp.json."""
+    agent = _agent_dir(home)
+    fifo = home / "pipe"
+    os.mkfifo(fifo)
+    (agent / "mcp.json").symlink_to(fifo)
+    with pytest.raises(owner_fs.UnsafePath) as caught:
+        PiDriver(runner=_FakeRunner())._home_read(agent / "mcp.json")
+    assert "mcp.json" in str(caught.value) and "pipe" in str(caught.value)

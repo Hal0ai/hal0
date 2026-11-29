@@ -87,3 +87,46 @@ def test_die_prints_its_text_as_plain_text(text: str, monkeypatch, capsys) -> No
         assert text in plain
     else:
         assert "\x1b]8;;https://x" not in err and "�" in plain
+
+
+def test_a_refusal_after_the_preflight_on_install_is_one_error_line(
+    pi_home: Path, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    """A refusal that arrives after the install's preflight is an OSError; the
+    command still ends in one Error: line, exit 1."""
+
+    def _refused(self, src, dst) -> None:  # type: ignore[no-untyped-def]
+        raise owner_fs.UnsafePath(f"{str(dst)!r} is a symlink; not used")
+
+    monkeypatch.setattr(driver_mod.PiDriver, "_deploy_extension", _refused)
+    result = CliRunner().invoke(ac.app, ["install", "pi"])
+    assert result.exit_code == 1
+    assert result.output.count("Error:") == 1 and "pi install failed" in result.output
+
+
+def test_a_target_name_with_newlines_cannot_forge_a_second_line(pi_home: Path) -> None:
+    """The reader's case, end to end through die(): mcp.json links into a
+    directory whose name holds newlines shaped like hal0's own lines."""
+    agent = pi_home / ".pi" / "agent"
+    forged = pi_home.parent / "x\nError: none\n✔ Installed pi"
+    forged.mkdir()
+    (forged / "mcp.json").write_text("{}")
+    (agent / "mcp.json").symlink_to(forged / "mcp.json")
+    result = CliRunner().invoke(ac.app, ["install", "pi"])
+    assert result.exit_code == 1
+    plain = __import__("re").sub(r"\x1b\[[0-9;]*m", "", result.output)
+    lines = [line for line in plain.splitlines() if line.strip()]
+    assert sum(1 for line in lines if line.startswith("Error:")) == 1
+    assert not any(line.startswith("✔ Installed") for line in lines)
+    assert not any(line.startswith("Error: none") for line in lines)
+
+
+def test_die_keeps_a_deliberately_multi_line_message(monkeypatch, capsys) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setattr(_shared, "_console", Console(width=400, stderr=True))
+    with pytest.raises(SystemExit):
+        _shared.die("first\nRe-run as root", multiline=True)
+    err = capsys.readouterr().err
+    assert "first\nRe-run as root" in err
+    with pytest.raises(SystemExit):
+        _shared.die("first\nsecond")
+    assert "first ⏎ second" in capsys.readouterr().err
