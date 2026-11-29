@@ -358,6 +358,7 @@ async def test_a_restarted_engine_that_is_still_loading_moves_the_slot_to_warmin
 
     assert SlotState.ERROR not in states
     assert states[-2:] == [SlotState.WARMING, SlotState.READY]
+    assert sm._states[sm._key("chat")].message == "engine restarted by systemd (model server ready)"
     assert len([line for line in _lines(caplog) if "restarted_by=systemd" in line]) == 1
     assert _watcher_alive(sm)
 
@@ -402,7 +403,9 @@ async def test_counts_from_before_the_restart_do_not_carry_over(
     async def no_rewarm(self: Any, slot_name: str) -> None:
         return None
 
-    monkeypatch.setattr(wd_mod.SlotWatchdog, "_rewarm_after_restart", no_rewarm)
+    # raising=False: on a watcher without the re-warm step this test must fail
+    # by its assertion (the stall count carried over), not by AttributeError.
+    monkeypatch.setattr(wd_mod.SlotWatchdog, "_rewarm_after_restart", no_rewarm, raising=False)
     unit = Unit(container_stub)
     sm = await _ready(unit)
     real = container_stub.is_active
@@ -433,7 +436,11 @@ async def test_counts_from_before_the_restart_do_not_carry_over(
         return real(slot)
 
     container_stub.is_active = is_active  # type: ignore[method-assign]
-    await _until(lambda: not script and calls["n"] >= 6)
+    # Either the script ran out with the slot still watched, or an ERROR was
+    # stamped (the watcher then stops probing, so wait for either).
+    await _until(
+        lambda: (not script and calls["n"] >= 6) or sm._current_state("chat") is SlotState.ERROR
+    )
     assert unit.inactive_seen == 1
     assert sm._current_state("chat") is SlotState.READY
 

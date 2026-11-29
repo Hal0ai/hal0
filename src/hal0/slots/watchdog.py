@@ -50,6 +50,9 @@ log = logging.getLogger(__name__)
 #: systemd restarted under a live slot (#4104). ``load()`` reads it to leave
 #: that slot alone, and the manager's adopted-WARMING poll promotes it.
 _ADOPTED_WARMING_KEY = "adopted_warming"
+#: The record message of a slot :meth:`SlotWatchdog._rewarm_after_restart` put
+#: into WARMING; the manager's promotion reads it to say which case it was.
+_REWARM_MESSAGE = "engine restarted by systemd; model server loading"
 
 #: Active polls between two reads of the unit's automatic-restart counter
 #: (#4104). One ``systemctl show`` per slot every 15 polls, about 30 seconds.
@@ -662,7 +665,7 @@ class SlotWatchdog:
                 await host._transition(
                     slot_name,
                     SlotState.WARMING,
-                    message="engine restarted by systemd; model server loading",
+                    message=_REWARM_MESSAGE,
                     extra={"health_ok": False, _ADOPTED_WARMING_KEY: True},
                     force=True,
                 )
@@ -951,6 +954,7 @@ __all__ = [
     "_FAIL_WATCH_INTERVAL_S",
     "_FAIL_WATCH_LIVE_STATES",
     "_HEALTH_FAIL_STRIKES",
+    "_REWARM_MESSAGE",
     "_STALL_CEILING_S",
     "_STALL_CEILING_STRIKES",
     "_STALL_REPROBE_INTERVAL_S",

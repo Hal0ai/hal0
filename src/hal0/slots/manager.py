@@ -135,6 +135,7 @@ from hal0.slots.watchdog import (
     _FAIL_WATCH_INTERVAL_S,
     _FAIL_WATCH_LIVE_STATES,
     _HEALTH_FAIL_STRIKES,
+    _REWARM_MESSAGE,
     _WARMING_INACTIVE_STRIKES,
     _WARMING_STALE_AFTER_S,
     SlotWatchdog,
@@ -6055,11 +6056,13 @@ class SlotManager:
     async def _promote_adopted_warming_loop(self, slot_name: str) -> None:
         """Promote an ADOPTED WARMING slot to READY once ``/health`` answers.
 
-        Only adoption starts this loop. A cold load started by this process
-        never does: its own ``_await_ready`` owns the WARMING → READY edge,
-        and the fail-watcher's rule that ``/health`` is not probed during
-        WARMING stays intact for it. Exits on promotion, on any other
-        transition (which cancels it, see ``_transition``), or after
+        Two things start this loop: adoption of a running slot whose model
+        server has not answered yet (#2442), and the fail-watcher's re-warm of
+        a live slot whose engine systemd restarted (#4104). A cold load started
+        by this process never does: its own ``_await_ready`` owns the
+        WARMING → READY edge, and the fail-watcher's rule that ``/health`` is
+        not probed during WARMING stays intact for it. Exits on promotion, on
+        any other transition (which cancels it, see ``_transition``), or after
         ``_ADOPTED_WARMING_POLL_MAX_S``, when the watchdog's stale-WARMING
         reload takes over.
         """
@@ -6125,11 +6128,17 @@ class SlotManager:
         port = _cfg_port(cfg) if cfg else 0
         if cfg and port and not is_npu_trio_shadow(cfg):
             self._register_container_upstream(slot_name, port)
+        rec = self._states.get(self._key(slot_name))
+        restarted = rec is not None and rec.message == _REWARM_MESSAGE
         await self._transition(
             slot_name,
             SlotState.READY,
             port=port,
-            message="adopted running slot (model server ready)",
+            message=(
+                "engine restarted by systemd (model server ready)"
+                if restarted
+                else "adopted running slot (model server ready)"
+            ),
             extra={"health_ok": True},
         )
         log.info("slot.adopt_promoted", extra={"slot": slot_name, "port": port})
