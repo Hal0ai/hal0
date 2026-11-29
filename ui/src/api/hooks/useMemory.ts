@@ -489,6 +489,26 @@ export function useMemoryEnabledPending(): boolean {
   return q.isPending
 }
 
+/**
+ * The memory gate as a read that can be pending or failed (#4134). `useMemoryEnabled()` is
+ * `false` both when memory is off and while `/api/status` has not answered or has failed, which
+ * a caller deciding "nothing needs attention" must not confuse. Same cache key, so no extra
+ * request. `failed` is true only when the status read failed with no earlier answer to read.
+ */
+export function useMemoryEnabledState(): { enabled: boolean; pending: boolean; failed: boolean } {
+  const q = useQuery<{ memory_enabled?: boolean }>({
+    queryKey: ['status', 'memory_enabled'],
+    queryFn: () => apiGet<{ memory_enabled?: boolean }>(ENDPOINTS.status),
+    staleTime: 30_000,
+    refetchInterval: 30_000,
+  })
+  return {
+    enabled: q.data?.memory_enabled === true,
+    pending: q.isPending,
+    failed: q.isError && q.data === undefined,
+  }
+}
+
 // ── Agents (GET /api/memory/agents) ─────────────────────────────────────────
 //
 // Connected coding-agent banks and the harness install one-liner.

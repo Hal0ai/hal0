@@ -20,9 +20,11 @@ const hermesWith = (profiles: Array<{ name: string; healthy: boolean }>) => ({
 })
 const MEMORY_OK = { data: healthReport() }
 
-const state: { notifs: any[]; diagnoses: any[]; doctor: any; restartPending: boolean; failing: string[]; drift: any; updates: any; health: any; slots: any; hermes: any; memoryOn: boolean; memory: any; memoryAsked: boolean[] } = {
+const state: { notifs: any[]; diagnoses: any[]; doctor: any; restartPending: boolean; failing: string[]; drift: any; driftQ: any; updates: any; health: any; slots: any; hermes: any; memoryOn: boolean; memoryGate: any; memory: any; memoryAsked: boolean[] } = {
   hermes: HERMES_OK,
   memoryOn: true,
+  memoryGate: {},
+  driftQ: {},
   memory: MEMORY_OK,
   memoryAsked: [],
   notifs: [],
@@ -46,7 +48,7 @@ vi.mock('@/api/hooks/useRuntime', () => ({
   failingChecks: () => state.failing,
 }))
 vi.mock('@/api/hooks/useUpdates', () => ({
-  useSlotDrift: () => ({ data: state.drift }),
+  useSlotDrift: () => ({ data: state.drift, ...state.driftQ }),
   useRestartDriftedSlots: () => ({ mutate: restart, isPending: state.restartPending }),
   useUpdateState: () => ({ data: state.updates }),
 }))
@@ -57,7 +59,7 @@ vi.mock('@/api/hooks/useAgents', () => ({
   useAgentOverview: (name: string) => (name === 'hermes' ? state.hermes : { data: null }),
 }))
 vi.mock('@/api/hooks/useMemory', () => ({
-  useMemoryEnabled: () => state.memoryOn,
+  useMemoryEnabledState: () => ({ enabled: state.memoryOn, pending: false, failed: false, ...state.memoryGate }),
   useMemoryHealth: (opts: { enabled?: boolean } = {}) => {
     state.memoryAsked.push(opts.enabled !== false)
     return opts.enabled === false ? { data: undefined, isLoading: false, isError: false } : state.memory
@@ -93,6 +95,8 @@ beforeEach(() => {
   state.slots = SLOTS_OK
   state.hermes = HERMES_OK
   state.memoryOn = true
+  state.memoryGate = {}
+  state.driftQ = {}
   state.memory = MEMORY_OK
   state.memoryAsked = []
   run.mockClear()
@@ -355,6 +359,68 @@ describe('OvNeedsYou', () => {
       state.memory = { data: { enabled: false, reason: 'memory_disabled', checked_at: '', verdict: null, partial: [], steps: [] } }
       mount()
       expect(host.querySelector('[data-testid="ov-inbox-clear"]')!.getAttribute('data-state')).toBe('known')
+    })
+  })
+
+  describe('slot drift (#4134 review)', () => {
+    it('reads Checking while the drift read loads', () => {
+      state.drift = undefined
+      state.driftQ = { isLoading: true }
+      mount()
+      expect(host.querySelector('[data-testid="ov-inbox-clear"]')!.getAttribute('data-state')).toBe('checking')
+    })
+
+    it('reads Status unknown and names slot drift when the drift read failed with nothing held', () => {
+      state.drift = undefined
+      state.driftQ = { isLoading: false, isError: true }
+      mount()
+      const line = host.querySelector('[data-testid="ov-inbox-clear"]')!
+      expect(line.getAttribute('data-state')).toBe('unknown')
+      expect(line.textContent).toContain('could not read slot drift')
+    })
+
+    it('a drift refresh that failed while the last answer is held keeps All clear', () => {
+      state.driftQ = { isLoading: false, isError: true }
+      mount()
+      expect(host.querySelector('[data-testid="ov-inbox-clear"]')!.getAttribute('data-state')).toBe('known')
+    })
+  })
+
+  describe('the memory gate (#4134 review)', () => {
+    it('reads Checking, not All clear, while /api/status has not answered', () => {
+      state.memoryOn = false
+      state.memoryGate = { pending: true }
+      mount()
+      const line = host.querySelector('[data-testid="ov-inbox-clear"]')!
+      expect(line.getAttribute('data-state')).toBe('checking')
+      expect(line.textContent).not.toContain('All clear')
+      // Memory health is not asked for until the gate says memory is on.
+      expect(state.memoryAsked.every((asked) => asked === false)).toBe(true)
+    })
+
+    it('reads Status unknown and names memory when /api/status failed with nothing held', () => {
+      state.memoryOn = false
+      state.memoryGate = { failed: true }
+      mount()
+      const line = host.querySelector('[data-testid="ov-inbox-clear"]')!
+      expect(line.getAttribute('data-state')).toBe('unknown')
+      expect(line.textContent).toContain('could not read memory')
+      expect(line.textContent).not.toContain('All clear')
+    })
+
+    it('moves from Checking to the memory row once the gate answers on', () => {
+      state.memoryOn = false
+      state.memoryGate = { pending: true }
+      state.memory = { data: healthReport({ steps: pathSteps({ knowledge: { reason: 'knowledge_stale', figures: { pages_stale: 3, models_stale: 0, refresh_failed: 0 } } }) }) }
+      mount()
+      expect(host.querySelector('[data-testid="ov-inbox-clear"]')!.getAttribute('data-state')).toBe('checking')
+      state.memoryOn = true
+      state.memoryGate = {}
+      act(() => {
+        root.render(<OvNeedsYou onGo={() => {}} />)
+      })
+      expect(host.querySelector('[data-testid="ov-inbox-clear"]')).toBeNull()
+      expect(host.querySelector('.ov-att .ov-eye')!.textContent).toBe('memory')
     })
   })
 
