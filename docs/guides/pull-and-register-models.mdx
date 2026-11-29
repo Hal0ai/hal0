@@ -371,8 +371,13 @@ again: it moves the rest and switches the store.
 A move re-points the moved models' registry paths into the new directory, so
 slots keep loading them. A model that an older release's move left pointing
 at the old directory is re-pointed by the next `hal0 model scan`, or by the
-scan at start-up, when the same file sits at the same place in the store; the
-scan lists it as re-pointed.
+scan at start-up, when nothing about it is a guess: its file is certainly gone
+from the old place (a model on a disk that is not mounted is never touched),
+and the store holds a file in the same folder, with the same name and size,
+that nothing else points at. The scan prints such a model as re-pointed, with
+both paths. A model whose file it finds but cannot be sure of is printed with
+that file and the reason; if the file is right, re-point it with
+`PUT /api/models/<id>` and its `path`.
 
 ## List, inspect, and remove
 
