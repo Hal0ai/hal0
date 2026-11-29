@@ -352,8 +352,10 @@ async def scan_models(request: Request) -> dict[str, Any]:
 
     Returns ``{added, skipped, scanned_roots}`` in both modes (plus
     ``pruned`` / ``missing_referenced`` / ``reconciled`` /
-    ``reconcile_referenced`` on the auto-scan path) so the UI's
-    toast-render path is unchanged.
+    ``reconcile_referenced``, and ``relinked`` / ``relink_refused`` for rows
+    re-pointed at a file that moved into the store or left with the file
+    found, on the auto-scan path; #4206) so the UI's toast-render path is
+    unchanged.
     """
     # Mid-move a model is in neither store, or both: a scan would register or
     # prune the wrong rows (#3987).
@@ -372,6 +374,48 @@ async def scan_models(request: Request) -> dict[str, Any]:
     prune = bool(body.get("prune", False)) if isinstance(body, dict) else False
     cfg = load_hal0_config()
     return await _svc.auto_scan_and_register(registry, cfg.models, event_bus, prune=prune)
+
+
+@router.post("/repoint", dependencies=[Depends(holds_model_store)])
+async def repoint_models(request: Request) -> dict[str, Any]:
+    """Re-point the models that lived under a former store the operator names (#4206).
+
+    Body: ``{"from": "/old/store", "apply": false}``. For a box whose store was
+    moved before hal0 re-pointed models itself, and whose old store no scan can
+    name: the operator's statement that the setting once named ``from`` makes
+    it a former store. Each row under it whose file is gone is re-pointed to
+    the same place below the current store, with the same checks as the scan
+    (a file the scan would register, no tombstone, no other model on it, the
+    size on record). ``apply`` false (the default) changes nothing and lists
+    under ``would_repoint`` what would change; true does it and lists
+    ``repointed``. ``refused`` lists the rows with a likely file that were left,
+    and why. ``from`` is used as a path prefix and for existence checks only.
+    """
+    refuse_during_store_change("re-point the models")
+    try:
+        body = await request.json()
+    except Exception as exc:
+        raise BadRequest("body must be valid JSON", details={"error": str(exc)}) from exc
+    if not isinstance(body, dict) or not isinstance(body.get("from"), str):
+        raise BadRequest(
+            "body must be a JSON object with 'from', the former store's absolute path",
+            code="models.repoint_invalid_from",
+        )
+    apply = bool(body.get("apply", False))
+    from hal0.registry.discover import repoint_from
+
+    registry = request.app.state.model_registry
+    cfg = load_hal0_config()
+    result = await asyncio.to_thread(repoint_from, registry, cfg.models, body["from"], apply=apply)
+    if apply:
+        from hal0.services.models_service import emit_relink_events
+
+        await emit_relink_events(
+            getattr(request.app.state, "events", None),
+            {"relinked": result.get("repointed", [])},
+            source="repoint",
+        )
+    return result
 
 
 @router.post("/add-from-path", status_code=201, dependencies=[Depends(holds_model_store)])

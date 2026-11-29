@@ -39,7 +39,44 @@ from typing import Any, Literal
 
 from hal0.redaction import redact_log_line, redact_text_tree
 
-__all__ = ["ActionRecorder", "AuditStore", "audit_action"]
+__all__ = ["ActionRecorder", "AuditStore", "audit_action", "recent_event_data"]
+
+
+def recent_event_data(action: str, *, limit: int, db: Path | None = None) -> list[dict[str, Any]]:
+    """The ``data`` of the newest ``limit`` events of type ``action``, newest first.
+
+    Read-only and bounded, for a caller that only needs a few facts the event
+    log already holds (the model store's former paths, #4206). An activity
+    log that is off, missing, locked or unreadable yields ``[]``: this never
+    raises.
+    """
+    if db is None:
+        from hal0.config.paths import activity_db
+
+        db = activity_db()
+    try:
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1.0)
+    except sqlite3.Error:
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT after FROM audit WHERE kind = 'event' AND action = ? ORDER BY id DESC LIMIT ?",
+            (action, int(limit)),
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+    out: list[dict[str, Any]] = []
+    for (raw,) in rows:
+        try:
+            data = json.loads(raw) if raw else None
+        except (TypeError, ValueError):
+            continue
+        if isinstance(data, dict):
+            out.append(data)
+    return out
+
 
 Kind = Literal["action", "event"]
 Severity = Literal["info", "warn", "error", "ok"]

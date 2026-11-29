@@ -549,6 +549,26 @@ async def commit_scan_rows(
     }
 
 
+async def emit_relink_events(event_bus: Any, result: dict[str, Any], *, source: str) -> None:
+    """One ``model.relinked`` event per row a scan re-pointed after a store move (#4206).
+
+    The event keeps the old path, which nothing else records. Every scan call
+    site emits them: the scan route, the store switch's rescan, a roots change
+    and the start-up scan. Best-effort: a bus that fails changes nothing.
+    """
+    if event_bus is None:
+        return
+    for moved in result.get("relinked", []) or []:
+        with contextlib.suppress(Exception):
+            await event_bus.emit(
+                "model.relinked",
+                "info",
+                f"model:{moved['id']}",
+                f"{moved['id']}: re-pointed from {moved['from']} to {moved['to']} ({source})",
+                data={**moved, "source": source},
+            )
+
+
 async def auto_scan_and_register(
     registry: Any,
     models_cfg: Any,
@@ -591,17 +611,7 @@ async def auto_scan_and_register(
                     "source": "scan",
                 },
             )
-        # A row re-pointed at its file after a store move (#4206): keep the old
-        # path in the event, since nothing else records it.
-        for moved in result.get("relinked", []):
-            with contextlib.suppress(Exception):
-                await event_bus.emit(
-                    "model.relinked",
-                    "info",
-                    f"model:{moved['id']}",
-                    f"{moved['id']}: re-pointed from {moved['from']} to {moved['to']} (scan)",
-                    data={**moved, "source": "scan"},
-                )
+        await emit_relink_events(event_bus, result, source="scan")
         # Best-effort: surface pruned rows as a distinct event so the UI /
         # audit trail records the reconcile (mirrors model.registered).
         for mid in result.get("pruned", []):

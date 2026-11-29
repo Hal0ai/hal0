@@ -733,3 +733,40 @@ def test_model_scan_lists_models_re_pointed_to_their_moved_file(
     assert "other its file is gone; it may be /mnt/new/O/o.gguf (size_differs)" in out
     assert "PUT /api/models/other" in out
     assert "Nothing new" not in result.output
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_model_repoint_shows_first_and_applies_on_request(
+    monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    seen: dict[str, Any] = {}
+    entry = {"id": "m", "from": "/old/U/u.gguf", "to": "/new/U/u.gguf", "via": "operator"}
+
+    def fake_post(path: str, *, json: Any = None, **_kw: Any) -> dict[str, Any]:
+        seen.update(path=path, json=json)
+        key = "repointed" if json["apply"] else "would_repoint"
+        return {
+            "applied": json["apply"],
+            key: [entry],
+            "refused": [
+                {
+                    "id": "dup",
+                    "path": "/old/D/d.gguf",
+                    "candidate": "/new/D/d.gguf",
+                    "reason": "another_row_points_at_it",
+                    "held_by": "d-q4",
+                }
+            ],
+        }
+
+    monkeypatch.setattr(shared, "api_post", fake_post)
+    args = ["repoint", "--from", "/old"] + (["--apply"] if apply else [])
+    result = runner.invoke(model_commands.app, args)
+
+    assert result.exit_code == 0, result.output
+    assert seen == {"path": "/api/models/repoint", "json": {"from": "/old", "apply": apply}}
+    out = " ".join(result.output.split())
+    verb = "re-pointed" if apply else "would re-point"
+    assert f"m {verb}: /old/U/u.gguf → /new/U/u.gguf" in out
+    assert "held by d-q4" in out
+    assert ("--apply" in out) is (not apply)

@@ -462,10 +462,12 @@ def model_scan() -> None:
             f"→ {moved.get('to')}[/dim]"
         )
     for left in result.get("relink_refused", []) or []:
+        held = f", held by {left['held_by']}" if left.get("held_by") else ""
         console.print(
             f"  [yellow]?[/yellow] {left.get('id')} [dim]its file is gone; it may be "
-            f"{left.get('candidate')} ({left.get('reason')}). If so, re-point it: "
-            f"PUT /api/models/{left.get('id')} with that path.[/dim]"
+            f"{left.get('candidate')} ({left.get('reason')}{held}). If so, re-point it: "
+            f"PUT /api/models/{left.get('id')} with that path, or hal0 model repoint "
+            f"--from <the old store>.[/dim]"
         )
     # Auto-scan rows whose path is now under a skipped dir (e.g. ComfyUI
     # custom_nodes/) are removed at scan time; say so, never silently.
@@ -723,6 +725,61 @@ def model_store(
         for mid in added:
             console.print(f"    [green]+[/green] {mid}")
     console.print("[dim]Running slots pick up the new mount on their next restart.[/dim]")
+
+
+@app.command("repoint")
+def model_repoint(
+    from_store: str = typer.Option(
+        ..., "--from", help="The model store the setting named before (absolute path)."
+    ),
+    apply: bool = typer.Option(
+        False, "--apply", help="Re-point the models; without it, only show what would change."
+    ),
+) -> None:
+    """Re-point the models that lived under a former model store (#4206).
+
+    For a box whose store was moved before hal0 re-pointed models itself:
+    each model under the old store whose file is gone is pointed at the same
+    place in the current store, when that file is there with the size on
+    record and nothing else points at it. Shows what it would do unless
+    ``--apply`` is given.
+    """
+    url = _api_base()
+    if _api_unreachable(url):
+        raise typer.Exit(1)
+    from hal0.cli._shared import api_post
+
+    try:
+        result = api_post(
+            "/api/models/repoint",
+            json={"from": from_store, "apply": apply},
+            timeout=_RM_TIMEOUT_S,
+        )
+    except CliApiError as exc:
+        die(str(exc))
+        return
+    moved = result.get("repointed" if apply else "would_repoint", []) or []
+    verb = "re-pointed" if apply else "would re-point"
+    for entry in moved:
+        console.print(
+            f"  [green]~[/green] {entry.get('id')} [dim]{verb}: {entry.get('from')} "
+            f"→ {entry.get('to')}[/dim]"
+        )
+    for left in result.get("refused", []) or []:
+        held = f", held by {left['held_by']}" if left.get("held_by") else ""
+        console.print(
+            f"  [yellow]?[/yellow] {left.get('id')} [dim]left as it is: {left.get('candidate')} "
+            f"({left.get('reason')}{held})[/dim]"
+        )
+    if not moved:
+        console.print(f"Nothing to re-point under {from_store}.")
+    elif not apply:
+        console.print(
+            f"[bold]{len(moved)}[/bold] model(s) would be re-pointed. "
+            "Run again with [bold]--apply[/bold] to do it."
+        )
+    else:
+        console.print(f"[bold]{len(moved)}[/bold] model(s) re-pointed.")
 
 
 def _is_general_llm_slot(row: Any) -> bool:

@@ -139,39 +139,52 @@ def test_a_row_an_earlier_move_left_behind_is_repaired_at_the_next_start(
 def test_a_scan_does_not_guess_between_two_rows_that_would_share_a_file(
     tmp_hal0_home: str, tmp_path: Path
 ) -> None:
-    store = cfg_paths.models_dir()
+    store_copy = _seed(cfg_paths.models_dir(), "A", "same.gguf")
     registry = ModelRegistry()
-    for model_id, gone in (("first", "gone-1"), ("second", "gone-2")):
-        registry.add(Model(id=model_id, path=str(tmp_path / gone / "A" / "same.gguf")))
-    _seed(store, "A", "same.gguf")
-    with TestClient(create_app()) as client:
-        scan = client.post("/api/models/scan", json={}).json()
+    stale = {}
+    for model_id, top in (("first", "gone-1"), ("second", "gone-2")):
+        folder = _verified_stale_path(tmp_path, "A", top).parent
+        stale[model_id] = folder / "same.gguf"
+        registry.add(
+            Model(id=model_id, path=str(stale[model_id]), size_bytes=store_copy.stat().st_size)
+        )
+
+    scan = _scan()
 
     assert scan["relinked"] == []
-    assert registry.get("first").path == str(tmp_path / "gone-1" / "A" / "same.gguf")
-    assert registry.get("second").path == str(tmp_path / "gone-2" / "A" / "same.gguf")
+    for model_id in ("first", "second"):
+        assert registry.get(model_id).path == str(stale[model_id])
+        assert [r["reason"] for r in scan["relink_refused"] if r["id"] == model_id] == [
+            "another_row_would_share_it"
+        ]
 
 
-@pytest.mark.parametrize(
-    ("old_path", "size_bytes", "why"),
-    [
-        ("{gone}/Other/used-model-Q4_K_M.gguf", 0, "another place in the store"),
-        ("{gone}/Used-GGUF/used-model-Q4_K_M.gguf", 999, "another size"),
-    ],
-    ids=["other-relative-path", "other-size"],
-)
-def test_a_scan_relinks_only_the_same_file_at_the_same_place(
-    tmp_hal0_home: str, tmp_path: Path, old_path: str, size_bytes: int, why: str
+def test_a_row_whose_file_has_another_size_is_left_alone(
+    tmp_hal0_home: str, tmp_path: Path
 ) -> None:
-    registry = ModelRegistry()
-    stale = old_path.format(gone=tmp_path / "gone")
-    registry.add(Model(id="stale", path=stale, size_bytes=size_bytes))
-    _seed(cfg_paths.models_dir())
-    with TestClient(create_app()) as client:
-        scan = client.post("/api/models/scan", json={}).json()
+    _store_file()
+    stale = _verified_stale_path(tmp_path)
+    _stale_row("stale", stale, size_bytes=999)
 
-    assert scan["relinked"] == [], why
-    assert registry.get("stale").path == stale
+    scan = _scan()
+
+    assert ModelRegistry().get("stale").path == str(stale)
+    assert [r["reason"] for r in scan["relink_refused"] if r["id"] == "stale"] == ["size_differs"]
+
+
+def test_a_row_from_another_folder_is_not_offered_a_file(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """Nothing in the same folder with the same name: no candidate, so nothing is offered."""
+    store_copy = _store_file()
+    stale = _verified_stale_path(tmp_path, "Other")
+    _stale_row("stale", stale, size_bytes=store_copy.stat().st_size)
+
+    scan = _scan()
+
+    assert ModelRegistry().get("stale").path == str(stale)
+    assert scan["relinked"] == []
+    assert not [r for r in scan["relink_refused"] if r["id"] == "stale"]
 
 
 # ── The registry's re-point ───────────────────────────────────────────────
@@ -328,21 +341,28 @@ def test_a_bare_file_name_is_not_taken_for_the_rows_file(
     """Only the same folder and name count: a file of that name loose in the store is not it."""
     store_copy = _seed(cfg_paths.models_dir(), ".", "loose.gguf")
     folder = tmp_path / "elsewhere"
-    folder.mkdir()  # the folder is there, so the absence is verified
+    folder.mkdir()
+    (folder / "README.txt").write_text("still here", encoding="utf-8")
     _stale_row("hand-placed", folder / "loose.gguf", size_bytes=store_copy.stat().st_size)
-    _bind_slot(tmp_hal0_home, "hand-placed")  # so the prune keeps the row
 
     scan = _scan()
 
     assert ModelRegistry().get("hand-placed").path == str(folder / "loose.gguf")
     assert scan["relinked"] == []
-    assert not [r for r in scan["relink_refused"] if r["id"] == "hand-placed"]
+    assert [
+        (r["reason"], r["candidate"]) for r in scan["relink_refused"] if r["id"] == "hand-placed"
+    ] == [("only_the_file_name_matches", str(store_copy))]
 
 
-def _verified_stale_path(tmp_path: Path, folder: str = "Used-GGUF") -> Path:
-    """A row path outside every scan root whose folder is still there: a verified absence."""
-    parent = tmp_path / "old-store" / folder
+def _verified_stale_path(tmp_path: Path, folder: str = "Used-GGUF", top: str = "old-store") -> Path:
+    """A row path outside every scan root whose folder is there and holds something.
+
+    That is a verified absence: an unmounted disk's mount point is an empty
+    folder, so an empty folder does not prove the file is gone.
+    """
+    parent = tmp_path / top / folder
     parent.mkdir(parents=True)
+    (parent / "README.txt").write_text("still here", encoding="utf-8")
     return parent / "used-model-Q4_K_M.gguf"
 
 
@@ -432,9 +452,9 @@ def test_a_file_another_row_has_through_a_symlinked_store_is_left_alone(
     scan = _scan()
 
     assert ModelRegistry().get("stale").path == str(stale)
-    assert [r["reason"] for r in scan["relink_refused"] if r["id"] == "stale"] == [
-        "another_row_points_at_it"
-    ]
+    assert [
+        (r["reason"], r.get("held_by")) for r in scan["relink_refused"] if r["id"] == "stale"
+    ] == [("another_row_points_at_it", "owner")]
 
 
 def test_a_relink_records_the_old_path_and_leaves_unrelated_tombstones(
@@ -451,7 +471,9 @@ def test_a_relink_records_the_old_path_and_leaves_unrelated_tombstones(
     with caplog.at_level("INFO", logger="hal0.registry.discover"):
         scan = _scan()
 
-    assert scan["relinked"] == [{"id": "moved", "from": str(stale), "to": str(store_copy)}]
+    assert scan["relinked"] == [
+        {"id": "moved", "from": str(stale), "to": str(store_copy), "via": "same_place"}
+    ]
     assert any(
         str(stale) in r.getMessage() and str(store_copy) in r.getMessage()
         for r in caplog.records
@@ -524,3 +546,334 @@ def test_a_switch_after_a_stopped_run_finished_its_copy_re_points_the_rows(
     assert r.json()["migration"] is None  # nothing left to move
     assert r.json()["repointed"] == [_MODEL_ID]
     assert _path_a_slot_load_uses(_MODEL_ID) == str(target / "Used-GGUF" / old_file.name)
+
+
+# ── Rows under a store the setting named before (#4206 Decision) ─────────────
+
+
+def _set_store(store: Path) -> None:
+    cfg_paths.hal0_toml().parent.mkdir(parents=True, exist_ok=True)
+    cfg_paths.hal0_toml().write_text(f'[models]\nstore = "{store}"\n', encoding="utf-8")
+
+
+def _record_settings_change(data: dict[str, Any]) -> None:
+    """One settings-change event in the activity log, as hal0-api's event sink writes it."""
+    from hal0.activity import AuditStore
+
+    store = AuditStore(cfg_paths.activity_db())
+    store.init_schema()
+    asyncio.run(
+        store.record_event(
+            {"type": "system.config_save", "severity": "info", "message": "store", "data": data}
+        )
+    )
+
+
+def _moved_model(
+    old_store: Path, new_store: Path, rel: str = "Used-GGUF/used-model-Q4_K_M.gguf"
+) -> Path:
+    """A model registered under ``old_store`` whose file now sits at the same place in ``new_store``."""
+    new_file = new_store / rel
+    new_file.parent.mkdir(parents=True, exist_ok=True)
+    new_file.write_bytes(b"GGUF" + b"\0" * 2048)
+    _stale_row("moved", old_store / rel, size_bytes=new_file.stat().st_size)
+    return new_file
+
+
+def test_a_default_store_an_older_move_emptied_is_repaired(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """The usual 1.8.x case: the default store, nothing left in it, the setting on another store."""
+    default = cfg_paths.models_dir()
+    default.mkdir(parents=True, exist_ok=True)
+    assert list(default.iterdir()) == []
+    new_store = tmp_path / "new-store"
+    _set_store(new_store)
+    new_file = _moved_model(default, new_store)
+
+    scan = _scan()
+
+    assert [(r["id"], r["to"], r["via"]) for r in scan["relinked"]] == [
+        ("moved", str(new_file), "default_store")
+    ]
+    assert _path_a_slot_load_uses("moved") == str(new_file)
+
+
+def test_a_former_store_the_change_record_names_is_repaired(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    from hal0.registry import model_store
+
+    old_store, new_store = tmp_path / "custom-a", tmp_path / "custom-b"
+    _set_store(new_store)
+    model_store.record_store_change(
+        {"state": "completed", "source": str(old_store), "target": str(new_store)}
+    )
+    new_file = _moved_model(old_store, new_store)
+
+    scan = _scan()
+
+    assert [(r["to"], r["via"]) for r in scan["relinked"]] == [
+        (str(new_file), "store_change_record")
+    ]
+
+
+def test_a_custom_to_custom_move_is_repaired_through_the_activity_log(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """The old store's parent folder is gone with it; only the event log still names it."""
+    old_store, new_store = tmp_path / "custom-a", tmp_path / "custom-b"
+    _record_settings_change({"store": str(old_store), "migrated_files": 0})
+    _set_store(new_store)
+    new_file = _moved_model(old_store, new_store)
+
+    scan = _scan()
+
+    assert [(r["to"], r["via"]) for r in scan["relinked"]] == [(str(new_file), "activity_log")]
+
+
+def test_a_flat_layout_is_repaired_from_a_former_store(tmp_hal0_home: str, tmp_path: Path) -> None:
+    old_store, new_store = tmp_path / "custom-a", tmp_path / "custom-b"
+    _record_settings_change({"store": str(old_store)})
+    _set_store(new_store)
+    new_file = _moved_model(old_store, new_store, rel="flat-Q4_K_M.gguf")
+
+    scan = _scan()
+
+    assert [(r["to"], r["via"]) for r in scan["relinked"]] == [(str(new_file), "activity_log")]
+
+
+def test_a_former_store_row_whose_new_file_has_another_size_is_reported(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    old_store, new_store = tmp_path / "custom-a", tmp_path / "custom-b"
+    _record_settings_change({"store": str(old_store)})
+    _set_store(new_store)
+    _moved_model(old_store, new_store)
+    ModelRegistry().update("moved", {"size_bytes": 1})
+
+    scan = _scan()
+
+    assert scan["relinked"] == []
+    assert [r["reason"] for r in scan["relink_refused"] if r["id"] == "moved"] == ["size_differs"]
+
+
+def test_a_value_that_is_the_current_store_or_above_it_is_not_a_former_store(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    from hal0.config.loader import load_hal0_config
+    from hal0.registry.discover import former_stores
+
+    new_store = tmp_path / "stores" / "custom-b"
+    _set_store(new_store)
+    for value in (
+        str(new_store),
+        str(new_store.parent),
+        "/",
+        "relative/store",
+        str(tmp_path / "ok"),
+    ):
+        _record_settings_change({"store": value})
+
+    named = dict(former_stores(load_hal0_config().models))
+
+    assert Path(new_store) not in named
+    assert Path(new_store.parent) not in named
+    assert Path("/") not in named
+    assert named[tmp_path / "ok"] == ["activity_log"]
+    assert named[cfg_paths.models_dir()] == ["default_store"]
+
+
+def test_an_unreadable_activity_log_leaves_the_scan_working_on_the_narrowed_rule(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    old_store, new_store = tmp_path / "custom-a", tmp_path / "custom-b"
+    db = cfg_paths.activity_db()
+    db.parent.mkdir(parents=True, exist_ok=True)
+    db.write_bytes(b"this is not a sqlite file")
+    _set_store(new_store)
+    new_file = _moved_model(old_store, new_store)
+
+    scan = _scan()
+
+    assert scan["relinked"] == []
+    assert [
+        (r["reason"], r["candidate"]) for r in scan["relink_refused"] if r["id"] == "moved"
+    ] == [("absence_not_verified", str(new_file))]
+
+
+def test_the_repoint_command_shows_first_and_re_points_on_apply(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """``hal0 model repoint --from <old store>``: the operator names the former store."""
+    old_store, new_store = tmp_path / "custom-a", tmp_path / "custom-b"
+    _set_store(new_store)
+    with TestClient(create_app()) as client:
+        # After the app's own start-up scan, which would register the moved
+        # file as a second model and so hold it.
+        new_file = _moved_model(old_store, new_store)
+        dry = client.post("/api/models/repoint", json={"from": str(old_store)}).json()
+        unchanged = ModelRegistry().get("moved").path
+        applied = client.post(
+            "/api/models/repoint", json={"from": str(old_store), "apply": True}
+        ).json()
+        bad = client.post("/api/models/repoint", json={"from": str(new_store)})
+
+    assert dry["applied"] is False
+    assert [(r["id"], r["to"], r["via"]) for r in dry["would_repoint"]] == [
+        ("moved", str(new_file), "operator")
+    ]
+    assert unchanged == str(old_store / "Used-GGUF" / new_file.name)
+    assert [(r["id"], r["to"]) for r in applied["repointed"]] == [("moved", str(new_file))]
+    assert ModelRegistry().get("moved").path == str(new_file)
+    assert bad.status_code == 400
+    assert bad.json()["error"]["code"] == "models.repoint_invalid_from"
+
+
+# ── More of the read's cases ──────────────────────────────────────────────
+
+
+def test_a_split_row_with_a_part_missing_is_left_whole(tmp_hal0_home: str, tmp_path: Path) -> None:
+    old_store, new_store = tmp_path / "custom-a", tmp_path / "custom-b"
+    _record_settings_change({"store": str(old_store)})
+    _set_store(new_store)
+    part1 = new_store / "Split" / "m-00001-of-00002.gguf"
+    part1.parent.mkdir(parents=True)
+    part1.write_bytes(b"1" * 100)
+    _stale_row(
+        "split",
+        old_store / "Split" / part1.name,
+        size_bytes=200,
+        metadata={
+            "shards": [
+                str(old_store / "Split" / "m-00001-of-00002.gguf"),
+                str(old_store / "Split" / "m-00002-of-00002.gguf"),
+            ]
+        },
+    )
+
+    scan = _scan()
+
+    assert scan["relinked"] == []
+    assert [r["reason"] for r in scan["relink_refused"] if r["id"] == "split"] == ["parts_missing"]
+
+
+def test_a_hard_link_of_a_registered_file_is_left_alone(tmp_hal0_home: str, tmp_path: Path) -> None:
+    """Another path, the same file: the inode check, apart from the resolved-path check."""
+    owned = _store_file("Owner-GGUF", "owner.gguf")
+    _stale_row("owner", owned, size_bytes=owned.stat().st_size)
+    linked = cfg_paths.models_dir() / "Used-GGUF" / "used-model-Q4_K_M.gguf"
+    linked.parent.mkdir(parents=True, exist_ok=True)
+    os.link(owned, linked)
+    stale = _verified_stale_path(tmp_path)
+    _stale_row("stale", stale, size_bytes=owned.stat().st_size)
+
+    scan = _scan()
+
+    assert [
+        (r["reason"], r.get("held_by")) for r in scan["relink_refused"] if r["id"] == "stale"
+    ] == [("another_row_points_at_it", "owner")]
+
+
+def test_a_custom_store_whose_folder_went_with_the_move_is_only_reported(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    """Named by no record: the narrowed rule, and its folder is gone, so the absence is unproven."""
+    old_store, new_store = tmp_path / "custom-a", tmp_path / "custom-b"
+    _set_store(new_store)
+    new_file = _moved_model(old_store, new_store)
+
+    scan = _scan()
+
+    assert [
+        (r["reason"], r["candidate"]) for r in scan["relink_refused"] if r["id"] == "moved"
+    ] == [("absence_not_verified", str(new_file))]
+
+
+def test_a_row_directly_below_a_top_level_folder_is_re_pointed(tmp_hal0_home: str) -> None:
+    """``/<top>/x.gguf``: the old root is ``/``, which already ends in a separator.
+
+    The row names a file in ``/tmp`` that is not there; nothing is written
+    there. Its folder exists and holds something, so the absence is proven,
+    and the same folder and name sit in the store.
+    """
+    gone = Path("/tmp") / f"hal0-relink-4206-{os.getpid()}.gguf"
+    assert not os.path.lexists(gone)
+    new_file = _store_file("tmp", gone.name)
+    _stale_row("top", gone, size_bytes=new_file.stat().st_size)
+
+    scan = _scan()
+
+    assert [(r["id"], r["to"]) for r in scan["relinked"]] == [("top", str(new_file))]
+    assert ModelRegistry().get("top").path == str(new_file)
+
+
+def test_a_side_file_at_neither_place_is_named(tmp_hal0_home: str, tmp_path: Path) -> None:
+    old_store, new_store = tmp_path / "custom-a", tmp_path / "custom-b"
+    _record_settings_change({"store": str(old_store)})
+    _set_store(new_store)
+    new_file = _moved_model(old_store, new_store)
+    ModelRegistry().update("moved", {"mmproj": str(old_store / "Used-GGUF" / "mmproj-gone.gguf")})
+
+    scan = _scan()
+
+    assert scan["relinked"][0]["side_files_missing"] == ["mmproj"]
+    assert ModelRegistry().get("moved").path == str(new_file)
+
+
+def test_a_path_with_dot_dot_cannot_climb_out_of_the_store(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    old_store, new_store = tmp_path / "custom-a", tmp_path / "custom-b"
+    _record_settings_change({"store": str(old_store)})
+    _set_store(new_store)
+    new_file = _moved_model(old_store, new_store)
+    ModelRegistry().update("moved", {"path": f"{old_store}/Used-GGUF/../Used-GGUF/{new_file.name}"})
+
+    scan = _scan()
+
+    assert [r["to"] for r in scan["relinked"]] == [str(new_file)]
+
+
+def test_rebase_paths_keeps_a_path_whose_old_place_is_still_there(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    old, new = tmp_path / "old", tmp_path / "new"
+    _touch(old / "M" / "m.gguf")
+    _touch(new / "M" / "m.gguf")
+    registry = ModelRegistry()
+    registry.add(Model(id="m", path=str(old / "M" / "m.gguf")))
+
+    assert registry.rebase_paths([(str(old), str(new))]) == []
+    assert registry.rebase_paths([(str(old), str(new))], require_old_gone=False) == ["m"]
+    assert registry.get("m").path == str(new / "M" / "m.gguf")
+
+
+def test_rebase_paths_limited_to_one_model_leaves_other_models_blobs(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    old, new = tmp_path / "old", tmp_path / "new"
+    for name in ("a.gguf", "b.gguf"):
+        _touch(new / name)
+    registry = ModelRegistry()
+    registry.add(Model(id="a", path=str(old / "a.gguf")))
+    registry.add(Model(id="b", path=str(old / "b.gguf")))
+    with connect() as conn:
+        for model_id, sha in (("a", "a" * 64), ("b", "b" * 64)):
+            repository.insert_model_file(
+                conn,
+                model_id=model_id,
+                rel=f"{model_id}.gguf",
+                dest=str(old / f"{model_id}.gguf"),
+                sha256=sha,
+            )
+            repository.insert_blob(
+                conn, sha256=sha, size_bytes=1, blob_path=str(old / f"{model_id}.gguf")
+            )
+        conn.commit()
+
+    assert registry.rebase_paths([(str(old), str(new))], model_ids={"a"}) == ["a"]
+
+    with connect() as conn:
+        assert repository.get_blob(conn, "a" * 64)["blob_path"] == str(new / "a.gguf")
+        assert repository.get_blob(conn, "b" * 64)["blob_path"] == str(old / "b.gguf")

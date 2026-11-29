@@ -1250,6 +1250,12 @@ async def _move_then_switch(
             scan_result = await asyncio.to_thread(scan_and_register, registry, merged.models)
         except Exception:
             log.warning("settings.store_rescan_failed", exc_info=True)
+    if scan_result is not None:
+        from hal0.services.models_service import emit_relink_events
+
+        await emit_relink_events(
+            getattr(request.app.state, "events", None), scan_result, source="store change"
+        )
 
     event_bus = getattr(request.app.state, "events", None)
     if event_bus is not None:
@@ -1260,6 +1266,9 @@ async def _move_then_switch(
             f"models.store → {path}",
             data={
                 "store": path,
+                # The store it replaced, so a later scan can name it as a
+                # former store (#4206).
+                "previous_store": plan.source,
                 "migrated_files": len(migration_result_dict["moved"])
                 if migration_result_dict
                 else 0,

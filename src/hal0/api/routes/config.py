@@ -444,6 +444,11 @@ async def update_models_config(request: Request) -> dict[str, Any]:
         scan_result = await asyncio.to_thread(scan_and_register, registry, new_models)
     except Exception as exc:  # pragma: no cover — defensive
         scan_result = {"added": [], "skipped": [], "scanned_roots": [], "error": str(exc)}
+    from hal0.services.models_service import emit_relink_events
+
+    await emit_relink_events(
+        getattr(request.app.state, "events", None), scan_result, source="roots change"
+    )
 
     out = new_models.model_dump(mode="json")
     out["scan"] = scan_result
