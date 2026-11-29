@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from typing import Literal
 
@@ -32,6 +33,33 @@ class ReleaseTagError(ValueError):
     """Raised when a tag does not match any supported release pattern."""
 
     pass
+
+
+_VERSION = re.compile(r"^v?(?P<v>\d+\.\d+\.\d+)$")
+
+
+def _version_tuple(version: str) -> tuple[int, int, int]:
+    """Return ``X.Y.Z`` (optional leading ``v``) as integers, so 1.10.0 > 1.9.0.
+
+    Raises :class:`ReleaseTagError` for anything else.
+    """
+    match = _VERSION.fullmatch(version)
+    if match is None:
+        raise ReleaseTagError(f"not a final version X.Y.Z: {version!r}")
+    major, minor, patch = (int(part) for part in match.group("v").split("."))
+    return (major, minor, patch)
+
+
+def newest_final_from(versions: Iterable[str]) -> str | None:
+    """Return the highest final version (``X.Y.Z``) among tag names.
+
+    Previews, nightlies and anything else that is not a final tag are ignored.
+    Returns ``None`` when there is no final tag.
+    """
+    finals = [v for v in versions if _FINAL.fullmatch(v)]
+    if not finals:
+        return None
+    return max(finals, key=_version_tuple)[1:]
 
 
 @dataclass(frozen=True)
@@ -51,12 +79,20 @@ class ReleasePolicy:
     retain: bool
 
     @classmethod
-    def from_tag(cls, tag: str) -> ReleasePolicy:
+    def from_tag(cls, tag: str, *, newest_final: str | None = None) -> ReleasePolicy:
         """Parse *tag* and return a :class:`ReleasePolicy` for it.
 
+        *newest_final* is the highest already-published final version
+        (``X.Y.Z``, leading ``v`` allowed). A final tag below it is an
+        older-line patch: it publishes its own artifacts, release page and
+        PyPI upload but moves no channel pointer and is not GitHub's latest
+        release. ``None`` means "not told" and changes nothing. Previews and
+        nightlies ignore it.
+
         Raises :class:`ReleaseTagError` if the tag does not match any
-        supported pattern.
+        supported pattern or *newest_final* is malformed.
         """
+        newest = _version_tuple(newest_final) if newest_final is not None else None
         if match := _PREVIEW.fullmatch(tag):
             stage = match.group("stage")
             seq = match.group("seq")
@@ -82,6 +118,7 @@ class ReleasePolicy:
             )
         if match := _FINAL.fullmatch(tag):
             version = match.group("base")
+            older_line = newest is not None and _version_tuple(version) < newest
             return cls(
                 tag=tag,
                 base_version=version,
@@ -89,9 +126,9 @@ class ReleasePolicy:
                 python_version=version,
                 kind="stable",
                 prerelease_stage=None,
-                manifest_targets=("stable", "preview"),
+                manifest_targets=() if older_line else ("stable", "preview"),
                 github_prerelease=False,
-                github_latest=True,
+                github_latest=not older_line,
                 publish_pypi=True,
                 retain=True,
             )
@@ -141,8 +178,14 @@ def _main() -> None:
         default="json",
         help="Output format (default: json)",
     )
+    parser.add_argument(
+        "--newest-final",
+        metavar="X.Y.Z",
+        default=None,
+        help="Highest already-published final version; a lower final tag moves no pointer",
+    )
     args = parser.parse_args()
-    policy = ReleasePolicy.from_tag(args.tag)
+    policy = ReleasePolicy.from_tag(args.tag, newest_final=args.newest_final)
     if args.format == "github":
         for key, value in policy.to_github_outputs().items():
             print(f"{key}={value}")
