@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from hal0.comfyui.paths import is_under_models_root
+from hal0.config.paths import inside_model_roots, model_roots
 from hal0.config.schema import ModelsConfig
 from hal0.model_meta import capability_from_filename, derive_model_provider
 from hal0.registry import tombstones
@@ -519,6 +520,10 @@ def find_candidates(
     shard_names: dict[tuple[str, str, str], Path] = {}
     drafters_by_dir: dict[Path, list[_DrafterFile]] = {}
     started = time.monotonic()
+    # A walked file counts only when its real path lies under a model root
+    # (#4329): the configured ones and the roots this scan walks. The walk
+    # does not enter linked directories, but it does yield linked files.
+    allowed_roots = [*model_roots(), *(str(Path(r).expanduser()) for r in roots)]
     for root in roots:
         root_path = Path(root).expanduser()
         if not root_path.exists() or not root_path.is_dir():
@@ -531,6 +536,12 @@ def find_candidates(
                     [str(r) for r in roots],
                 )
                 return out
+            # Before anything reads the file: a link that leads out of every
+            # model root is left out, and only resolving it is looked up.
+            if inside_model_roots(candidate, allowed_roots) is None:
+                if skipped is not None:
+                    skipped.append({"path": str(candidate), "reason": "outside_model_roots"})
+                continue
             try:
                 if not candidate.is_file():
                     continue
