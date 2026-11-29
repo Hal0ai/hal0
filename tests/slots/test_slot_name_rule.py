@@ -156,3 +156,19 @@ async def test_the_memory_probes_name_an_id_keyed_slot_by_its_id(tmp_hal0_home: 
     assert props.await_args.args[0] == "hal0-slot@4.service"
     assert capacity._instance_token("chat") == "4"
     assert capacity._instance_token("no-such-slot") == "no-such-slot"
+
+
+def test_the_outside_path_log_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Many distinct planted links cannot grow the dedup set or flood the log."""
+    from hal0.slots import layout
+
+    monkeypatch.setattr(layout, "_LOGGED_OUTSIDE", set())
+    warned: list[str] = []
+    monkeypatch.setattr(layout._log, "warning", lambda msg, *a, **k: warned.append(msg))
+    base = tmp_path / "slots"
+    base.mkdir()
+    for i in range(300):
+        (base / f"k{i}.toml").symlink_to(tmp_path / "elsewhere.toml")
+        assert layout.resolve_slot_stem(base, f"k{i}") is None
+    assert len(layout._LOGGED_OUTSIDE) == layout._LOGGED_OUTSIDE_MAX == 256
+    assert len(warned) == 256
