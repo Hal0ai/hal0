@@ -249,3 +249,21 @@ def test_typed_profile_field_not_emitted_when_a_free_flag_is_present() -> None:
     assert d["argv"].count("--reasoning-effort") == 1
     assert _value(d, "--reasoning-effort") == ("bogus", "profile")
     assert d["tune_effective"]["reasoning_effort"] == "default"
+
+
+# ── #3182: [tune] is inert where it does not apply, at launch as on read ──────
+
+
+def test_an_embedding_slot_launches_without_its_stored_tune() -> None:
+    """The read path reports no tune for an embedding slot; the launch now agrees."""
+    cfg = _slot({"ctx_size": 1234}, type="embedding")
+    d = _detail(cfg, _profile(ctx_size=8192), _model())
+    assert _value(d, "--ctx-size") == ("8192", "base")
+    assert d["tune_effective"]["sources"]["ctx_size"] == "profile"
+
+
+def test_the_stored_tune_applies_again_when_the_slot_is_an_llm_slot() -> None:
+    """The table is kept, not deleted: back on an llm slot it launches again."""
+    d = _detail(_slot({"ctx_size": 1234}, type="llm"), _profile(ctx_size=8192), _model())
+    assert _value(d, "--ctx-size") == ("1234", "base")
+    assert d["tune_effective"]["sources"]["ctx_size"] == "slot"

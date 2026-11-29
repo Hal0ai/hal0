@@ -58,7 +58,10 @@ Operators can tune one slot without cloning a shared profile, and readers can
 explain the effective value and its source. Invalid hand-edited overrides must
 never become command-line fragments: values are validated per key before use.
 Changing a slot's type/device can leave an inert table; clearing it explicitly
-remains available. Rollback backups preserve overrides for later recovery.
+remains available. The launch path is where such a table is ignored: the
+resolver merges no override into a slot the table does not apply to, and the
+table is kept, so it applies again if the slot returns to a kind that uses it
+(#3182). Rollback backups preserve overrides for later recovery.
 
 ## Source evidence
 

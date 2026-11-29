@@ -14,6 +14,7 @@ from hal0.slots.tune import (
     guard_tune_write,
     reasoning_flag_in,
     slot_tune_table,
+    tune_applies,
     tune_restart_keys,
 )
 
@@ -364,3 +365,30 @@ def test_guard_xdna_refuses_ngram_and_non_llm():
     assert e.value.code == "slot.tune_not_supported"
     with pytest.raises(BadRequest):
         guard_tune_write(xdna, {"binary": "flm", "tune": {"ctx_size": 4096}}, P)
+
+
+# ── #3182: where a [tune] table applies ──────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("cfg", "applies"),
+    [
+        ({"type": "llm", "device": "gpu-rocm"}, True),
+        ({"device": "cpu"}, True),
+        ({"type": "embedding", "device": "gpu-rocm"}, False),
+        ({"type": "reranking"}, False),
+        ({"type": "llm", "device": "npu"}, False),
+        ({"type": "llm", "device": "npu", "binary": "xdna"}, True),
+    ],
+)
+def test_tune_applies_to_llm_slots_off_the_npu_and_to_xdna(cfg: dict, applies: bool) -> None:
+    assert tune_applies(cfg) is applies
+
+
+def test_an_inert_table_leaves_the_profile_values_alone() -> None:
+    from types import SimpleNamespace
+
+    profile = SimpleNamespace(name="p", flags="", ctx_size=8192)
+    tune = effective_tune({"type": "embedding", "tune": {"ctx_size": 1234}}, profile)
+    assert tune.ctx_size == 8192
+    assert tune.sources["ctx_size"] == "profile"
