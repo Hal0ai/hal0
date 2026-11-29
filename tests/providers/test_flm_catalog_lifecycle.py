@@ -100,6 +100,23 @@ def test_a_read_during_the_start_is_not_kept(probe: Callable[[], list[str]]) -> 
     assert probe() == ["model-0:1b", "model-1:1b", "model-2:1b"]
 
 
+def test_a_raising_unit_started_hook_does_not_fail_the_load(
+    probe: Callable[[], list[str]],
+) -> None:
+    """The unit is already up when the hook runs; its failure must not report a
+    successful load as failed."""
+    provider = ContainerProvider()
+    with (
+        patch.object(provider, "check_load"),
+        patch.object(provider, "_render_quadlet_text", return_value="unit"),
+        patch.object(provider, "_write_and_start_unit") as start,
+        patch.object(FLMProvider, "unit_started", side_effect=RuntimeError("boom")) as hook,
+    ):
+        provider.load_sync(_npu_slot(), {"_model_key": "gemma3:4b"})
+    start.assert_called_once()
+    hook.assert_called_once()
+
+
 def test_status_and_drift_reads_keep_the_cache(probe: Callable[[], list[str]]) -> None:
     """``container_spec`` runs on every status and drift poll; it must not drop
     the cache, or the hour-long cache would be re-probed on each poll."""

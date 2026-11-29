@@ -2596,9 +2596,17 @@ class ContainerProvider(Provider):
         # What only a load does once the unit has been (re)started (FLM: drop
         # the catalog again, since a read between prepare_load and the start
         # can have refilled it from the old container, #3442).
+        # The unit is already running, so a failing hook must not turn a
+        # successful load into a reported failure.
         unit_started = getattr(spec_provider, "unit_started", None)
         if unit_started is not None:
-            unit_started(slot_cfg)
+            try:
+                unit_started(slot_cfg)
+            except Exception as exc:
+                log.debug(
+                    "container.unit_started_hook_failed",
+                    extra={"slot": token, "error": str(exc)},
+                )
 
     def rerender_unit_sync(self, slot_cfg: dict[str, Any], model_info: dict[str, Any]) -> bool:
         """Re-render an EXISTING unit file through current code — without
