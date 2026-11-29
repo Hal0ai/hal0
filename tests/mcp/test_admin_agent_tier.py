@@ -21,9 +21,17 @@ CONFIGURED_MODEL = "qwen-configured"
 OTHER_MODEL = "qwen-other"
 
 
+class _RecordingQueue(ApprovalQueue):
+    """An approval queue that carries the memory calls made in its own test."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.memory_calls: list[str] = []
+
+
 @pytest.fixture
-def queue() -> ApprovalQueue:
-    return ApprovalQueue()
+def queue() -> _RecordingQueue:
+    return _RecordingQueue()
 
 
 @pytest.fixture
@@ -190,11 +198,9 @@ async def _dispatch(
     )
 
 
-_MEMORY_CALLS: dict[int, list[str]] = {}
-
-
 def _memory_dispatcher(queue: ApprovalQueue) -> Any:
-    calls = _MEMORY_CALLS.setdefault(id(queue), [])
+    """Record each memory call on the test's own queue, never in module state."""
+    calls = queue.memory_calls if isinstance(queue, _RecordingQueue) else []
 
     async def _run(tool: str, args: dict[str, Any]) -> dict[str, Any]:
         calls.append(tool)
@@ -206,7 +212,7 @@ def _memory_dispatcher(queue: ApprovalQueue) -> Any:
 def _ran(rest: dict[str, Any], queue: ApprovalQueue) -> bool:
     """True iff the tool's own call went out (a slot config read alone does not count)."""
     rest_call = any(not (m == "GET" and url.endswith("/config")) for m, url, _ in rest["calls"])
-    return rest_call or bool(_MEMORY_CALLS.get(id(queue)))
+    return rest_call or (isinstance(queue, _RecordingQueue) and bool(queue.memory_calls))
 
 
 @pytest.mark.asyncio
