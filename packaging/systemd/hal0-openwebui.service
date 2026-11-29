@@ -8,6 +8,12 @@ Documentation=https://github.com/open-webui/open-webui
 # upstream on its own.
 After=network-online.target hal0-api.service
 Wants=network-online.target hal0-api.service
+# Start after the distro's podman auto-update scan has finished (#3467). The
+# ExecStartPre `podman rm` below removes a container left by an unclean stop;
+# landing inside that scan made podman-auto-update.service fail with status
+# 125 on every boot. After= only orders: it starts nothing, and is a no-op on
+# a box without that unit.
+After=podman-auto-update.service
 
 # Cap the restart loop so a wedged image doesn't burn cycles forever.
 #
