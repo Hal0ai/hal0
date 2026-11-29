@@ -28,6 +28,7 @@ wired.
 
 from __future__ import annotations
 
+import logging
 import tomllib
 from pathlib import Path
 
@@ -201,17 +202,21 @@ def resolve_slot_stem(config_dir: Path | str, key: str) -> str | None:
     return slot_stems_by_name(d).get(key)
 
 
+_log = logging.getLogger(__name__)
+
+#: At most this many distinct (directory, key) pairs are remembered and logged,
+#: so a caller that can reach a lookup with many keys can neither grow the set
+#: nor flood the journal.
+_LOGGED_OUTSIDE_MAX = 256
 _LOGGED_OUTSIDE: set[tuple[str, str]] = set()
 
 
 def _log_outside_once(config_dir: Path, key: str, exc: Exception) -> None:
     marker = (str(config_dir), key)
-    if marker in _LOGGED_OUTSIDE:
+    if marker in _LOGGED_OUTSIDE or len(_LOGGED_OUTSIDE) >= _LOGGED_OUTSIDE_MAX:
         return
     _LOGGED_OUTSIDE.add(marker)
-    import logging
-
-    logging.getLogger(__name__).warning(
+    _log.warning(
         "slot lookup skipped a path outside the slots directory: %s",
         exc,
         extra={"event": "slot.path_outside", "slot": key},
