@@ -2170,6 +2170,22 @@ def _agent_provision_state_file(name: str) -> Any:
     return Path(f"/var/lib/hal0/state/agents/{name}/provision.json")
 
 
+def _installed_record(name: str) -> dict[str, str] | None:
+    """``name``'s install record (as ``hal0 agent list`` shows it), or ``None``.
+
+    Read from disk through the agent manager, so it answers without hal0-api.
+    ``None`` when the agent is not a bundled one, is not on disk, or the
+    record cannot be read.
+    """
+    try:
+        for record in _bundled_agent_manager().list():
+            if record.name == name:
+                return dict(record.as_dict())
+    except Exception:
+        return None
+    return None
+
+
 @app.command("status")
 def agent_status(
     name: str = typer.Argument("hermes", help="Bundled agent name (default: hermes)."),
@@ -2184,17 +2200,38 @@ def agent_status(
 
     state_file = _agent_provision_state_file(name)
     if not state_file.exists():
+        # #4079: only the Hermes provisioning writes a provision report. An
+        # installed agent without one (Pi, always) is reported from its install
+        # record, not told to install itself again.
+        record = _installed_record(name)
         if json_out:
             # Mirror the "not yet bootstrapped" case as valid, parseable
             # JSON instead of leaving stdout empty. Before this fix
             # `--json` wasn't a recognized option at all, so Typer/Click
             # raised a UsageError to stderr and stdout stayed empty
             # (the exact symptom from live install-validation m4).
-            typer.echo(_json.dumps({"name": name, "provisioned": False, "phases": {}}, indent=2))
+            payload: dict[str, Any] = {"name": name, "provisioned": False, "phases": {}}
+            if record is not None:
+                payload["installed"] = True
+                payload["install_record"] = record
+            typer.echo(_json.dumps(payload, indent=2))
             raise typer.Exit(0)
-        console.print(
-            f"[dim]{name}: no provision.json yet (run `hal0 agent install {name}` first).[/dim]"
-        )
+        if record is None:
+            console.print(
+                f"[dim]{name}: no provision.json yet (run `hal0 agent install {name}` first).[/dim]"
+            )
+        elif name == "hermes":
+            console.print(
+                f"{name}: {record['status']} (installed {record['installed_at'] or 'at an unknown time'}), "
+                "but there is no provision report yet.\n"
+                "[dim]run `sudo hal0 agent reprovision hermes` to write one.[/dim]"
+            )
+        else:
+            console.print(
+                f"{name}: {record['status']} (installed {record['installed_at'] or 'at an unknown time'}).\n"
+                f"[dim]{name} has no provision phases, so there is no provision report; "
+                "only Hermes writes one.[/dim]"
+            )
         raise typer.Exit(0)
     data = _json.loads(state_file.read_text())
     if json_out:
