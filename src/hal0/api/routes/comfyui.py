@@ -92,6 +92,7 @@ from hal0.hardware.memory_budget import MemoryBudget
 from hal0.http_client import async_client
 from hal0.providers import comfyui as comfyui_provider
 from hal0.providers.comfyui_workflows import effective_size
+from hal0.registry.model_store import refuse_during_store_change
 from hal0.registry.pull import PullJob, make_job
 from hal0.slots.naming import slot_container_name, slot_token_for, slot_unit_name
 from hal0.upstreams.huggingface import hf_token_from_env
@@ -1295,6 +1296,8 @@ async def start_image_install(app: FastAPI, model_id: str) -> PullJob:
                 comfyui_install.require_one_filesystem()
                 comfyui_install.require_writable_destinations(model)
                 comfyui_install.preflight_disk(model)
+        # An install that lands during a model store move ends up in the old store (#3987).
+        refuse_during_store_change("start the install")
         comfyui_install.clear_removed(model.id)  # asking for it is the operator changing their mind
         job = make_job(model_id)
         jobs[model_id] = job

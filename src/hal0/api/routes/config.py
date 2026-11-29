@@ -29,6 +29,7 @@ from hal0.config.loader import hal0_config_txn, load_hal0_config
 from hal0.config.network import api_port
 from hal0.config.schema import ModelsConfig
 from hal0.registry.discover import scan_and_register
+from hal0.registry.model_store import refuse_during_store_change
 from hal0.services.public_url import declared_public_url, declared_public_url_and_source
 
 router = APIRouter()
@@ -383,7 +384,11 @@ async def update_models_config(request: Request) -> dict[str, Any]:
     as ``config.invalid``. After a successful save the discovery scan
     runs immediately so newly-added roots show up in the registry without
     a manual extra POST.
+
+    Refused with 409 while a model store change runs: that change switches
+    ``[models].store`` when its move ends (#3987).
     """
+    refuse_during_store_change("change the models config")
     try:
         body = await request.json()
     except Exception as exc:

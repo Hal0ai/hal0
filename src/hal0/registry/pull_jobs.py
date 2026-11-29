@@ -81,6 +81,7 @@ from fastapi import Request
 from fastapi.responses import StreamingResponse
 
 from hal0.registry.curated import get_curated
+from hal0.registry.model_store import refuse_during_store_change
 from hal0.registry.pull import (
     PullInvalidSource,
     PullJob,
@@ -650,6 +651,8 @@ async def start_flm_pull(
     """
     job = make_job(model_id)
     ensure_not_deleting(model_id)  # atomic with the insert below (ADR-0026)
+    # A download that lands during a store move ends up in the old store (#3987).
+    refuse_during_store_change("start the download")
     jobs[model_id] = job
     # Persist the queued snapshot before returning so a status poll resolves
     # even if the daemon restarts before the background task runs (#626).
@@ -806,6 +809,8 @@ async def enqueue(
         seed_registry_from_body(request, model_id, hf_repo, hf_file, labels, chat_template)
     job = make_job(model_id)
     ensure_not_deleting(model_id)  # atomic with the insert below (ADR-0026)
+    # A download that lands during a store move ends up in the old store (#3987).
+    refuse_during_store_change("start the download")
     jobs[model_id] = job
     # Persist the queued snapshot before returning so a status poll resolves
     # even if the daemon restarts before the background task runs (#626).
@@ -884,6 +889,8 @@ async def enqueue_update(
 
     job = make_job(model_id)
     ensure_not_deleting(model_id)  # atomic with the insert below (ADR-0026)
+    # A download that lands during a store move ends up in the old store (#3987).
+    refuse_during_store_change("start the download")
     jobs[model_id] = job
     persist_pull_job(job)
 

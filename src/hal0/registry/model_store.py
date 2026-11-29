@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from hal0.config import paths
+from hal0.errors import Conflict
 from hal0.install.perms import ensure_shared_dir
 
 log = logging.getLogger(__name__)
@@ -179,6 +180,52 @@ def build_suggestions(current: str | None = None) -> list[dict[str, Any]]:
     return out
 
 
+# ── One store change at a time (#3987) ──────────────────────────────────
+
+# Set while a change of ``[models].store`` runs in this hal0-api process, to the
+# change's ``source`` and ``target``. The move runs off the event loop, so the
+# API keeps serving during it; while it runs, nothing may start a second
+# change, write ``[models]`` under it, delete or scan models in the store being
+# moved, or start a download, which could land in the old store after the move
+# had passed it. The settings routes set and clear it; every other writer asks
+# :func:`refuse_during_store_change` first.
+_STORE_CHANGE: dict[str, str] = {}
+
+
+def store_change_running() -> bool:
+    """True while a change of ``[models].store`` runs in this process."""
+    return bool(_STORE_CHANGE)
+
+
+def refuse_during_store_change(action: str) -> None:
+    """Raise 409 ``models.store_migration_running`` while a store change runs.
+
+    ``action`` completes the message ("start the download", ...): what to do
+    once the change has finished.
+    """
+    if _STORE_CHANGE:
+        raise Conflict(
+            f"the model store is being changed; {action} once that has finished",
+            code="models.store_migration_running",
+            details=dict(_STORE_CHANGE),
+        )
+
+
+def begin_store_change(*, source: str | None, target: str) -> None:
+    """Claim the store for one change; 409 when another change holds it.
+
+    Synchronous, so a caller that checks for downloads first and claims next
+    has no await in between.
+    """
+    refuse_during_store_change("retry the change")
+    _STORE_CHANGE.update({"source": source or "", "target": target})
+
+
+def end_store_change() -> None:
+    """Release the claim :func:`begin_store_change` took."""
+    _STORE_CHANGE.clear()
+
+
 # ── Migration plan ──────────────────────────────────────────────────────
 
 
@@ -315,8 +362,12 @@ __all__ = [
     "MigrationPlan",
     "MigrationResult",
     "StoreStateProbe",
+    "begin_store_change",
     "build_suggestions",
     "describe_store_state",
+    "end_store_change",
     "execute_migration",
     "plan_migration",
+    "refuse_during_store_change",
+    "store_change_running",
 ]

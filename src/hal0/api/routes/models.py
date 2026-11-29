@@ -27,6 +27,7 @@ from hal0.registry import pull_jobs as _pull_jobs
 from hal0.registry.curated import CURATED_MODELS
 from hal0.registry.discover import is_comfyui_asset
 from hal0.registry.fileset import SHARD_RE
+from hal0.registry.model_store import refuse_during_store_change
 from hal0.registry.pull import ImageAsset, PullInvalidSource
 from hal0.registry.update_check import (
     evaluate_model_update,
@@ -353,6 +354,9 @@ async def scan_models(request: Request) -> dict[str, Any]:
     ``reconcile_referenced`` on the auto-scan path) so the UI's
     toast-render path is unchanged.
     """
+    # Mid-move a model is in neither store, or both: a scan would register or
+    # prune the wrong rows (#3987).
+    refuse_during_store_change("scan the models")
     registry = request.app.state.model_registry
     event_bus = getattr(request.app.state, "events", None)
 
@@ -1130,6 +1134,8 @@ async def delete_model(
     (``[{path, reason}]``), ``bytes_freed``, ``tombstoned`` and
     ``warnings``.
     """
+    # The store is being moved: its files are in flight (#3987).
+    refuse_during_store_change("delete the model")
     registry = request.app.state.model_registry
     # Wrap the whole resolve+cascade+remove so the durable audit row captures
     # BOTH the denied/unknown-id paths (404 / 409) and the successful delete
