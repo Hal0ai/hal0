@@ -4356,11 +4356,30 @@ OFFLINE_RUNTIME_DIR = Path("/run/hal0-hindsight")
 OFFLINE_RUNTIME_OWNER_UID = 0
 
 
+#: ``systemd-tmpfiles`` is run from one of these fixed paths.
+OFFLINE_TMPFILES_BINARIES_DEFAULT = ("/usr/bin/systemd-tmpfiles", "/bin/systemd-tmpfiles")
+OFFLINE_TMPFILES_BINARIES: tuple[str, ...] = OFFLINE_TMPFILES_BINARIES_DEFAULT
+
+
+def _tmpfiles_binary() -> str | None:
+    """The first of :data:`OFFLINE_TMPFILES_BINARIES` that is a regular file (lstat), else None."""
+    for path in OFFLINE_TMPFILES_BINARIES:
+        try:
+            if stat.S_ISREG(os.lstat(path).st_mode):
+                return path
+        except OSError:
+            continue
+    return None
+
+
 def _tmpfiles_error(conf: Path) -> str | None:
-    """Run ``systemd-tmpfiles --create <conf>``; a description of the failure, or None."""
+    """Run ``systemd-tmpfiles --create <conf>`` by its fixed path; a description of the failure, or None."""
+    binary = _tmpfiles_binary()
+    if binary is None:
+        return "systemd-tmpfiles: no regular file at " + " or ".join(OFFLINE_TMPFILES_BINARIES)
     try:
         done = subprocess.run(
-            ["systemd-tmpfiles", "--create", str(conf)],
+            [binary, "--create", str(conf)],
             check=False,
             capture_output=True,
             timeout=30,

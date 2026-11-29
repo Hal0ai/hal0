@@ -540,7 +540,12 @@ def test_the_installer_sets_up_root_s_runtime_directory_between_the_gate_and_the
 
 
 def _drive_runtime_setup(
-    tmp_path: Path, runtime: Path, owner: str, *, tmpfiles_rc: int = 0
+    tmp_path: Path,
+    runtime: Path,
+    owner: str,
+    *,
+    tmpfiles_rc: int = 0,
+    candidates: list[Path] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -548,13 +553,15 @@ def _drive_runtime_setup(
     fake = bin_dir / "systemd-tmpfiles"
     fake.write_text(f'#!/bin/sh\necho "$@" >> {shlex.quote(str(log))}\nexit {tmpfiles_rc}\n')
     fake.chmod(0o755)
+    chosen = candidates if candidates is not None else [fake]
+    paths = " ".join(shlex.quote(str(p)) for p in chosen)
     conf = tmp_path / "hal0-hindsight.conf"
     conf.write_text("d /run/x\n", encoding="utf-8")
     script = tmp_path / "drive.sh"
     script.write_text(
         "set -euo pipefail\n"
         f"{_extract_function(_INSTALL, 'offline_gate_runtime_setup')}\n"
-        f'offline_gate_runtime_setup "{conf}" "{runtime}" "{owner}"\n',
+        f'offline_gate_runtime_setup "{conf}" "{runtime}" "{owner}" {paths}\n',
         encoding="utf-8",
     )
     done = subprocess.run(
@@ -641,6 +648,43 @@ def test_no_directory_is_just_made_by_tmpfiles(tmp_path: Path) -> None:
     done, log = _drive_runtime_setup(tmp_path, tmp_path / "absent", "0")
     assert done.returncode == 0, done.stderr
     assert log.read_text(encoding="utf-8").startswith("--create ")
+
+
+def test_the_installer_runs_systemd_tmpfiles_from_fixed_paths_only() -> None:
+    body = _extract_function(_INSTALL, "offline_gate_runtime_setup")
+    assert "/usr/bin/systemd-tmpfiles /bin/systemd-tmpfiles" in body
+    assert "command -v" not in body
+    assert "\n    systemd-tmpfiles " not in body
+
+
+def test_the_second_fixed_path_is_used_when_the_first_is_absent(tmp_path: Path) -> None:
+    done, log = _drive_runtime_setup(
+        tmp_path,
+        tmp_path / "absent",
+        "0",
+        candidates=[
+            tmp_path / "nowhere" / "systemd-tmpfiles",
+            tmp_path / "bin" / "systemd-tmpfiles",
+        ],
+    )
+    assert done.returncode == 0, done.stderr
+    assert log.read_text(encoding="utf-8").startswith("--create ")
+
+
+@pytest.mark.parametrize("kind", ["missing", "symlink", "directory"])
+def test_no_regular_file_at_the_fixed_paths_fails_the_setup_and_runs_nothing(
+    tmp_path: Path, kind: str
+) -> None:
+    odd = tmp_path / "odd" / "systemd-tmpfiles"
+    odd.parent.mkdir()
+    if kind == "symlink":
+        odd.symlink_to(tmp_path / "bin" / "systemd-tmpfiles")
+    elif kind == "directory":
+        odd.mkdir()
+    (tmp_path / "bin").mkdir(exist_ok=True)
+    done, log = _drive_runtime_setup(tmp_path, tmp_path / "absent", "0", candidates=[odd])
+    assert done.returncode != 0
+    assert not log.exists()
 
 
 def test_a_failing_tmpfiles_fails_the_setup(tmp_path: Path) -> None:

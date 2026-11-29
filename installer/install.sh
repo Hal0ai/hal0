@@ -229,8 +229,18 @@ offline_gate_runtime_setup() {
             rm -rf --one-file-system -- "${dir}" || return 1
         fi
     fi
-    command -v systemd-tmpfiles >/dev/null 2>&1 || return 1
-    systemd-tmpfiles --create "${conf}"
+    # systemd-tmpfiles runs from one of these fixed paths: the first that is a
+    # regular file and not a link. Any further arguments replace the list (tests).
+    local candidates=("${@:4}") tool="" candidate=""
+    (( ${#candidates[@]} )) || candidates=(/usr/bin/systemd-tmpfiles /bin/systemd-tmpfiles)
+    for candidate in "${candidates[@]}"; do
+        if [[ -f "${candidate}" && ! -L "${candidate}" ]]; then
+            tool="${candidate}"
+            break
+        fi
+    done
+    [[ -n "${tool}" ]] || return 1
+    "${tool}" --create "${conf}"
 }
 
 # Report the exit of `hermes_gateway_regen install|migrate`. Exit 3 means the

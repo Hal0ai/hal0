@@ -268,6 +268,10 @@ def unit_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr("hal0.updater.updater.SYSTEMD_UNIT_DIR", path)
     monkeypatch.setattr("hal0.updater.updater.OFFLINE_TMPFILES_DIR", tmp_path / "etc-tmpfiles.d")
     monkeypatch.setattr("hal0.updater.updater.OFFLINE_RUNTIME_DIR", tmp_path / "run-hal0-hindsight")
+    tool = tmp_path / "usr-bin" / "systemd-tmpfiles"
+    tool.parent.mkdir()
+    tool.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr("hal0.updater.updater.OFFLINE_TMPFILES_BINARIES", (str(tool),))
     monkeypatch.setattr("hal0.memory.offline_start.systemd_version", lambda: 259)
     return path
 
@@ -642,23 +646,80 @@ def test_the_tmpfiles_file_is_written_and_applied_before_the_drop_in(
     assert result["offline_gate"] == "refreshed"
     assert conf.read_text(encoding="utf-8") == "d /run/hal0-hindsight 0755 root root -\n"
     assert stat.S_IMODE(conf.stat().st_mode) == 0o644
-    names = (_TMPFILES, "systemd-tmpfiles --create", _GATE_DROPIN)
+    binary = str(tmp_path / "usr-bin" / "systemd-tmpfiles")
+    names = (_TMPFILES, f"{binary} --create", _GATE_DROPIN)
     at = {name: order.index(name) for name in names}
-    assert at[_TMPFILES] < at["systemd-tmpfiles --create"] < at[_GATE_DROPIN]
-    assert ["systemd-tmpfiles", "--create", str(conf)] in fake.calls
+    assert at[_TMPFILES] < at[f"{binary} --create"] < at[_GATE_DROPIN]
+    assert [binary, "--create", str(conf)] in fake.calls
 
 
 def test_a_failing_tmpfiles_leaves_the_drop_in_unwritten(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seam_dirs: tuple[Path, Path], unit_dir: Path
 ) -> None:
     def fake(argv: list[str], **kw: Any) -> Any:
-        rc = 1 if argv[0] == "systemd-tmpfiles" else 0
+        rc = 1 if Path(argv[0]).name == "systemd-tmpfiles" else 0
         return subprocess.CompletedProcess(argv, rc, b"", b"nope")
 
     result = _refresh(tmp_path, monkeypatch, fake)
     assert result["offline_gate"] == "failed"
     assert not (unit_dir / "hindsight-api.service.d" / _GATE_DROPIN).exists()
     assert "systemd-tmpfiles" in result["errors"][_TMPFILES]
+
+
+def test_systemd_tmpfiles_is_run_by_a_fixed_absolute_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seam_dirs: tuple[Path, Path], unit_dir: Path
+) -> None:
+    from hal0.updater import updater
+
+    assert updater.OFFLINE_TMPFILES_BINARIES_DEFAULT == (
+        "/usr/bin/systemd-tmpfiles",
+        "/bin/systemd-tmpfiles",
+    )
+    fake = FakeRun()
+    assert _refresh(tmp_path, monkeypatch, fake)["offline_gate"] == "refreshed"
+    runs = [c for c in fake.calls if "--create" in c]
+    assert len(runs) == 1 and os.path.isabs(runs[0][0])
+    assert runs[0][0] == str(tmp_path / "usr-bin" / "systemd-tmpfiles")
+
+
+def test_the_second_fixed_path_is_used_when_the_first_is_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seam_dirs: tuple[Path, Path], unit_dir: Path
+) -> None:
+    second = tmp_path / "bin2" / "systemd-tmpfiles"
+    second.parent.mkdir()
+    second.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "hal0.updater.updater.OFFLINE_TMPFILES_BINARIES",
+        (str(tmp_path / "absent" / "systemd-tmpfiles"), str(second)),
+    )
+    fake = FakeRun()
+    assert _refresh(tmp_path, monkeypatch, fake)["offline_gate"] == "refreshed"
+    assert [c[0] for c in fake.calls if "--create" in c] == [str(second)]
+
+
+@pytest.mark.parametrize("kind", ["missing", "symlink", "directory"])
+def test_no_regular_file_at_the_fixed_paths_is_an_error_and_runs_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    seam_dirs: tuple[Path, Path],
+    unit_dir: Path,
+    kind: str,
+) -> None:
+    path = tmp_path / "odd" / "systemd-tmpfiles"
+    path.parent.mkdir()
+    if kind == "symlink":
+        real = tmp_path / "real-tool"
+        real.write_text("#!/bin/sh\n", encoding="utf-8")
+        path.symlink_to(real)
+    elif kind == "directory":
+        path.mkdir()
+    monkeypatch.setattr("hal0.updater.updater.OFFLINE_TMPFILES_BINARIES", (str(path),))
+    fake = FakeRun()
+    result = _refresh(tmp_path, monkeypatch, fake)
+    assert result["offline_gate"] == "failed"
+    assert not [c for c in fake.calls if "--create" in c]
+    assert "systemd-tmpfiles" in result["errors"][_TMPFILES]
+    assert not (unit_dir / "hindsight-api.service.d" / _GATE_DROPIN).exists()
 
 
 def test_nothing_is_done_when_the_release_ships_no_tmpfiles_file(
