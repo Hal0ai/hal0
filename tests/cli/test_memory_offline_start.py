@@ -44,6 +44,7 @@ def _result(state: str, **extra: Any) -> dict[str, Any]:
             "cannot_tell": "reranker fallback members (HINDSIGHT_API_RERANKER_<n>_*): "
             "HINDSIGHT_API_RERANKER_1_PROVIDER",
             "not_installed": "",
+            "gate_missing": "",
             "error": "the gate exited 3",
         }[state],
         "item": "reranker_members" if state == "cannot_tell" else None,
@@ -90,6 +91,7 @@ def _stub_status(monkeypatch: pytest.MonkeyPatch, result: dict[str, Any], url: s
         ("refuse", "next start: refused"),
         ("cannot_tell", "online, because the gate cannot tell"),
         ("not_installed", "starts online"),
+        ("gate_missing", "gate not installed"),
         ("error", "could not tell what the next start does"),
     ],
 )
@@ -102,6 +104,15 @@ def test_the_status_row_says_what_the_next_start_does(
     text = _flat(out.output)
     assert "Offline start" in text
     assert " ".join(expect.split()) in text
+
+
+def test_the_status_row_for_a_missing_gate_names_the_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub_status(monkeypatch, _result("gate_missing"), "http://127.0.0.1:8080")
+    text = _flat(runner.invoke(_status_app, ["status"]).output)
+    assert "gate not installed" in text and "online with no check at all" in text
+    assert "sudo hal0 doctor wrappers --fix" in text
 
 
 def test_the_status_row_names_the_cannot_tell_item(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -197,6 +208,7 @@ def test_offline_check_writes_and_restarts_nothing() -> None:
         ("online", {}, "pass"),
         ("cannot_tell", {}, "pass"),
         ("not_installed", {}, "pass"),
+        ("gate_missing", {}, "warn"),
         ("refuse", {}, "warn"),
         ("error", {}, "warn"),
         ("online", {"engine_active": True, "loud": offline_start.LOUD}, "warn"),
@@ -210,6 +222,9 @@ def test_the_doctor_row(state: str, extra: dict, status: str) -> None:
         assert offline_start.LOUD in row.detail
     if state == "cannot_tell":
         assert "reranker fallback members" in row.detail
+    if state == "gate_missing":
+        assert "gate not installed" in row.detail
+        assert "sudo hal0 doctor wrappers --fix" in row.detail
 
 
 def test_the_doctor_row_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -3990,8 +3990,9 @@ def check_memory_offline_start(*, result: dict[str, Any] | None = None) -> Check
 
     Reports only (:func:`hal0.memory.offline_start.report`, which runs the
     start gate in report mode). ``warn`` when the next start would be refused,
-    when it cannot be told, and loudly when the running engine's snapshot is
-    incomplete now. ``result`` is the test seam.
+    when it cannot be told, when the drop-in is there and the gate file is not
+    (the engine then starts online with no check), and loudly when the running
+    engine's snapshot is incomplete now. ``result`` is the test seam.
     """
     name, title = "memory_offline_start", "Memory engine offline start"
     if result is None:
@@ -4004,7 +4005,7 @@ def check_memory_offline_start(*, result: dict[str, Any] | None = None) -> Check
     line = str(result.get("line") or "")
     if result.get("loud"):
         return Check(name, title, _WARN, f"{result['loud']} ({line})")
-    if result.get("state") in ("refuse", "error"):
+    if result.get("state") in ("refuse", "error", "gate_missing"):
         return Check(name, title, _WARN, line)
     return Check(name, title, _PASS, line)
 

@@ -173,7 +173,9 @@ def status_cmd(
     if offline:
         # #4003 (ADR-0067): what the engine's next start does, by the start
         # gate's own rules. Reports only.
-        color = {"refuse": "yellow", "error": "yellow"}.get(str(offline.get("state")), "dim")
+        color = {"refuse": "yellow", "error": "yellow", "gate_missing": "yellow"}.get(
+            str(offline.get("state")), "dim"
+        )
         t.add_row("Offline start", f"[{color}]{escape(str(offline.get('line') or ''))}[/{color}]")
         if offline.get("loud"):
             t.add_row("", f"[bold red]{escape(str(offline['loud']))}[/bold red]")

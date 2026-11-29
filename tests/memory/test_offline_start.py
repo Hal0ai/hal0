@@ -215,8 +215,41 @@ def test_secrets_are_not_handed_to_the_gate(box: Box, monkeypatch: pytest.Monkey
     monkeypatch.setattr(offline_start, "_run_gate", spy)
     box.llm_env.write_text("HINDSIGHT_API_LLM_API_KEY=sk-real\nHF_TOKEN=hf_x\n", encoding="utf-8")
     offline_start.report()
-    assert "HINDSIGHT_API_LLM_API_KEY" not in seen and "HF_TOKEN" not in seen
+    assert "HINDSIGHT_API_LLM_API_KEY" not in seen
+    # the gate needs to know a token is there, never what it is
+    assert seen["HF_TOKEN"] and seen["HF_TOKEN"] != "hf_x"
+    assert "hf_x" not in " ".join(seen.values())
     assert seen["HF_HOME"] == str(box.hf_home)
+
+
+def test_the_token_settings_that_are_not_credentials_reach_the_gate(
+    box: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, str] = {}
+    real = offline_start._run_gate
+
+    def spy(gate: Path, env: dict[str, str], cwd: str) -> dict[str, Any]:
+        seen.update(env)
+        return real(gate, env, cwd)
+
+    monkeypatch.setattr(offline_start, "_run_gate", spy)
+    box.unit_env["HF_TOKEN_PATH"] = "/somewhere/token"
+    box.unit_env["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
+    box.unit_env["HUGGING_FACE_HUB_TOKEN"] = "hf_y"
+    box.unit_env["HF_TOKEN"] = ""  # empty is not a token
+    offline_start.report()
+    assert seen["HF_TOKEN_PATH"] == "/somewhere/token"
+    assert seen["HF_HUB_DISABLE_IMPLICIT_TOKEN"] == "1"
+    assert seen["HUGGING_FACE_HUB_TOKEN"] and seen["HUGGING_FACE_HUB_TOKEN"] != "hf_y"
+    assert not seen.get("HF_TOKEN")
+
+
+def test_a_planted_token_is_in_no_text_the_report_makes(box: Box) -> None:
+    box.unit_env["HF_TOKEN"] = "hf_planted_secret_value"
+    box.llm_env.write_text("HUGGING_FACE_HUB_TOKEN=hf_planted_in_file\n", encoding="utf-8")
+    result = offline_start.report()
+    text = json.dumps(result)
+    assert "hf_planted" not in text and "hf_planted" not in result["line"]
 
 
 def test_an_unreadable_env_file_is_named_as_a_caveat(box: Box) -> None:
@@ -232,8 +265,9 @@ def test_an_unreadable_env_file_is_named_as_a_caveat(box: Box) -> None:
         assert "sudo hal0 memory offline-check" in result["line"]
 
 
-def test_the_loud_line_when_the_running_engine_has_an_incomplete_snapshot(box: Box) -> None:
+def test_the_loud_line_when_the_running_engine_has_an_incomplete_embedder(box: Box) -> None:
     box.active = "active"
+    _add(box.hf_home, RERANK, RERANK_FILES)  # the reranker is whole
     with _answering() as url:
         box.unit_env["HF_ENDPOINT"] = url
         result = offline_start.report()
@@ -243,6 +277,29 @@ def test_the_loud_line_when_the_running_engine_has_an_incomplete_snapshot(box: B
         "vectors written now may not match the stored ones; "
         "restart the engine when the network is back"
     )
+
+
+def test_the_loud_line_for_a_reranker_alone_does_not_talk_about_vectors(box: Box) -> None:
+    """Only the ranking is at risk: the embedder's vectors are the ones stored."""
+    box.active = "active"
+    box.complete()
+    (_snap(box.hf_home, RERANK) / "tokenizer.json").unlink()
+    with _answering() as url:
+        box.unit_env["HF_ENDPOINT"] = url
+        result = offline_start.report()
+    assert result["loud"] == offline_start.LOUD_RERANKER
+    assert "vector" not in result["loud"]
+    assert "ordered differently" in result["loud"]
+    assert "restart the engine when the network is back" in result["loud"]
+
+
+def test_the_loud_line_for_both_models_says_both(box: Box) -> None:
+    box.active = "active"
+    with _answering() as url:  # nothing in the cache: both are incomplete
+        box.unit_env["HF_ENDPOINT"] = url
+        result = offline_start.report()
+    assert offline_start.LOUD in result["loud"]
+    assert offline_start.LOUD_RERANKER in result["loud"]
 
 
 def test_no_loud_line_when_the_engine_is_down_or_the_snapshot_complete(box: Box) -> None:
@@ -257,11 +314,32 @@ def test_without_the_gate_the_engine_starts_online_and_the_row_names_the_command
 ) -> None:
     monkeypatch.setattr(offline_start, "systemd_version", lambda: 259)
     box.gate.unlink()
+    box.dropin.unlink()  # neither is there: nothing was ever set up
     result = offline_start.report()
     assert result["state"] == "not_installed"
     assert "starts online" in result["line"]
     assert "`sudo hal0 doctor wrappers --fix`" in result["line"]
     assert "the next `hal0 update`" in result["line"] and "installer re-run" in result["line"]
+
+
+def test_a_drop_in_with_no_gate_says_gate_not_installed_and_that_nothing_is_checked(
+    box: Box,
+) -> None:
+    """The drop-in guards itself: no gate file, no check, the engine starts online."""
+    box.gate.unlink()  # the drop-in stays
+    result = offline_start.report()
+    assert result["state"] == "gate_missing"
+    line = result["line"]
+    assert "gate not installed" in line
+    assert "online with no check at all" in line
+    assert "`sudo hal0 doctor wrappers --fix`" in line
+    assert result["loud"] is None
+
+
+def test_a_gate_that_is_a_directory_is_not_a_gate(box: Box) -> None:
+    box.gate.unlink()
+    box.gate.mkdir()
+    assert offline_start.report()["state"] == "gate_missing"
 
 
 @pytest.mark.parametrize("version", [253, None])

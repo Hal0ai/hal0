@@ -45,8 +45,19 @@ RUNTIME_ENV_FILE_DEFAULT = Path("/run/hal0-hindsight/offline.env")
 RUNTIME_ENV_FILE = RUNTIME_ENV_FILE_DEFAULT
 
 OFFLINE_CHECK_COMMAND = "sudo hal0 memory offline-check"
+#: An incomplete embedder: a start with the model's sentence-transformers files
+#: missing builds the model on the library's defaults, which can embed
+#: differently from what is stored.
 LOUD = (
     "vectors written now may not match the stored ones; restart the engine when the network is back"
+)
+#: An incomplete reranker: only the ranking is at risk. The engine loads the
+#: model once, at its start (engine/cross_encoder.py ``initialize``), so a
+#: running engine keeps what it loaded; a start that went on without the
+#: model's files either fails (weights, tokenizer) or loads on defaults.
+LOUD_RERANKER = (
+    "the reranker's model files are not all in the cache, so if the engine loaded it without "
+    "them, search results may be ordered differently; restart the engine when the network is back"
 )
 
 #: The oldest systemd the fixed drop-in is delivered to: RestartSteps= and
@@ -65,11 +76,25 @@ _REPORT_TIMEOUT_S = 20.0
 _SYSTEMCTL_TIMEOUT_S = 5.0
 #: Variable-name parts that mark a credential; never handed to the gate.
 _SECRET_PARTS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL")
+#: The variables huggingface_hub reads a token from. The gate must know whether
+#: one is set (a gated model answers differently when the engine has a token)
+#: and never what it is: a set one reaches the gate as :data:`_TOKEN_PRESENT`.
+_TOKEN_VARIABLES = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")
+_TOKEN_PRESENT = "set"
+#: Settings whose names carry TOKEN but that are not credentials.
+_NOT_SECRET = ("HF_TOKEN_PATH", "HF_HUB_DISABLE_IMPLICIT_TOKEN")
 
 _NOT_INSTALLED = (
     "the start gate is not installed on this box, so the engine starts online, as before; "
     f"run `{TURN_ON_COMMAND}` to turn offline start on now (the next `hal0 update` or an "
     "installer re-run also does)"
+)
+#: The drop-in is there and the gate file is not: only root can have caused
+#: that. The drop-in's shell guard skips the gate, so nothing is checked.
+_GATE_MISSING = (
+    "gate not installed: the drop-in is in place but the gate file is missing, so the engine "
+    "starts online with no check at all, as before this feature; "
+    f"run `{TURN_ON_COMMAND}` to put the gate back"
 )
 
 
@@ -217,7 +242,14 @@ def _engine_env(facts: dict[str, Any]) -> tuple[dict[str, str], list[str]]:
             continue
         # EnvironmentFile= beats Environment=, as systemd applies them.
         env.update(extraction_env._read_env_file(path))
-    clean = {k: v for k, v in env.items() if not any(p in k.upper() for p in _SECRET_PARTS)}
+    clean = {
+        k: v
+        for k, v in env.items()
+        if k in _NOT_SECRET or not any(p in k.upper() for p in _SECRET_PARTS)
+    }
+    for name in _TOKEN_VARIABLES:
+        if (env.get(name) or "").strip():
+            clean[name] = _TOKEN_PRESENT
     return clean, caveats
 
 
@@ -240,6 +272,11 @@ def report() -> dict[str, Any]:
         "caveats": [],
     }
     gate = gate_path()
+    if not gate.is_file() and GATE_DROPIN_PATH.is_file():
+        result["state"] = "gate_missing"
+        result["reason"] = _GATE_MISSING
+        result["line"] = describe(result)
+        return result
     if not gate.is_file() or not GATE_DROPIN_PATH.is_file():
         version = systemd_version()
         if version is None or version < MIN_SYSTEMD:
@@ -264,10 +301,16 @@ def report() -> dict[str, Any]:
     result["item"] = decision.get("item")
     models = decision.get("models")
     result["models"] = models if isinstance(models, list) else []
-    if result["engine_active"] and any(
-        isinstance(m, dict) and m.get("missing") for m in result["models"]
-    ):
-        result["loud"] = LOUD
+    if result["engine_active"]:
+        roles = {
+            m.get("role") for m in result["models"] if isinstance(m, dict) and m.get("missing")
+        }
+        lines = []
+        if "embedder" in roles:
+            lines.append(LOUD)
+        if "reranker" in roles:
+            lines.append(LOUD_RERANKER)
+        result["loud"] = " ".join(lines) or None
     result["line"] = describe(result)
     return result
 
@@ -304,6 +347,8 @@ def _describe(result: dict[str, Any]) -> str:
     reason = str(result.get("reason") or "")
     if state == "not_installed":
         line = reason or _NOT_INSTALLED
+    elif state == "gate_missing":
+        line = reason or _GATE_MISSING
     elif state == "offline":
         line = f"next start: offline ({reason})"
     elif state == "online":
@@ -324,6 +369,7 @@ __all__ = [
     "GATE_DROPIN_PATH",
     "GATE_NAME",
     "LOUD",
+    "LOUD_RERANKER",
     "OFFLINE_CHECK_COMMAND",
     "RUNTIME_ENV_FILE",
     "describe",
