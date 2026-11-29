@@ -4508,6 +4508,26 @@ _emit({"ok": True, "stage": "connected", "tools": tools, "error": None})
 """
 
 
+def _mcp_probe_home() -> Path:
+    """A fresh, empty directory to be the MCP client probe's ``HERMES_HOME``.
+
+    ``mkdtemp`` makes it ``0700`` with a random name, owned by this process,
+    directly in hal0's state tree (``<var_lib>/state``): hal0-owned, outside
+    ``HERMES_HOME``, and on disk rather than ``/tmp`` (a ``PrivateTmp`` unit or
+    a RAM-backed ``/tmp`` make that a poor place for it). Fresh per probe
+    rather than one fixed directory, so nothing an earlier run left, or anyone
+    planted, is there to import, and no shared parent can end up owned by the
+    wrong account (the updater runs this probe as root). The caller removes it.
+    """
+    import tempfile
+
+    from hal0.config import paths
+
+    state = paths.var_lib() / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=".mcp-probe-home-", dir=state))
+
+
 def _probe_mcp_client(
     venv_python: Path,
     url: str | None,
@@ -4552,22 +4572,40 @@ def _probe_mcp_client(
     if bearer:
         headers["Authorization"] = f"Bearer {bearer}"
     headers["X-hal0-Private"] = "1" if private else "0"
+    # ADR-0065 section 3: this runs the venv's interpreter as hal0 (or root, on
+    # the updater's path), so it must never load anything from the agent's
+    # home. HERMES_HOME is a fresh, empty directory this process creates and
+    # owns (:func:`_mcp_probe_home`), the working directory is ``/`` and the
+    # interpreter starts isolated (``-I``: no cwd on sys.path, no PYTHON* env).
+    try:
+        probe_home = _mcp_probe_home()
+    except OSError as exc:
+        return {
+            "ok": False,
+            "stage": "exec",
+            "tools": [],
+            "error": f"no hal0-owned probe HERMES_HOME: {exc}",
+        }
     env = _hal0_subprocess_env(
+        HERMES_HOME=str(probe_home),
         HAL0_MCP_PROBE_URL=url or "",
         # Env, not argv: the bearer must not show up in the process list.
         HAL0_MCP_PROBE_HEADERS=json.dumps(headers),
     )
     try:
         result = subprocess.run(  # nosec B603 — fixed argv, our own venv interpreter
-            [str(python), "-c", _MCP_CLIENT_PROBE_SCRIPT],
+            [str(python), "-I", "-c", _MCP_CLIENT_PROBE_SCRIPT],
             capture_output=True,
             text=True,
             timeout=timeout,
             env=env,
+            cwd="/",
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return {"ok": False, "stage": "exec", "tools": [], "error": str(exc)}
+    finally:
+        shutil.rmtree(probe_home, ignore_errors=True)
     for line in reversed((result.stdout or "").strip().splitlines()):
         try:
             payload = json.loads(line)

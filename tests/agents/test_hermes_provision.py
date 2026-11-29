@@ -2948,17 +2948,33 @@ def test_probe_mcp_client_runs_interpreter_with_probe_script_and_env(
         "    'argv': sys.argv[1:],\n"
         "    'url_env': os.environ.get('HAL0_MCP_PROBE_URL'),\n"
         "    'headers_env': os.environ.get('HAL0_MCP_PROBE_HEADERS'),\n"
+        "    'hermes_home': os.environ.get('HERMES_HOME'),\n"
+        "    'home_entries': sorted(os.listdir(os.environ['HERMES_HOME'])),\n"
+        "    'cwd': os.getcwd(),\n"
         "}))\n"
     )
     fake.chmod(0o755)
     import hal0.service_identity as si
 
     monkeypatch.setattr(si, "service_key", lambda **_kw: "tok-123")
+    monkeypatch.setenv("HAL0_HOME", str(tmp_path / "hal0-home"))
+    # An inherited HERMES_HOME (the agent's) never reaches the probe.
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "agent-home"))
     res = hp._probe_mcp_client(
         fake, "http://127.0.0.1:8080/mcp/admin/mcp", agent_id="hermes-agent", private=True
     )
     assert res["ok"] is True
-    assert res["argv"] == ["-c", hp._MCP_CLIENT_PROBE_SCRIPT]
+    # Isolated interpreter, from /, so nothing on the caller's cwd is importable.
+    assert res["argv"] == ["-I", "-c", hp._MCP_CLIENT_PROBE_SCRIPT]
+    assert res["cwd"] == "/"
+    # ADR-0065 section 3: an empty HERMES_HOME of hal0's own, in hal0's state
+    # tree, removed once the probe is done.
+    state = tmp_path / "hal0-home" / "var-lib" / "hal0" / "state"
+    probe_home = Path(res["hermes_home"])
+    assert probe_home.parent == state
+    assert probe_home.name.startswith(".mcp-probe-home-")
+    assert res["home_entries"] == []
+    assert not probe_home.exists()
     assert res["url_env"] == "http://127.0.0.1:8080/mcp/admin/mcp"
     headers = json.loads(res["headers_env"])
     assert headers["X-hal0-Agent"] == "hermes-agent"
