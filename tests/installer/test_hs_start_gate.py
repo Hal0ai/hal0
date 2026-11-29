@@ -1,0 +1,838 @@
+"""#4003 (ADR-0067) — ``installer/wrappers/hal0-hs-start-gate``, the memory engine's start gate.
+
+The gate runs as ``ExecStartPre=`` before every start of ``hindsight-api``
+and decides, from its own environment and the model cache, whether the
+engine starts offline, starts online, or is refused. It is standard-library
+only (the engine's interpreter has no hal0), so it is loaded here from its
+file and called with an environment, a model cache and a runtime directory
+under ``tmp_path``. Nothing here reaches ``/run``, ``/etc``, systemctl or the
+network: the endpoints are fakes on 127.0.0.1 with an ephemeral port, or an
+injected probe.
+"""
+
+from __future__ import annotations
+
+import ast
+import contextlib
+import hashlib
+import http.server
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import socket
+import stat
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from types import ModuleType
+from typing import Any, ClassVar
+
+import pytest
+
+from hal0.security import nofollow
+
+REPO = Path(__file__).resolve().parents[2]
+GATE_PATH = REPO / "installer" / "wrappers" / "hal0-hs-start-gate"
+EMBED = "hindsight-ai/hs-embed-1"
+RERANK = "hindsight-ai/hs-rerank-1"
+REV = "a" * 40
+NEW_REV = "b" * 40
+
+
+def _load() -> ModuleType:
+    loader = importlib.machinery.SourceFileLoader("hal0_hs_start_gate", str(GATE_PATH))
+    spec = importlib.util.spec_from_loader("hal0_hs_start_gate", loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+gate = _load()
+
+EMBED_FILES = [
+    "config.json",
+    "model.safetensors",
+    "tokenizer.json",
+    "modules.json",
+    "1_Pooling/config.json",
+    "config_sentence_transformers.json",
+]
+RERANK_FILES = ["config.json", "model.safetensors", "tokenizer.json"]
+MODULES = [
+    {"idx": 0, "name": "0", "path": "", "type": "sentence_transformers.models.Transformer"},
+    {"idx": 1, "name": "1", "path": "1_Pooling", "type": "sentence_transformers.models.Pooling"},
+]
+
+
+class Cache:
+    """A Hugging Face hub cache laid out the way huggingface_hub writes it."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.hf_home = root / "hf-cache"
+        self.run_dir = root / "run-hal0-hindsight"
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.workdir = root / "engine"
+        self.workdir.mkdir(parents=True, exist_ok=True)
+
+    def model_dir(self, repo: str) -> Path:
+        return self.hf_home / "hub" / f"models--{repo.replace('/', '--')}"
+
+    def snap(self, repo: str, rev: str = REV) -> Path:
+        return self.model_dir(repo) / "snapshots" / rev
+
+    def add(
+        self,
+        repo: str,
+        names: list[str],
+        *,
+        rev: str = REV,
+        point_ref: bool = True,
+        contents: dict[str, str] | None = None,
+    ) -> Path:
+        model = self.model_dir(repo)
+        (model / "blobs").mkdir(parents=True, exist_ok=True)
+        (model / "refs").mkdir(parents=True, exist_ok=True)
+        snap = model / "snapshots" / rev
+        snap.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            body = (contents or {}).get(name)
+            if body is None:
+                body = json.dumps(MODULES) if name == "modules.json" else "x"
+            blob = hashlib.sha256(f"{repo}/{rev}/{name}/{body}".encode()).hexdigest()
+            (model / "blobs" / blob).write_text(body, encoding="utf-8")
+            link = snap / name
+            link.parent.mkdir(parents=True, exist_ok=True)
+            depth = len(Path(name).parts)
+            link.symlink_to(Path(*[".."] * (depth + 1)) / "blobs" / blob)
+        if point_ref:
+            (model / "refs" / "main").write_text(rev, encoding="utf-8")
+        return snap
+
+    def env(self, **extra: str | None) -> dict[str, str]:
+        env = {
+            "HF_HOME": str(self.hf_home),
+            "HINDSIGHT_API_EMBEDDINGS_PROVIDER": "local",
+            "HINDSIGHT_API_EMBEDDINGS_LOCAL_MODEL": EMBED,
+            "HINDSIGHT_API_RERANKER_PROVIDER": "local",
+            "HINDSIGHT_API_RERANKER_LOCAL_MODEL": RERANK,
+        }
+        for key, value in extra.items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
+        return env
+
+    def decide(self, probe: Callable[..., bool] | None = None, **extra: str | None) -> dict:
+        return gate.decide(
+            self.env(**extra),
+            cwd=str(self.workdir),
+            dotenv_top=str(self.root),
+            probe=probe or _never_called,
+        )
+
+    def run(self, probe: Callable[..., bool] | None = None, **extra: str | None) -> tuple[int, str]:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = gate.main(
+                ["--runtime-dir", str(self.run_dir)],
+                environ=self.env(**extra),
+                cwd=str(self.workdir),
+                dotenv_top=str(self.root),
+                probe=probe or _never_called,
+            )
+        return code, err.getvalue()
+
+    @property
+    def env_file(self) -> Path:
+        return self.run_dir / gate.ENV_FILE_NAME
+
+
+def _never_called(*_a: object, **_k: object) -> bool:
+    raise AssertionError("the gate probed the network when it had no reason to")
+
+
+def _answers(*_a: object, **_k: object) -> bool:
+    return True
+
+
+def _silent(*_a: object, **_k: object) -> bool:
+    return False
+
+
+@pytest.fixture()
+def cache(tmp_path: Path) -> Cache:
+    c = Cache(tmp_path)
+    c.add(EMBED, EMBED_FILES)
+    c.add(RERANK, RERANK_FILES)
+    return c
+
+
+# ── the three outcomes ──────────────────────────────────────────────────────
+
+
+def test_a_complete_cache_starts_offline(cache: Cache) -> None:
+    assert cache.run() == (0, "")
+    assert cache.env_file.read_text(encoding="utf-8") == gate.OFFLINE_ENV_TEXT
+    assert gate.OFFLINE_ENV_TEXT == "HF_HUB_OFFLINE=1\nTRANSFORMERS_OFFLINE=1\n"
+
+
+def test_an_incomplete_cache_with_a_host_that_answers_starts_online(cache: Cache) -> None:
+    (cache.snap(EMBED) / "modules.json").unlink()
+    assert cache.run(probe=_answers) == (0, "")
+    assert cache.env_file.read_bytes() == b""
+
+
+def test_an_incomplete_cache_with_no_answer_is_refused_with_one_line(cache: Cache) -> None:
+    (cache.snap(EMBED) / "modules.json").unlink()
+    code, err = cache.run(probe=_silent)
+    assert code == 1
+    assert err.count("\n") == 1, "exactly one line"
+    assert f"embedder {EMBED}" in err and "modules.json" in err
+    assert "the engine will start when the network or the file returns" in err
+    assert not cache.env_file.exists()
+
+
+def test_a_stale_offline_file_is_gone_after_a_refused_start(cache: Cache) -> None:
+    cache.env_file.write_text("HF_HUB_OFFLINE=1\nTRANSFORMERS_OFFLINE=1\n", encoding="utf-8")
+    (cache.snap(RERANK) / "tokenizer.json").unlink()
+    code, err = cache.run(probe=_silent)
+    assert code == 1 and f"reranker {RERANK}" in err and "tokenizer.json" in err
+    assert not cache.env_file.exists()
+
+
+def test_refs_main_moved_to_a_partial_snapshot_is_judged_on_the_new_one(cache: Cache) -> None:
+    """The old revision is complete, but the hub resolves ``refs/main`` offline."""
+    cache.add(EMBED, ["config.json"], rev=NEW_REV)
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse"
+    embedder = next(m for m in decision["models"] if m["role"] == "embedder")
+    assert embedder["revision"] == NEW_REV and embedder["missing"]
+    assert cache.decide(probe=_answers)["outcome"] == "online"
+
+
+# ── what "complete" means for the embedder and the reranker ────────────────
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["config.json", "model.safetensors", "tokenizer.json", "modules.json", "1_Pooling/config.json"],
+)
+def test_each_missing_embedder_file_makes_it_incomplete(cache: Cache, name: str) -> None:
+    (cache.snap(EMBED) / name).unlink()
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse"
+    assert name.split("/")[0] in decision["reason"]
+
+
+def test_a_missing_module_directory_makes_it_incomplete(cache: Cache) -> None:
+    (cache.snap(EMBED) / "1_Pooling" / "config.json").unlink()
+    (cache.snap(EMBED) / "1_Pooling").rmdir()
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "1_Pooling" in decision["reason"]
+
+
+def test_modules_json_is_required_even_without_sentence_transformers_markers(
+    tmp_path: Path,
+) -> None:
+    c = Cache(tmp_path)
+    c.add(EMBED, ["config.json", "model.safetensors", "tokenizer.json"])
+    c.add(RERANK, RERANK_FILES)
+    decision = c.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "modules.json" in decision["reason"]
+
+
+def test_the_reranker_does_not_need_modules_json(cache: Cache) -> None:
+    assert cache.decide()["outcome"] == "offline"
+
+
+def test_a_normalize_module_needs_no_directory(tmp_path: Path) -> None:
+    """``BAAI/bge-small-en-v1.5`` lists ``2_Normalize`` and ships no such directory."""
+    modules = [*MODULES, {"idx": 2, "name": "2", "path": "2_Normalize", "type": "x.Normalize"}]
+    c = Cache(tmp_path)
+    c.add(EMBED, EMBED_FILES, contents={"modules.json": json.dumps(modules)})
+    c.add(RERANK, RERANK_FILES)
+    assert c.decide()["outcome"] == "offline"
+
+
+def test_pytorch_weights_count_as_weights(tmp_path: Path) -> None:
+    c = Cache(tmp_path)
+    c.add(EMBED, [n if n != "model.safetensors" else "pytorch_model.bin" for n in EMBED_FILES])
+    c.add(RERANK, RERANK_FILES)
+    assert c.decide()["outcome"] == "offline"
+
+
+def test_a_tokenizer_config_with_its_vocabulary_counts_as_a_tokenizer(tmp_path: Path) -> None:
+    names = [n for n in EMBED_FILES if n != "tokenizer.json"]
+    names += ["tokenizer_config.json", "vocab.txt"]
+    c = Cache(tmp_path)
+    c.add(EMBED, names, contents={"tokenizer_config.json": json.dumps({"do_lower_case": True})})
+    c.add(RERANK, RERANK_FILES)
+    assert c.decide()["outcome"] == "offline"
+
+
+def test_a_tokenizer_config_without_its_vocabulary_is_incomplete(tmp_path: Path) -> None:
+    names = [n for n in EMBED_FILES if n != "tokenizer.json"] + ["tokenizer_config.json"]
+    c = Cache(tmp_path)
+    c.add(
+        EMBED,
+        names,
+        contents={"tokenizer_config.json": json.dumps({"vocab_file": "vocab.txt"})},
+    )
+    c.add(RERANK, RERANK_FILES)
+    decision = c.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "tokenizer" in decision["reason"]
+
+
+def test_a_reranker_on_a_remote_provider_is_not_checked(tmp_path: Path) -> None:
+    c = Cache(tmp_path)
+    c.add(EMBED, EMBED_FILES)
+    assert c.decide(HINDSIGHT_API_RERANKER_PROVIDER="rrf")["outcome"] == "offline"
+    assert c.decide(HINDSIGHT_API_RERANKER_PROVIDER="litellm")["outcome"] == "offline"
+
+
+# ── links and files the hub would not have written ─────────────────────────
+
+
+def test_a_linked_module_directory_makes_it_incomplete(cache: Cache, tmp_path: Path) -> None:
+    pooling = cache.snap(EMBED) / "1_Pooling"
+    real = tmp_path / "elsewhere-pooling"
+    pooling.rename(real)
+    pooling.symlink_to(real)
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "1_Pooling" in decision["reason"]
+
+
+def test_a_linked_snapshot_directory_makes_it_incomplete(cache: Cache, tmp_path: Path) -> None:
+    snap = cache.snap(EMBED)
+    real = tmp_path / "elsewhere-snap"
+    snap.rename(real)
+    snap.symlink_to(real)
+    assert cache.decide(probe=_silent)["outcome"] == "refuse"
+
+
+def test_a_linked_model_directory_makes_it_incomplete(cache: Cache, tmp_path: Path) -> None:
+    model = cache.model_dir(EMBED)
+    real = tmp_path / "elsewhere-model"
+    model.rename(real)
+    model.symlink_to(real)
+    assert cache.decide(probe=_silent)["outcome"] == "refuse"
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["../../../elsewhere/x", "/etc/passwd", "../../blobs/../../x", "../blobs/" + "b" * 64],
+    ids=["up-and-out", "absolute", "dotdot-blob", "wrong-depth"],
+)
+def test_a_link_out_of_the_snapshot_makes_it_incomplete(
+    cache: Cache, tmp_path: Path, target: str
+) -> None:
+    link = cache.snap(EMBED) / "modules.json"
+    link.unlink()
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "x").write_text("x", encoding="utf-8")
+    link.symlink_to(target)
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "modules.json" in decision["reason"]
+
+
+def test_a_regular_file_in_place_of_the_link_makes_it_incomplete(cache: Cache) -> None:
+    link = cache.snap(EMBED) / "config.json"
+    link.unlink()
+    link.write_text("{}", encoding="utf-8")
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "config.json" in decision["reason"]
+
+
+def test_a_blob_that_is_a_link_makes_it_incomplete(cache: Cache, tmp_path: Path) -> None:
+    snap = cache.snap(EMBED)
+    blob = cache.model_dir(EMBED) / "blobs" / os.readlink(snap / "config.json").rsplit("/", 1)[1]
+    blob.unlink()
+    (tmp_path / "real").write_text("x", encoding="utf-8")
+    blob.symlink_to(tmp_path / "real")
+    assert cache.decide(probe=_silent)["outcome"] == "refuse"
+
+
+def test_a_missing_blob_makes_it_incomplete(cache: Cache) -> None:
+    snap = cache.snap(EMBED)
+    blob = os.readlink(snap / "model.safetensors").rsplit("/", 1)[1]
+    (cache.model_dir(EMBED) / "blobs" / blob).unlink()
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "model.safetensors" in decision["reason"]
+
+
+def test_an_entry_whose_name_ends_in_a_newline_does_not_stand_in_for_the_file(
+    cache: Cache,
+) -> None:
+    """A planted ``modules.json\\n`` must not pass for ``modules.json``."""
+    snap = cache.snap(EMBED)
+    target = os.readlink(snap / "modules.json")
+    (snap / "modules.json").unlink()
+    (snap / "modules.json\n").symlink_to(target)
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "modules.json" in decision["reason"]
+
+
+def test_a_final_symlink_at_refs_main_makes_it_incomplete(cache: Cache, tmp_path: Path) -> None:
+    ref = cache.model_dir(EMBED) / "refs" / "main"
+    ref.unlink()
+    (tmp_path / "planted-ref").write_text(REV, encoding="utf-8")
+    ref.symlink_to(tmp_path / "planted-ref")
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "refs/main" in decision["reason"]
+
+
+def test_an_oversize_refs_main_makes_it_incomplete(cache: Cache) -> None:
+    (cache.model_dir(EMBED) / "refs" / "main").write_text(REV + " " * gate.REF_CAP, "utf-8")
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "refs/main" in decision["reason"]
+
+
+@pytest.mark.parametrize("content", [REV + "\n", REV.upper(), "main", ""])
+def test_refs_main_must_be_exactly_a_revision(cache: Cache, content: str) -> None:
+    (cache.model_dir(EMBED) / "refs" / "main").write_text(content, encoding="utf-8")
+    assert cache.decide(probe=_silent)["outcome"] == "refuse"
+
+
+def test_an_oversize_modules_json_makes_it_incomplete(tmp_path: Path) -> None:
+    c = Cache(tmp_path)
+    c.add(EMBED, EMBED_FILES, contents={"modules.json": " " * (gate.CONTENT_CAP + 1)})
+    c.add(RERANK, RERANK_FILES)
+    decision = c.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "modules.json" in decision["reason"]
+
+
+def test_a_model_never_fetched_is_incomplete(tmp_path: Path) -> None:
+    c = Cache(tmp_path)
+    c.add(RERANK, RERANK_FILES)
+    decision = c.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and EMBED in decision["reason"]
+
+
+# ── what the gate cannot judge: online, as before ──────────────────────────
+
+CANNOT_TELL_CASES: dict[str, dict[str, str | None]] = {
+    "model_unset": {"HINDSIGHT_API_EMBEDDINGS_LOCAL_MODEL": None},
+    "reranker_members": {"HINDSIGHT_API_RERANKER_1_PROVIDER": "local"},
+    "in_process_llm": {"HINDSIGHT_API_RETAIN_LLM_PROVIDER": "llamacpp"},
+    "non_local_provider": {"HINDSIGHT_API_EMBEDDINGS_PROVIDER": "openai"},
+    "cache_moved": {"HF_HUB_CACHE": "/srv/elsewhere/hub"},
+    "model_not_repo": {"HINDSIGHT_API_EMBEDDINGS_LOCAL_MODEL": "hindsight-ai/hs-embed-1\n"},
+}
+
+
+@pytest.mark.parametrize("item", sorted(CANNOT_TELL_CASES))
+def test_each_cannot_tell_item_starts_online_without_a_probe(cache: Cache, item: str) -> None:
+    decision = cache.decide(**CANNOT_TELL_CASES[item])
+    assert decision["outcome"] == "cannot_tell"
+    assert decision["item"] == item
+    assert decision["reason"].startswith(gate.CANNOT_TELL[item])
+    assert cache.run(**CANNOT_TELL_CASES[item]) == (0, "")
+    assert cache.env_file.read_bytes() == b""
+
+
+def test_a_dotenv_in_the_working_directory_or_above_is_cannot_tell(cache: Cache) -> None:
+    (cache.root / ".env").write_text("HINDSIGHT_API_EMBEDDINGS_LOCAL_MODEL=x/y\n", "utf-8")
+    decision = cache.decide()
+    assert decision["outcome"] == "cannot_tell" and decision["item"] == "dotenv"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"HINDSIGHT_API_RERANKER_PROVIDER": None},
+        {"HINDSIGHT_API_RERANKER_LOCAL_MODEL": None},
+        {"HINDSIGHT_API_EMBEDDINGS_PROVIDER": ""},
+    ],
+)
+def test_every_unset_model_variable_is_cannot_tell(cache: Cache, extra: dict) -> None:
+    assert cache.decide(**extra)["item"] == "model_unset"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"HF_HOME": None},
+        {"HF_HOME": "relative/cache"},
+        {"TRANSFORMERS_CACHE": "/srv/tc"},
+        {"SENTENCE_TRANSFORMERS_HOME": "/srv/st"},
+        {"HUGGINGFACE_HUB_CACHE": ""},
+    ],
+)
+def test_every_moved_cache_is_cannot_tell(cache: Cache, extra: dict) -> None:
+    assert cache.decide(**extra)["item"] == "cache_moved"
+
+
+def test_a_cache_variable_naming_hf_homes_own_hub_is_followed(cache: Cache) -> None:
+    hub = str(cache.hf_home / "hub")
+    decision = cache.decide(HF_HUB_CACHE=hub, SENTENCE_TRANSFORMERS_HOME=hub + "/")
+    assert decision["outcome"] == "offline"
+
+
+def test_an_unknown_reranker_provider_is_cannot_tell(cache: Cache) -> None:
+    assert cache.decide(HINDSIGHT_API_RERANKER_PROVIDER="flashrank")["item"] == "non_local_provider"
+
+
+def test_a_model_named_by_a_directory_beside_the_engine_is_cannot_tell(cache: Cache) -> None:
+    (cache.workdir / "hindsight-ai" / "hs-embed-1").mkdir(parents=True)
+    assert cache.decide()["item"] == "model_not_repo"
+
+
+def test_the_cannot_tell_list_is_pinned() -> None:
+    assert tuple(gate.CANNOT_TELL) == (
+        "dotenv",
+        "reranker_members",
+        "in_process_llm",
+        "cache_moved",
+        "model_unset",
+        "non_local_provider",
+        "model_not_repo",
+    )
+
+
+# ── an offline variable the unit sets itself ───────────────────────────────
+
+
+def test_a_unit_that_forces_offline_on_an_incomplete_cache_is_refused(cache: Cache) -> None:
+    (cache.snap(EMBED) / "modules.json").unlink()
+    code, err = cache.run(probe=_answers, HF_HUB_OFFLINE="1")
+    assert code == 1 and "HF_HUB_OFFLINE" in err
+
+
+def test_the_offline_variable_from_the_gates_own_previous_file_is_not_forcing(cache: Cache) -> None:
+    """``RuntimeDirectoryPreserve=restart`` keeps the last file, and systemd loads it for the gate."""
+    cache.env_file.write_text("HF_HUB_OFFLINE=1\nTRANSFORMERS_OFFLINE=1\n", encoding="utf-8")
+    (cache.snap(EMBED) / "modules.json").unlink()
+    code, _err = cache.run(probe=_answers, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    assert code == 0 and cache.env_file.read_bytes() == b""
+
+
+# ── the probe: one attempt, bounded ────────────────────────────────────────
+
+
+class _Counting(http.server.BaseHTTPRequestHandler):
+    hits: ClassVar[list[str]] = []
+    status = 200
+
+    def do_HEAD(self) -> None:
+        type(self).hits.append(self.path)
+        self.send_response(type(self).status)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    do_GET = do_HEAD
+
+    def log_message(self, *_a: object) -> None:
+        return
+
+
+@contextlib.contextmanager
+def _endpoint(status: int = 200) -> Iterator[tuple[str, list[str]]]:
+    handler = type("H", (_Counting,), {"hits": [], "status": status})
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}", handler.hits
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@contextlib.contextmanager
+def _silent_endpoint() -> Iterator[str]:
+    """A port that accepts connections and never answers."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(8)
+    try:
+        yield f"http://127.0.0.1:{sock.getsockname()[1]}"
+    finally:
+        sock.close()
+
+
+def _closed_port() -> str:
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return f"http://127.0.0.1:{port}"
+
+
+def test_the_probe_is_one_attempt_to_hf_endpoint(cache: Cache) -> None:
+    (cache.snap(EMBED) / "modules.json").unlink()
+    with _endpoint() as (url, hits):
+        decision = gate.decide(
+            cache.env(HF_ENDPOINT=url), cwd=str(cache.workdir), dotenv_top=str(cache.root)
+        )
+    assert decision["outcome"] == "online"
+    assert len(hits) == 1
+
+
+@pytest.mark.parametrize("status", [301, 404, 503])
+def test_any_http_answer_counts_and_is_not_followed_or_retried(status: int) -> None:
+    with _endpoint(status) as (url, hits):
+        assert gate.probe_endpoint(url, {}) is True
+    assert len(hits) == 1
+
+
+def test_a_closed_port_does_not_answer() -> None:
+    assert gate.probe_endpoint(_closed_port(), {}) is False
+
+
+def test_the_probe_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gate, "PROBE_TIMEOUT_S", 0.5)
+    with _silent_endpoint() as url:
+        started = time.monotonic()
+        assert gate.probe_endpoint(url, {}) is False
+        assert time.monotonic() - started < 2.0
+
+
+def test_the_probe_bound_holds_even_when_the_attempt_hangs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A resolver that never answers is not covered by a socket timeout."""
+    monkeypatch.setattr(gate, "PROBE_TIMEOUT_S", 0.3)
+
+    class Hangs:
+        def open(self, *_a: object, **_k: object) -> None:
+            time.sleep(5)
+
+    started = time.monotonic()
+    assert gate.probe_endpoint("http://hub.invalid", {}, opener=Hangs()) is False
+    assert time.monotonic() - started < 1.5
+
+
+def test_the_probe_goes_through_the_proxy_the_unit_names() -> None:
+    with _endpoint() as (proxy, hits):
+        assert gate.probe_endpoint("http://hub.invalid", {"http_proxy": proxy}) is True
+    assert len(hits) == 1 and hits[0].startswith("http://hub.invalid")
+
+
+def test_no_proxy_is_honoured() -> None:
+    with _endpoint() as (url, hits), _endpoint() as (proxy, proxy_hits):
+        assert gate.probe_endpoint(url, {"HTTP_PROXY": proxy, "NO_PROXY": "127.0.0.1"}) is True
+    assert len(hits) == 1 and proxy_hits == []
+
+
+def test_the_default_endpoint_is_the_hub() -> None:
+    assert gate.DEFAULT_ENDPOINT == "https://huggingface.co"
+    assert gate.PROBE_TIMEOUT_S == 3.0
+
+
+# ── errors, the deadline, and the one file it writes ───────────────────────
+
+
+def test_an_internal_error_refuses_with_one_line(
+    cache: Cache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_a: object, **_k: object) -> dict:
+        raise RuntimeError("bad\nthing")
+
+    monkeypatch.setattr(gate, "decide", boom)
+    cache.env_file.write_text("HF_HUB_OFFLINE=1\n", encoding="utf-8")
+    code, err = cache.run()
+    assert code == 1 and err.count("\n") == 1 and "RuntimeError" in err
+    assert not cache.env_file.exists()
+
+
+def test_the_gate_has_its_own_deadline(cache: Cache, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gate, "DEADLINE_S", 1)
+
+    def hang(*_a: object, **_k: object) -> dict:
+        time.sleep(5)
+        return {}
+
+    monkeypatch.setattr(gate, "decide", hang)
+    started = time.monotonic()
+    code, err = cache.run()
+    assert code == 1 and "did not finish within 1 s" in err and err.count("\n") == 1
+    assert time.monotonic() - started < 3
+
+
+def test_the_deadline_is_ten_seconds_well_under_the_units_start_timeout() -> None:
+    unit = (REPO / "installer" / "systemd" / "hindsight-api.service").read_text("utf-8")
+    timeout = int(next(ln for ln in unit.splitlines() if ln.startswith("TimeoutStartSec="))[16:])
+    assert gate.DEADLINE_S == 10 and timeout >= gate.DEADLINE_S * 10
+
+
+def test_the_runtime_file_is_created_exclusively_with_mode_0640(
+    cache: Cache, tmp_path: Path
+) -> None:
+    victim = tmp_path / "victim"
+    victim.write_text("keep", encoding="utf-8")
+    cache.env_file.symlink_to(victim)
+    os.umask(old := os.umask(0o077))
+    try:
+        assert cache.run() == (0, "")
+    finally:
+        os.umask(old)
+    st = os.lstat(cache.env_file)
+    assert stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o640
+    assert victim.read_text(encoding="utf-8") == "keep", "the link was removed, not followed"
+    assert sorted(p.name for p in cache.run_dir.iterdir()) == [gate.ENV_FILE_NAME]
+
+
+def test_nothing_else_is_written(cache: Cache) -> None:
+    def snapshot() -> dict[str, tuple[int, float]]:
+        return {
+            str(p): (p.lstat().st_mode, p.lstat().st_mtime)
+            for p in cache.root.rglob("*")
+            if cache.run_dir not in (p, p.parent)
+        }
+
+    before = snapshot()
+    assert cache.run()[0] == 0
+    (cache.snap(EMBED) / "modules.json").unlink()
+    before = snapshot()
+    assert cache.run(probe=_answers)[0] == 0
+    assert cache.run(probe=_silent)[0] == 1
+    assert snapshot() == before
+
+
+def test_report_mode_writes_nothing_and_prints_the_decision(cache: Cache) -> None:
+    cache.env_file.write_text("old", encoding="utf-8")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = gate.main(
+            ["--report", "--runtime-dir", str(cache.run_dir)],
+            environ=cache.env(),
+            cwd=str(cache.workdir),
+            dotenv_top=str(cache.root),
+            probe=_never_called,
+        )
+    assert code == 0
+    assert json.loads(out.getvalue())["outcome"] == "offline"
+    assert cache.env_file.read_text(encoding="utf-8") == "old"
+
+
+def test_the_gate_runs_for_real_with_the_isolated_interpreter(cache: Cache) -> None:
+    assert not any((d / ".env").exists() for d in (cache.workdir, *cache.workdir.parents))
+    env = {**cache.env(), "PATH": "/usr/bin:/bin"}
+    done = subprocess.run(
+        [sys.executable, "-I", str(GATE_PATH), "--runtime-dir", str(cache.run_dir)],
+        env=env,
+        cwd=cache.workdir,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert (done.returncode, done.stderr) == (0, "")
+    assert cache.env_file.read_text(encoding="utf-8") == gate.OFFLINE_ENV_TEXT
+
+    (cache.snap(EMBED) / "modules.json").unlink()
+    env["HF_ENDPOINT"] = _closed_port()
+    done = subprocess.run(
+        [sys.executable, "-I", str(GATE_PATH), "--runtime-dir", str(cache.run_dir)],
+        env=env,
+        cwd=cache.workdir,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert done.returncode == 1 and "modules.json" in done.stderr
+    assert not cache.env_file.exists()
+
+
+def test_the_gate_is_executable_in_git() -> None:
+    out = subprocess.run(
+        ["git", "-C", str(REPO), "ls-files", "-s", "installer/wrappers/hal0-hs-start-gate"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert out.startswith("100755 ")
+
+
+def test_the_gate_imports_nothing_but_the_standard_library() -> None:
+    tree = ast.parse(GATE_PATH.read_text(encoding="utf-8"))
+    names = {
+        alias.name.split(".")[0]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    } | {
+        node.module.split(".")[0]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module
+    }
+    assert names <= set(sys.stdlib_module_names) | {"__future__"}
+
+
+def test_the_gate_applies_every_pattern_with_fullmatch() -> None:
+    source = GATE_PATH.read_text(encoding="utf-8")
+    assert ".match(" not in source and ".search(" not in source
+
+
+# ── lockstep with hal0 ─────────────────────────────────────────────────────
+
+
+def test_the_model_variables_are_the_ones_hal0_renders() -> None:
+    from hal0.config.schema import MemoryModelsConfig
+    from hal0.memory import embedder_record, extraction_env
+
+    assert gate.EMBEDDINGS_PROVIDER_ENV == embedder_record.EMBEDDINGS_PROVIDER_ENV
+    assert gate.EMBEDDINGS_MODEL_ENV == embedder_record.EMBEDDINGS_MODEL_ENV
+    lines = extraction_env.render_reranker_env(MemoryModelsConfig())
+    assert f"Environment={gate.RERANKER_PROVIDER_ENV}=local" in lines
+    assert f"Environment={gate.RERANKER_MODEL_ENV}=hindsight-ai/hs-rerank-1" in lines
+    assert gate.MODEL_VARIABLES == (
+        gate.EMBEDDINGS_PROVIDER_ENV,
+        gate.EMBEDDINGS_MODEL_ENV,
+        gate.RERANKER_PROVIDER_ENV,
+        gate.RERANKER_MODEL_ENV,
+    )
+
+
+def test_every_reranker_provider_hal0_can_render_is_known_to_the_gate() -> None:
+    from hal0.config.schema import RERANKER_PROVIDERS
+
+    assert set(RERANKER_PROVIDERS) == {gate.LOCAL_PROVIDER} | set(gate.NO_HUB_RERANKERS)
+
+
+def test_the_gate_reads_the_cache_the_base_unit_names() -> None:
+    unit = (REPO / "installer" / "systemd" / "hindsight-api.service").read_text("utf-8")
+    assert "Environment=HF_HOME=/var/lib/hal0/memory/hindsight/hf-cache\n" in unit
+    assert "HF_HOME" in gate.CACHE_VARIABLES
+
+
+# ── its reader and hal0's no-follow reader agree ───────────────────────────
+
+
+@pytest.mark.parametrize(
+    "case", ["regular", "final-symlink", "oversize", "exact-cap", "directory", "fifo", "absent"]
+)
+def test_the_gates_reader_and_nofollow_agree(tmp_path: Path, case: str) -> None:
+    target = tmp_path / "thing"
+    if case == "regular":
+        target.write_text("ok", encoding="utf-8")
+    elif case == "final-symlink":
+        (tmp_path / "real").write_text("ok", encoding="utf-8")
+        target.symlink_to(tmp_path / "real")
+    elif case == "oversize":
+        target.write_bytes(b"x" * 101)
+    elif case == "exact-cap":
+        target.write_bytes(b"x" * 100)
+    elif case == "directory":
+        target.mkdir()
+    elif case == "fifo":
+        os.mkfifo(target)
+
+    def outcome(read: Callable[[], Any]) -> str:
+        try:
+            data = read()
+        except OSError:
+            return "refused"
+        return "absent" if data is None else "read"
+
+    ours = outcome(lambda: gate.read_bytes(str(target), max_bytes=100))
+    theirs = outcome(lambda: nofollow.read_bytes(target, max_bytes=100))
+    assert ours == theirs
+    assert ours == {"regular": "read", "exact-cap": "read", "absent": "absent"}.get(case, "refused")
