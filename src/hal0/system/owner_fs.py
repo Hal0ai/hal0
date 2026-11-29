@@ -49,6 +49,30 @@ def is_root() -> bool:
     return os.geteuid() == 0
 
 
+def check_tree_entry(tree: Path) -> None:
+    """Refuse (:class:`UnsafePath`) a ``tree`` that is itself a symlink anyone
+    but root could have put there: one root does not own, or one in a
+    directory another account can write. A real directory, or root's own link
+    in a root-only directory, passes. Checked before :func:`tree_owner` follows
+    the entry."""
+    entry = Path(os.path.abspath(tree))
+    try:
+        st = os.lstat(entry)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISLNK(st.st_mode):
+        return
+    parent = os.lstat(entry.parent)
+    if (
+        st.st_uid != 0
+        or parent.st_uid != 0
+        or stat.S_IMODE(parent.st_mode) & (stat.S_IWGRP | stat.S_IWOTH)
+    ):
+        raise UnsafePath(
+            f"{entry} is a symlink another account could have placed; root does not follow it"
+        )
+
+
 def tree_owner(tree: Path) -> tuple[int, int]:
     """The owner of ``tree`` and that account's own primary gid.
 
@@ -225,6 +249,7 @@ def as_owner(
     must not leave ``tree`` once resolved."""
     if not is_root():
         return fn()
+    check_tree_entry(tree)
     uid, gid = tree_owner(tree)
     if uid != 0:
         return run_as_owner(uid, gid, fn)
@@ -273,17 +298,22 @@ def read_regular(path: Path, *, limit: int = MAX_READ_BYTES) -> bytes:
     return b"".join(chunks)
 
 
-def write_atomic(path: Path, body: bytes, *, mode: int | None = None) -> bytes:
+def write_atomic(
+    path: Path, body: bytes, *, mode: int | None = None, dir_mode: int = 0o700
+) -> bytes:
     """Replace ``path`` with ``body``; returns ``b""`` (the :func:`as_owner` shape).
 
-    Missing parent directories are created (0700 unless the umask says
-    narrower). The body goes to a fresh random name beside the target, opened
+    Missing parent directories are created with ``dir_mode`` (narrowed by the
+    umask; existing ones are left as they are). The body goes to a fresh random name beside the target, opened
     ``O_CREAT|O_EXCL|O_NOFOLLOW`` at 0600, is fsynced, given its mode and
     renamed over the target: a symlink at the target is replaced, never
     written through. ``mode`` ``None`` keeps an existing regular file's mode,
     else 0644."""
     path = Path(path)
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    missing = [d for d in (path.parent, *path.parent.parents) if not os.path.lexists(d)]
+    for d in reversed(missing):
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(d, dir_mode)
     if mode is None:
         try:
             st = os.lstat(path)
@@ -346,6 +376,7 @@ SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 def owner_argv(
     account: str,
+    gid: int,
     home: str,
     argv: Sequence[str],
     *,
@@ -366,7 +397,8 @@ def owner_argv(
     if runuser := shutil.which("runuser"):
         return [runuser, "-u", account, "--", *env_argv]
     if setpriv := shutil.which("setpriv"):
-        return [setpriv, "--reuid", account, "--regid", account, "--init-groups", "--", *env_argv]
+        # The numeric gid: the account's primary group need not share its name.
+        return [setpriv, "--reuid", account, "--regid", str(gid), "--init-groups", "--", *env_argv]
     return [shutil.which("sudo") or "sudo", "-u", account, "--", *env_argv]
 
 
@@ -383,6 +415,7 @@ def owner_command(tree: Path, argv: Sequence[str], *, keep_env: Sequence[str] = 
     be found outside the owner's home."""
     if not is_root():
         return list(argv)
+    check_tree_entry(tree)
     uid, _gid = tree_owner(tree)
     if uid == 0:
         return list(argv)
@@ -399,4 +432,4 @@ def owner_command(tree: Path, argv: Sequence[str], *, keep_env: Sequence[str] = 
     bin_dir = os.path.dirname(binary)
     path = SYSTEM_PATH if bin_dir in SYSTEM_PATH.split(":") else f"{bin_dir}:{SYSTEM_PATH}"
     env = {k: os.environ[k] for k in keep_env if k in os.environ}
-    return owner_argv(pw.pw_name, pw.pw_dir, [binary, *argv[1:]], env=env, path=path)
+    return owner_argv(pw.pw_name, pw.pw_gid, pw.pw_dir, [binary, *argv[1:]], env=env, path=path)

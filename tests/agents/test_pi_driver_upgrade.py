@@ -20,7 +20,6 @@ import pytest
 from hal0.agents.manager import AgentError
 from hal0.agents.pi_coder import PiDriver
 from hal0.agents.pi_coder import driver as driver_mod
-from hal0.memory import compat_client
 from hal0.system import owner_fs
 
 _REAL_MANAGED_COMPAT_KEY = PiDriver._managed_compat_key

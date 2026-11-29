@@ -620,7 +620,9 @@ def _upgrade_as_hal0(
     if job_id:
         argv += ["--job-id", job_id]
     env = {k: os.environ[k] for k in _CARRIED_ENV if k in os.environ}
-    wrapped = owner_fs.owner_argv("hal0", hal0_service_home(), argv, env=env, path=_child_path())
+    wrapped = owner_fs.owner_argv(
+        "hal0", account.gid, hal0_service_home(), argv, env=env, path=_child_path()
+    )
     try:
         proc = runner(wrapped, stdout=subprocess.PIPE, text=True, check=False)
     except (OSError, subprocess.SubprocessError) as exc:

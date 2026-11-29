@@ -187,7 +187,9 @@ def test_root_does_every_home_operation_as_the_homes_owner(home, tmp_path, monke
         real = getattr(owner_fs, name)
 
         def guarded(*a, _real=real, _name=name, **kw):
-            if os.getpid() == parent_pid:
+            # hal0's bundled tree is read in root's process on purpose; anything
+            # under the profile home must be touched only in the child.
+            if os.getpid() == parent_pid and Path(a[0]).is_relative_to(home):
                 raise AssertionError(f"{_name} ran in root's own process: {a[0]}")
             return _real(*a, **kw)
 
@@ -248,3 +250,26 @@ def test_root_in_a_root_owned_home_refuses_a_directory_others_can_write(home, mo
     finally:
         agent.chmod(0o755)
     assert not (agent / "mcp.json").exists()
+
+
+def test_a_fresh_profile_stays_readable_for_the_status_check(home):
+    """status() runs as the hal0 service account and looks inside the profile
+    by path, so the directories the driver creates keep the 0755 that
+    mkdir/copytree gave them."""
+    old = os.umask(0o022)
+    try:
+        drv = PiDriver(runner=_FakeRunner())
+        drv.install(bearer_token="tok")
+    finally:
+        os.umask(old)
+    agent = home / ".pi" / "agent"
+    for d in (
+        home / ".pi",
+        agent,
+        agent / "extensions",
+        agent / "extensions" / "hindsight",
+        agent / "extensions" / "hal0-provider",
+        agent / "themes",
+    ):
+        assert (os.stat(d).st_mode & 0o777) == 0o755, d
+    assert drv.status() == "installed"

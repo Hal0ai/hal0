@@ -228,7 +228,7 @@ def tools(monkeypatch):
 @pytest.mark.parametrize("tool", ["runuser", "setpriv", "sudo"])
 def test_owner_argv_builds_the_same_environment_on_every_tool(tools, tool):
     tools[tool] = f"/usr/sbin/{tool}"
-    argv = owner_fs.owner_argv("op", "/home/op", ["/usr/bin/npm", "install"], env={"A": "1"})
+    argv = owner_fs.owner_argv("op", 4243, "/home/op", ["/usr/bin/npm", "install"], env={"A": "1"})
     assert argv[0] == f"/usr/sbin/{tool}"
     at = argv.index("env")
     assert argv[at : at + 2] == ["env", "-i"]
@@ -276,7 +276,11 @@ def test_owner_command_runs_as_the_owner_with_the_owners_home_and_no_path_from_i
     monkeypatch.setattr(
         owner_fs.pwd,
         "getpwuid",
-        lambda uid: type("P", (), {"pw_name": me.pw_name, "pw_dir": str(tmp_path / "planted-bin")}),
+        lambda uid: type(
+            "P",
+            (),
+            {"pw_name": me.pw_name, "pw_gid": me.pw_gid, "pw_dir": str(tmp_path / "planted-bin")},
+        ),
     )
     monkeypatch.setenv("PATH", f"{planted}:{sysbin}")
     argv = owner_fs.owner_command(owner_home, ["npm", "install", "--omit=dev"])
@@ -302,8 +306,68 @@ def test_owner_command_refuses_when_the_binary_is_only_in_the_owners_home(
     monkeypatch.setattr(
         owner_fs.pwd,
         "getpwuid",
-        lambda uid: type("P", (), {"pw_name": me.pw_name, "pw_dir": str(home)}),
+        lambda uid: type(
+            "P", (), {"pw_name": me.pw_name, "pw_gid": me.pw_gid, "pw_dir": str(home)}
+        ),
     )
     monkeypatch.setenv("PATH", str(home / "bin"))
     with pytest.raises(owner_fs.UnsafePath, match="not found outside"):
         owner_fs.owner_command(home, ["npm", "install"])
+
+
+def test_setpriv_gets_the_numeric_gid(tools):
+    """The account's primary group need not share its name."""
+    tools["setpriv"] = "/usr/bin/setpriv"
+    argv = owner_fs.owner_argv("op", 4243, "/home/op", ["/bin/true"])
+    assert argv[:7] == [
+        "/usr/bin/setpriv",
+        "--reuid",
+        "op",
+        "--regid",
+        "4243",
+        "--init-groups",
+        "--",
+    ]
+
+
+def test_a_tree_that_is_a_link_another_account_placed_is_refused(tmp_path, outside, monkeypatch):
+    """The tree's own entry: a home that is itself a symlink the owner put
+    there is never followed by root."""
+    calls: list = []
+    _root(monkeypatch, owner=None, calls=calls)
+    home = tmp_path / "home"
+    home.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(owner_fs.UnsafePath, match="symlink another account"):
+        owner_fs.as_owner(home, home / "f", lambda: b"")
+    with pytest.raises(owner_fs.UnsafePath, match="symlink another account"):
+        owner_fs.owner_command(home, ["npm", "install"])
+    assert calls == [] and _intact_dir(outside)
+
+
+def test_roots_own_link_in_a_root_only_directory_is_followed(tmp_path, outside, monkeypatch):
+    _root(monkeypatch, owner=(4242, 4243), calls=[])
+    _all_root_owned(monkeypatch)
+    home = tmp_path / "home"
+    home.symlink_to(outside, target_is_directory=True)
+    owner_fs.check_tree_entry(home)  # root's link, parent root-only (faked): passes
+
+
+def test_a_real_directory_passes_the_entry_check(tmp_path):
+    owner_fs.check_tree_entry(tmp_path)
+    owner_fs.check_tree_entry(tmp_path / "missing")
+
+
+def _intact_dir(outside: Path) -> bool:
+    return _sentinel_intact(outside)
+
+
+def test_write_atomic_creates_missing_directories_with_the_given_mode(tmp_path):
+    old = os.umask(0o022)
+    try:
+        owner_fs.write_atomic(tmp_path / "a" / "b" / "f", b"x", dir_mode=0o755)
+        owner_fs.write_atomic(tmp_path / "c" / "f", b"x")
+    finally:
+        os.umask(old)
+    assert (os.stat(tmp_path / "a").st_mode & 0o777) == 0o755
+    assert (os.stat(tmp_path / "a" / "b").st_mode & 0o777) == 0o755
+    assert (os.stat(tmp_path / "c").st_mode & 0o777) == 0o700

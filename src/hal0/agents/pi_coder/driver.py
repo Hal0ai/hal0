@@ -269,6 +269,12 @@ def _pi_wiring_lock() -> Iterator[None]:
         os.close(fd)
 
 
+#: Mode of the directories the driver creates in the profile home, as the
+#: ``mkdir``/``copytree`` it replaced left them: :meth:`PiDriver.status`, run
+#: by the hal0 service account, looks inside them by path.
+_PROFILE_DIR_MODE = 0o755
+
+
 def _resolved_in(home: Path, path: Path) -> Path:
     """``path`` with its directories resolved, refused when that leaves ``home``.
 
@@ -282,14 +288,19 @@ def _resolved_in(home: Path, path: Path) -> Path:
 
 def _bundle(src: Path) -> list[tuple[str, bytes, int]]:
     """Every regular file under hal0's bundled ``src`` as (relative path,
-    bytes, mode), read in this process from hal0's own tree."""
+    bytes, mode), read in this process from hal0's own tree.
+
+    Links are not followed, unlike the ``copytree`` this replaces: the walk
+    does not descend through a linked directory, a linked file is skipped, and
+    each file is opened ``O_NOFOLLOW``. The bundled extensions hold none."""
     files: list[tuple[str, bytes, int]] = []
     for dirpath, _dirnames, filenames in os.walk(src):
         for name in sorted(filenames):
             p = Path(dirpath) / name
-            st = p.stat()
+            st = p.lstat()
             if stat.S_ISREG(st.st_mode):
-                files.append((str(p.relative_to(src)), p.read_bytes(), stat.S_IMODE(st.st_mode)))
+                body = owner_fs.read_regular(p, limit=64 * 1024 * 1024)
+                files.append((str(p.relative_to(src)), body, stat.S_IMODE(st.st_mode)))
     return files
 
 
@@ -551,7 +562,10 @@ class PiDriver(AgentDriver):
 
     def _home_write(self, path: Path, body: bytes, *, mode: int | None = None) -> None:
         self._in_home(
-            path, lambda: owner_fs.write_atomic(_resolved_in(Path.home(), path), body, mode=mode)
+            path,
+            lambda: owner_fs.write_atomic(
+                _resolved_in(Path.home(), path), body, mode=mode, dir_mode=_PROFILE_DIR_MODE
+            ),
         )
 
     def _home_remove(self, path: Path) -> None:
@@ -678,7 +692,7 @@ class PiDriver(AgentDriver):
             target = _resolved_in(Path.home(), dst)
             owner_fs.remove_tree(target)
             for rel, body, mode in files:
-                owner_fs.write_atomic(target / rel, body, mode=mode)
+                owner_fs.write_atomic(target / rel, body, mode=mode, dir_mode=_PROFILE_DIR_MODE)
             return b""
 
         self._in_home(dst, deploy)
