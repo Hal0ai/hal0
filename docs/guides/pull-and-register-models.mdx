@@ -369,15 +369,26 @@ already taken in the new directory, stays where it was, and the move reports
 again: it moves the rest and switches the store.
 
 A move re-points the moved models' registry paths into the new directory, so
-slots keep loading them. A model that an older release's move left pointing
-at the old directory is re-pointed by the next `hal0 model scan`, or by the
-scan at start-up, when nothing about it is a guess: its file is certainly gone
-from the old place (a model on a disk that is not mounted is never touched),
-and the store holds a file in the same folder, with the same name and size,
-that nothing else points at. The scan prints such a model as re-pointed, with
-both paths. A model whose file it finds but cannot be sure of is printed with
-that file and the reason; if the file is right, re-point it with
-`PUT /api/models/<id>` and its `path`.
+slots keep loading them. A model that an older release's move left pointing at
+the old directory is put right by the next `hal0 model scan`, or by the scan at
+start-up:
+
+- by itself, when it lived under a directory hal0 knows was the store: its
+  default store (`/var/lib/hal0/models`), the store the last move recorded, or
+  a store the activity log names;
+- by itself, too, when its file is certainly gone from the old place and the
+  store holds a file in the same folder with the same name;
+- with `hal0 model repoint --from <old directory>` for any other. It shows what
+  it would change, and `--apply` does it.
+
+In every case the file must be one the scan would register, of the size on
+record, and not used by another model. The scan prints each model it
+re-pointed, with both paths, and each model it found a likely file for but
+left, with the reason. When another model already uses that file, which happens
+when a scan registered the moved file a second time, it names that model. Then
+point the old model at the file by hand (`PUT /api/models/<id>` with its
+`path`) and remove the second one with `hal0 model rm <second id> --keep-files`;
+removing the second one first would hide the file from the next scan.
 
 ## List, inspect, and remove
 
