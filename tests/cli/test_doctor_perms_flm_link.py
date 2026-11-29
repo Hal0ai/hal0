@@ -108,3 +108,52 @@ def test_json_carries_flm_drift(isolated: dict[str, Any]) -> None:
     result = _run("--json")
     assert result.exit_code == 1
     assert "/var/lib/hal0/.config/flm/models" in result.output
+
+
+# ── #3480 review: the audit never ends the command, and output is plain ───────
+
+
+def test_an_audit_error_is_a_not_checked_row_and_perms_continues(
+    isolated: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _broken() -> list[dict[str, str]]:
+        raise RuntimeError("audit bug")
+
+    monkeypatch.setattr(flm_mod, "audit_host_flm_store_link", _broken)
+    monkeypatch.setattr(dc.os, "geteuid", lambda: 0)
+    result = _run("--fix", "--force")
+    assert "Traceback" not in result.output and result.exception is None, result.output
+    assert "not checked" in result.output
+    assert isolated["repairs"] == 0  # a row that could not be checked is never repaired
+
+
+def test_fix_with_only_a_not_checked_row_repairs_nothing(
+    isolated: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unknown = [
+        {
+            "path": "hal0.toml",
+            "label": "FLM stores",
+            "status": "unknown",
+            "detail": "cannot read the config (not valid TOML): the FLM stores were not checked",
+        }
+    ]
+    isolated["audits"] = [unknown]
+    monkeypatch.setattr(dc.os, "geteuid", lambda: 0)
+    result = _run("--fix", "--force")
+    assert result.exception is None, result.output
+    assert isolated["repairs"] == 0
+
+
+def test_a_refusal_with_markup_and_escapes_prints_as_plain_text(
+    isolated: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _refuse() -> list[str]:
+        raise flm_mod.FLMStoreLinkError("holds [bold red]X[/] and evil\x1b[2J folders")
+
+    monkeypatch.setattr(flm_mod, "repair_host_flm_store_link", _refuse)
+    monkeypatch.setattr(dc.os, "geteuid", lambda: 0)
+    result = _run("--fix", "--force")
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.output
+    assert "[bold red]X[/]" in result.output
+    assert "\x1b[2J" not in result.output

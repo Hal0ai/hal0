@@ -957,12 +957,19 @@ def perms(
                 try:
                     actions = flm_mod.repair_host_flm_store_link()
                 except (flm_mod.FLMStoreLinkError, OSError, KeyError) as exc:
-                    msg = exc.message if isinstance(exc, flm_mod.FLMStoreLinkError) else exc
-                    console.print(f"[red]✗[/red]  FLM store link repair failed: {msg}")
+                    msg = exc.message if isinstance(exc, flm_mod.FLMStoreLinkError) else str(exc)
+                    # Plain text: the message carries folder names and link text
+                    # from directories the service account can write.
+                    console.print("[red]✗[/red]  FLM store link repair failed: ", end="")
+                    console.print(flm_mod._printable(msg), markup=False, highlight=False)
                 else:
                     for action in actions:
-                        console.print(f"[green]✓[/green]  {action}")
-                    flm_drift = has_ownership_drift(flm_mod.audit_host_flm_store_link())
+                        console.print("[green]✓[/green]  ", end="")
+                        console.print(flm_mod._printable(action), markup=False, highlight=False)
+                    try:
+                        flm_drift = has_ownership_drift(flm_mod.audit_host_flm_store_link())
+                    except Exception:  # an audit bug must not end perms here either
+                        flm_drift = False
 
     hermes_drift = has_ownership_drift(hermes_rows)
     if hermes_drift:

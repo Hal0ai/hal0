@@ -482,3 +482,58 @@ def test_a_sibling_with_the_home_as_prefix_is_not_inside_it() -> None:
     assert not flm._inside("/var/lib/hal0x/flm", "/var/lib/hal0")
     assert flm._inside("/var/lib/hal0/flm", "/var/lib/hal0")
     assert flm._inside("/var/lib/hal0", "/var/lib/hal0/")
+
+
+def test_the_move_remedy_is_a_complete_way_out(stores: tuple[Path, Path]) -> None:
+    """Follow the refusal's second remedy step by step: it must end linked."""
+    import shutil
+
+    default, store = stores
+    store.mkdir(parents=True)
+    other = _link_to_other_dir(default, store, "D3-Mini-NPU2", "Qwen3.5-4B-NPU2")
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+    message = exc_info.value.message
+    assert f"move those folders into {store}, remove the link {default}" in message
+
+    for name in ("D3-Mini-NPU2", "Qwen3.5-4B-NPU2"):
+        shutil.move(str(other / name), str(store / name))
+    # Before the link is removed the emptied directory still blocks (it looks like
+    # an unmounted share); the message said to remove the link, so do that.
+    with pytest.raises(flm.FLMStoreLinkError):
+        flm.ensure_host_flm_store_link()
+    default.unlink()
+    flm.ensure_host_flm_store_link()
+
+    assert Path(default).resolve() == store.resolve()
+    assert _read(store / "D3-Mini-NPU2" / "model.q4nx") == "D3-Mini-NPU2 weights"
+
+
+def test_names_with_markup_or_escapes_reach_the_message_harmlessly(
+    stores: tuple[Path, Path],
+) -> None:
+    default, store = stores
+    store.mkdir(parents=True)
+    other = _link_to_other_dir(default, store)
+    (other / "[bold red]X[red]").mkdir()
+    (other / "evil\x1b[2J\x07").mkdir()
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    message = exc_info.value.message
+    assert "\x1b" not in message and "\x07" not in message
+    assert "[bold red]X[red]" in message  # kept as text; doctor prints it without markup
+
+
+def test_lost_and_found_is_not_a_model(stores: tuple[Path, Path]) -> None:
+    """A mounted share whose root holds only lost+found has no models in it."""
+    default, store = stores
+    store.mkdir(parents=True)
+    other = _link_to_other_dir(default, store)
+    (other / "lost+found").mkdir()
+
+    flm.ensure_host_flm_store_link()
+
+    assert Path(default).resolve() == store.resolve()

@@ -147,8 +147,7 @@ The FLM store resolves from `HAL0_FLM_MODELS_DIR`, then `[models].flm_store`, th
 bind-mounts the resolved store. The host `flm` binary always writes to
 `$HOME/.config/flm/models`, so when the store is elsewhere hal0 replaces that path with a
 symlink to the store when `sudo hal0 doctor perms --fix` runs (the installer runs it on every install and update). `.config` and `.config/flm` must be owned by
-`hal0` for that to work. If the link can't be made, the pull fails with
-`model.flm_store_unlinked`. `sudo hal0 doctor perms --fix` hands `.config` and
+`hal0` for that to work; `hal0 doctor perms` reports a link it cannot make and why. `sudo hal0 doctor perms --fix` hands `.config` and
 `.config/flm` to `hal0`. Then, running as `hal0`, it moves models stranded in the default
 dir into the store and creates the link. Last, it gives the store `1000:hal0` mode `2775`
 (the FLM container's uid), but only if `hal0` owns it and the path ends in `flm/models`.
@@ -162,10 +161,11 @@ nothing would be left behind: the old directory holds no model folder that the s
 or holds with different files (same names and file sizes one level down), or it is gone
 and was inside `hal0`'s home. A link whose target is not a directory is re-pointed too. Otherwise the link stays as it is and `--fix` names the
 folders and both ways out: set `[models].flm_store` to the old directory (it also says
-which of the store's own folders that would hide), or move the folders into the store. A
+which of the store's own folders that would hide), or move the folders into the store and remove the link, after which the next `--fix` links
+flm's cache to the store. A
 missing or empty directory outside `hal0`'s home may be a share that is not mounted, and a
 directory `hal0` cannot read may hold models, so those links are left alone too, with the
-remedies named. A link inside the old directory counts as a model, by its link text. Hidden entries, plain files and partial downloads are not counted as models.
+remedies named. A link inside the old directory counts as a model, by its link text. Hidden entries, plain files, partial downloads and `lost+found` are not counted as models.
 
 `hal0 doctor perms` reports those cases, and also any model folders the store lacks under
 `flm/models` in `[models].pull_root` and `[models].store`, where an earlier store move may

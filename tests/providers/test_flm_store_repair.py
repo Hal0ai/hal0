@@ -460,8 +460,10 @@ def test_root_counts_a_link_target_as_the_service_account(
 
     def _run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append({"argv": argv, **kwargs})
-        out = '{"state": "dir", "stranded": 3, "store_only": 0, "ignored": 0}'
-        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+        out = '{"state": "dir", "stranded": 3, "store_only": 0, "ignored": 0'
+        if len(argv) == 7:  # the link variant: python -I -c code link store home
+            out += ', "same_as_store": false, "outside_home": true'
+        return subprocess.CompletedProcess(argv, 0, stdout=out + "}", stderr="")
 
     rows = flm.audit_host_flm_store_link(run=_run)
 
@@ -561,10 +563,9 @@ def test_a_failed_count_never_falls_back_to_root(
     _link_to_populated_dir(default, store)
     monkeypatch.setattr(flm.os, "geteuid", lambda: 0)
 
-    def _in_process(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("root counted in-process")
-
-    monkeypatch.setattr(flm, "_target_report", _in_process)
+    in_process: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(flm, "_target_report", lambda *a, **k: in_process.append(a))
+    monkeypatch.setattr(flm, "_link_report", lambda *a, **k: in_process.append(a))
 
     def _run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(argv, 1, stdout="", stderr="PermissionError: denied")
@@ -573,6 +574,7 @@ def test_a_failed_count_never_falls_back_to_root(
 
     link = [r for r in rows if r["path"] == str(default)]
     assert link and "PermissionError: denied" in link[0]["detail"]
+    assert in_process == []
 
 
 @pytest.mark.parametrize(
@@ -592,10 +594,9 @@ def test_a_failed_drop_of_any_kind_is_a_row_not_a_crash(
     _link_to_populated_dir(default, store)
     monkeypatch.setattr(flm.os, "geteuid", lambda: 0)
 
-    def _in_process(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("root counted in-process")
-
-    monkeypatch.setattr(flm, "_target_report", _in_process)
+    in_process: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(flm, "_target_report", lambda *a, **k: in_process.append(a))
+    monkeypatch.setattr(flm, "_link_report", lambda *a, **k: in_process.append(a))
 
     def _run(argv: list[str], **kw: Any) -> Any:
         raise failure
@@ -604,6 +605,7 @@ def test_a_failed_drop_of_any_kind_is_a_row_not_a_crash(
 
     link = [r for r in rows if r["path"] == str(default)]
     assert link and "cannot read the link's target" in link[0]["detail"]
+    assert in_process == []
 
 
 @pytest.mark.parametrize("answer", ["5", "null", "{}", "[[[[[[[[[[" * 20000])
@@ -633,14 +635,18 @@ def test_without_a_service_account_root_counts_in_process(
     def _no_account() -> tuple[int, int]:
         raise KeyError("hal0")
 
-    def _run(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("tried to drop to an account that does not exist")
+    drops: list[list[str]] = []
+
+    def _run(argv: list[str], **_k: Any) -> Any:
+        drops.append(argv)
+        raise OSError("no account")
 
     monkeypatch.setattr(flm, "_service_ids", _no_account)
     rows = flm.audit_host_flm_store_link(run=_run)
 
     link = [r for r in rows if r["path"] == str(default)]
     assert link and "1 model folder(s)" in link[0]["detail"]
+    assert drops == []
 
 
 def test_the_bounded_runner_stops_a_child_that_talks_too_much() -> None:
@@ -666,3 +672,86 @@ def test_the_bounded_runner_returns_what_a_normal_child_printed() -> None:
         timeout=30,
     )
     assert (proc.returncode, proc.stdout.strip(), proc.stderr.strip()) == (0, "out", "err")
+
+
+def test_root_never_resolves_the_link_itself(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The link text is read; resolving it (which can hang on a share) is the child's."""
+    default, store = layout
+    _link_to_populated_dir(default, store)
+    monkeypatch.setattr(flm.os, "geteuid", lambda: 0)
+    resolved: list[str] = []
+    real_realpath = flm.os.path.realpath
+
+    def _watch(path: Any, *a: Any, **k: Any) -> str:
+        if str(path) == str(default):
+            resolved.append(str(path))
+        return real_realpath(path, *a, **k)
+
+    monkeypatch.setattr(flm.os.path, "realpath", _watch)
+
+    def _run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        out = (
+            '{"state": "dir", "stranded": 0, "store_only": 0, "ignored": 0,'
+            ' "same_as_store": false, "outside_home": true}'
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    flm.audit_host_flm_store_link(run=_run)
+    assert resolved == []
+
+
+def test_the_drop_starts_a_new_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _drop_kwargs(monkeypatch)
+    assert seen["start_new_session"] is True
+    assert seen["timeout"] == flm._LINK_STEP_TIMEOUT_S
+
+
+def test_the_bounded_runner_takes_exactly_the_limit() -> None:
+    import sys
+
+    n = flm._DROP_OUTPUT_LIMIT
+    proc = flm._bounded_run(
+        [sys.executable, "-c", f"import sys; sys.stdout.write('x' * {n})"], text=True, timeout=30
+    )
+    assert len(proc.stdout) == n
+
+
+def test_the_bounded_runner_handles_a_stream_closed_early() -> None:
+    import sys
+
+    code = "import os, sys, time; os.close(1); time.sleep(0.2); sys.stderr.write('late')"
+    proc = flm._bounded_run([sys.executable, "-c", code], text=True, timeout=30)
+    assert (proc.stdout, proc.stderr) == ("", "late")
+
+
+def test_the_bounded_runner_ends_the_whole_group(tmp_path: Path) -> None:
+    import sys
+    import time
+
+    pid_file = tmp_path / "grandchild.pid"
+    code = (
+        "import subprocess, sys, time\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(p.pid))\n"
+        "time.sleep(60)\n"
+    )
+    with pytest.raises(subprocess.TimeoutExpired):
+        flm._bounded_run([sys.executable, "-c", code], timeout=2, start_new_session=True)
+    grandchild = int(pid_file.read_text())
+    for _ in range(50):
+        try:
+            os.kill(grandchild, 0)
+        except ProcessLookupError:
+            break
+        # A killed but unreaped grandchild is a zombie: gone for our purpose.
+        try:
+            if Path(f"/proc/{grandchild}/stat").read_text().split()[2] == "Z":
+                break
+        except OSError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(grandchild, 9)
+        raise AssertionError("the grandchild outlived its group")
