@@ -70,13 +70,22 @@ Hermes memory plugin calls: `POST /api/memory/add`, `/search`, `/recall`,
 answers 403, with enforcement on or off: the other admin routes, the bridge
 routes, the bootstrap (installer) routes and the approval routes. On
 `/mcp/admin` its calls reach the REST API as hal0's own service identity,
-recorded as `agent:<name>`, and the tools that change a slot's configuration
-or the model registry (`slot_edit`, `model_assign`, `model_edit`,
-`model_set_default`, `model_scan` with `prune`, `slot_load` with a model,
-`model_swap` to a model other than the slot's configured one) wait in the
-approval inbox; no persona setting lets them run without approval. A revoked
-agent key counts as no key. Nothing mints an agent key yet, so no caller holds
-this tier today.
+recorded as `agent:<name>`. Read tools run. Of the write tools, only a short
+list runs without approval: `slot_load` without a model, `slot_unload` (any
+unpinned slot), `model_swap` to the slot's configured model,
+`settings_reload`, `hardware_reprobe`, `model_scan` without `prune`,
+`memory_add`, `memory_delete` of one id, `memory_curate`, creating, updating
+and refreshing a mental model, `memory_operation_cancel`,
+`memory_operation_retry` and `memory_bank_consolidate`. Every other write tool,
+including one added later, waits in the approval inbox, and no persona setting
+lets it run without approval. Over REST, `POST /api/memory/delete` takes one
+id per call from this tier and answers 403 `memory.delete.agent_single_id`
+otherwise. A revoked agent key counts as no key.
+
+The tier limits what an agent key opens. It is not containment until
+[ADR-0065](/docs/adr/0065-the-bundled-agent-runs-as-its-own-account) section 5
+ships: until then a caller on the box that sends no key is judged as before.
+Nothing mints an agent key yet, so no caller holds this tier today.
 
 There is no client-side login flow — the client tier is Bearer/`api_key`-only,
 meant for programmatic or embedded callers. Only an admin key or an
