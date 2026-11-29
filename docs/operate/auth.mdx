@@ -37,8 +37,10 @@ below (OpenWebUI on `:3001`).
 
 Three tiers, in ascending privilege: `anon` → `client` → `admin`, plus
 `bridge`, a remote coding agent's own key
-([ADR-0043](/docs/adr/0043-agent-bridge-and-bridge-keys)). On every request,
-hal0 resolves the caller's tier in this order:
+([ADR-0043](/docs/adr/0043-agent-bridge-and-bridge-keys)), and `agent`, the
+key of one of the box's own agents
+([ADR-0065](/docs/adr/0065-the-bundled-agent-runs-as-its-own-account)). On
+every request, hal0 resolves the caller's tier in this order:
 
 <Steps>
 
@@ -46,10 +48,12 @@ hal0 resolves the caller's tier in this order:
    **admin**. A session always means "an operator's own browser," never
    `client`.
 2. **`Authorization: Bearer <key>`** — a `hal0bk_` key of a live bridge
-   client is **bridge**; any other key is checked against the configured
-   admin key first, then the client key.
+   client is **bridge**; a `hal0ag_` key of a live agent is **agent**; any
+   other key is checked against the configured admin key first, then the
+   client key.
 3. **`?api_key=<key>` query param** — same admin-then-client check, as a
-   fallback for WebSocket upgrades, which can't set headers. Never a bridge key.
+   fallback for WebSocket upgrades, which can't set headers. Never a bridge or
+   agent key.
 
 </Steps>
 
@@ -58,6 +62,21 @@ A `bridge` caller reaches `/mcp/agents`, `GET /api/bridge/me`,
 mounts its scopes name, and gets 403 on every other non-OPEN route, with
 enforcement on or off; see
 [Connect an external MCP client](/docs/guides/connect-mcp#connect-an-external-mcp-client).
+
+An `agent` caller reaches the `/mcp/admin` and `/mcp/memory` mounts, every
+client-tier route (`/v1/*` included), and the six memory routes the bundled
+Hermes memory plugin calls: `POST /api/memory/add`, `/search`, `/recall`,
+`/reflect` and `/delete`, and `GET /api/memory/list`. Every other route
+answers 403, with enforcement on or off: the other admin routes, the bridge
+routes, the bootstrap (installer) routes and the approval routes. On
+`/mcp/admin` its calls reach the REST API as hal0's own service identity,
+recorded as `agent:<name>`, and the tools that change a slot's configuration
+or the model registry (`slot_edit`, `model_assign`, `model_edit`,
+`model_set_default`, `model_scan` with `prune`, `slot_load` with a model,
+`model_swap` to a model other than the slot's configured one) wait in the
+approval inbox; no persona setting lets them run without approval. A revoked
+agent key counts as no key. Nothing mints an agent key yet, so no caller holds
+this tier today.
 
 There is no client-side login flow — the client tier is Bearer/`api_key`-only,
 meant for programmatic or embedded callers. Only an admin key or an
@@ -441,7 +460,9 @@ Every route falls into one of five classes — **open** (no auth), **bootstrap**
 (open until an admin key exists, then treated as admin, including the LAN-bound
 rule above), **client**,
 **bridge** (`/mcp/agents`, `GET /api/bridge/me` and `/api/memory/compat`,
-enforced even with auth off), or **admin**. An unclassified path defaults to **admin** —
+enforced even with auth off), or **admin**. The `agent` tier is not a class:
+it opens the client class, two MCP mounts and six named memory routes, as
+listed above. An unclassified path defaults to **admin** —
 deny-by-default, not allow-by-default. The full live table is served at `GET /api/auth/exposure`
 (admin-gated) and backs the dashboard's Settings → Security page.
 
