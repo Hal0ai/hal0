@@ -20,6 +20,7 @@ from hal0.cli._shared import (
     api_post,
     api_put,
     die,
+    plain_text,
 )
 from hal0.slot_lifecycle_budget import slot_lifecycle_timeout_s
 
@@ -974,7 +975,13 @@ def model_run(
             timeout=load_budget,
         )
     except CliApiError as exc:
-        die(f"{exc}\nCheck compatibility with: hal0 slot show {target}", multiline=True)
+        # The API's error is one line however it is worded; only hal0's own
+        # hint goes on a line of its own (#4279).
+        die(
+            f"{plain_text(str(exc), keep_newlines=False)}\n"
+            f"Check compatibility with: hal0 slot show {target}",
+            multiline=True,
+        )
         return
 
     # 4. Poll until ready (or failed/timeout) — on the deadline opened above,
