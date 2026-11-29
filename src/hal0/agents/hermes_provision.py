@@ -57,12 +57,14 @@ from typing import Any, NamedTuple
 
 import structlog
 
+from hal0.agents import hermes_cli_runner
 from hal0.agents.anchor_window import (
     AnchorWindow,
     read_hermes_minimum_context,
     resolve_anchor_window,
 )
 from hal0.agents.hermes_layout import (
+    HERMES_HOME_PATH,
     HERMES_PYTHON_ROOT,
     HERMES_UV_CACHE,
     HERMES_VENV_PATH,
@@ -902,7 +904,7 @@ def _venv_python(venv: Path) -> Path:
 #: BootstrapState defaults. The venv path is a symlink through the release
 #: layout once a host has migrated (``hal0.agents.hermes_layout``).
 HERMES_VENV_DEFAULT = HERMES_VENV_PATH
-HERMES_HOME_DEFAULT = Path("/var/lib/hal0/.hermes")
+HERMES_HOME_DEFAULT = HERMES_HOME_PATH
 HERMES_REQUIREMENTS = (
     REPO_ROOT_FOR_INSTALLER / "installer" / "agents" / "hermes" / "requirements.txt"
 )
@@ -2728,14 +2730,11 @@ def _ensure_hermes_config(hermes_bin: Path, hermes_home: Path, run: Callable[...
     env = _hal0_subprocess_env(HERMES_HOME=str(hermes_home))
     try:
         # ``migrate`` rewrites the root config.yaml: hold the root lock (#2995).
+        # As the agent account only (ADR-0065 section 3, hermes_cli_runner).
         with root_config_lock(hermes_home):
-            run(
-                [str(hermes_bin), "config", "migrate"],
-                check=True,
-                env=env,
-                capture_output=True,
-                text=True,
-            )  # nosec B603 — argv from local config
+            hermes_cli_runner.config_migrate(
+                hermes_bin=hermes_bin, hermes_home=hermes_home, env=env, run=run
+            )
         return True
     except (subprocess.SubprocessError, OSError) as exc:
         log.warning("hermes_provision.config_migrate_failed", error=str(exc))
@@ -2764,13 +2763,17 @@ def _apply_config_set(
     for key, value in pairs:
         try:
             with root_config_lock(hermes_home):
-                run(
-                    [str(hermes_bin), "config", "set", key, _fmt_config_value(value)],
-                    check=True,
+                # As the agent account only (ADR-0065 section 3): directly when
+                # this process is that account, else through the seam with the
+                # value on stdin; root is refused.
+                hermes_cli_runner.config_set(
+                    key,
+                    _fmt_config_value(value),
+                    hermes_bin=hermes_bin,
+                    hermes_home=hermes_home,
                     env=env,
-                    capture_output=True,
-                    text=True,
-                )  # nosec B603 — argv from local config
+                    run=run,
+                )
             applied += 1
         except (subprocess.SubprocessError, OSError) as exc:
             # str(CalledProcessError) carries the argv, a bearer included; this

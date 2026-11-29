@@ -20,6 +20,7 @@ from rich.markup import escape as _escape_markup
 from rich.panel import Panel
 from rich.table import Table
 
+from hal0.agents.hermes_layout import HERMES_AGENT_ACCOUNT
 from hal0.cli._shared import (
     CliApiError,
     _api_base,
@@ -457,7 +458,11 @@ def _enforce_hermes_single_pick(*, switch: bool) -> None:
 
 
 # The agent unit runs as this user (User= in installer/systemd/hal0-agent@.service).
-_AGENT_RUNTIME_USER = "hal0"
+# One owner of that fact: hal0.agents.hermes_layout.HERMES_AGENT_ACCOUNT, which
+# the provisioner's hermes CLI runner reads too. Until the account split
+# (ADR-0065 PR 8) it is also the account provisioning drops to; PR 8 separates
+# the two uses below (the prelude dirs and the re-exec stay hal0's).
+_AGENT_RUNTIME_USER = HERMES_AGENT_ACCOUNT
 # Trees the bootstrap creates as the installing user that the agent must own to
 # run: the venv link (exec), the release tree it points into (which also holds
 # the uv-managed interpreters and uv's cache), HERMES_HOME (read+write at

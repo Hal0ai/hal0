@@ -33,3 +33,11 @@ def _euid_root_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     worker. One monkeypatch instance makes the undo order LIFO and correct.
     """
     monkeypatch.setattr(hp.os, "geteuid", lambda: 0)
+    # The fake root above would send every ``hermes config`` call into the
+    # runner's root refusal (ADR-0065: root never runs Hermes code). These
+    # tests were written against the call hal0 makes as the agent's own
+    # account, so default the runner to that direct path; the runner's own
+    # tests (``test_hermes_cli_runner.py``) restore the real choice.
+    from hal0.agents import hermes_cli_runner
+
+    monkeypatch.setattr(hermes_cli_runner, "run_mode", lambda: "direct")

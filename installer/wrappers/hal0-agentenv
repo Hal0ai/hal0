@@ -19,6 +19,18 @@
 # never values). It opens the vault through the same descriptor walk as the
 # writers (#3014).
 #
+# The one run verb, `run-hermes-config <agent> migrate|set <KEY>`, runs
+# `hermes config migrate` or `hermes config set <KEY>` as the account the agent
+# runs as (ADR-0065 section 3): hal0 never runs Hermes code against a tree the
+# agent can write, and root never runs Hermes code at all. Root here runs only
+# setsid, setpriv and env; the dropped process gets a new session, no new
+# privileges, the account's own groups, a clean environment and `/` as its
+# working directory, and it runs only the fixed Hermes interpreter and console
+# script under /var/lib/hal0/venvs/hermes, never a path the caller names. The
+# KEY must be a key hal0 sets (the allow-list in _hermes_config_key_ok); the
+# VALUE arrives on stdin, never in argv, because sudo logs its command line
+# and argv is readable in /proc.
+#
 # This script is the entire privileged surface for agent env writes. The agent
 # regex below is a security requirement: it rejects path traversal (../), shell
 # metacharacters, and anything that is not a literal agent name, so the grant in
@@ -209,7 +221,110 @@ except BaseException:
     raise
 PY
 
+# run-hermes-config: the account Hermes runs as. The same literal as
+# hal0.agents.hermes_layout.HERMES_AGENT_ACCOUNT (a test holds them equal).
+_HERMES_AGENT_ACCOUNT=hal0
+_HERMES_VENV=/var/lib/hal0/venvs/hermes
+_HERMES_HOME=/var/lib/hal0/.hermes
+
+# A key hal0 sets through `hermes config set`: a lowercase identifier, then up
+# to seven dotted segments of letters, digits, `_` and `-` that start with a
+# letter or digit, at most 200 characters, under a section hal0 owns. The same
+# rule as hal0.agents.hermes_cli_runner.valid_config_key (a test holds the
+# section lists equal). Shape alone keeps a key from being read as an option
+# or reaching the .env routing Hermes uses for UPPER_SNAKE names; the section
+# list keeps the verb to the keys hal0 writes.
+_hermes_config_key_ok() {
+    local key="$1"
+    (( ${#key} <= 200 )) || return 1
+    [[ "$key" =~ ^[a-z][a-z0-9_]*(\.[A-Za-z0-9][A-Za-z0-9_-]*){0,7}$ ]] || return 1
+    [[ "$key" == hooks_auto_accept ]] && return 0
+    [[ "$key" == *.* ]] || return 1
+    case "${key%%.*}" in
+        agent|approvals|auxiliary|delegation|display|mcp_servers|memory|model|model_aliases|providers|sessions|skills|stt|terminal|tts)
+            return 0 ;;
+    esac
+    return 1
+}
+
+# Runs as the agent account, from the venv's own interpreter in isolated mode:
+# reads the value from stdin (capped, UTF-8, no NUL), then runs the fixed
+# console script in-process with that argv, so the value is never in a
+# process's argv.  argv: migrate | set KEY
+read -r -d '' _RUN_HERMES <<'PY' || true
+import os, runpy, sys
+
+HERMES = "/var/lib/hal0/venvs/hermes/bin/hermes"
+VALUE_MAX = 65536
+
+
+def die(msg):
+    sys.stderr.write(f"hal0-agentenv: refusing {msg}\n")
+    sys.exit(3)
+
+
+sub = sys.argv[1]
+if sub == "migrate" and len(sys.argv) == 2:
+    argv = ["hermes", "config", "migrate"]
+elif sub == "set" and len(sys.argv) == 3:
+    raw = sys.stdin.buffer.read(VALUE_MAX + 1)
+    if len(raw) > VALUE_MAX:
+        die("a config value over 64 KiB")
+    try:
+        value = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        die("a config value that is not UTF-8")
+    if "\0" in value:
+        die("a config value with a NUL byte")
+    argv = ["hermes", "config", "set", sys.argv[2], value]
+else:
+    die("an unknown hermes config call")
+# Hermes gets /dev/null as stdin, the value having been read.
+null = os.open(os.devnull, os.O_RDONLY)
+os.dup2(null, 0)
+os.close(null)
+sys.stdin = open(0, encoding="utf-8", closefd=False)
+sys.argv = argv
+runpy.run_path(HERMES, run_name="__main__")
+PY
+
 case "$cmd" in
+  run-hermes-config)
+    # Hermes code, run as the agent account only (ADR-0065 section 3). Only
+    # the hermes agent has this layout; any other name is refused.
+    sub="${3:-}"; key="${4:-}"
+    [[ "$agent" == hermes ]] || { echo "hal0-agentenv: run-hermes-config serves only the hermes agent" >&2; exit 2; }
+    case "$sub" in
+      migrate)
+        [[ $# -eq 3 ]] || { echo "hal0-agentenv: run-hermes-config migrate takes no key" >&2; exit 2; } ;;
+      set)
+        [[ $# -eq 4 ]] || { echo "hal0-agentenv: run-hermes-config set takes one key (the value on stdin)" >&2; exit 2; }
+        _hermes_config_key_ok "$key" || { echo "hal0-agentenv: bad config key" >&2; exit 2; } ;;
+      *)
+        echo "hal0-agentenv: bad run-hermes-config subcommand" >&2; exit 2 ;;
+    esac
+    # Root only: the drop below needs it, and a refusal here is clearer than
+    # setpriv's. Everything above this line is plain validation.
+    [[ "$(id -u)" -eq 0 ]] || { echo "hal0-agentenv: run-hermes-config must run as root (through sudo)" >&2; exit 4; }
+    home="$(getent passwd "$_HERMES_AGENT_ACCOUNT" | cut -d: -f6)" || home=""
+    [[ "$home" =~ ^/[A-Za-z0-9._/-]*$ ]] || home=/var/lib/hal0
+    # setsid --wait: a new session with no controlling terminal, so the
+    # dropped process cannot push input to the root caller's terminal, and
+    # its exit status comes back. setpriv: the account's uid, gid and own
+    # groups, and no_new_privs. env -i: nothing of the caller's environment.
+    # migrate reads nothing, so its stdin is /dev/null; set keeps stdin for
+    # the value.
+    if [[ "$sub" == migrate ]]; then
+        exec </dev/null
+    fi
+    exec setsid --wait setpriv \
+        --reuid="$_HERMES_AGENT_ACCOUNT" --regid="$_HERMES_AGENT_ACCOUNT" --init-groups \
+        --no-new-privs -- \
+        env -i \
+        HERMES_HOME="$_HERMES_HOME" HOME="$home" LANG=C.UTF-8 \
+        PATH="$_HERMES_VENV/bin:/usr/local/bin:/usr/bin:/bin" \
+        "$_HERMES_VENV/bin/python" -I -c "$_RUN_HERMES" "$sub" ${key:+"$key"}
+    ;;
   merge-secrets)
     # stdin = KEY=VALUE update lines. Read-merge-write AS ROOT: the unprivileged
     # caller cannot read the 0600 vault to merge it, so the merge happens here.
