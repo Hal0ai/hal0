@@ -36,6 +36,7 @@ applying. Add those subsections to a version's section to surface them; see
 ### Docs
 
 - **The TLS proxy page now says a reverse proxy on the same machine as hal0 must set `X-Forwarded-For`.** hal0 decides whether a caller is on the box itself from the client address it is given, and behind a same-machine proxy that address is the box's own unless the header carries the real one; the Caddy and nginx examples show it (#4155).
+- **The upgrade notes for 1.8.4 carry a known issue: do not move the model store on 1.8.x.** The dashboard guide and the model guide point to it where they describe the move (#4206).
 
 ### Fixed
 

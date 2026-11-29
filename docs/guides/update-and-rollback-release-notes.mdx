@@ -101,6 +101,10 @@ and the config schema version is unchanged. Take it promptly.
   or key, as admin routes do. A box with no admin key keeps its open
   first-run installer, and requests from the box itself are unaffected.
 
+### Known issue
+
+- **Do not move the model store on 1.8.x.** After a move (Settings, Storage, "Move existing models"; `hal0 model store <path> --migrate`; or the API), the model files are moved intact but each model's registry entry keeps its old path, so a slot that uses a moved model fails to load. This is in every 1.8 release and is fixed in the next release (#4206). If you have already moved the store, point each moved model at its file again: `PUT /api/models/<id>` with `{"path": "<the file's path under the new store>"}`. The entry keeps its id, its settings and its slot bindings. A rescan does not repair it. This recovery was checked on a test tree, not yet on a box with loaded slots.
+
 ## Upgrading to 1.8.3
 
 1.8.3 is a fix release on 1.8.2. An ordinary `hal0 update` takes it, and the
