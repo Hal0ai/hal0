@@ -583,19 +583,18 @@ def test_a_move_across_filesystems_copies_then_renames(
 def test_an_interrupted_copy_leaves_no_same_named_entry_and_the_next_run_finishes(
     stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import shutil
 
     default, store = stores
     _legacy_model(default)
     _across_filesystems(monkeypatch, default)
-    real_copytree = shutil.copytree
+    real_copy = flm._copy_source
 
-    def _dies_halfway(src: Any, dst: Any, **kw: Any) -> Any:
+    def _dies_halfway(tree: Any, dst: Any) -> None:
         Path(dst).mkdir(parents=True)
         (Path(dst) / "model.q4nx").write_bytes(b"w" * 100)  # a partial file
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr(flm.shutil, "copytree", _dies_halfway)
+    monkeypatch.setattr(flm, "_copy_source", _dies_halfway)
     with pytest.raises(flm.FLMStoreLinkError):
         flm.ensure_host_flm_store_link()
 
@@ -605,7 +604,7 @@ def test_an_interrupted_copy_leaves_no_same_named_entry_and_the_next_run_finishe
     assert (store / (flm._MOVING_PREFIX + "Phi4-mini-Instruct-NPU2")).exists()
     assert (default / "Phi4-mini-Instruct-NPU2" / "model.q4nx").read_bytes() == b"w" * 4096
 
-    monkeypatch.setattr(flm.shutil, "copytree", real_copytree)
+    monkeypatch.setattr(flm, "_copy_source", real_copy)
     flm.ensure_host_flm_store_link()
 
     assert (store / "Phi4-mini-Instruct-NPU2" / "model.q4nx").read_bytes() == b"w" * 4096
@@ -620,7 +619,7 @@ def test_a_move_on_one_filesystem_is_a_rename_not_a_copy(
     _legacy_model(default)
 
     copies: list[Any] = []
-    monkeypatch.setattr(flm.shutil, "copytree", lambda *a, **k: copies.append(a))
+    monkeypatch.setattr(flm, "_copy_source", lambda *a, **k: copies.append(a))
     flm.ensure_host_flm_store_link()
     assert copies == []
     assert (store / "Phi4-mini-Instruct-NPU2" / "model.q4nx").exists()

@@ -14,6 +14,7 @@ middle of its copy while the second runs.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import multiprocessing
 import os
@@ -57,19 +58,18 @@ def _patch_paths(monkeypatch: pytest.MonkeyPatch, default: Path, store: Path) ->
 
 def _first_mover(go: str, done: str) -> None:
     """Run in a child: move, pausing half-way through the copy until ``go`` exists."""
-    real_copytree = shutil.copytree
+    real_copy = flm._copy_source
 
-    def _slow_copytree(src: Any, dst: Any, *rest: Any, **kw: Any) -> Any:
-        if rest:  # shutil's own recursion into a subdirectory
-            return real_copytree(src, dst, *rest, **kw)
+    def _slow_copy(tree: Any, dst: Any) -> None:
         Path(dst).mkdir(parents=True)
         (Path(dst) / "model.q4nx").write_bytes(b"w" * 100)  # partial, for now
         deadline = time.monotonic() + 30
         while not os.path.exists(go) and time.monotonic() < deadline:
             time.sleep(0.02)
-        return real_copytree(src, dst, dirs_exist_ok=True, **kw)
+        shutil.rmtree(dst)
+        real_copy(tree, dst)
 
-    flm.shutil.copytree = _slow_copytree  # type: ignore[assignment]
+    flm._copy_source = _slow_copy  # type: ignore[assignment]
     try:
         flm.ensure_host_flm_store_link()
     except Exception as exc:  # reported to the parent through the exit code
@@ -137,16 +137,13 @@ def test_a_copy_that_does_not_match_its_source_is_never_published(
     """The source is removed only after the published copy was checked."""
     default, store = _layout(tmp_path)
     _patch_paths(monkeypatch, default, store)
-    real_copytree = shutil.copytree
+    real_copy = flm._copy_source
 
-    def _short_copy(src: Any, dst: Any, *rest: Any, **kw: Any) -> Any:
-        if rest:  # shutil's own recursion into a subdirectory
-            return real_copytree(src, dst, *rest, **kw)
-        out = real_copytree(src, dst, **kw)
+    def _short_copy(tree: Any, dst: Any) -> None:
+        real_copy(tree, dst)
         (Path(dst) / "model.q4nx").write_bytes(b"w" * 10)  # a copy that came out short
-        return out
 
-    monkeypatch.setattr(flm.shutil, "copytree", _short_copy)
+    monkeypatch.setattr(flm, "_copy_source", _short_copy)
     with pytest.raises(flm.FLMStoreLinkError):
         flm.ensure_host_flm_store_link()
 
@@ -192,16 +189,13 @@ def test_a_lock_directory_others_can_write_is_refused(
 
 
 def _short_copy_patch(monkeypatch: pytest.MonkeyPatch, change: Any) -> None:
-    real_copytree = shutil.copytree
+    real_copy = flm._copy_source
 
-    def _copy(src: Any, dst: Any, *rest: Any, **kw: Any) -> Any:
-        if rest:
-            return real_copytree(src, dst, *rest, **kw)
-        out = real_copytree(src, dst, **kw)
-        change(Path(src), Path(dst))
-        return out
+    def _copy(tree: Any, dst: Any) -> None:
+        real_copy(tree, dst)
+        change(Path(tree.path), Path(dst))
 
-    monkeypatch.setattr(flm.shutil, "copytree", _copy)
+    monkeypatch.setattr(flm, "_copy_source", _copy)
 
 
 @pytest.mark.parametrize(
@@ -279,14 +273,14 @@ def test_the_lock_is_held_through_the_rename_and_the_source_removal(
             seen["rename"] = _lock_is_held(default)
         patched_rename(src, dst, *a, **k)
 
-    real_remove = flm._remove_listed
+    real_remove = flm._SourceTree.remove
 
-    def _remove(root: Path, listing: Any, **kw: Any) -> None:
+    def _remove(tree: Any) -> None:
         seen["remove"] = _lock_is_held(default)
-        real_remove(root, listing, **kw)
+        real_remove(tree)
 
     monkeypatch.setattr(flm.os, "rename", _rename)
-    monkeypatch.setattr(flm, "_remove_listed", _remove)
+    monkeypatch.setattr(flm._SourceTree, "remove", _remove)
     flm.ensure_host_flm_store_link()
     assert seen == {"rename": True, "remove": True}
     assert not _lock_is_held(default), "released afterwards"
@@ -540,3 +534,110 @@ def test_a_2775_lock_directory_is_repaired_by_the_permission_table_then_moves(
 
     flm.ensure_host_flm_store_link()
     assert (store / _NAME / "model.q4nx").read_bytes() == b"w" * 64
+
+
+def _level(default: Path, level: str) -> Path:
+    return {
+        "models": default,
+        ".config/flm": default.parent,
+        ".config": default.parent.parent,
+        "models/<name>": default / _NAME,
+    }[level]
+
+
+def _swap_in_stand_in(default: Path, level: str) -> Path:
+    """Move the real path at ``level`` aside and put a stand-in with other bytes there."""
+    real = _level(default, level)
+    aside = real.with_name(real.name + ".real")
+    os.replace(real, aside)  # not os.rename: the tests patch it for EXDEV
+    stand_in = default / _NAME
+    (stand_in / "sub").mkdir(parents=True)
+    (stand_in / "model.q4nx").write_bytes(b"s" * 4096)
+    (stand_in / "config.json").write_text("{}", encoding="utf-8")
+    (stand_in / "sub" / "tok.bin").write_bytes(b"u" * 512)
+    return aside
+
+
+def _swap_back(default: Path, level: str, aside: Path) -> Path:
+    """Put the real path back; return where the stand-in now is."""
+    real = _level(default, level)
+    parked = real.with_name(real.name + ".stand-in")
+    os.replace(real, parked)
+    os.replace(aside, real)
+    return parked
+
+
+def _stand_in_model(parked: Path, level: str) -> Path:
+    relative = {
+        "models": Path(_NAME),
+        ".config/flm": Path("models") / _NAME,
+        ".config": Path("flm") / "models" / _NAME,
+        "models/<name>": Path(),
+    }[level]
+    return parked / relative
+
+
+LEVELS = ["models", ".config/flm", ".config", "models/<name>"]
+
+
+@pytest.mark.parametrize("level", LEVELS)
+def test_a_stand_in_swapped_in_and_back_during_the_copy_is_never_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: str
+) -> None:
+    """The review's double swap: a stand-in is put at some level of the cache's
+    path after the guard and the original put back before the next one. The
+    copy, the comparison and the removal all go through the descriptors held
+    on the original, so the store gets the original's bytes, the original is
+    removed only as the copy it was checked against, and the stand-in is never
+    read or touched."""
+    default, store = _layout(tmp_path)
+    _patch_paths(monkeypatch, default, store)
+    real_copy = flm._copy_source
+    parked: dict[str, Path] = {}
+
+    def _copy_under_swap(tree: Any, dst: Any) -> None:
+        aside = _swap_in_stand_in(default, level)
+        try:
+            real_copy(tree, dst)
+        finally:
+            parked["at"] = _swap_back(default, level, aside)
+
+    monkeypatch.setattr(flm, "_copy_source", _copy_under_swap)
+    if level == "models/<name>":
+        # The test parks the stand-in inside flm's cache, so the cache is not
+        # empty afterwards and the link step stops, as it should.
+        with pytest.raises(flm.FLMStoreLinkError):
+            flm.ensure_host_flm_store_link()
+    else:
+        flm.ensure_host_flm_store_link()
+
+    published = store / _NAME
+    assert (published / "model.q4nx").read_bytes() == b"w" * 4096, "the original's bytes"
+    assert (published / "sub" / "tok.bin").read_bytes() == b"t" * 512
+    stand_in = _stand_in_model(parked["at"], level)
+    assert (stand_in / "model.q4nx").read_bytes() == b"s" * 4096, "the stand-in is untouched"
+    assert (stand_in / "sub" / "tok.bin").read_bytes() == b"u" * 512
+
+
+def test_a_swap_between_the_last_guard_and_the_removal_removes_only_the_checked_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After the last guard nothing is done by path: the removal walks the
+    descriptors held on the original, so a stand-in put at ``models`` then is
+    left as it is, and the store copy is whole."""
+    default, store = _layout(tmp_path)
+    _patch_paths(monkeypatch, default, store)
+    real_remove = flm._SourceTree.remove
+    seen: dict[str, Path] = {}
+
+    def _remove_after_swap(tree: Any) -> None:
+        seen["aside"] = _swap_in_stand_in(default, "models")
+        real_remove(tree)
+
+    monkeypatch.setattr(flm._SourceTree, "remove", _remove_after_swap)
+    with contextlib.suppress(flm.FLMStoreLinkError):
+        flm.ensure_host_flm_store_link()
+
+    assert (store / _NAME / "model.q4nx").read_bytes() == b"w" * 4096
+    assert (default / _NAME / "model.q4nx").read_bytes() == b"s" * 4096, "stand-in untouched"
+    assert not (seen["aside"] / _NAME).exists(), "the checked original was removed"

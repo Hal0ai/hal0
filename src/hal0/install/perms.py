@@ -493,6 +493,9 @@ def ownership_table(
             service_group,
             0o755,
             keep_setgid=True,
+            # The service account can write the tree above it: a regular file
+            # (a hard link) put at this name is never re-owned or re-moded.
+            dirs_only=True,
             role=".config/flm (flm cache link + move lock)",
         ),
         PermRow(
