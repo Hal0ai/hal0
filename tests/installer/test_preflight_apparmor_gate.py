@@ -150,6 +150,43 @@ def test_apparmor_signature_detected_but_remediation_fails_still_hard_dies(
     assert "set it in /etc/pve/lxc" not in output
 
 
+def test_a_link_the_helper_refuses_to_write_through_gets_its_own_message(
+    tmp_path: Path,
+) -> None:
+    """containers.conf is a link into a directory anyone can write, so the helper
+    refuses and writes NOTHING. The gate must not claim it wrote the setting and
+    that it "did NOT resolve it": it says it changed nothing, names the link's
+    target, and tells the person what to add there before re-running."""
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    target = managed / "containers.conf"
+    target.write_text('[containers]\nlog_driver = "journald"\n')
+    managed.chmod(0o777)
+    (tmp_path / "containers.conf").symlink_to(target)
+    _fake_podman(tmp_path, fail_calls=10_000, fail_stderr=_APPARMOR_STDERR)
+    try:
+        rc, output = _run_gate(tmp_path, {})
+    finally:
+        managed.chmod(0o755)
+    assert rc != 0, output
+    real_target = str(target.resolve())
+    assert f"did not change the file because it is a link to {real_target}" in output, output
+    assert f'add apparmor_profile = "unconfined" under [containers] in {real_target}' in output
+    assert "run the installer again" in output
+    # None of the claims that are false here.
+    assert "did NOT resolve it" not in output
+    assert "wrote apparmor_profile" not in output
+    assert target.read_text() == '[containers]\nlog_driver = "journald"\n'
+
+
+def test_a_written_setting_that_did_not_help_keeps_its_message(tmp_path: Path) -> None:
+    _fake_podman(tmp_path, fail_calls=10_000, fail_stderr=_APPARMOR_STDERR)
+    rc, output = _run_gate(tmp_path, {})
+    assert rc != 0, output
+    assert "did NOT resolve it" in output
+    assert "did not change the file" not in output
+
+
 def test_apparmor_remediation_resolves_helper_path_without_repo_root(tmp_path: Path) -> None:
     # `HAL0_CONTAINER_REQUIRED=1 bash installer/lib/preflight.sh` (the
     # documented standalone mode) never sets REPO_ROOT — install.sh is the

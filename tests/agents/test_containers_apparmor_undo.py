@@ -686,6 +686,50 @@ def test_install_refuses_a_link_whose_target_directory_others_can_write(
     assert not record.exists()
 
 
+def test_install_refuses_a_link_when_a_directory_above_the_target_is_writable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The target's own directory is root-only, but whoever can write the one
+    above it can rename that directory away and put their own in its place."""
+    monkeypatch.setattr(ca.os, "geteuid", lambda: _OWNER)
+    outer = tmp_path / "outer"
+    inner = outer / "inner"
+    inner.mkdir(parents=True)
+    real = inner / "containers.conf"
+    real.write_text(_OTHER)
+    conf = tmp_path / "containers.conf"
+    conf.symlink_to(real)
+    outer.chmod(0o775)  # group-writable, not sticky
+    try:
+        with pytest.raises(OSError, match=r"symlink.*parent directory .*outer"):
+            ca._write_apparmor_unconfined(conf, record_path=tmp_path / "previous")
+    finally:
+        outer.chmod(0o755)
+    assert conf.is_symlink() and real.read_text() == _OTHER
+    # The same layout with the directory above locked down is written through.
+    ca._write_apparmor_unconfined(conf)
+    assert _LINE in real.read_text()
+
+
+def test_a_sticky_directory_above_the_target_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """/tmp-style: world-writable but sticky, so a stranger cannot swap the entry."""
+    monkeypatch.setattr(ca.os, "geteuid", lambda: _OWNER)
+    outer = tmp_path / "outer"
+    inner = outer / "inner"
+    inner.mkdir(parents=True)
+    real = inner / "containers.conf"
+    real.write_text(_OTHER)
+    conf = tmp_path / "containers.conf"
+    conf.symlink_to(real)
+    outer.chmod(0o1777)
+    try:
+        assert ca._conf_target(conf) == real.resolve()
+    finally:
+        outer.chmod(0o755)
+
+
 def test_install_refuses_a_link_to_a_file_another_account_owns(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -782,6 +782,9 @@ _apparmor_unconfined_remediate() {
     case "${helper_rc}" in
         0) _HAL0_APPARMOR_HELPER_STATE="ok" ;;
         3) _HAL0_APPARMOR_HELPER_STATE="unresolved" ;;
+        # EXIT_WRITE_REFUSED: containers.conf is a link the helper will not
+        # write through; it wrote nothing.
+        4) _HAL0_APPARMOR_HELPER_STATE="write_refused" ;;
         *) _HAL0_APPARMOR_HELPER_STATE="failed" ;;
     esac
     printf '%s\n' "${out}" | sed 's/^/  /'
@@ -843,6 +846,15 @@ _container_runtime_gate() {
         # detection signature above) — telling the operator to set it again
         # would be circular and fix nothing. The remaining knobs are inside
         # THIS container/guest, not the host.
+        if [[ "${_HAL0_APPARMOR_HELPER_STATE}" == "write_refused" ]]; then
+            # Nothing was written: say so, and what to do by hand.
+            local conf_link conf_target
+            conf_link="${HAL0_APPARMOR_CONF:-/etc/containers/containers.conf}"
+            conf_target="$(readlink -f "${conf_link}" 2>/dev/null || true)"
+            warn "  hal0 did not change the file because it is a link to ${conf_target:-${conf_link}}."
+            warn "  Please add apparmor_profile = \"unconfined\" under [containers] in ${conf_target:-${conf_link}} yourself and run the installer again"
+            return 1
+        fi
         warn "  automated AppArmor remediation (wrote apparmor_profile = \"unconfined\" to"
         warn "  /etc/containers/containers.conf and retried) did NOT resolve it — inspect that file for a syntax"
         warn "  error or conflicting override, confirm 'apparmor_parser --version' works inside THIS container"

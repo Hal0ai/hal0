@@ -639,9 +639,13 @@ def _conf_target(path: Path, owners: frozenset[int] | None = None) -> Path:
     the undo write to the link's target instead, but only when that target is a
     regular file owned by a trusted account (:func:`_trusted_record_owners`) that
     others cannot write, in a directory such an account owns and others cannot
-    write: otherwise an account that can change the link or its directory could
-    steer a root-run write. Anything else raises :class:`_LinkRefused` with a
-    message that names the link and its target.
+    write, and EVERY directory above it up to ``/`` must be owned by a trusted
+    account too and not writable by group or others (a sticky directory such as
+    ``/tmp`` is accepted above the target's own directory: an entry in it cannot
+    be renamed or removed by a stranger): otherwise an account that can change the
+    link, its directory or a directory above it could steer a root-run write.
+    Anything else raises :class:`_LinkRefused` with a message that names the link
+    and its target.
     """
     if not path.is_symlink():
         return path
@@ -663,6 +667,21 @@ def _conf_target(path: Path, owners: frozenset[int] | None = None) -> Path:
         or stat.S_IMODE(dir_info.st_mode) & 0o022
     ):
         raise _LinkRefused(f"{path} is a symlink to {real}, {why}; not written")
+    for ancestor in real.parent.parents:
+        try:
+            info = ancestor.stat()
+        except OSError as exc:
+            raise _LinkRefused(
+                f"{path} is a symlink to {real}, whose directory {ancestor} cannot be read"
+                f" ({exc.strerror}); not written"
+            ) from exc
+        loose = stat.S_IMODE(info.st_mode) & 0o022
+        sticky = bool(info.st_mode & stat.S_ISVTX)
+        if info.st_uid not in owners or (loose and not sticky):
+            raise _LinkRefused(
+                f"{path} is a symlink to {real}, whose parent directory {ancestor} is not owned"
+                " by root or is writable by others; not written"
+            )
     return real
 
 
@@ -1202,10 +1221,18 @@ def ensure_podman_apparmor_usable(
 #: preflight.sh maps it to ``_HAL0_APPARMOR_HELPER_STATE=unresolved``.
 EXIT_GUEST_FIX_UNRESOLVED = 3
 
+#: ``_main`` exit code: ``containers.conf`` is a link this module refused to
+#: write through (``write_refused``), so NOTHING was written. Distinct from 1 so
+#: preflight.sh can tell the person to edit the link's target by hand instead of
+#: claiming a write that did not resolve the failure
+#: (``_HAL0_APPARMOR_HELPER_STATE=write_refused``).
+EXIT_WRITE_REFUSED = 4
+
 __all__ = [
     "APPARMOR_RECORD",
     "CONTAINERS_CONF",
     "EXIT_GUEST_FIX_UNRESOLVED",
+    "EXIT_WRITE_REFUSED",
     "GUEST_UNCONFINED_PROFILES",
     "NESTED_BOX_PROFILES",
     "ApparmorPreflightResult",
@@ -1255,7 +1282,9 @@ def _main() -> int:
     :func:`undo_unconfined` and nothing else.
 
     Runs the convergent preflight and prints ``<outcome> wrote=<bool>``. Exit 0
-    unless the fix did not take: ``retry_failed`` -> 1, and a
+    unless the fix did not take: ``retry_failed`` -> 1, ``write_refused`` (a
+    link it will not write through, nothing written) ->
+    :data:`EXIT_WRITE_REFUSED` (4), and a
     ``guest_profiles_disabled`` run whose retry smoke still failed
     (``fixed=False``) -> :data:`EXIT_GUEST_FIX_UNRESOLVED` (3), so the installer
     can surface a genuine, unresolved blocker. 3 is distinct from a crash
@@ -1302,7 +1331,9 @@ def _main() -> int:
         )
         if not result.fixed:
             return EXIT_GUEST_FIX_UNRESOLVED
-    return 1 if result.outcome in ("retry_failed", "write_refused") else 0
+    if result.outcome == "write_refused":
+        return EXIT_WRITE_REFUSED
+    return 1 if result.outcome == "retry_failed" else 0
 
 
 if __name__ == "__main__":
