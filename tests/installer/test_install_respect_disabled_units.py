@@ -232,8 +232,26 @@ def test_bench_disabled_units_stay_disabled(tmp_path: Path) -> None:
     assert "is disabled; left as is (run 'systemctl enable --now hal0-bench.timer'" in res.stdout
 
 
-def test_bench_fresh_install_still_enables(tmp_path: Path) -> None:
+def test_bench_fresh_install_enables_the_worker_and_leaves_the_timer_off(tmp_path: Path) -> None:
+    """#3988: the weekly exclusive run stops loaded slots for up to four hours.
+
+    A fresh install no longer schedules it. The worker is still enabled, so a
+    run started from the dashboard's Benchmarks page has something to run it.
+    """
     box = Box(tmp_path)
+    res = box.run(BENCH_BLOCK)
+    assert res.returncode == 0, res.stderr
+    assert box.state_of("hal0-bench-worker.service") == "enabled"
+    assert box.state_of("hal0-bench.timer") != "enabled"
+    assert not [c for c in box.log() if c.startswith("enable") and "hal0-bench.timer" in c]
+    assert "hal0-bench.timer is not turned on" in res.stdout
+    assert "systemctl enable --now hal0-bench.timer" in res.stdout
+
+
+def test_bench_rerun_keeps_an_enabled_timer_on(tmp_path: Path) -> None:
+    """A box that already runs the weekly benchmark keeps it: only a fresh install changed."""
+    box = Box(tmp_path)
+    box.set_state("hal0-bench.timer", "enabled")
     res = box.run(BENCH_BLOCK)
     assert res.returncode == 0, res.stderr
     assert box.state_of("hal0-bench.timer") == "enabled"
@@ -256,8 +274,10 @@ def test_bench_state_is_captured_before_the_unit_copy(tmp_path: Path) -> None:
     wrapper.chmod(0o755)
     res = box.run(BENCH_BLOCK)
     assert res.returncode == 0, res.stderr
-    assert box.state_of("hal0-bench.timer") == "enabled"
+    # Read as a fresh install, not as an opt-out: the worker is enabled, and
+    # the timer is left off only because a fresh install does not schedule it.
     assert box.state_of("hal0-bench-worker.service") == "enabled"
+    assert "hal0-bench.timer is not turned on" in res.stdout
 
 
 def test_bench_masked_runtime_note_names_runtime_unmask(tmp_path: Path) -> None:

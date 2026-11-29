@@ -1800,6 +1800,22 @@ export function QueueFailures({ failed }: { failed: FailedQueueItem[] }) {
   );
 }
 
+/**
+ * What a run costs the box, said before it starts (#3988). A fresh install no
+ * longer schedules the weekly run, so this card is where benchmarking is
+ * offered. The four hours is the roster suite's `budget_min` (240) in
+ * installer/bench/suites/roster.toml.
+ */
+export function ExclusiveRunNotice({ exclusive }: { exclusive: boolean }) {
+  return (
+    <div style={{ fontFamily: mono, fontSize: 10.5, color: exclusive ? 'var(--warn)' : 'var(--fg-4)', marginTop: 8, lineHeight: 1.5 }}>
+      {exclusive
+        ? 'Starting a run stops the loaded GPU slots (chat, agents, memory extraction) until it ends. The roster suite can take up to 4 hours; the smoke suite is a short check. Nothing runs on a schedule unless the weekly timer is turned on (systemctl enable --now hal0-bench.timer).'
+        : 'Runs share the GPU with the loaded slots, which keep answering; the numbers are noisier.'}
+    </div>
+  );
+}
+
 function QueueTab({ queue, queueError, roster, refresh, onQueueModel }: {
   queue: QueueState | null;
   queueError: string | null;
@@ -1893,6 +1909,7 @@ function QueueTab({ queue, queueError, roster, refresh, onQueueModel }: {
             />
             exclusive — stop competing GPU slots for clean numbers
           </label>
+          <ExclusiveRunNotice exclusive={exclusive} />
           <div style={{ fontFamily: mono, fontSize: 10, color: 'var(--fg-4)', marginTop: 8 }}>
             Pause/Stop take effect between cells (a sweep can't be suspended mid-run).
           </div>
