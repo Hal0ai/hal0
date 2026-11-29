@@ -1,10 +1,11 @@
 """Every doctor row that reads Hermes's config.yaml through agent_files (#4179).
 
-Five states of the file each row reads: absent, not readable (a directory on
-the way this account cannot open), a symlink, over the 256 KiB cap, and
-content the loader refuses (an alias bomb). Absent passes; not readable warns
-with the hint to re-run as another account; a link, an oversized file and
-refused content warn. None of the last four is ever a pass.
+Six states of the file each row reads: absent, not readable (a directory on
+the way this account cannot open), a symlink, over the 256 KiB cap, content
+the loader refuses (an alias bomb), and YAML that does not parse. Absent
+passes; not readable warns with the hint to re-run as another account; the
+other four warn, and a parse error is reported without quoting the file. None
+of the last five is ever a pass, and no row raises.
 """
 
 from __future__ import annotations
@@ -23,7 +24,9 @@ BOMB = "a0: &a0 [x, x, x, x, x, x, x, x, x]\n" + "".join(
     f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 9)}]\n" for i in range(1, 10)
 )
 GOOD = "model:\n  default: m\n  base_url: http://127.0.0.1:8080/v1\nmcp_servers: {}\n"
-STATES = ["absent", "not readable", "link", "over cap", "refused content"]
+STATES = ["absent", "not readable", "link", "over cap", "refused content", "not valid YAML"]
+#: Not valid YAML; the second line is what must never reach a doctor detail.
+BROKEN = "model:\n  secret_line: [1, 2\n"
 REFUSED_REASON = {
     "link": "a symlink",
     "over cap": f"larger than {af.CONFIG_CAP} bytes",
@@ -45,6 +48,8 @@ def _place(state: str, tmp_path: Path, rel: str) -> tuple[Path, Path, Path]:
         f.write_text("a: " + "x" * (af.CONFIG_CAP + 10) + "\n", encoding="utf-8")
     elif state == "refused content":
         f.write_text(BOMB, encoding="utf-8")
+    elif state == "not valid YAML":
+        f.write_text(BROKEN, encoding="utf-8")
     elif state == "not readable":
         f.write_text(GOOD, encoding="utf-8")
     return home, f, f.parent
@@ -103,6 +108,9 @@ def _assert_state(row: Check, state: str) -> None:
     assert row.status in ("warn", "fail"), (state, row.status, row.detail)
     if state == "not readable":
         assert any(h in row.detail for h in SUDO_HINTS), row.detail
+    elif state == "not valid YAML":
+        assert row.status == "warn", row.detail
+        assert "secret_line" not in row.detail and "[1, 2" not in row.detail, row.detail
     else:
         assert REFUSED_REASON[state] in row.detail or "refused" in row.detail, row.detail
 
