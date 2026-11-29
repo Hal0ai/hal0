@@ -632,11 +632,16 @@ ct_start() {
 # same remote guard text as ct_destroy and ct_start (_ct_require_owned, then
 # ct_guard in front of the action), so a guest that does not carry this run's
 # nonce is never rebooted. Deadline: HAL0_MATRIX_TIMEOUT_REBOOT, default 120 s.
+# `pct reboot` has an option of its own, --timeout N: how long it waits for the
+# guest's shutdown. It is given 30 s less than the ssh deadline (120 - 30 = 90 s
+# by default, never below 1 s), so pct gives up and says why before the harness
+# cuts the call off.
 ct_reboot() {
-  local _PVE_DEADLINE
+  local _PVE_DEADLINE wait
   _PVE_DEADLINE="$(_pve_t REBOOT 120)"
+  wait=$((_PVE_DEADLINE > 31 ? _PVE_DEADLINE - 30 : 1))
   _ct_require_owned "${1:-}" "$CT_NONCE" || return 1
-  pve_run "$(ct_guard "$1" "$CT_NONCE")pct reboot $1"
+  pve_run "$(ct_guard "$1" "$CT_NONCE")pct reboot $1 --timeout ${wait}"
 }
 
 # ct_exec <vmid> <command string>: root, no terminal. 120 s unless the caller
@@ -766,14 +771,20 @@ ct_push() {
 
 # ct_pull <vmid> <remote> <local>: stream a guest file out.
 ct_pull() {
-  local vmid="${1:-}" src="${2:-}" dst="${3:-}" tmp rc _PVE_DEADLINE
+  local vmid="${1:-}" src="${2:-}" dst="${3:-}" max="${4:-}" tmp rc reader="cat" _PVE_DEADLINE
   _PVE_DEADLINE="$(_pve_t PULL 300)"
   _ct_require_owned "$vmid" "$CT_NONCE" || return 1
   [[ -n "$src" && -n "$dst" ]] || { _pve_err "ct_pull: need a remote and a local path"; return 1; }
+  # An optional fourth argument caps the bytes IN THE GUEST: `head -c N` reads
+  # at most that many, so nothing over the cap is ever sent over the wire.
+  if [[ -n "$max" ]]; then
+    [[ "$max" =~ ^[1-9][0-9]{0,14}$ ]] || { _pve_err "ct_pull: bad byte cap"; return 1; }
+    reader="head -c ${max}"
+  fi
   tmp="$(mktemp "${dst}.XXXXXX")" || { _pve_err "cannot create a temporary file beside ${dst}"; return 1; }
   # The path may come from the guest: only a regular file is read (test -f is
   # false for a device, a FIFO or a symlink to one), in the same remote command.
-  if _PVE_STREAM="$(basename -- "$dst")" pve_run "$(ct_guard "$vmid" "$CT_NONCE")pct exec ${vmid} -- ${_PVE_GUEST_ENV} bash -c $(_pve_q "test -f $(_pve_q "$src") && cat $(_pve_q "$src")")" >"$tmp"; then
+  if _PVE_STREAM="$(basename -- "$dst")" pve_run "$(ct_guard "$vmid" "$CT_NONCE")pct exec ${vmid} -- ${_PVE_GUEST_ENV} bash -c $(_pve_q "test -f $(_pve_q "$src") && ${reader} $(_pve_q "$src")")" >"$tmp"; then
     mv -f -- "$tmp" "$dst"
   else
     rc=$?

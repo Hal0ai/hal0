@@ -327,6 +327,15 @@ def test_a_proof_exit_and_reboot_outcome_are_listed(tmp_path):
     assert "proof exit timeout" in section and "reboot refused" in section
 
 
+def test_a_part_b_that_did_not_run_is_said_in_the_proof_section(tmp_path):
+    proof = _proof(reboot="refused_no_time", lines=[("after-reboot", "FAIL", "not run: 100s left")])
+    proof["proof"]["part_b"] = "not_run"
+    section = _out(tmp_path, **proof).split("## Proof", 1)[1]
+    assert "part B not_run" in section.replace("\\", "") or "part B not\\_run" in section
+    assert "after-reboot FAIL not run: 100s left" in section
+    assert "reboot refused_no_time" in section.replace("\\", "")
+
+
 def test_there_is_no_proof_section_when_no_proof_ran(tmp_path):
     assert "## Proof" not in _out(tmp_path)
 

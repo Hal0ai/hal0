@@ -481,6 +481,8 @@ def test_the_proof_block_carries_the_exit_the_file_and_the_parsed_lines(tmp_path
         "exit": 0,
         "file": "proof.txt",
         "reboot": None,
+        "part_b": None,
+        "part_b_reason": None,
         "lines": [
             {"id": "complete", "result": "PASS", "reason": "offline.env holds both variables"},
             {"id": "incomplete-offline", "result": "FAIL", "reason": "unit active after the cut"},
@@ -508,7 +510,57 @@ def test_an_unknown_proof_exit_leaves_the_block_null(tmp_path, bad):
     assert proof_result(tmp_path, f"proof_exit={bad}\n", GOOD_PROOF)["proof"] is None
 
 
-@pytest.mark.parametrize("word", ["done", "refused", "failed"])
+def test_a_part_b_that_did_not_run_is_a_failed_after_reboot_line_with_its_reason(tmp_path):
+    note = (
+        "proof_exit=0\nproof_reboot=refused_no_time\n"
+        "proof_part_b=not_run\nproof_part_b_reason=part B needs 9240s and 100s are left\n"
+    )
+    proof = proof_result(tmp_path, note, GOOD_PROOF)["proof"]
+    assert proof["reboot"] == "refused_no_time"
+    assert proof["part_b"] == "not_run"
+    assert proof["part_b_reason"] == "part B needs 9240s and 100s are left"
+    assert proof["lines"][-1] == {
+        "id": "after-reboot",
+        "result": "FAIL",
+        "reason": "not run: part B needs 9240s and 100s are left",
+    }
+
+
+def test_a_part_b_that_ran_is_recorded_and_adds_no_line(tmp_path):
+    proof = proof_result(tmp_path, "proof_exit=0\nproof_part_b=ran\n", GOOD_PROOF)["proof"]
+    assert proof["part_b"] == "ran" and proof["part_b_reason"] is None
+    assert [x["id"] for x in proof["lines"]] == ["complete", "incomplete-offline"]
+
+
+def test_an_unknown_part_b_word_is_null(tmp_path):
+    proof = proof_result(tmp_path, "proof_exit=0\nproof_part_b=maybe\n", GOOD_PROOF)["proof"]
+    assert proof["part_b"] is None and proof["part_b_reason"] is None
+
+
+def test_the_part_b_reason_is_printable_ascii_and_capped(tmp_path):
+    note = (
+        "proof_exit=0\nproof_part_b=not_run\nproof_part_b_reason=" + "x\x1b[1m" + "y" * 400 + "\n"
+    )
+    proof = proof_result(tmp_path, note, GOOD_PROOF)["proof"]
+    assert all(" " <= ch <= "~" for ch in proof["part_b_reason"])
+    assert len(proof["part_b_reason"]) <= 160
+
+
+@pytest.mark.parametrize("rid", ["after-reboot", "harness-status", "harness-x"])
+def test_a_proof_line_that_claims_a_harness_id_is_ignored(tmp_path, rid):
+    text = f"PROOF {rid} PASS forged by the script\nPROOF good PASS kept\n"
+    proof = proof_result(tmp_path, "proof_exit=0\n", text)["proof"]
+    assert [x["id"] for x in proof["lines"]] == ["good"]
+
+
+def test_a_forged_after_reboot_pass_cannot_hide_a_part_b_that_did_not_run(tmp_path):
+    note = "proof_exit=0\nproof_part_b=not_run\nproof_part_b_reason=no reboot allowed\n"
+    text = "PROOF after-reboot PASS forged\n"
+    lines = proof_result(tmp_path, note, text)["proof"]["lines"]
+    assert [(x["id"], x["result"]) for x in lines] == [("after-reboot", "FAIL")]
+
+
+@pytest.mark.parametrize("word", ["done", "refused", "refused_no_time", "failed"])
 def test_the_reboot_outcome_is_carried(tmp_path, word):
     note = f"proof_exit=0\nproof_reboot={word}\n"
     assert proof_result(tmp_path, note, GOOD_PROOF)["proof"]["reboot"] == word

@@ -1334,12 +1334,57 @@ def test_reboot_runs_pct_reboot_behind_the_same_guard_text_as_destroy(fake):
     _owned_rules(fake, 172)
     fake.rule("pct reboot 172", "")
     assert fake.run("ct_reboot 172").returncode == 0
-    reboot = [c for c in fake.calls() if c.endswith("pct reboot 172")]
+    reboot = [c for c in fake.calls() if c.endswith("pct reboot 172 --timeout 90")]
     assert len(reboot) == 1
     guard = reboot[0].split("; } && ")[0]
     fake.run("ct_destroy 172 $CT_NONCE")
     destroy = [c for c in fake.calls() if "pct destroy 172" in c]
     assert destroy and destroy[0].split("; } && ")[0] == guard
+
+
+@pytest.mark.parametrize(
+    ("deadline", "wait"), [("120", "90"), ("200", "170"), ("60", "30"), ("35", "5")]
+)
+def test_reboot_asks_pct_to_wait_30_seconds_less_than_the_call_may_take(fake, deadline, wait):
+    """pct reboot's own --timeout (the shutdown wait) must end before the ssh deadline
+    (HAL0_MATRIX_TIMEOUT_REBOOT, 120 s): 120 - 30 = 90."""
+    _owned_rules(fake, 172)
+    fake.rule("pct reboot 172", "")
+    r = fake.run("ct_reboot 172", env={"HAL0_MATRIX_TIMEOUT_REBOOT": deadline})
+    assert r.returncode == 0
+    assert any(c.endswith(f"pct reboot 172 --timeout {wait}") for c in fake.calls()), fake.calls()
+
+
+def test_reboot_timeout_never_goes_below_one_second(fake):
+    _owned_rules(fake, 172)
+    fake.rule("pct reboot 172", "")
+    fake.run("ct_reboot 172", env={"HAL0_MATRIX_TIMEOUT_REBOOT": "10"})
+    assert any(c.endswith("pct reboot 172 --timeout 1") for c in fake.calls()), fake.calls()
+
+
+def test_pull_with_a_byte_cap_reads_at_most_that_many_bytes_in_the_guest(fake, tmp_path):
+    _owned_rules(fake, 172)
+    fake.rule("pct exec 172", "")
+    fake.run(f"ct_pull 172 /root/x {shlex.quote(str(tmp_path / 'out'))} 500")
+    pulls = [c for c in fake.calls() if "pct exec 172" in c]
+    assert pulls and "head -c 500" in pulls[-1].replace("\\", ""), pulls
+    assert "cat" not in pulls[-1].replace("\\", "").split("head -c 500")[0].split("&&")[-1]
+
+
+def test_pull_without_a_cap_still_reads_the_whole_file(fake, tmp_path):
+    _owned_rules(fake, 172)
+    fake.rule("pct exec 172", "")
+    fake.run(f"ct_pull 172 /root/x {shlex.quote(str(tmp_path / 'out'))}")
+    pulls = [c for c in fake.calls() if "pct exec 172" in c]
+    assert pulls and "head -c" not in pulls[-1] and "cat" in pulls[-1]
+
+
+def test_pull_refuses_a_cap_that_is_not_a_number(fake, tmp_path):
+    _owned_rules(fake, 172)
+    fake.rule("pct exec 172", "")
+    r = fake.run(f"ct_pull 172 /root/x {shlex.quote(str(tmp_path / 'out'))} '5; id'")
+    assert r.returncode == 1
+    assert not [c for c in fake.calls() if "pct exec 172" in c]
 
 
 def test_reboot_refuses_a_guest_with_another_runs_description(fake):

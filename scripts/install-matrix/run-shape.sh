@@ -7,6 +7,8 @@
 #                [--vmid N] [--keep] [--uninstall none|default|purge] [--out DIR]
 #                [--timeout SECONDS] [--dry-run] [--hold-on-agent-fail]
 #                [--proof SCRIPT [--proof-allow-reboot]]
+# A proof gets HAL0_MATRIX_TIMEOUT_PROOF seconds in all (default 5700; set it for
+# the run: a long proof needs more, and a reboot is refused if too little is left).
 #
 # --hold-on-agent-fail (default off): when the Hermes probe records
 # hermes_reply_ok=0, run post and diag, then neither uninstall nor destroy: the
@@ -44,7 +46,10 @@
 # one guarded exec in its own session (setsid -w, its pid in a pidfile, as the uninstall
 # runs) under HAL0_MATRIX_TIMEOUT_PROOF (default 5700 s). Its output goes to proof.txt,
 # capped like every stream; what it wrote under /root/hal0-proof/ is copied to proof/
-# (names checked, 32 MiB in all, HAL0_MATRIX_PROOF_MAX_BYTES). On the deadline the
+# (names checked; journals and reports first; one deadline of 300 s for the whole copy,
+# HAL0_MATRIX_TIMEOUT_PROOF_COPY; 32 MiB in all, HAL0_MATRIX_PROOF_MAX_BYTES, applied
+# in the guest; 500 files, HAL0_MATRIX_PROOF_MAX_FILES; a cap that was hit is noted as
+# truncated=proof and proof_cap=bytes|count|deadline). On the deadline the
 # session is killed by its pidfile. run.txt gets proof_exit=<code|timeout|ssh_failed|
 # interrupted> (ssh_failed also covers a status line lost to the output cap); the uninstall
 # and the destroy follow whatever the proof did, and the proof never changes the exit
@@ -53,8 +58,13 @@
 # one reboot: only with --proof-allow-reboot does the harness run `pct reboot` on its own
 # container (ct_reboot, behind the same guard as the destroy), wait for the guest's
 # network, and run the script again with --after-reboot under what is left of the
-# deadline; at most one reboot per run (proof_reboot=done|refused|failed in run.txt). The
-# memory watch stays on, and an abort for host memory destroys the container regardless.
+# deadline; at most one reboot per run (proof_reboot=done|refused|refused_no_time|failed
+# in run.txt). The request may name the seconds part B needs (PROOF-REBOOT-REQUEST
+# <seconds>); the reboot is refused when that plus the reboot's own bounds (240 s) is more
+# than the proof has left. When part B does not run the harness says so: a
+# `PROOF after-reboot FAIL not run: <reason>` line in proof.txt and result.json proof.part_b.
+# A proof line that claims the id after-reboot or a harness- id is ignored by result.py.
+# The memory watch stays on, and an abort for host memory destroys the container regardless.
 #
 # --uninstall (default none: nothing more is done or called than without it):
 # after the install, the probes and the post collection, the artifacts are copied
@@ -190,7 +200,7 @@ die2() {
   log "$*"
   exit 2
 }
-usage() { sed -n '2,27p' "${BASH_SOURCE[0]}" >&2; }
+usage() { sed -n '2,29p' "${BASH_SOURCE[0]}" >&2; }
 
 # end_run <reason> <detail> <message>: the run ends before the install (a failed
 # create, start, network wait, precondition or push). The reason key and a
@@ -644,12 +654,37 @@ run_proof_once() {
 }
 
 # proof_asked_for_reboot: the last line the script printed (the status line and
-# an empty line do not count) is exactly PROOF-REBOOT-REQUEST, and it exited 0.
+# an empty line do not count) is PROOF-REBOOT-REQUEST, optionally followed by the
+# seconds its part B needs, and it exited 0. Sets PROOF_PART_B_NEED (0 when the
+# request names none).
 proof_asked_for_reboot() {
   local last
+  PROOF_PART_B_NEED=0
   [[ "$PROOF_RESULT" == "0" ]] || return 1
   last="$(grep -v -x "${PROOF_RC_MARK}[0-9]\{1,3\}" "${ART}/proof.run" 2>/dev/null | grep -v '^$' | tail -n 1)" || last=""
-  [[ "$last" == "PROOF-REBOOT-REQUEST" ]]
+  [[ "$last" =~ ^PROOF-REBOOT-REQUEST(\ ([0-9]{1,6}))?$ ]] || return 1
+  PROOF_PART_B_NEED="${BASH_REMATCH[2]:-0}"
+}
+
+# proof_part_b_missing REASON: the reboot was asked for and part B did not run. A
+# stated failure, in proof.txt (the harness's own line) and in run.txt, which
+# result.py turns into the result's part_b field and its own after-reboot line.
+proof_part_b_missing() {
+  local why
+  why="$(printf '%s' "$1" | LC_ALL=C tr -c '\40-\176' ' ' | cut -c1-160)"
+  printf 'PROOF after-reboot FAIL not run: %s\n' "$why" >>"${ART}/proof.txt"
+  printf 'proof_part_b=not_run\nproof_part_b_reason=%s\n' "$why" >>"${ART}/run.txt"
+}
+
+# proof_time_for_reboot: the proof's deadline covers the reboot, the network wait
+# and part B. Needs what the request named for part B plus the reboot's own bounds
+# (HAL0_MATRIX_TIMEOUT_REBOOT 120 s + HAL0_MATRIX_TIMEOUT_NETWORK 120 s = 240 s by
+# default); a request that names nothing needs the 240 s alone. Sets PROOF_NEED and
+# PROOF_LEFT_NOW for the message.
+proof_time_for_reboot() {
+  PROOF_LEFT_NOW=$((PROOF_DEADLINE - SECONDS))
+  PROOF_NEED=$((PROOF_PART_B_NEED + $(_pve_t REBOOT 120) + $(_pve_t NETWORK 120)))
+  ((PROOF_LEFT_NOW >= PROOF_NEED))
 }
 
 # guest_boot_id: the guest's boot id, so a reboot is told from a guest that has
@@ -666,10 +701,13 @@ guest_boot_id() {
 # default 300 s), then until it has network as after create. Fails, with nothing
 # rebooted, when the boot id cannot be read first or the guard refuses.
 proof_reboot() {
-  local before after wait_s deadline
+  local before after wait_s deadline net left
   before="$(guest_boot_id)" || { log "the guest's boot id could not be read: it is not rebooted"; return 1; }
   ct_reboot "$VMID" || { log "the guest was not rebooted"; return 1; }
+  # Every wait here ends by the proof's own deadline too.
   wait_s="$(_pve_t REBOOT_WAIT 300)"
+  left=$((PROOF_DEADLINE - SECONDS))
+  ((wait_s <= left)) || wait_s="$left"
   deadline=$((SECONDS + wait_s))
   while :; do
     after="$(guest_boot_id)" || after=""
@@ -680,36 +718,86 @@ proof_reboot() {
     fi
     sleep "${HAL0_MATRIX_POLL_SLEEP:-2}"
   done
-  ct_wait_network "$VMID" || { log "the guest has no network after its reboot"; return 1; }
+  net="$(_pve_t NETWORK 120)"
+  left=$((PROOF_DEADLINE - SECONDS))
+  ((left >= 1)) || { log "the proof's time ran out before the guest's network was checked"; return 1; }
+  ((net <= left)) || net="$left"
+  ct_wait_network "$VMID" "$net" || { log "the guest has no network after its reboot"; return 1; }
+}
+
+# proof_order: stdin is the guest's `size name` lines; prints the valid ones with
+# the journals first, then the reports, the tables and the rest, so a cap cuts the
+# least useful files. The guest names the files, so each name is checked (plain, at
+# most 80 characters, no leading dot) before it becomes a path.
+proof_order() {
+  local line size name
+  local -a j=() r=() t=() o=()
+  while IFS= read -r line; do
+    [[ "$line" =~ ^([0-9]{1,15})\ ([A-Za-z0-9][A-Za-z0-9._-]{0,79})$ ]] || continue
+    size="${BASH_REMATCH[1]}"
+    name="${BASH_REMATCH[2]}"
+    case "$name" in
+      *.journal) j+=("$size $name") ;;
+      *.json) r+=("$size $name") ;;
+      *.tsv) t+=("$size $name") ;;
+      *) o+=("$size $name") ;;
+    esac
+  done
+  printf '%s\n' ${j[@]+"${j[@]}"} ${r[@]+"${r[@]}"} ${t[@]+"${t[@]}"} ${o[@]+"${o[@]}"}
 }
 
 # proof_copy_out: what the script wrote under /root/hal0-proof/ comes back under
-# proof/ in the run folder. The guest names the files, so each name is checked
-# (plain, at most 80 characters, no leading dot) before it becomes a path, at most
-# 100 files are taken, and every file goes through ct_pull (a regular file only).
-# The total is capped (HAL0_MATRIX_PROOF_MAX_BYTES, default 32 MiB): each pull's
-# stream cap is what is left of it, and a cut is noted as truncated=proof.
+# proof/ in the run folder. The whole copy-out has ONE deadline (HAL0_MATRIX_TIMEOUT_
+# PROOF_COPY, 300 s); each file goes through ct_pull (a regular file only) with
+# the guest's own byte cap (`head -c` of what is left of HAL0_MATRIX_PROOF_MAX_BYTES,
+# 32 MiB) and at most HAL0_MATRIX_PROOF_MAX_FILES files (500) are taken. A pull
+# that hits its deadline uses up its file's listed size of the byte budget. A cap
+# that was hit is noted: truncated=proof and proof_cap=bytes|count|deadline.
 proof_copy_out() {
-  local names name budget cap per size n=0
+  local listing name size budget cap per maxfiles copy_dl left pdl pull_dl hit="" n=0 got rc
   budget="${HAL0_MATRIX_PROOF_MAX_BYTES:-}"
   [[ "$budget" =~ ^[1-9][0-9]{0,14}$ ]] || budget=33554432
-  names="$(CT_EXEC_TIMEOUT=60 _PVE_STREAM=proof-list ct_exec "$VMID" "find ${PROOF_GUEST_DIR} -maxdepth 1 -type f -printf '%f\\n' 2>/dev/null | head -n 200" 2>/dev/null)" || return 0
+  maxfiles="${HAL0_MATRIX_PROOF_MAX_FILES:-}"
+  [[ "$maxfiles" =~ ^[1-9][0-9]{0,5}$ ]] || maxfiles=500
+  copy_dl=$((SECONDS + $(_pve_t PROOF_COPY 300)))
+  listing="$(CT_EXEC_TIMEOUT=60 _PVE_STREAM=proof-list ct_exec "$VMID" "find ${PROOF_GUEST_DIR} -maxdepth 1 -type f -printf '%s %f\\n' 2>/dev/null | head -n 2000" 2>/dev/null)" || return 0
   mkdir -p "${ART}/proof" && chmod 700 "${ART}/proof" || return 0
   cap="$(_pve_cap)"
-  while IFS= read -r name; do
-    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$ ]] || continue
-    ((n < 100)) || break
+  pdl="$(_pve_t PULL 300)"
+  while read -r size name; do
+    [[ -n "$name" ]] || continue
+    if ((n >= maxfiles)); then hit+=" count"; break; fi
+    left=$((copy_dl - SECONDS))
+    if ((left <= 0)); then hit+=" deadline"; break; fi
+    if ((budget <= 0)); then hit+=" bytes"; break; fi
     n=$((n + 1))
-    if ((budget <= 0)); then
-      printf 'truncated=proof\n' >>"${ART}/run.txt" 2>/dev/null || true
-      break
-    fi
     per=$((budget < cap ? budget : cap))
-    HAL0_MATRIX_MAX_STREAM_BYTES="$per" ct_pull "$VMID" "${PROOF_GUEST_DIR}/${name}" "${ART}/proof/${name}" 2>/dev/null \
-      || { log "could not copy proof/${name}"; continue; }
-    size="$(stat -c %s -- "${ART}/proof/${name}" 2>/dev/null)" || size=0
-    budget=$((budget - size))
-  done <<<"$names"
+    pull_dl=$((left < pdl ? left : pdl))
+    rc=0
+    HAL0_MATRIX_TIMEOUT_PULL="$pull_dl" HAL0_MATRIX_MAX_STREAM_BYTES="$per" \
+      ct_pull "$VMID" "${PROOF_GUEST_DIR}/${name}" "${ART}/proof/${name}" "$budget" 2>/dev/null || rc=$?
+    if ((rc == 124 || rc == 137)); then
+      hit+=" deadline"
+      budget=$((budget - size))
+      log "proof/${name}: the pull passed its ${pull_dl}s deadline"
+      continue
+    fi
+    if ((rc != 0)); then
+      log "could not copy proof/${name}"
+      continue
+    fi
+    got="$(stat -c %s -- "${ART}/proof/${name}" 2>/dev/null)" || got=0
+    budget=$((budget - got))
+    if ((size > got)); then hit+=" bytes"; fi
+  done < <(proof_order <<<"$listing")
+  if [[ -n "$hit" ]]; then
+    printf 'truncated=proof\n' >>"${ART}/run.txt" 2>/dev/null || true
+    hit="$(printf '%s\n' "${hit# }" | tr ' ' '\n' | sort -u)"
+    while read -r cap; do
+      printf 'proof_cap=%s\n' "$cap" >>"${ART}/run.txt" 2>/dev/null || true
+    done <<<"$hit"
+    log "the proof's files were cut short (caps hit: ${hit//$'\n'/ })"
+  fi
 }
 
 # run_proof: push the script, run it, maybe reboot once and run it again, note the
@@ -737,15 +825,22 @@ run_proof() {
     if [[ "$PROOF_ALLOW_REBOOT" != "1" ]]; then
       printf 'proof_reboot=refused\n' >>"${ART}/run.txt"
       log "the proof asked for a reboot: refused (no --proof-allow-reboot)"
+      proof_part_b_missing "the proof asked for a reboot and --proof-allow-reboot was not given"
+    elif ! proof_time_for_reboot; then
+      printf 'proof_reboot=refused_no_time\n' >>"${ART}/run.txt"
+      log "the proof asked for a reboot: refused (${PROOF_LEFT_NOW}s left, ${PROOF_NEED}s needed)"
+      proof_part_b_missing "part B needs ${PROOF_NEED}s (${PROOF_PART_B_NEED}s of its own and the reboot's) and the proof has ${PROOF_LEFT_NOW}s left; raise HAL0_MATRIX_TIMEOUT_PROOF"
     elif proof_reboot; then
       printf 'proof_reboot=done\n' >>"${ART}/run.txt"
       run_proof_once "--after-reboot"
+      printf 'proof_part_b=ran\n' >>"${ART}/run.txt"
       if proof_asked_for_reboot; then
         printf 'proof_reboot_again=refused\n' >>"${ART}/run.txt"
         log "the proof asked for a second reboot: refused (one per run)"
       fi
     else
       printf 'proof_reboot=failed\n' >>"${ART}/run.txt"
+      proof_part_b_missing "the reboot did not complete: the guest was not rebooted or did not come back (see the harness log)"
     fi
   fi
   printf 'proof_exit=%s\n' "$PROOF_RESULT" >>"${ART}/run.txt"
@@ -757,13 +852,14 @@ run_proof() {
 finish_result() {
   [[ "$RESULT_WRITTEN" == "0" ]] || return 0
   if [[ "$GUEST_UP" == "1" ]]; then
-    [[ "$POST_DONE" == "1" ]] || collect_post
-    [[ "$PULL_DONE" == "1" ]] || pull_artifacts
-    # A proof that was cut short (a signal) may still be running in the guest.
+    # A proof that was cut short (a signal) may still be running in the guest:
+    # end it first, before anything is collected or copied beside it.
     if [[ "$PROOF_KILL_PENDING" == "1" ]]; then
       PROOF_KILL_PENDING=0
       kill_guest_proof
     fi
+    [[ "$POST_DONE" == "1" ]] || collect_post
+    [[ "$PULL_DONE" == "1" ]] || pull_artifacts
     # An uninstall that began and was cut short (a signal) has no exit status:
     # say so, end what is left of it, and still take its leftovers.
     if [[ "$UNINSTALL_STARTED" == "1" && "$UNINSTALL_EXIT_NOTED" == "0" ]]; then
@@ -1096,6 +1192,12 @@ cleanup() {
         log "the run was aborted (${ABORT_REASON}): the held container is destroyed after all"
       fi
       if [[ "$KEEP" == "1" ]]; then
+        # A kept guest keeps running whatever was running in it: after an abort
+        # (finish_result did not run) a proof still in flight is ended here.
+        if [[ "$PROOF_KILL_PENDING" == "1" ]]; then
+          PROOF_KILL_PENDING=0
+          kill_guest_proof
+        fi
         log "--keep: container ${VMID} left in place; destroy it with: $(destroy_hint)"
       elif ct_destroy "$VMID" "$NONCE"; then
         [[ -z "$ART" ]] || printf 'destroyed=%s\n' "$VMID" >>"${ART}/run.txt"

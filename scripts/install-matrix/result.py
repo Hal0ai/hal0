@@ -555,7 +555,13 @@ PROOF_LINE = re.compile(r"PROOF ([a-z0-9-]{1,32}) (PASS|FAIL) (.+)")
 MAX_PROOF_LINES = 200
 MAX_PROOF_REASON = 200
 PROOF_EXIT_WORDS = ("timeout", "ssh_failed", "interrupted")
-PROOF_REBOOT_WORDS = ("done", "refused", "failed")
+PROOF_REBOOT_WORDS = ("done", "refused", "refused_no_time", "failed")
+PROOF_PART_B_WORDS = ("ran", "not_run")
+#: What only the harness writes. A proof script's own line that claims one of
+#: these is dropped: the harness's word on part B is the one run.txt gives.
+HARNESS_PROOF_IDS = ("after-reboot",)
+HARNESS_PROOF_PREFIX = "harness-"
+MAX_PART_B_REASON = 160
 
 
 def proof_lines(path: str | None) -> list[dict[str, str]]:
@@ -570,6 +576,8 @@ def proof_lines(path: str | None) -> list[dict[str, str]]:
     for line in raw.decode("utf-8", errors="replace").splitlines():
         match = PROOF_LINE.fullmatch(line)
         if not match:
+            continue
+        if match.group(1) in HARNESS_PROOF_IDS or match.group(1).startswith(HARNESS_PROOF_PREFIX):
             continue
         reason = "".join(ch for ch in match.group(3) if " " <= ch <= "~")[:MAX_PROOF_REASON]
         if not reason.strip():
@@ -594,11 +602,23 @@ def proof_block(note: dict[str, str] | None, path: str | None):
     else:
         return None
     reboot = text(note, "proof_reboot")
+    part_b = text(note, "proof_part_b")
+    if part_b not in PROOF_PART_B_WORDS:
+        part_b = None
+    why = None
+    lines = proof_lines(path)
+    if part_b == "not_run":
+        raw = text(note, "proof_part_b_reason") or "no reason given"
+        why = "".join(ch for ch in raw if " " <= ch <= "~")[:MAX_PART_B_REASON] or "no reason given"
+        # the harness's own statement that part B is missing
+        lines.append({"id": "after-reboot", "result": "FAIL", "reason": f"not run: {why}"})
     return {
         "exit": code,
         "file": "proof.txt",
         "reboot": reboot if reboot in PROOF_REBOOT_WORDS else None,
-        "lines": proof_lines(path),
+        "part_b": part_b,
+        "part_b_reason": why,
+        "lines": lines,
     }
 
 

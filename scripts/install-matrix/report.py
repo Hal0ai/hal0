@@ -175,6 +175,8 @@ def proof_lines(res: dict) -> list[str]:
     head = f"- {who}: proof exit {d(pr.get('exit'))}"
     if pr.get("reboot"):
         head += f", reboot {d(pr.get('reboot'))}"
+    if pr.get("part_b"):
+        head += f", part B {d(pr.get('part_b'))}"
     out = [head]
     items = pr.get("lines")
     for it in items if isinstance(items, list) else []:
