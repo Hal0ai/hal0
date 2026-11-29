@@ -42,13 +42,20 @@ EXPECTED_DROPIN = """\
 # remove it, for example an older uninstall.sh), the gate is skipped and the
 # engine starts online with no check, as before this drop-in. A gate that is
 # there runs under exec, so its exit status is the guard's.
+#
+# The runtime directory /run/hal0-hindsight belongs to root: systemd-tmpfiles
+# makes it, and the one file in it, from /etc/tmpfiles.d/hal0-hindsight.conf.
+# The engine's account writes only the content of that file; it cannot create,
+# replace or link anything in the directory. This drop-in runs no command as
+# root. systemd, as root, reads the file for ExecStart=. After each stop the
+# file is emptied, so the next start's gate sees none of the last one's.
 [Unit]
 StartLimitIntervalSec=0
 
 [Service]
-RuntimeDirectory=hal0-hindsight
 EnvironmentFile=-/run/hal0-hindsight/offline.env
 ExecStartPre=/bin/sh -c 'if [ -f /usr/lib/hal0/bin/hal0-hs-start-gate ]; then exec /var/lib/hal0/memory/hindsight/.venv/bin/python -I /usr/lib/hal0/bin/hal0-hs-start-gate; fi'
+ExecStopPost=-/bin/sh -c ': > /run/hal0-hindsight/offline.env'
 Restart=on-failure
 RestartSec=3
 RestartSteps=10
@@ -147,13 +154,13 @@ def test_a_gate_that_succeeds_lets_the_start_go_on(tmp_path: Path) -> None:
 def test_the_drop_in_names_the_base_units_own_paths() -> None:
     unit = _directives(UNIT.read_text(encoding="utf-8"))
     ours = _directives(EXPECTED_DROPIN)
-    assert unit["User"] == "hal0", "RuntimeDirectory= is owned by User=, so the gate can write it"
+    assert (unit["User"], unit["Group"]) == ("hal0", "hal0"), "fixed text, as tmpfiles names"
     venv = unit["ExecStart"].split()[0].rsplit("/", 2)[0]
     python, flag, gate = _guard_command(ours["ExecStartPre"])
     assert python == f"{venv}/bin/python" and flag == "-I"
     assert unit["WorkingDirectory"] == venv.rsplit("/", 1)[0]
     assert gate == "/usr/lib/hal0/bin/hal0-hs-start-gate"
-    assert ours["EnvironmentFile"] == "-/run/" + ours["RuntimeDirectory"] + "/offline.env"
+    assert ours["EnvironmentFile"] == "-/run/hal0-hindsight/offline.env"
     assert ours["Restart"] == unit["Restart"]
 
 
@@ -172,12 +179,17 @@ def test_the_drop_in_matches_the_gates_constants() -> None:
     assert timeout >= gate.DEADLINE_S * 10
 
 
-#: Files allowed to name the runtime directory: the drop-in, the gate, and
-#: hal0's read-only report of what the gate will do.
+#: Files allowed to name the runtime directory: the drop-in, the gate, the
+#: tmpfiles file that makes it, the root-run steps that set it up and take it
+#: away, and hal0's read-only report of what the gate will do.
 _RUNTIME_DIR_USERS = {
     "installer/systemd/hindsight-api.service.d/zzzz-hal0-offline-gate.conf",
+    "installer/tmpfiles.d/hal0-hindsight.conf",
     "installer/wrappers/hal0-hs-start-gate",
+    "installer/install.sh",
+    "installer/uninstall.sh",
     "src/hal0/memory/offline_start.py",
+    "src/hal0/updater/updater.py",
 }
 
 
@@ -200,15 +212,77 @@ def test_the_runtime_directory_name_is_used_by_nothing_else() -> None:
         if p.is_file()
     )
     names = re.findall(r"^RuntimeDirectory=(.+)$", units, re.M)
-    assert names.count("hal0-hindsight") == 1
+    assert "hal0-hindsight" not in names, "no unit makes it: root's tmpfiles file does"
     assert "hal0" in names, "the agent unit's /run/hal0 is a different directory"
 
 
-def test_the_runtime_directory_is_not_preserved_across_restarts() -> None:
-    """systemd then removes it whenever the service stops, an automatic restart
-    included (v254 service.c service_enter_dead -> unit_destroy_runtime_data),
-    so the gate's environment never holds the previous start's offline file."""
-    assert "RuntimeDirectoryPreserve" not in DROPIN.read_text(encoding="utf-8")
+def test_the_drop_in_does_not_make_the_runtime_directory_through_systemd() -> None:
+    """A RuntimeDirectory= is owned by the unit's User=; this one is root's."""
+    assert "RuntimeDirectory" not in DROPIN.read_text(encoding="utf-8")
+
+
+def test_the_drop_in_runs_no_command_as_root() -> None:
+    """``+``, ``!`` and ``!!`` prefixes run an Exec line with more privilege than User=."""
+    for line in DROPIN.read_text(encoding="utf-8").splitlines():
+        key, _, value = line.partition("=")
+        if key.startswith("Exec"):
+            assert not value.lstrip("-@:").startswith(("+", "!")), line
+
+
+def test_the_stop_line_empties_the_file_and_has_nothing_systemd_would_expand() -> None:
+    value = _directives(DROPIN.read_text(encoding="utf-8"))["ExecStopPost"]
+    assert value == "-/bin/sh -c ': > /run/hal0-hindsight/offline.env'"
+    for char in ("$", "%", "\\"):
+        assert char not in value, char
+    assert len(_guard_words(value.removeprefix("-"))) == 3
+
+
+def test_the_stop_line_empties_the_file_and_fails_quietly_without_one(tmp_path: Path) -> None:
+    value = _directives(EXPECTED_DROPIN)["ExecStopPost"].removeprefix("-")
+    _sh, _c, script = _guard_words(value)
+    target = tmp_path / "offline.env"
+    target.write_text("HF_HUB_OFFLINE=1\n", encoding="utf-8")
+    script = script.replace("/run/hal0-hindsight/offline.env", str(target))
+    assert subprocess.run(["/bin/sh", "-c", script], check=False).returncode == 0
+    assert target.read_bytes() == b""
+    target.unlink()
+    target.mkdir()  # not writable as a file: the line fails, the `-` prefix ignores it
+    failed = subprocess.run(["/bin/sh", "-c", script], check=False, capture_output=True)
+    assert failed.returncode != 0
+
+
+TMPFILES = REPO / "installer" / "tmpfiles.d" / "hal0-hindsight.conf"
+
+EXPECTED_TMPFILES = """\
+# Managed by hal0 (ADR-0067, #4003). Fixed text from the release tree, written
+# to /etc/tmpfiles.d by the installer, `hal0 update` and
+# `sudo hal0 doctor wrappers --fix`, all run as root.
+#
+# The memory engine's runtime directory belongs to root, and in it is the one
+# file the start gate fills: empty, mode 0600, owned by the engine's account.
+# That account can write the file's content and cannot create, replace or link
+# anything in the directory.
+d /run/hal0-hindsight 0755 root root -
+f /run/hal0-hindsight/offline.env 0600 hal0 hal0 -
+"""
+
+
+def test_the_tmpfiles_text_is_pinned() -> None:
+    assert TMPFILES.read_text(encoding="utf-8") == EXPECTED_TMPFILES
+
+
+def test_the_tmpfiles_file_makes_root_own_the_directory_and_the_account_one_file() -> None:
+    lines = EXPECTED_TMPFILES.splitlines()
+    rows = [line.split() for line in lines if line and not line.startswith("#")]
+    assert rows == [
+        ["d", "/run/hal0-hindsight", "0755", "root", "root", "-"],
+        ["f", "/run/hal0-hindsight/offline.env", "0600", "hal0", "hal0", "-"],
+    ]
+    unit = _directives(UNIT.read_text(encoding="utf-8"))
+    assert (unit["User"], unit["Group"]) == ("hal0", "hal0")
+    env = _directives(EXPECTED_DROPIN)["EnvironmentFile"]
+    assert env == "-" + rows[1][1]
+    assert "%" not in EXPECTED_TMPFILES, "a tmpfiles specifier would vary per box"
 
 
 def test_restart_steps_ceiling_and_no_start_limit() -> None:
@@ -402,9 +476,132 @@ def test_install_root_file_atomic_does_not_write_through_a_link(tmp_path: Path) 
     assert not (dest_dir / "file").is_symlink()
 
 
+def test_the_installer_sets_up_root_s_runtime_directory_between_the_gate_and_the_drop_in() -> None:
+    block = _gate_block()
+    assert (
+        'OFFLINE_TMPFILES_SRC="${REPO_ROOT}/installer/tmpfiles.d/hal0-hindsight.conf"' in _INSTALL
+    )
+    assert '-f "${OFFLINE_TMPFILES_SRC}"' in block, "skipped when the tree does not ship it"
+    assert 'OFFLINE_TMPFILES_DST="/etc/tmpfiles.d/hal0-hindsight.conf"' in block
+    gate = block.index('install_root_file_atomic "${START_GATE_SRC}"')
+    conf = block.index(
+        'install_root_file_atomic "${OFFLINE_TMPFILES_SRC}" "${OFFLINE_TMPFILES_DST}" 0644'
+    )
+    setup = block.index('offline_gate_runtime_setup "${OFFLINE_TMPFILES_DST}"')
+    dropin = block.index('install_root_file_atomic "${OFFLINE_GATE_DROPIN_SRC}"')
+    assert gate < conf < setup < dropin
+    # a failed setup leaves the drop-in unwritten
+    assert block.index("then", setup) < dropin
+
+
+def _drive_runtime_setup(
+    tmp_path: Path, runtime: Path, owner: str, *, tmpfiles_rc: int = 0
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    log = tmp_path / "tmpfiles.log"
+    fake = bin_dir / "systemd-tmpfiles"
+    fake.write_text(f'#!/bin/sh\necho "$@" >> {shlex.quote(str(log))}\nexit {tmpfiles_rc}\n')
+    fake.chmod(0o755)
+    conf = tmp_path / "hal0-hindsight.conf"
+    conf.write_text("d /run/x\n", encoding="utf-8")
+    script = tmp_path / "drive.sh"
+    script.write_text(
+        "set -euo pipefail\n"
+        f"{_extract_function(_INSTALL, 'offline_gate_runtime_setup')}\n"
+        f'offline_gate_runtime_setup "{conf}" "{runtime}" "{owner}"\n',
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        ["/bin/bash", str(script)],
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    return done, log
+
+
+def _plant(runtime: Path, outside: Path) -> None:
+    """Whatever an account-owned directory could hold: a file, a link out, a FIFO, a subdirectory."""
+    runtime.mkdir()
+    (runtime / "offline.env").write_text("X=1\n", encoding="utf-8")
+    (runtime / "link").symlink_to(outside)
+    os.mkfifo(runtime / "fifo")
+    (runtime / "sub" / "deeper").mkdir(parents=True)
+    (runtime / "sub" / "deeper" / "f").write_text("y", encoding="utf-8")
+    (runtime / "sub" / "dirlink").symlink_to(outside.parent)
+
+
+def test_a_directory_the_service_account_owns_is_removed_whole_and_its_links_not_followed(
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "precious").write_text("keep", encoding="utf-8")
+    runtime = tmp_path / "run-hal0-hindsight"
+    _plant(runtime, outside)
+    # "root" here is a uid that is not this test's, so the directory is the account's
+    done, log = _drive_runtime_setup(tmp_path, runtime, str(os.getuid() + 1))
+    assert done.returncode == 0, done.stderr
+    assert not runtime.exists()
+    assert (outside / "precious").read_text(encoding="utf-8") == "keep"
+    conf = str(tmp_path / "hal0-hindsight.conf")
+    assert log.read_text(encoding="utf-8").split() == ["--create", conf]
+
+
+def test_a_link_where_the_directory_belongs_is_removed_not_followed(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "precious").write_text("keep", encoding="utf-8")
+    runtime = tmp_path / "run-hal0-hindsight"
+    runtime.symlink_to(outside)
+    done, _log = _drive_runtime_setup(tmp_path, runtime, str(os.getuid()))
+    assert done.returncode == 0, done.stderr
+    assert not runtime.exists() and not runtime.is_symlink()
+    assert (outside / "precious").read_text(encoding="utf-8") == "keep"
+
+
+def test_a_directory_the_right_owner_has_is_kept(tmp_path: Path) -> None:
+    runtime = tmp_path / "run-hal0-hindsight"
+    runtime.mkdir(mode=0o755)
+    (runtime / "offline.env").write_text("", encoding="utf-8")
+    done, _log = _drive_runtime_setup(tmp_path, runtime, str(os.getuid()))
+    assert done.returncode == 0, done.stderr
+    assert (runtime / "offline.env").exists()
+
+
+def test_a_directory_others_can_write_is_removed_even_with_the_right_owner(tmp_path: Path) -> None:
+    runtime = tmp_path / "run-hal0-hindsight"
+    runtime.mkdir()
+    runtime.chmod(0o777)
+    done, _log = _drive_runtime_setup(tmp_path, runtime, str(os.getuid()))
+    assert done.returncode == 0, done.stderr
+    assert not runtime.exists()
+
+
+def test_no_directory_is_just_made_by_tmpfiles(tmp_path: Path) -> None:
+    done, log = _drive_runtime_setup(tmp_path, tmp_path / "absent", "0")
+    assert done.returncode == 0, done.stderr
+    assert log.read_text(encoding="utf-8").startswith("--create ")
+
+
+def test_a_failing_tmpfiles_fails_the_setup(tmp_path: Path) -> None:
+    done, _log = _drive_runtime_setup(tmp_path, tmp_path / "absent", "0", tmpfiles_rc=1)
+    assert done.returncode != 0
+
+
 # ── uninstall.sh ───────────────────────────────────────────────────────────
 
 _UNINSTALL = UNINSTALL_SH.read_text(encoding="utf-8")
+
+
+def test_uninstall_removes_the_tmpfiles_file_and_the_runtime_directory_after_the_gate() -> None:
+    gate = _UNINSTALL.index('rm_path "${LIB_DIR}/bin/hal0-hs-start-gate"')
+    conf = _UNINSTALL.index('rm_path "/etc/tmpfiles.d/hal0-hindsight.conf"')
+    runtime = _UNINSTALL.index('rm_path "/run/hal0-hindsight"')
+    assert gate < conf < runtime
 
 
 def test_uninstall_removes_the_drop_in_then_reloads_then_the_gate() -> None:

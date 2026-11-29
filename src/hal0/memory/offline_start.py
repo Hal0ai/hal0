@@ -89,6 +89,11 @@ _NOT_INSTALLED = (
     f"run `{TURN_ON_COMMAND}` to turn offline start on now (the next `hal0 update` or an "
     "installer re-run also does)"
 )
+#: The gate file is there and its drop-in is not: nothing runs the gate.
+_DROPIN_MISSING = (
+    "the start gate is installed but its drop-in is missing, so nothing runs it and the engine "
+    f"starts online, as before this feature; run `{TURN_ON_COMMAND}` to put the drop-in back"
+)
 #: The drop-in is there and the gate file is not: only root can have caused
 #: that. The drop-in's shell guard skips the gate, so nothing is checked.
 _GATE_MISSING = (
@@ -281,6 +286,8 @@ def report() -> dict[str, Any]:
         version = systemd_version()
         if version is None or version < MIN_SYSTEMD:
             result["reason"] = needs_newer_systemd(version)
+        elif gate.is_file():
+            result["reason"] = _DROPIN_MISSING
         result["line"] = describe(result)
         return result
     facts = _unit_facts()

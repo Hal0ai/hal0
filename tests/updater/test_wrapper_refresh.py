@@ -238,22 +238,36 @@ def test_sudoers_dropin_never_installed_when_visudo_rejects_it(
 
 _GATE = "hal0-hs-start-gate"
 _GATE_DROPIN = "zzzz-hal0-offline-gate.conf"
+_TMPFILES = "hal0-hindsight.conf"
 
 
-def _ship_gate(target: Path, *, gate: bool = True, dropin: bool = True) -> None:
+def _ship_gate(
+    target: Path, *, gate: bool = True, dropin: bool = True, tmpfiles: bool = True
+) -> None:
     if gate:
         (target / "installer" / "wrappers" / _GATE).write_text("#!gate v2\n", encoding="utf-8")
     if dropin:
         d = target / "installer" / "systemd" / "hindsight-api.service.d"
         d.mkdir(parents=True, exist_ok=True)
         (d / _GATE_DROPIN).write_text("[Service]\n# v2\n", encoding="utf-8")
+    if tmpfiles:
+        t = target / "installer" / "tmpfiles.d"
+        t.mkdir(parents=True, exist_ok=True)
+        (t / _TMPFILES).write_text("d /run/hal0-hindsight 0755 root root -\n", encoding="utf-8")
 
 
 @pytest.fixture
 def unit_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """The unit directory under tmp_path, on a box whose systemd is 259."""
+    """The unit directory under tmp_path, on a box whose systemd is 259.
+
+    The tmpfiles directory and the runtime directory are under tmp_path too;
+    this test's own uid stands in for the one the runtime directory must have
+    (root), so a directory it makes counts as root's.
+    """
     path = tmp_path / "etc-systemd-system"
     monkeypatch.setattr("hal0.updater.updater.SYSTEMD_UNIT_DIR", path)
+    monkeypatch.setattr("hal0.updater.updater.OFFLINE_TMPFILES_DIR", tmp_path / "etc-tmpfiles.d")
+    monkeypatch.setattr("hal0.updater.updater.OFFLINE_RUNTIME_DIR", tmp_path / "run-hal0-hindsight")
     monkeypatch.setattr("hal0.memory.offline_start.systemd_version", lambda: 259)
     return path
 
@@ -358,7 +372,7 @@ def test_doctor_wrappers_fix_runs_the_same_refresh_gate_first(
 
     assert out.exit_code == 0, out.output
     assert calls == [target], "the update step's own function, not a copy"
-    assert order == [_GATE, _GATE_DROPIN]
+    assert order == [_GATE, _TMPFILES, _GATE_DROPIN]
     assert (seam_dirs[0] / _GATE).is_file()
     assert (unit_dir / "hindsight-api.service.d" / _GATE_DROPIN).is_file()
     assert "start gate" in out.output
@@ -474,8 +488,9 @@ def test_the_gate_then_its_drop_in_are_written_and_systemd_reloaded(
     assert stat.S_IMODE(dropin.stat().st_mode) == 0o644
     assert events == [
         f"rename {_GATE} (from .{_GATE}.hal0-new)",
+        f"rename {_TMPFILES} (from .{_TMPFILES}.hal0-new)",
         f"rename {_GATE_DROPIN} (from .{_GATE_DROPIN}.hal0-new)",
-    ], "gate first, each by rename from a fixed temp name"
+    ], "gate, then root's runtime directory file, then the drop-in; each by rename"
     assert ["systemctl", "daemon-reload"] in fake_run.calls
     assert sorted(os.listdir(bin_dir)) == [_GATE]
     assert sorted(os.listdir(dropin.parent)) == [_GATE_DROPIN]
@@ -589,6 +604,131 @@ def test_the_real_release_tree_ships_both_files() -> None:
     repo = Path(__file__).resolve().parents[2]
     assert (repo / "installer" / "wrappers" / _GATE).is_file()
     assert (repo / "installer" / "systemd" / "hindsight-api.service.d" / _GATE_DROPIN).is_file()
+    assert (repo / "installer" / "tmpfiles.d" / _TMPFILES).is_file()
+
+
+# ── root's runtime directory (the tmpfiles file, then systemd-tmpfiles --create) ──
+
+
+def _refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake: Any, **ship: bool
+) -> dict[str, Any]:
+    monkeypatch.setattr("hal0.updater.updater.os.geteuid", lambda: 0)
+    monkeypatch.setattr("hal0.updater.updater.subprocess.run", fake)
+    target = _release_tree(tmp_path, seams=())
+    _ship_gate(target, **ship)
+    return refresh_privileged_wrappers(target)
+
+
+def test_the_tmpfiles_file_is_written_and_applied_before_the_drop_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seam_dirs: tuple[Path, Path], unit_dir: Path
+) -> None:
+    from hal0.updater import updater
+
+    order: list[str] = []
+    fake = FakeRun()
+
+    def recording(argv: list[str], **kw: Any) -> Any:
+        order.append(" ".join(argv[:2]))
+        return fake(argv, **kw)
+
+    def recording_replace(src: Any, dst: Any, *a: Any, **k: Any) -> None:
+        order.append(Path(dst).name)
+        os.rename(src, dst)
+
+    monkeypatch.setattr(updater.os, "replace", recording_replace)
+    result = _refresh(tmp_path, monkeypatch, recording)
+    conf = tmp_path / "etc-tmpfiles.d" / _TMPFILES
+    assert result["offline_gate"] == "refreshed"
+    assert conf.read_text(encoding="utf-8") == "d /run/hal0-hindsight 0755 root root -\n"
+    assert stat.S_IMODE(conf.stat().st_mode) == 0o644
+    names = (_TMPFILES, "systemd-tmpfiles --create", _GATE_DROPIN)
+    at = {name: order.index(name) for name in names}
+    assert at[_TMPFILES] < at["systemd-tmpfiles --create"] < at[_GATE_DROPIN]
+    assert ["systemd-tmpfiles", "--create", str(conf)] in fake.calls
+
+
+def test_a_failing_tmpfiles_leaves_the_drop_in_unwritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seam_dirs: tuple[Path, Path], unit_dir: Path
+) -> None:
+    def fake(argv: list[str], **kw: Any) -> Any:
+        rc = 1 if argv[0] == "systemd-tmpfiles" else 0
+        return subprocess.CompletedProcess(argv, rc, b"", b"nope")
+
+    result = _refresh(tmp_path, monkeypatch, fake)
+    assert result["offline_gate"] == "failed"
+    assert not (unit_dir / "hindsight-api.service.d" / _GATE_DROPIN).exists()
+    assert "systemd-tmpfiles" in result["errors"][_TMPFILES]
+
+
+def test_nothing_is_done_when_the_release_ships_no_tmpfiles_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seam_dirs: tuple[Path, Path], unit_dir: Path
+) -> None:
+    result = _refresh(tmp_path, monkeypatch, FakeRun(), tmpfiles=False)
+    assert result["offline_gate"] == "skipped"
+    assert not (unit_dir / "hindsight-api.service.d" / _GATE_DROPIN).exists()
+
+
+def _plant(runtime: Path, outside: Path) -> None:
+    runtime.mkdir()
+    (runtime / "offline.env").write_text("X=1\n", encoding="utf-8")
+    (runtime / "link").symlink_to(outside)
+    os.mkfifo(runtime / "fifo")
+    (runtime / "sub" / "deeper").mkdir(parents=True)
+    (runtime / "sub" / "deeper" / "f").write_text("y", encoding="utf-8")
+    (runtime / "sub" / "dirlink").symlink_to(outside.parent)
+
+
+def test_a_runtime_directory_the_service_account_owns_is_removed_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seam_dirs: tuple[Path, Path], unit_dir: Path
+) -> None:
+    """Whatever it holds (a file, a link out, a FIFO, a subdirectory), links not followed."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "precious").write_text("keep", encoding="utf-8")
+    runtime = tmp_path / "run-hal0-hindsight"
+    _plant(runtime, outside)
+    monkeypatch.setattr("hal0.updater.updater.OFFLINE_RUNTIME_OWNER_UID", os.getuid() + 1)
+    result = _refresh(tmp_path, monkeypatch, FakeRun())
+    assert result["offline_gate"] == "refreshed"
+    assert not runtime.exists()
+    assert (outside / "precious").read_text(encoding="utf-8") == "keep"
+
+
+def test_a_link_where_the_runtime_directory_belongs_is_removed_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seam_dirs: tuple[Path, Path], unit_dir: Path
+) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "precious").write_text("keep", encoding="utf-8")
+    runtime = tmp_path / "run-hal0-hindsight"
+    runtime.symlink_to(outside)
+    monkeypatch.setattr("hal0.updater.updater.OFFLINE_RUNTIME_OWNER_UID", os.getuid())
+    assert _refresh(tmp_path, monkeypatch, FakeRun())["offline_gate"] == "refreshed"
+    assert not runtime.is_symlink() and not runtime.exists()
+    assert (outside / "precious").read_text(encoding="utf-8") == "keep"
+
+
+def test_a_runtime_directory_that_is_already_root_s_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seam_dirs: tuple[Path, Path], unit_dir: Path
+) -> None:
+    runtime = tmp_path / "run-hal0-hindsight"
+    runtime.mkdir(mode=0o755)
+    (runtime / "offline.env").write_text("", encoding="utf-8")
+    monkeypatch.setattr("hal0.updater.updater.OFFLINE_RUNTIME_OWNER_UID", os.getuid())
+    assert _refresh(tmp_path, monkeypatch, FakeRun())["offline_gate"] == "refreshed"
+    assert (runtime / "offline.env").exists()
+
+
+def test_a_runtime_directory_others_can_write_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seam_dirs: tuple[Path, Path], unit_dir: Path
+) -> None:
+    runtime = tmp_path / "run-hal0-hindsight"
+    runtime.mkdir()
+    runtime.chmod(0o777)
+    monkeypatch.setattr("hal0.updater.updater.OFFLINE_RUNTIME_OWNER_UID", os.getuid())
+    assert _refresh(tmp_path, monkeypatch, FakeRun())["offline_gate"] == "refreshed"
+    assert not runtime.exists()
 
 
 def test_activate_release_includes_wrappers_refreshed_key(

@@ -209,6 +209,30 @@ offline_gate_systemd_ok() {
     (( 10#${BASH_REMATCH[1]} >= 254 ))
 }
 
+# offline_gate_runtime_setup CONF [DIR] [OWNER_UID] — make the memory engine's
+# runtime directory root's (#4003, ADR-0067). CONF is the fixed tmpfiles file
+# already written to /etc/tmpfiles.d. A DIR (default /run/hal0-hindsight) that is
+# not a real directory owned by OWNER_UID (default 0) with no write for others
+# is removed whole first, without following any link (`rm -rf` unlinks a link
+# instead of entering it, at the top and inside); then `systemd-tmpfiles
+# --create CONF` makes the root-owned directory and the one empty file in it
+# that the engine's account may fill. A directory that is already root's is
+# left as it is. systemd-tmpfiles creates the file with O_EXCL|O_NOFOLLOW.
+offline_gate_runtime_setup() {
+    local conf="$1" dir="${2:-/run/hal0-hindsight}" owner="${3:-0}" facts="" uid="" mode=""
+    if [[ -e "${dir}" || -L "${dir}" ]]; then
+        facts="$(stat -c '%u %a' -- "${dir}" 2>/dev/null)" || facts=""
+        uid="${facts%% *}"
+        mode="${facts##* }"
+        if [[ -L "${dir}" || ! -d "${dir}" || "${uid}" != "${owner}" || -z "${mode}" ]] \
+            || (( 8#${mode} & 8#022 )); then
+            rm -rf --one-file-system -- "${dir}" || return 1
+        fi
+    fi
+    command -v systemd-tmpfiles >/dev/null 2>&1 || return 1
+    systemd-tmpfiles --create "${conf}"
+}
+
 # Report the exit of `hermes_gateway_regen install|migrate`. Exit 3 means the
 # gateway moved onto hermes-gateway.service and only the old suffixed unit
 # file is left (GatewayCleanupError); any other non-zero exit warns `failed`.
@@ -2487,8 +2511,11 @@ PYEOF
     # earlier run's drop-in is removed, and the same reload picks that up.
     START_GATE_SRC="${REPO_ROOT}/installer/wrappers/hal0-hs-start-gate"
     OFFLINE_GATE_DROPIN_SRC="${REPO_ROOT}/installer/systemd/hindsight-api.service.d/zzzz-hal0-offline-gate.conf"
-    if [[ "${DEV_MODE}" -eq 0 && -f "${START_GATE_SRC}" && -f "${OFFLINE_GATE_DROPIN_SRC}" ]]; then
+    OFFLINE_TMPFILES_SRC="${REPO_ROOT}/installer/tmpfiles.d/hal0-hindsight.conf"
+    if [[ "${DEV_MODE}" -eq 0 && -f "${START_GATE_SRC}" && -f "${OFFLINE_GATE_DROPIN_SRC}" \
+        && -f "${OFFLINE_TMPFILES_SRC}" ]]; then
         OFFLINE_GATE_DROPIN_DST="${UNIT_DIR}/hindsight-api.service.d/zzzz-hal0-offline-gate.conf"
+        OFFLINE_TMPFILES_DST="/etc/tmpfiles.d/hal0-hindsight.conf"
         offline_gate_ok=0
         offline_gate_systemd_ok && offline_gate_ok=1
         if [[ "${offline_gate_ok}" -eq 0 ]]; then
@@ -2505,11 +2532,20 @@ PYEOF
             && install_root_file_atomic "${START_GATE_SRC}" "${LIB_DIR}/bin/hal0-hs-start-gate" 0755; then
             info "wrote ${LIB_DIR}/bin/hal0-hs-start-gate"
             if [[ "${offline_gate_ok}" -eq 1 ]]; then
-                if install -d -m 0755 -o root -g root "${UNIT_DIR}/hindsight-api.service.d" \
-                    && install_root_file_atomic "${OFFLINE_GATE_DROPIN_SRC}" "${OFFLINE_GATE_DROPIN_DST}" 0644; then
-                    info "wrote ${OFFLINE_GATE_DROPIN_DST}"
+                # Root's runtime directory first (the tmpfiles file, then the
+                # directory and its one file), then the drop-in that uses it.
+                if install -d -m 0755 -o root -g root "$(dirname -- "${OFFLINE_TMPFILES_DST}")" \
+                    && install_root_file_atomic "${OFFLINE_TMPFILES_SRC}" "${OFFLINE_TMPFILES_DST}" 0644 \
+                    && offline_gate_runtime_setup "${OFFLINE_TMPFILES_DST}"; then
+                    info "wrote ${OFFLINE_TMPFILES_DST} and set up /run/hal0-hindsight"
+                    if install -d -m 0755 -o root -g root "${UNIT_DIR}/hindsight-api.service.d" \
+                        && install_root_file_atomic "${OFFLINE_GATE_DROPIN_SRC}" "${OFFLINE_GATE_DROPIN_DST}" 0644; then
+                        info "wrote ${OFFLINE_GATE_DROPIN_DST}"
+                    else
+                        warn "could not write the memory engine's offline-gate drop-in; it keeps starting online"
+                    fi
                 else
-                    warn "could not write the memory engine's offline-gate drop-in; it keeps starting online"
+                    warn "could not set up the memory engine's runtime directory; it keeps starting online"
                 fi
             fi
         else

@@ -2300,8 +2300,10 @@ def run_post_activation_migrations(
             # Non-fatal: the engine keeps its current cap and saving the graph
             # settings (or `hal0 doctor`'s chunk row) names the way out.
 
-    # #4003: say in the end summary when the memory engine's offline start is
-    # not set up (the first update from an older release cannot set it up).
+    # #4003: log when the memory engine's offline start is not set up. This
+    # runs in the incoming release's process; the outgoing release's end
+    # summary shows the note only if it knows the event, so the first update
+    # from a release without this code records it in the journal alone.
     # Reads only; not at boot (converge_companions is False there).
     if converge_companions:
         try:
@@ -4345,6 +4347,61 @@ def refresh_privileged_wrappers(target: Path, *, job_id: str | None = None) -> d
 OFFLINE_GATE_NAME = "hal0-hs-start-gate"
 #: The fixed drop-in that runs the gate as ``ExecStartPre=``.
 OFFLINE_GATE_DROPIN_NAME = "zzzz-hal0-offline-gate.conf"
+#: The fixed tmpfiles file that makes the gate's runtime directory (root's)
+#: and the one empty file in it that the engine's account may fill.
+OFFLINE_TMPFILES_NAME = "hal0-hindsight.conf"
+OFFLINE_TMPFILES_DIR = Path("/etc/tmpfiles.d")
+OFFLINE_RUNTIME_DIR = Path("/run/hal0-hindsight")
+#: The uid that must own the runtime directory (tests redirect it).
+OFFLINE_RUNTIME_OWNER_UID = 0
+
+
+def _tmpfiles_error(conf: Path) -> str | None:
+    """Run ``systemd-tmpfiles --create <conf>``; a description of the failure, or None."""
+    try:
+        done = subprocess.run(
+            ["systemd-tmpfiles", "--create", str(conf)],
+            check=False,
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"systemd-tmpfiles: {exc}"
+    if done.returncode == 0:
+        return None
+    stderr = (done.stderr or b"").decode(errors="replace").strip()[:400]
+    return f"systemd-tmpfiles: rc={done.returncode} {stderr}".strip()
+
+
+def _prepare_offline_runtime(conf: Path) -> str | None:
+    """Make the gate's runtime directory root's; a description of the failure, or None.
+
+    Root-only. A runtime directory that is not a real directory owned by
+    :data:`OFFLINE_RUNTIME_OWNER_UID` with no write for others (a link, a
+    directory the engine's account owns) is removed whole, links inside it
+    unlinked and never followed; ``systemd-tmpfiles --create`` then makes the
+    root-owned directory and the one file in it. A directory that is already
+    root's is left as it is.
+    """
+    try:
+        st = os.lstat(OFFLINE_RUNTIME_DIR)
+    except FileNotFoundError:
+        st = None
+    except OSError as exc:
+        return f"{OFFLINE_RUNTIME_DIR}: {exc}"
+    if st is not None and not (
+        stat.S_ISDIR(st.st_mode)
+        and st.st_uid == OFFLINE_RUNTIME_OWNER_UID
+        and not st.st_mode & 0o022
+    ):
+        try:
+            if stat.S_ISDIR(st.st_mode):
+                shutil.rmtree(OFFLINE_RUNTIME_DIR)
+            else:
+                os.unlink(OFFLINE_RUNTIME_DIR)
+        except OSError as exc:
+            return f"{OFFLINE_RUNTIME_DIR}: {exc}"
+    return _tmpfiles_error(conf)
 
 
 def _install_root_file(src: Path, dest: Path, mode: int) -> bool:
@@ -4396,9 +4453,12 @@ def _refresh_offline_gate(
     Fixed sources (``installer/wrappers/hal0-hs-start-gate``,
     ``installer/systemd/hindsight-api.service.d/zzzz-hal0-offline-gate.conf``),
     fixed destinations (``bin_dir``, :data:`SYSTEMD_UNIT_DIR`), nothing per
-    box. Skipped unless the release ships both. The gate goes first and the
-    drop-in only once the gate is in place, so the drop-in never names a gate
-    that is not there; then one ``daemon-reload`` when the drop-in changed.
+    box. Skipped unless the release ships all three files (the gate, the
+    drop-in, and ``installer/tmpfiles.d/hal0-hindsight.conf``). The gate goes
+    first; then the tmpfiles file, with the root-owned runtime directory it
+    makes (:func:`_prepare_offline_runtime`); the drop-in only once both are in
+    place, so it never names a gate or a directory that is not there; then one
+    ``daemon-reload`` when the drop-in changed.
 
     The drop-in goes only to systemd 254 or newer
     (:data:`hal0.memory.offline_start.MIN_SYSTEMD`): older ones ignore its
@@ -4418,13 +4478,18 @@ def _refresh_offline_gate(
     dropin_src = (
         target / "installer" / "systemd" / "hindsight-api.service.d" / OFFLINE_GATE_DROPIN_NAME
     )
-    if not (gate_src.is_file() and dropin_src.is_file()):
+    tmpfiles_src = target / "installer" / "tmpfiles.d" / OFFLINE_TMPFILES_NAME
+    if not (gate_src.is_file() and dropin_src.is_file() and tmpfiles_src.is_file()):
         return "skipped"
+    tmpfiles_dest = OFFLINE_TMPFILES_DIR / OFFLINE_TMPFILES_NAME
     dropin_dest = SYSTEMD_UNIT_DIR / "hindsight-api.service.d" / OFFLINE_GATE_DROPIN_NAME
     version = offline_start.systemd_version()
     systemd_ok = version is not None and version >= offline_start.MIN_SYSTEMD
     steps = [(OFFLINE_GATE_NAME, gate_src, bin_dir / OFFLINE_GATE_NAME, 0o755)]
     if systemd_ok:
+        # The tmpfiles file, then (below) the runtime directory it makes, then
+        # the drop-in that uses that directory.
+        steps.append((OFFLINE_TMPFILES_NAME, tmpfiles_src, tmpfiles_dest, 0o644))
         steps.append((OFFLINE_GATE_DROPIN_NAME, dropin_src, dropin_dest, 0o644))
     else:
         log.warning(
@@ -4458,6 +4523,14 @@ def _refresh_offline_gate(
             log.warning("updater.wrapper_refresh_failed", job_id=job_id, seam=name, error=str(exc))
             return "failed"
         changed = changed or wrote
+        if name == OFFLINE_TMPFILES_NAME:
+            runtime_error = _prepare_offline_runtime(dest)
+            if runtime_error is not None:
+                errors[name] = runtime_error
+                log.warning(
+                    "updater.wrapper_refresh_failed", job_id=job_id, seam=name, error=runtime_error
+                )
+                return "failed"
         if wrote and name == OFFLINE_GATE_DROPIN_NAME:
             reload_error = _systemctl_error("daemon-reload")
             if reload_error is not None:

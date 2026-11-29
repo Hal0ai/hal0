@@ -41,6 +41,7 @@ EMBED_FILES = [
     "config.json",
     "model.safetensors",
     "tokenizer.json",
+    "tokenizer_config.json",
     "modules.json",
     "1_Pooling/config.json",
     "sentence_bert_config.json",
@@ -52,7 +53,7 @@ def _snap(hf_home: Path, repo: str) -> Path:
     return hf_home / "hub" / f"models--{repo.replace('/', '--')}" / "snapshots" / REV
 
 
-RERANK_FILES = ["config.json", "model.safetensors", "tokenizer.json"]
+RERANK_FILES = ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json"]
 
 
 def _add(hf_home: Path, repo: str, names: list[str]) -> Path:
@@ -336,6 +337,35 @@ def test_a_drop_in_with_no_gate_says_gate_not_installed_and_that_nothing_is_chec
     assert result["loud"] is None
 
 
+def test_a_gate_with_no_drop_in_says_nothing_runs_it(
+    box: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(offline_start, "systemd_version", lambda: 259)
+    box.dropin.unlink()  # the gate stays
+    result = offline_start.report()
+    assert result["state"] == "not_installed"
+    line = result["line"]
+    assert "drop-in is missing" in line and "nothing runs" in line
+    assert "starts online" in line and "`sudo hal0 doctor wrappers --fix`" in line
+    assert "gate not installed" not in line
+
+
+def test_the_three_missing_pieces_are_worded_apart(
+    box: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(offline_start, "systemd_version", lambda: 259)
+    box.dropin.unlink()
+    only_gate = offline_start.report()["line"]
+    box.gate.unlink()
+    neither = offline_start.report()["line"]
+    box.dropin.write_text("[Service]\n", encoding="utf-8")
+    only_dropin = offline_start.report()["line"]
+    assert len({only_gate, neither, only_dropin}) == 3
+    assert "drop-in is missing" in only_gate and "drop-in is missing" not in neither
+    assert "start gate is not installed" in neither
+    assert "gate not installed" in only_dropin and "nothing runs" not in only_dropin
+
+
 def test_a_gate_that_is_a_directory_is_not_a_gate(box: Box) -> None:
     box.gate.unlink()
     box.gate.mkdir()
@@ -486,6 +516,7 @@ def test_a_control_character_from_the_cache_is_escaped_end_to_end(box: Box) -> N
     box.complete()
     snap = _snap(box.hf_home, EMBED)
     (snap / "tokenizer.json").unlink()
+    (snap / "tokenizer_config.json").unlink()
     blob = hashlib.sha256(tok.encode()).hexdigest()
     (model / "blobs" / blob).write_text(tok, encoding="utf-8")
     (snap / "tokenizer_config.json").symlink_to(Path("..", "..", "blobs", blob))

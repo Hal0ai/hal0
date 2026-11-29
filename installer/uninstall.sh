@@ -1099,6 +1099,9 @@ step "Removing code"
 # versioned dir even if LIB_DIR itself isn't a plain dir. The memory engine's
 # start gate goes first, by name, after its drop-in and the reload above (#4003).
 rm_path "${LIB_DIR}/bin/hal0-hs-start-gate"
+# The tmpfiles file that makes the gate's runtime directory, then the directory.
+rm_path "/etc/tmpfiles.d/hal0-hindsight.conf"
+rm_path "/run/hal0-hindsight"
 if [[ -d "${LIB_DIR}" || -L "${LIB_DIR}/current" ]]; then
     rm_path "${LIB_DIR}"
 else
