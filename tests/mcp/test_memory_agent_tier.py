@@ -6,16 +6,20 @@ the agent tier's tool split (:func:`hal0.mcp.admin.is_gated` with
 ``memory_directive_create`` and ``memory_directive_update``, which wait for
 approval for an agent on ``/mcp/admin``, ran on ``/mcp/memory`` at once.
 
-The parity test enumerates the tools the built memory server serves, calls
-each through the server for every tier with arguments that flip a gate, and
-compares whether the call was queued with the admin classification for the
-same caller and arguments. A tool added to the memory server joins it
-without an edit here.
+The parity test enumerates the tools the built memory server serves and calls
+each through both servers, for every tier, with arguments that flip a gate.
+Each mount gets the identities it gets in production, and they differ: the
+admin server's audit label (``agent:hermes`` for the agent tier, a key hash
+otherwise, from :func:`hal0.api.mcp_mount.bearer_resolver`) and, on both, the
+memory identity ``hermes`` (:func:`hal0.api.mcp_mount.client_id_resolver`).
+A call must be queued on one mount exactly when it is queued on the other. A
+tool added to the memory server joins the test without an edit here.
 """
 
 from __future__ import annotations
 
 import contextlib
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,25 +28,73 @@ from hal0.api import mcp_mount
 from hal0.mcp import admin, memory
 from hal0.mcp.approval_queue import ApprovalQueue
 
+#: The memory identity both mounts resolve (a verified ``X-hal0-Agent``).
 CLIENT_ID = "hermes"
 
 #: Every tier :class:`hal0.api.auth.AuthPrincipal` carries, plus no tier at all.
 TIERS: tuple[str | None, ...] = (None, "anon", "client", "admin", "bridge", "agent")
 
-#: Arguments per call: empty, and the ones that flip a gate (ids count, a
-#: namespace that is or is not the caller's, a multi-bank dataset).
+#: Arguments per call: empty, and the ones that flip a gate (ids count, the
+#: caller's own namespace, the audit label as a namespace, another caller's
+#: namespace, a multi-bank dataset).
 ARGS: tuple[dict[str, Any], ...] = (
     {},
     {"ids": ["m-1"]},
     {"ids": ["m-1", "m-2"]},
     {"ids": ["m-1"], "dataset": "shared"},
     {"ids": ["m-1"], "dataset": f"private:{CLIENT_ID}"},
+    {"ids": ["m-1"], "dataset": f"private:agent:{CLIENT_ID}"},
     {"ids": ["m-1"], "dataset": "private:someone-else"},
     {"ids": ["m-1"], "dataset": ["shared", "private:someone-else"]},
     {"dataset": "private:someone-else"},
     {"id": "d-1", "name": "n", "content": "c"},
     {"name": "n", "content": "c", "dataset": f"private:{CLIENT_ID}"},
 )
+
+
+def _audit_label(tier: str | None) -> str:
+    """The admin mount's ``client_id`` for a caller of ``tier`` (``bearer_resolver``)."""
+    return f"agent:{CLIENT_ID}" if tier == "agent" else "a1b2c3d4e5f6"
+
+
+def _placeholder(prop: dict[str, Any]) -> Any:
+    kind = prop.get("type")
+    if isinstance(kind, list):
+        kind = next((k for k in kind if k != "null"), "string")
+    return {"array": ["x-1"], "integer": 1, "number": 1, "boolean": True, "object": {}}.get(
+        kind, "x-1"
+    )
+
+
+def _complete(tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    """``args`` plus a placeholder for every argument the admin schema requires.
+
+    The admin dispatcher refuses a gated call missing a required argument before
+    it queues it; filling them keeps the comparison about the gate alone.
+    """
+    schema = admin.tool_param_schema(tool)
+    filled = {
+        name: _placeholder(schema["properties"].get(name, {}))
+        for name in schema.get("required", [])
+        if name not in args
+    }
+    return {**filled, **args}
+
+
+def _admin_server(tier: str | None) -> Any:
+    async def _memory_dispatcher(_tool: str, _args: dict[str, Any]) -> dict[str, Any]:
+        return {"status": "ok"}
+
+    return admin.build_server(
+        state=SimpleNamespace(
+            approval_queue=ApprovalQueue(),
+            mcp_base_url="http://127.0.0.1:8080",
+            memory_dispatcher=_memory_dispatcher,
+        ),
+        bearer_resolver=lambda: ("service-key", _audit_label(tier)),
+        caller_tier_resolver=lambda: tier,
+        memory_identity_resolver=lambda: CLIENT_ID,
+    )
 
 
 class _Provider:
@@ -96,22 +148,28 @@ async def test_memory_mount_classifies_every_tool_as_the_admin_mount_does() -> N
     assert set(tools) <= catalog, sorted(set(tools) - catalog)
 
     mismatches: list[tuple[str, str | None, dict[str, Any], bool, bool]] = []
-    differs_by_tier = False
+    queued_by_tier: dict[str | None, set[tuple[str, int]]] = {}
     for tier in TIERS:
-        server = _server(tier, _Provider(), ApprovalQueue())
+        on_memory_server = _server(tier, _Provider(), ApprovalQueue())
+        on_admin_server = _admin_server(tier)
+        queued_by_tier[tier] = set()
         for tool in tools:
-            for args in ARGS:
-                on_memory = await _queued(server, tool, args)
-                on_admin = admin.is_gated(tool, dict(args), client_id=CLIENT_ID, tier=tier)
+            for n, raw in enumerate(ARGS):
+                args = _complete(tool, raw)
+                on_memory = await _queued(on_memory_server, tool, args)
+                on_admin = await _queued(on_admin_server, tool, args)
                 if on_memory != on_admin:
                     mismatches.append((tool, tier, args, on_memory, on_admin))
-                if tier == "agent" and on_admin != admin.is_gated(
-                    tool, dict(args), client_id=CLIENT_ID
-                ):
-                    differs_by_tier = True
+                if on_admin:
+                    queued_by_tier[tier].add((tool, n))
     assert mismatches == [], mismatches
-    # The agent tier gates more than no tier, so the comparison above has teeth.
-    assert differs_by_tier
+    # The comparison has teeth: the agent tier queues more than no tier, and
+    # the caller's own namespace is judged by its memory identity, not its label.
+    assert queued_by_tier["agent"] > queued_by_tier[None]
+    own = ARGS.index({"ids": ["m-1"], "dataset": f"private:{CLIENT_ID}"})
+    label = ARGS.index({"ids": ["m-1"], "dataset": f"private:agent:{CLIENT_ID}"})
+    assert ("memory_delete", own) not in queued_by_tier["agent"]
+    assert ("memory_delete", label) in queued_by_tier["agent"]
 
 
 @pytest.mark.asyncio

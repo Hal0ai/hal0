@@ -86,8 +86,12 @@ calls it queued itself, matched on the `agent:<name>` the key resolves to, never
 on a name the caller sends. Over REST, `POST /api/memory/delete` takes one
 id per call from this tier and answers 403 `memory.delete.agent_single_id`
 otherwise, and 403 `memory.delete.agent_dataset` to a `dataset` list or a
-namespace other than `shared` or the caller's own. A revoked agent key counts
-as no key.
+namespace other than `shared` or the caller's own. The caller's own namespace is
+judged the same way on `/mcp/admin`, `/mcp/memory` and REST: it is
+`private:<id>` for the caller's verified `X-hal0-Agent` identity (the header
+with its `X-hal0-Agent-Key`), never the `agent:<name>` label the key is
+recorded under. A caller with no verified identity has only `shared`. A revoked
+agent key counts as no key.
 
 The tier limits what an agent key opens. It is not containment until
 [ADR-0065](/docs/adr/0065-the-bundled-agent-runs-as-its-own-account) section 5

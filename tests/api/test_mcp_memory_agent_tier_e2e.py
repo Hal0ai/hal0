@@ -65,6 +65,10 @@ class _RecordingProvider:
         self.writes.append("update_directive")
         return {"id": "d-1"}
 
+    async def delete(self, **_kw: Any) -> dict[str, Any]:
+        self.writes.append("delete")
+        return {"deleted": 1}
+
 
 def _write_hal0_toml(body: str) -> None:
     etc = Path(os.environ["HAL0_HOME"]) / "etc" / "hal0"
@@ -167,6 +171,62 @@ def test_the_admin_key_runs_both(provider: _RecordingProvider) -> None:
             assert result.get("status") != "pending_approval", (tool, result)
         assert queue.list_pending() == []
     assert provider.writes == [method for _args, method in CALLS.values()]
+
+
+def _queued_on(
+    client: TestClient, mount: str, key: str, args: dict[str, Any], headers: dict[str, str]
+) -> bool:
+    """True iff one ``memory_delete`` call over ``mount`` added a pending approval."""
+    queue = client.app.state.approval_queue  # type: ignore[attr-defined]
+    before = len(queue.list_pending())
+    base = {**MCP_HEADERS, **headers, "Authorization": f"Bearer {key}"}
+    url = f"{mount}/mcp"
+    init = client.post(
+        url, headers=base, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": _INIT}
+    )
+    assert init.status_code == 200, init.text
+    call = client.post(
+        url,
+        headers={**base, "mcp-session-id": init.headers["mcp-session-id"]},
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "memory_delete", "arguments": {"args": args}},
+        },
+    )
+    assert call.status_code == 200, call.text
+    return len(queue.list_pending()) > before
+
+
+@pytest.mark.parametrize(
+    ("dataset", "queued"),
+    [("private:hermes", False), ("private:agent:hermes", True), ("shared", False)],
+)
+def test_own_namespace_is_judged_alike_on_both_mounts(
+    provider: _RecordingProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    dataset: str,
+    queued: bool,
+) -> None:
+    """One agent, one verified memory identity: a one-id delete waits on both or neither."""
+    from hal0 import agent_identity
+
+    monkeypatch.setenv("HAL0_AGENT_IDENTITY_SECRET_PATH", str(tmp_path / "identity.secret"))
+    monkeypatch.setattr(agent_identity, "_cache", None)
+    headers = agent_identity.identity_headers("hermes")
+    assert agent_identity.AGENT_KEY_HEADER in headers
+    with _client() as client:
+        key = _agent_key()
+        # Different ids: the queue folds a repeat of a pending call into the first.
+        on_admin = _queued_on(
+            client, "/mcp/admin", key, {"ids": ["m-1"], "dataset": dataset}, headers
+        )
+        on_memory = _queued_on(
+            client, "/mcp/memory", key, {"ids": ["m-2"], "dataset": dataset}, headers
+        )
+    assert (on_admin, on_memory) == (queued, queued)
 
 
 def test_without_the_mount_wiring_the_agent_still_waits(

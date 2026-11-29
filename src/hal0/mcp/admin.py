@@ -184,7 +184,7 @@ from hal0.config.schema import VALID_PRICE_UNITS as _VALID_PRICE_UNITS
 from hal0.mcp.approval_queue import ApprovalQueue
 from hal0.mcp.memory import _ANNOTATIONS as _MEMORY_TOOL_ANNOTATIONS
 from hal0.mcp.probes import PROBE_TOOLS, dispatch_probe
-from hal0.memory.namespace import is_known_namespace
+from hal0.memory.namespace import is_callers_namespace
 from hal0.redaction import redact_audit_args as _redact_audit_args_shared
 from hal0.slot_lifecycle_budget import STACK_APPLY_SLOT_ALLOWANCE, slot_lifecycle_timeout_s
 from hal0.upstreams.catalog import MODEL_TYPES as _UPSTREAM_MODEL_TYPES
@@ -2720,8 +2720,14 @@ def is_gated(
     delete too when its ``dataset`` is (a) a list (multi-bank sweep,
     same blast radius as a bulk delete) or (b) a string naming a
     namespace outside the spec §3 closed set / not the caller's own
-    (``is_known_namespace``). An absent/blank ``dataset`` (the common
-    case — default shared+own-private sweep) stays autonomous.
+    (:func:`hal0.memory.namespace.is_callers_namespace`). An absent/blank
+    ``dataset`` (the common case — default shared+own-private sweep) stays
+    autonomous.
+
+    ``client_id`` is the caller's memory identity, the one that names its
+    ``private:<id>`` namespace (#4178): :func:`dispatch` passes its
+    ``memory_identity`` when it has one, the memory mount its resolved
+    client id, and the REST delete its verified ``X-hal0-Agent``.
     """
     if tool in GATED_TOOLS:
         return True
@@ -2739,7 +2745,7 @@ def is_gated(
         if isinstance(requested, list):
             return True
         if isinstance(requested, str):
-            return not is_known_namespace(requested, client_id=client_id)
+            return not is_callers_namespace(requested, identity=client_id)
         return True
     return False
 
@@ -2755,6 +2761,7 @@ async def dispatch(
     memory_dispatcher: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
     policy: ToolPolicy | None = None,
     caller_tier: str | None = None,
+    memory_identity: str | None = None,
 ) -> dict[str, Any]:
     """Run one tool. Autonomous tools execute now; gated tools enqueue.
 
@@ -2778,6 +2785,13 @@ async def dispatch(
     tier is held to the agent tier's tool split (:func:`is_gated`), and no
     overlay loosens a gated call for it (``ToolPolicy.classify(...,
     may_loosen=False)``). ``None`` or any other tier leaves both as before.
+
+    ``memory_identity`` is the caller's memory identity (the mounted server
+    reads it with :func:`hal0.api.mcp_mount.client_id_resolver`). It, not the
+    audit label ``client_id``, decides which ``private:<id>`` namespace is the
+    caller's own (:func:`is_gated`), the judgment ``/mcp/memory`` and the
+    REST routes make (#4178). ``None`` falls back to ``client_id``, for the
+    in-process callers that pass no identity.
     """
     if tool not in (AUTONOMOUS_READ_TOOLS | AUTONOMOUS_WRITE_TOOLS | GATED_TOOLS):
         return {"status": "error", "error": {"code": "mcp.unknown_tool", "tool": tool}}
@@ -2788,7 +2802,13 @@ async def dispatch(
         slot_model = await _configured_slot_model(
             args, bearer=bearer, base_url=base_url, memory_dispatcher=memory_dispatcher
         )
-    gated = is_gated(tool, args, client_id=client_id, tier=caller_tier, slot_model=slot_model)
+    gated = is_gated(
+        tool,
+        args,
+        client_id=memory_identity if memory_identity is not None else client_id,
+        tier=caller_tier,
+        slot_model=slot_model,
+    )
     if policy is not None:
         verdict = policy.classify(tool, server_gated=gated, may_loosen=not is_agent)
         if verdict == "denied":
@@ -4411,6 +4431,10 @@ def _make_admin_tool(tool_name: str, description: str) -> Tool:
         )
         caller_tier_resolver = server.hal0_hooks.get("caller_tier_resolver")
         caller_tier = caller_tier_resolver() if caller_tier_resolver is not None else None
+        memory_identity_resolver = server.hal0_hooks.get("memory_identity_resolver")
+        memory_identity = (
+            memory_identity_resolver() if memory_identity_resolver is not None else None
+        )
         result = await dispatch(
             tool=tool_name,
             args=args or {},
@@ -4420,6 +4444,7 @@ def _make_admin_tool(tool_name: str, description: str) -> Tool:
             approval_queue=state.approval_queue,
             memory_dispatcher=getattr(state, "memory_dispatcher", None),
             caller_tier=caller_tier,
+            memory_identity=memory_identity,
         )
         # dispatch()/_execute_tool() signal failure (bad/missing args,
         # unknown tool, denied/refused policy, REST 4xx/5xx, ...) by
@@ -4509,6 +4534,7 @@ def build_server(
     bearer_resolver: Callable[[], tuple[str | None, str]] | None = None,
     state: Any = None,
     caller_tier_resolver: Callable[[], str | None] | None = None,
+    memory_identity_resolver: Callable[[], str | None] | None = None,
 ) -> FastMCP:
     """Construct a hal0-admin FastMCP server over the shared tool definitions.
 
@@ -4530,6 +4556,11 @@ def build_server(
     :func:`dispatch` as ``caller_tier``. Without it every call is judged as
     before, with no tier.
 
+    ``memory_identity_resolver`` returns the caller's memory identity
+    (:func:`hal0.api.mcp_mount.client_id_resolver`, the identity ``/mcp/memory``
+    uses), passed to :func:`dispatch` as ``memory_identity`` so the two mounts
+    judge "the caller's own namespace" alike (#4178).
+
     Every tool in the catalog dispatches into the same ``dispatch`` core, so
     the same gating + audit pipeline runs regardless of which tool the agent
     picked.
@@ -4549,7 +4580,11 @@ def build_server(
         name,
         tools=tools,
         state=state,
-        hooks={"bearer_resolver": bearer_resolver, "caller_tier_resolver": caller_tier_resolver},
+        hooks={
+            "bearer_resolver": bearer_resolver,
+            "caller_tier_resolver": caller_tier_resolver,
+            "memory_identity_resolver": memory_identity_resolver,
+        },
     )
 
 

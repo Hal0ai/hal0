@@ -580,6 +580,7 @@ def mount_mcp_servers(
         state=app.state,
         bearer_resolver=bearer_resolver,
         caller_tier_resolver=caller_tier_resolver,
+        memory_identity_resolver=client_id_resolver,
     )
     admin_server.settings.transport_security = transport_security
     # ``streamable_http_app()`` must be called BEFORE
