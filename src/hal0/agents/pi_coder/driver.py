@@ -286,6 +286,34 @@ def _resolved_in(home: Path, path: Path) -> Path:
     return parent / path.name
 
 
+def _read_target_in(home: Path, path: Path) -> Path:
+    """The file a read of ``path`` opens: fully resolved, refused when that
+    leaves ``home``.
+
+    A read follows a link inside the home, the last component included (a
+    ``settings.json`` kept in a dotfiles checkout in the same home is read).
+    A write still replaces such a link (:func:`_resolved_in`)."""
+    target = path.resolve()
+    if not target.is_relative_to(home.resolve()):
+        raise owner_fs.UnsafePath(f"{path} resolves to {target}, outside {home}; not read")
+    return target
+
+
+def _read_home_file(home: Path, path: Path) -> bytes:
+    """``path``'s bytes, read through :func:`_read_target_in`. Meant to run
+    inside :func:`hal0.system.owner_fs.as_owner`.
+
+    Raises ``FileNotFoundError`` only when nothing is at ``path``: a link whose
+    target is gone is something there, and raises
+    :class:`~hal0.system.owner_fs.UnsafePath`."""
+    try:
+        return owner_fs.read_regular(_read_target_in(home, path))
+    except FileNotFoundError:
+        if os.path.islink(path):
+            raise owner_fs.UnsafePath(f"{path} is a link to a missing file; not read") from None
+        raise
+
+
 def _bundle(src: Path) -> list[tuple[str, bytes, int]]:
     """Every regular file under hal0's bundled ``src`` as (relative path,
     bytes, mode), read in this process from hal0's own tree.
@@ -535,28 +563,55 @@ class PiDriver(AgentDriver):
     # root works in someone else's home (``sudo HOME=<home> hal0 update
     # component pi``), and in a root-owned home only along a path nobody but
     # root can change. A symlink inside the home is followed (a dotfiles
-    # checkout); one leading out of it is refused.
+    # checkout), the last component included for a read; a write replaces a
+    # link there rather than writing through it. One leading out of the home
+    # is refused.
 
-    def _in_home(self, path: Path, fn: Any) -> bytes:
+    def _in_home(self, path: Path, fn: Any, *, check: Any = None) -> bytes:
         home = Path.home()
-        return owner_fs.as_owner(home, path, fn, check=lambda p: _resolved_in(home, p))
+        return owner_fs.as_owner(home, path, fn, check=check or (lambda p: _resolved_in(home, p)))
 
     def _home_read(self, path: Path) -> bytes | None:
-        """``path``'s bytes, ``None`` when it is missing. Raises ``OSError``."""
+        """``path``'s bytes, ``None`` only when nothing is there. Raises
+        ``OSError`` (:class:`~hal0.system.owner_fs.UnsafePath` for a link
+        leading out of the home or a path that is not a regular file)."""
+        home = Path.home()
         try:
             return self._in_home(
-                path, lambda: owner_fs.read_regular(_resolved_in(Path.home(), path))
+                path,
+                lambda: _read_home_file(home, path),
+                check=lambda p: _read_target_in(home, p),
             )
         except FileNotFoundError:
             return None
 
-    def _home_json(self, path: Path) -> dict[str, Any] | None:
-        """``path`` as a JSON object; ``None`` when it is missing, unreadable,
-        refused, or not a JSON object."""
+    def _home_json(self, path: Path, *, strict: bool = True) -> dict[str, Any] | None:
+        """``path`` as a JSON object; ``None`` when nothing is there or it does
+        not hold a JSON object.
+
+        A file that is there but cannot be read (no permission, not a regular
+        file, a link leading out of the home) is never taken for absent: the
+        caller would replace it with a managed-only file (#4292). A refused
+        path raises :class:`~hal0.system.owner_fs.UnsafePath`, which names it;
+        any other read error raises :class:`AgentError` naming the file.
+
+        ``strict=False`` is for the uninstall's edits, which write nothing back
+        when they cannot read the file: there it reads as ``None`` and the file
+        is left exactly as it is."""
         try:
             raw = self._home_read(path)
+        except OSError as exc:
+            if not strict:
+                return None
+            if isinstance(exc, owner_fs.UnsafePath):
+                raise  # names the path and why it is refused
+            raise AgentError(
+                f"{path} is there but cannot be read ({exc}); hal0 did not replace it. "
+                "Fix it, then run the install or upgrade again."
+            ) from exc
+        try:
             data = json.loads(raw.decode("utf-8")) if raw is not None else None
-        except (OSError, ValueError):
+        except ValueError:
             return None
         return data if isinstance(data, dict) else None
 
@@ -736,7 +791,7 @@ class PiDriver(AgentDriver):
         touches provider/model if hal0 is the current default (don't
         clobber an operator's own later override)."""
         settings_file = self._settings_file()
-        settings = self._home_json(settings_file)
+        settings = self._home_json(settings_file, strict=False)
         if settings is None:
             return
 
@@ -816,7 +871,7 @@ class PiDriver(AgentDriver):
         preserving every other server. Tolerates a missing or corrupt
         file (nothing to do)."""
         path = self._mcp_config_path()
-        existing = self._home_json(path)
+        existing = self._home_json(path, strict=False)
         if existing is None:
             return
         servers = existing.get("mcpServers")
