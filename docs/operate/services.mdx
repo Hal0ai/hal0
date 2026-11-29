@@ -337,10 +337,11 @@ WantedBy=multi-user.target
     `hindsight-api.service.d/zzzz-hal0-offline-gate.conf`, the same on every
     box. It runs the gate as `ExecStartPre=` under the `hal0` account, through
     a fixed shell guard,
-    `/bin/sh -c 'if [ -f /usr/lib/hal0/bin/hal0-hs-start-gate ]; then exec /var/lib/hal0/memory/hindsight/.venv/bin/python -I /usr/lib/hal0/bin/hal0-hs-start-gate; fi'`:
+    `/bin/sh -c 'if [ -f /usr/lib/hal0/bin/hal0-hs-start-gate ]; then exec /var/lib/hal0/memory/hindsight/.venv/bin/python -I /usr/lib/hal0/bin/hal0-hs-start-gate; else : > /run/hal0-hindsight/offline.env; fi'`:
     with the gate file there it runs under `exec` and its exit status is the
-    start's; with the file absent the guard exits 0 and the engine starts
-    online with no check at all, as before this feature (see **Limits**). The
+    start's; with the file absent the guard empties `offline.env` and exits 0,
+    and the engine starts online with no check at all, as before this feature
+    (see **Limits**). The
     drop-in also reads
     `/run/hal0-hindsight/offline.env` as an optional `EnvironmentFile=`, which
     systemd reads again for `ExecStart=`, and empties it after each stop.

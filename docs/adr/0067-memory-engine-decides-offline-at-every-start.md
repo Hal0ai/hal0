@@ -101,8 +101,10 @@ The engine decides at every start, and nothing is recorded.
   - Any internal error refuses the start with one line.
 - The drop-in's `ExecStartPre=` is a fixed shell guard, not the gate's bare
   command line: `/bin/sh -c 'if [ -f <gate> ]; then exec <python> -I <gate>;
-  fi'`. When the gate file is absent the guard exits 0 and the engine starts
-  online with no check at all (the behaviour before this record); a gate that
+  else : > /run/hal0-hindsight/offline.env; fi'`. When the gate file is absent
+  the guard empties the file the gate fills and exits 0, and the engine starts
+  online with no check at all (the behaviour before this record), whatever an
+  earlier gated start left in that file; a gate that
   is there runs under `exec`, so its exit status passes through. It exists
   because an older `uninstall.sh` removes `/usr/lib/hal0`, and so the gate,
   without knowing the drop-in: a reinstall of an older release would

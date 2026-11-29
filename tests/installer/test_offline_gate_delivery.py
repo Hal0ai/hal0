@@ -39,9 +39,10 @@ EXPECTED_DROPIN = """\
 # the network or the file returns.
 #
 # The ExecStartPre= is a shell guard: if the gate file is gone (only root can
-# remove it, for example an older uninstall.sh), the gate is skipped and the
-# engine starts online with no check, as before this drop-in. A gate that is
-# there runs under exec, so its exit status is the guard's.
+# remove it, for example an older uninstall.sh), the gate is skipped, the file
+# the gate fills is emptied, and the engine starts online with no check, as
+# before this drop-in. A gate that is there runs under exec, so its exit
+# status is the guard's.
 #
 # The runtime directory /run/hal0-hindsight belongs to root: systemd-tmpfiles
 # makes it, and the one file in it, from /etc/tmpfiles.d/hal0-hindsight.conf.
@@ -54,7 +55,7 @@ StartLimitIntervalSec=0
 
 [Service]
 EnvironmentFile=-/run/hal0-hindsight/offline.env
-ExecStartPre=/bin/sh -c 'if [ -f /usr/lib/hal0/bin/hal0-hs-start-gate ]; then exec /var/lib/hal0/memory/hindsight/.venv/bin/python -I /usr/lib/hal0/bin/hal0-hs-start-gate; fi'
+ExecStartPre=/bin/sh -c 'if [ -f /usr/lib/hal0/bin/hal0-hs-start-gate ]; then exec /var/lib/hal0/memory/hindsight/.venv/bin/python -I /usr/lib/hal0/bin/hal0-hs-start-gate; else : > /run/hal0-hindsight/offline.env; fi'
 ExecStopPost=-/bin/sh -c ': > /run/hal0-hindsight/offline.env'
 Restart=on-failure
 RestartSec=3
@@ -80,10 +81,13 @@ def _guard_words(value: str) -> list[str]:
 def _guard_command(value: str) -> tuple[str, str, str]:
     """``(python, flag, gate)`` of the command the guard ``exec``s."""
     _sh, _c, script = _guard_words(value)
-    match = re.fullmatch(r"if \[ -f (\S+) \]; then exec (\S+) (-I) (\S+); fi", script)
+    match = re.fullmatch(
+        r"if \[ -f (\S+) \]; then exec (\S+) (-I) (\S+); else : > (\S+); fi", script
+    )
     assert match is not None, script
-    tested, python, flag, gate = match.groups()
+    tested, python, flag, gate, emptied = match.groups()
     assert tested == gate, "the guard tests the very file it runs"
+    assert emptied == "/run/hal0-hindsight/offline.env", "it empties the file the gate fills"
     return python, flag, gate
 
 
@@ -108,14 +112,23 @@ def test_the_exec_line_has_nothing_systemd_would_expand() -> None:
         assert char not in value, char
 
 
-def _run_guard(tmp_path: Path, gate: Path | None) -> subprocess.CompletedProcess[str]:
-    """The pinned guard, run for real with the two paths moved under ``tmp_path``."""
+def _run_guard(
+    tmp_path: Path, gate: Path | None, env_file: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    """The shipped guard, run for real with its paths moved under ``tmp_path``.
+
+    The text comes from the tracked drop-in (the pinned-text test holds it to
+    the expected literal); only the paths are rewritten, here, for the test.
+    """
     import sys
 
-    _sh, _c, script = _guard_words(_directives(EXPECTED_DROPIN)["ExecStartPre"])
-    real_python, _flag, real_gate = _guard_command(_directives(EXPECTED_DROPIN)["ExecStartPre"])
-    script = script.replace(real_python, sys.executable).replace(
-        real_gate, str(gate or tmp_path / "no-such-gate")
+    value = _directives(DROPIN.read_text(encoding="utf-8"))["ExecStartPre"]
+    _sh, _c, script = _guard_words(value)
+    real_python, _flag, real_gate = _guard_command(value)
+    script = (
+        script.replace(real_python, sys.executable)
+        .replace(real_gate, str(gate or tmp_path / "no-such-gate"))
+        .replace("/run/hal0-hindsight/offline.env", str(env_file or tmp_path / "offline.env"))
     )
     return subprocess.run(
         ["/bin/sh", "-c", script], capture_output=True, text=True, check=False, cwd=tmp_path
@@ -123,8 +136,40 @@ def _run_guard(tmp_path: Path, gate: Path | None) -> subprocess.CompletedProcess
 
 
 def test_a_missing_gate_is_skipped_and_the_start_goes_on(tmp_path: Path) -> None:
+    (tmp_path / "offline.env").write_text("", encoding="utf-8")
     done = _run_guard(tmp_path, None)
     assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+
+
+def test_a_missing_gate_empties_a_file_a_gated_start_filled(tmp_path: Path) -> None:
+    """The engine then starts online: no offline variable may reach ExecStart."""
+    env_file = tmp_path / "offline.env"
+    env_file.write_text("HF_HUB_OFFLINE=1\nTRANSFORMERS_OFFLINE=1\n", encoding="utf-8")
+    done = _run_guard(tmp_path, None, env_file)
+    assert done.returncode == 0, done.stderr
+    assert env_file.read_bytes() == b""
+
+
+@pytest.mark.parametrize("kind", ["directory", "dangling"])
+def test_a_gate_that_is_not_a_file_empties_the_file_too(tmp_path: Path, kind: str) -> None:
+    env_file = tmp_path / "offline.env"
+    env_file.write_text("HF_HUB_OFFLINE=1\n", encoding="utf-8")
+    gate = tmp_path / "gate"
+    if kind == "directory":
+        gate.mkdir()
+    else:
+        gate.symlink_to(tmp_path / "nowhere")
+    assert _run_guard(tmp_path, gate, env_file).returncode == 0
+    assert env_file.read_bytes() == b""
+
+
+def test_a_gate_that_is_there_leaves_the_file_to_the_gate(tmp_path: Path) -> None:
+    env_file = tmp_path / "offline.env"
+    env_file.write_text("kept\n", encoding="utf-8")
+    gate = tmp_path / "gate.py"
+    gate.write_text("pass\n", encoding="utf-8")
+    assert _run_guard(tmp_path, gate, env_file).returncode == 0
+    assert env_file.read_text(encoding="utf-8") == "kept\n"
 
 
 def test_a_directory_or_a_dangling_name_is_not_a_gate(tmp_path: Path) -> None:
