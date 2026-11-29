@@ -68,6 +68,18 @@ router = APIRouter()
 
 _VALID_CHANNELS = frozenset(get_args(ReleaseKind))
 
+# Each channel name to the allow-list's own value. A route checks the name it
+# was given against this and carries on with the value it finds here, never
+# with the caller's string, which then reaches no URL or path (#3970).
+_CHANNELS_BY_NAME: dict[str, ReleaseKind] = {name: name for name in get_args(ReleaseKind)}
+
+
+def _known_channel(value: object) -> ReleaseKind | None:
+    """The allow-listed channel named by ``value``, or ``None`` for any other value."""
+    if not isinstance(value, str):
+        return None
+    return _CHANNELS_BY_NAME.get(value)
+
 
 class UpdateError(Hal0Error):
     """Generic updater envelope error."""
@@ -711,14 +723,16 @@ async def check_updates(request: Request, channel: str | None = None) -> dict[st
     check for updates" without crashing.
     """
     configured = _current_channel(request)
-    if channel is not None and channel not in _VALID_CHANNELS:
+    asked = _known_channel(channel) if channel is not None else None
+    if channel is not None and asked is None:
         raise BadRequest(
             f"channel must be one of {sorted(_VALID_CHANNELS)}",
             details={"got": channel, "allowed": sorted(_VALID_CHANNELS)},
             code="channel.unknown",
         )
-    preview = channel is not None and channel != configured
-    channel = channel or configured
+    preview = asked is not None and asked != configured
+    # From here on only the allow-list's own value is used, never the query string.
+    channel = asked or configured
     # #2629: current/VERSION, not the wheel base version (no nightly stamp).
     installed = installed_version()
     url = releases_url(channel)
@@ -1078,13 +1092,15 @@ async def set_channel(request: Request) -> dict[str, str]:
         ) from exc
     if not isinstance(body, dict):
         raise BadRequest("request body must be a JSON object", code="request.not_an_object")
-    channel = body.get("channel")
-    if not isinstance(channel, str) or channel not in _VALID_CHANNELS:
+    requested = body.get("channel")
+    channel = _known_channel(requested)
+    if channel is None:
         raise BadRequest(
             f"channel must be one of {sorted(_VALID_CHANNELS)}",
-            details={"got": channel, "allowed": sorted(_VALID_CHANNELS)},
+            details={"got": requested, "allowed": sorted(_VALID_CHANNELS)},
             code="channel.unknown",
         )
+    # ``channel`` is the allow-list's own value from here on, not the body's.
 
     # Validate BEFORE taking the config lock and before touching either the
     # file or the app-state cache. This is required even for an idempotent

@@ -1811,3 +1811,15 @@ def test_check_refuses_an_unknown_preview_channel(isolated_client: TestClient) -
     r = isolated_client.get("/api/updates/check", params={"channel": "beta"})
     assert r.status_code == 400, r.text
     assert r.json()["error"]["code"] == "channel.unknown"
+
+
+def test_a_checked_channel_is_the_allow_lists_own_value() -> None:
+    """After the check a route carries on with the allow-list's value, never the caller's string."""
+    import hal0.api.routes.updater as updater_routes
+
+    asked = "".join(["stab", "le"])  # equal to "stable", but another object
+    known = updater_routes._known_channel(asked)
+    assert known == "stable"
+    assert known is updater_routes._CHANNELS_BY_NAME["stable"]
+    for other in ("beta", "../stable", "stable\n", "", None, 1):
+        assert updater_routes._known_channel(other) is None
