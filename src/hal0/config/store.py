@@ -225,7 +225,13 @@ def set_entry_pointer(model_id: str, target: Path | str) -> Path:
     tmp = pointer.parent / f".{pointer.name}.tmp-{os.getpid()}"
     with contextlib.suppress(OSError):
         tmp.unlink(missing_ok=True)
-    os.symlink(str(target), tmp)
+    # Relative when the target is in the store, so the pointer still resolves
+    # after the whole store moves to another directory (#3987).
+    link = str(target)
+    with contextlib.suppress(ValueError):
+        Path(target).relative_to(store_root())
+        link = os.path.relpath(target, pointer.parent)
+    os.symlink(link, tmp)
     os.replace(tmp, pointer)
     return pointer
 

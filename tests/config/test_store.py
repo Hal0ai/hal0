@@ -8,6 +8,7 @@ relabel omission (mocked statfs via /proc/mounts).
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -176,6 +177,31 @@ class TestByIdPointer:
         assert store.resolve_entry_pointer("my-model") == rev1.resolve()
         store.set_entry_pointer("my-model", rev2)
         assert store.resolve_entry_pointer("my-model") == rev2.resolve()
+
+    def test_pointer_into_the_store_is_relative_and_survives_a_store_move(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        old = tmp_path / "old-store"
+        target = old / "models--org--repo" / "snapshots" / "rev1" / "model.gguf"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"x")
+        monkeypatch.setenv("HAL0_MODEL_STORE", str(old))
+        pointer = store.set_entry_pointer("my-model", target)
+        assert not os.readlink(pointer).startswith("/")
+
+        new = tmp_path / "new-store"
+        old.rename(new)
+        monkeypatch.setenv("HAL0_MODEL_STORE", str(new))
+        moved = new / "models--org--repo" / "snapshots" / "rev1" / "model.gguf"
+        assert store.resolve_entry_pointer("my-model") == moved.resolve()
+
+    def test_pointer_outside_the_store_stays_absolute(self, monkeypatch, tmp_path) -> None:
+        monkeypatch.setenv("HAL0_MODEL_STORE", str(tmp_path / "store"))
+        elsewhere = tmp_path / "elsewhere" / "model.gguf"
+        elsewhere.parent.mkdir(parents=True)
+        elsewhere.write_bytes(b"x")
+        pointer = store.set_entry_pointer("my-model", elsewhere)
+        assert os.readlink(pointer) == str(elsewhere)
 
     def test_resolve_missing_pointer_is_none(self, monkeypatch, tmp_path) -> None:
         monkeypatch.setenv("HAL0_MODEL_STORE", str(tmp_path))
