@@ -28,18 +28,25 @@ Verified against Hermes 0.23.3 (commit ``caafe538``; first written at 0.22.2,
   ``hermes_cli/env_loader.py:735`` loads with ``override=True``), else the
   environment the unit inherits from hal0's root-only vault.
 * Dotenv semantics mirror ``agent/secret_scope.py:321-391``.
+
+Every file read here is one the agent can write, so it is read through
+:mod:`hal0.agents.agent_files` (by descriptor, one link, capped, strict
+parsers), and the API server's host is used only when it is loopback.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import structlog
 
+from hal0.agents import agent_files
 from hal0.agents import hermes_provision as hp
 from hal0.config.locking import file_lock
 from hal0.security import nofollow
@@ -65,8 +72,8 @@ def hermes_home() -> Path:
 
 def _config(home: Path) -> dict[str, Any]:
     try:
-        text = (home / "config.yaml").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = agent_files.read_untrusted_text(home / "config.yaml")
+    except OSError:
         return {}
     return hp._parse_yaml_config(text) or {}
 
@@ -91,12 +98,49 @@ def gateway_env(home: Path, name: str) -> str | None:
     return _dotenv_get(home / ".env", name)
 
 
+_logged_hosts: set[str] = set()
+_logged_hosts_lock = threading.Lock()
+
+
+def is_loopback_host(host: str) -> bool:
+    """Whether ``host`` is ``localhost``, an IPv4 address in ``127.0.0.0/8`` or
+    ``::1`` (bracketed or not). Nothing is resolved."""
+    if host == "localhost":
+        return True
+    bare = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    try:
+        addr = ipaddress.ip_address(bare)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address):
+        return addr == ipaddress.IPv6Address("::1")
+    return addr in ipaddress.IPv4Network("127.0.0.0/8")
+
+
+def _loopback_or_default(host: str) -> str:
+    if is_loopback_host(host):
+        return host
+    with _logged_hosts_lock:
+        first = host not in _logged_hosts
+        if first and len(_logged_hosts) < 64:
+            _logged_hosts.add(host)
+    if first:
+        log.warning("hermes_api.host_not_loopback", host=host, used=DEFAULT_HOST)
+    return DEFAULT_HOST
+
+
 def api_server_endpoint(home: Path | None = None) -> tuple[str, int]:
-    """``(host, port)``: config, then ``API_SERVER_HOST/PORT`` in ``.env``, then defaults."""
+    """``(host, port)``: config, then ``API_SERVER_HOST/PORT`` in ``.env``, then defaults.
+
+    The host is used only when it is loopback (:func:`is_loopback_host`); any
+    other host gives :data:`DEFAULT_HOST`. A port outside 1-65535 gives
+    :data:`DEFAULT_PORT`."""
     root = home if home is not None else hermes_home()
     block = _api_server_block(root)
-    host = str(block.get("host") or "").strip()
-    host = host or (gateway_env(root, "API_SERVER_HOST") or "").strip() or DEFAULT_HOST
+    raw = block.get("host")
+    host = raw.strip() if isinstance(raw, str) else ""
+    host = host or (gateway_env(root, "API_SERVER_HOST") or "").strip()
+    host = _loopback_or_default(host) if host else DEFAULT_HOST
     port = _as_port(block.get("port")) or _as_port(gateway_env(root, "API_SERVER_PORT"))
     return host, port or DEFAULT_PORT
 
@@ -112,11 +156,20 @@ def api_server_base(home: Path) -> str:
 
 
 def profile_dirs(home: Path) -> list[str]:
-    """Sorted names of the directories under ``home/profiles``; ``[]`` when absent."""
+    """Sorted names of the profile entries under ``home/profiles``: real
+    directories and symlinks; ``[]`` when absent.
+
+    Listed by descriptor. A symlinked profile is listed so its callers refuse
+    it by name (the profile merge opens it ``O_NOFOLLOW`` and reports it), and
+    the terminal gate on a terminal-off box fails for it like any other refused
+    profile; it is never followed."""
+    profiles = home / "profiles"
     try:
-        return sorted(p.name for p in (home / "profiles").iterdir() if p.is_dir())
+        names = agent_files.list_dir(profiles)
     except OSError:
         return []
+    real = set(agent_files.subdirs(profiles))
+    return [n for n in names if n in real or agent_files.is_link(profiles / n)]
 
 
 def probe_status(url: str, *, timeout: float = 3.0) -> int:
@@ -164,72 +217,31 @@ def env_key_name(profile: str) -> str:
 
 
 def _usable(value: str | None) -> bool:
-    if value is None:
+    if value is None or agent_files.has_control_char(value.strip()):
+        # A control character can never go into the process environment.
         return False
     v = value.strip()
     return len(v) >= _MIN_KEY_LENGTH and v.lower() not in _UNUSABLE_KEYS
 
 
-def _strip_inline_comment(value: str) -> str:
-    """Hermes's rule (``agent/secret_scope.py:271-292``): a quoted value scans
-    to its closing quote (backslash-aware for double quotes) and drops a
-    trailing ``# ...``; an unquoted one is cut at a ``#`` preceded by whitespace."""
-    value = value.strip()
-    if not value:
-        return value
-    quote = value[0]
-    if quote in ("'", '"'):
-        i = 1
-        while i < len(value):
-            ch = value[i]
-            if quote == '"' and ch == "\\":
-                i += 2
-                continue
-            if ch == quote:
-                return value[: i + 1] if value[i + 1 :].lstrip().startswith("#") else value
-            i += 1
-        return value
-    return re.split(r"\s+#", value, maxsplit=1)[0].strip()
-
-
-def _parse_env_value(raw: str) -> str:
-    """Hermes's rule (``agent/secret_scope.py:294-304``): bare, ``'single'`` or
-    ``"double"`` with ``\\"`` / ``\\\\`` escapes."""
-    value = raw.strip()
-    if len(value) >= 2 and value[0] == value[-1] == '"':
-        quoted = value[1:-1]
-        parsed: list[str] = []
-        i = 0
-        while i < len(quoted):
-            escaped = quoted[i] == "\\" and quoted[i + 1 : i + 2] in ('"', "\\")
-            parsed.append(quoted[i + 1] if escaped else quoted[i])
-            i += 2 if escaped else 1
-        return "".join(parsed)
-    if len(value) >= 2 and value[0] == value[-1] == "'":
-        return value[1:-1]
-    return value
-
-
-def _unquote(raw: str) -> str:
-    return _parse_env_value(_strip_inline_comment(raw))
-
-
 def _dotenv_get(path: Path, name: str) -> str | None:
+    """``name`` from the ``.env`` at ``path`` (:func:`agent_files.dotenv_get`):
+    no expansion, no command substitution; ``None`` when absent or refused.
+    :func:`env_refusal` tells the two apart."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        return agent_files.dotenv_get(path, name)
+    except agent_files.RefusedFile:
         return None
-    found: str | None = None
-    for line in text.splitlines():
-        s = line.strip()
-        if s.startswith("export "):
-            s = s[len("export ") :].strip()
-        if not s or s.startswith("#") or "=" not in s:
-            continue
-        key, value = s.split("=", 1)
-        if key.strip() == name:
-            found = _unquote(value)
-    return found
+
+
+def profile_env_path(profile: str, home: Path) -> Path:
+    """The ``.env`` file hal0 reads ``profile``'s API server key from."""
+    return home / ".env" if profile == DEFAULT_PROFILE else home / "profiles" / profile / ".env"
+
+
+def env_refusal(profile: str, home: Path) -> str | None:
+    """Why ``profile``'s ``.env`` is refused, or ``None`` when it is not."""
+    return agent_files.dotenv_refusal(profile_env_path(profile, home))
 
 
 def api_key_for(profile: str, home: Path) -> str | None:
@@ -261,13 +273,32 @@ def _append_env_key(target: Path, value: str) -> bool:
     # provisioning prelude (agent_commands._mirror_default_key_as_root), and
     # the hal0 account can swap .hermes for a link. Every step goes by
     # descriptor and refuses a link, so the vault's key never lands elsewhere.
+    # The read is agent_files': one link, capped, by descriptor.
+    existing: bytes | None
     try:
-        existing = nofollow.read_bytes(target)
-    except OSError as exc:  # unreadable / not a file / a link: skip, never abort the sweep
+        existing = agent_files.read_untrusted(target)
+    except FileNotFoundError:
+        existing = None
+    except agent_files.RefusedFile as exc:  # refused: skipped, never written through
+        log.warning(
+            "hermes_api.key_skipped",
+            path=str(target),
+            refused=agent_files.refusal_reason(exc),
+        )
+        return False
+    except OSError as exc:  # unreadable: skip, never abort the sweep
         log.warning("hermes_api.key_skipped", path=str(target), error=str(exc))
         return False
     prefix = existing if not existing or existing.endswith(b"\n") else existing + b"\n"
     line = f"{_KEY_NAME}={value}\n".encode()
+    if len((prefix or b"") + line) > agent_files.ENV_CAP:
+        # The reader refuses a .env over its cap, so the key would never be read.
+        log.warning(
+            "hermes_api.key_skipped",
+            path=str(target),
+            refused=f"the file would be larger than {agent_files.ENV_CAP} bytes",
+        )
+        return False
     try:
         if existing is None:
             # New file: 0600, owned like its directory (as root), so the gateway
@@ -289,7 +320,11 @@ def ensure_profile_key(profile: str, home: Path) -> bool:
     Returns ``True`` when it wrote. Never touches ``default`` (see
     :func:`ensure_default_key`) or an existing usable key.
     """
-    if profile == DEFAULT_PROFILE or api_key_for(profile, home) is not None:
+    if profile == DEFAULT_PROFILE:
+        return False
+    if not _real_profile_dir(home, profile):
+        return False  # a link or not a directory: no lock file, no .env there
+    if api_key_for(profile, home) is not None:
         return False
     target = home / "profiles" / profile / ".env"
     try:
@@ -350,8 +385,33 @@ def ensure_profile_keys(home: Path) -> list[str]:
     sweep.
     """
     written = [DEFAULT_PROFILE] if ensure_default_key(home) else []
-    written.extend(name for name in profile_dirs(home) if ensure_profile_key(name, home))
+    for name in profile_dirs(home):
+        if not _real_profile_dir(home, name):
+            continue
+        if ensure_profile_key(name, home):
+            written.append(name)
     return written
+
+
+_SKIPPED_PROFILES: set[str] = set()
+
+
+def _real_profile_dir(home: Path, profile: str) -> bool:
+    """Whether ``home/profiles/<profile>`` is a real directory, checked by
+    descriptor without following it, before any lock or write there. A link
+    or a non-directory is skipped and logged once per path."""
+    path = home / "profiles" / profile
+    if agent_files.is_real_dir(path):
+        return True
+    key = str(path)
+    if key not in _SKIPPED_PROFILES and len(_SKIPPED_PROFILES) < 512:
+        _SKIPPED_PROFILES.add(key)
+        log.warning(
+            "hermes_api.key_skipped",
+            path=key,
+            refused="the profile is a link or not a directory",
+        )
+    return False
 
 
 def default_model_id(home: Path | None = None) -> str:

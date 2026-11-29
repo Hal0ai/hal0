@@ -61,8 +61,82 @@ def test_api_server_endpoint_from_hermes_env_file(
     monkeypatch.setenv("API_SERVER_HOST", "10.9.9.9")  # hal0-api's env: ignored
     monkeypatch.setenv("API_SERVER_PORT", "1")
     assert hermes_api.api_server_endpoint(home) == ("127.0.0.1", 8642)
-    (home / ".env").write_text("API_SERVER_HOST=0.0.0.0\nAPI_SERVER_PORT=9100\n")
-    assert hermes_api.api_server_endpoint(home) == ("0.0.0.0", 9100)
+    (home / ".env").write_text("API_SERVER_HOST=127.0.0.2\nAPI_SERVER_PORT=9100\n")
+    assert hermes_api.api_server_endpoint(home) == ("127.0.0.2", 9100)
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("127.0.0.1", "127.0.0.1"),
+        ("127.8.9.10", "127.8.9.10"),
+        ("localhost", "localhost"),
+        ("::1", "::1"),
+        ("[::1]", "[::1]"),
+        ("0.0.0.0", "127.0.0.1"),
+        ("10.9.9.9", "127.0.0.1"),
+        ("example.com", "127.0.0.1"),
+        ("localhost.example.com", "127.0.0.1"),
+        ("::ffff:127.0.0.1", "127.0.0.1"),
+        ("128.0.0.1", "127.0.0.1"),
+    ],
+)
+def test_api_server_endpoint_host_must_be_loopback(home: Path, host: str, expected: str) -> None:
+    (home / "config.yaml").write_text(
+        f"gateway:\n  platforms:\n    api_server:\n      host: '{host}'\n      port: 9001\n"
+    )
+    assert hermes_api.api_server_endpoint(home) == (expected, 9001)
+
+
+def test_api_server_endpoint_bad_port_falls_back(home: Path) -> None:
+    (home / ".env").write_text("API_SERVER_HOST=10.0.0.1\nAPI_SERVER_PORT=70000\n")
+    assert hermes_api.api_server_endpoint(home) == ("127.0.0.1", 8642)
+
+
+def test_non_loopback_host_logged_once(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+    monkeypatch.setattr(hermes_api.log, "warning", lambda event, **kw: seen.append(event))
+    hermes_api._logged_hosts.clear()
+    (home / ".env").write_text("API_SERVER_HOST=192.0.2.7\n")
+    for _ in range(3):
+        assert hermes_api.api_server_endpoint(home)[0] == "127.0.0.1"
+    assert seen == ["hermes_api.host_not_loopback"]
+
+
+def test_linked_config_and_env_read_as_absent(home: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("gateway:\n  platforms:\n    api_server:\n      port: 9333\n")
+    cfg = home / "config.yaml"
+    cfg.unlink(missing_ok=True)
+    cfg.symlink_to(outside)
+    env = home / ".env"
+    env.unlink(missing_ok=True)
+    real_env = tmp_path / "real.env"
+    real_env.write_text("API_SERVER_PORT=9444\n")
+    os.link(real_env, env)
+    assert hermes_api.api_server_endpoint(home) == ("127.0.0.1", 8642)
+
+
+def test_oversized_env_read_as_absent(home: Path) -> None:
+    (home / ".env").write_text("API_SERVER_PORT=9555\n" + "#" * (16 * 1024))
+    assert hermes_api.api_server_endpoint(home) == ("127.0.0.1", 8642)
+
+
+def test_config_with_an_ordinary_alias_is_read(home: Path) -> None:
+    (home / "config.yaml").write_text(
+        "p: &p 9666\ngateway:\n  platforms:\n    api_server:\n      port: *p\n"
+    )
+    assert hermes_api.api_server_endpoint(home) == ("127.0.0.1", 9666)
+
+
+def test_config_over_the_alias_budget_read_as_absent(home: Path) -> None:
+    bomb = "a0: &a0 [x, x, x, x, x, x, x, x, x]\n" + "".join(
+        f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 9)}]\n" for i in range(1, 10)
+    )
+    (home / "config.yaml").write_text(
+        bomb + "gateway:\n  platforms:\n    api_server:\n      port: 9666\n"
+    )
+    assert hermes_api.api_server_endpoint(home) == ("127.0.0.1", 8642)
 
 
 def test_authority_brackets_ipv6() -> None:

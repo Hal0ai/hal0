@@ -45,11 +45,11 @@ def _result(status: str, message: str, **extra: Any) -> dict[str, Any]:
 
 def _overridden(overrides_path: Path) -> bool:
     """True when the operator's overrides.yaml pins ``agent.system_prompt``."""
-    import yaml
+    from hal0.agents import agent_files
 
     if not overrides_path.is_file():
         return False
-    loaded = yaml.safe_load(overrides_path.read_text(encoding="utf-8")) or {}
+    loaded = agent_files.load_yaml(overrides_path.read_text(encoding="utf-8")) or {}
     agent = loaded.get("agent") if isinstance(loaded, dict) else None
     return isinstance(agent, dict) and "system_prompt" in agent
 
@@ -77,10 +77,10 @@ def refresh_persona_prompt(
 
 def _operator_personality(config: Path) -> str:
     """The operator's ``display.personality``, or ``""``. Never raises."""
-    import yaml
+    from hal0.agents import agent_files
 
     try:
-        loaded = yaml.safe_load(config.read_text(encoding="utf-8")) or {}
+        loaded = agent_files.load_yaml(agent_files.read_untrusted_text(config)) or {}
         display = loaded.get("display") if isinstance(loaded, dict) else None
         value = display.get("personality") if isinstance(display, dict) else ""
         return str(value).strip() if value else ""
@@ -95,7 +95,9 @@ def _refresh_locked(root: Path, hermes_home: Path | str | None) -> dict[str, Any
     home = Path(hermes_home) if hermes_home is not None else hp.HERMES_HOME_DEFAULT
     config = home / "config.yaml"
     base: dict[str, Any] = {"changed": False}
-    if not config.is_file():
+    from hal0.agents import agent_files
+
+    if not agent_files.lexists(config):
         return _result(
             NOT_INSTALLED,
             "Saved. Hermes is not provisioned yet; the persona prompt applies at install.",
@@ -112,6 +114,14 @@ def _refresh_locked(root: Path, hermes_home: Path | str | None) -> dict[str, Any
         prompt, _name = hp._active_persona_render(
             hp.BootstrapState(hermes_home=str(home)), personas_root=root
         )
+        if not prompt:
+            # No active persona to render: the prompt Hermes has stays as it is.
+            return _result(
+                UNCHANGED,
+                "Saved, but there is no active persona to render; "
+                "Hermes's prompt was left as it was.",
+                **base,
+            )
         names = [
             *hp._SEED_PERSONA_DISPLAY_NAMES,
             *(p.display_name for p in personas_mod.list_personas(root=root)),

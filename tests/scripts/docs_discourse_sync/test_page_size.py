@@ -167,6 +167,8 @@ def test_split_run_agents_pages_have_distinct_topics() -> None:
     docs = {d.rel_key: d for d in discovery.discover_docs(REPO_ROOT / "docs")}
     assert docs["guides/run-agents"].external_id == "hal0-docs--guides--run-agents"
     assert docs["guides/agents-view"].external_id == "hal0-docs--guides--agents-view"
+    # The persona and agent-file rules moved out too (#4179).
+    assert docs["guides/agent-files"].external_id == "hal0-docs--guides--agent-files"
 
 
 def test_split_generate_images_pages_have_distinct_topics() -> None:

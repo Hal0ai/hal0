@@ -37,12 +37,14 @@ import contextlib
 import copy
 import datetime
 import errno
+import fnmatch
 import grp
 import hashlib
 import json
 import os
 import pwd
 import re
+import secrets
 import shutil
 import sqlite3
 import stat
@@ -57,7 +59,7 @@ from typing import Any, NamedTuple
 
 import structlog
 
-from hal0.agents import hermes_cli_runner
+from hal0.agents import agent_files, hermes_cli_runner
 from hal0.agents.anchor_window import (
     AnchorWindow,
     read_hermes_minimum_context,
@@ -321,21 +323,34 @@ def path_is_writable(target: str | Path) -> bool:
     the case that detonated several phases deep on a Fedora install.
     """
     anchor = Path(target)
-    while not anchor.exists():
+    while not agent_files.lexists(anchor):
         parent = anchor.parent
         if parent == anchor:  # reached the filesystem root with nothing existing
             return False
         anchor = parent
-    if not anchor.is_dir():
-        return False
-    probe = anchor / f".hal0-writeprobe-{os.getpid()}"
+    # The probe is a random name created O_EXCL|O_NOFOLLOW relative to the
+    # directory's descriptor and removed the same way: no link is followed.
+    probe = f".hal0-writeprobe-{secrets.token_hex(8)}"
     try:
-        probe.touch()
+        dfd = nofollow.open_dir(anchor)
     except OSError:
         return False
-    with contextlib.suppress(OSError):  # created but cleanup may fail — still writable
-        probe.unlink()
-    return True
+    try:
+        try:
+            fd = os.open(
+                probe,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+                dir_fd=dfd,
+            )
+        except OSError:
+            return False
+        os.close(fd)
+        with contextlib.suppress(OSError):  # created but cleanup may fail — still writable
+            os.unlink(probe, dir_fd=dfd)
+        return True
+    finally:
+        os.close(dfd)
 
 
 def _phase_preflight(ctx: _StepCtx) -> PhaseResult:
@@ -1146,7 +1161,8 @@ def _mirror_plugins(
     changed = False
     plugins_written: list[str] = []
     plugins_skipped: list[str] = []
-    for src_name, dst in plugin_targets.items():
+    for src_name in ("hal0-memory", "hal0-provider"):
+        dst = plugin_targets[src_name]
         src = plugin_src_root / src_name
         if not src.exists():
             if src_name not in optional_plugins:
@@ -1345,10 +1361,10 @@ def mark_home_managed_if_owned(hermes_home: Path) -> bool:
     recognising the home as hal0's to remove. Kept as an importable seam for
     the hal0-api lifespan, which calls it before seeding default personas.
     """
-    hermes_home.mkdir(parents=True, exist_ok=True)
+    agent_files.ensure_dir(hermes_home)
     marker = hermes_home / _HAL0_MANAGED_MARKER
-    if not marker.exists():
-        marker.touch()
+    if not agent_files.lexists(marker):
+        nofollow.write_file(marker, b"", create_dirs=False)
     return True
 
 
@@ -1378,15 +1394,15 @@ def _phase_home_init(ctx: _StepCtx) -> PhaseResult:
     created = False
     for sub in standard_subdirs:
         d = hermes_home / sub
-        if not d.exists():
+        if not agent_files.lexists(d):
             created = True
-        d.mkdir(parents=True, exist_ok=True)
+        agent_files.ensure_dir(d)
 
     # Stamp the managed marker (uninstall-gate contract — see
     # _HAL0_MANAGED_MARKER). Convergent: only counts as a change once.
     marker = hermes_home / _HAL0_MANAGED_MARKER
-    if not marker.exists():
-        marker.touch()
+    if not agent_files.lexists(marker):
+        nofollow.write_file(marker, b"", create_dirs=False)
         created = True
 
     # No chown-back (§7.4 F.7): the tree is created as hal0 (the CLI drops
@@ -1452,7 +1468,7 @@ def _kanban_db_tables(db_path: Path) -> set[str]:
     any read error is treated as "no tables" so the step falls through to
     invoking hermes's init_db rather than raising out of a provision run.
     """
-    if not db_path.exists():
+    if not agent_files.lexists(db_path):
         return set()
     try:
         with contextlib.closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
@@ -1499,7 +1515,7 @@ def _phase_kanban_db_init(ctx: _StepCtx) -> PhaseResult:
     # HERMES_HOME must exist before sqlite creates the file under it —
     # home_init runs earlier in the pipeline, but this step is also callable
     # standalone (tests, --repair re-entry), so make it self-sufficient.
-    hermes_home.mkdir(parents=True, exist_ok=True)
+    agent_files.ensure_dir(hermes_home)
     details["missing_before"] = missing
 
     # HOME-sanitized (O15): the venv python runs as hal0; a leaked HOME=/root
@@ -1550,6 +1566,8 @@ def _read_env_probe() -> dict[str, Any]:
 
 
 ENV_SNAPSHOT_NAME = "env.json"
+#: Cap on an environment snapshot read back from ``HERMES_HOME``.
+ENV_SNAPSHOT_CAP = 1024 * 1024
 
 
 def _phase_env_probe(ctx: _StepCtx) -> PhaseResult:
@@ -1561,7 +1579,7 @@ def _phase_env_probe(ctx: _StepCtx) -> PhaseResult:
     """
     snapshot = ctx.io.read_env_probe()
     hermes_home = Path(ctx.state.hermes_home)
-    hermes_home.mkdir(parents=True, exist_ok=True)
+    agent_files.ensure_dir(hermes_home)
     snapshot_path = hermes_home / ENV_SNAPSHOT_NAME
     body = json.dumps(snapshot, indent=2, sort_keys=True)
     _h, changed = _atomic_write_if_changed(snapshot_path, body)
@@ -1963,15 +1981,12 @@ _FALSEY = {"0", "false", "no", "off", "n"}
 
 
 def _parse_yaml_config(config_text: str | None) -> dict[str, Any] | None:
-    """Parse a config.yaml body, or ``None`` if absent/unusable."""
+    """Parse a config.yaml body, or ``None`` if absent/unusable (over the
+    node budget or the depth limit included: :func:`agent_files.load_yaml`)."""
     if not config_text:
         return None
     try:
-        import yaml  # type: ignore[import-untyped]
-    except ImportError:  # pragma: no cover — PyYAML is a hard dep of hal0
-        return None
-    try:
-        data = yaml.safe_load(config_text) or {}
+        data = agent_files.load_yaml(config_text) or {}
     except Exception:  # a corrupt config must never decide the security posture
         return None
     return data if isinstance(data, dict) else None
@@ -2094,12 +2109,25 @@ class TerminalGateError(RuntimeError):
     """A terminal-off box has profiles that could not take the terminal gate (#2878)."""
 
 
+#: The repair for a Hermes ``config.yaml`` hal0 refuses to read; the terminal
+#: gate's error and the ``hermes_config_files`` doctor row both name it.
+CONFIG_REFUSED_FIX = (
+    "fix or move the file aside, then `sudo hal0 agent reprovision hermes --repair`"
+)
+
+
 def profile_backends(hermes_home: Path | str) -> dict[str, str | None]:
     """``terminal.backend`` per ``profiles/<name>/config.yaml`` (None when unreadable)."""
     out: dict[str, str | None] = {}
-    for path in sorted((Path(hermes_home) / "profiles").glob("*/config.yaml")):
+    profiles = Path(hermes_home) / "profiles"
+    for name in agent_files.subdirs(profiles):
+        path = profiles / name / "config.yaml"
+        if not agent_files.lexists(path):
+            continue
         try:
-            out[path.parent.name] = _terminal_backend_in_config(path.read_text(encoding="utf-8"))
+            out[path.parent.name] = _terminal_backend_in_config(
+                agent_files.read_untrusted_text(path)
+            )
         except (OSError, UnicodeDecodeError):
             out[path.parent.name] = None
     return out
@@ -2134,14 +2162,17 @@ def apply_terminal_gate_to_profiles(hermes_home: Path | str, *, terminal_enabled
         # whose side agents still see the terminal tool.
         raise TerminalGateError(
             "the terminal is off and these Hermes profiles did not receive the terminal gate: "
-            + ", ".join(f"{n} ({e})" for n, e in sorted(failed.items()))
+            + "; ".join(
+                f"{home / 'profiles' / n / 'config.yaml'} ({e})" for n, e in sorted(failed.items())
+            )
+            + f". To fix: {CONFIG_REFUSED_FIX}"
         )
     return changed
 
 
 def _read_text_or_none(path: Path) -> str | None:
     try:
-        return path.read_text(encoding="utf-8")
+        return agent_files.read_untrusted_text(path)
     except (OSError, UnicodeDecodeError):
         return None
 
@@ -2158,7 +2189,7 @@ def box_terminal_decision(hermes_home: Path | str) -> bool | None:
     existing-config / default-off rule applies. ``None`` only with no config.
     """
     try:
-        text = (Path(hermes_home) / "config.yaml").read_text(encoding="utf-8")
+        text = agent_files.read_untrusted_text(Path(hermes_home) / "config.yaml")
     except (OSError, UnicodeDecodeError):
         text = None
     if text is not None and _terminal_backend_in_config(text) == TERMINAL_OFF_BACKEND:
@@ -2283,7 +2314,7 @@ def persist_terminal_decision(
     """
     config_path = Path(hermes_home) / "config.yaml"
     try:
-        config_text: str | None = config_path.read_text(encoding="utf-8")
+        config_text: str | None = agent_files.read_untrusted_text(config_path)
     except (OSError, UnicodeDecodeError):
         config_text = None
     enabled, why = terminal_tool_enabled(
@@ -2897,7 +2928,7 @@ def _prune_model_aliases_yaml(
     An operator-edited stale alias is retained and ownership relinquished.
     Named-profile writers do not emit model aliases or use this record.
     """
-    if not config_path.exists():
+    if not agent_files.lexists(config_path):
         return [], None
     try:
         import yaml
@@ -2905,7 +2936,7 @@ def _prune_model_aliases_yaml(
         return [], "PyYAML unavailable"
     try:
         with root_config_lock(config_path.parent):
-            data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            data = agent_files.load_yaml(agent_files.read_untrusted_text(config_path))
             if not isinstance(data, dict):
                 return [], "config.yaml is not a YAML mapping"
             aliases = data.get("model_aliases", {})
@@ -2945,9 +2976,7 @@ def _prune_model_aliases_yaml(
             if removed or tracked != owned:
                 hal0["model_aliases"] = tracked
                 data["hal0"] = hal0
-                _atomic_write(
-                    config_path, yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
-                )
+                _atomic_write(config_path, agent_files.dump_yaml(data, path=config_path))
             return removed, None
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         return [], _yaml_error_summary(exc)
@@ -3044,12 +3073,10 @@ def _sync_model_context_length(
     fetch_anchor_models: Callable[..., tuple[dict[str, Any] | None, list[dict[str, Any]]]],
 ) -> tuple[int | None, str | None]:
     """Reconcile ``model.context_length`` against the final config and the live window."""
-    if not config_path.exists():
+    if not agent_files.lexists(config_path):
         return None, None
     try:
-        import yaml
-
-        data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        data = agent_files.load_yaml(agent_files.read_untrusted_text(config_path))
     except Exception:  # unreadable: the reconcile reports it under the lock
         data = None
     window, discoverable = None, False
@@ -3090,7 +3117,7 @@ def _reconcile_model_context_length_yaml(
       model pick is honoured) and Hermes cannot already discover the window
       (``discoverable``: an agent model is bound and the catalog has its row).
     """
-    if not config_path.exists():
+    if not agent_files.lexists(config_path):
         return None, None
     try:
         import yaml
@@ -3098,7 +3125,7 @@ def _reconcile_model_context_length_yaml(
         return None, "PyYAML unavailable"
     try:
         with root_config_lock(config_path.parent):
-            data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            data = agent_files.load_yaml(agent_files.read_untrusted_text(config_path))
             if not isinstance(data, dict):
                 return None, "config.yaml is not a YAML mapping"
             model = data.get("model")
@@ -3133,9 +3160,7 @@ def _reconcile_model_context_length_yaml(
                     data["hal0"] = hal0
                     changed = True
             if changed:
-                _atomic_write(
-                    config_path, yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
-                )
+                _atomic_write(config_path, agent_files.dump_yaml(data, path=config_path))
             return result, None
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         return None, _yaml_error_summary(exc)
@@ -3155,7 +3180,7 @@ def _prune_mcp_servers_yaml(
     name, are untouched). Returns ``(removed ids, error or None)``; a
     missing file has nothing to prune.
     """
-    if not (remove_ids or desired_headers) or not config_path.exists():
+    if not (remove_ids or desired_headers) or not agent_files.lexists(config_path):
         return [], None
     try:
         import yaml
@@ -3164,7 +3189,7 @@ def _prune_mcp_servers_yaml(
     try:
         # Read, edit and replace as one transaction (#2995).
         with root_config_lock(config_path.parent):
-            data = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+            data = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
             if not isinstance(data, dict):
                 return [], f"{config_path} is not a YAML mapping"
             servers = data.get("mcp_servers")
@@ -3180,9 +3205,7 @@ def _prune_mcp_servers_yaml(
                         del headers[key]
                         pruned = True
             if removed or pruned:
-                _atomic_write(
-                    config_path, yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
-                )
+                _atomic_write(config_path, agent_files.dump_yaml(data, path=config_path))
             return removed, None
     except (OSError, yaml.YAMLError) as exc:
         return [], _yaml_error_summary(exc)
@@ -3194,6 +3217,8 @@ def _yaml_error_summary(exc: Exception) -> str:
     ``str()`` of a PyYAML error quotes a snippet of the offending line, and
     in Hermes's ``config.yaml`` that line can hold a resolved header value.
     """
+    if isinstance(exc, agent_files.UntrustedYAMLError):
+        return agent_files.refusal_reason(exc)  # a bound, never the file's text
     mark = getattr(exc, "problem_mark", None)
     if mark is not None:
         return f"{type(exc).__name__} at line {mark.line + 1}, column {mark.column + 1}"
@@ -3235,7 +3260,7 @@ def persisted_mcp_servers(
         if target == "hermes"
         else home / "profiles" / _BRAIN_PROFILE_NAME / "config.yaml"
     )
-    if not path.exists():
+    if not agent_files.lexists(path):
         if target == "hermes" and _hermes_bin(Path(venv)).exists():
             return PersistedMcpServers({}, None)
         return PersistedMcpServers(None, None)
@@ -3244,7 +3269,7 @@ def persisted_mcp_servers(
     except ImportError:
         return PersistedMcpServers(None, "PyYAML unavailable")
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = agent_files.load_yaml(agent_files.read_untrusted_text(path)) or {}
     except (OSError, yaml.YAMLError) as exc:
         return PersistedMcpServers(None, _yaml_error_summary(exc))
     if not isinstance(data, dict):
@@ -3281,7 +3306,7 @@ def apply_brain_profile_mcp_entries(
     config's, so taking it here cannot wait on the caller.
     """
     path = Path(hermes_home) / "profiles" / _BRAIN_PROFILE_NAME / "config.yaml"
-    if not path.exists():
+    if not agent_files.lexists(path):
         return {"wired": False, "reason": "brain profile config absent", "path": str(path)}
     try:
         import yaml
@@ -3310,8 +3335,8 @@ def apply_brain_profile_mcp_entries(
         # file inside the verified directory (not on a pathname a rename could
         # point elsewhere): the provisioning phase and the sweep take it too.
         with _profile_lock(dir_fd):
-            current = path.read_text(encoding="utf-8")
-            data = yaml.safe_load(current) or {}
+            current = agent_files.read_untrusted_text(path)
+            data = agent_files.load_yaml(current) or {}
             servers = (
                 data.setdefault("mcp_servers", {})
                 if entries or remove_ids
@@ -3338,7 +3363,7 @@ def apply_brain_profile_mcp_entries(
                     # the key — nothing stale survives a header removal.
                     if spec.get("skip_preflight"):
                         servers[sid]["skip_preflight"] = True
-            out = yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
+            out = agent_files.dump_yaml(data, path=path)
             changed = out != current
             if changed:
                 _atomic_write(path, out)
@@ -3443,16 +3468,12 @@ def _merge_config_yaml_layers(
     concurrent writer of the same ``config.yaml`` cannot be overwritten with a
     stale base (#2995).
     """
-    try:
-        import yaml  # type: ignore[import-untyped]
-    except ImportError:
-        return False  # PyYAML absent — list keys can't be layered; ship as-is.
     # One transaction under the root lock (#2995): the base is read, the layers
     # merged and the file replaced while no other writer can replace it.
     with root_config_lock(config_path.parent):
         base: dict[str, Any] = {}
-        if config_path.exists():
-            base = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        if agent_files.lexists(config_path):
+            base = agent_files.load_yaml_mapping(agent_files.read_untrusted_text(config_path))
         _carry_prelude_to_system_prompt(base)
         for dotted in RETIRED_HAL0_CONFIG_KEYS:
             _drop_dotted_key(base, dotted)
@@ -3460,7 +3481,9 @@ def _merge_config_yaml_layers(
         _retire_hal0_session_start_hook(base)
         overlay: dict[str, Any] = {}
         if overrides_path.exists():
-            overlay = yaml.safe_load(overrides_path.read_text(encoding="utf-8")) or {}
+            # The loader the approvals reader uses too (hermes_command_approvals),
+            # so both read the same overrides.yaml the same way.
+            overlay = agent_files.load_yaml(overrides_path.read_text(encoding="utf-8")) or {}
         if memory_servers:
             list_keys = _without_private_header(list_keys, memory_servers)
         list_keys = _layer_state_hook_onto(base, list_keys)
@@ -3487,9 +3510,12 @@ def _merge_config_yaml_layers(
                         _hdrs["X-hal0-Private"] = (
                             str(_val).lower() if isinstance(_val, bool) else str(_val)
                         )
-        out = yaml.safe_dump(merged, sort_keys=False, default_flow_style=False)
-        if config_path.exists() and config_path.read_text(encoding="utf-8") == out:
-            return False
+        out = agent_files.dump_yaml(merged, path=config_path)
+        try:
+            if agent_files.read_untrusted_text(config_path) == out:
+                return False
+        except OSError:
+            pass  # absent or refused: replaced below
         _atomic_write(config_path, out)
         return True
 
@@ -3568,62 +3594,60 @@ def apply_release_config_invariants(
     """
     home = Path(hermes_home)
     config = home / "config.yaml"
-    if not config.is_file():
+    if not agent_files.lexists(config):
         return False
-    import yaml
 
     # The read that decides the layers and the merge that applies them are one
     # transaction under the root lock (#2995). ``_merge_config_yaml_layers``
     # takes the lock again; it is re-entrant.
     with root_config_lock(home):
-        loaded = yaml.safe_load(config.read_text(encoding="utf-8"))
-        if loaded is not None and not isinstance(loaded, dict):
-            raise ValueError(f"{config} is not a YAML mapping")
-        layers: dict[str, Any] = dict(RELEASE_CONFIG_INVARIANTS)
-        agent = (loaded or {}).get("agent")
-        agent = agent if isinstance(agent, dict) else {}
-        has_prompt = any(
-            isinstance(agent.get(k), str) and agent[k].strip()
-            for k in ("system_prompt", "system_prompt_prelude")
-        )
-        if not has_prompt:
-            prompt, _name = _active_persona_render(
-                BootstrapState(hermes_home=str(home)), mcp_servers=_default_mcp_servers()
-            )
-            layers = _deep_merge(layers, _persona_prompt_layer(prompt))
+        try:
+            loaded = agent_files.load_yaml_mapping(agent_files.read_untrusted_text(config))
+        except agent_files.REFUSED_ERRORS as exc:
+            # A config.yaml hal0 does not read is left as it is; `hal0 doctor`
+            # names it (hermes_config_files). The profiles below still get the
+            # terminal decision; on a terminal-off box the refusal then stops
+            # the activation, as a refused profile does.
+            root_refused: str | None = agent_files.refusal_reason(exc)
+            log.warning("hermes.config_refused", config=str(config), reason=root_refused)
+            loaded, refused = None, True
+        else:
+            root_refused, refused = None, False
         # The terminal gate reaches an existing box through this path (#2878):
         # ``hal0 update`` never runs the overlay, so a terminal-off box would keep
         # its ``local`` backend, and the gateway's side agents the shell, until
         # the next reprovision. The recorded decision is the authority here.
         decision = box_terminal_decision(home)
-        layers = _deep_merge(
-            layers, _terminal_profile_keys(loaded or {}, terminal_enabled=decision)
-        )
-        # The default profile's memory header converges here too (memory_servers):
-        # ``hal0 update`` never runs the overlay, so without this the root keeps
-        # whatever header it had while named profiles follow the shared default. A
-        # hand-set "1" is overwritten; ``hal0: {memory_private: true}`` is how a
-        # profile stays private.
-        changed = _merge_config_yaml_layers(
-            config,
-            list_keys=layers,
-            overrides_path=overrides_path if overrides_path is not None else OVERRIDES_PATH,
-            persona_names=_persona_display_names_for_home(home),
-            memory_servers=_MEMORY_REACHING_SERVERS,
-        )
+        changed = False
+        if not refused:
+            try:
+                changed = _apply_root_release_invariants(
+                    home, config, loaded, decision=decision, overrides_path=overrides_path
+                )
+            except agent_files.REFUSED_ERRORS as exc:
+                # The merged result would be over the cap: nothing is written
+                # and the file stays as it was.
+                root_refused = agent_files.refusal_reason(exc)
+                log.warning("hermes.config_refused", config=str(config), reason=root_refused)
     # Every profile too, hal0-brain included: the profile phases run only on a
     # provision or a hal0-api start, and a release activation restarts the
     # gateway, not hal0-api, so a brain or clone profile would keep its live
     # backend indefinitely after an upgrade (#2878 review).
     if decision is not None:
         changed = apply_terminal_gate_to_profiles(home, terminal_enabled=decision) or changed
+    if decision is False and root_refused is not None:
+        # Fail closed, as for a profile: the root would keep its backend.
+        raise TerminalGateError(
+            f"the terminal is off and {config} did not receive the terminal gate "
+            f"({root_refused}). To fix: {CONFIG_REFUSED_FIX}"
+        )
     # overrides.yaml lays on top by design, so a ``terminal.backend`` there can
     # displace the sentinel. Activation cannot fail on it (that would flip the
     # release back for a config the operator wrote), so say so loudly: the
     # gateway's side agents keep the terminal tool until the override goes.
     if decision is False:
         try:
-            final = config.read_text(encoding="utf-8")
+            final = agent_files.read_untrusted_text(config)
         except (OSError, UnicodeDecodeError):
             final = None
         if _terminal_backend_in_config(final) != TERMINAL_OFF_BACKEND:
@@ -3636,6 +3660,45 @@ def apply_release_config_invariants(
                 issue="#2878",
             )
     return changed
+
+
+def _apply_root_release_invariants(
+    home: Path,
+    config: Path,
+    loaded: Any,
+    *,
+    decision: bool | None,
+    overrides_path: Path | None,
+) -> bool:
+    """The root ``config.yaml`` part of :func:`apply_release_config_invariants`,
+    under the root lock its caller holds."""
+    if loaded is not None and not isinstance(loaded, dict):
+        raise agent_files.NotAMappingYAMLError()
+    layers: dict[str, Any] = dict(RELEASE_CONFIG_INVARIANTS)
+    agent = (loaded or {}).get("agent")
+    agent = agent if isinstance(agent, dict) else {}
+    has_prompt = any(
+        isinstance(agent.get(k), str) and agent[k].strip()
+        for k in ("system_prompt", "system_prompt_prelude")
+    )
+    if not has_prompt:
+        prompt, _name = _active_persona_render(
+            BootstrapState(hermes_home=str(home)), mcp_servers=_default_mcp_servers()
+        )
+        layers = _deep_merge(layers, _persona_prompt_layer(prompt))
+    layers = _deep_merge(layers, _terminal_profile_keys(loaded or {}, terminal_enabled=decision))
+    # The default profile's memory header converges here too (memory_servers):
+    # ``hal0 update`` never runs the overlay, so without this the root keeps
+    # whatever header it had while named profiles follow the shared default. A
+    # hand-set "1" is overwritten; ``hal0: {memory_private: true}`` is how a
+    # profile stays private.
+    return _merge_config_yaml_layers(
+        config,
+        list_keys=layers,
+        overrides_path=overrides_path if overrides_path is not None else OVERRIDES_PATH,
+        persona_names=_hal0_persona_display_names(),
+        memory_servers=_MEMORY_REACHING_SERVERS,
+    )
 
 
 def _retire_hal0_personality(data: dict[str, Any], persona_names: Iterable[str]) -> bool:
@@ -3827,10 +3890,10 @@ def _disable_honcho_hermes_host(hermes_home: Path) -> bool:
     honcho.json is absent — and preserves every other key untouched.
     """
     path = hermes_home / "honcho.json"
-    if not path.is_file():
+    if not agent_files.lexists(path):
         return False
     try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
+        loaded = json.loads(agent_files.read_untrusted_text(path, limit=64 * 1024))
     except (OSError, json.JSONDecodeError):
         return False
     if not isinstance(loaded, dict):
@@ -3846,39 +3909,36 @@ def _disable_honcho_hermes_host(hermes_home: Path) -> bool:
     return True
 
 
-def _personas_root_for(state: BootstrapState) -> Path:
-    """Resolve the personas dir for a given BootstrapState.
-
-    Defaults to ``$HERMES_HOME/personas`` so tests (which point
-    ``hermes_home`` at ``tmp_path``) get a writeable location without
-    monkey-patching the personas module's constant. Operators on the
-    canonical install path get the same ``/var/lib/hal0/.hermes/
-    personas/`` location they'd see from the personas-module default.
-    """
-    return Path(state.hermes_home) / "personas"
-
-
 #: Display names of the personas hal0 seeds (personas.py ``_seed_*``); a
 #: config.yaml written before #2839 can carry any of them as a personality.
 _SEED_PERSONA_DISPLAY_NAMES: tuple[str, ...] = ("Hermes", "Coder", "hal0 Brain")
 
 
-def _hal0_persona_display_names(state: BootstrapState) -> list[str]:
+def _hal0_persona_display_names() -> list[str]:
     """Every hal0 persona display name: the seeds plus the persona store."""
-    return _persona_display_names_for_home(Path(state.hermes_home))
-
-
-def _persona_display_names_for_home(hermes_home: Path) -> list[str]:
     from hal0.agents import personas as _personas
 
-    root = hermes_home / "personas"
-    if not root.exists() and _personas.PERSONAS_ROOT.exists():
-        root = _personas.PERSONAS_ROOT
     try:
-        stored = [p.display_name for p in _personas.list_personas(root=root)]
+        stored = [p.display_name for p in _personas.list_personas()]
     except OSError:
         stored = []
     return [*_SEED_PERSONA_DISPLAY_NAMES, *stored]
+
+
+_NO_PERSONA_LOGGED: set[tuple[str, str]] = set()
+
+
+def _log_no_persona_once(root: Path, reason: str) -> None:
+    """Log, once per store and reason, that no persona prompt was rendered."""
+    key = (str(root), reason)
+    if key in _NO_PERSONA_LOGGED or len(_NO_PERSONA_LOGGED) >= 64:
+        return
+    _NO_PERSONA_LOGGED.add(key)
+    log.info(
+        "hermes_provision.persona_prompt_left_as_is",
+        personas_root=str(root),
+        reason=reason,
+    )
 
 
 def _active_persona_render(
@@ -3896,25 +3956,25 @@ def _active_persona_render(
     layer is intentionally optional so an operator who never seeds one
     can still get a functional config; the dashboard surfaces the
     "no persona" state via the empty system_prompt.
+
+    An empty prompt never reaches config.yaml: :func:`_persona_prompt_layer`
+    turns it into no layer, so a store that is empty or unreadable (a box
+    whose personas have not been moved to the store yet) leaves the prompt
+    already there untouched. That case is logged once per store and reason.
     """
     from hal0.agents import personas as _personas
 
-    if personas_root is not None:
-        root = personas_root
-    else:
-        root = _personas_root_for(state)
-        # Back-compat: if nothing's been seeded under hermes_home and the
-        # legacy /var/lib path still has the active pointer, fall back to
-        # it. New installs always use the hermes_home-scoped path.
-        if not root.exists() and _personas.PERSONAS_ROOT.exists():
-            root = _personas.PERSONAS_ROOT
+    # The store hal0 owns (personas.personas_root), never the agent's home.
+    root = personas_root if personas_root is not None else _personas.personas_root()
     active_id = _personas.get_active(root=root)
     if active_id is None:
+        _log_no_persona_once(root, "no active persona")
         return ("", "")
     try:
         persona = _personas.load_persona(active_id, root=root)
-    except (_personas.PersonaError, FileNotFoundError) as exc:
+    except (_personas.PersonaError, OSError) as exc:
         log.warning("hermes_provision.persona_load_failed", id=active_id, error=str(exc))
+        _log_no_persona_once(root, "active persona not readable")
         return ("", "")
     chat_slots_summary = mcp_servers or _default_mcp_servers()
     prompt = _personas.build_prompt_addendum(persona, mcp_servers=chat_slots_summary)
@@ -3945,16 +4005,24 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
     hermes_bin = _hermes_bin(Path(state.venv))
     run = ctx.io.run
 
-    hermes_home.mkdir(parents=True, exist_ok=True)
+    agent_files.ensure_dir(hermes_home)
     # Content snapshot BEFORE any mutation, so we can report whether the overlay
     # actually changed the file (the convergence signal). Also rolled to a single
     # ``config.yaml.bak`` so a repair-revert of hand-edits is recoverable.
     config_before = None
-    if config_path.is_file():
+    if agent_files.lexists(config_path):
         with contextlib.suppress(OSError):
-            config_before = config_path.read_text(encoding="utf-8")
+            config_before = agent_files.read_untrusted_text(config_path)
+    if config_before is not None:
+        # The backup is the bytes just read, written by descriptor with atomic
+        # replace (never a copy by path), 0600: it carries the same keys.
         with contextlib.suppress(OSError):
-            shutil.copy2(config_path, config_path.with_name("config.yaml.bak"))
+            nofollow.write_file(
+                config_path.with_name("config.yaml.bak"),
+                config_before,
+                mode=0o600,
+                create_dirs=False,
+            )
     # Terminal-tool posture (#1863). Decided from hal0's recorded state plus the
     # PRE-migrate content — `hermes config migrate` materialises hermes' own
     # ``terminal.backend`` default, so reading after it would make a fresh box
@@ -4119,39 +4187,52 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
     # The read that feeds those layers and the merge that applies them are one
     # transaction under the root lock (#2995); the merge takes it again
     # (re-entrant). The ``config set`` calls above each held it on their own.
+    refused_warning: str | None = None
     with root_config_lock(hermes_home):
-        pre_merge = config_path.read_text(encoding="utf-8") if config_path.exists() else None
-        list_merge_changed = _merge_config_yaml_layers(
-            config_path,
-            list_keys=_deep_merge(
-                _deep_merge(
-                    _config_list_keys(
-                        terminal_enabled=terminal_enabled,
-                        existing_disabled=_disabled_toolsets(_parse_yaml_config(pre_merge)),
-                        mcp_servers=mcp_servers,
-                    ),
-                    _terminal_saved_layer(
-                        terminal_enabled=terminal_enabled,
-                        before_backend=terminal_backend,
-                        after_backend=_terminal_backend_in_config(pre_merge),
-                        saved_backend=saved_backend,
-                    ),
-                ),
-                _deep_merge(
+        try:
+            pre_merge = (
+                agent_files.read_untrusted_text(config_path)
+                if agent_files.lexists(config_path)
+                else None
+            )
+            list_merge_changed = _merge_config_yaml_layers(
+                config_path,
+                list_keys=_deep_merge(
                     _deep_merge(
-                        _persona_prompt_layer(system_prompt),
-                        _discovery_key_layer(live_resolve_enabled),
+                        _config_list_keys(
+                            terminal_enabled=terminal_enabled,
+                            existing_disabled=_disabled_toolsets(_parse_yaml_config(pre_merge)),
+                            mcp_servers=mcp_servers,
+                        ),
+                        _terminal_saved_layer(
+                            terminal_enabled=terminal_enabled,
+                            before_backend=terminal_backend,
+                            after_backend=_terminal_backend_in_config(pre_merge),
+                            saved_backend=saved_backend,
+                        ),
                     ),
-                    # The identity key (#3569), layered here and never through
-                    # ``hermes config set`` argv. Computed from the file as it is
-                    # now, after the config-set calls named the agent.
-                    _agent_key_desired(_parse_yaml_config(pre_merge) or {}, state.agent_id),
+                    _deep_merge(
+                        _deep_merge(
+                            _persona_prompt_layer(system_prompt),
+                            _discovery_key_layer(live_resolve_enabled),
+                        ),
+                        # The identity key (#3569), layered here and never through
+                        # ``hermes config set`` argv. Computed from the file as it is
+                        # now, after the config-set calls named the agent.
+                        _agent_key_desired(_parse_yaml_config(pre_merge) or {}, state.agent_id),
+                    ),
                 ),
-            ),
-            overrides_path=OVERRIDES_PATH,
-            persona_names=_hal0_persona_display_names(state),
-            memory_servers=_MEMORY_REACHING_SERVERS,
-        )
+                overrides_path=OVERRIDES_PATH,
+                persona_names=_hal0_persona_display_names(),
+                memory_servers=_MEMORY_REACHING_SERVERS,
+            )
+        except agent_files.REFUSED_ERRORS as exc:
+            # A config.yaml hal0 does not read is left as it is: hal0's list keys
+            # and overrides.yaml are not merged this run, and `hal0 doctor` names
+            # the file (hermes_config_files). The phase does not fail on it.
+            list_merge_changed = False
+            refused_warning = f"config.yaml not merged: {agent_files.refusal_reason(exc)}"
+            errors.append(refused_warning)
 
     # #3854: own model.context_length against the FINAL file, so overrides.yaml
     # and an operator's model pick (both laid down above) decide whether the
@@ -4163,12 +4244,19 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
     if ctx_error is not None:
         ctx_error = f"model.context_length: {ctx_error}"
         errors.append(ctx_error)
-    yaml_warning = alias_error or ctx_error
+    yaml_warning = alias_error or ctx_error or refused_warning
 
     # Legacy honcho.json cleanup — see _disable_honcho_hermes_host.
     honcho_json_changed = _disable_honcho_hermes_host(hermes_home)
 
-    config_after = config_path.read_text(encoding="utf-8") if config_path.exists() else None
+    try:
+        config_after = (
+            agent_files.read_untrusted_text(config_path)
+            if agent_files.lexists(config_path)
+            else None
+        )
+    except agent_files.RefusedFile:
+        config_after = None
     new_hash = content_hash(config_after) if config_after is not None else None
     # Convergence signal: the overlay changed the file content, a list key was
     # merged, or a stale pre-removal honcho.json was disabled. A no-drift
@@ -4822,16 +4910,19 @@ def _phase_persona_seed(ctx: _StepCtx) -> PhaseResult:
     pass picks up the active persona's system_prompt and renders it into
     the prelude block.
 
-    Personas land under ``$HERMES_HOME/personas`` (NOT the personas
-    module's default ``/var/lib/hal0/.hermes/personas``) so the
-    seed phase honours the state's ``hermes_home`` field — tests get a
-    writeable location for free, and on the canonical install path the
-    two resolve to the same directory.
+    Personas land in the store hal0 owns, ``/var/lib/hal0/personas``
+    (:func:`hal0.agents.personas.personas_root`). Before seeding, the files a
+    box kept in ``$HERMES_HOME/personas`` are copied there
+    (:func:`hal0.agents.personas.migrate_out_of_agent_home`), so the seeder
+    finds them and writes defaults only where a persona is missing.
     """
     from hal0.agents import personas as _personas
 
     state = ctx.state
-    root = _personas_root_for(state)
+    root = _personas.personas_root()
+    migration = _personas.migrate_out_of_agent_home(
+        old_root=Path(state.hermes_home) / "personas", new_root=root
+    )
     # Honor ``--repair`` by forcing seed overwrite. Operator edits stand
     # in the steady-state case; repair explicitly resets to known-good.
     overwrite = ctx.repair
@@ -4845,6 +4936,7 @@ def _phase_persona_seed(ctx: _StepCtx) -> PhaseResult:
         status=PhaseStatus.OK,
         details={
             "personas_root": str(root),
+            "migration": migration.as_dict(),
             "active": active,
             "seeded": [p.id for p in written],
             "all_personas": [p.id for p in _personas.list_personas(root=root)],
@@ -4901,11 +4993,18 @@ def _latest_env_snapshot(hermes_home: Path) -> dict[str, Any]:
     Jinja2 ``default`` filters so partial data is OK.
     """
     stable = hermes_home / ENV_SNAPSHOT_NAME
-    candidates = [stable] if stable.exists() else sorted(hermes_home.glob("env-*.json"))
+    if agent_files.lexists(stable):
+        candidates = [stable]
+    else:
+        try:
+            names = agent_files.list_dir(hermes_home)
+        except OSError:
+            names = []
+        candidates = [hermes_home / n for n in names if fnmatch.fnmatch(n, "env-*.json")]
     if not candidates:
         return {}
     try:
-        return json.loads(candidates[-1].read_text(encoding="utf-8"))
+        return json.loads(agent_files.read_untrusted_text(candidates[-1], limit=ENV_SNAPSHOT_CAP))
     except (OSError, json.JSONDecodeError):
         return {}
 
@@ -5953,9 +6052,9 @@ def _nofollow_error(exc: OSError, path: Path) -> str:
     directory and ``O_DIRECTORY`` is set); name it, rather than the errno.
     """
     if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-        if os.path.islink(path):
+        if agent_files.is_link(path):
             return "profiles/ is a symlink" if path.name == "profiles" else "symlink"
-        if path.name == "profiles" and os.path.islink(path.parent):
+        if path.name == "profiles" and agent_files.is_link(path.parent):
             return "HERMES_HOME is a symlink"
     return str(exc)
 
@@ -6099,15 +6198,28 @@ def _merge_profile_config_at(
                             "changed": False,
                             "error": "config.yaml is not a regular file",
                         }
-                    current = fh.read().decode("utf-8")
-                base = yaml.safe_load(current)
+                    if st.st_nlink != 1:
+                        return {
+                            "wired": False,
+                            "changed": False,
+                            "error": "config.yaml has more than one link",
+                        }
+                    raw = fh.read(agent_files.CONFIG_CAP + 1)
+                    if len(raw) > agent_files.CONFIG_CAP:
+                        return {
+                            "wired": False,
+                            "changed": False,
+                            "error": f"config.yaml is larger than {agent_files.CONFIG_CAP} bytes",
+                        }
+                    current = raw.decode("utf-8")
+                base = agent_files.load_yaml(current)
                 if base is None:  # an empty file is an empty mapping; ``[]``/``false`` are not
                     base = {}
                 if not isinstance(base, dict):
                     return {
                         "wired": False,
                         "changed": False,
-                        "error": "config.yaml is not a mapping",
+                        "error": agent_files.NOT_A_MAPPING,
                     }
                 # ``desired`` may depend on the document (the terminal gate
                 # replaces only hal0's own sentinel, never an operator's backend).
@@ -6127,7 +6239,7 @@ def _merge_profile_config_at(
                 changed = merged != base
                 if not changed:
                     break
-                out = yaml.safe_dump(merged, sort_keys=False, default_flow_style=False)
+                out = agent_files.dump_yaml(merged, path=path)
                 # The identity in ``desired`` was derived from the profile's
                 # name: it must still be this directory's name, or an older
                 # sweep would stamp a renamed profile with the wrong one.
@@ -6153,8 +6265,11 @@ def _merge_profile_config_at(
                     "error": "config.yaml kept changing during the sweep",
                 }
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:  # type: ignore[attr-defined]
-        # Never ``str(exc)``: a PyYAML message quotes the offending line, which
-        # in this file can be a resolved Authorization header.
+        # Never ``str(exc)`` of a parse error: a PyYAML message quotes the
+        # offending line, which in this file can be a resolved Authorization
+        # header. A refusal's reason quotes nothing from the file.
+        if isinstance(exc, agent_files.UntrustedYAMLError):
+            return {"wired": False, "changed": False, "error": agent_files.refusal_reason(exc)}
         return {"wired": False, "changed": False, "error": _yaml_error_summary(exc)}
     if opted_out:
         return {"wired": False, "changed": changed, "reason": "opted out"}
@@ -6312,7 +6427,7 @@ def read_profile_memory_private(config_path: Path) -> bool:
     the same rule.
     """
     try:
-        text = Path(config_path).read_text(encoding="utf-8")
+        text = agent_files.read_untrusted_text(Path(config_path))
     except FileNotFoundError:
         return False
     except (OSError, UnicodeDecodeError) as exc:
@@ -6323,9 +6438,7 @@ def read_profile_memory_private(config_path: Path) -> bool:
         )
         return True
     try:
-        import yaml  # type: ignore[import-untyped]
-
-        data = yaml.safe_load(text)
+        data = agent_files.load_yaml(text)
     except Exception as exc:
         log.warning(
             "hermes.memory_private_unparseable",
@@ -7460,12 +7573,10 @@ def _refresh_context_stamp(
     fetch_anchor_models: Callable[..., tuple[dict[str, Any] | None, list[dict[str, Any]]]] | None,
 ) -> None:
     """Re-reconcile ``model.context_length`` iff hal0 recorded a stamp (#3854)."""
-    if not config_path.exists():
+    if not agent_files.lexists(config_path):
         return
     try:
-        import yaml
-
-        data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        data = agent_files.load_yaml(agent_files.read_untrusted_text(config_path))
     except Exception:
         return
     hal0 = data.get("hal0") if isinstance(data, dict) else None
@@ -7531,7 +7642,7 @@ def render_live_context(
     # HERMES.md names it too.
     try:
         kept_for_template = _foreign_model_wiring(
-            (hermes_home / "config.yaml").read_text(encoding="utf-8")
+            agent_files.read_untrusted_text(hermes_home / "config.yaml")
         )
     except (OSError, UnicodeDecodeError):
         kept_for_template = None
@@ -8924,16 +9035,18 @@ def _smoke_chat_completions(state: BootstrapState, _io: InstallIO) -> tuple[bool
     import yaml  # type: ignore[import-untyped]
 
     config_path = Path(state.hermes_home) / "config.yaml"
-    if not config_path.exists():
+    if not agent_files.lexists(config_path):
         return (False, "config.yaml missing — bootstrap incomplete")
     try:
-        cfg = yaml.safe_load(config_path.read_text()) or {}
+        cfg = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
     except (OSError, yaml.YAMLError) as exc:
         return (False, f"config parse: {exc}")
     model_cfg = cfg.get("model") or {}
     base_url = model_cfg.get("base_url", "")
     model_name = model_cfg.get("default", "")
-    kept = state.operator_model_kept or _foreign_model_wiring(config_path.read_text())
+    kept = state.operator_model_kept or _foreign_model_wiring(
+        agent_files.read_untrusted_text(config_path)
+    )
     if kept:
         # The operator's own pick (#3309): hal0 does not own its endpoint or
         # credentials, so a failed round-trip is not a hal0 wiring defect.
@@ -9037,10 +9150,10 @@ def _anchor_window(state: BootstrapState, io: InstallIO) -> AnchorWindow | str:
     import yaml  # type: ignore[import-untyped]
 
     config_path = Path(state.hermes_home) / "config.yaml"
-    if not config_path.exists():
+    if not agent_files.lexists(config_path):
         return "config.yaml missing — bootstrap incomplete"
     try:
-        cfg = yaml.safe_load(config_path.read_text()) or {}
+        cfg = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
     except (OSError, yaml.YAMLError) as exc:
         return f"config parse: {exc}"
     model_cfg = cfg.get("model") or {}
@@ -9162,16 +9275,18 @@ def _smoke_hermes_md_contains_primary(
     if not hermes_md.exists():
         return (False, f"{hermes_md} not present")
     config = Path(state.hermes_home) / "config.yaml"
-    if not config.exists():
+    if not agent_files.lexists(config):
         return (False, f"{config} not present")
     try:
         import yaml
 
-        cfg = yaml.safe_load(config.read_text()) or {}
+        cfg = agent_files.load_yaml(agent_files.read_untrusted_text(config)) or {}
     except (OSError, yaml.YAMLError) as exc:
         return (False, f"config parse: {exc}")
     primary = str((cfg.get("model") or {}).get("default") or "").strip()
-    kept = state.operator_model_kept or _foreign_model_wiring(config.read_text())
+    kept = state.operator_model_kept or _foreign_model_wiring(
+        agent_files.read_untrusted_text(config)
+    )
     if kept:
         return (None, f"operator model kept ({kept}); not compared with HERMES.md")
     if not primary:
@@ -9390,10 +9505,10 @@ def _read_model_wiring(state: BootstrapState) -> tuple[str, str] | str:
     import yaml  # type: ignore[import-untyped]
 
     config_path = Path(state.hermes_home) / "config.yaml"
-    if not config_path.exists():
+    if not agent_files.lexists(config_path):
         return "config.yaml missing"
     try:
-        cfg = yaml.safe_load(config_path.read_text()) or {}
+        cfg = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
     except (OSError, yaml.YAMLError) as exc:
         return f"config parse: {exc}"
     model_cfg = cfg.get("model") or {}
@@ -9610,11 +9725,9 @@ def _phase_self_report(ctx: _StepCtx) -> PhaseResult:
     smoke_failures = smoke.get("failures") or []
     primary_alias = ""
     config_path = Path(state.hermes_home) / "config.yaml"
-    if config_path.exists():
+    if agent_files.lexists(config_path):
         try:
-            import yaml  # type: ignore[import-untyped]
-
-            cfg = yaml.safe_load(config_path.read_text()) or {}
+            cfg = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
             primary_alias = (cfg.get("model") or {}).get("default", "")
         except (OSError, Exception):
             pass
@@ -10370,6 +10483,22 @@ _INSTALL_STEPS: tuple[tuple[str, Callable[[_StepCtx], PhaseResult]], ...] = (
 )
 
 
+#: Why the provisioning phases do not run as root, and what to run instead.
+ROOT_PROVISION_REFUSAL = (
+    "hal0 does not run the Hermes provisioning phases as root; run "
+    "`sudo hal0 agent reprovision hermes`, which runs them as the service account"
+)
+
+
+class RootProvisioningRefused(RuntimeError):
+    """:func:`install_hermes` was called with euid 0."""
+
+
+def _phases_as_root() -> bool:
+    """True when this process would run the phases as root. Module-level seam."""
+    return os.geteuid() == 0
+
+
 def install_hermes(
     *,
     repair: bool = False,
@@ -10397,7 +10526,12 @@ def install_hermes(
     The injectable knobs (``hermes_home``/``venv``/``agent_id``/``io``/
     ``state_root``) carry production defaults, so ``install_hermes(repair=...)``
     is the whole public contract; tests point them at a tmp tree.
+
+    Raises :class:`RootProvisioningRefused` with euid 0: the phases run as the
+    service account only (``hal0 agent reprovision hermes`` drops to it).
     """
+    if _phases_as_root():
+        raise RootProvisioningRefused(ROOT_PROVISION_REFUSAL)
     io = io if io is not None else InstallIO()
     state = BootstrapState(hermes_home=str(hermes_home), venv=str(venv), agent_id=agent_id)
 
@@ -10589,7 +10723,13 @@ def bootstrap_cli(
     parameters are gone too (#2445): the pass is linear with no plan-only
     mode, so "dry run" only ever meant "real install, no report" and phase
     skipping was silently dropped. The CLI now refuses both flags up front.
+
+    With euid 0 it runs no phase, prints :data:`ROOT_PROVISION_REFUSAL` and
+    returns 1.
     """
+    if _phases_as_root():
+        print(ROOT_PROVISION_REFUSAL, file=sys.stderr)
+        return 1
     report = install_hermes(repair=repair, state_root=state_root, verbose=verbose)
     if verbose:
         target = (state_root or _DEFAULT_STATE_ROOT) / _STATE_FILE_NAME

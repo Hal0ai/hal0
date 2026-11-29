@@ -9,6 +9,7 @@ import pytest
 import typer
 from rich.console import Console
 
+from hal0.agents import agent_files
 from hal0.cli import doctor_all as da
 from hal0.cli.doctor_verify import Check
 
@@ -48,6 +49,8 @@ def test_existence_errors_warn(
         raise error("cannot traverse parent")
 
     monkeypatch.setattr(Path, "exists", denied)
+    # The Hermes rows check existence by descriptor (agent_files.lexists, #4179).
+    monkeypatch.setattr(agent_files, "lexists", denied)
     row = check(**kwargs)
     assert row.key == key
     assert row.status == "warn"
@@ -71,7 +74,9 @@ def test_read_errors_warn(
     monkeypatch: pytest.MonkeyPatch, check: Callable[..., Check], kwargs: dict[str, Any]
 ) -> None:
     monkeypatch.setattr(Path, "exists", lambda path: True)
+    monkeypatch.setattr(agent_files, "lexists", lambda path: True)
     monkeypatch.setattr(Path, "read_text", _denied)
+    monkeypatch.setattr(agent_files, "read_untrusted_text", _denied)
     row = check(**kwargs)
     assert row.status == "warn"
     assert "sudo hal0 doctor all" in row.detail
@@ -115,6 +120,7 @@ def test_anchor_helper_error_warns(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
 
 def test_approvals_helper_error_warns(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Path, "exists", lambda path: True)
+    monkeypatch.setattr(agent_files, "lexists", lambda path: True)
     row = da.check_hermes_command_approvals(status_fn=_denied)
     assert row.status == "warn"
     assert "sudo hal0 doctor all" in row.detail
@@ -164,6 +170,7 @@ def test_all_finishes_and_preserves_exit_code(
             )
     monkeypatch.setattr(hp, "HERMES_HOME_DEFAULT", tmp_path)
     monkeypatch.setattr(Path, "exists", _denied)
+    monkeypatch.setattr(agent_files, "lexists", _denied)
     monkeypatch.setattr(
         da,
         "gather_payloads",

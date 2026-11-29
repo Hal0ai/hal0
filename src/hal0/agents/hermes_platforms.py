@@ -39,6 +39,11 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from hal0.agents import agent_files
+
+#: Cap on an install's ``facts.json`` read back from ``HERMES_HOME``.
+FACTS_CAP = 256 * 1024
+
 #: The ``aiohttp``-only extra (``sms = ["aiohttp==3.14.3"]``,
 #: ``pyproject.toml:403`` at d923a5eb). Upstream uses it the same way: its
 #: WhatsApp adapter lazily installs ``sms`` for aiohttp
@@ -126,10 +131,11 @@ _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 
 def read_env_file(path: Path) -> dict[str, str]:
-    """``KEY=VALUE`` lines of a dotenv or systemd environment file; ``{}`` if unreadable."""
+    """``KEY=VALUE`` lines of a dotenv or systemd environment file; ``{}`` if
+    unreadable or refused (:func:`hal0.agents.agent_files.read_untrusted_text`)."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = agent_files.read_untrusted_text(path)
+    except OSError:
         return {}
     out: dict[str, str] = {}
     for line in text.splitlines():
@@ -285,8 +291,8 @@ def configured_platform_names(
 
     home = Path(hermes_home)
     try:
-        config = hp._parse_yaml_config((home / "config.yaml").read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError):
+        config = hp._parse_yaml_config(agent_files.read_untrusted_text(home / "config.yaml"))
+    except OSError:
         config = None
     envs = [read_env_file(home / ".env")]
     if secrets_env is not None:
@@ -369,7 +375,11 @@ def committed_generation(hermes_home: Path, src: Path) -> Path | None:
 
     state = Path(hermes_home) / "installs" / install_key(src)
     try:
-        data = json.loads((state / "facts.json").read_text(encoding="utf-8-sig"))
+        data = json.loads(
+            agent_files.read_untrusted_text(state / "facts.json", limit=FACTS_CAP).removeprefix(
+                "\ufeff"
+            )
+        )
         value = data["packages"]["venv"]["environment"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -381,7 +391,7 @@ def committed_generation(hermes_home: Path, src: Path) -> Path | None:
         inside = environment.resolve().is_relative_to(generations.resolve())
     except OSError:
         return None
-    if not inside or not (environment / "pyvenv.cfg").is_file():
+    if not inside or not agent_files.is_regular(environment / "pyvenv.cfg"):
         return None
     return environment
 
@@ -407,7 +417,11 @@ def generation_extras(hermes_home: Path, src: Path) -> tuple[str, ...]:
         return ()
     state = Path(hermes_home) / "installs" / install_key(src)
     try:
-        data = json.loads((state / "facts.json").read_text(encoding="utf-8-sig"))
+        data = json.loads(
+            agent_files.read_untrusted_text(state / "facts.json", limit=FACTS_CAP).removeprefix(
+                "\ufeff"
+            )
+        )
         extras = data["packages"]["venv"]["extras"]
     except (OSError, ValueError, KeyError, TypeError):
         return ()

@@ -2062,9 +2062,8 @@ async def _boot_seeds(app: FastAPI, ctx: BootState) -> None:
     than in the memory-dependent terminal ``_boot_brain_lane`` phase:
 
     - ``persona_seed`` — DEDUPED, not re-added. This phase already called
-      ``seed_default_personas(root=hermes_home / "personas")`` below
-      before persona_seed existed as an install step at all; that call is
-      unchanged and IS this relocation for personas — the standalone
+      ``seed_default_personas`` below before persona_seed existed as an
+      install step at all; that call IS this relocation for personas — the standalone
       ``hermes_provision._phase_persona_seed`` function is kept only for
       its own direct-call unit coverage (its wider agent_id/overwrite
       handling collapses to the same defaults this call already used).
@@ -2081,30 +2080,29 @@ async def _boot_seeds(app: FastAPI, ctx: BootState) -> None:
     # equivalent of `hal0 agent install hermes --repair`'s forced reset;
     # an operator who needs a hard reset removes the persona TOML(s) and
     # restarts hal0-api, or re-runs `--repair` (still installed, just no
-    # longer touching personas). The root goes through paths.var_lib()
-    # rather than the module's PERSONAS_ROOT constant so HAL0_HOME installs
-    # (tests, dev boxes) seed under their own tree instead of the host's
-    # /var/lib/hal0 — in FHS production the two resolve identically.
+    # longer touching personas). The store is personas.personas_root(), under
+    # paths.var_lib(), so HAL0_HOME installs (tests, dev boxes) seed under their
+    # own tree instead of the host's /var/lib/hal0.
+    #
+    # Files hal0 reads as configuration live in a path hal0 owns: the store is
+    # /var/lib/hal0/personas, and the files a box kept in HERMES_HOME/personas
+    # are copied there first (migrate_out_of_agent_home, as hal0), so the
+    # seeder sees them and only fills in what is missing.
     try:
         from hal0.agents.hermes_provision import mark_home_managed_if_owned
-        from hal0.agents.personas import seed_default_personas
+        from hal0.agents.personas import migrate_out_of_agent_home, seed_default_personas
         from hal0.config import paths as _hal0_paths
 
         hermes_home = _hal0_paths.var_lib() / ".hermes"
-        # Stamp `.hal0-managed` BEFORE seeding personas. This seed populates
-        # HERMES_HOME on every fresh box before `hal0 agent install hermes`
-        # runs; without the marker the bootstrap's home-claim guard mistakes
-        # hal0's OWN seeded personas for a foreign tree and fatal-aborts every
-        # phase ("unclaimed HERMES_HOME"). A genuine foreign tree stays
-        # unstamped so capture still requires --adopt (returns False here).
+        # Stamp `.hal0-managed` on the agent's home: the agent manager's
+        # uninstall gate refuses to remove a home without it.
         claimed = await asyncio.to_thread(mark_home_managed_if_owned, hermes_home)
         if not claimed:
             log.info("personas.startup_seed_foreign_home", home=str(hermes_home))
 
-        seeded_personas = await asyncio.to_thread(
-            seed_default_personas,
-            root=hermes_home / "personas",
-        )
+        # Logs what it copied and what it refused itself.
+        await asyncio.to_thread(migrate_out_of_agent_home)
+        seeded_personas = await asyncio.to_thread(seed_default_personas)
         if seeded_personas:
             log.info("personas.startup_seed", ids=[p.id for p in seeded_personas])
     except Exception as exc:  # seeding must never block startup

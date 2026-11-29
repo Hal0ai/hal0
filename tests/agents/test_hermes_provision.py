@@ -1817,12 +1817,10 @@ def test_merge_retires_a_personality_hal0_wrote(tmp_path: Path, current: str, re
 def test_persona_display_names_cover_seeds_and_the_store(tmp_path: Path) -> None:
     from hal0.agents import personas
 
-    state = hp.BootstrapState(venv=str(tmp_path / "v"), hermes_home=str(tmp_path / "h"))
-    root = hp._personas_root_for(state)
     seeded = personas._seed_coder("hermes")
     seeded.display_name = "Concise"
-    personas.save_persona(seeded, root=root)
-    names = hp._hal0_persona_display_names(state)
+    personas.save_persona(seeded)
+    names = hp._hal0_persona_display_names()
     assert {"Hermes", "Coder", "hal0 Brain", "Concise"} <= set(names)
 
 
@@ -1870,8 +1868,8 @@ def test_release_config_invariants_render_the_persona_when_both_keys_are_gone(
     from hal0.agents import personas
 
     monkeypatch.setattr(hp, "OVERRIDES_PATH", tmp_path / "absent.yaml")
-    monkeypatch.setattr(personas, "PERSONAS_ROOT", tmp_path / "no-host-personas")
-    personas.seed_default_personas(root=tmp_path / "personas")
+    monkeypatch.setattr(personas, "PERSONAS_ROOT", tmp_path / "store")
+    personas.seed_default_personas()
     (tmp_path / "config.yaml").write_text("agent:\n  max_turns: 60\n")
     assert hp.apply_release_config_invariants(tmp_path) is True
     prompt = yaml.safe_load((tmp_path / "config.yaml").read_text())["agent"]["system_prompt"]
@@ -6501,6 +6499,41 @@ def test_wire_named_profiles_refuses_a_fifo_config(tmp_path: Path, monkeypatch) 
     report = hp.wire_named_profiles(home)
     assert report["errors"]["pipe"] == "config.yaml is not a regular file"
     assert report["wired"] == ["ok"]
+
+
+def test_wire_named_profiles_refuses_a_hard_linked_config(tmp_path: Path, monkeypatch) -> None:
+    """A profile config.yaml with a second link is not read (#4179)."""
+    import os
+
+    monkeypatch.setattr("hal0.service_identity.service_key", lambda prefer=None: None)
+    home = _profiles(tmp_path, ok="a: 1\n", linked=None)
+    other = tmp_path / "other.yaml"
+    other.write_text("a: 2\n")
+    os.link(other, home / "profiles" / "linked" / "config.yaml")
+    report = hp.wire_named_profiles(home)
+    assert report["errors"]["linked"] == "config.yaml has more than one link"
+    assert report["wired"] == ["ok"]
+    assert other.read_text() == "a: 2\n"
+
+
+def test_wire_named_profiles_refuses_an_oversized_config(tmp_path: Path, monkeypatch) -> None:
+    """A profile config.yaml over its 256 KiB cap is not read (#4179)."""
+    monkeypatch.setattr("hal0.service_identity.service_key", lambda prefer=None: None)
+    home = _profiles(tmp_path, ok="a: 1\n", big="#" * (256 * 1024 + 1))
+    report = hp.wire_named_profiles(home)
+    assert "larger than" in report["errors"]["big"]
+    assert report["wired"] == ["ok"]
+
+
+def test_parse_yaml_config_bounds_aliases() -> None:
+    """config.yaml from the agent's home loads ordinary anchors and refuses an
+    alias fan-out over the node budget."""
+    assert hp._parse_yaml_config("a: &x 1\nb: *x\n") == {"a": 1, "b": 1}
+    bomb = "a0: &a0 [x, x, x, x, x, x, x, x, x]\n" + "".join(
+        f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 9)}]\n" for i in range(1, 10)
+    )
+    assert hp._parse_yaml_config(bomb) is None
+    assert hp._parse_yaml_config("a: 1\n") == {"a": 1}
 
 
 def test_wire_named_profiles_contains_a_stat_failure_to_that_profile(

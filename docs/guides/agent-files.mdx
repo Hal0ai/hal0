@@ -1,0 +1,101 @@
+---
+title: Agent files and personas
+description: The rules hal0 applies to the Hermes config files it reads, and the persona store in /var/lib/hal0/personas — the persona commands, the move from the agent's home, and what a rollback sees.
+sidebar:
+  order: 62
+---
+
+This page covers two kinds of file around the bundled Hermes agent: the
+`config.yaml` files in the agent's home that hal0 reads, and the persona store
+hal0 keeps for itself. Installing and running the agent is on
+[Run agents](/docs/guides/run-agents).
+
+## Hermes config files hal0 reads
+
+hal0 reads each Hermes `config.yaml`, the root one and every profile's, only
+when it is a regular file with one link and at most 256 KiB, and parses it
+with YAML anchors and aliases allowed within two budgets: at most 100,000
+nodes and at most 256 KiB of values once aliases are expanded, each aliased
+node counted every time it is reached, nested at most 64 deep. A file over
+either budget is refused as too large even when the file itself is small. hal0
+also never writes a `config.yaml` larger than 256 KiB. A refused file is left
+as it is; `hal0 doctor all` names it on the "Hermes config files hal0 reads"
+row with the reason. To fix it, fix or move the file aside, then run
+`sudo hal0 agent reprovision hermes --repair`. On a box with the terminal tool
+off, a refused root or profile `config.yaml` stops a release activation, because
+that config would keep the terminal tool; with the terminal tool on, the
+activation carries on and leaves the file as it is.
+
+## Personas
+
+A persona is a TOML file pairing a system prompt with tool gating:
+
+```sh
+hal0 agent personas list                 # list + mark the active one
+hal0 agent personas show <id>            # print a persona's TOML (good template)
+hal0 agent personas activate <id>        # switch the active persona
+```
+
+Activating writes the active pointer atomically, renders the persona's prompt
+into Hermes's `config.yaml` as `agent.system_prompt`. Hermes re-reads that file
+without a restart: new sessions and the next gateway turn use the new prompt,
+while a dashboard chat that is already open keeps the old one until you start a
+new chat. The same happens when you edit the active persona in the dashboard
+(or `PUT /api/agents/hermes/personas/<id>`); editing a persona that is not
+active changes nothing in Hermes until you activate it. Switching persona does
+not touch named Hermes profiles (`coder`, `homelab`, `research`). The command
+prints what was and was not applied. If the config could not be written (the
+command was not run with enough privilege to write the Hermes config), the
+pointer still moved but the prompt is not live; run
+`sudo hal0 agent reprovision hermes --repair` to apply it. `--no-apply` only
+moves the pointer. An `agent.system_prompt` in `overrides.yaml` wins over the
+persona prompt.
+
+`tools_allowed` and `preferred_model` are steward-only. Only the `hal0-brain`
+persona enforces them; Hermes ignores both, so the dashboard editor and
+`personas show` hide them for every other persona. To author your own, copy
+`personas show` output, change the persona id, and save it under the persona
+store as `<id>.toml`.
+
+The persona store is `/var/lib/hal0/personas`, owned by `hal0` (directory
+`0750`, files `0640`). Files hal0 reads as configuration live in a path hal0
+owns, so the store sits outside Hermes's home. A box upgraded from a release
+that kept the personas in `/var/lib/hal0/.hermes/personas` has them copied to
+the new store when `hal0-api` starts: each file is carried over byte for byte,
+hand edits included, along with the active pointer, and a file already in the
+new store is never replaced. The old files are left where they were and hal0
+no longer reads them.
+
+The move leaves an old entry where it is, and names it in the `hal0-api` log as
+`personas.migrate_refused`, when it is:
+
+- a symlink, or not a regular file;
+- a file with more than one link;
+- not owned by `hal0`;
+- larger than 64 KiB;
+- an invalid id: a name other than `<id>.toml` or `active.txt`, where an id is
+  a letter or digit followed by up to 127 letters, digits, `_`, `.` or `-`, or
+  an `active.txt` whose value is not such an id.
+
+It also leaves the whole old directory alone when that directory is a symlink
+or not owned by `hal0`.
+
+Three consequences of the move:
+
+- The store is `0750`, so `hal0 agent personas list` and `show` need an
+  account in the `hal0` group, or `sudo hal0 agent personas list`.
+- `hal0 agent install hermes --reset-personas` before `hal0-api` first starts
+  on the new release writes the default `hermes.toml` and `active.txt` into the
+  new store. The move then does not
+  carry an edited `hermes.toml` or the old active pointer; custom personas are
+  still carried.
+- A rollback to an earlier release reads the old files as they were at the
+  move. After rolling forward again the new store wins: an edit made in the old
+  place during the rollback is not carried. `hal0 doctor all` shows the result in its "Persona
+store move" row: a failure when the new store cannot be used or a file is still
+to be copied, and a warning that names each entry the move left behind.
+
+## Related
+
+- [Run agents](/docs/guides/run-agents) — install and manage Hermes.
+- [The Agents view](/docs/guides/agents-view) — the persona picker on the Hermes card.

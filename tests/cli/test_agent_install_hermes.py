@@ -513,7 +513,7 @@ def test_reset_hermes_personas_overwrites_divergent_file(monkeypatch, tmp_path) 
 
     # First call seeds the canonical defaults fresh (nothing existed yet).
     ac._reset_hermes_personas()
-    persona_path = var_lib_root / ".hermes" / "personas" / "hermes.toml"
+    persona_path = var_lib_root / "personas" / "hermes.toml"
     assert persona_path.exists()
     assert _personas.load_persona("hermes", root=persona_path.parent).display_name == "Hermes"
 

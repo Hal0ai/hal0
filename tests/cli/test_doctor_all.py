@@ -1555,6 +1555,16 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
     )
     monkeypatch.setattr(
         da,
+        "check_persona_store",
+        lambda **_kw: Check("persona_store", "Persona store move", "pass", "stubbed"),
+    )
+    monkeypatch.setattr(
+        da,
+        "check_hermes_config_files",
+        lambda **_kw: Check("hermes_config_files", "Hermes config files", "pass", "stubbed"),
+    )
+    monkeypatch.setattr(
+        da,
         "check_hermes_anchor_window",
         lambda **_kw: Check(
             "hermes_anchor_window", "Hermes anchor context window", "pass", "stubbed"
@@ -1716,7 +1726,7 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
     assert set(projects_kwargs) == {"memory", "base"}
     assert set(owners_kwargs) == {"memory", "base"}
     # Verify rows plus the extra evidence rows (gtt-leak, api-unit).
-    assert keys[-57:] == [
+    assert keys[-59:] == [
         "auth",
         "models",
         "registry-toml",
@@ -1759,6 +1769,8 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
         "hermes-gateway-unit",
         "hermes-dashboard-token",
         "hermes-kanban",
+        "hermes_config_files",
+        "persona_store",
         "hermes_anchor_window",
         "hermes_model_choice",
         "hal0_linger",
@@ -2221,9 +2233,11 @@ def test_command_approvals_invalid_value_warns(tmp_path) -> None:
     assert c.status == "warn" and "'bogus'" in c.detail
 
 
-def test_command_approvals_unreadable_config_is_not_a_finding(tmp_path) -> None:
+def test_command_approvals_config_without_the_key_passes(tmp_path) -> None:
+    # A readable config.yaml with no approvals.mode passes; an unreadable or
+    # refused one warns (test_doctor_rows_file_states.py).
     c = _approvals_check(tmp_path, rendered=None, in_sync=None)
-    assert c.status == "pass" and "run as root" in c.detail
+    assert c.status == "pass" and "approvals.mode is not set" in c.detail
 
 
 def test_delegation_slot_default_passes() -> None:
@@ -2371,29 +2385,24 @@ def test_check_hermes_api_upstreams_absent_passes(tmp_path) -> None:
 def test_check_hermes_api_upstreams_unreadable_home_warns(tmp_path, monkeypatch) -> None:
     """Ruling 2: a 0700 Hermes home seen by a non-hal0 user is a WARN, never PASS."""
     home = _hermes_home(tmp_path)
-    real_access = da.os.access
-
-    def fake_access(path, mode, *a, **kw):
-        if Path(path) == home:
-            return False
-        return real_access(path, mode, *a, **kw)
-
-    monkeypatch.setattr(da.os, "access", fake_access)
+    monkeypatch.setattr(da, "_can_list", lambda p: Path(p) != home)
     c = da.check_hermes_api_upstreams(home=home, upstreams_payload=[])
     assert c.status == "warn"
     assert c.detail == f"cannot read {home}; run hal0 doctor as hal0 or root"
 
 
 def test_check_hermes_api_upstreams_config_permission_error_warns(tmp_path, monkeypatch) -> None:
+    from hal0.agents import agent_files
+
     home = _hermes_home(tmp_path)
-    real_stat = Path.stat
+    real_lexists = agent_files.lexists
 
-    def fake_stat(self, *a, **kw):
-        if self.name == "config.yaml":
-            raise PermissionError(13, "Permission denied", str(self))
-        return real_stat(self, *a, **kw)
+    def fake_lexists(path):
+        if Path(path).name == "config.yaml":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_lexists(path)
 
-    monkeypatch.setattr(Path, "stat", fake_stat)
+    monkeypatch.setattr(agent_files, "lexists", fake_lexists)
     c = da.check_hermes_api_upstreams(home=home, upstreams_payload=[])
     assert c.status == "warn"
     assert c.detail == f"cannot read {home}; run hal0 doctor as hal0 or root"
@@ -2477,17 +2486,19 @@ def test_check_hermes_api_upstreams_warns_on_collision(tmp_path) -> None:
 def test_check_hermes_api_upstreams_warns_on_unreadable_env(tmp_path) -> None:
     home = _hermes_home(tmp_path)
     env = home / "profiles" / "alpha" / ".env"
-    orig = da.Path.read_text
+    from hal0.agents import agent_files
 
-    def _deny(self, *a, **k):
-        if self == env:
+    orig = agent_files.read_untrusted_text
+
+    def _deny(path, *a, **k):
+        if Path(path) == env:
             raise PermissionError("denied")
-        return orig(self, *a, **k)
+        return orig(path, *a, **k)
 
     import pytest as _pt
 
     with _pt.MonkeyPatch.context() as mp:
-        mp.setattr(da.Path, "read_text", _deny)
+        mp.setattr(agent_files, "read_untrusted_text", _deny)
         c = _api(home)
     assert c.status == "warn"
     assert "cannot read" in c.detail and "run hal0 doctor as hal0 or root" in c.detail
@@ -2592,14 +2603,7 @@ def test_profiles_mcp_passes_with_no_named_profiles(tmp_path) -> None:
 
 def test_profiles_mcp_warns_when_profiles_dir_unreadable(tmp_path, monkeypatch) -> None:
     home = _profiles_home(tmp_path, coder=_WIRED)
-    real_access = da.os.access
-
-    def fake_access(path, mode, *a, **kw):
-        if Path(path) == home / "profiles":
-            return False
-        return real_access(path, mode, *a, **kw)
-
-    monkeypatch.setattr(da.os, "access", fake_access)
+    monkeypatch.setattr(da, "_can_list", lambda p: Path(p) != home / "profiles")
     c = da.check_hermes_profiles_mcp(auth={"auth_required": True}, home=home)
     assert c.status == "warn" and "run hal0 doctor as hal0 or root" in c.detail
 
@@ -2655,15 +2659,17 @@ def test_profiles_mcp_reports_opt_out(tmp_path) -> None:
 
 
 def test_profiles_mcp_warns_when_enumeration_fails(tmp_path, monkeypatch) -> None:
+    from hal0.agents import agent_files
+
     home = _profiles_home(tmp_path, coder=_WIRED)
-    real = Path.iterdir
+    real = agent_files.list_dir
 
-    def boom(self):
-        if self == home / "profiles":
+    def boom(path):
+        if Path(path) == home / "profiles":
             raise OSError("io error")
-        return real(self)
+        return real(path)
 
-    monkeypatch.setattr(Path, "iterdir", boom)
+    monkeypatch.setattr(agent_files, "list_dir", boom)
     c = da.check_hermes_profiles_mcp(auth={"auth_required": True}, home=home)
     assert c.status == "warn" and "cannot list" in c.detail
 
@@ -2761,14 +2767,7 @@ def test_profiles_mcp_treats_non_mapping_headers_as_missing_auth(tmp_path) -> No
 def test_profiles_mcp_warns_when_home_is_not_traversable(tmp_path, monkeypatch) -> None:
     """A 0700 Hermes home seen by another user: ``is_dir()`` is False, not an error."""
     home = _profiles_home(tmp_path, coder=_WIRED)
-    real_access = da.os.access
-
-    def fake_access(path, mode, *a, **kw):
-        if Path(path) == home:
-            return False
-        return real_access(path, mode, *a, **kw)
-
-    monkeypatch.setattr(da.os, "access", fake_access)
+    monkeypatch.setattr(da, "_can_list", lambda p: Path(p) != home)
     c = da.check_hermes_profiles_mcp(auth={"auth_required": True}, home=home)
     assert c.status == "warn" and "run hal0 doctor as hal0 or root" in c.detail
 
@@ -2840,7 +2839,7 @@ def test_profiles_mcp_reports_a_falsy_document_as_unreadable(tmp_path) -> None:
     home = _profiles_home(tmp_path, coder="[]\n", lab="")
     c = da.check_hermes_profiles_mcp(auth={"auth_required": True}, home=home)
     assert c.status == "warn"
-    assert "coder is unreadable or not a mapping" in c.detail and "fix it by hand" in c.detail
+    assert "coder (refused: not a mapping)" in c.detail and "fix it by hand" in c.detail
     assert "lab not wired" in c.detail.replace("profile(s) ", "")
 
 
@@ -2849,12 +2848,7 @@ def test_generation_extras_warns_when_the_home_is_unreadable(tmp_path, monkeypat
 
     home, venv, root = _release_layout(tmp_path, ["web", "mcp"], generation_extras=["telegram"])
     monkeypatch.setattr(rel, "release_root_for", lambda _v: root)
-    real_access = da.os.access
-    monkeypatch.setattr(
-        da.os,
-        "access",
-        lambda p, m, *a, **k: False if Path(p) == home else real_access(p, m, *a, **k),
-    )
+    monkeypatch.setattr(da, "_can_list", lambda p: Path(p) != home)
     c = da.check_hermes_generation_extras(home=home, venv=venv)
     assert c.status == "warn" and "run hal0 doctor as hal0 or root" in c.detail
 
@@ -2866,7 +2860,7 @@ def test_profiles_mcp_rejects_a_fifo_config_without_reading_it(tmp_path) -> None
     home = _profiles_home(tmp_path, pipe=None, coder=_WIRED)
     os.mkfifo(home / "profiles" / "pipe" / "config.yaml")
     c = da.check_hermes_profiles_mcp(auth={"auth_required": True}, home=home)
-    assert c.status == "warn" and "pipe is unreadable or not a mapping" in c.detail
+    assert c.status == "warn" and "pipe (refused: not a regular file)" in c.detail
 
 
 def test_profiles_mcp_warns_on_a_symlinked_home(tmp_path) -> None:
@@ -3018,14 +3012,16 @@ def test_gateway_unit_unreadable_home_warns(tmp_path, monkeypatch) -> None:
     home.mkdir()
     cfg = home / "config.yaml"
     cfg.write_text("model: x\n")
-    real_stat = Path.stat
+    from hal0.agents import agent_files
 
-    def deny(self, *a, **k):
-        if self == cfg:
-            raise PermissionError(13, "denied", str(self))
-        return real_stat(self, *a, **k)
+    real_lexists = agent_files.lexists
 
-    monkeypatch.setattr(Path, "stat", deny)
+    def deny(path):
+        if Path(path) == cfg:
+            raise PermissionError(13, "denied", str(path))
+        return real_lexists(path)
+
+    monkeypatch.setattr(agent_files, "lexists", deny)
     c = da.check_hermes_gateway_unit(home=home, unit_path=tmp_path / "u", proc=_proc(tmp_path, []))
     assert c.status == "warn" and "run hal0 doctor as hal0 or root" in c.detail
     # The shared check names the state `unreadable`; the report card keeps it a warning.
@@ -4941,3 +4937,50 @@ def test_decision_lane_four_states_name_the_next_step(monkeypatch: pytest.Monkey
         memory=_LIVE_MEMORY, decision=local, probe=lambda _u: False
     )
     assert down.status == "warn" and "installed but not answering" in down.detail
+
+
+def test_one_row_raising_does_not_end_doctor_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        da,
+        "gather_payloads",
+        lambda base=None: {
+            "health": None,
+            "urls": None,
+            "system": None,
+            "capabilities": None,
+            "memory": None,
+            "services": None,
+        },
+    )
+    monkeypatch.setattr(da, "_get_any", lambda *a, **k: None)
+    monkeypatch.setattr(da, "build_checks", lambda **_k: [])
+
+    def boom(**_kw):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    def boom_check_hermes_config_files(**_kw):
+        return boom()
+
+    boom_check_hermes_config_files.__name__ = "check_hermes_config_files"
+    monkeypatch.setattr(da, "check_hermes_config_files", boom_check_hermes_config_files)
+    for name in [
+        n for n in da.__all__ if n.startswith("check_") and n != "check_hermes_config_files"
+    ]:
+        monkeypatch.setattr(da, name, lambda *a, _n=name, **k: Check(_n, _n, "pass", "stubbed"))
+    rows = da.build_all_checks()
+    failed = [c for c in rows if c.status == "fail"]
+    assert [c.key for c in failed] == ["hermes_config_files"]
+    assert "RecursionError" in failed[0].detail
+    assert len(rows) > 10
+
+
+def test_mcp_config_auth_reads_a_refused_file_as_refused(tmp_path) -> None:
+    import os
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("mcp_servers: {}\n")
+    os.link(cfg, tmp_path / "second")
+    c = da.check_hermes_mcp_config_auth(auth={"auth_required": True}, config_path=cfg)
+    assert c.status == "warn"
+    assert "is refused (more than one link)" in c.detail
+    assert "sudo" not in c.detail

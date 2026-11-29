@@ -493,3 +493,31 @@ async def test_sync_reconciles_even_when_profile_wiring_fails(
     monkeypatch.setattr(hermes_upstreams, "reconcile_hermes_upstreams", _recording(reg))
     report = await sync_hermes_upstreams(reg, home=home)
     assert report["profiles_wired"] == [] and report["seen_home"] == home
+
+
+class _StrictEnviron(dict):
+    """Rejects what ``os.environ`` rejects: an embedded NUL raises ValueError."""
+
+    def __setitem__(self, key: str, value: str) -> None:
+        if "\x00" in key or "\x00" in value:
+            raise ValueError("embedded null byte")
+        super().__setitem__(key, value)
+
+
+@pytest.mark.parametrize("bad", ["\x00", "\x01", "\x1b[0m", "\x7f"])
+async def test_reconcile_never_puts_a_control_character_into_the_environment(
+    home: Path, monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    (home / "profiles" / "coder" / ".env").write_bytes(
+        f"API_SERVER_KEY={CODER_KEY[:16]}{bad}{CODER_KEY[16:]}\n".encode()
+    )
+    (home / "config.yaml").write_text(
+        f'gateway:\n  platforms:\n    api_server:\n      key: "{DEFAULT_KEY}\\0"\n'
+    )
+    reg = UpstreamRegistry()
+    _patch_models(monkeypatch, reg, {"hermes": ["hermes-agent"]})
+    env = _StrictEnviron()
+    report = await reconcile_hermes_upstreams(reg, home=home, probe=_probe(), environ=env)
+    assert "coder" in report["profiles_without_key"]
+    assert all(not any(c in v for c in "\x00\x01\x1b\x7f") for v in env.values())
+    assert env[env_key_name("default")] == DEFAULT_KEY  # the .env key, not the config's

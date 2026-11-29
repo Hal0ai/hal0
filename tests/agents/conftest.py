@@ -33,6 +33,11 @@ def _euid_root_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     worker. One monkeypatch instance makes the undo order LIFO and correct.
     """
     monkeypatch.setattr(hp.os, "geteuid", lambda: 0)
+    # The fake root above would make install_hermes/bootstrap_cli refuse to run
+    # the phases (they run as the service account only); these tests drive the
+    # phases, so the refusal is off here. test_root_provisioning_refused turns
+    # it back on.
+    monkeypatch.setattr(hp, "_phases_as_root", lambda: False)
     # The fake root above would send every ``hermes config`` call into the
     # runner's root refusal (ADR-0065: root never runs Hermes code). These
     # tests were written against the call hal0 makes as the agent's own

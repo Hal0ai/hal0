@@ -48,7 +48,7 @@ approvals_app = typer.Typer(help="Manage agent approval requests (gated destruct
 app.add_typer(approvals_app, name="approvals")
 
 # Personas sub-sub-app (PR-3, v0.3) — manages the persona TOML store at
-# /var/lib/hal0/.hermes/personas/. Activate writes active.txt and
+# /var/lib/hal0/personas/. Activate writes active.txt and
 # triggers a best-effort hot-reload nudge; the API endpoint added in PR-4
 # wraps the same persona.activate() helper.
 personas_app = typer.Typer(help="Manage Hermes personas (system prompt + tool gating).")
@@ -383,10 +383,11 @@ def _reset_hermes_personas() -> None:
     ``repair=True`` and calling it directly re-triggers the exact same
     overwrite path with no persona-writing logic duplicated here.
 
-    Resolves ``$HERMES_HOME`` the same way the boot lifespan's ``_boot_seeds``
-    does (``paths.var_lib() / ".hermes"``) so an install-time reset and the
-    next boot-time idempotent seed agree on one persona root — including
-    under ``HAL0_HOME``-scoped dev/test installs.
+    The phase writes the store hal0 owns (``personas.personas_root()``, under
+    ``paths.var_lib()``), the one the boot lifespan's ``_boot_seeds`` seeds, so
+    an install-time reset and the next boot-time idempotent seed agree on one
+    persona root, including under ``HAL0_HOME``-scoped dev/test installs.
+    ``$HERMES_HOME`` is resolved the same way as there.
     """
     from hal0.agents.hermes_provision import (
         BootstrapState,
@@ -767,11 +768,21 @@ def _mirror_default_key_as_root() -> None:
     """
     from hal0.agents import hermes_api
 
+    home = hermes_api.hermes_home()
     try:
-        if hermes_api.ensure_default_key(hermes_api.hermes_home()):
+        if hermes_api.ensure_default_key(home):
             console.print("[dim]mirrored the Hermes gateway API key into $HERMES_HOME/.env[/dim]")
+            return
     except OSError as exc:
         console.print(f"[yellow]hermes API key mirror hint:[/yellow] {exc}")
+        return
+    refused = hermes_api.env_refusal(hermes_api.DEFAULT_PROFILE, home)
+    if refused is not None:
+        console.print(
+            f"[yellow]skipped {home / '.env'}: hal0 does not read it ({refused}); "
+            "make it one regular file with one link under 16 KiB, then re-run this "
+            "command[/yellow]"
+        )
 
 
 def _agent_home() -> str:
@@ -2502,17 +2513,29 @@ def _restore_missing_gateway_unit() -> None:
 # ── Personas (PR-3, v0.3) ───────────────────────────────────────────────────
 
 
+def _store_unreadable_hint(exc: Exception, command: str) -> str:
+    """What to run when this account cannot use the 0750 persona store."""
+    return (
+        f"{exc}: it is readable by hal0 and its group only; run "
+        f"`sudo hal0 agent personas {command}`"
+    )
+
+
 @personas_app.command("list")
 def personas_list() -> None:
     """List personas + mark the active one.
 
-    Reads ``/var/lib/hal0/.hermes/personas/*.toml`` directly so the
+    Reads ``/var/lib/hal0/personas/*.toml`` directly so the
     CLI works without a running hal0-api (mirrors ``hal0 agent status``
     which also reads disk state).
     """
     from hal0.agents import personas as _personas
 
-    items = _personas.list_personas()
+    try:
+        items = _personas.list_personas()
+    except _personas.StoreUnreadable as exc:
+        die(_store_unreadable_hint(exc, "list"))
+        return
     if not items:
         console.print(
             "[dim]No personas seeded yet. Run "
@@ -2544,7 +2567,7 @@ def personas_show(
 
     Useful for grabbing a starting template before hand-editing a new
     persona — copy the output, change ``[persona].id``, save under
-    ``/var/lib/hal0/.hermes/personas/<new-id>.toml``.
+    ``/var/lib/hal0/personas/<new-id>.toml``.
     """
     import tomli_w
 
@@ -2552,6 +2575,9 @@ def personas_show(
 
     try:
         persona = _personas.load_persona(persona_id)
+    except _personas.StoreUnreadable as exc:
+        die(_store_unreadable_hint(exc, f"show {persona_id}"))
+        return
     except FileNotFoundError as exc:
         die(str(exc))
         return
@@ -2597,6 +2623,9 @@ def personas_activate(
 
     try:
         result = _personas.activate(persona_id)
+    except _personas.StoreUnreadable as exc:
+        die(_store_unreadable_hint(exc, f"activate {persona_id}"))
+        return
     except FileNotFoundError as exc:
         die(str(exc))
         return
@@ -2611,7 +2640,7 @@ def personas_activate(
     if no_apply:
         panel_body += "\n[dim]Not applied to Hermes (--no-apply).[/dim]"
     else:
-        refresh = persona_live.refresh_persona_prompt(_personas.PERSONAS_ROOT)
+        refresh = persona_live.refresh_persona_prompt(_personas.personas_root())
         good = refresh["status"] in (
             persona_live.APPLIED,
             persona_live.UNCHANGED,

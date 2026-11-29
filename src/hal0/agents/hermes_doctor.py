@@ -373,22 +373,47 @@ def _unit_present(unit: Path) -> bool:
     return True
 
 
-def _standalone_profiles(home: Path) -> list[str]:
-    """Profiles whose ``config.yaml`` sets ``gateway.standalone: true``."""
+def _standalone_profiles(home: Path) -> tuple[list[str], dict[str, str], bool]:
+    """``(standalone, not_checked, denied)``.
+
+    ``standalone`` names the profiles whose ``config.yaml`` sets
+    ``gateway.standalone: true``. ``not_checked`` maps each profile whose
+    config hal0 does not read (a link, refused, not a mapping, not readable)
+    to why; ``denied`` is true when one of those was a permission error. A
+    profile with no config.yaml is neither."""
+    import yaml
+
+    from hal0.agents import agent_files
     from hal0.agents import hermes_api as ha
-    from hal0.agents import hermes_provision as hp
 
     found: list[str] = []
+    not_checked: dict[str, str] = {}
+    denied = False
     for name in ha.profile_dirs(home):
-        try:
-            text = (home / "profiles" / name / "config.yaml").read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        directory = home / "profiles" / name
+        if agent_files.is_link(directory):
+            not_checked[name] = "a link"
             continue
-        cfg = hp._parse_yaml_config(text) or {}
-        gateway = cfg.get("gateway") if isinstance(cfg, dict) else None
+        try:
+            cfg = agent_files.load_yaml_mapping(
+                agent_files.read_untrusted_text(directory / "config.yaml")
+            )
+        except FileNotFoundError:
+            continue
+        except PermissionError:
+            not_checked[name] = "not readable by this account"
+            denied = True
+            continue
+        except agent_files.REFUSED_ERRORS as exc:
+            not_checked[name] = agent_files.refusal_reason(exc)
+            continue
+        except (OSError, yaml.YAMLError, RecursionError, UnicodeError) as exc:
+            not_checked[name] = type(exc).__name__
+            continue
+        gateway = cfg.get("gateway")
         if isinstance(gateway, dict) and gateway.get("standalone") is True:
             found.append(name)
-    return found
+    return found, not_checked, denied
 
 
 def check_hermes_gateway_unit(
@@ -415,13 +440,24 @@ def check_hermes_gateway_unit(
     spawn a gateway where the operator turned it off (ADR-0034 amendment,
     #2874). Never critical: the row names the fix, it does not block setup.
     """
+    from hal0.agents import agent_files
     from hal0.agents import hermes_api as ha
     from hal0.agents.hermes_layout import GATEWAY_UNIT_PATH
 
     root = home if home is not None else ha.hermes_home()
     unit = unit_path if unit_path is not None else GATEWAY_UNIT_PATH
+    if agent_files.is_link(root):
+        # A linked home is refused up front, as in hermes_config_files: hal0
+        # reads no profile through it, so it cannot say none is standalone.
+        return {
+            "status": "unreadable",
+            "detail": f"{root} is refused (a link): hal0 reads no profile config through it, "
+            "so standalone profiles are not checked. To fix: make it a real directory, then "
+            "run `sudo hal0 agent reprovision hermes --repair`",
+        }
     try:
-        (root / "config.yaml").stat()
+        if not agent_files.lexists(root / "config.yaml"):
+            raise FileNotFoundError(root / "config.yaml")
     except PermissionError:
         return {
             "status": "unreadable",
@@ -476,10 +512,9 @@ def check_hermes_gateway_unit(
     # (``hermes_cli/gateway_runtime_service.py:37-60``): with that suffixed
     # unit absent, a chat scoped to it spawns its own gateway even though the
     # default unit is installed.
+    standalone, not_checked, denied = _standalone_profiles(root)
     missing = [
-        p
-        for p in _standalone_profiles(root)
-        if not _unit_present(unit.with_name(f"hermes-gateway-{p}.service"))
+        p for p in standalone if not _unit_present(unit.with_name(f"hermes-gateway-{p}.service"))
     ]
     if missing:
         return {
@@ -491,6 +526,14 @@ def check_hermes_gateway_unit(
             "gateway.standalone in that profile's config.yaml",
         }
     state = "installed (masked)" if unit.is_symlink() else "installed"
+    if not_checked:
+        listed = ", ".join(f"{p} ({why})" for p, why in sorted(not_checked.items()))
+        hint = "; re-run with `sudo hal0 doctor all`" if denied else ""
+        return {
+            "status": "unreadable" if denied else "warn",
+            "detail": f"{unit.name} {state}; profile(s) not checked for gateway.standalone, "
+            f"since hal0 does not read their config.yaml: {listed}{hint}",
+        }
     return {"status": "ok", "detail": f"{unit.name} {state}; no unmanaged gateway"}
 
 

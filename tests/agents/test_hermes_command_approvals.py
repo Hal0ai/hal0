@@ -525,14 +525,14 @@ def test_apply_unreadable_config_changes_nothing(
     box: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """config.yaml is snapshotted before the seed write, so a read error writes nothing."""
-    real_read = Path.read_text
+    real_read = cmd.agent_files.read_untrusted_text
 
-    def _read(self: Path, *a: Any, **kw: Any) -> str:
-        if self == box["config"]:
+    def _read(path: Path, *a: Any, **kw: Any) -> str:
+        if Path(path) == box["config"]:
             raise PermissionError("config.yaml: permission denied")
-        return real_read(self, *a, **kw)
+        return real_read(path, *a, **kw)
 
-    monkeypatch.setattr(Path, "read_text", _read)
+    monkeypatch.setattr(cmd.agent_files, "read_untrusted_text", _read)
     with pytest.raises(cmd.CommandApprovalsApplyFailed, match="Nothing was changed"):
         _apply("manual", _Unit())
     assert box["writes"] == []

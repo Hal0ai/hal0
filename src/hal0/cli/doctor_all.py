@@ -74,6 +74,38 @@ console = Console()
 _P = ParamSpec("_P")
 
 
+def _file_problem(exc: BaseException) -> str:
+    """What is wrong with a file, for a doctor detail, never its text.
+
+    A refusal gives its reason; a YAML error gives its type and the line and
+    column only (PyYAML's own message quotes lines of the file, which in a
+    Hermes config.yaml can hold a key); anything else gives its type."""
+    import yaml
+
+    from hal0.agents import agent_files
+    from hal0.agents import hermes_provision as hp
+
+    if isinstance(exc, agent_files.REFUSED_ERRORS):
+        return agent_files.refusal_reason(exc)
+    if isinstance(exc, yaml.YAMLError):
+        return hp._yaml_error_summary(exc)
+    return type(exc).__name__
+
+
+def _can_list(path: Path) -> bool:
+    """Whether this account can list directory ``path``, tried by descriptor
+    (no link followed); only a permission error answers ``False``."""
+    from hal0.agents import agent_files
+
+    try:
+        agent_files.list_dir(path)
+    except PermissionError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def _report_unreadable(
     key: str, label: str
 ) -> Callable[[Callable[_P, Check]], Callable[_P, Check]]:
@@ -2077,11 +2109,12 @@ def check_hermes_mcp_config_auth(
     config.yaml is exactly the expected shape (see
     ``test_overlay_omits_bearer_when_no_key_discoverable``).
     """
+    from hal0.agents import agent_files
     from hal0.agents.hermes_provision import HERMES_HOME_DEFAULT
 
     path = config_path if config_path is not None else (HERMES_HOME_DEFAULT / "config.yaml")
-    _read = read_text if read_text is not None else (lambda p: p.read_text(encoding="utf-8"))
-    if not path.exists():
+    _read = read_text if read_text is not None else agent_files.read_untrusted_text
+    if not agent_files.lexists(path):
         return Check(
             "hermes_mcp_auth",
             "Hermes MCP config auth",
@@ -2095,15 +2128,32 @@ def check_hermes_mcp_config_auth(
             _PASS,
             "auth not required — a tokenless config.yaml is expected",
         )
-    text = _read(path)
-
     import yaml
 
     try:
-        data = yaml.safe_load(text) or {}
+        text = _read(path)
+    except agent_files.RefusedFile as exc:
+        return Check(
+            "hermes_mcp_auth",
+            "Hermes MCP config auth",
+            _WARN,
+            f"{path} is refused ({agent_files.refusal_reason(exc)}); see hermes_config_files",
+        )
+    try:
+        data = agent_files.load_yaml_mapping(text)
+    except agent_files.UntrustedYAMLError as exc:
+        return Check(
+            "hermes_mcp_auth",
+            "Hermes MCP config auth",
+            _WARN,
+            f"{path} is refused ({agent_files.refusal_reason(exc)}); see hermes_config_files",
+        )
     except yaml.YAMLError as exc:
         return Check(
-            "hermes_mcp_auth", "Hermes MCP config auth", _WARN, f"could not parse {path}: {exc}"
+            "hermes_mcp_auth",
+            "Hermes MCP config auth",
+            _WARN,
+            f"could not parse {path}: {_file_problem(exc)}",
         )
     servers = data.get("mcp_servers") if isinstance(data, dict) else None
     servers = servers if isinstance(servers, dict) else {}
@@ -2171,9 +2221,27 @@ def check_hermes_brain_memory(*, home: Path | None = None) -> Check:
     row reports it: shared unless ``hal0: {memory_private: true}``. A profile
     that is not there passes. ADVISORY (never critical).
     """
+    from hal0.agents import agent_files
     from hal0.agents import hermes_api as ha
 
     root = home if home is not None else ha.hermes_home()
+    brain_dir = root / "profiles" / "hal0-brain"
+    if agent_files.is_link(root):
+        return Check(
+            "hermes_brain_memory",
+            "Hermes hal0-brain profile memory",
+            _WARN,
+            f"{root} is refused (a link), so hal0 reads nothing through it; make it a "
+            "real directory, then run `sudo hal0 agent reprovision hermes --repair`",
+        )
+    if agent_files.is_link(brain_dir):
+        return Check(
+            "hermes_brain_memory",
+            "Hermes hal0-brain profile memory",
+            _WARN,
+            f"{brain_dir} is refused (a link), so hal0 reads nothing through it; make it a "
+            "real directory, then run `sudo hal0 agent reprovision hermes --repair`",
+        )
     return _memory_headers_check(
         "hermes_brain_memory",
         "Hermes hal0-brain profile memory",
@@ -2184,20 +2252,21 @@ def check_hermes_brain_memory(*, home: Path | None = None) -> Check:
 
 def _memory_headers_check(key: str, label: str, path: Path, *, subject: str) -> Check:
     """Compare a profile config's hal0 MCP memory headers with its ``memory_private`` opt-in."""
+    from hal0.agents import agent_files
     from hal0.agents import hermes_provision as hp
 
     try:
-        text = path.read_text(encoding="utf-8")
+        text = agent_files.read_untrusted_text(path)
     except FileNotFoundError:
         return Check(key, label, _PASS, "not provisioned - nothing to check")
-    except UnicodeDecodeError as exc:
-        return Check(key, label, _WARN, f"cannot read {path}: {exc}")
+    except (agent_files.RefusedFile, UnicodeDecodeError) as exc:
+        return Check(key, label, _WARN, f"cannot read {path}: {_file_problem(exc)}")
     import yaml
 
     try:
-        data = yaml.safe_load(text) or {}
+        data = agent_files.load_yaml_mapping(text)
     except yaml.YAMLError as exc:
-        return Check(key, label, _WARN, f"cannot parse {path}: {exc}")
+        return Check(key, label, _WARN, f"cannot parse {path}: {_file_problem(exc)}")
     if not isinstance(data, dict):
         return Check(key, label, _WARN, f"{path} is not a mapping")
     if hp._wire_mcp_opted_out(data):
@@ -2235,6 +2304,7 @@ def _memory_headers_check(key: str, label: str, path: Path, *, subject: str) -> 
     return Check(key, label, _PASS, f"{subject} memory: {mode}")
 
 
+@_report_unreadable("hermes_profiles_mcp", "Hermes profile MCP wiring")
 def check_hermes_profiles_mcp(
     *,
     auth: dict[str, Any] | None,
@@ -2262,32 +2332,36 @@ def check_hermes_profiles_mcp(
     # (``is_dir()`` is simply False then). Say so instead of a green "no
     # profiles" (same posture as the hermes-api row).
     unreadable_msg = f"cannot read {profiles}; run hal0 doctor as hal0 or root"
-    if os.path.islink(root) or os.path.islink(profiles):
+    from hal0.agents import agent_files
+
+    root_linked = agent_files.is_link(root)
+    if root_linked or agent_files.is_link(profiles):
         return Check(
             key,
             label,
             _WARN,
-            f"{root if os.path.islink(root) else profiles} is a symlink; hal0 wires profiles "
+            f"{root if root_linked else profiles} is a symlink; hal0 wires profiles "
             "only through a real Hermes home",
         )
-    if os.path.lexists(root) and not os.access(root, os.R_OK | os.X_OK):
+    if agent_files.lexists(root) and not _can_list(root):
         return Check(key, label, _WARN, unreadable_msg)
-    if os.path.lexists(profiles) and not os.access(profiles, os.R_OK | os.X_OK):
+    if agent_files.lexists(profiles) and not _can_list(profiles):
         return Check(key, label, _WARN, unreadable_msg)
     linked: list[str] = []
     try:
-        entries = []
-        for p in sorted(profiles.iterdir(), key=lambda p: p.name):
-            if p.is_symlink():  # the writer never follows it: unmanaged, say so
-                if p.name != "hal0-brain" and hp.HERMES_PROFILE_ID_RE.match(p.name):
-                    linked.append(p.name)
-                continue
-            if p.is_dir():
-                entries.append(p.name)
-    except FileNotFoundError:
-        entries = []
+        listed = agent_files.list_dir(profiles)
     except OSError as exc:  # enumeration itself failed: never a green "no profiles"
         return Check(key, label, _WARN, f"cannot list {profiles}: {exc}")
+    real_dirs = set(agent_files.subdirs(profiles))
+    entries = [n for n in listed if n in real_dirs]
+    for n in listed:
+        # A link is never followed by the writer: unmanaged, say so.
+        if (
+            agent_files.is_link(profiles / n)
+            and n != "hal0-brain"
+            and hp.HERMES_PROFILE_ID_RE.match(n)
+        ):
+            linked.append(n)
     names = [n for n in entries if n != "hal0-brain" and hp.HERMES_PROFILE_ID_RE.match(n)]
     if not names and not linked:
         return Check(key, label, _PASS, "no named Hermes profiles")
@@ -2307,29 +2381,25 @@ def check_hermes_profiles_mcp(
     wired: list[str] = []
     for name in names:
         cfg = root / "profiles" / name / "config.yaml"
-        # Opened once, without following links or blocking on a FIFO, checked
-        # with fstat and read from that same descriptor, as the writer does.
+        # Read the way the writer reads it (agent_files: by descriptor, no
+        # link followed, one link, capped) and parsed with the same bound.
         try:
-            fd = os.open(cfg, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            data = agent_files.load_yaml_mapping(agent_files.read_untrusted_text(cfg))
         except FileNotFoundError:
             no_config.append(name)  # the writer skips it too: Hermes owns creation
             continue
-        except OSError:
-            unreadable.append(name)
+        except PermissionError:
+            raise  # this account cannot read it: the row's sudo hint
+        except agent_files.REFUSED_ERRORS as exc:
+            unreadable.append(f"{name} (refused: {agent_files.refusal_reason(exc)})")
             continue
-        try:
-            with os.fdopen(fd, "rb") as fh:
-                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-                    unreadable.append(name)
-                    continue
-                data = yaml.safe_load(fh.read().decode("utf-8"))
-        except (OSError, UnicodeDecodeError, yaml.YAMLError):
-            unreadable.append(name)
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError):
+            unreadable.append(f"{name} (not valid YAML)")
             continue
         if data is None:  # an empty file is an empty mapping
             data = {}
         if not isinstance(data, dict):  # ``[]`` / ``false``: the writer refuses these too
-            unreadable.append(name)
+            unreadable.append(f"{name} (not a mapping)")
             continue
         servers = data.get("mcp_servers")
         servers = servers if isinstance(servers, dict) else {}
@@ -2418,7 +2488,7 @@ def check_hermes_profiles_mcp(
         )
     if unreadable:
         parts.append(
-            f"config.yaml of profile(s) {', '.join(unreadable)} is unreadable or not a mapping; "
+            f"hal0 does not read the config.yaml of profile(s) {', '.join(unreadable)}; "
             "hal0 leaves it alone, fix it by hand"
         )
     if no_config:
@@ -3196,8 +3266,10 @@ def check_hermes_generation_extras(*, home: Path | None = None, venv: Path | Non
     # ``committed_generation`` answers None for an unreadable install state too;
     # across a 0700 home that is not proof that no generation is committed.
     installs = root / "installs"
+    from hal0.agents import agent_files
+
     for probe in (root, installs):
-        if os.path.lexists(probe) and not os.access(probe, os.R_OK | os.X_OK):
+        if agent_files.lexists(probe) and not _can_list(probe):
             return Check(key, label, _WARN, f"cannot read {probe}; run hal0 doctor as hal0 or root")
     try:
         generation = hpl.committed_generation(root, release.src)
@@ -3244,12 +3316,15 @@ def check_hermes_command_approvals(
     worth surfacing. An ``approvals.mode`` in overrides.yaml is the expected
     value when it is set.
     """
+    import yaml
+
+    from hal0.agents import agent_files
     from hal0.agents import hermes_command_approvals as cmd
     from hal0.agents.hermes_provision import HERMES_HOME_DEFAULT
 
     name, label = "hermes_command_approvals", "Hermes command approvals"
     path = config_path if config_path is not None else (HERMES_HOME_DEFAULT / "config.yaml")
-    if not path.exists():
+    if not agent_files.lexists(path):
         return Check(name, label, _PASS, "hermes not provisioned — nothing to check")
     try:
         st = (status_fn or cmd.status)()
@@ -3276,12 +3351,24 @@ def check_hermes_command_approvals(
         )
     rendered, effective = st.get("rendered"), st.get("effective")
     if rendered is None:
-        return Check(
-            name,
-            label,
-            _PASS,
-            f"could not read approvals.mode from {path} — run as root to check it",
-        )
+        # Absent key, or a file hal0 does not read: only the first is a pass.
+        # A PermissionError goes up to the row's sudo hint.
+        try:
+            agent_files.load_yaml_mapping(agent_files.read_untrusted_text(path))
+        except (*agent_files.REFUSED_ERRORS, yaml.YAMLError, UnicodeError) as exc:
+            reason = (
+                agent_files.refusal_reason(exc)
+                if isinstance(exc, agent_files.REFUSED_ERRORS)
+                else "not valid YAML"
+            )
+            return Check(
+                name,
+                label,
+                _WARN,
+                f"{path} is refused ({reason}), so approvals.mode is not checked; "
+                "see hermes_config_files",
+            )
+        return Check(name, label, _PASS, f"approvals.mode is not set in {path}")
     if st.get("in_sync") is False:
         fix = (
             "run `hal0 agent reprovision hermes` to re-apply overrides.yaml"
@@ -3391,6 +3478,7 @@ def check_hermes_api_upstreams(
 
     ADVISORY (never critical). Checks the API path only, not the MCP tools.
     """
+    from hal0.agents import agent_files
     from hal0.agents import hermes_api as ha
 
     key, label = "hermes-api", "Hermes API upstreams"
@@ -3403,14 +3491,41 @@ def check_hermes_api_upstreams(
         is_home = root.is_dir()
     except PermissionError:
         return unreadable
-    if is_home and not os.access(root, os.R_OK | os.X_OK):
+    if is_home and not _can_list(root):
         return unreadable
     try:
-        (root / "config.yaml").stat()
+        if not agent_files.lexists(root / "config.yaml"):
+            return Check(key, label, _PASS, "no Hermes agent installed")
     except PermissionError:
         return unreadable
     except OSError:
         return Check(key, label, _PASS, "no Hermes agent installed")
+    # The API server's address and the default key come from config.yaml: a file
+    # hal0 refuses is named, never read as "no key" or "default address".
+    import yaml
+
+    try:
+        agent_files.load_yaml_mapping(agent_files.read_untrusted_text(root / "config.yaml"))
+    except PermissionError:
+        return unreadable
+    except agent_files.REFUSED_ERRORS as exc:
+        return Check(
+            key,
+            label,
+            _WARN,
+            f"{root / 'config.yaml'} is refused ({agent_files.refusal_reason(exc)}), so the "
+            "API path is not checked; see hermes_config_files",
+        )
+    except yaml.YAMLError as exc:
+        return Check(
+            key,
+            label,
+            _WARN,
+            f"{root / 'config.yaml'} is not valid YAML ({_file_problem(exc)}), so the API "
+            "path is not checked; see hermes_config_files",
+        )
+    except (OSError, UnicodeError):
+        return unreadable
     get = http_get if http_get is not None else _hermes_http_get
     base = ha.api_server_base(root)
     health = (probe if probe is not None else ha.probe_status)(f"{base}/health")
@@ -3460,9 +3575,15 @@ def check_hermes_api_upstreams(
                 else root / "profiles" / profile / ".env"
             )
             try:
-                env.read_text(encoding="utf-8")
+                agent_files.read_untrusted_text(env)
             except PermissionError:
                 warns.append(f"cannot read {env}; run hal0 doctor as hal0 or root")
+            except agent_files.RefusedFile as exc:
+                warns.append(
+                    f"profile {profile}: {env} is refused, so hal0 reads no key from it "
+                    f"({agent_files.refusal_reason(exc)}); make it one regular file with one "
+                    "link under 16 KiB, then run sudo hal0 agent reprovision hermes --repair"
+                )
             except (OSError, UnicodeDecodeError):
                 warns.append(nokey)
             else:
@@ -4738,6 +4859,7 @@ def check_hermes_anchor_window(
     that cannot be read is a ``warn`` (never a pass — see #1831); an
     unprovisioned Hermes passes with nothing to check.
     """
+    from hal0.agents import agent_files
     from hal0.agents.anchor_window import read_hermes_minimum_context, resolve_anchor_window
     from hal0.agents.hermes_provision import (
         HERMES_HOME_DEFAULT,
@@ -4748,15 +4870,19 @@ def check_hermes_anchor_window(
 
     name, title = "hermes_anchor_window", "Hermes anchor context window"
     path = config_path if config_path is not None else (HERMES_HOME_DEFAULT / "config.yaml")
-    if not path.exists():
+    if not agent_files.lexists(path):
         return Check(name, title, _PASS, "hermes not provisioned — nothing to check")
 
     import yaml
 
+    from hal0.agents import agent_files
+
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as exc:
-        return Check(name, title, _WARN, f"could not read {path}: {exc}")
+        data = agent_files.load_yaml_mapping(agent_files.read_untrusted_text(path))
+    except (agent_files.RefusedFile, yaml.YAMLError, RecursionError, UnicodeError) as exc:
+        # The whole refused/unparsable family, the node budget and the depth
+        # limit (UntrustedYAMLError is a YAMLError) included.
+        return Check(name, title, _WARN, f"could not read {path}: {_file_problem(exc)}")
     model_cfg = (data.get("model") or {}) if isinstance(data, dict) else {}
     model_name = str(model_cfg.get("default") or "").strip()
     if not model_name:
@@ -4787,6 +4913,173 @@ def check_hermes_anchor_window(
     return Check(name, title, _PASS, window.message())
 
 
+@_report_unreadable("persona_store", "Persona store move")
+def check_persona_store(
+    *,
+    old_root: Path | None = None,
+    new_root: Path | None = None,
+    service_uid: int | None = None,
+) -> Check:
+    """Whether the personas reached ``/var/lib/hal0/personas`` (#4179).
+
+    hal0-api copies the store an older release kept in
+    ``HERMES_HOME/personas`` at start. This row re-checks that without
+    writing: ``fail`` when the new store cannot be opened or a file is still
+    to be copied, ``warn`` naming each old entry the move refuses, ``pass``
+    otherwise. The service account is the owner of the state root."""
+    from hal0.agents import personas
+    from hal0.config import paths
+    from hal0.security import nofollow
+
+    name, title = "persona_store", "Persona store move"
+    uid = service_uid if service_uid is not None else nofollow.dir_owner(paths.var_lib())[0]
+    summary = personas.check_migration(service_uid=uid, old_root=old_root, new_root=new_root)
+    store = new_root if new_root is not None else personas.personas_root()
+    old = old_root if old_root is not None else personas.legacy_personas_root()
+    restart = "sudo systemctl restart hal0-api"
+    if summary.status == "failed":
+        reason = summary.refused[0]["reason"] if summary.refused else "cannot be opened"
+        return Check(
+            name,
+            title,
+            _FAIL,
+            f"{store}: {reason}; personas cannot be moved there. To fix: make {store} a "
+            f"directory (not a link) owned by hal0, then {restart}",
+        )
+    if summary.pending:
+        return Check(
+            name,
+            title,
+            _FAIL,
+            f"not yet in {store}: {', '.join(summary.pending)}. hal0-api copies them when it "
+            f"starts: {restart}",
+        )
+    if summary.status == "refused":
+        reason = summary.refused[0]["reason"] if summary.refused else "refused"
+        return Check(
+            name,
+            title,
+            _WARN,
+            f"the old store {old} is left alone: {reason}. To fix: make it a directory (not a "
+            f"link) owned by hal0, or move it aside if its personas are not needed, then {restart}",
+        )
+    if summary.refused:
+        listed = "; ".join(f"{r['name']}: {r['reason']}" for r in summary.refused)
+        return Check(
+            name,
+            title,
+            _WARN,
+            f"not moved to {store}, left where they are in {old}: {listed}. To fix: remove or "
+            "rename each stray file there (for example a .bak or an editor's backup), or make "
+            f"it a regular file with one link owned by hal0, then {restart}",
+        )
+    if summary.status == "no-old-store":
+        return Check(name, title, _PASS, f"personas live in {store}; nothing to move")
+    return Check(name, title, _PASS, f"personas live in {store}; every old file is there")
+
+
+#: The repair a refused Hermes ``config.yaml`` names (hermes_config_files).
+def _config_refused_fix() -> str:
+    from hal0.agents.hermes_provision import CONFIG_REFUSED_FIX
+
+    return CONFIG_REFUSED_FIX
+
+
+@_report_unreadable("hermes_config_files", "Hermes config files hal0 reads")
+def check_hermes_config_files(*, hermes_home: Path | None = None) -> Check:
+    """Name every Hermes ``config.yaml`` hal0 refuses to read (#4179).
+
+    hal0 reads the root and each profile's ``config.yaml`` through
+    :mod:`hal0.agents.agent_files`: a regular file with one link, at most 256
+    KiB, YAML within the node budget and depth limit. A refused file is left as
+    it is and its keys are not merged, which an activation or provision does
+    not fail on, so this row is where it shows. Read-only."""
+    import yaml
+
+    from hal0.agents import agent_files
+    from hal0.agents import hermes_api as ha
+    from hal0.agents import hermes_provision as hp
+
+    name, title = "hermes_config_files", "Hermes config files hal0 reads"
+    home = hermes_home if hermes_home is not None else hp.HERMES_HOME_DEFAULT
+    if agent_files.is_link(home):
+        return Check(
+            name,
+            title,
+            _WARN,
+            f"{home} is refused (a link): hal0 reads nothing through it. To fix: make it a "
+            "real directory, then run `sudo hal0 agent reprovision hermes --repair`",
+        )
+    for directory in (home, home / "profiles"):
+        if agent_files.lexists(directory) and not _can_list(directory):
+            raise PermissionError(13, "Permission denied", str(directory))
+    refused: list[str] = []
+    unreadable: list[str] = []
+    seen = 0
+    paths = [home / "config.yaml"]
+    for profile in ha.profile_dirs(home):
+        directory = home / "profiles" / profile
+        if agent_files.is_link(directory):
+            seen += 1
+            refused.append(f"{directory}: a link")
+            continue
+        paths.append(directory / "config.yaml")
+    for path in paths:
+        try:
+            data = agent_files.load_yaml_mapping(agent_files.read_untrusted_text(path))
+            # What hal0 writes back is held to the same cap (capped, so cheap).
+            agent_files.dump_yaml(data)
+        except FileNotFoundError:
+            continue
+        except PermissionError:
+            seen += 1
+            unreadable.append(str(path))
+            continue
+        except (*agent_files.REFUSED_ERRORS, yaml.YAMLError, RecursionError, UnicodeError) as exc:
+            seen += 1
+            reason = (
+                agent_files.refusal_reason(exc)
+                if isinstance(exc, agent_files.REFUSED_ERRORS)
+                else "not valid YAML"
+            )
+            refused.append(f"{path}: {reason}")
+            continue
+        except OSError as exc:
+            seen += 1
+            refused.append(f"{path}: {_file_problem(exc)}")
+            continue
+        seen += 1
+    if unreadable and not refused:
+        return Check(
+            name,
+            title,
+            _WARN,
+            "not readable by this account: "
+            + "; ".join(unreadable)
+            + " — re-run with `sudo hal0 doctor all`",
+        )
+    if not seen:
+        return Check(name, title, _PASS, "hermes not provisioned — nothing to check")
+    if refused:
+        tail = (
+            "; not readable by this account: "
+            + "; ".join(unreadable)
+            + " — re-run with `sudo hal0 doctor all`"
+            if unreadable
+            else ""
+        )
+        return Check(
+            name,
+            title,
+            _WARN,
+            "hal0 does not read, and leaves as they are: "
+            + "; ".join(refused)
+            + f". To fix: {_config_refused_fix()}"
+            + tail,
+        )
+    return Check(name, title, _PASS, f"{seen} config.yaml file(s) read")
+
+
 @_report_unreadable("hermes_model_choice", "Hermes model choice")
 def check_hermes_model_choice(
     *,
@@ -4805,22 +5098,32 @@ def check_hermes_model_choice(
     """
     from urllib.parse import urlparse
 
+    from hal0.agents import agent_files
     from hal0.agents import hermes_provision as hp
 
     name, title = "hermes_model_choice", "Hermes model choice"
     path = config_path if config_path is not None else (hp.HERMES_HOME_DEFAULT / "config.yaml")
-    if not path.exists():
+    if not agent_files.lexists(path):
         return Check(name, title, _PASS, "hermes not provisioned — nothing to check")
-    text = path.read_text(encoding="utf-8")
-    kept = hp._operator_model_choice(
-        text,
-        primary_model_id="",
-        live_resolve=hp._live_resolve_enabled(),
-        route_ready=lambda _m, _b: None,
-    )
+    import yaml
+
+    from hal0.agents import agent_files
+
+    errors = (agent_files.RefusedFile, yaml.YAMLError, RecursionError, UnicodeError)
+    try:
+        text = agent_files.read_untrusted_text(path)
+        agent_files.load_yaml_mapping(text)  # refused or not a mapping: a warn
+        kept = hp._operator_model_choice(
+            text,
+            primary_model_id="",
+            live_resolve=hp._live_resolve_enabled(),
+            route_ready=lambda _m, _b: None,
+        )
+        block = hp._model_block(text) if kept is not None else None
+    except errors as exc:
+        return Check(name, title, _WARN, f"could not read {path}: {_file_problem(exc)}")
     if kept is None:
         return Check(name, title, _PASS, "hal0 manages the Hermes model (no operator pick kept)")
-    block = hp._model_block(text)
     provider, base_url = (block[1], block[2]) if block else ("", "")
     where = f"provider {provider or 'custom'}" + (f", {base_url}" if base_url else "")
     notice = f"{hp.kept_model_notice(kept)} [{where}]"
@@ -4866,6 +5169,16 @@ def _get_any(path: str, base: str | None, *, timeout: float = 10.0) -> Any:
         return None
 
 
+def _row(check: Callable[..., Check], *args: Any, **kwargs: Any) -> Check:
+    """Run one doctor row; an exception it raises becomes that row's ``fail``
+    with the error, and never ends ``hal0 doctor all``."""
+    try:
+        return check(*args, **kwargs)
+    except Exception as exc:  # one row's bug (RecursionError included) must not hide the others
+        name = getattr(check, "__name__", "check").removeprefix("check_")
+        return Check(name, name, _FAIL, f"this check raised {type(exc).__name__}: {exc}")
+
+
 def build_all_checks(base: str | None = None) -> list[Check]:
     """Fetch every read-only source and compose the full ordered check list."""
     payloads = gather_payloads(base)
@@ -4883,65 +5196,69 @@ def build_all_checks(base: str | None = None) -> list[Check]:
     # it twice would double the roll-up's slowest leg.
     slots_payload = _get_any("/api/slots", base, timeout=SLOTS_PROBE_TIMEOUT_S)
     extra_rows = [
-        check_auth_posture(auth_payload),
-        check_model_store(_get_any("/api/models", base)),
-        check_leftover_registry_toml(),
-        check_ui_dist(),
-        check_stale_hermes_session_token(),
-        check_api_env_entries(),
-        check_ports(slots_payload),
-        check_port_dnat(slots_payload),
-        check_netns_durability(),
-        check_box_boundary(),
-        check_hal0_target(),
-        check_secret_file_modes(),
-        check_hardware_freshness(),
-        check_gtt_leak(slots_payload),
-        check_fabric_clock(slots_payload),
-        check_npu_liveness(slots_payload),
-        check_seed_context_envelope(),
-        check_agent_uid_isolation(),
-        check_api_journal_access(),
-        check_img_custom_nodes(),
-        check_api_unit_current(),
-        check_migration_015(),
-        check_voice_stt_weights(),
-        check_seams(),
-        check_mcp_mounts(),
-        check_hermes_api_upstreams(
-            upstreams_payload=_get_any("/api/upstreams", base), slots_payload=slots_payload
+        _row(check_auth_posture, auth_payload),
+        _row(check_model_store, _get_any("/api/models", base)),
+        _row(check_leftover_registry_toml),
+        _row(check_ui_dist),
+        _row(check_stale_hermes_session_token),
+        _row(check_api_env_entries),
+        _row(check_ports, slots_payload),
+        _row(check_port_dnat, slots_payload),
+        _row(check_netns_durability),
+        _row(check_box_boundary),
+        _row(check_hal0_target),
+        _row(check_secret_file_modes),
+        _row(check_hardware_freshness),
+        _row(check_gtt_leak, slots_payload),
+        _row(check_fabric_clock, slots_payload),
+        _row(check_npu_liveness, slots_payload),
+        _row(check_seed_context_envelope),
+        _row(check_agent_uid_isolation),
+        _row(check_api_journal_access),
+        _row(check_img_custom_nodes),
+        _row(check_api_unit_current),
+        _row(check_migration_015),
+        _row(check_voice_stt_weights),
+        _row(check_seams),
+        _row(check_mcp_mounts),
+        _row(
+            check_hermes_api_upstreams,
+            upstreams_payload=_get_any("/api/upstreams", base),
+            slots_payload=slots_payload,
         ),
-        check_hermes_mcp_config_auth(auth=auth_payload),
-        check_hermes_profiles_mcp(auth=auth_payload),
-        check_hermes_default_memory(),
-        check_hermes_brain_memory(),
-        check_agent_identity_secret(),
-        check_bridge_store(api_running=payloads["health"] is not None),
-        check_agent_bridge(base=base),
-        check_openwebui_mcp(),
-        check_openwebui_memory_filter(),
-        check_openwebui_task_model(slots_payload),
-        check_hermes_generation_extras(),
-        check_hermes_command_approvals(),
-        check_hermes_delegation_slot(slots_payload),
-        check_hermes_gateway_unit(),
-        check_hermes_dashboard_token(),
-        check_hermes_kanban_reachable(),
-        check_hermes_anchor_window(base=base),
-        check_hermes_model_choice(),
-        check_hal0_linger(),
-        check_hindsight_llm_auth(auth=auth_payload),
-        check_memory_engine_version(memory=payloads["memory"]),
-        check_memory_engine_env(),
-        check_memory_layout(memory=payloads["memory"]),
-        check_memory_embedder(),
-        check_memory_extraction_throughput(memory=payloads["memory"], base=base),
-        check_memory_retain_chunk(memory=payloads["memory"], base=base),
-        check_memory_queue(memory=payloads["memory"], base=base),
-        check_memory_retain_strategies(memory=payloads["memory"], base=base),
-        check_memory_decision_lane(memory=payloads["memory"]),
-        check_memory_projects(memory=payloads["memory"], base=base),
-        check_memory_model_owners(memory=payloads["memory"], base=base),
+        _row(check_hermes_mcp_config_auth, auth=auth_payload),
+        _row(check_hermes_profiles_mcp, auth=auth_payload),
+        _row(check_hermes_default_memory),
+        _row(check_hermes_brain_memory),
+        _row(check_agent_identity_secret),
+        _row(check_bridge_store, api_running=payloads["health"] is not None),
+        _row(check_agent_bridge, base=base),
+        _row(check_openwebui_mcp),
+        _row(check_openwebui_memory_filter),
+        _row(check_openwebui_task_model, slots_payload),
+        _row(check_hermes_generation_extras),
+        _row(check_hermes_command_approvals),
+        _row(check_hermes_delegation_slot, slots_payload),
+        _row(check_hermes_gateway_unit),
+        _row(check_hermes_dashboard_token),
+        _row(check_hermes_kanban_reachable),
+        _row(check_hermes_config_files),
+        _row(check_persona_store),
+        _row(check_hermes_anchor_window, base=base),
+        _row(check_hermes_model_choice),
+        _row(check_hal0_linger),
+        _row(check_hindsight_llm_auth, auth=auth_payload),
+        _row(check_memory_engine_version, memory=payloads["memory"]),
+        _row(check_memory_engine_env),
+        _row(check_memory_layout, memory=payloads["memory"]),
+        _row(check_memory_embedder),
+        _row(check_memory_extraction_throughput, memory=payloads["memory"], base=base),
+        _row(check_memory_retain_chunk, memory=payloads["memory"], base=base),
+        _row(check_memory_queue, memory=payloads["memory"], base=base),
+        _row(check_memory_retain_strategies, memory=payloads["memory"], base=base),
+        _row(check_memory_decision_lane, memory=payloads["memory"]),
+        _row(check_memory_projects, memory=payloads["memory"], base=base),
+        _row(check_memory_model_owners, memory=payloads["memory"], base=base),
     ]
     return verify_rows + extra_rows
 
@@ -5028,6 +5345,7 @@ __all__ = [
     "check_auth_posture",
     "check_hal0_target",
     "check_hermes_anchor_window",
+    "check_hermes_config_files",
     "check_hermes_dashboard_token",
     "check_hermes_kanban_reachable",
     "check_hermes_mcp_config_auth",
@@ -5045,6 +5363,7 @@ __all__ = [
     "check_memory_retain_chunk",
     "check_memory_retain_strategies",
     "check_model_store",
+    "check_persona_store",
     "check_ports",
     "check_seams",
     "check_stale_hermes_session_token",

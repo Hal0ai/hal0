@@ -182,13 +182,13 @@ def test_the_join_holds_the_lock_across_its_read(
     """The lock is taken before the file is read, not only around the replace."""
     home, profile = _brain_home(tmp_path)
     held_at_read: list[bool] = []
-    real_load = yaml.safe_load
+    real_load = hp.agent_files.load_yaml
 
     def spy(stream: Any) -> Any:
         held_at_read.append(_lock_held_elsewhere(profile))
         return real_load(stream)
 
-    monkeypatch.setattr(yaml, "safe_load", spy)
+    monkeypatch.setattr(hp.agent_files, "load_yaml", spy)
     _join(home)
     assert held_at_read == [True]
 

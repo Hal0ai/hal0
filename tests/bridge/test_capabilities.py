@@ -286,10 +286,11 @@ def test_the_real_fetch_sends_the_bearer_header(
     assert seen["trust_env"] is False  # the profile key never goes through a proxy
 
 
-def test_the_key_never_goes_through_a_proxy_for_a_hermes_beyond_loopback(
+def test_a_hermes_host_beyond_loopback_is_not_used(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A Hermes listening on all interfaces is not loopback; HTTP_PROXY must still be ignored."""
+    """A configured host that is not loopback gives the loopback default, and
+    HTTP_PROXY is ignored."""
     import httpx
 
     home = tmp_path / "hermes"
@@ -307,7 +308,7 @@ def test_the_key_never_goes_through_a_proxy_for_a_hermes_beyond_loopback(
 
     monkeypatch.setattr(httpx, "get", fake_get)
     capabilities_view(home, "default", read_api_key=lambda: API_KEY)
-    assert seen["url"].startswith("http://192.0.2.9:8642/")
+    assert seen["url"].startswith("http://127.0.0.1:8642/")
     assert seen["trust_env"] is False
 
 

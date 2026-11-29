@@ -67,6 +67,7 @@ from typing import Any
 import structlog
 from pydantic import ValidationError
 
+from hal0.agents import agent_files
 from hal0.agents import hermes_provision as hp
 from hal0.config.schema import HERMES_COMMAND_APPROVALS_MODES, HermesAgentSettings
 from hal0.errors import Hal0Error
@@ -196,8 +197,8 @@ def read_setting(path: Path | None = None) -> SettingRead:
 def _approvals_mode_in_yaml(path: Path) -> str | None:
     """``approvals.mode`` as a string from a YAML file, or ``None`` if unset."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = agent_files.read_untrusted_text(path)
+    except OSError:
         return None
     data = hp._parse_yaml_config(text)
     approvals = (data or {}).get("approvals")
@@ -366,7 +367,7 @@ async def apply_mode(
         config_before_text = ""
         if installed:
             try:
-                config_before_text = config_path.read_text(encoding="utf-8")
+                config_before_text = agent_files.read_untrusted_text(config_path)
             except (OSError, UnicodeDecodeError) as exc:
                 raise CommandApprovalsApplyFailed(
                     f"could not read {config_path}: {exc}. Nothing was changed.",
