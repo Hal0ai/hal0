@@ -3857,6 +3857,22 @@ def _hal0_persona_display_names() -> list[str]:
     return [*_SEED_PERSONA_DISPLAY_NAMES, *stored]
 
 
+_NO_PERSONA_LOGGED: set[tuple[str, str]] = set()
+
+
+def _log_no_persona_once(root: Path, reason: str) -> None:
+    """Log, once per store and reason, that no persona prompt was rendered."""
+    key = (str(root), reason)
+    if key in _NO_PERSONA_LOGGED or len(_NO_PERSONA_LOGGED) >= 64:
+        return
+    _NO_PERSONA_LOGGED.add(key)
+    log.info(
+        "hermes_provision.persona_prompt_left_as_is",
+        personas_root=str(root),
+        reason=reason,
+    )
+
+
 def _active_persona_render(
     state: BootstrapState,
     *,
@@ -3872,6 +3888,11 @@ def _active_persona_render(
     layer is intentionally optional so an operator who never seeds one
     can still get a functional config; the dashboard surfaces the
     "no persona" state via the empty system_prompt.
+
+    An empty prompt never reaches config.yaml: :func:`_persona_prompt_layer`
+    turns it into no layer, so a store that is empty or unreadable (a box
+    whose personas have not been moved to the store yet) leaves the prompt
+    already there untouched. That case is logged once per store and reason.
     """
     from hal0.agents import personas as _personas
 
@@ -3879,11 +3900,13 @@ def _active_persona_render(
     root = personas_root if personas_root is not None else _personas.personas_root()
     active_id = _personas.get_active(root=root)
     if active_id is None:
+        _log_no_persona_once(root, "no active persona")
         return ("", "")
     try:
         persona = _personas.load_persona(active_id, root=root)
-    except (_personas.PersonaError, FileNotFoundError) as exc:
+    except (_personas.PersonaError, OSError) as exc:
         log.warning("hermes_provision.persona_load_failed", id=active_id, error=str(exc))
+        _log_no_persona_once(root, "active persona not readable")
         return ("", "")
     chat_slots_summary = mcp_servers or _default_mcp_servers()
     prompt = _personas.build_prompt_addendum(persona, mcp_servers=chat_slots_summary)

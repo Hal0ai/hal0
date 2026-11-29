@@ -210,14 +210,18 @@ def test_other_refusals_fifo_oversize_bad_id_and_bad_pointer(old: Path, new: Pat
     os.mkfifo(old / "pipe.toml")
     (old / "big.toml").write_bytes(b"#" * (personas.MIGRATE_CAP + 1))
     (old / "bad id.toml").write_bytes(CUSTOM_TOML)
+    (old / "README").write_bytes(b"notes\n")
+    (old / ".hidden.toml").write_bytes(CUSTOM_TOML)
     (old / "active.txt").write_bytes(b"../../etc/passwd\n")
     summary = personas.migrate_out_of_agent_home()
     reasons = {r["name"]: r["reason"] for r in summary.refused}
     assert reasons == {
         "pipe.toml": "not a regular file",
         "big.toml": f"larger than {personas.MIGRATE_CAP} bytes",
-        "bad id.toml": "not a valid persona id",
-        "active.txt": "not a valid persona id",
+        "bad id.toml": "invalid id",
+        "README": "invalid id",
+        ".hidden.toml": "invalid id",
+        "active.txt": "invalid id",
     }
     assert sorted(summary.copied) == ["custom.toml", "hermes.toml"]
     assert not (new / "active.txt").exists()
@@ -326,3 +330,78 @@ def test_a_root_write_keeps_the_store_owner(new: Path, monkeypatch: pytest.Monke
     personas.save_persona(personas._seed_hermes("hermes"))
     st = new.stat()
     assert owners == [(st.st_uid, st.st_gid)]
+
+
+def test_hal0_update_order_keeps_the_prompt_until_the_move_then_renders_the_moved_persona(
+    old: Path, new: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``hal0 update``: root runs the release invariants before hal0-api has
+    moved the store, so the new store is empty and the old one holds an edited
+    persona. Nothing clears or replaces the prompt in config.yaml, and nothing
+    reads the old place; after the move, the next render as hal0 uses the
+    moved persona."""
+    import yaml
+
+    from hal0.agents import persona_live
+
+    home = tmp_path / "hermes-home"
+    home.mkdir()
+    config = home / "config.yaml"
+    config.write_text("agent:\n  system_prompt: EXISTING PROMPT\n", encoding="utf-8")
+    bare = tmp_path / "bare-home"
+    bare.mkdir()
+    (bare / "config.yaml").write_text("agent:\n  max_turns: 60\n", encoding="utf-8")
+    monkeypatch.setattr(hp, "OVERRIDES_PATH", tmp_path / "absent-overrides.yaml")
+    monkeypatch.setattr(hp, "_NO_PERSONA_LOGGED", set())
+
+    def agent_section(path: Path) -> dict:
+        return yaml.safe_load(path.read_text(encoding="utf-8"))["agent"]
+
+    old_s = str(old)
+    real_read_text, real_exists = Path.read_text, Path.exists
+
+    def read_text(self: Path, *a, **kw):
+        assert not str(self).startswith(old_s), f"read of the old store: {self}"
+        return real_read_text(self, *a, **kw)
+
+    def exists(self: Path, *a, **kw):
+        assert not str(self).startswith(old_s), f"stat of the old store: {self}"
+        return real_exists(self, *a, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_text", read_text)
+        m.setattr(Path, "exists", exists)
+        # Root, before the move: the store is empty.
+        m.setattr(personas, "_is_root", lambda: True)
+        assert personas.migrate_out_of_agent_home().status == "skipped-as-root"
+        assert not new.exists()
+        hp.apply_release_config_invariants(home)
+        assert agent_section(config)["system_prompt"] == "EXISTING PROMPT"
+        # A config with no prompt at all is not given an empty one either.
+        hp.apply_release_config_invariants(bare)
+        assert "system_prompt" not in agent_section(bare / "config.yaml")
+        # The provisioning render gives no prompt layer for an empty store.
+        prompt, _ = hp._active_persona_render(hp.BootstrapState(hermes_home=str(home)))
+        assert prompt == ""
+        assert hp._persona_prompt_layer(prompt) == {}
+        # persona_live with an empty store leaves the prompt as it is.
+        out = persona_live.refresh_persona_prompt(new, hermes_home=home)
+        assert out["status"] == persona_live.UNCHANGED
+        assert agent_section(config)["system_prompt"] == "EXISTING PROMPT"
+    assert "no active persona" in {reason for _root, reason in hp._NO_PERSONA_LOGGED}
+
+    # hal0-api starts as hal0 and moves the store; the next render uses it.
+    assert personas.migrate_out_of_agent_home().status == "done"
+    personas.activate("hermes")
+    out = persona_live.refresh_persona_prompt(new, hermes_home=home)
+    assert out["status"] == persona_live.APPLIED
+    assert agent_section(config)["system_prompt"].startswith("operator-edited prompt")
+
+
+def test_no_persona_to_render_is_logged_once(new: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[str] = []
+    monkeypatch.setattr(hp, "_NO_PERSONA_LOGGED", set())
+    monkeypatch.setattr(hp.log, "info", lambda event, **_kw: events.append(event))
+    for _ in range(3):
+        assert hp._active_persona_render(hp.BootstrapState()) == ("", "")
+    assert events == ["hermes_provision.persona_prompt_left_as_is"]

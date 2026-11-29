@@ -58,7 +58,9 @@ STORE_FILE_MODE = 0o640
 #: Largest file :func:`migrate_out_of_agent_home` carries over.
 MIGRATE_CAP = 64 * 1024
 
-#: A persona id: the file name stem and the ``active.txt`` value.
+#: A persona id: the file name stem and the ``active.txt`` value. hal0 had no id
+#: rule before #4179 (the routes, ``save_persona`` and the CLI take any string);
+#: this one is the move's, and a name outside it is reported, never skipped.
 _PERSONA_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 #: The dashboard steward persona, the only one that enforces ``tools_allowed``
@@ -441,9 +443,12 @@ def _open_dir_nofollow(path: Path) -> int:
 
 
 def _carried_names(names: list[str]) -> list[str]:
-    """The entries the move looks at: ``*.toml`` files, then ``active.txt``."""
-    tomls = sorted(n for n in names if n.endswith(".toml") and not n.startswith("."))
-    return [*tomls, *([ACTIVE_POINTER] if ACTIVE_POINTER in names else [])]
+    """Every entry of the old store, ``active.txt`` last.
+
+    Each one is carried or reported: an entry whose name is not
+    ``<persona id>.toml`` or ``active.txt`` is refused as ``invalid id``."""
+    others = sorted(n for n in names if n != ACTIVE_POINTER)
+    return [*others, *([ACTIVE_POINTER] if ACTIVE_POINTER in names else [])]
 
 
 def _read_old(old_fd: int, name: str) -> bytes | None:
@@ -521,7 +526,9 @@ def migrate_out_of_agent_home(
     File by file and idempotent: a ``*.toml`` file, then ``active.txt`` (whose
     value must be a valid persona id), is copied by descriptor when the store
     lacks it and skipped when the store has it; nothing in the store is ever
-    replaced. An old file is copied only when it is a regular file with one
+    replaced. Any other entry, and an ``active.txt`` whose value is not a
+    persona id, is refused as ``invalid id``. An old file is copied only when
+    it is a regular file with one
     link, owned by the service account and at most :data:`MIGRATE_CAP` bytes;
     any other is refused, logged and left alone, as is an old directory that
     is a symlink or that the service account does not own. The old files are
@@ -591,9 +598,10 @@ def migrate_out_of_agent_home(
 
 
 def _carry(summary: MigrationSummary, old: Path, old_fd: int, new_fd: int, name: str) -> None:
-    stem = name[: -len(".toml")] if name.endswith(".toml") else None
-    if stem is not None and not _PERSONA_ID_RE.fullmatch(stem):
-        _refuse(summary, old / name, "not a valid persona id")
+    if name != ACTIVE_POINTER and not (
+        name.endswith(".toml") and _PERSONA_ID_RE.fullmatch(name[: -len(".toml")])
+    ):
+        _refuse(summary, old / name, "invalid id")
         return
     try:
         os.stat(name, dir_fd=new_fd, follow_symlinks=False)
@@ -615,7 +623,7 @@ def _carry(summary: MigrationSummary, old: Path, old_fd: int, new_fd: int, name:
         except UnicodeDecodeError:
             value = ""
         if not _PERSONA_ID_RE.fullmatch(value):
-            _refuse(summary, old / name, "not a valid persona id")
+            _refuse(summary, old / name, "invalid id")
             return
     if _place_new(new_fd, name, data):
         summary.copied.append(name)

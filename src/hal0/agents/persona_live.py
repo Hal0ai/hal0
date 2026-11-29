@@ -112,6 +112,14 @@ def _refresh_locked(root: Path, hermes_home: Path | str | None) -> dict[str, Any
         prompt, _name = hp._active_persona_render(
             hp.BootstrapState(hermes_home=str(home)), personas_root=root
         )
+        if not prompt:
+            # No active persona to render: the prompt Hermes has stays as it is.
+            return _result(
+                UNCHANGED,
+                "Saved, but there is no active persona to render; "
+                "Hermes's prompt was left as it was.",
+                **base,
+            )
         names = [
             *hp._SEED_PERSONA_DISPLAY_NAMES,
             *(p.display_name for p in personas_mod.list_personas(root=root)),
