@@ -515,6 +515,15 @@ def toolbox_pull(
     raise typer.Exit(1 if failures else 0)
 
 
+#: Longest reason a "not checked" diagnosis carries (#4297): the row's text
+#: is the filesystem's or a child process's, so it is bounded.
+_REASON_LIMIT = 300
+
+
+def _bounded(text: str) -> str:
+    return text if len(text) <= _REASON_LIMIT else text[: _REASON_LIMIT - 1] + "…"
+
+
 def _diagnose_audit_rows(
     rows: list[dict[str, str]],
     *,
@@ -529,13 +538,36 @@ def _diagnose_audit_rows(
     (``{path,label,status,detail}``), so one adapter covers every
     ``doctor perms`` sub-check (§2.1). ``absent`` and ``symlink`` rows carry
     no finding (a ``symlink`` row is one perms deliberately left alone, #1739).
+    An ``unknown`` row (not checked) becomes a ``HAL0-DOCTOR-SKIPPED`` warning.
     ``drift`` rows each become one ``fail`` Diagnosis; when nothing drifted,
     a single ``HAL0-DOCTOR-OK`` info row is emitted instead of an empty list
     so a clean ``--json`` run still has something to show.
     """
     drift = [r for r in rows if r["status"] == "drift"]
+    # #4297: an ``unknown`` row is a check that could not run (its audit
+    # failed, or the config it needs could not be read). It is never "clean":
+    # it becomes a warning-level "not checked" row with its reason and no
+    # repair step, and keeps the OK row from being emitted.
+    unchecked = [
+        Diagnosis(
+            id="HAL0-DOCTOR-SKIPPED",
+            severity="warn",
+            confidence="high",
+            summary=f"{r['label']}: {_bounded(r['detail'])}",
+            detail=_bounded(r["detail"]),
+            evidence=[
+                Evidence(
+                    kind="file",
+                    summary=_bounded(r["detail"]),
+                    data={"path": r["path"], "label": r["label"]},
+                )
+            ],
+        )
+        for r in rows
+        if r["status"] == "unknown"
+    ]
     if not drift:
-        return [
+        return unchecked or [
             Diagnosis(id="HAL0-DOCTOR-OK", severity="info", confidence="high", summary=ok_summary)
         ]
     return [
@@ -553,7 +585,7 @@ def _diagnose_audit_rows(
             next_steps=next_steps or [],
         )
         for r in drift
-    ]
+    ] + unchecked
 
 
 # ── editable-checkout group-share — the #843 root-clobber *fix* surface ───────
