@@ -665,6 +665,13 @@ def _print_flm_store(flm: dict[str, Any] | None) -> None:
     """What a store change did with the FLM (NPU) store (#4174); nothing when it was not in it."""
     if not isinstance(flm, dict) or flm.get("state") == "not_in_store":
         return
+    if flm.get("state") in ("moving", "not_switched"):
+        # A change that ended before its switch; the folder may already have moved.
+        console.print(
+            f"  [yellow]FLM store not switched:[/yellow] {flm.get('from')} → {flm.get('to')}; "
+            "run the same move again to finish it"
+        )
+        return
     if flm.get("state") == "moved":
         console.print(f"  FLM store moved: {flm.get('from')} → {flm.get('to')}")
         link = flm.get("link") or {}

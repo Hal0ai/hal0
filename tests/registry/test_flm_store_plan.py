@@ -7,10 +7,16 @@ from pathlib import Path
 
 import pytest
 
+from hal0.config import paths as cfg_paths
 from hal0.registry import model_store
 from hal0.registry.model_store import FlmStorePlan, plan_flm_store_move
 
 _DEFAULT = "/var/lib/hal0/.config/flm/models"
+
+
+@pytest.fixture(autouse=True)
+def _no_environment_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HAL0_FLM_MODELS_DIR", raising=False)
 
 
 @pytest.mark.parametrize(
@@ -87,6 +93,7 @@ def test_a_store_reached_through_a_link_still_counts(tmp_path: Path) -> None:
 
 
 def _record(tmp_path: Path, **extra: object) -> tuple[Path, Path]:
+    """A change that was moving the FLM store; the setting names its old place."""
     old_flm = tmp_path / "old" / "flm" / "models"
     new_flm = tmp_path / "new" / "flm" / "models"
     record = {
@@ -94,33 +101,72 @@ def _record(tmp_path: Path, **extra: object) -> tuple[Path, Path]:
         "source": str(tmp_path / "old"),
         "target": str(tmp_path / "new"),
         "started_at": 0,
-        "flm_store": {"from": str(old_flm), "to": str(new_flm)},
+        "flm_store": {"state": "moving", "from": str(old_flm), "to": str(new_flm)},
     }
     record.update(extra)
     assert model_store.record_store_change(record)
+    toml = cfg_paths.hal0_toml()
+    toml.parent.mkdir(parents=True, exist_ok=True)
+    toml.write_text(f'[models]\nflm_store = "{old_flm}"\n', encoding="utf-8")
     return old_flm, new_flm
 
 
-def test_a_cut_off_move_that_took_the_flm_store_away_is_found(
+def _model_folder(flm: Path, name: str = "qwen3-0.6b-npu") -> None:
+    (flm / name).mkdir(parents=True)
+    (flm / name / "model.q4nx").write_bytes(b"FLM")
+
+
+@pytest.mark.parametrize("state", ["running", "failed"], ids=["killed", "stopped-or-failed"])
+def test_a_change_that_took_the_flm_store_from_the_setting_is_found(
+    tmp_hal0_home: str, tmp_path: Path, state: str
+) -> None:
+    _old, new_flm = _record(tmp_path, state=state)
+    _model_folder(new_flm)
+
+    found = model_store.flm_store_moved_away()
+
+    assert found == {
+        "source": str(tmp_path / "old"),
+        "target": str(tmp_path / "new"),
+        "from": str(tmp_path / "old" / "flm" / "models"),
+        "to": str(new_flm),
+    }
+
+
+def test_a_change_that_never_reached_the_flm_store_is_not(
     tmp_hal0_home: str, tmp_path: Path
 ) -> None:
-    _old, new_flm = _record(tmp_path)
+    old_flm, new_flm = _record(tmp_path)
+    _model_folder(old_flm)
     new_flm.mkdir(parents=True)
 
-    found = model_store.flm_store_left_by_a_cut_off_move()
-
-    assert found is not None
-    assert found["flm_store"]["to"] == str(new_flm)
-    assert found["state"] == "interrupted"
+    assert model_store.flm_store_moved_away() is None
 
 
-def test_a_cut_off_move_that_never_reached_the_flm_store_is_not(
-    tmp_hal0_home: str, tmp_path: Path
+def test_a_setting_that_names_another_place_now_is_not(tmp_hal0_home: str, tmp_path: Path) -> None:
+    """A later switch, or the operator who set the key by hand."""
+    _old, new_flm = _record(tmp_path)
+    _model_folder(new_flm)
+    cfg_paths.hal0_toml().write_text(f'[models]\nflm_store = "{new_flm}"\n', encoding="utf-8")
+
+    assert model_store.flm_store_moved_away() is None
+
+
+@pytest.mark.parametrize(
+    "leftover",
+    [None, ".qwen3.hal0-moving", "qwen3.partial", "lost+found"],
+    ids=["empty", "hidden-temporary", "partial-download", "lost-and-found"],
+)
+def test_a_target_that_holds_no_model_folder_is_not(
+    tmp_hal0_home: str, tmp_path: Path, leftover: str | None
 ) -> None:
-    old_flm, _new = _record(tmp_path)
-    old_flm.mkdir(parents=True)
+    """A folder made beforehand (with the old disk not mounted), or one holding only leftovers."""
+    _old, new_flm = _record(tmp_path)
+    new_flm.mkdir(parents=True)
+    if leftover:
+        (new_flm / leftover).mkdir()
 
-    assert model_store.flm_store_left_by_a_cut_off_move() is None
+    assert model_store.flm_store_moved_away() is None
 
 
 @pytest.mark.parametrize(
@@ -128,23 +174,21 @@ def test_a_cut_off_move_that_never_reached_the_flm_store_is_not(
     [{"state": "completed"}, {"state": "partial"}, {"flm_store": None}],
     ids=["completed", "partial", "no-flm-store"],
 )
-def test_only_an_interrupted_change_with_an_flm_store_counts(
+def test_a_switched_change_or_one_without_an_flm_store_is_not(
     tmp_hal0_home: str, tmp_path: Path, extra: dict[str, object]
 ) -> None:
     _old, new_flm = _record(tmp_path, **extra)
-    new_flm.mkdir(parents=True)
+    _model_folder(new_flm)
 
-    assert model_store.flm_store_left_by_a_cut_off_move() is None
+    assert model_store.flm_store_moved_away() is None
 
 
-def test_a_change_running_in_this_process_is_not_a_cut_off_one(
-    tmp_hal0_home: str, tmp_path: Path
-) -> None:
+def test_a_change_running_in_this_process_is_not_one(tmp_hal0_home: str, tmp_path: Path) -> None:
     _old, new_flm = _record(tmp_path)
-    new_flm.mkdir(parents=True)
+    _model_folder(new_flm)
     model_store.begin_store_change(source=str(tmp_path / "old"), target=str(tmp_path / "new"))
     try:
-        assert model_store.flm_store_left_by_a_cut_off_move() is None
+        assert model_store.flm_store_moved_away() is None
     finally:
         model_store.end_store_change()
 

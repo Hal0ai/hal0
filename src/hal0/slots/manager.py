@@ -46,7 +46,7 @@ from hal0.registry.model_store import (
     StoreHold,
     deferred_store_hold,
     flm_store_inside_model_store,
-    flm_store_left_by_a_cut_off_move,
+    flm_store_moved_away,
     flm_store_moving,
     refuse_during_store_change,
 )
@@ -220,18 +220,18 @@ class _StoreUse:
     ``kind`` is ``"editor"`` (the image editor), ``"flm"`` (an NPU slot over
     the FLM store) or ``None``. For an NPU slot, ``in_store`` says whether its
     FLM store lies below the model store, so that a move would carry it, and
-    ``cut_off`` holds the record of a cut-off change that already moved it
-    away from the place the setting names.
+    ``moved_away`` holds the facts when a change that never switched the
+    setting moved the FLM store it names (:func:`flm_store_moved_away`).
     """
 
     kind: str | None
     in_store: bool = False
-    cut_off: dict[str, Any] | None = None
+    moved_away: dict[str, str] | None = None
 
 
-def _flm_store_facts() -> tuple[bool, dict[str, Any] | None]:
-    """``(in_store, cut_off)`` for :class:`_StoreUse`; reads files, so off the loop."""
-    return flm_store_inside_model_store(), flm_store_left_by_a_cut_off_move()
+def _flm_store_facts() -> tuple[bool, dict[str, str] | None]:
+    """``(in_store, moved_away)`` for :class:`_StoreUse`; reads files, so off the loop."""
+    return flm_store_inside_model_store(), flm_store_moved_away()
 
 
 class RegistryUnavailableError(Hal0Error):
@@ -2269,9 +2269,10 @@ class SlotManager:
         the store in between (409 ``models.store_busy`` for a change that would
         start meanwhile).
 
-        An NPU slot also refuses while a cut-off change has already moved the
-        FLM store away from the place ``[models].flm_store`` still names: a
-        start would re-create an empty folder there and mount it.
+        An NPU slot also refuses when a change that never switched the setting
+        moved the FLM store ``[models].flm_store`` still names
+        (:func:`~hal0.registry.model_store.flm_store_moved_away`): a start would
+        re-create an empty folder there and mount it.
         """
         if use.kind == "editor":
             refuse_during_store_change("start the image editor")
@@ -2287,23 +2288,17 @@ class SlotManager:
                 code="models.store_migration_running",
                 details={"slot": slot_name, "flm_store": moving},
             )
-        if use.cut_off is not None:
-            rec = use.cut_off
-            flm = rec["flm_store"]
+        if use.moved_away is not None:
+            # Every fact in the message is one the check found true just now.
+            facts = use.moved_away
             raise Conflict(
-                f"the NPU slot {slot_name!r} cannot start: the model store move from "
-                f"{rec.get('source')} to {rec.get('target')} was cut off after it moved the "
-                f"FLM store to {flm['to']}, while hal0.toml still names {flm['from']}. Run "
-                f"the same move again (`hal0 model store {rec.get('target')} --migrate`), "
-                f"or move {flm['to']} back to {flm['from']}",
+                f"the NPU slot {slot_name!r} cannot start: hal0.toml names the FLM store "
+                f"{facts['from']}, which a model store change from {facts['source']} to "
+                f"{facts['target']} moved to {facts['to']} before it could switch the "
+                f"setting. Run the same move again (`hal0 model store {facts['target']} "
+                f"--migrate`) to finish it, or move {facts['to']} back to {facts['from']}",
                 code="models.flm_store_moved_away",
-                details={
-                    "slot": slot_name,
-                    "from": flm["from"],
-                    "to": flm["to"],
-                    "source": rec.get("source"),
-                    "target": rec.get("target"),
-                },
+                details={"slot": slot_name, **facts},
             )
         if use.in_store:
             hold.take(f"NPU slot load {slot_name}")
@@ -2376,8 +2371,8 @@ class SlotManager:
                     ):
                         use_known = _StoreUse("editor")
                     elif flm_slot_by_config(cfg) or await asyncio.to_thread(is_flm_slot_cfg, cfg):
-                        in_store, cut_off = await asyncio.to_thread(_flm_store_facts)
-                        use_known = _StoreUse("flm", in_store=in_store, cut_off=cut_off)
+                        in_store, moved_away = await asyncio.to_thread(_flm_store_facts)
+                        use_known = _StoreUse("flm", in_store=in_store, moved_away=moved_away)
                     else:
                         use_known = _StoreUse(None)
                 return use_known

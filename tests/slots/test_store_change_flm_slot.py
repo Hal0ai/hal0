@@ -104,7 +104,7 @@ def test_a_start_goes_ahead_during_a_change_that_leaves_its_flm_store() -> None:
         model_store.end_store_change()
 
 
-async def test_an_npu_slot_does_not_start_after_a_move_cut_off_past_its_flm_store(
+async def test_an_npu_slot_does_not_start_while_the_setting_names_a_moved_away_flm_store(
     slot_root: Path,
     container_stub: FakeContainerProvider,
     monkeypatch: pytest.MonkeyPatch,
@@ -114,22 +114,24 @@ async def test_an_npu_slot_does_not_start_after_a_move_cut_off_past_its_flm_stor
     _write_npu_slot(slot_root)
     old_flm = tmp_path / "old" / "flm" / "models"
     new_flm = tmp_path / "new" / "flm" / "models"
-    new_flm.mkdir(parents=True)
-    record = {
-        "state": "interrupted",
+    facts = {
         "source": str(tmp_path / "old"),
         "target": str(tmp_path / "new"),
-        "flm_store": {"from": str(old_flm), "to": str(new_flm)},
+        "from": str(old_flm),
+        "to": str(new_flm),
     }
-    monkeypatch.setattr(manager_mod, "_flm_store_facts", lambda: (True, record))
+    monkeypatch.setattr(manager_mod, "_flm_store_facts", lambda: (True, facts))
     sm = _manager()
 
     with pytest.raises(Conflict) as refused:
         await asyncio.wait_for(sm.load("npu"), 5.0)
 
     assert refused.value.code == "models.flm_store_moved_away"
-    assert "run the same move again" in refused.value.message.lower()
-    assert str(new_flm) in refused.value.message
+    message = refused.value.message
+    assert f"hal0.toml names the FLM store {old_flm}" in message
+    assert f"moved to {new_flm}" in message
+    assert f"hal0 model store {tmp_path / 'new'} --migrate" in message
+    assert refused.value.details == {"slot": "npu", **facts}
     assert (await sm.status("npu")).state == SlotState.OFFLINE
     assert not old_flm.exists()
     assert container_stub.load_calls == []

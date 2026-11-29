@@ -25,7 +25,6 @@ from fastapi.testclient import TestClient
 from hal0.api import create_app
 from hal0.config import paths as cfg_paths
 from hal0.registry.model import Model
-from hal0.registry.model_store import FlmStorePlan, MigrationPlan
 from hal0.registry.store import ModelRegistry
 from hal0.slots.state import SlotState
 
@@ -315,22 +314,256 @@ def test_a_cache_that_is_no_link_is_left_for_the_next_pull(
 async def test_a_failed_config_write_leaves_the_store_the_flm_store_and_the_link(
     tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The files moved, the write failed: the NPU slot stays off, and the rerun finishes."""
     from hal0.config import loader
+    from hal0.registry import model_store
 
-    _old, flm, _folder, link = _co_located(tmp_path)
+    _old, flm, folder, link = _co_located(tmp_path)
     before = _models()
+    target = tmp_path / "new-store"
+    new_flm = target / "flm" / "models"
+    real_save = loader.Hal0ConfigTxn.save
 
     def no_space(self: Any, cfg: Any = None) -> Any:
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(loader.Hal0ConfigTxn, "save", no_space)
 
-    r = await _move(_app(), tmp_path / "new-store")
+    r = await _move(_app(), target)
 
     assert r.status_code != 200
     assert "could not persist hal0 config" in r.text
     assert _models() == before
     assert os.readlink(link) == str(flm)
+    assert (new_flm / folder.name).is_dir()
+    record = model_store.recorded_store_change()
+    assert record["state"] == "failed"
+    assert record["flm_store"] == {"state": "not_switched", "from": str(flm), "to": str(new_flm)}
+    assert model_store.flm_store_moved_away() == {
+        "source": str(cfg_paths.models_dir()),
+        "target": str(target),
+        "from": str(flm),
+        "to": str(new_flm),
+    }
+
+    monkeypatch.setattr(loader.Hal0ConfigTxn, "save", real_save)
+    again = await _move(_app(), target)
+
+    assert again.status_code == 200, again.text
+    assert _models()["flm_store"] == str(new_flm)
+    assert os.readlink(link) == str(new_flm)
+    assert model_store.flm_store_moved_away() is None
+
+
+@pytest.mark.asyncio
+async def test_a_graceful_stop_after_the_flm_folder_moved_keeps_the_npu_slot_off(
+    tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stop cancels the change's task; its copy thread runs on and finishes the folder."""
+    import threading
+
+    from hal0.api.routes import settings
+    from hal0.registry import model_store
+
+    old, flm, folder, link = _co_located(tmp_path)
+    target = tmp_path / "new-store"
+    target.mkdir()
+    new_flm = target / "flm" / "models"
+    real_migration = settings.execute_migration
+    moved, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def move_then_hang(plan: Any) -> Any:
+        try:
+            os.replace(old / "flm", target / "flm")  # as the copy thread moves the entry
+            moved.set()
+            release.wait(5.0)
+            return real_migration(plan)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(settings, "execute_migration", move_then_hang)
+    async with _asgi_client(_app()) as client:
+        request = asyncio.create_task(
+            client.post(_STORE, json={"path": str(target), "migrate": True})
+        )
+        assert await asyncio.wait_for(asyncio.to_thread(moved.wait, 5.0), _BOUND_S)
+        # What a stop of hal0-api does to the change: its task is cancelled.
+        for task in list(settings._STORE_CHANGES):
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(request, _BOUND_S)
+    release.set()
+    assert await asyncio.to_thread(finished.wait, 5.0)
+
+    record = model_store.recorded_store_change()
+    assert record["state"] == "failed"
+    assert record["flm_store"] == {"state": "not_switched", "from": str(flm), "to": str(new_flm)}
+    assert _models()["flm_store"] == str(flm)
+    found = model_store.flm_store_moved_away()
+    assert found is not None
+    assert found["to"] == str(new_flm)
+
+    monkeypatch.setattr(settings, "execute_migration", real_migration)
+    again = await _move(_app(), target)
+
+    assert again.status_code == 200, again.text
+    assert _models()["flm_store"] == str(new_flm)
+    assert (new_flm / folder.name).is_dir()
+    assert os.readlink(link) == str(new_flm)
+    assert model_store.flm_store_moved_away() is None
+
+
+@pytest.mark.asyncio
+async def test_a_kill_after_the_config_write_does_not_lock_the_npu_slot(
+    tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Killed before the link step and its outcome: the setting already names the new place.
+
+    The record reads ``interrupted``, which alone must not lock the NPU slot.
+    Running the same move again re-points the link the kill left on the old
+    place, from what the record still names.
+    """
+    from hal0.api.routes import settings
+    from hal0.providers import flm as flm_mod
+    from hal0.registry import model_store
+
+    _old, flm, _folder, link = _co_located(tmp_path)
+    target = tmp_path / "new-store"
+    new_flm = target / "flm" / "models"
+    real_record = settings.record_store_change
+    real_repoint = flm_mod.repoint_flm_link_after_store_move
+    # A kill after the write: no link step, and the outcome never reaches disk.
+    monkeypatch.setattr(
+        settings,
+        "record_store_change",
+        lambda record: real_record(record) if record.get("state") == "running" else True,
+    )
+    monkeypatch.setattr(
+        flm_mod, "repoint_flm_link_after_store_move", lambda old, new: {"link": "killed"}
+    )
+
+    r = await _move(_app(), target)
+
+    assert r.status_code == 200, r.text
+    assert _models()["flm_store"] == str(new_flm)
+    assert os.readlink(link) == str(flm)
+    assert model_store.recorded_store_change()["state"] == "interrupted"
+    assert model_store.flm_store_moved_away() is None
+
+    monkeypatch.setattr(settings, "record_store_change", real_record)
+    monkeypatch.setattr(flm_mod, "repoint_flm_link_after_store_move", real_repoint)
+    again = await _move(_app(), target)
+
+    assert again.status_code == 200, again.text
+    assert again.json()["flm_store"] == {
+        "state": "moved",
+        "from": str(flm),
+        "to": str(new_flm),
+        "link": {"link": "repointed", "target": str(new_flm)},
+    }
+    assert os.readlink(link) == str(new_flm)
+
+
+@pytest.mark.asyncio
+async def test_an_operators_hand_repair_unlocks_the_npu_slot(
+    tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.config import loader
+    from hal0.registry import model_store
+
+    _co_located(tmp_path)
+    target = tmp_path / "new-store"
+    new_flm = target / "flm" / "models"
+
+    def no_space(self: Any, cfg: Any = None) -> Any:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(loader.Hal0ConfigTxn, "save", no_space)
+    await _move(_app(), target)
+    assert model_store.flm_store_moved_away() is not None
+
+    # The operator sets the key to where the folder went, by hand.
+    _write_models(store=str(target), flm_store=str(new_flm))
+
+    assert model_store.flm_store_moved_away() is None
+
+
+@pytest.mark.asyncio
+async def test_a_target_made_beforehand_with_the_old_disk_gone_does_not_lock_the_npu_slot(
+    tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The change failed before it reached the FLM folder; a pre-made target holds nothing."""
+    from hal0.api.routes import settings
+    from hal0.registry import model_store
+
+    old, _flm, _folder, _link = _co_located(tmp_path)
+    target = tmp_path / "new-store"
+    (target / "flm" / "models").mkdir(parents=True)  # made beforehand, empty
+
+    def fails(plan: Any) -> Any:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(settings, "execute_migration", fails)
+    r = await _move(_app(), target)
+    assert r.status_code != 200
+    assert model_store.recorded_store_change()["state"] == "failed"
+    os.replace(old / "flm", tmp_path / "unmounted-elsewhere")  # the old disk is not there now
+
+    assert model_store.flm_store_moved_away() is None
+
+
+@pytest.mark.asyncio
+async def test_an_flm_folder_that_stayed_is_reported_and_its_key_kept(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    old, flm, folder, link = _co_located(tmp_path)
+    _gguf(old)
+    target = tmp_path / "new-store"
+    clash = target / "flm" / "other"
+    clash.mkdir(parents=True)  # the name is taken in the new store: the entry stays
+
+    r = await _move(_app(), target)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "partial"
+    assert r.json()["flm_store"] == {"state": "left_alone", "from": str(flm), "reason": "not_moved"}
+    assert _models()["flm_store"] == str(flm)
+    assert (folder / "model.q4nx").is_file()
+    assert os.readlink(link) == str(flm)
+
+
+@pytest.mark.asyncio
+async def test_an_flm_store_that_is_the_store_itself_stops_a_move(
+    tmp_hal0_home: str, tmp_path: Path
+) -> None:
+    old = cfg_paths.models_dir()
+    model = _gguf(old)
+    _flm_folder(old)
+    _write_models(flm_store=str(old))
+
+    r = await _move(_app(), tmp_path / "new-store")
+
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["code"] == "models.flm_store_is_the_store"
+    assert model.is_file()
+
+
+@pytest.mark.asyncio
+async def test_the_pinned_refusal_names_the_file_the_variable_lives_in(
+    tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = cfg_paths.models_dir()
+    _gguf(old)
+    pinned = old / "flm" / "models"
+    _flm_folder(pinned)
+    monkeypatch.setenv("HAL0_FLM_MODELS_DIR", str(pinned))
+
+    r = await _move(_app(), tmp_path / "new-store")
+
+    assert r.status_code == 409, r.text
+    message = r.json()["error"]["message"]
+    assert str(cfg_paths.api_env()) in message
+    assert "restart hal0-api" in message
 
 
 _NPU_UP = [
@@ -451,11 +684,15 @@ def test_the_registry_flm_rows_follow_the_rewritten_key(tmp_hal0_home: str, tmp_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("same_filesystem", [False, True])
-async def test_a_move_across_filesystems_names_the_ownership_repair(
-    monkeypatch: pytest.MonkeyPatch, same_filesystem: bool
+@pytest.mark.parametrize(("blocked", "warned"), [((3, 0), True), ((0, 1), True), ((0, 0), False)])
+async def test_a_moved_flm_store_the_container_cannot_write_names_the_repair(
+    monkeypatch: pytest.MonkeyPatch, blocked: tuple[int, int], warned: bool
 ) -> None:
-    """hal0-api cannot hand copied folders to the FLM container's account; it says who can."""
+    """hal0-api cannot hand copied folders to the FLM container's account; it says who can.
+
+    Checked whenever the FLM store ended up moved, also by a rerun that only
+    finishes a copy a stopped run began across filesystems.
+    """
     from hal0.api.routes import settings
     from hal0.providers import flm as flm_mod
 
@@ -464,16 +701,13 @@ async def test_a_move_across_filesystems_names_the_ownership_repair(
         "repoint_flm_link_after_store_move",
         lambda old, new: {"link": "repointed", "target": new},
     )
-    monkeypatch.setattr(flm_mod, "_folders_the_container_cannot_write", lambda store: (3, 0))
-    flm = FlmStorePlan("moves", "/s/flm/models", target="/t/flm/models", entry="flm")
-    plan = MigrationPlan(needed=True, source="/s", target="/t", same_filesystem=same_filesystem)
+    monkeypatch.setattr(flm_mod, "_folders_the_container_cannot_write", lambda store: blocked)
     reply: dict[str, Any] = {}
 
-    await settings._follow_moved_flm_store(flm, "/t/flm/models", plan, reply)
+    await settings._follow_moved_flm_store("/t/flm/models", reply, old_store="/s/flm/models")
 
     assert reply["link"] == {"link": "repointed", "target": "/t/flm/models"}
-    if same_filesystem:
-        assert "warning" not in reply
-    else:
-        assert "3 folder(s)" in reply["warning"]
+    if warned:
         assert "sudo hal0 doctor perms --fix" in reply["warning"]
+    else:
+        assert "warning" not in reply

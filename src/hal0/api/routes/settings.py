@@ -1071,14 +1071,28 @@ _STORE_CHANGES: set[asyncio.Task[dict[str, Any]]] = set()
 
 
 def _store_change_done(
-    task: asyncio.Task[dict[str, Any]], *, app: Any, source: str | None, target: str
+    task: asyncio.Task[dict[str, Any]],
+    *,
+    app: Any,
+    source: str | None,
+    target: str,
+    flm_moving: dict[str, str] | None = None,
 ) -> None:
-    """Release the store, and record how the change ended for ``GET /models/store``."""
+    """Release the store, and record how the change ended for ``GET /models/store``.
+
+    A change that ends without its switch (stopped, or failed) keeps on record
+    where it was moving the FLM store (``flm_moving``): its worker thread may
+    still finish moving the folder after the stop, and an NPU slot start then
+    has to know (#4174).
+    """
     _STORE_CHANGES.discard(task)
     end_store_change()
     outcome: dict[str, Any] = {"source": source, "target": target, "finished_at": time.time()}
+    not_switched = {"flm_store": {"state": "not_switched", **flm_moving}} if flm_moving else {}
     if task.cancelled():
-        outcome.update(state="failed", error="the change was stopped before it finished")
+        outcome.update(
+            state="failed", error="the change was stopped before it finished", **not_switched
+        )
     elif (exc := task.exception()) is not None:
         # Also seen by the request when it is still waiting; logged here for
         # the case where nobody is.
@@ -1087,6 +1101,7 @@ def _store_change_done(
             state="failed",
             error=getattr(exc, "message", None) or str(exc),
             code=getattr(exc, "code", None),
+            **not_switched,
         )
     else:
         result = task.result()
@@ -1129,15 +1144,39 @@ async def _apply_store_change(
     if plan.needed and flm.state == "pinned":
         # The move would carry an FLM store that an environment variable names,
         # and hal0 cannot rewrite the variable to follow it.
+        from hal0.config.paths import api_env
+
         raise Conflict(
             f"HAL0_FLM_MODELS_DIR names the FLM store {flm.current}, which lies inside the "
             "model store and would move with it, but hal0 cannot rewrite an environment "
-            "variable. Move the FLM store out of the model store, or unset the variable "
-            "and set [models].flm_store instead, then move the store",
+            f"variable. Move the FLM store out of the model store, or remove the variable "
+            f"from {api_env()} and set [models].flm_store instead (restart hal0-api to "
+            "read the file again), then move the store",
             code="models.flm_store_pinned",
+            details={"flm_store": flm.current, "env_file": str(api_env())},
+        )
+    if plan.needed and flm.state == "moves" and flm.entry == "":
+        # An FLM store that is the model store itself shares its folder with the
+        # other models; a move with entries left behind would hide FLM folders.
+        raise Conflict(
+            f"[models].flm_store names the model store itself ({flm.current}), so FLM "
+            "and the other models share one folder. Point [models].flm_store at a folder "
+            "inside it (the installer uses <store>/flm/models) and move the FLM models "
+            "there, then move the store",
+            code="models.flm_store_is_the_store",
             details={"flm_store": flm.current},
         )
     flm_moves = plan.needed and flm.state == "moves"
+    flm_moving = {"from": flm.current, "to": flm.target} if flm.state == "moves" else None
+    # The same move run again after a stop past its config write: the setting
+    # already names the new place, and only the record still names the old one
+    # flm's cache link may point at. Read before this change's own record
+    # replaces it.
+    flm_moved_from = None
+    if flm.state == "moves" and flm.target and _same_place(flm.current, flm.target):
+        flm_moved_from = _flm_store_moved_from(
+            flm.current, await asyncio.to_thread(recorded_store_change)
+        )
     # Again: the plan before this awaited a thread. From this check to the
     # claim nothing awaits, so no other change or download can get in between.
     refuse_during_store_change("retry the change")
@@ -1177,20 +1216,28 @@ async def _apply_store_change(
             "target": path,
             "started_at": time.time(),
         }
-        if flm.state == "moves":
-            # On disk, so a start of an NPU slot after a stop can tell whether
+        if flm_moving:
+            # On disk, so a start of an NPU slot after a kill can tell whether
             # this change had taken the FLM folder away from the setting.
-            running["flm_store"] = {"from": flm.current, "to": flm.target}
+            running["flm_store"] = {"state": "moving", **flm_moving}
         kept = record_store_change(running)
         task = asyncio.create_task(
-            _move_then_switch(request=request, path=path, plan=plan, flm=flm)
+            _move_then_switch(
+                request=request, path=path, plan=plan, flm=flm, flm_moved_from=flm_moved_from
+            )
         )
     except BaseException:
         end_store_change()
         raise
     _STORE_CHANGES.add(task)
     task.add_done_callback(
-        functools.partial(_store_change_done, app=request.app, source=source, target=path)
+        functools.partial(
+            _store_change_done,
+            app=request.app,
+            source=source,
+            target=path,
+            flm_moving=flm_moving,
+        )
     )
     result = await asyncio.shield(task)
     if not kept:
@@ -1207,16 +1254,41 @@ async def _apply_store_change(
     return result
 
 
+def _same_place(a: str, b: str) -> bool:
+    return os.path.normpath(a) == os.path.normpath(b)
+
+
+def _flm_store_moved_from(current: str, record: dict[str, Any] | None) -> str | None:
+    """Where the change on record moved the FLM store ``current`` from, if it did (#4174).
+
+    A kill between the config write and the link step leaves the setting on
+    the new place and flm's cache link on the old one; running the same move
+    again finds the FLM store already where it belongs, and the link step
+    needs the old place, which only the record still names.
+    """
+    flm = (record or {}).get("flm_store")
+    if not isinstance(flm, dict):
+        return None
+    old, new = flm.get("from"), flm.get("to")
+    if not isinstance(old, str) or not isinstance(new, str) or not old or not new:
+        return None
+    if _same_place(new, current) and not _same_place(old, current):
+        return old
+    return None
+
+
 def _flm_store_moved(
-    flm: FlmStorePlan, migration: dict[str, Any] | None
+    flm: FlmStorePlan, migration: dict[str, Any] | None, *, moved_from: str | None = None
 ) -> tuple[str | None, dict[str, Any]]:
     """``(new flm_store or None, reply)``: whether the FLM store moved with the store (#4174).
 
     It moved when this run moved the store entry that holds it (also where
     its old copy could not be removed), or when an earlier run had: its old
-    place is gone and its new one is there. An FLM store that is the store
-    itself moved when nothing failed. Otherwise it is still at its old place,
-    and ``[models].flm_store`` keeps naming it.
+    place is gone and its new one is there, or the setting already names its
+    place below the new store (the same move run again after a stop past its
+    config write; ``moved_from`` is where that change moved it from). An FLM
+    store that is the store itself moved when nothing failed. Otherwise it is
+    still at its old place, and ``[models].flm_store`` keeps naming it.
     """
     # ``pinned`` only stops a move; a switch with nothing to move leaves it.
     state = "left_alone" if flm.state == "pinned" else flm.state
@@ -1225,6 +1297,11 @@ def _flm_store_moved(
         reply["reason"] = flm.reason
     if flm.state != "moves" or not flm.target:
         return None, reply
+    if _same_place(flm.current, flm.target):
+        reply.update(state="moved", to=flm.target)
+        if moved_from:
+            reply["from"] = moved_from
+        return flm.target, reply
     moved = set((migration or {}).get("moved") or [])
     if flm.entry == "":
         whole = not (migration and migration.get("failed"))
@@ -1240,33 +1317,35 @@ def _flm_store_moved(
 
 
 async def _follow_moved_flm_store(
-    flm: FlmStorePlan, new_flm_store: str, plan: MigrationPlan, reply: dict[str, Any]
+    new_flm_store: str, reply: dict[str, Any], *, old_store: str
 ) -> None:
     """After the switch: point flm's host cache at the moved FLM store, and check ownership.
 
-    A copy across filesystems is written by hal0-api's account, which cannot
-    hand the folders to the FLM container's account; say so when the
-    container cannot write them, with the command that does (#4174).
+    The link follows only when it pointed at ``old_store``. A copy across
+    filesystems is written by hal0-api's account, which cannot hand the
+    folders to the FLM container's account, and a rerun may finish a copy a
+    stopped run began; so whenever the FLM store ended up moved, say when the
+    container cannot write it, with the command that does (#4174).
     """
     from hal0.providers.flm import (
         _folders_the_container_cannot_write,
         repoint_flm_link_after_store_move,
     )
 
-    reply["link"] = await asyncio.to_thread(
-        repoint_flm_link_after_store_move, flm.current, new_flm_store
-    )
-    if plan.needed and not plan.same_filesystem:
-        blocked, unreadable = await asyncio.to_thread(
-            _folders_the_container_cannot_write, new_flm_store
+    if not _same_place(old_store, new_flm_store):
+        reply["link"] = await asyncio.to_thread(
+            repoint_flm_link_after_store_move, old_store, new_flm_store
         )
-        if blocked or unreadable:
-            reply["warning"] = (
-                f"the NPU container cannot write {blocked} folder(s) of the moved FLM store "
-                f"{new_flm_store}"
-                + (f" ({unreadable} could not be read)" if unreadable else "")
-                + "; run `sudo hal0 doctor perms --fix` before the next FLM pull"
-            )
+    blocked, unreadable = await asyncio.to_thread(
+        _folders_the_container_cannot_write, new_flm_store
+    )
+    if blocked or unreadable:
+        reply["warning"] = (
+            f"the NPU container cannot write {blocked} folder(s) of the moved FLM store "
+            f"{new_flm_store}"
+            + (f" ({unreadable} could not be read)" if unreadable else "")
+            + "; run `sudo hal0 doctor perms --fix` before the next FLM pull"
+        )
 
 
 async def _move_then_switch(
@@ -1275,6 +1354,7 @@ async def _move_then_switch(
     path: str,
     plan: MigrationPlan,
     flm: FlmStorePlan | None = None,
+    flm_moved_from: str | None = None,
 ) -> dict[str, Any]:
     """Move files (if any) → persist hal0.toml.
 
@@ -1338,7 +1418,9 @@ async def _move_then_switch(
     new_flm_store: str | None = None
     flm_reply: dict[str, Any] | None = None
     if flm is not None:
-        new_flm_store, flm_reply = _flm_store_moved(flm, migration_result_dict)
+        new_flm_store, flm_reply = _flm_store_moved(
+            flm, migration_result_dict, moved_from=flm_moved_from
+        )
 
     # Persist hal0.toml — short critical section, fresh read (see the
     # lock-scope note in this function's docstring).
@@ -1367,7 +1449,9 @@ async def _move_then_switch(
     # Only after the write: a failed write leaves the store, the FLM store and
     # flm's host link as they were.
     if flm is not None and new_flm_store is not None and flm_reply is not None:
-        await _follow_moved_flm_store(flm, new_flm_store, plan, flm_reply)
+        await _follow_moved_flm_store(
+            new_flm_store, flm_reply, old_store=flm_moved_from or flm.current
+        )
 
     registry = getattr(request.app.state, "model_registry", None)
     # The moved models' registry paths follow them, still inside the change's

@@ -469,19 +469,44 @@ def flm_store_inside_model_store() -> bool:
     return plan.state == "moves"
 
 
-def flm_store_left_by_a_cut_off_move() -> dict[str, Any] | None:
-    """The record of a cut-off change that took the FLM store away from the setting.
+#: How a change ended that never switched the setting: cut off by a kill
+#: (``interrupted``), or stopped by a shutdown or an error (``failed``).
+_NOT_SWITCHED = ("interrupted", "failed")
 
-    A change stopped before its switch leaves ``[models].flm_store`` naming
-    the old place. When it had already moved the FLM folder, an NPU slot
-    started now would re-create an empty folder there and mount it (#4174).
-    Returns the record (``source``, ``target``, ``flm_store``) when the last
-    change reads ``interrupted``, its FLM store's old place is gone, and its
-    new place holds it; ``None`` otherwise, including when that change never
-    reached the FLM folder.
+
+def _holds_model_folders(path: str) -> bool:
+    """Whether ``path`` holds a model folder, counted as #4217's comparison counts one.
+
+    Hidden entries, partial downloads, ``lost+found`` and plain files are not
+    model folders (:func:`hal0.providers.flm._model_folders`). ``False`` when
+    it cannot be read.
+    """
+    try:
+        from hal0.providers.flm import _model_folders
+
+        folders, _ignored = _model_folders(Path(path))
+    except Exception:
+        return False
+    return bool(folders)
+
+
+def flm_store_moved_away() -> dict[str, str] | None:
+    """The facts when a change that never switched took the FLM store from the setting (#4174).
+
+    Decided from what is true now, not from how the change ended: the last
+    change did not switch the setting (killed, stopped by a shutdown, or
+    failed, for instance on its config write; a worker thread a stop cannot
+    cancel may still have finished moving the folder), the FLM store the
+    setting names now is the one that change was moving, that place is gone,
+    and the place it was moving it to holds a model folder. An NPU slot
+    started then would re-create an empty folder where the setting points
+    and mount it. A setting changed since (a later switch, or an operator who
+    set the key by hand) or a target holding no model folder is no such case.
+
+    Returns ``{"source", "target", "from", "to"}``, else ``None``.
     """
     record = recorded_store_change()
-    if not record or record.get("state") != "interrupted":
+    if not record or record.get("state") not in _NOT_SWITCHED:
         return None
     flm = record.get("flm_store")
     if not isinstance(flm, dict):
@@ -489,9 +514,16 @@ def flm_store_left_by_a_cut_off_move() -> dict[str, Any] | None:
     old, new = flm.get("from"), flm.get("to")
     if not isinstance(old, str) or not isinstance(new, str) or not old or not new:
         return None
-    if os.path.lexists(old) or not os.path.isdir(new):
+    if os.path.normpath(paths.flm_models_dir()) != os.path.normpath(old):
         return None
-    return record
+    if os.path.lexists(old) or not os.path.isdir(new) or not _holds_model_folders(new):
+        return None
+    return {
+        "source": str(record.get("source") or ""),
+        "target": str(record.get("target") or ""),
+        "from": old,
+        "to": new,
+    }
 
 
 # ── Migration plan ──────────────────────────────────────────────────────
