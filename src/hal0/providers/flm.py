@@ -988,7 +988,7 @@ def audit_host_flm_store_link(*, run: Any = None) -> list[dict[str, str]]:
                 "path": "hal0.toml",
                 "label": "FLM stores",
                 "status": "unknown",
-                "detail": (
+                "detail": _printable(
                     f"cannot read the config ({_config_failure(exc)}): "
                     f"the FLM stores were not checked"
                 ),
@@ -1000,7 +1000,17 @@ def audit_host_flm_store_link(*, run: Any = None) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
 
     def _row(path: Path, label: str, status: str, detail: str) -> None:
-        rows.append({"path": str(path), "label": label, "status": status, "detail": detail})
+        # The one place every row's text leaves this function: paths come from
+        # hal0.toml or a link the service account can write, and reasons from a
+        # child's output, so control characters never reach a root terminal.
+        rows.append(
+            {
+                "path": _printable(str(path)),
+                "label": _printable(label),
+                "status": status,
+                "detail": _printable(detail),
+            }
+        )
 
     try:
         ids: tuple[int, int] | None = _service_ids()
@@ -1108,7 +1118,11 @@ def audit_host_flm_store_link(*, run: Any = None) -> list[dict[str, str]]:
         problems = []
         if not _container_can_write(st):
             problems.append(f"container uid {_FLM_CONTAINER_UID} cannot write")
-        blocked = _folders_the_container_cannot_write(store)
+        blocked, unreadable = _folders_the_container_cannot_write(store)
+        if unreadable:
+            problems.append(
+                f"{unreadable} folder(s) inside could not be listed and were not checked"
+            )
         if blocked:
             problems.append(
                 f"{blocked} folder(s) inside that container uid {_FLM_CONTAINER_UID} cannot "
@@ -1260,7 +1274,8 @@ def _own_model_folders_for_container(store_fd: int, uid: int, gid: int, *, fchow
     without following symlinks and changes only directories and regular files
     the service user owns, each opened ``O_NOFOLLOW`` and re-checked by
     ``fstat`` on the same fd; anything else (uid 1000 already, another owner,
-    links, devices) is left alone. Directories also get mode 2775 so the
+    symlinks, devices, and files with more than one hard link, whose inode is
+    shared with a file outside the store) is left alone. Directories also get mode 2775 so the
     service user keeps write access through the group. Safe to re-run: a
     second pass finds nothing to change. Returns how many entries changed.
     """
@@ -1278,6 +1293,10 @@ def _own_model_folders_for_container(store_fd: int, uid: int, gid: int, *, fchow
             is_dir = _stat.S_ISDIR(st.st_mode)
             if st.st_uid != uid or not (is_dir or _stat.S_ISREG(st.st_mode)):
                 continue
+            if not is_dir and st.st_nlink != 1:
+                # A hard link shares its inode with a file elsewhere (say one of the
+                # service account's own config files): changing it changes that too.
+                continue
             if st.st_uid == _FLM_CONTAINER_UID and st.st_gid == gid:
                 # Already the container's (a box whose hal0 account is uid 1000).
                 continue
@@ -1292,6 +1311,8 @@ def _own_model_folders_for_container(store_fd: int, uid: int, gid: int, *, fchow
                 again = os.fstat(fd)
                 if (again.st_ino, again.st_dev, again.st_uid) != (st.st_ino, st.st_dev, uid):
                     continue
+                if not is_dir and again.st_nlink != 1:
+                    continue
                 fchown(fd, _FLM_CONTAINER_UID, gid)
                 if is_dir:
                     os.fchmod(fd, 0o2775)
@@ -1301,10 +1322,15 @@ def _own_model_folders_for_container(store_fd: int, uid: int, gid: int, *, fchow
     return changed
 
 
-def _folders_the_container_cannot_write(store: str) -> int:
-    """Directories inside ``store`` the FLM container uid cannot create entries in."""
+def _folders_the_container_cannot_write(store: str) -> tuple[int, int]:
+    """``(blocked, unreadable)`` directories inside ``store``.
+
+    ``blocked``: ones the FLM container uid cannot create entries in.
+    ``unreadable``: ones the walk could not list, which were not checked.
+    """
     count = 0
-    for root, dirnames, _files in os.walk(store, followlinks=False):
+    errors: list[OSError] = []
+    for root, dirnames, _files in os.walk(store, followlinks=False, onerror=errors.append):
         for name in dirnames:
             try:
                 st = os.stat(os.path.join(root, name), follow_symlinks=False)
@@ -1312,7 +1338,7 @@ def _folders_the_container_cannot_write(store: str) -> int:
                 continue
             if not _container_can_write(st):
                 count += 1
-    return count
+    return count, len(errors)
 
 
 def repair_host_flm_store_link(*, fchown: Any = os.fchown, link: Any = None) -> list[str]:

@@ -859,3 +859,70 @@ def test_a_box_whose_hal0_account_is_uid_1000_changes_nothing(
     assert not [p for p, _u, _g in fchown.calls if p.startswith(str(store) + os.sep)]
     assert (store / "Gemma3-1B-NPU2").stat().st_mode == before
     assert not any("inside written by" in a for a in actions)
+
+
+def test_a_hard_link_into_the_store_is_never_handed_over(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A file the service account owns elsewhere, hard-linked into the store, keeps
+    its owner: re-owning the link would re-own that file too."""
+    _default, store = layout
+    monkeypatch.setattr(flm, "_FLM_CONTAINER_UID", os.getuid() + 7)
+    store.mkdir(parents=True)
+    model = _host_written_model(store)
+    outside = tmp_path / "etc-hal0-hal0.toml"
+    outside.write_text("secret = 1", encoding="utf-8")
+    os.link(outside, model / "planted.toml")
+
+    fchown = _FChown()
+    flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
+
+    touched = {p for p, _u, _g in fchown.calls}
+    assert str(model / "planted.toml") not in touched and str(outside) not in touched
+    assert str(model / "model.q4nx") in touched  # an ordinary file is still handed over
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists a mode-000 directory")
+def test_a_folder_the_audit_cannot_list_is_reported(layout: tuple[Path, Path]) -> None:
+    _default, store = layout
+    store.mkdir(parents=True)
+    store.chmod(0o2775)
+    hidden = store / "Locked-NPU2"
+    hidden.mkdir(mode=0o2775)
+    (hidden / "inner").mkdir()
+    hidden.chmod(0)
+    try:
+        rows = [r for r in flm.audit_host_flm_store_link() if r["path"] == str(store)]
+    finally:
+        hidden.chmod(0o2775)
+    assert rows and "could not be listed and were not checked" in rows[0]["detail"]
+
+
+def test_every_audit_row_reaches_the_terminal_without_control_characters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store path from hal0.toml and a child's error line, both carrying an
+    escape byte and a newline, come out of the audit cleaned."""
+    home = tmp_path / "var-lib-hal0"
+    default = home / ".config" / "flm" / "models"
+    store = tmp_path / "evil\x1b[2J\nstore" / "flm" / "models"
+    store.mkdir(parents=True)
+    default.parent.mkdir(parents=True)
+    other = tmp_path / "old"
+    (other / "D3-Mini-NPU2").mkdir(parents=True)
+    default.symlink_to(other)
+    monkeypatch.setattr("hal0.config.paths.default_flm_models_dir", lambda: str(default))
+    monkeypatch.setattr("hal0.config.paths.flm_models_dir", lambda: str(store))
+    monkeypatch.setattr(flm, "_service_ids", lambda: (os.getuid(), os.getgid()))
+    monkeypatch.setattr(flm.os, "geteuid", lambda: 0)
+
+    def _run(argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 1, stdout="", stderr="boom\x1b]0;owned\x07\n")
+
+    rows = flm.audit_host_flm_store_link(run=_run)
+
+    assert rows
+    for row in rows:
+        for field in ("path", "label", "detail"):
+            assert "\x1b" not in row[field] and "\n" not in row[field] and "\x07" not in row[field]
+    assert any("boom" in r["detail"] for r in rows)

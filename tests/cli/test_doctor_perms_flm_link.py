@@ -10,6 +10,7 @@ root, a conflict fails the command, and nothing is written without ``--fix``.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -18,6 +19,8 @@ from typer.testing import CliRunner
 from hal0.cli import doctor_commands as dc
 from hal0.install import perms as perms_mod
 from hal0.providers import flm as flm_mod
+
+_real_audit = flm_mod.audit_host_flm_store_link
 
 _DRIFT = [
     {
@@ -177,3 +180,23 @@ def test_a_re_audit_that_fails_after_a_repair_is_not_reported_clean(
     assert "not checked after the repair" in result.output
     assert result.exit_code == 1, result.output
     assert "ownership clean" not in result.output
+
+
+def test_audit_rows_print_without_control_characters(
+    isolated: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Through the real audit and the doctor's renderer: no escape byte reaches output."""
+    import os
+
+    monkeypatch.setattr(flm_mod, "audit_host_flm_store_link", _real_audit)
+    home = tmp_path / "home"
+    default = home / ".config" / "flm" / "models"
+    store = tmp_path / "evil\x1b[2Jstore" / "flm" / "models"
+    store.mkdir(parents=True)
+    default.parent.mkdir(parents=True)
+    monkeypatch.setattr("hal0.config.paths.default_flm_models_dir", lambda: str(default))
+    monkeypatch.setattr("hal0.config.paths.flm_models_dir", lambda: str(store))
+    monkeypatch.setattr(flm_mod, "_service_ids", lambda: (os.getuid(), os.getgid()))
+    result = _run()
+    assert "\x1b[2J" not in result.output
+    assert "FLM (NPU) store link" in result.output
