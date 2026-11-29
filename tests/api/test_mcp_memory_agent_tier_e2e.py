@@ -229,10 +229,16 @@ def test_own_namespace_is_judged_alike_on_both_mounts(
     assert (on_admin, on_memory) == (queued, queued)
 
 
-def test_without_the_mount_wiring_the_agent_still_waits(
+def test_without_the_mount_wiring_the_agent_would_run_unchecked(
     provider: _RecordingProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Drop ``caller_tier_resolver`` from the mount: the server reads the live tier itself."""
+    """Drop ``caller_tier_resolver`` from the mount: the first test's result flips.
+
+    A server built without the hook is the untiered single-tenant form, which no
+    mount may build. This pins that the tests above depend on
+    ``mount_mcp_servers`` passing the hook; ``test_mcp_mount_tier_hooks.py``
+    holds every agent-reachable mount to it.
+    """
     real_build = memory_mcp.build_server
 
     def _without_tier(**kwargs: Any) -> Any:
@@ -243,5 +249,5 @@ def test_without_the_mount_wiring_the_agent_still_waits(
     with _client() as client:
         key = _agent_key()
         result = _call(client, key, "memory_directive_create")
-    assert result["status"] == "pending_approval", result
-    assert provider.writes == []
+    assert result.get("status") != "pending_approval", result
+    assert provider.writes == ["create_directive"]

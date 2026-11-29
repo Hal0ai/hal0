@@ -364,7 +364,7 @@ try:
     from mcp.server.fastmcp.tools import Tool  # type: ignore[import-not-found]
     from mcp.types import ToolAnnotations  # type: ignore[import-not-found]
 
-    from hal0.mcp._binding import BoundFastMCP, ToolContext, bound_server
+    from hal0.mcp._binding import BoundFastMCP, ToolContext, bound_server, caller_tier_unknown
 except ImportError as _import_exc:  # pragma: no cover — exercised at install time
     raise ImportError(
         "hal0.mcp.admin requires the 'mcp' Python SDK. "
@@ -4431,6 +4431,10 @@ def _make_admin_tool(tool_name: str, description: str) -> Tool:
         )
         caller_tier_resolver = server.hal0_hooks.get("caller_tier_resolver")
         caller_tier = caller_tier_resolver() if caller_tier_resolver is not None else None
+        if caller_tier_resolver is not None and caller_tier is None:
+            # A mounted server that cannot tell the tier refuses; it never
+            # falls back to judging the call with no tier (#4178).
+            raise ToolError(json.dumps(caller_tier_unknown()["error"]))
         memory_identity_resolver = server.hal0_hooks.get("memory_identity_resolver")
         memory_identity = (
             memory_identity_resolver() if memory_identity_resolver is not None else None
@@ -4553,8 +4557,13 @@ def build_server(
 
     ``caller_tier_resolver`` is the matching hook for the caller's judged tier
     (:func:`hal0.api.mcp_mount.caller_tier_resolver`), passed to
-    :func:`dispatch` as ``caller_tier``. Without it every call is judged as
-    before, with no tier.
+    :func:`dispatch` as ``caller_tier``. When the hook returns ``None`` (it
+    cannot tell the tier) the call is refused with
+    :data:`hal0.mcp._binding.CALLER_TIER_UNKNOWN_CODE` and nothing runs.
+    Without the hook every call is judged with no tier: that is the
+    single-tenant form (unit tests, in-process callers), and no mount may
+    build one. ``tests/api/test_mcp_mount_tier_hooks.py`` holds every mount
+    an ``agent`` caller is admitted to to the hook.
 
     ``memory_identity_resolver`` returns the caller's memory identity
     (:func:`hal0.api.mcp_mount.client_id_resolver`, the identity ``/mcp/memory``

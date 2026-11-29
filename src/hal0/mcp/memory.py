@@ -93,7 +93,7 @@ try:
     from mcp.server.fastmcp.tools import Tool  # type: ignore[import-not-found]
     from mcp.types import ToolAnnotations  # type: ignore[import-not-found]
 
-    from hal0.mcp._binding import BoundFastMCP, ToolContext, bound_server
+    from hal0.mcp._binding import BoundFastMCP, ToolContext, bound_server, caller_tier_unknown
 except ImportError as _import_exc:  # pragma: no cover — exercised at install time
     raise ImportError(
         "hal0.mcp.memory requires the 'mcp' Python SDK. "
@@ -1342,20 +1342,6 @@ def _needs_approval(
     return is_gated(tool, args, client_id=client_id, tier=tier)
 
 
-def _live_caller_tier() -> str | None:
-    """The judged tier of the live MCP request: the default tier hook.
-
-    :func:`build_server` uses it when no ``caller_tier_resolver`` is passed,
-    so a server built without the hook still judges an ``agent`` caller at
-    its tier rather than more freely. Outside an MCP request it is ``None``.
-    The import is call-time for the same reason as ``is_gated``'s: this
-    module stays importable on its own.
-    """
-    from hal0.api.mcp_mount import caller_tier_resolver
-
-    return caller_tier_resolver()
-
-
 def make_dispatcher(
     wrapper: Any,
     *,
@@ -1398,11 +1384,13 @@ def make_dispatcher(
     ``provenance_resolver`` returns the ``{"user", "chat_id"}`` annotations
     for the current request; applied to ``memory_add`` only.
 
-    ``caller_tier_resolver`` returns the caller's judged tier, read only when
-    ``approval_queue`` arms the gate and passed to :func:`_needs_approval`.
-    ``None`` judges every call with no tier, which is right only for the
-    unarmed dispatcher ``admin.dispatch`` calls after gating with the tier
-    itself; the standalone mount gets the hook from :func:`build_server`.
+    ``caller_tier_resolver`` returns the caller's judged tier, passed to
+    :func:`_needs_approval`. When it returns ``None`` (it cannot tell) the
+    call is refused with :data:`hal0.mcp._binding.CALLER_TIER_UNKNOWN_CODE`
+    and nothing runs. Left out, every call is judged with no tier, which is
+    right only for the unarmed dispatcher ``admin.dispatch`` calls after
+    gating with the tier itself and for the single-tenant server
+    :func:`build_server` makes without the hook.
     """
 
     async def _dispatch(tool: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -1432,6 +1420,13 @@ def make_dispatcher(
             return {"status": "ok", **payload}
 
         try:
+            tier = None
+            if caller_tier_resolver is not None:
+                tier = caller_tier_resolver()
+                if tier is None:
+                    # A hook that cannot tell the tier refuses the call; it is
+                    # never judged with no tier (#4178).
+                    return caller_tier_unknown()
             if tool == "memory_add":
                 # #3518: while `hal0 memory embedder switch` holds the write
                 # gate, answer with ``memory.writes_paused`` before the
@@ -1442,7 +1437,7 @@ def make_dispatcher(
                 tool,
                 args,
                 client_id=client_id,
-                tier=caller_tier_resolver() if caller_tier_resolver is not None else None,
+                tier=tier,
             ):
                 approval_id = await approval_queue.enqueue(
                     tool=tool,
@@ -1683,9 +1678,12 @@ def build_server(
     (:func:`hal0.api.mcp_mount.caller_tier_resolver`). This server gates
     with it, so one memory tool waits for approval for one caller on this
     mount exactly when it does on ``/mcp/admin`` (ADR-0065 section 4,
-    #4178). Left out, the server reads the live request's tier itself
-    (:func:`_live_caller_tier`): a missing hook never lets an ``agent``
-    caller run more freely.
+    #4178). When the hook returns ``None`` (it cannot tell the tier) the
+    call is refused with :data:`hal0.mcp._binding.CALLER_TIER_UNKNOWN_CODE`.
+    Without the hook every call is judged with no tier: that is the
+    single-tenant form (unit tests, the CLI), and no mount may build one.
+    ``tests/api/test_mcp_mount_tier_hooks.py`` holds every mount an
+    ``agent`` caller is admitted to to the hook.
     """
     if state is None:
         state = SimpleNamespace(
@@ -1703,7 +1701,7 @@ def build_server(
             "client_id_resolver": client_id_resolver,
             "private_resolver": private_resolver,
             "provenance_resolver": provenance_resolver,
-            "caller_tier_resolver": caller_tier_resolver or _live_caller_tier,
+            "caller_tier_resolver": caller_tier_resolver,
         },
     )
 
@@ -1731,7 +1729,7 @@ async def _dispatch(ctx: ToolContext | None, tool: str, args: dict[str, Any]) ->
         client_id_resolver=server.hal0_hooks.get("client_id_resolver"),
         private_resolver=server.hal0_hooks.get("private_resolver"),
         provenance_resolver=server.hal0_hooks.get("provenance_resolver"),
-        caller_tier_resolver=server.hal0_hooks.get("caller_tier_resolver", _live_caller_tier),
+        caller_tier_resolver=server.hal0_hooks.get("caller_tier_resolver"),
         approval_queue=getattr(state, "approval_queue", None),
         add_preflight=getattr(state, "mcp_memory_add_preflight", None),
     )

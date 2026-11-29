@@ -318,6 +318,8 @@ def caller_tier_resolver() -> str | None:
     :func:`hal0.mcp.memory.build_server`, which both hold an ``agent`` caller
     to the agent tier's tool split (:func:`hal0.mcp.admin.is_gated`), so one
     memory tool is judged alike on ``/mcp/admin`` and ``/mcp/memory``.
+    ``None`` (no request in context) is "cannot tell": both servers refuse
+    the call with ``mcp.caller_tier_unknown`` rather than judge it untiered.
     It reads the principal the auth middleware judged
     (:func:`hal0.api.auth.judged_principal`), the same one
     :func:`bearer_resolver` reads.
@@ -599,6 +601,11 @@ def mount_mcp_servers(
     # counts via ``await server.list_tools()`` without re-importing the
     # builders. Keyed by mount id (matches ``connect_url`` last segment).
     mcp_servers: dict[str, object] = {"hal0-admin": admin_server}
+    # Mount path -> the server behind it. A server on a mount an ``agent``
+    # caller is admitted to (hal0.api.auth.AGENT_MCP_PREFIXES) must carry
+    # ``caller_tier_resolver``; tests/api/test_mcp_mount_tier_hooks.py reads
+    # this map to hold every mount to that (#4178).
+    mcp_mounts: dict[str, object] = {"/mcp/admin": admin_server}
 
     if memory_provider is not None:
         from hal0.api.routes.memory import make_add_preflight
@@ -629,6 +636,7 @@ def mount_mcp_servers(
         app.mount("/mcp/memory", memory_app, name="mcp-memory")
         session_managers.append(memory_server.session_manager)
         mcp_servers["hal0-memory"] = memory_server
+        mcp_mounts["/mcp/memory"] = memory_server
 
     bridge_on = _bridge_enabled(app)
     if bridge_on:
@@ -640,9 +648,11 @@ def mount_mcp_servers(
         app.mount("/mcp/agents", agents_app, name="mcp-agents")
         session_managers.append(agents_server.session_manager)
         mcp_servers["hal0-agents"] = agents_server
+        mcp_mounts["/mcp/agents"] = agents_server
 
     app.state.mcp_session_managers = session_managers
     app.state.mcp_servers = mcp_servers
+    app.state.mcp_mounts = mcp_mounts
 
     log.info(
         "hal0.mcp.mounted",

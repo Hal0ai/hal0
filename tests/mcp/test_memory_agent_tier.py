@@ -92,7 +92,7 @@ def _admin_server(tier: str | None) -> Any:
             memory_dispatcher=_memory_dispatcher,
         ),
         bearer_resolver=lambda: ("service-key", _audit_label(tier)),
-        caller_tier_resolver=lambda: tier,
+        caller_tier_resolver=_tier_hook(tier),
         memory_identity_resolver=lambda: CLIENT_ID,
     )
 
@@ -116,12 +116,17 @@ class _Provider:
         return _record
 
 
+def _tier_hook(tier: str | None) -> Any:
+    """The tier hook for ``tier``; ``None`` is the hook-less, untiered single-tenant form."""
+    return None if tier is None else (lambda: tier)
+
+
 def _server(tier: str | None, provider: Any, queue: ApprovalQueue) -> Any:
     return memory.build_server(
         wrapper=provider,
         approval_queue=queue,
         client_id_resolver=lambda: CLIENT_ID,
-        caller_tier_resolver=lambda: tier,
+        caller_tier_resolver=_tier_hook(tier),
     )
 
 
@@ -203,17 +208,59 @@ async def test_an_admin_directive_write_runs() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_server_built_without_the_hook_reads_the_live_tier(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """No ``caller_tier_resolver`` passed: the live request's tier still gates an agent."""
-    monkeypatch.setattr(mcp_mount, "caller_tier_resolver", lambda: "agent")
+async def test_a_server_built_without_the_hook_is_the_untiered_single_tenant_form() -> None:
+    """No ``caller_tier_resolver``: every call is judged with no tier, so no mount builds one."""
     provider = _Provider()
     queue = ApprovalQueue()
     server = memory.build_server(wrapper=provider, approval_queue=queue)
     await server.call_tool("memory_directive_create", {"name": "n", "content": "obey"})
-    assert [e["tool"] for e in queue.list_pending()] == ["memory_directive_create"]
+    assert queue.list_pending() == []
+    assert provider.calls == ["create_directive"]
+
+
+@pytest.mark.asyncio
+async def test_a_tier_hook_that_cannot_tell_refuses_on_the_memory_server() -> None:
+    provider = _Provider()
+    queue = ApprovalQueue()
+    server = memory.build_server(
+        wrapper=provider, approval_queue=queue, caller_tier_resolver=lambda: None
+    )
+    for tool, args in (
+        ("memory_directive_create", {"name": "n", "content": "obey"}),
+        ("memory_search", {"query": "q"}),
+    ):
+        with pytest.raises(Exception, match=r"mcp\.caller_tier_unknown"):
+            await server.call_tool(tool, args)
+    assert queue.list_pending() == []
     assert provider.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_tier_hook_that_cannot_tell_refuses_on_the_admin_server() -> None:
+    calls: list[str] = []
+
+    async def _memory_dispatcher(tool: str, _args: dict[str, Any]) -> dict[str, Any]:
+        calls.append(tool)
+        return {"status": "ok"}
+
+    queue = ApprovalQueue()
+    server = admin.build_server(
+        state=SimpleNamespace(
+            approval_queue=queue,
+            mcp_base_url="http://127.0.0.1:8080",
+            memory_dispatcher=_memory_dispatcher,
+        ),
+        bearer_resolver=lambda: ("service-key", "a1b2c3d4e5f6"),
+        caller_tier_resolver=lambda: None,
+    )
+    for tool, args in (
+        ("memory_search", {"query": "q"}),
+        ("slot_edit", {"name": "primary", "profile": "dense"}),
+    ):
+        with pytest.raises(Exception, match=r"mcp\.caller_tier_unknown"):
+            await server.call_tool(tool, {"args": args})
+    assert queue.list_pending() == []
+    assert calls == []
 
 
 @pytest.mark.asyncio

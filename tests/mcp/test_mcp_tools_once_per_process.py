@@ -33,6 +33,17 @@ from hal0.mcp import admin
 from hal0.mcp.approval_queue import ApprovalQueue
 
 
+@pytest.fixture(autouse=True)
+def _admin_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stand in for an admin request's judged tier.
+
+    These tests call the mounted servers directly, with no MCP request in
+    context, so the mount's tier hook could not tell the tier and the call
+    would be refused (``mcp.caller_tier_unknown``, #4178).
+    """
+    monkeypatch.setattr(mcp_mount, "caller_tier_resolver", lambda: "admin")
+
+
 class _Provider:
     """Memory provider stand-in that records which instance served a call."""
 

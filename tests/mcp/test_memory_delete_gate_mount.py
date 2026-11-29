@@ -100,6 +100,10 @@ def _mount(
     from hal0.mcp import admin as admin_mod
 
     monkeypatch.setattr(admin_mod, "install_admin_route_map", lambda _app: None)
+    # The tests call the mounted server directly, with no MCP request in
+    # context; stand in for an admin request's judged tier, or the mount's
+    # tier hook could not tell it and would refuse the call (#4178).
+    monkeypatch.setattr(mcp_mount, "caller_tier_resolver", lambda: "admin")
 
     app = FastAPI()
     mcp_mount.mount_mcp_servers(

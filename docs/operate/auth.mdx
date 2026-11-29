@@ -83,7 +83,8 @@ and refreshing a mental model, `memory_operation_cancel`,
 including one added later, waits in the approval inbox, and no persona setting
 lets it run without approval. `approval_list` shows this tier only the pending
 calls it queued itself, matched on the `agent:<name>` the key resolves to, never
-on a name the caller sends. Over REST, `POST /api/memory/delete` takes one
+on a name the caller sends. A call on either mount whose caller tier cannot be
+judged is refused with `mcp.caller_tier_unknown`, and nothing runs. Over REST, `POST /api/memory/delete` takes one
 id per call from this tier and answers 403 `memory.delete.agent_single_id`
 otherwise, and 403 `memory.delete.agent_dataset` to a `dataset` list or a
 namespace other than `shared` or the caller's own. The caller's own namespace is

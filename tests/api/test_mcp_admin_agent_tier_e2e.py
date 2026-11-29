@@ -229,8 +229,10 @@ def test_without_the_mount_wiring_the_agent_would_run_unchecked(
 ) -> None:
     """Drop ``caller_tier_resolver`` from the mount: the first test's result flips.
 
-    Pins that the tests above depend on ``mount_mcp_servers`` passing the hook,
-    not on anything a unit test injects.
+    A server built without the hook is the untiered single-tenant form, which no
+    mount may build. This pins that the tests above depend on
+    ``mount_mcp_servers`` passing the hook, not on anything a unit test injects;
+    ``test_mcp_mount_tier_hooks.py`` holds every agent-reachable mount to it.
     """
     real_build = admin.build_server
 
