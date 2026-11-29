@@ -1666,6 +1666,13 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
         lambda **_kw: Check("api-unit", "API unit current", "pass", "stubbed"),
     )
 
+    # Removed-flags row (#4064) reads profiles.toml and scans slots otherwise.
+    monkeypatch.setattr(
+        da,
+        "check_profile_removed_flags",
+        lambda **_kw: Check("profile_removed_flags", "Profile flags", "pass", "stubbed"),
+    )
+
     monkeypatch.setattr(
         da,
         "check_migration_015",
@@ -1726,7 +1733,7 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
     assert set(projects_kwargs) == {"memory", "base"}
     assert set(owners_kwargs) == {"memory", "base"}
     # Verify rows plus the extra evidence rows (gtt-leak, api-unit).
-    assert keys[-59:] == [
+    assert keys[-60:] == [
         "auth",
         "models",
         "registry-toml",
@@ -1744,6 +1751,7 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
         "fabric_clock",
         "npu",
         "seed_context_envelope",
+        "profile_removed_flags",
         "agent-uid",
         "api-journal",
         "img-custom-nodes",
