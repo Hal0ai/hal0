@@ -130,8 +130,8 @@ def test_an_entry_that_appears_during_the_copy_is_not_replaced(
 ) -> None:
     real_read = personas._read_old
 
-    def racing_read(old_fd: int, name: str) -> bytes | None:
-        data = real_read(old_fd, name)
+    def racing_read(old_fd: int, name: str, *rest: object) -> bytes | None:
+        data = real_read(old_fd, name, *rest)
         if name == "hermes.toml":
             (new / name).write_bytes(b"written meanwhile\n")
         return data
@@ -405,3 +405,80 @@ def test_no_persona_to_render_is_logged_once(new: Path, monkeypatch: pytest.Monk
     for _ in range(3):
         assert hp._active_persona_render(hp.BootstrapState()) == ("", "")
     assert events == ["hermes_provision.persona_prompt_left_as_is"]
+
+
+# ── the doctor row, a symlinked new store, the root-first order ────────────
+
+
+def _row(**kw):
+    from hal0.cli import doctor_all
+
+    return doctor_all.check_persona_store(service_uid=_SUITE_EUID, **kw)
+
+
+def test_the_doctor_row_fails_while_files_are_still_to_move(old: Path, new: Path) -> None:
+    from hal0.cli import doctor_all
+
+    row = _row()
+    assert row.status == doctor_all._FAIL
+    assert "custom.toml, hermes.toml, active.txt" in row.detail
+    assert "sudo systemctl restart hal0-api" in row.detail
+    personas.migrate_out_of_agent_home()
+    assert _row().status == doctor_all._PASS
+
+
+def test_the_doctor_row_warns_and_names_refused_entries(old: Path, new: Path) -> None:
+    from hal0.cli import doctor_all
+
+    (old / "bad id.toml").write_bytes(CUSTOM_TOML)
+    (old / "linked.toml").symlink_to(old / "custom.toml")
+    personas.migrate_out_of_agent_home()
+    row = _row()
+    assert row.status == doctor_all._WARN
+    assert "bad id.toml: invalid id" in row.detail
+    assert "linked.toml: a symlink" in row.detail
+
+
+def test_the_doctor_row_passes_on_a_fresh_box(new: Path) -> None:
+    from hal0.cli import doctor_all
+
+    assert _row().status == doctor_all._PASS
+
+
+def test_a_symlinked_new_store_is_refused_and_nothing_is_written_through(
+    old: Path, tmp_path: Path
+) -> None:
+    from hal0.cli import doctor_all
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    new = personas.personas_root()
+    new.parent.mkdir(parents=True, exist_ok=True)
+    new.symlink_to(elsewhere, target_is_directory=True)
+    summary = personas.migrate_out_of_agent_home()
+    assert summary.status == "failed"
+    assert list(elsewhere.iterdir()) == []
+    row = _row()
+    assert row.status == doctor_all._FAIL
+    assert "a symlink" in row.detail
+
+
+def test_root_first_reset_seeds_defaults_then_the_move_carries_only_custom_personas(
+    old: Path, new: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A root-run `--reset-personas` before hal0-api's first start seeds the
+    defaults; the move then skips the edited hermes.toml and active.txt, and
+    carries the custom personas."""
+    with monkeypatch.context() as m:
+        m.setattr(personas, "_is_root", lambda: True)
+        ctx = hp._StepCtx(
+            state=hp.BootstrapState(hermes_home=str(old.parent)), io=hp.InstallIO(), repair=True
+        )
+        result = hp._phase_persona_seed(ctx)
+        assert result.details["migration"]["status"] == "skipped-as-root"
+    assert personas.load_persona("hermes").system_prompt != "operator-edited prompt"
+    summary = personas.migrate_out_of_agent_home()
+    assert summary.copied == ["custom.toml"]
+    assert set(summary.skipped_existing) == {"hermes.toml", "active.txt"}
+    assert personas.get_active() == "hermes"
+    assert (old / "hermes.toml").read_bytes() == EDITED_TOML

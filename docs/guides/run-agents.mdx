@@ -427,8 +427,23 @@ that kept the personas in `/var/lib/hal0/.hermes/personas` has them copied to
 the new store when `hal0-api` starts: each file is carried over byte for byte,
 hand edits included, along with the active pointer, and a file already in the
 new store is never replaced. The old files are left where they were and hal0
-no longer reads them. An old file that is not a plain file owned by `hal0` is
-not copied and is named in the `hal0-api` log as `personas.migrate_refused`.
+no longer reads them.
+
+The move leaves an old entry where it is, and names it in the `hal0-api` log as
+`personas.migrate_refused`, when it is:
+
+- a symlink, or not a regular file;
+- a file with more than one link;
+- not owned by `hal0`;
+- larger than 64 KiB;
+- an invalid id: a name other than `<id>.toml` or `active.txt`, where an id is
+  a letter or digit followed by up to 127 letters, digits, `_`, `.` or `-`, or
+  an `active.txt` whose value is not such an id.
+
+It also leaves the whole old directory alone when that directory is a symlink
+or not owned by `hal0`. `hal0 doctor all` shows the result in its "Persona
+store move" row: a failure when the new store cannot be used or a file is still
+to be copied, and a warning that names each entry the move left behind.
 
 ## Connect accounts for OAuth skills
 

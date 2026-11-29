@@ -4796,6 +4796,52 @@ def check_hermes_anchor_window(
     return Check(name, title, _PASS, window.message())
 
 
+@_report_unreadable("persona_store", "Persona store move")
+def check_persona_store(
+    *,
+    old_root: Path | None = None,
+    new_root: Path | None = None,
+    service_uid: int | None = None,
+) -> Check:
+    """Whether the personas reached ``/var/lib/hal0/personas`` (#4179).
+
+    hal0-api copies the store an older release kept in
+    ``HERMES_HOME/personas`` at start. This row re-checks that without
+    writing: ``fail`` when the new store cannot be opened or a file is still
+    to be copied, ``warn`` naming each old entry the move refuses, ``pass``
+    otherwise. The service account is the owner of the state root."""
+    from hal0.agents import personas
+    from hal0.config import paths
+    from hal0.security import nofollow
+
+    name, title = "persona_store", "Persona store move"
+    uid = service_uid if service_uid is not None else nofollow.dir_owner(paths.var_lib())[0]
+    summary = personas.check_migration(service_uid=uid, old_root=old_root, new_root=new_root)
+    store = new_root if new_root is not None else personas.personas_root()
+    if summary.status == "failed":
+        reason = summary.refused[0]["reason"] if summary.refused else "cannot be opened"
+        return Check(name, title, _FAIL, f"{store}: {reason}; personas cannot be moved there")
+    if summary.pending:
+        return Check(
+            name,
+            title,
+            _FAIL,
+            f"not yet in {store}: {', '.join(summary.pending)}; hal0-api copies them when it "
+            "starts: sudo systemctl restart hal0-api",
+        )
+    if summary.refused:
+        listed = "; ".join(f"{r['name']}: {r['reason']}" for r in summary.refused)
+        return Check(
+            name,
+            title,
+            _WARN,
+            f"not moved to {store}, left where they are: {listed}",
+        )
+    if summary.status == "no-old-store":
+        return Check(name, title, _PASS, f"personas live in {store}; nothing to move")
+    return Check(name, title, _PASS, f"personas live in {store}; every old file is there")
+
+
 #: The repair a refused Hermes ``config.yaml`` names (hermes_config_files).
 HERMES_CONFIG_REFUSED_FIX = (
     "make it one regular file (one link) under 256 KiB without deep nesting or "
@@ -5001,6 +5047,7 @@ def build_all_checks(base: str | None = None) -> list[Check]:
         check_hermes_dashboard_token(),
         check_hermes_kanban_reachable(),
         check_hermes_config_files(),
+        check_persona_store(),
         check_hermes_anchor_window(base=base),
         check_hermes_model_choice(),
         check_hal0_linger(),
@@ -5120,6 +5167,7 @@ __all__ = [
     "check_memory_retain_chunk",
     "check_memory_retain_strategies",
     "check_model_store",
+    "check_persona_store",
     "check_ports",
     "check_seams",
     "check_stale_hermes_session_token",

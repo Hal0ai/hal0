@@ -31,6 +31,7 @@ import os
 import re
 import secrets
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -400,6 +401,8 @@ class MigrationSummary:
     copied: list[str] = field(default_factory=list)
     skipped_existing: list[str] = field(default_factory=list)
     refused: list[dict[str, str]] = field(default_factory=list)
+    #: Files a check (:func:`check_migration`) found still to be copied.
+    pending: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -407,6 +410,7 @@ class MigrationSummary:
             "copied": list(self.copied),
             "skipped_existing": list(self.skipped_existing),
             "refused": [dict(r) for r in self.refused],
+            "pending": list(self.pending),
         }
 
 
@@ -421,9 +425,10 @@ def _owned_by_service(st: os.stat_result) -> bool:
     return st.st_uid == os.geteuid()
 
 
-def _refuse(summary: MigrationSummary, path: Path, reason: str) -> None:
+def _refuse(summary: MigrationSummary, path: Path, reason: str, *, quiet: bool = False) -> None:
     summary.refused.append({"name": path.name, "reason": reason})
-    log.warning("personas.migrate_refused", path=str(path), reason=reason)
+    if not quiet:
+        log.warning("personas.migrate_refused", path=str(path), reason=reason)
 
 
 def _open_dir_nofollow(path: Path) -> int:
@@ -451,7 +456,9 @@ def _carried_names(names: list[str]) -> list[str]:
     return [*others, *([ACTIVE_POINTER] if ACTIVE_POINTER in names else [])]
 
 
-def _read_old(old_fd: int, name: str) -> bytes | None:
+def _read_old(
+    old_fd: int, name: str, owned: Callable[[os.stat_result], bool] | None = None
+) -> bytes | None:
     """``name``'s bytes from the old store, or ``None`` when it is gone."""
     try:
         fd = os.open(name, _FILE_OPEN_FLAGS, dir_fd=old_fd)
@@ -467,7 +474,7 @@ def _read_old(old_fd: int, name: str) -> bytes | None:
             raise _Refused("not a regular file")
         if st.st_nlink != 1:
             raise _Refused("more than one link")
-        if not _owned_by_service(st):
+        if not (owned or _owned_by_service)(st):
             raise _Refused("not owned by the service account")
         if st.st_size > MIGRATE_CAP:
             raise _Refused(f"larger than {MIGRATE_CAP} bytes")
@@ -597,23 +604,34 @@ def migrate_out_of_agent_home(
     return summary
 
 
-def _carry(summary: MigrationSummary, old: Path, old_fd: int, new_fd: int, name: str) -> None:
+def _carry(
+    summary: MigrationSummary,
+    old: Path,
+    old_fd: int,
+    new_fd: int | None,
+    name: str,
+    *,
+    owned: Callable[[os.stat_result], bool] | None = None,
+) -> None:
+    """Carry ``name`` over; with ``new_fd`` ``None`` (a check) only classify it."""
+    quiet = new_fd is None
     if name != ACTIVE_POINTER and not (
         name.endswith(".toml") and _PERSONA_ID_RE.fullmatch(name[: -len(".toml")])
     ):
-        _refuse(summary, old / name, "invalid id")
+        _refuse(summary, old / name, "invalid id", quiet=quiet)
         return
+    if new_fd is not None:
+        try:
+            os.stat(name, dir_fd=new_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            summary.skipped_existing.append(name)
+            return
     try:
-        os.stat(name, dir_fd=new_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        pass
-    else:
-        summary.skipped_existing.append(name)
-        return
-    try:
-        data = _read_old(old_fd, name)
+        data = _read_old(old_fd, name, owned)
     except _Refused as exc:
-        _refuse(summary, old / name, exc.reason)
+        _refuse(summary, old / name, exc.reason, quiet=quiet)
         return
     if data is None:
         return
@@ -623,12 +641,78 @@ def _carry(summary: MigrationSummary, old: Path, old_fd: int, new_fd: int, name:
         except UnicodeDecodeError:
             value = ""
         if not _PERSONA_ID_RE.fullmatch(value):
-            _refuse(summary, old / name, "invalid id")
+            _refuse(summary, old / name, "invalid id", quiet=quiet)
             return
+    if new_fd is None:
+        summary.pending.append(name)
+        return
     if _place_new(new_fd, name, data):
         summary.copied.append(name)
     else:
         summary.skipped_existing.append(name)
+
+
+def check_migration(
+    *,
+    service_uid: int,
+    old_root: Path | None = None,
+    new_root: Path | None = None,
+) -> MigrationSummary:
+    """What :func:`migrate_out_of_agent_home` would do now, without writing.
+
+    For ``hal0 doctor``: the old store is walked with the same checks, with
+    ``service_uid`` as the service account. ``status`` is ``failed`` when the
+    new store cannot be opened (a symlink included), ``pending`` names files
+    the store still lacks, ``refused`` the entries the move does not carry.
+    Nothing is logged and nothing is written."""
+    summary = MigrationSummary()
+    old = old_root if old_root is not None else legacy_personas_root()
+    new = new_root if new_root is not None else personas_root()
+
+    def owned(st: os.stat_result) -> bool:
+        return st.st_uid == service_uid
+
+    new_fd: int | None = None
+    try:
+        new_fd = _open_dir_nofollow(new)
+    except FileNotFoundError:
+        new_fd = None
+    except (OSError, _Refused) as exc:
+        summary.status = "failed"
+        reason = exc.reason if isinstance(exc, _Refused) else str(exc)
+        summary.refused.append({"name": new.name, "reason": f"new store: {reason}"})
+        return summary
+    try:
+        try:
+            old_fd = _open_dir_nofollow(old)
+        except FileNotFoundError:
+            summary.status = "no-old-store"
+            return summary
+        except _Refused as exc:
+            summary.status = "refused"
+            _refuse(summary, old, exc.reason, quiet=True)
+            return summary
+        try:
+            if not owned(os.fstat(old_fd)):
+                summary.status = "refused"
+                _refuse(summary, old, "not owned by the service account", quiet=True)
+                return summary
+            for name in _carried_names(os.listdir(old_fd)):
+                if new_fd is not None:
+                    try:
+                        os.stat(name, dir_fd=new_fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        summary.skipped_existing.append(name)
+                        continue
+                _carry(summary, old, old_fd, None, name, owned=owned)
+        finally:
+            os.close(old_fd)
+    finally:
+        if new_fd is not None:
+            os.close(new_fd)
+    return summary
 
 
 # ── Seed personas (Phase 8) ─────────────────────────────────────────────────

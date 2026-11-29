@@ -1555,6 +1555,11 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
     )
     monkeypatch.setattr(
         da,
+        "check_persona_store",
+        lambda **_kw: Check("persona_store", "Persona store move", "pass", "stubbed"),
+    )
+    monkeypatch.setattr(
+        da,
         "check_hermes_config_files",
         lambda **_kw: Check("hermes_config_files", "Hermes config files", "pass", "stubbed"),
     )
@@ -1721,7 +1726,7 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
     assert set(projects_kwargs) == {"memory", "base"}
     assert set(owners_kwargs) == {"memory", "base"}
     # Verify rows plus the extra evidence rows (gtt-leak, api-unit).
-    assert keys[-57:] == [
+    assert keys[-58:] == [
         "auth",
         "models",
         "registry-toml",
@@ -1765,6 +1770,7 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
         "hermes-dashboard-token",
         "hermes-kanban",
         "hermes_config_files",
+        "persona_store",
         "hermes_anchor_window",
         "hermes_model_choice",
         "hal0_linger",
