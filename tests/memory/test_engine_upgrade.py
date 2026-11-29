@@ -311,19 +311,21 @@ def test_midswap_crash_recovers_from_venv_old(hs):
     assert result["status"] == "upgraded"  # restored, then upgraded normally
 
 
-def test_root_mode_chowns_artifacts(hs, monkeypatch):
-    chowned: list[str] = []
+def test_root_without_a_hal0_account_does_the_work_itself_and_chowns_nothing(hs, monkeypatch):
+    """A dev or CI box (no hal0 account): root keeps the direct path, and the
+    recursive chown that followed links is gone (#3780)."""
     monkeypatch.setattr("hal0.memory.engine_upgrade.os.geteuid", lambda: 0)
-    monkeypatch.setattr(
-        "hal0.memory.engine_upgrade.shutil.chown",
-        lambda p, user=None, group=None: chowned.append(str(p)),
-    )
+    monkeypatch.setattr("hal0.memory.engine_upgrade.hal0_service_account", lambda: None)
+    monkeypatch.setattr(shutil, "chown", _no_chown)
+    monkeypatch.setattr(os, "chown", _no_chown)
     result = upgrade_memory_engine(
         seam=FakeSeam(), runner=FakeRunner(), http_get=_healthy, hs_dir=hs
     )
     assert result["status"] == "upgraded"
-    assert any(".venv.new" in p for p in chowned)  # built venv handed to hal0
-    assert any(f".pg0.pre-{OLD_VERSION}" in p for p in chowned)  # snapshot too
+
+
+def _no_chown(*args, **kwargs):
+    raise AssertionError(f"chown called: {args}")
 
 
 def _wrong_version(url: str):
@@ -675,13 +677,13 @@ def test_restart_unhealthy_is_restart_failed(hs, monkeypatch):
 
 
 @pytest.mark.usefixtures("dateparser_ceiling")
-def test_root_repair_chowns_the_venv(hs, monkeypatch):
+def test_root_repair_without_a_hal0_account_chowns_nothing(hs, monkeypatch):
     monkeypatch.setattr(os, "geteuid", lambda: 0)
-    chowned: list[Path] = []
-    monkeypatch.setattr(shutil, "chown", lambda p, user=None, group=None: chowned.append(Path(p)))
+    monkeypatch.setattr("hal0.memory.engine_upgrade.hal0_service_account", lambda: None)
+    monkeypatch.setattr(shutil, "chown", _no_chown)
+    monkeypatch.setattr(os, "chown", _no_chown)
     runner = _dateparser_runner({"dp": "1.5.0"})
     upgrade_memory_engine(seam=FakeSeam(), runner=runner, http_get=_healthy, hs_dir=hs)
-    assert hs / ".venv" in chowned and hs / ".venv" / "bin" / "python" in chowned
 
 
 @pytest.mark.usefixtures("dateparser_ceiling")

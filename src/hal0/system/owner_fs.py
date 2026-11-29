@@ -1,0 +1,402 @@
+"""Root-side work in a directory tree another account owns (#3613, #4024).
+
+A root process that writes into a tree another account controls can be raced:
+the owner swaps a directory in the path for a symlink between root's check and
+root's write, and ``O_NOFOLLOW`` covers only the last component. So root never
+does. Every caller hands the work to :func:`as_owner` (file work, in-process)
+or :func:`owner_argv` (a command):
+
+* not root: the work runs directly, as whoever this process is;
+* root, in a tree owned by another account: the work runs as that account, in
+  a forked child that has taken the account's own groups, gid and uid
+  (:func:`run_as_owner`), or as a command behind ``runuser``/``setpriv``/
+  ``sudo`` with an environment built from scratch (:func:`owner_argv`).
+  Whatever the account swaps in, the work reaches only what that account
+  could reach anyway, and what it creates is the account's;
+* root, in a root-owned tree: root works directly, and only when every
+  directory from the tree down to the target is root's, is no symlink root
+  does not own, and is writable by nobody else (:func:`require_root_links`,
+  :func:`require_root_tree`).
+
+The file operations meant to run inside :func:`as_owner` are here too:
+:func:`write_atomic`, :func:`read_regular` and :func:`remove_tree`. They follow
+no link at the final component, and write through a fresh
+``O_CREAT|O_EXCL|O_NOFOLLOW`` temporary name.
+"""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import errno
+import json
+import os
+import pwd
+import secrets
+import shutil
+import stat
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+
+
+class UnsafePath(OSError):
+    """A path root will not use: it leaves the tree, is not what it should be,
+    or could be changed by an account other than root."""
+
+
+def is_root() -> bool:
+    """Module-level seam for tests (they cannot run as root)."""
+    return os.geteuid() == 0
+
+
+def tree_owner(tree: Path) -> tuple[int, int]:
+    """The owner of ``tree`` and that account's own primary gid.
+
+    Not the directory's group: an admin may have given a tree a group its owner
+    is not in, and a child running with that group could be steered into any
+    directory the group can write. An owner uid with no account is refused."""
+    uid = os.stat(tree).st_uid
+    try:
+        return uid, pwd.getpwuid(uid).pw_gid
+    except KeyError:
+        raise UnsafePath(f"{tree} belongs to uid {uid}, which has no account; not used") from None
+
+
+def run_as_owner(uid: int, gid: int, fn: Callable[[], bytes]) -> bytes:
+    """``fn()`` run in a forked child dropped to ``uid``/``gid``; its bytes.
+
+    The child takes the owner's own supplementary groups, then the gid, then
+    the uid, runs ``fn`` and exits; the parent reads the answer from a pipe and
+    waits. An ``OSError`` in the child is raised here with the same errno (as
+    :class:`UnsafePath` when it was one); anything else as ``OSError``.
+    Nothing is imported in the child: another thread may hold the import lock.
+    Module-level seam for tests."""
+    # The owner's own supplementary groups, looked up here: the child imports
+    # and resolves nothing.
+    try:
+        groups = os.getgrouplist(pwd.getpwuid(uid).pw_name, gid)
+    except KeyError:
+        groups = [gid]
+    rfd, wfd = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # pragma: no cover - the child's coverage is not collected
+        code = 1
+        try:
+            os.close(rfd)
+            try:
+                if os.geteuid() == 0:
+                    os.setgroups(groups)
+                os.setgid(gid)
+                os.setuid(uid)
+                out = {"ok": True, "data": base64.b64encode(fn()).decode("ascii")}
+            except BaseException as exc:
+                out = {
+                    "ok": False,
+                    "errno": getattr(exc, "errno", None),
+                    "unsafe": isinstance(exc, UnsafePath),
+                    "msg": str(exc) or type(exc).__name__,
+                }
+            payload = json.dumps(out).encode("utf-8")
+            while payload:
+                payload = payload[os.write(wfd, payload) :]
+            code = 0
+        finally:
+            os._exit(code)
+    os.close(wfd)
+    chunks: list[bytes] = []
+    try:
+        while chunk := os.read(rfd, 65536):
+            chunks.append(chunk)
+    finally:
+        os.close(rfd)
+        _pid, status = os.waitpid(pid, 0)
+    try:
+        answer = json.loads(b"".join(chunks) or b"{}")
+    except ValueError:
+        answer = {}
+    if os.waitstatus_to_exitcode(status) != 0 or not isinstance(answer, dict) or not answer:
+        raise OSError(f"the work as uid {uid} did not finish")
+    if not answer.get("ok"):
+        msg = str(answer.get("msg") or "failed")
+        if answer.get("unsafe"):
+            raise UnsafePath(msg)
+        err = answer.get("errno")
+        raise OSError(err, msg) if isinstance(err, int) else OSError(msg)
+    return base64.b64decode(answer.get("data") or "")
+
+
+def require_root_tree(tree: Path, directory: Path) -> None:
+    """Refuse (:class:`UnsafePath`) unless every existing directory from
+    ``tree`` down to ``directory`` is root's, not a symlink, and writable by
+    nobody else. Both are resolved and ``directory`` lies under ``tree``."""
+    parts = directory.relative_to(tree).parts
+    current = tree
+    for part in (None, *parts):
+        if part is not None:
+            current = current / part
+        try:
+            st = os.lstat(current)
+        except FileNotFoundError:
+            return
+        if (
+            not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != 0
+            or stat.S_IMODE(st.st_mode) & (stat.S_IWGRP | stat.S_IWOTH)
+        ):
+            raise UnsafePath(
+                f"{current} is not a root-owned directory only root can write; root does "
+                "not write into a directory another user controls. Not written"
+            )
+
+
+def require_root_links(tree: Path, path: Path) -> None:
+    """Refuse (:class:`UnsafePath`) unless nobody but root can change where
+    ``path`` leads, walking it from ``tree`` one component at a time.
+
+    Root in its own tree works by path, so the path must not change between
+    this check and the work. A symlink is followed only when root owns it and
+    every directory it was found in, or is walked through, is root's and
+    writable by nobody else. Paths are not resolved up front: the directory
+    holding each link is what is checked, which a resolved path no longer
+    shows."""
+    base = Path(os.path.abspath(tree))
+    try:
+        pending = list(Path(os.path.abspath(path)).relative_to(base).parts)
+    except ValueError:
+        raise UnsafePath(f"{path} is outside {base}; not used") from None
+
+    def refuse(where: Path, why: str) -> UnsafePath:
+        return UnsafePath(
+            f"{where} {why}; root does not use a path another user could change. Not used"
+        )
+
+    current = base
+    hops = 0
+    while pending:
+        part = pending.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            current = current.parent
+            continue
+        nxt = current / part
+        try:
+            st = os.lstat(nxt)
+        except FileNotFoundError:
+            return  # created later, by root, in ``current``: already checked
+        if stat.S_ISLNK(st.st_mode):
+            hops += 1
+            if hops > 40:
+                raise refuse(nxt, "is part of a symlink loop")
+            if st.st_uid != 0:
+                raise refuse(nxt, "is a symlink root does not own")
+            target = Path(os.readlink(nxt))
+            if target.is_absolute():
+                current = Path(target.anchor)
+                pending = list(target.parts[1:]) + pending
+            else:
+                pending = list(target.parts) + pending
+            continue
+        if not pending:
+            return  # the target itself: the operation checks its type and owner
+        if (
+            not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != 0
+            or stat.S_IMODE(st.st_mode) & (stat.S_IWGRP | stat.S_IWOTH)
+        ):
+            raise refuse(nxt, "is not a root-owned directory only root can write")
+        current = nxt
+
+
+def as_owner(
+    tree: Path,
+    path: Path,
+    fn: Callable[[], bytes],
+    *,
+    check: Callable[[Path], Path] | None = None,
+) -> bytes:
+    """``fn()`` where it is safe for this process to touch ``path`` in ``tree``.
+
+    Directly unless this is root in a tree owned by someone else, where it runs
+    as that owner (:func:`run_as_owner`). Root in a root-owned tree also needs
+    a path only root can change (:func:`require_root_links`) and a root-only
+    tree (:func:`require_root_tree`). ``check`` maps ``path`` to the resolved
+    target and refuses one the caller does not accept; by default the path
+    must not leave ``tree`` once resolved."""
+    if not is_root():
+        return fn()
+    uid, gid = tree_owner(tree)
+    if uid != 0:
+        return run_as_owner(uid, gid, fn)
+    require_root_links(tree, path)
+    target = check(path) if check is not None else _inside(tree, path)
+    require_root_tree(tree.resolve(), target.parent)
+    return fn()
+
+
+def _inside(tree: Path, path: Path) -> Path:
+    target = path.resolve()
+    if not target.is_relative_to(tree.resolve()):
+        raise UnsafePath(f"{path} resolves to {target}, outside {tree}; not used")
+    return target
+
+
+# ── file operations, meant to run inside as_owner ───────────────────────────
+
+#: Largest file :func:`read_regular` reads by default.
+MAX_READ_BYTES = 4 * 1024 * 1024
+
+
+def read_regular(path: Path, *, limit: int = MAX_READ_BYTES) -> bytes:
+    """``path``'s bytes. Raises ``FileNotFoundError`` when it is missing and
+    :class:`UnsafePath` when it is a symlink, not a regular file, or larger
+    than ``limit``. Opened ``O_NOFOLLOW|O_NONBLOCK``, so a FIFO cannot block."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:  # the final component is a symlink
+            raise UnsafePath(f"{path} is a symlink; not read") from None
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise UnsafePath(f"{path} is not a regular file; not read")
+        chunks: list[bytes] = []
+        size = 0
+        while chunk := os.read(fd, 65536):
+            size += len(chunk)
+            if size > limit:
+                raise UnsafePath(f"{path} is larger than {limit} bytes; not read")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks)
+
+
+def write_atomic(path: Path, body: bytes, *, mode: int | None = None) -> bytes:
+    """Replace ``path`` with ``body``; returns ``b""`` (the :func:`as_owner` shape).
+
+    Missing parent directories are created (0700 unless the umask says
+    narrower). The body goes to a fresh random name beside the target, opened
+    ``O_CREAT|O_EXCL|O_NOFOLLOW`` at 0600, is fsynced, given its mode and
+    renamed over the target: a symlink at the target is replaced, never
+    written through. ``mode`` ``None`` keeps an existing regular file's mode,
+    else 0644."""
+    path = Path(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if mode is None:
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            mode = 0o644
+        else:
+            mode = stat.S_IMODE(st.st_mode) if stat.S_ISREG(st.st_mode) else 0o644
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        view = memoryview(body)
+        while view:
+            view = view[os.write(fd, view) :]
+        os.fchmod(fd, mode)
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd)
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    os.close(fd)
+    try:
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    with contextlib.suppress(OSError):
+        dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    return b""
+
+
+def remove_tree(path: Path) -> bytes:
+    """Remove ``path``: a symlink or file is unlinked (never its target), a
+    directory removed with :func:`shutil.rmtree`, which on Linux walks by
+    descriptor and does not follow links. Missing is fine. Returns ``b""``."""
+    path = Path(path)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return b""
+    if stat.S_ISDIR(st.st_mode):
+        shutil.rmtree(path)
+    else:
+        os.unlink(path)
+    return b""
+
+
+# ── commands ────────────────────────────────────────────────────────────────
+
+#: Directories a command run for another account may be found in, besides the
+#: directory of its own resolved binary. Never anything from that account's
+#: home or environment.
+SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def owner_argv(
+    account: str,
+    home: str,
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str] | None = None,
+    path: str = SYSTEM_PATH,
+) -> list[str]:
+    """``argv`` wrapped to run as ``account`` from a root process.
+
+    ``runuser``, else ``setpriv``, else ``sudo`` (the order
+    ``installer/lib/run-as-hal0.sh`` uses). The three treat the environment
+    differently (``sudo`` resets it, the other two keep it), so the command
+    starts behind ``env -i`` with exactly ``HOME``, ``USER``, ``LOGNAME``,
+    ``PATH`` and the ``env`` given: the same environment on all three, and
+    nothing inherited. Values travel in argv, so ``env`` must hold nothing
+    secret; a secret goes on stdin. The caller guarantees ``euid == 0``."""
+    assigned = {"HOME": home, "USER": account, "LOGNAME": account, "PATH": path, **(env or {})}
+    env_argv = ["env", "-i", *(f"{k}={v}" for k, v in assigned.items()), *argv]
+    if runuser := shutil.which("runuser"):
+        return [runuser, "-u", account, "--", *env_argv]
+    if setpriv := shutil.which("setpriv"):
+        return [setpriv, "--reuid", account, "--regid", account, "--init-groups", "--", *env_argv]
+    return [shutil.which("sudo") or "sudo", "-u", account, "--", *env_argv]
+
+
+def owner_command(tree: Path, argv: Sequence[str], *, keep_env: Sequence[str] = ()) -> list[str]:
+    """``argv`` as it should run for work in ``tree``: unchanged when this is
+    not root or ``tree`` is root's, else wrapped (:func:`owner_argv`) to run as
+    the tree's owner with that owner's own home.
+
+    ``argv[0]`` is resolved here, from root's own ``PATH`` minus anything in
+    the owner's home, and the command's ``PATH`` is that binary's directory
+    plus :data:`SYSTEM_PATH`: the owner's environment chooses nothing.
+    ``keep_env`` names variables of this process carried across. Raises
+    :class:`UnsafePath` for an owner with no account, or a binary that cannot
+    be found outside the owner's home."""
+    if not is_root():
+        return list(argv)
+    uid, _gid = tree_owner(tree)
+    if uid == 0:
+        return list(argv)
+    pw = pwd.getpwuid(uid)  # tree_owner already proved the account exists
+    owner_home = Path(pw.pw_dir).resolve()
+    search = os.pathsep.join(
+        d
+        for d in os.environ.get("PATH", SYSTEM_PATH).split(os.pathsep)
+        if d and os.path.isabs(d) and not Path(d).resolve().is_relative_to(owner_home)
+    )
+    binary = argv[0] if os.path.isabs(argv[0]) else shutil.which(argv[0], path=search)
+    if binary is None or Path(binary).resolve().is_relative_to(owner_home):
+        raise UnsafePath(f"{argv[0]} not found outside {owner_home}; not run as {pw.pw_name}")
+    bin_dir = os.path.dirname(binary)
+    path = SYSTEM_PATH if bin_dir in SYSTEM_PATH.split(":") else f"{bin_dir}:{SYSTEM_PATH}"
+    env = {k: os.environ[k] for k in keep_env if k in os.environ}
+    return owner_argv(pw.pw_name, pw.pw_dir, [binary, *argv[1:]], env=env, path=path)

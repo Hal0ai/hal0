@@ -40,6 +40,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import errno
 import hashlib
 import json
 import os
@@ -51,6 +52,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import tomllib
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
@@ -1647,6 +1649,69 @@ def _maybe_run_config_migrations(
         return _run_config_migrations_locked(toml_path, target, job_id=job_id)
 
 
+#: Largest ``hal0.toml`` the migration step reads.
+_MAX_HAL0_TOML_BYTES = 4 * 1024 * 1024
+
+
+def _read_hal0_toml_no_follow(path: Path) -> dict[str, Any]:
+    """``hal0.toml`` for the migration step, read without trusting its directory.
+
+    ``install.sh`` runs this step as root, and the config directory is
+    writable by the ``hal0`` account (#3780). So the parents are walked by
+    descriptor (:func:`hal0.security.nofollow.open_dir`: no link followed in a
+    directory another account can write), the file is opened
+    ``O_NOFOLLOW|O_NONBLOCK`` (a planted link is refused, a FIFO cannot block
+    the update) and must be a regular file of at most
+    :data:`_MAX_HAL0_TOML_BYTES`. Raises ``ConfigNotFound``/``ConfigParseError``
+    as :func:`hal0.config.loader._read_toml` does, and ``OSError`` for a path
+    it refuses."""
+    from hal0.config.loader import ConfigNotFound, ConfigParseError
+    from hal0.security import nofollow
+
+    def missing(exc: BaseException) -> ConfigNotFound:
+        return ConfigNotFound(f"config file not found: {path}", details={"path": str(path)})
+
+    try:
+        dfd = nofollow.open_dir(path.parent)
+    except FileNotFoundError as exc:
+        raise missing(exc) from exc
+    try:
+        try:
+            fd = os.open(
+                path.name,
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                dir_fd=dfd,
+            )
+        except FileNotFoundError as exc:
+            raise missing(exc) from exc
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise nofollow.UnsafePathError(path, "a symlink") from exc
+            raise
+    finally:
+        os.close(dfd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise nofollow.UnsafePathError(path, "not a regular file")
+        chunks: list[bytes] = []
+        size = 0
+        while chunk := os.read(fd, 65536):
+            size += len(chunk)
+            if size > _MAX_HAL0_TOML_BYTES:
+                raise nofollow.UnsafePathError(path, f"larger than {_MAX_HAL0_TOML_BYTES} bytes")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    try:
+        return tomllib.loads(b"".join(chunks).decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigParseError(
+            f"failed to parse TOML at {path}: {exc}",
+            details={"path": str(path), "reason": str(exc)},
+        ) from exc
+
+
 def _run_config_migrations_locked(
     toml_path: Path,
     target: int,
@@ -1660,9 +1725,7 @@ def _run_config_migrations_locked(
     unknown keys would be dropped. The migrations are dict transforms, so they
     need nothing the validator adds.
     """
-    from hal0.config.loader import _read_toml
-
-    raw = _read_toml(toml_path)
+    raw = _read_hal0_toml_no_follow(toml_path)
     source = _raw_schema_version(raw)
     if source >= target:
         log.info(

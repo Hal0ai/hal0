@@ -46,12 +46,14 @@ metadata-only by default. A hal0 tree rolled back to one pinned on 0.9.2 keeps
 memory retain/recall/reflect, but its bank-profile route and CLI fail and
 the dashboard's mental-model rows lose their content preview.
 
-Privileges: on the ``hal0 update`` path this runs as the unprivileged ``hal0``
-user (the venv and ``.pg0`` are hal0-owned; service stop/start routes through
-:class:`hal0.system.seam.SystemCtlSeam`'s companion-unit arms). On the
-install.sh path it runs as root — everything the pass creates is chowned back
-to ``hal0:hal0`` because postgres refuses a data dir not owned by the running
-user.
+Privileges: the pass always runs as the ``hal0`` user, which owns the engine
+directory (#3780). On the ``hal0 update`` path it already does; service
+stop/start routes through :class:`hal0.system.seam.SystemCtlSeam`'s
+companion-unit arms. Called as root (``install.sh``'s post-activation pass, a
+root ``hal0 update component``), it runs itself again as ``hal0``
+(:func:`_upgrade_as_hal0`) instead of building, copying, renaming or writing
+inside a directory another account owns. Only on a box with no ``hal0``
+account (dev, CI) does a root caller do the work itself.
 
 Never raises for operational failures — returns a status dict (the
 ``apply_extraction_slot`` posture) so the migration sequence's best-effort
@@ -78,7 +80,8 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.version import InvalidVersion, Version
 
 from hal0.config.paths import var_lib
-from hal0.system.seam import SystemCtlSeam
+from hal0.system import owner_fs
+from hal0.system.seam import SystemCtlSeam, hal0_service_account, hal0_service_home
 
 log = structlog.get_logger(__name__)
 
@@ -156,23 +159,6 @@ def _http_get_json(url: str, timeout: float = 5.0) -> dict[str, Any] | None:
             return json.loads(resp.read().decode("utf-8"))
     except (urllib.error.URLError, OSError, ValueError):
         return None
-
-
-def _chown_tree(path: Path) -> None:
-    """``chown -R hal0:hal0`` when running as root (install.sh path).
-
-    Postgres refuses a data dir not owned by the running user, and the unit
-    runs as ``hal0`` — a root-built ``.venv.new`` or root-copied snapshot must
-    not stay root-owned. Best-effort: on a box with no ``hal0`` user (dev/CI)
-    ownership is irrelevant because the caller isn't root either.
-    """
-    if os.geteuid() != 0:
-        return
-    try:
-        for p in [path, *path.rglob("*")]:
-            shutil.chown(p, user="hal0", group="hal0")
-    except (LookupError, OSError) as exc:
-        log.warning("updater.memory_engine_chown_failed", path=str(path), error=str(exc))
 
 
 def _retarget_scripts(venv_new: Path, venv_final: Path) -> None:
@@ -327,7 +313,6 @@ def _reconcile_constraints(
         proc = _run(runner, [pip, "install", *broken, "-q"], timeout=_PIP_TIMEOUT_S)
         if proc.returncode != 0:
             raise subprocess.SubprocessError(proc.stderr or "pip install failed")
-        _chown_tree(venv)
         still = _violated_constraints(runner, venv)
         if still:
             raise subprocess.SubprocessError(f"still violates {still}")
@@ -338,7 +323,6 @@ def _reconcile_constraints(
         if not _engine_importable(runner, venv):
             raise subprocess.SubprocessError("import hindsight_api fails after the repair")
     except (OSError, subprocess.SubprocessError) as exc:
-        _chown_tree(venv)
         log.warning(
             "updater.memory_engine_constraints_failed",
             job_id=job_id,
@@ -498,10 +482,7 @@ def _restore_pg(runner: Runner, snapshot: Path, pg: Path) -> bool:
         proc = _run(runner, ["cp", "-a", str(snapshot), str(pg)], timeout=_PIP_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError):
         return False
-    if proc.returncode != 0:
-        return False
-    _chown_tree(pg)
-    return True
+    return proc.returncode == 0
 
 
 def _svc(seam: SystemCtlSeam, verb: str, *, check: bool = True) -> None:
@@ -515,6 +496,185 @@ def _poll_health(http_get: Callable[[str], dict | None], total_s: float) -> bool
             return True
         time.sleep(_HEALTH_POLL_STEP_S)
     return False
+
+
+# ── running the pass as hal0 from root (#3780) ─────────────────────────────
+
+#: Variables of the root caller the hal0 child needs, carried by name across
+#: ``env -i`` (:func:`hal0.system.owner_fs.owner_argv`) so ``runuser``,
+#: ``setpriv`` and ``sudo`` all hand it the same environment. None is secret.
+_CARRIED_ENV = ("HAL0_HOME", "HAL0_SKIP_HINDSIGHT", "HAL0_HINDSIGHT_PYTHON", "LANG", "LC_ALL")
+
+#: Prefix of the one stdout line that carries the child's answer.
+_RESULT_PREFIX = "hal0-engine-upgrade-result "
+
+#: Top-level names under the engine directory the pass builds, copies,
+#: renames or removes. Anything under them must be hal0's for the hal0 child
+#: to work there.
+_PASS_ENTRIES = (".venv", ".pg0")
+
+#: How many foreign-owned paths a ``blocked`` answer names.
+_FOREIGN_SHOWN = 3
+
+
+def _dropping() -> bool:
+    """Whether this call must run as hal0: root, on a box with a hal0 account.
+    Module-level seam for tests (they cannot run as root)."""
+    return os.geteuid() == 0 and hal0_service_account() is not None
+
+
+def _foreign_owned(hs: Path, uid: int) -> list[Path]:
+    """Up to :data:`_FOREIGN_SHOWN` paths the pass would touch that ``uid``
+    does not own: ``hs`` itself and everything under its ``.venv*`` and
+    ``.pg0*`` entries. Walked with ``lstat`` and without following links."""
+    found: list[Path] = []
+
+    def owned(p: Path) -> bool:
+        try:
+            return os.lstat(p).st_uid == uid
+        except FileNotFoundError:
+            return True
+
+    if not owned(hs):
+        return [hs]
+    try:
+        tops = sorted(p for p in hs.iterdir() if p.name.startswith(_PASS_ENTRIES))
+    except OSError:
+        return found
+    for top in tops:
+        if not owned(top):
+            found.append(top)
+        elif top.is_dir() and not top.is_symlink():
+            for dirpath, dirnames, filenames in os.walk(top):
+                for name in (*dirnames, *filenames):
+                    p = Path(dirpath) / name
+                    if not owned(p):
+                        found.append(p)
+                        if len(found) >= _FOREIGN_SHOWN:
+                            return found
+        if len(found) >= _FOREIGN_SHOWN:
+            return found
+    return found
+
+
+def _child_path() -> str:
+    """``PATH`` for the hal0 child: the running interpreter's directory and
+    root's own absolute entries, minus anything under hal0's home, then the
+    system directories. Interpreter discovery (``python3.1x`` on PATH) keeps
+    working without the child trusting a directory hal0 can write."""
+    home = Path(hal0_service_home()).resolve()
+    dirs = [os.path.dirname(sys.executable), *os.environ.get("PATH", "").split(os.pathsep)]
+    dirs += owner_fs.SYSTEM_PATH.split(":")
+    kept: list[str] = []
+    for d in dirs:
+        if d and os.path.isabs(d) and d not in kept and not Path(d).resolve().is_relative_to(home):
+            kept.append(d)
+    return ":".join(kept)
+
+
+def _upgrade_as_hal0(
+    *, job_id: str | None, upgrade: bool, runner: Runner, hs: Path
+) -> dict[str, Any]:
+    """Run :func:`upgrade_memory_engine` again as hal0 and return its answer.
+
+    Nothing secret crosses: the argv holds the mode, the job id and the engine
+    directory, the environment only :data:`_CARRIED_ENV` (non-secret) and
+    ``PATH``. The child's own stdout is moved to stderr before it does any work
+    (:func:`main`), so pip and logging output cannot be mistaken for the
+    answer; the answer is the one stdout line starting :data:`_RESULT_PREFIX`.
+    The child's stderr is passed through to this process's, so the install log
+    keeps it. Every step in the child has its own timeout; the call itself has
+    none."""
+    account = hal0_service_account()
+    assert account is not None  # _dropping() checked it
+    foreign = _foreign_owned(hs, account.uid)
+    if foreign:
+        shown = ", ".join(str(p) for p in foreign)
+        reason = (
+            f"{shown} under the memory engine's directory is not owned by hal0, "
+            "probably left by an earlier upgrade that ran as root and stopped half way; "
+            "the upgrade runs as hal0 and does not repair it"
+        )
+        remedy = (
+            "check what is there, then give it to hal0 (chown -hR hal0:hal0 on the "
+            "named entries, never through a symlink) or remove a leftover .venv.new, "
+            "and re-run 'hal0 update' or install.sh"
+        )
+        log.warning(
+            "updater.memory_engine_foreign_owned",
+            job_id=job_id,
+            paths=[str(p) for p in foreign],
+            remedy=remedy,
+        )
+        return {"status": "blocked", "reason": reason, "remedy": remedy}
+
+    argv = [
+        sys.executable,
+        "-I",
+        "-m",
+        "hal0.memory.engine_upgrade",
+        "--upgrade" if upgrade else "--check",
+        "--hs-dir",
+        str(hs),
+    ]
+    if job_id:
+        argv += ["--job-id", job_id]
+    env = {k: os.environ[k] for k in _CARRIED_ENV if k in os.environ}
+    wrapped = owner_fs.owner_argv("hal0", hal0_service_home(), argv, env=env, path=_child_path())
+    try:
+        proc = runner(wrapped, stdout=subprocess.PIPE, text=True, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"status": "build_failed", "error": f"running the upgrade as hal0 failed: {exc}"}
+    answer = _parse_result(proc.stdout or "")
+    if answer is None:
+        return {
+            "status": "build_failed",
+            "error": f"the upgrade as hal0 gave no answer (exit {proc.returncode})",
+        }
+    return answer
+
+
+def _parse_result(stdout: str) -> dict[str, Any] | None:
+    """The last :data:`_RESULT_PREFIX` line of ``stdout`` as a dict, else ``None``."""
+    for line in reversed(stdout.splitlines()):
+        if line.startswith(_RESULT_PREFIX):
+            try:
+                data = json.loads(line[len(_RESULT_PREFIX) :])
+            except ValueError:
+                return None
+            return data if isinstance(data, dict) and "status" in data else None
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    """``python -m hal0.memory.engine_upgrade``: the hal0 side of
+    :func:`_upgrade_as_hal0`. Prints the answer as one prefixed line."""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="hal0.memory.engine_upgrade")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--upgrade", action="store_true")
+    mode.add_argument("--check", action="store_true")
+    parser.add_argument("--hs-dir", required=True)
+    parser.add_argument("--job-id", default=None)
+    args = parser.parse_args(argv)
+    # Everything the pass, pip or logging prints goes to stderr; only the
+    # answer reaches the real stdout.
+    sys.stdout.flush()
+    answer_fd = os.dup(1)
+    os.dup2(2, 1)
+    try:
+        result = upgrade_memory_engine(
+            job_id=args.job_id, upgrade=args.upgrade, hs_dir=Path(args.hs_dir)
+        )
+    except Exception as exc:
+        result = {"status": "build_failed", "error": f"{type(exc).__name__}: {exc}"}
+    sys.stdout.flush()
+    line = (_RESULT_PREFIX + json.dumps(result, default=str) + "\n").encode("utf-8")
+    while line:
+        line = line[os.write(answer_fd, line) :]
+    os.close(answer_fd)
+    return 0
 
 
 def upgrade_memory_engine(
@@ -554,6 +714,10 @@ def upgrade_memory_engine(
 
     if os.environ.get("HAL0_SKIP_HINDSIGHT") == "1":
         return {"status": "skipped", "reason": "HAL0_SKIP_HINDSIGHT=1"}
+
+    if _dropping():
+        # Root never works inside hal0's engine directory (#3780).
+        return _upgrade_as_hal0(job_id=job_id, upgrade=upgrade, runner=runner, hs=hs)
 
     if upgrade:
         # #3518: an upgrade snapshots ``.pg0`` and may roll back to it. In the
@@ -679,7 +843,6 @@ def upgrade_memory_engine(
             ),
         )
         return {**result, "status": "build_failed", "error": str(exc)}
-    _chown_tree(venv_new)
 
     # ── Stop the engine; quiesce .pg0 for a consistent snapshot ──
     try:
@@ -766,7 +929,6 @@ def upgrade_memory_engine(
             log.warning("updater.memory_engine_snapshot_failed", job_id=job_id, error=error)
             return {**result, "status": "snapshot_failed", "error": error}
         shutil.rmtree(pg_snap_prev, ignore_errors=True)
-        _chown_tree(pg_snap)
 
     # ── Swap (two same-fs renames) ──
     shutil.rmtree(venv_old, ignore_errors=True)
@@ -852,3 +1014,7 @@ def upgrade_memory_engine(
         "error": error,
         "old_engine_healthy": old_healthy,
     }
+
+
+if __name__ == "__main__":  # pragma: no cover - exercised through _upgrade_as_hal0
+    sys.exit(main())

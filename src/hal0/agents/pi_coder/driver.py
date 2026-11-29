@@ -54,6 +54,7 @@ import contextlib
 import json
 import os
 import shutil
+import stat
 import subprocess  # nosec B404 — required for shim
 import sys
 from collections.abc import Iterator
@@ -69,6 +70,8 @@ from hal0.memory.compat_client import (
     read_client_config,
     write_client_config,
 )
+from hal0.security import nofollow
+from hal0.system import owner_fs
 
 # MCP endpoints. Both ride the existing hal0-api process per ADR-0004 §4
 # (admin) and ADR-0005 (memory). 127.0.0.1 is intentional: the bundled
@@ -266,6 +269,43 @@ def _pi_wiring_lock() -> Iterator[None]:
         os.close(fd)
 
 
+def _resolved_in(home: Path, path: Path) -> Path:
+    """``path`` with its directories resolved, refused when that leaves ``home``.
+
+    The final component is left as it is: a link there is replaced by a write
+    (the link is not written through) and removed by a removal, never followed."""
+    parent = path.parent.resolve()
+    if not parent.is_relative_to(home.resolve()):
+        raise owner_fs.UnsafePath(f"{path} resolves outside {home}; not used")
+    return parent / path.name
+
+
+def _bundle(src: Path) -> list[tuple[str, bytes, int]]:
+    """Every regular file under hal0's bundled ``src`` as (relative path,
+    bytes, mode), read in this process from hal0's own tree."""
+    files: list[tuple[str, bytes, int]] = []
+    for dirpath, _dirnames, filenames in os.walk(src):
+        for name in sorted(filenames):
+            p = Path(dirpath) / name
+            st = p.stat()
+            if stat.S_ISREG(st.st_mode):
+                files.append((str(p.relative_to(src)), p.read_bytes(), stat.S_IMODE(st.st_mode)))
+    return files
+
+
+def _unlink_nofollow(path: Path) -> None:
+    """Remove ``path`` in hal0's state tree through its directory's descriptor."""
+    try:
+        dfd = nofollow.open_dir(path.parent)
+    except FileNotFoundError:
+        return
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path.name, dir_fd=dfd)
+    finally:
+        os.close(dfd)
+
+
 def _pi_binary_on_path() -> bool:
     """Module-level seam so tests can monkeypatch the PATH probe."""
     return shutil.which("pi") is not None
@@ -337,7 +377,7 @@ class PiDriver(AgentDriver):
         Hindsight config."""
         marker = self._profile_marker_path()
         try:
-            marker_home = Path(json.loads(marker.read_text(encoding="utf-8"))["home"])
+            marker_home = Path(json.loads(nofollow.read_text(marker) or "")["home"])
         except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
             raise AgentError(
                 f"pi is not installed (no readable profile marker at {marker}). "
@@ -394,12 +434,8 @@ class PiDriver(AgentDriver):
             )
 
         # Extensions + theme deployed at install time.
-        for dst in (self._provider_ext_dst(), self._hindsight_ext_dst()):
-            if dst.exists():
-                shutil.rmtree(dst)
-        theme_dst = self._theme_dst()
-        if theme_dst.exists():
-            theme_dst.unlink()
+        for dst in (self._provider_ext_dst(), self._hindsight_ext_dst(), self._theme_dst()):
+            self._home_remove(dst)
 
         # Revert pi settings: remove hal0 provider/theme defaults +
         # managed packages, restore upstream's built-in defaults if
@@ -418,7 +454,7 @@ class PiDriver(AgentDriver):
         # so it only disappears once the teardown above ran. The manager
         # rmtree's the whole data dir right after, but a driver-only
         # uninstall (tests, partial recovery) must converge too.
-        self._profile_marker_path().unlink(missing_ok=True)
+        _unlink_nofollow(self._profile_marker_path())
 
     def status(self) -> str:
         """Return ``"installed"`` when the profile marker is present, the
@@ -432,11 +468,10 @@ class PiDriver(AgentDriver):
         world-readable data dir) plus the PATH probe is the daemon-side
         contract; the deep file check only runs when the profiled home is
         actually readable (see :meth:`_write_profile_marker`)."""
-        marker = self._profile_marker_path()
-        if not marker.exists() or not _pi_binary_on_path():
+        if not _pi_binary_on_path():
             return "broken"
         try:
-            home = Path(json.loads(marker.read_text(encoding="utf-8"))["home"])
+            home = Path(json.loads(nofollow.read_text(self._profile_marker_path()) or "")["home"])
         except (OSError, json.JSONDecodeError, KeyError, TypeError):
             return "broken"
         if not os.access(home, os.R_OK | os.X_OK):
@@ -482,6 +517,46 @@ class PiDriver(AgentDriver):
     def _hindsight_extension_deployed(self) -> bool:
         return (self._hindsight_ext_dst() / "index.ts").exists()
 
+    # ── Work in the profile home ────────────────────────────────────────
+    #
+    # Every read, write and removal under the home goes through
+    # hal0.system.owner_fs.as_owner (#3616, #3749): as the home's owner when
+    # root works in someone else's home (``sudo HOME=<home> hal0 update
+    # component pi``), and in a root-owned home only along a path nobody but
+    # root can change. A symlink inside the home is followed (a dotfiles
+    # checkout); one leading out of it is refused.
+
+    def _in_home(self, path: Path, fn: Any) -> bytes:
+        home = Path.home()
+        return owner_fs.as_owner(home, path, fn, check=lambda p: _resolved_in(home, p))
+
+    def _home_read(self, path: Path) -> bytes | None:
+        """``path``'s bytes, ``None`` when it is missing. Raises ``OSError``."""
+        try:
+            return self._in_home(
+                path, lambda: owner_fs.read_regular(_resolved_in(Path.home(), path))
+            )
+        except FileNotFoundError:
+            return None
+
+    def _home_json(self, path: Path) -> dict[str, Any] | None:
+        """``path`` as a JSON object; ``None`` when it is missing, unreadable,
+        refused, or not a JSON object."""
+        try:
+            raw = self._home_read(path)
+            data = json.loads(raw.decode("utf-8")) if raw is not None else None
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _home_write(self, path: Path, body: bytes, *, mode: int | None = None) -> None:
+        self._in_home(
+            path, lambda: owner_fs.write_atomic(_resolved_in(Path.home(), path), body, mode=mode)
+        )
+
+    def _home_remove(self, path: Path) -> None:
+        self._in_home(path, lambda: owner_fs.remove_tree(_resolved_in(Path.home(), path)))
+
     # ── Internals ───────────────────────────────────────────────────────
 
     def _data_dir(self) -> Path:
@@ -490,14 +565,16 @@ class PiDriver(AgentDriver):
     def _profile_marker_path(self) -> Path:
         return self._data_dir() / _PROFILE_MARKER
 
-    @staticmethod
-    def _require_json_object_or_absent(path: Path) -> None:
+    def _require_json_object_or_absent(self, path: Path) -> None:
         """Raise :class:`AgentError` unless ``path`` is absent or holds a JSON
         object — the one case where rewriting it cannot lose operator data."""
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return
+            raw = self._home_read(path)
+            if raw is None:
+                return
+            data = json.loads(raw.decode("utf-8"))
+        except UnicodeDecodeError:
+            data = None
         except OSError as exc:
             raise AgentError(
                 f"{path} cannot be read ({exc}); fix it, then re-run the upgrade"
@@ -525,7 +602,8 @@ class PiDriver(AgentDriver):
         # the API URL so the script is tomli-w-free POSIX shell.
         env = os.environ.copy()
         data_dir = self._data_dir()
-        data_dir.mkdir(parents=True, exist_ok=True)
+        # hal0's state tree: walked by descriptor, no planted link followed.
+        os.close(nofollow.open_dir(data_dir, create=True, mkdir_mode=0o755))
         env["HAL0_AGENT_DATA_DIR"] = str(data_dir)
         env["HAL0_API_URL"] = _api_base()
         if bearer_token:
@@ -565,37 +643,50 @@ class PiDriver(AgentDriver):
             "home": str(Path.home()),
             "profiled_at": datetime.now(UTC).isoformat(),
         }
-        marker = self._profile_marker_path()
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        tmp = marker.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(marker)
+        # The data dir sits in hal0's state tree, which root does not own:
+        # written by descriptor, following no link planted on the way.
+        nofollow.write_file(
+            self._profile_marker_path(),
+            json.dumps(payload, indent=2) + "\n",
+            mode=0o644,
+            mkdir_mode=0o755,
+        )
 
     def _npm_install_hindsight_ext(self) -> None:
         """Resolve the pinned @vectorize-io/hindsight-coding-agents dependency
         inside the DEPLOYED extension copy. Deep-imports in index.ts ride the
         package's ./dist/* export map (internal API — hence the exact pin in
         the vendored package.json)."""
+        # As the home's owner when root works in someone else's home: npm
+        # runs package scripts, and the directory is the owner's.
         self._runner.run(  # type: ignore[attr-defined]
-            ["npm", "install", "--omit=dev"],
+            owner_fs.owner_command(Path.home(), ["npm", "install", "--omit=dev"]),
             cwd=str(self._hindsight_ext_dst()),
             check=True,
         )
 
     def _deploy_extension(self, src: Path, dst: Path) -> None:
+        """Replace ``dst`` with a copy of hal0's bundled ``src``. The files are
+        read here, from hal0's own tree; the removal and the writes happen in
+        the home (:meth:`_in_home`), so the home's owner need not be able to
+        read hal0's install tree."""
         if not src.exists():
             return
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if dst.exists():
-            shutil.rmtree(dst)
-        shutil.copytree(str(src), str(dst))
+        files = _bundle(src)
+
+        def deploy() -> bytes:
+            target = _resolved_in(Path.home(), dst)
+            owner_fs.remove_tree(target)
+            for rel, body, mode in files:
+                owner_fs.write_atomic(target / rel, body, mode=mode)
+            return b""
+
+        self._in_home(dst, deploy)
 
     def _deploy_theme(self) -> None:
         if not _THEME_SRC.exists():
             return
-        theme_dst = self._theme_dst()
-        theme_dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(str(_THEME_SRC), str(theme_dst))
+        self._home_write(self._theme_dst(), _THEME_SRC.read_bytes(), mode=0o644)
 
     def _write_pi_settings(self, *, defaults: bool = True) -> None:
         """Upsert hal0 into pi's settings.json as the default
@@ -607,12 +698,7 @@ class PiDriver(AgentDriver):
         default provider/model/theme as they are — what an upgrade wants,
         since the operator may have switched them after install."""
         settings_file = self._settings_file()
-        existing: dict[str, Any] = {}
-        if settings_file.exists():
-            try:
-                existing = json.loads(settings_file.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                existing = {}
+        existing = self._home_json(settings_file) or {}
 
         if defaults:
             existing["defaultProvider"] = "hal0"
@@ -628,10 +714,7 @@ class PiDriver(AgentDriver):
                 packages.append(managed)
         existing["packages"] = packages
 
-        settings_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = settings_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(settings_file)
+        self._home_write(settings_file, (json.dumps(existing, indent=2) + "\n").encode("utf-8"))
 
     def _revert_pi_settings(self) -> None:
         """Remove hal0-specific defaults + managed packages from pi
@@ -639,13 +722,8 @@ class PiDriver(AgentDriver):
         touches provider/model if hal0 is the current default (don't
         clobber an operator's own later override)."""
         settings_file = self._settings_file()
-        if not settings_file.exists():
-            return
-        try:
-            settings = json.loads(settings_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return
-        if not isinstance(settings, dict):
+        settings = self._home_json(settings_file)
+        if settings is None:
             return
 
         if settings.get("defaultProvider") == "hal0":
@@ -661,9 +739,7 @@ class PiDriver(AgentDriver):
                 if p not in _MANAGED_PACKAGES and p not in _LEGACY_PACKAGE_ENTRIES
             ]
 
-        tmp = settings_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(settings_file)
+        self._home_write(settings_file, (json.dumps(settings, indent=2) + "\n").encode("utf-8"))
 
     def _resolve_service_token(self) -> str | None:
         """Best-effort self-resolve the box service key when the caller
@@ -704,12 +780,7 @@ class PiDriver(AgentDriver):
         even momentarily.
         """
         path = self._mcp_config_path()
-        existing: dict[str, Any] = {}
-        if path.exists():
-            try:
-                existing = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                existing = {}
+        existing = self._home_json(path) or {}
         servers = existing.setdefault("mcpServers", {})
         token = bearer_token or self._resolve_service_token()
         # The identity key backs the X-hal0-Agent claim (#3569): without it hal0
@@ -724,35 +795,21 @@ class PiDriver(AgentDriver):
             if token:
                 headers["Authorization"] = f"Bearer {token}"
             servers[name] = {"url": f"{_api_base()}{mount_path}", "headers": headers}
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            os.write(fd, (json.dumps(existing, indent=2) + "\n").encode("utf-8"))
-        finally:
-            os.close(fd)
-        tmp.replace(path)
+        self._home_write(path, (json.dumps(existing, indent=2) + "\n").encode("utf-8"), mode=0o600)
 
     def _remove_mcp_config(self) -> None:
         """Drop the managed hal0 MCP entries from ~/.pi/agent/mcp.json,
         preserving every other server. Tolerates a missing or corrupt
         file (nothing to do)."""
         path = self._mcp_config_path()
-        if not path.exists():
-            return
-        try:
-            existing = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return
-        if not isinstance(existing, dict):
+        existing = self._home_json(path)
+        if existing is None:
             return
         servers = existing.get("mcpServers")
         if isinstance(servers, dict):
             for name in _MANAGED_MCP_SERVERS:
                 servers.pop(name, None)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
-        tmp.replace(path)
+        self._home_write(path, (json.dumps(existing, indent=2) + "\n").encode("utf-8"))
 
     def _write_hindsight_config(self) -> None:
         """Seed ~/.hindsight/coding-agent.json iff absent — an existing
