@@ -30,7 +30,9 @@ import re
 import secrets
 import shutil
 import tempfile
+import threading
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
@@ -78,10 +80,13 @@ _CHUNK_BYTES: int = 256 * 1024
 # Minimum interval between SSE progress emits (when chunk-rate is high).
 _SSE_MIN_INTERVAL_S: float = 0.5
 
-# Connect timeout (the body stream is intentionally unbounded — large
-# GGUFs take minutes on slow links).
+# Connect timeout, and the longest one read may wait for data. The read
+# timeout bounds each read, not the whole body: a large GGUF may take hours
+# on a slow link, but a stream that sends nothing for a minute has stalled
+# (a CDN or NAT dropping the flow without a reset), and an unbounded read
+# would wait on it forever (#3986).
 _CONNECT_TIMEOUT_S: float = 30.0
-_READ_TIMEOUT_S: float | None = None  # None → unbounded body read
+_READ_TIMEOUT_S: float = 60.0
 
 # Path-safety regex: model ids are user-controllable, so we strip anything
 # that could escape the models directory.
@@ -131,6 +136,16 @@ class PullChecksumMismatch(PullError):
 
     code = "pull.checksum_mismatch"
     status = 502  # upstream handed us bytes that don't match its own manifest
+
+
+class PullStalled(PullError):
+    """The download sent no data for ``_READ_TIMEOUT_S`` (#3986).
+
+    Transient: the ``.part`` and its resume sidecar stay on disk, so pulling
+    the model again continues from the last whole chunk written. Bytes reach
+    the ``.part`` in chunks of ``_CHUNK_BYTES``, so a stall before the first
+    one keeps nothing, and the next pull starts over.
+    """
 
 
 class ImageAsset(Hal0Error):
@@ -244,7 +259,6 @@ class PullJob:
     error_code: str | None = None
     sha256: str | None = None
     path: str | None = None
-    cancel_requested: bool = False
     # Per-file manifest (multi-file pulls, e.g. main GGUF + mmproj). Empty
     # until ``run_pull`` seeds it; single-file jobs get one entry. The
     # top-level bytes_* fields above remain the aggregate across files.
@@ -252,6 +266,24 @@ class PullJob:
     # Async signalling — set every time the background task makes
     # progress. SSE waits on this rather than polling.
     progress_event: asyncio.Event = field(default_factory=asyncio.Event)
+    # Set once a cancel is requested; read and written as ``cancel_requested``.
+    # The download waits on it, so a cancel also ends a read that is waiting
+    # on a stream that has stopped sending (#3986).
+    _cancel: asyncio.Event = field(
+        default_factory=asyncio.Event, init=False, repr=False, compare=False
+    )
+
+    @property
+    def cancel_requested(self) -> bool:
+        """True once a cancel was requested (the cancel route, a model delete)."""
+        return self._cancel.is_set()
+
+    @cancel_requested.setter
+    def cancel_requested(self, value: bool) -> None:
+        if value:
+            self._cancel.set()
+        else:
+            self._cancel.clear()
 
     def as_dict(self) -> dict[str, Any]:
         """Serialisable snapshot for /pull/status and SSE frames.
@@ -897,11 +929,17 @@ def _parse_content_range_total(header: str | None, resume_from: int) -> int | No
     return total
 
 
-def _rehash_prefix(part: Path, hasher: Any) -> int:
-    """Feed the on-disk prefix into ``hasher``; return the byte count read."""
+def _rehash_prefix(part: Path, hasher: Any, stop: threading.Event | None = None) -> int:
+    """Feed the on-disk prefix into ``hasher``; return the byte count read.
+
+    Returns early, with what it has read so far, once ``stop`` is set: the
+    pull that waits on it was cancelled, and a worker thread cannot be
+    interrupted, so without it the thread would hash the whole prefix for
+    nothing and hold up hal0-api's shutdown (#3986).
+    """
     total = 0
     with open(part, "rb") as f:
-        while True:
+        while stop is None or not stop.is_set():
             block = f.read(_CHUNK_BYTES)
             if not block:
                 break
@@ -953,6 +991,70 @@ def _expected_sha256_from_response(resp: httpx.Response) -> str | None:
     return None
 
 
+@contextlib.asynccontextmanager
+async def _stop_on_cancel(job: PullJob) -> AsyncIterator[None]:
+    """Raise ``_PullCancelled`` at whatever the block awaits once ``job`` is cancelled.
+
+    The chunk loop reads ``job.cancel_requested`` only when a chunk arrives,
+    so a cancel was never seen on a stream that had stopped sending (#3986).
+    A watcher cancels this task the moment the cancel is requested, the way
+    :func:`asyncio.timeout` does for a deadline, and the cancellation comes
+    out as the explicit cancel it is. A cancellation from anywhere else
+    (hal0-api shutting down, #1225) still propagates as ``CancelledError``.
+
+    The cancel can also surface as another error, such as a response that
+    fails while it closes, or land as the block fails some other way (a read
+    timing out at the same moment) before the watcher has run; either is
+    still the user's cancel. A cancellation from outside that is still
+    pending when the block ends wins over both, and over whatever a cleanup
+    raised meanwhile. Whenever the watcher fired, its cancel is taken back
+    off the task's count, however the block ends.
+    """
+    task = asyncio.current_task()
+    if task is None:  # not running in a task: there is no await to interrupt
+        yield
+        return
+    # The cancels already counted on the task when the block starts (one a
+    # caller swallowed stays counted). Ours is the only new one when the count
+    # drops back to this, which is how asyncio.timeout tells its own apart.
+    entry = task.cancelling()
+    fired = False
+
+    async def _watch() -> None:
+        nonlocal fired
+        await job._cancel.wait()
+        fired = True
+        task.cancel()
+
+    watcher = asyncio.create_task(_watch())
+    try:
+        yield
+    except (asyncio.CancelledError, Exception) as exc:
+        ours = fired
+        if fired:
+            fired = False  # taken back here, so not again below
+            task.uncancel()
+        if task.cancelling() > entry or (isinstance(exc, asyncio.CancelledError) and not ours):
+            # A cancellation from outside (hal0-api shutting down) is pending,
+            # or is what ended the block: propagate it as one, even when a
+            # cleanup raised something else, such as a response that failed
+            # while it closed. Swallowing it would end the task normally.
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            raise asyncio.CancelledError() from exc
+        if ours or job.cancel_requested:
+            # The user's cancel, also when it landed as the block failed some
+            # other way before the watcher ran (a read timeout at the same
+            # moment would otherwise keep the partial as a stall).
+            cause = None if isinstance(exc, asyncio.CancelledError) else exc
+            raise _PullCancelled() from cause
+        raise
+    finally:
+        watcher.cancel()
+        if fired:
+            task.uncancel()  # the block ended some other way; keep the task's count straight
+
+
 async def _download_one(
     job: PullJob,
     rec: PullFile,
@@ -983,9 +1085,16 @@ async def _download_one(
 
     Staging cleanup contract (mirrors the historic single-file behaviour):
       * user cancel        → discard partial + sidecar, raise ``_PullCancelled``
+                             (at once, even while a read waits on a stalled
+                             stream: :func:`_stop_on_cancel`, #3986; also when
+                             it lands as the stream fails, or after the last
+                             chunk, before the install)
       * checksum mismatch  → KEEP the completed ``.part`` for diagnosis, drop
                              the sidecar, raise :class:`PullChecksumMismatch`
       * permanent Hal0Error→ discard partial + sidecar, re-raise
+      * stalled read       → preserve ``.part`` + write resume sidecar, raise
+                             :class:`PullStalled` (no data for
+                             ``_READ_TIMEOUT_S``, #3986)
       * transient httpx err→ preserve ``.part`` + write resume sidecar, re-raise
       * task cancelled     → preserve ``.part`` + write resume sidecar, re-raise
                              (issue #1225: hal0-api's lifespan shutdown
@@ -1033,162 +1142,188 @@ async def _download_one(
     else:
         _discard_partial(part, sidecar)
 
-    captured_etag: str | None = None
+    # The tag the bytes on disk belong to: the resume's own until a response
+    # replaces it, so a failure before the headers arrive writes the sidecar
+    # back with its If-Range guard intact (#3986).
+    captured_etag: str | None = resume_meta.get("etag") if resume_meta is not None else None
+    # Whether the current request has its response headers, which decides how
+    # a read timeout is worded.
+    answered = False
     try:
-        # Retry loop exists solely so a 416 (bad/complete range) can fall back
-        # to a clean full download in the same invocation. The happy path runs
-        # the body exactly once and breaks.
-        while True:
-            async with client.stream("GET", url, headers=headers) as resp:
-                if resp.status_code == 416 and resume_from > 0:
-                    # Range not satisfiable (already complete or bad range) —
-                    # discard the prefix and restart from zero.
-                    resume_from = 0
-                    headers.pop("Range", None)
-                    headers.pop("If-Range", None)
-                    _discard_partial(part, sidecar)
-                    hasher = hashlib.sha256()
-                    continue
+        # A cancel ends whatever the loop is waiting on (a stalled read, the
+        # response headers, the prefix re-hash), not only at the next chunk (#3986).
+        async with _stop_on_cancel(job):
+            # Retry loop exists solely so a 416 (bad/complete range) can fall back
+            # to a clean full download in the same invocation. The happy path runs
+            # the body exactly once and breaks.
+            while True:
+                answered = False
+                async with client.stream("GET", url, headers=headers) as resp:
+                    answered = True
+                    if resp.status_code == 416 and resume_from > 0:
+                        # Range not satisfiable (already complete or bad range) —
+                        # discard the prefix and restart from zero.
+                        resume_from = 0
+                        headers.pop("Range", None)
+                        headers.pop("If-Range", None)
+                        _discard_partial(part, sidecar)
+                        hasher = hashlib.sha256()
+                        continue
 
-                if resp.status_code == 401 or resp.status_code == 403:
-                    raise PullError(
-                        f"hugging face returned {resp.status_code} for "
-                        f"{hf_repo}/{rec.hf_filename} (gated repo? set HF_TOKEN)",
-                        details={
-                            "status": resp.status_code,
-                            "repo": hf_repo,
-                            "file": rec.hf_filename,
-                        },
-                    )
-                if resp.status_code == 404:
-                    raise PullError(
-                        f"hugging face has no file {rec.hf_filename!r} in {hf_repo!r} at main",
-                        details={"repo": hf_repo, "file": rec.hf_filename},
-                    )
-                if resp.status_code >= 400:
-                    raise PullError(
-                        f"hugging face returned HTTP {resp.status_code} for {url}",
-                        details={"status": resp.status_code, "url": url},
-                    )
-
-                captured_etag = resp.headers.get("etag")
-                # WS-12: capture HF's advertised LFS sha256 (X-Linked-ETag on
-                # the resolve redirect / response). None for non-LFS files —
-                # those keep the record-only behaviour.
-                if rec.expected_sha256 is None:
-                    rec.expected_sha256 = _expected_sha256_from_response(resp)
-
-                if resp.status_code == 206 and resume_from > 0:
-                    # Server honoured the Range — continue the existing prefix.
-                    total = _parse_content_range_total(
-                        resp.headers.get("content-range"), resume_from
-                    )
-                    if total is None:
-                        # Offset the server sent disagrees with what we asked
-                        # for — refuse to stitch (would corrupt the hash).
+                    if resp.status_code == 401 or resp.status_code == 403:
                         raise PullError(
-                            f"resume range mismatch for {job.model_id}: "
-                            f"unexpected Content-Range {resp.headers.get('content-range')!r}",
+                            f"hugging face returned {resp.status_code} for "
+                            f"{hf_repo}/{rec.hf_filename} (gated repo? set HF_TOKEN)",
                             details={
-                                "resume_from": resume_from,
-                                "content_range": resp.headers.get("content-range"),
+                                "status": resp.status_code,
+                                "repo": hf_repo,
+                                "file": rec.hf_filename,
                             },
                         )
-                    rec.bytes_total = total
-                    job.bytes_total = base_total + total
-                    # Re-hash the on-disk prefix so the final SHA-256 is exact
-                    # (stdlib hashlib can't restore a checkpoint). Off the event
-                    # loop: a 20-40 GB prefix takes tens of seconds to hash.
-                    hashed = await asyncio.to_thread(_rehash_prefix, part, hasher)
-                    if hashed != resume_from:
+                    if resp.status_code == 404:
                         raise PullError(
-                            f"resume prefix changed for {job.model_id}: expected "
-                            f"{resume_from} bytes, re-read {hashed}",
-                            details={"expected": resume_from, "hashed": hashed},
+                            f"hugging face has no file {rec.hf_filename!r} in {hf_repo!r} at main",
+                            details={"repo": hf_repo, "file": rec.hf_filename},
                         )
-                    rec.bytes_done = resume_from
-                    job.bytes_downloaded = base_done + resume_from
-                    mode = "ab"
-                else:
-                    # 200 (fresh, or the server/CDN ignored our Range) — start
-                    # over from a clean hasher so we never double-count a prefix.
-                    if resume_from > 0:
-                        hasher = hashlib.sha256()
-                        resume_from = 0
-                    # Content-Length is absent on chunked responses (#3428).
-                    # Fall back to HF's X-Linked-Size (the real LFS object
-                    # size), which Hugging Face sends on the resolve redirect
-                    # hop rather than on the CDN response, so walk the redirect
-                    # history too. The final response's own Content-Length
-                    # still wins; a size already known from the repo tree is
-                    # kept when neither header is usable.
-                    advertised = 0
-                    for r in (resp, *reversed(resp.history)):
-                        for header in ("content-length", "x-linked-size"):
-                            if r is not resp and header == "content-length":
-                                continue
-                            raw = r.headers.get(header)
-                            if not raw:
-                                continue
-                            try:
-                                advertised = int(raw)
-                            except ValueError:
-                                advertised = 0
+                    if resp.status_code >= 400:
+                        raise PullError(
+                            f"hugging face returned HTTP {resp.status_code} for {url}",
+                            details={"status": resp.status_code, "url": url},
+                        )
+
+                    captured_etag = resp.headers.get("etag")
+                    # WS-12: capture HF's advertised LFS sha256 (X-Linked-ETag on
+                    # the resolve redirect / response). None for non-LFS files —
+                    # those keep the record-only behaviour.
+                    if rec.expected_sha256 is None:
+                        rec.expected_sha256 = _expected_sha256_from_response(resp)
+
+                    if resp.status_code == 206 and resume_from > 0:
+                        # Server honoured the Range — continue the existing prefix.
+                        total = _parse_content_range_total(
+                            resp.headers.get("content-range"), resume_from
+                        )
+                        if total is None:
+                            # Offset the server sent disagrees with what we asked
+                            # for — refuse to stitch (would corrupt the hash).
+                            raise PullError(
+                                f"resume range mismatch for {job.model_id}: "
+                                f"unexpected Content-Range {resp.headers.get('content-range')!r}",
+                                details={
+                                    "resume_from": resume_from,
+                                    "content_range": resp.headers.get("content-range"),
+                                },
+                            )
+                        rec.bytes_total = total
+                        job.bytes_total = base_total + total
+                        # Re-hash the on-disk prefix so the final SHA-256 is exact
+                        # (stdlib hashlib can't restore a checkpoint). Off the event
+                        # loop: a 20-40 GB prefix takes tens of seconds to hash. A
+                        # cancel stops the thread too, not only the wait for it.
+                        stop_rehash = threading.Event()
+                        try:
+                            hashed = await asyncio.to_thread(
+                                _rehash_prefix, part, hasher, stop_rehash
+                            )
+                        except BaseException:
+                            stop_rehash.set()
+                            raise
+                        if hashed != resume_from:
+                            raise PullError(
+                                f"resume prefix changed for {job.model_id}: expected "
+                                f"{resume_from} bytes, re-read {hashed}",
+                                details={"expected": resume_from, "hashed": hashed},
+                            )
+                        rec.bytes_done = resume_from
+                        job.bytes_downloaded = base_done + resume_from
+                        mode = "ab"
+                    else:
+                        # 200 (fresh, or the server/CDN ignored our Range) — start
+                        # over from a clean hasher so we never double-count a prefix.
+                        if resume_from > 0:
+                            hasher = hashlib.sha256()
+                            resume_from = 0
+                        # Content-Length is absent on chunked responses (#3428).
+                        # Fall back to HF's X-Linked-Size (the real LFS object
+                        # size), which Hugging Face sends on the resolve redirect
+                        # hop rather than on the CDN response, so walk the redirect
+                        # history too. The final response's own Content-Length
+                        # still wins; a size already known from the repo tree is
+                        # kept when neither header is usable.
+                        advertised = 0
+                        for r in (resp, *reversed(resp.history)):
+                            for header in ("content-length", "x-linked-size"):
+                                if r is not resp and header == "content-length":
+                                    continue
+                                raw = r.headers.get(header)
+                                if not raw:
+                                    continue
+                                try:
+                                    advertised = int(raw)
+                                except ValueError:
+                                    advertised = 0
+                                if advertised > 0:
+                                    break
                             if advertised > 0:
                                 break
                         if advertised > 0:
-                            break
-                    if advertised > 0:
-                        rec.bytes_total = advertised
-                    job.bytes_total = base_total + rec.bytes_total
-                    rec.bytes_done = 0
-                    job.bytes_downloaded = base_done
-                    mode = "wb"
-                job._signal()
+                            rec.bytes_total = advertised
+                        job.bytes_total = base_total + rec.bytes_total
+                        rec.bytes_done = 0
+                        job.bytes_downloaded = base_done
+                        mode = "wb"
+                    job._signal()
 
-                # Disk-space preflight (MR-4): bail before streaming multi-GB
-                # if the staging FS clearly can't hold what's still to fetch.
-                # Measured against tmp_dir — that's where bytes land before the
-                # os.replace() into the final path. A probe failure must not
-                # itself fail the pull: if we can't measure, fall through to the
-                # existing stream-until-ENOSPC behavior (no regression). On a
-                # resume we only need room for the remaining (total-have) bytes.
-                # PullInsufficientDisk is not an OSError, so the raise inside the
-                # suppress still propagates to run_pull's Hal0Error handler.
-                if rec.bytes_total > 0:
-                    with contextlib.suppress(OSError):
-                        free = shutil.disk_usage(tmp_dir).free
-                        needed = rec.bytes_total - resume_from
-                        if free < needed:
-                            raise PullInsufficientDisk(
-                                f"insufficient disk for {job.model_id}: need "
-                                f"{needed} bytes, {free} free at {tmp_dir}",
-                                details={
-                                    "required_bytes": needed,
-                                    "free_bytes": free,
-                                    "path": str(tmp_dir),
-                                },
-                            )
+                    # Disk-space preflight (MR-4): bail before streaming multi-GB
+                    # if the staging FS clearly can't hold what's still to fetch.
+                    # Measured against tmp_dir — that's where bytes land before the
+                    # os.replace() into the final path. A probe failure must not
+                    # itself fail the pull: if we can't measure, fall through to the
+                    # existing stream-until-ENOSPC behavior (no regression). On a
+                    # resume we only need room for the remaining (total-have) bytes.
+                    # PullInsufficientDisk is not an OSError, so the raise inside the
+                    # suppress still propagates to run_pull's Hal0Error handler.
+                    if rec.bytes_total > 0:
+                        with contextlib.suppress(OSError):
+                            free = shutil.disk_usage(tmp_dir).free
+                            needed = rec.bytes_total - resume_from
+                            if free < needed:
+                                raise PullInsufficientDisk(
+                                    f"insufficient disk for {job.model_id}: need "
+                                    f"{needed} bytes, {free} free at {tmp_dir}",
+                                    details={
+                                        "required_bytes": needed,
+                                        "free_bytes": free,
+                                        "path": str(tmp_dir),
+                                    },
+                                )
 
-                with open(part, mode) as f:
-                    async for chunk in resp.aiter_bytes(chunk_size=_CHUNK_BYTES):
-                        if job.cancel_requested:
-                            # Explicit user cancel — surfaced to run_pull via
-                            # _PullCancelled; the except below drops the
-                            # partial + sidecar.
-                            raise _PullCancelled()
-                        if not chunk:
-                            continue
-                        f.write(chunk)
-                        hasher.update(chunk)
-                        rec.bytes_done += len(chunk)
-                        job.bytes_downloaded = base_done + rec.bytes_done
-                        now = time.monotonic()
-                        if (now - last_emit) >= _SSE_MIN_INTERVAL_S:
-                            last_emit = now
-                            job._signal()
-                            persist_pull_job(job)
-            break
+                    with open(part, mode) as f:
+                        async for chunk in resp.aiter_bytes(chunk_size=_CHUNK_BYTES):
+                            if job.cancel_requested:
+                                # Explicit user cancel — surfaced to run_pull via
+                                # _PullCancelled; the except below drops the
+                                # partial + sidecar.
+                                raise _PullCancelled()
+                            if not chunk:
+                                continue
+                            f.write(chunk)
+                            hasher.update(chunk)
+                            rec.bytes_done += len(chunk)
+                            job.bytes_downloaded = base_done + rec.bytes_done
+                            now = time.monotonic()
+                            if (now - last_emit) >= _SSE_MIN_INTERVAL_S:
+                                last_emit = now
+                                job._signal()
+                                persist_pull_job(job)
+                break
+
+        # The loop reads the flag only when a chunk arrives, and the watcher
+        # can be stopped before it fires, so a cancel made after the last chunk
+        # would otherwise still install the file. Nothing below awaits until
+        # the install, so a cancel cannot land after this check (#3986).
+        if job.cancel_requested:
+            raise _PullCancelled()
 
         # Stream complete — verify against the HF-advertised hash (WS-12)
         # BEFORE the atomic install so a corrupt object never lands at the
@@ -1254,6 +1389,29 @@ async def _download_one(
         # poison state, so those still discard.
         if isinstance(exc, httpx.HTTPError):
             _write_resume_sidecar(part, sidecar, url=url, etag=captured_etag, total=rec.bytes_total)
+            if isinstance(exc, httpx.ReadTimeout):
+                what = "sent no data" if answered else "did not answer"
+                # Bytes reach the .part in whole chunks, and a resume needs the
+                # sidecar, which is written only for a part with bytes in it: a
+                # stall before the first chunk keeps nothing to resume from.
+                kept_bytes = 0
+                if sidecar.exists():
+                    with contextlib.suppress(OSError):
+                        kept_bytes = part.stat().st_size
+                again = (
+                    "Pull it again to continue from the part already saved."
+                    if kept_bytes > 0
+                    else "Nothing had been saved yet; pulling it again starts over."
+                )
+                raise PullStalled(
+                    f"the download of {rec.hf_filename} stalled: Hugging Face {what} "
+                    f"for {_READ_TIMEOUT_S:g} s. {again}",
+                    details={
+                        "file": rec.hf_filename,
+                        "read_timeout_s": _READ_TIMEOUT_S,
+                        "kept_bytes": kept_bytes,
+                    },
+                ) from exc
         else:
             _discard_partial(part, sidecar)
         raise
@@ -1421,9 +1579,11 @@ async def run_pull(
     needed. ``job.bytes_downloaded`` / ``bytes_total`` stay the aggregate
     across files, so the SSE/status wire shape is unchanged.
 
-    Cancellation: callers set ``job.cancel_requested = True``. The next
-    chunk read checks the flag, deletes the current partial, transitions
-    to ``cancelled``, and returns.
+    Cancellation: callers set ``job.cancel_requested = True``. The download
+    stops at once, even when its stream has stopped sending (#3986): it
+    deletes the current partial, transitions to ``cancelled``, and returns.
+    A stream that sends no data for ``_READ_TIMEOUT_S`` fails the job with
+    :class:`PullStalled` and keeps the partial for the next pull to resume.
 
     Image models are refused: a ComfyUI catalog ``job.model_id`` or an ``image``
     ``capability`` fails the job with ``model.image_asset`` before any download

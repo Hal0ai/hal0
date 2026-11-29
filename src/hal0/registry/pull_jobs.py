@@ -979,8 +979,8 @@ def status(model_id: str, jobs: dict[str, PullJob], registry: Any) -> dict[str, 
 def cancel(model_id: str, jobs: dict[str, PullJob]) -> dict[str, object]:
     """Request cancellation of an in-flight pull (idempotent).
 
-    Sets a cancel flag the background task observes on the next chunk boundary;
-    cancelling a terminal job is a no-op.
+    Sets the job's cancel flag; a download stops at once, even mid-read
+    (#3986). Cancelling a terminal job is a no-op.
     """
     job = jobs.get(model_id)
     if job is None:
