@@ -488,7 +488,7 @@ def test_root_writes_pis_section_in_an_operator_home_as_the_operator(
     cfg = _shared_config(d, {"flat": 1})
     dropped: list[tuple[int, int]] = []
 
-    def run(uid: int, gid: int, fn):
+    def run(uid: int, gid: int, fn, *, timeout):
         dropped.append((uid, gid))
         return fn()
 

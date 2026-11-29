@@ -179,12 +179,17 @@ def mint_and_share(
     store: Any = None,
 ) -> dict[str, Any]:
     """:func:`mint`, with this account's ``harnesses.<harness>`` section read
-    for one more candidate and then written with the settled key. Never raises."""
+    for one more candidate and then written with the settled key. Never raises,
+    except :class:`~hal0.system.owner_fs.OwnerWorkTimeout` when reading that
+    section was stopped past its time limit (#4312): that is not "absent"."""
     from hal0.bridge import keys
     from hal0.memory.compat_client import is_managed_section, write_client_config
+    from hal0.system.owner_fs import OwnerWorkTimeout
 
     try:
         home, path, data = _hal0_section(harness, name)
+    except OwnerWorkTimeout:
+        raise  # a stalled read is an error, never "absent" (#4312)
     except Exception:  # read_client_config does not raise; belt and braces
         home, path, data = Path.home(), Path(), None
     harnesses = data.get("harnesses") if data is not None else None

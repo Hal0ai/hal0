@@ -305,11 +305,13 @@ def _install_pi() -> None:
         return
 
     from hal0.agents.manager import AgentError, AgentManager
+    from hal0.system.owner_fs import OwnerWorkTimeout
 
     console.print("[bold]Provisioning pi[/bold] → ~/.pi (theme · hal0 provider · memory wiring) …")
     try:
         rec = AgentManager().install("pi")
-    except (AgentError, OSError) as exc:  # a refused path is an OSError (#4292)
+    # A refused path is an OSError (#4292); a stopped owner run is neither (#4312).
+    except (AgentError, OSError, OwnerWorkTimeout) as exc:
         die(f"pi install failed: {exc}")
         return
     console.print(

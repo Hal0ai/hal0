@@ -111,9 +111,9 @@ def _root(monkeypatch, *, owner: tuple[int, int] | None, calls: list | None = No
     if calls is not None:
         real = owner_fs.run_as_owner
 
-        def run(uid, gid, fn):
+        def run(uid, gid, fn, *, timeout):
             calls.append((uid, gid))
-            return real(os.getuid(), os.getgid(), fn)
+            return real(os.getuid(), os.getgid(), fn, timeout=timeout)
 
         monkeypatch.setattr(owner_fs, "run_as_owner", run)
 
@@ -530,3 +530,141 @@ def test_the_child_has_a_session_of_its_own() -> None:
     pid, sid, pgid = json.loads(owner_fs.run_as_owner(os.getuid(), os.getgid(), ids))
     assert pid == sid == pgid
     assert sid != os.getsid(0)
+
+
+# ── #4312: work done as a home's owner has a time limit ────────────────────
+
+
+def test_work_past_its_time_limit_is_stopped_and_named(tmp_path: Path) -> None:
+    import time
+
+    started = time.monotonic()
+
+    def slow() -> bytes:
+        time.sleep(30)
+        return b"late"
+
+    with pytest.raises(owner_fs.OwnerWorkTimeout, match=r"0\.5 s"):
+        owner_fs.run_as_owner(os.getuid(), os.getgid(), slow, timeout=0.5)
+    assert time.monotonic() - started < 10
+
+
+def test_the_time_limit_is_not_an_oserror() -> None:
+    """No reader's ``except OSError`` may take a stalled read for "absent"."""
+    assert not issubclass(owner_fs.OwnerWorkTimeout, OSError)
+
+
+def test_the_stopped_child_is_reaped(tmp_path: Path) -> None:
+    import time
+
+    def slow() -> bytes:
+        (tmp_path / "pid").write_text(str(os.getpid()))
+        time.sleep(30)
+        return b""
+
+    with pytest.raises(owner_fs.OwnerWorkTimeout):
+        owner_fs.run_as_owner(os.getuid(), os.getgid(), slow, timeout=1.0)
+    pid = int((tmp_path / "pid").read_text())
+    # Already waited for by run_as_owner: no child of this process by that pid.
+    with pytest.raises(ChildProcessError):
+        os.waitpid(pid, os.WNOHANG)
+
+
+def test_a_grandchild_holding_the_pipe_is_killed_with_the_child(tmp_path: Path) -> None:
+    """The kill goes to the child's process group, so a grandchild that kept
+    the answer pipe does not run on as the account."""
+    import time
+
+    def forks() -> bytes:
+        pid = os.fork()
+        if pid == 0:
+            (tmp_path / "grandchild").write_text(str(os.getpid()))
+            time.sleep(30)
+            os._exit(0)
+        time.sleep(30)
+        return b""
+
+    with pytest.raises(owner_fs.OwnerWorkTimeout):
+        owner_fs.run_as_owner(os.getuid(), os.getgid(), forks, timeout=1.0)
+    grandchild = int((tmp_path / "grandchild").read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(grandchild, 0)
+        except ProcessLookupError:
+            break
+        # A killed grandchild is init's zombie for a moment.
+        with open(f"/proc/{grandchild}/stat") as fh:
+            if fh.read().split(") ", 1)[1].startswith("Z"):
+                break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the grandchild is still running")
+
+
+def test_an_interrupted_wait_kills_the_child(tmp_path: Path, monkeypatch) -> None:
+    """Ctrl-C (or any exception) in the parent's wait ends the child too,
+    instead of a blocking wait for it to finish by itself."""
+    import time
+
+    real_poll = owner_fs.select.poll
+
+    class _Interrupting:
+        def __init__(self) -> None:
+            self._real = real_poll()
+
+        def register(self, *a):  # type: ignore[no-untyped-def]
+            self._real.register(*a)
+
+        def poll(self, *a):  # type: ignore[no-untyped-def]
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(owner_fs.select, "poll", _Interrupting)
+
+    def slow() -> bytes:
+        (tmp_path / "pid").write_text(str(os.getpid()))
+        time.sleep(30)
+        return b""
+
+    started = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        owner_fs.run_as_owner(os.getuid(), os.getgid(), slow, timeout=None)
+    assert time.monotonic() - started < 10
+
+
+def test_as_owner_names_the_tree_and_path_when_the_limit_passes(tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.setattr(owner_fs, "is_root", lambda: True)
+    monkeypatch.setattr(owner_fs, "tree_owner", lambda tree: (os.getuid(), os.getgid()))
+    monkeypatch.setattr(owner_fs, "check_tree_entry", lambda tree: None)
+    target = tmp_path / "the-target-file"
+    with pytest.raises(owner_fs.OwnerWorkTimeout) as caught:
+        owner_fs.as_owner(tmp_path, target, lambda: time.sleep(30) or b"", timeout=0.5)
+    assert str(target) in str(caught.value) and str(tmp_path) in str(caught.value)
+
+
+def test_quick_work_and_a_long_limit_are_unaffected() -> None:
+    assert owner_fs.run_as_owner(os.getuid(), os.getgid(), lambda: b"ok", timeout=60) == b"ok"
+    assert owner_fs.run_as_owner(os.getuid(), os.getgid(), lambda: b"ok") == b"ok"
+
+
+def test_no_limit_waits_for_slow_work() -> None:
+    import time
+
+    def slowish() -> bytes:
+        time.sleep(1.5)
+        return b"done"
+
+    assert owner_fs.run_as_owner(os.getuid(), os.getgid(), slowish, timeout=None) == b"done"
+
+
+def test_the_default_limit_is_a_parameter_with_a_finite_default() -> None:
+    import inspect
+
+    default = inspect.signature(owner_fs.run_as_owner).parameters["timeout"].default
+    assert default == owner_fs.OWNER_WORK_TIMEOUT_S and 0 < default < 3600
+    assert (
+        inspect.signature(owner_fs.as_owner).parameters["timeout"].default
+        == owner_fs.OWNER_WORK_TIMEOUT_S
+    )

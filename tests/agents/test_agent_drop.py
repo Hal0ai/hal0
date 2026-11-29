@@ -149,7 +149,7 @@ def test_as_agent_child_sets_nnp_and_environment_before_work(monkeypatch, tmp_pa
     )
     seen: dict[str, object] = {}
 
-    def fake_run_as_owner(uid, gid, fn):
+    def fake_run_as_owner(uid, gid, fn, *, timeout):
         seen["ids"] = (uid, gid)
         # A forked child has another pid.
         monkeypatch.setattr(agent_drop, "_getpid", lambda: -1)
@@ -185,8 +185,9 @@ def test_as_agent_runs_in_the_owner_childs_new_session(monkeypatch, tmp_path):
     uid, gid = os.getuid(), os.getgid()
     monkeypatch.setattr(os, "geteuid", lambda: uid)
 
-    def fork_owner(tree, path, fn, *, check):
-        return owner_fs.run_as_owner(uid, gid, fn)
+    def fork_owner(tree, path, fn, *, check, timeout):
+        assert timeout is not None  # as_agent passes the time limit on
+        return owner_fs.run_as_owner(uid, gid, fn, timeout=timeout)
 
     monkeypatch.setattr(owner_fs, "as_owner", fork_owner)
 
@@ -206,7 +207,7 @@ def test_as_agent_child_step_failure_fails_work(monkeypatch, tmp_path, child_ste
 
     monkeypatch.setattr(agent_drop, "_set_no_new_privs", boom)
 
-    def fake_run_as_owner(uid, gid, fn):
+    def fake_run_as_owner(uid, gid, fn, *, timeout):
         monkeypatch.setattr(agent_drop, "_getpid", lambda: -1)
         return fn()
 
@@ -307,3 +308,18 @@ def test_the_forked_child_resets_stdin_cwd_and_umask(monkeypatch, tmp_path):
 
     data = json.loads(owner_fs.run_as_owner(os.getuid(), os.getgid(), probe))
     assert data == {"umask": 0o077, "cwd": "/", "stdin": "/dev/null"}
+
+
+def test_as_agent_passes_its_time_limit_on(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """#4312: as_agent hands its timeout to as_owner unchanged."""
+    seen: dict = {}
+
+    def fake_as_owner(tree, path, fn, *, check=None, timeout):  # type: ignore[no-untyped-def]
+        seen["timeout"] = timeout
+        return b"ok"
+
+    monkeypatch.setattr(owner_fs, "as_owner", fake_as_owner)
+    assert agent_drop.as_agent(tmp_path, tmp_path / "f", lambda: b"ok", timeout=900) == b"ok"
+    assert seen["timeout"] == 900
+    agent_drop.as_agent(tmp_path, tmp_path / "f", lambda: b"ok")
+    assert seen["timeout"] == owner_fs.OWNER_WORK_TIMEOUT_S

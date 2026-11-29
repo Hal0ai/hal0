@@ -34,8 +34,11 @@ import json
 import os
 import pwd
 import secrets
+import select
 import shutil
+import signal
 import stat
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -133,8 +136,39 @@ def _close_all_but(keep: int) -> None:
                     raise
 
 
-def run_as_owner(uid: int, gid: int, fn: Callable[[], bytes]) -> bytes:
+class OwnerWorkTimeout(Exception):
+    """Work done as a tree's owner took longer than its limit and was stopped
+    (#4312).
+
+    Deliberately not an :class:`OSError` (nor a ``TimeoutError``, which is
+    one): many readers built on :func:`as_owner` turn an ``OSError`` into "the
+    file is absent", and a stalled read read as absent would have install
+    replace an operator's file with a hal0-only one, or uninstall report success
+    with hal0's entries left in place. No ``except OSError`` can swallow this;
+    it reaches the operator."""
+
+
+#: How long work done as a tree's owner may take before it is stopped
+#: (#4312). File work takes well under a second; a caller doing slower work
+#: through the helper (a package manager, a memory engine upgrade) passes its
+#: own ``timeout``.
+OWNER_WORK_TIMEOUT_S = 120.0
+
+
+def run_as_owner(
+    uid: int,
+    gid: int,
+    fn: Callable[[], bytes],
+    *,
+    timeout: float | None = OWNER_WORK_TIMEOUT_S,
+) -> bytes:
     """``fn()`` run in a forked child dropped to ``uid``/``gid``; its bytes.
+
+    The child is given ``timeout`` seconds (``None``: no limit). Past it the
+    child and its process group are killed and :class:`OwnerWorkTimeout` is
+    raised (#4312), so the account whose tree the work is in cannot hold root's
+    command indefinitely. The child is killed the same way when the wait
+    itself is interrupted.
 
     The child first starts a session of its own (so root's controlling
     terminal is not reachable through ``/dev/tty``), puts stdin, stdout and
@@ -195,17 +229,54 @@ def run_as_owner(uid: int, gid: int, fn: Callable[[], bytes]) -> bytes:
             os._exit(code)
     os.close(wfd)
     chunks: list[bytes] = []
+    deadline = None if timeout is None else time.monotonic() + timeout
+    timed_out = False
+    answered = False
     try:
-        while chunk := os.read(rfd, 65536):
+        poller = select.poll()
+        poller.register(rfd, select.POLLIN | select.POLLHUP | select.POLLERR)
+        while True:
+            if deadline is None:
+                wait_ms = None
+            else:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    timed_out = True
+                    break
+                wait_ms = max(1, int(left * 1000))
+            if not poller.poll(wait_ms):
+                continue
+            chunk = os.read(rfd, 65536)
+            if not chunk:
+                answered = True
+                break
             chunks.append(chunk)
     finally:
         os.close(rfd)
-        _pid, status = os.waitpid(pid, 0)
+        if not answered:
+            # Past the limit, or the wait itself was interrupted (Ctrl-C, a
+            # signal handler): the child is ended either way, with its process
+            # group (it leads one, #4311), so a grandchild holding the pipe
+            # goes with it (#4312 review).
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+        status = _reap(pid, killed=not answered)
+    if timed_out:
+        raise OwnerWorkTimeout(
+            f"the work as uid {uid} took longer than {timeout:g} s and was stopped"
+        )
     try:
         answer = json.loads(b"".join(chunks) or b"{}")
     except ValueError:
         answer = {}
-    if os.waitstatus_to_exitcode(status) != 0 or not isinstance(answer, dict) or not answer:
+    if (
+        status is None
+        or os.waitstatus_to_exitcode(status) != 0
+        or not isinstance(answer, dict)
+        or not answer
+    ):
         raise OSError(f"the work as uid {uid} did not finish")
     if not answer.get("ok"):
         msg = str(answer.get("msg") or "failed")
@@ -214,6 +285,24 @@ def run_as_owner(uid: int, gid: int, fn: Callable[[], bytes]) -> bytes:
         err = answer.get("errno")
         raise OSError(err, msg) if isinstance(err, int) else OSError(msg)
     return base64.b64decode(answer.get("data") or "")
+
+
+def _reap(pid: int, *, killed: bool) -> int | None:
+    """Wait for ``pid``; its wait status. A child that finished is waited for
+    as before. One that was killed is given a few seconds to go; one stuck in
+    the kernel past that (a hung filesystem) is not waited for (``None``): it
+    stays this process's zombie until this process exits. The callers are
+    root's CLI runs, so that is at most one short-lived zombie."""
+    if not killed:
+        return os.waitpid(pid, 0)[1]
+    stop = time.monotonic() + 5
+    while True:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            return status
+        if time.monotonic() >= stop:
+            return None
+        time.sleep(0.01)
 
 
 def require_root_tree(tree: Path, directory: Path) -> None:
@@ -305,6 +394,7 @@ def as_owner(
     fn: Callable[[], bytes],
     *,
     check: Callable[[Path], Path] | None = None,
+    timeout: float | None = OWNER_WORK_TIMEOUT_S,
 ) -> bytes:
     """``fn()`` where it is safe for this process to touch ``path`` in ``tree``.
 
@@ -313,13 +403,19 @@ def as_owner(
     a path only root can change (:func:`require_root_links`) and a root-only
     tree (:func:`require_root_tree`). ``check`` maps ``path`` to the resolved
     target and refuses one the caller does not accept; by default the path
-    must not leave ``tree`` once resolved."""
+    must not leave ``tree`` once resolved. ``timeout`` bounds the work done as
+    the owner (:func:`run_as_owner`)."""
     if not is_root():
         return fn()
     check_tree_entry(tree)
     uid, gid = tree_owner(tree)
     if uid != 0:
-        return run_as_owner(uid, gid, fn)
+        try:
+            return run_as_owner(uid, gid, fn, timeout=timeout)
+        except OwnerWorkTimeout as exc:
+            raise OwnerWorkTimeout(
+                f"work on {path} in {tree} as its owner stopped: {exc}"
+            ) from None
     require_root_links(tree, path)
     target = check(path) if check is not None else _inside(tree, path)
     require_root_tree(tree.resolve(), target.parent)
