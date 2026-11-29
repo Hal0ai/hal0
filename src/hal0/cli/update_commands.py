@@ -1005,13 +1005,31 @@ def update(
         die(str(exc))
         return
     if preview and channel is not None:
-        follows = body.get("configured_channel") or _saved_channel() or "its saved channel"
-        console.print(
-            f"[cyan]preview of the {channel.value} channel[/cyan]; this box still follows "
-            f"[bold]{follows}[/bold] (nothing was saved). To switch, run "
-            f"`hal0 update channel set {channel.value}`.",
-            soft_wrap=True,
-        )
+        answered = body.get("channel") if isinstance(body, dict) else None
+        if not isinstance(body, dict) or "preview" not in body or answered != channel.value:
+            # An API that has not restarted since the update ignores ?channel=
+            # and answers for the saved channel: never show that answer under
+            # the requested channel's name.
+            console.print(
+                f"[bold red]Error:[/bold red] the running hal0-api cannot preview the "
+                f"{channel.value} channel (it answered for {answered or 'another channel'}). "
+                "Restart it with `systemctl restart hal0-api`, then check again. Nothing was saved.",
+                soft_wrap=True,
+            )
+            raise typer.Exit(1)
+        follows = body.get("configured_channel") or "its saved channel"
+        if body.get("preview"):
+            console.print(
+                f"[cyan]preview of the {channel.value} channel[/cyan]; this box still follows "
+                f"[bold]{follows}[/bold] (nothing was saved). To switch, run "
+                f"`hal0 update channel set {channel.value}`.",
+                soft_wrap=True,
+            )
+        else:
+            console.print(
+                f"[dim]{channel.value} is the channel this box already follows.[/dim]",
+                soft_wrap=True,
+            )
     _print_check(body)
 
     if check:
@@ -1330,7 +1348,9 @@ def _unconverged_footer(rows: list[dict]) -> str:
     )
 
 
-channel_app = typer.Typer(help="Show or change the update channel this box follows.")
+channel_app = typer.Typer(
+    help="Change the update channel this box follows: `set <name>`, without checking or updating."
+)
 update_app.add_typer(channel_app, name="channel")
 
 
