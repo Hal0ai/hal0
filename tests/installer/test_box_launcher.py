@@ -1137,6 +1137,47 @@ def test_rebuild_advice_is_the_rebuild_command(box: BoxHarness) -> None:
     assert "box.sh install" not in out and "--box" not in out
 
 
+def test_manual_advice_repeats_the_options_given_each_quoted(box: BoxHarness) -> None:
+    box.cpu_ok = False
+    out = box.install("--no-tls", "--models-dir=/srv/my models", check=False).stdout
+    tree = str(box.tree)
+    assert (
+        f"sudo HAL0_ALLOW_CPU_ONLY=1 bash {tree}/installer/box/box.sh install {tree}"
+        " --no-tls --models-dir=/srv/my\\ models     (a manual install from an unpacked release)"
+    ) in out
+
+
+def test_bootstrap_advice_repeats_the_options_after_box(box: BoxHarness) -> None:
+    box.cpu_ok = False
+    out = box.install(
+        "--no-tls", "--models-dir=/srv/my models", check=False, HAL0_BOOTSTRAP_WORK=str(box.tmp)
+    ).stdout
+    assert (
+        "| sudo HAL0_ALLOW_CPU_ONLY=1 bash -s -- --box --no-tls --models-dir=/srv/my\\ models"
+        "     (the one-line install)"
+    ) in out
+
+
+def test_advice_for_a_run_with_no_options_prints_none(box: BoxHarness) -> None:
+    box.cpu_ok = False
+    out = box.install(check=False).stdout
+    tree = str(box.tree)
+    assert f"install {tree}     (a manual install" in out
+    out = box.install(check=False, HAL0_BOOTSTRAP_WORK=str(box.tmp)).stdout
+    assert "--box     (the one-line install)" in out
+
+
+def test_refused_rebuild_last_line_points_at_the_command_with_the_variable(
+    box: BoxHarness,
+) -> None:
+    box.install()
+    box.cpu_ok = False
+    lines = box.rebuild(check=False).stdout.rstrip("\n").splitlines()
+    assert "sudo HAL0_ALLOW_CPU_ONLY=1 hal0 box rebuild" in "\n".join(lines[:-1])
+    assert "sudo hal0 box rebuild" not in lines[-1]
+    assert "above" in lines[-1]
+
+
 def test_uninstall_is_idempotent(box: BoxHarness) -> None:
     box.add_device("dri/renderD128", gid=993)
     box.install()
