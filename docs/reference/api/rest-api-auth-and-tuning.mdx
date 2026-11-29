@@ -21,7 +21,8 @@ rule table:
   HTML/JS bundle for every visitor, no server data — and the Hermes
   dashboard-plugin static asset proxy at
   `/dashboard-plugins/{plugin_name}/{file_path}`).
-- **BOOTSTRAP** — open only until an admin key is configured (`/api/install/*`).
+- **BOOTSTRAP** — open only until an admin key is configured (`/api/install/*`); after
+  that, held to the ADMIN rule.
 - **CLIENT** — the `/v1/*` inference/writer surface plus a short list of genuinely
   read-only introspection `GET`s.
 - **BRIDGE** — the agent bridge's own surfaces (ADR-0043): `GET /api/bridge/me`, the
@@ -32,7 +33,8 @@ rule table:
 
 These classes are fully enforced once `[security].require_auth` is on. While it's off,
 the surface is trusted-LAN-open with one exception (since v1.3.0): with an admin key
-configured and the API bound past loopback, ADMIN-class requests from a non-loopback
+configured and the API bound past loopback, ADMIN-class and BOOTSTRAP-class requests
+(the installer routes under `/api/install/`, reads included) from a non-loopback
 peer still need an admin credential (`_lan_admin_gate` in `src/hal0/api/auth.py`; see
 [Authentication](/docs/operate/auth/)). The table below states
 each group's class as enforced by `exposure.py`, not as a claim about the current
