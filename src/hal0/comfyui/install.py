@@ -275,7 +275,7 @@ def require_writable_destinations(model: ImageModel) -> None:
 
 
 def _new_client() -> httpx.AsyncClient:
-    """A client set up like the pull engine's own: bounded connect, unbounded body, redirects on."""
+    """A client set up like the pull engine's own: bounded connect and reads, redirects on."""
     return httpx.AsyncClient(
         timeout=httpx.Timeout(_CONNECT_TIMEOUT_S, read=_READ_TIMEOUT_S),
         follow_redirects=True,
@@ -459,7 +459,7 @@ async def run_install(
 
     Drives ``job`` through ``running`` to ``completed``, ``failed`` or ``cancelled`` and
     pulses ``job._signal()`` on each change, like the registry pull. Callers cancel by
-    setting ``job.cancel_requested``; the next chunk read notices. Components that
+    setting ``job.cancel_requested``; the download stops at once. Components that
     already landed stay on disk after a failure or a cancel, so a retry carries on from
     there.
 

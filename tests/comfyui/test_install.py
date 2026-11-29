@@ -31,6 +31,7 @@ from hal0.comfyui.catalog import (
 )
 from hal0.registry.pull import (
     _CHUNK_BYTES,
+    _READ_TIMEOUT_S,
     PullJob,
     _sanitise_id,
     _staging_paths,
@@ -516,7 +517,8 @@ async def test_install_owns_and_closes_its_client_when_none_is_given(
 
     assert job.state == "completed", job.error
     assert seen["follow_redirects"] is True
-    assert seen["timeout"].read is None  # the body stream is unbounded, as in the pull engine
+    # Each read is bounded as in the pull engine, so a stalled stream ends (#3986).
+    assert seen["timeout"].read == _READ_TIMEOUT_S
     assert len(made) == 1
     assert made[0].is_closed
 
