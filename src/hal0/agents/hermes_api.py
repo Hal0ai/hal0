@@ -31,13 +31,15 @@ Verified against Hermes 0.23.3 (commit ``caafe538``; first written at 0.22.2,
 
 Every file read here is one the agent can write, so it is read through
 :mod:`hal0.agents.agent_files` (by descriptor, one link, capped, strict
-parsers).
+parsers), and the API server's host is used only when it is loopback.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -96,12 +98,49 @@ def gateway_env(home: Path, name: str) -> str | None:
     return _dotenv_get(home / ".env", name)
 
 
+_logged_hosts: set[str] = set()
+_logged_hosts_lock = threading.Lock()
+
+
+def is_loopback_host(host: str) -> bool:
+    """Whether ``host`` is ``localhost``, an IPv4 address in ``127.0.0.0/8`` or
+    ``::1`` (bracketed or not). Nothing is resolved."""
+    if host == "localhost":
+        return True
+    bare = host[1:-1] if host.startswith("[") and host.endswith("]") else host
+    try:
+        addr = ipaddress.ip_address(bare)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address):
+        return addr == ipaddress.IPv6Address("::1")
+    return addr in ipaddress.IPv4Network("127.0.0.0/8")
+
+
+def _loopback_or_default(host: str) -> str:
+    if is_loopback_host(host):
+        return host
+    with _logged_hosts_lock:
+        first = host not in _logged_hosts
+        if first and len(_logged_hosts) < 64:
+            _logged_hosts.add(host)
+    if first:
+        log.warning("hermes_api.host_not_loopback", host=host, used=DEFAULT_HOST)
+    return DEFAULT_HOST
+
+
 def api_server_endpoint(home: Path | None = None) -> tuple[str, int]:
-    """``(host, port)``: config, then ``API_SERVER_HOST/PORT`` in ``.env``, then defaults."""
+    """``(host, port)``: config, then ``API_SERVER_HOST/PORT`` in ``.env``, then defaults.
+
+    The host is used only when it is loopback (:func:`is_loopback_host`); any
+    other host gives :data:`DEFAULT_HOST`. A port outside 1-65535 gives
+    :data:`DEFAULT_PORT`."""
     root = home if home is not None else hermes_home()
     block = _api_server_block(root)
-    host = str(block.get("host") or "").strip()
-    host = host or (gateway_env(root, "API_SERVER_HOST") or "").strip() or DEFAULT_HOST
+    raw = block.get("host")
+    host = raw.strip() if isinstance(raw, str) else ""
+    host = host or (gateway_env(root, "API_SERVER_HOST") or "").strip()
+    host = _loopback_or_default(host) if host else DEFAULT_HOST
     port = _as_port(block.get("port")) or _as_port(gateway_env(root, "API_SERVER_PORT"))
     return host, port or DEFAULT_PORT
 
