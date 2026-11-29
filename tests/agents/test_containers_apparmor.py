@@ -99,6 +99,67 @@ def test_write_preserves_existing_containers_section(tmp_path: Path) -> None:
     assert ca._apparmor_already_unconfined(conf)
 
 
+def _refused_link(tmp_path: Path) -> tuple[Path, Path]:
+    """containers.conf is a link to a file in a directory anyone can write: refused."""
+    real_dir = tmp_path / "managed"
+    real_dir.mkdir()
+    real = real_dir / "containers.conf"
+    real.write_text('[containers]\nlog_driver = "journald"\n')
+    real_dir.chmod(0o777)
+    conf = tmp_path / "containers.conf"
+    conf.symlink_to(real)
+    return conf, real
+
+
+def test_a_link_it_will_not_write_through_is_write_refused_and_nothing_is_written(
+    tmp_path: Path,
+) -> None:
+    conf, real = _refused_link(tmp_path)
+    before = real.read_text()
+    run, calls = _recorder([_proc(243, _APPARMOR_STDERR)])
+    result = ca.ensure_podman_apparmor_usable(
+        run=run, conf_path=conf, record_path=tmp_path / "previous"
+    )
+    assert result.outcome == "write_refused"
+    assert not result.wrote_config
+    # (detail is cut at 300 characters, and a pytest temp path is long)
+    assert result.detail and "is a symlink to" in result.detail
+    assert real.read_text() == before  # target untouched
+    assert conf.is_symlink()  # the link is still a link
+    assert not (tmp_path / "previous").exists()  # no record of a change that never happened
+    assert len(calls) == 1  # no retry smoke: nothing changed
+
+
+def test_main_exits_4_for_write_refused_and_prints_the_reason(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    conf, _real = _refused_link(tmp_path)
+    monkeypatch.setenv("HAL0_APPARMOR_CONF", str(conf))
+    monkeypatch.setenv("HAL0_APPARMOR_RECORD", str(tmp_path / "previous"))
+    run, _calls = _recorder([_proc(243, _APPARMOR_STDERR)])
+    real_ensure = ca.ensure_podman_apparmor_usable
+    monkeypatch.setattr(
+        ca, "ensure_podman_apparmor_usable", lambda **kw: real_ensure(run=run, **kw)
+    )
+    assert ca._main() == ca.EXIT_WRITE_REFUSED == 4
+    out = capsys.readouterr().out
+    assert "apparmor-preflight: write_refused wrote=False" in out
+    assert "apparmor-preflight-detail:" in out and "is a symlink to" in out
+
+
+def test_main_keeps_exit_1_for_retry_failed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("HAL0_APPARMOR_CONF", str(tmp_path / "c.conf"))
+    monkeypatch.setenv("HAL0_APPARMOR_RECORD", str(tmp_path / "previous"))
+    run, _calls = _recorder([_proc(243, _APPARMOR_STDERR), _proc(243, _APPARMOR_STDERR)])
+    real_ensure = ca.ensure_podman_apparmor_usable
+    monkeypatch.setattr(
+        ca, "ensure_podman_apparmor_usable", lambda **kw: real_ensure(run=run, **kw)
+    )
+    assert ca._main() == 1
+
+
 def test_no_podman_reports_cleanly(tmp_path: Path) -> None:
     def _run(argv, **_kw):
         raise FileNotFoundError("podman")

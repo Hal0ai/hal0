@@ -205,6 +205,9 @@ class ApparmorPreflightResult:
     * ``"unrelated"``   — the smoke failed for a NON-apparmor reason; untouched.
     * ``"retry_failed"``— config written but the retry smoke still failed.
     * ``"no_podman"``   — podman is not installed / not on PATH.
+    * ``"write_refused"`` — the config is a symlink whose target is not a
+                          root-owned file in a root-only directory, so nothing
+                          was written (``detail`` says why).
     * ``"guest_profiles_disabled"`` — #3234: the smoke failed with
                           ``socket: permission denied`` inside a nested AppArmor
                           namespace and the guest's ``flags=(unconfined)``
@@ -623,6 +626,65 @@ def _plan_apparmor_write(conf_path: Path) -> tuple[str, _PriorState]:
     return "\n".join(out) + "\n", prior
 
 
+class _LinkRefused(OSError):
+    """``containers.conf`` is a symlink that this module will not write through."""
+
+
+def _conf_target(path: Path, owners: frozenset[int] | None = None) -> Path:
+    """Where a write for ``path`` goes: ``path`` itself, or the target of a symlink.
+
+    A plain replace of a symlink swaps the link for a regular file, so an admin
+    who keeps ``containers.conf`` in a managed location (a link into a
+    configuration tree) would lose the link. Both the install-time writer and
+    the undo write to the link's target instead, but only when that target is a
+    regular file owned by a trusted account (:func:`_trusted_record_owners`) that
+    others cannot write, in a directory such an account owns and others cannot
+    write, and EVERY directory above it up to ``/`` must be owned by a trusted
+    account too and not writable by group or others (a sticky directory such as
+    ``/tmp`` is accepted above the target's own directory: an entry in it cannot
+    be renamed or removed by a stranger): otherwise an account that can change the
+    link, its directory or a directory above it could steer a root-run write.
+    Anything else raises :class:`_LinkRefused` with a message that names the link
+    and its target.
+    """
+    if not path.is_symlink():
+        return path
+    if owners is None:
+        owners = _trusted_record_owners()
+    real = Path(os.path.realpath(path))
+    why = "which is not a root-owned file in a root-only directory"
+    try:
+        file_info, dir_info = real.stat(), real.parent.stat()
+    except OSError as exc:
+        raise _LinkRefused(
+            f"{path} is a symlink to {real}, which cannot be read ({exc.strerror}); not written"
+        ) from exc
+    if (
+        not stat.S_ISREG(file_info.st_mode)
+        or file_info.st_uid not in owners
+        or dir_info.st_uid not in owners
+        or stat.S_IMODE(file_info.st_mode) & 0o022
+        or stat.S_IMODE(dir_info.st_mode) & 0o022
+    ):
+        raise _LinkRefused(f"{path} is a symlink to {real}, {why}; not written")
+    for ancestor in real.parent.parents:
+        try:
+            info = ancestor.stat()
+        except OSError as exc:
+            raise _LinkRefused(
+                f"{path} is a symlink to {real}, whose directory {ancestor} cannot be read"
+                f" ({exc.strerror}); not written"
+            ) from exc
+        loose = stat.S_IMODE(info.st_mode) & 0o022
+        sticky = bool(info.st_mode & stat.S_ISVTX)
+        if info.st_uid not in owners or (loose and not sticky):
+            raise _LinkRefused(
+                f"{path} is a symlink to {real}, whose parent directory {ancestor} is not owned"
+                " by root or is writable by others; not written"
+            )
+    return real
+
+
 def _write_apparmor_unconfined(conf_path: Path, *, record_path: Path | None = None) -> None:
     """Idempotently set ``[containers] apparmor_profile = "unconfined"``.
 
@@ -630,9 +692,12 @@ def _write_apparmor_unconfined(conf_path: Path, *, record_path: Path | None = No
     setting was before is written FIRST, so a crash between the two leaves a
     record that the undo treats as stale rather than a change nobody can
     attribute. A record that cannot be written is logged and never stops the
-    fix: the installer's job is to get podman working.
+    fix: the installer's job is to get podman working. A symlinked
+    ``conf_path`` is written through to its target, or refused before anything
+    is written (:func:`_conf_target`).
     """
     conf_path.parent.mkdir(parents=True, exist_ok=True)
+    conf_path = _conf_target(conf_path)
     body, prior = _plan_apparmor_write(conf_path)
     record_written = False
     if record_path is not None:
@@ -749,6 +814,15 @@ def _read_record(path: Path, owners: frozenset[int] | None = None) -> tuple[str,
     open), and on the open descriptor it must be a small regular file owned by
     a trusted account (``owners``, default :func:`_trusted_record_owners`) with a
     single link, of exactly the shape :func:`_write_record` produces.
+
+    Known limit (decision, #4008 follow-up): the record is not bound to one
+    install. A root-written record can be renamed aside and back by the service
+    account (it may write this directory) after a later install; the worst
+    outcome is that an earlier recorded value is restored, or the unconfined line
+    removed, in a file that still holds exactly the line this module writes.
+    Binding it (an install id kept in a root-only place the undo compares) needs a
+    second root-only store the installer does not have, so it is stated here and
+    in ``docs/getting-started/install.mdx`` instead.
     """
     if owners is None:
         owners = _trusted_record_owners()
@@ -798,7 +872,7 @@ def _read_record(path: Path, owners: frozenset[int] | None = None) -> tuple[str,
 class UndoResult:
     """Outcome of :func:`undo_unconfined`; ``message`` is empty when there is nothing to say.
 
-    ``outcome`` is one of ``restored``, ``removed_file``, ``left_changed``,
+    ``outcome`` is one of ``restored``, ``removed_file``, ``left_link``, ``left_changed``,
     ``stale_record_removed``, ``no_record_unconfined``, ``nothing``,
     ``bad_record``, ``unreadable`` and ``write_failed``.
     """
@@ -947,9 +1021,34 @@ def undo_unconfined(
     idx = keys[0]
     raw = lines[idx]
     ending = raw[len(raw.rstrip("\r\n")) :]
+    # What to do by hand if the write fails. The record is no promise of a later
+    # try: the same uninstall removes the code that reads it, and --purge the
+    # record itself, so the exact line goes in the message instead.
+    if rec.previous_line is None:
+        by_hand = f"delete the line {_APPARMOR_LINE} under [containers] in {conf}"
+        if rec.file_created:
+            by_hand += " (or the whole file, if nothing else is in it: hal0 created it)"
+    else:
+        by_hand = (
+            f"replace the line {_APPARMOR_LINE} under [containers] with "
+            f"{rec.previous_line.strip()} in {conf}"
+        )
     try:
         if rec.previous_line is None:
             if rec.file_created and text == f"{_CREATED_HEADER}[containers]\n{_APPARMOR_LINE}\n":
+                if conf.is_symlink():
+                    # hal0 created a file but not this link: deleting the target
+                    # would leave the person's link pointing at nothing and
+                    # delete a file in another tree, so both stay.
+                    real = os.path.realpath(conf)
+                    return done(
+                        "left_link",
+                        f"{conf}: is a link to {real}, which holds only the {_APPARMOR_LINE} "
+                        "hal0 set; hal0 did not create the link, so neither the link nor "
+                        f"{real} was changed. To undo it by hand, delete the line "
+                        f"{_APPARMOR_LINE} under [containers] in {real}, or remove {real} "
+                        f"and the link {conf} if nothing else uses them.",
+                    )
                 conf.unlink()
                 return done(
                     "removed_file",
@@ -972,12 +1071,12 @@ def undo_unconfined(
                 f"{conf}: put the previous line back, {rec.previous_line.strip()}, "
                 f"in place of the {_APPARMOR_LINE!r} hal0 had set. " + _restored_value_note()
             )
-        _atomic_write_bytes(conf, "".join(new_lines).encode("utf-8"))
+        target = _conf_target(conf, owners)  # a symlink is written through, if safe
+        _atomic_write_bytes(target, "".join(new_lines).encode("utf-8"))
     except OSError as exc:
         return UndoResult(
             "write_failed",
-            f"{conf}: could not be restored ({str(exc)[:150]}); the record was kept, so a later "
-            "uninstall can try again.",
+            f"{conf}: could not be restored ({str(exc)[:400]}); to restore it by hand, {by_hand}.",
         )
     return done("restored", said)
 
@@ -1111,7 +1210,12 @@ def ensure_podman_apparmor_usable(
     already = _apparmor_already_unconfined(conf_path)
     wrote = False
     if not already:
-        _write_apparmor_unconfined(conf_path, record_path=_record_path_for(conf_path, record_path))
+        try:
+            _write_apparmor_unconfined(
+                conf_path, record_path=_record_path_for(conf_path, record_path)
+            )
+        except _LinkRefused as exc:
+            return ApparmorPreflightResult(outcome="write_refused", detail=str(exc)[:300])
         wrote = True
         log.info("containers_apparmor.wrote_unconfined", conf=str(conf_path))
 
@@ -1130,10 +1234,18 @@ def ensure_podman_apparmor_usable(
 #: preflight.sh maps it to ``_HAL0_APPARMOR_HELPER_STATE=unresolved``.
 EXIT_GUEST_FIX_UNRESOLVED = 3
 
+#: ``_main`` exit code: ``containers.conf`` is a link this module refused to
+#: write through (``write_refused``), so NOTHING was written. Distinct from 1 so
+#: preflight.sh can tell the person to edit the link's target by hand instead of
+#: claiming a write that did not resolve the failure
+#: (``_HAL0_APPARMOR_HELPER_STATE=write_refused``).
+EXIT_WRITE_REFUSED = 4
+
 __all__ = [
     "APPARMOR_RECORD",
     "CONTAINERS_CONF",
     "EXIT_GUEST_FIX_UNRESOLVED",
+    "EXIT_WRITE_REFUSED",
     "GUEST_UNCONFINED_PROFILES",
     "NESTED_BOX_PROFILES",
     "ApparmorPreflightResult",
@@ -1183,7 +1295,9 @@ def _main() -> int:
     :func:`undo_unconfined` and nothing else.
 
     Runs the convergent preflight and prints ``<outcome> wrote=<bool>``. Exit 0
-    unless the fix did not take: ``retry_failed`` -> 1, and a
+    unless the fix did not take: ``retry_failed`` -> 1, ``write_refused`` (a
+    link it will not write through, nothing written) ->
+    :data:`EXIT_WRITE_REFUSED` (4), and a
     ``guest_profiles_disabled`` run whose retry smoke still failed
     (``fixed=False``) -> :data:`EXIT_GUEST_FIX_UNRESOLVED` (3), so the installer
     can surface a genuine, unresolved blocker. 3 is distinct from a crash
@@ -1230,6 +1344,8 @@ def _main() -> int:
         )
         if not result.fixed:
             return EXIT_GUEST_FIX_UNRESOLVED
+    if result.outcome == "write_refused":
+        return EXIT_WRITE_REFUSED
     return 1 if result.outcome == "retry_failed" else 0
 
 

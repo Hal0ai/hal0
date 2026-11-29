@@ -612,6 +612,183 @@ def test_a_failed_conf_write_takes_the_record_with_it(
     assert not conf.exists()
 
 
+# ── a failed restore says what to do by hand ─────────────────────────────────
+
+
+def _unwritable_undo(tmp_path: Path, original: str) -> ca.UndoResult:
+    confdir = tmp_path / "etc"
+    confdir.mkdir()
+    conf, record = confdir / "containers.conf", tmp_path / "previous"
+    _install(conf, record, original)
+    confdir.chmod(0o555)
+    try:
+        return _undo(conf, record)
+    finally:
+        confdir.chmod(0o755)
+
+
+@pytest.mark.skipif(_IS_ROOT, reason="root ignores directory permissions")
+def test_a_failed_restore_names_the_line_to_delete_and_promises_no_retry(tmp_path: Path) -> None:
+    result = _unwritable_undo(tmp_path, _OTHER)
+    assert result.outcome == "write_failed"
+    assert "later uninstall" not in result.message and "try again" not in result.message
+    assert f"delete the line {_LINE} under [containers]" in result.message
+
+
+@pytest.mark.skipif(_IS_ROOT, reason="root ignores directory permissions")
+def test_a_failed_restore_names_the_line_to_put_back(tmp_path: Path) -> None:
+    previous = 'apparmor_profile = "containers-default"'
+    result = _unwritable_undo(tmp_path, f"[containers]\n{previous}\n")
+    assert result.outcome == "write_failed"
+    assert f"replace the line {_LINE} under [containers] with {previous}" in result.message
+    assert "later uninstall" not in result.message
+
+
+# ── containers.conf that is a symlink ────────────────────────────────────────
+
+
+def _linked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int = 0o755
+) -> tuple[Path, Path]:
+    """conf is a link to a real file in a directory of ``mode``; the suite's account is trusted."""
+    monkeypatch.setattr(ca.os, "geteuid", lambda: _OWNER)
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    real = real_dir / "containers.conf"
+    real.write_text(_OTHER)
+    real_dir.chmod(mode)
+    conf = tmp_path / "containers.conf"
+    conf.symlink_to(real)
+    return conf, real
+
+
+def test_install_and_undo_write_through_a_link_to_a_root_only_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conf, real = _linked(tmp_path, monkeypatch)
+    record = tmp_path / "previous"
+    _install(conf, record)
+    assert conf.is_symlink() and conf.resolve() == real.resolve()
+    assert _LINE in real.read_text()
+    assert ca.undo_unconfined(conf, record).outcome == "restored"
+    assert conf.is_symlink()
+    assert real.read_bytes() == _OTHER.encode()
+
+
+def test_install_refuses_a_link_whose_target_directory_others_can_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conf, real = _linked(tmp_path, monkeypatch, mode=0o777)
+    record = tmp_path / "previous"
+    with pytest.raises(OSError, match="symlink"):
+        ca._write_apparmor_unconfined(conf, record_path=record)
+    assert conf.is_symlink() and real.read_text() == _OTHER
+    assert not record.exists()
+
+
+def test_install_refuses_a_link_when_a_directory_above_the_target_is_writable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The target's own directory is root-only, but whoever can write the one
+    above it can rename that directory away and put their own in its place."""
+    monkeypatch.setattr(ca.os, "geteuid", lambda: _OWNER)
+    outer = tmp_path / "outer"
+    inner = outer / "inner"
+    inner.mkdir(parents=True)
+    real = inner / "containers.conf"
+    real.write_text(_OTHER)
+    conf = tmp_path / "containers.conf"
+    conf.symlink_to(real)
+    outer.chmod(0o775)  # group-writable, not sticky
+    try:
+        with pytest.raises(OSError, match=r"symlink.*parent directory .*outer"):
+            ca._write_apparmor_unconfined(conf, record_path=tmp_path / "previous")
+    finally:
+        outer.chmod(0o755)
+    assert conf.is_symlink() and real.read_text() == _OTHER
+    # The same layout with the directory above locked down is written through.
+    ca._write_apparmor_unconfined(conf)
+    assert _LINE in real.read_text()
+
+
+def test_a_sticky_directory_above_the_target_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """/tmp-style: world-writable but sticky, so a stranger cannot swap the entry."""
+    monkeypatch.setattr(ca.os, "geteuid", lambda: _OWNER)
+    outer = tmp_path / "outer"
+    inner = outer / "inner"
+    inner.mkdir(parents=True)
+    real = inner / "containers.conf"
+    real.write_text(_OTHER)
+    conf = tmp_path / "containers.conf"
+    conf.symlink_to(real)
+    outer.chmod(0o1777)
+    try:
+        assert ca._conf_target(conf) == real.resolve()
+    finally:
+        outer.chmod(0o755)
+
+
+def test_install_refuses_a_link_to_a_file_another_account_owns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conf, real = _linked(tmp_path, monkeypatch)
+    monkeypatch.setattr(ca.os, "geteuid", lambda: _OWNER + 1)  # the file is now a stranger's
+    with pytest.raises(OSError, match="symlink"):
+        ca._write_apparmor_unconfined(conf, record_path=tmp_path / "previous")
+    assert conf.is_symlink() and real.read_text() == _OTHER
+
+
+def test_install_refuses_a_dangling_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ca.os, "geteuid", lambda: _OWNER)
+    conf = tmp_path / "containers.conf"
+    conf.symlink_to(tmp_path / "gone")
+    with pytest.raises(OSError, match="symlink"):
+        ca._write_apparmor_unconfined(conf, record_path=tmp_path / "previous")
+    assert conf.is_symlink() and not (tmp_path / "gone").exists()
+
+
+def test_undo_leaves_a_file_hal0_created_alone_when_it_is_reached_through_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """hal0 did not create the link: deleting its target would leave the
+    person's link pointing at nothing, and delete a file in another tree."""
+    monkeypatch.setattr(ca.os, "geteuid", lambda: _OWNER)
+    conf, record = tmp_path / "containers.conf", tmp_path / "previous"
+    _install(conf, record)  # record: hal0 created the file
+    created = conf.read_bytes()
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    real = real_dir / "containers.conf"
+    real.write_bytes(created)
+    conf.unlink()
+    conf.symlink_to(real)
+    result = _undo(conf, record)
+    assert conf.is_symlink() and real.read_bytes() == created
+    assert result.outcome == "left_link", result.message
+    assert str(real) in result.message and str(conf) in result.message
+    assert _LINE in result.message
+    assert not record.exists()
+
+
+def test_undo_refuses_a_link_that_became_unsafe_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conf, real = _linked(tmp_path, monkeypatch)
+    record = tmp_path / "previous"
+    _install(conf, record)
+    installed = real.read_bytes()
+    real.parent.chmod(0o777)
+    try:
+        result = _undo(conf, record)
+    finally:
+        real.parent.chmod(0o755)
+    assert result.outcome == "write_failed"
+    assert "symlink" in result.message
+    assert conf.is_symlink() and real.read_bytes() == installed
+
+
 # ── the command line the uninstaller calls ───────────────────────────────────
 
 
