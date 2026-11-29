@@ -238,6 +238,9 @@ class _FakeRequest:
     def __init__(self, body: dict, *, wrapper: object) -> None:
         self._body = body
         self.headers: dict[str, str] = {}
+        # The ASGI scope the auth gate stores its judged principal on; empty
+        # here, so the handler sees the caller as the box key (not an agent).
+        self.scope: dict[str, object] = {"type": "http", "headers": []}
         state = type("_S", (), {})()
         state.memory_provider = wrapper
         state.audit_log = None
