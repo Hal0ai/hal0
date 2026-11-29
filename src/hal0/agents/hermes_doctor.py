@@ -416,13 +416,15 @@ def check_hermes_gateway_unit(
     spawn a gateway where the operator turned it off (ADR-0034 amendment,
     #2874). Never critical: the row names the fix, it does not block setup.
     """
+    from hal0.agents import agent_files
     from hal0.agents import hermes_api as ha
     from hal0.agents.hermes_layout import GATEWAY_UNIT_PATH
 
     root = home if home is not None else ha.hermes_home()
     unit = unit_path if unit_path is not None else GATEWAY_UNIT_PATH
     try:
-        (root / "config.yaml").stat()
+        if not agent_files.lexists(root / "config.yaml"):
+            raise FileNotFoundError(root / "config.yaml")
     except PermissionError:
         return {
             "status": "unreadable",

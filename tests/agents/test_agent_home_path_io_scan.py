@@ -1,108 +1,68 @@
-"""No path-based read or write of a file under HERMES_HOME in src/hal0 (#4179).
+"""No path-based file operation under HERMES_HOME in src/hal0 (#4179).
 
 ADR-0065 section 3: hal0 reads the agent's files through
 :mod:`hal0.agents.agent_files` (by descriptor, one link, capped) and writes
-them by descriptor with atomic replace. This scan fails on a
-``.read_text(``, ``.read_bytes(``, ``.write_text(``, ``.write_bytes(``,
-``.open(`` or ``open(`` whose path is built from a ``hermes_home`` /
-``HERMES_HOME`` name or a ``".hermes"`` literal, followed through the
-assignments in the same function. It is an AST scan of the source only.
+them by descriptor with atomic replace. :mod:`tests.agents._home_io_scan` is
+the scan: what it treats as tainted and as a hit is in its docstring, and
+``test_agent_home_path_io_scan_examples.py`` pins its catches and its known
+misses. This file runs it over ``src/hal0``.
 """
 
 from __future__ import annotations
 
-import ast
 import functools
-import re
 from pathlib import Path
+
+from ._home_io_scan import scan_source
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "hal0"
 
 #: Code that runs inside the agent's own process, as the agent: not hal0's reads.
 EXCLUDED_DIRS = ("agents/hermes/plugins",)
 
-#: ``(path under src/hal0, function)`` pairs left as they are.
+#: ``(path under src/hal0, function)`` pairs owned by another change.
 ALLOWED: frozenset[tuple[str, str]] = frozenset(
     {
-        # owned by another change
+        # owned by another change: the Hermes release activation
         ("agents/hermes_release.py", "_lazy_installs_disabled"),
+        ("agents/hermes_release.py", "build_web_ui"),
+        ("agents/hermes_release.py", "_restore_config"),
+        ("agents/hermes_release.py", "_config_migrate"),
+        ("agents/hermes_release.py", "_activate"),
+        ("agents/hermes_release.py", "_flip_back"),
     }
 )
 
-_TAINT = re.compile(r"hermes_home", re.IGNORECASE)
-_TAINT_LITERALS = frozenset({"HERMES_HOME", ".hermes"})
-_PATH_IO = frozenset({"read_text", "read_bytes", "write_text", "write_bytes", "open"})
-
-
-def _mentions(node: ast.AST, tainted: set[str]) -> bool:
-    for n in ast.walk(node):
-        if isinstance(n, ast.Name) and (_TAINT.search(n.id) or n.id in tainted):
-            return True
-        if isinstance(n, ast.Attribute) and _TAINT.search(n.attr):
-            return True
-        if isinstance(n, ast.Constant) and n.value in _TAINT_LITERALS:
-            return True
-    return False
-
-
-def _assignments(fn: ast.AST) -> list[tuple[list[ast.expr], ast.expr]]:
-    out: list[tuple[list[ast.expr], ast.expr]] = []
-    for n in ast.walk(fn):
-        if isinstance(n, ast.Assign):
-            out.append((n.targets, n.value))
-        elif isinstance(n, (ast.AnnAssign, ast.AugAssign)) and n.value is not None:
-            out.append(([n.target], n.value))
-        elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
-            out.append(([n.target], n.iter))
-        elif isinstance(n, ast.withitem) and n.optional_vars is not None:
-            out.append(([n.optional_vars], n.context_expr))
-        elif isinstance(n, ast.NamedExpr):
-            out.append(([n.target], n.value))
-    return out
-
-
-def _tainted_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    args = fn.args
-    tainted = {
-        a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs) if _TAINT.search(a.arg)
+#: Pairs whose ``home`` / ``*_home`` / ``config_path`` parameter names a path
+#: that is not HERMES_HOME, so the parameter rule does not apply.
+NOT_AGENT_HOME: frozenset[tuple[str, str]] = frozenset(
+    {
+        # the Pi agent's profile home
+        ("agents/overview.py", "pi_profile_checks"),
+        # a coding-agent client's own home (~/.hindsight)
+        ("memory/compat_client.py", "_allowed_owners"),
+        ("memory/compat_client.py", "_write_here"),
+        ("memory/compat_client.py", "checked_config_path"),
+        ("memory/compat_client.py", "write_client_config"),
+        # FastFlowLM's home
+        ("providers/flm.py", "_check_link_target"),
+        ("providers/flm.py", "_link_report"),
+        ("providers/flm.py", "_own_home_dirs"),
     }
-    pairs = _assignments(fn)
-    changed = True
-    while changed:
-        changed = False
-        for targets, value in pairs:
-            if not _mentions(value, tainted):
-                continue
-            for target in targets:
-                for n in ast.walk(target):
-                    if isinstance(n, ast.Name) and n.id not in tainted:
-                        tainted.add(n.id)
-                        changed = True
-    return tainted
+)
 
+#: Pairs under HERMES_HOME that still operate by path, named so they stay
+#: visible: not moved to descriptors in this change.
+NOT_MOVED_YET: frozenset[tuple[str, str]] = frozenset(
+    {
+        # copies the bundled plugin trees into HERMES_HOME/plugins
+        ("agents/hermes_provision.py", "_mirror_plugins"),
+        # the HERMES.md and memories/HOST.md links
+        ("agents/hermes_provision.py", "_phase_context_link"),
+    }
+)
 
-def _hits(path: Path) -> list[tuple[str, int, str]]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    found: list[tuple[str, int, str]] = []
-    for fn in ast.walk(tree):
-        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        tainted = _tainted_names(fn)
-        for call in ast.walk(fn):
-            if not isinstance(call, ast.Call):
-                continue
-            func = call.func
-            if isinstance(func, ast.Attribute) and func.attr in _PATH_IO:
-                if _mentions(func.value, tainted):
-                    found.append((fn.name, call.lineno, func.attr))
-            elif (
-                isinstance(func, ast.Name)
-                and func.id == "open"
-                and call.args
-                and _mentions(call.args[0], tainted)
-            ):
-                found.append((fn.name, call.lineno, "open"))
-    return found
+_LISTED = ALLOWED | NOT_AGENT_HOME | NOT_MOVED_YET
 
 
 @functools.cache
@@ -112,40 +72,28 @@ def _scan() -> dict[tuple[str, str], list[str]]:
         rel = path.relative_to(SRC).as_posix()
         if any(rel.startswith(d + "/") for d in EXCLUDED_DIRS):
             continue
-        for fn, line, op in _hits(path):
+        for fn, line, op in scan_source(path.read_text(encoding="utf-8"), str(path)):
             hits.setdefault((rel, fn), []).append(f"{rel}:{line} {fn}() {op}")
     return hits
 
 
 def test_no_path_based_io_under_hermes_home() -> None:
     hits = _scan()
-    unexpected = sorted(loc for key, locs in hits.items() if key not in ALLOWED for loc in locs)
+    unexpected = sorted(loc for key, locs in hits.items() if key not in _LISTED for loc in locs)
     assert not unexpected, (
-        "path-based reads or writes under HERMES_HOME; use hal0.agents.agent_files "
-        "(reads) or hal0.security.nofollow / owner_fs (writes):\n" + "\n".join(unexpected)
+        "path-based file operations under HERMES_HOME; use hal0.agents.agent_files "
+        "(reads, lexists, list_dir, subdirs, ensure_dir) or hal0.security.nofollow / "
+        "owner_fs (writes):\n" + "\n".join(unexpected)
     )
 
 
-def test_allow_list_has_no_stale_entries() -> None:
+def test_the_lists_have_no_stale_entries() -> None:
     hits = _scan()
-    stale = sorted(f"{rel} {fn}()" for rel, fn in ALLOWED if (rel, fn) not in hits)
-    assert not stale, "allow-list entries that no longer match; remove them:\n" + "\n".join(stale)
+    stale = sorted(f"{rel} {fn}()" for rel, fn in _LISTED if (rel, fn) not in hits)
+    assert not stale, "list entries that no longer match; remove them:\n" + "\n".join(stale)
 
 
-def test_scan_catches_a_path_built_from_hermes_home(tmp_path: Path) -> None:
-    sample = tmp_path / "sample.py"
-    sample.write_text(
-        "from pathlib import Path\n"
-        "def f(hermes_home):\n"
-        "    cfg = Path(hermes_home) / 'config.yaml'\n"
-        "    other = cfg\n"
-        "    return other.read_text()\n"
-        "def g():\n"
-        "    p = Path('/var/lib/hal0') / '.hermes' / '.env'\n"
-        "    with open(p) as fh:\n"
-        "        return fh.read()\n"
-        "def h(path):\n"
-        "    return path.read_text()\n",
-        encoding="utf-8",
-    )
-    assert [(fn, op) for fn, _line, op in _hits(sample)] == [("f", "read_text"), ("g", "open")]
+def test_the_lists_do_not_overlap() -> None:
+    assert not (ALLOWED & NOT_AGENT_HOME)
+    assert not (ALLOWED & NOT_MOVED_YET)
+    assert not (NOT_AGENT_HOME & NOT_MOVED_YET)

@@ -2077,11 +2077,12 @@ def check_hermes_mcp_config_auth(
     config.yaml is exactly the expected shape (see
     ``test_overlay_omits_bearer_when_no_key_discoverable``).
     """
+    from hal0.agents import agent_files
     from hal0.agents.hermes_provision import HERMES_HOME_DEFAULT
 
     path = config_path if config_path is not None else (HERMES_HOME_DEFAULT / "config.yaml")
-    _read = read_text if read_text is not None else (lambda p: p.read_text(encoding="utf-8"))
-    if not path.exists():
+    _read = read_text if read_text is not None else agent_files.read_untrusted_text
+    if not agent_files.lexists(path):
         return Check(
             "hermes_mcp_auth",
             "Hermes MCP config auth",
@@ -2184,18 +2185,19 @@ def check_hermes_brain_memory(*, home: Path | None = None) -> Check:
 
 def _memory_headers_check(key: str, label: str, path: Path, *, subject: str) -> Check:
     """Compare a profile config's hal0 MCP memory headers with its ``memory_private`` opt-in."""
+    from hal0.agents import agent_files
     from hal0.agents import hermes_provision as hp
 
     try:
-        text = path.read_text(encoding="utf-8")
+        text = agent_files.read_untrusted_text(path)
     except FileNotFoundError:
         return Check(key, label, _PASS, "not provisioned - nothing to check")
-    except UnicodeDecodeError as exc:
+    except (agent_files.RefusedFile, UnicodeDecodeError) as exc:
         return Check(key, label, _WARN, f"cannot read {path}: {exc}")
     import yaml
 
     try:
-        data = yaml.safe_load(text) or {}
+        data = agent_files.load_yaml(text) or {}
     except yaml.YAMLError as exc:
         return Check(key, label, _WARN, f"cannot parse {path}: {exc}")
     if not isinstance(data, dict):
@@ -2262,32 +2264,36 @@ def check_hermes_profiles_mcp(
     # (``is_dir()`` is simply False then). Say so instead of a green "no
     # profiles" (same posture as the hermes-api row).
     unreadable_msg = f"cannot read {profiles}; run hal0 doctor as hal0 or root"
-    if os.path.islink(root) or os.path.islink(profiles):
+    from hal0.agents import agent_files
+
+    root_linked = agent_files.is_link(root)
+    if root_linked or agent_files.is_link(profiles):
         return Check(
             key,
             label,
             _WARN,
-            f"{root if os.path.islink(root) else profiles} is a symlink; hal0 wires profiles "
+            f"{root if root_linked else profiles} is a symlink; hal0 wires profiles "
             "only through a real Hermes home",
         )
-    if os.path.lexists(root) and not os.access(root, os.R_OK | os.X_OK):
+    if agent_files.lexists(root) and not os.access(root, os.R_OK | os.X_OK):
         return Check(key, label, _WARN, unreadable_msg)
-    if os.path.lexists(profiles) and not os.access(profiles, os.R_OK | os.X_OK):
+    if agent_files.lexists(profiles) and not os.access(profiles, os.R_OK | os.X_OK):
         return Check(key, label, _WARN, unreadable_msg)
     linked: list[str] = []
     try:
-        entries = []
-        for p in sorted(profiles.iterdir(), key=lambda p: p.name):
-            if p.is_symlink():  # the writer never follows it: unmanaged, say so
-                if p.name != "hal0-brain" and hp.HERMES_PROFILE_ID_RE.match(p.name):
-                    linked.append(p.name)
-                continue
-            if p.is_dir():
-                entries.append(p.name)
-    except FileNotFoundError:
-        entries = []
+        listed = agent_files.list_dir(profiles)
     except OSError as exc:  # enumeration itself failed: never a green "no profiles"
         return Check(key, label, _WARN, f"cannot list {profiles}: {exc}")
+    real_dirs = set(agent_files.subdirs(profiles))
+    entries = [n for n in listed if n in real_dirs]
+    for n in listed:
+        # A link is never followed by the writer: unmanaged, say so.
+        if (
+            agent_files.is_link(profiles / n)
+            and n != "hal0-brain"
+            and hp.HERMES_PROFILE_ID_RE.match(n)
+        ):
+            linked.append(n)
     names = [n for n in entries if n != "hal0-brain" and hp.HERMES_PROFILE_ID_RE.match(n)]
     if not names and not linked:
         return Check(key, label, _PASS, "no named Hermes profiles")
@@ -2307,23 +2313,14 @@ def check_hermes_profiles_mcp(
     wired: list[str] = []
     for name in names:
         cfg = root / "profiles" / name / "config.yaml"
-        # Opened once, without following links or blocking on a FIFO, checked
-        # with fstat and read from that same descriptor, as the writer does.
+        # Read the way the writer reads it (agent_files: by descriptor, no
+        # link followed, one link, capped) and parsed with the same bound.
         try:
-            fd = os.open(cfg, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            data = agent_files.load_yaml(agent_files.read_untrusted_text(cfg))
         except FileNotFoundError:
             no_config.append(name)  # the writer skips it too: Hermes owns creation
             continue
-        except OSError:
-            unreadable.append(name)
-            continue
-        try:
-            with os.fdopen(fd, "rb") as fh:
-                if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-                    unreadable.append(name)
-                    continue
-                data = yaml.safe_load(fh.read().decode("utf-8"))
-        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError):
             unreadable.append(name)
             continue
         if data is None:  # an empty file is an empty mapping
@@ -3196,8 +3193,10 @@ def check_hermes_generation_extras(*, home: Path | None = None, venv: Path | Non
     # ``committed_generation`` answers None for an unreadable install state too;
     # across a 0700 home that is not proof that no generation is committed.
     installs = root / "installs"
+    from hal0.agents import agent_files
+
     for probe in (root, installs):
-        if os.path.lexists(probe) and not os.access(probe, os.R_OK | os.X_OK):
+        if agent_files.lexists(probe) and not os.access(probe, os.R_OK | os.X_OK):
             return Check(key, label, _WARN, f"cannot read {probe}; run hal0 doctor as hal0 or root")
     try:
         generation = hpl.committed_generation(root, release.src)
@@ -3244,12 +3243,13 @@ def check_hermes_command_approvals(
     worth surfacing. An ``approvals.mode`` in overrides.yaml is the expected
     value when it is set.
     """
+    from hal0.agents import agent_files
     from hal0.agents import hermes_command_approvals as cmd
     from hal0.agents.hermes_provision import HERMES_HOME_DEFAULT
 
     name, label = "hermes_command_approvals", "Hermes command approvals"
     path = config_path if config_path is not None else (HERMES_HOME_DEFAULT / "config.yaml")
-    if not path.exists():
+    if not agent_files.lexists(path):
         return Check(name, label, _PASS, "hermes not provisioned — nothing to check")
     try:
         st = (status_fn or cmd.status)()
@@ -3407,7 +3407,8 @@ def check_hermes_api_upstreams(
     if is_home and not os.access(root, os.R_OK | os.X_OK):
         return unreadable
     try:
-        (root / "config.yaml").stat()
+        if not agent_files.lexists(root / "config.yaml"):
+            return Check(key, label, _PASS, "no Hermes agent installed")
     except PermissionError:
         return unreadable
     except OSError:
@@ -4745,6 +4746,7 @@ def check_hermes_anchor_window(
     that cannot be read is a ``warn`` (never a pass — see #1831); an
     unprovisioned Hermes passes with nothing to check.
     """
+    from hal0.agents import agent_files
     from hal0.agents.anchor_window import read_hermes_minimum_context, resolve_anchor_window
     from hal0.agents.hermes_provision import (
         HERMES_HOME_DEFAULT,
@@ -4755,7 +4757,7 @@ def check_hermes_anchor_window(
 
     name, title = "hermes_anchor_window", "Hermes anchor context window"
     path = config_path if config_path is not None else (HERMES_HOME_DEFAULT / "config.yaml")
-    if not path.exists():
+    if not agent_files.lexists(path):
         return Check(name, title, _PASS, "hermes not provisioned — nothing to check")
 
     import yaml
@@ -4921,11 +4923,12 @@ def check_hermes_model_choice(
     """
     from urllib.parse import urlparse
 
+    from hal0.agents import agent_files
     from hal0.agents import hermes_provision as hp
 
     name, title = "hermes_model_choice", "Hermes model choice"
     path = config_path if config_path is not None else (hp.HERMES_HOME_DEFAULT / "config.yaml")
-    if not path.exists():
+    if not agent_files.lexists(path):
         return Check(name, title, _PASS, "hermes not provisioned — nothing to check")
     import yaml
 

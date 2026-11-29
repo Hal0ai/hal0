@@ -2397,15 +2397,17 @@ def test_check_hermes_api_upstreams_unreadable_home_warns(tmp_path, monkeypatch)
 
 
 def test_check_hermes_api_upstreams_config_permission_error_warns(tmp_path, monkeypatch) -> None:
+    from hal0.agents import agent_files
+
     home = _hermes_home(tmp_path)
-    real_stat = Path.stat
+    real_lexists = agent_files.lexists
 
-    def fake_stat(self, *a, **kw):
-        if self.name == "config.yaml":
-            raise PermissionError(13, "Permission denied", str(self))
-        return real_stat(self, *a, **kw)
+    def fake_lexists(path):
+        if Path(path).name == "config.yaml":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_lexists(path)
 
-    monkeypatch.setattr(Path, "stat", fake_stat)
+    monkeypatch.setattr(agent_files, "lexists", fake_lexists)
     c = da.check_hermes_api_upstreams(home=home, upstreams_payload=[])
     assert c.status == "warn"
     assert c.detail == f"cannot read {home}; run hal0 doctor as hal0 or root"
@@ -2669,15 +2671,17 @@ def test_profiles_mcp_reports_opt_out(tmp_path) -> None:
 
 
 def test_profiles_mcp_warns_when_enumeration_fails(tmp_path, monkeypatch) -> None:
+    from hal0.agents import agent_files
+
     home = _profiles_home(tmp_path, coder=_WIRED)
-    real = Path.iterdir
+    real = agent_files.list_dir
 
-    def boom(self):
-        if self == home / "profiles":
+    def boom(path):
+        if Path(path) == home / "profiles":
             raise OSError("io error")
-        return real(self)
+        return real(path)
 
-    monkeypatch.setattr(Path, "iterdir", boom)
+    monkeypatch.setattr(agent_files, "list_dir", boom)
     c = da.check_hermes_profiles_mcp(auth={"auth_required": True}, home=home)
     assert c.status == "warn" and "cannot list" in c.detail
 
@@ -3032,14 +3036,16 @@ def test_gateway_unit_unreadable_home_warns(tmp_path, monkeypatch) -> None:
     home.mkdir()
     cfg = home / "config.yaml"
     cfg.write_text("model: x\n")
-    real_stat = Path.stat
+    from hal0.agents import agent_files
 
-    def deny(self, *a, **k):
-        if self == cfg:
-            raise PermissionError(13, "denied", str(self))
-        return real_stat(self, *a, **k)
+    real_lexists = agent_files.lexists
 
-    monkeypatch.setattr(Path, "stat", deny)
+    def deny(path):
+        if Path(path) == cfg:
+            raise PermissionError(13, "denied", str(path))
+        return real_lexists(path)
+
+    monkeypatch.setattr(agent_files, "lexists", deny)
     c = da.check_hermes_gateway_unit(home=home, unit_path=tmp_path / "u", proc=_proc(tmp_path, []))
     assert c.status == "warn" and "run hal0 doctor as hal0 or root" in c.detail
     # The shared check names the state `unreadable`; the report card keeps it a warning.

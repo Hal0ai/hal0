@@ -37,12 +37,14 @@ import contextlib
 import copy
 import datetime
 import errno
+import fnmatch
 import grp
 import hashlib
 import json
 import os
 import pwd
 import re
+import secrets
 import shutil
 import sqlite3
 import stat
@@ -321,21 +323,34 @@ def path_is_writable(target: str | Path) -> bool:
     the case that detonated several phases deep on a Fedora install.
     """
     anchor = Path(target)
-    while not anchor.exists():
+    while not agent_files.lexists(anchor):
         parent = anchor.parent
         if parent == anchor:  # reached the filesystem root with nothing existing
             return False
         anchor = parent
-    if not anchor.is_dir():
-        return False
-    probe = anchor / f".hal0-writeprobe-{os.getpid()}"
+    # The probe is a random name created O_EXCL|O_NOFOLLOW relative to the
+    # directory's descriptor and removed the same way: no link is followed.
+    probe = f".hal0-writeprobe-{secrets.token_hex(8)}"
     try:
-        probe.touch()
+        dfd = nofollow.open_dir(anchor)
     except OSError:
         return False
-    with contextlib.suppress(OSError):  # created but cleanup may fail — still writable
-        probe.unlink()
-    return True
+    try:
+        try:
+            fd = os.open(
+                probe,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+                dir_fd=dfd,
+            )
+        except OSError:
+            return False
+        os.close(fd)
+        with contextlib.suppress(OSError):  # created but cleanup may fail — still writable
+            os.unlink(probe, dir_fd=dfd)
+        return True
+    finally:
+        os.close(dfd)
 
 
 def _phase_preflight(ctx: _StepCtx) -> PhaseResult:
@@ -1146,7 +1161,8 @@ def _mirror_plugins(
     changed = False
     plugins_written: list[str] = []
     plugins_skipped: list[str] = []
-    for src_name, dst in plugin_targets.items():
+    for src_name in ("hal0-memory", "hal0-provider"):
+        dst = plugin_targets[src_name]
         src = plugin_src_root / src_name
         if not src.exists():
             if src_name not in optional_plugins:
@@ -1345,10 +1361,10 @@ def mark_home_managed_if_owned(hermes_home: Path) -> bool:
     recognising the home as hal0's to remove. Kept as an importable seam for
     the hal0-api lifespan, which calls it before seeding default personas.
     """
-    hermes_home.mkdir(parents=True, exist_ok=True)
+    agent_files.ensure_dir(hermes_home)
     marker = hermes_home / _HAL0_MANAGED_MARKER
-    if not marker.exists():
-        marker.touch()
+    if not agent_files.lexists(marker):
+        nofollow.write_file(marker, b"", create_dirs=False)
     return True
 
 
@@ -1378,15 +1394,15 @@ def _phase_home_init(ctx: _StepCtx) -> PhaseResult:
     created = False
     for sub in standard_subdirs:
         d = hermes_home / sub
-        if not d.exists():
+        if not agent_files.lexists(d):
             created = True
-        d.mkdir(parents=True, exist_ok=True)
+        agent_files.ensure_dir(d)
 
     # Stamp the managed marker (uninstall-gate contract — see
     # _HAL0_MANAGED_MARKER). Convergent: only counts as a change once.
     marker = hermes_home / _HAL0_MANAGED_MARKER
-    if not marker.exists():
-        marker.touch()
+    if not agent_files.lexists(marker):
+        nofollow.write_file(marker, b"", create_dirs=False)
         created = True
 
     # No chown-back (§7.4 F.7): the tree is created as hal0 (the CLI drops
@@ -1452,7 +1468,7 @@ def _kanban_db_tables(db_path: Path) -> set[str]:
     any read error is treated as "no tables" so the step falls through to
     invoking hermes's init_db rather than raising out of a provision run.
     """
-    if not db_path.exists():
+    if not agent_files.lexists(db_path):
         return set()
     try:
         with contextlib.closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
@@ -1499,7 +1515,7 @@ def _phase_kanban_db_init(ctx: _StepCtx) -> PhaseResult:
     # HERMES_HOME must exist before sqlite creates the file under it —
     # home_init runs earlier in the pipeline, but this step is also callable
     # standalone (tests, --repair re-entry), so make it self-sufficient.
-    hermes_home.mkdir(parents=True, exist_ok=True)
+    agent_files.ensure_dir(hermes_home)
     details["missing_before"] = missing
 
     # HOME-sanitized (O15): the venv python runs as hal0; a leaked HOME=/root
@@ -1563,7 +1579,7 @@ def _phase_env_probe(ctx: _StepCtx) -> PhaseResult:
     """
     snapshot = ctx.io.read_env_probe()
     hermes_home = Path(ctx.state.hermes_home)
-    hermes_home.mkdir(parents=True, exist_ok=True)
+    agent_files.ensure_dir(hermes_home)
     snapshot_path = hermes_home / ENV_SNAPSHOT_NAME
     body = json.dumps(snapshot, indent=2, sort_keys=True)
     _h, changed = _atomic_write_if_changed(snapshot_path, body)
@@ -2096,7 +2112,11 @@ class TerminalGateError(RuntimeError):
 def profile_backends(hermes_home: Path | str) -> dict[str, str | None]:
     """``terminal.backend`` per ``profiles/<name>/config.yaml`` (None when unreadable)."""
     out: dict[str, str | None] = {}
-    for path in sorted((Path(hermes_home) / "profiles").glob("*/config.yaml")):
+    profiles = Path(hermes_home) / "profiles"
+    for name in agent_files.subdirs(profiles):
+        path = profiles / name / "config.yaml"
+        if not agent_files.lexists(path):
+            continue
         try:
             out[path.parent.name] = _terminal_backend_in_config(
                 agent_files.read_untrusted_text(path)
@@ -2898,7 +2918,7 @@ def _prune_model_aliases_yaml(
     An operator-edited stale alias is retained and ownership relinquished.
     Named-profile writers do not emit model aliases or use this record.
     """
-    if not config_path.exists():
+    if not agent_files.lexists(config_path):
         return [], None
     try:
         import yaml
@@ -3043,7 +3063,7 @@ def _sync_model_context_length(
     fetch_anchor_models: Callable[..., tuple[dict[str, Any] | None, list[dict[str, Any]]]],
 ) -> tuple[int | None, str | None]:
     """Reconcile ``model.context_length`` against the final config and the live window."""
-    if not config_path.exists():
+    if not agent_files.lexists(config_path):
         return None, None
     try:
         data = agent_files.load_yaml(agent_files.read_untrusted_text(config_path))
@@ -3087,7 +3107,7 @@ def _reconcile_model_context_length_yaml(
       model pick is honoured) and Hermes cannot already discover the window
       (``discoverable``: an agent model is bound and the catalog has its row).
     """
-    if not config_path.exists():
+    if not agent_files.lexists(config_path):
         return None, None
     try:
         import yaml
@@ -3150,7 +3170,7 @@ def _prune_mcp_servers_yaml(
     name, are untouched). Returns ``(removed ids, error or None)``; a
     missing file has nothing to prune.
     """
-    if not (remove_ids or desired_headers) or not config_path.exists():
+    if not (remove_ids or desired_headers) or not agent_files.lexists(config_path):
         return [], None
     try:
         import yaml
@@ -3228,7 +3248,7 @@ def persisted_mcp_servers(
         if target == "hermes"
         else home / "profiles" / _BRAIN_PROFILE_NAME / "config.yaml"
     )
-    if not path.exists():
+    if not agent_files.lexists(path):
         if target == "hermes" and _hermes_bin(Path(venv)).exists():
             return PersistedMcpServers({}, None)
         return PersistedMcpServers(None, None)
@@ -3274,7 +3294,7 @@ def apply_brain_profile_mcp_entries(
     config's, so taking it here cannot wait on the caller.
     """
     path = Path(hermes_home) / "profiles" / _BRAIN_PROFILE_NAME / "config.yaml"
-    if not path.exists():
+    if not agent_files.lexists(path):
         return {"wired": False, "reason": "brain profile config absent", "path": str(path)}
     try:
         import yaml
@@ -3440,7 +3460,7 @@ def _merge_config_yaml_layers(
     # merged and the file replaced while no other writer can replace it.
     with root_config_lock(config_path.parent):
         base: dict[str, Any] = {}
-        if config_path.exists():
+        if agent_files.lexists(config_path):
             base = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
         _carry_prelude_to_system_prompt(base)
         for dotted in RETIRED_HAL0_CONFIG_KEYS:
@@ -3562,7 +3582,7 @@ def apply_release_config_invariants(
     """
     home = Path(hermes_home)
     config = home / "config.yaml"
-    if not config.is_file():
+    if not agent_files.lexists(config):
         return False
 
     # The read that decides the layers and the merge that applies them are one
@@ -3848,7 +3868,7 @@ def _disable_honcho_hermes_host(hermes_home: Path) -> bool:
     honcho.json is absent — and preserves every other key untouched.
     """
     path = hermes_home / "honcho.json"
-    if not path.is_file():
+    if not agent_files.lexists(path):
         return False
     try:
         loaded = json.loads(agent_files.read_untrusted_text(path, limit=64 * 1024))
@@ -3963,12 +3983,12 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
     hermes_bin = _hermes_bin(Path(state.venv))
     run = ctx.io.run
 
-    hermes_home.mkdir(parents=True, exist_ok=True)
+    agent_files.ensure_dir(hermes_home)
     # Content snapshot BEFORE any mutation, so we can report whether the overlay
     # actually changed the file (the convergence signal). Also rolled to a single
     # ``config.yaml.bak`` so a repair-revert of hand-edits is recoverable.
     config_before = None
-    if config_path.is_file():
+    if agent_files.lexists(config_path):
         with contextlib.suppress(OSError):
             config_before = agent_files.read_untrusted_text(config_path)
     if config_before is not None:
@@ -4149,7 +4169,9 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
     with root_config_lock(hermes_home):
         try:
             pre_merge = (
-                agent_files.read_untrusted_text(config_path) if config_path.exists() else None
+                agent_files.read_untrusted_text(config_path)
+                if agent_files.lexists(config_path)
+                else None
             )
             list_merge_changed = _merge_config_yaml_layers(
                 config_path,
@@ -4207,7 +4229,9 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
 
     try:
         config_after = (
-            agent_files.read_untrusted_text(config_path) if config_path.exists() else None
+            agent_files.read_untrusted_text(config_path)
+            if agent_files.lexists(config_path)
+            else None
         )
     except agent_files.RefusedFile:
         config_after = None
@@ -4947,7 +4971,14 @@ def _latest_env_snapshot(hermes_home: Path) -> dict[str, Any]:
     Jinja2 ``default`` filters so partial data is OK.
     """
     stable = hermes_home / ENV_SNAPSHOT_NAME
-    candidates = [stable] if stable.exists() else sorted(hermes_home.glob("env-*.json"))
+    if agent_files.lexists(stable):
+        candidates = [stable]
+    else:
+        try:
+            names = agent_files.list_dir(hermes_home)
+        except OSError:
+            names = []
+        candidates = [hermes_home / n for n in names if fnmatch.fnmatch(n, "env-*.json")]
     if not candidates:
         return {}
     try:
@@ -5999,9 +6030,9 @@ def _nofollow_error(exc: OSError, path: Path) -> str:
     directory and ``O_DIRECTORY`` is set); name it, rather than the errno.
     """
     if exc.errno in (errno.ELOOP, errno.ENOTDIR):
-        if os.path.islink(path):
+        if agent_files.is_link(path):
             return "profiles/ is a symlink" if path.name == "profiles" else "symlink"
-        if path.name == "profiles" and os.path.islink(path.parent):
+        if path.name == "profiles" and agent_files.is_link(path.parent):
             return "HERMES_HOME is a symlink"
     return str(exc)
 
@@ -7517,7 +7548,7 @@ def _refresh_context_stamp(
     fetch_anchor_models: Callable[..., tuple[dict[str, Any] | None, list[dict[str, Any]]]] | None,
 ) -> None:
     """Re-reconcile ``model.context_length`` iff hal0 recorded a stamp (#3854)."""
-    if not config_path.exists():
+    if not agent_files.lexists(config_path):
         return
     try:
         data = agent_files.load_yaml(agent_files.read_untrusted_text(config_path))
@@ -8979,7 +9010,7 @@ def _smoke_chat_completions(state: BootstrapState, _io: InstallIO) -> tuple[bool
     import yaml  # type: ignore[import-untyped]
 
     config_path = Path(state.hermes_home) / "config.yaml"
-    if not config_path.exists():
+    if not agent_files.lexists(config_path):
         return (False, "config.yaml missing — bootstrap incomplete")
     try:
         cfg = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
@@ -9094,7 +9125,7 @@ def _anchor_window(state: BootstrapState, io: InstallIO) -> AnchorWindow | str:
     import yaml  # type: ignore[import-untyped]
 
     config_path = Path(state.hermes_home) / "config.yaml"
-    if not config_path.exists():
+    if not agent_files.lexists(config_path):
         return "config.yaml missing — bootstrap incomplete"
     try:
         cfg = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
@@ -9219,7 +9250,7 @@ def _smoke_hermes_md_contains_primary(
     if not hermes_md.exists():
         return (False, f"{hermes_md} not present")
     config = Path(state.hermes_home) / "config.yaml"
-    if not config.exists():
+    if not agent_files.lexists(config):
         return (False, f"{config} not present")
     try:
         import yaml
@@ -9449,7 +9480,7 @@ def _read_model_wiring(state: BootstrapState) -> tuple[str, str] | str:
     import yaml  # type: ignore[import-untyped]
 
     config_path = Path(state.hermes_home) / "config.yaml"
-    if not config_path.exists():
+    if not agent_files.lexists(config_path):
         return "config.yaml missing"
     try:
         cfg = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
@@ -9669,7 +9700,7 @@ def _phase_self_report(ctx: _StepCtx) -> PhaseResult:
     smoke_failures = smoke.get("failures") or []
     primary_alias = ""
     config_path = Path(state.hermes_home) / "config.yaml"
-    if config_path.exists():
+    if agent_files.lexists(config_path):
         try:
             cfg = agent_files.load_yaml(agent_files.read_untrusted_text(config_path)) or {}
             primary_alias = (cfg.get("model") or {}).get("default", "")

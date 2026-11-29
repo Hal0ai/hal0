@@ -391,7 +391,7 @@ def committed_generation(hermes_home: Path, src: Path) -> Path | None:
         inside = environment.resolve().is_relative_to(generations.resolve())
     except OSError:
         return None
-    if not inside or not (environment / "pyvenv.cfg").is_file():
+    if not inside or not agent_files.is_regular(environment / "pyvenv.cfg"):
         return None
     return environment
 

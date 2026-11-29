@@ -157,10 +157,8 @@ def api_server_base(home: Path) -> str:
 
 def profile_dirs(home: Path) -> list[str]:
     """Sorted names of the directories under ``home/profiles``; ``[]`` when absent."""
-    try:
-        return sorted(p.name for p in (home / "profiles").iterdir() if p.is_dir())
-    except OSError:
-        return []
+    # By descriptor; a symlinked profile directory is not listed.
+    return agent_files.subdirs(home / "profiles")
 
 
 def probe_status(url: str, *, timeout: float = 3.0) -> int:

@@ -55,12 +55,18 @@ __all__ = [
     "dotenv_get",
     "dotenv_refusal",
     "dump_yaml",
+    "ensure_dir",
     "has_control_char",
+    "is_link",
+    "is_regular",
+    "lexists",
+    "list_dir",
     "load_yaml",
     "parse_dotenv",
     "read_untrusted",
     "read_untrusted_text",
     "refusal_reason",
+    "subdirs",
 ]
 
 log = structlog.get_logger(__name__)
@@ -193,6 +199,102 @@ def read_untrusted_text(path: Path | str, *, limit: int | None = None) -> str:
         return data.decode("utf-8")
     except UnicodeDecodeError:
         raise _refuse(Path(path), "not UTF-8") from None
+
+
+# ── metadata and directories, by descriptor ─────────────────────────────────
+
+
+def _lstat(path: Path) -> os.stat_result:
+    dfd = nofollow.open_dir(path.parent)
+    try:
+        return os.stat(path.name, dir_fd=dfd, follow_symlinks=False)
+    finally:
+        os.close(dfd)
+
+
+def lexists(path: Path | str) -> bool:
+    """Whether ``path`` exists, looked at without following a link: its
+    directory is walked by descriptor and the entry itself is ``lstat``-ed.
+
+    A link (at the end, or a directory on the way that
+    :func:`hal0.security.nofollow.open_dir` refuses) counts as existing, so the
+    read that follows refuses it instead of treating it as absent."""
+    try:
+        _lstat(Path(path))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except nofollow.UnsafePathError:
+        return True
+    return True
+
+
+def is_link(path: Path | str) -> bool:
+    """Whether ``path`` itself is a symlink, or sits under a directory link that
+    :func:`hal0.security.nofollow.open_dir` refuses."""
+    try:
+        return stat.S_ISLNK(_lstat(Path(path)).st_mode)
+    except nofollow.UnsafePathError:
+        return True
+    except OSError:
+        return False
+
+
+def is_regular(path: Path | str) -> bool:
+    """Whether ``path`` is a regular file itself (not a link to one)."""
+    try:
+        return stat.S_ISREG(_lstat(Path(path)).st_mode)
+    except (OSError, nofollow.UnsafePathError):
+        return False
+
+
+def list_dir(path: Path | str) -> list[str]:
+    """Sorted entry names of directory ``path``, opened by descriptor without
+    following a link at the end; ``[]`` when it is absent. Raises
+    :class:`RefusedFile` when ``path`` is a link or not a directory."""
+    path = Path(path)
+    try:
+        pfd = nofollow.open_dir(path.parent)
+    except FileNotFoundError:
+        return []
+    try:
+        try:
+            fd = os.open(path.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=pfd)
+        except FileNotFoundError:
+            return []
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise _refuse(path, "a symlink or not a directory") from None
+            raise
+    finally:
+        os.close(pfd)
+    try:
+        return sorted(os.listdir(fd))
+    finally:
+        os.close(fd)
+
+
+def subdirs(path: Path | str) -> list[str]:
+    """Sorted names of the real directories (not links) directly in ``path``;
+    ``[]`` when it is absent or refused."""
+    path = Path(path)
+    try:
+        names = list_dir(path)
+    except OSError:
+        return []
+    out: list[str] = []
+    for name in names:
+        try:
+            if stat.S_ISDIR(_lstat(path / name).st_mode):
+                out.append(name)
+        except (OSError, nofollow.UnsafePathError):
+            continue
+    return out
+
+
+def ensure_dir(path: Path | str) -> None:
+    """Make directory ``path`` (and missing parents) by descriptor; a link on
+    the way in a directory another account can write is refused."""
+    os.close(nofollow.open_dir(path, create=True))
 
 
 # ── YAML ────────────────────────────────────────────────────────────────────

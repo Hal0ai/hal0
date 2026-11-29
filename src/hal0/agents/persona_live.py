@@ -77,10 +77,10 @@ def refresh_persona_prompt(
 
 def _operator_personality(config: Path) -> str:
     """The operator's ``display.personality``, or ``""``. Never raises."""
-    import yaml
+    from hal0.agents import agent_files
 
     try:
-        loaded = yaml.safe_load(config.read_text(encoding="utf-8")) or {}
+        loaded = agent_files.load_yaml(agent_files.read_untrusted_text(config)) or {}
         display = loaded.get("display") if isinstance(loaded, dict) else None
         value = display.get("personality") if isinstance(display, dict) else ""
         return str(value).strip() if value else ""
@@ -95,7 +95,9 @@ def _refresh_locked(root: Path, hermes_home: Path | str | None) -> dict[str, Any
     home = Path(hermes_home) if hermes_home is not None else hp.HERMES_HOME_DEFAULT
     config = home / "config.yaml"
     base: dict[str, Any] = {"changed": False}
-    if not config.is_file():
+    from hal0.agents import agent_files
+
+    if not agent_files.lexists(config):
         return _result(
             NOT_INSTALLED,
             "Saved. Hermes is not provisioned yet; the persona prompt applies at install.",

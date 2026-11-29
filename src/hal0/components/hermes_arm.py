@@ -189,7 +189,13 @@ def _config_backstop(result: dict[str, Any], *, job_id: str | None) -> None:
 
     def _backend() -> dict[str, str | None]:
         """``terminal.backend`` of the root config and every profile's."""
-        paths = [config, *sorted((home / "profiles").glob("*/config.yaml"))]
+        paths = [
+            config,
+            *(
+                home / "profiles" / n / "config.yaml"
+                for n in agent_files.subdirs(home / "profiles")
+            ),
+        ]
         out: dict[str, str | None] = {}
         for path in paths:
             try:
