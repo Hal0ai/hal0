@@ -181,6 +181,20 @@ def test_add_refuses_a_private_document_id_on_a_shared_write(
     assert stub_wrapper.add_calls == []
 
 
+@pytest.mark.parametrize("document_id", ["notes\n", "notes\r\n", "no\ttes"])
+def test_add_refuses_a_document_id_with_a_newline_or_control_character(
+    client: TestClient, stub_wrapper: StubWrapper, document_id: str
+) -> None:
+    """#4158: ``notes\\n`` used to pass the grammar and be stored under that id."""
+    r = client.post(
+        "/api/memory/add",
+        json={"text": "x", "document_id": document_id},
+        headers={**identity_headers("hermes__alice")},
+    )
+    assert r.status_code == 400, r.text
+    assert stub_wrapper.add_calls == []
+
+
 def test_add_private_header_promotes_dataset_to_caller_namespace(
     client: TestClient, stub_wrapper: StubWrapper
 ) -> None:

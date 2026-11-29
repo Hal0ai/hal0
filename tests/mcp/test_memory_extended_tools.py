@@ -208,6 +208,17 @@ async def test_curate_requires_id(wrapper: _FakeWrapper, dispatcher: Any) -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fact_id", ["fact-1\n", "fact-1\r\n", "fact\t1"])
+async def test_curate_refuses_an_id_with_a_newline_or_control_character(
+    wrapper: _FakeWrapper, dispatcher: Any, fact_id: str
+) -> None:
+    """#4158: the memory tools' ids become engine URL path segments."""
+    out = await dispatcher("memory_curate", {"id": fact_id, "state": "valid"})
+    assert out["status"] == "error"
+    assert out["error"]["code"] == "mcp.memory_schema"
+
+
+@pytest.mark.asyncio
 async def test_curate_requires_at_least_one_field(wrapper: _FakeWrapper, dispatcher: Any) -> None:
     out = await dispatcher("memory_curate", {"id": "fact-1"})
     assert out["status"] == "error"

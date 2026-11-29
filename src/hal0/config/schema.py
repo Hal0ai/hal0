@@ -1251,7 +1251,8 @@ class StackSlotEntry(BaseModel):
 
         if not v or not v.strip():
             raise ValueError("slot name must not be empty")
-        if not re.match(_STACK_NAME_RE, v):
+        # fullmatch: with match, the trailing "$" also passes "name\n" (#4157).
+        if not re.fullmatch(_STACK_NAME_RE, v):
             raise ValueError(
                 f"slot name {v!r}: use lowercase alphanumeric, hyphens, underscores; "
                 f"start with alphanumeric; max 32 chars"

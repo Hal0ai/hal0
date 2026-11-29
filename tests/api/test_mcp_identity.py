@@ -132,6 +132,8 @@ def test_document_id_pattern_takes_the_returned_private_id_only() -> None:
     from hal0.memory.namespace import DOCUMENT_ID_PATTERN as pat
 
     for ok in ("notes", "a-b_c", "private:alice:notes", "private:alice:private:bob:x"[:0] or "x"):
-        assert pat.match(ok), ok
-    for bad in ("", "a:b", "private:alice", "private::x", "../x", "private:a:b:c", "x" * 65):
-        assert not pat.match(bad), bad
+        assert pat.fullmatch(ok), ok
+    bad_ids = ("", "a:b", "private:alice", "private::x", "../x", "private:a:b:c", "x" * 65)
+    # #4158: applied with fullmatch, so a trailing newline is refused too.
+    for bad in (*bad_ids, "notes\n", "private:alice:notes\n"):
+        assert not pat.fullmatch(bad), bad

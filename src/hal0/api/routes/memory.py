@@ -1442,7 +1442,7 @@ async def memory_add(request: Request) -> dict[str, Any]:
 
     document_id = body.get("document_id")
     if document_id is not None and (
-        not isinstance(document_id, str) or not DOCUMENT_ID_PATTERN.match(document_id)
+        not isinstance(document_id, str) or not DOCUMENT_ID_PATTERN.fullmatch(document_id)
     ):
         raise BadRequest(
             "memory_add 'document_id' must match the identity grammar (alnum/-/_ ≤64 chars)",
@@ -1467,7 +1467,7 @@ async def memory_add(request: Request) -> dict[str, Any]:
                 code="memory.append_document_id_conflict",
                 details={"path": "/api/memory/add"},
             )
-        if not isinstance(append_document_id, str) or not DOCUMENT_ID_PATTERN.match(
+        if not isinstance(append_document_id, str) or not DOCUMENT_ID_PATTERN.fullmatch(
             append_document_id
         ):
             raise BadRequest(

@@ -59,6 +59,8 @@ PRIVATE_PREFIX = "private:"
 #: at most 64 chars), optionally behind the ``private:<agent>:`` prefix the
 #: provider puts on a private document's id in the unified bank. ``add``
 #: returns that prefixed id, and re-sending it must upsert the same document.
+#: Apply it with ``fullmatch``: with ``match`` the trailing ``$`` also passes
+#: an id that ends in a newline (#4158).
 DOCUMENT_ID_PATTERN = re.compile(r"^(?:private:[a-zA-Z0-9_\-]{1,64}:)?[a-zA-Z0-9_\-]{1,64}$")
 
 # Retired namespaces (ADR 0005). Kept as named constants only so the

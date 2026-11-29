@@ -198,7 +198,8 @@ def _optional_id(args: dict[str, Any], key: str, *, required: bool = True) -> st
         if required:
             raise MemorySchemaError(f"missing required arg {key!r}")
         return None
-    if not isinstance(value, str) or not _AGENT_ID_LIKE.match(value):
+    # fullmatch: with match, the trailing "$" also passes "id\n" (#4158).
+    if not isinstance(value, str) or not _AGENT_ID_LIKE.fullmatch(value):
         raise MemorySchemaError(
             f"arg {key!r} must match the identity grammar (alnum/-/_ ≤64 chars)"
         )
@@ -391,7 +392,7 @@ async def _memory_add(
             "source is server-injected from client_id and cannot be supplied by callers"
         )
     document_id = _optional(args, "document_id", str)
-    if document_id is not None and not DOCUMENT_ID_PATTERN.match(document_id):
+    if document_id is not None and not DOCUMENT_ID_PATTERN.fullmatch(document_id):
         raise MemorySchemaError(
             "document_id must match the identity grammar (alnum/-/_ ≤64 chars), "
             "or be the private:<agent>:<id> a private add returned"

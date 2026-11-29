@@ -97,6 +97,20 @@ def test_append_document_id_is_document_id_plus_append(
     assert call["update_mode"] == "append"
 
 
+@pytest.mark.parametrize("doc_id", ["hermes-s1\n", "hermes-s1\r\n", "hermes\ts1"])
+def test_append_document_id_refuses_a_newline_or_control_character(
+    http: TestClient, wrapper: RecordingWrapper, doc_id: str
+) -> None:
+    """#4158: ``hermes-s1\\n`` used to pass the grammar and reach the engine."""
+    r = http.post(
+        "/api/memory/add",
+        json={"text": "turn 2", "append_document_id": doc_id},
+        headers=_private(),
+    )
+    assert r.status_code == 400, r.text
+    assert wrapper.add_calls == []
+
+
 @pytest.mark.parametrize(
     "extra",
     [
