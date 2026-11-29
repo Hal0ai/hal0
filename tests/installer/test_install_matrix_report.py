@@ -413,6 +413,27 @@ def test_each_failing_uninstall_item_is_one_line(tmp_path):
     assert "path_usr_lib_hal0" not in section, "a passing item is not listed"
 
 
+def test_a_cut_collection_is_one_line_and_not_a_failed_run(tmp_path):
+    put(
+        tmp_path, "a",
+        make_result(
+            "u2604-cpu-terminal", "2026-11-28T10:00:00Z", collection_cut=True,
+            collection_cut_detail="passed its 120s limit and was cut short",
+        ),
+    )  # fmt: skip
+    put(tmp_path, "b", make_result("u2404-cpu", "2026-11-28T11:00:00Z", collection_cut=False))
+    out = run(tmp_path).stdout
+    section = out.split("## Collection cut short")[1]
+    lines = [ln for ln in section.splitlines() if ln.startswith("- ")]
+    assert len(lines) == 1 and "u2604-cpu-terminal" in lines[0] and "cut short" in lines[0]
+    assert out.split("## Failed runs")[1].split("##")[0].strip() == "None."
+
+
+def test_no_cut_collection_means_no_such_section(tmp_path):
+    put(tmp_path, "a", make_result("u2404-cpu", "2026-11-28T10:00:00Z"))
+    assert "Collection cut" not in run(tmp_path).stdout
+
+
 def test_a_clean_uninstall_says_none_and_a_failed_exit_is_listed(tmp_path):
     clean = {"mode": "default", "source": "installed", "exit": 0, "items": _items()}
     put(tmp_path, "a", make_result("u2404-cpu", "2026-11-28T10:00:00Z", uninstall=clean))

@@ -112,7 +112,7 @@ BARE_TOOLS = [
 # collector and the stubs call (never hal0, systemctl, podman, curl or python).
 GUEST_TOOLS = [
     *BARE_TOOLS, "sha256sum", "seq", "rm", "grep", "awk", "id", "cp", "mv", "chmod", "touch",
-    "wc", "stat", "true", "false", "printf", "uniq", "cut", "tee",
+    "wc", "stat", "true", "false", "printf", "uniq", "cut", "tee", "timeout",
 ]  # fmt: skip
 
 
@@ -131,6 +131,11 @@ class Guest:
             "'  hal0-slot@agent.service loaded failed failed slot'\n",
         )
         self.write_bin("curl", CURL_STUB)
+        self.write_bin(
+            "setsid",
+            "#!/usr/bin/env bash\n"
+            "printf '%s\\n' 'Usage: setsid [options] <program>' ' -w, --wait   wait for program to exit'\n",
+        )
         # A shebang cannot hold a path with spaces, so reach the interpreter
         # through a symlink in the temp tree (the launcher's shebang in a guest).
         # (a wrapper script, so the venv and its PyYAML stay visible).
@@ -243,7 +248,7 @@ LEFTOVER_KEYS = [
     "containers_conf_sha256", "avahi_conf_sha256", "avahi_conf_active_hostname",
     "avahi_conf_hal0_marker", "avahi_hal0_services", "apparmor_record",
 ]  # fmt: skip
-PRE_ALL_KEYS = PRE_KEYS | {f"pre_{k}" for k in LEFTOVER_KEYS}
+PRE_ALL_KEYS = PRE_KEYS | {"setsid_wait"} | {f"pre_{k}" for k in LEFTOVER_KEYS}
 
 
 def test_pre_prints_disk_and_rx_and_the_leftovers_snapshot_under_a_pre_prefix(guest: Guest):
@@ -682,7 +687,7 @@ def test_leftovers_name_the_loaded_units_that_match(guest: Guest):
         'printf "%s\\n" "$*" >> "$STUB_DIR/systemctl.args"\n'
         "printf '%s\\n' 'hal0-api.service loaded failed failed hal0 API' "
         "'  hindsight-api.service loaded inactive dead x' "
-        "'● hermes-gateway.service not-found inactive dead y' "
+        "'● hermes-gateway.service loaded inactive dead y' "
         "'ssh.service loaded active running z' 'hal0-slot@agent.service loaded active running s'\n",
     )
     _, kv = guest.run("leftovers")
@@ -692,6 +697,36 @@ def test_leftovers_name_the_loaded_units_that_match(guest: Guest):
     assert kv["units_loaded"] == (
         "hal0-api.service,hindsight-api.service,hermes-gateway.service,hal0-slot@agent.service"
     )
+
+
+def test_a_stale_not_found_or_masked_inactive_unit_is_not_counted_as_loaded(guest: Guest):
+    _clean_guest(guest)
+    guest.write_bin(
+        "systemctl",
+        "#!/usr/bin/env bash\n"
+        "printf '%s\\n' '● hermes-gateway.service not-found inactive dead hermes' "
+        "'  hindsight-api.service not-found inactive dead x' "
+        "'  hal0-old.service masked inactive dead y' "
+        "'  hal0-api.service loaded active running hal0 API' "
+        "'● hal0-slot@agent.service not-found active running still up' "
+        "'  hal0-slot@b.service loaded inactive dead s'\n",
+    )
+    _, kv = guest.run("leftovers")
+    assert kv["units_loaded"] == "hal0-api.service,hal0-slot@agent.service,hal0-slot@b.service"
+
+
+def test_pre_says_whether_setsid_has_wait(guest: Guest):
+    _, kv = guest.run("pre")
+    assert kv["setsid_wait"] == "yes", "the stub's help lists -w, --wait"
+    guest.write_bin("setsid", "#!/usr/bin/env bash\necho 'Usage: setsid [options] program'\n")
+    _, kv = guest.run("pre")
+    assert kv["setsid_wait"] == "no", "a help text without -w"
+    guest.write_bin("setsid", "#!/usr/bin/env bash\nexit 1\n")
+    _, kv = guest.run("pre")
+    assert kv["setsid_wait"] == "no", "a setsid that fails and says nothing"
+    (guest.bin / "setsid").unlink()
+    _, kv = guest.run("pre")
+    assert kv["setsid_wait"] == "no", "no setsid at all"
 
 
 def test_leftovers_name_unit_files_quadlets_dropins_and_avahi_services(guest: Guest):

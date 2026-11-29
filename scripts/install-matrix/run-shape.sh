@@ -36,7 +36,11 @@
 # on expiry, and on no_report, the uninstaller's whole process group is killed in
 # the guest (its session outlives a lost connection): a guarded exec, which first runs
 # an ownership check under its own deadline (60 s) and then the command (30 s), 90 s
-# at most. On expiry run.txt says uninstall_exit=timeout and ended=uninstall_timeout.
+# at most. On expiry run.txt says uninstall_exit=timeout, and nothing else: no `ended=`,
+# so the install's verdict (result.json `aborted`) is untouched. A guest whose setsid has
+# no -w (pre.txt: setsid_wait=no) runs it plain, run.txt says uninstall_session=none,
+# and the kill has no group to end and says so. A collection in cleanup that is cut
+# short writes collection_cut=1 (result.json `collection_cut`), also never `ended=`.
 # Then `collect.sh leftovers` (deadline HAL0_MATRIX_TIMEOUT_LEFTOVERS, 120 s, plus its
 # own 60 s ownership check) writes leftovers.txt, which result.py judges against the
 # pre_ keys of pre.txt into result.json's `uninstall`. Whatever the uninstall does,
@@ -318,6 +322,7 @@ PREREQS=""         # packages the harness installed before the installer ran
 STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 POST_DONE=0 PULL_DONE=0 RESULT_WRITTEN=0
 UNINSTALL_STARTED=0 LEFTOVERS_DONE=0   # the uninstall began / the leftovers were collected
+UNINSTALL_SESSION="own"                # own: run under setsid -w; none: the guest's setsid has no -w
 UNINSTALL_EXIT_NOTED=0                 # run.txt has an uninstall_exit line
 CHILD_PID="" CHILD_TREE=0
 CUT_ON_VERDICT=0   # cleanup only: a verdict from the memory watch ends the collection
@@ -498,6 +503,10 @@ collect_leftovers() {
 # guarded exec: its ownership check (own deadline, T_READ = 60 s) and then the
 # command (T_KILL = 30 s), so 90 s at most, not 30; whatever goes wrong here is lost.
 kill_guest_uninstall() {
+  if [[ "$UNINSTALL_SESSION" == "none" ]]; then
+    log "the uninstaller ran without its own session (no setsid -w in the guest): there is no process group to end"
+    return 0
+  fi
   CT_EXEC_TIMEOUT=$T_KILL ct_exec "$VMID" "$(uninstall_kill_script "$UNINSTALL_PIDFILE")" >/dev/null 2>&1 || true
 }
 
@@ -811,7 +820,8 @@ cleanup() {
         # say so, and make sure a result is still written, from what is on this side.
         if [[ "$cut_rc" == "124" && -z "$ABORT_REASON" && -z "$END_REASON" && -n "$ART" ]]; then
           END_REASON="collection_cut"
-          printf 'ended=collection_cut\nended_detail=the collection in cleanup passed its %ss limit and was cut short\n' \
+          # Its own fields, never `ended=`: a cut collection is not why the install failed.
+          printf 'collection_cut=1\ncollection_cut_detail=the collection in cleanup passed its %ss limit and was cut short\n' \
             "$T_FINISH" >>"${ART}/run.txt" 2>/dev/null || true
           log "the collection passed its ${T_FINISH}s limit and was cut short"
           [[ -s "${ART}/result.json" ]] || RESULT_WRITTEN=0
@@ -1126,17 +1136,27 @@ if [[ "$UNINSTALL" != "none" ]]; then
   # shell then prints the status, which is how a failed ssh is told from a failed
   # uninstaller. The inner text has no quote or dollar sign of its own.
   # shellcheck disable=SC2016  # the text is for the guest's shell: $$, $? and $rc are its own
-  UNINSTALL_SCRIPT='rm -f '"${UNINSTALL_PIDFILE}"'; setsid -w bash -c "echo \$\$ >'"${UNINSTALL_PIDFILE}"'; '"${UNINSTALL_INNER}"'"; rc=$?; echo "'"${UNINSTALL_RC_MARK}"'$rc"; exit $rc'
+  # When the pre snapshot says this guest's setsid has no -w, it runs plain, as before
+  # Task 17, and run.txt says uninstall_session=none (the kill then has nothing to end).
+  UNINSTALL_SESSION="own"
+  UNINSTALL_SETSID="setsid -w "
+  if grep -qx 'setsid_wait=no' "${ART}/pre.txt" 2>/dev/null; then
+    UNINSTALL_SESSION="none"
+    UNINSTALL_SETSID=""
+  fi
+  # shellcheck disable=SC2016  # the text is for the guest's shell: $$, $? and $rc are its own
+  UNINSTALL_SCRIPT='rm -f '"${UNINSTALL_PIDFILE}"'; '"${UNINSTALL_SETSID}"'bash -c "echo \$\$ >'"${UNINSTALL_PIDFILE}"'; '"${UNINSTALL_INNER}"'"; rc=$?; echo "'"${UNINSTALL_RC_MARK}"'$rc"; exit $rc'
   [[ "$PULL_DONE" == "1" ]] || pull_artifacts
   printf 'uninstall_mode=%s\nuninstall_source=%s\n' "$UNINSTALL" "$UNINSTALL_SOURCE" >>"${ART}/run.txt"
+  [[ "$UNINSTALL_SESSION" != "none" ]] || printf 'uninstall_session=none\n' >>"${ART}/run.txt"
   UNINSTALL_STARTED=1
   log "uninstalling (${UNINSTALL}, from the ${UNINSTALL_SOURCE} tree)"
   uninstall_rc=0
   run_bounded "$T_UNINSTALL" ct_exec_uninstall || uninstall_rc=$?
   UNINSTALL_EXIT_NOTED=1
   if [[ "$uninstall_rc" == "124" ]]; then
-    printf 'uninstall_exit=timeout\nended=uninstall_timeout\nended_detail=the uninstall passed its %ss deadline and was stopped\n' \
-      "$T_UNINSTALL" >>"${ART}/run.txt"
+    # Only uninstall_exit: the uninstall never changes the install's verdict, so no `ended=`.
+    printf 'uninstall_exit=timeout\n' >>"${ART}/run.txt"
     log "the uninstall passed its ${T_UNINSTALL}s deadline and was stopped"
     # The ssh that carried it is gone, the uninstaller may not be: end its whole
     # process group, so the leftovers show a settled guest.

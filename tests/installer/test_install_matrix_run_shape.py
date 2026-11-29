@@ -190,7 +190,7 @@ case "$plain" in
   *"-o /root/install.sh"*) [[ -z "${FAKE_DOWNLOAD_FAILS:-}" ]] || exit 1; exit 0 ;;
   *"collect.sh pre"*)
     [[ -z "${FAKE_BIG_PRE:-}" ]] || head -c "$FAKE_BIG_PRE" /dev/zero | tr '\0' x
-    printf 'disk_used_bytes=1000\nnet_rx_bytes=100\n'
+    printf 'disk_used_bytes=1000\nnet_rx_bytes=100\nsetsid_wait=%s\n' "${FAKE_SETSID_WAIT:-yes}"
     snapshot pre_ "${FAKE_PRE_OVERRIDE:-}"
     exit 0 ;;
   *"collect.sh leftovers"*)
@@ -1926,8 +1926,7 @@ def test_a_hung_uninstall_is_cut_the_leftovers_are_collected_and_the_guest_is_de
     assert time.monotonic() - started < 90
     note = (host.out / "run.txt").read_text().splitlines()
     assert "uninstall_exit=timeout" in note
-    assert "ended=uninstall_timeout" in note
-    assert "2s deadline" in next(n for n in note if n.startswith("ended_detail="))
+    assert not [n for n in note if n.startswith("ended")], "the uninstall is not why a run ended"
     calls = _plain_calls(host)
     assert _first(calls, "installer/uninstall.sh") < _first(calls, "kill -KILL -- -") < _first(
         calls, "collect.sh leftovers"
@@ -1935,7 +1934,7 @@ def test_a_hung_uninstall_is_cut_the_leftovers_are_collected_and_the_guest_is_de
     assert (host.state / "uninstall-killed").exists(), "the hung uninstaller is ended in the guest"
     assert "destroyed=172" in note and not (host.state / "present").exists()
     res = _result(host)
-    assert res["aborted"] == "uninstall_timeout"
+    assert res["aborted"] is None and res["abort_detail"] is None
     assert res["uninstall"]["exit"] == "timeout"
     assert res["install_exit_code"] == 0, "the install's own verdict stands"
     assert (host.out / "leftovers.txt").read_text().strip() != ""
@@ -2109,9 +2108,49 @@ def test_a_cap_that_cuts_the_collection_in_cleanup_still_leaves_a_result_that_sa
         kill_group(proc)
     assert proc.returncode == 130, err
     res = _result(host)
-    assert res["aborted"] == "collection_cut"
-    assert "cut short" in res["abort_detail"]
-    assert "destroyed=172" in (host.out / "run.txt").read_text()
+    assert res["aborted"] is None and res["abort_detail"] is None
+    assert res["collection_cut"] is True
+    assert "cut short" in res["collection_cut_detail"]
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert "collection_cut=1" in note and not [n for n in note if n.startswith("ended")]
+    assert "destroyed=172" in note
+
+
+def test_a_run_whose_collection_was_not_cut_says_so(host):
+    host.run(UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out))
+    res = _result(host)
+    assert res["collection_cut"] is False and res["collection_cut_detail"] is None
+
+
+def test_a_guest_whose_setsid_has_no_wait_runs_the_uninstaller_plain(host):
+    host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        FAKE_SETSID_WAIT="no",
+    )  # fmt: skip
+    cmds = (host.state / "uninstall.cmds").read_text().splitlines()
+    assert len(cmds) == 1 and "setsid" not in cmds[0]
+    assert "bash -c" in cmds[0] and "installer/uninstall.sh" in cmds[0]
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert "uninstall_session=none" in note and "uninstall_exit=0" in note
+
+
+def test_a_guest_with_setsid_wait_runs_it_in_its_own_session(host):
+    host.run(UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out))
+    assert "setsid -w bash -c" in (host.state / "uninstall.cmds").read_text()
+    assert "uninstall_session=none" not in (host.out / "run.txt").read_text()
+
+
+def test_a_timeout_without_a_session_kills_nothing_and_says_so(host):
+    r = host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        FAKE_SETSID_WAIT="no", HAL0_MATRIX_TIMEOUT_UNINSTALL="2", FAKE_UNINSTALL_SLEEP="60",
+    )  # fmt: skip
+    assert not (host.state / "uninstall-killed").exists()
+    assert r.stderr.count("no process group to end") == 1
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert "uninstall_exit=timeout" in note
+    res = _result(host)
+    assert res["aborted"] is None and res["uninstall"]["exit"] == "timeout"
 
 
 def test_an_uninstaller_that_itself_exits_255_is_recorded_as_255(host):

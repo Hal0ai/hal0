@@ -8,7 +8,8 @@ and prints one row per result in shape row order (``shapes.json``). A shape
 that is not in ``shapes.json`` is kept, after the known ones. A file that
 cannot be read or has another schema is skipped with one line on stderr. A
 missing value prints as ``-``. A second section lists, per failed run, the last
-step reached and the first failed unit. When any result has an ``uninstall``
+step reached and the first failed unit. A run whose collection was cut short
+(``collection_cut``) gets one line of its own; it is not a failed run. When any result has an ``uninstall``
 block, a third section lists each failing item on one line (what was expected
 and what was found). ``--latest-per-shape`` keeps only the
 run with the newest ``started_at`` for each shape.
@@ -254,6 +255,16 @@ def render(results: list[dict]) -> str:
             f"- {d(res.get('shape'))} ({d(started(res))}): {why}; last step: {d(res.get('last_step'))}; "
             f"first failed unit: {d(first)}"
         )
+    cut = [r for r in results if r.get("collection_cut") is True]
+    if cut:
+        lines += ["", "## Collection cut short", ""]
+        for res in cut:
+            detail = res.get("collection_cut_detail")
+            lines.append(
+                f"- {d(res.get('shape'))} ({d(started(res))}): collection cut short"
+                + (f" ({d(detail)})" if detail else "")
+                + "; some measurements may be missing"
+            )
     per_run = [ul for ul in (uninstall_lines(r) for r in results) if ul is not None]
     if per_run:
         lines += ["", "## Uninstall leftovers", ""]

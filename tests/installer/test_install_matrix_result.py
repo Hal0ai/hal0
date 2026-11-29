@@ -168,7 +168,8 @@ def test_output_keys_are_exactly_the_documented_set(tmp_path):
         "step_durations_seconds", "last_step", "disk_used_bytes", "bytes_downloaded",
         "slot_count", "slots", "doctor", "failed_units", "api_health_seconds", "chat", "memory",
         "hermes", "harness_prereqs", "warnings", "errors", "components", "aborted",
-        "abort_detail", "installed_version", "guest_path", "hal0_bin", "uninstall",
+        "abort_detail", "collection_cut", "collection_cut_detail", "installed_version",
+        "guest_path", "hal0_bin", "uninstall",
     }  # fmt: skip
 
 
@@ -300,6 +301,34 @@ def test_an_early_end_detail_that_is_not_one_plain_line_is_dropped(tmp_path, det
     res = run_note(tmp_path, f"ended=no_network\nended_detail={detail}\n")
     assert res["aborted"] == "no_network"
     assert res["abort_detail"] is None
+
+
+def test_a_cut_collection_has_its_own_field_and_is_not_an_abort(tmp_path):
+    res = run_note(
+        tmp_path,
+        "vmid=172\ncollection_cut=1\n"
+        "collection_cut_detail=the collection in cleanup passed its 120s limit and was cut short\n",
+    )
+    assert res["aborted"] is None and res["abort_detail"] is None
+    assert res["collection_cut"] is True
+    assert "cut short" in res["collection_cut_detail"]
+
+
+@pytest.mark.parametrize("note", ["vmid=172\n", "collection_cut=0\n", "collection_cut=yes\n"])
+def test_no_cut_collection_is_false_with_no_detail(tmp_path, note):
+    res = run_note(tmp_path, note)
+    assert res["collection_cut"] is False and res["collection_cut_detail"] is None
+
+
+def test_a_cut_collection_detail_that_is_not_one_plain_line_is_dropped(tmp_path):
+    res = run_note(tmp_path, "collection_cut=1\ncollection_cut_detail=two\x1bescape\n")
+    assert res["collection_cut"] is True and res["collection_cut_detail"] is None
+
+
+def test_an_uninstall_timeout_leaves_the_install_verdict_alone(tmp_path):
+    res = uninstall_result(tmp_path, left=CLEAN_PURGE, exit_text="timeout")
+    assert res["aborted"] is None and res["abort_detail"] is None
+    assert res["uninstall"]["exit"] == "timeout"
 
 
 def test_run_note_without_an_abort_gives_nulls(tmp_path):

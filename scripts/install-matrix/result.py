@@ -11,7 +11,9 @@ collect.sh. ``--run`` is the harness's own ``run.txt`` (also ``key=value``); it
 gives ``aborted`` (why the watchdog stopped the run, or, from ``ended``, why the
 run ended before the install: ``no_network``, ``start_failed``, ``push_failed``
 and so on) and ``abort_detail`` (from ``abort_detail`` or ``ended_detail``), both
-null when absent, and ``installed_version`` (the hal0 version read from the
+null when absent, ``collection_cut`` (true when run.txt has ``collection_cut=1``: the
+collection in cleanup was cut short; never part of ``aborted``) with
+``collection_cut_detail``, and ``installed_version`` (the hal0 version read from the
 guest after the install; null when absent or not version-shaped). ``--driver`` is the JSON tty_drive.py
 (or run-shape.sh, for an unattended run) wrote. ``--summary`` is the installer's
 ``--summary-json`` file. Any input may be missing or unreadable: its fields
@@ -278,6 +280,19 @@ def abort_fields(note: dict[str, str] | None):
     return ended, detail if _DETAIL.fullmatch(detail) else None
 
 
+def collection_cut_fields(note: dict[str, str] | None):
+    """(collection_cut, collection_cut_detail) for result.json, from run.txt.
+
+    The collection in cleanup passed its limit and was cut short: some
+    measurements may be missing. That says nothing about the install, so it is
+    its own field and never ``aborted``. The detail is checked like an abort's.
+    """
+    if text(note, "collection_cut") != "1":
+        return False, None
+    detail = text(note, "collection_cut_detail") or ""
+    return True, detail if _DETAIL.fullmatch(detail) else None
+
+
 # --- the uninstall verdict ---------------------------------------------------
 # collect.sh leftovers (after the uninstall) and the pre_-prefixed copy in pre.txt
 # (before the install) are compared here. A guest wrote both, so every value is
@@ -489,6 +504,7 @@ def assemble(args: argparse.Namespace) -> dict:
     durations = _flat_map(summary.get("step_durations_seconds"), numbers_only=True)
     prereqs = [p for p in re.split(r"[,\s]+", args.prereqs or "") if p]
     aborted, abort_detail = abort_fields(note)
+    collection_cut, collection_cut_detail = collection_cut_fields(note)
     return {
         "schema": SCHEMA,
         "shape": args.shape,
@@ -542,6 +558,8 @@ def assemble(args: argparse.Namespace) -> dict:
         "components": _flat_map(summary.get("components"), numbers_only=False),
         "aborted": aborted,
         "abort_detail": abort_detail,
+        "collection_cut": collection_cut,
+        "collection_cut_detail": collection_cut_detail,
         "installed_version": version_text(note),
         "guest_path": diag_text(post, "guest_path"),
         "hal0_bin": diag_text(post, "hal0_bin"),

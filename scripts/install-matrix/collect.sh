@@ -608,13 +608,20 @@ lo_processes() {
 }
 
 lo_units_loaded() { # -> comma list, or unknown
-    local out a b list=""
+    local out a b c d list=""
     out="$(timeout "$LO_TIMEOUT" systemctl list-units --all --plain --no-legend 2>/dev/null)" \
         || { printf 'unknown'; return 0; }
-    while read -r a b _; do
-        [[ "$a" == "●" || "$a" == "*" ]] && a="$b"
+    # Columns: UNIT LOAD ACTIVE SUB. A stopped unit whose file was removed stays in
+    # the list as `not-found inactive dead` (or `masked`) until systemd reloads: it
+    # counts only when it is loaded, or when it is doing something (not inactive).
+    while read -r a b c d _; do
+        if [[ "$a" == "●" || "$a" == "*" ]]; then a="$b" b="$c" c="$d"; fi
         case "$a" in
-            hal0* | hindsight* | hermes*) list="$(lo_add "$list" "$a")" ;;
+            hal0* | hindsight* | hermes*)
+                if [[ "$b" == "loaded" || "$c" != "inactive" ]]; then
+                    list="$(lo_add "$list" "$a")"
+                fi
+                ;;
         esac
     done <<<"$out"
     printf '%s' "$list"
@@ -706,12 +713,21 @@ measure_leftovers() { # [key prefix]
     lo_emit apparmor_record "$(lo_state "$ROOT/etc/hal0/containers-apparmor-previous")"
 }
 
+# measure_setsid: whether this guest's setsid has -w/--wait (the uninstaller is run
+# under `setsid -w`). yes|no; no when there is no setsid, it hangs or it says nothing.
+measure_setsid() {
+    local out="" re='(^|[[:space:],])(-w|--wait)($|[^[:alnum:]-])'
+    out="$(timeout "$LO_TIMEOUT" setsid --help 2>&1)" || true
+    if [[ "$out" =~ $re ]]; then emit setsid_wait yes; else emit setsid_wait no; fi
+}
+
 main() {
     local mode="${1:-}"
     case "$mode" in
         pre)
             measure_disk || true
             measure_rx || true
+            measure_setsid || true
             measure_leftovers pre_ || true
             ;;
         leftovers)
