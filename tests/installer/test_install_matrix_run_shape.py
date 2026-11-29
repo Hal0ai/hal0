@@ -35,6 +35,26 @@ desc_line() {
   [[ -z "${FAKE_DESC_PCT20:-}" ]] || d="${d// /%20}"
   printf 'description: %s%s\n' "$d" "${FAKE_DESC_SUFFIX-%0A}"
 }
+# snapshot <key prefix> <overrides>: the leftovers a clean guest shows after a
+# purge (and before any install), as collect.sh prints them. Overrides are
+# "key=value" words applied on top.
+snapshot() {
+  local -a keys=(hal0_uid_procs hal0_uid_proc_names hal0_user hal0_group units_loaded unit_files
+    quadlet_slot_files podman_containers podman_images podman_images_hal0ai memory_dropins
+    path_etc_hal0 path_var_lib_hal0 path_usr_lib_hal0 path_var_log_hal0 path_run_hal0
+    path_usr_local_bin_hal0 containers_conf_sha256 avahi_conf_sha256 avahi_hal0_services
+    apparmor_record)
+  local -A v=([hal0_uid_procs]=0 [hal0_uid_proc_names]= [hal0_user]=absent [hal0_group]=absent
+    [units_loaded]= [unit_files]= [quadlet_slot_files]= [podman_containers]=0 [podman_images]=0
+    [podman_images_hal0ai]=0 [memory_dropins]= [path_etc_hal0]=absent [path_var_lib_hal0]=absent
+    [path_usr_lib_hal0]=absent [path_var_log_hal0]=absent [path_run_hal0]=absent
+    [path_usr_local_bin_hal0]=absent [containers_conf_sha256]=absent
+    [avahi_conf_sha256]=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    [avahi_hal0_services]= [apparmor_record]=absent)
+  local w k
+  for w in $2; do v[${w%%=*}]="${w#*=}"; done
+  for k in "${keys[@]}"; do printf '%s%s=%s\n' "$1" "$k" "${v[$k]}"; done
+}
 printf '%s\n' "$*" >> "$FAKE_STATE/ssh.log"
 printf '%s\n' "${LC_ALL-unset}" >> "$FAKE_STATE/locale.log"
 printf '%s %s\n' "$(date +%s.%N)" "${*: -1}" >> "$FAKE_STATE/ssh.times"
@@ -68,6 +88,8 @@ case "$cmd" in
     mem="${FAKE_MEM:-100}"
     # FAKE_SUM_SLEEP: memory is low from the moment the summary pull starts.
     [[ -z "${FAKE_SUM_SLEEP:-}" || ! -e "$FAKE_STATE/sum-started" ]] || mem=5
+    # FAKE_LOW_DURING_UNINSTALL: memory is low from the moment the uninstall starts.
+    [[ -z "${FAKE_LOW_DURING_UNINSTALL:-}" || ! -e "$FAKE_STATE/uninstall-started" ]] || mem=5
     if [[ -n "${FAKE_MEM_AFTER:-}" && "$n" -gt 1 ]]; then
       mem="$FAKE_MEM_AFTER"
       [[ -e "$FAKE_STATE/low-read-at" ]] || date +%s.%N > "$FAKE_STATE/low-read-at"
@@ -163,7 +185,25 @@ case "$plain" in
   *"-o /root/install.sh"*) [[ -z "${FAKE_DOWNLOAD_FAILS:-}" ]] || exit 1; exit 0 ;;
   *"collect.sh pre"*)
     [[ -z "${FAKE_BIG_PRE:-}" ]] || head -c "$FAKE_BIG_PRE" /dev/zero | tr '\0' x
-    printf 'disk_used_bytes=1000\nnet_rx_bytes=100\n'; exit 0 ;;
+    printf 'disk_used_bytes=1000\nnet_rx_bytes=100\n'
+    snapshot pre_ "${FAKE_PRE_OVERRIDE:-}"
+    exit 0 ;;
+  *"collect.sh leftovers"*)
+    # The snapshot after an uninstall: clean unless FAKE_LEFT_OVERRIDE says
+    # otherwise ("key=value key=value", values without spaces).
+    touch "$FAKE_STATE/leftovers-started"
+    [[ -z "${FAKE_LEFTOVERS_SLEEP:-}" ]] || exec sleep "$FAKE_LEFTOVERS_SLEEP"
+    [[ -z "${FAKE_LEFTOVERS_FAILS:-}" ]] || exit 1
+    snapshot "" "${FAKE_LEFT_OVERRIDE:-}"
+    exit 0 ;;
+  *"installer/uninstall.sh"*)
+    touch "$FAKE_STATE/uninstall-started"
+    printf '%s\n' "$plain" >> "$FAKE_STATE/uninstall.cmds"
+    echo "uninstalling hal0"
+    [[ -z "${FAKE_BIG_UNINSTALL:-}" ]] || head -c "$FAKE_BIG_UNINSTALL" /dev/zero | tr '\0' x
+    if [[ -n "${FAKE_UNINSTALL_SLEEP:-}" ]]; then exec sleep "$FAKE_UNINSTALL_SLEEP"; fi
+    exit "${FAKE_UNINSTALL_RC:-0}" ;;
+  *"pkill -KILL -f"*) touch "$FAKE_STATE/uninstall-killed"; exit 0 ;;
   *"collect.sh post"*)
     printf 'disk_used_bytes=5000\nnet_rx_bytes=900\nslot_count=2\nslots=a,b\nfailed_units=\ninstall_log=/var/log/hal0/install-1.log\nfailure_report=/tmp/hal0-install-report-1.txt\n'
     exit 0 ;;
@@ -182,8 +222,6 @@ case "$plain" in
     echo '{"hal0_version": "9.9.9", "elapsed_seconds": 7, "step_durations_seconds": {"Pre-flight checks": 2}, "warnings": 0, "errors": 0}'
     exit 0 ;;
   *"hal0 --version"*) printf '%s\n' "${FAKE_VERSION-hal0 1.8.2}"; exit 0 ;;
-  *"hal0 uninstall"*) exit 0 ;;
-  *"list-unit-files"*) echo; exit 0 ;;
   *"summary-json"*)
     touch "$FAKE_STATE/install-started"
     echo "installing hal0"
@@ -1662,7 +1700,7 @@ def test_nothing_alarming_when_create_fails(host):
 
 
 def test_successful_terminal_run(host):
-    r = host.run("u2604-cpu-terminal", "--vmid", "172", "--out", str(host.out), "--uninstall")
+    r = host.run("u2604-cpu-terminal", "--vmid", "172", "--out", str(host.out))
     assert r.returncode == 0, r.stderr
     path = Path(r.stdout.strip().splitlines()[-1])
     assert path == host.out / "result.json"
@@ -1672,15 +1710,9 @@ def test_successful_terminal_run(host):
     assert result["chat"]["ok"] is True
     assert result["bytes_downloaded"] == 800
     assert result["disk_used_bytes"] == 4000
-    assert "uninstall" not in result and "vmid" not in result
+    assert result["uninstall"] is None and "vmid" not in result
     note = (host.out / "run.txt").read_text().splitlines()
-    assert note == [
-        "vmid=172",
-        "installed_version=1.8.2",
-        "uninstall_ok=1",
-        "residue=clean",
-        "destroyed=172",
-    ]
+    assert note == ["vmid=172", "installed_version=1.8.2", "destroyed=172"]
     assert result["harness_prereqs"] == []
     assert stat.S_IMODE(host.out.stat().st_mode) == 0o700
     for f in host.out.iterdir():
@@ -1727,6 +1759,323 @@ def test_keep_leaves_the_container(host):
     assert not any("pct destroy" in c for c in host.calls())
 
 
+# --- the uninstall phase and the leftovers collector ---------------------------
+
+UNATT = "u2604-cpu-unattended"
+
+
+def _plain_calls(host) -> list[str]:
+    """The calls to the host with the shell quoting and the run's nonce removed."""
+    return [re.sub(r"[0-9a-f]{16}", "<nonce>", c.replace("\\", "")) for c in host.calls()]
+
+
+def _first(calls: list[str], needle: str) -> int:
+    hits = [i for i, c in enumerate(calls) if needle in c]
+    assert hits, (needle, calls)
+    return hits[0]
+
+
+def _result(host) -> dict:
+    return json.loads((host.out / "result.json").read_text())
+
+
+def test_without_uninstall_a_run_makes_no_uninstall_call_and_none_means_the_same(host, tmp_path):
+    plain = host.run(UNATT, "--vmid", "172", "--out", str(host.out))
+    assert plain.returncode == 0, plain.stderr
+    first = _plain_calls(host)
+    first_note = (host.out / "run.txt").read_text()
+    (host.state / "ssh.log").write_text("")
+    out2 = tmp_path / "out2"
+    none = host.run(UNATT, "--vmid", "172", "--uninstall", "none", "--out", str(out2))
+    assert none.returncode == 0, none.stderr
+    second = _plain_calls(host)
+    assert first == second, "--uninstall none changes nothing"
+    for calls in (first, second):
+        assert not [c for c in calls if "uninstall" in c or "collect.sh leftovers" in c]
+        assert not [c for c in calls if "pkill -KILL" in c]
+    assert (out2 / "run.txt").read_text() == first_note
+    for out in (host.out, out2):
+        assert not (out / "uninstall.log").exists() and not (out / "leftovers.txt").exists()
+        assert json.loads((out / "result.json").read_text())["uninstall"] is None
+    assert not (host.state / "uninstall-started").exists()
+
+
+@pytest.mark.parametrize("value", ["", "yes", "Purge", "purge;id", "all"])
+def test_a_bad_uninstall_mode_is_refused_before_any_host_call(host, value):
+    r = host.run(UNATT, "--uninstall", value, "--out", str(host.out))
+    assert r.returncode == 2
+    assert "--uninstall must be none, default or purge" in r.stderr
+    assert host.calls() == [] and not host.out.exists()
+
+
+def test_uninstall_without_a_value_does_not_swallow_the_shape(host):
+    for args in ((UNATT, "--uninstall"), ("--uninstall", UNATT)):
+        r = host.run(*args, "--out", str(host.out))
+        assert r.returncode == 2, args
+        assert host.calls() == []
+
+
+def test_the_pre_snapshot_has_the_leftover_keys_with_a_pre_prefix(host):
+    r = host.run(UNATT, "--vmid", "172", "--out", str(host.out))
+    assert r.returncode == 0, r.stderr
+    pre = (host.out / "pre.txt").read_text().splitlines()
+    assert "pre_hal0_user=absent" in pre and "pre_apparmor_record=absent" in pre
+    assert not [ln for ln in pre if ln.startswith(("hal0_user", "units_loaded"))]
+
+
+INSTALLED = "bash /usr/lib/hal0/current/installer/uninstall.sh --force"
+FROM_TREE = "cd /root/hal0-src && bash installer/uninstall.sh --force"
+
+
+@pytest.mark.parametrize(
+    ("mode", "kind", "want_cmd", "want_source"),
+    [
+        ("purge", "stable", f"{INSTALLED} --purge", "installed"),
+        ("default", "stable", INSTALLED, "installed"),
+        ("purge", "nightly", f"{INSTALLED} --purge", "installed"),
+        ("purge", "tree", f"{FROM_TREE} --purge", "tree"),
+        ("default", "tree", FROM_TREE, "tree"),
+    ],
+    ids=["stable-purge", "stable-default", "nightly-purge", "tree-purge", "tree-default"],
+)
+def test_the_uninstall_runs_from_the_tree_that_installed_hal0(
+    host, tmp_path, mode, kind, want_cmd, want_source
+):
+    args = {
+        "stable": [],
+        "nightly": ["--source", "nightly"],
+        "tree": ["--source", f"tree:{_git_tree(tmp_path)}"],
+    }[kind]
+    extra = {"FAKE_LEFT_OVERRIDE": "path_var_lib_hal0=present"} if mode == "default" else {}
+    r = host.run(
+        UNATT, "--vmid", "172", "--uninstall", mode, "--out", str(host.out), *args, **extra
+    )
+    assert r.returncode == 0, r.stderr
+    cmds = (host.state / "uninstall.cmds").read_text().splitlines()
+    assert len(cmds) == 1
+    assert cmds[0].endswith(f"bash -c {want_cmd} < /dev/null"), cmds[0]
+    assert ("--purge" in cmds[0]) == (mode == "purge")
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert f"uninstall_mode={mode}" in note
+    assert f"uninstall_source={want_source}" in note
+    assert "uninstall_exit=0" in note
+    un = _result(host)["uninstall"]
+    assert (un["mode"], un["source"], un["exit"]) == (mode, want_source, 0)
+    assert [i["name"] for i in un["items"] if not i["pass"]] == []
+    assert "uninstalling hal0" in (host.out / "uninstall.log").read_text()
+    assert str(tmp_path) not in cmds[0], "a local path never reaches the guest"
+
+
+def test_the_phases_run_in_order_and_artifacts_are_pulled_before_the_uninstall(host):
+    r = host.run(UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out))
+    assert r.returncode == 0, r.stderr
+    calls = _plain_calls(host)
+    pre = _first(calls, "collect.sh pre")
+    install = _first(calls, "summary-json")
+    post = _first(calls, "collect.sh post")
+    probe = _first(calls, "collect.sh probe")
+    summary = _first(calls, "cat /root/hal0-summary.json")
+    install_log = _first(calls, "cat /var/log/hal0/install-1.log")
+    uninstall = _first(calls, "installer/uninstall.sh")
+    leftovers = _first(calls, "collect.sh leftovers")
+    destroy = _first(calls, "pct destroy 172")
+    assert pre < install < post < probe < uninstall < leftovers < destroy
+    assert summary < uninstall and install_log < uninstall, (
+        "a purge deletes the install log: it is copied out first"
+    )
+    assert (host.out / "install.log").read_text().strip() == "the install log"
+    text = (host.out / "leftovers.txt").read_text()
+    assert "hal0_user=absent" in text and "pre_" not in text
+    assert len([c for c in calls if "collect.sh leftovers" in c]) == 1
+
+
+def test_a_failed_uninstall_is_recorded_and_the_leftovers_are_still_collected(host):
+    r = host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        FAKE_UNINSTALL_RC="3",
+    )  # fmt: skip
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert "uninstall_exit=3" in note
+    assert (host.state / "leftovers-started").exists()
+    assert _result(host)["uninstall"]["exit"] == 3
+    assert "destroyed=172" in note and not (host.state / "present").exists()
+    assert r.returncode == 0, "the run's own status is about the install and the chat"
+
+
+def test_a_hung_uninstall_is_cut_the_leftovers_are_collected_and_the_guest_is_destroyed(host):
+    started = time.monotonic()
+    r = host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        HAL0_MATRIX_TIMEOUT_UNINSTALL="2", FAKE_UNINSTALL_SLEEP="60",
+    )  # fmt: skip
+    assert time.monotonic() - started < 90
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert "uninstall_exit=timeout" in note
+    assert "ended=uninstall_timeout" in note
+    assert "2s deadline" in next(n for n in note if n.startswith("ended_detail="))
+    calls = _plain_calls(host)
+    assert _first(calls, "installer/uninstall.sh") < _first(calls, "pkill -KILL") < _first(
+        calls, "collect.sh leftovers"
+    ) < _first(calls, "pct destroy 172")  # fmt: skip
+    assert (host.state / "uninstall-killed").exists(), "the hung uninstaller is ended in the guest"
+    assert "destroyed=172" in note and not (host.state / "present").exists()
+    res = _result(host)
+    assert res["aborted"] == "uninstall_timeout"
+    assert res["uninstall"]["exit"] == "timeout"
+    assert res["install_exit_code"] == 0, "the install's own verdict stands"
+    assert (host.out / "leftovers.txt").read_text().strip() != ""
+    assert "LEFT BEHIND" not in r.stderr
+
+
+def test_a_hung_uninstall_whose_guest_cannot_be_destroyed_reports_left_behind(host):
+    r = host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        HAL0_MATRIX_TIMEOUT_UNINSTALL="2", FAKE_UNINSTALL_SLEEP="60", FAKE_DESTROY_FAILS="1",
+    )  # fmt: skip
+    assert r.returncode == 1
+    assert "LEFT BEHIND: 172" in r.stderr
+    assert "left_behind=172" in (host.out / "run.txt").read_text()
+    assert (host.state / "leftovers-started").exists()
+
+
+def test_a_leftovers_collector_that_hangs_is_cut_and_the_guest_is_still_destroyed(host):
+    started = time.monotonic()
+    host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        HAL0_MATRIX_TIMEOUT_LEFTOVERS="2", FAKE_LEFTOVERS_SLEEP="60",
+    )  # fmt: skip
+    assert time.monotonic() - started < 90
+    assert "destroyed=172" in (host.out / "run.txt").read_text()
+    assert not (host.state / "present").exists()
+    items = _result(host)["uninstall"]["items"]
+    assert items == [
+        {"name": "leftovers_collected", "expect": "collected", "found": "missing", "pass": False}
+    ]
+
+
+def test_a_leftovers_collector_that_fails_is_a_failure_not_a_clean_bill(host):
+    r = host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        FAKE_LEFTOVERS_FAILS="1",
+    )  # fmt: skip
+    assert "collect leftovers failed" in r.stderr
+    assert [i["pass"] for i in _result(host)["uninstall"]["items"]] == [False]
+    assert not (host.state / "present").exists()
+
+
+def test_the_leftovers_judgement_reaches_result_json_with_names_and_values(host):
+    host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        FAKE_LEFT_OVERRIDE="hal0_uid_procs=2 hal0_uid_proc_names=hal0-api,python3 hal0_user=present",
+    )  # fmt: skip
+    items = {i["name"]: i for i in _result(host)["uninstall"]["items"]}
+    assert items["hal0_uid_procs"] == {
+        "name": "hal0_uid_procs", "expect": "0", "found": "2 (hal0-api, python3)", "pass": False,
+    }  # fmt: skip
+    assert items["hal0_user"]["pass"] is False
+    assert items["path_etc_hal0"]["pass"] is True
+
+
+def test_something_the_template_already_had_is_judged_against_the_pre_snapshot(host):
+    both = "avahi_hal0_services=hal0.service containers_conf_sha256=" + "c" * 64
+    host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        FAKE_PRE_OVERRIDE=both, FAKE_LEFT_OVERRIDE=both,
+    )  # fmt: skip
+    un = _result(host)["uninstall"]
+    assert [i["name"] for i in un["items"] if not i["pass"]] == []
+
+
+def test_a_guest_that_prints_hostile_leftovers_gets_sanitised_values_in_result_json(host):
+    host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        FAKE_LEFT_OVERRIDE="units_loaded=$(touch${IFS}/x),<b>.service avahi_hal0_services=" + "q" * 900,
+    )  # fmt: skip
+    for i in _result(host)["uninstall"]["items"]:
+        assert len(i["found"]) <= 200 and all(" " <= c <= "~" for c in i["found"]), i
+        assert "$" not in i["found"] and "<" not in i["found"] and ";" not in i["found"]
+
+
+def test_an_interrupt_during_the_uninstall_still_collects_the_leftovers_and_destroys(host):
+    proc = spawn(
+        host, UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        FAKE_UNINSTALL_SLEEP="60",
+    )  # fmt: skip
+    try:
+        _wait_for(host.state / "uninstall-started", proc)
+        os.killpg(proc.pid, signal.SIGINT)
+        err = proc.communicate(timeout=120)[1]
+    finally:
+        kill_group(proc)
+    assert proc.returncode == 130, err
+    calls = _plain_calls(host)
+    assert _first(calls, "installer/uninstall.sh") < _first(calls, "collect.sh leftovers")
+    assert _first(calls, "collect.sh leftovers") < _first(calls, "pct destroy 172")
+    assert not (host.state / "present").exists()
+    assert "LEFT BEHIND" not in err
+    assert _result(host)["uninstall"]["mode"] == "purge"
+
+
+def test_the_memory_watch_stays_on_during_the_uninstall(host):
+    """Host memory falls while the uninstaller runs: the run is aborted through
+    the normal cleanup, the container goes first and nothing is collected."""
+    started = time.monotonic()
+    r = host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        **_watch_env(FAKE_LOW_DURING_UNINSTALL="1", FAKE_UNINSTALL_SLEEP="60"),
+    )  # fmt: skip
+    assert time.monotonic() - started < 40
+    assert r.returncode == 1, r.stderr
+    note = (host.out / "run.txt").read_text().splitlines()
+    assert "aborted=host_memory_low" in note
+    calls = _plain_calls(host)
+    destroy = _first(calls, "pct destroy 172")
+    assert not [c for c in calls[:destroy] if "collect.sh leftovers" in c]
+    assert not (host.state / "leftovers-started").exists()
+    assert not (host.state / "present").exists()
+    assert _result(host)["aborted"] == "host_memory_low"
+
+
+def test_the_uninstall_log_is_cut_at_the_cap(host):
+    r = host.run(
+        UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
+        **_capped(FAKE_BIG_UNINSTALL="20000"),
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    assert (host.out / "uninstall.log").stat().st_size == 4096
+    assert "truncated=uninstall.log" in _notes(host)
+
+
+def test_the_dry_run_plans_the_uninstall_and_touches_nothing(host, tmp_path):
+    r = host.dry(UNATT, "--uninstall", "purge")
+    assert r.returncode == 0, r.stderr
+    plan = "\n".join(plan_lines(r)).replace("\\", "")
+    assert "uninstall: purge, run from the installed release" in plan
+    assert "bash /usr/lib/hal0/current/installer/uninstall.sh --force --purge" in plan
+    assert "collect.sh leftovers" in plan
+    assert host.calls() == [] and not host.out.exists()
+    tree = _git_tree(tmp_path)
+    r = host.dry("u2404-cpu", "--uninstall", "default", "--source", f"tree:{tree}")
+    plan = "\n".join(plan_lines(r)).replace("\\", "")
+    assert "uninstall: default, run from the tree that installed hal0" in plan
+    assert "cd /root/hal0-src && bash installer/uninstall.sh --force" in plan
+    assert "--force --purge" not in plan.split("uninstall: default")[1].split("collect.sh")[0]
+
+
+def test_the_uninstall_deadline_default_and_its_override(host):
+    default = "\n".join(plan_lines(host.dry(UNATT, "--uninstall", "purge")))
+    assert "uninstall deadline: 900 s" in default
+    custom = "\n".join(
+        plan_lines(host.dry(UNATT, "--uninstall", "purge", HAL0_MATRIX_TIMEOUT_UNINSTALL="120"))
+    )
+    assert "uninstall deadline: 120 s" in custom
+    for bad in ("0", "9x", "-3"):
+        got = "\n".join(
+            plan_lines(host.dry(UNATT, "--uninstall", "purge", HAL0_MATRIX_TIMEOUT_UNINSTALL=bad))
+        )
+        assert "uninstall deadline: 900 s" in got, bad
+
+
 # --- the wrapper -----------------------------------------------------------
 
 
@@ -1741,6 +2090,18 @@ def test_wrapper_prints_the_old_row_shape(host):
     assert row["clone_id"] == 172
     assert row["install_ok"] is True and row["smoke_ok"] is True
     assert row["uninstall_ok"] is True and row["residue"] == "clean"
+
+
+def test_wrapper_runs_a_purge_and_names_what_was_left_behind(host):
+    r = host.run(
+        "--vmid", "172", "--out", str(host.out), script=WRAPPER,
+        FAKE_LEFT_OVERRIDE="path_etc_hal0=present hal0_user=present",
+    )  # fmt: skip
+    assert r.returncode != 0
+    row = json.loads(r.stdout.strip().splitlines()[-1])
+    assert row["uninstall_ok"] is False
+    assert row["residue"] == "hal0_user path_etc_hal0"
+    assert any("uninstall.sh --force --purge" in c.replace("\\", "") for c in host.calls())
 
 
 def test_wrapper_ignores_with_models_once(host):

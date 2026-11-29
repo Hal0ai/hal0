@@ -4,7 +4,7 @@
 # result, write result.json, destroy the container.
 #
 #   run-shape.sh <shape-id> [--source stable|preview|nightly|tree:<dir>]
-#                [--vmid N] [--keep] [--uninstall] [--out DIR]
+#                [--vmid N] [--keep] [--uninstall none|default|purge] [--out DIR]
 #                [--timeout SECONDS] [--dry-run]
 #
 # Exit 0: the install exited 0 and the chat probe answered. 1: anything else
@@ -17,6 +17,21 @@
 # machine; the terminal driver is printed, never started. The function prints
 # each command it would have sent and answers the read-only questions from
 # canned text. Nothing is created on the host or in the output directory.
+#
+# --uninstall (default none: nothing more is done or called than without it):
+# after the install, the probes and the post collection, the artifacts are copied
+# out of the guest (a purge deletes the install log), then the release's own
+# uninstaller runs: `uninstall.sh --force` (default; --purge added for purge) from
+# the same tree that installed hal0, that is /root/hal0-src for --source tree:<dir>
+# (uninstall_source=tree) and /usr/lib/hal0/current/installer for every other source
+# (uninstall_source=installed). Its output goes to uninstall.log, its exit to run.txt
+# (uninstall_exit=<n>). It runs under its own deadline, HAL0_MATRIX_TIMEOUT_UNINSTALL
+# (default 900 s), with the same kill as the install; on expiry run.txt says
+# uninstall_exit=timeout and ended=uninstall_timeout and the guest's uninstaller is
+# killed. Then `collect.sh leftovers` (deadline HAL0_MATRIX_TIMEOUT_LEFTOVERS, 120 s)
+# writes leftovers.txt, which result.py judges against the pre_ keys of pre.txt into
+# result.json's `uninstall`. Whatever the uninstall does, the leftovers are collected
+# and the container destroyed under the usual rules, and the memory watch stays on.
 #
 # Operating note: the guest takes a DHCP address on the host's bridge
 # (HAL0_MATRIX_BRIDGE), and the product the install starts listens on all of its
@@ -55,7 +70,8 @@ source "${HERE}/lib/pve.sh"
 # Deadlines (seconds) for guest commands longer than ct_exec's default 120.
 T_SLOW=300      # package install, unpacking a tree, downloading install.sh
 T_PROBE="$(_pve_t PROBE 900)"  # collect.sh probe (a chat, a memory write, a Hermes reply); HAL0_MATRIX_TIMEOUT_PROBE
-T_UNINSTALL=600
+T_UNINSTALL="$(_pve_t UNINSTALL 900)"      # the uninstaller; HAL0_MATRIX_TIMEOUT_UNINSTALL
+T_LEFTOVERS="$(_pve_t LEFTOVERS 120)"      # collect.sh leftovers; HAL0_MATRIX_TIMEOUT_LEFTOVERS
 
 INSTALL_URL="https://hal0.dev/install.sh"
 SUMMARY_PATH="/root/hal0-summary.json"
@@ -84,21 +100,21 @@ end_run() {
 }
 
 # ── arguments ────────────────────────────────────────────────────────────────
-SHAPE_ID="" SOURCE="stable" VMID="" KEEP=0 UNINSTALL=0 OUT="" TIMEOUT=5400 DRY_RUN=0
+SHAPE_ID="" SOURCE="stable" VMID="" KEEP=0 UNINSTALL="none" OUT="" TIMEOUT=5400 DRY_RUN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --source | --vmid | --out | --timeout)
+    --source | --vmid | --out | --timeout | --uninstall)
       [[ $# -ge 2 ]] || die2 "$1 needs a value"
       case "$1" in
         --source) SOURCE="$2" ;;
         --vmid) VMID="$2" ;;
         --out) OUT="$2" ;;
         --timeout) TIMEOUT="$2" ;;
+        --uninstall) UNINSTALL="$2" ;;
       esac
       shift 2
       ;;
     --keep) KEEP=1; shift ;;
-    --uninstall) UNINSTALL=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h | --help) usage; exit 0 ;;
     -*) usage; die2 "unknown option: $1" ;;
@@ -112,6 +128,10 @@ done
 [[ -n "$SHAPE_ID" ]] || { usage; die2 "no shape id given"; }
 [[ "$SHAPE_ID" =~ ^[A-Za-z0-9._-]+$ ]] || die2 "bad shape id: ${SHAPE_ID}"
 [[ "$TIMEOUT" =~ ^[1-9][0-9]{0,6}$ ]] || die2 "--timeout must be a number of seconds"
+case "$UNINSTALL" in
+  none | default | purge) ;;
+  *) die2 "--uninstall must be none, default or purge (got '${UNINSTALL}')" ;;
+esac
 [[ -z "$VMID" || "$VMID" =~ ^[1-9][0-9]{0,8}$ ]] || die2 "--vmid must be a number"
 
 CHANNEL="" TREE_DIR=""
@@ -252,6 +272,7 @@ INTERRUPTED=0      # signal number that stopped the run
 PREREQS=""         # packages the harness installed before the installer ran
 STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 POST_DONE=0 PULL_DONE=0 RESULT_WRITTEN=0
+UNINSTALL_STARTED=0 LEFTOVERS_DONE=0   # the uninstall began / the leftovers were collected
 CHILD_PID="" CHILD_TREE=0
 CUT_ON_VERDICT=0   # cleanup only: a verdict from the memory watch ends the collection
 CLEANED=0
@@ -413,9 +434,18 @@ write_result() {
   python3 -I "${HERE}/result.py" assemble \
     --shape "$SHAPE_ID" --source "$SOURCE" --vmid "$VMID" \
     --pre "${ART}/pre.txt" --post "${ART}/post.txt" --probe "${ART}/probe.txt" \
+    --leftovers "${ART}/leftovers.txt" \
     --driver "${ART}/driver.json" --summary "${ART}/summary.json" --run "${ART}/run.txt" \
     --prereqs "$PREREQS" --started "$STARTED" --out "${ART}/result.json" \
     || log "could not write result.json"
+}
+
+# collect_leftovers: what the uninstall left in the guest, under its own
+# deadline. A failure is noted and never stops the run: the destroy follows.
+collect_leftovers() {
+  LEFTOVERS_DONE=1
+  CT_EXEC_TIMEOUT=$T_LEFTOVERS _PVE_STREAM=leftovers ct_exec "$VMID" "bash /root/collect.sh leftovers" \
+    >"${ART}/leftovers.txt" 2>>"${ART}/collect.err" || log "collect leftovers failed"
 }
 
 finish_result() {
@@ -423,6 +453,8 @@ finish_result() {
   if [[ "$GUEST_UP" == "1" ]]; then
     [[ "$POST_DONE" == "1" ]] || collect_post
     [[ "$PULL_DONE" == "1" ]] || pull_artifacts
+    # An uninstall that began and was cut short (a signal) still leaves its leftovers.
+    [[ "$UNINSTALL_STARTED" == "0" || "$LEFTOVERS_DONE" == "1" ]] || collect_leftovers
   fi
   write_result
 }
@@ -782,6 +814,9 @@ if [[ "$DRY_RUN" == "1" ]]; then
   ART="$SCRATCH"
   plan "would write artifacts to ${OUT:-tests/harness/reports/install-matrix/<UTC timestamp>-${SHAPE_ID}}"
   plan "probe deadline: ${T_PROBE} s (HAL0_MATRIX_TIMEOUT_PROBE)"
+  if [[ "$UNINSTALL" != "none" ]]; then
+    plan "uninstall deadline: ${T_UNINSTALL} s (HAL0_MATRIX_TIMEOUT_UNINSTALL), leftovers deadline: ${T_LEFTOVERS} s (HAL0_MATRIX_TIMEOUT_LEFTOVERS)"
+  fi
 else
   [[ -n "$OUT" ]] || OUT="${REPORT_ROOT}/$(date -u +%Y%m%dT%H%M%SZ)-${SHAPE_ID}"
   mkdir -p "$OUT"
@@ -994,22 +1029,47 @@ if [[ "$INSTALL_RC" == "0" ]]; then
   CT_EXEC_TIMEOUT=$T_PROBE _PVE_STREAM=probe ct_exec "$VMID" "bash /root/collect.sh probe" >"${ART}/probe.txt" 2>>"${ART}/collect.err" || log "collect probe failed"
 fi
 
-# ── step 10: optional uninstall and residue check ────────────────────────────
-if [[ "$UNINSTALL" == "1" ]]; then
-  log "uninstalling"
-  UNINSTALL_OK=0
-  CT_EXEC_TIMEOUT=$T_UNINSTALL _PVE_STREAM=transcript-uninstall ct_exec "$VMID" 'hal0 uninstall --purge --force || bash /usr/lib/hal0/current/installer/uninstall.sh --purge --force || bash /opt/hal0/installer/uninstall.sh --purge --force' 2>&1 \
-    | _pve_cap_stream transcript-uninstall "$(_pve_cap)" >>"${ART}/transcript-uninstall.txt" && UNINSTALL_OK=1
-  # shellcheck disable=SC2016  # the guest shell expands these, not this one
-  RESIDUE_SCRIPT='r=""; for p in /opt/hal0 /usr/lib/hal0/current /etc/hal0 /var/lib/hal0 /usr/local/bin/hal0 /usr/local/bin/hal0-agent; do [ -e "$p" ] && r="$r path:$p"; done; for u in hal0-api hal0-openwebui hal0-agent@; do systemctl list-unit-files 2>/dev/null | grep -q "^$u" && r="$r unit:$u"; done; getent group hal0 >/dev/null && r="$r group:hal0"; echo "$r"'
-  if residue="$(_PVE_STREAM=residue ct_exec "$VMID" "$RESIDUE_SCRIPT" 2>/dev/null)"; then
-    residue="$(printf '%s' "$residue" | tr -cd 'A-Za-z0-9 :/@._-' | tr -s ' ' | sed -e 's/^ *//' -e 's/ *$//')"
-    if [[ -z "$residue" ]]; then residue="clean"; else UNINSTALL_OK=0; fi
+# ── step 10: optional uninstall, then what it left behind ────────────────────
+# The release's own uninstaller, from the tree that installed hal0: the packed
+# tree for --source tree:, the installed release for every other source. The
+# artifacts are copied out first (a purge deletes the install log), and after
+# that nothing here can stop the leftovers being collected or the guest being
+# destroyed: a failure, a hang and a kill are all recorded and the run goes on.
+ct_exec_uninstall() {
+  CT_EXEC_TIMEOUT=$((T_UNINSTALL + 60)) _PVE_STREAM=uninstall.log ct_exec "$VMID" "$UNINSTALL_SCRIPT" 2>&1 \
+    | _pve_cap_stream uninstall.log "$(_pve_cap)" >"${ART}/uninstall.log"
+}
+
+if [[ "$UNINSTALL" != "none" ]]; then
+  UNINSTALL_FLAGS="--force"
+  [[ "$UNINSTALL" != "purge" ]] || UNINSTALL_FLAGS+=" --purge"
+  if [[ -n "$TREE_DIR" ]]; then
+    UNINSTALL_SOURCE="tree"
+    UNINSTALL_SCRIPT="cd /root/hal0-src && bash installer/uninstall.sh ${UNINSTALL_FLAGS} < /dev/null"
+    plan "uninstall: ${UNINSTALL}, run from the tree that installed hal0"
   else
-    residue="unknown"
-    UNINSTALL_OK=0
+    UNINSTALL_SOURCE="installed"
+    UNINSTALL_SCRIPT="bash /usr/lib/hal0/current/installer/uninstall.sh ${UNINSTALL_FLAGS} < /dev/null"
+    plan "uninstall: ${UNINSTALL}, run from the installed release"
   fi
-  printf 'uninstall_ok=%s\nresidue=%s\n' "$UNINSTALL_OK" "$residue" >>"${ART}/run.txt"
+  [[ "$PULL_DONE" == "1" ]] || pull_artifacts
+  printf 'uninstall_mode=%s\nuninstall_source=%s\n' "$UNINSTALL" "$UNINSTALL_SOURCE" >>"${ART}/run.txt"
+  UNINSTALL_STARTED=1
+  log "uninstalling (${UNINSTALL}, from the ${UNINSTALL_SOURCE} tree)"
+  uninstall_rc=0
+  run_bounded "$T_UNINSTALL" ct_exec_uninstall || uninstall_rc=$?
+  if [[ "$uninstall_rc" == "124" ]]; then
+    printf 'uninstall_exit=timeout\nended=uninstall_timeout\nended_detail=the uninstall passed its %ss deadline and was stopped\n' \
+      "$T_UNINSTALL" >>"${ART}/run.txt"
+    log "the uninstall passed its ${T_UNINSTALL}s deadline and was stopped"
+    # The ssh that carried it is gone, the uninstaller may not be: end it, so the
+    # leftovers show a settled guest. Whatever goes wrong here is lost.
+    CT_EXEC_TIMEOUT=30 ct_exec "$VMID" "pkill -KILL -f 'installer/[u]ninstall.sh'" >/dev/null 2>&1 || true
+  else
+    printf 'uninstall_exit=%s\n' "$uninstall_rc" >>"${ART}/run.txt"
+    log "uninstall exited ${uninstall_rc}"
+  fi
+  collect_leftovers
 fi
 
 # ── steps 11 and 12: copy out, assemble, report ──────────────────────────────

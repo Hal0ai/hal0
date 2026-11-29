@@ -218,11 +218,24 @@ PROBE_KEYS = {
 }  # fmt: skip
 
 
-def test_pre_prints_disk_and_rx(guest: Guest):
+LEFTOVER_KEYS = [
+    "hal0_uid_procs", "hal0_uid_proc_names", "hal0_user", "hal0_group", "units_loaded",
+    "unit_files", "quadlet_slot_files", "podman_containers", "podman_images",
+    "podman_images_hal0ai", "memory_dropins", "path_etc_hal0", "path_var_lib_hal0",
+    "path_usr_lib_hal0", "path_var_log_hal0", "path_run_hal0", "path_usr_local_bin_hal0",
+    "containers_conf_sha256", "avahi_conf_sha256", "avahi_hal0_services", "apparmor_record",
+]  # fmt: skip
+PRE_ALL_KEYS = PRE_KEYS | {f"pre_{k}" for k in LEFTOVER_KEYS}
+
+
+def test_pre_prints_disk_and_rx_and_the_leftovers_snapshot_under_a_pre_prefix(guest: Guest):
     proc, kv = guest.run("pre")
     assert proc.returncode == 0
     assert proc.stderr == ""
-    assert kv == {"disk_used_bytes": "4242424242", "net_rx_bytes": "1234"}
+    assert kv["disk_used_bytes"] == "4242424242"
+    assert kv["net_rx_bytes"] == "1234"
+    assert set(kv) == PRE_ALL_KEYS
+    assert "hal0_user" not in kv, "only the prefixed names are printed in pre"
 
 
 def test_post_counts_slots(guest: Guest):
@@ -402,7 +415,7 @@ def test_hermes_key_stays_out_of_arguments_and_output(guest: Guest):
     assert KEY not in (guest.stubs / "curl.args").read_text()
 
 
-@pytest.mark.parametrize("mode", ["post", "probe"])
+@pytest.mark.parametrize("mode", ["pre", "post", "probe", "leftovers"])
 def test_no_stray_stderr(guest: Guest, mode: str):
     guest.hermes_env()
     proc, _ = guest.run(mode)
@@ -421,7 +434,7 @@ def test_values_are_single_line(guest: Guest):
         "systemctl",
         "#!/usr/bin/env bash\nprintf '%s\\n' 'a.service loaded failed failed A' 'b.service x y z'\n",
     )
-    for mode in ("pre", "post", "probe"):
+    for mode in ("pre", "post", "probe", "leftovers"):
         proc, _ = guest.run(mode)
         for line in proc.stdout.splitlines():
             key, sep, _ = line.partition("=")
@@ -430,7 +443,13 @@ def test_values_are_single_line(guest: Guest):
 
 
 @pytest.mark.parametrize(
-    ("mode", "keys"), [("pre", PRE_KEYS), ("post", POST_KEYS), ("probe", PROBE_KEYS)]
+    ("mode", "keys"),
+    [
+        ("pre", PRE_ALL_KEYS),
+        ("post", POST_KEYS),
+        ("probe", PROBE_KEYS),
+        ("leftovers", set(LEFTOVER_KEYS)),
+    ],
 )
 def test_every_key_prints_with_no_tools(guest: Guest, mode: str, keys: set[str]):
     """A failed install: no hal0, curl, systemctl or Python. Every key, exit 0."""
@@ -530,3 +549,230 @@ def test_unknown_mode_exits_zero(guest: Guest):
     proc, kv = guest.run("bogus")
     assert proc.returncode == 0
     assert kv == {}
+
+
+# --- leftovers: what an uninstall left in the guest ---------------------------
+
+
+def _clean_guest(guest: Guest) -> None:
+    """A guest with no hal0 anywhere: root only in passwd and group, no
+    processes of another user, systemctl lists nothing, no podman."""
+    (guest.root / "etc").mkdir(exist_ok=True)
+    (guest.root / "etc/passwd").write_text("root:x:0:0:root:/root:/bin/bash\n")
+    (guest.root / "etc/group").write_text("root:x:0:\n")
+    (guest.root / "proc").mkdir(exist_ok=True)
+    guest.write_bin("systemctl", "#!/usr/bin/env bash\nexit 0\n")
+
+
+def _proc(guest: Guest, pid: int, name: str, uid: int) -> None:
+    d = guest.root / "proc" / str(pid)
+    d.mkdir(parents=True)
+    (d / "status").write_text(
+        f"Name:\t{name}\nState:\tS (sleeping)\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n"
+    )
+
+
+def _touch(guest: Guest, rel: str, text: str = "x\n") -> Path:
+    p = guest.root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    return p
+
+
+def test_leftovers_of_a_clean_guest(guest: Guest):
+    _clean_guest(guest)
+    proc, kv = guest.run("leftovers")
+    assert proc.returncode == 0 and proc.stderr == ""
+    assert list(kv) == LEFTOVER_KEYS, "fixed key names, in a fixed order"
+    assert kv["hal0_uid_procs"] == "0" and kv["hal0_uid_proc_names"] == ""
+    assert kv["hal0_user"] == "absent" and kv["hal0_group"] == "absent"
+    for key in ("units_loaded", "unit_files", "quadlet_slot_files", "memory_dropins"):
+        assert kv[key] == "", key
+    assert (kv["podman_containers"], kv["podman_images"], kv["podman_images_hal0ai"]) == (
+        "0", "0", "0",
+    )  # fmt: skip
+    for key in LEFTOVER_KEYS:
+        if key.startswith("path_"):
+            assert kv[key] == "absent", key
+    assert kv["containers_conf_sha256"] == "absent" and kv["avahi_conf_sha256"] == "absent"
+    assert kv["avahi_hal0_services"] == "" and kv["apparmor_record"] == "absent"
+
+
+def test_leftovers_count_the_processes_of_the_hal0_uid(guest: Guest):
+    _clean_guest(guest)
+    (guest.root / "etc/passwd").write_text(
+        "root:x:0:0:root:/root:/bin/bash\nhal0:x:995:994::/var/lib/hal0:/usr/sbin/nologin\n"
+    )
+    (guest.root / "etc/group").write_text("root:x:0:\nhal0:x:994:\n")
+    _proc(guest, 101, "hal0-api", 995)
+    _proc(guest, 102, "sshd", 0)
+    _proc(guest, 103, "python3", 995)
+    _, kv = guest.run("leftovers")
+    assert kv["hal0_user"] == "present" and kv["hal0_group"] == "present"
+    assert kv["hal0_uid_procs"] == "2"
+    assert kv["hal0_uid_proc_names"] == "hal0-api,python3"
+
+
+def test_leftovers_name_at_most_twenty_processes_and_keep_names_plain(guest: Guest):
+    _clean_guest(guest)
+    _touch(guest, "etc/passwd", "hal0:x:995:994::/var/lib/hal0:/bin/false\n")
+    for pid in range(200, 230):
+        _proc(guest, pid, f"w{pid}", 995)
+    _proc(guest, 300, "ev il;$(id)\x1b", 995)
+    _, kv = guest.run("leftovers")
+    assert kv["hal0_uid_procs"] == "31", "the count is not capped, the names are"
+    names = kv["hal0_uid_proc_names"].split(",")
+    assert len([n for n in names if n != "+more"]) <= 20
+    assert all(set(n) <= set("abcdefghijklmnopqrstuvwxyz0123456789@._:+-") for n in names), names
+    assert len(kv["hal0_uid_proc_names"]) <= 200
+
+
+def test_leftovers_name_the_loaded_units_that_match(guest: Guest):
+    _clean_guest(guest)
+    guest.write_bin(
+        "systemctl",
+        "#!/usr/bin/env bash\n"
+        'printf "%s\\n" "$*" >> "$STUB_DIR/systemctl.args"\n'
+        "printf '%s\\n' 'hal0-api.service loaded failed failed hal0 API' "
+        "'  hindsight-api.service loaded inactive dead x' "
+        "'● hermes-gateway.service not-found inactive dead y' "
+        "'ssh.service loaded active running z' 'hal0-slot@agent.service loaded active running s'\n",
+    )
+    _, kv = guest.run("leftovers")
+    assert (guest.stubs / "systemctl.args").read_text().split() == [
+        "list-units", "--all", "--plain", "--no-legend",
+    ]  # fmt: skip
+    assert kv["units_loaded"] == (
+        "hal0-api.service,hindsight-api.service,hermes-gateway.service,hal0-slot@agent.service"
+    )
+
+
+def test_leftovers_name_unit_files_quadlets_dropins_and_avahi_services(guest: Guest):
+    _clean_guest(guest)
+    for rel in (
+        "etc/systemd/system/hal0-api.service",
+        "etc/systemd/system/hindsight-api.service",
+        "etc/systemd/system/hermes-gateway.service",
+        "etc/systemd/system/ssh.service",
+        "etc/containers/systemd/hal0-slot@agent.container",
+        "etc/containers/systemd/other.container",
+        "etc/systemd/system/hindsight-api.service.d/extraction-model.conf",
+        "etc/systemd/system/hindsight-api.service.d/zzzz-hal0-memory-fold-in.conf",
+        "etc/systemd/system/hindsight-api.service.d/someone-elses.conf",
+        "etc/avahi/services/hal0.service",
+        "etc/avahi/services/hal0-addon-ui.service",
+        "etc/avahi/services/ssh.service",
+        "etc/hal0/containers-apparmor-previous",
+    ):
+        _touch(guest, rel)
+    _, kv = guest.run("leftovers")
+    assert (
+        kv["unit_files"]
+        == "hal0-api.service,hindsight-api.service,hindsight-api.service.d,hermes-gateway.service"
+    )
+    assert kv["quadlet_slot_files"] == "hal0-slot@agent.container"
+    assert kv["memory_dropins"] == "extraction-model.conf,zzzz-hal0-memory-fold-in.conf"
+    assert kv["avahi_hal0_services"] == "hal0.service,hal0-addon-ui.service"
+    assert kv["apparmor_record"] == "present"
+    assert kv["path_etc_hal0"] == "present"
+
+
+def test_leftovers_report_each_hal0_path(guest: Guest):
+    _clean_guest(guest)
+    for rel in ("var/lib/hal0/x", "usr/lib/hal0/current/y", "run/hal0/z", "var/log/hal0/l"):
+        _touch(guest, rel)
+    link = guest.root / "usr/local/bin/hal0"
+    link.parent.mkdir(parents=True)
+    link.symlink_to("/nowhere/at/all")  # a dangling link still counts as present
+    _, kv = guest.run("leftovers")
+    assert kv["path_var_lib_hal0"] == "present"
+    assert kv["path_usr_lib_hal0"] == "present"
+    assert kv["path_run_hal0"] == "present"
+    assert kv["path_var_log_hal0"] == "present"
+    assert kv["path_usr_local_bin_hal0"] == "present"
+    assert kv["path_etc_hal0"] == "absent"
+
+
+def test_leftovers_checksum_the_two_config_files(guest: Guest):
+    import hashlib
+
+    _clean_guest(guest)
+    _touch(guest, "etc/containers/containers.conf", '[containers]\napparmor_profile="x"\n')
+    _touch(guest, "etc/avahi/avahi-daemon.conf", "[server]\nhost-name=box\n")
+    _, kv = guest.run("leftovers")
+    want = hashlib.sha256(b'[containers]\napparmor_profile="x"\n').hexdigest()
+    assert kv["containers_conf_sha256"] == want
+    assert kv["avahi_conf_sha256"] == hashlib.sha256(b"[server]\nhost-name=box\n").hexdigest()
+
+
+PODMAN_STUB = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$STUB_DIR/podman.args"
+case "$1" in
+  ps) printf '%s\\n' aaa111 bbb222 ;;
+  images) printf '%s\\n' 'i1 ghcr.io/hal0ai/hal0-runner-vulkan' 'i1 ghcr.io/hal0ai/hal0-runner-vulkan' \\
+    'i2 docker.io/library/debian' 'i3 ghcr.io/hal0ai/halogen' ;;
+esac
+"""
+
+
+def test_leftovers_count_podman_containers_and_images(guest: Guest):
+    _clean_guest(guest)
+    guest.write_bin("podman", PODMAN_STUB)
+    _, kv = guest.run("leftovers")
+    assert kv["podman_containers"] == "2"
+    assert kv["podman_images"] == "3", "one image under two tags counts once"
+    assert kv["podman_images_hal0ai"] == "2"
+    args = (guest.stubs / "podman.args").read_text()
+    assert "ps" in args and "images" in args
+
+
+def test_a_podman_that_fails_is_not_a_zero(guest: Guest):
+    _clean_guest(guest)
+    guest.write_bin("podman", "#!/usr/bin/env bash\nexit 125\n")
+    _, kv = guest.run("leftovers")
+    assert (kv["podman_containers"], kv["podman_images"], kv["podman_images_hal0ai"]) == (
+        "-1", "-1", "-1",
+    )  # fmt: skip
+
+
+def test_a_missing_passwd_file_is_unknown_not_absent(guest: Guest):
+    _clean_guest(guest)
+    (guest.root / "etc/passwd").unlink()
+    _, kv = guest.run("leftovers")
+    assert kv["hal0_user"] == "unknown"
+    assert kv["hal0_uid_procs"] == "-1"
+
+
+def test_every_leftovers_command_is_bounded(guest: Guest):
+    """systemctl and podman hang: each is cut by its own deadline, and every
+    other key still prints."""
+    _clean_guest(guest)
+    guest.write_bin("systemctl", "#!/usr/bin/env bash\nexec sleep 30\n")
+    guest.write_bin("podman", "#!/usr/bin/env bash\nexec sleep 30\n")
+    started = time.monotonic()
+    proc, kv = guest.run(
+        "leftovers",
+        extra_env={"HAL0_COLLECT_LEFTOVERS_TIMEOUT": "1", "HAL0_COLLECT_PODMAN_TIMEOUT": "1"},
+    )
+    assert time.monotonic() - started < 25
+    assert proc.returncode == 0
+    assert list(kv) == LEFTOVER_KEYS
+    assert kv["units_loaded"] == "unknown"
+    assert kv["podman_containers"] == "-1"
+    assert kv["hal0_user"] == "absent"
+
+
+def test_leftover_values_are_printable_and_capped(guest: Guest):
+    _clean_guest(guest)
+    guest.write_bin(
+        "systemctl",
+        '#!/usr/bin/env bash\nfor i in $(seq 1 60); do echo "hal0-unit-number-$i.service loaded a b"; done\n',
+    )
+    _touch(guest, "etc/systemd/system/hal0-we\tird\x01.service")
+    proc, kv = guest.run("leftovers")
+    assert proc.returncode == 0
+    for key, value in kv.items():
+        assert len(value) <= 200, key
+        assert all(" " <= ch <= "~" for ch in value), (key, value)
+    assert kv["units_loaded"].endswith("+more"), "a list cut at the cap says so"
+    assert "weird.service" in kv["unit_files"]

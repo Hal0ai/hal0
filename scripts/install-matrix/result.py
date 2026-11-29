@@ -17,6 +17,14 @@ guest after the install; null when absent or not version-shaped). ``--driver`` i
 ``--summary-json`` file. Any input may be missing or unreadable: its fields
 come out as null. A number collect.sh could not measure (-1) is also null.
 
+``--leftovers`` is the ``key=value`` file ``collect.sh leftovers`` printed after an
+uninstall; with the ``pre_`` keys of ``--pre`` and the ``uninstall_mode``,
+``uninstall_source`` and ``uninstall_exit`` lines of ``--run`` it gives
+``uninstall``: ``{mode, source, exit, items: [{name, expect, found, pass}]}``,
+null when no uninstall ran. Each item is judged against the guest's own state
+before the install, and a value that is not of its key's shape reads as
+``unknown`` and fails.
+
 ``last_step`` is the last ``ui_step "<title>"`` title, in the order of the
 installer's source, that has a duration in the summary. The summary's own key
 order is a bash hash order and is never used.
@@ -270,8 +278,167 @@ def abort_fields(note: dict[str, str] | None):
     return ended, detail if _DETAIL.fullmatch(detail) else None
 
 
+# --- the uninstall verdict ---------------------------------------------------
+# collect.sh leftovers (after the uninstall) and the pre_-prefixed copy in pre.txt
+# (before the install) are compared here. A guest wrote both, so every value is
+# checked again against the one shape its key can have; anything else reads as
+# "unknown", which never passes.
+_LO_COUNT = re.compile(r"[0-9]{1,6}")
+_LO_SHA = re.compile(r"[0-9a-f]{64}")
+_LO_BAD_NAME = re.compile(r"[^A-Za-z0-9@._:+-]")
+_LO_MAX_NAMES = 20
+_LO_MAX_NAME = 60
+_UNKNOWN = "unknown"
+
+
+def _lo_count(kv: dict[str, str] | None, key: str) -> int | None:
+    value = text(kv, key)
+    return int(value) if value is not None and _LO_COUNT.fullmatch(value) else None
+
+
+def _lo_state(kv: dict[str, str] | None, key: str) -> str | None:
+    value = text(kv, key)
+    return value if value in ("present", "absent") else None
+
+
+def _lo_sha(kv: dict[str, str] | None, key: str) -> str | None:
+    value = text(kv, key)
+    if value is not None and (value == "absent" or _LO_SHA.fullmatch(value)):
+        return value
+    return None
+
+
+def _lo_names(kv: dict[str, str] | None, key: str) -> list[str] | None:
+    """A comma list of names, each cut down to its plain characters; None for an
+    absent key or the collector's own ``unknown``. At most 20 names, the rest
+    shown as ``+more``."""
+    value = text(kv, key)
+    if value is None or value == _UNKNOWN:
+        return None
+    names = [_LO_BAD_NAME.sub("", n)[:_LO_MAX_NAME] for n in value.split(",")]
+    names = [n for n in names if n]
+    if len(names) > _LO_MAX_NAMES:
+        names = [*names[:_LO_MAX_NAMES], "+more"]
+    return names
+
+
+def _lo_item(name: str, expect: str, found: str, ok: bool) -> dict:
+    return {"name": name, "expect": expect[:200], "found": found[:200], "pass": ok}
+
+
+def _pre_key(key: str) -> str:
+    return f"pre_{key}"
+
+
+def _lo_count_item(key: str, left, pre, *, names: list[str] | None = None) -> dict:
+    """A count that may not exceed what the guest had before the install."""
+    found = _lo_count(left, key)
+    before = _lo_count(pre, _pre_key(key))
+    limit = before if before is not None else 0
+    if found is None:
+        return _lo_item(key, str(limit), _UNKNOWN, False)
+    shown = str(found)
+    if names:
+        shown += f" ({', '.join(names)})"
+    return _lo_item(key, str(limit), shown, found <= limit)
+
+
+def _lo_state_item(key: str, left, pre, *, expect: str | None = None) -> dict:
+    """present/absent: absent unless the guest already had it before the install."""
+    found = _lo_state(left, key)
+    if expect is None:
+        expect = "present" if _lo_state(pre, _pre_key(key)) == "present" else "absent"
+    return _lo_item(key, expect, found or _UNKNOWN, found == expect)
+
+
+def _lo_names_item(key: str, left, pre) -> dict:
+    """A name list with nothing in it that the guest did not already have."""
+    found = _lo_names(left, key)
+    before = _lo_names(pre, _pre_key(key)) or []
+    expect = "none" if not before else "only " + ",".join(before)
+    if found is None:
+        return _lo_item(key, expect, _UNKNOWN, False)
+    return _lo_item(key, expect, ",".join(found) or "none", all(n in before for n in found))
+
+
+def _lo_sha_item(key: str, left, pre) -> dict:
+    """A checksum equal to the one from before the install."""
+    found = _lo_sha(left, key)
+    before = _lo_sha(pre, _pre_key(key))
+    if before is None:
+        return _lo_item(key, "unknown (no pre-install value)", found or _UNKNOWN, False)
+    return _lo_item(key, before, found or _UNKNOWN, found == before)
+
+
+def _lo_na_item(key: str, left) -> dict:
+    return _lo_item(key, "n/a", _lo_state(left, key) or _UNKNOWN, True)
+
+
+def uninstall_items(mode: str, left: dict[str, str] | None, pre: dict[str, str] | None) -> list:
+    if not left:  # nothing, or nothing readable: never a clean bill
+        return [_lo_item("leftovers_collected", "collected", "missing", False)]
+    procs = _lo_names(left, "hal0_uid_proc_names")
+    items = [
+        _lo_count_item("hal0_uid_procs", left, pre, names=procs),
+        _lo_names_item("units_loaded", left, pre),
+        _lo_names_item("unit_files", left, pre),
+        _lo_names_item("quadlet_slot_files", left, pre),
+        _lo_count_item("podman_containers", left, pre),
+        _lo_state_item("path_usr_lib_hal0", left, pre),
+        _lo_state_item("path_usr_local_bin_hal0", left, pre),
+        _lo_names_item("memory_dropins", left, pre),
+        _lo_state_item("path_run_hal0", left, pre),
+        _lo_sha_item("containers_conf_sha256", left, pre),
+        _lo_sha_item("avahi_conf_sha256", left, pre),
+        _lo_names_item("avahi_hal0_services", left, pre),
+        _lo_state_item("apparmor_record", left, pre),
+    ]
+    if mode == "purge":
+        items += [
+            _lo_state_item("hal0_user", left, pre),
+            _lo_state_item("hal0_group", left, pre),
+            _lo_state_item("path_etc_hal0", left, pre),
+            _lo_state_item("path_var_lib_hal0", left, pre),
+            _lo_state_item("path_var_log_hal0", left, pre),
+            _lo_count_item("podman_images_hal0ai", left, pre),
+        ]
+    else:  # default: the data stays, the account may
+        items += [
+            _lo_state_item("path_var_lib_hal0", left, pre, expect="present"),
+            _lo_na_item("hal0_user", left),
+            _lo_na_item("hal0_group", left),
+        ]
+    return items
+
+
+def uninstall_exit(note: dict[str, str] | None):
+    value = text(note, "uninstall_exit")
+    if value == "timeout":
+        return value
+    if value is not None and re.fullmatch(r"[0-9]{1,3}", value):
+        return int(value)
+    return None
+
+
+def uninstall_block(note, pre, left):
+    """``uninstall`` for result.json: null when no uninstall ran. The mode and
+    the source come from run.txt (the harness wrote them), checked against the
+    fixed words; the items come from the guest's snapshots."""
+    mode = text(note, "uninstall_mode")
+    if mode not in ("default", "purge"):
+        return None
+    source = text(note, "uninstall_source")
+    return {
+        "mode": mode,
+        "source": source if source in ("tree", "installed") else None,
+        "exit": uninstall_exit(note),
+        "items": uninstall_items(mode, left, pre),
+    }
+
+
 def assemble(args: argparse.Namespace) -> dict:
     pre, post, probe = read_kv(args.pre), read_kv(args.post), read_kv(args.probe)
+    leftovers = read_kv(args.leftovers)
     driver, summary = read_json(args.driver), read_json(args.summary)
     summary = summary or {}
     note = read_kv(args.run)
@@ -334,6 +501,7 @@ def assemble(args: argparse.Namespace) -> dict:
         "installed_version": version_text(note),
         "guest_path": diag_text(post, "guest_path"),
         "hal0_bin": diag_text(post, "hal0_bin"),
+        "uninstall": uninstall_block(note, pre, leftovers),
     }
 
 
@@ -357,7 +525,7 @@ def main(argv: list[str]) -> int:
     a.add_argument("--shape", required=True)
     a.add_argument("--source", required=True)
     a.add_argument("--vmid", type=int, required=True)
-    for name in ("pre", "post", "probe", "driver", "summary", "run"):
+    for name in ("pre", "post", "probe", "leftovers", "driver", "summary", "run"):
         a.add_argument(f"--{name}", default=None)
     a.add_argument("--prereqs", default="")
     a.add_argument("--started", required=True)
@@ -367,7 +535,9 @@ def main(argv: list[str]) -> int:
     try:
         payload = assemble(args)
     except Exception:  # a result is always written: fall back to no inputs at all
-        blank = {name: None for name in ("pre", "post", "probe", "driver", "summary", "run")}
+        blank = {
+            name: None for name in ("pre", "post", "probe", "leftovers", "driver", "summary", "run")
+        }
         payload = assemble(argparse.Namespace(**{**vars(args), **blank}))
     write_private(args.out, payload)
     return 0

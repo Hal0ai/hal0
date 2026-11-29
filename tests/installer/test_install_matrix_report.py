@@ -375,3 +375,67 @@ def test_a_result_that_is_a_fifo_is_skipped_not_waited_for(tmp_path):
     assert proc.returncode == 0
     assert len(table_rows(proc.stdout)) == 1
     assert proc.stderr.count("\n") == 1
+
+
+# --- the uninstall section ---------------------------------------------------
+
+
+def _items(*bad: tuple[str, str, str]) -> list[dict]:
+    ok = {"name": "path_usr_lib_hal0", "expect": "absent", "found": "absent", "pass": True}
+    return [ok] + [{"name": n, "expect": e, "found": f, "pass": False} for n, e, f in bad]
+
+
+def test_a_report_without_an_uninstall_has_no_uninstall_section(tmp_path):
+    put(tmp_path, "a", make_result("u2604-cpu-terminal", "2026-11-28T10:00:00Z", uninstall=None))
+    put(tmp_path, "b", make_result("u2404-cpu", "2026-11-28T11:00:00Z"))
+    proc = run(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert "Uninstall" not in proc.stdout
+
+
+def test_each_failing_uninstall_item_is_one_line(tmp_path):
+    un = {
+        "mode": "purge", "source": "tree", "exit": 0,
+        "items": _items(
+            ("hal0_uid_procs", "0", "2 (hal0-api, python3)"),
+            ("path_etc_hal0", "absent", "present"),
+        ),
+    }  # fmt: skip
+    put(tmp_path, "a", make_result("u2604-cpu-terminal", "2026-11-28T10:00:00Z", uninstall=un))
+    proc = run(tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    section = proc.stdout.split("## Uninstall leftovers")[1]
+    lines = [ln for ln in section.splitlines() if ln.startswith("- ")]
+    assert len(lines) == 2
+    assert "u2604-cpu-terminal" in lines[0]
+    assert "hal0_uid_procs: expected 0, found 2 (hal0-api, python3)" in lines[0]
+    assert "path_etc_hal0: expected absent, found present" in lines[1]
+    assert "path_usr_lib_hal0" not in section, "a passing item is not listed"
+
+
+def test_a_clean_uninstall_says_none_and_a_failed_exit_is_listed(tmp_path):
+    clean = {"mode": "default", "source": "installed", "exit": 0, "items": _items()}
+    put(tmp_path, "a", make_result("u2404-cpu", "2026-11-28T10:00:00Z", uninstall=clean))
+    assert "None." in run(tmp_path).stdout.split("## Uninstall leftovers")[1]
+    bad = {"mode": "purge", "source": "tree", "exit": "timeout", "items": _items()}
+    put(tmp_path, "b", make_result("u2604-gpu", "2026-11-28T11:00:00Z", uninstall=bad))
+    section = run(tmp_path).stdout.split("## Uninstall leftovers")[1]
+    assert any("exit timeout" in ln for ln in section.splitlines() if ln.startswith("- "))
+
+
+def test_uninstall_values_in_the_report_are_neutralised(tmp_path):
+    un = {
+        "mode": "purge", "source": "tree", "exit": 0,
+        "items": _items(("x\x1b[31m*bold*", "<b>", "[l](http://e)‮" + "z" * 300)),
+    }  # fmt: skip
+    put(tmp_path, "a", make_result("u2404-cpu", "2026-11-28T10:00:00Z", uninstall=un))
+    out = run(tmp_path).stdout
+    assert "\x1b" not in out and "‮" not in out and "<b>" not in out
+    assert max(len(ln) for ln in out.splitlines()) < 600
+
+
+def test_a_malformed_uninstall_block_does_not_crash_the_report(tmp_path):
+    for n, bad in enumerate(("text", 5, {"items": "x"}, {"items": [1, None, {"pass": 2}]})):
+        put(tmp_path, f"r{n}", make_result("u2404-cpu", f"2026-11-28T1{n}:00:00Z", uninstall=bad))
+    proc = run(tmp_path)
+    assert proc.returncode == 0, proc.stderr

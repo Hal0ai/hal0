@@ -8,7 +8,9 @@ and prints one row per result in shape row order (``shapes.json``). A shape
 that is not in ``shapes.json`` is kept, after the known ones. A file that
 cannot be read or has another schema is skipped with one line on stderr. A
 missing value prints as ``-``. A second section lists, per failed run, the last
-step reached and the first failed unit. ``--latest-per-shape`` keeps only the
+step reached and the first failed unit. When any result has an ``uninstall``
+block, a third section lists each failing item on one line (what was expected
+and what was found). ``--latest-per-shape`` keeps only the
 run with the newest ``started_at`` for each shape.
 
 Standard library only.
@@ -216,6 +218,27 @@ def why_failed(res: dict) -> str | None:
     return None
 
 
+def uninstall_lines(res: dict) -> list[str] | None:
+    """One line per failing uninstall item (and one for an uninstall that did not
+    exit 0); None when the run had no uninstall block at all."""
+    un = res.get("uninstall")
+    if not isinstance(un, dict):
+        return None
+    who = f"{d(res.get('shape'))} ({d(started(res))})"
+    lines: list[str] = []
+    code = un.get("exit")
+    if code != 0:
+        lines.append(f"- {who}: uninstall {d(un.get('mode'))} exit {d(code)}")
+    items = un.get("items")
+    for it in items if isinstance(items, list) else []:
+        if isinstance(it, dict) and it.get("pass") is not True:
+            lines.append(
+                f"- {who}: {d(it.get('name'))}: expected {d(it.get('expect'))}, "
+                f"found {d(it.get('found'))}"
+            )
+    return lines
+
+
 def render(results: list[dict]) -> str:
     lines = ["| " + " | ".join(HEADERS) + " |", "|" + "|".join(["---"] * len(HEADERS)) + "|"]
     lines += ["| " + " | ".join(row(r)) + " |" for r in results]
@@ -231,6 +254,11 @@ def render(results: list[dict]) -> str:
             f"- {d(res.get('shape'))} ({d(started(res))}): {why}; last step: {d(res.get('last_step'))}; "
             f"first failed unit: {d(first)}"
         )
+    per_run = [ul for ul in (uninstall_lines(r) for r in results) if ul is not None]
+    if per_run:
+        lines += ["", "## Uninstall leftovers", ""]
+        flat = [ln for ul in per_run for ln in ul]
+        lines += flat or ["None."]
     return "\n".join(lines)
 
 

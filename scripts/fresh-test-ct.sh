@@ -17,7 +17,7 @@
 #   --with-models     accepted and ignored: the matrix containers share no
 #                     model store.
 #
-# It always runs with --uninstall. The JSON row has the same keys as before
+# It always runs with --uninstall purge. The JSON row has the same keys as before
 # (row, clone_id, install_ok, smoke_ok, uninstall_ok, residue, ip, elapsed_s),
 # built from the run's result.json and run.txt; ip is empty. Exit 0 only when the install,
 # the smoke probe, the uninstall and the residue check all came out clean.
@@ -56,7 +56,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-args=("$SHAPE" --uninstall)
+args=("$SHAPE" --uninstall purge)
 [[ -z "$VMID" ]] || args+=(--vmid "$VMID")
 [[ "$KEEP" != "1" ]] || args+=(--keep)
 [[ -z "$TREE" ]] || args+=(--source "tree:${TREE}")
@@ -79,10 +79,11 @@ fi
 python3 -I - "$result" "$elapsed" "$rc" <<'PY' || exit 1
 import json
 import os
+import re
 import sys
 
-result = json.load(open(sys.argv[1], encoding="utf-8"))
-# run.txt sits beside result.json: the container id and the uninstall verdict.
+result =json.load(open(sys.argv[1], encoding="utf-8"))
+# run.txt sits beside result.json: the container id.
 note = {}
 try:
     with open(os.path.join(os.path.dirname(sys.argv[1]), "run.txt"), encoding="utf-8") as fh:
@@ -91,7 +92,21 @@ try:
             note[key] = value
 except OSError:
     pass
-uninstall = {"ok": note.get("uninstall_ok") == "1", "residue": note.get("residue")}
+# The uninstall verdict is result.json's `uninstall`: the uninstaller exited 0 and
+# every leftover item passed. The residue is "clean", or the names of what failed.
+block = result.get("uninstall")
+items = block.get("items") if isinstance(block, dict) else None
+failed = [
+    re.sub(r"[^A-Za-z0-9_]", "", str(i.get("name")))
+    for i in (items if isinstance(items, list) else [])
+    if isinstance(i, dict) and i.get("pass") is not True
+]
+if not isinstance(block, dict) or not isinstance(items, list) or not items:
+    uninstall = {"ok": False, "residue": "unknown"}
+else:
+    code = block.get("exit")
+    parts = ([] if code == 0 else [f"exit_{re.sub(r'[^A-Za-z0-9]', '', str(code))}"]) + failed
+    uninstall = {"ok": code == 0 and not failed, "residue": " ".join(parts) or "clean"}
 chat = result.get("chat") or {}
 print(
     json.dumps(

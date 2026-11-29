@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # scripts/install-matrix/collect.sh — measure a hal0 install from inside the guest.
 #
-# Usage:  collect.sh pre|post|probe     (run as root, in the guest)
+# Usage:  collect.sh pre|post|probe|leftovers     (run as root, in the guest)
+#
+# `pre` also prints the leftovers snapshot with every key prefixed pre_ (the
+# guest's state before the install); `leftovers` prints it unprefixed, after an
+# uninstall. See the leftovers section below.
 #
 # Prints key=value lines, one per key, values on a single line. A key whose
 # value could not be measured prints its "unknown" value: -1 for a number, 0 for
@@ -397,12 +401,233 @@ print(key.replace("\n", " "))
     emit hermes_reply_s "$secs"
 }
 
+# ---------------------------------------------------------------------------
+# leftovers: what an uninstall left in the guest
+# ---------------------------------------------------------------------------
+# Taken twice: before the install (`pre`, every key with a pre_ prefix, so the
+# guest's own state is the baseline) and after the uninstall (`leftovers`, the
+# plain key names). Fixed key names; values are printable ASCII, at most 200
+# characters. A value that could not be measured prints its unknown value: -1
+# for a count, `unknown` for a name list, a state or a checksum. A command that
+# can hang runs under `timeout`. Nothing a guest prints is ever put in a key
+# unfiltered: names keep only [A-Za-z0-9@._:+-], and a list that would not fit
+# ends in `+more`.
+#
+# Test seams: HAL0_COLLECT_ROOT prefixes every path (and /proc);
+# HAL0_COLLECT_LEFTOVERS_TIMEOUT (20) and HAL0_COLLECT_PODMAN_TIMEOUT (60) bound
+# the commands.
+LO_TIMEOUT="${HAL0_COLLECT_LEFTOVERS_TIMEOUT:-20}"
+LO_PODMAN_TIMEOUT="${HAL0_COLLECT_PODMAN_TIMEOUT:-60}"
+LO_PREFIX=""
+LO_MAX_NAMES=20
+LO_LIST_CAP=170
+# The drop-ins hal0 puts next to the memory engine's unit (extraction_env.py,
+# installer/wrappers/hal0-systemctl, `hal0 memory embedder switch`, `hal0 memory
+# migrate fold-in`).
+LO_MEMORY_DROPINS=(
+    extraction-model.conf
+    showcase-lanes.conf
+    zzzz-hal0-embedder-switch.conf
+    zzzz-hal0-memory-fold-in.conf
+)
+
+lo_emit() { # key value
+    emit "${LO_PREFIX}$1" "$(clean_text "$2")"
+}
+
+# lo_name VALUE -> VALUE with only [A-Za-z0-9@._:+-], at most 60 characters.
+lo_name() {
+    local LC_ALL=C v="${1-}"
+    v="${v//[^A-Za-z0-9@._:+-]/}"
+    printf '%s' "${v:0:60}"
+}
+
+# lo_add LIST NAME -> the list with the (cleaned) name added, comma-separated.
+# Past LO_LIST_CAP characters or LO_MAX_NAMES names the list ends in +more.
+lo_add() {
+    local list="$1" name commas
+    name="$(lo_name "$2")"
+    [[ -n "$name" ]] || { printf '%s' "$list"; return 0; }
+    commas="${list//[^,]/}"
+    if [[ "$list" == *"+more" ]]; then
+        printf '%s' "$list"
+    elif ((${#list} + ${#name} + 1 > LO_LIST_CAP || ${#commas} + 1 >= LO_MAX_NAMES)) && [[ -n "$list" ]]; then
+        printf '%s' "${list:+$list,}+more"
+    else
+        printf '%s' "${list:+$list,}$name"
+    fi
+}
+
+lo_state() { # PATH -> present|absent (a dangling link is present)
+    if [[ -e "$1" || -L "$1" ]]; then printf 'present'; else printf 'absent'; fi
+}
+
+# lo_glob_names DIR PATTERN... -> comma list of the base names matching a pattern
+lo_glob_names() {
+    local dir="$1" pat f list=""
+    shift
+    shopt -s nullglob
+    for pat in "$@"; do
+        for f in "$dir"/$pat; do
+            # a pattern with no wildcard stays literal when nothing matches
+            [[ -e "$f" || -L "$f" ]] || continue
+            list="$(lo_add "$list" "${f##*/}")"
+        done
+    done
+    printf '%s' "$list"
+}
+
+# lo_account FILE NAME -> present|absent|unknown, from a passwd or group file
+lo_account() {
+    local name uid
+    [[ -r "$1" ]] || { printf 'unknown'; return 0; }
+    while IFS=: read -r name _ uid _; do
+        if [[ "$name" == "$2" ]]; then
+            printf 'present'
+            return 0
+        fi
+    done <"$1"
+    printf 'absent'
+}
+
+lo_hal0_uid() { # -> the uid of the hal0 user, empty when there is none
+    local name uid
+    [[ -r "$ROOT/etc/passwd" ]] || return 0
+    while IFS=: read -r name _ uid _; do
+        if [[ "$name" == hal0 && "$uid" =~ ^[0-9]{1,10}$ ]]; then
+            printf '%s' "$uid"
+            return 0
+        fi
+    done <"$ROOT/etc/passwd"
+}
+
+# lo_processes: sets LO_PROCS (count, -1 unknown) and LO_PROC_NAMES for the
+# processes of the hal0 user, read from /proc (no ps needed).
+lo_processes() {
+    local state uid d key a b n=0 scanned=0 pname ruid euid names=""
+    LO_PROCS=-1
+    LO_PROC_NAMES=""
+    state="$(lo_account "$ROOT/etc/passwd" hal0)"
+    case "$state" in
+        absent) LO_PROCS=0; return 0 ;;
+        unknown) return 0 ;;
+    esac
+    uid="$(lo_hal0_uid)"
+    [[ -n "$uid" && -d "$ROOT/proc" ]] || return 0
+    for d in "$ROOT"/proc/[0-9]*; do
+        [[ -r "$d/status" ]] || continue
+        ((++scanned > 20000)) && break
+        pname="" ruid="" euid=""
+        while IFS=$' \t' read -r key a b _; do
+            case "$key" in
+                Name:) pname="$a" ;;
+                Uid:) ruid="$a" euid="$b" ;;
+            esac
+        done 2>/dev/null <"$d/status" || true
+        if [[ "$ruid" == "$uid" || "$euid" == "$uid" ]]; then
+            n=$((n + 1))
+            names="$(lo_add "$names" "$pname")"
+        fi
+    done
+    LO_PROCS="$n"
+    LO_PROC_NAMES="$names"
+}
+
+lo_units_loaded() { # -> comma list, or unknown
+    local out a b list=""
+    out="$(timeout "$LO_TIMEOUT" systemctl list-units --all --plain --no-legend 2>/dev/null)" \
+        || { printf 'unknown'; return 0; }
+    while read -r a b _; do
+        [[ "$a" == "●" || "$a" == "*" ]] && a="$b"
+        case "$a" in
+            hal0* | hindsight* | hermes*) list="$(lo_add "$list" "$a")" ;;
+        esac
+    done <<<"$out"
+    printf '%s' "$list"
+}
+
+# lo_podman: sets LO_PODMAN (containers images hal0ai-images; -1 each when podman
+# fails or hangs, 0 each when there is no podman).
+lo_podman() {
+    local ps images id repo n_ps=0 n_img=0 n_hal=0 line
+    local -A seen=() seen_hal=()
+    LO_PODMAN="-1 -1 -1"
+    if ! command -v podman >/dev/null 2>&1; then
+        LO_PODMAN="0 0 0"
+        return 0
+    fi
+    ps="$(timeout "$LO_PODMAN_TIMEOUT" podman ps -a -q 2>/dev/null)" || return 0
+    images="$(timeout "$LO_PODMAN_TIMEOUT" podman images --format '{{.ID}} {{.Repository}}' 2>/dev/null)" || return 0
+    while read -r line; do
+        [[ -n "$line" ]] && n_ps=$((n_ps + 1))
+    done <<<"$ps"
+    while read -r id repo; do
+        [[ -n "$id" ]] || continue
+        if [[ -z "${seen[$id]:-}" ]]; then
+            seen[$id]=1
+            n_img=$((n_img + 1))
+        fi
+        if [[ "$repo" == ghcr.io/hal0ai/* && -z "${seen_hal[$id]:-}" ]]; then
+            seen_hal[$id]=1
+            n_hal=$((n_hal + 1))
+        fi
+    done <<<"$images"
+    LO_PODMAN="$n_ps $n_img $n_hal"
+}
+
+lo_sha() { # FILE -> sha256, absent or unknown
+    local out h
+    [[ -e "$1" ]] || { printf 'absent'; return 0; }
+    out="$(timeout "$LO_TIMEOUT" sha256sum "$1" 2>/dev/null)" || { printf 'unknown'; return 0; }
+    h="${out%% *}"
+    if [[ "$h" =~ ^[0-9a-f]{64}$ ]]; then printf '%s' "$h"; else printf 'unknown'; fi
+}
+
+lo_dropins() { # -> the hal0 memory drop-ins that exist
+    local n list=""
+    for n in "${LO_MEMORY_DROPINS[@]}"; do
+        [[ -e "$ROOT/etc/systemd/system/hindsight-api.service.d/$n" || -L "$ROOT/etc/systemd/system/hindsight-api.service.d/$n" ]] \
+            && list="$(lo_add "$list" "$n")"
+    done
+    printf '%s' "$list"
+}
+
+measure_leftovers() { # [key prefix]
+    local c i h p
+    LO_PREFIX="${1-}"
+    lo_processes || true
+    lo_emit hal0_uid_procs "$LO_PROCS"
+    lo_emit hal0_uid_proc_names "$LO_PROC_NAMES"
+    lo_emit hal0_user "$(lo_account "$ROOT/etc/passwd" hal0)"
+    lo_emit hal0_group "$(lo_account "$ROOT/etc/group" hal0)"
+    lo_emit units_loaded "$(lo_units_loaded)"
+    lo_emit unit_files "$(lo_glob_names "$ROOT/etc/systemd/system" 'hal0*' 'hindsight*' 'hermes*')"
+    lo_emit quadlet_slot_files "$(lo_glob_names "$ROOT/etc/containers/systemd" 'hal0-slot@*.container')"
+    lo_podman || true
+    read -r c i h <<<"$LO_PODMAN"
+    lo_emit podman_containers "$c"
+    lo_emit podman_images "$i"
+    lo_emit podman_images_hal0ai "$h"
+    lo_emit memory_dropins "$(lo_dropins)"
+    for p in etc/hal0 var/lib/hal0 usr/lib/hal0 var/log/hal0 run/hal0 usr/local/bin/hal0; do
+        lo_emit "path_${p//\//_}" "$(lo_state "$ROOT/$p")"
+    done
+    lo_emit containers_conf_sha256 "$(lo_sha "$ROOT/etc/containers/containers.conf")"
+    lo_emit avahi_conf_sha256 "$(lo_sha "$ROOT/etc/avahi/avahi-daemon.conf")"
+    lo_emit avahi_hal0_services "$(lo_glob_names "$ROOT/etc/avahi/services" 'hal0.service' 'hal0-addon-*.service')"
+    lo_emit apparmor_record "$(lo_state "$ROOT/etc/hal0/containers-apparmor-previous")"
+}
+
 main() {
     local mode="${1:-}"
     case "$mode" in
         pre)
             measure_disk || true
             measure_rx || true
+            measure_leftovers pre_ || true
+            ;;
+        leftovers)
+            measure_leftovers "" || true
             ;;
         post)
             measure_disk || true
@@ -422,7 +647,7 @@ main() {
             probe_hermes || true
             ;;
         *)
-            echo "usage: collect.sh pre|post|probe" >&2
+            echo "usage: collect.sh pre|post|probe|leftovers" >&2
             ;;
     esac
     return 0

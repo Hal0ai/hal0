@@ -168,7 +168,7 @@ def test_output_keys_are_exactly_the_documented_set(tmp_path):
         "step_durations_seconds", "last_step", "disk_used_bytes", "bytes_downloaded",
         "slot_count", "slots", "doctor", "failed_units", "api_health_seconds", "chat", "memory",
         "hermes", "harness_prereqs", "warnings", "errors", "components", "aborted",
-        "abort_detail", "installed_version", "guest_path", "hal0_bin",
+        "abort_detail", "installed_version", "guest_path", "hal0_bin", "uninstall",
     }  # fmt: skip
 
 
@@ -384,3 +384,265 @@ def test_the_result_is_written_whatever_the_inputs_are(tmp_path):
     assert res["step_durations_seconds"] is None and res["errors"] is None
     assert res["install_exit_code"] is None and res["elapsed_seconds"] is None
     assert res["chat"]["first_token_seconds"] is None  # inf is not a measurement
+
+
+# --- the uninstall verdict -----------------------------------------------------
+
+PRE_SNAPSHOT = {
+    "hal0_uid_procs": "0", "hal0_uid_proc_names": "", "hal0_user": "absent",
+    "hal0_group": "absent", "units_loaded": "", "unit_files": "", "quadlet_slot_files": "",
+    "podman_containers": "0", "podman_images": "0", "podman_images_hal0ai": "0",
+    "memory_dropins": "", "path_etc_hal0": "absent", "path_var_lib_hal0": "absent",
+    "path_usr_lib_hal0": "absent", "path_var_log_hal0": "absent", "path_run_hal0": "absent",
+    "path_usr_local_bin_hal0": "absent", "containers_conf_sha256": "absent",
+    "avahi_conf_sha256": "a" * 64, "avahi_hal0_services": "", "apparmor_record": "absent",
+}  # fmt: skip
+# After a clean purge: what the pre snapshot said, nothing else.
+CLEAN_PURGE = dict(PRE_SNAPSHOT)
+# After a clean default uninstall: the same, but the data directory stays.
+CLEAN_DEFAULT = {**PRE_SNAPSHOT, "path_var_lib_hal0": "present", "hal0_user": "present",
+                 "hal0_group": "present"}  # fmt: skip
+
+
+def kv_text(values: dict[str, str], prefix: str = "") -> str:
+    return "".join(f"{prefix}{k}={v}\n" for k, v in values.items())
+
+
+def uninstall_result(
+    tmp_path: Path,
+    *,
+    mode: str | None = "purge",
+    left: dict[str, str] | str | None = None,
+    pre: dict[str, str] | None = None,
+    exit_text: str = "0",
+    source: str = "installed",
+    extra_note: str = "",
+) -> dict:
+    note = "vmid=172\n"
+    if mode is not None:
+        note += f"uninstall_mode={mode}\nuninstall_source={source}\nuninstall_exit={exit_text}\n"
+    (tmp_path / "run.txt").write_text(note + extra_note)
+    pre_values = PRE_SNAPSHOT if pre is None else pre
+    (tmp_path / "pre.txt").write_text("disk_used_bytes=1\n" + kv_text(pre_values, "pre_"))
+    cmd = [
+        sys.executable, "-I", str(RESULT), "assemble",
+        "--shape", "u2604-cpu-unattended", "--source", "stable", "--vmid", "172",
+        "--started", "2026-11-28T10:00:00Z", "--out", str(tmp_path / "result.json"),
+        "--run", str(tmp_path / "run.txt"), "--pre", str(tmp_path / "pre.txt"),
+        "--leftovers", str(tmp_path / "leftovers.txt"),
+    ]  # fmt: skip
+    if left is not None:
+        text = left if isinstance(left, str) else kv_text(left)
+        (tmp_path / "leftovers.txt").write_text(text)
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads((tmp_path / "result.json").read_text())
+
+
+def item(res: dict, name: str) -> dict:
+    found = [i for i in res["uninstall"]["items"] if i["name"] == name]
+    assert len(found) == 1, (name, [i["name"] for i in res["uninstall"]["items"]])
+    return found[0]
+
+
+def failing(res: dict) -> list[str]:
+    return [i["name"] for i in res["uninstall"]["items"] if not i["pass"]]
+
+
+def test_a_run_without_an_uninstall_has_uninstall_null(tmp_path):
+    res = uninstall_result(tmp_path, mode=None, left=CLEAN_PURGE)
+    assert "uninstall" in res and res["uninstall"] is None
+    res = uninstall_result(tmp_path, mode="none", left=CLEAN_PURGE)
+    assert res["uninstall"] is None
+    res = uninstall_result(tmp_path, mode="bogus", left=CLEAN_PURGE)
+    assert res["uninstall"] is None
+
+
+def test_a_clean_purge_passes_every_item(tmp_path):
+    res = uninstall_result(tmp_path, left=CLEAN_PURGE)
+    un = res["uninstall"]
+    assert (un["mode"], un["source"], un["exit"]) == ("purge", "installed", 0)
+    assert failing(res) == []
+    assert {i["name"] for i in un["items"]} >= {
+        "hal0_uid_procs", "units_loaded", "unit_files", "quadlet_slot_files",
+        "podman_containers", "path_usr_lib_hal0", "path_usr_local_bin_hal0", "memory_dropins",
+        "path_run_hal0", "containers_conf_sha256", "avahi_conf_sha256", "avahi_hal0_services",
+        "apparmor_record", "hal0_user", "hal0_group", "path_etc_hal0", "path_var_lib_hal0",
+        "path_var_log_hal0", "podman_images_hal0ai",
+    }  # fmt: skip
+    assert all(set(i) == {"name", "expect", "found", "pass"} for i in un["items"])
+    assert all(isinstance(i["pass"], bool) for i in un["items"])
+
+
+def test_a_clean_default_uninstall_keeps_data_and_does_not_judge_the_account(tmp_path):
+    res = uninstall_result(tmp_path, mode="default", left=CLEAN_DEFAULT, source="tree")
+    assert res["uninstall"]["source"] == "tree" and res["uninstall"]["mode"] == "default"
+    assert failing(res) == []
+    assert item(res, "path_var_lib_hal0")["expect"] == "present"
+    for name in ("hal0_user", "hal0_group"):
+        assert item(res, name)["expect"] == "n/a"
+    names = {i["name"] for i in res["uninstall"]["items"]}
+    assert not names & {"path_etc_hal0", "path_var_log_hal0", "podman_images_hal0ai"}
+
+
+def test_a_default_uninstall_that_deleted_the_data_fails(tmp_path):
+    left = {**CLEAN_DEFAULT, "path_var_lib_hal0": "absent"}
+    res = uninstall_result(tmp_path, mode="default", left=left)
+    assert failing(res) == ["path_var_lib_hal0"]
+    got = item(res, "path_var_lib_hal0")
+    assert (got["expect"], got["found"]) == ("present", "absent")
+
+
+def test_a_purge_that_kept_the_account_and_the_config_fails_by_name(tmp_path):
+    left = {**CLEAN_PURGE, "hal0_user": "present", "hal0_group": "present",
+            "path_etc_hal0": "present", "path_var_lib_hal0": "present",
+            "path_var_log_hal0": "present", "podman_images_hal0ai": "3"}  # fmt: skip
+    res = uninstall_result(tmp_path, left=left)
+    assert set(failing(res)) == {
+        "hal0_user", "hal0_group", "path_etc_hal0", "path_var_lib_hal0", "path_var_log_hal0",
+        "podman_images_hal0ai",
+    }  # fmt: skip
+    assert item(res, "podman_images_hal0ai")["found"] == "3"
+
+
+def test_a_failing_item_names_itself_and_the_value_found(tmp_path):
+    left = {**CLEAN_PURGE, "hal0_uid_procs": "2", "hal0_uid_proc_names": "hal0-api,python3"}
+    res = uninstall_result(tmp_path, left=left)
+    assert item(res, "hal0_uid_procs") == {
+        "name": "hal0_uid_procs", "expect": "0", "found": "2 (hal0-api, python3)", "pass": False,
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("units_loaded", "hal0-api.service"),
+        ("unit_files", "hindsight-api.service"),
+        ("quadlet_slot_files", "hal0-slot@agent.container"),
+        ("memory_dropins", "extraction-model.conf"),
+        ("avahi_hal0_services", "hal0.service,hal0-addon-ui.service"),
+        ("podman_containers", "2"),
+        ("path_usr_lib_hal0", "present"),
+        ("path_usr_local_bin_hal0", "present"),
+        ("path_run_hal0", "present"),
+        ("apparmor_record", "present"),
+        ("containers_conf_sha256", "b" * 64),
+        ("avahi_conf_sha256", "absent"),
+    ],
+)
+def test_each_both_mode_expectation_can_fail_on_its_own(tmp_path, key, value):
+    for mode, base in (("purge", CLEAN_PURGE), ("default", CLEAN_DEFAULT)):
+        res = uninstall_result(tmp_path, mode=mode, left={**base, key: value})
+        assert failing(res) == [key], (mode, failing(res))
+        assert item(res, key)["found"]
+
+
+def test_something_the_guest_already_had_before_the_install_is_not_a_failure(tmp_path):
+    pre = {**PRE_SNAPSHOT, "avahi_hal0_services": "hal0.service", "containers_conf_sha256": "c" * 64,
+           "units_loaded": "hermes-old.service", "podman_containers": "1",
+           "apparmor_record": "present"}  # fmt: skip
+    left = {**CLEAN_PURGE, "avahi_hal0_services": "hal0.service", "containers_conf_sha256": "c" * 64,
+            "units_loaded": "hermes-old.service", "podman_containers": "1",
+            "apparmor_record": "present"}  # fmt: skip
+    res = uninstall_result(tmp_path, left=left, pre=pre)
+    assert failing(res) == []
+    # ... and a second file next to it is
+    left["avahi_hal0_services"] = "hal0.service,hal0-addon-x.service"
+    res = uninstall_result(tmp_path, left=left, pre=pre)
+    assert failing(res) == ["avahi_hal0_services"]
+    assert "hal0.service" in item(res, "avahi_hal0_services")["expect"]
+
+
+def test_a_changed_config_checksum_fails_and_shows_both_values(tmp_path):
+    pre = {**PRE_SNAPSHOT, "avahi_conf_sha256": "a" * 64}
+    res = uninstall_result(tmp_path, left={**CLEAN_PURGE, "avahi_conf_sha256": "d" * 64}, pre=pre)
+    got = item(res, "avahi_conf_sha256")
+    assert got["pass"] is False and got["expect"] == "a" * 64 and got["found"] == "d" * 64
+
+
+def test_a_missing_pre_snapshot_cannot_vouch_for_a_checksum(tmp_path):
+    pre = {k: v for k, v in PRE_SNAPSHOT.items() if k != "avahi_conf_sha256"}
+    res = uninstall_result(tmp_path, left=CLEAN_PURGE, pre=pre)
+    assert failing(res) == ["avahi_conf_sha256"]
+
+
+def test_a_value_the_collector_could_not_measure_is_a_failure_not_a_pass(tmp_path):
+    left = {**CLEAN_PURGE, "podman_containers": "-1", "units_loaded": "unknown",
+            "hal0_user": "unknown"}  # fmt: skip
+    res = uninstall_result(tmp_path, left=left)
+    assert set(failing(res)) == {"podman_containers", "units_loaded", "hal0_user"}
+    assert item(res, "units_loaded")["found"] == "unknown"
+
+
+def test_a_key_missing_from_the_leftovers_is_unknown(tmp_path):
+    left = {k: v for k, v in CLEAN_PURGE.items() if k != "apparmor_record"}
+    res = uninstall_result(tmp_path, left=left)
+    assert failing(res) == ["apparmor_record"]
+    assert item(res, "apparmor_record")["found"] == "unknown"
+
+
+def test_no_leftovers_file_gives_one_failing_item_never_a_clean_bill(tmp_path):
+    res = uninstall_result(tmp_path, left=None)
+    assert res["uninstall"]["items"] == [
+        {"name": "leftovers_collected", "expect": "collected", "found": "missing", "pass": False}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("exit_text", "want"), [("0", 0), ("7", 7), ("timeout", "timeout"), ("x", None), ("", None),
+                            ("9999", None), ("-1", None), ("1; id", None)],
+)  # fmt: skip
+def test_the_uninstall_exit_is_a_small_number_or_the_word_timeout(tmp_path, exit_text, want):
+    res = uninstall_result(tmp_path, left=CLEAN_PURGE, exit_text=exit_text)
+    assert res["uninstall"]["exit"] == want
+
+
+def test_an_unknown_source_is_null(tmp_path):
+    res = uninstall_result(tmp_path, left=CLEAN_PURGE, source="somewhere; id")
+    assert res["uninstall"]["source"] is None
+
+
+def test_values_from_the_guest_are_sanitised_and_capped(tmp_path):
+    names = ",".join(f"w{n}" for n in range(40))
+    left = {
+        **CLEAN_PURGE,
+        "hal0_uid_procs": "3",
+        "hal0_uid_proc_names": "a b;$(id)\x1b[31m," + names + ",é",
+        "units_loaded": "x" * 5000,
+        "avahi_hal0_services": "ok.service,\x00bad\x7f.service",
+        "hal0_user": "present\x1b[2J",
+        "podman_containers": "9" * 400,
+    }
+    res = uninstall_result(tmp_path, left=left)
+    for i in res["uninstall"]["items"]:
+        for field in ("name", "expect", "found"):
+            assert isinstance(i[field], str) and len(i[field]) <= 200, (i["name"], field)
+            assert all(" " <= ch <= "~" for ch in i[field]), (i["name"], field, i[field])
+    procs = item(res, "hal0_uid_procs")["found"]
+    assert procs.startswith("3 (") and ";" not in procs and "$" not in procs
+    assert procs.count(",") <= 20, "at most 20 names"
+    assert item(res, "hal0_user")["found"] == "unknown", "not exactly present or absent"
+    assert item(res, "podman_containers")["found"] == "unknown"
+    assert item(res, "avahi_hal0_services")["found"] == "ok.service,bad.service"
+
+
+def test_an_oversized_leftovers_file_is_unreadable_like_any_other_input(tmp_path):
+    (tmp_path / "x").write_text("")
+    big = "units_loaded=" + "a" * 5000 + "\n"
+    proc_env = {**os.environ, "HAL0_MATRIX_MAX_INPUT_BYTES": "2000"}
+    (tmp_path / "run.txt").write_text(
+        "uninstall_mode=purge\nuninstall_source=tree\nuninstall_exit=0\n"
+    )
+    (tmp_path / "leftovers.txt").write_text(big)
+    cmd = [
+        sys.executable, "-I", str(RESULT), "assemble", "--shape", "u2604-cpu-unattended",
+        "--source", "stable", "--vmid", "172", "--started", "2026-11-28T10:00:00Z",
+        "--out", str(tmp_path / "result.json"), "--run", str(tmp_path / "run.txt"),
+        "--leftovers", str(tmp_path / "leftovers.txt"),
+    ]  # fmt: skip
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, check=False, timeout=30, env=proc_env
+    )
+    assert proc.returncode == 0, proc.stderr
+    res = json.loads((tmp_path / "result.json").read_text())
+    assert [i["name"] for i in res["uninstall"]["items"]] == ["leftovers_collected"]
