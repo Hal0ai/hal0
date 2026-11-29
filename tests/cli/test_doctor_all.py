@@ -2383,14 +2383,7 @@ def test_check_hermes_api_upstreams_absent_passes(tmp_path) -> None:
 def test_check_hermes_api_upstreams_unreadable_home_warns(tmp_path, monkeypatch) -> None:
     """Ruling 2: a 0700 Hermes home seen by a non-hal0 user is a WARN, never PASS."""
     home = _hermes_home(tmp_path)
-    real_access = da.os.access
-
-    def fake_access(path, mode, *a, **kw):
-        if Path(path) == home:
-            return False
-        return real_access(path, mode, *a, **kw)
-
-    monkeypatch.setattr(da.os, "access", fake_access)
+    monkeypatch.setattr(da, "_can_list", lambda p: Path(p) != home)
     c = da.check_hermes_api_upstreams(home=home, upstreams_payload=[])
     assert c.status == "warn"
     assert c.detail == f"cannot read {home}; run hal0 doctor as hal0 or root"
@@ -2608,14 +2601,7 @@ def test_profiles_mcp_passes_with_no_named_profiles(tmp_path) -> None:
 
 def test_profiles_mcp_warns_when_profiles_dir_unreadable(tmp_path, monkeypatch) -> None:
     home = _profiles_home(tmp_path, coder=_WIRED)
-    real_access = da.os.access
-
-    def fake_access(path, mode, *a, **kw):
-        if Path(path) == home / "profiles":
-            return False
-        return real_access(path, mode, *a, **kw)
-
-    monkeypatch.setattr(da.os, "access", fake_access)
+    monkeypatch.setattr(da, "_can_list", lambda p: Path(p) != home / "profiles")
     c = da.check_hermes_profiles_mcp(auth={"auth_required": True}, home=home)
     assert c.status == "warn" and "run hal0 doctor as hal0 or root" in c.detail
 
@@ -2779,14 +2765,7 @@ def test_profiles_mcp_treats_non_mapping_headers_as_missing_auth(tmp_path) -> No
 def test_profiles_mcp_warns_when_home_is_not_traversable(tmp_path, monkeypatch) -> None:
     """A 0700 Hermes home seen by another user: ``is_dir()`` is False, not an error."""
     home = _profiles_home(tmp_path, coder=_WIRED)
-    real_access = da.os.access
-
-    def fake_access(path, mode, *a, **kw):
-        if Path(path) == home:
-            return False
-        return real_access(path, mode, *a, **kw)
-
-    monkeypatch.setattr(da.os, "access", fake_access)
+    monkeypatch.setattr(da, "_can_list", lambda p: Path(p) != home)
     c = da.check_hermes_profiles_mcp(auth={"auth_required": True}, home=home)
     assert c.status == "warn" and "run hal0 doctor as hal0 or root" in c.detail
 
@@ -2867,12 +2846,7 @@ def test_generation_extras_warns_when_the_home_is_unreadable(tmp_path, monkeypat
 
     home, venv, root = _release_layout(tmp_path, ["web", "mcp"], generation_extras=["telegram"])
     monkeypatch.setattr(rel, "release_root_for", lambda _v: root)
-    real_access = da.os.access
-    monkeypatch.setattr(
-        da.os,
-        "access",
-        lambda p, m, *a, **k: False if Path(p) == home else real_access(p, m, *a, **k),
-    )
+    monkeypatch.setattr(da, "_can_list", lambda p: Path(p) != home)
     c = da.check_hermes_generation_extras(home=home, venv=venv)
     assert c.status == "warn" and "run hal0 doctor as hal0 or root" in c.detail
 

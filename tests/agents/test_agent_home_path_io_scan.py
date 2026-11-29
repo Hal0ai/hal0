@@ -44,6 +44,21 @@ NOT_AGENT_HOME: frozenset[tuple[str, str]] = frozenset(
         ("memory/compat_client.py", "_write_here"),
         ("memory/compat_client.py", "checked_config_path"),
         ("memory/compat_client.py", "write_client_config"),
+        ("memory/compat_client.py", "_as_home_owner"),
+        ("memory/compat_client.py", "_read_here"),
+        # the Pi coder's own home
+        ("agents/pi_coder/driver.py", "_resolved_in"),
+        ("agents/pi_coder/driver.py", "_in_home"),
+        ("agents/pi_coder/driver.py", "_home_read"),
+        ("agents/pi_coder/driver.py", "_home_write"),
+        ("agents/pi_coder/driver.py", "_home_remove"),
+        ("agents/pi_coder/driver.py", "_deploy_extension"),
+        ("agents/pi_coder/driver.py", "_other_pi_sections"),
+        ("agents/pi_coder/driver.py", "deploy"),
+        # the memory engine's home, and coding-agent clients' homes
+        ("memory/embedder_switch.py", "preflight"),
+        ("memory/fold_in.py", "preflight"),
+        ("memory/fold_in.py", "_default_client_configs"),
         # FastFlowLM's home
         ("providers/flm.py", "_check_link_target"),
         ("providers/flm.py", "_link_report"),
@@ -59,10 +74,24 @@ NOT_MOVED_YET: frozenset[tuple[str, str]] = frozenset(
         ("agents/hermes_provision.py", "_mirror_plugins"),
         # the HERMES.md and memories/HOST.md links
         ("agents/hermes_provision.py", "_phase_context_link"),
+        # resolve() containment check of the recorded pm generation
+        ("agents/hermes_platforms.py", "committed_generation"),
+        ("agents/hermes_platforms.py", "generation_extras"),
+        # the agent process's cwd; the shim stays pure stdlib
+        ("cli/agent_shim.py", "cmd_serve"),
     }
 )
 
-_LISTED = ALLOWED | NOT_AGENT_HOME | NOT_MOVED_YET
+#: Pairs the scan flags that already work by descriptor.
+DESCRIPTOR_BASED: frozenset[tuple[str, str]] = frozenset(
+    {
+        # DirEntry.is_symlink on entries of os.scandir(<descriptor>)
+        ("agents/hermes_provision.py", "wire_named_profiles"),
+        ("agents/hermes_provision.py", "_phase_profile_mcp_wire"),
+    }
+)
+
+_LISTED = ALLOWED | NOT_AGENT_HOME | NOT_MOVED_YET | DESCRIPTOR_BASED
 
 
 @functools.cache
@@ -94,6 +123,7 @@ def test_the_lists_have_no_stale_entries() -> None:
 
 
 def test_the_lists_do_not_overlap() -> None:
-    assert not (ALLOWED & NOT_AGENT_HOME)
-    assert not (ALLOWED & NOT_MOVED_YET)
-    assert not (NOT_AGENT_HOME & NOT_MOVED_YET)
+    lists = (ALLOWED, NOT_AGENT_HOME, NOT_MOVED_YET, DESCRIPTOR_BASED)
+    for i, a in enumerate(lists):
+        for b in lists[i + 1 :]:
+            assert not (a & b)

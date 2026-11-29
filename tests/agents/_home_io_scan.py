@@ -7,8 +7,9 @@ catch/miss list.
 
 A name is *tainted* when it is:
 
-* a name or attribute matching ``hermes_home`` (any case), or a parameter
-  named ``home``, ``*_home`` or ``config_path``;
+* a name or attribute matching ``hermes_home`` (any case), an attribute named
+  ``home`` or ``*_home`` (``self.home``, ``self.agent_home``), or a parameter
+  named ``home``, ``*_home``, ``config_path``, ``agent_dir`` or ``profile_dir``;
 * the literal ``".hermes"`` or ``"HERMES_HOME"``, or a string literal with a
   ``.hermes`` path component, in an expression;
 * assigned (``=``, ``:=``, ``for``, ``with ... as``, comprehension) from an
@@ -18,7 +19,7 @@ A *hit* is a path-based operation on an expression that mentions a tainted
 name:
 
 * the ``Path`` methods in :data:`PATH_METHODS`;
-* ``open(...)`` and the ``os``/``os.path``/``shutil`` functions in
+* ``open(...)``, ``glob.glob``/``glob.iglob`` and the ``os``/``os.path``/``shutil`` functions in
   :data:`OS_FUNCS` / :data:`OS_PATH_FUNCS` / :data:`SHUTIL_FUNCS`, on any
   positional argument that is not a descriptor (a name ending in ``fd``),
   unless the call passes ``dir_fd=`` (descriptor-relative), or is an
@@ -53,6 +54,10 @@ PATH_METHODS = frozenset(
         "rename",
         "replace",
         "touch",
+        "is_symlink",
+        "resolve",
+        "readlink",
+        "rmdir",
     }
 )
 OS_FUNCS = frozenset(
@@ -78,6 +83,7 @@ OS_FUNCS = frozenset(
         "walk",
         "truncate",
         "utime",
+        "access",
     }
 )
 OS_PATH_FUNCS = frozenset(
@@ -89,7 +95,8 @@ SHUTIL_FUNCS = frozenset(
 
 _TAINT = re.compile(r"hermes_home", re.IGNORECASE)
 _TAINT_LITERALS = frozenset({"HERMES_HOME", ".hermes"})
-_PARAM_TAINT = re.compile(r"^(home|.+_home|config_path)$")
+_PARAM_TAINT = re.compile(r"^(home|.+_home|config_path|agent_dir|profile_dir)$")
+_ATTR_TAINT = re.compile(r"^(home|.+_home)$")
 
 Fn = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -111,7 +118,7 @@ def mentions(node: ast.AST, tainted: set[str]) -> bool:
     for n in ast.walk(node):
         if isinstance(n, ast.Name) and _is_tainted_name(n.id, tainted):
             return True
-        if isinstance(n, ast.Attribute) and _TAINT.search(n.attr):
+        if isinstance(n, ast.Attribute) and (_TAINT.search(n.attr) or _ATTR_TAINT.match(n.attr)):
             return True
         if isinstance(n, ast.Constant) and isinstance(n.value, str) and _tainted_literal(n.value):
             return True
@@ -199,7 +206,7 @@ def _direct_op(call: ast.Call, tainted: set[str]) -> str | None:
     if dotted is not None:
         head, _, tail = dotted.rpartition(".")
         if (
-            (dotted == "open" or (head == "os" and tail in OS_FUNCS))
+            (dotted in ("open", "glob.glob", "glob.iglob") or (head == "os" and tail in OS_FUNCS))
             or (head == "os.path" and tail in OS_PATH_FUNCS)
             or (head == "shutil" and tail in SHUTIL_FUNCS)
         ):

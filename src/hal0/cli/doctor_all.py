@@ -74,6 +74,20 @@ console = Console()
 _P = ParamSpec("_P")
 
 
+def _can_list(path: Path) -> bool:
+    """Whether this account can list directory ``path``, tried by descriptor
+    (no link followed); only a permission error answers ``False``."""
+    from hal0.agents import agent_files
+
+    try:
+        agent_files.list_dir(path)
+    except PermissionError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def _report_unreadable(
     key: str, label: str
 ) -> Callable[[Callable[_P, Check]], Callable[_P, Check]]:
@@ -2289,9 +2303,9 @@ def check_hermes_profiles_mcp(
             f"{root if root_linked else profiles} is a symlink; hal0 wires profiles "
             "only through a real Hermes home",
         )
-    if agent_files.lexists(root) and not os.access(root, os.R_OK | os.X_OK):
+    if agent_files.lexists(root) and not _can_list(root):
         return Check(key, label, _WARN, unreadable_msg)
-    if agent_files.lexists(profiles) and not os.access(profiles, os.R_OK | os.X_OK):
+    if agent_files.lexists(profiles) and not _can_list(profiles):
         return Check(key, label, _WARN, unreadable_msg)
     linked: list[str] = []
     try:
@@ -3210,7 +3224,7 @@ def check_hermes_generation_extras(*, home: Path | None = None, venv: Path | Non
     from hal0.agents import agent_files
 
     for probe in (root, installs):
-        if agent_files.lexists(probe) and not os.access(probe, os.R_OK | os.X_OK):
+        if agent_files.lexists(probe) and not _can_list(probe):
             return Check(key, label, _WARN, f"cannot read {probe}; run hal0 doctor as hal0 or root")
     try:
         generation = hpl.committed_generation(root, release.src)
@@ -3418,7 +3432,7 @@ def check_hermes_api_upstreams(
         is_home = root.is_dir()
     except PermissionError:
         return unreadable
-    if is_home and not os.access(root, os.R_OK | os.X_OK):
+    if is_home and not _can_list(root):
         return unreadable
     try:
         if not agent_files.lexists(root / "config.yaml"):

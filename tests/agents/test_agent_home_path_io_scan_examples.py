@@ -203,6 +203,56 @@ CAUGHT: list[tuple[str, str, list[tuple[str, str]]]] = [
         [("f", "via _read()")],
     ),
     (
+        "self.home and self.agent_home attributes",
+        """
+        class A:
+            def f(self):
+                return (self.home / "config.yaml").read_text()
+            def g(self):
+                return (self.agent_home / ".env").exists()
+        """,
+        [("f", "read_text"), ("g", "exists")],
+    ),
+    (
+        "parameters named agent_dir and profile_dir",
+        """
+        def f(agent_dir):
+            return (agent_dir / "x").read_text()
+        def g(profile_dir):
+            return (profile_dir / "config.yaml").is_file()
+        """,
+        [("f", "read_text"), ("g", "is_file")],
+    ),
+    (
+        "glob.glob and glob.iglob",
+        """
+        import glob
+        def f(hermes_home):
+            return glob.glob(str(hermes_home / "*.yaml")) + list(glob.iglob(str(hermes_home)))
+        """,
+        [("f", "glob.glob"), ("f", "glob.iglob")],
+    ),
+    (
+        "os.access",
+        """
+        import os
+        def f(hermes_home):
+            return os.access(hermes_home, os.R_OK)
+        """,
+        [("f", "os.access")],
+    ),
+    *[
+        (
+            f"Path.{op}",
+            f"""
+            def f(hermes_home):
+                return (hermes_home / "x").{op}()
+            """,
+            [("f", op)],
+        )
+        for op in ("is_symlink", "resolve", "readlink", "rmdir")
+    ],
+    (
         "module-level code",
         """
         from pathlib import Path
