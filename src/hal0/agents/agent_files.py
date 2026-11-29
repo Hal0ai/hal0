@@ -468,7 +468,12 @@ def dump_yaml(data: Any, *, cap: int = CONFIG_CAP, path: Path | str | None = Non
     :class:`UntrustedYAMLError`. It raises :class:`OversizedYAMLError` (an
     :class:`UntrustedYAMLError`) as soon as the output passes ``cap`` bytes,
     :data:`CONFIG_CAP` by default. Nothing is returned on a refusal, so the
-    caller writes nothing. ``path`` names the file in the log line."""
+    caller writes nothing. ``path`` names the file in the log line.
+
+    The read-back check, and the dumper before it, refuse ``!!omap`` and
+    ``!!pairs`` values and tuples in hal0-built data, because they do not read
+    back as the same data; any other value the dumper cannot write raises
+    :class:`UntrustedYAMLError` too."""
     try:
         out = _dump_capped(data, cap, allow_unicode=True)
         if not _reads_back(out, data):

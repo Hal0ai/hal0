@@ -331,3 +331,15 @@ def test_only_untrusted_yaml_error_comes_out_of_load_and_dump(text: str) -> None
         af.dump_yaml(data)
     except Exception as exc:
         assert isinstance(exc, af.UntrustedYAMLError), type(exc)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{"k": (1, 2)}, "k: !!omap [{a: 1}]\n", "k: !!pairs [{a: 1}]\n"],
+    ids=["tuple", "omap", "pairs"],
+)
+def test_tuples_omap_and_pairs_are_refused_at_dump(data: object) -> None:
+    if isinstance(data, str):
+        data = af.load_yaml(data)
+    with pytest.raises(af.UntrustedYAMLError):
+        af.dump_yaml(data)
