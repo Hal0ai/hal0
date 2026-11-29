@@ -408,10 +408,24 @@ steps below are the ones that cut used, in order (record: #4166).
    the previous release. Publish any security advisories once the release
    assets are live.
 7. **Bring `main` up to date.** Each fix follows on `main` as an ordinary pull
-   request (a forward-port). Then one record pull request on `main` makes the
-   same eight file changes as the release commit, so a nightly cut from
-   `main` does not sort below the stable release. Its `CHANGELOG.md` section
-   and release-notes page are byte-identical to the release branch's.
+   request (a forward-port). Then one record pull request on `main` records
+   the release. What it carries depends on whether the release is newer than
+   `main`: compare the release's version with the `version` in `main`'s
+   `pyproject.toml`, as `X.Y.Z` numbers (1.10.0 is newer than 1.9.0).
+   - **The release is newer than `main`** (v1.8.4, cut while `main` still
+     said 1.8.3): the record makes the same eight file changes as the release
+     commit. The five version files and the `README.md` release line move up
+     to the release, so a nightly cut from `main`, whose base version
+     `nightly.yml` reads from `pyproject.toml`, does not sort below it.
+   - **The release is not newer than `main`** (a patch on an older line, such
+     as 1.8.5 after 1.9.0): the five version files and the `README.md` release
+     line are left alone. Moving them back would make every later nightly
+     carry the older base. The record adds only the release's `CHANGELOG.md`
+     section, in its place among the released versions, and its "Upgrading
+     to X.Y.Z" section on the release-notes page.
+
+   Either way, the `CHANGELOG.md` section and the release-notes section are
+   byte-identical to the release branch's.
 
 Both checks below were missing on the v1.8.4 cut. Neither has been decided
 yet:
