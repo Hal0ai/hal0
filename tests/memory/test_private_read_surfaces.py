@@ -632,6 +632,130 @@ async def test_bank_stats_full_for_owner_and_without_private_memory(layout):
     assert (await p.bank_stats(client_id="bob"))["total_documents"] == 2
 
 
+# ── the foreign-private check on a bank with many of the caller's own (#3594) ─
+
+
+class _CountingEngine(_Engine):
+    """Counts document listings, and can blur or move its totals."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.listings: list[dict[str, Any]] = []
+        self.estimate = False
+        self.on_listing: Any = None
+
+    async def list_documents(self, **kwargs):
+        self.listings.append(kwargs)
+        if self.on_listing is not None:
+            self.on_listing(len(self.listings))
+        resp = await super().list_documents(**kwargs)
+        if self.estimate:
+            resp["total_is_estimate"] = True
+        return resp
+
+
+def _busy_provider(layout: dict[str, Any]) -> tuple[HindsightProvider, _CountingEngine, str]:
+    """Alice alone, with 1,200 private documents: more than the scan reads."""
+    engine = _CountingEngine()
+    bank = layout.get("private_bank") or layout["bank"]
+    _seed(engine, bank)
+    for n in range(1200):
+        engine.doc(bank, f"a-{n:04d}", ["visibility:private", "agent:alice", f"n:{n % 7}"])
+    return HindsightProvider(client=engine, **layout), engine, bank
+
+
+BUSY_LAYOUTS = [
+    *LAYOUTS,
+    pytest.param(
+        {"two_bank": True, "bank": "hal0:shared", "private_bank": "hal0:private"},
+        id="two-bank-private",
+    ),
+]
+
+
+def _dataset(layout: dict[str, Any]) -> str:
+    return "private:alice" if layout.get("two_bank") else "shared"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", BUSY_LAYOUTS)
+async def test_many_own_private_documents_are_not_taken_for_another_agents(layout):
+    p, engine, bank = _busy_provider(layout)
+    if layout.get("two_bank"):
+        # Everything in the two-bank private bank is somebody's: leave alice's only.
+        del engine.docs[bank]["b-shared"]
+    dataset = _dataset(layout)
+    stats = await p.bank_stats(dataset=dataset, client_id="alice")
+    assert "counts_withheld" not in stats
+    assert stats["total_documents"] == len(engine.docs[bank])
+    # Two counts, the caller's read twice; no page of documents.
+    assert len(engine.listings) == 3
+    assert all(call["limit"] == 1 for call in engine.listings)
+    listed = await p.list_mental_models(dataset=dataset, client_id="alice")
+    assert {m["id"] for m in listed["items"]} == {"mm-whole", "mm-topic", "mm-alice"}
+    tags = {r["tag"] for r in (await p.list_tags(dataset=dataset, client_id="alice"))["items"]}
+    assert "topic:secret" in tags
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", BUSY_LAYOUTS)
+async def test_one_foreign_private_document_behind_many_own_is_still_found(layout):
+    p, engine, bank = _busy_provider(layout)
+    engine.doc(bank, "z-bob", ["visibility:private", "agent:bob", "topic:bob"])
+    dataset = _dataset(layout)
+    stats = await p.bank_stats(dataset=dataset, client_id="alice")
+    assert stats["counts_withheld"] is True and "total_documents" not in stats
+    assert len(engine.listings) == 2  # unequal counts settle it
+    listed = await p.list_mental_models(dataset=dataset, client_id="alice")
+    assert {m["id"] for m in listed["items"]} == {"mm-alice"}
+    tags = {r["tag"] for r in (await p.list_tags(dataset=dataset, client_id="alice"))["items"]}
+    assert "topic:bob" not in tags and "topic:secret" in tags
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_a_private_document_with_no_owner_counts_as_another_agents(layout):
+    p, engine, bank = _busy_provider(layout)
+    engine.doc(bank, "z-nobody", ["visibility:private", "topic:orphan"])
+    assert (await p.bank_stats(client_id="alice"))["counts_withheld"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_counts_that_are_estimates_fall_back_to_the_scan(layout):
+    """Without exact totals the pages are read as before, and past the cap
+    the answer is still "present"."""
+    p, engine, _bank = _busy_provider(layout)
+    engine.estimate = True
+    assert (await p.bank_stats(client_id="alice"))["counts_withheld"] is True
+    assert len(engine.listings) == 1 + 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_a_write_between_the_counts_answers_present(layout):
+    """One of alice's documents goes and bob's arrives between the first
+    count and the second: the totals agree, the re-read count does not."""
+    p, engine, bank = _busy_provider(layout)
+
+    def swap(n: int) -> None:
+        if n == 2:
+            del engine.docs[bank]["a-0000"]
+            engine.doc(bank, "z-bob", ["visibility:private", "agent:bob"])
+
+    engine.on_listing = swap
+    assert (await p.bank_stats(client_id="alice"))["counts_withheld"] is True
+    assert len(engine.listings) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("caller", OTHERS_ALL)
+async def test_an_unidentified_or_other_caller_gains_nothing_from_the_counts(layout, caller):
+    p, _engine, _bank = _busy_provider(layout)
+    assert (await p.bank_stats(client_id=caller))["counts_withheld"] is True
+
+
 # ── memory history ───────────────────────────────────────────────────────────
 
 

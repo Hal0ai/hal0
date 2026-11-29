@@ -1771,15 +1771,30 @@ class HindsightProvider(MemoryProvider):
         that reaches :data:`_PRIVATE_SCAN_PAGES` answers present with tags
         ``None`` (unknown): fail closed. A row that comes back without a tag
         list counts as another agent's, for the same reason.
+
+        The engine has no exclusion filter, so a scan alone costs a page per
+        hundred of the caller's own documents and gave up, "present", past a
+        thousand of them (#3594). For an identified caller two counts decide
+        first (:meth:`_only_callers_private`): when every private document
+        carries the caller's ``agent:`` tag there is nothing to scan for, and
+        when some do not, one of them is another agent's. The pages are then
+        read only to collect tags.
         """
         tags: set[str] = set()
         present = False
         # On the two-bank private bank every row is somebody's private memory,
         # tagged so or not: the scan reads them all.
         whole_bank = self._two_bank and bank == self._private_bank
+        scan_tags = [] if whole_bank else [_VISIBILITY_PRIVATE]
         scan_filter: dict[str, Any] = (
-            {} if whole_bank else {"tags": [_VISIBILITY_PRIVATE], "tags_match": "all_strict"}
+            {"tags": scan_tags, "tags_match": "all_strict"} if scan_tags else {}
         )
+        if is_identified(caller):
+            only_own = await self._only_callers_private(bank, caller, scan_tags)
+            if only_own is True:
+                return False, tags
+            if only_own is False and not collect_tags:
+                return True, None
         for page in range(_PRIVATE_SCAN_PAGES):
             resp = await self._call(
                 "list_documents",
@@ -1803,6 +1818,44 @@ class HindsightProvider(MemoryProvider):
             if len(rows) < _PRIVATE_SCAN_PAGE:
                 return present, tags
         return True, None
+
+    async def _document_count(self, bank: str, tags: list[str]) -> int | None:
+        """How many documents of ``bank`` carry every one of ``tags`` (all of
+        its documents with none), or ``None`` when the engine gives no exact
+        figure."""
+        tag_filter: dict[str, Any] = {"tags": tags, "tags_match": "all_strict"} if tags else {}
+        resp = await self._call("list_documents", bank_id=bank, limit=1, offset=0, **tag_filter)
+        if not isinstance(resp, dict) or resp.get("total_is_estimate"):
+            return None
+        total = resp.get("total")
+        return total if isinstance(total, int) and not isinstance(total, bool) else None
+
+    async def _only_callers_private(
+        self, bank: str, caller: str, scan_tags: list[str]
+    ) -> bool | None:
+        """Whether every document the foreign-private scan would read
+        (``scan_tags``) carries ``agent:<caller>``; ``None`` when the engine's
+        counts cannot say.
+
+        A document without that tag is not the caller's by
+        :meth:`_private_readable`, so unequal counts mean another agent's
+        private document is in the bank. The caller's count is read before
+        and after the whole count, and the three must agree: a write landing
+        between two reads then answers "not only the caller's", never the
+        other way. Every write through hal0 carries exactly one ``agent:``
+        tag (:mod:`hal0.memory.envelope`), which is what makes "carries the
+        caller's tag" the same as "is the caller's".
+        """
+        own_tags = [*scan_tags, f"{_AGENT_TAG_PREFIX}{caller}"]
+        own_before = await self._document_count(bank, own_tags)
+        if own_before is None:
+            return None
+        everyone = await self._document_count(bank, scan_tags)
+        if everyone is None:
+            return None
+        if everyone != own_before:
+            return False
+        return await self._document_count(bank, own_tags) == own_before
 
     async def _readable_models(
         self, bank: str, models: list[Any], caller: str, *, listed: bool = False
