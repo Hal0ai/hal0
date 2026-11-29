@@ -16,9 +16,9 @@ from typing import TYPE_CHECKING, Any, Literal
 
 import typer
 from rich.console import Console
-from rich.markup import escape as _escape_markup
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from hal0.agents.hermes_layout import HERMES_AGENT_ACCOUNT
 from hal0.cli._shared import (
@@ -2244,13 +2244,26 @@ def agent_status(
                 "only Hermes writes one.[/dim]"
             )
         raise typer.Exit(0)
+    # #4275: the report is input written by whichever release last
+    # provisioned the box, possibly half-way, from files the agent's account
+    # can write. Every field read below is checked for shape (one that is not
+    # what this release writes reads as "unknown", never as a traceback), and
+    # every value from it is printed as plain text: it goes into a
+    # ``rich.text.Text``, which Rich never parses as markup, and never into a
+    # markup string.
     try:
         data = _json.loads(state_file.read_text())
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         console.print(
-            f"[red]{name}: the provision report at {state_file} could not be read "
-            f"({_escape_markup(type(exc).__name__)}).[/red]\n"
-            "[dim]run `sudo hal0 agent reprovision hermes` to write a new one.[/dim]"
+            Text.assemble(
+                (
+                    f"{name}: the provision report at {state_file} could not be read "
+                    f"({type(exc).__name__}).",
+                    "red",
+                ),
+                "\n",
+                ("run `sudo hal0 agent reprovision hermes` to write a new one.", "dim"),
+            )
         )
         raise typer.Exit(1) from None
     if json_out:
@@ -2264,14 +2277,16 @@ def agent_status(
         )
         typer.echo(_json.dumps(payload, indent=2))
         return
-    # #4275: the report is input written by whichever release last
-    # provisioned the box, possibly half-way. Every field read below is
-    # checked for shape; one that is not what this release writes reads as
-    # "unknown", never as a traceback.
     if not isinstance(data, dict):
         console.print(
-            f"[yellow]{name}: unknown — the provision report at {state_file} is not "
-            "an object.[/yellow] [dim]`--json` shows it as written.[/dim]"
+            Text.assemble(
+                (
+                    f"{name}: unknown — the provision report at {state_file} is not an object.",
+                    "yellow",
+                ),
+                " ",
+                ("`--json` shows it as written.", "dim"),
+            )
         )
         return
     phases = data.get("phases")
@@ -2279,11 +2294,14 @@ def agent_status(
         phases = {}
     if not isinstance(phases, dict):
         console.print(
-            f"[yellow]{name}: unknown — the provision report's phases are not an "
-            "object.[/yellow] [dim]`--json` shows them as written.[/dim]"
+            Text.assemble(
+                (f"{name}: unknown — the provision report's phases are not an object.", "yellow"),
+                " ",
+                ("`--json` shows them as written.", "dim"),
+            )
         )
         phases = {}
-    table = Table(title=f"{name} bootstrap status")
+    table = Table(title=Text(f"{name} bootstrap status"))
     table.add_column("Phase", style="bold")
     table.add_column("Status")
     table.add_column("Failures")
@@ -2296,49 +2314,48 @@ def agent_status(
     status_style = {"ok": "green", "warn": "yellow", "fail": "red bold", "skip": "dim"}
     warn_phases: list[str] = []
     for phase, entry in phases.items():
-        phase_name = _escape_markup(str(phase))
+        phase_name = _report_scalar(phase)
         if not isinstance(entry, dict):
             table.add_row(
-                phase_name,
-                "unknown",
-                "—",
-                "—",
-                _escape_markup(f"unrecognised phase entry ({type(entry).__name__})"),
+                Text(phase_name),
+                Text("unknown"),
+                Text("—"),
+                Text("—"),
+                Text(f"unrecognised phase entry ({type(entry).__name__})"),
             )
             continue
         raw_status = entry.get("status", "—")
         status = raw_status if isinstance(raw_status, str) else "unknown"
-        style = status_style.get(status)
-        status_cell = (
-            f"[{style}]{_escape_markup(status)}[/{style}]" if style else _escape_markup(status)
-        )
         failure_count = _report_count(entry.get("failure_count"))
         skipped_count = _report_count(entry.get("skipped_count"))
-        failure_bits = []
+        failures_cell = Text()
         if failure_count:
-            failure_bits.append(f"[red]{failure_count} failed[/red]")
+            failures_cell.append(f"{failure_count} failed", style="red")
         if skipped_count:
-            failure_bits.append(f"[dim]{skipped_count} skipped[/dim]")
-        failures_cell = " ".join(failure_bits) or "—"
-        detail = _phase_detail(entry)
+            if failures_cell:
+                failures_cell.append(" ")
+            failures_cell.append(f"{skipped_count} skipped", style="dim")
         at = entry.get("at", "—")
         # Reasons, failures and skips are plain text from the provisioner, not
         # Rich markup: ``[memory]`` in "could not read [memory] from hal0.toml"
-        # would otherwise be swallowed as a style tag.
+        # is printed as it is.
         table.add_row(
-            phase_name,
-            status_cell,
-            failures_cell,
-            _escape_markup(at if isinstance(at, str) else "—"),
-            _escape_markup(str(detail)),
+            Text(phase_name),
+            Text(status, style=status_style.get(status, "")),
+            failures_cell or Text("—"),
+            Text(at if isinstance(at, str) else "—"),
+            Text(_phase_detail(entry)),
         )
         if status == "warn":
             warn_phases.append(phase_name)
     console.print(table)
     if warn_phases:
         console.print(
-            f"[yellow]warn: {', '.join(warn_phases)} recorded failures — "
-            f"see Detail or `--json` for the full list.[/yellow]"
+            Text(
+                f"warn: {', '.join(warn_phases)} recorded failures — "
+                "see Detail or `--json` for the full list.",
+                style="yellow",
+            )
         )
     # Terminal-tool posture gets its own line rather than living inside the
     # truncated Detail blob: it is the one security-relevant setting an operator
@@ -2346,13 +2363,12 @@ def agent_status(
     # the only way to see it.
     _print_terminal_posture(phases.get("config_write") or {})
     console.print(
-        "[dim]"
-        + _escape_markup(
+        Text(
             f"hal0={_report_scalar(data.get('hal0_version', '?'))} "
             f"hermes={_report_scalar(data.get('hermes_version', '?'))} "
-            f"completed_at={_report_scalar(data.get('completed_at', '—'))}"
+            f"completed_at={_report_scalar(data.get('completed_at', '—'))}",
+            style="dim",
         )
-        + "[/dim]"
     )
 
 
@@ -2442,18 +2458,23 @@ def _print_terminal_posture(config_write_entry: object) -> None:
     effective = details.get("terminal_tool")
     if effective not in {"on", "off"}:
         return
-    decision = _escape_markup(_report_scalar(details.get("terminal_tool_decision", effective)))
-    reason = _escape_markup(_report_scalar(details.get("terminal_tool_reason", "?")))
+    decision = _report_scalar(details.get("terminal_tool_decision", effective))
+    reason = _report_scalar(details.get("terminal_tool_reason", "?"))
     if effective == "on":
         console.print(
-            f"[yellow]terminal tool: ON[/yellow] — the agent can run commands as the "
-            f"hal0 user (root-equivalent on this box). [dim]decision={decision} "
-            f"({reason})[/dim]"
+            Text.assemble(
+                ("terminal tool: ON", "yellow"),
+                " — the agent can run commands as the hal0 user (root-equivalent on this box). ",
+                (f"decision={decision} ({reason})", "dim"),
+            )
         )
     else:
         console.print(
-            f"[green]terminal tool: off[/green] — the agent cannot run shell commands. "
-            f"[dim]({reason})[/dim]"
+            Text.assemble(
+                ("terminal tool: off", "green"),
+                " — the agent cannot run shell commands. ",
+                (f"({reason})", "dim"),
+            )
         )
 
 

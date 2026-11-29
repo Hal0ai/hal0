@@ -561,3 +561,76 @@ def test_detail_values_are_printed_as_plain_text_not_markup(
 ) -> None:
     row = _detail_row(tmp_path, monkeypatch, {"skipped": {"[bold]p[/bold]": "[red]x[/red]"}})
     assert "[bold]p[/bold]: [red]x[/red]" in row
+
+
+# Every value from the report is printed as plain text; nothing in it is read
+# as console markup, even where several values meet on one line (#4275).
+
+_ANSI = __import__("re").compile(r"\x1b\[[0-9;]*m")
+
+
+def _terminal_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, report: object):  # type: ignore[no-untyped-def]
+    state_dir = tmp_path / "hermes"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "provision.json").write_text(json.dumps(report))
+    monkeypatch.setattr(
+        agent_commands, "_agent_provision_state_file", lambda name: state_dir / "provision.json"
+    )
+    monkeypatch.setattr(
+        agent_commands,
+        "console",
+        Console(width=400, force_terminal=True, color_system="truecolor"),
+    )
+    return runner.invoke(agent_commands.app, ["status", "hermes"])
+
+
+def test_two_phase_names_that_only_form_a_tag_when_joined_stay_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = "a[link=https://example.invalid/x", "]b"
+    report = {"phases": {first: {"status": "warn"}, second: {"status": "warn"}}}
+    result = _terminal_status(tmp_path, monkeypatch, report)
+    assert result.exception is None, result.output
+    assert "\x1b]8;" not in result.output
+    plain = _ANSI.sub("", result.output)
+    assert f"warn: {first}, {second} recorded failures" in plain
+
+
+def test_terminal_posture_with_a_closing_tag_split_across_two_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    details = {
+        "terminal_tool": "on",
+        "terminal_tool_decision": "x[/yellow",
+        "terminal_tool_reason": "]",
+    }
+    report = {"phases": {"config_write": {"status": "ok", "details": details}}}
+    result = _terminal_status(tmp_path, monkeypatch, report)
+    assert result.exception is None, result.output
+    assert "decision=x[/yellow (])" in _ANSI.sub("", result.output)
+
+
+def test_a_value_ending_in_a_backslash_does_not_reach_the_template(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    details = {"terminal_tool": "off", "terminal_tool_reason": "why\\"}
+    report = {
+        "hal0_version": "1.9.0\\",
+        "hermes_version": "0.9\\",
+        "phases": {"config_write": {"status": "ok", "details": details}},
+    }
+    result = _terminal_status(tmp_path, monkeypatch, report)
+    assert result.exception is None, result.output
+    plain = _ANSI.sub("", result.output)
+    assert "(why\\)" in plain
+    assert "hal0=1.9.0\\ hermes=0.9\\ completed_at=—" in plain
+
+
+def test_a_value_that_is_only_an_open_bracket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    report = {"phases": {"[": {"status": "[", "at": "[", "reason": "["}}}
+    result = _terminal_status(tmp_path, monkeypatch, report)
+    assert result.exception is None, result.output
+    row = next(line for line in _ANSI.sub("", result.output).splitlines() if line.count("[") >= 4)
+    assert row.count("[") == 4
