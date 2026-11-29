@@ -56,7 +56,7 @@ from hal0.slot_config import (
     slot_write_lock,
     write_slot_toml,
 )
-from hal0.slot_lifecycle_budget import TERMINATE_TIMEOUT_S
+from hal0.slot_lifecycle_budget import HEALTH_TIMEOUT_S, TERMINATE_TIMEOUT_S
 from hal0.slots import npu_conflict as _npu_conflict
 from hal0.slots._cfg_helpers import (
     _cfg_port,
@@ -327,10 +327,11 @@ _FLAP_COALESCE_WINDOW_S = 60.0
 # which point the fail-watcher's stale-WARMING reload is the backstop.
 _ADOPTED_WARMING_POLL_INTERVAL_S: float = 5.0
 _ADOPTED_WARMING_POLL_MAX_S: float = _WARMING_STALE_AFTER_S
-# #4082: stamped on the record of a slot adoption put into WARMING, and on no
-# other: its unit is running and only /health has not answered yet. ``load()``
-# reads it to tell that slot from the residue of a load that never converged.
-# The value lives in the watchdog, which stamps it too (#4104).
+# #4082: stamped on the record of a slot put into WARMING while its unit runs
+# and only /health has not answered yet: an adoption, an engine systemd
+# restarted (#4104), or a load whose readiness wait timed out (#3985).
+# ``load()`` reads it to tell that slot from the residue of a load that never
+# converged. The value lives in the watchdog, which stamps it too.
 # What a caller is told to wait before retrying a load refused for such a slot:
 # one beat of the promotion poll.
 _ADOPTED_WARMING_RETRY_AFTER_S: int = int(_ADOPTED_WARMING_POLL_INTERVAL_S)
@@ -339,6 +340,36 @@ _ADOPTED_WARMING_RETRY_AFTER_S: int = int(_ADOPTED_WARMING_POLL_INTERVAL_S)
 # but Halogen's liveness read waits up to 35 s; a hung engine must not make
 # every request queue behind that. No answer in time is "not ready yet".
 _ADOPTED_WARMING_PROBE_MAX_S: float = 5.0
+#: #3985: stamped on the WARMING record of a load whose readiness wait gave up
+#: before the engine answered, so before the readiness gates (the FLM inference
+#: check, the halogen sentinel, the output-sanity probe) could run. ``/health``
+#: alone is never enough to make such a slot READY: the adopted-WARMING poll and
+#: ``load()`` run the gates first (:meth:`SlotManager._finish_timed_out_load`),
+#: and adoption after an api restart keeps them owed. Like
+#: ``_ADOPTED_WARMING_KEY``, any transition that does not set it again drops it.
+_READY_WAIT_TIMED_OUT_KEY = "ready_wait_timed_out"
+#: The record message of a timed-out load whose readiness gates could not run
+#: because the slot's configuration could not be read (#3985).
+_READY_WAIT_CONFIG_UNREADABLE_MESSAGE = (
+    "model server answered, but the slot's configuration could not be read, so its "
+    "readiness check did not run; the next load restarts the slot, and so does the "
+    f"fail-watcher {_WARMING_STALE_AFTER_S:.0f} s from now if nothing asks"
+)
+
+
+def _ready_wait_timed_out_message(wait_s: float) -> str:
+    """The record message of a load whose readiness wait of ``wait_s`` timed out (#3985).
+
+    It names the one bound on that state: the fail-watcher restarts a slot that
+    has been WARMING for ``_WARMING_STALE_AFTER_S`` without answering.
+    """
+    return (
+        f"model server still loading after {wait_s:.0f} s; it was left running and the "
+        "slot becomes ready once it answers and passes its readiness check. A server that "
+        f"has not answered {_WARMING_STALE_AFTER_S:.0f} s from now is restarted, so a model "
+        "that loads more slowly than that never comes up: move it to faster storage or use "
+        "a smaller file"
+    )
 
 
 def _event(name: str, **fields: Any) -> str:
@@ -623,10 +654,14 @@ class SlotManager:
         # slot is in a live state. Owned here (not by SlotWatchdog) since
         # `_transition` needs to check/mutate it synchronously.
         self._fail_watchers: dict[int, asyncio.Task[None]] = {}
-        # #2442: per-slot /health poll for slots ADOPTED into WARMING. Its
-        # presence is the "adopted, not cold-loading" marker: only adoption
-        # starts one, and any later transition cancels it.
+        # #2442: per-slot /health poll for slots ADOPTED into WARMING, and for
+        # an engine systemd restarted (#4104) or a load whose readiness wait
+        # timed out (#3985). Any later transition cancels it.
         self._adopt_promoters: dict[int, asyncio.Task[None]] = {}
+        # #3985: the slots whose last ``_await_ready`` gave up waiting for
+        # /health, with how long that wait was. Set and read inside one load,
+        # under the slot lock.
+        self._ready_wait_timeouts: dict[str, float] = {}
         # #3502 / ADR-0063: one in-flight re-admission per slot. The reaper
         # tick only schedules these, so a slow load never stalls its sweeps.
         self._readmit_tasks: dict[int, asyncio.Task[bool]] = {}
@@ -1675,6 +1710,11 @@ class SlotManager:
             # ``adopted`` itself is carried for the life of the record, so it
             # cannot tell an adopted WARMING from a later load that timed out.
             carried_extra.pop(_ADOPTED_WARMING_KEY, None)
+        if not (extra and extra.get(_READY_WAIT_TIMED_OUT_KEY)):
+            # #3985: same lifetime. An unload, a failed load, a promotion or a
+            # new load's own transitions all drop it, so it can never outlive
+            # the WARMING of the load that timed out.
+            carried_extra.pop(_READY_WAIT_TIMED_OUT_KEY, None)
         if not (extra and extra.get("stall_ceiling")):
             # #3282: the stall-ceiling mark belongs to the one ERROR that
             # stamped it; any other transition (leaving ERROR, or a different
@@ -2515,6 +2555,9 @@ class SlotManager:
                 # have within a beat; otherwise refuse, retryably, and leave
                 # the engine and the poll alone. A slot that stays that way is
                 # the fail-watcher's stale-WARMING recovery (unload, load).
+                # #3985: a load whose readiness wait timed out carries the same
+                # mark, plus one that makes an answer run its readiness gates
+                # before it is promoted.
                 inflight_rec = self._states.get(self._key(slot_name))
                 if (
                     current is SlotState.WARMING
@@ -2532,6 +2575,16 @@ class SlotManager:
                         )
                     except TimeoutError:
                         answered = False
+                    if answered and inflight_rec.extra.get(_READY_WAIT_TIMED_OUT_KEY):
+                        # #3985: a load whose readiness wait timed out never ran
+                        # its readiness gates. Run them now, before anything is
+                        # published; a gate failure raises after recording it.
+                        log.info(
+                            _event("slot.load_finishing_timed_out_load", slot=slot_name),
+                            extra={"slot": slot_name},
+                        )
+                        await self._finish_timed_out_load(slot_name, cfg)
+                        return await self.status(slot_name)
                     if answered:
                         log.info(
                             _event("slot.load_promoted_adopted_warming", slot=slot_name),
@@ -2725,6 +2778,7 @@ class SlotManager:
                     resolved_state = await self._await_ready(
                         slot_name, _cfg_port(cfg), model_id=resolved_model
                     )
+                    timed_out_after_s = self._ready_wait_timeouts.pop(slot_name, None)
                     if resolved_state is SlotState.WARMING:
                         # The readiness wait gave up. That is ambiguous on its
                         # own — a huge model can legitimately still be loading —
@@ -2741,12 +2795,35 @@ class SlotManager:
                                 reason,
                                 details={"slot": slot_name, "model_id": resolved_model},
                             )
-                    await self._transition(
-                        slot_name,
-                        resolved_state,
-                        model_id=resolved_model,
-                        port=_cfg_port(cfg),
-                    )
+                    if resolved_state is SlotState.WARMING and timed_out_after_s is not None:
+                        # #3985: the unit is up and the model server has not
+                        # answered yet; a large model on a slow disk or a CPU
+                        # box legitimately takes longer than the wait. Leave
+                        # the engine running: the adopted-WARMING mark makes
+                        # the next load ask /health instead of tearing it
+                        # down, the poll promotes it once it answers, and the
+                        # timed-out mark makes both run the readiness gates
+                        # first (``_finish_timed_out_load``).
+                        await self._transition(
+                            slot_name,
+                            SlotState.WARMING,
+                            model_id=resolved_model,
+                            port=_cfg_port(cfg),
+                            message=_ready_wait_timed_out_message(timed_out_after_s),
+                            extra={
+                                "health_ok": False,
+                                _ADOPTED_WARMING_KEY: True,
+                                _READY_WAIT_TIMED_OUT_KEY: True,
+                            },
+                        )
+                        self._start_adopt_promoter(slot_name)
+                    else:
+                        await self._transition(
+                            slot_name,
+                            resolved_state,
+                            model_id=resolved_model,
+                            port=_cfg_port(cfg),
+                        )
                 # Persist explicit model_id to TOML so reconciliation
                 # after an api restart doesn't drift back to "no
                 # model.default" ERROR. Only fires when caller passed
@@ -2790,100 +2867,116 @@ class SlotManager:
             except Exception as exc:
                 self._release_fabric_pending(slot_name)
                 self._release_npu_pending(slot_name, npu_token)
-                error_message = str(exc)
-                gate_extra: dict[str, Any] = {}
-                if isinstance(exc, SlotOutputSanityFailed):
-                    # The gate failed on a unit that is ACTIVE and healthy — it
-                    # just talks nonsense. Stamping ERROR is not enough on its
-                    # own: the inverse-drift branch in ``status()`` (and the
-                    # boot-time upstream reconcile) adopt any ERROR/OFFLINE slot
-                    # whose unit is active straight back to READY, so the very
-                    # next /api/slots poll would undo the gate and re-publish
-                    # the garbage slot as dispatchable.
-                    #
-                    # Two independent remedies, because they fail differently:
-                    #
-                    #  1. Stop the unit — right on its own merits (a slot that
-                    #     cannot produce language should not hold VRAM), and it
-                    #     removes the "active" half adoption keys on. But
-                    #     ``terminate`` is best-effort by construction: it
-                    #     raises SlotTerminateTimeout when ``systemctl stop``
-                    #     does not return (#1224), which is exactly what a
-                    #     wedged container does. Suppressed, that silently
-                    #     handed the slot back to the adopter.
-                    #  2. Stamp the verdict on the state record. THIS is what
-                    #     the gate's durability rests on: adoption refuses a
-                    #     slot carrying it (see ``_maybe_adopt_running_slot``)
-                    #     whether or not the unit is still up, and the record is
-                    #     on disk, so an api restart cannot forget it either.
-                    #
-                    # A later load that PASSES the gate clears the mark
-                    # (``_transition``), so recovery needs no manual step and is
-                    # never silent.
-                    from hal0.slots import output_sanity
-
-                    unit_stopped = True
-                    try:
-                        await self.terminate(slot_name)
-                    except Exception as stop_exc:
-                        unit_stopped = False
-                        log.error(
-                            "slot.output_sanity_teardown_failed",
-                            extra={"slot": slot_name, "error": str(stop_exc)},
-                        )
-                        # terminate() only deregisters the upstream when the
-                        # stop returned; do it here so nothing can route to a
-                        # slot we have just judged unfit to answer.
-                        with contextlib.suppress(Exception):
-                            self._deregister_container_upstream(slot_name)
-                        error_message += output_sanity.teardown_failure_note(
-                            slot_name, str(stop_exc)
-                        )
-                    details = getattr(exc, "details", None) or {}
-                    gate_extra = output_sanity.failure_extra(
-                        str(details.get("probe_status") or ""),
-                        unit_stopped=unit_stopped,
-                    )
-                # Crash-loop bookkeeping: consecutive failures drive the
-                # backoff/park gate above. ``parked`` rides ``extra`` (not a
-                # new enum value — wire/state-machine compatible) so the UI
-                # can render "parked — manual restart required".
-                if isinstance(exc, PreloadEvictionFailed):
-                    # #3502 / ADR-0063: the admission gate refused the load
-                    # before anything started. Mark it so the reaper's
-                    # re-admission sweep retries it once capacity frees;
-                    # nothing else would: the slot never reached WARMING, so
-                    # no fail-watcher owns it.
-                    gate_extra["error_reason"] = ADMISSION_REFUSED
-                key = self._key(slot_name)
-                failures = self._load_failures.get(key, (0, 0.0))[0] + 1
-                self._load_failures[key] = (failures, time.monotonic())
-                err_extra: dict[str, Any] = {"load_failures": failures, **gate_extra}
-                if failures >= _CRASH_LOOP_PARK_AFTER:
-                    err_extra["parked"] = True
-                # Surface the decisive crash line: the reason a container died
-                # during model load (unknown architecture, buffer alloc, …)
-                # lives only in the unit's journal, so tail it now and stamp
-                # the one line that names the fault onto the state extra —
-                # metadata carries it to /api/slots and the breaker chip.
-                # Best-effort: an unreadable journal answers None and the
-                # failure path proceeds exactly as before.
-                crash_line = await self._read_last_crash_line(slot_name, cfg)
-                if crash_line:
-                    err_extra["last_crash_line"] = crash_line
-                    err_extra["last_crash_line_at"] = time.time()
-                # TIER1: never swallow — record ERROR with details, re-raise.
-                await self._transition(
-                    slot_name,
-                    SlotState.ERROR,
-                    model_id=resolved_model,
-                    port=_cfg_port(cfg),
-                    message=error_message,
-                    extra=err_extra,
-                    force=True,
-                )
+                await self._record_failed_load(slot_name, cfg, resolved_model, exc)
                 raise
             return await self.status(slot_name)
+
+    async def _record_failed_load(
+        self,
+        slot_name: str,
+        cfg: dict[str, Any],
+        model_id: str | None,
+        exc: Exception,
+    ) -> None:
+        """Stamp ERROR for a load that raised: the failure path every load shares.
+
+        ``load``'s except branch has always done this, and a timed-out load whose
+        readiness gates fail later (#3985, :meth:`_finish_timed_out_load`) goes
+        through the same steps: an output-sanity failure stops the unit and
+        stamps its verdict, the crash-loop breaker counts the failure, the
+        decisive crash line is read from the journal, and the slot goes ERROR.
+        The caller re-raises.
+        """
+        error_message = str(exc)
+        gate_extra: dict[str, Any] = {}
+        if isinstance(exc, SlotOutputSanityFailed):
+            # The gate failed on a unit that is ACTIVE and healthy — it
+            # just talks nonsense. Stamping ERROR is not enough on its
+            # own: the inverse-drift branch in ``status()`` (and the
+            # boot-time upstream reconcile) adopt any ERROR/OFFLINE slot
+            # whose unit is active straight back to READY, so the very
+            # next /api/slots poll would undo the gate and re-publish
+            # the garbage slot as dispatchable.
+            #
+            # Two independent remedies, because they fail differently:
+            #
+            #  1. Stop the unit — right on its own merits (a slot that
+            #     cannot produce language should not hold VRAM), and it
+            #     removes the "active" half adoption keys on. But
+            #     ``terminate`` is best-effort by construction: it
+            #     raises SlotTerminateTimeout when ``systemctl stop``
+            #     does not return (#1224), which is exactly what a
+            #     wedged container does. Suppressed, that silently
+            #     handed the slot back to the adopter.
+            #  2. Stamp the verdict on the state record. THIS is what
+            #     the gate's durability rests on: adoption refuses a
+            #     slot carrying it (see ``_maybe_adopt_running_slot``)
+            #     whether or not the unit is still up, and the record is
+            #     on disk, so an api restart cannot forget it either.
+            #
+            # A later load that PASSES the gate clears the mark
+            # (``_transition``), so recovery needs no manual step and is
+            # never silent.
+            from hal0.slots import output_sanity
+
+            unit_stopped = True
+            try:
+                await self.terminate(slot_name)
+            except Exception as stop_exc:
+                unit_stopped = False
+                log.error(
+                    "slot.output_sanity_teardown_failed",
+                    extra={"slot": slot_name, "error": str(stop_exc)},
+                )
+                # terminate() only deregisters the upstream when the
+                # stop returned; do it here so nothing can route to a
+                # slot we have just judged unfit to answer.
+                with contextlib.suppress(Exception):
+                    self._deregister_container_upstream(slot_name)
+                error_message += output_sanity.teardown_failure_note(slot_name, str(stop_exc))
+            details = getattr(exc, "details", None) or {}
+            gate_extra = output_sanity.failure_extra(
+                str(details.get("probe_status") or ""),
+                unit_stopped=unit_stopped,
+            )
+        # Crash-loop bookkeeping: consecutive failures drive the
+        # backoff/park gate above. ``parked`` rides ``extra`` (not a
+        # new enum value — wire/state-machine compatible) so the UI
+        # can render "parked — manual restart required".
+        if isinstance(exc, PreloadEvictionFailed):
+            # #3502 / ADR-0063: the admission gate refused the load
+            # before anything started. Mark it so the reaper's
+            # re-admission sweep retries it once capacity frees;
+            # nothing else would: the slot never reached WARMING, so
+            # no fail-watcher owns it.
+            gate_extra["error_reason"] = ADMISSION_REFUSED
+        key = self._key(slot_name)
+        failures = self._load_failures.get(key, (0, 0.0))[0] + 1
+        self._load_failures[key] = (failures, time.monotonic())
+        err_extra: dict[str, Any] = {"load_failures": failures, **gate_extra}
+        if failures >= _CRASH_LOOP_PARK_AFTER:
+            err_extra["parked"] = True
+        # Surface the decisive crash line: the reason a container died
+        # during model load (unknown architecture, buffer alloc, …)
+        # lives only in the unit's journal, so tail it now and stamp
+        # the one line that names the fault onto the state extra —
+        # metadata carries it to /api/slots and the breaker chip.
+        # Best-effort: an unreadable journal answers None and the
+        # failure path proceeds exactly as before.
+        crash_line = await self._read_last_crash_line(slot_name, cfg)
+        if crash_line:
+            err_extra["last_crash_line"] = crash_line
+            err_extra["last_crash_line_at"] = time.time()
+        # TIER1: never swallow — record ERROR with details, re-raise.
+        await self._transition(
+            slot_name,
+            SlotState.ERROR,
+            model_id=model_id,
+            port=_cfg_port(cfg),
+            message=error_message,
+            extra=err_extra,
+            force=True,
+        )
 
     async def _should_converge(self, slot_name: str, cfg: dict[str, Any]) -> bool:
         """True when a live slot's running unit no longer matches its TOML.
@@ -5754,7 +5847,10 @@ class SlotManager:
             WARMING keeps the slot retryable so the fail watcher /
             next-request reload governs recovery, instead of live traffic
             being forwarded to a wedged server on a false READY. One policy,
-            applied to every ambiguous outcome this method can reach.
+            applied to every ambiguous outcome this method can reach. A
+            health-wait timeout is also recorded for ``load`` (#3985), which
+            then leaves the engine running and lets the promotion poll finish
+            the load (:meth:`_finish_timed_out_load`).
 
         Raises:
             SlotOutputSanityFailed: the server is healthy, ANSWERED, and what
@@ -5764,6 +5860,7 @@ class SlotManager:
                 branch (red dot, actionable message, crash-loop bookkeeping)
                 instead of parking the slot in a retryable WARMING.
         """
+        self._ready_wait_timeouts.pop(slot_name, None)
         cfg = await self._maybe_load_config(slot_name)
         if not cfg:
             return SlotState.READY  # nothing more to verify
@@ -5793,7 +5890,38 @@ class SlotManager:
             # the retryable SlotLoading (503 + Retry-After) and the next
             # request re-drives load() — the fail watcher / reload governs
             # recovery instead of live traffic hitting a wedged server.
+            # #3985: and tell ``load`` it was the wait that gave up, not a
+            # gate, so it leaves this engine running for the promotion poll.
+            # The figure is the wait that applied: a provider with its own
+            # waiter declares its bound (halogen's is 600 s), every other
+            # waiter uses the generic health budget.
+            bound = getattr(spec_provider, "READY_TIMEOUT_S", None)
+            self._ready_wait_timeouts[slot_name] = (
+                float(bound) if isinstance(bound, int | float) and bound > 0 else HEALTH_TIMEOUT_S
+            )
             return SlotState.WARMING
+
+        return await self._ready_gates(slot_name, cfg, slot_port, model_id=model_id)
+
+    async def _ready_gates(
+        self,
+        slot_name: str,
+        cfg: dict[str, Any],
+        slot_port: int,
+        *,
+        model_id: str | None = None,
+    ) -> SlotState:
+        """The proof a slot gives after ``/health`` answers, before it is READY.
+
+        Runs the one gate that applies to the slot's runtime: the FLM inference
+        check, the halogen sentinel, or the output-sanity probe (#1922). Same
+        returns and raises as :meth:`_await_ready`, which calls it once the
+        readiness wait has finished; :meth:`_finish_timed_out_load` calls it for
+        a load whose wait timed out, once ``/health`` answers (#3985). The
+        caller holds the slot lock and the slot is not dispatchable, which is
+        what lets each gate run exactly once without contention.
+        """
+        from hal0.providers.container import _spec_provider_for
 
         # One-shot inference gate for FLM/NPU slots. The hot health paths (2s
         # fail-watch + per-request readiness) use only the cheap /v1/models
@@ -6131,7 +6259,16 @@ class SlotManager:
         # 500s the best-effort /api/slots list, and short-circuits NPU trio
         # shadows (no own model server) to healthy.
         healthy = stall_cleared or await self._probe_health(slot_name)
-        resolved = SlotState.READY if healthy else SlotState.WARMING
+        # #3985: a load whose readiness wait timed out left this record, and its
+        # readiness gates have not passed. An answering /health is not the proof
+        # READY needs, so the slot re-enters WARMING with the mark and the
+        # promotion poll runs the gates (the api restart cost it its poll).
+        gates_owed = (
+            prior is not None
+            and prior.state is SlotState.WARMING
+            and bool(prior.extra.get(_READY_WAIT_TIMED_OUT_KEY))
+        )
+        resolved = SlotState.READY if healthy and not gates_owed else SlotState.WARMING
         extras: dict[str, Any] = {
             # W3: mirror the device-derived EFFECTIVE backend, not a
             # hardcoded "vulkan" fallback — the slot's ``device`` (or its
@@ -6144,9 +6281,16 @@ class SlotManager:
             # in real readiness rather than trusting FSM state alone (#791).
             "health_ok": healthy,
         }
-        if not healthy:
+        if resolved is SlotState.WARMING:
             extras[_ADOPTED_WARMING_KEY] = True
-        detail = "container unit active" if healthy else "container active, model server not ready"
+        if gates_owed:
+            extras[_READY_WAIT_TIMED_OUT_KEY] = True
+        if resolved is SlotState.READY:
+            detail = "container unit active"
+        elif gates_owed:
+            detail = "container active, readiness check still owed"
+        else:
+            detail = "container active, model server not ready"
         # ``force=True`` is required: the legal-transition map does not
         # contain offline→ready. Adoption is the exception — the state
         # machine is recovering from drift, not following load().
@@ -6237,13 +6381,16 @@ class SlotManager:
     async def _promote_adopted_warming_loop(self, slot_name: str) -> None:
         """Promote an ADOPTED WARMING slot to READY once ``/health`` answers.
 
-        Two things start this loop: adoption of a running slot whose model
-        server has not answered yet (#2442), and the fail-watcher's re-warm of
-        a live slot whose engine systemd restarted (#4104). A cold load started
-        by this process never does: its own ``_await_ready`` owns the
-        WARMING → READY edge, and the fail-watcher's rule that ``/health`` is
-        not probed during WARMING stays intact for it. Exits on promotion, on
-        any other transition (which cancels it, see ``_transition``), or after
+        Three things start this loop: adoption of a running slot whose model
+        server has not answered yet (#2442), the fail-watcher's re-warm of a
+        live slot whose engine systemd restarted (#4104), and a load whose
+        readiness wait timed out (#3985). A cold load that is still waiting
+        never does: its own ``_await_ready`` owns the WARMING → READY edge,
+        and the fail-watcher's rule that ``/health`` is not probed during
+        WARMING stays intact for it. For the timed-out load the answer on
+        ``/health`` is not enough: :meth:`_finish_timed_out_load` runs the
+        load's readiness gates first. Exits on promotion, on any other
+        transition (which cancels it, see ``_transition``), or after
         ``_ADOPTED_WARMING_POLL_MAX_S``, when the watchdog's stale-WARMING
         reload takes over.
         """
@@ -6267,6 +6414,14 @@ class SlotManager:
                     # lock has transitioned (and so cancelled us) already,
                     # but never stamp over a state we did not adopt.
                     if self._current_state(slot_name) is not SlotState.WARMING:
+                        return
+                    rec = self._states.get(key)
+                    if rec is not None and rec.extra.get(_READY_WAIT_TIMED_OUT_KEY):
+                        # #3985: a load that timed out still owes its readiness
+                        # gates; never promote it on /health alone. Without the
+                        # adopted-WARMING mark they have already run once.
+                        if rec.extra.get(_ADOPTED_WARMING_KEY):
+                            await self._finish_timed_out_load(slot_name)
                         return
                     # Detach from the cancel hook before promoting. The idle
                     # sweep's READY → IDLE takes no slot lock, and its
@@ -6310,19 +6465,133 @@ class SlotManager:
         if cfg and port and not is_npu_trio_shadow(cfg):
             self._register_container_upstream(slot_name, port)
         rec = self._states.get(self._key(slot_name))
-        restarted = rec is not None and rec.message == _REWARM_MESSAGE
+        if rec is not None and rec.extra.get(_READY_WAIT_TIMED_OUT_KEY):
+            message = "model server ready after a slow load (readiness check passed)"
+        elif rec is not None and rec.message == _REWARM_MESSAGE:
+            message = "engine restarted by systemd (model server ready)"
+        else:
+            message = "adopted running slot (model server ready)"
         await self._transition(
             slot_name,
             SlotState.READY,
             port=port,
-            message=(
-                "engine restarted by systemd (model server ready)"
-                if restarted
-                else "adopted running slot (model server ready)"
-            ),
+            message=message,
             extra={"health_ok": True},
         )
         log.info("slot.adopt_promoted", extra={"slot": slot_name, "port": port})
+
+    async def _finish_timed_out_load(
+        self, slot_name: str, cfg: dict[str, Any] | None = None
+    ) -> SlotState:
+        """Finish a load whose readiness wait timed out, now that ``/health`` answers (#3985).
+
+        The caller holds the slot lock and has seen the record carry
+        ``_READY_WAIT_TIMED_OUT_KEY`` with ``_ADOPTED_WARMING_KEY``: the
+        promotion poll or ``load``'s adopted-WARMING branch. The load gave up
+        before its readiness gates ran, so they run here, once, exactly as they
+        would have at the end of the load:
+
+        * pass: the slot goes READY (:meth:`_promote_adopted_slot`);
+        * failure: the load's own failure path (:meth:`_record_failed_load`:
+          unit stopped, verdict stamped, failure counted, ERROR), then the
+          exception propagates;
+        * inconclusive (an answer that did not arrive in time, or a slot
+          configuration that could not be read, so no gate could run): the slot stays
+          WARMING with only the timed-out mark. The adopted-WARMING mark goes,
+          so the next load restarts the slot, as it does after any load whose
+          gate was inconclusive, and the fail-watcher's stale-WARMING ceiling
+          restarts it if nothing asks; the timed-out mark stays, so adoption
+          after an api restart does not publish it on ``/health`` alone.
+
+        The record is stamped again before the gates run. The fail-watcher's
+        stale-WARMING ceiling counts from the last transition and decides
+        without the slot lock, so a gate that started just before it would
+        otherwise finish into an unload queued behind this lock.
+        """
+        if cfg is None:
+            cfg = await self._maybe_load_config(slot_name)
+        rec = self._states.get(self._key(slot_name))
+        model_id = rec.model_id if rec is not None else None
+        port = _cfg_port(cfg) if cfg else 0
+        if not cfg:
+            # No configuration, no gates: nothing can say this slot passed
+            # them, so it is inconclusive, never READY.
+            log.warning(
+                _event("slot.timed_out_load_config_unreadable", slot=slot_name),
+                extra={"slot": slot_name},
+            )
+            await self._transition(
+                slot_name,
+                SlotState.WARMING,
+                model_id=model_id,
+                port=port,
+                message=_READY_WAIT_CONFIG_UNREADABLE_MESSAGE,
+                extra={"health_ok": True, _READY_WAIT_TIMED_OUT_KEY: True},
+            )
+            return SlotState.WARMING
+        await self._transition(
+            slot_name,
+            SlotState.WARMING,
+            model_id=model_id,
+            port=port,
+            message="model server answered; running its readiness check before the slot is used",
+            extra={
+                "health_ok": True,
+                _ADOPTED_WARMING_KEY: True,
+                _READY_WAIT_TIMED_OUT_KEY: True,
+            },
+        )
+        try:
+            state = await self._ready_gates(slot_name, cfg, port, model_id=model_id)
+        except Exception as exc:
+            await self._record_failed_load(slot_name, cfg, model_id, exc)
+            raise
+        if state is SlotState.WARMING:
+            log.warning(
+                _event("slot.timed_out_load_inconclusive", slot=slot_name),
+                extra={"slot": slot_name},
+            )
+            await self._transition(
+                slot_name,
+                SlotState.WARMING,
+                model_id=model_id,
+                port=port,
+                message=self._inconclusive_gate_message(cfg),
+                extra={"health_ok": True, _READY_WAIT_TIMED_OUT_KEY: True},
+            )
+            return SlotState.WARMING
+        # Detach from the cancel hook before promoting, as the poll does: the
+        # idle sweep's READY → IDLE takes no slot lock.
+        key = self._key(slot_name)
+        if self._adopt_promoters.get(key) is asyncio.current_task():
+            self._adopt_promoters.pop(key, None)
+        await self._promote_adopted_slot(slot_name)
+        log.info(
+            _event("slot.timed_out_load_promoted", slot=slot_name),
+            extra={"slot": slot_name},
+        )
+        return SlotState.READY
+
+    @staticmethod
+    def _inconclusive_gate_message(cfg: dict[str, Any] | None) -> str:
+        """The record message of a timed-out load whose readiness gate was inconclusive."""
+        from hal0.providers.container import _spec_provider_for
+        from hal0.providers.flm import FLMProvider
+        from hal0.slots.output_sanity import SANITY_CFG_KEY
+
+        restart = (
+            "the next load restarts the slot, and so does the fail-watcher "
+            f"{_WARMING_STALE_AFTER_S:.0f} s from now if nothing asks"
+        )
+        if cfg and isinstance(_spec_provider_for(cfg), FLMProvider):
+            return (
+                f"model server answers /health but did not pass its NPU inference check; {restart}"
+            )
+        return (
+            "model server answers /health but did not finish its output check in time; "
+            f"{restart}. If the model is only slow, `{SANITY_CFG_KEY} = false` in the slot's "
+            "TOML skips the check"
+        )
 
 
 # ── module-level helpers ─────────────────────────────────────────────────────

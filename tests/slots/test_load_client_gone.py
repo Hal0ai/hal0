@@ -14,10 +14,6 @@ from hal0.slots.state import SlotState
 from tests.slots.conftest import FakeContainerProvider
 
 
-async def _timeout(port: int, timeout_s: float | None = None) -> None:
-    raise TimeoutError("health wait timed out")
-
-
 class _Gone:
     """A probe whose answer the test flips."""
 
@@ -29,12 +25,13 @@ class _Gone:
 
 
 async def _park_warming(sm: SlotManager, stub: FakeContainerProvider) -> None:
-    stub.wait_ready = _timeout  # type: ignore[method-assign]
+    # A load whose output check did not finish leaves the WARMING the next load
+    # tears down (#1791). One whose readiness wait timed out is left running
+    # for its promotion poll instead (#3985).
+    stub.sanity_timeout = True
     await sm.load("chat")
     assert sm._current_state("chat") == SlotState.WARMING
-    stub.wait_ready = FakeContainerProvider.wait_ready.__get__(  # type: ignore[method-assign]
-        stub, FakeContainerProvider
-    )
+    stub.sanity_timeout = False
     stub.load_calls.clear()
     stub.unload_calls.clear()
 

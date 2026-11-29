@@ -124,19 +124,19 @@ async def test_adopted_warming_poll_gives_up(
     assert sm._current_state("chat") is SlotState.WARMING  # watchdog backstop owns it now
 
 
-async def test_normal_cold_load_warming_gets_no_health_poll(
+async def test_a_cold_load_parked_by_its_output_check_gets_no_health_poll(
     slot_root: Path, container_stub: FakeContainerProvider, fast_promote: None
 ) -> None:
-    async def _wait_ready_timeout(port: int, timeout_s: float | None = None) -> None:
-        raise TimeoutError("health wait timed out")
-
-    container_stub.wait_ready = _wait_ready_timeout  # type: ignore[method-assign]
+    """/health answered and the output check did not finish: an answering
+    /health proves nothing more, so no poll may promote it. (A load whose
+    readiness wait timed out does get one, and it runs the checks first:
+    test_timed_out_load_promotion.py.)"""
+    container_stub.sanity_timeout = True
     sm = SlotManager(upstreams_registry=UpstreamRegistry())
     await sm.load("chat")
     assert sm._current_state("chat") is SlotState.WARMING
     assert sm._key("chat") not in sm._adopt_promoters
 
-    container_stub.healthy = True
     await asyncio.sleep(0.3)
     assert sm._current_state("chat") is SlotState.WARMING
 

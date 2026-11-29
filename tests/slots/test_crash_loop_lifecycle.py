@@ -106,6 +106,9 @@ async def test_load_from_stale_warming_recovers_instead_of_illegal_transition(
     _time_out_readiness(container_stub)
     await sm.load("chat")
     assert sm._current_state("chat") == SlotState.WARMING
+    # The unit crash-looped away (#1791). A timed-out load whose engine still
+    # runs is left alone instead (#3985, test_timed_out_load_promotion.py).
+    container_stub.active.discard("chat")
 
     # Fault cleared — the next load must tear the stale unit down and re-enter
     # the lifecycle from OFFLINE rather than blowing up on the illegal edge.
@@ -149,6 +152,9 @@ async def test_stale_warming_still_honours_the_crash_loop_breaker(
     _time_out_readiness(container_stub)
     await sm.load("chat")
     assert sm._current_state("chat") == SlotState.WARMING
+    # Its unit is down between two crashes; one still running is left alone
+    # rather than respawned (#3985), so the breaker has nothing to guard there.
+    container_stub.active.discard("chat")
 
     # Simulate accumulated consecutive failures, as a real crash loop would.
     sm._load_failures[sm._key("chat")] = (3, __import__("time").monotonic())
