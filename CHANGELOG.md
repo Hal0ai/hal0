@@ -30,6 +30,14 @@ applying. Add those subsections to a version's section to surface them; see
 
 ## [Unreleased]
 
+## [1.8.4] — 2026-11-29
+
+### Security
+
+- **Slot names, slot paths and a slot's `[server].env` are held to fixed rules.** Every slot name is held to the slot name rule (1 to 32 characters of `a-z`, `0-9`, `-` and `_`, starting with a letter or digit) where a slot is created or renamed, and every slot route answers 400 `slot.invalid_name` for a name that is neither valid nor an existing slot's. A slot config write can no longer change the slot's `name` or `id` (400 `slot.identity_key_denied`). A `[server].env` key must be an environment variable name and no value may hold a line break or a NUL, checked when the config is written and again when the slot launches (400 `slot.env_invalid`). The slot config file, data directory and state file are checked to stay inside their directories, and unit, container and Quadlet names are built only from a valid slot name or id. A slot stored under an older name outside the rule still lists and can be deleted or renamed.
+- **Installer routes are held to the admin sign-in rule once an admin key exists.** With enforcement off on a box bound beyond loopback, the per-caller admin rule now covers `/api/install/*` as it covers admin routes, so a request from another machine needs an admin session or key. A box with no admin key keeps its open first-run installer, and a caller on loopback is unaffected.
+- **Advisories:** ADVISORY-IDS-PLACEHOLDER (replace with the two GHSA ids when the advisories are published).
+
 ## [1.8.3] — 2026-11-28
 
 ### Highlights
