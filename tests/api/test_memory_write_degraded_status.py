@@ -21,6 +21,8 @@ auto-retry it triggers once a model appears.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from typing import Any
 
 import pytest
@@ -29,6 +31,7 @@ from fastapi.testclient import TestClient
 from hal0.api import create_app
 from hal0.config.loader import save_hal0_config
 from hal0.config.schema import Hal0Config, MemoryConfig
+from hal0.memory import write_watch
 from hal0.memory.hindsight_provider import HindsightProvider
 
 
@@ -224,7 +227,7 @@ async def test_no_chat_model_downgrades_failing_to_a_waiting_state(
 
 
 @pytest.mark.asyncio
-async def test_auto_retry_fires_once_a_chat_model_resolves(
+async def test_the_write_watch_retries_once_a_chat_model_resolves(
     tmp_hal0_home: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app, c = _build(True)
@@ -236,24 +239,103 @@ async def test_auto_retry_fires_once_a_chat_model_resolves(
     engine._failed_ids.append("op-3")
     await provider.write_health(max_age_s=0)
 
-    # A chat model just became routable — the extraction slot now resolves.
-    _route_extraction_slot(monkeypatch, "memory")
+    with c:  # the slot manager exists once the app has started
+        # No chat model yet: the watch samples and retries nothing.
+        assert await write_watch.tick(provider, write_watch.resolver_for_app(app)) is None
+        assert engine.retried == []
 
+        # A chat model just became routable — the extraction slot now resolves.
+        _route_extraction_slot(monkeypatch, "memory")
+        tally = await write_watch.tick(provider, write_watch.resolver_for_app(app))
+
+        # The auto-retry swept every dead-lettered op on the bank it tracks.
+        assert tally is not None and tally["queued"] == 3
+        assert sorted(engine.retried) == ["op-1", "op-2", "op-3"]
+        body = c.get("/api/status").json()
+    assert body["memory_write_health"]["operations"]["failed"] == 0
+
+
+@pytest.mark.asyncio
+async def test_the_status_route_does_not_retry(
+    tmp_hal0_home: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#3945: the retry used to run only inside ``GET /api/status``, so a box
+    nobody watched never retried. It is the write watch's job now, and a
+    status poll (every few seconds from a dashboard) starts none."""
+    app, c = _build(True)
+    engine = _NoChatModelClient(["op-1"])
+    provider = HindsightProvider(client=engine, client_id="hermes", unified_bank=True)
+    app.state.memory_provider = provider
+    _route_extraction_slot(monkeypatch, "memory")
     with c:
         body = c.get("/api/status").json()
+        c.get("/api/status")
+    assert engine.retried == []
+    assert body["memory_write_health"]["operations"]["failed"] == 1
 
-    # The auto-retry swept every dead-lettered op on the bank it tracks.
-    assert sorted(engine.retried) == ["op-1", "op-2", "op-3"]
-    assert body["memory_write_health"]["operations"]["failed"] == 0
+
+@pytest.mark.asyncio
+async def test_the_write_watch_runs_without_anyone_polling_status(
+    tmp_hal0_home: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, c = _build(True)
+    engine = _NoChatModelClient(["op-1"])
+    app.state.memory_provider = HindsightProvider(
+        client=engine, client_id="hermes", unified_bank=True
+    )
+    _route_extraction_slot(monkeypatch, "memory")
+    with c:
+        task = asyncio.create_task(
+            write_watch.run(
+                lambda: app.state.memory_provider, write_watch.resolver_for_app(app), tick_s=0.01
+            )
+        )
+        try:
+            for _ in range(200):
+                if engine.retried:
+                    break
+                await asyncio.sleep(0.01)
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+    assert engine.retried == ["op-1"]
+
+
+@pytest.mark.asyncio
+async def test_a_failing_tick_does_not_end_the_watch() -> None:
+    calls = 0
+
+    class _Flaky:
+        async def write_health(self) -> dict[str, Any]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("engine went away")
+            return {}
+
+    async def _never(_provider: Any) -> bool | None:
+        return None
+
+    task = asyncio.create_task(write_watch.run(_Flaky, _never, tick_s=0.01))
+    try:
+        for _ in range(200):
+            if calls >= 3:
+                break
+            await asyncio.sleep(0.01)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    assert calls >= 3
 
 
 @pytest.mark.asyncio
 async def test_auto_retry_is_bounded_by_a_cooldown(
     tmp_hal0_home: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A second poll inside the cooldown window must not sweep again — the
-    dashboard/status poll happens every few seconds and must never turn into
-    a retry-storm against the engine."""
+    """A second tick inside the cooldown window must not sweep again: the
+    watch must never turn into a retry storm against the engine."""
     app, c = _build(True)
     engine = _NoChatModelClient(["op-1"])
     provider = HindsightProvider(client=engine, client_id="hermes", unified_bank=True)
@@ -264,18 +346,19 @@ async def test_auto_retry_is_bounded_by_a_cooldown(
     await provider.write_health(max_age_s=0)
 
     _route_extraction_slot(monkeypatch, "memory")
+    resolves = write_watch.resolver_for_app(app)
 
     with c:
-        c.get("/api/status")
-        first_sweep_count = provider._auto_retry_sweeps_done
+        assert await write_watch.tick(provider, resolves) is not None
+        assert provider._auto_retry["shared"].sweeps == 1
         # Re-dead-letter an op to prove a second sweep, if it ran, would be
-        # observable — then poll again immediately.
+        # observable, then tick again immediately.
         engine._failed_ids.append("op-3")
         provider._write_health = None
         provider._write_health_at = None
-        c.get("/api/status")
+        assert await write_watch.tick(provider, resolves) is None
 
-    assert provider._auto_retry_sweeps_done == first_sweep_count == 1
+    assert provider._auto_retry["shared"].sweeps == 1
     assert "op-3" not in engine.retried
 
 
@@ -289,6 +372,7 @@ async def test_shared_memory_chain_recovers_dead_letters_when_only_agent_is_boun
     app.state.memory_provider = provider
     _route_extraction_slot(monkeypatch, "agent")
     with c:
+        await write_watch.tick(provider, write_watch.resolver_for_app(app))
         body = c.get("/api/status").json()
     assert engine.retried == ["op-shared"]
     assert body["memory_write_health"]["reason"] != "no_chat_model"

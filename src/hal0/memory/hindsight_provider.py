@@ -34,6 +34,8 @@ Maps hal0's engine-neutral MemoryProvider contract onto the shared
 from __future__ import annotations
 
 import asyncio
+import copy
+import dataclasses
 import functools
 import json
 import re
@@ -241,6 +243,22 @@ def _agents_of(tags: list[str] | tuple[str, ...] | None) -> set[str]:
         for t in tags or ()
         if isinstance(t, str) and t.startswith(_AGENT_TAG_PREFIX)
     }
+
+
+@dataclasses.dataclass
+class _BankRetry:
+    """One bank's dead-letter retry bookkeeping (#1792, #3945, #3949)."""
+
+    #: Sweeps counted against :data:`_AUTO_RETRY_MAX_SWEEPS`.
+    sweeps: int = 0
+    last_at: float | None = None
+    #: Failed operations the engine answered 409 for: a ``batch_retain``
+    #: parent with no incomplete sub-batch, or anything else it will not
+    #: requeue. They are not asked again and not counted as failed writes.
+    refused: set[str] = dataclasses.field(default_factory=set)
+    #: The engine's failed count when a sweep last found nothing left to
+    #: retry. While the count stays there, there is nothing to list again.
+    settled_at: int | None = None
 
 
 def namespace_to_bank(namespace: str) -> str:
@@ -618,11 +636,18 @@ _WRITE_STALL_DONE_PAGE = 100
 #: Minimum gap between two auto-retry sweeps.
 _AUTO_RETRY_COOLDOWN_S = 60.0
 
-#: Hard cap on sweeps for this provider's lifetime. A model-availability
-#: window closes once, so a handful of sweeps is plenty; capping means a
-#: pipeline that is failing for some OTHER reason surfaces as genuinely
-#: FAILING again after this budget instead of retrying forever.
+#: Hard cap on sweeps per bank for this provider's lifetime. A
+#: model-availability window closes once, so a handful of sweeps is plenty;
+#: capping means a pipeline that is failing for some OTHER reason surfaces as
+#: genuinely FAILING again after this budget instead of retrying forever. A
+#: sweep in which the engine refused every operation as having nothing to
+#: retry is not counted (#3949): it requeued nothing and can repeat nothing.
 _AUTO_RETRY_MAX_SWEEPS = 5
+
+#: Pages of failed operations one sweep lists (of :data:`_AUTO_RETRY_MAX_OPS`
+#: rows). An operation the engine refuses stays in the failed list, so the
+#: ones still worth a retry can sit behind a page of refused ones.
+_AUTO_RETRY_LIST_PAGES = 5
 
 #: Cap on ops requeued per sweep — a backstop against a runaway ledger. It is
 #: also the page size of the list request, so it must stay within the engine's
@@ -936,15 +961,16 @@ class HindsightProvider(MemoryProvider):
         self._last_write_failure_at: float | None = None
         self._last_write_error: str | None = None
         self._last_write_reason: str | None = None
-        self._ops_sample: dict[str, int] | None = None
+        # Kept per bank (#3945): the platform bank, and the private bank on a
+        # two-bank store, each have their own queue.
+        self._ops_samples: dict[str, dict[str, int]] = {}
         # Edge-trigger for the #1833 stall log line; the verdict itself is
         # recomputed from engine timestamps on every sample, not held here.
-        self._write_stalled = False
+        self._stalled_banks: set[str] = set()
         self._write_health: dict[str, Any] | None = None
         self._write_health_at: float | None = None
-        # Auto-retry bookkeeping (#1792) — see the constants above.
-        self._auto_retry_last_at: float | None = None
-        self._auto_retry_sweeps_done = 0
+        # Auto-retry bookkeeping (#1792), per bank — see the constants above.
+        self._auto_retry: dict[str, _BankRetry] = {}
 
     @property
     def platform_bank(self) -> str:
@@ -1316,33 +1342,90 @@ class HindsightProvider(MemoryProvider):
                 return val
         return None
 
+    def _write_banks(self) -> list[str]:
+        """The banks this box's agents write to: the platform bank, and the
+        private bank on a two-bank store (ADR-0058 decision 7). The first is
+        the platform bank."""
+        banks = [self._bank_of(self._write_namespace(_SHARED, None))]
+        if self._two_bank and self._private_bank not in banks:
+            banks.append(self._private_bank)
+        return banks
+
+    async def _sample_bank_writes(self, bank: str) -> dict[str, Any]:
+        """One bank's operation counts and stall verdict; marks the write
+        signal when its failed counter grew since the last sample."""
+        counts = await self._sample_operations(bank)
+        stall: str | None = None
+        if counts is not None:
+            previous = self._ops_samples.get(bank)
+            self._ops_samples[bank] = counts
+            if previous is not None and counts["failed"] > previous["failed"]:
+                delta = counts["failed"] - previous["failed"]
+                self._mark_write_failure(
+                    f"{delta} retain operation(s) failed on bank {bank} since the last check",
+                    reason="retain_operations_failing",
+                )
+            stall = await self._stall_detail(bank, counts)
+        if (stall is not None) != (bank in self._stalled_banks):
+            if stall is not None:
+                self._stalled_banks.add(bank)
+                log.warning("hal0.memory.retain_pipeline_stalled", bank=bank, error=stall)
+            else:
+                self._stalled_banks.discard(bank)
+                log.info("hal0.memory.retain_pipeline_unstalled", bank=bank)
+        return {"counts": counts, "stall": stall, "never_landed": None, "fact_count": None}
+
+    def _reported_operations(self, bank: str, counts: dict[str, int]) -> dict[str, int]:
+        """``counts`` as the status surfaces show them: failed operations the
+        engine has refused to retry are moved out of ``failed`` into
+        ``unretryable`` (#3949). They are ledger records with no write left to
+        recover, and counting them kept ``failed`` above zero for good."""
+        state = self._auto_retry.get(bank)
+        unretryable = min(len(state.refused), counts["failed"]) if state is not None else 0
+        return {**counts, "failed": counts["failed"] - unretryable, "unretryable": unretryable}
+
     async def write_health(self, *, max_age_s: float | None = None) -> dict[str, Any]:
         """Retain-pipeline health for ``/api/status`` and ``hal0 memory status``.
 
-        Returns ``{degraded, reason, last_error, operations, bank}``.
-        ``reason`` is one of:
+        Covers every bank this box's agents write to (:meth:`_write_banks`,
+        #3945): on a two-bank store Hermes's session captures and every
+        private fact go to the private bank, which a verdict taken from the
+        platform bank alone never saw. Returns ``{degraded, reason,
+        last_error, operations, bank, fact_count, banks}``. ``operations`` is
+        the sum over the banks that could be sampled, ``bank`` and
+        ``fact_count`` are the platform bank's, and ``banks`` maps each bank
+        to its own ``{degraded, reason, last_error, operations, fact_count}``.
+        In ``operations``, ``failed`` leaves out what ``unretryable`` counts
+        (:meth:`_reported_operations`).
+
+        ``reason`` is the worst of the banks', one of:
 
         ``retain_failed``
             A retain call itself raised inside the hold window.
         ``retain_operations_failing``
-            The engine's ``failed`` operation counter grew between two samples
+            A bank's ``failed`` operation counter grew between two samples
             — retains are being accepted and then dying in extraction. This is
             the #1420 shape.
         ``retain_operations_stalled``
             An op has sat ``pending``/``processing`` past
             :data:`_WRITE_STALL_AGE_S` and none has completed in that window
-            (#1833). Live, not held: it clears on the first completed op.
+            on the same bank (#1833). Live, not held: it clears on the first
+            completed op.
         ``no_write_ever_landed``
-            The bank holds failed ops, zero facts, and no retain has ever
+            A bank holds failed ops, zero facts, and no retain has ever
             completed (#2404). Catches a static backlog after a restart,
             when the ``failed`` delta above has no history. A fresh install
             (``failed == 0``) is not this.
         ``ok``
             Two clean samples, nothing failing.
         ``unknown``
-            The engine could not be sampled (no operations endpoint, or an
-            outage) and no retain has raised. Reported as NOT degraded but
-            explicitly unknown, so a caller can tell "healthy" from "no data".
+            No bank could be sampled (no operations endpoint, or an outage)
+            and no retain has raised. Reported as NOT degraded but explicitly
+            unknown, so a caller can tell "healthy" from "no data". A bank
+            that alone could not be sampled reads ``unknown`` in ``banks``.
+
+        The first two are observations of the provider and are not held per
+        bank; a bank's own ``reason`` is one of the last four.
 
         The verdict is TTL-cached (``_WRITE_HEALTH_TTL_S``) because the
         dashboard polls ``/api/status`` every few seconds. Pass ``max_age_s=0``
@@ -1355,39 +1438,49 @@ class HindsightProvider(MemoryProvider):
             and self._write_health_at is not None
             and (now - self._write_health_at) < ttl
         ):
-            return dict(self._write_health)
+            return copy.deepcopy(self._write_health)
 
-        bank = self._bank_of(self._write_namespace(_SHARED, None))
-        counts = await self._sample_operations(bank)
-        stall: str | None = None
-        if counts is not None:
-            previous = self._ops_sample
-            self._ops_sample = counts
-            if previous is not None and counts["failed"] > previous["failed"]:
-                delta = counts["failed"] - previous["failed"]
-                self._mark_write_failure(
-                    f"{delta} retain operation(s) failed on bank {bank} since the last check",
-                    reason="retain_operations_failing",
-                )
-            stall = await self._stall_detail(bank, counts)
-        if (stall is not None) != self._write_stalled:
-            self._write_stalled = stall is not None
-            if stall is not None:
-                log.warning("hal0.memory.retain_pipeline_stalled", bank=bank, error=stall)
-            else:
-                log.info("hal0.memory.retain_pipeline_unstalled", bank=bank)
-
+        banks = self._write_banks()
+        sampled = {bank: await self._sample_bank_writes(bank) for bank in banks}
         held = self.write_degraded
-        never_landed: str | None = None
-        fact_count: int | None = None
-        if counts is not None and not held and stall is None and counts["failed"] > 0:
-            fact_count = await self._fact_count(bank)
-            if fact_count == 0 and await self._latest_completion_age(
+        for bank, entry in sampled.items():
+            counts = entry["counts"]
+            if counts is None or held or entry["stall"] is not None or counts["failed"] <= 0:
+                continue
+            entry["fact_count"] = await self._fact_count(bank)
+            if entry["fact_count"] == 0 and await self._latest_completion_age(
                 bank, datetime.now(UTC)
             ) == float("inf"):
-                never_landed = (
+                entry["never_landed"] = (
                     f"No write has landed: {counts['failed']} failed, 0 facts stored on bank {bank}"
                 )
+
+        per_bank: dict[str, dict[str, Any]] = {}
+        for bank, entry in sampled.items():
+            counts = entry["counts"]
+            if entry["stall"] is not None:
+                bank_reason = "retain_operations_stalled"
+            elif entry["never_landed"] is not None:
+                bank_reason = "no_write_ever_landed"
+            elif counts is None:
+                bank_reason = "unknown"
+            else:
+                bank_reason = "ok"
+            per_bank[bank] = {
+                "degraded": bank_reason not in ("ok", "unknown"),
+                "reason": bank_reason,
+                "last_error": entry["stall"] or entry["never_landed"],
+                "operations": (
+                    self._reported_operations(bank, counts) if counts is not None else None
+                ),
+                "fact_count": entry["fact_count"],
+            }
+
+        stall = next((e["stall"] for e in sampled.values() if e["stall"] is not None), None)
+        never_landed = next(
+            (e["never_landed"] for e in sampled.values() if e["never_landed"] is not None), None
+        )
+        known = [b["operations"] for b in per_bank.values() if b["operations"] is not None]
         degraded = held or stall is not None or never_landed is not None
         if held:
             reason = self._last_write_reason or "retain_failed"
@@ -1395,7 +1488,7 @@ class HindsightProvider(MemoryProvider):
             reason = "retain_operations_stalled"
         elif never_landed is not None:
             reason = "no_write_ever_landed"
-        elif counts is None:
+        elif not known:
             reason = "unknown"
         else:
             reason = "ok"
@@ -1404,103 +1497,152 @@ class HindsightProvider(MemoryProvider):
             "degraded": degraded,
             "reason": reason,
             "last_error": self._last_write_error if held else (stall or never_landed),
-            "operations": dict(counts) if counts is not None else None,
-            "bank": bank,
-            "fact_count": fact_count,
+            "operations": (
+                {key: sum(ops[key] for ops in known) for key in known[0]} if known else None
+            ),
+            "bank": banks[0],
+            "fact_count": per_bank[banks[0]]["fact_count"],
+            "banks": per_bank,
         }
         self._write_health = out
         self._write_health_at = now
-        return dict(out)
+        return copy.deepcopy(out)
 
-    async def maybe_auto_retry_dead_letters(self) -> dict[str, Any] | None:
-        """Best-effort auto-retry of failed retain ops once a model is bound (#1792).
+    async def _failed_operation_ids(self, bank: str) -> tuple[list[str], bool] | None:
+        """``(ids, complete)`` of ``bank``'s failed operations, newest first,
+        over at most :data:`_AUTO_RETRY_LIST_PAGES` pages; ``complete`` when
+        the list was read to its end. None when the engine cannot list them."""
+        ids: list[str] = []
+        for page in range(_AUTO_RETRY_LIST_PAGES):
+            try:
+                resp = await self._client.request_json(
+                    "GET",
+                    f"/v1/default/banks/{bank}/operations",
+                    params={
+                        "status": "failed",
+                        "limit": _AUTO_RETRY_MAX_OPS,
+                        "offset": page * _AUTO_RETRY_MAX_OPS,
+                    },
+                )
+            except Exception as exc:
+                # Warning, not debug: this failing means no failed write is retried,
+                # and at debug level that went unseen for a whole release (#3944).
+                log.warning("hal0.memory.auto_retry_list_failed", bank=bank, error=str(exc))
+                return None
+            rows = resp.get("operations") if isinstance(resp, dict) else None
+            rows = [r for r in rows or [] if isinstance(r, dict)]
+            ids.extend(str(r["id"]) for r in rows if r.get("id"))
+            if len(rows) < _AUTO_RETRY_MAX_OPS:
+                return ids, True
+        return ids, False
 
-        The caller (``hal0.api.routes.health._memory_write_health``) only
-        invokes this after confirming the extraction slot now resolves to a
-        model-bound llm slot — that is the signal a retry is worth
-        attempting, since a stalled no-route window is the one failure mode
-        this whole issue is about. Returns ``None`` when there is nothing to
-        do (no failed ops, cooldown still running, or the sweep budget is
-        spent) or a ``{bank, queued, skipped, sweep}`` tally when a sweep
-        actually ran.
-
-        Bounded by :data:`_AUTO_RETRY_COOLDOWN_S` and
-        :data:`_AUTO_RETRY_MAX_SWEEPS` so a pipeline that keeps failing for
-        some OTHER reason after a model loads stops being auto-retried and
-        goes back to reading as genuinely FAILING, rather than retrying
-        forever on every ``/api/status`` poll.
-        """
-        # #3518: a retry is a write. While writes are paused it would queue
-        # work on a bank that is about to be replaced.
-        if read_gate() is not None:
-            return None
-        health = await self.write_health()
-        ops = health.get("operations") if isinstance(health, dict) else None
-        failed = int((ops or {}).get("failed") or 0)
+    async def _retry_bank_dead_letters(self, bank: str, failed: int) -> dict[str, int] | None:
+        """One bounded retry sweep over ``bank``, whose engine failed count is
+        ``failed``; None when there is nothing to do or the bounds say wait."""
+        state = self._auto_retry.setdefault(bank, _BankRetry())
         if failed <= 0:
+            state.settled_at = None
             return None
-        if self._auto_retry_sweeps_done >= _AUTO_RETRY_MAX_SWEEPS:
+        if state.settled_at == failed or state.sweeps >= _AUTO_RETRY_MAX_SWEEPS:
             return None
         now = time.monotonic()
-        if (
-            self._auto_retry_last_at is not None
-            and (now - self._auto_retry_last_at) < _AUTO_RETRY_COOLDOWN_S
-        ):
+        if state.last_at is not None and (now - state.last_at) < _AUTO_RETRY_COOLDOWN_S:
             return None
-        self._auto_retry_last_at = now
-        self._auto_retry_sweeps_done += 1
+        state.last_at = now
 
-        bank = health.get("bank")
-        if not bank:
+        listed = await self._failed_operation_ids(bank)
+        if listed is None:
+            state.sweeps += 1
             return None
-        try:
-            resp = await self._client.request_json(
-                "GET",
-                f"/v1/default/banks/{bank}/operations",
-                params={"status": "failed", "limit": _AUTO_RETRY_MAX_OPS},
-            )
-        except Exception as exc:
-            # Warning, not debug: this failing means no failed write is retried,
-            # and at debug level that went unseen for a whole release (#3944).
-            log.warning("hal0.memory.auto_retry_list_failed", bank=bank, error=str(exc))
-            return None
-        ops_list = resp.get("operations") if isinstance(resp, dict) else None
-        op_ids = [
-            entry.get("id")
-            for entry in (ops_list or [])
-            if isinstance(entry, dict) and entry.get("id")
-        ]
-
-        queued = skipped = 0
-        for op_id in op_ids:
+        ids, complete = listed
+        if complete:
+            # A refused record that was deleted since is forgotten.
+            state.refused &= set(ids)
+        queued = skipped = refused = 0
+        for op_id in [i for i in ids if i not in state.refused][:_AUTO_RETRY_MAX_OPS]:
             try:
                 res = await self._client.request_json(
                     "POST", f"/v1/default/banks/{bank}/operations/{op_id}/retry"
                 )
-            except Exception:
-                skipped += 1
+            except Exception as exc:
+                if _http_status(exc) == 409:
+                    # The engine will not requeue this one (a batch_retain
+                    # parent whose sub-batches all completed, #3949). Asking
+                    # again changes nothing.
+                    state.refused.add(op_id)
+                    refused += 1
+                else:
+                    skipped += 1
                 continue
             if not isinstance(res, dict) or bool(res.get("success", True)):
                 queued += 1
             else:
                 skipped += 1
 
+        if queued or skipped:
+            state.sweeps += 1
+        if not queued and not skipped and all(i in state.refused for i in ids):
+            # Nothing in sight can be retried. Wait for the count to move.
+            state.settled_at = failed
         log.info(
             "hal0.memory.auto_retry_dead_letters",
             bank=bank,
             queued=queued,
             skipped=skipped,
-            sweep=self._auto_retry_sweeps_done,
+            refused=refused,
+            sweep=state.sweeps,
         )
+        return {"queued": queued, "skipped": skipped, "refused": refused, "sweep": state.sweeps}
+
+    async def maybe_auto_retry_dead_letters(self) -> dict[str, Any] | None:
+        """Best-effort auto-retry of failed retain ops once a model is bound (#1792).
+
+        The caller (the write watch, :mod:`hal0.memory.write_watch`) only
+        invokes this after confirming the extraction slot now resolves to a
+        model-bound llm slot — that is the signal a retry is worth
+        attempting, since a stalled no-route window is the one failure mode
+        this whole issue is about. Every bank of :meth:`_write_banks` is
+        swept through the same code (#3945). Returns ``None`` when no bank
+        was swept (no failed ops, cooldown still running, the sweep budget is
+        spent, or the only failed ops left are ones the engine has refused)
+        or ``{queued, skipped, refused, banks}``, the totals and each swept
+        bank's ``{queued, skipped, refused, sweep}``.
+
+        Bounded per bank by :data:`_AUTO_RETRY_COOLDOWN_S` and
+        :data:`_AUTO_RETRY_MAX_SWEEPS` so a pipeline that keeps failing for
+        some OTHER reason after a model loads stops being auto-retried and
+        goes back to reading as genuinely FAILING, rather than retrying
+        forever. An operation the engine answers 409 for is remembered, not
+        asked again, and reported as ``unretryable`` instead of ``failed``;
+        a sweep that met only such operations costs none of the budget
+        (#3949).
+        """
+        # #3518: a retry is a write. While writes are paused it would queue
+        # work on a bank that is about to be replaced.
+        if read_gate() is not None:
+            return None
+        health = await self.write_health()
+        banks = health.get("banks") if isinstance(health, dict) else None
+        swept: dict[str, dict[str, int]] = {}
+        for bank, entry in (banks or {}).items():
+            ops = entry.get("operations") if isinstance(entry, dict) else None
+            if not isinstance(ops, dict):
+                continue
+            failed = int(ops.get("failed") or 0) + int(ops.get("unretryable") or 0)
+            tally = await self._retry_bank_dead_letters(bank, failed)
+            if tally is not None:
+                swept[bank] = tally
+        if not swept:
+            return None
         # Force a fresh sample on the next read so status reflects the retry
         # immediately instead of the stale cached verdict.
         self._write_health = None
         self._write_health_at = None
         return {
-            "bank": bank,
-            "queued": queued,
-            "skipped": skipped,
-            "sweep": self._auto_retry_sweeps_done,
+            **{
+                key: sum(t[key] for t in swept.values()) for key in ("queued", "skipped", "refused")
+            },
+            "banks": swept,
         }
 
     async def _call(self, method: str, /, **kwargs: Any) -> Any:

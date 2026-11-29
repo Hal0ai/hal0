@@ -1188,6 +1188,8 @@ class BootState:
     stop_upstream_conversion_task: Any = None
     refresh_policy_task: asyncio.Task[None] | None = None
     stop_refresh_policy_task: Any = None
+    write_watch_task: asyncio.Task[None] | None = None
+    stop_write_watch_task: Any = None
     bridge_reattach_task: asyncio.Task[int] | None = None
     bridge_maintenance_task: asyncio.Task[None] | None = None
     stop_bridge: Any = None
@@ -2529,6 +2531,25 @@ async def _boot_background_tasks(app: FastAPI, ctx: BootState) -> None:
 
     ctx.stop_refresh_policy_task = _stop_refresh_policy_task
 
+    # Memory write watch (#3945): samples write health and retries dead
+    # letters once a minute, so neither depends on a dashboard polling
+    # /api/status. Scheduled, never awaited; a failure to start never blocks
+    # the boot.
+    try:
+        from hal0.memory import write_watch
+
+        ctx.write_watch_task = write_watch.start_for_app(app)
+    except Exception as exc:  # pragma: no cover — defensive
+        log.warning("hal0.memory.write_watch_start_failed", error=str(exc))
+
+    async def _stop_write_watch_task() -> None:
+        if ctx.write_watch_task is not None:
+            ctx.write_watch_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await ctx.write_watch_task
+
+    ctx.stop_write_watch_task = _stop_write_watch_task
+
     # Periodic Hermes upstream reconcile: the boot phase may have probed a
     # gateway that was still starting.
     _start_hermes_reconcile_task(ctx)
@@ -3077,6 +3098,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 ("runner_catalogue_sync_task", ctx.stop_runner_catalogue_sync_task),
                 ("memory_reprobe_task", ctx.stop_memory_reprobe_task),
                 ("refresh_policy_task", ctx.stop_refresh_policy_task),
+                ("write_watch_task", ctx.stop_write_watch_task),
                 ("hermes_reconcile_task", ctx.stop_hermes_reconcile_task),
                 ("bridge", ctx.stop_bridge),
             ):

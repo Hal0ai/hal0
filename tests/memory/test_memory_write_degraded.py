@@ -49,6 +49,10 @@ class _FakeClient:
         #: bank -> [op_id, ...] failed ids the auto-retry sweep should see/retry.
         self.failed_ids: dict[str, list[str]] = {}
         self.retried: list[str] = []
+        #: Operation ids the engine answers 409 for on retry: a batch_retain
+        #: parent with no incomplete sub-batch (#3949). They stay failed.
+        self.refuses: set[str] = set()
+        self.retry_requests: list[str] = []
         #: bank -> operation rows (``task_type``/``status``/``created_at``/…),
         #: any order. A ``type``-filtered list is answered from these exactly
         #: as hindsight-api 0.9.2 does (#1833): ``WHERE status AND
@@ -93,9 +97,19 @@ class _FakeClient:
             return self._list_typed(path, params)
         if method == "GET" and path.endswith("/operations") and params.get("limit") != 1:
             bank = path.split("/banks/", 1)[1].split("/", 1)[0]
-            return {"operations": [{"id": op_id} for op_id in self.failed_ids.get(bank, [])]}
+            ids = self.failed_ids.get(bank, [])
+            offset = int(params.get("offset") or 0)
+            page = ids[offset : offset + int(params["limit"])]
+            return {"operations": [{"id": op_id} for op_id in page], "total": len(ids)}
         if method == "POST" and path.endswith("/retry"):
             op_id = path.rsplit("/", 2)[1]
+            self.retry_requests.append(op_id)
+            if op_id in self.refuses:
+                raise httpx.HTTPStatusError(
+                    "409 Conflict",
+                    request=httpx.Request("POST", "http://engine.test" + path),
+                    response=httpx.Response(409, text="no incomplete sub-batches to retry"),
+                )
             self.retried.append(op_id)
             for ids in self.failed_ids.values():
                 if op_id in ids:
@@ -383,7 +397,7 @@ async def test_an_op_stuck_in_processing_degrades_writes_with_no_failures() -> N
     assert out["degraded"] is True
     assert out["reason"] == "retain_operations_stalled"
     assert "oldest 603s" in (out["last_error"] or "")
-    assert out["operations"] == {"failed": 0, "pending": 5, "processing": 5}
+    assert out["operations"] == {"failed": 0, "pending": 5, "processing": 5, "unretryable": 0}
 
 
 @pytest.mark.asyncio
@@ -655,7 +669,7 @@ async def test_auto_retry_requeues_every_failed_op_on_the_tracked_bank() -> None
     result = await p.maybe_auto_retry_dead_letters()
 
     assert result is not None
-    assert result["bank"] == "shared"
+    assert result["banks"] == {"shared": {"queued": 2, "skipped": 0, "refused": 0, "sweep": 1}}
     assert result["queued"] == 2
     assert result["skipped"] == 0
     assert sorted(client.retried) == ["op-1", "op-2"]
@@ -711,6 +725,301 @@ async def test_auto_retry_stops_after_the_sweep_budget(monkeypatch: pytest.Monke
     client.operations["shared"] = {"failed": 1, "pending": 0, "processing": 0}
     assert await p.maybe_auto_retry_dead_letters() is None
     assert "op-final" not in client.retried
+
+
+# ── #3945: every bank the box writes to, not the platform bank alone ─────────
+
+SHARED, PRIVATE = "hal0:shared", "hal0:private"
+
+
+def _two_bank(client: _FakeClient) -> HindsightProvider:
+    return HindsightProvider(
+        client=client, client_id="hermes", two_bank=True, bank=SHARED, private_bank=PRIVATE
+    )
+
+
+@pytest.mark.asyncio
+async def test_operation_counts_cover_the_private_bank() -> None:
+    """The observed case: 27 pending and 1 processing on the shared bank were
+    all that status showed, with 17 pending and 3 processing on the private
+    bank missing."""
+    client = _FakeClient()
+    p = _two_bank(client)
+    client.operations[SHARED] = {"failed": 0, "pending": 27, "processing": 1}
+    client.operations[PRIVATE] = {"failed": 2, "pending": 17, "processing": 3}
+    client.stats[PRIVATE] = {"total_nodes": 40}
+
+    out = await p.write_health()
+
+    assert out["operations"] == {"failed": 2, "pending": 44, "processing": 4, "unretryable": 0}
+    assert out["bank"] == SHARED
+    assert out["banks"][SHARED]["operations"]["pending"] == 27
+    assert out["banks"][PRIVATE]["operations"] == {
+        "failed": 2,
+        "pending": 17,
+        "processing": 3,
+        "unretryable": 0,
+    }
+    assert out["reason"] == "ok" and out["degraded"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_stall_on_the_private_bank_degrades_writes() -> None:
+    client = _FakeClient()
+    p = _two_bank(client)
+    client.operations[SHARED] = {"failed": 0, "pending": 0, "processing": 0}
+    client.rows[PRIVATE] = [_row("stuck", 900.0, status="processing")]
+    client.operations[PRIVATE] = {"failed": 0, "pending": 0, "processing": 1}
+
+    out = await p.write_health()
+
+    assert out["degraded"] is True
+    assert out["reason"] == "retain_operations_stalled"
+    assert f"bank {PRIVATE}" in out["last_error"]
+    assert out["banks"][PRIVATE]["reason"] == "retain_operations_stalled"
+    assert out["banks"][SHARED] == {
+        "degraded": False,
+        "reason": "ok",
+        "last_error": None,
+        "operations": {"failed": 0, "pending": 0, "processing": 0, "unretryable": 0},
+        "fact_count": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_failures_growing_on_the_private_bank_degrade_writes() -> None:
+    client = _FakeClient()
+    p = _two_bank(client)
+    client.stats[PRIVATE] = {"total_nodes": 9}
+    client.operations[PRIVATE] = {"failed": 1, "pending": 0, "processing": 0}
+    assert (await p.write_health())["degraded"] is False
+    client.operations[PRIVATE] = {"failed": 4, "pending": 0, "processing": 0}
+
+    out = await p.write_health(max_age_s=0)
+
+    assert out["degraded"] is True
+    assert out["reason"] == "retain_operations_failing"
+    assert f"3 retain operation(s) failed on bank {PRIVATE}" in out["last_error"]
+
+
+@pytest.mark.asyncio
+async def test_no_write_ever_landed_is_seen_on_the_private_bank() -> None:
+    client = _FakeClient()
+    p = _two_bank(client)
+    client.stats[SHARED] = {"total_nodes": 12}
+    client.operations[PRIVATE] = {"failed": 5, "pending": 0, "processing": 0}
+
+    out = await p.write_health()
+
+    assert out["reason"] == "no_write_ever_landed"
+    assert out["banks"][PRIVATE]["reason"] == "no_write_ever_landed"
+    assert out["banks"][SHARED]["reason"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_one_bank_that_cannot_be_sampled_is_unknown_on_its_own() -> None:
+    client = _FakeClient()
+    p = _two_bank(client)
+    real = client.request_json
+
+    async def private_is_down(method: str, path: str, **kw: Any) -> Any:
+        if f"/banks/{PRIVATE}/" in path:
+            raise RuntimeError("503")
+        return await real(method, path, **kw)
+
+    client.request_json = private_is_down  # type: ignore[method-assign]
+    client.operations[SHARED] = {"failed": 0, "pending": 3, "processing": 0}
+
+    out = await p.write_health()
+
+    assert out["reason"] == "ok"
+    assert out["operations"] == {"failed": 0, "pending": 3, "processing": 0, "unretryable": 0}
+    assert out["banks"][PRIVATE]["reason"] == "unknown"
+    assert out["banks"][PRIVATE]["operations"] is None
+
+
+@pytest.mark.asyncio
+async def test_the_cached_verdict_cannot_be_changed_by_a_caller() -> None:
+    client = _FakeClient()
+    p = _two_bank(client)
+    first = await p.write_health()
+    first["banks"][PRIVATE]["operations"]["pending"] = 99
+    assert (await p.write_health())["banks"][PRIVATE]["operations"]["pending"] == 0
+
+
+@pytest.mark.asyncio
+async def test_auto_retry_requeues_failed_ops_on_the_private_bank() -> None:
+    """Failed retains on the private bank were never listed, so never
+    requeued: on a box with Hermes that is the main write path."""
+    client = _FakeClient()
+    p = _two_bank(client)
+    client.failed_ids[PRIVATE] = ["priv-1", "priv-2"]
+    client.failed_ids[SHARED] = ["shared-1"]
+    client.operations[PRIVATE] = {"failed": 2, "pending": 0, "processing": 0}
+    client.operations[SHARED] = {"failed": 1, "pending": 0, "processing": 0}
+    client.stats[PRIVATE] = client.stats[SHARED] = {"total_nodes": 3}
+
+    result = await p.maybe_auto_retry_dead_letters()
+
+    assert result is not None and result["queued"] == 3
+    assert result["banks"][PRIVATE] == {"queued": 2, "skipped": 0, "refused": 0, "sweep": 1}
+    assert sorted(client.retried) == ["priv-1", "priv-2", "shared-1"]
+
+
+@pytest.mark.asyncio
+async def test_each_bank_has_its_own_sweep_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    import hal0.memory.hindsight_provider as hp
+
+    fake_now = [1000.0]
+    monkeypatch.setattr(hp.time, "monotonic", lambda: fake_now[0])
+    client = _FakeClient()
+    p = _two_bank(client)
+    client.stats[PRIVATE] = client.stats[SHARED] = {"total_nodes": 3}
+    for i in range(hp._AUTO_RETRY_MAX_SWEEPS + 1):
+        client.failed_ids[SHARED] = [f"s-{i}"]
+        client.operations[SHARED] = {"failed": 1, "pending": 0, "processing": 0}
+        await p.maybe_auto_retry_dead_letters()
+        fake_now[0] += hp._AUTO_RETRY_COOLDOWN_S + 1
+    assert f"s-{hp._AUTO_RETRY_MAX_SWEEPS}" not in client.retried  # shared's budget is spent
+
+    client.failed_ids[PRIVATE] = ["priv-1"]
+    client.operations[PRIVATE] = {"failed": 1, "pending": 0, "processing": 0}
+    result = await p.maybe_auto_retry_dead_letters()
+    assert result is not None and "priv-1" in client.retried
+
+
+# ── #3949: failed operations the engine will not retry ──────────────────────
+
+
+def _parents(client: _FakeClient, bank: str, n: int, *extra: str) -> list[str]:
+    """``n`` failed batch_retain parents the engine refuses, newest first, with
+    ``extra`` retryable ids behind them."""
+    parents = [f"parent-{i}" for i in range(n)]
+    client.refuses |= set(parents)
+    client.failed_ids[bank] = [*parents, *extra]
+    client.operations[bank] = {"failed": n + len(extra), "pending": 0, "processing": 0}
+    client.stats[bank] = {"total_nodes": 50}
+    return parents
+
+
+@pytest.mark.asyncio
+async def test_refused_operations_are_reported_apart_from_failed_writes() -> None:
+    client = _FakeClient()
+    p = _provider(client)
+    _parents(client, "shared", 70, "op-a", "op-b")
+
+    result = await p.maybe_auto_retry_dead_letters()
+
+    assert result is not None
+    assert (result["queued"], result["refused"], result["skipped"]) == (2, 70, 0)
+    client.operations["shared"]["failed"] = 70  # the two requeued ones left the list
+    out = await p.write_health(max_age_s=0)
+    assert out["operations"] == {"failed": 0, "pending": 0, "processing": 0, "unretryable": 70}
+    assert out["degraded"] is False
+
+
+@pytest.mark.asyncio
+async def test_refused_operations_are_asked_once_and_cost_no_sweep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The observed case: 70 batch_retain parents were refused on every sweep
+    and used up the five-sweep budget, so a later failure that could be
+    retried waited for a restart."""
+    import hal0.memory.hindsight_provider as hp
+
+    fake_now = [1000.0]
+    monkeypatch.setattr(hp.time, "monotonic", lambda: fake_now[0])
+    client = _FakeClient()
+    p = _provider(client)
+    parents = _parents(client, "shared", 70)
+
+    for _ in range(hp._AUTO_RETRY_MAX_SWEEPS + 3):
+        await p.maybe_auto_retry_dead_letters()
+        fake_now[0] += hp._AUTO_RETRY_COOLDOWN_S + 1
+
+    assert sorted(client.retry_requests) == sorted(parents)  # each asked exactly once
+    assert p._auto_retry["shared"].sweeps == 0
+    lists_so_far = len(client.list_limits)
+
+    # Nothing changed: no list request beyond the three status counts.
+    await p.maybe_auto_retry_dead_letters()
+    assert len(client.list_limits) == lists_so_far + 3
+
+    # A real failure arrives much later and is still retried.
+    client.failed_ids["shared"].insert(0, "op-late")
+    client.operations["shared"]["failed"] = 71
+    fake_now[0] += hp._AUTO_RETRY_COOLDOWN_S + 1
+    result = await p.maybe_auto_retry_dead_letters()
+    assert result is not None and result["queued"] == 1
+    assert client.retried == ["op-late"]
+
+
+@pytest.mark.asyncio
+async def test_a_retryable_operation_behind_a_page_of_refused_ones_is_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hal0.memory.hindsight_provider as hp
+
+    fake_now = [1000.0]
+    monkeypatch.setattr(hp.time, "monotonic", lambda: fake_now[0])
+    client = _FakeClient()
+    p = _provider(client)
+    _parents(client, "shared", 130, "op-old")
+
+    first = await p.maybe_auto_retry_dead_letters()
+    assert first is not None and first["refused"] == 100 and first["queued"] == 0
+    fake_now[0] += hp._AUTO_RETRY_COOLDOWN_S + 1
+    second = await p.maybe_auto_retry_dead_letters()
+
+    assert second is not None and second["queued"] == 1
+    assert client.retried == ["op-old"]
+    assert max(client.list_limits) <= 100
+
+
+@pytest.mark.asyncio
+async def test_a_refused_record_that_was_deleted_is_no_longer_counted() -> None:
+    client = _FakeClient()
+    p = _provider(client)
+    _parents(client, "shared", 3)
+    await p.maybe_auto_retry_dead_letters()
+    assert (await p.write_health(max_age_s=0))["operations"]["unretryable"] == 3
+
+    client.failed_ids["shared"] = []
+    client.operations["shared"]["failed"] = 0
+    out = await p.write_health(max_age_s=0)
+    assert out["operations"] == {"failed": 0, "pending": 0, "processing": 0, "unretryable": 0}
+
+
+@pytest.mark.asyncio
+async def test_a_retry_the_engine_fails_for_another_reason_still_costs_a_sweep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a 409 is "nothing to retry". An engine erroring on retries is the
+    broken pipeline the budget exists for."""
+    import hal0.memory.hindsight_provider as hp
+
+    fake_now = [1000.0]
+    monkeypatch.setattr(hp.time, "monotonic", lambda: fake_now[0])
+    client = _FakeClient()
+    p = _provider(client)
+    client.failed_ids["shared"] = ["op-1"]
+    client.operations["shared"] = {"failed": 1, "pending": 0, "processing": 0}
+    client.stats["shared"] = {"total_nodes": 5}
+    real = client.request_json
+
+    async def retry_errors(method: str, path: str, **kw: Any) -> Any:
+        if method == "POST":
+            client.retry_requests.append(path)
+            raise RuntimeError("500 Internal Server Error")
+        return await real(method, path, **kw)
+
+    client.request_json = retry_errors  # type: ignore[method-assign]
+    for _ in range(hp._AUTO_RETRY_MAX_SWEEPS + 4):
+        await p.maybe_auto_retry_dead_letters()
+        fake_now[0] += hp._AUTO_RETRY_COOLDOWN_S + 1
+
+    assert len(client.retry_requests) == hp._AUTO_RETRY_MAX_SWEEPS
+    assert (await p.write_health(max_age_s=0))["operations"]["unretryable"] == 0
 
 
 # ── #2404: a static failed backlog on a store that never landed a write ─────

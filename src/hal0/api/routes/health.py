@@ -16,7 +16,6 @@ a follow-up (scrape each container's own ``/metrics``).
 
 from __future__ import annotations
 
-import contextlib
 import shutil
 from pathlib import Path
 from typing import Any
@@ -135,10 +134,10 @@ async def _memory_write_health(request: Request) -> dict[str, Any] | None:
     configured extraction slot has no model bound yet, that is the ENTIRE
     explanation — every failure in that window is the same dispatch.no_route
     404, not an operator-actionable outage — so this downgrades the verdict
-    to a "waiting" state instead of FAILING. Conversely, once the slot
-    resolves, this opportunistically kicks a bounded auto-retry sweep so
-    whatever dead-lettered during the window recovers without a manual
-    ``hal0 memory ops retry``.
+    to a "waiting" state instead of FAILING. Once the slot resolves, the
+    background write watch (:mod:`hal0.memory.write_watch`) requeues whatever
+    dead-lettered during the window. This route does not retry: it used to,
+    which made the recovery depend on someone polling it (#3945).
     """
     provider = getattr(request.app.state, "memory_provider", None)
     if provider is None:
@@ -154,25 +153,11 @@ async def _memory_write_health(request: Request) -> dict[str, Any] | None:
     if not isinstance(health, dict):
         return None
 
-    resolves = await _extraction_target_resolves(request, provider)
-    if resolves is False and health.get("degraded"):
+    if health.get("degraded") and await _extraction_target_resolves(request, provider) is False:
         health = dict(health)
         health["degraded"] = False
         health["reason"] = "no_chat_model"
         health["waiting_on"] = "chat_model"
-    elif resolves is True:
-        retry = getattr(provider, "maybe_auto_retry_dead_letters", None)
-        if retry is not None:
-            try:
-                retried = await retry()
-            except Exception as exc:  # pragma: no cover — defensive, never blocks /api/status
-                log.warning("hal0.memory.auto_retry_dead_letters_failed", error=str(exc))
-                retried = None
-            if retried:
-                with contextlib.suppress(Exception):
-                    fresh = await probe(max_age_s=0)
-                    if isinstance(fresh, dict):
-                        health = fresh
     return health
 
 

@@ -228,10 +228,32 @@ def _add_write_rows(t: Table, s: dict) -> None:
         t.add_row("Writes", "[green]landing[/green]")
     ops = (health or {}).get("operations")
     if isinstance(ops, dict):
-        t.add_row(
-            "Operations",
-            "  ".join(f"{k}={ops.get(k, 0)}" for k in ("failed", "pending", "processing")),
-        )
+        t.add_row("Operations", _operation_counts(ops))
+    # One row per bank when the box writes to more than one (#3945): the
+    # totals above cover them all, and a queue on one bank must be findable.
+    banks = (health or {}).get("banks")
+    if isinstance(banks, dict) and len(banks) > 1:
+        for bank, entry in banks.items():
+            if not isinstance(entry, dict):
+                continue
+            bank_ops = entry.get("operations")
+            if not isinstance(bank_ops, dict):
+                t.add_row(f"  {bank}", "[yellow]the engine did not report its counts[/yellow]")
+                continue
+            line = _operation_counts(bank_ops)
+            if entry.get("degraded"):
+                line += f"  [red]{entry.get('reason')}[/red]"
+            t.add_row(f"  {bank}", line)
+
+
+def _operation_counts(ops: dict) -> str:
+    """``failed=… pending=… processing=…``, and ``unretryable=…`` when the
+    engine holds failed records it has refused to retry (#3949)."""
+    line = "  ".join(f"{k}={ops.get(k, 0)}" for k in ("failed", "pending", "processing"))
+    unretryable = int(ops.get("unretryable") or 0)
+    if unretryable:
+        line += f"  unretryable={unretryable} (failed records with nothing left to retry)"
+    return line
 
 
 # ── ``hal0 memory enable`` / ``hal0 memory disable`` ───────────────────────
