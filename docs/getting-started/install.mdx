@@ -374,9 +374,83 @@ and the data directory (models, registry, OpenWebUI state, and the agents'
 identity secret and data directories under `/var/lib/hal0/agents`) so a
 re-install reuses them. A bundled agent's own packages (Pi's npm packages)
 stay installed with that state. `--purge` additionally removes those packages, the
-config and data directories, the `hal0` system user and group, and all
-hal0 runner and OpenWebUI podman images — it prompts for a typed `DELETE` confirmation
-unless you pass `--force` (or set `HAL0_FORCE=1`).
+config and data directories, the `hal0` system user and group, hal0's own
+runner images (those under `ghcr.io/hal0ai/`) and any other image, such as Open
+WebUI or upstream llama.cpp, only when a hal0 container ran it (your own copy of
+those stays; an image still in use is reported and kept), the engine drop-in files hal0 wrote
+in `/etc/systemd/system/hindsight-api.service.d` (a file you added there, and so
+the directory, stays), `/var/log/hal0` and `/run/hal0` — it prompts for a typed
+`DELETE` confirmation unless you pass `--force` (or set `HAL0_FORCE=1`).
+
+Both forms first stop every hal0 unit (Open WebUI and the bench first, since
+they would start the API or a slot again, then the API, then the agents, the
+gateway and the memory engine, which the API could start again, and the slots
+last, because only those programs load a slot; the slot list is made when the
+slots are stopped and includes every slot that has a Quadlet file; a unit that
+is waiting to restart is stopped too), end the
+`hal0` account's own login sessions, and wait for the processes of the `hal0`
+account to end before they delete a file. A process still running after 15
+seconds gets TERM, one still running 10 seconds later gets KILL, and the
+uninstaller waits 5 seconds more: about 30 seconds in all. Only the `hal0`
+account's processes are ever signalled, and only when that account is the
+service account the installer creates (a system uid above 0 with a `nologin`
+or `false` shell). If a person's own account happens to be called `hal0`, or
+the name maps to uid 0, the uninstaller says so and leaves its sessions and
+processes alone, and `--purge` keeps that account and its group instead of
+deleting them. `--purge` deletes a `hal0` group only when it is a system group
+(a gid above 0 and below `GID_MIN`) and, if the `hal0` user is there, that
+user's primary group; any other group of that name is kept. If removing
+the user still fails, the uninstaller lists what runs as `hal0`. Processes are
+chosen by uid, which does not tell user namespaces apart, so a privileged
+container that runs processes under the same uid number as the `hal0` account
+would be signalled too.
+
+Both forms also undo two changes the installer made outside hal0's own
+directories, and only where hal0 can show it made them:
+
+- **Avahi.** The `hal0.service` and `hal0-addon-*.service` announcements are
+  removed from `/etc/avahi/services`, and so is the `host-name=` pin in
+  `avahi-daemon.conf` when the installer's marker comment is directly above it
+  (a `host-name=` you wrote yourself stays, and a value the installer replaced
+  is not brought back). The group and mode the installer set on
+  `/etc/avahi/services` are only reported, not reset, because the installer
+  never recorded what they were; the uninstaller prints the command to restore
+  the usual `root:root`, `0755`.
+- **podman.** If the installer set `apparmor_profile = "unconfined"` in
+  `/etc/containers/containers.conf` (it does that only when podman cannot load
+  its AppArmor profile, on an unconfined LXC), the uninstaller puts the setting
+  back to what it was, from the record the installer keeps in
+  `/etc/hal0/containers-apparmor-previous`. A value you changed since is left
+  alone. On an install from before the record existed the uninstaller changes
+  nothing and tells you the setting is there, that hal0 may have set it, and
+  which line to delete. If `containers.conf` is a symlink, the installer and
+  the uninstaller write to the file it points at, but only when that file is
+  owned by root and sits in a directory only root can write, with every
+  directory above it owned by root and closed to group and others (a sticky
+  directory such as `/tmp` is accepted); otherwise they refuse, name the link
+  and its target, and change nothing. The installer then stops with a message
+  that says it did not change the file and which line to add to the target
+  yourself before running it again. If hal0 created the file and it is now
+  reached through a link, the uninstaller deletes neither the link nor the file
+  it points at, and says what to remove by hand. If the uninstaller
+  cannot write the file, it prints the exact line to delete or put back by hand.
+
+`--dev` touches neither, because a dev install never wrote them.
+
+If the installer created `avahi-daemon.conf` from nothing (it had none), and the
+file still holds only the installer's `[server]` header, marker and pin, the
+uninstaller removes the file instead of leaving a bare `[server]` header.
+
+**Known limit.** The podman record is a file in `/etc/hal0`, a directory the
+`hal0` service account can write. The uninstaller believes only a record owned
+by root, of exactly the shape the installer writes, and only while
+`containers.conf` still holds the line hal0 wrote. It does not bind the record
+to one install, so an account that can write that directory could, after a
+later install, put back an older root-written record (renamed aside earlier).
+The worst result is that an earlier recorded value is restored, or the
+`unconfined` line is removed, in a file that held hal0's line. Binding the
+record to an install would need a second, root-only store, which the
+installer does not have.
 
 ## Next steps
 

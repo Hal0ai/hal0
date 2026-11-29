@@ -168,6 +168,16 @@ async function upToDate(page: Page) {
   })
 }
 
+/**
+ * The forced mock's memory health defaults to `attention`, which is a Needs-you row since #4134.
+ * A spec that wants the inbox to hold only what it seeds says memory is clear.
+ */
+async function memoryClear(page: Page) {
+  await page.addInitScript(() => {
+    ;(window as unknown as { __hal0MockMemoryHealth?: string }).__hal0MockMemoryHealth = 'clear'
+  })
+}
+
 function card(page: Page, title: string) {
   return page.locator('.ov-card').filter({ has: page.locator('.ov-card-t', { hasText: new RegExp(`^${title}$`) }) })
 }
@@ -243,6 +253,7 @@ test.describe('Overview v2 (#dashboard)', () => {
   test('idle box renders every section', async ({ page }) => {
     await seedSlots(page, idleBoxWithImg())
     await upToDate(page)
+    await memoryClear(page)
     await page.goto('/#dashboard')
 
     // Now band: the arbiter's mode, then the memory bar under it.
@@ -274,9 +285,24 @@ test.describe('Overview v2 (#dashboard)', () => {
     expect(await page.locator('.main').innerText()).not.toContain('⇄')
   })
 
+  test('memory that needs the operator is a needs-you row, never All clear (#4134)', async ({ page }) => {
+    await seedSlots(page, idleBox())
+    await upToDate(page)
+    // No memoryClear: the forced mock's default memory health has open steps.
+    await page.goto('/#dashboard')
+
+    const row = page.locator('.ov-att', { has: page.locator('.ov-eye', { hasText: /^memory$/ }) })
+    await expect(row).toBeVisible()
+    await expect(row.locator('.ov-body')).toContainText(/things? needs? you/)
+    await expect(page.locator('.ov-inbox-clear')).toHaveCount(0)
+    await row.getByRole('button', { name: 'open memory health' }).click()
+    await expect(page).toHaveURL(/#memory\/health$/)
+  })
+
   test('busy box fills needs-you, errors first', async ({ page }) => {
     await seedSlots(page, [...idleBox(), { ...base, name: 'brain', state: 'error', backend: 'rocm', device: 'gpu-rocm', model: 'qwen3-32b', port: 8104, container_status: 'crashed' }])
     await upToDate(page)
+    await memoryClear(page)
     await page.route('**/api/doctor', (route) => json(route, failingDoctor()))
     await page.goto('/#dashboard')
 

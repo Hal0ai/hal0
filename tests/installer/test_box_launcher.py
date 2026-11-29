@@ -274,6 +274,10 @@ class BoxHarness:
         (self.dev / "net").mkdir()
         self._fake_node("net/tun", gid=0)
         self._fake_node("fuse", gid=0)
+        # Most tests run on a host with no GPU node and are not about the
+        # CPU-only question, so the harness answers it by default; the tests
+        # that are about it set this to False (#4012).
+        self.cpu_ok = True
         self.uid_map = tmp / "uid_map"
         self.uid_map.write_text("         0          0 4294967295\n")
         (self.state / "groups").write_text("render:993\nvideo:44\n")
@@ -300,6 +304,8 @@ class BoxHarness:
             "HAL0_BOX_UID_MAP_FILE": str(self.uid_map),
             "HAL0_BOX_ALLOW_LOW_MEMLOCK": "1",
         }
+        if self.cpu_ok:
+            env["HAL0_ALLOW_CPU_ONLY"] = "1"
         env.update(extra)
         return env
 
@@ -312,6 +318,9 @@ class BoxHarness:
             stdin=subprocess.DEVNULL,
             text=True,
             timeout=60,
+            # No controlling terminal, even when pytest itself runs on one:
+            # /dev/tty must be unreachable for the "nobody to ask" cases.
+            start_new_session=True,
         )
         if check and res.returncode != 0:
             raise AssertionError(f"box.sh {' '.join(args)} exited {res.returncode}:\n{res.stdout}")
@@ -862,6 +871,311 @@ def test_install_forwards_the_huggingface_token(box: BoxHarness) -> None:
     exec_call = next(c for c in box.podman_calls_named("exec") if "install.sh" in c.argv)
     assert "HF_TOKEN=hf_example" in exec_call.argv
     assert "HUGGING_FACE_HUB_TOKEN=hf_twin" in exec_call.argv
+
+
+# ── #4012: the CPU-only question is asked on the host, before any build ───
+
+
+def _install_on_tty(box: BoxHarness, typed: str, *args: str, **extra: str) -> tuple[int, str, str]:
+    """Run `install` with a controlling terminal that answers `typed`.
+
+    Returns (exit code, launcher output, what was written to the terminal).
+    """
+    import fcntl
+    import pty
+    import select
+    import signal
+    import termios
+
+    master, slave = pty.openpty()
+    proc = None
+    try:
+        os.write(master, typed.encode() + b"\n")
+        proc = subprocess.Popen(
+            [
+                "bash",
+                str(box.tree / "installer" / "box" / "box.sh"),
+                "install",
+                str(box.tree),
+                *args,
+            ],
+            env=box.env(**extra),
+            stdin=slave,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+            # fd 0 is the pty slave by now: make it the session's terminal so
+            # /dev/tty opens, as it does for a person at a shell.
+            preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
+        )
+        try:
+            out, _ = proc.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            # The child is a session leader: kill its whole group, so a
+            # descendant cannot keep the output pipe open.
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            raise
+        asked = b""
+        while select.select([master], [], [], 0.2)[0]:
+            chunk = os.read(master, 4096)
+            if not chunk:
+                break
+            asked += chunk
+    finally:
+        if proc is not None and proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        os.close(slave)
+        os.close(master)
+    # The terminal echoes the typed answer back; that is not the launcher's.
+    text = asked.decode(errors="replace").replace(typed + "\r\n", "", 1)
+    return proc.returncode, out, text
+
+
+def _builds_or_pulls(box: BoxHarness) -> list[str]:
+    return [a for a in box.all_calls() if a.startswith(("podman build", "podman pull"))]
+
+
+def test_no_device_unset_variable_no_terminal_stops_before_the_build(box: BoxHarness) -> None:
+    box.cpu_ok = False
+    res = box.install(check=False)
+    assert res.returncode != 0
+    assert "HAL0_ALLOW_CPU_ONLY=1" in res.stdout
+    assert not [c for c in box.calls() if c.argv.startswith("podman")]
+    assert _builds_or_pulls(box) == [] and not box.ran_installer()
+    assert not box.user_exists() and not box.container_exists()
+
+
+def test_no_device_variable_set_proceeds_and_reaches_the_installer(box: BoxHarness) -> None:
+    box.cpu_ok = False
+    res = box.install(HAL0_ALLOW_CPU_ONLY="1")
+    assert "HAL0_ALLOW_CPU_ONLY" in res.stdout
+    exec_call = next(c for c in box.podman_calls_named("exec") if "install.sh" in c.argv)
+    assert "HAL0_ALLOW_CPU_ONLY=1" in exec_call.argv
+    assert box.podman_calls("build") == 1
+
+
+@pytest.mark.parametrize("reply", ["y", "Y", "yes", "YES"])
+def test_no_device_person_says_yes_proceeds_and_forwards_the_variable(
+    box: BoxHarness, reply: str
+) -> None:
+    box.cpu_ok = False
+    rc, out, asked = _install_on_tty(box, reply)
+    assert rc == 0, out
+    # The question says what CPU-only means, and offers No by default.
+    assert "CPU-only" in asked and "[y/N]" in asked and "processor" in asked
+    assert "no GPU" in asked.lower() or "no gpu" in asked.lower()
+    exec_call = next(c for c in box.podman_calls_named("exec") if "install.sh" in c.argv)
+    assert "HAL0_ALLOW_CPU_ONLY=1" in exec_call.argv
+    assert box.ran_installer(times=1)
+
+
+@pytest.mark.parametrize("reply", ["n", "no", "", "maybe"])
+def test_no_device_person_says_no_or_enter_stops_before_the_build(
+    box: BoxHarness, reply: str
+) -> None:
+    box.cpu_ok = False
+    rc, _out, asked = _install_on_tty(box, reply)
+    assert rc != 0
+    assert "[y/N]" in asked
+    assert _builds_or_pulls(box) == [] and not box.ran_installer()
+    assert not box.user_exists() and not box.container_exists()
+
+
+def test_no_device_noninteractive_setting_never_asks(box: BoxHarness) -> None:
+    box.cpu_ok = False
+    rc, out, asked = _install_on_tty(box, "y", HAL0_NONINTERACTIVE="1")
+    assert rc != 0 and asked == ""
+    assert "HAL0_ALLOW_CPU_ONLY=1" in out
+    assert _builds_or_pulls(box) == []
+
+
+def test_device_present_asks_nothing_and_says_nothing_new(box: BoxHarness) -> None:
+    box.cpu_ok = False
+    box.add_device("dri/renderD128", gid=993)
+    rc, out, asked = _install_on_tty(box, "n")
+    assert rc == 0, out
+    assert asked == "" and "CPU-only" not in out and "HAL0_ALLOW_CPU_ONLY" not in out
+    exec_call = next(c for c in box.podman_calls_named("exec") if "install.sh" in c.argv)
+    assert "HAL0_ALLOW_CPU_ONLY" not in exec_call.argv
+
+
+def test_dry_run_without_a_device_does_not_ask_or_stop(box: BoxHarness) -> None:
+    box.cpu_ok = False
+    out = box.run("install", str(box.tree), HAL0_BOX_DRY_RUN="1").stdout
+    assert _ARGV_MARKER in out and "CPU-only" not in out.split(_ARGV_MARKER, 1)[1]
+
+
+def test_no_cpu_runner_image_stops_on_the_host_even_with_the_variable(box: BoxHarness) -> None:
+    # The inner installer refuses a device=cpu install when the build pins no
+    # CPU runner image (#2126); the host knows that from the tree's manifest.
+    (box.tree / "manifest.json").write_text('{"runners": {"cpu": {"tag": null}}}\n')
+    res = box.install(check=False)
+    assert res.returncode != 0
+    assert "HAL0_RUNNER_IMAGE_CPU" in res.stdout and "#2126" in res.stdout
+    assert _builds_or_pulls(box) == [] and not box.ran_installer()
+
+
+def test_no_cpu_runner_image_does_not_ask_first(box: BoxHarness) -> None:
+    box.cpu_ok = False
+    (box.tree / "manifest.json").write_text('{"runners": {"cpu": {"tag": null}}}\n')
+    rc, out, asked = _install_on_tty(box, "y")
+    assert rc != 0 and asked == ""
+    assert "HAL0_RUNNER_IMAGE_CPU" in out and _builds_or_pulls(box) == []
+
+
+def test_own_cpu_runner_image_lets_the_install_through(box: BoxHarness) -> None:
+    (box.tree / "manifest.json").write_text('{"runners": {"cpu": {"tag": null}}}\n')
+    box.install(HAL0_RUNNER_IMAGE_CPU="registry.example/cpu:1")
+    exec_call = next(c for c in box.podman_calls_named("exec") if "install.sh" in c.argv)
+    assert "HAL0_RUNNER_IMAGE_CPU=registry.example/cpu:1" in exec_call.argv
+    assert "HAL0_ALLOW_CPU_ONLY=1" in exec_call.argv
+
+
+def test_published_cpu_pin_lets_the_install_through(box: BoxHarness) -> None:
+    (box.tree / "manifest.json").write_text('{"runners": {"cpu": {"tag": "b1-r0"}}}\n')
+    box.install()
+    assert box.ran_installer(times=1)
+
+
+def test_unreadable_manifest_leaves_the_image_question_to_the_box(box: BoxHarness) -> None:
+    # No manifest.json in the tree: the host cannot know, so it does not guess.
+    res = box.install()
+    assert res.returncode == 0 and box.ran_installer(times=1)
+
+
+def test_rebuild_without_a_device_asks_or_stops_like_install(box: BoxHarness) -> None:
+    box.install()
+    box.cpu_ok = False
+    n = len(box.calls())
+    res = box.rebuild(check=False)
+    assert res.returncode != 0 and "HAL0_ALLOW_CPU_ONLY=1" in res.stdout
+    assert not [a for a in box.all_calls()[n:] if a.startswith("podman build")]
+
+
+def test_refused_rebuild_leaves_the_running_box_running(box: BoxHarness) -> None:
+    box.install()
+    box.cpu_ok = False
+    n = len(box.calls())
+    res = box.rebuild(check=False)
+    assert res.returncode != 0 and "Nothing was changed" in res.stdout
+    later = box.all_calls()[n:]
+    assert not [a for a in later if "systemctl --user stop" in a], later
+    assert not [a for a in later if a.startswith(("podman build", "podman rm", "podman stop"))]
+    assert "the box is stopped" not in res.stdout
+
+
+def test_accepted_rebuild_still_stops_the_box_and_builds(box: BoxHarness) -> None:
+    box.install()
+    n = len(box.calls())
+    builds = box.podman_calls("build")
+    box.rebuild()
+    later = box.all_calls()[n:]
+    stop = next(i for i, a in enumerate(later) if "systemctl --user stop" in a)
+    build = next(i for i, a in enumerate(later) if a.startswith("podman build"))
+    assert stop < build
+    assert box.podman_calls("build") == builds + 1
+
+
+def test_cpu_only_advice_names_a_form_that_survives_sudo(box: BoxHarness) -> None:
+    box.cpu_ok = False
+    out = box.install(check=False).stdout
+    # Variables go after `sudo`: `VAR=1 sudo ...` loses VAR to the env reset.
+    # Started by hand, so the real tree path is named and the curl line is not.
+    tree = str(box.tree)
+    assert (
+        f"sudo HAL0_ALLOW_CPU_ONLY=1 bash {tree}/installer/box/box.sh install {tree}"
+        "     (a manual install from an unpacked release)"
+    ) in out
+    assert "curl " not in out and "bash -s -- --box" not in out
+    assert "HAL0_ALLOW_CPU_ONLY=1 sudo" not in out
+    assert "in the environment" not in out
+
+
+def test_no_image_advice_names_a_form_that_survives_sudo(box: BoxHarness) -> None:
+    (box.tree / "manifest.json").write_text('{"runners": {"cpu": {"tag": null}}}\n')
+    out = box.install(check=False).stdout
+    tree = str(box.tree)
+    assert (
+        "sudo HAL0_RUNNER_IMAGE_CPU=<image-ref> HAL0_ALLOW_CPU_ONLY=1 "
+        f"bash {tree}/installer/box/box.sh install {tree}"
+        "     (a manual install from an unpacked release)"
+    ) in out
+    assert "curl " not in out and "bash -s -- --box" not in out
+    assert "HAL0_ALLOW_CPU_ONLY=1 sudo" not in out
+
+
+def test_cpu_only_advice_after_the_bootstrap_names_only_the_one_line_install(
+    box: BoxHarness,
+) -> None:
+    # The bootstrap unpacks into a temporary directory it hands on as
+    # HAL0_BOOTSTRAP_WORK; that path is not one to tell a person to keep.
+    box.cpu_ok = False
+    out = box.install(check=False, HAL0_BOOTSTRAP_WORK=str(box.tmp)).stdout
+    assert "| sudo HAL0_ALLOW_CPU_ONLY=1 bash -s -- --box" in out
+    assert "box.sh install" not in out and "a manual install" not in out
+    assert "HAL0_ALLOW_CPU_ONLY=1 sudo" not in out
+
+
+def test_no_image_advice_after_the_bootstrap_names_only_the_one_line_install(
+    box: BoxHarness,
+) -> None:
+    (box.tree / "manifest.json").write_text('{"runners": {"cpu": {"tag": null}}}\n')
+    out = box.install(check=False, HAL0_BOOTSTRAP_WORK=str(box.tmp)).stdout
+    assert "| sudo HAL0_RUNNER_IMAGE_CPU=<image-ref> HAL0_ALLOW_CPU_ONLY=1 bash -s -- --box" in out
+    assert "box.sh install" not in out and "a manual install" not in out
+    assert "HAL0_ALLOW_CPU_ONLY=1 sudo" not in out
+
+
+def test_rebuild_advice_is_the_rebuild_command(box: BoxHarness) -> None:
+    box.install()
+    box.cpu_ok = False
+    out = box.rebuild(check=False).stdout
+    assert "sudo HAL0_ALLOW_CPU_ONLY=1 hal0 box rebuild" in out
+    assert "box.sh install" not in out and "--box" not in out
+
+
+def test_manual_advice_repeats_the_options_given_each_quoted(box: BoxHarness) -> None:
+    box.cpu_ok = False
+    out = box.install("--no-tls", "--models-dir=/srv/my models", check=False).stdout
+    tree = str(box.tree)
+    assert (
+        f"sudo HAL0_ALLOW_CPU_ONLY=1 bash {tree}/installer/box/box.sh install {tree}"
+        " --no-tls --models-dir=/srv/my\\ models     (a manual install from an unpacked release)"
+    ) in out
+
+
+def test_bootstrap_advice_repeats_the_options_after_box(box: BoxHarness) -> None:
+    box.cpu_ok = False
+    out = box.install(
+        "--no-tls", "--models-dir=/srv/my models", check=False, HAL0_BOOTSTRAP_WORK=str(box.tmp)
+    ).stdout
+    assert (
+        "| sudo HAL0_ALLOW_CPU_ONLY=1 bash -s -- --box --no-tls --models-dir=/srv/my\\ models"
+        "     (the one-line install)"
+    ) in out
+
+
+def test_advice_for_a_run_with_no_options_prints_none(box: BoxHarness) -> None:
+    box.cpu_ok = False
+    out = box.install(check=False).stdout
+    tree = str(box.tree)
+    assert f"install {tree}     (a manual install" in out
+    out = box.install(check=False, HAL0_BOOTSTRAP_WORK=str(box.tmp)).stdout
+    assert "--box     (the one-line install)" in out
+
+
+def test_refused_rebuild_last_line_points_at_the_command_with_the_variable(
+    box: BoxHarness,
+) -> None:
+    box.install()
+    box.cpu_ok = False
+    lines = box.rebuild(check=False).stdout.rstrip("\n").splitlines()
+    assert "sudo HAL0_ALLOW_CPU_ONLY=1 hal0 box rebuild" in "\n".join(lines[:-1])
+    assert "sudo hal0 box rebuild" not in lines[-1]
+    assert "above" in lines[-1]
 
 
 def test_uninstall_is_idempotent(box: BoxHarness) -> None:

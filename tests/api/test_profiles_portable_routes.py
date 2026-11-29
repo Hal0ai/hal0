@@ -224,6 +224,17 @@ class TestImportCommit:
         assert r.status_code == 400
         assert r.json()["error"]["code"] == "profiles.import_no_name"
 
+    @pytest.mark.parametrize("name", ["dense\n", "dense\r\n", "dense\t", "dense\x00"])
+    def test_commit_refuses_a_name_with_a_newline_or_control_character_409(
+        self, client: TestClient, name: str
+    ) -> None:
+        """#4152: ``dense\n`` used to import with a 201 and be stored."""
+        env = client.post(f"/api/profiles/{_seed_name()}/export").json()
+        r = client.post("/api/profiles/import", json={"envelope": env, "name": name})
+        assert r.status_code == 409
+        assert r.json()["error"]["code"] == "profiles.invalid_name"
+        assert all(p["name"] != name for p in client.get("/api/profiles").json())
+
     def test_commit_duplicate_name_409(self, client: TestClient) -> None:
         env = client.post(f"/api/profiles/{_seed_name()}/export").json()
         client.post("/api/profiles/import", json={"envelope": env, "name": "dup"})

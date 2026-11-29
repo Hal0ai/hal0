@@ -275,6 +275,120 @@ box_preflight() {
     log "preflight passed"
 }
 
+# ── CPU-only consent (#4012) ──────────────────────────────────────────────
+# The installer inside the box has no terminal, so it cannot ask its CPU-only
+# question; with no GPU or NPU node it would stop there, after the image
+# build. The question is decided here instead, before anything is built, and
+# the answer reaches the installer as HAL0_ALLOW_CPU_ONLY=1 (forwarded by
+# box_installer_env, as every HAL0_* variable is).
+
+# True when a person can be asked. Same route as install.sh's y/N confirm:
+# the controlling terminal, not stdin, because stdin is the piped script when
+# bootstrap arrived through `curl | bash`. /dev/tty exists on every host, so
+# it is opened to find out. HAL0_NONINTERACTIVE=1 means "never ask".
+_box_can_ask() {
+    [[ "${HAL0_NONINTERACTIVE:-0}" != 1 ]] || return 1
+    { : </dev/tty >/dev/tty; } 2>/dev/null
+}
+
+# True when the host can tell that the installer would refuse a device=cpu
+# install for lack of a CPU runner image (#2126, the check
+# _cpu_only_image_gate makes in installer/lib/preflight.sh): no
+# HAL0_RUNNER_IMAGE_CPU, and the tree's manifest.json pins no published `cpu`
+# image. A manifest the host cannot read or parse is "cannot tell" (false);
+# the box then decides.
+_box_cpu_image_known_missing() {
+    local tree="$1" override="${HAL0_CPU_RUNNER_IMAGE_OVERRIDE:-}" state
+    if [[ -n "${override}" ]]; then
+        [[ "${override}" == 0 ]]
+        return
+    fi
+    [[ -z "${HAL0_RUNNER_IMAGE_CPU:-}" ]] || return 1
+    [[ -r "${tree}/manifest.json" ]] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    state="$(python3 -I - "${tree}/manifest.json" <<'PY' 2>/dev/null
+import json, sys
+row = json.load(open(sys.argv[1], encoding="utf-8"))["runners"]["cpu"]
+print("published" if row.get("tag") else "unpublished")
+PY
+    )" || return 1
+    [[ "${state}" == unpublished ]]
+}
+
+# Prints the command that re-runs this one with variables set. The launcher
+# runs as root, and `VAR=1 sudo ...` loses VAR to sudo's environment reset, so
+# the variables go after `sudo`. $2 is the command this run is (install or
+# rebuild). An install is started by hand or by the one-line bootstrap, and
+# only the command matching that start is printed. The bootstrap unpacks the
+# release into a temporary directory (HAL0_BOOTSTRAP_WORK, which it leaves
+# unset under HAL0_BOOTSTRAP_KEEP_TMP=1) that is not a path to tell a person to
+# keep, so a run whose tree lies inside it gets the one-line form.
+_box_rerun_hint() {
+    local vars="$1" mode="${2:-install}" tree="${3:-}" q work="${HAL0_BOOTSTRAP_WORK:-}" a opts=""
+    # The options this run was given are repeated, each quoted so one with a
+    # space stays one word; environment variables are never repeated. A
+    # rebuild takes none: it reads them from the saved install-args.
+    shift 3 2>/dev/null || shift $#
+    for a in "$@"; do printf -v q '%q' "${a}"; opts+=" ${q}"; done
+    if [[ "${mode}" == rebuild ]]; then
+        log "      sudo ${vars} hal0 box rebuild"
+        return 0
+    fi
+    if [[ -n "${work}" && "${tree}" == "${work%/}/"* ]]; then
+        log "      curl -fsSL https://hal0.dev/install.sh | sudo ${vars} bash -s -- --box${opts}     (the one-line install)"
+        return 0
+    fi
+    # cmd_install needs the unpacked release tree as its argument, and the
+    # tree is always set on the install path, so print the real one.
+    if [[ -n "${tree}" ]]; then printf -v q '%q' "${tree}"; else q="<unpacked-tree>"; fi
+    log "      sudo ${vars} bash ${q}/installer/box/box.sh install ${q}${opts}     (a manual install from an unpacked release)"
+}
+
+# Run after device discovery, before anything is changed or built. Does
+# nothing when a GPU or NPU node was found. Logs why and returns 1 when the run
+# must stop. $2 is "install" (default) or "rebuild"; the rest are the install
+# options the person gave, repeated in the re-run command.
+box_cpu_only_consent() {
+    local tree="$1" mode="${2:-install}" reply="" rc=0
+    shift 2 2>/dev/null || shift $#
+    [[ "${#BOX_DEVICE_ARGS[@]}" -eq 0 ]] || return 0
+    if _box_cpu_image_known_missing "${tree}"; then
+        log "ERROR: this host has no GPU or NPU device, and this build has no CPU runner image, so a CPU-only box could not serve a model (#2126)."
+        log "  HAL0_ALLOW_CPU_ONLY=1 cannot change that: it selects device=cpu, not an image. Nothing was changed."
+        log "  Forward a GPU or NPU to this host, or name your own CPU-built llama-server image and run it again with both variables after sudo:"
+        _box_rerun_hint "HAL0_RUNNER_IMAGE_CPU=<image-ref> HAL0_ALLOW_CPU_ONLY=1" "${mode}" "${tree}" "$@"
+        return 1
+    fi
+    if [[ "${HAL0_ALLOW_CPU_ONLY:-0}" == 1 ]]; then
+        log "CPU-only install chosen by HAL0_ALLOW_CPU_ONLY=1"
+        return 0
+    fi
+    if _box_can_ask; then
+        # A background job that still has a controlling terminal is stopped
+        # by SIGTTIN when it reads /dev/tty, so this read can hang there.
+        printf '%s' "No GPU or NPU device was found on this host. A CPU-only box runs models on the processor, which is slow. Continue with a CPU-only install? [y/N] " >/dev/tty
+        IFS= read -r -t 300 reply </dev/tty || rc=$?
+        if [[ "${rc}" -gt 128 ]]; then
+            printf '\n' >/dev/tty
+            log "No answer came within 5 minutes; taking that as No."
+            reply=""
+        elif [[ "${rc}" -ne 0 ]]; then
+            reply=""
+        fi
+        if [[ "${reply}" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+            export HAL0_ALLOW_CPU_ONLY=1
+            log "CPU-only install confirmed at the prompt"
+            return 0
+        fi
+        log "ERROR: no GPU or NPU device was found and a CPU-only install was not confirmed. Nothing was changed."
+        return 1
+    fi
+    log "ERROR: no GPU or NPU device was found on this host, and there is no terminal to ask whether a CPU-only install (models run on the processor, slowly) is acceptable. Nothing was changed."
+    log "  To continue CPU-only, run it again with the variable after sudo (a plain VAR=1 before sudo is dropped by sudo):"
+    _box_rerun_hint "HAL0_ALLOW_CPU_ONLY=1" "${mode}" "${tree}" "$@"
+    return 1
+}
+
 # ── sub-IDs ───────────────────────────────────────────────────────────────
 # Width of this machine's own uid map. A host that is itself a container
 # (unprivileged LXC) has a narrow map, typically 65536.
@@ -848,6 +962,7 @@ cmd_install() {
         printf '%s\n' "${BOX_CREATE_ARGV[@]}"
         return 0
     fi
+    box_cpu_only_consent "${tree}" install "$@" || exit 1
     box_stage_tree "${tree}" "$@"
     box_install_flow "$@"
 }
@@ -1038,6 +1153,13 @@ cmd_rebuild() {
     if [[ -f "${STATE_DIR}/install-args" ]]; then
         mapfile -d '' -t args < "${STATE_DIR}/install-args"
     fi
+    # Decide CPU-only before anything is touched: a refused rebuild must leave
+    # the running box running. Device discovery reads only host /dev nodes and
+    # groups, so it does not depend on the stop below.
+    box_discover_devices \
+        || die "the box was not touched. Fix the above and re-run: sudo hal0 box rebuild"
+    box_cpu_only_consent "${STATE_TREE}" rebuild \
+        || die "the box was not touched. Run the command printed above."
     log "rebuilding the box; the state volumes are kept"
     # Stop first so the published ports are free for preflight.
     as_box systemctl --user stop "${BOX_UNIT}" >/dev/null 2>&1 || true

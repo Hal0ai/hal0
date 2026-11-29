@@ -48,6 +48,9 @@ RuntimeFamily = Literal[
 ]
 SlotType = Literal["llm", "embedding", "reranking", "transcription", "tts", "image"]
 
+#: Profile names: kebab-case, leading alphanumeric, at most 32 characters.
+#: Always apply it with ``fullmatch``: with ``match`` the trailing ``$`` also
+#: matches just before a final newline, so ``"dense\n"`` passed (#4152).
 _PROFILE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 #: Marks a :class:`ProfilePatch` field the caller left out (``None`` clears).
@@ -253,12 +256,7 @@ class ProfileCatalog:
         return self._resolve_item(name, profile)
 
     def create(self, name: str, profile: ProfileConfig) -> ResolvedProfile:
-        self._validate_name(name)
-        profile = profile.model_copy(update={"runner": screen_profile_runner(profile.runner)})
-        family = _runtime_family(name, profile)
-        screen_profile_speculation(name, profile.speculation, runtime_family=family)
-        screen_profile_flags(profile.flags, runtime_family=family)
-        screen_profile_context(name, profile.ctx_size, profile.flags, runtime_family=family)
+        profile = screen_profile(name, profile)
         with self._lock:
             catalog = load_profiles_config(self._path)
             if name in catalog.profile:
@@ -442,14 +440,6 @@ class ProfileCatalog:
                 details={"profile": name},
             )
 
-    def _validate_name(self, name: str) -> None:
-        if not _PROFILE_NAME_RE.match(name):
-            raise Conflict(
-                "profile name must be kebab-case (a-z0-9_-), ≤32 chars, start with alphanumeric",
-                code="profiles.invalid_name",
-                details={"profile": name},
-            )
-
 
 __all__ = [
     "UNSET",
@@ -461,6 +451,7 @@ __all__ = [
     "resolve_loaded_profile",
     "runner_runtime_family",
     "runtime_family_of",
+    "screen_profile",
     "screen_profile_context",
     "screen_profile_flags",
     "screen_profile_runner",
@@ -549,6 +540,32 @@ def runner_runtime_family(runner: str | None) -> RuntimeFamily | None:
 
     spec = RUNNER_IMAGES.get(runner.strip())
     return spec.runtime_family if spec is not None else None
+
+
+def screen_profile(name: str, profile: ProfileConfig) -> ProfileConfig:
+    """Run every check a new profile must pass; return it as it would be stored.
+
+    The sequence :meth:`ProfileCatalog.create` applies before it writes: the
+    name is checked (``profiles.invalid_name``), the runner key is
+    canonicalised (:func:`screen_profile_runner`), then the speculation mode,
+    the flags and the context window are screened for the runtime family the
+    profile resolves to. A caller that only needs to know
+    whether a profile could be created (the import catalog,
+    :mod:`hal0.profiles.addon_catalog`) calls this instead of repeating the
+    list, so the two cannot drift apart.
+    """
+    if not _PROFILE_NAME_RE.fullmatch(name):
+        raise Conflict(
+            "profile name must be kebab-case (a-z0-9_-), ≤32 chars, start with alphanumeric",
+            code="profiles.invalid_name",
+            details={"profile": name},
+        )
+    profile = profile.model_copy(update={"runner": screen_profile_runner(profile.runner)})
+    family = _runtime_family(name, profile)
+    screen_profile_speculation(name, profile.speculation, runtime_family=family)
+    screen_profile_flags(profile.flags, runtime_family=family)
+    screen_profile_context(name, profile.ctx_size, profile.flags, runtime_family=family)
+    return profile
 
 
 def screen_profile_speculation(

@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import { allClearLine, mergeAttention } from '../needs-you-pure'
+import { readHealth } from '../../memory-area/area-pure'
+import { healthReport, healthUnreachable, pathSteps } from '../../memory-area/area-test-fixtures'
+import { healthVerdict } from '../../memory-area/health-pure'
+import { allClearLine, clearState, memoryAttention, mergeAttention } from '../needs-you-pure'
 
 describe('mergeAttention', () => {
   it('orders err, warn, accent and keeps both a notification and a diagnosis about one slot', () => {
@@ -168,4 +171,75 @@ describe('allClearLine', () => {
     expect(allClearLine({ ...base, slotsHealthy: [0, 0] })).not.toContain('slots healthy'))
   it('zero-pads the clock', () =>
     expect(allClearLine({ ...base, checkedAt: new Date(2026, 9, 29, 7, 5) })).toContain('checked 07:05'))
+})
+
+describe('the agent and memory sources (#4134)', () => {
+  const none = { notifications: [], diagnoses: [], failing: [], drift: null }
+
+  it('adds one err row for down profiles, and none for an empty list', () => {
+    const open = vi.fn()
+    const [row] = mergeAttention({ ...none, profilesDown: ['coder'], handlers: { openAgents: open } })
+    expect(row).toMatchObject({ key: 'agents:hermes:profiles', tone: 'err', body: 'Profile coder is not answering.' })
+    row.actions[0].run()
+    expect(open).toHaveBeenCalledOnce()
+    expect(mergeAttention({ ...none, profilesDown: [] })).toEqual([])
+    expect(mergeAttention(none)).toEqual([])
+  })
+
+  it('adds the memory row with its own tone and sorts it by tone', () => {
+    const out = mergeAttention({
+      ...none,
+      failing: ['disk_state: low'],
+      memory: { tone: 'warn', body: '1 thing needs you. It is step 4, knowledge: x.' },
+      drift: { count: 1, slots: ['a'] },
+    })
+    expect(out.map((i) => i.key)).toEqual(['health:disk_state', 'memory:health', 'drift'])
+    expect(mergeAttention({ ...none, memory: null })).toEqual([])
+  })
+})
+
+describe('memoryAttention', () => {
+  const view = (data: unknown, isError = false) => readHealth({ data: data as never, isError })
+
+  it('is the Memory page verdict, word for word', () => {
+    const report = healthReport({ steps: pathSteps({ knowledge: { reason: 'knowledge_stale', figures: { pages_stale: 14, models_stale: 0, refresh_failed: 0 } } }) })
+    const verdict = healthVerdict(report)
+    expect(verdict.kind).toBe('attention')
+    expect(memoryAttention(view(report))).toEqual({ tone: 'warn', body: `${verdict.lead}. ${verdict.detail}` })
+  })
+
+  it('is null when every step is clear', () => expect(memoryAttention(view(healthReport()))).toBeNull())
+
+  it('is an err row when the engine is unreachable', () =>
+    expect(memoryAttention(view(healthUnreachable()))).toEqual({ tone: 'err', body: 'The memory engine is not answering.' }))
+
+  it('is null for off, another engine, loading and a failed read', () => {
+    expect(memoryAttention({ kind: 'off' })).toBeNull()
+    expect(memoryAttention({ kind: 'unsupported' })).toBeNull()
+    expect(memoryAttention(view(undefined))).toBeNull()
+    expect(memoryAttention(view(undefined, true))).toBeNull()
+  })
+})
+
+describe('clearState', () => {
+  const src = (name: string, loading = false, failed = false) => ({ name, loading, failed })
+
+  it('is known only when every source answered', () =>
+    expect(clearState([src('a'), src('b')])).toEqual({ state: 'known', unread: [] }))
+  it('is checking while any source loads', () =>
+    expect(clearState([src('a'), src('b', true)])).toEqual({ state: 'checking', unread: [] }))
+  it('is unknown, naming each failed source, even while another still loads', () =>
+    expect(clearState([src('a', false, true), src('b', true), src('c', false, true)])).toEqual({ state: 'unknown', unread: ['a', 'c'] }))
+  it('with no sources there is nothing to wait for', () =>
+    expect(clearState([])).toEqual({ state: 'known', unread: [] }))
+})
+
+describe('allClearLine with unread sources', () => {
+  const base = { doctorKnown: true, slotsHealthy: [0, 0] as [number, number], diskFreeMb: null, channel: null, available: null, checkedAt: new Date(2026, 9, 29, 15, 10) }
+  it('names them straight after the lead', () =>
+    expect(allClearLine({ ...base, state: 'unknown', unread: ['slot list', 'memory'] })).toBe(
+      'Status unknown · could not read slot list, memory · doctor ok · disk — free · checked 15:10',
+    ))
+  it('an empty list adds nothing', () =>
+    expect(allClearLine({ ...base, unread: [] })).toBe('All clear · doctor ok · disk — free · checked 15:10'))
 })
