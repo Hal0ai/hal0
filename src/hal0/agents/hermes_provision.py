@@ -4514,10 +4514,11 @@ def _mcp_probe_home() -> Path:
     ``mkdtemp`` makes it ``0700`` with a random name, owned by this process,
     directly in hal0's state tree (``<var_lib>/state``): hal0-owned, outside
     ``HERMES_HOME``, and on disk rather than ``/tmp`` (a ``PrivateTmp`` unit or
-    a RAM-backed ``/tmp`` make that a poor place for it). Fresh per probe
-    rather than one fixed directory, so nothing an earlier run left, or anyone
-    planted, is there to import, and no shared parent can end up owned by the
-    wrong account (the updater runs this probe as root). The caller removes it.
+    a RAM-backed ``/tmp`` make that a poor place for it). What is guaranteed
+    is that it is a new, empty directory when it is created, made per probe
+    rather than reused, so no shared parent can end up owned by the wrong
+    account (the updater runs this probe as root). The caller removes it.
+    Further hardening of the probe's paths is #4179's.
     """
     import tempfile
 
@@ -4574,8 +4575,8 @@ def _probe_mcp_client(
     headers["X-hal0-Private"] = "1" if private else "0"
     # ADR-0065 section 3: this runs the venv's interpreter as hal0 (or root, on
     # the updater's path), so it must never load anything from the agent's
-    # home. HERMES_HOME is a fresh, empty directory this process creates and
-    # owns (:func:`_mcp_probe_home`), the working directory is ``/`` and the
+    # home. HERMES_HOME is a new directory, empty when this process creates it
+    # (:func:`_mcp_probe_home`), the working directory is ``/`` and the
     # interpreter starts isolated (``-I``: no cwd on sys.path, no PYTHON* env).
     try:
         probe_home = _mcp_probe_home()

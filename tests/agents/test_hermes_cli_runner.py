@@ -7,6 +7,7 @@ process is that account (today's boxes), refused for root, and through the
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -356,9 +357,20 @@ def test_mcp_join_keys_are_allowed(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
 # ── the wrapper verb, run for real up to the privilege drop ─────────────────
 
 
-def _wrapper(*args: str, stdin: str = "") -> subprocess.CompletedProcess[str]:
+def _wrapper(
+    *args: str, stdin: str = "", path_prefix: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    env = None
+    if path_prefix is not None:
+        env = {**os.environ, "PATH": f"{path_prefix}:{os.environ.get('PATH', '')}"}
     return subprocess.run(
-        ["bash", str(WRAPPER), *args], input=stdin, text=True, capture_output=True, check=False
+        ["bash", str(WRAPPER), *args],
+        input=stdin,
+        text=True,
+        capture_output=True,
+        check=False,
+        env=env,
+        timeout=30,
     )
 
 
@@ -396,10 +408,18 @@ def test_wrapper_rejects_bad_calls(args: tuple[str, ...]) -> None:
         ("run-hermes-config", "hermes", "set", "mcp_servers.hal0-admin.headers.Authorization"),
     ],
 )
-def test_wrapper_accepts_good_calls_then_needs_root(args: tuple[str, ...]) -> None:
-    # The suite is not root, so a call that passes validation stops at the
-    # root check (exit 4), before any privilege drop is attempted.
-    proc = _wrapper(*args)
+@pytest.mark.skipif(os.geteuid() == 0, reason="as root a valid call would really drop and run")
+def test_wrapper_accepts_good_calls_then_needs_root(args: tuple[str, ...], tmp_path: Path) -> None:
+    # Not root, so a call that passes validation stops at the root check
+    # (exit 4), before any privilege drop. Failing stand-ins sit first on PATH
+    # all the same, so nothing real can run if that check ever moved.
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    for name in ("setsid", "setpriv", "env", "getent", "cut", "id", "python", "hermes"):
+        stub = stubs / name
+        stub.write_text("#!/bin/sh\nexit 97\n", encoding="utf-8")
+        stub.chmod(0o755)
+    proc = _wrapper(*args, path_prefix=stubs)
     assert proc.returncode == 4, (args, proc.stderr)
     assert "must run as root" in proc.stderr
 
@@ -410,7 +430,10 @@ def test_wrapper_drop_is_setsid_setpriv_env_i_fixed_binary() -> None:
     arm = arm[: arm.index("    ;;")]
     code = " ".join(ln.strip() for ln in arm.splitlines() if not ln.strip().startswith("#"))
     code = code.replace("\\ ", "")
-    assert "exec setsid --wait setpriv" in code
+    assert 'exec "$SETSID" --wait "$SETPRIV"' in code
+    assert '"$ENV" -i' in code
+    # Root resolves every program against fixed system directories, not PATH.
+    assert "for d in /usr/bin /bin /usr/sbin /sbin" in body
     for flag in (
         '--reuid="$_HERMES_AGENT_ACCOUNT"',
         '--regid="$_HERMES_AGENT_ACCOUNT"',
@@ -418,7 +441,6 @@ def test_wrapper_drop_is_setsid_setpriv_env_i_fixed_binary() -> None:
         "--no-new-privs",
     ):
         assert flag in code, flag
-    assert "env -i" in code
     assert '"$_HERMES_VENV/bin/python" -I -c "$_RUN_HERMES"' in code
     assert re.search(r"^_HERMES_VENV=/var/lib/hal0/venvs/hermes$", body, re.MULTILINE)
     assert re.search(r"^_HERMES_HOME=/var/lib/hal0/\.hermes$", body, re.MULTILINE)

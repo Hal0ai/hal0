@@ -305,8 +305,20 @@ case "$cmd" in
     esac
     # Root only: the drop below needs it, and a refusal here is clearer than
     # setpriv's. Everything above this line is plain validation.
-    [[ "$(id -u)" -eq 0 ]] || { echo "hal0-agentenv: run-hermes-config must run as root (through sudo)" >&2; exit 4; }
-    home="$(getent passwd "$_HERMES_AGENT_ACCOUNT" | cut -d: -f6)" || home=""
+    [[ "$EUID" -eq 0 ]] || { echo "hal0-agentenv: run-hermes-config must run as root (through sudo)" >&2; exit 4; }
+    # Every program root runs here is resolved once against fixed system
+    # directories, never through the caller's PATH.
+    _sysbin() {
+        local d
+        for d in /usr/bin /bin /usr/sbin /sbin; do
+            [[ -x "$d/$1" && ! -d "$d/$1" ]] && { printf '%s\n' "$d/$1"; return 0; }
+        done
+        echo "hal0-agentenv: $1 not found in the system directories" >&2
+        exit 5
+    }
+    SETSID="$(_sysbin setsid)"; SETPRIV="$(_sysbin setpriv)"; ENV="$(_sysbin env)"
+    GETENT="$(_sysbin getent)"; CUT="$(_sysbin cut)"
+    home="$("$GETENT" passwd "$_HERMES_AGENT_ACCOUNT" | "$CUT" -d: -f6)" || home=""
     [[ "$home" =~ ^/[A-Za-z0-9._/-]*$ ]] || home=/var/lib/hal0
     # setsid --wait: a new session with no controlling terminal, so the
     # dropped process cannot push input to the root caller's terminal, and
@@ -317,10 +329,10 @@ case "$cmd" in
     if [[ "$sub" == migrate ]]; then
         exec </dev/null
     fi
-    exec setsid --wait setpriv \
+    exec "$SETSID" --wait "$SETPRIV" \
         --reuid="$_HERMES_AGENT_ACCOUNT" --regid="$_HERMES_AGENT_ACCOUNT" --init-groups \
         --no-new-privs -- \
-        env -i \
+        "$ENV" -i \
         HERMES_HOME="$_HERMES_HOME" HOME="$home" LANG=C.UTF-8 \
         PATH="$_HERMES_VENV/bin:/usr/local/bin:/usr/bin:/bin" \
         "$_HERMES_VENV/bin/python" -I -c "$_RUN_HERMES" "$sub" ${key:+"$key"}
