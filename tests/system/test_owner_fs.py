@@ -535,14 +535,38 @@ def test_the_child_has_a_session_of_its_own() -> None:
 # ── #4312: work done as a home's owner has a time limit ────────────────────
 
 
+def _start_time(pid: int) -> str | None:
+    """The process's start time in clock ticks since boot (``/proc/<pid>/stat``
+    field 22), or None when there is no such process."""
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            return fh.read().rsplit(") ", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+def _record_self(path: Path) -> None:
+    """Written by a child: its pid and start time, for :func:`_kill_recorded`."""
+    path.write_text(f"{os.getpid()} {_start_time(os.getpid())}")
+
+
+def _recorded_pid(path: Path) -> int:
+    return int(path.read_text().split()[0])
+
+
 def _kill_recorded(path: Path) -> None:
     """Test hygiene: if a broken kill left the 30 s child running, end it, so a
-    regression cannot leave children on a CI runner."""
+    regression cannot leave children on a CI runner. Only the process that
+    wrote the record is killed: a pid reused since (many sessions share this
+    uid) has a different start time and is left alone."""
     import signal
 
     try:
-        pid = int(path.read_text())
+        pid_text, started = path.read_text().split()
+        pid = int(pid_text)
     except (OSError, ValueError):
+        return
+    if _start_time(pid) != started:
         return
     with __import__("contextlib").suppress(ProcessLookupError, PermissionError):
         os.kill(pid, signal.SIGKILL)
@@ -571,14 +595,14 @@ def test_the_stopped_child_is_reaped(tmp_path: Path) -> None:
     import time
 
     def slow() -> bytes:
-        (tmp_path / "pid").write_text(str(os.getpid()))
+        _record_self(tmp_path / "pid")
         time.sleep(30)
         return b""
 
     try:
         with pytest.raises(owner_fs.OwnerWorkTimeout):
             owner_fs.run_as_owner(os.getuid(), os.getgid(), slow, timeout=1.0)
-        pid = int((tmp_path / "pid").read_text())
+        pid = _recorded_pid(tmp_path / "pid")
         # Already waited for by run_as_owner: no child of this process by that pid.
         with pytest.raises(ChildProcessError):
             os.waitpid(pid, os.WNOHANG)
@@ -592,10 +616,10 @@ def test_a_grandchild_holding_the_pipe_is_killed_with_the_child(tmp_path: Path) 
     import time
 
     def forks() -> bytes:
-        (tmp_path / "child").write_text(str(os.getpid()))
+        _record_self(tmp_path / "child")
         pid = os.fork()
         if pid == 0:
-            (tmp_path / "grandchild").write_text(str(os.getpid()))
+            _record_self(tmp_path / "grandchild")
             time.sleep(30)
             os._exit(0)
         time.sleep(30)
@@ -606,7 +630,7 @@ def test_a_grandchild_holding_the_pipe_is_killed_with_the_child(tmp_path: Path) 
             owner_fs.run_as_owner(os.getuid(), os.getgid(), forks, timeout=1.0)
     finally:
         _kill_recorded(tmp_path / "child")
-    grandchild = int((tmp_path / "grandchild").read_text())
+    grandchild = _recorded_pid(tmp_path / "grandchild")
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         try:
@@ -638,12 +662,17 @@ def test_an_interrupted_wait_kills_the_child(tmp_path: Path, monkeypatch) -> Non
             self._real.register(*a)
 
         def poll(self, *a):  # type: ignore[no-untyped-def]
+            # Interrupt only once the child is known to be running (it has
+            # written its record), so the assertions below always run.
+            deadline = time.monotonic() + 10
+            while not (tmp_path / "pid").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
             raise KeyboardInterrupt
 
     monkeypatch.setattr(owner_fs.select, "poll", _Interrupting)
 
     def slow() -> bytes:
-        (tmp_path / "pid").write_text(str(os.getpid()))
+        _record_self(tmp_path / "pid")
         time.sleep(30)
         return b""
 
@@ -651,17 +680,12 @@ def test_an_interrupted_wait_kills_the_child(tmp_path: Path, monkeypatch) -> Non
     try:
         with pytest.raises(KeyboardInterrupt):
             owner_fs.run_as_owner(os.getuid(), os.getgid(), slow, timeout=None)
-        assert time.monotonic() - started < 10
-        # The child was killed, not left to finish: its pid is gone (reaped).
-        deadline = time.monotonic() + 2
-        while not (tmp_path / "pid").exists() and time.monotonic() < deadline:
-            time.sleep(0.01)
-        if (tmp_path / "pid").exists():
-            pid = int((tmp_path / "pid").read_text())
-            with pytest.raises((ChildProcessError, ProcessLookupError)):
-                os.waitpid(pid, os.WNOHANG)
-            with pytest.raises(ProcessLookupError):
-                os.kill(pid, 0)
+        assert time.monotonic() - started < 15
+        # The child was killed, not left to finish: it is reaped and gone.
+        pid = _recorded_pid(tmp_path / "pid")
+        with pytest.raises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
+        assert _start_time(pid) != (tmp_path / "pid").read_text().split()[1]
     finally:
         _kill_recorded(tmp_path / "pid")
 

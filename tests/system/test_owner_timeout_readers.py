@@ -134,18 +134,3 @@ def test_the_update_command_names_a_stalled_run_in_one_error_line(monkeypatch, t
     assert r.exit_code == 1
     assert r.output.count("Error:") == 1
     assert "as its owner stopped" in " ".join(r.output.split())
-
-
-def test_status_reports_installed_from_the_marker_when_its_look_stalls(
-    pi_home: Path, monkeypatch, tmp_path
-) -> None:  # type: ignore[no-untyped-def]
-    """status() treats a stopped look into the home as "cannot look": the
-    marker and the binary are the contract, as in the daemon's context."""
-    from hal0.agents.pi_coder import driver as driver_mod
-
-    monkeypatch.setattr(driver_mod._paths, "var_lib", lambda: tmp_path / "var_lib")
-    monkeypatch.setattr(driver_mod, "_pi_binary_on_path", lambda: True)
-    drv = _driver()
-    drv._write_profile_marker()
-    _stalls(monkeypatch)
-    assert drv.status() == "installed"

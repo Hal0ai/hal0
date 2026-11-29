@@ -3399,7 +3399,7 @@ def test_default_client_configs_names_a_stalled_home_and_keeps_the_rest(
             raise OwnerWorkTimeout("stopped")
         return {"harnesses": {}}
 
-    monkeypatch.setattr(compat_client, "read_client_config", read)
+    monkeypatch.setattr(compat_client, "read_client_config_for_check", read)
     with pytest.raises(fold_in.ClientConfigsUnreadable) as caught:
         fold_in._default_client_configs()
     assert caught.value.readable == [
@@ -3407,3 +3407,126 @@ def test_default_client_configs_names_a_stalled_home_and_keeps_the_rest(
     ]
     assert caught.value.unreadable[0][0] == str(other / ".hindsight" / "coding-agent.json")
     assert "OwnerWorkTimeout" in caught.value.unreadable[0][1]
+
+
+def _one_home(tmp_path, monkeypatch):  # type: ignore[no-untyped-def]
+    """Point the fold-in's client-config look at one home under tmp_path."""
+    import pwd as _pwd
+
+    from hal0.memory import fold_in
+
+    home = tmp_path / "me"
+    home.mkdir()
+    monkeypatch.setattr(fold_in.Path, "home", classmethod(lambda cls: home))
+    monkeypatch.setattr(_pwd, "getpwuid", lambda uid: (_ for _ in ()).throw(KeyError(uid)))
+    monkeypatch.setattr(_pwd, "getpwnam", lambda name: (_ for _ in ()).throw(KeyError(name)))
+    return home
+
+
+def _make(kind: str, home, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import os as _os
+
+    d = home / ".hindsight"
+    d.mkdir()
+    path = d / "coding-agent.json"
+    if kind == "directory":
+        path.mkdir()
+    elif kind == "link out of the home":
+        (tmp_path / "elsewhere.json").write_text("{}")
+        path.symlink_to(tmp_path / "elsewhere.json")
+    elif kind == "dangling link":
+        path.symlink_to(d / "gone.json")
+    elif kind == "list":
+        path.write_text("[]")
+    elif kind == "not json":
+        path.write_text("{")
+    elif kind == "fifo":
+        _os.mkfifo(path)
+    elif kind == "mode 000":
+        path.write_text("{}")
+        path.chmod(0)
+
+
+@pytest.mark.parametrize(
+    ("kind", "said"),
+    [
+        ("directory", "is not a regular file; not read"),
+        ("link out of the home", "outside"),
+        ("dangling link", "No such file"),
+        ("list", "holds a JSON list, not an object"),
+        ("not json", "is not valid JSON"),
+        ("fifo", "is not a regular file; not read"),
+        ("mode 000", "Permission denied"),
+    ],
+)
+def test_a_client_config_that_is_there_but_unusable_is_refused_and_says_what_was_found(
+    tmp_path, monkeypatch, kind, said
+) -> None:  # type: ignore[no-untyped-def]
+    """#4312 review: none of these is "no config"; each reason says what was found."""
+    from hal0.memory import fold_in
+
+    if kind == "mode 000" and __import__("os").geteuid() == 0:
+        pytest.skip("root reads a mode 000 file")
+    home = _one_home(tmp_path, monkeypatch)
+    _make(kind, home, tmp_path)
+    with pytest.raises(fold_in.ClientConfigsUnreadable) as caught:
+        fold_in._default_client_configs()
+    [(path, why)] = caught.value.unreadable
+    assert path == str(home / ".hindsight" / "coding-agent.json")
+    assert said in why, why
+    assert "not readable as a JSON object" not in why
+
+
+@pytest.mark.parametrize("missing", ["file", "directory", "home"])
+def test_no_client_config_is_not_a_refusal(tmp_path, monkeypatch, missing) -> None:  # type: ignore[no-untyped-def]
+    from hal0.memory import fold_in
+
+    home = _one_home(tmp_path, monkeypatch)
+    if missing == "file":
+        (home / ".hindsight").mkdir()
+    elif missing == "home":
+        home.rmdir()
+    assert fold_in._default_client_configs() == []
+
+
+def test_a_readable_client_config_is_read(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from hal0.memory import fold_in
+
+    home = _one_home(tmp_path, monkeypatch)
+    (home / ".hindsight").mkdir()
+    (home / ".hindsight" / "coding-agent.json").write_text('{"harnesses": {}}')
+    assert fold_in._default_client_configs() == [
+        (str(home / ".hindsight" / "coding-agent.json"), {"harnesses": {}})
+    ]
+
+
+def test_root_looks_for_a_client_config_only_as_the_homes_owner(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """#4312 review: whether the file is there is asked inside the owner run
+    (under its time limit), never by root following links in the home."""
+    import os as _os
+
+    from hal0.memory import fold_in
+    from hal0.system import owner_fs
+
+    home = _one_home(tmp_path, monkeypatch)
+    (home / ".hindsight").mkdir()
+    (home / ".hindsight" / "coding-agent.json").write_text("{}")
+    runs: list[int] = []
+
+    def as_owner_run(uid, gid, fn, *, timeout=owner_fs.OWNER_WORK_TIMEOUT_S):  # type: ignore[no-untyped-def]
+        runs.append(uid)
+        assert timeout is not None
+        return fn()
+
+    monkeypatch.setattr(owner_fs, "is_root", lambda: True)
+    monkeypatch.setattr(owner_fs, "check_tree_entry", lambda tree: None)
+    monkeypatch.setattr(owner_fs, "tree_owner", lambda tree: (4242, 4242))
+    monkeypatch.setattr(owner_fs, "run_as_owner", as_owner_run)
+    monkeypatch.setattr(
+        fold_in.Path, "exists", lambda self, **kw: pytest.fail(f"root looked at {self}")
+    )
+    assert fold_in._default_client_configs() == [
+        (str(home / ".hindsight" / "coding-agent.json"), {})
+    ]
+    assert runs == [4242]
+    assert _os.path.lexists(home)

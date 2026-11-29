@@ -81,8 +81,9 @@ def _allowed_owners(home: Path) -> set[int]:
     return owners
 
 
-def checked_config_path(path: Path, home: Path) -> Path:
-    """``path`` resolved, refused (:class:`UnsafePath`) when unsafe to write.
+def checked_config_path(path: Path, home: Path, *, doing: str = "written") -> Path:
+    """``path`` resolved, refused (:class:`UnsafePath`) when unsafe to write
+    (or, with ``doing="read"``, to read: the word the refusal ends with).
 
     The resolved file must lie under ``home`` (a symlink into a dotfiles
     checkout in the home is fine; one leaving it is not) and, when it exists,
@@ -95,16 +96,16 @@ def checked_config_path(path: Path, home: Path) -> Path:
     home_r = home.resolve()
     target = path.resolve()
     if not target.is_relative_to(home_r):
-        raise UnsafePath(f"{path} resolves to {target}, outside {home_r}; not written")
+        raise UnsafePath(f"{path} resolves to {target}, outside {home_r}; not {doing}")
     try:
         st = os.lstat(target)
     except FileNotFoundError:
         return target
     if not stat.S_ISREG(st.st_mode):
-        raise UnsafePath(f"{target} is not a regular file; not written")
+        raise UnsafePath(f"{target} is not a regular file; not {doing}")
     if st.st_uid not in _allowed_owners(home):
         raise UnsafePath(
-            f"{target} belongs to uid {st.st_uid}, not this user or the home's owner; not written"
+            f"{target} belongs to uid {st.st_uid}, not this user or the home's owner; not {doing}"
         )
     return target
 
@@ -189,7 +190,7 @@ def write_client_config(
 
 
 def _read_here(path: Path, home: Path) -> bytes:
-    target = checked_config_path(path, home)
+    target = checked_config_path(path, home, doing="read")
     fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -200,6 +201,46 @@ def _read_here(path: Path, home: Path) -> bytes:
     finally:
         os.close(fd)
     return b"".join(chunks)
+
+
+#: The first byte of :func:`_probe_here`'s answer.
+_ABSENT, _PRESENT = b"A", b"P"
+
+
+def _probe_here(path: Path, home: Path) -> bytes:
+    """Whether anything is at ``path`` (``lstat``, so a link counts as there
+    even when it leads nowhere), and the file's bytes when it is. As whoever
+    this process is; see :func:`read_client_config_for_check`."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return _ABSENT
+    return _PRESENT + _read_here(path, home)
+
+
+def read_client_config_for_check(path: Path, home: Path) -> dict[str, Any] | None:
+    """The client config at ``path`` for a check that must not take an
+    unreadable file for an absent one: ``None`` only when nothing is there.
+
+    The look and the read are one piece of work as the home's owner, so root
+    never looks at a path in another account's home itself, and both are
+    under the owner helper's time limit. Raises ``OSError`` (an
+    :class:`~hal0.system.owner_fs.UnsafePath` for a link out of the home or
+    something that is not a regular file) or ``ValueError`` (not JSON, or
+    not a JSON object) for a file that is there and cannot be used, and
+    :class:`~hal0.system.owner_fs.OwnerWorkTimeout` when the work stopped."""
+    answer = _as_home_owner(home, path, lambda: _probe_here(path, home))
+    if answer[:1] == _ABSENT:
+        return None
+    try:
+        data = json.loads(answer[1:].decode("utf-8"))
+    except UnicodeDecodeError:
+        raise ValueError(f"{path} is not UTF-8 text") from None
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path} is not valid JSON ({exc.msg})") from None
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} holds a JSON {type(data).__name__}, not an object")
+    return data
 
 
 def read_client_config(path: Path, home: Path) -> dict[str, Any] | None:

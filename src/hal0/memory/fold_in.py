@@ -2693,7 +2693,7 @@ def _default_client_configs() -> list[tuple[str, dict[str, Any]]]:
     """Every ``~/.hindsight/coding-agent.json`` a coding agent on this box may read."""
     import pwd
 
-    from hal0.memory.compat_client import read_client_config
+    from hal0.memory.compat_client import read_client_config_for_check
 
     homes: list[Path] = [Path.home()]
     for lookup in (lambda: pwd.getpwuid(0), lambda: pwd.getpwnam("hal0")):
@@ -2702,21 +2702,23 @@ def _default_client_configs() -> list[tuple[str, dict[str, Any]]]:
     out: list[tuple[str, dict[str, Any]]] = []
     unreadable: list[tuple[str, str]] = []
     for home in dict.fromkeys(homes):
+        if not os.path.lexists(home):
+            continue  # an account with no home has no config
         path = home / ".hindsight" / "coding-agent.json"
-        if not path.exists():
-            continue
-        # A file that is there but cannot be read (the work as the home's
-        # owner stopped past its time limit, or anything else) is not "no
-        # config": the caller refuses, naming it (#4312 review).
+        # Whether it is there is part of the work as the home's owner, under
+        # its time limit; a file that is there but cannot be read (or the work
+        # stopped) is not "no config": the caller refuses, naming it and what
+        # was found (#4312 review).
         try:
-            data = read_client_config(path, home)
+            data = read_client_config_for_check(path, home)
+        except (OSError, ValueError) as exc:
+            unreadable.append((str(path), str(exc) or type(exc).__name__))
+            continue
         except Exception as exc:
             unreadable.append((str(path), f"{type(exc).__name__}: {exc}"))
             continue
-        if data is None:
-            unreadable.append((str(path), "not readable as a JSON object"))
-            continue
-        out.append((str(path), data))
+        if data is not None:
+            out.append((str(path), data))
     if unreadable:
         raise ClientConfigsUnreadable(out, unreadable)
     return out
