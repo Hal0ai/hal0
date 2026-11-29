@@ -42,14 +42,28 @@ stored decision was the defect.
 
 The engine decides at every start, and nothing is recorded.
 
-- A fixed drop-in for `hindsight-api.service` gives the unit a runtime
-  directory, an optional environment file inside it, a start gate as
+- A fixed drop-in for `hindsight-api.service` gives the unit an optional
+  environment file in the runtime directory, a start gate as
   `ExecStartPre=`, a stepped restart back-off with no start limit. Its text
-  is fixed in the release tree; nothing about it varies per box. The
-  runtime directory is not preserved across restarts: systemd removes it
-  whenever the service stops, an automatic restart included, so the gate's
-  environment never holds the previous start's file, and an offline
-  variable it sees is the unit's own.
+  is fixed in the release tree; nothing about it varies per box, and it runs
+  no command as root.
+- The runtime directory `/run/hal0-hindsight` belongs to root (mode 0755).
+  `systemd-tmpfiles` makes it from a fixed `/etc/tmpfiles.d/hal0-hindsight.conf`
+  that only root-run steps write, together with the one file in it,
+  `offline.env`: empty, mode 0600, owned by the engine's account (`User=hal0`,
+  fixed text in the base unit). The account writes only the content of that
+  file; it cannot create, replace or link anything in the directory. systemd
+  reads the file as root, by path, for each command it spawns
+  (`exec_spawn` calls `exec_context_load_environment`, `execute.c` 6002 and
+  6407-6444, `load_env_file`), so what root reads is a file the account can
+  only fill with text. The drop-in empties the file after each stop
+  (`ExecStopPost=`, as the account), so the gate's environment never holds the
+  previous start's file, and an offline variable it sees is the unit's own.
+  The drop-in runs no command as root: systemd gives every command of the
+  unit, `+` ones included, the environment-file variables (`execute.c`
+  5322-5330), and those are text the account wrote. The root-run steps that
+  set the directory up are the installer, `hal0 update` and
+  `sudo hal0 doctor wrappers --fix`, each running fixed text.
 - The start gate is a standard-library script run by the engine's own
   interpreter with `-I`. On every start it reads, from its own environment
   (the unit's), which models the engine will load and where their cache is;
@@ -65,7 +79,10 @@ The engine decides at every start, and nothing is recorded.
     `main`, always, never at the revision `refs/main` names: after an
     upstream history rewrite the hub has no record of that commit and answers
     404 for it, for ever. On the default endpoint the hub answers with a 2xx
-    or 3xx status and an `X-Repo-Commit` header, or with a 401 or 403 that
+    or 3xx status and an `X-Repo-Commit` header, or with a 404 that carries
+    a valid `X-Repo-Commit` (the hub knows the revision; a model whose
+    Transformer is under `0_Transformer` has no root `config.json`), or with
+    a 401 or 403 that
     carries an `X-Error-Code` header (the hub's reason, `GatedRepo` for a
     gated repository) when the engine would send a token: the gate sees that
     from its environment without reading it (`HF_TOKEN`,
@@ -98,13 +115,25 @@ The engine decides at every start, and nothing is recorded.
   is present on every distribution hal0 supports with systemd 254 or newer
   (Debian and Ubuntu: `dash`, an essential package, which `/bin/sh` is on
   this box; Fedora, Arch, openSUSE: `bash`, through the merged `/usr`).
-- The fixed drop-in and the gate are written only by root-run steps: the
-  installer, in the block that installs the gate, and on update the step that
-  already refreshes the root wrappers (`refresh_privileged_wrappers`). The
-  gate is written first and the drop-in second, both atomically, so the
-  drop-in never names a gate that is not there. Uninstall removes the drop-in
-  first and the gate second. The service account cannot ask root to write,
-  change or remove either: there is no wrapper verb for them.
+- The fixed drop-in, the tmpfiles file and the gate are written only by
+  root-run steps: the installer, in the block that installs the gate, and on
+  update the step that already refreshes the root wrappers
+  (`refresh_privileged_wrappers`). The gate is written first, then the
+  tmpfiles file with the directory it makes (`systemd-tmpfiles --create`; a
+  path there that is not a real directory owned by root with no write for
+  others is removed whole first, links inside it unlinked and never
+  followed), and the drop-in last, each atomically, so the drop-in never
+  names a gate or a directory that is not there. Uninstall removes the
+  drop-in first, then the gate, then the tmpfiles file and the directory. The
+  service account cannot ask root to write, change or remove any of them:
+  there is no wrapper verb for them.
+- The gate opens the existing `offline.env` with `O_WRONLY|O_NOFOLLOW` and no
+  `O_CREAT`, checks with `fstat` that it is a regular file owned by its own
+  uid with a link count of 1, and that the directory is root's with no write
+  for others, then empties it and writes into it. A missing, linked,
+  non-regular, foreign-owned or multiply-linked file, or a directory that is
+  not root's, refuses the start with one line naming
+  `sudo hal0 doctor wrappers --fix`.
 - `sudo hal0 memory offline-check`, `hal0 memory status` and the doctor's
   memory row only report what the next start would do and why. When the
   engine is running and the snapshot `refs/main` names is incomplete right
@@ -118,7 +147,12 @@ The engine decides at every start, and nothing is recorded.
   say the engine should be restarted once the network is back.
 
 Starting offline is a correctness guard, not a security boundary: the gate
-runs as the engine's own account and writes a file that account owns.
+runs as the engine's own account and writes a file that account owns. What
+root reads is bounded by the arrangement above: root owns the directory, the
+account writes only the content of one file in it, and the root-run steps are
+fixed text. The text the gate prints is escaped (controls, Unicode format
+characters, line and paragraph separators) and the reason is cut at 300
+characters.
 
 ### Files a model does not ship
 
@@ -136,7 +170,14 @@ not exist at this commit": an empty file at
 sentence-transformers files only, and for nothing else:
 
 - `config_sentence_transformers.json`, and `sentence_bert_config.json` (in
-  the Transformer module's directory), each in the snapshot or marked;
+  the Transformer module's directory), each in the snapshot or marked; and
+  `tokenizer_config.json` for both models, which carries `model_max_length`
+  (transformers 5.22.1 and 5.24.1, `tokenization_utils_base.py` 1057 and
+  1066: without it the tokenizer's maximum is `VERY_LARGE_INTEGER` and
+  truncation to it stops, 2415-2424 and 2424-2430). `special_tokens_map.json`
+  is not required: it is read only when the config has no
+  `added_tokens_decoder` (1892 and 1901), the special tokens' behaviour is in
+  `tokenizer.json`, and a missing pad token raises (2429 and 2438);
 - `modules.json` only when the model has none at all: a `modules.json` that
   is there is read and every module it lists is checked, marker or not;
 - never weights, `config.json`, the tokenizer, a module directory or any
@@ -211,6 +252,10 @@ that way.
   - the gate checks that files are present and linked as the hub cache links
     them, not their contents; a blob truncated in place passes;
   - a configuration on the cannot-tell list behaves as before this record;
+  - the gate judges presence and markers, not contents. A mirror that answers
+    404 with the commit header for a file it does have leaves a lasting
+    marker for it; the load then equals what the engine loaded online from
+    that mirror;
   - a gated or private repository: a present but wrong token is inside the
     residual window above (the hub answers the gate, the fetch then fails
     for the engine), because the gate knows a token is there, not that the
@@ -229,7 +274,9 @@ that way.
     decides, 2712-2717) and, read from the source and not run, not by a manual
     `restart` that arrives during the wait (`service_stop` 2776-2780 gives up
     the pending restart without flushing the count). So after about ten
-    refused starts every automatic retry waits the ceiling, and a
+    refused starts, and equally after about ten crashes of the engine on a box
+    with a network, every automatic retry waits the ceiling until a stop or
+    `systemctl reset-failed`, and a
     `restart` by hand gives one immediate attempt after which the waits are
     still at the ceiling; `sudo systemctl reset-failed hindsight-api` first
     starts the back-off over. The count also stays while the engine runs
@@ -249,13 +296,14 @@ that way.
   while the summary at the end of the update is made by the outgoing one,
   which scans the child's output for the events it knows: so that first
   update records the note in the journal only, `hal0 memory status` names the
-  command afterwards, and the summaries of later updates, whose outgoing
-  release knows the events, name it. The drop-in is written
+  command afterwards, and the summary of a later update, whose outgoing
+  release knows the events, names it for as long as the gate or its drop-in
+  is still not installed. The drop-in is written
   only on systemd 254 or newer, whose stepped restart back-off it relies on;
   an older systemd keeps starting online.
 - An operator who sets `HF_HUB_OFFLINE=1` in the unit gets what they asked
   for on a complete snapshot: the engine starts offline. On an incomplete
   one the start is refused with one line saying the unit forces offline;
-  the gate's own file can never be mistaken for that setting, because the
-  runtime directory is not preserved.
+  the gate's own file can never be mistaken for that setting, because the file
+  is emptied after every stop.
 - Every start reads the cache metadata once; no model file is opened.
