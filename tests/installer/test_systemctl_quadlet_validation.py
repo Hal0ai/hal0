@@ -631,6 +631,10 @@ def test_rejects_traversal_and_malformed_slot_ids(bad_id: str) -> None:
 
 # ── bounds + inert content ─────────────────────────────────────────────────
 
+_QUADLET_MAX_LINES = 400
+_QUADLET_MAX_LINE = 4096
+_QUADLET_MAX_BYTES = _QUADLET_MAX_LINES * (_QUADLET_MAX_LINE + 1)
+
 
 def test_absurdly_long_line_is_rejected() -> None:
     _rejects(f"{_HEAD}Environment=X=" + "a" * 8192 + "\n")
@@ -638,6 +642,79 @@ def test_absurdly_long_line_is_rejected() -> None:
 
 def test_absurdly_many_lines_are_rejected() -> None:
     _rejects("# pad\n" * 5000 + _HEAD)
+
+
+def test_body_one_byte_over_the_read_bound_is_refused_while_reading() -> None:
+    """#4204: validate_quadlet_body caps stdin while reading it at
+    _QUADLET_MAX_LINES * (_QUADLET_MAX_LINE + 1) bytes, refusing a body one
+    byte longer even before EOF arrives on the pipe."""
+    at_bound = ("#" + "a" * (_QUADLET_MAX_LINE - 1) + "\n") * _QUADLET_MAX_LINES
+    assert len(at_bound.encode("ascii")) == _QUADLET_MAX_BYTES
+    err_at = _rejects(at_bound)
+    assert "body too large" not in err_at
+    assert "no [Container] section" in err_at
+
+    over_bound = at_bound + "#"
+    assert len(over_bound.encode("ascii")) == _QUADLET_MAX_BYTES + 1
+    err_over = _rejects(over_bound)
+    assert "body too large" in err_over
+
+    # Prove the bound is enforced DURING the read, not after reading to EOF:
+    # keep stdin open after sending one byte past the cap.
+    proc = subprocess.Popen(
+        [str(WRAPPER), "check-quadlet", "chat"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+    try:
+        assert proc.stdin is not None and proc.stderr is not None
+        try:
+            proc.stdin.write(b"#" * (_QUADLET_MAX_BYTES + 1))
+            proc.stdin.flush()
+        except BrokenPipeError:
+            pass
+        rc = proc.wait(timeout=3)
+        stderr = proc.stderr.read().decode("utf-8", errors="replace")
+    finally:
+        if proc.stdin is not None:
+            proc.stdin.close()
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert rc == 64
+    assert "quadlet rejected: body too large" in stderr
+
+
+def test_largest_allowed_quadlet_body_is_accepted() -> None:
+    """#4204: a 400-line Quadlet body with [Container], a 4096-byte Exec= line
+    and max-length comment lines is accepted byte-for-byte."""
+    exec_line = "Exec=" + "a" * (_QUADLET_MAX_LINE - len("Exec="))
+    assert len(exec_line) == _QUADLET_MAX_LINE
+    comment = "#" + "a" * (_QUADLET_MAX_LINE - 1)
+    head_lines = _HEAD.splitlines()
+    body = _HEAD + exec_line + "\n" + (comment + "\n") * (_QUADLET_MAX_LINES - len(head_lines) - 1)
+    assert len(body.splitlines()) == _QUADLET_MAX_LINES
+    _accepts(body, "chat")
+
+
+def test_nul_byte_in_quadlet_body_is_rejected() -> None:
+    proc = subprocess.run(
+        [str(WRAPPER), "check-quadlet", "chat"],
+        input=b"[Container]\n\x00Image=ghcr.io/hal0ai/x:v1\nContainerName=hal0-slot-chat\n",
+        capture_output=True,
+        check=False,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+    assert proc.returncode == 64
+    stderr = proc.stderr.decode("utf-8", errors="replace")
+    assert "quadlet rejected" in stderr
+    assert "ignored null byte" not in stderr
 
 
 def test_comments_and_blank_lines_are_allowed() -> None:
