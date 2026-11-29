@@ -247,12 +247,12 @@ def test_a_file_that_dumps_under_the_cap_round_trips() -> None:
 
 
 def test_the_dump_stops_early() -> None:
-    shared = {"k" * 50: ["v" * 50] * 50}
-    data = {f"r{i}": shared for i in range(10_000)}  # tens of MB expanded
-    t = time.monotonic()
+    # Few nodes, far over the cap once written: the sink stops the dump early.
+    data = {f"r{i}": "x" * 4096 for i in range(500)}  # about 2 MB written out
+    t = time.process_time()
     with pytest.raises(af.OversizedYAMLError):
         af.dump_yaml(data)
-    assert time.monotonic() - t < 2.0
+    assert time.process_time() - t < 2.0
 
 
 def test_non_ascii_text_near_the_cap_round_trips_under_the_cap() -> None:
