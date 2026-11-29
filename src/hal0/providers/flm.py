@@ -32,8 +32,10 @@ haloai's lib/providers/flm.py.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
+import shutil
 import threading
 from pathlib import Path
 from typing import Any
@@ -407,6 +409,120 @@ def _check_link_target(default: str, old_target: str, store: Path, home: str) ->
         )
 
 
+#: Name prefix of an entry being copied into the FLM store across filesystems
+#: (#4207). The copy is renamed to its real name only once it is complete, so
+#: an entry with this prefix is always partial.
+_MOVING_PREFIX = ".hal0-moving-"
+
+
+def _remove_entry(path: Path) -> None:
+    """Remove ``path`` (a tree, file or link) without following a link."""
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def _remove_moving_leftovers(store: Path) -> None:
+    """Remove copies an interrupted move left in the store under the temporary prefix.
+
+    Each one is partial by construction (a complete copy has already been
+    renamed to its real name), and its source is still in flm's cache, which
+    is only removed after that rename, so the move is simply done again.
+    """
+    try:
+        entries = list(store.iterdir())
+    except FileNotFoundError:
+        return
+    for entry in entries:
+        if entry.name.startswith(_MOVING_PREFIX):
+            logging.getLogger(__name__).warning(
+                "flm.store_move_leftover_removed", extra={"path": str(entry)}
+            )
+            _remove_entry(entry)
+
+
+def _move_into_store(child: Path, dest: Path) -> None:
+    """Move ``child`` from flm's cache to ``dest`` in the store, never leaving a partial ``dest``.
+
+    On the same filesystem this is one ``rename``. Across filesystems the entry
+    is copied (links kept as links) to ``<store>/.hal0-moving-<name>``, renamed
+    to ``dest`` once the copy is complete, and only then removed from the
+    cache. An interruption leaves either the temporary (removed on the next
+    run, see :func:`_remove_moving_leftovers`) or, after the rename, a complete
+    ``dest`` and a source being removed.
+    """
+    import errno
+
+    try:
+        os.rename(child, dest)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    tmp = dest.with_name(_MOVING_PREFIX + child.name)
+    if os.path.lexists(tmp):
+        _remove_entry(tmp)
+    if child.is_dir() and not child.is_symlink():
+        shutil.copytree(child, tmp, symlinks=True)
+    else:
+        shutil.copy2(child, tmp, follow_symlinks=False)
+    os.rename(tmp, dest)
+    _remove_entry(child)
+
+
+def _tree_totals(path: Path) -> tuple[int, int] | None:
+    """``(files, bytes)`` under ``path`` without following links, or None if unreadable."""
+    import stat as _stat
+
+    files = size = 0
+    try:
+        st = path.lstat()
+        if not _stat.S_ISDIR(st.st_mode):
+            return 1, st.st_size if _stat.S_ISREG(st.st_mode) else 0
+        for root, _dirs, names in os.walk(path, followlinks=False, onerror=_raise):
+            for name in names:
+                est = os.lstat(os.path.join(root, name))
+                files += 1
+                size += est.st_size if _stat.S_ISREG(est.st_mode) else 0
+    except OSError:
+        return None
+    return files, size
+
+
+def _raise(exc: OSError) -> None:
+    raise exc
+
+
+def _conflict_message(cache: Path, store: Path, conflicts: list[str]) -> str:
+    """Why flm's cache cannot be linked yet, and which copy of each name to keep.
+
+    Each copy is described by its file count and size. The larger one is
+    named as the one to keep; when they match, either may go. The message
+    never suggests removing the larger copy.
+    """
+    parts: list[str] = []
+    for name in conflicts[:5]:
+        here, there = _tree_totals(cache / name), _tree_totals(store / name)
+        label = _printable(name)
+        if here is None or there is None:
+            parts.append(f"{label} (one copy could not be read; compare them by hand)")
+        elif here == there:
+            parts.append(f"{label} (both {here[0]} files, {here[1]} bytes: they look the same)")
+        else:
+            keep = "flm's cache" if here[1] > there[1] else "the store"
+            parts.append(
+                f"{label} (flm's cache: {here[0]} files, {here[1]} bytes; the store: "
+                f"{there[0]} files, {there[1]} bytes; keep the larger copy, in {keep})"
+            )
+    more = f"; and {len(conflicts) - 5} more" if len(conflicts) > 5 else ""
+    return (
+        f"{cache} and the FLM store {store} both hold {'; '.join(parts)}{more}. Nothing "
+        f"was deleted. Remove the copy you do not keep, then run `sudo hal0 doctor "
+        f"perms --fix` again so flm's cache can be linked to the store."
+    )
+
+
 def _reconcile_flm_store_link() -> str:
     """Reconcile flm's hardcoded host cache with the resolved store; return the store.
 
@@ -457,7 +573,6 @@ def _reconcile_flm_store_link() -> str:
     (e.g. ``asyncio.to_thread``).
     """
     import logging
-    import shutil
     from pathlib import Path
 
     from hal0.config.paths import default_flm_models_dir
@@ -500,13 +615,17 @@ def _reconcile_flm_store_link() -> str:
                 )
             # Real dir: migrate children into the store, skipping name
             # collisions so we never clobber weights already in the store.
+            # A move across filesystems copies into a temporary name first
+            # (#4207), so a same-named entry in the store is never a partial
+            # copy; a temporary left by an interrupted run is removed here.
+            _remove_moving_leftovers(store_p)
             conflicts: list[str] = []
             for child in sorted(default_p.iterdir()):
                 dest = store_p / child.name
                 if os.path.lexists(dest):
                     conflicts.append(child.name)
                     continue
-                shutil.move(str(child), str(dest))
+                _move_into_store(child, dest)
             if conflicts:
                 # Leave the dir in place rather than orphan it behind a symlink.
                 log.warning(
@@ -514,9 +633,7 @@ def _reconcile_flm_store_link() -> str:
                     extra={"path": default, "conflicts": conflicts},
                 )
                 raise FLMStoreLinkError(
-                    f"{default} and the FLM store {store} both hold "
-                    f"{_names(conflicts)}. Nothing was deleted: remove one copy, "
-                    f"then retry so flm's cache can be linked to the store.",
+                    _conflict_message(default_p, store_p, conflicts),
                     details={**details, "conflicts": conflicts},
                 )
             default_p.rmdir()

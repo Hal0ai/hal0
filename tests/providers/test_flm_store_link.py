@@ -14,6 +14,7 @@ import os
 import stat
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -537,3 +538,122 @@ def test_lost_and_found_is_not_a_model(stores: tuple[Path, Path]) -> None:
     flm.ensure_host_flm_store_link()
 
     assert Path(default).resolve() == store.resolve()
+
+
+# ── #4207: a move across filesystems never leaves a partial same-named copy ───
+
+
+def _legacy_model(default: Path, name: str = "Phi4-mini-Instruct-NPU2") -> Path:
+    model = default / name
+    (model / "sub").mkdir(parents=True)
+    (model / "model.q4nx").write_bytes(b"w" * 4096)
+    (model / "config.json").write_text("{}", encoding="utf-8")
+    (model / "sub" / "tok.bin").write_bytes(b"t" * 512)
+    return model
+
+
+def _across_filesystems(monkeypatch: pytest.MonkeyPatch, default: Path) -> None:
+    """Make the direct rename out of flm's cache fail as it does across mounts."""
+    real_rename = os.rename
+
+    def _rename(src: Any, dst: Any, *a: Any, **k: Any) -> None:
+        if Path(src).parent == default:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real_rename(src, dst, *a, **k)
+
+    monkeypatch.setattr(flm.os, "rename", _rename)
+
+
+def test_a_move_across_filesystems_copies_then_renames(
+    stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    default, store = stores
+    _legacy_model(default)
+    _across_filesystems(monkeypatch, default)
+
+    flm.ensure_host_flm_store_link()
+
+    moved = store / "Phi4-mini-Instruct-NPU2"
+    assert (moved / "model.q4nx").read_bytes() == b"w" * 4096
+    assert (moved / "sub" / "tok.bin").read_bytes() == b"t" * 512
+    assert Path(default).resolve() == store.resolve()
+    assert not [p for p in store.iterdir() if p.name.startswith(flm._MOVING_PREFIX)]
+
+
+def test_an_interrupted_copy_leaves_no_same_named_entry_and_the_next_run_finishes(
+    stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    default, store = stores
+    _legacy_model(default)
+    _across_filesystems(monkeypatch, default)
+    real_copytree = shutil.copytree
+
+    def _dies_halfway(src: Any, dst: Any, **kw: Any) -> Any:
+        Path(dst).mkdir(parents=True)
+        (Path(dst) / "model.q4nx").write_bytes(b"w" * 100)  # a partial file
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(flm.shutil, "copytree", _dies_halfway)
+    with pytest.raises(flm.FLMStoreLinkError):
+        flm.ensure_host_flm_store_link()
+
+    # The store holds only the temporary, never a partial copy under the real name,
+    # and the cache still holds the complete source.
+    assert not (store / "Phi4-mini-Instruct-NPU2").exists()
+    assert (store / (flm._MOVING_PREFIX + "Phi4-mini-Instruct-NPU2")).exists()
+    assert (default / "Phi4-mini-Instruct-NPU2" / "model.q4nx").read_bytes() == b"w" * 4096
+
+    monkeypatch.setattr(flm.shutil, "copytree", real_copytree)
+    flm.ensure_host_flm_store_link()
+
+    assert (store / "Phi4-mini-Instruct-NPU2" / "model.q4nx").read_bytes() == b"w" * 4096
+    assert not [p for p in store.iterdir() if p.name.startswith(flm._MOVING_PREFIX)]
+    assert Path(default).resolve() == store.resolve()
+
+
+def test_a_move_on_one_filesystem_is_a_rename_not_a_copy(
+    stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    default, store = stores
+    _legacy_model(default)
+
+    copies: list[Any] = []
+    monkeypatch.setattr(flm.shutil, "copytree", lambda *a, **k: copies.append(a))
+    flm.ensure_host_flm_store_link()
+    assert copies == []
+    assert (store / "Phi4-mini-Instruct-NPU2" / "model.q4nx").exists()
+
+
+def test_a_conflict_says_which_copy_is_complete(stores: tuple[Path, Path]) -> None:
+    """A partial copy left by an older hal0 must never be the one kept."""
+    default, store = stores
+    _legacy_model(default)
+    partial = store / "Phi4-mini-Instruct-NPU2"
+    partial.mkdir(parents=True)
+    (partial / "model.q4nx").write_bytes(b"w" * 100)
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    message = exc_info.value.message
+    assert "keep the larger copy, in flm's cache" in message
+    assert "3 files, 4610 bytes" in message and "1 files, 100 bytes" in message
+    assert (default / "Phi4-mini-Instruct-NPU2" / "model.q4nx").read_bytes() == b"w" * 4096
+    assert partial.exists()
+
+
+def test_a_conflict_of_equal_copies_says_they_look_the_same(stores: tuple[Path, Path]) -> None:
+    import shutil
+
+    default, store = stores
+    model = _legacy_model(default)
+    store.mkdir(parents=True)
+    shutil.copytree(model, store / model.name)
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    assert "they look the same" in exc_info.value.message
+    assert "keep the larger" not in exc_info.value.message
