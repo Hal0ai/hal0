@@ -935,8 +935,9 @@ def perms(
                 )
                 raise typer.Exit(1)
             elif not force and not typer.confirm(
-                "Repair the FLM store link? (see the FLM rows above; stranded models "
-                "move into the store, nothing is deleted)",
+                "Repair the FLM store link? (see the FLM rows above; models in flm's own "
+                "cache directory move into the store, a link to another directory is "
+                "re-pointed only when nothing would be left behind, nothing is deleted)",
                 default=False,
             ):
                 console.print("[dim]FLM store link repair skipped (not confirmed).[/dim]")

@@ -337,7 +337,7 @@ def test_link_to_a_populated_dir_is_audited_with_its_models(layout: tuple[Path, 
     _link_to_populated_dir(default, store)
     rows = [r for r in _drift(flm.audit_host_flm_store_link()) if r["path"] == str(default)]
     assert len(rows) == 1
-    assert "1 model folder(s) there are not in the store" in rows[0]["detail"]
+    assert "1 model folder(s) there are not in the FLM store" in rows[0]["detail"]
     assert "[models].flm_store" in rows[0]["detail"]
 
 
@@ -353,6 +353,9 @@ def test_repair_leaves_a_populated_link_but_still_owns_the_store(
         with pytest.raises(flm.FLMStoreLinkError) as exc_info:
             flm.repair_host_flm_store_link(fchown=fchown, link=_link_in_process)
         assert "D3-Mini-NPU2" in exc_info.value.message
+        # What the run did anyway travels with the refusal (doctor prints only it).
+        assert "Done in this run:" in exc_info.value.message
+        assert "mode 2775" in exc_info.value.message
         assert (str(store), flm._FLM_CONTAINER_UID, os.getgid()) in fchown.calls
         assert os.readlink(default) == str(other)
         assert (other / "D3-Mini-NPU2" / "model.q4nx").read_text(encoding="utf-8") == "weights"
@@ -401,7 +404,9 @@ def test_upgrade_from_a_silent_repoint_with_models_on_both_sides(
     assert link_rows and link_rows[0]["status"] == "ok"
     outside = [r for r in _drift(rows) if r["path"] == str(old)]
     assert len(outside) == 1
-    assert "1 model folder(s) here are not in the FLM store" in outside[0]["detail"]
+    # D3-Mini is missing from the store; Gemma3 is there with different files.
+    assert "2 model folder(s) there are not in the FLM store" in outside[0]["detail"]
+    assert "which the first remedy would hide" in outside[0]["detail"]
 
     for _ in range(2):  # the repair moves nothing, on every run
         flm.repair_host_flm_store_link(fchown=_FChown(), link=_link_in_process)
@@ -413,3 +418,39 @@ def test_upgrade_from_a_silent_repoint_with_models_on_both_sides(
             "store copy"
         )
         assert not (store / "D3-Mini-NPU2").exists()
+
+
+def test_an_unreadable_config_is_one_row_not_a_clean_audit(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _broken(*_a: Any, **_k: Any) -> Any:
+        raise ValueError("unknown key models.flm_stor")
+
+    monkeypatch.setattr("hal0.config.loader.load_hal0_config", _broken)
+    rows = flm.audit_host_flm_store_link()
+    assert len(rows) == 1
+    assert rows[0]["status"] == "drift"
+    assert "the FLM stores were not checked" in rows[0]["detail"]
+
+
+def test_root_counts_a_link_target_as_the_service_account(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The service account can re-point the link root reads, so root never lists
+    the target itself: it asks that account for numbers."""
+    default, store = layout
+    _link_to_populated_dir(default, store)
+    monkeypatch.setattr(flm.os, "geteuid", lambda: 0)
+    calls: list[dict[str, Any]] = []
+
+    def _run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append({"argv": argv, **kwargs})
+        out = '{"state": "dir", "stranded": 3, "store_only": 0, "ignored": 0}'
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    rows = flm.audit_host_flm_store_link(run=_run)
+
+    assert calls and all(c["user"] == os.getuid() and c["extra_groups"] == [] for c in calls)
+    link = [r for r in rows if r["path"] == str(default)]
+    assert "3 model folder(s)" in link[0]["detail"]
+    assert "D3-Mini-NPU2" not in link[0]["detail"]  # counts only, no names

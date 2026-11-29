@@ -198,31 +198,157 @@ def require_flm_store(store: str) -> None:
         )
 
 
-def _folders_missing_from_store(old_target: Path, store: Path) -> list[str]:
-    """Names in ``old_target`` that have no entry of the same name in ``store``.
+#: Name endings of entries that are not finished model folders (downloads in
+#: progress or abandoned). Hidden entries are skipped too.
+_PARTIAL_SUFFIXES = (".part", ".partial", ".tmp", ".download", ".incomplete")
 
-    An absent or non-directory ``old_target`` (a dangling link) holds nothing.
-    An unreadable one raises ``OSError``, which the caller treats as a refusal:
-    a directory hal0 cannot list may still hold models.
+
+def _stat_link_target(path: str) -> os.stat_result:
+    """``os.stat`` of a link's target: a seam so tests can raise any error.
+
+    The caller decides which errors mean "absent". ``Path.is_dir()`` cannot be
+    used for that: on Python 3.14 it returns False for every error, so a
+    directory hal0 cannot reach would read as empty (#3480 review).
     """
-    if not old_target.is_dir():
-        return []
-    return sorted(
-        child.name for child in old_target.iterdir() if not os.path.lexists(store / child.name)
-    )
+    return os.stat(path)
 
 
-def _stranded_link_message(default: str, old_target: str, store: str, stranded: list[str]) -> str:
-    shown = ", ".join(stranded[:5]) + (
-        f" and {len(stranded) - 5} more" if len(stranded) > 5 else ""
-    )
-    return (
+def _folder_signature(folder: Path) -> frozenset[tuple[str, int]]:
+    """A model folder's entries one level down, with each regular file's size.
+
+    The cheap test for "the same model": the same names and the same file sizes
+    one level down. Subdirectories count by name only. Raises ``OSError``.
+    """
+    import stat as _stat
+
+    out: set[tuple[str, int]] = set()
+    for entry in folder.iterdir():
+        st = entry.lstat()
+        out.add((entry.name, st.st_size if _stat.S_ISREG(st.st_mode) else -1))
+    return frozenset(out)
+
+
+def _model_folders(directory: Path) -> tuple[dict[str, frozenset[tuple[str, int]]], int]:
+    """``({name: signature}, ignored)`` for the plausible model folders in ``directory``.
+
+    A model folder is a directory (not a link) whose name is not hidden and does
+    not end like a partial download; everything else is counted in ``ignored``.
+    Raises ``OSError`` on any error listing or reading it.
+    """
+    import stat as _stat
+
+    folders: dict[str, frozenset[tuple[str, int]]] = {}
+    ignored = 0
+    for child in directory.iterdir():
+        name = child.name
+        st = child.lstat()
+        if (
+            name.startswith(".")
+            or name.endswith(_PARTIAL_SUFFIXES)
+            or not _stat.S_ISDIR(st.st_mode)
+        ):
+            ignored += 1
+            continue
+        folders[name] = _folder_signature(child)
+    return folders, ignored
+
+
+def _compare_with_store(other: Path, store: Path) -> dict[str, Any]:
+    """How the model folders in ``other`` and in the FLM store differ.
+
+    ``stranded``: folders in ``other`` the store lacks, or holds with different
+    content (see :func:`_folder_signature`). ``store_only``: folders in the
+    store that ``other`` lacks or holds differently, which pointing
+    ``[models].flm_store`` at ``other`` would hide. ``ignored``: entries in
+    ``other`` that are not model folders. Raises ``OSError`` on any error
+    reading either side, except a store that does not exist yet.
+    """
+    theirs, ignored = _model_folders(other)
+    try:
+        ours, _ = _model_folders(store)
+    except FileNotFoundError:
+        ours = {}
+    return {
+        "stranded": sorted(n for n, sig in theirs.items() if ours.get(n) != sig),
+        "store_only": sorted(n for n, sig in ours.items() if theirs.get(n) != sig),
+        "ignored": ignored,
+    }
+
+
+def _names(names: list[str]) -> str:
+    return ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+
+
+def _stranded_link_message(default: str, old_target: str, store: str, cmp: dict[str, Any]) -> str:
+    stranded, store_only, ignored = cmp["stranded"], cmp["store_only"], cmp["ignored"]
+    remedy_one = f"set [models].flm_store to {old_target} (no files move"
+    if store_only:
+        remedy_one += (
+            f"; but {store} holds {len(store_only)} model folder(s) that {old_target} "
+            f"lacks or holds differently ({_names(store_only)}), which that would hide"
+        )
+    remedy_one += ")"
+    text = (
         f"{default} links to {old_target}, which holds {len(stranded)} model folder(s) "
-        f"that the FLM store {store} does not have: {shown}. The NPU slot reads only "
-        f"{store}, so it cannot use them. Nothing was changed. Either set "
-        f"[models].flm_store to {old_target} (no files move), or move those folders "
-        f"into {store}; then run `hal0 doctor perms --fix` again."
+        f"that the FLM store {store} lacks or holds differently: {_names(stranded)}. "
+        f"The NPU slot reads only {store}, so it cannot use them. The link and the "
+        f"folders were left as they are. Either {remedy_one}, or move those folders "
+        f"into {store}; then run `sudo hal0 doctor perms --fix` again."
     )
+    if ignored:
+        text += (
+            f" {ignored} other entr{'y' if ignored == 1 else 'ies'} there (files, hidden "
+            f"entries or partial downloads) were not counted."
+        )
+    return text
+
+
+def _missing_target_message(default: str, old_target: str, home: str) -> str:
+    return (
+        f"{default} links to {old_target}, which does not exist now. It is outside "
+        f"{home}, so it may be a mount that is not up, and re-pointing the link now "
+        f"would leave its models behind when it returns. The link was left as it is. "
+        f"If that directory is gone for good, remove the link {default} and run "
+        f"`sudo hal0 doctor perms --fix` again."
+    )
+
+
+def _inside(path: str, root: str) -> bool:
+    path, root = os.path.normpath(path), os.path.normpath(root)
+    return path == root or path.startswith(root + os.sep)
+
+
+def _check_link_target(default: str, old_target: str, store: Path, home: str) -> None:
+    """Raise :class:`FLMStoreLinkError` unless re-pointing ``default`` strands nothing.
+
+    Re-pointing is allowed when the old target is a directory holding no model
+    folder the store lacks or holds differently, when it is not a directory, or
+    when it is missing and lies inside the service account's home (hal0's own
+    tree). A missing target anywhere else may be a share that is not mounted,
+    so it is refused. Any other error reaching the target (permission, I/O, a
+    link loop) propagates as ``OSError``, which the caller turns into a refusal.
+    """
+    import stat as _stat
+
+    try:
+        st = _stat_link_target(old_target)
+    except FileNotFoundError:
+        if _inside(old_target, home):
+            return
+        raise FLMStoreLinkError(
+            _missing_target_message(default, old_target, home),
+            details={"default": default, "old_target": old_target},
+        ) from None
+    except NotADirectoryError:
+        return
+    if not _stat.S_ISDIR(st.st_mode):
+        return
+    cmp = _compare_with_store(Path(old_target), store)
+    if cmp["stranded"]:
+        raise FLMStoreLinkError(
+            _stranded_link_message(default, old_target, str(store), cmp),
+            details={"default": default, "old_target": old_target, **cmp},
+        )
 
 
 def _reconcile_flm_store_link() -> str:
@@ -253,9 +379,12 @@ def _reconcile_flm_store_link() -> str:
 
     When the default path is already a symlink to a different directory, that
     directory is somewhere else on the box (often a shared mount), so nothing is
-    moved out of it. The link is re-pointed only when that directory holds no
-    model folder the store lacks; otherwise the link is left as it is and the
-    error names the folders (#3480).
+    moved out of it. The link is re-pointed only when nothing would be left
+    behind (:func:`_check_link_target`, #3480): the target holds no model folder
+    the store lacks or holds differently, is not a directory, or is missing and
+    inside the service account's home. A missing target elsewhere may be a share
+    that is not mounted, and any error reaching the target is a refusal too; in
+    both cases the link is left as it is and the error says why.
 
     Idempotent: a no-op when the store IS the default, or when the link already
     points at the store. Raises :class:`FLMStoreLinkError` when the link cannot
@@ -296,12 +425,8 @@ def _reconcile_flm_store_link() -> str:
         if default_p.is_symlink():
             if os.path.realpath(default_p) != os.path.realpath(store_p):
                 old_target = os.path.realpath(default_p)
-                stranded = _folders_missing_from_store(Path(old_target), store_p)
-                if stranded:
-                    raise FLMStoreLinkError(
-                        _stranded_link_message(default, old_target, store, stranded),
-                        details={**details, "old_target": old_target, "stranded": stranded},
-                    )
+                home = str(default_p.parent.parent.parent)
+                _check_link_target(default, old_target, store_p, home)
                 default_p.unlink()
                 default_p.symlink_to(store_p)
                 log.info(
@@ -404,24 +529,17 @@ def _flm_link_paths() -> tuple[str, str, bool]:
     return store, default, os.path.normpath(store) != os.path.normpath(default)
 
 
-def _flm_dirs_outside_store(store: str) -> list[str]:
+def _flm_dirs_outside_store(store: str, models: Any) -> list[str]:
     """FLM model dirs at hal0's other known places that are not the FLM store.
 
     ``<pull_root>/flm/models`` and ``<store>/flm/models`` are where an earlier
     store move or install put FLM models (#3480: on CT143 the store was
     re-pointed and 15 packages stayed under the pull root, with nothing left
-    pointing at them). Read-only; an unreadable config yields nothing.
+    pointing at them). ``models`` is the loaded ``[models]`` table.
     """
-    try:
-        from hal0.config.loader import load_hal0_config
-
-        models = load_hal0_config().models
-        roots = [models.pull_root, models.store]
-    except Exception:
-        return []
     out: list[str] = []
     store_real = os.path.realpath(store)
-    for root in roots:
+    for root in (models.pull_root, models.store):
         root = (root or "").strip()
         if not root:
             continue
@@ -429,6 +547,90 @@ def _flm_dirs_outside_store(store: str) -> list[str]:
         if os.path.realpath(cand) != store_real and cand not in out:
             out.append(cand)
     return out
+
+
+def _target_report(other: str, store: str) -> dict[str, Any]:
+    """Counts only (no names): ``{state, stranded, store_only, ignored}`` for ``other``.
+
+    ``state`` is ``missing``, ``notdir`` or ``dir``; the counts are those of
+    :func:`_compare_with_store` and are zero unless ``state`` is ``dir``.
+    Raises ``OSError`` on any other error reaching ``other`` or the store.
+    """
+    import stat as _stat
+
+    report: dict[str, Any] = {"state": "dir", "stranded": 0, "store_only": 0, "ignored": 0}
+    try:
+        st = _stat_link_target(other)
+    except FileNotFoundError:
+        report["state"] = "missing"
+        return report
+    except NotADirectoryError:
+        report["state"] = "notdir"
+        return report
+    if not _stat.S_ISDIR(st.st_mode):
+        report["state"] = "notdir"
+        return report
+    cmp = _compare_with_store(Path(other), Path(store))
+    report.update(
+        stranded=len(cmp["stranded"]), store_only=len(cmp["store_only"]), ignored=cmp["ignored"]
+    )
+    return report
+
+
+def _target_report_for_audit(other: str, store: str, *, run: Any = None) -> dict[str, Any]:
+    """:func:`_target_report`, run as the service account when the caller is root.
+
+    ``doctor perms`` runs as root, and the link it reads can be re-pointed by
+    the service account, so root never lists a directory on that account's
+    word: the count runs as that account and returns numbers only.
+    """
+    if os.geteuid() != 0:
+        return _target_report(other, store)
+    import json
+    import subprocess
+    import sys
+
+    try:
+        uid, gid = _service_ids()
+    except KeyError:  # no service account to run as (dev box)
+        return _target_report(other, store)
+    code = (
+        "import json, sys\n"
+        "from hal0.providers.flm import _target_report\n"
+        "print(json.dumps(_target_report(sys.argv[1], sys.argv[2])))\n"
+    )
+    proc = (run or subprocess.run)(
+        [sys.executable, "-c", code, other, store],
+        user=uid,
+        group=gid,
+        extra_groups=[],
+        cwd="/",
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    if proc.returncode != 0:
+        lines = (proc.stderr or "").strip().splitlines()
+        raise OSError(lines[-1] if lines else f"exit {proc.returncode}")
+    return dict(json.loads(proc.stdout))
+
+
+def _report_detail(report: dict[str, Any], other: str, store: str) -> str:
+    """The audit's words for a populated directory outside the store (counts only)."""
+    text = (
+        f"{report['stranded']} model folder(s) there are not in the FLM store {store} or "
+        f"differ from its copies, so the NPU slot cannot use them: set [models].flm_store "
+        f"to {other} or move them into {store}"
+    )
+    if report["store_only"]:
+        text += (
+            f" ({store} holds {report['store_only']} model folder(s) {other} lacks or "
+            f"holds differently, which the first remedy would hide)"
+        )
+    if report["ignored"]:
+        text += f"; {report['ignored']} other entr{'y' if report['ignored'] == 1 else 'ies'} not counted"
+    return text
 
 
 def _container_can_write(st: os.stat_result) -> bool:
@@ -465,7 +667,7 @@ def _creatable_by(path: str, uid: int, gid: int) -> bool:
     return False
 
 
-def audit_host_flm_store_link() -> list[dict[str, str]]:
+def audit_host_flm_store_link(*, run: Any = None) -> list[dict[str, str]]:
     """Audit rows (``{path,label,status,detail}``) for ``hal0 doctor perms`` (#2446).
 
     Same ``ok``/``drift``/``absent`` vocabulary as the other ``doctor perms``
@@ -478,6 +680,22 @@ def audit_host_flm_store_link() -> list[dict[str, str]]:
     """
     import stat as _stat
     from pathlib import Path
+
+    try:
+        from hal0.config.loader import load_hal0_config
+
+        models_cfg = load_hal0_config().models
+    except Exception as exc:
+        # The store path falls back to a default on the same error, so nothing
+        # below would describe this box: say so instead of printing clean rows.
+        return [
+            {
+                "path": "hal0.toml",
+                "label": "FLM stores",
+                "status": "drift",
+                "detail": f"cannot read the config ({exc}): the FLM stores were not checked",
+            }
+        ]
 
     store, default, relocated = _flm_link_paths()
     store_p, default_p = Path(store), Path(default)
@@ -499,18 +717,21 @@ def audit_host_flm_store_link() -> list[dict[str, str]]:
                 _row(default_p, label, "ok", f"links to {store}")
             else:
                 detail = f"links to {os.readlink(default_p)}, not {store}"
+                target = os.path.realpath(default_p)
+                home = str(default_p.parent.parent.parent)
                 try:
-                    stranded = _folders_missing_from_store(
-                        Path(os.path.realpath(default_p)), store_p
-                    )
-                except OSError as exc:
-                    detail += f"; cannot list the link's target ({exc.strerror})"
+                    report = _target_report_for_audit(target, store, run=run)
+                except (OSError, ValueError) as exc:
+                    detail += f"; cannot read the link's target as {_HOST_FLM_USER} ({exc}): --fix leaves the link"
                 else:
-                    if stranded:
+                    if report["state"] == "missing" and not _inside(target, home):
                         detail += (
-                            f"; {len(stranded)} model folder(s) there are not in the store,"
-                            f" so the NPU slot cannot use them: set [models].flm_store to"
-                            f" {os.path.realpath(default_p)} or move them into {store}"
+                            f"; the target does not exist now and is outside {home} (a share"
+                            f" that is not mounted?): --fix leaves the link"
+                        )
+                    elif report["stranded"]:
+                        detail += (
+                            "; " + _report_detail(report, target, store) + "; --fix leaves the link"
                         )
                 _row(default_p, label, "drift", detail)
         elif default_p.is_dir():
@@ -552,20 +773,20 @@ def audit_host_flm_store_link() -> list[dict[str, str]]:
                 f"{_FLM_CONTAINER_UID} -g {_HOST_FLM_USER} -m 2775 {store}",
             )
 
-    for other in _flm_dirs_outside_store(store):
+    for other in _flm_dirs_outside_store(store, models_cfg):
+        label = "FLM models outside the store"
         try:
-            stranded = _folders_missing_from_store(Path(other), store_p)
-        except OSError:
-            continue
-        if stranded:
+            report = _target_report_for_audit(other, store, run=run)
+        except (OSError, ValueError) as exc:
             _row(
                 Path(other),
-                "FLM models outside the store",
+                label,
                 "drift",
-                f"{len(stranded)} model folder(s) here are not in the FLM store {store}, so "
-                f"the NPU slot cannot use them: set [models].flm_store to {other} or move "
-                f"them into {store}",
+                f"cannot read it as {_HOST_FLM_USER} ({exc}): not checked",
             )
+            continue
+        if report["state"] == "dir" and report["stranded"]:
+            _row(Path(other), label, "drift", _report_detail(report, other, store))
 
     if store_p.is_dir():
         st = store_p.stat()
@@ -749,6 +970,12 @@ def repair_host_flm_store_link(*, fchown: Any = os.fchown, link: Any = None) -> 
     if store_p.is_dir():
         actions.append(_chown_store_for_container(store, uid, gid, fchown=fchown))
     if link_error is not None:
+        if actions:
+            # doctor prints only the error, so what this run did goes with it.
+            raise FLMStoreLinkError(
+                f"{link_error.message} Done in this run: {'; '.join(actions)}.",
+                details=getattr(link_error, "details", None),
+            ) from link_error
         raise link_error
     return actions
 

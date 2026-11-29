@@ -9,6 +9,7 @@ content first) so the two agree.
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from pathlib import Path
@@ -240,6 +241,7 @@ def test_link_to_a_dir_whose_models_the_store_has_is_repointed(
 ) -> None:
     default, store = stores
     (store / "D3-Mini-NPU2").mkdir(parents=True)
+    (store / "D3-Mini-NPU2" / "model.q4nx").write_text("D3-Mini-NPU2 weights", encoding="utf-8")
     other = _link_to_other_dir(default, store, "D3-Mini-NPU2")
 
     flm.ensure_host_flm_store_link()
@@ -249,14 +251,117 @@ def test_link_to_a_dir_whose_models_the_store_has_is_repointed(
     assert _read(other / "D3-Mini-NPU2" / "model.q4nx") == "D3-Mini-NPU2 weights"
 
 
-def test_dangling_link_is_repointed(stores: tuple[Path, Path]) -> None:
+def test_a_same_named_but_different_store_folder_does_not_hide_the_old_one(
+    stores: tuple[Path, Path],
+) -> None:
+    """An empty or half-pulled folder in the store is not the old target's model."""
+    default, store = stores
+    (store / "D3-Mini-NPU2").mkdir(parents=True)  # empty: a pull that never finished
+    other = _link_to_other_dir(default, store, "D3-Mini-NPU2")
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    assert exc_info.value.details["stranded"] == ["D3-Mini-NPU2"]
+    assert os.readlink(default) == str(other)
+
+
+def test_the_message_says_what_the_first_remedy_would_hide(stores: tuple[Path, Path]) -> None:
+    default, store = stores
+    (store / "Gemma3-1B-NPU2").mkdir(parents=True)
+    (store / "Gemma3-1B-NPU2" / "model.q4nx").write_text("w", encoding="utf-8")
+    _link_to_other_dir(default, store, "D3-Mini-NPU2")
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    message = exc_info.value.message
+    assert "Gemma3-1B-NPU2" in message and "which that would hide" in message
+    assert exc_info.value.details["store_only"] == ["Gemma3-1B-NPU2"]
+
+
+def test_files_hidden_entries_and_partial_downloads_are_not_models(
+    stores: tuple[Path, Path],
+) -> None:
+    default, store = stores
+    store.mkdir(parents=True)
+    other = _link_to_other_dir(default, store)
+    (other / "notes.txt").write_text("x", encoding="utf-8")
+    (other / ".cache").mkdir()
+    (other / "D3-Mini-NPU2.part").mkdir()
+
+    flm.ensure_host_flm_store_link()  # nothing plausible is left behind
+
+    assert Path(default).resolve() == store.resolve()
+
+
+def test_the_message_counts_what_it_did_not_count(stores: tuple[Path, Path]) -> None:
+    default, store = stores
+    store.mkdir(parents=True)
+    other = _link_to_other_dir(default, store, "D3-Mini-NPU2")
+    (other / "notes.txt").write_text("x", encoding="utf-8")
+    (other / ".cache").mkdir()
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    assert "1 model folder(s)" in exc_info.value.message
+    assert "2 other entries there" in exc_info.value.message
+
+
+def test_missing_target_inside_the_home_is_repointed(stores: tuple[Path, Path]) -> None:
+    """A directory under the service account's home is hal0's own: if it is gone,
+    nothing can come back to it."""
     default, store = stores
     default.parent.mkdir(parents=True)
-    default.symlink_to(store.parent / "gone")
+    default.symlink_to(default.parent.parent.parent / "old-cache-gone")
 
     flm.ensure_host_flm_store_link()
 
     assert Path(default).resolve() == store.resolve()
+
+
+def test_missing_target_outside_the_home_is_left_alone(stores: tuple[Path, Path]) -> None:
+    """Outside the home it may be a share that is not mounted right now."""
+    default, store = stores
+    default.parent.mkdir(parents=True)
+    gone = store.parent / "share-not-mounted" / "flm" / "models"
+    default.symlink_to(gone)
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    assert "does not exist now" in exc_info.value.message
+    assert os.readlink(default) == str(gone)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        PermissionError(errno.EACCES, "Permission denied"),
+        OSError(errno.EIO, "Input/output error"),
+        OSError(errno.ELOOP, "Too many levels of symbolic links"),
+        OSError(errno.ESTALE, "Stale file handle"),
+    ],
+    ids=["eacces", "eio", "eloop", "estale"],
+)
+def test_any_other_error_reaching_the_target_is_a_refusal(
+    stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, error: OSError
+) -> None:
+    """Independent of the interpreter: Path.is_dir() swallows these on 3.14."""
+    default, store = stores
+    other = _link_to_other_dir(default, store, "D3-Mini-NPU2")
+
+    def _raise(path: str) -> os.stat_result:
+        if os.path.normpath(path) == os.path.normpath(str(other)):
+            raise error
+        return os.stat(path)
+
+    monkeypatch.setattr(flm, "_stat_link_target", _raise)
+
+    with pytest.raises(flm.FLMStoreLinkError):
+        flm.ensure_host_flm_store_link()
+    assert os.readlink(default) == str(other)
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 directory")
@@ -271,3 +376,25 @@ def test_unreadable_link_target_is_refused(stores: tuple[Path, Path]) -> None:
         assert os.readlink(default) == str(other)
     finally:
         other.chmod(0o755)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root traverses a mode-000 directory")
+def test_target_under_a_directory_hal0_cannot_traverse_is_refused(
+    stores: tuple[Path, Path],
+) -> None:
+    """The case Path.is_dir() reads as "absent" on Python 3.14: a populated target
+    under a root-only mount point or a share with a mismatched uid."""
+    default, store = stores
+    store.mkdir(parents=True)
+    mount = store.parent / "root-only-mount"
+    target = mount / "flm" / "models"
+    (target / "D3-Mini-NPU2").mkdir(parents=True)
+    default.parent.mkdir(parents=True)
+    default.symlink_to(target)
+    mount.chmod(0)
+    try:
+        with pytest.raises(flm.FLMStoreLinkError):
+            flm.ensure_host_flm_store_link()
+        assert os.readlink(default) == str(target)
+    finally:
+        mount.chmod(0o755)

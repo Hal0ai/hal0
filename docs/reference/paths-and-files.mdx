@@ -151,10 +151,26 @@ symlink to the store before each pull. `.config` and `.config/flm` must be owned
 `model.flm_store_unlinked`. `sudo hal0 doctor perms --fix` hands `.config` and
 `.config/flm` to `hal0`. Then, running as `hal0`, it moves models stranded in the default
 dir into the store and creates the link. Last, it gives the store `1000:hal0` mode `2775`
-(the FLM container's uid), but only if `hal0` owns it and the path ends in `flm/models`. It follows no
-symlink as root. When the same name exists in both directories it stops and reports it;
-it never deletes either copy. A store path `hal0` can't create has to be created by hand
+(the FLM container's uid), but only if `hal0` owns it and the path ends in `flm/models`.
+When the same name exists in both directories it stops and reports it; it never deletes
+either copy. A store path `hal0` can't create has to be created by hand
 (`install -d -o 1000 -g hal0 -m 2775 <store>`).
+
+When the default path is already a link to a different directory, nothing is moved out of
+that directory, which may be a shared mount. The link is re-pointed at the store only when
+nothing would be left behind: the old directory holds no model folder that the store lacks
+or holds with different files (same names and file sizes one level down), or it is gone
+and was inside `hal0`'s home. Otherwise the link stays as it is and `--fix` names the
+folders and both ways out: set `[models].flm_store` to the old directory (it also says
+which of the store's own folders that would hide), or move the folders into the store. A
+missing directory outside `hal0`'s home may be a share that is not mounted, so it is left
+alone too. Hidden entries, plain files and partial downloads are not counted as models.
+
+`hal0 doctor perms` reports those cases, and also any model folders the store lacks under
+`flm/models` in `[models].pull_root` and `[models].store`, where an earlier store move may
+have left them. It counts them, without names, as `hal0` rather than as root, because
+`hal0` can re-point the link it reads. When it cannot read `hal0.toml`, it prints one row
+saying the FLM stores were not checked.
 
 `DEFAULT_MODEL_STORE = /mnt/ai-models` is a historic convention for an external
 NFS/fast-disk mount used as a slot container bind target — it's not a resolver default,
