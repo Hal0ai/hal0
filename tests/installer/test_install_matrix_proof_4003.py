@@ -30,15 +30,17 @@ ORIGINAL_RESOLV = "nameserver 192.0.2.1\n"
 TOOLS = [
     "bash", "env", "timeout", "date", "tr", "cut", "head", "tail", "grep", "cat", "rm", "mv", "cp",
     "ln", "mkdir", "mktemp", "sleep", "sed", "wc", "dirname", "basename", "readlink", "ls",
-    "mkfifo", "sha256sum", "find", "chown", "python3", "true", "false", "printf", "id", "sort", "sh", "touch",
+    "mkfifo", "sha256sum", "find", "chown", "python3", "true", "false", "printf", "id", "sort", "sh", "touch", "setsid",
 ]  # fmt: skip
 
 PART_A = [
-    "complete", "incomplete-online", "incomplete-offline", "stop-hook-refused", "recovers",
+    "entry-signals", "complete", "incomplete-online", "incomplete-offline", "stop-hook-refused", "recovers",
     "unit-forces", "owner-mode", "account-cannot", "stop-hook-clean", "leftover",
-    "gate-removed", "missing-dir", "backoff",
+    "gate-removed", "missing-dir", "backoff", "evidence-scan",
 ]  # fmt: skip
-PART_B = ["owner-mode-boot", "complete-boot", "switch-refused-first", "no-cst-offline"]
+PART_B = [
+    "entry-signals", "owner-mode-boot", "complete-boot", "switch-refused-first", "no-cst-offline", "evidence-scan",
+]  # fmt: skip
 
 
 class Box:
@@ -63,6 +65,7 @@ class Box:
             if src:
                 (self.tools / name).symlink_to(src)
         self.resolv.write_text(ORIGINAL_RESOLV)
+        (tmp / "hostname").write_text("proofbox\n")
         self.gate.write_text("#!/usr/bin/env python3\n")
         self.run_dir.mkdir(parents=True)
         (self.run_dir / "offline.env").write_text("")
@@ -79,8 +82,8 @@ class Box:
             "#!/usr/bin/env bash\n"
             'if [[ -n "${FAKEBOX_STAT_OK:-}" && "$1" == -c && "$2" == "%U:%G %a" ]]; then\n'
             '  case "$3" in\n'
-            '    "$HAL0_PROOF_RUN_DIR") echo "root:root 755"; exit 0 ;;\n'
-            '    "$HAL0_PROOF_RUN_DIR/offline.env") echo "hal0:hal0 600"; exit 0 ;;\n'
+            '    "$HAL0_PROOF_RUN_DIR") echo "${FAKEBOX_STAT_DIR:-root:root 755}"; exit 0 ;;\n'
+            '    "$HAL0_PROOF_RUN_DIR/offline.env") echo "${FAKEBOX_STAT_FILE:-hal0:hal0 600}"; exit 0 ;;\n'
             "  esac\n"
             "fi\n"
             'exec /usr/bin/stat "$@"\n',
@@ -104,6 +107,7 @@ class Box:
             "HAL0_PROOF_RUN_DIR": str(self.run_dir),
             "HAL0_PROOF_UNIT_DIR": str(self.unit_dir),
             "HAL0_PROOF_GATE": str(self.gate),
+            "HAL0_PROOF_HOSTNAME_FILE": str(self.t / "hostname"),
             "HAL0_PROOF_PROC": str(self.proc),
             "FAKEBOX_PROC": str(self.proc),
             "HAL0_PROOF_POLL": "0.2",
@@ -224,7 +228,8 @@ def test_part_b_passes_after_a_boot_with_the_queue_drained(box):
 def test_the_switch_runs_last_after_the_boot_checks(box):
     _booted(box)
     out = box.run("--after-reboot").stdout
-    assert [i for i, _, _ in lines(out)][-2:] == ["switch-refused-first", "no-cst-offline"]
+    ids = [i for i, _, _ in lines(out)]
+    assert ids[-3:] == ["switch-refused-first", "no-cst-offline", "evidence-scan"]
 
 
 def test_the_switch_does_not_run_while_retains_are_pending(box):
@@ -371,14 +376,14 @@ def test_leftover_fails_when_the_fix_leaves_the_strays(box):
 def test_gate_removed_passes_and_the_fix_puts_the_gate_back(box):
     res, why = only(box, "gate-removed")["gate-removed"]
     assert res == "PASS", why
-    assert "status says not installed" in why and "doctor says not installed" in why
+    assert "status says gate not installed" in why and "doctor says gate not installed" in why
     assert box.gate.exists()
     assert not (box.proof / "gate.aside").exists()
 
 
 def test_gate_removed_fails_when_status_does_not_say_so(box):
     res, why = only(box, "gate-removed", FAKEBOX_BUG="status_silent")["gate-removed"]
-    assert res == "FAIL" and "does not say not installed" in why
+    assert res == "FAIL" and "status does not say gate not installed" in why
 
 
 def test_gate_removed_fails_when_the_fix_does_not_restore_it_and_the_script_does(box):
@@ -406,6 +411,599 @@ def test_backoff_fails_when_the_delays_never_step_up(box):
     assert "longest delay" in why
 
 
+BACKOFF_ENV = {"HAL0_PROOF_BACKOFF_STEP_WAIT": "15"}
+
+
+def test_backoff_passes_with_stepping_delays_a_restart_at_the_ceiling_and_a_reset(box):
+    res, why = only(box, "backoff", **BACKOFF_ENV)["backoff"]
+    assert res == "PASS", why
+    assert "stepped up" in why and "reset-failed restarted from the bottom" in why
+
+
+def test_backoff_fails_for_a_fixed_300_second_delay(box):
+    res, why = only(box, "backoff", FAKEBOX_BUG="flat_delay", **BACKOFF_ENV)["backoff"]
+    assert res == "FAIL"
+    assert "first delay" in why
+
+
+def test_backoff_fails_when_reset_failed_does_not_restart_the_delays(box):
+    res, why = only(box, "backoff", FAKEBOX_BUG="no_reset", **BACKOFF_ENV)["backoff"]
+    assert res == "FAIL"
+    assert "after reset-failed" in why and "did not restart" in why
+
+
+def test_backoff_fails_when_a_wait_ran_out(box):
+    res, why = only(box, "backoff", HAL0_PROOF_BACKOFF_STEP_WAIT="1")["backoff"]
+    assert res == "FAIL"
+    assert "timed out" in why
+
+
+def test_backoff_says_what_it_saw_after_the_manual_restart(box):
+    res, why = only(box, "backoff", **BACKOFF_ENV)["backoff"]
+    assert re.search(r"after a manual restart: [0-9]+,[0-9]+", why), why
+
+
+# --- the checks that must be able to fail --------------------------------------------
+
+
+@pytest.mark.parametrize("unit", ["owner-mode", "owner-mode-boot"])
+@pytest.mark.parametrize("stat_dir", ["hal0:hal0 755", "root:root 777", "root:root 700", "root:root 775"])
+def test_owner_mode_fails_for_a_wrong_directory(box, unit, stat_dir):
+    res, why = only(box, unit, FAKEBOX_STAT_DIR=stat_dir)[unit]
+    assert res == "FAIL" and stat_dir in why
+
+
+@pytest.mark.parametrize("unit", ["owner-mode", "owner-mode-boot"])
+@pytest.mark.parametrize("stat_file", ["root:root 600", "hal0:hal0 644", "hal0:hal0 660", "hal0:hal0 666"])
+def test_owner_mode_fails_for_a_wrong_file(box, unit, stat_file):
+    res, why = only(box, unit, FAKEBOX_STAT_FILE=stat_file)[unit]
+    assert res == "FAIL" and stat_file in why
+
+
+def test_account_cannot_fails_when_a_refused_move_replaced_the_file_all_the_same(box):
+    res, why = only(box, "account-cannot", FAKEBOX_BUG="swap_but_fail")["account-cannot"]
+    assert res == "FAIL", why
+    assert "rename-over refused" in why, "the command did report failure"
+    assert "offline.env was replaced or removed" in why
+
+
+def test_the_switch_check_fails_when_no_start_was_refused_during_the_cut(box):
+    _booted(box)
+    got = only(box, "switch-refused-first", FAKEBOX_BUG="switch_no_refusal")
+    res, why = got["switch-refused-first"]
+    assert res == "FAIL" and "no start was refused" in why
+
+
+def test_the_switch_check_passes_only_with_a_refused_start_in_the_journal(box):
+    _booted(box)
+    res, why = only(box, "switch-refused-first")["switch-refused-first"]
+    assert res == "PASS", why
+    assert re.search(r"[1-9][0-9]* starts? refused during the cut", why), why
+
+
+def test_the_switch_check_fails_when_the_switch_fails(box):
+    _booted(box)
+    res, why = only(box, "switch-refused-first", FAKEBOX_BUG="switch_fails")["switch-refused-first"]
+    assert res == "FAIL" and "exited 1" in why
+
+
+def test_the_refused_start_empties_the_runtime_file_by_the_gate_itself(box):
+    """The stop hook is taken away for this check (a drop-in with ExecStopPost=), the
+    file is filled, and the start is refused: only the gate can have emptied it."""
+    got = only(box, "incomplete-offline")
+    res, why = got["stop-hook-refused"]
+    assert res == "PASS", why
+    assert "stop hook" in why
+    assert not (box.unit_dir / "zz-proof-nostop.conf").exists(), "the drop-in is removed again"
+
+
+def test_the_refused_start_check_fails_when_the_gate_leaves_the_file_filled(box):
+    got = only(box, "incomplete-offline", FAKEBOX_BUG="gate_keeps_file")
+    res, why = got["stop-hook-refused"]
+    assert res == "FAIL" and "STALE" in why or "other" in why
+    assert not (box.unit_dir / "zz-proof-nostop.conf").exists()
+
+
+def test_missing_dir_fails_when_the_report_did_not_foretell_the_refusal(box):
+    res, why = only(box, "missing-dir", FAKEBOX_BUG="report_ignores_missing_dir")["missing-dir"]
+    assert res == "FAIL" and "predicted" in why
+
+
+def test_missing_dir_predicts_a_refusal_from_the_runtime_problem(box):
+    res, why = only(box, "missing-dir")["missing-dir"]
+    assert res == "PASS", why
+    assert "predicted refused" in why
+
+
+@pytest.mark.parametrize(
+    ("bug", "word"),
+    [("status_silent", "status"), ("doctor_silent", "doctor")],
+)
+def test_gate_removed_checks_status_and_doctor_separately(box, bug, word):
+    res, why = only(box, "gate-removed", FAKEBOX_BUG=bug)["gate-removed"]
+    assert res == "FAIL"
+    other = "doctor" if word == "status" else "status"
+    assert f"{word} does not say gate not installed" in why
+    assert f"{other} says gate not installed" in why
+
+
+def test_gate_removed_wants_the_products_exact_wording(box):
+    res, why = only(box, "gate-removed", FAKEBOX_BUG="wording_close")["gate-removed"]
+    assert res == "FAIL"
+    assert "does not say gate not installed" in why
+
+
+def test_a_snapshot_link_that_cannot_be_found_is_a_failure(box):
+    res, why = only(box, "complete", FAKEBOX_BUG="no_models")["complete"]
+    assert res == "FAIL"
+    assert "snapshot" in why
+
+
+def test_unit_forces_fails_when_the_gates_line_does_not_say_the_unit_forces_it(box):
+    res, why = only(box, "unit-forces", FAKEBOX_BUG="forced_text_missing")["unit-forces"]
+    assert res == "FAIL" and "does not say the unit forces it" in why
+
+
+def test_incomplete_offline_fails_when_the_refusal_does_not_name_modules_json(box):
+    got = only(box, "incomplete-offline", FAKEBOX_BUG="refusal_names_nothing")
+    res, why = got["incomplete-offline"]
+    assert res == "FAIL" and "does not name modules.json" in why
+
+
+def test_incomplete_online_fails_when_the_engine_is_not_healthy(box):
+    res, why = only(box, "incomplete-online", FAKEBOX_BUG="unhealthy")["incomplete-online"]
+    assert res == "FAIL" and "not active and healthy" in why
+    assert "the file is back" in why, "only the health check failed"
+
+
+def test_incomplete_online_fails_when_the_file_does_not_come_back(box):
+    res, why = only(box, "incomplete-online", FAKEBOX_BUG="no_fetch")["incomplete-online"]
+    assert res == "FAIL" and "the file is not back" in why
+    assert "engine active and healthy" in why, "only the file check failed"
+
+
+# --- the signals the script was started with -------------------------------------------
+
+
+def _cut_log(box: Box) -> Path:
+    """A journalctl shim that records the resolver every time it is called."""
+    seen = box.t / "resolv-seen"
+    box.shim(
+        "journalctl",
+        f'#!/usr/bin/env bash\ncat "{box.resolv}" >> "{seen}"\n'
+        f'exec python3 "{FAKEBOX}" journalctl "$@"\n',
+    )
+    return seen
+
+
+def _run_ignoring(box: Box, sigs, *args: str, **env: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["bash", str(PROOF), *args],
+        env=box.env(**env),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        preexec_fn=_ignoring(*sigs),
+    )
+
+
+def test_the_script_says_which_signals_were_ignored_when_it_started(box):
+    _booted(box)
+    out = by_id(_run_ignoring(box, [], "--after-reboot").stdout)
+    assert out["entry-signals"] == ("PASS", "ignored on entry: none")
+
+
+def test_an_ignored_int_and_hup_are_recorded_and_the_run_goes_on(box):
+    _booted(box)
+    proc = _run_ignoring(box, [signal.SIGINT, signal.SIGHUP], "--after-reboot")
+    got = by_id(proc.stdout)
+    assert got["entry-signals"] == ("PASS", "ignored on entry: HUP,INT")
+    assert got["complete-boot"][0] == "PASS", "the checks still run"
+
+
+def test_the_first_line_of_a_run_is_the_entry_signals_line(box):
+    _booted(box)
+    first = _run_ignoring(box, [], "--after-reboot").stdout.splitlines()[0]
+    assert first.startswith("PROOF entry-signals PASS ")
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["incomplete-offline", "backoff", "switch-refused-first", "no-cst-offline"],
+)
+def test_with_term_ignored_on_entry_the_resolver_is_never_cut(box, unit):
+    """A signal that is ignored cannot be trapped, so the cut could never be undone:
+    every check that would cut says so and cuts nothing."""
+    _booted(box)
+    seen = _cut_log(box)
+    proc = _run_ignoring(box, [signal.SIGTERM], "--only", unit)
+    got = by_id(proc.stdout)
+    assert got[unit][0] == "FAIL" and "TERM is ignored" in got[unit][1], proc.stdout
+    assert box.resolv.read_text() == ORIGINAL_RESOLV
+    assert "127.0.0.9" not in (seen.read_text() if seen.exists() else "")
+
+
+def test_with_term_ignored_on_entry_the_whole_run_says_so_and_cuts_nothing(box):
+    _booted(box)
+    seen = _cut_log(box)
+    proc = _run_ignoring(box, [signal.SIGTERM], "--after-reboot")
+    got = by_id(proc.stdout)
+    res, why = got["entry-signals"]
+    assert res == "FAIL" and "TERM is ignored on entry" in why and "no cut is made" in why
+    assert got["switch-refused-first"][0] == "FAIL"
+    assert got["no-cst-offline"][0] == "FAIL"
+    assert box.resolv.read_text() == ORIGINAL_RESOLV
+    assert "127.0.0.9" not in (seen.read_text() if seen.exists() else "")
+    assert not (box.state / "switch.argv").exists(), "the switch was never started"
+
+
+# --- the shared helpers decide agreement from both sides --------------------------------
+
+
+def test_a_check_fails_when_only_the_prediction_was_wrong(box):
+    """The start and the files agree with what the check expects; the report said another thing."""
+    res, why = only(box, "incomplete-online", FAKEBOX_BUG="wrong_report")["incomplete-online"]
+    assert res == "FAIL" and "predicted offline" in why and "start online" in why
+
+
+def test_a_check_fails_when_only_the_start_was_wrong(box):
+    """The report foretold the refusal; the start went ahead."""
+    got = only(box, "incomplete-offline", FAKEBOX_BUG="start_online_despite_cut")
+    res, why = got["incomplete-offline"]
+    assert res == "FAIL" and "predicted refused" in why and "start online" in why
+
+
+def test_an_after_report_that_calls_a_whole_snapshot_online_is_a_failure(box):
+    res, why = only(box, "complete", FAKEBOX_BUG="late_report_online")["complete"]
+    assert res == "FAIL" and "disagrees with the files" in why
+    assert "predicted offline, start offline" in why, "only the report after was wrong"
+
+
+def test_an_after_report_that_calls_a_missing_file_offline_is_a_failure(box):
+    got = only(box, "incomplete-offline", FAKEBOX_BUG="late_report_offline")
+    res, why = got["incomplete-offline"]
+    assert res == "FAIL" and "disagrees with the files" in why
+    assert "predicted refused, start refused" in why
+
+
+def test_the_switch_check_fails_when_its_after_report_disagrees_with_the_files(box):
+    _booted(box)
+    res, why = only(box, "switch-refused-first", FAKEBOX_BUG="late_report_online")[
+        "switch-refused-first"
+    ]
+    assert res == "FAIL" and "disagrees with the files" in why
+    assert "no start was refused" not in why and "exited" not in why
+
+
+def test_the_boot_check_fails_when_its_after_report_disagrees_with_the_files(box):
+    _booted(box)
+    res, why = only(box, "complete-boot", FAKEBOX_BUG="late_report_online")["complete-boot"]
+    assert res == "FAIL"
+
+
+def test_the_cut_check_after_a_switch_fails_when_the_start_is_not_offline(box):
+    _booted(box)
+    res, why = only(box, "no-cst-offline", FAKEBOX_BUG="complete_start_online")["no-cst-offline"]
+    assert res == "FAIL" and "predicted offline, start online" in why
+
+
+def test_unit_forces_fails_when_a_whole_snapshot_still_refuses_to_start(box):
+    res, why = only(box, "unit-forces", FAKEBOX_BUG="forced_blocks_complete")["unit-forces"]
+    assert res == "FAIL" and "with the snapshot whole" in why
+
+
+# --- the account cannot ----------------------------------------------------------------
+
+
+def test_a_command_that_is_not_refused_at_all_is_a_failure_even_if_it_did_nothing(box):
+    res, why = only(box, "account-cannot", FAKEBOX_BUG="account_noop_success")["account-cannot"]
+    assert res == "FAIL"
+    for cmd in ("touch", "ln", "mv-away", "rename-over", "unlink"):
+        assert f"{cmd} allowed" in why, why
+
+
+@pytest.mark.parametrize(
+    ("bug", "word"),
+    [
+        ("touch_but_fail", "touch left a file"),
+        ("ln_but_fail", "ln left a link"),
+        ("mv_away_but_fail", "mv moved offline.env away"),
+    ],
+)
+def test_a_refusal_that_still_changed_the_directory_is_a_failure(box, bug, word):
+    res, why = only(box, "account-cannot", FAKEBOX_BUG=bug)["account-cannot"]
+    assert res == "FAIL" and word in why, why
+    assert sorted(p.name for p in box.run_dir.iterdir()) == ["offline.env"], "what it made is undone"
+
+
+def test_an_account_that_cannot_write_the_file_is_a_failure(box):
+    res, why = only(box, "account-cannot", FAKEBOX_BUG="account_write_denied")["account-cannot"]
+    assert res == "FAIL" and "cannot write content" in why
+
+
+def test_an_account_that_cannot_empty_the_file_again_is_a_failure(box):
+    res, why = only(box, "account-cannot", FAKEBOX_BUG="account_empty_denied")["account-cannot"]
+    assert res == "FAIL" and "could not empty it again" in why
+
+
+# --- backoff: what each assertion pins -----------------------------------------------------
+
+
+def test_backoff_fails_when_a_delay_goes_down_again(box):
+    res, why = only(box, "backoff", FAKEBOX_BUG="dip_delay", **BACKOFF_ENV)["backoff"]
+    assert res == "FAIL" and "did not step up" in why
+    assert "first delay 3s" in why, "only the stepping was wrong"
+
+
+def test_backoff_fails_when_a_manual_restart_makes_no_attempt_at_once(box):
+    res, why = only(box, "backoff", FAKEBOX_BUG="restart_no_attempt_now", **BACKOFF_ENV)["backoff"]
+    assert res == "FAIL" and "no attempt at once" in why
+
+
+def test_backoff_fails_when_a_manual_restart_starts_the_delays_over(box):
+    res, why = only(box, "backoff", FAKEBOX_BUG="restart_resets_steps", **BACKOFF_ENV)["backoff"]
+    assert res == "FAIL" and "(not the ceiling)" in why
+
+
+# --- the rest ----------------------------------------------------------------------------
+
+
+def test_the_refused_start_check_fails_when_the_start_was_not_refused(box):
+    # online without fetching: the runtime file IS empty, but the start was not refused
+    got = only(box, "incomplete-offline", FAKEBOX_BUG="start_online_despite_cut,no_fetch")
+    res, why = got["stop-hook-refused"]
+    assert res == "FAIL" and "(start online)" in why
+
+
+def test_the_complete_check_fails_when_the_engine_is_not_healthy(box):
+    res, why = only(box, "complete", FAKEBOX_BUG="unhealthy")["complete"]
+    assert res == "FAIL" and "/health not ok" in why
+
+
+def test_leftover_fails_when_the_fix_writes_through_a_stray_link(box):
+    res, why = only(box, "leftover", FAKEBOX_BUG="fix_follows_link")["leftover"]
+    assert res == "FAIL" and "the hostname file changed" in why
+    assert (box.t / "hostname").read_text() == "proofbox\nchanged\n"
+
+
+def test_a_check_that_will_not_stop_for_term_is_killed_after_the_pause(box):
+    started = time.monotonic()
+    proc = box.run(
+        "--after-reboot", FAKEBOX_BUG="hang,hang_ignores_term", HAL0_PROOF_UNIT_TIMEOUT="2",
+        timeout=150,
+    )  # fmt: skip
+    assert proc.returncode == 0, proc.stderr
+    assert time.monotonic() - started < 120
+    for pid in [int(p) for p in (box.state / "hang.pid").read_text().split()]:
+        deadline = time.monotonic() + 10
+        while _alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not _alive(pid), f"pid {pid} ignored TERM and was not killed"
+
+
+def test_stop_hook_clean_fails_when_the_stop_leaves_the_file_filled(box):
+    res, why = only(box, "stop-hook-clean", FAKEBOX_BUG="stop_keeps_file")["stop-hook-clean"]
+    assert res == "FAIL" and "offline.env is offline after the stop" in why
+
+
+def test_stop_hook_clean_fails_when_the_engine_does_not_start_again(box):
+    res, why = only(box, "stop-hook-clean", FAKEBOX_BUG="start_dead")["stop-hook-clean"]
+    assert res == "FAIL" and "did not start again" in why
+
+
+def test_leftover_fails_when_the_directory_is_not_root_owned_afterwards(box):
+    res, why = only(box, "leftover", FAKEBOX_STAT_DIR="hal0:hal0 755")["leftover"]
+    assert res == "FAIL" and "directory not root:root 755" in why
+
+
+def test_leftover_fails_when_the_engine_does_not_start_afterwards(box):
+    res, why = only(box, "leftover", FAKEBOX_BUG="start_dead")["leftover"]
+    assert res == "FAIL" and "engine did not start" in why
+
+
+def test_missing_dir_fails_when_the_start_is_not_refused(box):
+    res, why = only(box, "missing-dir", FAKEBOX_BUG="start_ignores_missing_dir")["missing-dir"]
+    assert res == "FAIL" and "(want refused)" in why
+
+
+def test_missing_dir_fails_when_neither_status_nor_the_check_names_the_directory(box):
+    res, why = only(box, "missing-dir", FAKEBOX_BUG="problem_text_vague")["missing-dir"]
+    assert res == "FAIL" and "names the directory and the fix command" in why
+
+
+def test_missing_dir_fails_when_the_engine_stays_down_after_the_fix(box):
+    res, why = only(box, "missing-dir", FAKEBOX_BUG="fix_no_dir")["missing-dir"]
+    assert res == "FAIL" and "did not come up after the fix" in why
+
+
+def test_backoff_fails_when_the_report_did_not_foretell_the_refusals(box):
+    res, why = only(box, "backoff", FAKEBOX_BUG="wrong_report", **BACKOFF_ENV)["backoff"]
+    assert res == "FAIL" and "predicted offline" in why
+
+
+def test_backoff_fails_when_the_engine_does_not_recover_once_the_network_is_back(box):
+    res, why = only(box, "backoff", FAKEBOX_BUG="never_recover", **BACKOFF_ENV)["backoff"]
+    assert res == "FAIL" and "engine did not recover" in why
+
+
+def test_recovers_fails_when_the_engine_never_comes_up(box):
+    got = only(box, "incomplete-offline", FAKEBOX_BUG="never_recover")
+    assert got["recovers"][0] == "FAIL" and "not active within" in got["recovers"][1]
+
+
+def test_the_switch_check_fails_when_the_switch_never_finishes(box):
+    _booted(box)
+    res, why = only(
+        box, "switch-refused-first", FAKEBOX_BUG="switch_hangs", HAL0_PROOF_SWITCH_WAIT="3"
+    )["switch-refused-first"]
+    assert res == "FAIL" and "still running" in why
+    assert not _alive(int((box.state / "switch.pid").read_text())), "and it was stopped"
+
+
+# --- evidence -----------------------------------------------------------------------
+
+PLANTED = {
+    "hf": "hf_" + "A1b2C3d4E5f6G7h8I9j0K1",
+    "bearer": "Bearer abcdefghijklmnop.qrstu-vwx",
+    "sk": "sk-" + "ABCDEFGHIJKLMNOPQRSTUVWX",
+    "kv": "api_key=" + "Zx9" * 15,
+    "colon": "secret: " + "0123456789abcdef" * 3,
+}
+REVISION = "241c31fa81801ed1fedc5370a008b89d8ccba025"
+
+
+def _plant(box: Box) -> None:
+    box.proof.mkdir(exist_ok=True)
+    (box.proof / "a.journal").write_text(
+        "\n".join(
+            [
+                f"token {PLANTED['hf']} in a line",
+                f"Authorization: {PLANTED['bearer']}",
+                f"key {PLANTED['sk']} here",
+                PLANTED["kv"],
+                PLANTED["colon"],
+                f"model hindsight-ai/hs-embed-1 at {REVISION}",
+            ]
+        )
+        + "\n"
+    )
+    (box.proof / "b.report-after.json").write_text(
+        json.dumps({"token": "hf_" + "Q" * 30, "revision": REVISION}) + "\n"
+    )
+    (box.proof / "clean.tsv").write_text("index\tepoch\n1\t100\n")
+
+
+def test_the_evidence_scan_replaces_token_shaped_strings_and_says_how_many(box):
+    _plant(box)
+    res, why = only(box, "evidence-scan")["evidence-scan"]
+    assert res == "PASS", why
+    assert re.match(r"6 replaced in 2 files", why), why
+    text = (box.proof / "a.journal").read_text()
+    for secret in (
+        PLANTED["hf"], "abcdefghijklmnop.qrstu-vwx", PLANTED["sk"], "Zx9" * 15, "0123456789abcdef" * 3,
+    ):  # fmt: skip
+        assert secret not in text, secret
+    assert text.count("<redacted>") == 5
+    assert "api_key=<redacted>" in text and "secret: <redacted>" in text
+    assert "Bearer <redacted>" in text
+    assert "<redacted>" in (box.proof / "b.report-after.json").read_text()
+
+
+def test_the_evidence_scan_leaves_a_plain_revision_and_clean_files_alone(box):
+    _plant(box)
+    only(box, "evidence-scan")
+    assert REVISION in (box.proof / "a.journal").read_text()
+    assert REVISION in (box.proof / "b.report-after.json").read_text()
+    assert (box.proof / "clean.tsv").read_text() == "index\tepoch\n1\t100\n"
+
+
+def test_the_evidence_scan_keeps_each_files_mode(box):
+    _plant(box)
+    (box.proof / "a.journal").chmod(0o640)
+    only(box, "evidence-scan")
+    assert oct((box.proof / "a.journal").stat().st_mode & 0o777) == "0o640"
+
+
+def test_the_evidence_scan_with_nothing_to_replace_passes_with_zero(box):
+    box.proof.mkdir()
+    (box.proof / "x.journal").write_text("nothing secret here\n")
+    res, why = only(box, "evidence-scan")["evidence-scan"]
+    assert res == "PASS" and why.startswith("0 replaced")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_the_evidence_scan_fails_when_it_cannot_read_a_file(box):
+    _plant(box)
+    (box.proof / "locked.journal").write_text("x")
+    (box.proof / "locked.journal").chmod(0)
+    res, why = only(box, "evidence-scan")["evidence-scan"]
+    assert res == "FAIL" and "locked.journal" in why
+
+
+def test_the_scan_runs_before_the_reboot_request_and_at_the_end_of_part_b(box):
+    out = box.run().stdout.splitlines()
+    assert out[-1] == "PROOF-REBOOT-REQUEST"
+    assert out[-2].startswith("PROOF evidence-scan ")
+
+
+# --- cleanup after an interruption ------------------------------------------------------
+
+
+def test_a_term_inside_the_unit_forces_check_removes_the_operator_drop_in(box):
+    marker = box.state / "hang.pid"
+    _signalled(box, "unit-forces", signal.SIGTERM, marker, bug="hang")
+    assert not (box.unit_dir / "zz-proof-operator.conf").exists()
+    assert box.resolv.read_text() == ORIGINAL_RESOLV
+
+
+def test_a_term_inside_the_gate_removed_check_puts_the_gate_back(box):
+    marker = box.state / "hang.pid"
+    _signalled(box, "gate-removed", signal.SIGTERM, marker, bug="hang")
+    assert box.gate.exists()
+    assert not (box.proof / "gate.aside").exists()
+
+
+def test_a_term_inside_the_refused_start_check_removes_its_stop_hook_drop_in(box):
+    marker = box.state / "hang.pid"
+    _signalled(box, "incomplete-offline", signal.SIGTERM, marker, bug="hang")
+    assert not (box.unit_dir / "zz-proof-nostop.conf").exists()
+
+
+def _leave_everything(box: Box) -> None:
+    """What a run killed with KILL leaves: a cut resolver, both drop-ins, a gate set aside."""
+    box.proof.mkdir(exist_ok=True)
+    shutil.copyfile(box.resolv, box.proof / "resolv.conf.orig")
+    box.resolv.write_text("nameserver 127.0.0.9\n")
+    (box.unit_dir / "zz-proof-operator.conf").write_text("[Service]\n")
+    (box.unit_dir / "zz-proof-nostop.conf").write_text("[Service]\n")
+    shutil.move(str(box.gate), str(box.proof / "gate.aside"))
+
+
+def test_a_run_that_starts_on_what_a_killed_one_left_undoes_it_and_says_what(box):
+    _leave_everything(box)
+    _booted(box)
+    got = by_id(box.run("--after-reboot").stdout)
+    res, why = got["startup-cleanup"]
+    assert res == "FAIL"
+    for what in ("resolver", "operator-conf", "nostop-conf", "gate-aside"):
+        assert what in why.split("undone:")[1].split("could not")[0], why
+    assert "could not undo: none" in why
+    assert box.resolv.read_text() == ORIGINAL_RESOLV
+    assert box.gate.exists()
+    assert not (box.unit_dir / "zz-proof-operator.conf").exists()
+    assert not (box.unit_dir / "zz-proof-nostop.conf").exists()
+
+
+def test_what_could_not_be_undone_is_named(box):
+    _leave_everything(box)
+    (box.proof / "resolv.conf.orig").unlink()
+    _booted(box)
+    got = by_id(box.run("--after-reboot").stdout)
+    res, why = got["startup-cleanup"]
+    assert res == "FAIL" and "could not undo: resolver" in why
+
+
+def test_a_clean_start_prints_no_startup_cleanup_line(box):
+    _booted(box)
+    assert "startup-cleanup" not in by_id(box.run("--after-reboot").stdout)
+
+
+def test_a_proof_line_never_carries_a_token(box):
+    """What leaves the guest on stdout is scanned too: a reason built from a journal line."""
+    journal = f"hal0-hs-start-gate: refusing the start: {PLANTED['hf']} modules.json\n"
+    shim = (
+        "#!/usr/bin/env bash\n"
+        f'if [[ "$*" == *"-o cat"* ]]; then printf "%s" {json.dumps(journal)}; exit 0; fi\n'
+        f'exec python3 "{FAKEBOX}" journalctl "$@"\n'
+    )
+    box.shim("journalctl", shim)
+    proc = box.run("--only", "incomplete-offline")
+    assert "PROOF incomplete-offline" in proc.stdout
+    assert PLANTED["hf"] not in proc.stdout
+    assert "<redacted>" in proc.stdout
+
+
 # --- the resolver ---------------------------------------------------------------
 
 
@@ -431,27 +1029,180 @@ def test_a_resolver_that_is_a_link_is_restored_as_a_link(box):
     assert target.read_text() == ORIGINAL_RESOLV
 
 
-@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
-def test_a_signal_during_a_cut_restores_the_resolver(box, sig):
+SIGNALS = [signal.SIGTERM, signal.SIGINT, signal.SIGHUP]
+LOOPS = 3
+
+
+def _default_signals() -> None:
+    """In the child, before it runs bash: INT, HUP and TERM at their defaults.
+
+    A process started from a background job has SIGINT ignored, one started under
+    nohup has SIGHUP ignored, and an ignored signal stays ignored through every exec
+    (and bash cannot trap one that was ignored on entry). Without this the signal tests
+    depend on how pytest was launched, not on the script."""
+    for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, signal.SIG_DFL)
+
+
+def _ignoring(*sigs: int):
+    """A preexec_fn that makes the child start with ``sigs`` ignored."""
+
+    def apply() -> None:
+        for sig in sigs:
+            signal.signal(sig, signal.SIG_IGN)
+
+    return apply
+
+
+def _wait_for(path: Path, what: str, limit: float = 60) -> None:
+    """Wait on an event (a file the fake leaves), not on a fixed sleep."""
+    deadline = time.monotonic() + limit
+    while not path.exists():
+        assert time.monotonic() < deadline, f"{what} never happened"
+        time.sleep(0.05)
+
+
+def _signalled(box, unit, sig, marker, *, group=True, bug="", **env):
+    """Run ``--only unit``, wait until ``marker`` shows the script is inside the
+    step under test, signal it (its whole process group, as the harness does, or the
+    script alone), and return the finished process. The wait for it to end is a fixed
+    30 s: a script whose traps work is out in well under one."""
     proc = subprocess.Popen(
-        ["bash", str(PROOF), "--only", "incomplete-offline"],
-        env=box.env(FAKEBOX_BUG="hang"),
+        ["bash", str(PROOF), "--only", unit],
+        env=box.env(FAKEBOX_BUG=bug, **env),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         start_new_session=True,
+        preexec_fn=_default_signals,
     )
     try:
-        deadline = time.monotonic() + 30
-        while "127.0.0.9" not in box.resolv.read_text():
-            assert time.monotonic() < deadline, "the resolver was never cut"
-            time.sleep(0.1)
-        os.killpg(proc.pid, sig)
+        _wait_for(marker, f"the step {marker.name}")
+        if group:
+            os.killpg(proc.pid, sig)
+        else:
+            os.kill(proc.pid, sig)
         proc.communicate(timeout=30)
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
+    return proc
+
+
+@pytest.mark.parametrize("sig", SIGNALS)
+def test_a_signal_inside_a_long_foreground_command_restores_the_resolver(box, sig):
+    """The fakebox hang: `systemctl restart` sleeps 60 s with the network cut."""
+    for n in range(LOOPS):
+        box.resolv.write_text(ORIGINAL_RESOLV)
+        (box.state / "hang.pid").unlink(missing_ok=True)
+        _signalled(box, "incomplete-offline", sig, box.state / "hang.pid", bug="hang")
+        assert box.resolv.read_text() == ORIGINAL_RESOLV, (sig, n)
+
+
+def _slow_tool(box: Box, name: str, when: str, marker: str) -> None:
+    """A shim that, when ``when`` matches its arguments, leaves ``marker`` and then
+    takes 3 s with the signals ignored (a command that cannot be interrupted)."""
+    real = shutil.which(name)
+    box.shim(
+        name,
+        "#!/usr/bin/env bash\n"
+        f'if [[ -n "${{FAKEBOX_SLOW:-}}" && {when} ]]; then\n'
+        f'  trap "" INT TERM HUP\n  touch "$FAKEBOX_DIR/{marker}"\n  sleep 3\nfi\n'
+        f'exec {real} "$@"\n',
+    )
+
+
+@pytest.mark.parametrize("sig", SIGNALS)
+def test_a_signal_during_the_cut_itself_restores_the_resolver(box, sig):
+    _slow_tool(box, "rm", '"$*" == *"$HAL0_PROOF_RESOLV"*', "slow-rm.started")
+    for n in range(LOOPS):
+        box.resolv.write_text(ORIGINAL_RESOLV)
+        (box.state / "slow-rm.started").unlink(missing_ok=True)
+        _signalled(box, "incomplete-offline", sig, box.state / "slow-rm.started", FAKEBOX_SLOW="1")
+        assert box.resolv.read_text() == ORIGINAL_RESOLV, (sig, n)
+
+
+@pytest.mark.parametrize("sig", SIGNALS)
+def test_a_signal_during_the_restore_still_leaves_the_resolver_restored(box, sig):
+    _slow_tool(box, "cp", '"${@: -1}" == "$HAL0_PROOF_RESOLV"', "slow-cp.started")
+    for n in range(LOOPS):
+        box.resolv.write_text(ORIGINAL_RESOLV)
+        (box.state / "slow-cp.started").unlink(missing_ok=True)
+        _signalled(box, "incomplete-offline", sig, box.state / "slow-cp.started", FAKEBOX_SLOW="1")
+        assert box.resolv.read_text() == ORIGINAL_RESOLV, (sig, n)
+
+
+@pytest.mark.parametrize("sig", SIGNALS)
+def test_a_signal_to_the_script_alone_ends_its_background_switch_by_its_recorded_group(box, sig):
+    _booted(box)
+    marker = box.state / "switch.pid"
+    marker.unlink(missing_ok=True)
+    _signalled(
+        box, "switch-refused-first", sig, marker, group=False,
+        HAL0_PROOF_SWITCH_RESTORE_AFTER="30", HAL0_PROOF_SWITCH_WAIT="120",
+    )  # fmt: skip
+    pid = int(marker.read_text())
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        os.kill(pid, signal.SIGKILL)  # the test's own recorded pid, never a pattern
+        pytest.fail("the background switch was left running")
     assert box.resolv.read_text() == ORIGINAL_RESOLV
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_a_check_that_times_out_is_killed_with_everything_it_started(box):
+    """Each check runs in its own process group and the group is killed on its
+    deadline: the restart it was inside does not run on into the next check."""
+    started = time.monotonic()
+    proc = box.run("--after-reboot", FAKEBOX_BUG="hang", HAL0_PROOF_UNIT_TIMEOUT="2", timeout=150)
+    assert proc.returncode == 0, proc.stderr
+    assert time.monotonic() - started < 120
+    pids = [int(p) for p in (box.state / "hang.pid").read_text().split()]
+    assert pids, "the fake never hung"
+    for pid in pids:
+        deadline = time.monotonic() + 8
+        while _alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not _alive(pid), f"pid {pid} (an in-flight restart) is still running"
+    assert box.resolv.read_text() == ORIGINAL_RESOLV
+
+
+def test_a_signal_to_the_script_reaches_the_check_it_is_running(box):
+    """The harness ends a proof by signalling its process group; the checks are in
+    groups of their own, so the script has to pass the signal on."""
+    _booted(box)
+    marker = box.state / "hang.pid"
+    proc = subprocess.Popen(
+        ["bash", str(PROOF), "--after-reboot"],
+        env=box.env(FAKEBOX_BUG="hang", HAL0_PROOF_UNIT_TIMEOUT="100"),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        preexec_fn=_default_signals,
+    )  # fmt: skip
+    try:
+        _wait_for(marker, "the hang")
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.communicate(timeout=30)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    for pid in [int(p) for p in marker.read_text().split()]:
+        deadline = time.monotonic() + 8
+        while _alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not _alive(pid)
 
 
 def test_a_unit_that_hangs_is_cut_by_its_own_deadline_and_reported(box):
@@ -477,10 +1228,20 @@ def test_no_command_reaches_a_host_or_the_network():
         assert "--allow-pending" not in bare and "--force" not in bare, (n, line)
 
 
+COMMAND_AT_START = re.compile(
+    r"(?:^\s*|\$\(|[|;&]\s*|\bthen\s+|\bif\s+!?\s*)"
+    r"(?:systemctl|journalctl|runuser|curl|find|PYBIN|HALBIN)\b"
+)
+
+
 def test_every_external_command_runs_under_a_deadline():
-    for n, line, bare in _code_lines():
-        if re.search(r"(^|[\s(|])(systemctl|journalctl|runuser|curl)\s", bare):
-            assert re.search(r"(^|[\s(|])(t [0-9$]|timeout )", line), (n, line)
+    """A command word where a command starts, with no `t N` (the script's timeout
+    wrapper) before it: the hal0 and interpreter calls, find, and a switch started in
+    the background count as much as systemctl and curl do."""
+    for n, line in enumerate(PROOF.read_text().splitlines(), 1):
+        code = line.split("#", 1)[0].replace('"$PY"', "PYBIN").replace('"$HAL0"', "HALBIN")
+        code = re.sub(r"\"[^\"]*\"|'[^']*'", "", code)
+        assert not COMMAND_AT_START.search(code), (n, line)
 
 
 # --- missing pieces ---------------------------------------------------------------
@@ -494,9 +1255,9 @@ def test_without_hal0_the_script_says_so_and_asks_for_no_reboot(box):
     assert "PROOF-REBOOT-REQUEST" not in proc.stdout
 
 
-def test_every_reason_is_one_line_of_printable_ascii_at_most_180_characters(box):
+def test_every_reason_is_one_line_of_printable_ascii_at_most_200_characters(box):
     out = box.run().stdout
     for line in out.splitlines():
         if line.startswith("PROOF "):
             reason = line.split(" ", 3)[3]
-            assert len(reason) <= 180 and all(32 <= ord(c) < 127 for c in reason), line
+            assert len(reason) <= 200 and all(32 <= ord(c) < 127 for c in reason), line

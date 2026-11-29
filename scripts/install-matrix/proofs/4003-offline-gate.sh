@@ -54,6 +54,10 @@ ENGINE_URL="${HAL0_PROOF_ENGINE_URL:-http://127.0.0.1:9177}"
 ACCOUNT="${HAL0_PROOF_ACCOUNT:-hal0}"
 UNIT="hindsight-api"
 OPERATOR_CONF="zz-proof-operator.conf"
+NOSTOP_CONF="zz-proof-nostop.conf"
+# the file the leftover check points a stray link at, and checks is untouched
+HOSTNAME_FILE="${HAL0_PROOF_HOSTNAME_FILE:-/etc/hostname}"
+ENTRY_IGNORED=""
 CUT_ADDRESS="127.0.0.9"
 POLL="${HAL0_PROOF_POLL:-5}"
 START_WAIT="${HAL0_PROOF_START_WAIT:-180}"
@@ -84,12 +88,36 @@ t() {
 
 now() { date +%s; }
 
+# nap SECONDS: a sleep that a trapped signal ends at once. A plain `sleep` in the
+# foreground holds bash until it is done, and a trap only runs after that; waiting
+# for a background sleep is interrupted by the signal itself.
+nap() {
+    local p
+    sleep "$1" &
+    p=$!
+    wait "$p" 2>/dev/null
+    kill "$p" 2>/dev/null
+    return 0
+}
+
+# redact_text: stdin to stdout with token-shaped strings replaced by <redacted>:
+# hf_ and sk- tokens, a Bearer credential, and the value of a key, token, secret or
+# password setting that is 40 or more key characters (a plain 40-hex revision in
+# running text is not one). The evidence scan uses the same patterns on the files.
+redact_text() {
+    sed -E \
+        -e 's/hf_[A-Za-z0-9]{20,}/<redacted>/g' \
+        -e 's/sk-[A-Za-z0-9]{20,}/<redacted>/g' \
+        -e 's/(Bearer )[A-Za-z0-9._-]{16,}/\1<redacted>/g' \
+        -e 's/((key|token|secret|password|passwd)[A-Za-z0-9_]*["'"'"']?[[:space:]]*[=:][[:space:]]*["'"'"']?)[A-Za-z0-9+\/_=-]{40,}/\1<redacted>/Ig'
+}
+
 # emit ID PASS|FAIL REASON...: one result line; the reason is printable ASCII,
-# one line, at most 180 characters, never empty.
+# one line, at most 200 characters (what result.py keeps), never empty, never a token.
 emit() {
     local id="$1" res="$2" why
     shift 2
-    why="$(printf '%s' "$*" | LC_ALL=C tr -c '\40-\176' ' ' | cut -c1-180)"
+    why="$(printf '%s' "$*" | redact_text | LC_ALL=C tr -c '\40-\176' ' ' | cut -c1-200)"
     [[ -n "${why// /}" ]] || why="no detail"
     printf 'PROOF %s %s %s\n' "$id" "$res" "$why"
 }
@@ -139,11 +167,34 @@ save_resolver() {
     fi
 }
 
+# ignored_on_entry: the names of INT, HUP and TERM (HUP,INT,TERM order, comma list,
+# "none" when none) that were ignored when this process started, from SigIgn in
+# /proc/self/status. A signal ignored on entry stays ignored, and bash cannot trap
+# it: the trap that would put the resolver back would be a no-op. Read once,
+# before any trap is set.
+ignored_on_entry() {
+    local mask out="" bits
+    mask="$(grep '^SigIgn:' /proc/self/status 2>/dev/null | cut -f2)"
+    [[ "$mask" =~ ^[0-9a-fA-F]{1,16}$ ]] || { echo unknown; return 0; }
+    bits=$((16#$mask))
+    ((bits & 0x1)) && out="HUP"
+    ((bits & 0x2)) && out="${out:+$out,}INT"
+    ((bits & 0x4000)) && out="${out:+$out,}TERM"
+    echo "${out:-none}"
+}
+
+# cut_network: swap the resolver for one that names the cut address. Refused (status
+# 1, nothing touched) when TERM was ignored on entry: the cut could never be undone
+# by a trap, so it is never made.
 cut_network() {
+    if [[ "$ENTRY_IGNORED" == *TERM* ]]; then return 1; fi
     save_resolver
     rm -f "$RESOLV"
     printf 'nameserver %s\n' "$CUT_ADDRESS" >"$RESOLV"
 }
+
+# no_cut_reason: the reason a check gives when cut_network refused.
+no_cut_reason() { echo "TERM is ignored on entry (a trap cannot undo the cut): the resolver was not cut"; }
 
 restore_resolver() {
     if [[ -s "$RESOLV_LINK" ]]; then
@@ -158,16 +209,62 @@ restore_resolver() {
 
 # ── cleanup on every way out ─────────────────────────────────────────────────
 
-cleanup() {
+# BG_PID: a command this process started in the background in a session of its own
+# (the embedder switch); its recorded group is ended on every way out.
+BG_PID=""
+kill_background() {
+    [[ -n "$BG_PID" ]] || return 0
+    kill -TERM -- "-$BG_PID" 2>/dev/null
+    sleep 1
+    kill -KILL -- "-$BG_PID" 2>/dev/null
+    BG_PID=""
+    return 0
+}
+
+# leftovers: what this proof changed on the guest and has not undone, one word each:
+# resolver (the cut one is in place), operator-conf and nostop-conf (its two drop-ins),
+# gate-aside (the gate is set aside).
+leftovers() {
+    local out=""
+    if grep -q "$CUT_ADDRESS" "$RESOLV" 2>/dev/null; then out="resolver"; fi
+    [[ -e "$UNIT_DIR/$OPERATOR_CONF" ]] && out="${out:+$out,}operator-conf"
+    [[ -e "$UNIT_DIR/$NOSTOP_CONF" ]] && out="${out:+$out,}nostop-conf"
+    if [[ ! -e "$GATE" && -e "$PROOF_DIR/gate.aside" ]]; then out="${out:+$out,}gate-aside"; fi
+    echo "$out"
+}
+
+# undo_all: put back what leftovers names. Each word that is still named afterwards
+# could not be undone: the words are printed, comma list, empty when all is undone.
+undo_all() {
     restore_resolver
-    if [[ -e "$UNIT_DIR/$OPERATOR_CONF" ]]; then
-        rm -f "$UNIT_DIR/$OPERATOR_CONF"
+    if [[ -e "$UNIT_DIR/$OPERATOR_CONF" || -e "$UNIT_DIR/$NOSTOP_CONF" ]]; then
+        rm -f "$UNIT_DIR/$OPERATOR_CONF" "$UNIT_DIR/$NOSTOP_CONF"
         t 60 systemctl daemon-reload >/dev/null 2>&1
     fi
     if [[ ! -e "$GATE" && -e "$PROOF_DIR/gate.aside" ]]; then
         mv -f "$PROOF_DIR/gate.aside" "$GATE" 2>/dev/null
     fi
+    leftovers
+}
+
+cleanup() {
+    local left
+    kill_unit_group
+    kill_background
+    left="$(undo_all)"
+    [[ -z "$left" ]] || fail cleanup "could not undo: ${left}"
     return 0
+}
+
+# report_leftovers ID WHY: after a check that was cut off, or a start on what a run that
+# was killed left: undo what is there and say what was undone and what could not be.
+# Prints nothing when there was nothing.
+report_leftovers() {
+    local id="$1" why="$2" found left
+    found="$(leftovers)"
+    [[ -n "$found" ]] || return 0
+    left="$(undo_all)"
+    fail "$id" "$why: undone: ${found}; could not undo: ${left:-none}"
 }
 
 # ── reading the box ──────────────────────────────────────────────────────────
@@ -191,7 +288,7 @@ envfile_kind() {
 
 # json_get FILE FIELD: a top-level field of a JSON file, as text.
 json_get() {
-    "$PY" -I -c 'import json, sys
+    t 20 "$PY" -I -c 'import json, sys
 try:
     v = json.load(open(sys.argv[1])).get(sys.argv[2])
     print("" if v is None else v)
@@ -214,6 +311,11 @@ report_state() {
 
 # predicted FILE: offline | online | refused | unknown, from the report's state.
 predicted() {
+    # a runtime directory or file that is wrong refuses every start, whatever the files hold
+    if [[ -n "$(json_get "$1" runtime_problem)" ]]; then
+        echo refused
+        return 0
+    fi
     case "$(report_state "$1")" in
         offline) echo offline ;;
         online | cannot_tell | not_installed | gate_missing) echo online ;;
@@ -226,7 +328,7 @@ predicted() {
 find_snapshot() {
     local line env
     EMB_REPO="" EMB_REV="" HF_HOME_DIR="" SNAP_LINK=""
-    line="$("$PY" -I -c 'import json, sys
+    line="$(t 20 "$PY" -I -c 'import json, sys
 try:
     m = json.load(open(sys.argv[1]))["models"][0]
     print(m["repo"], m["revision"])
@@ -238,7 +340,7 @@ except Exception:
         case "$line" in HF_HOME=*) HF_HOME_DIR="${line#HF_HOME=}" ;; esac
     done
     if [[ -z "$HF_HOME_DIR" ]]; then
-        HF_HOME_DIR="$(find /var/lib/hal0 -maxdepth 8 -type d -name 'models--*' 2>/dev/null | head -n 1)"
+        HF_HOME_DIR="$(t 60 find /var/lib/hal0 -maxdepth 8 -type d -name 'models--*' 2>/dev/null | head -n 1)"
         HF_HOME_DIR="${HF_HOME_DIR%/hub/*}"
     fi
     if [[ -n "$EMB_REPO" && -n "$EMB_REV" && -n "$HF_HOME_DIR" ]]; then
@@ -308,10 +410,11 @@ observe() {
         line="$(refusal_since "$MARK")"
         if [[ -n "$line" ]]; then
             OUTCOME="refused"
-            DETAIL="not active (${st:-unknown}); ${line:0:70}"
+            DETAIL="not active (${st:-unknown}); ${line#*refusing the start: }"
+            DETAIL="${DETAIL:0:75}"
             return 0
         fi
-        sleep "$POLL"
+        nap "$POLL"
     done
     return 0
 }
@@ -324,7 +427,11 @@ after_agrees() {
     S_STATE="$s"
     # no gate on the box: the report says so and the engine starts online, whatever the files hold
     case "$s" in gate_missing | not_installed) return 0 ;; esac
-    if [[ -z "$SNAP_LINK" ]]; then return 0; fi
+    # without the snapshot's path nothing can be compared with the files: a failure
+    if [[ -z "$SNAP_LINK" ]]; then
+        S_STATE="$s (the embedder snapshot link was not found)"
+        return 1
+    fi
     if snapshot_complete; then
         [[ "$s" == offline ]]
     else
@@ -344,7 +451,7 @@ scenario() {
     capture "$id" after
     save_journal "$id" "$MARK"
     S_AFTER="after-report $(report_state "$PROOF_DIR/$id.report-after.json")"
-    after_agrees "$PROOF_DIR/$id.report-after.json" || { ok=1; S_AFTER="$S_AFTER disagrees with the files"; }
+    after_agrees "$PROOF_DIR/$id.report-after.json" || { ok=1; S_AFTER="after-report $S_STATE disagrees with the files"; }
     [[ "$S_PRED" == "$expect" ]] || ok=1
     [[ "$OUTCOME" == "$expect" ]] || ok=1
     return "$ok"
@@ -365,7 +472,7 @@ wait_active() {
     until=$(($(now) + $1))
     while (($(now) <= until)); do
         [[ "$(unit_state)" == active ]] && return 0
-        sleep "$POLL"
+        nap "$POLL"
     done
     return 1
 }
@@ -399,20 +506,42 @@ check_incomplete_online() {
 }
 
 check_incomplete_offline() {
-    local id=incomplete-offline ok=0 mark first extra line nr delay up
+    local id=incomplete-offline ok=0 mark first extra line nr delay up kind why
     ensure_complete
     unlink_recorded || { fail "$id" "could not find the embedder snapshot's modules.json"; return 0; }
-    cut_network
+    if ! cut_network; then
+        why="$(no_cut_reason)"
+        fail "$id" "$why"
+        fail stop-hook-refused "$why"
+        fail recovers "$why"
+        relink || true
+        return 0
+    fi
     scenario "$id" refused || ok=1
     mark="$MARK"
     first="$(refusal_since "$mark")"
     if [[ "$first" == *modules.json* ]]; then extra="the gate's line names modules.json"; else ok=1; extra="the gate's line does not name modules.json"; fi
     verdict "$id" "$ok" "$extra; $(describe)"
-    # the refused start still emptied the runtime file
-    if [[ "$(envfile_kind)" == empty ]]; then
-        pass stop-hook-refused "offline.env is empty after the refused start"
+    # stop-hook-refused: after a refused start the runtime file is empty, but the
+    # stop phase (ExecStopPost=) empties it too, so an empty file alone cannot say who
+    # did it. Here the unit's stop hook is taken away (a drop-in that resets
+    # ExecStopPost=), the engine is stopped, the file is filled with STALE=1 (nothing
+    # empties it now) and the engine is started: the refused start's own gate is the
+    # only thing left that can empty the file. The drop-in is removed again at once.
+    mkdir -p "$UNIT_DIR"
+    printf '[Service]\nExecStopPost=\n' >"$UNIT_DIR/$NOSTOP_CONF"
+    t 60 systemctl daemon-reload >/dev/null 2>&1
+    t 120 systemctl stop "$UNIT" >/dev/null 2>&1
+    printf 'STALE=1\n' >"$RUN_DIR/offline.env"
+    start_unit start
+    observe
+    kind="$(envfile_kind)"
+    rm -f "$UNIT_DIR/$NOSTOP_CONF"
+    t 60 systemctl daemon-reload >/dev/null 2>&1
+    if [[ "$OUTCOME" == refused && "$kind" == empty ]]; then
+        pass stop-hook-refused "the gate itself emptied offline.env (the stop hook was out of the way and it held STALE=1 before the refused start)"
     else
-        fail stop-hook-refused "offline.env is $(envfile_kind) after the refused start"
+        fail stop-hook-refused "offline.env is $kind after a refused start with the stop hook out of the way (start $OUTCOME); it held STALE=1 before"
     fi
     restore_resolver
     if wait_active "$RECOVER_WAIT"; then
@@ -480,11 +609,11 @@ check_account_cannot() {
         fi
     }
     refused touch touch "$RUN_DIR/proof-new"
-    [[ -e "$RUN_DIR/proof-new" ]] && { ok=1; rm -f "$RUN_DIR/proof-new"; }
+    [[ -e "$RUN_DIR/proof-new" ]] && { ok=1; notes="$notes touch left a file;"; rm -f "$RUN_DIR/proof-new"; }
     refused ln ln -s /etc/hostname "$RUN_DIR/proof-link"
-    [[ -L "$RUN_DIR/proof-link" ]] && { ok=1; rm -f "$RUN_DIR/proof-link"; }
+    [[ -L "$RUN_DIR/proof-link" ]] && { ok=1; notes="$notes ln left a link;"; rm -f "$RUN_DIR/proof-link"; }
     refused mv-away mv "$f" "$RUN_DIR/proof-x"
-    [[ -e "$RUN_DIR/proof-x" ]] && { ok=1; mv -f "$RUN_DIR/proof-x" "$f"; }
+    [[ -e "$RUN_DIR/proof-x" ]] && { ok=1; notes="$notes mv moved offline.env away;"; mv -f "$RUN_DIR/proof-x" "$f"; }
     t 30 runuser -u "$ACCOUNT" -- sh -c 'printf "other\n" > "$1"' sh "$tmp/other" >/dev/null 2>&1
     refused rename-over mv -f "$tmp/other" "$f"
     refused unlink rm -f "$f"
@@ -518,11 +647,11 @@ check_stop_hook_clean() {
 check_leftover() {
     local id=leftover ok=0 notes="" before after entries mark
     t 120 systemctl stop "$UNIT" >/dev/null 2>&1
-    before="$(sha256sum /etc/hostname 2>/dev/null | cut -d' ' -f1)"
+    before="$(sha256sum "$HOSTNAME_FILE" 2>/dev/null | cut -d' ' -f1)"
     rm -rf "$RUN_DIR"
     mkdir -p "$RUN_DIR"
     : >"$RUN_DIR/stray-file"
-    ln -s /etc/hostname "$RUN_DIR/stray-link"
+    ln -s "$HOSTNAME_FILE" "$RUN_DIR/stray-link"
     mkfifo "$RUN_DIR/stray-fifo"
     mkdir "$RUN_DIR/stray-dir"
     chown -R "$ACCOUNT:" "$RUN_DIR"
@@ -531,10 +660,10 @@ check_leftover() {
     t 180 "$HAL0" doctor wrappers --fix >"$PROOF_DIR/$id.fix.txt" 2>&1
     notes="fix exit $?;"
     [[ "$(stat -c '%U:%G %a' "$RUN_DIR" 2>/dev/null)" == "root:root 755" ]] || { ok=1; notes="$notes directory not root:root 755;"; }
-    entries="$(find "$RUN_DIR" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort | tr '\n' ' ')"
+    entries="$(t 20 find "$RUN_DIR" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort | tr '\n' ' ')"
     [[ "$entries" == "offline.env " ]] || { ok=1; notes="$notes directory holds: ${entries:-nothing};"; }
-    after="$(sha256sum /etc/hostname 2>/dev/null | cut -d' ' -f1)"
-    [[ -n "$before" && "$before" == "$after" ]] || { ok=1; notes="$notes /etc/hostname changed;"; }
+    after="$(sha256sum "$HOSTNAME_FILE" 2>/dev/null | cut -d' ' -f1)"
+    [[ -n "$before" && "$before" == "$after" ]] || { ok=1; notes="$notes the hostname file changed;"; }
     start_unit start
     wait_active "$START_WAIT" || { ok=1; notes="$notes engine did not start;"; }
     save_journal "$id" "$mark"
@@ -549,8 +678,10 @@ check_gate_removed() {
     scenario "$id" online || ok=1
     st="$(t 90 "$HAL0" memory status 2>&1)"
     doc="$(t 180 "$HAL0" doctor all 2>&1)"
-    if grep -qi 'not installed' <<<"$st"; then notes="$notes status says not installed;"; else ok=1; notes="$notes status does not say not installed;"; fi
-    if grep -qi 'not installed' <<<"$doc"; then notes="$notes doctor says not installed;"; else ok=1; notes="$notes doctor does not say not installed;"; fi
+    # the product's own words (offline_start.py, _GATE_MISSING): "gate not installed:",
+    # looked for exactly, in each output on its own
+    if grep -qF 'gate not installed' <<<"$st"; then notes="$notes status says gate not installed;"; else ok=1; notes="$notes status does not say gate not installed;"; fi
+    if grep -qF 'gate not installed' <<<"$doc"; then notes="$notes doctor says gate not installed;"; else ok=1; notes="$notes doctor does not say gate not installed;"; fi
     t 180 "$HAL0" doctor wrappers --fix >"$PROOF_DIR/$id.fix.txt" 2>&1
     if [[ -e "$GATE" ]]; then
         notes="$notes doctor wrappers --fix put the gate back;"
@@ -596,7 +727,8 @@ check_missing_dir() {
     capture "$id" after
     save_journal "$id" "$mark"
     S_AFTER="$(report_state "$PROOF_DIR/$id.report-after.json")"
-    [[ "$S_PRED" == unknown ]] && { ok=1; notes="$notes the report before was unreadable;"; }
+    # the report before the start must have foretold the refusal, like every other check
+    [[ "$S_PRED" == refused ]] || { ok=1; notes="$notes the report did not predict a refusal;"; }
     verdict "$id" "$ok" "predicted $S_PRED before, after-report $S_AFTER;$notes"
 }
 
@@ -612,65 +744,97 @@ wait_attempts() {
     until=$(($(now) + $3))
     while (($(now) < until)); do
         (($(attempt_times "$1" | grep -c .) >= $2)) && return 0
-        sleep "$POLL"
+        nap "$POLL"
     done
     return 1
 }
 
-# deltas_after MARK TIMES...: the first two delays between consecutive attempts
-# that end at or after MARK (the delay from the last attempt before it counts), as
-# a comma list.
-deltas_after() {
-    local mark="$1" prev="" out="" x n=0
-    shift
-    for x in "$@"; do
-        if [[ -n "$prev" && "$x" -ge "$mark" && "$n" -lt 2 ]]; then
-            out="$out${out:+,}$((x - prev))"
-            n=$((n + 1))
-        fi
-        prev="$x"
-    done
-    echo "${out:-none}"
-}
-
 check_backoff() {
-    local id=backoff ok=0 mark m2 m3 lines until max=0 d prev="" i n x
-    local -a times=()
+    local id=backoff ok=0 mark m2 m3 lines until max=0 d prev="" i n x first="-" up=1 npre why1 why2 why3 rec
+    local -a times=() all=() gaps=() p2=()
     ensure_complete
     unlink_recorded || { fail "$id" "could not find the embedder snapshot's modules.json"; return 0; }
-    cut_network
+    if ! cut_network; then
+        fail "$id" "$(no_cut_reason)"
+        relink || true
+        return 0
+    fi
     capture "$id" before
     S_PRED="$(predicted "$PROOF_DIR/$id.report-before.json")"
     start_unit restart
     mark="$MARK"
     until=$((mark + BACKOFF_OBSERVE))
     while (($(now) < until)); do
-        sleep "$POLL"
+        nap "$POLL"
     done
+    # the first window: the delays must step up from the bottom to the ceiling
     mapfile -t times < <(attempt_times "$mark")
     n="${#times[@]}"
     lines="$(t 60 journalctl -u "$UNIT" --since "@$mark" --no-pager -o short-iso 2>/dev/null | grep -c .)"
     for x in "${times[@]}"; do
         if [[ -n "$prev" ]]; then
             d=$((x - prev))
+            gaps+=("$d")
             ((d > max)) && max="$d"
         fi
         prev="$x"
     done
+    [[ "${#gaps[@]}" -eq 0 ]] || first="${gaps[0]}"
+    for ((i = 1; i < ${#gaps[@]}; i++)); do
+        ((gaps[i] >= gaps[i - 1] - 2)) || up=0
+    done
+    # (at least three attempts is implied by the two checks below: a first delay under
+    # 100 s and a longest delay of 240 s or more need two different gaps, so three attempts)
+    ((up == 1)) || ok=1
+    [[ "$first" =~ ^[0-9]+$ ]] && ((first < 100)) || ok=1
+    ((max >= 240 && max <= 360)) || ok=1
+    why1="first delay ${first}s, longest delay ${max}s, $([[ "$up" == 1 ]] && echo stepped up || echo did not step up)"
+    # a manual restart: one attempt at once, then (what the unit's source predicts) the
+    # delays go on at the ceiling; what was seen is recorded either way
     sleep 1
     m2="$(now)"
     t 220 systemctl restart "$UNIT" >/dev/null 2>&1
-    wait_attempts "$m2" 3 "$BACKOFF_STEP_WAIT"
+    why2="after a manual restart: "
+    if [[ -z "$(refusal_since "$m2")" ]]; then
+        ok=1
+        why2="after a manual restart: no attempt at once;"
+    fi
+    if wait_attempts "$m2" 3 "$BACKOFF_STEP_WAIT"; then
+        mapfile -t p2 < <(attempt_times "$m2")
+        d=$((p2[1] - p2[0]))
+        i=$((p2[2] - p2[1]))
+        why2="$why2$d,$i"
+        ((d >= 240 && i >= 240)) || { ok=1; why2="$why2 (not the ceiling)"; }
+    else
+        ok=1
+        why2="${why2}a wait timed out"
+    fi
+    # reset-failed: the next delay after the attempt already waiting is the bottom's
     sleep 1
+    npre="$(attempt_times "$mark" | grep -c .)"
     m3="$(now)"
     t 30 systemctl reset-failed "$UNIT" >/dev/null 2>&1
-    wait_attempts "$m3" 2 "$BACKOFF_STEP_WAIT"
-    mapfile -t times < <(attempt_times "$mark")
+    why3="after reset-failed "
+    mapfile -t all < <(attempt_times "$mark")
+    if wait_attempts "$m3" 2 "$BACKOFF_STEP_WAIT"; then
+        mapfile -t all < <(attempt_times "$mark")
+        d=$((all[npre] - all[npre - 1]))
+        i=$((all[npre + 1] - all[npre]))
+        if ((i <= 20)); then
+            why3="${why3}restarted from the bottom: $d,$i"
+        else
+            ok=1
+            why3="${why3}did not restart from the bottom: $d,$i"
+        fi
+    else
+        ok=1
+        why3="${why3}a wait timed out"
+    fi
     {
         printf 'index\tepoch\tdelay_s\n'
         prev=""
         i=0
-        for x in "${times[@]}"; do
+        for x in "${all[@]}"; do
             i=$((i + 1))
             printf '%s\t%s\t%s\n' "$i" "$x" "$([[ -n "$prev" ]] && echo $((x - prev)) || echo -)"
             prev="$x"
@@ -679,12 +843,11 @@ check_backoff() {
     save_journal "$id" "$mark"
     restore_resolver
     relink || true
-    wait_active "$RECOVER_WAIT" || { ok=1; }
+    rec=""
+    wait_active "$RECOVER_WAIT" || { ok=1; rec="engine did not recover; "; }
     capture "$id" after
     [[ "$S_PRED" == refused ]] || ok=1
-    ((n >= 3)) || ok=1
-    ((max >= 240 && max <= 360)) || ok=1
-    verdict "$id" "$ok" "predicted $S_PRED; $n refused starts and $lines journal lines in ${BACKOFF_OBSERVE}s; longest delay ${max}s; after a manual restart: $(deltas_after "$m2" "${times[@]}"); after reset-failed: $(deltas_after "$m3" "${times[@]}"); recovered: $(unit_state)"
+    verdict "$id" "$ok" "${rec}predicted $S_PRED; $n refused starts, $lines journal lines in ${BACKOFF_OBSERVE}s; $why1; $why2; $why3"
 }
 
 # ── part B ───────────────────────────────────────────────────────────────────
@@ -711,7 +874,7 @@ check_complete_boot() {
 queue_read() {
     local out
     out="$(t 40 "$HAL0" memory ops list --json 2>/dev/null)" || return 1
-    printf '%s' "$out" | "$PY" -I -c '
+    printf '%s' "$out" | t 20 "$PY" -I -c '
 import json, sys
 from datetime import datetime, timezone
 try:
@@ -751,7 +914,7 @@ drain_wait() {
         fi
         ((clean >= 2)) && return 0
         (($(now) >= until)) && return 1
-        sleep "$POLL"
+        nap "$POLL"
     done
 }
 
@@ -766,26 +929,36 @@ check_switch() {
     capture "$id" before
     S_PRED="$(predicted "$PROOF_DIR/$id.report-before.json")"
     MARK="$(now)"
-    cut_network
-    # never --allow-pending: the queue is drained, and a switch must not run over retains
-    "$HAL0" memory embedder switch "$SWITCH_MODEL" --apply --json >"$PROOF_DIR/switch.out" 2>"$PROOF_DIR/switch.err" &
+    if ! cut_network; then
+        fail "$id" "$(no_cut_reason)"
+        return 0
+    fi
+    # Never --allow-pending: the queue is drained, and a switch must not run over
+    # retains. The switch runs in a session of its own (setsid, so no signal sent to
+    # this script's group reaches it by accident) with its own deadline; its pid is the
+    # group recorded in BG_PID, ended on every way out (kill_background).
+    setsid timeout --foreground -k 2 $((SWITCH_WAIT + 60)) "$HAL0" memory embedder switch "$SWITCH_MODEL" --apply --json \
+        >"$PROOF_DIR/switch.out" 2>"$PROOF_DIR/switch.err" &
     spid=$!
+    BG_PID="$spid"
     began="$MARK"
     until=$((began + SWITCH_WAIT))
-    sleep "$SWITCH_RESTORE_AFTER"
+    nap "$SWITCH_RESTORE_AFTER"
     restore_resolver
     while kill -0 "$spid" 2>/dev/null && (($(now) < until)); do
-        sleep "$POLL"
+        nap "$POLL"
     done
     if kill -0 "$spid" 2>/dev/null; then
-        kill -TERM "$spid" 2>/dev/null
+        kill_background
         ok=1
         notes="the switch was still running after ${SWITCH_WAIT}s and was stopped;"
     else
         wait "$spid" || rc=$?
+        BG_PID=""
         [[ "$rc" == 0 ]] || { ok=1; notes="the switch exited $rc;"; }
     fi
     refusals="$(t 60 journalctl -u "$UNIT" --since "@$MARK" --no-pager -o cat 2>/dev/null | grep -c 'refusing the start')"
+    ((${refusals:-0} >= 1)) || { ok=1; notes="$notes no start was refused during the cut;"; }
     save_journal "$id" "$MARK"
     capture "$id" after
     find_snapshot "$PROOF_DIR/$id.report-after.json" || true
@@ -801,16 +974,78 @@ check_no_cst_offline() {
     fi
     capture setup before
     find_snapshot "$PROOF_DIR/setup.report-before.json" || true
-    cut_network
+    if ! cut_network; then
+        fail "$id" "$(no_cut_reason)"
+        return 0
+    fi
     scenario "$id" offline || ok=1
     restore_resolver
     verdict "$id" "$ok" "$(describe)"
+}
+
+# ── evidence ─────────────────────────────────────────────────────────────────
+
+# check_evidence_scan: before anything leaves the guest, every file this proof saved
+# (the top of the proof directory) is scanned for token-shaped strings, which are
+# replaced by <redacted> in place (the file's mode is kept): hf_ and sk- tokens, a
+# Bearer credential, and the value of a key, token, secret or password setting that is
+# 40 or more key characters. A plain revision in running text is left alone. PASS when
+# every file was scanned (the count of replacements is the reason), FAIL naming the
+# files that could not be read or rewritten.
+check_evidence_scan() {
+    local out replaced files bad
+    out="$(t 120 "$PY" -I -c '
+import os, re, stat, sys
+pats = [
+    (re.compile(r"hf_[A-Za-z0-9]{20,}"), "<redacted>"),
+    (re.compile(r"sk-[A-Za-z0-9]{20,}"), "<redacted>"),
+    (re.compile(r"(Bearer )[A-Za-z0-9._-]{16,}"), r"\1<redacted>"),
+    (re.compile(r"((?:key|token|secret|password|passwd)[A-Za-z0-9_]*[\"\x27]?\s*[=:]\s*[\"\x27]?)[A-Za-z0-9+/_=-]{40,}", re.I), r"\1<redacted>"),
+]
+root = sys.argv[1]
+replaced = files = 0
+bad = []
+for name in sorted(os.listdir(root)):
+    path = os.path.join(root, name)
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        if st.st_size > 16 * 1024 * 1024:
+            raise OSError("too large")
+        with open(path, "rb") as fh:
+            text = fh.read().decode("latin-1")
+        n = 0
+        for rx, sub in pats:
+            text, k = rx.subn(sub, text)
+            n += k
+        if n:
+            tmp = path + ".scan"
+            with open(tmp, "wb") as fh:
+                fh.write(text.encode("latin-1"))
+            os.chmod(tmp, stat.S_IMODE(st.st_mode))
+            os.replace(tmp, path)
+            replaced += n
+            files += 1
+    except Exception:
+        bad.append(name)
+print(replaced, files, ",".join(bad) or "-")
+' "$PROOF_DIR" 2>/dev/null)"
+    read -r replaced files bad <<<"$out"
+    if [[ ! "$replaced" =~ ^[0-9]+$ ]]; then
+        fail evidence-scan "the scan did not run (no interpreter?)"
+    elif [[ "$bad" != "-" ]]; then
+        fail evidence-scan "could not scan: ${bad} (${replaced} replaced in ${files} files)"
+    else
+        pass evidence-scan "${replaced} replaced in ${files} files"
+    fi
 }
 
 # ── running them ─────────────────────────────────────────────────────────────
 
 run_only() {
     case "$1" in
+        evidence-scan) check_evidence_scan ;;
         complete) check_complete ;;
         incomplete-online) check_incomplete_online ;;
         incomplete-offline) check_incomplete_offline ;;
@@ -830,19 +1065,52 @@ run_only() {
     esac
 }
 
-# run_unit NAME SECONDS ID...: one check in its own process under its own deadline;
-# its PROOF lines are passed on, and an id it did not report is a FAIL.
+# UNIT_PID: the check being run, in a session (and so a process group) of its own.
+UNIT_PID=""
+
+# kill_unit_group: end the running check's whole group, the recorded pid's and
+# nothing found by name: TERM (its trap restores what it changed), up to 6 s for it
+# to go, then KILL.
+kill_unit_group() {
+    local n
+    [[ -n "$UNIT_PID" ]] || return 0
+    kill -TERM -- "-$UNIT_PID" 2>/dev/null
+    for ((n = 0; n < 30; n++)); do
+        kill -0 "$UNIT_PID" 2>/dev/null || break
+        sleep 0.2
+    done
+    kill -KILL -- "-$UNIT_PID" 2>/dev/null
+    UNIT_PID=""
+    return 0
+}
+
+# run_unit NAME SECONDS ID...: one check in its own process group under its own
+# deadline (when it runs out the group is ended, so a restart or a switch it started
+# cannot run on into the next check); its PROOF lines are passed on, and an id it did
+# not report is a FAIL. What it left undone (it was killed) is undone and reported.
 run_unit() {
-    local name="$1" secs="$2" id rc=0 out="$PROOF_DIR/$1.out" lines
+    local name="$1" secs="$2" id rc=0 out="$PROOF_DIR/$1.out" lines until
     shift 2
     [[ -z "${HAL0_PROOF_UNIT_TIMEOUT:-}" ]] || secs="$HAL0_PROOF_UNIT_TIMEOUT"
-    timeout --foreground -k 5 "$secs" bash "$SELF" --only "$name" >"$out" 2>"$PROOF_DIR/$name.err" || rc=$?
+    setsid bash "$SELF" --only "$name" >"$out" 2>"$PROOF_DIR/$name.err" &
+    UNIT_PID=$!
+    until=$(($(now) + secs))
+    while kill -0 "$UNIT_PID" 2>/dev/null && (($(now) < until)); do
+        sleep 0.5
+    done
+    if kill -0 "$UNIT_PID" 2>/dev/null; then
+        kill_unit_group
+        rc=124
+    else
+        wait "$UNIT_PID" || rc=$?
+        UNIT_PID=""
+    fi
     lines="$(grep '^PROOF ' "$out" 2>/dev/null)"
     [[ -z "$lines" ]] || printf '%s\n' "$lines"
     for id in "$@"; do
         grep -q "^PROOF $id " <<<"$lines" || fail "$id" "check did not report (it ended with exit $rc)"
     done
-    cleanup
+    report_leftovers "cleanup-$name" "the check was cut off"
 }
 
 part_a() {
@@ -857,6 +1125,7 @@ part_a() {
     run_unit gate-removed 1200 gate-removed
     run_unit missing-dir 1500 missing-dir
     run_unit backoff 4800 backoff
+    run_unit evidence-scan 300 evidence-scan
     # the prediction the boot is judged against: a whole snapshot, the network on
     capture complete-boot before
     printf 'PROOF-REBOOT-REQUEST\n'
@@ -867,9 +1136,23 @@ part_b() {
     run_unit complete-boot 900 complete-boot
     run_unit switch-refused-first 4800 switch-refused-first
     run_unit no-cst-offline 900 no-cst-offline
+    run_unit evidence-scan 300 evidence-scan
+}
+
+# entry_signals: one line saying which of INT, HUP and TERM were ignored when this
+# run started (an ignored signal stays ignored and cannot be trapped). TERM ignored
+# is a FAIL: no check that cuts the resolver will do so (see cut_network).
+entry_signals() {
+    if [[ "$ENTRY_IGNORED" == *TERM* ]]; then
+        fail entry-signals "TERM is ignored on entry (${ENTRY_IGNORED}): no cut is made in this run"
+    else
+        pass entry-signals "ignored on entry: ${ENTRY_IGNORED}"
+    fi
 }
 
 main() {
+    # before any trap is set: a signal ignored on entry cannot be trapped afterwards
+    ENTRY_IGNORED="$(ignored_on_entry)"
     trap cleanup EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -879,11 +1162,15 @@ main() {
         fail setup "hal0 was not found in the guest"
         return 0
     fi
-    save_resolver
     if [[ "${1:-}" == "--only" ]]; then
+        save_resolver
         run_only "${2:-}"
         return $?
     fi
+    entry_signals
+    # a start on what a run that was killed left behind: undo it, and say what
+    report_leftovers startup-cleanup "a run that was killed left changes"
+    save_resolver
     if [[ "${1:-}" == "--after-reboot" ]]; then
         part_b
     else

@@ -26,10 +26,13 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import signal
 import sys
 import time
 
 DELAYS = [3, 5, 8, 12, 19, 30, 48, 76, 120, 190, 300]
+DIP_DELAYS = [3, 5, 8, 300, 12, 19, 30, 48, 76, 120, 190, 300]  # a delay that goes down again
 STATE = os.path.join(os.environ["FAKEBOX_DIR"], "box.json")
 RATE = float(os.environ.get("FAKEBOX_RATE", "100"))
 BUGS = set(filter(None, os.environ.get("FAKEBOX_BUG", "").split(",")))
@@ -104,24 +107,45 @@ def write_env(text: str) -> None:
         pass
 
 
+def nostop() -> bool:
+    """The proof's drop-in that empties the unit's stop hooks (ExecStopPost=)."""
+    return os.path.exists(os.path.join(UNIT_DIR, "zz-proof-nostop.conf"))
+
+
 def decide(box: dict) -> tuple[str, str]:
     """(outcome, reason) of a start now, as the gate would decide it."""
-    repo = box["repo"]
     if not os.path.isfile(GATE):
         return "online", "gate not installed"
-    if not os.path.isdir(RUN_DIR):
+    if not os.path.isdir(RUN_DIR) and "start_ignores_missing_dir" not in BUGS:
         return (
             "refuse",
             f"the runtime directory {RUN_DIR} is missing, so every start of the engine is "
             "refused until it is made right; run `sudo hal0 doctor wrappers --fix`",
         )
+    if forced() and "forced_blocks_complete" in BUGS:
+        return "refuse", "the unit sets HF_HUB_OFFLINE itself and the start is refused anyway"
+    outcome, reason = snapshot_decision(box)
+    # defects of the START alone: the report (snapshot_decision) still says the truth
+    if outcome == "refuse" and "start_online_despite_cut" in BUGS:
+        return "online", reason
+    if outcome == "offline" and "complete_start_online" in BUGS:
+        return "online", reason
+    return outcome, reason
+
+
+def snapshot_decision(box: dict) -> tuple[str, str]:
+    """What the gate decides from the files alone (what its --report mode says)."""
+    repo = box["repo"]
     if complete(box):
         return "offline", f"every file is in the snapshot ({repo})"
     if forced():
-        return "refuse", (
-            f"embedder {repo}: modules.json is missing, and the unit sets HF_HUB_OFFLINE itself"
-        )
+        why = "and the unit sets HF_HUB_OFFLINE itself"
+        if "forced_text_missing" in BUGS:
+            why = "and the engine would start offline without it"
+        return "refuse", f"embedder {repo}: modules.json is missing, {why}"
     if cut() and "no_refuse" not in BUGS:
+        if "refusal_names_nothing" in BUGS:
+            return "refuse", f"embedder {repo}: a file is missing, and the host did not answer"
         return "refuse", f"embedder {repo}: modules.json is missing, and the host did not answer"
     return "online", f"embedder {repo}: modules.json is missing, and the host answers"
 
@@ -129,15 +153,22 @@ def decide(box: dict) -> tuple[str, str]:
 def attempt(box: dict, real: float) -> bool:
     """One start attempt at ``real``: True when the unit is active after it."""
     outcome, reason = decide(box)
+    if "never_recover" in BUGS and box["unit"] == "retrying":
+        outcome, reason = "refuse", "embedder: modules.json is missing, and the host did not answer"
     if outcome == "refuse":
-        if os.path.isdir(RUN_DIR):
+        # the gate empties the runtime file first, even when it refuses...
+        if os.path.isdir(RUN_DIR) and "gate_keeps_file" not in BUGS:
             write_env("")
         log(box, real, REFUSE + reason)
+        # ...and the unit's stop hook empties it again after the failed start
+        if os.path.isdir(RUN_DIR) and not nostop():
+            write_env("")
         return False
     write_env(OFFLINE_TEXT if outcome == "offline" else "")
-    if outcome == "online":
+    if outcome == "online" and "no_fetch" not in BUGS:
         fetch(box)
     box["unit"] = "active"
+    box["idx"] = 0
     box["active_sim"] = sim(box, real)
     os.makedirs(f"{PROC}/{PID}", exist_ok=True)
     with open(f"{PROC}/{PID}/environ", "w", encoding="utf-8") as fh:
@@ -156,30 +187,55 @@ def tick(box: dict) -> None:
             return
         box["idx"] += 1
         box["nrestarts"] += 1
-        box["next"] = at + DELAYS[min(box["idx"], len(DELAYS) - 1)] / RATE
+        box["next"] = at + delay(box["idx"]) / RATE
+
+
+def delay(idx: int) -> float:
+    """The restart delay at step ``idx`` (RestartSec=3 stepping to RestartMaxDelaySec=300)."""
+    if "flat_delay" in BUGS:
+        return 300
+    steps = DIP_DELAYS if "dip_delay" in BUGS else DELAYS
+    return steps[min(idx, len(steps) - 1)]
 
 
 def stop(box: dict) -> None:
-    if box["unit"] != "inactive" and os.path.isdir(RUN_DIR):
+    if (
+        box["unit"] != "inactive"
+        and os.path.isdir(RUN_DIR)
+        and not nostop()
+        and "stop_keeps_file" not in BUGS
+    ):
         write_env("")
     box["unit"] = "inactive"
 
 
 def begin(box: dict) -> int:
+    # A manual restart keeps the restart step a retrying unit had reached: one
+    # attempt at once, then the delays go on from there. A fresh start begins at step 0.
+    was_retrying = box["unit"] == "retrying"
+    box["started_once"] = True
     stop(box)
-    box["idx"] = 0
+    if not was_retrying or "restart_resets_steps" in BUGS:
+        box["idx"] = 0
     now = time.time()
+    if was_retrying and "restart_no_attempt_now" in BUGS:
+        box["unit"] = "retrying"  # a restart that only re-arms the timer
+        box["next"] = now + delay(box["idx"]) / RATE
+        return 1
     if attempt(box, now):
         return 0
     box["unit"] = "retrying"
-    box["next"] = now + DELAYS[0] / RATE
+    box["next"] = now + delay(box["idx"]) / RATE
     return 1
 
 
 def systemctl(argv: list[str]) -> int:
     box = load()
-    tick(box)
     verb = argv[0] if argv else ""
+    # A start or restart cancels the retry timer that was running; every other call
+    # first lets the attempts that fell due meanwhile happen.
+    if verb not in ("start", "restart"):
+        tick(box)
     rc = 0
     if verb == "is-active":
         state = {"active": "active", "retrying": "activating"}.get(box["unit"], "inactive")
@@ -195,16 +251,22 @@ def systemctl(argv: list[str]) -> int:
             print(time.strftime("%a %Y-%m-%d %H:%M:%S UTC", time.gmtime(box["active_sim"])))
         elif prop == "Environment":
             print(f"HF_HOME={HF} HINDSIGHT_API_EMBEDDINGS_PROVIDER=local")
+    elif verb == "start" and "start_dead" in BUGS:
+        pass  # the start does nothing: the unit stays down
     elif verb in ("start", "restart"):
         if "hang" in BUGS:
+            with open(os.path.join(os.environ["FAKEBOX_DIR"], "hang.pid"), "a") as fh:
+                fh.write(f"{os.getpid()}\n")
+            if "hang_ignores_term" in BUGS:
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
             time.sleep(60)
         rc = begin(box)
     elif verb == "stop":
         stop(box)
     elif verb == "reset-failed":
-        box["idx"] = 0
-        if box["unit"] == "retrying":
-            box["next"] = time.time() + DELAYS[0] / RATE
+        # the restart step goes back to the bottom; an attempt already waiting keeps its time
+        if "no_reset" not in BUGS:
+            box["idx"] = 0
     save(box)
     return rc
 
@@ -232,24 +294,36 @@ def journalctl(argv: list[str]) -> int:
 
 
 def report(box: dict) -> dict:
-    outcome, reason = decide(box)
+    # The report mode of the gate looks at the files only; a runtime directory that
+    # is wrong shows in runtime_problem, not in state.
+    outcome, reason = snapshot_decision(box)
     state = {"offline": "offline", "online": "online", "refuse": "refuse"}[outcome]
     result: dict = {
         "state": state, "reason": reason, "runtime_problem": None,
         "models": [{"role": "embedder", "repo": box["repo"], "revision": box["rev"],
                     "missing": None if complete(box) else "modules.json is missing"}],
     }  # fmt: skip
+    if "no_models" in BUGS:
+        result["models"] = []
+    # reports that go wrong only once the unit has been started
+    if box.get("started_once"):
+        if "late_report_online" in BUGS:
+            result["state"] = "online"
+        if "late_report_offline" in BUGS:
+            result["state"] = "offline"
     if not os.path.isfile(GATE):
         result["state"] = "gate_missing"
         result["reason"] = (
             "gate not installed: the drop-in is in place but the gate file is missing, so the "
             "engine starts online with no check at all; run `sudo hal0 doctor wrappers --fix`"
         )
-    if not os.path.isdir(RUN_DIR):
+    if not os.path.isdir(RUN_DIR) and "report_ignores_missing_dir" not in BUGS:
         result["runtime_problem"] = (
             f"the runtime directory {RUN_DIR} is missing, so every start of the engine is "
             "refused until it is made right; run `sudo hal0 doctor wrappers --fix`"
         )
+        if "problem_text_vague" in BUGS:
+            result["runtime_problem"] = "something under /run is wrong"
     if "wrong_report" in BUGS:
         result["state"] = "offline"
     result["line"] = f"next start: {result['state']} ({result['reason']})"
@@ -263,8 +337,16 @@ def doctor_fix(box: dict) -> None:
         os.makedirs(os.path.dirname(GATE), exist_ok=True)
         with open(GATE, "w", encoding="utf-8") as fh:
             fh.write("#!/usr/bin/env python3\n")
-    os.makedirs(RUN_DIR, exist_ok=True)
-    if "fix_leaves_strays" not in BUGS:
+    if "fix_no_dir" not in BUGS:
+        os.makedirs(RUN_DIR, exist_ok=True)
+    if os.path.isdir(RUN_DIR) and "fix_follows_link" in BUGS:
+        # a fix that writes THROUGH a stray symlink in the directory
+        for name in os.listdir(RUN_DIR):
+            path = os.path.join(RUN_DIR, name)
+            if os.path.islink(path):
+                with open(os.readlink(path), "a", encoding="utf-8") as fh:
+                    fh.write("changed\n")
+    if os.path.isdir(RUN_DIR) and "fix_leaves_strays" not in BUGS:
         for name in os.listdir(RUN_DIR):
             if name != "offline.env":
                 path = os.path.join(RUN_DIR, name)
@@ -273,9 +355,18 @@ def doctor_fix(box: dict) -> None:
                 else:
                     os.unlink(path)
     env = os.path.join(RUN_DIR, "offline.env")
-    if not os.path.exists(env):
+    if os.path.isdir(RUN_DIR) and not os.path.exists(env):
         with open(env, "w", encoding="utf-8"):
             pass
+
+
+def reworded(line: str, silent_bug: str) -> str:
+    """The product's line, with the "gate not installed" wording damaged by a defect."""
+    if silent_bug in BUGS:
+        return line.replace("gate not installed", "gate absent")
+    if "wording_close" in BUGS:
+        return line.replace("gate not installed", "the gate is not installed")
+    return line
 
 
 def hal0(argv: list[str]) -> int:
@@ -288,16 +379,10 @@ def hal0(argv: list[str]) -> int:
         else:
             print(data["line"])
     elif argv[:2] == ["memory", "status"]:
-        data = report(box)
-        line = data["line"]
-        if "status_silent" in BUGS:
-            line = line.replace("not installed", "absent")
+        line = reworded(report(box)["line"], "status_silent")
         print(f"Offline start  {line}")
     elif argv[:2] == ["doctor", "all"]:
-        data = report(box)
-        line = data["line"]
-        if "status_silent" in BUGS:
-            line = line.replace("not installed", "absent")
+        line = reworded(report(box)["line"], "doctor_silent")
         print(f"Memory engine offline start  {line}")
     elif argv[:3] == ["doctor", "wrappers", "--fix"]:
         doctor_fix(box)
@@ -312,9 +397,20 @@ def hal0(argv: list[str]) -> int:
     elif argv[:3] == ["memory", "embedder", "switch"]:
         with open(os.path.join(os.environ["FAKEBOX_DIR"], "switch.argv"), "w") as fh:
             fh.write(" ".join(argv) + "\n")
+        with open(os.path.join(os.environ["FAKEBOX_DIR"], "switch.pid"), "w") as fh:
+            fh.write(f"{os.getpid()}\n")
         if "switch_fails" in BUGS:
             sys.stderr.write("switch failed\n")
             return 1
+        if cut() and "switch_no_refusal" not in BUGS:
+            # the switch restarts the engine, and with the network cut the gate refuses
+            now = time.time()
+            box = load()
+            why = "the new model is missing, and the host did not answer"
+            log(box, now, REFUSE + f"embedder {box['repo']}: {why}")
+            save(box)
+        if "switch_hangs" in BUGS:
+            time.sleep(60)
         deadline = time.time() + 30
         while cut() and time.time() < deadline:
             time.sleep(0.1)
@@ -334,8 +430,34 @@ def runuser(argv: list[str]) -> int:
     cmd = argv[argv.index("--") + 1 :] if "--" in argv else []
     in_run = [a for a in cmd if a.startswith(RUN_DIR)]
     env_file = os.path.join(RUN_DIR, "offline.env")
+    if "swap_but_fail" in BUGS and os.path.basename(cmd[0]) == "mv" and env_file in in_run:
+        # the move REPORTS failure but the file was replaced all the same
+        staged = env_file + ".swap"
+        shutil.copyfile(cmd[-2], staged)  # the source may be on another filesystem
+        os.replace(staged, env_file)
+        sys.stderr.write("mv: cannot move: Permission denied\n")
+        return 1
+    name = os.path.basename(cmd[0]) if cmd else ""
+    # defects: a command that reports failure but did its work, and one that "succeeds" idly
+    if in_run and name == "touch" and "touch_but_fail" in BUGS:
+        open(in_run[0], "a").close()
+        return 1
+    if in_run and name == "ln" and "ln_but_fail" in BUGS:
+        os.symlink(cmd[-2], in_run[0])
+        return 1
+    if in_run and name == "mv" and "mv_away_but_fail" in BUGS and cmd[-2] == env_file:
+        os.rename(env_file, cmd[-1])
+        return 1
+    if in_run and name in ("touch", "ln", "mv", "rm") and "account_noop_success" in BUGS:
+        return 0
+    if name == "sh" and env_file in in_run and len(cmd) > 2:
+        if "account_write_denied" in BUGS and "printf" in cmd[2]:
+            sys.stderr.write("sh: Permission denied\n")
+            return 1
+        if "account_empty_denied" in BUGS and cmd[2].startswith(":"):
+            sys.stderr.write("sh: Permission denied\n")
+            return 1
     if in_run and "account_can" not in BUGS:
-        name = os.path.basename(cmd[0])
         if name in ("touch", "ln", "mv", "rm"):
             sys.stderr.write(f"{name}: cannot modify '{in_run[0]}': Permission denied\n")
             return 1
@@ -350,6 +472,8 @@ def curl(argv: list[str]) -> int:
     box = load()
     tick(box)
     save(box)
+    if "unhealthy" in BUGS:
+        return 22
     return 0 if box["unit"] == "active" else 22
 
 
