@@ -19,6 +19,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -1246,7 +1247,13 @@ RESOLVE_STUBS = {
     # carries on and succeeds
     "shell-gets-it": 'kill -INT $$; sleep 0.3; echo "python3.12"',
     "fails": "return 1",
-    "works": 'echo "python3.12"',
+    # the lookup installs python3.12 into the test's own bin directory and names it:
+    # the installer uses a looked-up name only when it is a command that exists, and
+    # the machine running the tests may have no python3.12 of its own
+    "works": (
+        "printf '#!/bin/sh\\nexit 0\\n' > \"$_TEST_BIN/python3.12\"; "
+        'chmod 755 "$_TEST_BIN/python3.12"; echo "python3.12"'
+    ),
 }
 
 
@@ -1257,6 +1264,9 @@ def _python_first_script(tmp_path: Path, how: str) -> str:
     return f"""
 set -euo pipefail
 IFS=$'\\n\\t'
+_TEST_BIN={shlex.quote(str(tmp_path / "bin"))}
+mkdir -p "$_TEST_BIN"
+PATH="$_TEST_BIN:$PATH"
 PY="no-such-python-xyz"
 CURRENT_STEP="Pre-flight checks"
 source "{ROOT}/installer/lib/ui.sh"
