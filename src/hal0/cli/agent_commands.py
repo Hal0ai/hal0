@@ -2420,9 +2420,46 @@ def agent_reprovision(
     # §7.4: drops to hal0 when root (see _provision_hermes) so a re-converge run
     # re-renders config.yaml born hal0:hal0, matching first install.
     rc = _provision_hermes(repair=repair, offline=offline, verbose=verbose)
+    if rc == 0 and repair:
+        _restore_missing_gateway_unit()
     if rc == 0:
         _reconcile_upstreams_best_effort()
     raise typer.Exit(rc)
+
+
+def _restore_missing_gateway_unit() -> None:
+    """After a successful ``--repair``: put back a missing gateway unit (#4080).
+
+    The bootstrap pipeline rebuilds the release and config but never writes
+    ``hermes-gateway.service``; only the install path does
+    (:func:`_install_hermes_gateway`). A box that lost the unit file was left
+    with a FAIL doctor row although ``--repair`` reported success.
+
+    Only when the unit file is absent: a present unit is left to the paths that
+    own it. A symlink there (a persistent mask, an operator's choice) is not
+    "absent", and :func:`_install_hermes_gateway` itself refuses a runtime mask
+    and keeps a disabled gateway off. The root parent does the work; the
+    privilege-dropped child it re-execs does nothing here. A non-root run cannot
+    write ``/etc/systemd/system`` and names the command that can.
+    """
+    import os as _os
+    from pathlib import Path as _Path
+
+    if _os.environ.get(_RESTART_OWNER_ENV) == "parent":
+        return
+    unit = _Path(_HERMES_GATEWAY_UNIT)
+    if unit.exists() or unit.is_symlink():
+        return
+    if _os.geteuid() != 0:
+        console.print(
+            f"[yellow]hermes-gateway unit missing ({_HERMES_GATEWAY_UNIT}); "
+            "--repair restores it only when run as root.[/yellow]\n"
+            "[dim]run: sudo hal0 agent reprovision hermes --repair "
+            "(or sudo hal0 agent install hermes)[/dim]"
+        )
+        return
+    console.print("[bold]Restoring the missing gateway unit[/bold] (hermes-gateway.service) …")
+    _install_hermes_gateway()
 
 
 # ── Personas (PR-3, v0.3) ───────────────────────────────────────────────────
