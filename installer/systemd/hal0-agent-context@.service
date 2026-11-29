@@ -22,14 +22,28 @@ User=hal0
 Group=hal0
 
 # The environment the ExecStartPre had: the agent unit's own variables and
-# env files. render-context reads HAL0_API_URL / HAL0_DASHBOARD_URL from the
-# per-agent env file and HAL0_INFERENCE_BASE from here; HERMES_HOME and the
-# Python policy file keep it identical to the old in-unit run.
+# env files. render-context reads HAL0_API_URL / HAL0_DASHBOARD_URL and
+# HAL0_INFERENCE_BASE from its environment; HERMES_HOME and the Python policy
+# file keep it identical to the old in-unit run.
 Environment="HAL0_AGENT_ID=%i"
 EnvironmentFile=-/etc/hal0/agents/%i.env
 Environment="HERMES_HOME=/var/lib/hal0/.hermes"
 EnvironmentFile=-/etc/hal0/hermes-python.env
+# The default only. systemd ranks EnvironmentFile= above Environment=, so a
+# HAL0_INFERENCE_BASE in either env file here replaces it.
 Environment="HAL0_INFERENCE_BASE=http://127.0.0.1:8080"
+# The operator's overrides for the agent (#4298): the file an operator puts
+# KEY=value in to change a key the generated %i.env sets. The hermes agent
+# unit's shipped drop-in loads the same file, also last, so the rendered files
+# state the addresses the agent runs with (HAL0_DASHBOARD_URL, HAL0_API_URL,
+# HAL0_INFERENCE_BASE). hal0 never creates the file.
+#
+# A drop-in for hal0-agent@%i.service does NOT apply to this unit: systemd
+# keeps drop-ins per unit. An `Environment=` line set there for one of those
+# three variables needs the same line here, added with
+# `systemctl edit hal0-agent-context@%i`; or, simpler, put KEY=value in the
+# override file, which both units load.
+EnvironmentFile=-/etc/hal0/agents/%i.override.env
 
 # render-context exits 0 even when the render degrades; a failure here is a
 # crash or a timeout, and the agent starts anyway (it only Wants= this unit).

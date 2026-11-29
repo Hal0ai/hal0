@@ -203,3 +203,11 @@ It runs as `hal0` in its own oneshot, `hal0-agent-context@<id>.service`, which
 `hal0-agent@hermes.service` pulls in with `Wants=` and `After=`. A failed
 render never stops the agent from starting; read it with
 `journalctl -u hal0-agent-context@hermes`.
+
+To change `HAL0_DASHBOARD_URL`, `HAL0_API_URL` or `HAL0_INFERENCE_BASE` for
+the agent, put `KEY=value` in `/etc/hal0/agents/<id>.override.env` (root-owned;
+hal0 never creates or rewrites it). The Hermes agent unit and the oneshot both
+load that file last, so the agent and its context files state the same
+address. A drop-in for `hal0-agent@<id>.service` does not apply to the
+oneshot: for an `Environment=` line set there, add the same line with
+`systemctl edit hal0-agent-context@<id>`, or move it to the override file.
