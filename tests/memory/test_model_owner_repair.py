@@ -427,3 +427,82 @@ def test_refresh_empty_queues_a_full_refresh_and_reports_a_failure():
 
 def test_refresh_command_name():
     assert REFRESH_COMMAND == "hal0 memory mm refresh"
+
+
+def test_an_empty_model_whose_scope_admits_another_agents_private_doc_is_not_refreshed():
+    """An already-flagged model a failed refresh left empty is held to the same
+    foreign-document check as every other model: a private document owned by
+    bob that also carries agent:alice is inside alice's scope, so refreshing
+    alice's empty model would let alice read bob's document. It is skipped and
+    reported, and nothing is written."""
+    admin = FakeAdmin()
+    admin.bank(
+        "b",
+        models=[
+            {
+                **_mm("alice-empty", ["agent:alice"], FLAGGED),
+                "content": "",
+                "last_refresh_failed_at": FAILED_AT,
+            }
+        ],
+        docs=[[PRIVATE, "agent:bob", "agent:alice"]],
+    )
+    report = survey(admin)
+    assert report.empty == []
+    assert report.findings == []
+    [(finding, reason)] = report.skipped
+    assert finding.model_id == "alice-empty" and "agent:alice" in reason and "d0" in reason
+    refresh_empty(admin, report.empty)
+    apply_repairs(admin, report.findings)
+    assert admin.writes() == []
+
+
+def test_an_empty_model_in_a_bank_with_too_many_private_docs_is_not_refreshed(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """When the bank holds more private documents than the scan reads, the
+    empty model's scope cannot be checked, so it is skipped and reported, as
+    every other model in such a bank is."""
+    import hal0.memory.model_owner_repair as repair
+
+    monkeypatch.setattr(repair, "_PAGE", 1)
+    monkeypatch.setattr(repair, "_PRIVATE_SCAN_PAGES", 1)
+    admin = FakeAdmin()
+    admin.bank(
+        "b",
+        models=[
+            {
+                **_mm("alice-empty", ["agent:alice"], FLAGGED),
+                "content": "",
+                "last_refresh_failed_at": FAILED_AT,
+            }
+        ],
+        docs=[[PRIVATE, "agent:alice"], [PRIVATE, "agent:alice"]],
+    )
+    report = survey(admin)
+    assert report.empty == []
+    [(finding, reason)] = report.skipped
+    assert finding.model_id == "alice-empty"
+    assert reason == "too many private documents in the bank to check"
+    refresh_empty(admin, report.empty)
+    assert admin.writes() == []
+
+
+def test_an_empty_model_whose_bank_holds_only_its_owners_private_docs_is_still_listed():
+    """The check refuses only what it must: alice's own private documents do
+    not stop her empty model from being refreshed."""
+    admin = FakeAdmin()
+    admin.bank(
+        "b",
+        models=[
+            {
+                **_mm("alice-empty", ["agent:alice"], FLAGGED),
+                "content": "",
+                "last_refresh_failed_at": FAILED_AT,
+            }
+        ],
+        docs=[[PRIVATE, "agent:alice"], [PRIVATE, "agent:bob"]],
+    )
+    report = survey(admin)
+    assert [f.model_id for f in report.empty] == ["alice-empty"]
+    assert report.skipped == []

@@ -377,16 +377,24 @@ def survey(
             report.errors.append((bank, str(exc) or type(exc).__name__))
             continue
         report.banks += 1
-        report.empty.extend(
-            Finding(
+        # Every model, a flagged one a failed refresh left empty included
+        # (#4229 review), passes the same scope check before the repair may
+        # refresh it: a refresh fills the model from its scope, and a scope
+        # that admits another agent's private document would let the owner
+        # read that document.
+        for model, owner in left_empty:
+            finding = Finding(
                 bank=bank,
                 model_id=str(model.get("id")),
                 name=str(model.get("name") or ""),
                 owner=owner,
                 hidden=False,
             )
-            for model, owner in left_empty
-        )
+            problem = _scope_problem(docs, owner)
+            if problem is not None:
+                report.skipped.append((finding, problem))
+                continue
+            report.empty.append(finding)
         for model, owner in todo:
             foreign = None if docs is None else _foreign(docs, owner)
             finding = Finding(
@@ -396,22 +404,32 @@ def survey(
                 owner=owner,
                 hidden=foreign is None or bool(foreign),
             )
-            if foreign is None:
-                report.skipped.append((finding, "too many private documents in the bank to check"))
-                continue
-            own_tag = f"{AGENT_TAG_PREFIX}{owner}"
-            clash = [doc_id for doc_id, tags in foreign if own_tag in tags]
-            if clash:
-                report.skipped.append(
-                    (
-                        finding,
-                        f"another agent's private document also carries {own_tag} "
-                        f"({', '.join(clash[:3])}{', …' if len(clash) > 3 else ''})",
-                    )
-                )
+            problem = _scope_problem(docs, owner)
+            if problem is not None:
+                report.skipped.append((finding, problem))
                 continue
             report.findings.append(finding)
     return report
+
+
+def _scope_problem(docs: list[tuple[str, list[str]]] | None, owner: str) -> str | None:
+    """Why the repair may not touch ``owner``'s model, or ``None`` if it may.
+
+    ``docs`` is the bank's private documents, ``None`` when there were too
+    many to read. A private document of another agent (or of no identified
+    agent) that also carries ``agent:<owner>`` is inside the model's scope,
+    so flagging or refreshing the model would not keep it from the owner.
+    """
+    if docs is None:
+        return "too many private documents in the bank to check"
+    own_tag = f"{AGENT_TAG_PREFIX}{owner}"
+    clash = [doc_id for doc_id, tags in _foreign(docs, owner) if own_tag in tags]
+    if clash:
+        return (
+            f"another agent's private document also carries {own_tag} "
+            f"({', '.join(clash[:3])}{', …' if len(clash) > 3 else ''})"
+        )
+    return None
 
 
 def apply_repairs(

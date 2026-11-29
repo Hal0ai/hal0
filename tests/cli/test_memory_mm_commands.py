@@ -279,3 +279,30 @@ def test_mm_repair_a_refresh_that_cannot_be_queued_exits_nonzero(empty_api, monk
 def test_mm_repair_tells_the_operator_a_queued_refresh_can_fail(repair_api) -> None:
     result = runner.invoke(mmc.app, ["repair", "--apply"])
     assert "A queued refresh can fail" in " ".join(result.output.split())
+
+
+def test_mm_repair_apply_skips_an_empty_model_whose_scope_admits_another_agents_doc(
+    empty_api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4284: bob's empty model is held to the same check as any other model.
+    A private document of alice's that also carries agent:bob is inside its
+    scope, so --apply queues no refresh, and the model is named as skipped
+    with the reason, not left out of the output."""
+    real_get = mmc.api_get
+
+    def clashing_docs(path: str, **kw: Any) -> Any:
+        if path.endswith("/documents"):
+            return {
+                "items": [{"id": "d9", "tags": ["visibility:private", "agent:alice", "agent:bob"]}],
+                "total": 1,
+            }
+        return real_get(path, **kw)
+
+    monkeypatch.setattr(mmc, "api_get", clashing_docs)
+    result = runner.invoke(mmc.app, ["repair", "--apply"])
+    assert result.exit_code == 0, result.output
+    assert empty_api == []
+    out = " ".join(result.output.split())
+    assert "skipped shared bob-own owner bob" in out and "agent:bob" in out and "d9" in out
+    assert "empty, its last refresh failed" not in out
+    assert "full refresh queued" not in out
