@@ -693,7 +693,8 @@ class SlotWatchdog:
         slot lifecycle asked for this stop: an out-of-memory killer, a crash
         or an operator's ``systemctl stop`` did. Without this line the reload
         that follows reads as hal0 restarting a healthy slot. The fields are
-        in the message because hal0-api's console handler drops ``extra``.
+        in the message as well as in ``extra``: they were written before hal0 had a
+        handler that renders ``extra`` (#4087), and journal greps match on them.
         """
         result, status = facts
         parts = [f"slot.unit_exited slot={slot_name} state={state.value} stopped_by=not_hal0"]

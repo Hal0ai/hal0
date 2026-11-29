@@ -2125,7 +2125,9 @@ class ContainerProvider(Provider):
                         "slot.xdna_pinned_env_overridden",
                         extra={
                             "slot": slot_cfg.get("name"),
-                            "key": name,
+                            # Not ``key``: a field named exactly KEY is masked whole
+                            # in the journal, and this is an env variable's name.
+                            "env_name": name,
                             "value": merged_env[name],
                         },
                     )
