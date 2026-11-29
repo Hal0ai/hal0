@@ -608,6 +608,78 @@ def check_seed_context_envelope(*, slots_dir: Path | None = None) -> Check:
     )
 
 
+@_report_unreadable("profile_removed_flags", "Profile flags llama-server removed")
+def check_profile_removed_flags(*, profiles_path: Path | None = None) -> Check:
+    """A stored profile that carries a flag llama-server removed (#4064).
+
+    A profile save refuses these spellings (#4063,
+    :data:`hal0.slots.argv.REMOVED_FLAGS`), but a profile stored before that
+    screen existed, or edited on disk, still carries them, and every slot on
+    it exits at start with ``invalid argument`` in the slot log and nothing
+    else. This row names each such profile, the flag and its replacement from
+    that table. It never rewrites the profile: the flag text is the
+    operator's.
+
+    Only llama-server profiles (and runner-less ones, which launch on it) are
+    held to the table, as on save. A ``profiles.toml`` that does not parse, an
+    entry set aside as invalid, or flags that are not valid shell text are
+    named as not checked, so the row never passes on what it could not read.
+    """
+    import shlex
+
+    from hal0.config.loader import ConfigParseError
+    from hal0.errors import UnprocessableEntity
+    from hal0.profiles import ProfileCatalog, QuarantinedProfile
+    from hal0.slots.argv import deny_removed_flags
+
+    name, title = "profile_removed_flags", "Profile flags llama-server removed"
+    try:
+        items = ProfileCatalog(path=profiles_path).list(include_quarantined=True)
+    except ConfigParseError as exc:
+        return Check(
+            name,
+            title,
+            _WARN,
+            f"profiles.toml could not be read, so no profile was checked: {exc.message}",
+        )
+
+    findings: list[str] = []
+    unchecked: list[str] = []
+    for item in items:
+        if isinstance(item, QuarantinedProfile):
+            unchecked.append(f"{item.name!r} (set aside as invalid)")
+            continue
+        if item.runtime_family != "llama-server":
+            continue
+        try:
+            tokens = shlex.split(item.flags or "")
+        except ValueError:
+            unchecked.append(f"{item.name!r} (flags are not valid shell text)")
+            continue
+        try:
+            deny_removed_flags(tokens, segment="profile flags")
+        except UnprocessableEntity as exc:
+            replacements: dict[str, str] = exc.details.get("replacements", {})
+            advice = "; ".join(f"replace {f!r} with {r}" for f, r in replacements.items())
+            used = f", used by slot {', '.join(item.used_by)}" if item.used_by else ""
+            findings.append(f"profile {item.name!r}{used}: {advice}")
+
+    parts: list[str] = []
+    if findings:
+        parts.append(
+            "llama-server no longer accepts these flags and a slot on the profile exits at "
+            "start with 'invalid argument': "
+            + " | ".join(findings)
+            + " — edit the flags on the Profiles page or with "
+            "`hal0 profile edit <name> --flags '...'`; doctor does not rewrite them"
+        )
+    if unchecked:
+        parts.append("not checked: " + ", ".join(unchecked))
+    if parts:
+        return Check(name, title, _WARN, "; ".join(parts))
+    return Check(name, title, _PASS, "no stored profile carries a flag llama-server removed")
+
+
 #: The API unit, and the agent template whose instances carry the bundled agent.
 _API_UNIT = "hal0-api.service"
 _AGENT_UNIT_GLOB = "hal0-agent@*.service"
@@ -5213,6 +5285,7 @@ def build_all_checks(base: str | None = None) -> list[Check]:
         _row(check_fabric_clock, slots_payload),
         _row(check_npu_liveness, slots_payload),
         _row(check_seed_context_envelope),
+        _row(check_profile_removed_flags),
         _row(check_agent_uid_isolation),
         _row(check_api_journal_access),
         _row(check_img_custom_nodes),
