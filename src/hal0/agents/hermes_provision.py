@@ -2109,6 +2109,13 @@ class TerminalGateError(RuntimeError):
     """A terminal-off box has profiles that could not take the terminal gate (#2878)."""
 
 
+#: The repair for a Hermes ``config.yaml`` hal0 refuses to read; the terminal
+#: gate's error and the ``hermes_config_files`` doctor row both name it.
+CONFIG_REFUSED_FIX = (
+    "fix or move the file aside, then `sudo hal0 agent reprovision hermes --repair`"
+)
+
+
 def profile_backends(hermes_home: Path | str) -> dict[str, str | None]:
     """``terminal.backend`` per ``profiles/<name>/config.yaml`` (None when unreadable)."""
     out: dict[str, str | None] = {}
@@ -2155,7 +2162,10 @@ def apply_terminal_gate_to_profiles(hermes_home: Path | str, *, terminal_enabled
         # whose side agents still see the terminal tool.
         raise TerminalGateError(
             "the terminal is off and these Hermes profiles did not receive the terminal gate: "
-            + ", ".join(f"{n} ({e})" for n, e in sorted(failed.items()))
+            + "; ".join(
+                f"{home / 'profiles' / n / 'config.yaml'} ({e})" for n, e in sorted(failed.items())
+            )
+            + f". To fix: {CONFIG_REFUSED_FIX}"
         )
     return changed
 
@@ -6243,8 +6253,11 @@ def _merge_profile_config_at(
                     "error": "config.yaml kept changing during the sweep",
                 }
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:  # type: ignore[attr-defined]
-        # Never ``str(exc)``: a PyYAML message quotes the offending line, which
-        # in this file can be a resolved Authorization header.
+        # Never ``str(exc)`` of a parse error: a PyYAML message quotes the
+        # offending line, which in this file can be a resolved Authorization
+        # header. A refusal's reason quotes nothing from the file.
+        if isinstance(exc, agent_files.UntrustedYAMLError):
+            return {"wired": False, "changed": False, "error": agent_files.refusal_reason(exc)}
         return {"wired": False, "changed": False, "error": _yaml_error_summary(exc)}
     if opted_out:
         return {"wired": False, "changed": changed, "reason": "opted out"}

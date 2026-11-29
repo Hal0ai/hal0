@@ -4847,10 +4847,10 @@ def check_persona_store(
 
 
 #: The repair a refused Hermes ``config.yaml`` names (hermes_config_files).
-HERMES_CONFIG_REFUSED_FIX = (
-    "make it one regular file (one link) under 256 KiB without deep nesting or "
-    "alias fan-out, or move it aside, then run `sudo hal0 agent reprovision hermes --repair`"
-)
+def _config_refused_fix() -> str:
+    from hal0.agents.hermes_provision import CONFIG_REFUSED_FIX
+
+    return CONFIG_REFUSED_FIX
 
 
 @_report_unreadable("hermes_config_files", "Hermes config files hal0 reads")
@@ -4900,7 +4900,7 @@ def check_hermes_config_files(*, hermes_home: Path | None = None) -> Check:
             _WARN,
             "hal0 does not read, and leaves as they are: "
             + "; ".join(refused)
-            + f". To fix: {HERMES_CONFIG_REFUSED_FIX}",
+            + f". To fix: {_config_refused_fix()}",
         )
     return Check(name, title, _PASS, f"{seen} config.yaml file(s) read")
 

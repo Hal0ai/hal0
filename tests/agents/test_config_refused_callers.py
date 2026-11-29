@@ -72,9 +72,27 @@ def test_a_refused_profile_on_a_terminal_off_box_still_raises_the_gate_error(
 ) -> None:
     home = tmp_path / "home"
     (home / "profiles" / "coder").mkdir(parents=True)
-    (home / "profiles" / "coder" / "config.yaml").write_text(BOMB, encoding="utf-8")
-    with pytest.raises(hp.TerminalGateError, match="coder"):
+    cfg = home / "profiles" / "coder" / "config.yaml"
+    cfg.write_text(BOMB, encoding="utf-8")
+    with pytest.raises(hp.TerminalGateError) as err:
         hp.apply_terminal_gate_to_profiles(home, terminal_enabled=False)
+    msg = str(err.value)
+    assert f"{cfg} (more than {af.YAML_NODE_BUDGET} nodes, aliases counted)" in msg
+    assert "fix or move the file aside, then `sudo hal0 agent reprovision hermes --repair`" in msg
+
+
+def test_a_profile_config_with_a_second_link_names_the_reason_in_the_gate_error(
+    tmp_path: Path,
+) -> None:
+    home = tmp_path / "home"
+    (home / "profiles" / "coder").mkdir(parents=True)
+    cfg = home / "profiles" / "coder" / "config.yaml"
+    cfg.write_text("terminal:\n  backend: local\n", encoding="utf-8")
+    os.link(cfg, tmp_path / "second-name")
+    with pytest.raises(hp.TerminalGateError) as err:
+        hp.apply_terminal_gate_to_profiles(home, terminal_enabled=False)
+    assert f"{cfg} (config.yaml has more than one link)" in str(err.value)
+    assert "`sudo hal0 agent reprovision hermes --repair`" in str(err.value)
 
 
 def test_the_merge_raises_the_refusal_for_its_caller(tmp_path: Path) -> None:
@@ -123,7 +141,9 @@ def test_the_doctor_row_names_each_refused_file_and_the_fix(tmp_path: Path) -> N
     assert check.status == doctor_all._WARN
     assert f"{home / 'config.yaml'}: more than one link" in check.detail
     assert f"{home / 'profiles' / 'coder' / 'config.yaml'}: more than 100000 nodes" in check.detail
-    assert "sudo hal0 agent reprovision hermes --repair" in check.detail
+    assert check.detail.endswith(
+        "To fix: fix or move the file aside, then `sudo hal0 agent reprovision hermes --repair`"
+    )
 
 
 def test_the_doctor_row_passes_on_readable_files_and_an_unprovisioned_box(
