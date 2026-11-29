@@ -174,12 +174,14 @@ directory for the whole move, and a second run waits up to 10 seconds, then stop
 and changes nothing. Across filesystems, each model is copied under a temporary name and checked
 against its source: the same names, and every file the same size and the same bytes. Only then is
 it renamed into place, and only the files it was checked against are removed from flm's cache. A
-file that lands in the cache during the move is kept there, and the run says so.
+file that lands in the cache during the move is kept there, and the run says so. If `.config/flm`
+or flm's cache directory is replaced during a move, the move stops and removes nothing more.
 
-`.config/flm` must be a real directory, not a link, and must not be writable by other accounts
-(`chmod go-w`). Otherwise `sudo hal0 doctor perms --fix` stops at the link step and says why, where
-earlier versions went on. A store-setting change that cannot take the lock leaves flm's cache link
-as it was and says to run `sudo hal0 doctor perms --fix`.
+`.config/flm` must be a real directory, not a link, and must not be writable by other accounts.
+`sudo hal0 doctor perms --fix` sets it to `0755` (a box once run under the old root-run unit can
+have it at `2775`); a link there has to be replaced with a directory by hand. A store-setting
+change that cannot take the lock leaves flm's cache link as it was and says to run
+`sudo hal0 doctor perms --fix`.
 
 When the default path is already a link to a different directory, nothing is moved out of
 that directory, which may be a shared mount. The link is re-pointed at the store only when

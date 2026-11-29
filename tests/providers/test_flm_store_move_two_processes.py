@@ -48,7 +48,7 @@ def _patch_paths(monkeypatch: pytest.MonkeyPatch, default: Path, store: Path) ->
 
     def _rename(src: Any, dst: Any, *a: Any, **k: Any) -> None:
         # The direct rename out of flm's cache fails as it does across mounts.
-        if Path(src).parent == default:
+        if Path(src).parent == default or k.get("src_dir_fd") is not None:
             raise OSError(errno.EXDEV, "Invalid cross-device link")
         real_rename(src, dst, *a, **k)
 
@@ -281,9 +281,9 @@ def test_the_lock_is_held_through_the_rename_and_the_source_removal(
 
     real_remove = flm._remove_listed
 
-    def _remove(root: Path, listing: Any) -> None:
+    def _remove(root: Path, listing: Any, **kw: Any) -> None:
         seen["remove"] = _lock_is_held(default)
-        real_remove(root, listing)
+        real_remove(root, listing, **kw)
 
     monkeypatch.setattr(flm.os, "rename", _rename)
     monkeypatch.setattr(flm, "_remove_listed", _remove)
@@ -380,3 +380,163 @@ def test_replacing_a_file_in_the_lock_directory_does_not_let_a_second_mover_in(
         if holder.is_alive():
             holder.terminate()
             holder.join(5)
+
+
+def _swap_cache_for_link_to_store(default: Path, store: Path) -> Path:
+    """Rename ``~/.config/flm`` away and put a new one whose ``models`` links to the store."""
+    away = default.parent.with_name("flm-away")
+    default.parent.rename(away)
+    default.parent.mkdir(mode=0o755)
+    default.symlink_to(store)
+    return away
+
+
+@pytest.mark.parametrize("when", ["before the rename", "after the rename"])
+def test_a_cache_directory_swapped_under_the_lock_never_costs_the_store_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """The review's two interleavings: while the first mover holds the lock,
+    ``~/.config/flm`` is renamed away and a new one made, with ``models`` a
+    link to the store (as a second mover would leave it). The first mover's
+    removals used to walk its listed names through that link into the store
+    and delete the copy it had just published. It must stop instead, and the
+    model must survive in full."""
+    default, store = _layout(tmp_path)
+    _patch_paths(monkeypatch, default, store)
+    patched_rename = flm.os.rename
+    state: dict[str, Path] = {}
+
+    def _rename(src: Any, dst: Any, *a: Any, **k: Any) -> None:
+        publishing = Path(src).name.startswith(flm._MOVING_PREFIX)
+        if publishing and when == "before the rename":
+            state["away"] = _swap_cache_for_link_to_store(default, store)
+        patched_rename(src, dst, *a, **k)
+        if publishing and when == "after the rename":
+            state["away"] = _swap_cache_for_link_to_store(default, store)
+
+    monkeypatch.setattr(flm.os, "rename", _rename)
+    with pytest.raises(flm.FLMStoreLinkError) as excinfo:
+        flm.ensure_host_flm_store_link()
+    assert "replaced" in str(excinfo.value)
+
+    away = state["away"]
+    source = away / "models" / _NAME
+    published = store / _NAME
+    # Whichever copies exist are whole; at least one does, and nothing was
+    # deleted through the new link.
+    copies = [c for c in (source, published) if c.exists()]
+    assert copies, "the model must survive somewhere"
+    for copy in copies:
+        assert (copy / "model.q4nx").read_bytes() == b"w" * 4096
+        assert (copy / "sub" / "tok.bin").read_bytes() == b"t" * 512
+    if when == "after the rename":
+        assert published.exists(), "the published copy is never removed through the link"
+    assert source.exists(), "the source is kept: nothing was removed after the swap"
+
+
+def test_a_lock_directory_replaced_while_waiting_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check right after the lock is taken: the directory at the path is
+    no longer the one locked, so the move does not start."""
+    default, store = _layout(tmp_path)
+    _patch_paths(monkeypatch, default, store)
+    real_flock = __import__("fcntl").flock
+    swapped = {"done": False}
+
+    def _flock(fd: int, op: int) -> None:
+        real_flock(fd, op)
+        if not swapped["done"] and op & __import__("fcntl").LOCK_EX:
+            swapped["done"] = True
+            default.parent.rename(default.parent.with_name("flm-away"))
+            default.parent.mkdir(mode=0o755)
+
+    monkeypatch.setattr("fcntl.flock", _flock)
+    with pytest.raises(flm.FLMStoreLinkError) as excinfo:
+        flm.ensure_host_flm_store_link()
+    assert "replaced while waiting" in str(excinfo.value)
+    assert (default.parent.with_name("flm-away") / "models" / _NAME / "model.q4nx").exists()
+    assert not (store / _NAME).exists()
+
+
+def test_a_lock_that_cannot_be_taken_is_a_typed_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An flock failure that is not "held by another" (no flock on this fs) is
+    reported with the path, and the re-point still never raises."""
+    default, store = _layout(tmp_path)
+    _patch_paths(monkeypatch, default, store)
+
+    def _flock(fd: int, op: int) -> None:
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr("fcntl.flock", _flock)
+    with pytest.raises(flm.FLMStoreLinkError) as excinfo:
+        flm.ensure_host_flm_store_link()
+    assert "cannot lock" in str(excinfo.value) and str(default.parent) in str(excinfo.value)
+
+    linked = tmp_path / "relink" / ".config" / "flm" / "models"
+    linked.parent.mkdir(parents=True)
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    linked.symlink_to(old)
+    monkeypatch.setattr("hal0.config.paths.default_flm_models_dir", lambda: str(linked))
+    out = flm.repoint_flm_link_after_store_move(str(old), str(new))
+    assert out["link"] == "failed" and "cannot lock" in out["error"]
+
+
+def test_a_conflict_after_kept_late_files_never_advises_deleting_them(
+    tmp_path: Path,
+) -> None:
+    """A run kept late files in the cache on purpose; the store holds the full
+    copy. The next run's conflict must name those files and must not say to
+    keep the store's (larger) copy and remove the cache's."""
+    cache, store = tmp_path / "cache", tmp_path / "store"
+    (cache / _NAME).mkdir(parents=True)
+    (cache / _NAME / "arrived-late.bin").write_bytes(b"new")
+    (store / _NAME / "sub").mkdir(parents=True)
+    (store / _NAME / "model.q4nx").write_bytes(b"w" * 4096)
+    message = flm._conflict_message(cache, store, [_NAME])
+    assert "arrived-late.bin" in message
+    assert "do not delete the cache's copy" in message
+    assert "keep the larger copy, in the store" not in message
+
+
+def test_a_2775_lock_directory_is_repaired_by_the_permission_table_then_moves(
+    tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A box once run under the root-era unit (umask 0002) has ``~/.config/flm``
+    at 2775. The lock refuses it; ``doctor perms --fix`` applies the ownership
+    table, whose row brings it to 0755 (setgid kept), and the next reconcile
+    goes through."""
+    import dataclasses
+    import grp
+    import pwd
+
+    from hal0.config import paths
+    from hal0.install import perms
+
+    flm_dir = paths.var_lib() / ".config" / "flm"
+    default = flm_dir / "models"
+    (default / _NAME).mkdir(parents=True)
+    (default / _NAME / "model.q4nx").write_bytes(b"w" * 64)
+    flm_dir.chmod(0o2775)
+    store = tmp_path / "mnt" / "flm-store"
+    store.mkdir(parents=True)
+    _patch_paths(monkeypatch, default, store)
+
+    with pytest.raises(flm.FLMStoreLinkError) as excinfo:
+        flm.ensure_host_flm_store_link()
+    assert "sudo hal0 doctor perms --fix" in str(excinfo.value)
+
+    (row,) = [r for r in perms.ownership_table() if r.target == flm_dir]
+    me = pwd.getpwuid(os.getuid()).pw_name
+    mine = grp.getgrgid(os.getgid()).gr_name
+    row = dataclasses.replace(row, owner=me, group=mine)  # the table's account here
+    perms.commit(perms.plan([row]))
+    mode = flm_dir.stat().st_mode
+    assert mode & 0o777 == 0o755 and mode & 0o2000, "0755, setgid kept as found"
+
+    flm.ensure_host_flm_store_link()
+    assert (store / _NAME / "model.q4nx").read_bytes() == b"w" * 64

@@ -482,6 +482,19 @@ def ownership_table(
             optional=False,
             role="/var/lib/hal0 (state root)",
         ),
+        # The directory that holds flm's cache link (#2446) also carries the
+        # lock that keeps two moves of that cache apart (#4287), which refuses
+        # a directory other accounts can write. A box once run under the
+        # root-era unit (umask 0002) has it 2775; this row brings it to 0755.
+        # The setgid bit it inherits from the state root is kept as found.
+        PermRow(
+            var_lib / ".config" / "flm",
+            state_owner,
+            service_group,
+            0o755,
+            keep_setgid=True,
+            role=".config/flm (flm cache link + move lock)",
+        ),
         PermRow(
             var_lib / "state",
             state_owner,

@@ -557,7 +557,7 @@ def _across_filesystems(monkeypatch: pytest.MonkeyPatch, default: Path) -> None:
     real_rename = os.rename
 
     def _rename(src: Any, dst: Any, *a: Any, **k: Any) -> None:
-        if Path(src).parent == default:
+        if Path(src).parent == default or k.get("src_dir_fd") is not None:
             raise OSError(errno.EXDEV, "Invalid cross-device link")
         real_rename(src, dst, *a, **k)
 

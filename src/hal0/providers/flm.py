@@ -499,7 +499,37 @@ def _refuse_special_entries(child: Path) -> None:
                 _check(path, path.lstat())
 
 
-def _move_into_store(child: Path, dest: Path) -> None:
+def _cache_guard(cache: Path, cache_fd: int, still_locked: Any) -> Any:
+    """A check that ``cache`` still names the directory ``cache_fd`` holds, and the lock its own."""
+    import stat as _stat
+
+    held = os.fstat(cache_fd)
+
+    def guard() -> None:
+        if still_locked is not None:
+            still_locked("during the move")
+        try:
+            now: os.stat_result | None = os.stat(cache, follow_symlinks=False)
+        except OSError:
+            now = None
+        if (
+            now is None
+            or not _stat.S_ISDIR(now.st_mode)
+            or (now.st_dev, now.st_ino) != (held.st_dev, held.st_ino)
+        ):
+            raise FLMStoreLinkError(
+                f"flm's cache {cache} was replaced during the move into the FLM store, so "
+                f"the move was stopped: nothing more was published or removed. Check what "
+                f"replaced it, then run `sudo hal0 doctor perms --fix` again.",
+                details={"path": str(cache)},
+            )
+
+    return guard
+
+
+def _move_into_store(
+    child: Path, dest: Path, *, cache_fd: int | None = None, guard: Any = None
+) -> None:
     """Move ``child`` from flm's cache to ``dest`` in the store, never leaving a partial ``dest``.
 
     On the same filesystem this is one ``rename``. Across filesystems the entry
@@ -511,8 +541,13 @@ def _move_into_store(child: Path, dest: Path) -> None:
     """
     import errno
 
+    check = guard or (lambda: None)
+    check()
     try:
-        os.rename(child, dest)
+        if cache_fd is not None:
+            os.rename(child.name, dest, src_dir_fd=cache_fd)
+        else:
+            os.rename(child, dest)
         return
     except OSError as exc:
         if exc.errno != errno.EXDEV:
@@ -542,8 +577,10 @@ def _move_into_store(child: Path, dest: Path) -> None:
             f"flm's cache, then run `sudo hal0 doctor perms --fix` again.",
             details={"path": str(child), "store": str(dest.parent), "mismatch": mismatch},
         )
+    check()
     os.rename(tmp, dest)
-    _remove_listed(child, listing)
+    check()
+    _remove_listed(child, listing, cache_fd=cache_fd)
 
 
 #: One entry of :func:`_listing`: ``("d",)``, ``("f", size)`` or ``("l", link text)``.
@@ -607,30 +644,67 @@ def _copy_mismatch(source: Path, copy: Path, listing: dict[str, _Entry]) -> str 
     return None
 
 
-def _remove_listed(root: Path, listing: dict[str, _Entry]) -> None:
+def _remove_listed(root: Path, listing: dict[str, _Entry], *, cache_fd: int | None = None) -> None:
     """Remove from flm's cache only the entries the copy was checked against.
 
-    Files and links first, then directories deepest first. A directory that is
-    not empty any more (something landed in the cache during the move) is left
-    with what it holds, and the error says so; nothing unchecked is deleted.
+    Files and links first, then directories deepest first. With ``cache_fd``
+    every step goes through descriptors opened without following a link,
+    starting from the cache directory as it was opened under the lock, so a
+    name that now means something else (a cache swapped for a link to the
+    store) is never followed (#4287). A directory that is not empty any more
+    (something landed in the cache during the move) is left with what it
+    holds, and the error says so; nothing unchecked is deleted.
     """
     import errno
 
-    for rel, entry in listing.items():
-        if entry[0] != "d":
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    base_fd = cache_fd if cache_fd is not None else os.open(root.parent, flags)
+    fds: dict[str, int] = {}
+    try:
+        if listing[""] != ("d",):
             with contextlib.suppress(FileNotFoundError):
-                os.unlink(root / rel if rel else root)
-    dirs = sorted((rel for rel, e in listing.items() if e[0] == "d"), key=len, reverse=True)
-    kept: list[str] = []
-    for rel in dirs:
+                os.unlink(root.name, dir_fd=base_fd)
+            return
+        fds[""] = os.open(root.name, flags, dir_fd=base_fd)
+        dirs = sorted((rel for rel, e in listing.items() if e[0] == "d" and rel), key=len)
+        for rel in dirs:  # shallow first, each relative to its parent's descriptor
+            parent, _, name = rel.rpartition(os.sep)
+            if parent in fds:
+                with contextlib.suppress(FileNotFoundError):
+                    fds[rel] = os.open(name, flags, dir_fd=fds[parent])
+        for rel, entry in listing.items():
+            if entry[0] == "d":
+                continue
+            parent, _, name = rel.rpartition(os.sep)
+            if parent in fds:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(name, dir_fd=fds[parent])
+        kept: list[str] = []
+        for rel in sorted(dirs, key=len, reverse=True):
+            parent, _, name = rel.rpartition(os.sep)
+            if rel not in fds:
+                continue
+            try:
+                os.rmdir(name, dir_fd=fds[parent])
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                if exc.errno != errno.ENOTEMPTY:
+                    raise
+                kept.append(rel)
         try:
-            os.rmdir(root / rel if rel else root)
+            os.rmdir(root.name, dir_fd=base_fd)
         except FileNotFoundError:
-            continue
+            pass
         except OSError as exc:
             if exc.errno != errno.ENOTEMPTY:
                 raise
-            kept.append(rel or ".")
+            kept.append(".")
+    finally:
+        for fd in fds.values():
+            os.close(fd)
+        if cache_fd is None:
+            os.close(base_fd)
     if kept:
         raise FLMStoreLinkError(
             f"{_printable(root.name)} was copied into the FLM store and checked, but files "
@@ -663,6 +737,15 @@ def _raise(exc: OSError) -> None:
     raise exc
 
 
+def _entries_missing_from(here: Path, there: Path) -> list[str]:
+    """Relative entries under ``here`` that ``there`` lacks; empty when either cannot be read."""
+    try:
+        mine, theirs = _listing(here), _listing(there)
+    except OSError:
+        return []
+    return sorted(rel for rel in mine.keys() - theirs.keys() if rel)
+
+
 def _conflict_message(cache: Path, store: Path, conflicts: list[str]) -> str:
     """Why flm's cache cannot be linked yet, and which copy of each name to keep.
 
@@ -674,7 +757,20 @@ def _conflict_message(cache: Path, store: Path, conflicts: list[str]) -> str:
     for name in conflicts[:5]:
         here, there = _tree_totals(cache / name), _tree_totals(store / name)
         label = _printable(name)
-        if here is None or there is None:
+        only_here = _entries_missing_from(cache / name, store / name)
+        cache_larger = here is not None and there is not None and here[1] > there[1]
+        if only_here and not cache_larger:
+            # A run that kept late files in the cache on purpose (#4287), or a
+            # cache that simply holds more: keeping "the larger copy" could
+            # delete the files only the cache has.
+            shown = ", ".join(_printable(e) for e in only_here[:3])
+            more_files = f" and {len(only_here) - 3} more" if len(only_here) > 3 else ""
+            parts.append(
+                f"{label} (flm's cache holds {shown}{more_files}, which the store's copy "
+                f"lacks: do not delete the cache's copy until those entries are in the "
+                f"store's copy or you know you do not need them)"
+            )
+        elif here is None or there is None:
             parts.append(f"{label} (one copy could not be read; compare them by hand)")
         elif here == there:
             parts.append(f"{label} (both {here[0]} files, {here[1]} bytes: they look the same)")
@@ -692,7 +788,7 @@ def _conflict_message(cache: Path, store: Path, conflicts: list[str]) -> str:
     )
 
 
-def _reconcile_flm_store_link(store: str | None = None) -> str:
+def _reconcile_flm_store_link(store: str | None = None, *, still_locked: Any = None) -> str:
     """Reconcile flm's hardcoded host cache with the resolved store; return the store.
 
     Since #2993 hal0's own pulls run inside the flm runner image with the store
@@ -789,14 +885,27 @@ def _reconcile_flm_store_link(store: str | None = None) -> str:
             # A move across filesystems copies into a temporary name first
             # (#4207), so a same-named entry in the store is never a partial
             # copy; a temporary left by an interrupted run is removed here.
-            _remove_moving_leftovers(store_p, default_p)
-            conflicts: list[str] = []
-            for child in sorted(default_p.iterdir()):
-                dest = store_p / child.name
-                if os.path.lexists(dest):
-                    conflicts.append(child.name)
-                    continue
-                _move_into_store(child, dest)
+            # Held from here to the end of the moves: the cache as it is now,
+            # opened without following a link. Every rename and removal out of
+            # it is checked against this descriptor, and removals go through
+            # it, so a cache path swapped under the lock (by whoever can write
+            # its parent) is never followed into the store (#4287).
+            cache_fd = os.open(default_p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                guard = _cache_guard(default_p, cache_fd, still_locked)
+                guard()
+                _remove_moving_leftovers(store_p, default_p)
+                conflicts: list[str] = []
+                for child in sorted(default_p.iterdir()):
+                    dest = store_p / child.name
+                    if os.path.lexists(dest):
+                        conflicts.append(child.name)
+                        continue
+                    _move_into_store(child, dest, cache_fd=cache_fd, guard=guard)
+                if not conflicts:
+                    guard()
+            finally:
+                os.close(cache_fd)
             if conflicts:
                 # Leave the dir in place rather than orphan it behind a symlink.
                 log.warning(
@@ -893,8 +1002,8 @@ def _flm_store_lock(default: str) -> Any:
             if st.st_mode & (_stat.S_IWGRP | _stat.S_IWOTH):
                 raise FLMStoreLinkError(
                     f"{parent} is writable by other accounts, so the lock that keeps two "
-                    f"moves of flm's cache apart cannot be trusted there. Make it "
-                    f"writable by its owner only (chmod go-w {parent}), then retry.",
+                    f"moves of flm's cache apart cannot be trusted there. Run `sudo hal0 "
+                    f"doctor perms --fix`, which sets it to 0755, then retry.",
                     details={"path": str(parent), "mode": oct(st.st_mode & 0o777)},
                 )
             deadline = time.monotonic() + _FLM_STORE_LOCK_WAIT_S
@@ -911,18 +1020,33 @@ def _flm_store_lock(default: str) -> Any:
                             details={"path": default, "lock": str(parent)},
                         ) from None
                     time.sleep(0.1)
-            try:
-                try:
-                    now: os.stat_result | None = os.stat(parent, follow_symlinks=False)
-                except OSError:
-                    now = None
-                if now is None or (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
+                except OSError as exc:
+                    # Not "held by another": the lock cannot be taken at all
+                    # (an fs without flock, say). Typed, so a doctor child and
+                    # the re-point report it instead of a traceback.
                     raise FLMStoreLinkError(
-                        f"{parent} was replaced while waiting for the lock on it, so the "
-                        f"move of flm's cache was not started. Retry.",
-                        details={"path": str(parent)},
-                    )
-                yield
+                        f"cannot lock {parent} for the move of flm's cache ({exc}); "
+                        f"nothing was changed. {_FLM_STORE_REPAIR_HINT}.",
+                        details={"path": str(parent), "error": str(exc)},
+                    ) from exc
+            try:
+
+                def still_locked(what: str) -> None:
+                    """Raise unless ``parent`` still names the directory this lock holds."""
+                    try:
+                        now: os.stat_result | None = os.stat(parent, follow_symlinks=False)
+                    except OSError:
+                        now = None
+                    if now is None or (now.st_dev, now.st_ino) != (st.st_dev, st.st_ino):
+                        raise FLMStoreLinkError(
+                            f"{parent} was replaced {what}, so the move of flm's cache was "
+                            f"stopped: nothing more was published or removed. Check what "
+                            f"replaced it, then run `sudo hal0 doctor perms --fix` again.",
+                            details={"path": str(parent)},
+                        )
+
+                still_locked("while waiting for the lock on it")
+                yield still_locked
             finally:
                 fcntl.flock(dir_fd, fcntl.LOCK_UN)
         finally:
@@ -946,8 +1070,8 @@ def ensure_host_flm_store_link() -> str:
         # Nothing to reconcile for this store, so no lock (and no directory
         # made for one).
         return _reconcile_flm_store_link(store)
-    with _flm_store_lock(default):
-        return _reconcile_flm_store_link(store)
+    with _flm_store_lock(default) as still_locked:
+        return _reconcile_flm_store_link(store, still_locked=still_locked)
 
 
 def slot_flm_store(slot_cfg: dict[str, Any]) -> str:
