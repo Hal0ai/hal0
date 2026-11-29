@@ -657,3 +657,78 @@ def test_a_conflict_of_equal_copies_says_they_look_the_same(stores: tuple[Path, 
 
     assert "they look the same" in exc_info.value.message
     assert "keep the larger" not in exc_info.value.message
+
+
+def test_a_leftover_whose_model_is_still_in_the_cache_is_removed_and_redone(
+    stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    default, store = stores
+    _legacy_model(default)
+    leftover = store / (flm._MOVING_PREFIX + "Phi4-mini-Instruct-NPU2")
+    leftover.mkdir(parents=True)
+    (leftover / "model.q4nx").write_bytes(b"w" * 10)
+    _across_filesystems(monkeypatch, default)
+
+    flm.ensure_host_flm_store_link()
+
+    assert not leftover.exists()
+    assert (store / "Phi4-mini-Instruct-NPU2" / "model.q4nx").read_bytes() == b"w" * 4096
+
+
+def test_a_leftover_whose_model_is_gone_from_the_cache_is_kept_and_reported(
+    stores: tuple[Path, Path],
+) -> None:
+    """It may be the only copy of that data: never deleted, named in the doctor row."""
+    default, store = stores
+    default.mkdir(parents=True)  # a real cache directory with nothing to move
+    orphan = store / (flm._MOVING_PREFIX + "D3-Mini-NPU2")
+    orphan.mkdir(parents=True)
+    (orphan / "model.q4nx").write_bytes(b"w" * 10)
+
+    flm.ensure_host_flm_store_link()
+
+    assert (orphan / "model.q4nx").read_bytes() == b"w" * 10
+    rows = [
+        r for r in flm.audit_host_flm_store_link() if r["label"] == "FLM store: unfinished moves"
+    ]
+    assert len(rows) == 1 and rows[0]["status"] == "drift"
+    assert flm._MOVING_PREFIX + "D3-Mini-NPU2" in rows[0]["detail"]
+    assert "rename it" in rows[0]["detail"] and "remove it if not" in rows[0]["detail"]
+
+
+def test_a_source_left_half_removed_after_the_rename_points_at_the_store_copy(
+    stores: tuple[Path, Path],
+) -> None:
+    """The rename landed, removing the cache copy failed half-way: the store copy is
+    whole and is the one to keep."""
+    import shutil
+
+    default, store = stores
+    model = _legacy_model(default)
+    store.mkdir(parents=True)
+    shutil.copytree(model, store / model.name)
+    (model / "model.q4nx").unlink()  # the removal got this far
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    assert "keep the larger copy, in the store" in exc_info.value.message
+
+
+def test_a_cache_entry_that_is_not_a_file_directory_or_link_is_refused_by_name(
+    stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A FIFO would make the copy wait for ever; it is named instead."""
+    default, store = stores
+    model = _legacy_model(default)
+    fifo = model / "sub" / "pipe"
+    os.mkfifo(fifo)
+    _across_filesystems(monkeypatch, default)
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    assert str(fifo) in exc_info.value.message
+    assert not (store / model.name).exists()
+    assert not (store / (flm._MOVING_PREFIX + model.name)).exists()
+    assert (model / "model.q4nx").exists()

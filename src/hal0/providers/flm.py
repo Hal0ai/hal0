@@ -423,23 +423,79 @@ def _remove_entry(path: Path) -> None:
         path.unlink()
 
 
-def _remove_moving_leftovers(store: Path) -> None:
-    """Remove copies an interrupted move left in the store under the temporary prefix.
+def _remove_moving_leftovers(store: Path, cache: Path) -> list[str]:
+    """Clear copies an interrupted move left in the store; return the ones kept.
 
-    Each one is partial by construction (a complete copy has already been
-    renamed to its real name), and its source is still in flm's cache, which
-    is only removed after that rename, so the move is simply done again.
+    A ``.hal0-moving-<name>`` entry is partial by construction (a complete copy
+    has already been renamed to ``<name>``). It is removed only while
+    ``<name>`` is still in flm's cache, so the move can simply be done again.
+    When the source is gone it may be the only copy of that data, so it is
+    left where it is and returned, for the log and the doctor row
+    (:func:`_moving_leftovers`).
     """
     try:
         entries = list(store.iterdir())
     except FileNotFoundError:
-        return
+        return []
+    kept: list[str] = []
     for entry in entries:
-        if entry.name.startswith(_MOVING_PREFIX):
+        if not entry.name.startswith(_MOVING_PREFIX):
+            continue
+        source = cache / entry.name[len(_MOVING_PREFIX) :]
+        if os.path.lexists(source):
             logging.getLogger(__name__).warning(
                 "flm.store_move_leftover_removed", extra={"path": str(entry)}
             )
             _remove_entry(entry)
+        else:
+            kept.append(entry.name)
+    if kept:
+        logging.getLogger(__name__).warning(
+            "flm.store_move_leftover_kept", extra={"store": str(store), "entries": kept}
+        )
+    return kept
+
+
+def _moving_leftovers(store: str) -> list[str]:
+    """Names in the store under the temporary prefix, listed from a no-follow descriptor."""
+    try:
+        fd = os.open(store, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return []
+    try:
+        with os.scandir(fd) as it:
+            return sorted(e.name for e in it if e.name.startswith(_MOVING_PREFIX))
+    except OSError:
+        return []
+    finally:
+        os.close(fd)
+
+
+def _refuse_special_entries(child: Path) -> None:
+    """Raise unless ``child`` holds only regular files, directories and links.
+
+    A copy opens every regular file it meets; a FIFO, socket or device would
+    make it wait for ever, inside a step ``doctor perms --fix`` waits on.
+    Checked by lstat, without following links.
+    """
+    import stat as _stat
+
+    def _check(path: Path, st: os.stat_result) -> None:
+        mode = st.st_mode
+        if not (_stat.S_ISREG(mode) or _stat.S_ISDIR(mode) or _stat.S_ISLNK(mode)):
+            raise FLMStoreLinkError(
+                f"{_printable(str(path))} in flm's cache is not a file, a directory or "
+                f"a link, so it was not copied into the FLM store. Move it out of the "
+                f"cache, then run `sudo hal0 doctor perms --fix` again.",
+                details={"path": str(path)},
+            )
+
+    _check(child, child.lstat())
+    if child.is_dir() and not child.is_symlink():
+        for root, dirs, names in os.walk(child, followlinks=False, onerror=_raise):
+            for name in (*dirs, *names):
+                path = Path(root) / name
+                _check(path, path.lstat())
 
 
 def _move_into_store(child: Path, dest: Path) -> None:
@@ -460,6 +516,7 @@ def _move_into_store(child: Path, dest: Path) -> None:
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
+    _refuse_special_entries(child)
     tmp = dest.with_name(_MOVING_PREFIX + child.name)
     if os.path.lexists(tmp):
         _remove_entry(tmp)
@@ -618,7 +675,7 @@ def _reconcile_flm_store_link() -> str:
             # A move across filesystems copies into a temporary name first
             # (#4207), so a same-named entry in the store is never a partial
             # copy; a temporary left by an interrupted run is removed here.
-            _remove_moving_leftovers(store_p)
+            _remove_moving_leftovers(store_p, default_p)
             conflicts: list[str] = []
             for child in sorted(default_p.iterdir()):
                 dest = store_p / child.name
@@ -1229,6 +1286,18 @@ def audit_host_flm_store_link(*, run: Any = None) -> list[dict[str, str]]:
             continue
         if report["state"] == "dir" and report["stranded"]:
             _row(Path(other), label, "drift", _report_detail(report, other, store))
+
+    leftovers = _moving_leftovers(store)
+    if leftovers:
+        _row(
+            store_p,
+            "FLM store: unfinished moves",
+            "drift",
+            f"an interrupted move left {len(leftovers)} partial cop(ies) in the store: "
+            f"{_names(leftovers)}. `sudo hal0 doctor perms --fix` redoes a move whose "
+            f"model is still in flm's cache; for any other, inspect it, then rename it to "
+            f"its name without the {_MOVING_PREFIX} prefix if it is whole, or remove it if not",
+        )
 
     if store_p.is_dir():
         st = store_p.stat()
