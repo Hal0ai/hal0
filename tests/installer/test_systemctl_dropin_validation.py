@@ -207,6 +207,10 @@ def test_unknown_kind_is_refused() -> None:
 
 # ── bounds ─────────────────────────────────────────────────────────────────
 
+_DROPIN_MAX_LINES = 200
+_DROPIN_MAX_LINE = 512
+_DROPIN_MAX_BYTES = _DROPIN_MAX_LINES * (_DROPIN_MAX_LINE + 1)
+
 
 def test_absurdly_long_line_is_rejected() -> None:
     _rejects(
@@ -216,6 +220,83 @@ def test_absurdly_long_line_is_rejected() -> None:
 
 def test_absurdly_many_lines_are_rejected() -> None:
     _rejects("hindsight", "[Service]\n" + "# pad\n" * 5000 + _MODEL)
+
+
+def test_body_one_byte_over_the_read_bound_is_refused_while_reading() -> None:
+    """#4204: validate_dropin_body caps stdin while reading it at
+    _DROPIN_MAX_LINES * (_DROPIN_MAX_LINE + 1) bytes, refusing a body one byte
+    longer even before EOF arrives on the pipe."""
+    at_bound = ("#" + "a" * (_DROPIN_MAX_LINE - 1) + "\n") * _DROPIN_MAX_LINES
+    assert len(at_bound.encode("ascii")) == _DROPIN_MAX_BYTES
+    err_at = _rejects("hindsight", at_bound)
+    assert "body too large" not in err_at
+    assert "no allowed directives in body" in err_at
+
+    over_bound = at_bound + "#"
+    assert len(over_bound.encode("ascii")) == _DROPIN_MAX_BYTES + 1
+    err_over = _rejects("hindsight", over_bound)
+    assert "body too large" in err_over
+
+    # Prove the bound is enforced DURING the read, not after reading to EOF:
+    # keep stdin open after sending one byte past the cap.
+    proc = subprocess.Popen(
+        [str(WRAPPER), "check-dropin", "hindsight"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+    try:
+        assert proc.stdin is not None and proc.stderr is not None
+        try:
+            proc.stdin.write(b"#" * (_DROPIN_MAX_BYTES + 1))
+            proc.stdin.flush()
+        except BrokenPipeError:
+            pass
+        rc = proc.wait(timeout=3)
+        stderr = proc.stderr.read().decode("utf-8", errors="replace")
+    finally:
+        if proc.stdin is not None:
+            proc.stdin.close()
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    assert rc == 64
+    assert "drop-in rejected: body too large" in stderr
+
+
+def test_largest_allowed_dropin_body_is_accepted() -> None:
+    """#4204: a 200-line drop-in with [Service], a 512-byte directive and 198
+    512-byte comment lines is accepted byte-for-byte."""
+    prefix = "Environment=HINDSIGHT_API_RERANKER_TEI_URL=https://example.com/"
+    directive = prefix + "a" * (_DROPIN_MAX_LINE - len(prefix))
+    assert len(directive) == _DROPIN_MAX_LINE
+    comment = "#" + "a" * (_DROPIN_MAX_LINE - 1)
+    body = "[Service]\n" + directive + "\n" + (comment + "\n") * (_DROPIN_MAX_LINES - 2)
+    assert len(body.splitlines()) == _DROPIN_MAX_LINES
+    _accepts("showcase", body)
+
+    hindsight_body = "[Service]\n" + _MODEL + (comment + "\n") * (_DROPIN_MAX_LINES - 2)
+    assert len(hindsight_body.splitlines()) == _DROPIN_MAX_LINES
+    _accepts("hindsight", hindsight_body)
+
+
+def test_nul_byte_in_dropin_body_is_rejected() -> None:
+    proc = subprocess.run(
+        [str(WRAPPER), "check-dropin", "hindsight"],
+        input=b"[Service]\n" + _MODEL.encode("ascii") + b"\x00# comment\n",
+        capture_output=True,
+        check=False,
+        env={"PATH": "/usr/bin:/bin"},
+    )
+    assert proc.returncode == 64
+    stderr = proc.stderr.decode("utf-8", errors="replace")
+    assert "drop-in rejected" in stderr
+    assert "ignored null byte" not in stderr
 
 
 def test_comments_and_blank_lines_are_allowed() -> None:

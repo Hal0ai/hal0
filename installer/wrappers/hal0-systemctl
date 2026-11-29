@@ -246,6 +246,30 @@ DROPIN_BODY=""
 
 _DROPIN_MAX_LINES=200
 _DROPIN_MAX_LINE=512
+_DROPIN_MAX_BYTES=$(( _DROPIN_MAX_LINES * (_DROPIN_MAX_LINE + 1) ))
+
+_STDIN_LINES=()
+
+# Read stdin into _STDIN_LINES while capping the read at max_bytes + 1 bytes
+# (#4204), so an oversized or unending body is refused before the whole stream
+# is buffered. Under LC_ALL=C, `read -d ''` exits 0 only when max_bytes + 1
+# bytes were read (including when byte max_bytes + 1 is NUL) or a NUL byte
+# arrived within the cap; a clean EOF within max_bytes exits non-zero.
+_read_bounded_stdin() {  # args: max_bytes, err_prefix
+  local max_bytes="$1" err_prefix="$2"
+  local LC_ALL=C
+  local raw="" read_rc=0
+  _STDIN_LINES=()
+  IFS= read -r -d '' -n $(( max_bytes + 1 )) raw || read_rc=$?
+  if (( read_rc == 0 )); then
+    (( ${#raw} < max_bytes )) \
+      || die "${err_prefix}: body too large (exceeds ${max_bytes} bytes)"
+    die "${err_prefix}: control byte in line"
+  fi
+  if (( ${#raw} > 0 )); then
+    mapfile -t _STDIN_LINES < <(printf '%s' "$raw")
+  fi
+}
 
 validate_dropin_directive() {  # args: kind, "Key=Value" line
   local kind="$1" line="$2" key value ename evalue
@@ -392,18 +416,17 @@ validate_dropin_body() {  # arg: kind (gateway|hindsight); body on stdin
   local kind="$1"
   local LC_ALL=C
   local line out="" seen_service=0 directives=0
-  local -a lines=()
 
   case "$kind" in
     gateway|hindsight|showcase) ;;
     *) die "unknown drop-in kind: $kind" ;;
   esac
 
-  mapfile -t lines
-  (( ${#lines[@]} <= _DROPIN_MAX_LINES )) \
-    || die "drop-in rejected: too many lines (${#lines[@]} > ${_DROPIN_MAX_LINES})"
+  _read_bounded_stdin "$_DROPIN_MAX_BYTES" "drop-in rejected"
+  (( ${#_STDIN_LINES[@]} <= _DROPIN_MAX_LINES )) \
+    || die "drop-in rejected: too many lines (${#_STDIN_LINES[@]} > ${_DROPIN_MAX_LINES})"
 
-  for line in "${lines[@]}"; do
+  for line in "${_STDIN_LINES[@]}"; do
     (( ${#line} <= _DROPIN_MAX_LINE )) || die "drop-in rejected: line too long (${#line} bytes)"
     # No control bytes: rejects CR, tab, NUL and the rest of C0/DEL in one
     # check, so nothing can smuggle a second logical line or an invisible
@@ -469,6 +492,7 @@ QUADLET_BODY=""
 
 _QUADLET_MAX_LINES=400
 _QUADLET_MAX_LINE=4096
+_QUADLET_MAX_BYTES=$(( _QUADLET_MAX_LINES * (_QUADLET_MAX_LINE + 1) ))
 
 # Value patterns, kept as named variables so the case arms below read as a
 # table and the regexes are not re-quoted per use.
@@ -681,13 +705,12 @@ validate_quadlet_directive() {  # args: section, "Key=Value" line
 validate_quadlet_body() {  # body on stdin -> QUADLET_BODY
   local LC_ALL=C
   local line out="" section="" rank=0 next_rank directives=0 seen_container=0
-  local -a lines=()
 
-  mapfile -t lines
-  (( ${#lines[@]} <= _QUADLET_MAX_LINES )) \
-    || _quadlet_die "too many lines (${#lines[@]} > ${_QUADLET_MAX_LINES})"
+  _read_bounded_stdin "$_QUADLET_MAX_BYTES" "quadlet rejected"
+  (( ${#_STDIN_LINES[@]} <= _QUADLET_MAX_LINES )) \
+    || _quadlet_die "too many lines (${#_STDIN_LINES[@]} > ${_QUADLET_MAX_LINES})"
 
-  for line in "${lines[@]}"; do
+  for line in "${_STDIN_LINES[@]}"; do
     (( ${#line} <= _QUADLET_MAX_LINE )) || _quadlet_die "line too long (${#line} bytes)"
     # One check kills CR, tab, NUL and the rest of C0/DEL, so nothing can
     # smuggle a second logical line or an invisible directive. High bytes stay
