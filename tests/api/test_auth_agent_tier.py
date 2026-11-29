@@ -372,9 +372,11 @@ def test_bearer_resolver_gives_the_service_key_and_agent_label(
     request = judged_request(headers=bearer(key), path="/mcp/admin/mcp")
     with _in_mcp_request(request):
         forwarded, label = mcp_mount.bearer_resolver()
+        tier = mcp_mount.caller_tier_resolver()
     assert forwarded == ADMIN_KEY
     assert forwarded != key
     assert label == "agent:hermes"
+    assert tier == "agent"
 
 
 def test_bearer_resolver_never_forwards_an_unjudged_agent_bearer(
@@ -385,6 +387,11 @@ def test_bearer_resolver_never_forwards_an_unjudged_agent_bearer(
     request = judged_request(headers=bearer(key), path="/mcp/admin/mcp")
     with _in_mcp_request(request):
         assert mcp_mount.bearer_resolver() == (None, "anonymous")
+        assert mcp_mount.caller_tier_resolver() == "anon"
+
+
+def test_caller_tier_is_none_outside_an_mcp_request() -> None:
+    assert mcp_mount.caller_tier_resolver() is None
 
 
 def test_memory_identity_still_comes_from_the_identity_headers(

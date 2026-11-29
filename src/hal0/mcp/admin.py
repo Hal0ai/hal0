@@ -607,6 +607,20 @@ AUTONOMOUS_WRITE_TOOLS: frozenset[str] = frozenset(
     }
 )
 
+#: Tools that run without approval for an admin caller and require it for a
+#: caller of the ``agent`` tier (ADR-0065 section 4): each changes a slot's
+#: configuration or the model registry. :func:`is_gated` adds the
+#: argument-dependent cases (``model_scan`` with ``prune``, ``slot_load`` with
+#: a model, ``model_swap`` to a model other than the slot's configured one).
+AGENT_GATED_TOOLS: frozenset[str] = frozenset(
+    {
+        "slot_edit",
+        "model_assign",
+        "model_edit",
+        "model_set_default",
+    }
+)
+
 # Tools that always require approval.
 GATED_TOOLS: frozenset[str] = frozenset(
     {
@@ -2508,12 +2522,16 @@ class ToolPolicy:
         """Whether the tool is on this persona's surface at all."""
         return _matches(self.tools_allowed or ("*",), tool)
 
-    def classify(self, tool: str, *, server_gated: bool) -> str:
+    def classify(self, tool: str, *, server_gated: bool, may_loosen: bool = True) -> str:
         """Resolve one call → ``run`` | ``gated`` | ``denied`` | ``refused``.
 
         ``denied`` = not in tools_allowed (the tool shouldn't even be
         surfaced); ``refused`` = the call needs approval but the persona's
         default_policy is ``never`` (refuse outright instead of queueing).
+        ``may_loosen=False`` disables auto_approve and
+        ``default_policy="auto-approve"`` for this call: the overlay can then
+        only hide, tighten or refuse. :func:`dispatch` passes it for a caller
+        of the ``agent`` tier.
         """
         if not self.allows(tool):
             return "denied"
@@ -2522,6 +2540,7 @@ class ToolPolicy:
             gated = True
         elif (
             gated
+            and may_loosen
             and tool not in POLICY_NO_LOOSEN
             and (_matches(self.auto_approve, tool) or self.default_policy == "auto-approve")
         ):
@@ -2534,8 +2553,46 @@ class ToolPolicy:
 # ── Dispatch core ────────────────────────────────────────────────────────────
 
 
-def is_gated(tool: str, args: dict[str, Any], *, client_id: str | None = None) -> bool:
+def _agent_gated(tool: str, args: dict[str, Any], slot_model: str | None) -> bool:
+    """True iff the agent tier's tool split gates this call (ADR-0065 section 4).
+
+    * :data:`AGENT_GATED_TOOLS` always gate.
+    * ``model_scan`` gates when ``prune`` is truthy, the test the scan route
+      applies to its body (``bool(body.get("prune"))``).
+    * ``slot_load`` gates when it carries a model, as ``model_id`` or
+      ``model`` (the route reads either), with any value but ``None`` or ``""``.
+    * ``model_swap`` gates unless its ``model_id`` is ``slot_model``, the
+      model the slot's configuration names. A swap persists the model it loads
+      as the slot's default, so a swap to any other model is a model
+      assignment. An unknown ``slot_model`` (``None``) gates.
+    """
+    if tool in AGENT_GATED_TOOLS:
+        return True
+    if tool == "model_scan":
+        return bool(args.get("prune", False))
+    if tool == "slot_load":
+        return any(args.get(key) not in (None, "") for key in ("model_id", "model"))
+    if tool == "model_swap":
+        target = args.get("model_id")
+        return not (isinstance(slot_model, str) and slot_model and target == slot_model)
+    return False
+
+
+def is_gated(
+    tool: str,
+    args: dict[str, Any],
+    *,
+    client_id: str | None = None,
+    tier: str | None = None,
+    slot_model: str | None = None,
+) -> bool:
     """Classify a tool invocation as gated (needs approval) or autonomous.
+
+    ``tier`` is the caller's judged tier. For ``"agent"`` the agent tier's
+    split (:func:`_agent_gated`) gates further calls on top of everything
+    below; ``slot_model`` is the configured model of the slot a
+    ``model_swap`` names, which :func:`dispatch` looks up. Every other tier
+    gets the classification below unchanged.
 
     Two tools' gating depends on args; every other tool's classification
     is static:
@@ -2561,6 +2618,8 @@ def is_gated(tool: str, args: dict[str, Any], *, client_id: str | None = None) -
     case — default shared+own-private sweep) stays autonomous.
     """
     if tool in GATED_TOOLS:
+        return True
+    if tier == "agent" and _agent_gated(tool, args, slot_model):
         return True
     if tool == "slot_load":
         return args.get("unload_npu_holder") is True
@@ -2589,6 +2648,7 @@ async def dispatch(
     approval_queue: ApprovalQueue,
     memory_dispatcher: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
     policy: ToolPolicy | None = None,
+    caller_tier: str | None = None,
 ) -> dict[str, Any]:
     """Run one tool. Autonomous tools execute now; gated tools enqueue.
 
@@ -2607,13 +2667,24 @@ async def dispatch(
     ``policy`` is the caller persona's :class:`ToolPolicy` overlay;
     ``None`` (every pre-existing caller) means the server classification
     stands unmodified.
+
+    ``caller_tier`` is the caller's judged tier. A caller of the ``agent``
+    tier is held to the agent tier's tool split (:func:`is_gated`), and no
+    overlay loosens a gated call for it (``ToolPolicy.classify(...,
+    may_loosen=False)``). ``None`` or any other tier leaves both as before.
     """
     if tool not in (AUTONOMOUS_READ_TOOLS | AUTONOMOUS_WRITE_TOOLS | GATED_TOOLS):
         return {"status": "error", "error": {"code": "mcp.unknown_tool", "tool": tool}}
 
-    gated = is_gated(tool, args, client_id=client_id)
+    is_agent = caller_tier == "agent"
+    slot_model = None
+    if is_agent and tool == "model_swap" and tool not in GATED_TOOLS:
+        slot_model = await _configured_slot_model(
+            args, bearer=bearer, base_url=base_url, memory_dispatcher=memory_dispatcher
+        )
+    gated = is_gated(tool, args, client_id=client_id, tier=caller_tier, slot_model=slot_model)
     if policy is not None:
-        verdict = policy.classify(tool, server_gated=gated)
+        verdict = policy.classify(tool, server_gated=gated, may_loosen=not is_agent)
         if verdict == "denied":
             _audit(client_id=client_id, tool=tool, args=args, gated=gated, outcome="denied")
             return {
@@ -2703,6 +2774,40 @@ async def dispatch(
     outcome = result.get("status", "ok") if isinstance(result, dict) else "ok"
     _audit(client_id=client_id, tool=tool, args=args, gated=False, outcome=outcome)
     return result
+
+
+async def _configured_slot_model(
+    args: dict[str, Any],
+    *,
+    bearer: str | None,
+    base_url: str,
+    memory_dispatcher: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None,
+) -> str | None:
+    """The model the configuration of the slot ``args["name"]`` names, else ``None``.
+
+    Read through the ``slot_config`` tool path (``GET /api/slots/{name}/config``),
+    so the slot name resolves exactly as the swap route resolves it. ``None``
+    for a missing or non-string name, an error envelope, or a config without a
+    ``model.default`` string; the caller treats ``None`` as unknown and gates.
+    """
+    name = args.get("name")
+    if not isinstance(name, str) or not name:
+        return None
+    try:
+        cfg = await _execute_tool(
+            tool="slot_config",
+            args={"name": name},
+            bearer=bearer,
+            base_url=base_url,
+            memory_dispatcher=memory_dispatcher,
+        )
+    except Exception:  # fail closed: an unreadable config gates the swap
+        return None
+    if not isinstance(cfg, dict) or _is_failure_envelope(cfg):
+        return None
+    model = cfg.get("model")
+    default = model.get("default") if isinstance(model, dict) else None
+    return default if isinstance(default, str) and default else None
 
 
 def _serving_backends_from(backend_list: Any) -> list[dict[str, Any]] | None:
@@ -4196,6 +4301,8 @@ def _make_admin_tool(tool_name: str, description: str) -> Tool:
         bearer, client_id = (
             bearer_resolver() if bearer_resolver is not None else (None, "anonymous")
         )
+        caller_tier_resolver = server.hal0_hooks.get("caller_tier_resolver")
+        caller_tier = caller_tier_resolver() if caller_tier_resolver is not None else None
         result = await dispatch(
             tool=tool_name,
             args=args or {},
@@ -4204,6 +4311,7 @@ def _make_admin_tool(tool_name: str, description: str) -> Tool:
             base_url=getattr(state, "mcp_base_url", None) or _DEFAULT_BASE_URL,
             approval_queue=state.approval_queue,
             memory_dispatcher=getattr(state, "memory_dispatcher", None),
+            caller_tier=caller_tier,
         )
         # dispatch()/_execute_tool() signal failure (bad/missing args,
         # unknown tool, denied/refused policy, REST 4xx/5xx, ...) by
@@ -4292,6 +4400,7 @@ def build_server(
     memory_dispatcher: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
     bearer_resolver: Callable[[], tuple[str | None, str]] | None = None,
     state: Any = None,
+    caller_tier_resolver: Callable[[], str | None] | None = None,
 ) -> FastMCP:
     """Construct a hal0-admin FastMCP server over the shared tool definitions.
 
@@ -4308,6 +4417,11 @@ def build_server(
     transport-agnostic — tests inject a fixed-value resolver and
     production wiring injects one that reads the request context.
 
+    ``caller_tier_resolver`` is the matching hook for the caller's judged tier
+    (:func:`hal0.api.mcp_mount.caller_tier_resolver`), passed to
+    :func:`dispatch` as ``caller_tier``. Without it every call is judged as
+    before, with no tier.
+
     Every tool in the catalog dispatches into the same ``dispatch`` core, so
     the same gating + audit pipeline runs regardless of which tool the agent
     picked.
@@ -4323,10 +4437,16 @@ def build_server(
     elif approval_queue is not None or memory_dispatcher is not None:
         raise TypeError("build_server(): per-app values go on state=, not alongside it")
     tools = [_advertised(t) for t in _admin_tool_definitions().values()]
-    return BoundFastMCP(name, tools=tools, state=state, hooks={"bearer_resolver": bearer_resolver})
+    return BoundFastMCP(
+        name,
+        tools=tools,
+        state=state,
+        hooks={"bearer_resolver": bearer_resolver, "caller_tier_resolver": caller_tier_resolver},
+    )
 
 
 __all__ = [
+    "AGENT_GATED_TOOLS",
     "AUTONOMOUS_READ_TOOLS",
     "AUTONOMOUS_WRITE_TOOLS",
     "EXCLUDED_ROUTES",

@@ -311,6 +311,21 @@ def bearer_resolver() -> tuple[str | None, str]:
     return bearer, _bearer_label(bearer) if bearer else "anonymous"
 
 
+def caller_tier_resolver() -> str | None:
+    """Return the judged tier of the current MCP request, or ``None`` outside one.
+
+    Wired into :func:`hal0.mcp.admin.build_server`, which holds an ``agent``
+    caller to the agent tier's tool split (:func:`hal0.mcp.admin.is_gated`).
+    It reads the principal the auth middleware judged
+    (:func:`hal0.api.auth.judged_principal`), the same one
+    :func:`bearer_resolver` reads.
+    """
+    request = _current_mcp_request()
+    if request is None:
+        return None
+    return judged_principal(request).tier
+
+
 def _header_claim(headers: Any) -> str | None:
     """The well-formed ``X-hal0-Agent`` value in ``headers``, else ``None``.
 
@@ -559,7 +574,11 @@ def mount_mcp_servers(
     # default and rejects LAN / Traefik clients with a bare 421.
     transport_security = _mcp_transport_security()
 
-    admin_server = build_admin_server(state=app.state, bearer_resolver=bearer_resolver)
+    admin_server = build_admin_server(
+        state=app.state,
+        bearer_resolver=bearer_resolver,
+        caller_tier_resolver=caller_tier_resolver,
+    )
     admin_server.settings.transport_security = transport_security
     # ``streamable_http_app()`` must be called BEFORE
     # ``session_manager`` is accessible — FastMCP creates the manager
@@ -631,6 +650,7 @@ def mount_mcp_servers(
 
 __all__ = [
     "bearer_resolver",
+    "caller_tier_resolver",
     "client_id_resolver",
     "guard_agent_claim",
     "mount_mcp_servers",
