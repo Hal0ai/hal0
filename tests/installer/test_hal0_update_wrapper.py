@@ -135,6 +135,19 @@ def test_refresh_openwebui_unit_forwards_no_arguments(installed: Path) -> None:
     assert argv == ["-I", "-m", "hal0.updater.privileged", "refresh-openwebui-unit"]
 
 
+def test_refresh_agent_skills_forwards_no_arguments(installed: Path) -> None:
+    rc, argv, _ = _run(installed, "refresh-agent-skills")
+    assert rc == 0
+    assert argv == ["-I", "-m", "hal0.updater.privileged", "refresh-agent-skills"]
+
+
+def test_refresh_agent_skills_refuses_an_argument(installed: Path) -> None:
+    rc, argv, err = _run(installed, "refresh-agent-skills", "/tmp/elsewhere")
+    assert rc != 0
+    assert argv == []  # nothing reached the root interpreter
+    assert "takes no arguments" in err
+
+
 def test_isolated_mode_is_always_used(installed: Path) -> None:
     """`-I` drops PYTHON* env vars, user site, and the CWD from sys.path.
 
@@ -149,6 +162,7 @@ def test_isolated_mode_is_always_used(installed: Path) -> None:
         ("refresh-api-unit",),
         ("refresh-podman-forward",),
         ("refresh-openwebui-unit",),
+        ("refresh-agent-skills",),
     ):
         _, argv, _ = _run(installed, *args)
         assert argv[0] == "-I"
@@ -171,6 +185,7 @@ def test_help_lists_exactly_the_granted_verbs(installed: Path) -> None:
         "refresh-api-unit",
         "refresh-podman-forward",
         "refresh-openwebui-unit",
+        "refresh-agent-skills",
     ):
         assert verb in proc.stdout
 

@@ -153,6 +153,7 @@ def test_seam_argv_is_the_whole_grant_surface() -> None:
     seam.refresh_api_unit()
     seam.refresh_podman_forward_unit()
     seam.refresh_openwebui_unit()
+    seam.refresh_agent_skills()
     seam.assert_privileges() if Path(SEAM_BIN).exists() else None
 
     verbs = {call[3] for call in run.calls}
@@ -165,6 +166,7 @@ def test_seam_argv_is_the_whole_grant_surface() -> None:
         "refresh-api-unit",
         "refresh-podman-forward",
         "refresh-openwebui-unit",
+        "refresh-agent-skills",
     }
     assert all(call[:3] == ["sudo", "-n", SEAM_BIN] for call in run.calls)
 
@@ -590,3 +592,82 @@ def test_discard_release_is_idempotent_and_bounded() -> None:
 
     with pytest.raises(UpdateError):
         discard_release("../../etc")
+
+
+# ── refresh-agent-skills (#4091) ────────────────────────────────────────────
+
+
+def test_refresh_agent_skills_routes_through_sudo_with_no_arguments() -> None:
+    run = FakeRun(stdout=_envelope({"agent_skills": {"status": "shipped"}}))
+    seam = UpdateSeam(run=run, is_hal0_user=lambda: True)
+    out = seam.refresh_agent_skills()
+    assert run.calls == [["sudo", "-n", SEAM_BIN, "refresh-agent-skills"]]
+    assert out["agent_skills"]["status"] == "shipped"
+
+
+def test_refresh_agent_skills_unrouted_non_root_is_skipped(monkeypatch: Any) -> None:
+    monkeypatch.setattr("hal0.updater.privileged.os.geteuid", lambda: 1000)
+    run = FakeRun()
+    out = UpdateSeam(run=run, is_hal0_user=lambda: False).refresh_agent_skills()
+    assert out == {"agent_skills": {"status": "skipped"}}
+    assert run.calls == []
+
+
+def test_main_refresh_agent_skills_takes_no_arguments(capsys: Any) -> None:
+    assert main(["refresh-agent-skills", "/tmp/elsewhere"]) == 1
+    assert "takes no arguments" in capsys.readouterr().err
+
+
+def test_main_refresh_agent_skills_ships_from_the_trusted_current_tree(
+    monkeypatch: Any, capsys: Any, tmp_path: Path
+) -> None:
+    """The source is the tree ``current`` names, after the root-owned check; nothing
+    the caller passes or sets names a path."""
+    import hal0.agents.bundled_skills as bs
+    import hal0.updater.privileged as priv
+
+    release = tmp_path / "hal0-9.9.9"
+    release.mkdir()
+    link = tmp_path / "current"
+    link.symlink_to(release)
+    checked: list[Path] = []
+    shipped: list[Path] = []
+    monkeypatch.setattr(priv, "_current_symlink", lambda: link)
+    monkeypatch.setattr(priv, "assert_trusted_release_dir", lambda p: checked.append(p))
+    monkeypatch.setattr(
+        bs, "ship_bundled_skills", lambda p: shipped.append(p) or {"status": "shipped"}
+    )
+    assert main(["refresh-agent-skills"]) == 0
+    assert checked == [release] and shipped == [release]
+    assert '"status": "shipped"' in capsys.readouterr().out
+
+
+def test_main_refresh_agent_skills_does_not_ship_from_an_untrusted_tree(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    import hal0.agents.bundled_skills as bs
+    import hal0.updater.privileged as priv
+
+    def refuse(_p: Path) -> None:
+        raise UpdateError("not root-owned", details={})
+
+    shipped: list[Path] = []
+    monkeypatch.setattr(priv, "_current_symlink", lambda: tmp_path)
+    monkeypatch.setattr(priv, "assert_trusted_release_dir", refuse)
+    monkeypatch.setattr(bs, "ship_bundled_skills", lambda p: shipped.append(p) or {})
+    assert main(["refresh-agent-skills"]) == 1
+    assert shipped == []
+
+
+def test_converge_agent_skills_never_raises(monkeypatch: Any) -> None:
+    from hal0.updater import updater as upd
+
+    def boom(self: Any) -> dict[str, Any]:
+        raise UpdateError("bad cmd: refresh-agent-skills", details={})
+
+    monkeypatch.setattr(UpdateSeam, "refresh_agent_skills", boom)
+    assert upd.converge_agent_skills(job_id="j") == "failed"
+    monkeypatch.setattr(
+        UpdateSeam, "refresh_agent_skills", lambda self: {"agent_skills": {"status": "shipped"}}
+    )
+    assert upd.converge_agent_skills(job_id="j") == "shipped"
