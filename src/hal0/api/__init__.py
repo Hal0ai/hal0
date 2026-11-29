@@ -2756,42 +2756,6 @@ class _BrainLaneReplay:
         return not self.pending
 
 
-#: What the brain lane last wrote durably, per publish (#4225): a fingerprint of
-#: each identity card, and the version the bootstrap self-report was written for.
-#: hal0-api (the service account) owns it; it sits beside the other memory state
-#: files under ``state/`` and is only ever read and written by this lane.
-_BRAIN_LANE_RECORD = "memory-brain-lane.json"
-
-
-def _brain_lane_record_path() -> Path:
-    from hal0.config import paths as _paths
-
-    return _paths.var_lib() / "state" / _BRAIN_LANE_RECORD
-
-
-def _read_brain_lane_record() -> dict[str, str]:
-    """The lane's record; empty (everything gets written) when absent or unreadable."""
-    try:
-        raw = json.loads(_brain_lane_record_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(raw, dict):
-        return {}
-    return {str(k): v for k, v in raw.items() if isinstance(v, str)}
-
-
-def _write_brain_lane_record(record: dict[str, str]) -> None:
-    """Replace the record atomically; a failure is logged and never blocks boot."""
-    path = _brain_lane_record_path()
-    tmp = path.with_name(path.name + ".tmp")
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, path)
-    except OSError as exc:
-        log.warning("brain_lane.record_write_failed", path=str(path), error=str(exc))
-
-
 def _card_fingerprint(card: dict[str, Any]) -> str:
     """SHA-256 of a card's content, without the time it was built at.
 
@@ -2974,8 +2938,10 @@ async def _boot_brain_lane(
     failed: list[str] = []
     # #4225: skip a publish whose last durable write already holds what it would
     # write now; record each one that lands durably.
+    from hal0.memory import brain_lane_record
+
     keys = _brain_lane_keys(state)
-    record = _read_brain_lane_record()
+    record = brain_lane_record.read_record()
     recorded = False
     for name, phase, done_key, prior in steps:
         if only is not None and name not in only:
@@ -3006,7 +2972,7 @@ async def _boot_brain_lane(
             record[name] = keys[name]
             recorded = True
     if recorded:
-        await asyncio.to_thread(_write_brain_lane_record, record)
+        await asyncio.to_thread(brain_lane_record.write_record, record)
 
     # Owed a replay when a step's write was swallowed by the volatile fallback,
     # or when it did not land at all — in both cases no durable card exists, so

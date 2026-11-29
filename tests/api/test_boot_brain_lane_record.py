@@ -20,6 +20,8 @@ import pytest
 import hal0.agents.hermes_provision as hp
 import hal0.api as api
 from hal0.api import BootState, _boot_brain_lane
+from hal0.memory import brain_lane_record
+from tests.api.test_memory_admin_routes import client, recorder  # noqa: F401 — fixtures
 
 _STEPS = (
     ("namespace_register", "registered"),
@@ -129,7 +131,7 @@ async def test_nothing_is_written_while_memory_writes_are_paused(
     lane = _Lane(monkeypatch)
     assert await lane.boot() == ()
     assert lane.calls == []
-    assert not api._brain_lane_record_path().exists()
+    assert not brain_lane_record.record_path().exists()
 
 
 async def test_a_write_the_volatile_fallback_swallowed_is_not_recorded(
@@ -153,7 +155,7 @@ async def test_a_failed_publish_is_tried_again_next_start(monkeypatch: pytest.Mo
 
 async def test_an_unreadable_record_writes_everything(monkeypatch: pytest.MonkeyPatch) -> None:
     lane = _Lane(monkeypatch)
-    path = api._brain_lane_record_path()
+    path = brain_lane_record.record_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("{not json", encoding="utf-8")
     await lane.boot()
@@ -175,3 +177,91 @@ def test_the_fingerprint_ignores_only_the_build_time() -> None:
     assert api._card_fingerprint(card) == api._card_fingerprint(later)
     assert api._card_fingerprint(card) != api._card_fingerprint(changed)
     assert card["metadata"]["hal0_state"]["registered_at"] == "t1"  # input untouched
+
+
+# ── A bank hal0 empties or recreates gets its records again ───────────────────
+
+_FULL = ["namespace_register", "brain_profile_seed", "self_report"]
+
+
+@pytest.mark.parametrize(
+    "route",
+    ["/api/memory/banks/shared/memories?confirm=shared", "/api/memory/banks/shared?confirm=shared"],
+    ids=["wipe-memories", "delete-bank"],
+)
+async def test_a_bank_reset_through_hal0_publishes_again_on_the_next_start(
+    monkeypatch: pytest.MonkeyPatch,
+    client: Any,  # noqa: F811 — fixture
+    recorder: Any,  # noqa: F811 — fixture
+    route: str,
+) -> None:
+    lane = _Lane(monkeypatch)
+    await lane.boot()
+    await lane.boot()  # a plain restart in between writes nothing
+    assert lane.calls == _FULL
+
+    r = client.delete(route)
+    assert r.status_code < 300, r.text
+    assert any(rq["method"] == "DELETE" for rq in recorder.requests)
+    assert not brain_lane_record.record_path().exists()
+
+    await lane.boot()
+    assert lane.calls == _FULL * 2
+
+
+async def test_a_refused_reset_keeps_the_record(
+    monkeypatch: pytest.MonkeyPatch,
+    client: Any,  # noqa: F811 — fixture
+    recorder: Any,  # noqa: F811 — fixture
+) -> None:
+    """Without the echoed confirm nothing is deleted, so nothing is republished."""
+    lane = _Lane(monkeypatch)
+    await lane.boot()
+    assert client.delete("/api/memory/banks/shared/memories").status_code == 400
+    await lane.boot()
+    assert lane.calls == _FULL
+
+
+async def test_seeding_a_missing_bank_publishes_again_on_the_next_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bank wiped outside hal0 comes back through the seed, which drops the record."""
+    from hal0.memory import bank_seed
+
+    lane = _Lane(monkeypatch)
+    await lane.boot()
+
+    class _Engine:
+        async def request_json(self, method: str, path: str, **kw: Any) -> Any:
+            if method == "GET":
+                raise _NotFound()
+            return {}
+
+    class _NotFound(Exception):
+        pass
+
+    async def _get(_client: Any, path: str, **kw: Any) -> Any:
+        return None  # the bank is missing
+
+    monkeypatch.setattr(bank_seed, "_get", _get)
+    out = await bank_seed.seed_missing_banks(_Engine(), {"shared": {"bank": {}}})
+    assert out == {"shared": bank_seed.SEEDED}
+    assert not brain_lane_record.record_path().exists()
+
+    await lane.boot()
+    assert lane.calls == _FULL * 2
+
+
+async def test_a_seed_that_seeds_nothing_keeps_the_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hal0.memory import bank_seed
+
+    lane = _Lane(monkeypatch)
+    await lane.boot()
+
+    async def _held(_client: Any, bank: str) -> bool:
+        return False
+
+    monkeypatch.setattr(bank_seed, "_wants_seeding", _held)
+    await bank_seed.seed_missing_banks(object(), {"shared": {"bank": {}}})
+    await lane.boot()
+    assert lane.calls == _FULL

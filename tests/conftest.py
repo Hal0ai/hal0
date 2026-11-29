@@ -194,10 +194,10 @@ def _brain_lane_record_in_tmp(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) ->
     with a writable /var/lib/hal0 would write its record there, and one test's
     record would make the next one skip its publishes.
     """
-    import hal0.api as _api
+    from hal0.memory import brain_lane_record
 
     monkeypatch.setattr(
-        _api, "_brain_lane_record_path", lambda: tmp_path / "state" / "memory-brain-lane.json"
+        brain_lane_record, "record_path", lambda: tmp_path / "state" / "memory-brain-lane.json"
     )
 
 
