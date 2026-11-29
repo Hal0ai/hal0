@@ -40,6 +40,13 @@ def _ago(seconds: float) -> str:
     return (datetime.now(UTC) - timedelta(seconds=seconds)).isoformat()
 
 
+#: A collection budget far larger than the reads a test expects to finish
+#: need, even on a starved CI runner (the reader reproduced #4234's CI failure
+#: at 25 ms of blocked loop per engine answer). Used with reads that never
+#: answer, so no assertion races the wall clock.
+_AMPLE_BUDGET_S = 6.0
+
+
 def _op(
     status: str,
     age_s: float,
@@ -716,8 +723,11 @@ def test_a_slow_engine_costs_the_drain_figures_first_and_nothing_else(
             ops=[_op("pending", 30.0), _op("failed", 3000.0, error="boom")],
             models=[_model(page=True, refreshed_s=60.0)],
         )
-    engine.status_delays = {"completed": 5.0}
-    monkeypatch.setattr(collect, "TOTAL_BUDGET_S", 1.0)
+    # The completed reads never answer and the budget is far larger than the
+    # other reads need, even on a starved runner, so the result depends on
+    # neither the wall clock nor the order reads reach the semaphore.
+    engine.status_delays = {"completed": 3600.0}
+    monkeypatch.setattr(collect, "TOTAL_BUDGET_S", _AMPLE_BUDGET_S)
     body = _health(client)
     assert body["partial"] == []
     queue = body["queue"]
@@ -727,6 +737,35 @@ def test_a_slow_engine_costs_the_drain_figures_first_and_nothing_else(
     for row in queue["by_bank"]:
         assert (row["completed_1h"], row["completed_24h"]) == (None, None)
         assert (row["completed_is_floor"], row["drain_eta_s"]) == (None, None)
+
+
+def test_paged_reads_finish_before_a_completed_read_takes_a_slot(
+    client: TestClient, engine: _Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The case from the review of #4234: eight banks with 200 failed
+    operations each, so every failed list needs a second page. Queued in one
+    batch, the eight completed reads took the reader's eight slots before any
+    second page asked for one, held them until the budget ran out, and the
+    failed lists (extraction and queue) came back partial though the engine
+    had answered them. The completed reads now wait until every other read
+    is done."""
+    for i in range(8):
+        engine.add_bank(
+            f"bank-{i}",
+            ops=[
+                _op("pending", 30.0),
+                *[_op("failed", 3000.0 + j, error="boom") for j in range(200)],
+            ],
+        )
+    engine.status_delays = {"completed": 3600.0}
+    monkeypatch.setattr(collect, "TOTAL_BUDGET_S", _AMPLE_BUDGET_S)
+    body = _health(client)
+    assert body["partial"] == []
+    assert body["queue"]["failed"] == 8 * 200
+    for i in range(8):
+        assert engine.offsets(f"bank-{i}", "failed") == [0, 100]
+    for row in body["queue"]["by_bank"]:
+        assert row["completed_1h"] is None
 
 
 # ── fail-soft ────────────────────────────────────────────────────────────
@@ -772,13 +811,15 @@ def test_the_boot_fallback_provider_reads_as_an_unreachable_engine() -> None:
 def test_a_slow_bank_makes_its_section_partial(
     client: TestClient, engine: _Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(collect, "TOTAL_BUDGET_S", 0.5)
+    # Ample for the quick bank even on a starved runner; the slow bank's reads
+    # never answer within it.
+    monkeypatch.setattr(collect, "TOTAL_BUDGET_S", 3.0)
     engine.add_bank("quick", ops=[_op("pending", 40.0), _op("failed", 99999.0, error="x")])
     engine.add_bank("slow", ops=[_op("pending", 9000.0)])
-    engine.delays = {"/v1/default/banks/slow/operations": 30.0}
+    engine.delays = {"/v1/default/banks/slow/operations": 3600.0}
     started = time.monotonic()
     body = _health(client)
-    assert time.monotonic() - started < 5.0
+    assert time.monotonic() - started < 10.0
 
     # The failed list feeds extraction.failures_6h, so both are partial.
     assert body["partial"] == ["extraction", "queue"]

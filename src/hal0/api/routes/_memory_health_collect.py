@@ -612,6 +612,18 @@ async def _soft(what: str, work: Coroutine[Any, Any, None]) -> None:
         log.debug("memory.health.read_failed what=%s error=%s", what, type(exc).__name__)
 
 
+async def _run_until(work: list[tuple[str, Coroutine[Any, Any, None]]], deadline: float) -> None:
+    """Run the reads together until they finish or ``deadline``; cancel the rest."""
+    tasks = [asyncio.ensure_future(_soft(what, coro)) for what, coro in work]
+    if not tasks:
+        return
+    _done, late = await asyncio.wait(tasks, timeout=max(0.0, deadline - time.monotonic()))
+    for task in late:
+        task.cancel()
+    if late:
+        await asyncio.gather(*late, return_exceptions=True)
+
+
 # ── the collection ─────────────────────────────────────────────────────────
 
 
@@ -773,9 +785,8 @@ async def collect(request: Request) -> tuple[dict[str, Any], HealthFacts]:
     for bank in retired:
         work.append(("stats", _read_stats(reader, bank)))
     grace_s = _stale_grace(cfg, now)
-    #: Read after every other read of every bank (the slots are handed out in
-    #: the order the reads are queued), so a slow engine costs the new figures
-    #: first.
+    #: Read only once every other read of every bank has finished (see the two
+    #: phases below), so a slow engine costs the drain figures first.
     late_work: list[tuple[str, Coroutine[Any, Any, None]]] = []
     for bank in banks:
         bank.knowledge.grace_s, bank.knowledge.now = grace_s, now
@@ -812,13 +823,14 @@ async def collect(request: Request) -> tuple[dict[str, Any], HealthFacts]:
             )
         )
 
-    tasks = [asyncio.ensure_future(_soft(what, coro)) for what, coro in [*work, *late_work]]
-    if tasks:
-        _done, late = await asyncio.wait(tasks, timeout=max(0.0, deadline - time.monotonic()))
-        for task in late:
-            task.cancel()
-        if late:
-            await asyncio.gather(*late, return_exceptions=True)
+    # Two phases, by construction (#4289): every other read, including the
+    # later pages of the paged ones, runs to the end before a completed read
+    # may ask for one of the reader's slots. Queued in one batch, the completed
+    # reads took the slots ahead of the paged reads' second requests and could
+    # hold them until the budget ran out. The completed reads get what is left
+    # of the budget.
+    await _run_until(work, deadline)
+    await _run_until(late_work, deadline)
 
     failures_6h, top_errors = _extraction_failures(banks, now)
     oldest = [b.waiting.oldest_retain_s for b in banks if b.waiting.oldest_retain_s is not None]
