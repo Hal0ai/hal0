@@ -4992,3 +4992,17 @@ def test_mcp_config_auth_reads_a_refused_file_as_refused(tmp_path) -> None:
     assert c.status == "warn"
     assert "is refused (more than one link)" in c.detail
     assert "sudo" not in c.detail
+
+
+def test_model_owners_names_an_empty_model_the_repair_skipped() -> None:
+    """#4284: an empty model the repair may not refresh is counted among the
+    skipped ones, so the row still warns; it is not silently absent."""
+    from hal0.memory.model_owner_repair import Finding, Survey
+
+    skipped = Finding(bank="shared", model_id="bob-own", name="Bob", owner="bob", hidden=False)
+    report = Survey(
+        banks=1, skipped=[(skipped, "another agent's private document also carries agent:bob (d9)")]
+    )
+    check = da.check_memory_model_owners(memory=_LIVE_MEMORY, fetch=lambda _b: report)
+    assert check.status == "warn"
+    assert "1 mental model(s) the repair cannot repair" in check.detail
