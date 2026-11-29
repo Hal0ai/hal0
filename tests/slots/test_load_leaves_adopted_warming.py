@@ -6,11 +6,12 @@ then stopped and restarted by the next request's lazy ``load()``, which read
 WARMING as the residue of a load that never converged (#1791). Its in-flight
 requests failed.
 
-The two cases are told apart by a mark only adoption stamps. An adopted
-WARMING slot with an active unit is left running: ``load()`` promotes it when
-/health answers and otherwise refuses, retryably. A WARMING slot left by a
-load that timed out is still torn down and re-entered, and the crash-loop
-breaker still guards it.
+The two cases are told apart by a mark adoption stamps (and, since #3985, a
+load whose readiness wait timed out: see test_timed_out_load_promotion.py). An
+adopted WARMING slot with an active unit is left running: ``load()`` promotes
+it when /health answers and otherwise refuses, retryably. A WARMING slot left
+by a load whose output check did not finish is still torn down and
+re-entered, and the crash-loop breaker still guards it.
 """
 
 from __future__ import annotations
@@ -45,11 +46,13 @@ async def _adopt_into_warming(sm: SlotManager, stub: FakeContainerProvider) -> N
     assert sm._states[sm._key("chat")].extra.get("adopted_warming") is True
 
 
-def _time_out_readiness(stub: FakeContainerProvider) -> None:
-    async def never_ready(port: int) -> None:
-        raise TimeoutError("health wait exceeded")
-
-    stub.wait_ready = never_ready  # type: ignore[method-assign]
+async def _leave_inconclusive_warming(sm: SlotManager, stub: FakeContainerProvider) -> None:
+    """A load whose output check did not finish in time: plain WARMING, no mark."""
+    stub.sanity_timeout = True
+    await sm.load("chat")
+    stub.sanity_timeout = False
+    assert sm._current_state("chat") is SlotState.WARMING
+    assert "adopted_warming" not in sm._states[sm._key("chat")].extra
 
 
 async def test_load_does_not_terminate_an_adopted_warming_slot(
@@ -89,19 +92,13 @@ async def test_load_promotes_an_adopted_warming_slot_that_answers(
     assert "adopted_warming" not in sm._states[sm._key("chat")].extra
 
 
-async def test_a_warming_slot_left_by_a_timed_out_load_is_still_torn_down(
+async def test_a_warming_slot_left_by_an_inconclusive_check_is_still_torn_down(
     slot_root: Path, container_stub: FakeContainerProvider
 ) -> None:
     """The #1791 case is unchanged: not adopted, so it is residue."""
     sm = SlotManager()
-    _time_out_readiness(container_stub)
-    await sm.load("chat")
-    assert sm._current_state("chat") is SlotState.WARMING
-    assert "adopted_warming" not in sm._states[sm._key("chat")].extra
+    await _leave_inconclusive_warming(sm, container_stub)
 
-    container_stub.wait_ready = FakeContainerProvider.wait_ready.__get__(  # type: ignore[method-assign]
-        container_stub, FakeContainerProvider
-    )
     container_stub.unload_calls.clear()
     container_stub.load_calls.clear()
 
@@ -112,14 +109,13 @@ async def test_a_warming_slot_left_by_a_timed_out_load_is_still_torn_down(
     assert container_stub.load_calls, "and the unit re-spawned"
 
 
-async def test_the_crash_loop_breaker_still_guards_the_timed_out_case(
+async def test_the_crash_loop_breaker_still_guards_that_case(
     slot_root: Path, container_stub: FakeContainerProvider
 ) -> None:
     import time
 
     sm = SlotManager()
-    _time_out_readiness(container_stub)
-    await sm.load("chat")
+    await _leave_inconclusive_warming(sm, container_stub)
     sm._load_failures[sm._key("chat")] = (3, time.monotonic())
 
     with pytest.raises(SlotCrashLooping):
@@ -130,22 +126,18 @@ async def test_an_earlier_adoption_does_not_protect_a_later_failed_load(
     slot_root: Path, container_stub: FakeContainerProvider
 ) -> None:
     """``adopted`` stays on the record for good; the WARMING mark does not.
-    A slot adopted once, then unloaded and loaded into a timeout, is residue."""
+    A slot adopted once, then unloaded and loaded into an inconclusive output
+    check, is residue."""
     sm = SlotManager(upstreams_registry=UpstreamRegistry())
     await _adopt_into_warming(sm, container_stub)
     await sm.unload("chat")
     assert "adopted_warming" not in sm._states[sm._key("chat")].extra
 
-    _time_out_readiness(container_stub)
-    await sm.load("chat")
+    container_stub.healthy = True
+    await _leave_inconclusive_warming(sm, container_stub)
     rec = sm._states[sm._key("chat")]
-    assert rec.state is SlotState.WARMING
     assert rec.extra.get("adopted") is True  # carried, and not what load() reads
-    assert "adopted_warming" not in rec.extra
 
-    container_stub.wait_ready = FakeContainerProvider.wait_ready.__get__(  # type: ignore[method-assign]
-        container_stub, FakeContainerProvider
-    )
     container_stub.unload_calls.clear()
     slot = await sm.load("chat")
     assert slot.state is SlotState.READY
@@ -345,18 +337,13 @@ async def test_a_stale_warming_teardown_logs_no_outside_exit(
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The #1791 teardown: a WARMING slot left by a timed-out load is stopped
-    by the next load(), watcher armed. Also hal0's stop."""
+    """The #1791 teardown: a WARMING slot left by a load whose output check did
+    not finish is stopped by the next load(), watcher armed. Also hal0's stop."""
     import asyncio
 
     monkeypatch.setattr(wd_mod, "_FAIL_WATCH_INTERVAL_S", 0.02)
     sm = SlotManager()
-    _time_out_readiness(container_stub)
-    await sm.load("chat")
-    assert sm._current_state("chat") is SlotState.WARMING
-    container_stub.wait_ready = FakeContainerProvider.wait_ready.__get__(  # type: ignore[method-assign]
-        container_stub, FakeContainerProvider
-    )
+    await _leave_inconclusive_warming(sm, container_stub)
     _slow_stop(container_stub, 0.3)
 
     with caplog.at_level(logging.INFO, logger="hal0.slots"):

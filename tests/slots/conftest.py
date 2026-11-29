@@ -96,6 +96,10 @@ class FakeContainerProvider:
         # a unit that actually serves. ``None`` = no content field at all.
         self.sanity_output: str | None = "Paris"
         self.sanity_probes: list[int] = []
+        # #3985 — when True the output-sanity probe's answer "did not arrive in
+        # time" (``probe_timeout``): the inconclusive result that parks a load
+        # in plain WARMING for the next load to restart.
+        self.sanity_timeout: bool = False
 
     # — SlotManager._spawn_locked / terminate (sync, executor-run) —
 
@@ -152,9 +156,13 @@ class FakeContainerProvider:
         ``sanity_output`` through the REAL classifier, so the pass/fail
         decision under test is production code — only the transport is faked.
         """
-        from hal0.slots.output_sanity import classify
+        from hal0.slots.output_sanity import SanityVerdict, classify
 
         self.sanity_probes.append(port)
+        if self.sanity_timeout:
+            return SanityVerdict(
+                ok=False, status="probe_timeout", detail="no completion within 20s"
+            )
         return classify(self.sanity_output)
 
     # — slot_view container_enrichment extras —

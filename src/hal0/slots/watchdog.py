@@ -46,9 +46,11 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 #: Stamped on the record of a slot put into WARMING while its unit is running
-#: and only ``/health`` has not answered yet: an adoption (#4082) or an engine
-#: systemd restarted under a live slot (#4104). ``load()`` reads it to leave
-#: that slot alone, and the manager's adopted-WARMING poll promotes it.
+#: and only ``/health`` has not answered yet: an adoption (#4082), an engine
+#: systemd restarted under a live slot (#4104), or a load whose readiness wait
+#: timed out (#3985). ``load()`` reads it to leave that slot alone, and the
+#: manager's adopted-WARMING poll promotes it; for the timed-out load, only
+#: after the load's readiness gates pass.
 _ADOPTED_WARMING_KEY = "adopted_warming"
 #: The record message of a slot :meth:`SlotWatchdog._rewarm_after_restart` put
 #: into WARMING; the manager's promotion reads it to say which case it was.

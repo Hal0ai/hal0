@@ -93,6 +93,15 @@ Each is an HTTP-status-bearing error under the `slot.*` namespace:
 Health-probe resolution on timeout: unresolved health checks resolve to `WARMING`, not
 `ERROR` — an ambiguous outcome is treated as "still loading," not "failed."
 
+A load whose model server has not answered `/health` within the 180-second wait leaves
+the engine running. The next load of the same model answers `SlotNotReady` (503, retryable)
+without touching it, and hal0 checks `/health` every 5 seconds. Once it answers, the slot
+runs the same readiness check as any other load (the output-sanity gate below, the halogen
+check or the NPU inference check) before it becomes `READY`. A failed check is handled like
+any failed load. An inconclusive one leaves the slot in `WARMING` for the next load to
+restart. A server still silent 900 seconds after the wait gave up is restarted, so a model
+that loads more slowly than that never comes up. The slot's message says so.
+
 <Aside type="note" title="Client-side lifecycle timeouts">
 The CLI and the MCP admin bridge derive their read timeout for `load` / `unload`
 / `restart` / `swap` from the server's own worst-case budget
