@@ -430,6 +430,13 @@ async def apply_stack(slug: str, request: Request, dry_run: bool = False) -> dic
                 if slot_manager is not None and orchestrator is not None
                 else []
             ),
+            # Running slots the stack doesn't name that converge keeps because
+            # they are pinned (#3984): the same guard as `unloads`.
+            "kept_pinned": (
+                await engine.planned_kept_pinned(cfg)
+                if slot_manager is not None and orchestrator is not None
+                else []
+            ),
             # Profile/model refs that won't resolve on this host (silent divergence).
             "warnings": engine.validate(cfg, _known_profile_names(), _known_model_ids(request)),
         }
@@ -469,6 +476,7 @@ async def apply_stack(slug: str, request: Request, dry_run: bool = False) -> dic
                 "reloaded": report.reloaded,
                 "skipped": report.skipped,
                 "unloaded": report.unloaded,
+                "kept_pinned": report.kept_pinned,
                 "capabilities_applied": report.capabilities_applied,
                 "errors": [{"target": t, "error": e} for t, e in report.errors] + create_errors,
             }

@@ -158,6 +158,9 @@ class ConvergeReport:
     #: Slots restarted because their config changed while the model didn't
     #: (profile/flags-only edits — the running server had stale args).
     reloaded: list[str] = field(default_factory=list)
+    #: Running slots the stack does not name that the sweep left loaded
+    #: because they are pinned, or their pin could not be read (#3984).
+    kept_pinned: list[str] = field(default_factory=list)
 
 
 class StackApplyEngine:
@@ -498,7 +501,20 @@ class StackApplyEngine:
         if self._slot_manager is None:
             return []
         snapshots = {s.name: s for s in await self._slot_manager.list()}
-        return _unload_targets(snapshots, _stack_touched_slots(stack))
+        unload, _keep = await self._split_pinned(
+            _unload_targets(snapshots, _stack_touched_slots(stack))
+        )
+        return unload
+
+    async def planned_kept_pinned(self, stack: StackConfig) -> list[str]:
+        """Running slots the stack does not name that a commit would keep as pinned (#3984)."""
+        if self._slot_manager is None:
+            return []
+        snapshots = {s.name: s for s in await self._slot_manager.list()}
+        _unload, keep = await self._split_pinned(
+            _unload_targets(snapshots, _stack_touched_slots(stack))
+        )
+        return keep
 
     async def _converge_primary(
         self,
@@ -574,16 +590,41 @@ class StackApplyEngine:
                 except Exception as exc:  # recorded, not raised
                     report.errors.append((f"{slot_name}/{row.child}", str(exc)))
 
+    async def _split_pinned(self, names: list[str]) -> tuple[list[str], list[str]]:
+        """``(unload, keep)``: the sweep's targets, without the pinned ones (#3984).
+
+        A pinned slot is never unloaded without ``force`` on its own unload
+        route, so a stack's declarative replace must not unload it either. A
+        slot whose pin cannot be read is kept too: guessing "not pinned" could
+        take the memory engine's slot offline. A slot manager with no pin check
+        (a test double) sweeps as before.
+        """
+        is_pinned = getattr(self._slot_manager, "is_pinned", None)
+        if not callable(is_pinned):
+            return list(names), []
+        unload: list[str] = []
+        keep: list[str] = []
+        for name in names:
+            try:
+                pinned = bool(await is_pinned(name))
+            except Exception:  # unreadable pin: keep the slot (see above)
+                pinned = True
+            (keep if pinned else unload).append(name)
+        return unload, keep
+
     async def _converge_unload(
         self, snapshots: dict[str, Any], touched: set[str], report: ConvergeReport
     ) -> None:
-        """Unload every dispatchable slot not touched by this stack.
+        """Unload every dispatchable slot not touched by this stack, except pinned ones.
 
         Declarative replace: the snapshot is the PRE-converge state, so slots
         loaded/swapped in passes 1-2 are in ``touched`` and never swept.
-        Offline/transitional slots are left alone.
+        Offline/transitional slots are left alone, and pinned slots are kept
+        and listed in ``report.kept_pinned`` (#3984).
         """
-        for name in _unload_targets(snapshots, touched):
+        unload, keep = await self._split_pinned(_unload_targets(snapshots, touched))
+        report.kept_pinned.extend(keep)
+        for name in unload:
             try:
                 await self._slot_manager.unload(name)
                 report.unloaded.append(name)

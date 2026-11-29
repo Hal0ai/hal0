@@ -307,15 +307,53 @@ def test_apply_dry_run_lists_running_slots_it_will_unload(app: FastAPI, tmp_hal0
                 SimpleNamespace(name="img", state=SlotState.OFFLINE, model_id=None),
             ]
         )
+        # The sweep asks each target whether it is pinned (#3984).
+        fake_sm.is_pinned = AsyncMock(side_effect=lambda name: name == "brain")
         app.state.slot_manager = fake_sm
         app.state.capability_orchestrator = AsyncMock()
 
         r = c.post("/api/stacks/coding/apply", params={"dry_run": "true"})
     assert r.status_code == 200
     assert r.json()["unloads"] == ["coder"]
+    assert r.json()["kept_pinned"] == []
     # A preview never touches runtime.
     fake_sm.unload.assert_not_awaited()
     fake_sm.load.assert_not_awaited()
+
+
+def test_apply_dry_run_keeps_a_pinned_slot_out_of_the_unloads(
+    app: FastAPI, tmp_hal0_home: str
+) -> None:
+    """#3984: a pinned slot the stack does not name is listed as kept, not unloaded."""
+    from types import SimpleNamespace
+
+    from hal0.slots.state import SlotState
+
+    _seed_slot_toml(tmp_hal0_home, "agent", model="old-model")
+    with TestClient(app) as c:
+        c.post(
+            "/api/stacks",
+            json={
+                "slug": "coding",
+                "stack": _stack_body(slots=[{"slot": "agent", "model": "new-model"}]),
+            },
+        )
+        fake_sm = AsyncMock()
+        fake_sm.list = AsyncMock(
+            return_value=[
+                SimpleNamespace(name="agent", state=SlotState.READY, model_id="old-model"),
+                SimpleNamespace(name="memory", state=SlotState.READY, model_id="qwen3-4b"),
+                SimpleNamespace(name="coder", state=SlotState.READY, model_id="qwen"),
+            ]
+        )
+        fake_sm.is_pinned = AsyncMock(side_effect=lambda name: name == "memory")
+        app.state.slot_manager = fake_sm
+        app.state.capability_orchestrator = AsyncMock()
+
+        r = c.post("/api/stacks/coding/apply", params={"dry_run": "true"})
+    assert r.status_code == 200
+    assert r.json()["unloads"] == ["coder"]
+    assert r.json()["kept_pinned"] == ["memory"]
 
 
 # ── apply (commit + converge with injected fakes) ──────────────────────────────

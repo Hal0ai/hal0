@@ -133,3 +133,59 @@ class TestPlannedUnloads:
         stack = StackConfig(name="S", slots=[StackSlotEntry(slot="agent", model="ace-saber")])
         await _engine(sm).planned_unloads(stack)
         assert [c[0] for c in sm.calls] == ["list"]
+
+
+class _PinningSlotManager(RecordingSlotManager):
+    """A slot manager that says which slots are pinned, as SlotManager.is_pinned does."""
+
+    def __init__(self, snapshots: list[FakeSnap], pinned: set[str], broken: set[str] = frozenset()):
+        super().__init__(snapshots)
+        self._pinned = pinned
+        self._broken = broken
+
+    async def is_pinned(self, slot_name: str) -> bool:
+        if slot_name in self._broken:
+            raise RuntimeError("config unreadable")
+        return slot_name in self._pinned
+
+
+class TestPinnedSlotsAreKept:
+    """#3984: the sweep honours the pin a single unload respects."""
+
+    def _snaps(self) -> list[FakeSnap]:
+        return [
+            FakeSnap("agent", SlotState.READY, "ace-saber"),
+            FakeSnap("memory", SlotState.READY, "qwen3-4b"),
+            FakeSnap("img", SlotState.READY, "flux"),
+        ]
+
+    async def test_a_pinned_slot_the_stack_does_not_name_is_kept(self) -> None:
+        sm = _PinningSlotManager(self._snaps(), pinned={"memory"})
+        stack = StackConfig(name="S", slots=[StackSlotEntry(slot="agent", model="ace-saber")])
+        report = await _engine(sm).converge(stack)
+        assert ("unload", "memory", None) not in sm.calls
+        assert report.unloaded == ["img"]
+        assert report.kept_pinned == ["memory"]
+
+    async def test_the_dry_run_lists_pinned_slots_as_kept_not_unloaded(self) -> None:
+        sm = _PinningSlotManager(self._snaps(), pinned={"memory"})
+        stack = StackConfig(name="S", slots=[StackSlotEntry(slot="agent", model="ace-saber")])
+        engine = _engine(sm)
+        assert await engine.planned_unloads(stack) == ["img"]
+        assert await engine.planned_kept_pinned(stack) == ["memory"]
+
+    async def test_a_slot_whose_pin_cannot_be_read_is_kept(self) -> None:
+        """Unloading on a guess could take a pinned slot offline: keep it, say why."""
+        sm = _PinningSlotManager(self._snaps(), pinned=set(), broken={"memory"})
+        stack = StackConfig(name="S", slots=[StackSlotEntry(slot="agent", model="ace-saber")])
+        report = await _engine(sm).converge(stack)
+        assert ("unload", "memory", None) not in sm.calls
+        assert report.kept_pinned == ["memory"]
+        assert report.unloaded == ["img"]
+
+    async def test_a_slot_manager_without_a_pin_check_sweeps_as_before(self) -> None:
+        sm = RecordingSlotManager(self._snaps())
+        stack = StackConfig(name="S", slots=[StackSlotEntry(slot="agent", model="ace-saber")])
+        report = await _engine(sm).converge(stack)
+        assert sorted(report.unloaded) == ["img", "memory"]
+        assert report.kept_pinned == []

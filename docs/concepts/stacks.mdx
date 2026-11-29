@@ -100,14 +100,20 @@ in a state a manual edit couldn't also produce:
 </Steps>
 
 That last step is what makes applying a stack a **declarative replace**, not
-a merge: whatever isn't in the stack goes dark. Any per-slot or
+a merge: whatever isn't in the stack goes dark, except a **pinned** slot. A
+pinned slot (the default anchors, and any slot with `pinned = true`, such as
+the memory engine's extraction slot) is never unloaded by an apply, as its own
+unload refuses without `force`: the apply keeps it running and lists it under
+`kept_pinned`. To take one down, unload it with `force`, or name it in the
+stack. A slot whose pin cannot be read is kept the same way. Any per-slot or
 per-capability failure during convergence is recorded rather than raised, so
 a single runtime hiccup never unwinds the config you already committed.
 
 <Aside type="tip">
 A `dry_run=true` apply returns a diff preview without touching anything,
 including an `unloads` list: the running slots the stack doesn't name, which
-the apply would unload. The dashboard's Load dialog runs this preview when it
+the apply would unload, and a `kept_pinned` list of the pinned ones it would
+keep. The dashboard's Load dialog runs this preview when it
 opens and lists those slots before you confirm. It also warns when a stack
 references models that aren't pulled locally yet (those slots fail to load
 until the model is pulled), offering "Pull missing first" or "Load anyway."
