@@ -305,7 +305,6 @@ _HAL0_REGISTRY: dict[str, ApplyPlanEntry] = {
     "memory.decision.port": {"apply_class": "immediate", "services": []},
     "memory.decision.base_url": {"apply_class": "immediate", "services": []},
     "memory.lanes.llm_max_concurrent": {"apply_class": "immediate", "services": []},
-    "memory.lanes.timeout_s": {"apply_class": "immediate", "services": []},
     "memory.lanes.reasoning_effort": {"apply_class": "immediate", "services": []},
     "memory.lanes.strict_schema": {"apply_class": "immediate", "services": []},
     "memory.lanes.retain.max_concurrent": {"apply_class": "immediate", "services": []},

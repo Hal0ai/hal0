@@ -255,3 +255,31 @@ def test_unset_wall_timeout_and_batch_size_are_not_pinned_by_a_save() -> None:
     dumped = lanes.model_dump(mode="python", exclude_none=True)
     assert "wall_timeout_s" not in dumped["reflect"]
     assert "batch_size" not in dumped["consolidation"]
+
+
+def test_lanes_carry_no_engine_wide_timeout_key() -> None:
+    """#3631: ``[memory.lanes].timeout_s`` was documented as
+    ``HINDSIGHT_API_LLM_TIMEOUT`` and never rendered: a key with no reader.
+    The engine-wide timeout is ``[memory.graph].llm_timeout_s`` alone. A
+    ``hal0.toml`` that still carries the old key loads, and nothing is
+    rendered or offered for it."""
+    from hal0.api._settings_apply import REGISTRY
+    from hal0.config.schema import Hal0Config, MemoryLanesConfig
+
+    assert "timeout_s" not in MemoryLanesConfig.model_fields
+    assert "memory.lanes.timeout_s" not in REGISTRY
+    assert "memory.graph.llm_timeout_s" in REGISTRY
+
+    old = Hal0Config.model_validate({"memory": {"lanes": {"timeout_s": 900}}})
+    assert not hasattr(old.memory.lanes, "timeout_s")
+    assert "timeout_s" not in old.memory.lanes.model_dump()
+    rendered = render_showcase_env(
+        models=old.memory.models, decision=old.memory.decision, lanes=old.memory.lanes
+    )
+    assert "HINDSIGHT_API_LLM_TIMEOUT" not in rendered
+    assert "900" not in rendered
+    # A per-operation timeout is still rendered.
+    per_op = Hal0Config.model_validate({"memory": {"lanes": {"reflect": {"timeout_s": 900}}}})
+    assert "HINDSIGHT_API_REFLECT_LLM_TIMEOUT=900" in render_showcase_env(
+        models=per_op.memory.models, decision=per_op.memory.decision, lanes=per_op.memory.lanes
+    )

@@ -632,3 +632,22 @@ def test_lanes_report_what_the_engine_is_given(
     llm = client.get("/api/memory/lanes").json()["llm"]
     assert llm["max_concurrent"] == 2
     assert {op["max_concurrent"] for op in llm["per_op"].values()} == {2}
+
+
+def test_lanes_reports_the_graph_timeout_as_the_configured_global(
+    client: TestClient, monkeypatch
+) -> None:
+    """#3631: ``[memory.lanes].timeout_s`` was reported here as the configured
+    engine-wide timeout and rendered nowhere. The engine-wide timeout is
+    ``[memory.graph].llm_timeout_s``, so that is what is reported."""
+    from hal0.api.routes import memory_lanes as mod
+    from hal0.config.schema import Hal0Config
+
+    cfg = Hal0Config.model_validate(
+        {"memory": {"graph": {"llm_timeout_s": 450}, "lanes": {"timeout_s": 900}}}
+    )
+    monkeypatch.setattr(mod, "load_hal0_config", lambda: cfg)
+    monkeypatch.setattr(mod, "_engine_env_report", lambda _mem: {"checked": False})
+    r = client.get("/api/memory/lanes")
+    assert r.status_code == 200
+    assert r.json()["llm"]["timeout"] == 450
