@@ -305,7 +305,7 @@ test.describe('Image Gen live wiring: editor card', () => {
     await routeImageGen(page, mock)
     await gotoImageGen(page, 'engine')
     await expect(page.getByTestId('editor-open')).toBeDisabled()
-    await expect(page.getByTestId('editor-offbox')).toHaveText('Set HAL0_COMFYUI_PUBLIC_URL in /etc/hal0/api.env')
+    await expect(page.getByTestId('editor-offbox')).toHaveText('Set the ComfyUI address in Settings → Network')
     await expect(page.getByTestId('editor-ip-fallback')).toHaveCount(0)
   })
 

@@ -35,11 +35,12 @@ skipped it at install time, add it with `hal0 app install openwebui`.
 <Aside type="note">
 The dashboard discovers the Chat link via `GET /api/config/urls`, which
 returns the OpenWebUI URL and whether the unit is active. On a stock LAN
-install it advertises `http://<host>:3001`. Behind a reverse proxy, set
-`HAL0_OPENWEBUI_PUBLIC_URL` in `/etc/hal0/api.env` — OpenWebUI emits
-root-absolute asset URLs and must be served on its own (sub)domain, not a
-path prefix. Until you set it, a dashboard reached through a proxy shows no
-Chat link: the proxy's port 3001 is not OpenWebUI, so hal0 does not guess.
+install it advertises `http://<host>:3001`. Behind a reverse proxy, set the
+Open WebUI address on **Settings → Network** (`[network].openwebui_public_url`
+in `hal0.toml`) — OpenWebUI emits root-absolute asset URLs and must be served
+on its own (sub)domain, not a path prefix. Until you set it, a dashboard
+reached through a proxy shows no Chat link: the proxy's port 3001 is not
+OpenWebUI, so hal0 does not guess.
 </Aside>
 
 ## With curl

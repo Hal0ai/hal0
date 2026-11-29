@@ -62,8 +62,13 @@ export function useSettingsUpdate() {
 // POST /api/settings/network (#2382) — a [network] edit the server applies
 // to the extra_origins list it reads under the config lock, so a stale page
 // can't write back an origin removed elsewhere (a whole-list PUT would).
+// The *_public_url keys are the companion apps' addresses behind a reverse
+// proxy (#4185); each is set whole, or cleared with null.
 export type NetworkEdit = {
   public_url?: string | null
+  openwebui_public_url?: string | null
+  comfyui_public_url?: string | null
+  hermes_public_url?: string | null
   add_origins?: string[]
   remove_origins?: string[]
 }

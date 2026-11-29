@@ -223,6 +223,63 @@ def test_unset_public_url_not_written(tmp_path: Path) -> None:
     assert load_hal0_config(target).network.public_url is None
 
 
+# ── app addresses behind a reverse proxy (#4185) ──────────────────────────
+
+_APP_URL_KEYS = ("openwebui_public_url", "comfyui_public_url", "hermes_public_url")
+
+
+@pytest.mark.parametrize("key", _APP_URL_KEYS)
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("https://chat.example.com", "https://chat.example.com"),
+        ("HTTPS://Chat.Example.com:443/", "https://chat.example.com"),
+        ("https://example.com/chat/", "https://example.com/chat"),
+        ("http://192.0.2.10:3001", "http://192.0.2.10:3001"),
+        ("", None),  # an emptied Settings field means unset
+        ("   ", None),
+        (None, None),
+    ],
+)
+def test_app_public_url_normalised(key: str, raw: str | None, expected: str | None) -> None:
+    assert getattr(NetworkConfig(**{key: raw}), key) == expected
+
+
+@pytest.mark.parametrize("key", _APP_URL_KEYS)
+@pytest.mark.parametrize(
+    ("raw", "reason"),
+    [
+        ("chat.example.com", "must start with http:// or https://"),
+        ("javascript:alert(1)", "must start with http:// or https://"),
+        ("ftp://chat.example.com", "must use http or https"),
+        ("https://chat.example.com/?a=1", "query or fragment"),
+        ("https://u:p@chat.example.com", "user name or password"),
+        ("https://chat.example.com/a b", "must not contain whitespace"),
+    ],
+)
+def test_malformed_app_public_url_rejected(key: str, raw: str, reason: str) -> None:
+    """The error names the key that was wrong, not ``public_url``."""
+    with pytest.raises(pydantic.ValidationError) as excinfo:
+        NetworkConfig(**{key: raw})
+    assert reason in str(excinfo.value)
+    assert f"{key} " in str(excinfo.value)
+
+
+def test_app_public_urls_default_to_unset_and_round_trip(tmp_path: Path) -> None:
+    """A box with no such key loads to None; a saved address survives a reload."""
+    assert all(getattr(NetworkConfig(), key) is None for key in _APP_URL_KEYS)
+    target = tmp_path / "hal0.toml"
+    cfg = Hal0Config()
+    cfg.network.openwebui_public_url = "https://chat.example.com"
+    save_hal0_config(cfg, target)
+    raw = tomllib.loads(target.read_text(encoding="utf-8"))
+    assert raw["network"]["openwebui_public_url"] == "https://chat.example.com"
+    assert "comfyui_public_url" not in raw["network"]
+    reloaded = load_hal0_config(target).network
+    assert reloaded.openwebui_public_url == "https://chat.example.com"
+    assert reloaded.comfyui_public_url is None and reloaded.hermes_public_url is None
+
+
 # ── comfyui_listen (ADR-0041) ─────────────────────────────────────────────
 
 

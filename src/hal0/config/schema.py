@@ -4683,6 +4683,12 @@ class NetworkConfig(BaseModel):
     env list at runtime. The installer never copies them into the managed
     block, so removing one here revokes it on the next request.
 
+    ``openwebui_public_url`` / ``comfyui_public_url`` / ``hermes_public_url``
+    (#4185) are the addresses of the companion apps behind that proxy. They
+    are link targets for the dashboard, read by
+    :func:`hal0.services.public_url.declared_public_url`, and never join the
+    allowlist.
+
     Out of scope on purpose: the bind host, port and hostname stay in the
     managed ``api.env`` block, because the systemd unit and avahi read them
     before Python runs.
@@ -4717,6 +4723,38 @@ class NetworkConfig(BaseModel):
         ),
     )
 
+    openwebui_public_url: str | None = Field(
+        default=None,
+        description=(
+            "The address browsers reach Open WebUI at through a reverse proxy, "
+            "e.g. https://chat.example.com. Open WebUI needs its own (sub)domain, "
+            "not a path prefix. The dashboard's Open WebUI links use it. Behind a "
+            "reverse proxy there is no link without it, because port 3001 on the "
+            "proxy is not Open WebUI. It is a link target only: it adds nothing to "
+            "the browser-origin allowlist. Applies on the next request, no restart."
+        ),
+    )
+
+    comfyui_public_url: str | None = Field(
+        default=None,
+        description=(
+            "The address browsers reach the ComfyUI editor at through a reverse "
+            "proxy, e.g. https://comfyui.example.com. The dashboard's ComfyUI "
+            "links use it. Behind a reverse proxy there is no link without it. "
+            "A link target only. Applies on the next request, no restart."
+        ),
+    )
+
+    hermes_public_url: str | None = Field(
+        default=None,
+        description=(
+            "The address browsers reach the Hermes dashboard at through a reverse "
+            "proxy, e.g. https://hermes.example.com. Hermes binds loopback only, "
+            "so the dashboard links it only when this is set. A link target only. "
+            "Applies on the next request, no restart."
+        ),
+    )
+
     comfyui_listen: Literal["lan", "loopback"] = Field(
         default="lan",
         description=(
@@ -4742,24 +4780,30 @@ class NetworkConfig(BaseModel):
             raise ValueError(f"comfyui_listen {value.strip()!r} must be 'lan' or 'loopback'")
         return mode
 
-    @field_validator("public_url", mode="before")
+    @field_validator(
+        "public_url",
+        "openwebui_public_url",
+        "comfyui_public_url",
+        "hermes_public_url",
+        mode="before",
+    )
     @classmethod
-    def _check_public_url(cls, value: object) -> str | None:
-
+    def _check_public_url(cls, value: object, info: ValidationInfo) -> str | None:
+        what = info.field_name or "public_url"
         if value is None:
             return None
         if not isinstance(value, str):
-            raise ValueError("public_url must be a string")
+            raise ValueError(f"{what} must be a string")
         if not value.strip():
             # An emptied Settings field means "unset", same as the key missing.
             return None
-        scheme, netloc, parts = _split_http_url(value, what="public_url")
+        scheme, netloc, parts = _split_http_url(value, what=what)
         if "?" in value or "#" in value:
-            raise ValueError(f"public_url {value.strip()!r} must not carry a query or fragment")
+            raise ValueError(f"{what} {value.strip()!r} must not carry a query or fragment")
         path = parts.path.rstrip("/")
         if not _URL_PATH.match(path):
             raise ValueError(
-                f"public_url {value.strip()!r} has a path with characters other than "
+                f"{what} {value.strip()!r} has a path with characters other than "
                 "letters, digits and . _ ~ / % -"
             )
         return f"{scheme}://{netloc}{path}"

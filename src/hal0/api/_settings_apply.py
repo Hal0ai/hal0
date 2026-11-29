@@ -394,6 +394,12 @@ _HAL0_REGISTRY: dict[str, ApplyPlanEntry] = {
     # (#2382).
     "network.public_url": {"apply_class": "immediate", "services": []},
     "network.extra_origins": {"apply_class": "immediate", "services": []},
+    # The companion apps' addresses behind a reverse proxy (#4185): link
+    # targets read live by services/public_url.declared_public_url(), cached
+    # on the same file key, so the next request sees a save.
+    "network.openwebui_public_url": {"apply_class": "immediate", "services": []},
+    "network.comfyui_public_url": {"apply_class": "immediate", "services": []},
+    "network.hermes_public_url": {"apply_class": "immediate", "services": []},
     # comfyui_listen is baked into the img slot's rendered Exec= bind (the
     # host-net fence leaves ``--listen 0.0.0.0`` alone only when the plan says
     # lan_bind, ADR-0041), so the slot must restart to observe it. The mDNS

@@ -8,10 +8,16 @@
 // back a stale copy. The origin gates read [network] live
 // (api/agents/_auth.allowed_origins), so a save applies on the next
 // request. The CLI equivalent is `hal0 network`.
+//
+// #4185 — the "App links" panel below edits the same section: the addresses
+// of Open WebUI, ComfyUI and the Hermes dashboard behind that proxy. They
+// are where the dashboard's links point and are read live too
+// (hal0.services.public_url). One form, one Save for both panels.
 import { useEffect, useRef, useState } from 'react'
 import { useSettingsClient } from '../../data/settingsClient.js'
 import { useSettingsNetworkEdit } from '@/api/hooks/useSettings'
 import {
+  APP_URL_FIELDS,
   networkEditBody,
   networkFormDirty,
   networkFormFromSettings,
@@ -57,7 +63,7 @@ export function NetworkPanel() {
       const next = await edit.mutateAsync(body)
       edited.current = false
       setForm(networkFormFromSettings(next))
-      window.__hal0Toast && window.__hal0Toast('Network origins saved — applies on the next request', 'ok')
+      window.__hal0Toast && window.__hal0Toast('Network settings saved — applies on the next request', 'ok')
     } catch (e) {
       setError(networkSaveError(e))
     }
@@ -96,6 +102,27 @@ export function NetworkPanel() {
             style={{ ...inputStyle, resize: 'vertical' }}
           />
         </div>
+      </div>
+
+      <h3 style={{ margin: '0 0 6px', fontSize: 13 }}>App links</h3>
+      <div className="s-panel" data-testid="network-app-links" style={{ marginBottom: 16 }}>
+        <div className="mono" style={{ fontSize: 10.5, color: 'var(--fg-5)', padding: '13px 14px 0', lineHeight: 1.55 }}>
+          Where the dashboard&apos;s links to each app point when hal0 is reached through a reverse proxy.
+          Behind a proxy there is no link until an address is set. Leave empty for none.
+        </div>
+        {APP_URL_FIELDS.map((f) => (
+          <div key={f.key} className="s-row" style={{ display: 'block', padding: '13px 14px' }}>
+            <label htmlFor={`network-${f.key}`} style={{ fontSize: 13, color: 'var(--fg)' }}>{f.label}</label>
+            <input
+              id={`network-${f.key}`}
+              data-testid={`network-${f.key}`}
+              value={form[f.form]}
+              placeholder={f.example}
+              onChange={(e) => editForm({ [f.form]: e.target.value })}
+              style={{ ...inputStyle, marginTop: 6 }}
+            />
+          </div>
+        ))}
         {error && (
           <div data-testid="network-error" className="mono err" style={{ fontSize: 10.5, padding: '0 14px 12px', lineHeight: 1.55 }}>
             {error}

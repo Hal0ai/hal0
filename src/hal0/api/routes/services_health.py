@@ -40,6 +40,7 @@ from hal0.api.routes.comfyui import (
     _queue_counts,
     _systemd_active,
 )
+from hal0.services.public_url import declared_public_url
 from hal0.services.registry import SERVICES, ServiceDef
 
 log = structlog.get_logger(__name__)
@@ -64,8 +65,7 @@ _PROBE_TIMEOUT = httpx.Timeout(connect=1.0, read=2.0, write=1.0, pool=1.0)
 
 def _openwebui_url() -> str | None:
     """Configured public URL for OpenWebUI, or None when absent."""
-    public = os.environ.get("HAL0_OPENWEBUI_PUBLIC_URL", "").strip().rstrip("/")
-    return public or None
+    return declared_public_url("openwebui") or None
 
 
 async def _unit_active_state(unit: str) -> str:

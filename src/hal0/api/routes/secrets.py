@@ -56,6 +56,7 @@ from hal0.api._env_store import (
 )
 from hal0.config import paths
 from hal0.errors import Hal0Error
+from hal0.services.public_url import public_url_setting
 
 _audit_log = structlog.get_logger("hal0.audit")
 _log = structlog.get_logger(__name__)
@@ -155,6 +156,17 @@ def _validate_mutable(name: str) -> str:
     """
     key = _validate_name(name)
     if is_protected_secret(key):
+        setting = public_url_setting(key)
+        if setting is not None:
+            # #4185: the dashboard used to tell operators to set this name in
+            # api.env, and this store is the dashboard's api.env editor. Still
+            # refused; say where the address goes now.
+            raise SecretProtected(
+                f"{key!r} is not stored as a secret — it is the address of a companion "
+                "app behind a reverse proxy, and it is set in Settings → Network "
+                f"(hal0.toml [network], key {setting.removeprefix('network.')!r})",
+                details={"name": key, "protected": True, "setting": setting},
+            )
         raise SecretProtected(
             f"{key!r} is hal0 service configuration, not an operator secret — "
             f"names starting with {PROTECTED_SECRET_PREFIX!r} are managed by the "

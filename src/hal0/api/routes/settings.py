@@ -472,7 +472,15 @@ async def reload_settings(request: Request) -> dict[str, Any]:
     return _config_to_dict(cfg)
 
 
-_NETWORK_EDIT_KEYS = frozenset({"public_url", "add_origins", "remove_origins"})
+#: ``[network]`` keys holding one URL each, set or cleared whole by a network edit:
+#: hal0's own address behind a reverse proxy, then the companion apps' (#4185).
+_NETWORK_URL_KEYS = (
+    "public_url",
+    "openwebui_public_url",
+    "comfyui_public_url",
+    "hermes_public_url",
+)
+_NETWORK_EDIT_KEYS = frozenset({*_NETWORK_URL_KEYS, "add_origins", "remove_origins"})
 
 
 def _origin_list(body: dict[str, Any], key: str) -> list[str]:
@@ -498,8 +506,10 @@ def _origin_list(body: dict[str, Any], key: str) -> list[str]:
 async def edit_network(request: Request) -> dict[str, Any]:
     """Edit ``[network]`` in place, atomically (#2382).
 
-    Body: any of ``{"public_url": str | null, "add_origins": [str],
-    "remove_origins": [str]}``. Every origin is validated before anything is
+    Body: any of ``{"public_url": str | null, "openwebui_public_url": str |
+    null, "comfyui_public_url": str | null, "hermes_public_url": str | null,
+    "add_origins": [str], "remove_origins": [str]}``. A URL key is set whole,
+    or cleared with ``null`` or ``""``. Every origin is validated before anything is
     written, so a bad entry changes nothing. The removals and additions are
     applied to the ``extra_origins`` list read from disk inside
     :func:`hal0_config_txn`, never to a list the client read earlier, so two
@@ -525,15 +535,14 @@ async def edit_network(request: Request) -> dict[str, Any]:
             "unknown key(s) in a [network] edit: " + ", ".join(unknown),
             details={"allowed": sorted(_NETWORK_EDIT_KEYS)},
         )
-    if body.get("public_url") is not None and not isinstance(body["public_url"], str):
-        raise BadRequest('"public_url" must be a string or null')
+    for url_key in _NETWORK_URL_KEYS:
+        if body.get(url_key) is not None and not isinstance(body[url_key], str):
+            raise BadRequest(f'"{url_key}" must be a string or null')
     add = _origin_list(body, "add_origins")
     remove = _origin_list(body, "remove_origins")
 
     async with hal0_config_txn(request) as txn:
-        patch: dict[str, Any] = {}
-        if "public_url" in body:
-            patch["public_url"] = body["public_url"]
+        patch: dict[str, Any] = {key: body[key] for key in _NETWORK_URL_KEYS if key in body}
         if add or remove:
             kept = [o for o in txn.config.network.extra_origins if o not in remove]
             patch["extra_origins"] = [*kept, *(o for o in add if o not in kept)]

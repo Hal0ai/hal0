@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-import os
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -30,6 +29,7 @@ from hal0.config.loader import hal0_config_txn, load_hal0_config
 from hal0.config.network import api_port
 from hal0.config.schema import ModelsConfig
 from hal0.registry.discover import scan_and_register
+from hal0.services.public_url import declared_public_url
 
 router = APIRouter()
 
@@ -175,45 +175,41 @@ def _host_without_port(host: str) -> str:
     return host.rsplit(":", 1)[0] if ":" in host else host
 
 
-def _declared_url(env_var: str) -> str:
-    """The URL the operator declared in ``env_var``, trailing slash trimmed, or ``""``."""
-    return os.environ.get(env_var, "").strip().rstrip("/")
-
-
 def _comfyui_public_url() -> str:
-    """The URL the operator declared for ComfyUI (``HAL0_COMFYUI_PUBLIC_URL``), or ``""``."""
-    return _declared_url("HAL0_COMFYUI_PUBLIC_URL")
+    """The URL the operator declared for ComfyUI (``[network].comfyui_public_url``), or ``""``."""
+    return declared_public_url("comfyui")
 
 
 def openwebui_public_url() -> str:
-    """The URL the operator declared for Open WebUI (``HAL0_OPENWEBUI_PUBLIC_URL``), or ``""``."""
-    return _declared_url("HAL0_OPENWEBUI_PUBLIC_URL")
+    """The URL the operator declared for Open WebUI (``[network].openwebui_public_url``), or ``""``."""
+    return declared_public_url("openwebui")
 
 
 def hermes_public_url() -> str:
-    """The URL the operator declared for the Hermes dashboard (``HAL0_HERMES_PUBLIC_URL``), or ``""``.
+    """The URL the operator declared for the Hermes dashboard (``[network].hermes_public_url``), or ``""``.
 
-    The one place that reads it: ``/api/config/urls`` and the Hermes agent overview's
-    ``links.desktop`` both call this, so the two cannot disagree.
+    ``/api/config/urls`` and the Hermes agent overview's ``links.desktop`` both call this, and it
+    reads through :func:`hal0.services.public_url.declared_public_url` like every other link, so
+    the two cannot disagree.
     """
-    return _declared_url("HAL0_HERMES_PUBLIC_URL")
+    return declared_public_url("hermes")
 
 
 # ``<app>_reason`` in ``GET /api/config/urls`` when the page was reached through a reverse proxy and the
-# operator declared no ``HAL0_<APP>_PUBLIC_URL``: the proxy's ``host:<app port>`` is not the app, so
-# hal0 returns no link instead of a dead one.
+# operator declared no ``[network].<app>_public_url``: the proxy's ``host:<app port>`` is not the app,
+# so hal0 returns no link instead of a dead one.
 PROXY_NEEDS_PUBLIC_URL = "proxy_needs_public_url"
 
 
 def _comfyui_link(request: Request) -> str:
     """Resolve the link the dashboard should use to open ComfyUI, or ``""`` for none.
 
-    ``HAL0_COMFYUI_PUBLIC_URL`` (set in /etc/hal0/api.env) wins when
+    ``[network].comfyui_public_url`` (Settings, Network) wins when
     defined — it's how a reverse-proxy deploy declares a clean HTTPS
     hostname (e.g. ``https://comfyui.example.com``). That matters because
     an HTTPS dashboard opening the bare ``http://<host>:8188`` fallback is
     blocked by the browser as mixed content, so the workflow links appear
-    dead. Without the env var we fall back to ``http://<host>:8188`` on the
+    dead. Without the setting we fall back to ``http://<host>:8188`` on the
     request host. That link answers from other machines while ComfyUI binds
     the LAN (``[network].comfyui_listen = "lan"``, the default;
     ``comfyui_lan`` in the response). Under ``"loopback"`` it works only
@@ -282,18 +278,18 @@ async def get_urls(request: Request) -> dict[str, object]:
     box has no LAN address, and when the request already came in on that address (it
     would repeat ``openwebui`` / ``comfyui``). ``comfyui_ip`` is also ``""`` while
     ComfyUI binds loopback (``comfyui_lan`` false). They are independent of
-    ``HAL0_<APP>_PUBLIC_URL``: a declared URL stays the primary link, and the IP link
+    ``[network].<app>_public_url``: a declared URL stays the primary link, and the IP link
     is the direct-LAN route to the same app. Hermes has none: its dashboard binds
     loopback only, so no address reaches it.
 
     ``openwebui`` / ``comfyui`` are ``""`` and the matching ``*_reason`` is
     ``"proxy_needs_public_url"`` when the request came through a reverse proxy
-    (``X-Forwarded-*``) and the operator declared no ``HAL0_OPENWEBUI_PUBLIC_URL`` /
-    ``HAL0_COMFYUI_PUBLIC_URL``. The proxy's ``host:3001`` / ``host:8188`` is not the
-    app, so there is no link to give; the dashboard tells the operator which variable
-    to set in ``/etc/hal0/api.env``. A ``*_reason`` is ``""`` whenever the link is set.
+    (``X-Forwarded-*``) and the operator declared no ``[network].openwebui_public_url``
+    / ``comfyui_public_url``. The proxy's ``host:3001`` / ``host:8188`` is not the
+    app, so there is no link to give; the dashboard sends the operator to Settings,
+    Network to declare one. A ``*_reason`` is ``""`` whenever the link is set.
 
-    ``comfyui_public`` is true only when ``HAL0_COMFYUI_PUBLIC_URL`` is set, that
+    ``comfyui_public`` is true only when ``[network].comfyui_public_url`` is set, that
     is, when ``comfyui`` is a URL the operator declared. ``comfyui_lan`` is true
     while ComfyUI's web UI binds the LAN (``[network].comfyui_listen = "lan"``,
     the default), so the ``http://<host>:8188`` fallback answers from other
@@ -302,22 +298,24 @@ async def get_urls(request: Request) -> dict[str, object]:
     two flags to decide whether to open the link (ADR-0041).
 
 
-    ``HAL0_OPENWEBUI_PUBLIC_URL`` (set in /etc/hal0/api.env) wins
+    ``[network].openwebui_public_url`` (hal0.toml; Settings, Network) wins
     whenever it's defined — it's how a reverse-proxy deploy declares the
     public hostname for OpenWebUI (e.g. ``https://hal0-chat.example.com``).
     Open WebUI emits root-absolute asset URLs and cannot be served under
     a path prefix, so a polished proxy deployment should give it its own
-    (sub)domain.
+    (sub)domain. The three declared addresses are read live through
+    :func:`hal0.services.public_url.declared_public_url`, so a save applies
+    on the next request.
 
-    Without the env var, LAN-direct deploys fall back to
+    Without the setting, LAN-direct deploys fall back to
     ``http://<host>:3001`` (matching the systemd unit's bound port).
-    Reverse-proxy deploys without the env var get no link (see above):
+    Reverse-proxy deploys without it get no link (see above):
     the forwarded host is the proxy, not OpenWebUI.
 
     Hermes is different: its dashboard binds ``127.0.0.1:9119`` (loopback)
     so — unlike OpenWebUI — there is NO browser-reachable host:port
     fallback. It is advertised ONLY when the operator declares a public
-    URL via ``HAL0_HERMES_PUBLIC_URL`` (its own (sub)domain behind the
+    URL in ``[network].hermes_public_url`` (its own (sub)domain behind the
     proxy, e.g. ``https://hermes.example.com``). On a stock install the
     key is ``""`` / ``hermes_enabled = false`` so the dashboard renders the
     hermes health row without a dead-end link.

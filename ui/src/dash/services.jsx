@@ -19,7 +19,7 @@ import { componentForService, componentCell, RETRYABLE_STATUSES } from './compon
 import { EditorOffBox, EditorOpenButton } from './image/ComfyEditorLink'
 import { useEditorAccess } from './image/useEditorAccess'
 import { useConfigUrls } from '@/api/hooks/useConfigUrls'
-import { PROXY_NEEDS_PUBLIC_URL, publicUrlHint } from '@/api/publicUrlHint'
+import { PROXY_NEEDS_PUBLIC_URL, PUBLIC_URL_SETTINGS_HASH, publicUrlHint } from '@/api/publicUrlHint'
 
 const { useState, useEffect, useRef } = React
 
@@ -312,7 +312,11 @@ function ServiceCard({ svc, onAction, busyId, actionMsg, component }) {
 
       <div className="svcp-desc">{svc.description}</div>
       <div className="svcp-detail">{svc.detail}{svc.stat ? ` · ${svc.stat.value} ${svc.stat.label}` : ''}</div>
-      {openwebuiHint && <div className="svcp-detail" role="note" data-testid="svcp-openwebui-hint">{openwebuiHint}</div>}
+      {openwebuiHint && (
+        <a className="svcp-detail svcp-ip-link" data-testid="svcp-openwebui-hint" href={PUBLIC_URL_SETTINGS_HASH}>
+          {openwebuiHint}
+        </a>
+      )}
       {isOpenWebui && openwebuiUrl && openwebuiIp && openwebuiIp !== openwebuiUrl && (
         <a className="svcp-detail svcp-ip-link" data-testid="svcp-openwebui-ip" href={openwebuiIp} target="_blank" rel="noopener noreferrer">
           Can't reach it? Try the IP link

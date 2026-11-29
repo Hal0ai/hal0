@@ -845,9 +845,11 @@ function HermesControls({ live, model, actions, busy, run, editPersona }) {
         </a>
       ) : (
         <div className="fc-slot-dim">
-          Set HAL0_HERMES_PUBLIC_URL to link the desktop ·{" "}
-          <a href="https://hal0.dev/docs/reference/env-vars/" target="_blank" rel="noopener noreferrer" onClick={stop}>
-            docs
+          Set the Hermes dashboard address to link the desktop ·{" "}
+          {/* [network].hermes_public_url, on Settings ▸ Network (#4185). This file imports nothing,
+              so the route is spelled out; ui/src/api/publicUrlHint.ts holds the shared constant. */}
+          <a href="#settings/network" data-testid={live ? "agent-desktop-address" : undefined} onClick={stop}>
+            Settings → Network
           </a>
         </div>
       )}
