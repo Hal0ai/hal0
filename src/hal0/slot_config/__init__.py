@@ -262,6 +262,51 @@ def reject_slot_tuning_keys(payload: dict[str, Any]) -> None:
     reject_slot_llama_env(payload)
 
 
+#: A slot's identity. Its name and its id decide its file names and its unit and
+#: container names (the id wins when set: ``hal0.slots.naming.slot_instance_token``).
+_IDENTITY_KEYS = ("name", "id")
+
+
+def _identity_value(cfg: dict[str, Any], key: str) -> Any:
+    """The slot's own value for an identity key, flat or under ``[slot]``."""
+    if key in cfg:
+        return cfg.get(key)
+    nested = cfg.get("slot")
+    return nested.get(key) if isinstance(nested, dict) else None
+
+
+def reject_identity_change(current: dict[str, Any], payload: dict[str, Any]) -> None:
+    """400 when a slot write would set or change the slot's name or id.
+
+    The name and the id decide the slot's file names and its unit and
+    container names. A rename goes through ``POST /api/slots/{name}/rename``,
+    which holds the new name to the slot name rule; the id is hal0's (the
+    identity store assigns it). A payload carrying the value the slot already
+    has, as a client writing back a whole config sends, passes. Checked on
+    the flat shape and under ``[slot]``; the value is never echoed.
+    """
+    from hal0.errors import BadRequest
+
+    if not isinstance(payload, dict) or not isinstance(current, dict):
+        return
+    tables = [payload]
+    if isinstance(payload.get("slot"), dict):
+        tables.append(payload["slot"])
+    for table in tables:
+        for key in _IDENTITY_KEYS:
+            if key in table and table[key] != _identity_value(current, key):
+                how = (
+                    "rename the slot with POST /api/slots/{name}/rename"
+                    if key == "name"
+                    else "hal0 assigns it"
+                )
+                raise BadRequest(
+                    f"a config write cannot set or change a slot's {key!r}: {how}",
+                    code="slot.identity_key_denied",
+                    details={"key": key},
+                )
+
+
 def reject_slot_llama_env(payload: dict[str, Any]) -> None:
     """400 when a slot write sets a llama-server option through ``[server].env``.
 

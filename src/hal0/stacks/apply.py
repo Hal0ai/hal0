@@ -24,7 +24,7 @@ from hal0.config.schema import StackConfig, StackSlotEntry
 from hal0.errors import BadRequest
 from hal0.model_meta import canonical_device
 from hal0.slot_config import ChangeSet, FileState, SlotConfigStore
-from hal0.slots.layout import resolve_slot_stem
+from hal0.slots.layout import resolve_slot_stem, slot_toml_path
 from hal0.slots.manager import reconcile_and_guard_slot_config
 from hal0.slots.state import (
     DISPATCHABLE_STATES,
@@ -200,7 +200,7 @@ class StackApplyEngine:
         return resolve_slot_stem(self._slots_base(), slot_name) or slot_name
 
     def _slot_path(self, slot_name: str) -> Path:
-        return self._slots_base() / f"{self._slot_stem(slot_name)}.toml"
+        return slot_toml_path(self._slots_base(), self._slot_stem(slot_name))
 
     # ── plan (compute-only) ──────────────────────────────────────────────────
 
@@ -231,7 +231,7 @@ class StackApplyEngine:
             if not entry.model:
                 continue
             stem = self._slot_stem(entry.slot)
-            path = self._slots_base() / f"{stem}.toml"
+            path = slot_toml_path(self._slots_base(), stem)
             before = _read_toml_or_none(path)
             try:
                 after = self._reconciled_stack_slot(before, entry, stem)

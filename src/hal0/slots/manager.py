@@ -42,6 +42,7 @@ from hal0.config import paths
 from hal0.errors import Hal0Error
 from hal0.registry import fallback as _registry_fallback
 from hal0.slot_config import (
+    reject_identity_change,
     slot_write_lock,
     write_slot_toml,
 )
@@ -4012,6 +4013,9 @@ class SlotManager:
                 code="slot.invalid_name",
             )
         cfg_dict = _cfg_to_dict(slot_cfg)
+        # The name is the slot_name argument and the id is hal0's: a body that
+        # carries another name, or any id, is refused (slot.identity_key_denied).
+        reject_identity_change({"name": slot_name}, cfg_dict)
         # The in-process write boundary (ADR-0029 §5): a payload carrying a
         # profile-owned tuning key (slot.tuning_key_denied), a llama-server
         # option in [server].env (slot.llama_env_denied) or a key removed from

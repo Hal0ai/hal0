@@ -49,6 +49,7 @@ from hal0.install.perms import ensure_shared_dir
 from hal0.slot_config import write_slot_toml
 from hal0.slots.activation import slot_binary
 from hal0.slots.identity import SlotIdentityStore
+from hal0.slots.layout import slot_state_path, slot_toml_path
 
 log = logging.getLogger("hal0.slots.migrate_id_keying")
 
@@ -215,7 +216,7 @@ def _migrate_state(data_dir: Path, name: str, slot_id: int) -> bool:
     """
     if name == str(slot_id):
         return False  # degenerate: a slot literally named as its id
-    src = data_dir / name / "state.json"
+    src = slot_state_path(data_dir, name)
     if not src.exists():
         return False
     try:
@@ -225,7 +226,7 @@ def _migrate_state(data_dir: Path, name: str, slot_id: int) -> bool:
         return False
     data["name"] = name
     data["slot_id"] = slot_id
-    _write_json_atomic(data_dir / str(slot_id) / "state.json", data)
+    _write_json_atomic(slot_state_path(data_dir, slot_id), data)
     src.unlink()
     with contextlib.suppress(OSError):
         (data_dir / name).rmdir()  # drop the now-empty name-keyed dir
@@ -291,7 +292,7 @@ def migrate_slot_id_keying(
         # Write the id-keyed TOML (id + preserved name), then drop the old file.
         slot_tbl["id"] = slot_id
         slot_tbl.setdefault("name", name)
-        write_slot_toml(config_dir / f"{slot_id}.toml", raw)
+        write_slot_toml(slot_toml_path(config_dir, slot_id), raw)
         if toml_path.name != f"{slot_id}.toml":
             with contextlib.suppress(OSError):
                 toml_path.unlink()

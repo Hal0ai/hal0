@@ -192,7 +192,9 @@ def serving_slot(
             # Two slots serving byte-identical rows: the catalog cannot say
             # which one answered, and a coin flip here names the wrong TOML.
             return None
-    if model_name == spelled and spelled and (Path(slots_dir) / f"{spelled}.toml").exists():
+    from hal0.slots.layout import resolve_slot_stem
+
+    if model_name == spelled and spelled and resolve_slot_stem(Path(slots_dir), spelled) == spelled:
         return spelled
     return None
 
@@ -213,9 +215,11 @@ def _row_identity(row: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
 
 
 def _read_slot_raw(slot: str, slots_dir: Path) -> dict[str, Any] | None:
-    if not slot:
+    from hal0.slots.layout import resolve_slot_stem, slot_toml_path
+
+    if not slot or resolve_slot_stem(Path(slots_dir), slot) != slot:
         return None
-    path = Path(slots_dir) / f"{slot}.toml"
+    path = slot_toml_path(Path(slots_dir), slot)
     try:
         raw = tomllib.loads(path.read_bytes().decode("utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
@@ -324,7 +328,9 @@ class AnchorWindow:
     def slot_path(self) -> Path | None:
         if not self.slot:
             return None
-        return Path(self.slots_dir) / f"{self.slot}.toml"
+        from hal0.slots.layout import slot_toml_path
+
+        return slot_toml_path(Path(self.slots_dir), self.slot)
 
     @property
     def verdict(self) -> str:

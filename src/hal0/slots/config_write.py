@@ -725,8 +725,11 @@ def reconcile_slot_updates(base: dict[str, Any], updates: dict[str, Any]) -> dic
     Raises:
         hal0.errors.BadRequest: ``updates`` carries a tuning key.
     """
-    from hal0.slot_config import reject_slot_tuning_keys
+    from hal0.slot_config import reject_identity_change, reject_slot_tuning_keys
 
+    # A slot's name and id decide its file, unit and container names: a write
+    # may not set or change them (slot.identity_key_denied).
+    reject_identity_change(base, updates)
     reject_slot_tuning_keys(updates)
     merged = merge_slot_config(base, updates)
     _reconcile_device_profile(merged, set(updates.keys()))

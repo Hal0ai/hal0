@@ -2234,7 +2234,9 @@ def doctor_profiles(
         # type decides whether it is drift, the device which profile repairs it.
         slot_types[cfg.name] = str(getattr(cfg, "type", "") or "")
         slot_devices[cfg.name] = str(getattr(cfg, "device", "") or "")
-        slot_files[cfg.name] = _slots_config_dir() / f"{slot_name}.toml"
+        from hal0.slots.layout import slot_toml_path
+
+        slot_files[cfg.name] = slot_toml_path(_slots_config_dir(), slot_name)
 
     ref_rows = check_slot_profile_refs(slot_profiles, valid_names, slot_types, slot_devices)
     img_rows = check_profile_images_present(profiles, _local_image_repos())

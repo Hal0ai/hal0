@@ -173,9 +173,31 @@ def slot_path_component(name: str | int) -> str:
     return name
 
 
+def slot_path_inside(base: Path, path: Path) -> Path:
+    """Return *path* if, resolved, it is still inside *base*; else refuse it.
+
+    The component check keeps a name from naming another place; this keeps a
+    symbolic link planted inside the slots directory from leading a read or a
+    write somewhere else. Both sides are resolved, so a slots directory that is
+    itself a link is fine.
+    """
+    resolved = Path(os.path.realpath(path))
+    root = Path(os.path.realpath(base))
+    if resolved != root and root not in resolved.parents:
+        from hal0.errors import BadRequest
+
+        raise BadRequest(
+            f"slot path {str(path)!r} resolves outside {str(base)!r}",
+            code="slot.path_outside",
+            details={"path": str(path)},
+        )
+    return path
+
+
 def slot_config_file(name: str | int) -> Path:
     """Return a slot's config path (/etc/hal0/slots/<name>.toml), never outside it."""
-    return slots_config_dir() / f"{slot_path_component(name)}.toml"
+    base = slots_config_dir()
+    return slot_path_inside(base, base / f"{slot_path_component(name)}.toml")
 
 
 def registry_dir() -> Path:
@@ -455,7 +477,8 @@ def flm_models_dir() -> str:
 
 def slot_data_dir(slot_name: str | int) -> Path:
     """Return the per-slot working directory (/var/lib/hal0/slots/<name>/), never outside it."""
-    return var_lib() / "slots" / slot_path_component(slot_name)
+    base = var_lib() / "slots"
+    return slot_path_inside(base, base / slot_path_component(slot_name))
 
 
 def openwebui_data_dir() -> Path:

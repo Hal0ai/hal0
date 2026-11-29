@@ -29,7 +29,7 @@ from hal0.providers.flm import FLM_EMBED_TAG
 from hal0.slot_config import slot_scalar_table, write_slot_toml
 from hal0.slots._cfg_helpers import _cfg_to_dict
 from hal0.slots.activation import is_xdna_slot
-from hal0.slots.layout import resolve_slot_stem
+from hal0.slots.layout import resolve_slot_stem, slot_toml_path
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -48,7 +48,7 @@ def _shadow_path(slots_dir: Path, name: str) -> Path | None:
     is the only signal that should reach the create branch.
     """
     stem = resolve_slot_stem(slots_dir, name)
-    return None if stem is None else slots_dir / f"{stem}.toml"
+    return None if stem is None else slot_toml_path(slots_dir, stem)
 
 
 def is_npu_trio_shadow(cfg: SlotConfig | dict[str, Any]) -> bool:

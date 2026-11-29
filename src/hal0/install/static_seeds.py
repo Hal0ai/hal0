@@ -179,13 +179,15 @@ def apply_derived_seed_devices(
     hardware keeps every file verbatim. Returns ``{name: device}`` for the
     files actually rewritten.
     """
+    from hal0.slots.layout import slot_toml_path
+
     dest_dir = slots_dir if slots_dir is not None else paths.slots_config_dir()
     resolved = hw
     rewritten: dict[str, str] = {}
     for name in names:
         if name not in LLAMA_SEED_CAPABILITIES:
             continue
-        dest = dest_dir / f"{name}.toml"
+        dest = slot_toml_path(dest_dir, name)
         try:
             text = dest.read_text(encoding="utf-8")
         except OSError:
@@ -310,6 +312,7 @@ def apply_context_size_envelope(
     from hal0.agents.anchor_window import HERMES_MINIMUM_CONTEXT_LENGTH
     from hal0.config.loader import load_profiles_config
     from hal0.hardware.memory_envelope import clamp_context_size
+    from hal0.slots.layout import slot_toml_path
 
     dest_dir = slots_dir if slots_dir is not None else paths.slots_config_dir()
     resolved = hw
@@ -317,7 +320,7 @@ def apply_context_size_envelope(
     for name in names:
         if name not in LLAMA_SEED_CAPABILITIES:
             continue
-        dest = dest_dir / f"{name}.toml"
+        dest = slot_toml_path(dest_dir, name)
         try:
             text = dest.read_text(encoding="utf-8")
         except OSError:
@@ -408,6 +411,8 @@ def seed_static_slots(
     :func:`_resolve_hardware_info`; unresolvable hardware keeps the verbatim
     copy (fail-soft).
     """
+    from hal0.slots.layout import slot_toml_path
+
     if installer_root is None:
         from hal0.agents.hermes_provision import REPO_ROOT_FOR_INSTALLER
 
@@ -419,7 +424,7 @@ def seed_static_slots(
     tombstoned = read_seed_tombstones(slots_dir=dest_dir)
     seeded: list[str] = []
     for name in STATIC_SEED_SLOTS:
-        dest = dest_dir / f"{name}.toml"
+        dest = slot_toml_path(dest_dir, name)
         # "Already known" = the identity store tracks it (id-keyed, no
         # <name>.toml) OR a name-keyed file still exists (pre-migration box).
         # A tombstoned name is an operator DELETION — honour it instead of
@@ -427,7 +432,7 @@ def seed_static_slots(
         # that made seeded slots effectively undeletable).
         if name in known or name in tombstoned or dest.exists():
             continue
-        src = src_dir / f"{name}.toml"
+        src = slot_toml_path(src_dir, name)
         if not src.is_file():
             log.warning("install.static_seed_missing", slot=name, src=str(src))
             continue
