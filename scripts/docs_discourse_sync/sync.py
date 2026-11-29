@@ -21,7 +21,8 @@ doc that links to another doc.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -182,6 +183,31 @@ def rendered_bodies(
     return prepared, finalize_body(doc, prepared, url_map).body_md
 
 
+class TopicSyncError(RuntimeError):
+    """A forum call for one topic failed; names the topic and the step (#4151).
+
+    The report is printed only at the end of a run, so without this a crash
+    in the middle of the sync said which HTTP call failed but not which of
+    the topics it was for. The original :class:`DiscourseAPIError` is kept as
+    ``error`` and as the exception's cause.
+    """
+
+    def __init__(self, external_id: str, step: str, error: DiscourseAPIError) -> None:
+        self.external_id = external_id
+        self.step = step
+        self.error = error
+        super().__init__(f"topic {external_id}: {step} failed: {error}")
+
+
+@contextmanager
+def _for_topic(external_id: str, step: str) -> Iterator[None]:
+    """Re-raise a forum error inside the block naming ``external_id`` and ``step``."""
+    try:
+        yield
+    except DiscourseAPIError as exc:
+        raise TopicSyncError(external_id, step, exc) from exc
+
+
 def _topic_url(topic: Topic, external_id: str, *, base_url: str) -> str:
     if topic.topic_id == -1:
         # dry-run placeholder: not a real topic yet, no slug/id to link to.
@@ -201,19 +227,22 @@ def _sync_one(
     update_kind: str = "update",
     noop_kind: str = "noop",
 ) -> Topic:
-    existing = client.resolve_topic(external_id)
+    with _for_topic(external_id, "lookup"):
+        existing = client.resolve_topic(external_id)
     if existing is None:
-        topic = client.create_topic(
-            external_id=external_id, title=title, raw=raw, category_id=category_id
-        )
+        with _for_topic(external_id, "create"):
+            topic = client.create_topic(
+                external_id=external_id, title=title, raw=raw, category_id=category_id
+            )
         report.log(create_kind, external_id, title)
         return topic
     if _content_changed(
         existing, title=title, raw=raw, category_id=category_id, dry_run=client.dry_run
     ):
-        client.update_topic(
-            post_id=existing.first_post_id, title=title, raw=raw, category_id=category_id
-        )
+        with _for_topic(external_id, "update"):
+            client.update_topic(
+                post_id=existing.first_post_id, title=title, raw=raw, category_id=category_id
+            )
         report.log(update_kind, external_id, title)
         return existing
     report.log(noop_kind, external_id, "no change")
@@ -291,15 +320,17 @@ def sync_docs(
     topics: dict[str, Topic] = {}
     existing_topics: dict[str, Topic | None] = {}
     for doc in docs:
-        existing = client.resolve_topic(doc.external_id)
+        with _for_topic(doc.external_id, "lookup"):
+            existing = client.resolve_topic(doc.external_id)
         existing_topics[doc.external_id] = existing
         if existing is None:
-            topics[doc.external_id] = client.create_topic(
-                external_id=doc.external_id,
-                title=doc.title,
-                raw=prepared[doc.external_id],
-                category_id=category_for(doc),
-            )
+            with _for_topic(doc.external_id, "create"):
+                topics[doc.external_id] = client.create_topic(
+                    external_id=doc.external_id,
+                    title=doc.title,
+                    raw=prepared[doc.external_id],
+                    category_id=category_for(doc),
+                )
             report.log("create", doc.external_id, doc.title)
         else:
             topics[doc.external_id] = existing
@@ -325,12 +356,13 @@ def sync_docs(
             # Just created above with the pre-rewrite draft — only needs a
             # second call if rewriting actually changed anything.
             if rewrite.changed:
-                client.update_topic(
-                    post_id=topic.first_post_id,
-                    title=doc.title,
-                    raw=final_raw,
-                    category_id=category_for(doc),
-                )
+                with _for_topic(doc.external_id, "link rewrite"):
+                    client.update_topic(
+                        post_id=topic.first_post_id,
+                        title=doc.title,
+                        raw=final_raw,
+                        category_id=category_for(doc),
+                    )
                 report.log("link-rewrite", doc.external_id, f"{rewrite.changed} link(s) rewritten")
             continue
 
@@ -341,12 +373,13 @@ def sync_docs(
             category_id=category_for(doc),
             dry_run=client.dry_run,
         ):
-            client.update_topic(
-                post_id=existing.first_post_id,
-                title=doc.title,
-                raw=final_raw,
-                category_id=category_for(doc),
-            )
+            with _for_topic(doc.external_id, "update"):
+                client.update_topic(
+                    post_id=existing.first_post_id,
+                    title=doc.title,
+                    raw=final_raw,
+                    category_id=category_for(doc),
+                )
             report.log("update", doc.external_id, doc.title)
         else:
             report.log("noop", doc.external_id, "no change")

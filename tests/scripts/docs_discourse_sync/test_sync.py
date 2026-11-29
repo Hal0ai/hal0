@@ -15,9 +15,15 @@ import re
 from pathlib import Path
 
 import httpx
-from scripts.docs_discourse_sync.discourse_client import DiscourseClient
+import pytest
+from scripts.docs_discourse_sync.discourse_client import DiscourseAPIError, DiscourseClient
 from scripts.docs_discourse_sync.discovery import Doc
-from scripts.docs_discourse_sync.sync import prettified_title, sync_docs, title_matches
+from scripts.docs_discourse_sync.sync import (
+    TopicSyncError,
+    prettified_title,
+    sync_docs,
+    title_matches,
+)
 
 
 def _doc(key: str, title: str, body_md: str, *, order: float = 10.0) -> Doc:
@@ -480,3 +486,127 @@ def test_a_prettified_title_does_not_trigger_an_update_every_run() -> None:
     assert report.count("update") == 0, "a prettified title must not look changed"
     assert report.count("noop") == 1
     assert forum.topics["hal0-docs--guides--a"]["title"] == "Hal0 guide to a"
+
+
+# ── A failed forum call names its topic (#4151) ─────────────────────────────
+
+
+class RefusingForum(FakeForum):
+    """A forum that answers 500 to one kind of call for one external id."""
+
+    def __init__(self, *, refuse: str, external_id: str) -> None:
+        super().__init__()
+        self.refuse = refuse  # "create" | "lookup" | "update"
+        self.refused_id = external_id
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        if self._refused(request):
+            return httpx.Response(500, json={"status": 500, "error": "Internal Server Error"})
+        return super().handler(request)
+
+    def _refused(self, request: httpx.Request) -> bool:
+        path = request.url.path
+        if self.refuse == "create":
+            return (
+                request.method == "POST"
+                and path == "/posts.json"
+                and json.loads(request.content)["external_id"] == self.refused_id
+            )
+        if self.refuse == "lookup":
+            return path == f"/t/external_id/{self.refused_id}.json"
+        topic = self.topics.get(self.refused_id)
+        return request.method == "PUT" and bool(topic) and path == f"/posts/{topic['post_id']}.json"
+
+
+def _two_docs() -> list[Doc]:
+    return [
+        _doc("getting-started/a", "Alpha", "Alpha body.", order=10),
+        _doc("guides/b", "Bravo", "Bravo body.", order=20),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("external_id", "step"),
+    [
+        # The case of #4151: every page synced, then one section's index topic failed.
+        ("hal0-docs--index--getting-started", "create"),
+        ("hal0-docs--guides--b", "create"),
+        ("hal0-docs--guides--b", "lookup"),
+        ("hal0-docs--index--guides", "lookup"),
+    ],
+)
+def test_a_refused_call_names_the_topic_and_the_step(external_id: str, step: str) -> None:
+    forum = RefusingForum(refuse=step, external_id=external_id)
+    with _client(forum) as client, pytest.raises(TopicSyncError) as caught:
+        sync_docs(_two_docs(), client=client, category_id=7)
+
+    err = caught.value
+    assert err.external_id == external_id
+    assert err.step == step
+    assert isinstance(err.error, DiscourseAPIError)
+    assert err.__cause__ is err.error
+    assert err.error.status_code == 500
+    message = str(err)
+    assert message.startswith(f"topic {external_id}: {step} failed: ")
+    assert "-> 500" in message
+
+
+@pytest.mark.parametrize(
+    ("external_id", "step"),
+    [
+        ("hal0-docs--guides--b", "update"),
+        ("hal0-docs--index--guides", "update"),
+    ],
+)
+def test_a_refused_update_names_the_topic(external_id: str, step: str) -> None:
+    forum = FakeForum()
+    with _client(forum) as client:
+        sync_docs(_two_docs(), client=client, category_id=7)
+
+    changed = [
+        _doc("getting-started/a", "Alpha", "Alpha body.", order=10),
+        # A new title changes both the page and its section index.
+        _doc("guides/b", "Bravo renamed", "Bravo body, changed.", order=20),
+    ]
+    refusing = RefusingForum(refuse=step, external_id=external_id)
+    refusing.topics = forum.topics
+    refusing._next_id = forum._next_id
+    with _client(refusing) as client, pytest.raises(TopicSyncError) as caught:
+        sync_docs(changed, client=client, category_id=7)
+
+    assert caught.value.external_id == external_id
+    assert caught.value.step == step
+
+
+def test_the_command_line_prints_the_topic_that_failed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from scripts.docs_discourse_sync import cli
+
+    def refused(*_a: object, **_k: object) -> None:
+        response = httpx.Response(
+            500, text='{"status":500}', request=httpx.Request("POST", "https://f/posts.json")
+        )
+        error = DiscourseAPIError("POST", "/posts.json", response)
+        raise TopicSyncError("hal0-docs--index--getting-started", "create", error) from error
+
+    monkeypatch.setattr(cli, "sync_docs", refused)
+    monkeypatch.setattr(cli, "_discover_or_die", lambda _d: [])
+    with pytest.raises(TopicSyncError):
+        cli.main(
+            [
+                "--discourse-url",
+                "https://forum.example",
+                "--api-key",
+                "k",
+                "--api-username",
+                "u",
+                "--category-id",
+                "7",
+            ]
+        )
+    err = capsys.readouterr().err
+    assert (
+        "docs-discourse-sync: topic hal0-docs--index--getting-started: create failed: POST /posts.json -> 500"
+        in err
+    )
