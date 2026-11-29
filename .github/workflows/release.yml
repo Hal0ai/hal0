@@ -40,6 +40,17 @@ on:
         description: "Release channel (blank = derive from tag)"
         required: false
         default: ""
+      # Dry run (#4224): compute the policy for `tag` and run the authorizer's
+      # expectation check in the read-only `dry-run` job, then stop. `resolve`
+      # is skipped, so no job that builds, signs, uploads, publishes or
+      # re-arms the mirror can run. Declared here only: a tag push has no
+      # inputs and `workflow_call` (nightly) does not declare it, so neither
+      # can ever be a dry run.
+      dry_run:
+        description: "Dry run: show what this tag would publish, publish nothing"
+        required: false
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       tag:
@@ -62,8 +73,122 @@ concurrency:
   cancel-in-progress: false # never cancel a half-published release
 
 jobs:
+  # ── 0. Dry run: policy and expectation check only, publishes nothing ───────
+  # Runs only for a hand dispatch with dry_run ticked. It needs no other job
+  # and no other job needs it. Its token is read-only and it requests no OIDC
+  # token, uses no secret and enters no environment, so it cannot sign, upload,
+  # publish to PyPI or move anything even by mistake. It checks out the
+  # dispatched ref, not the tag, so the tag is only a string and need not exist.
+  dry-run:
+    name: Dry run (publishes nothing)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+
+    steps:
+      - name: Reject noncanonical repository
+        run: |
+          if [[ "${GITHUB_REPOSITORY,,}" != "hal0ai/hal0" ]]; then
+            echo "::error::refusing noncanonical repository ${GITHUB_REPOSITORY}"
+            exit 1
+          fi
+
+      - name: Checkout dispatched ref
+        uses: actions/checkout@v7
+        with:
+          repository: Hal0ai/hal0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Compute release policy for the requested tag
+        id: policy
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${TAG}" ]]; then
+            echo "::error::a dry run needs a tag"
+            exit 1
+          fi
+          PYTHONPATH=src python3 -m hal0.release.policy "${TAG}" --format github | tee -a "$GITHUB_OUTPUT"
+
+      - name: Find the newest published final release
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Published releases, not tags: a tag can exist without a release.
+          # Drafts and prereleases are left out. A failed read fails the run.
+          gh api --paginate "repos/Hal0ai/hal0/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+            > "${RUNNER_TEMP}/published-finals.txt"
+          NEWEST="$(PYTHONPATH=src python3 -c 'import sys; from hal0.release.policy import newest_final_from; print(newest_final_from(sys.stdin.read().split()) or "")' < "${RUNNER_TEMP}/published-finals.txt")"
+          echo "newest_final=${NEWEST}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Run the authorizer's expectation check
+        env:
+          TAG: ${{ inputs.tag }}
+          MANIFEST_TARGETS: ${{ steps.policy.outputs.manifest_targets }}
+          EXPECTED_PRERELEASE: ${{ steps.policy.outputs.github_prerelease }}
+          EXPECTED_LATEST: ${{ steps.policy.outputs.github_latest }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH=src python3 - <<'PY'
+          import os
+
+          from hal0.release.policy import ReleasePolicy
+
+          tag = os.environ["TAG"]
+          policy = ReleasePolicy.from_tag(tag)
+          # Copied from authorize-pointer's "Download and verify exact remote
+          # publication" step; tests/release/test_workflow_contract.py fails if
+          # the two differ in anything but indentation.
+          expected_targets = tuple(os.environ["MANIFEST_TARGETS"].split(","))
+
+          if policy.manifest_targets != expected_targets:
+              raise SystemExit("resolved manifest targets differ from ReleasePolicy")
+          if policy.github_prerelease != (os.environ["EXPECTED_PRERELEASE"] == "true"):
+              raise SystemExit("resolved prerelease flag differs from ReleasePolicy")
+          if policy.github_latest != (os.environ["EXPECTED_LATEST"] == "true"):
+              raise SystemExit("resolved latest flag differs from ReleasePolicy")
+          print("expectation check passed")
+          PY
+
+      - name: Record what a real run would do
+        env:
+          TAG: ${{ inputs.tag }}
+          KIND: ${{ steps.policy.outputs.kind }}
+          MANIFEST_TARGETS: ${{ steps.policy.outputs.manifest_targets }}
+          GITHUB_PRERELEASE: ${{ steps.policy.outputs.github_prerelease }}
+          GITHUB_LATEST: ${{ steps.policy.outputs.github_latest }}
+          PUBLISH_PYPI: ${{ steps.policy.outputs.publish_pypi }}
+          PYTHON_VERSION: ${{ steps.policy.outputs.python_version }}
+          NEWEST_FINAL: ${{ steps.newest.outputs.newest_final }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Dry run for ${TAG}: nothing was published"
+            echo ""
+            echo "- kind: ${KIND}"
+            echo "- channel manifests a real run would write: ${MANIFEST_TARGETS:-none}"
+            echo "- GitHub release: prerelease=${GITHUB_PRERELEASE}, latest=${GITHUB_LATEST}"
+            echo "- PyPI upload: ${PUBLISH_PYPI} (version ${PYTHON_VERSION:-none})"
+            echo "- newest published final release: ${NEWEST_FINAL:-none}"
+            echo "- expectation check: passed"
+            echo ""
+            echo "Not run in a dry run: the build, signing, upload, PyPI, the"
+            echo "authorizer's remote checks (release JSON, latest release,"
+            echo "signatures, digests) and the mirror re-arm."
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
   resolve:
     name: Resolve immutable release policy
+    # The one gate for a dry run: every job after this one needs it, directly
+    # or through `release`, so skipping it skips them all (#4224).
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run == true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
