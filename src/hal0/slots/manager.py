@@ -2525,6 +2525,17 @@ class SlotManager:
                 # Retry-After) with NO transition while the backoff window
                 # is open or the slot is parked.
                 self._check_crash_loop_gate(slot_name)
+                # #4086: an ERROR from the fail-watcher's health strikes can be
+                # two refused probes on an engine that is serving requests. A
+                # slot whose unit is active and whose /health answers now has
+                # recovered: adopt it instead of terminating it under its
+                # requests. Not for a swap to another model, nor for a slot
+                # whose TOML moved under the unit (the teardown below
+                # re-renders it); a dead unit or a silent engine is torn down
+                # as before.
+                recovered = await self._adopt_recovered_error_slot(slot_name, cfg, model_id)
+                if recovered is not None:
+                    return recovered
                 # Allowed retry — best-effort terminate + OFFLINE first
                 # (mirrors restart()'s ERROR branch) so the systemd
                 # start-limit state from the previous crash loop is
@@ -6344,6 +6355,61 @@ class SlotManager:
                 },
             )
         )
+
+    async def _adopt_recovered_error_slot(
+        self, slot_name: str, cfg: dict[str, Any], model_id: str | None
+    ) -> Slot | None:
+        """Adopt an ERROR slot whose engine is back, for :meth:`load` (#4086).
+
+        Returns the adopted snapshot, or ``None`` when the slot must be torn
+        down and reloaded: the caller asked for another model, the unit is not
+        active, the TOML no longer matches the running unit, or ``/health``
+        does not answer a strict probe within ``_ADOPTED_WARMING_PROBE_MAX_S``.
+        The slot lock is held by the caller. Adoption itself refuses a slot
+        that failed the output-sanity gate (#1922), so that ERROR still sticks.
+        """
+        rec = self._states.get(self._key(slot_name))
+        running_model = rec.model_id if rec is not None else None
+        wanted = model_id or _model_default(cfg) or None
+        if running_model and wanted and wanted != running_model:
+            return None
+        if not await self._is_active(slot_name):
+            return None
+        try:
+            answered = await asyncio.wait_for(
+                self._probe_health(slot_name, strict=True),
+                timeout=_ADOPTED_WARMING_PROBE_MAX_S,
+            )
+        except TimeoutError:
+            answered = False
+        if not answered:
+            return None
+        if await self._should_converge(slot_name, cfg):
+            return None
+        adopted = await self._maybe_adopt_running_slot(slot_name, cfg)
+        if adopted is None:
+            # Adoption refused it (a failed output-sanity verdict): tear down.
+            return None
+        if adopted.state is not SlotState.READY:
+            # The engine went quiet again between the two probes. Adoption put
+            # it in WARMING and armed its promotion poll; leave the engine
+            # alone and refuse retryably, as for an adopted WARMING (#4082).
+            raise SlotNotReady(
+                f"slot {slot_name!r} is running but its model server stopped answering "
+                f"/health again; it was left as it is. Retry shortly, or run "
+                f"`hal0 slot restart {slot_name}` to recycle it",
+                details={
+                    "slot": slot_name,
+                    "state": adopted.state.value,
+                    "retry_after_s": _ADOPTED_WARMING_RETRY_AFTER_S,
+                    "restart": f"hal0 slot restart {slot_name}",
+                },
+            )
+        log.info(
+            _event("slot.load_adopted_recovered_error", slot=slot_name),
+            extra={"slot": slot_name, "prior_message": rec.message if rec else None},
+        )
+        return adopted
 
     def _start_adopt_promoter(self, slot_name: str) -> None:
         """Arm the adopted-WARMING ``/health`` poll for ``slot_name`` (#2442)."""

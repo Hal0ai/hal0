@@ -172,6 +172,13 @@ action (a manual load, a restart, or a config edit) resets the breaker
 immediately, independent of the cooldown clock; a load that converges healthy
 clears it too.
 
+A load that the breaker lets through does not always restart the slot. If the slot's unit is still
+active, its `/health` answers a strict probe, and neither another model nor an edited config was
+asked for, the slot is adopted back to `READY` and nothing is stopped. Two refused health
+probes are enough to mark a slot that is serving requests `ERROR`, and the engine may have
+recovered by the next request. A dead unit or a silent engine is still torn down and loaded
+again. The stall ceiling's `ERROR` and a failed output check are refused as before (#4086).
+
 The manager stamps the live view onto every slot snapshot as
 `metadata.breaker = {state, failures, retry_after_s}` while the breaker is
 non-closed, and omits the key entirely once it's closed — so the field's
