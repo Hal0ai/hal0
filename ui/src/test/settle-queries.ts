@@ -11,6 +11,11 @@
 // a failure that names what never finished, so a request that hangs neither passes as "nothing
 // arrived" nor hangs the suite.
 //
+// A quiet cache is not a drawn screen (#4194): the result reaches React a render
+// later, and a component that copies it into its own state in an effect draws
+// it one render after that. A test that then reads the DOM waits for what it
+// reads, with waitForDom below, not for quiet ticks.
+//
 // Test-only. Imported by test files; nothing in the app imports it.
 import { act } from 'react'
 import type { QueryClient } from '@tanstack/react-query'
@@ -57,4 +62,20 @@ export async function settleQueries(qc: QueryClient, opts: SettleOptions = {}): 
     }
   }
   throw new Error(`settleQueries(): still waiting after ${SETTLE_TICKS} ticks for ${unfinished(qc)}`)
+}
+
+/**
+ * Tick inside act() until `check()` is true; throw naming `what` at the bound (#4194).
+ *
+ * For a test that asserts on the DOM: it waits for the thing it then reads,
+ * however many renders that takes, and a result that never comes fails with
+ * what was missing instead of an `undefined` further down.
+ */
+export async function waitForDom(check: () => boolean, what: string): Promise<void> {
+  for (let i = 0; i < SETTLE_TICKS; i++) {
+    if (check()) return
+    await tick()
+  }
+  if (check()) return
+  throw new Error(`waitForDom(): still waiting after ${SETTLE_TICKS} ticks for ${what}`)
 }
