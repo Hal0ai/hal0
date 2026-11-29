@@ -396,15 +396,16 @@ class WindowTerm:
     `before[i]` is called with this terminal just before key i is read (a resize).
     """
 
-    def __init__(self, keys: list[str], height: int = 24) -> None:
+    def __init__(self, keys: list[str], height: int = 24, width: int = 80) -> None:
         self.keys = list(keys)
         self.rows = height
+        self.columns = width
         self.frames: list[list[str]] = []
         self.before: dict[int, int] = {}
         self.pressed = 0
 
     def width(self) -> int:
-        return 80
+        return self.columns
 
     def height(self) -> int:
         return self.rows
@@ -640,3 +641,127 @@ def test_the_plain_form_prints_the_whole_tall_review(
     assert not any("more below" in x or "more above" in x for x in review)
     at_review = run(start(inp.catalog, inp.facts, over=list(inp.over)), "ENTER", "ENTER")
     assert review == render(view(at_review), width=80, plain=True, color=False)
+
+
+# ------------------------------------------- #4197 round 2: seen is decided on what is drawn
+
+
+def joined(frame: list[str]) -> str:
+    return " ".join(strip_ansi(x) for x in frame)
+
+
+def test_a_review_is_never_windowed_under_the_hint_that_asks_for_a_taller_terminal(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    # At 70 columns the long unseen hint wraps to one line more than the "taller" hint, so a
+    # terminal of 7 lines used to get a real window under the "make it taller" hint, and
+    # scrolling to its end never counted as having seen the review.
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    n = len(REVIEW_KEYS)
+    for width in range(40, 100, 3):
+        for rows in range(4, 14):
+            term = WindowTerm([*REVIEW_KEYS, "ENTER", "ENTER", "q"], height=rows, width=width)
+            term.before[n - 1] = rows
+            run_session(inp, term)
+            for frame in term.frames[n:]:
+                windowed = "more below" in joined(frame) or "more above" in joined(frame)
+                says_taller = FALLBACK_HINT in joined(frame)
+                assert not (windowed and says_taller), (width, rows)
+
+
+def test_a_terminal_of_seven_lines_at_70_columns_holds_enter_until_it_is_taller(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    n = len(REVIEW_KEYS)
+    term = WindowTerm([*REVIEW_KEYS, "ENTER", "END", "ENTER", "END", "ENTER"], height=7, width=70)
+    term.before[n + 2] = 24  # grown as the third key is read: the next draw is a window, unseen
+    state = run_session(inp, term)
+    assert flow.outcome(state) is flow.Outcome.DONE and term.keys == []
+    short = term.frames[n : n + 3]
+    assert all(FALLBACK_HINT in joined(f) and "more below" not in joined(f) for f in short)
+    grown = term.frames[n + 3 :]
+    assert "Down to see the rest" in joined(grown[0]) and FALLBACK_HINT not in joined(grown[0])
+    assert "Enter start the install" in joined(grown[-1])
+
+
+def test_the_save_field_cancelled_on_an_unseen_tall_review_still_gates_enter(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    # s opens the field, an empty Enter cancels it; the next Enter must scroll, not install
+    term = WindowTerm([*REVIEW_KEYS, "s", "ENTER", "ENTER", "q"])
+    state = run_session(inp, term)
+    assert flow.outcome(state) is flow.Outcome.QUIT
+    assert term.keys == []
+    assert last_row_shown(term.frames[-1])
+
+
+def test_a_saved_copy_on_an_unseen_tall_review_does_not_lift_the_gate(
+    qwen_catalog: Catalog, usable_facts: Facts, tmp_path: Path
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    path = str(tmp_path / "copy.json")
+    term = WindowTerm([*REVIEW_KEYS, "s", *path, "ENTER", "ENTER", "q"])
+    state = run_session(inp, term)
+    assert (tmp_path / "copy.json").exists()  # the path was committed
+    assert flow.outcome(state) is flow.Outcome.QUIT  # the Enter after it scrolled
+    assert term.keys == []
+    assert last_row_shown(term.frames[-1])
+
+
+def windows_to_the_bottom(inp: Inputs, rows: int, width: int) -> int:
+    """How many Page Downs it takes to draw the last row of the review."""
+    term = WindowTerm([*REVIEW_KEYS, *["PAGE_DOWN"] * 30, "q"], height=rows, width=width)
+    term.before[len(REVIEW_KEYS) - 1] = rows
+    run_session(inp, term)
+    review = term.frames[len(REVIEW_KEYS) :]
+    shown = [i for i, f in enumerate(review) if "more below" not in joined(f)]
+    assert shown, "the review never reached its bottom"
+    return shown[0]
+
+
+def test_every_enter_of_a_run_is_gated_by_a_draw(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    rows = 12
+    scrolls = windows_to_the_bottom(inp, rows, 80)
+    assert scrolls >= 3  # several windows, or the test says nothing
+    term = WindowTerm([*REVIEW_KEYS, *["ENTER"] * (scrolls + 1), "q"], height=rows)
+    state = run_session(inp, term)
+    assert flow.outcome(state) is flow.Outcome.DONE
+    assert term.keys == ["q"]  # the Enter after the last scroll confirmed
+    review = term.frames[len(REVIEW_KEYS) :]
+    assert len(review) == scrolls + 1  # the first draw, one per scrolling Enter; none to confirm
+    assert all("more below" in joined(f) for f in review[:-1])
+    assert "more below" not in joined(review[-1])
+
+
+def test_a_row_that_wraps_to_many_lines_is_reachable_and_counts_only_when_drawn(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    width, rows = 40, 12
+    n = len(REVIEW_KEYS)
+    scrolls = windows_to_the_bottom(inp, rows, width)
+    # walking down a window at a time draws every line of the review
+    walk = WindowTerm([*REVIEW_KEYS, *["PAGE_DOWN"] * scrolls, "q"], height=rows, width=width)
+    walk.before[n - 1] = rows
+    session = Session(inp, walk, lambda chosen: {}, plain=False)  # type: ignore[arg-type]
+    session.run()
+    assert session._frame_info is not None  # the last draw's parts: the review's own lines
+    parts = session._frame_info[1]
+    assert max(last - first + 1 for first, last in parts.spans) >= 3  # a row of 3+ lines
+    body = [strip_ansi(x).rstrip() for x in parts.body]
+    drawn = {strip_ansi(x).rstrip() for f in walk.frames[n:] for x in f}
+    assert set(body) <= drawn
+    # Enter confirms only on the Enter after the draw that held the last line
+    term = WindowTerm([*REVIEW_KEYS, *["ENTER"] * (scrolls + 1), "q"], height=rows, width=width)
+    term.before[n - 1] = rows
+    done = run_session(inp, term)
+    assert flow.outcome(done) is flow.Outcome.DONE and term.keys == ["q"]
+    frames = [[strip_ansi(x).rstrip() for x in f] for f in term.frames[n:]]
+    assert len(frames) == scrolls + 1
+    assert all(body[-1] not in f for f in frames[:-1])
+    assert body[-1] in frames[-1]

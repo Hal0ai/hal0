@@ -215,7 +215,9 @@ class Session:
             )
         frame = self._window(state, parts, width, height, review)
         if review and frame.fallback:
-            # No room for a window: the review cannot be seen, so Enter is held (see `_key`).
+            # No room for a window, judged with the hint that goes with an unseen review: the
+            # review cannot be seen, so Enter is held (see `_key`) and the hint says why. The
+            # whole screen is drawn either way, so only its hint changes.
             if state.editing is None:
                 parts = render_parts(
                     replace(shown, hint=flow.HINT_REVIEW_TALLER),
@@ -223,8 +225,8 @@ class Session:
                     plain=False,
                     color=True,
                 )
-                frame = self._window(state, parts, width, height, review)
-        elif review and frame.at_bottom and not self._seen:
+                frame = replace(frame, lines=parts.lines())
+        elif review and frame.at_bottom and not self._seen and state.editing is None:
             self._seen = True
             if frame.windowed:  # the hint now says Enter installs
                 parts = render_parts(shown, width=width, plain=False, color=True)
@@ -245,7 +247,8 @@ class Session:
             span=span,
             bottom=state.editing is not None,
         )
-        self._top = frame.top
+        if state.editing is None:  # an open field pins the window to the end; keep `top` as it was
+            self._top = frame.top
         return frame
 
     def _gated(self, state: State) -> bool:
