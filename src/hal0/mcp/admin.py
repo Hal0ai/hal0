@@ -3640,8 +3640,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory_operation_retry": "Re-queue a failed operation.",
     "memory_tags_list": (
         "List tags in use in a bank. Rows are {tag, count}; on a bank that holds another "
-        "agent's private memory they are {tag, documents}, sorted by name, with has_more "
-        "and incomplete."
+        "agent's private memory they are {tag, documents}, sorted by name, with limit "
+        "(default 100, at most 500) and incomplete."
     ),
     "memory_bank_stats": "Node/link/observation/operation counts for a bank (read-only).",
     "memory_kb_tree": "Knowledge-base page tree for a bank (read-only).",

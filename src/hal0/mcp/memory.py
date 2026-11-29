@@ -1193,7 +1193,7 @@ async def _memory_tags_list(
 ) -> dict[str, Any]:
     """memory_tags_list(dataset?, q?, source?, limit?, offset?) →
     {items: [{tag, count}, ...]}, or on a bank that holds another agent's
-    private memory {items: [{tag, documents}, ...], has_more, incomplete?}
+    private memory {items: [{tag, documents}, ...], incomplete?}
     (:meth:`HindsightProvider.list_tags`)."""
     dataset = _resolve_dataset(
         _optional(args, "dataset", str), private=private, client_id=client_id
@@ -2343,8 +2343,8 @@ def _memory_tool_definitions() -> dict[str, Tool]:
         name="memory_tags_list",
         description=(
             "List tags in use in a bank. Rows are {tag, count}; on a bank that holds another "
-            "agent's private memory they are {tag, documents}, sorted by name, with has_more "
-            "and incomplete."
+            "agent's private memory they are {tag, documents}, sorted by name, with limit "
+            "(default 100, at most 500) and incomplete."
         ),
         annotations=_ANNOTATIONS["memory_tags_list"],
     )

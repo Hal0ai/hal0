@@ -651,6 +651,18 @@ _NO_SUCH_TAG = "hal0:no-such-tag"
 #: memory. A bank with more tags than that answers with no rows and
 #: ``incomplete``: the listing cannot be shown to be whole.
 _TAG_LIST_PAGES = 100
+#: Rows ``memory_tags_list`` returns when the caller names no ``limit``, and
+#: the most it will return. One call cannot ask for the whole bank.
+_TAG_LIST_DEFAULT_LIMIT = 100
+_TAG_LIST_MAX_LIMIT = 500
+#: The time one ``memory_tags_list`` call may take on a bank that holds
+#: another agent's private memory, whatever the engine does. When it runs
+#: out the reply carries what was gathered and ``incomplete: true``.
+_TAG_LIST_BUDGET_S = 20.0
+#: Mental models read per engine page when listing the tags of the models a
+#: caller may list, and the page cap (20,000 models).
+_MODEL_TAG_PAGE = 1000
+_MODEL_TAG_PAGES = 20
 #: Engine requests in flight at a time from one list call that checks its
 #: rows one by one (operations, tags, mental models, the document fallback).
 _ENGINE_FAN_OUT = 8
@@ -4142,8 +4154,9 @@ class HindsightProvider(MemoryProvider):
 
         * the whole tag listing is read (:meth:`_all_tag_rows`, at most
           :data:`_TAG_LIST_PAGES` pages) and sorted by tag name;
-        * ``offset`` and ``limit`` apply to the rows the caller may see, and
-          only the tags needed to fill the page are counted;
+        * ``offset`` and ``limit`` (default :data:`_TAG_LIST_DEFAULT_LIMIT`,
+          at most :data:`_TAG_LIST_MAX_LIMIT`) apply to the rows the caller
+          may see, and only the tags needed to fill the page are counted;
         * a row is ``{tag, documents}``: how many documents carrying the tag
           the caller may read (:meth:`_visible_documents_with`), with no
           whole-bank count and no marker. A tag no one else's private
@@ -4152,37 +4165,58 @@ class HindsightProvider(MemoryProvider):
           cannot be established (a count failed or gave no exact figure, the
           engine did not apply the tag filter, the listing is not whole) is
           left out too, and the reply says ``incomplete: true``;
-        * ``has_more`` is true when tags after the page were not checked; the
-          next page may still come back empty. There is no ``total``.
+        * there is no ``total`` and no ``has_more``: a page with fewer rows
+          than ``limit`` is the last one, and a full page may be followed by
+          an empty one, which says nothing about tags the caller cannot see;
+        * the whole call has a time budget (:data:`_TAG_LIST_BUDGET_S`).
+          When it runs out the reply carries the rows gathered so far, in
+          order, and ``incomplete: true``; it is never an error.
 
-        ``source="mental_models"`` lists the tags of mental models, which
-        documents cannot be counted for: such a tag is kept, with the engine's
-        row, only when no other agent's private document carries it.
+        ``source="mental_models"`` lists the tags of the mental models the
+        caller may list, ``{tag, models}`` rows built the same way: the
+        engine's listing for that source covers every model in the bank,
+        including those scoped to another agent.
         """
+        want = _TAG_LIST_DEFAULT_LIMIT if limit is None else max(0, limit)
+        want = min(want, _TAG_LIST_MAX_LIMIT)
+        skip = max(0, offset or 0)
+        state: dict[str, Any] = {"items": []}
+        try:
+            async with asyncio.timeout(_TAG_LIST_BUDGET_S):
+                return await self._list_tags(
+                    dataset, client_id, q, source, limit, offset, want, skip, state
+                )
+        except TimeoutError:
+            return {
+                "items": list(state["items"]),
+                "limit": want,
+                "offset": skip,
+                "incomplete": True,
+            }
+
+    async def _list_tags(
+        self,
+        dataset: str,
+        client_id: str | None,
+        q: str | None,
+        source: str | None,
+        limit: int | None,
+        offset: int | None,
+        want: int,
+        skip: int,
+        state: dict[str, Any],
+    ) -> dict[str, Any]:
         bank = self._bank_of(self._write_namespace(dataset, client_id))
-        resp = await self._call(
-            "list_tags", bank_id=bank, q=q, source=source, limit=limit, offset=offset
-        )
-        if not isinstance(resp, dict) or not isinstance(resp.get("items"), list):
-            return resp
         caller = self._caller_agent(client_id)
         present, foreign_tags = await self._foreign_private(bank, caller, collect_tags=True)
         if not present:
-            return resp
+            return await self._call(
+                "list_tags", bank_id=bank, q=q, source=source, limit=limit, offset=offset
+            )
+        reply: dict[str, Any] = {"items": [], "limit": want, "offset": skip}
         if source not in (None, "memories"):
-            rows = [
-                r
-                for r in resp["items"]
-                if isinstance(r, dict)
-                and isinstance(r.get("tag"), str)
-                and foreign_tags is not None
-                and r["tag"] not in foreign_tags
-            ]
-            return {**resp, "items": rows, "total": _visible_total(offset, len(rows), limit)}
+            return await self._model_tag_page(bank, caller, q, want, skip, reply, state)
 
-        want = 100 if limit is None else max(0, limit)
-        skip = max(0, offset or 0)
-        reply: dict[str, Any] = {"items": [], "limit": want, "offset": skip, "has_more": False}
         rows = await self._all_tag_rows(bank, q=q, source=source, max_pages=_TAG_LIST_PAGES)
         if rows is None:
             reply["incomplete"] = True
@@ -4201,11 +4235,13 @@ class HindsightProvider(MemoryProvider):
             except Exception:
                 return None
 
-        kept: list[dict[str, Any]] = []
+        kept: list[dict[str, Any]] = state["items"]
         passed = 0
         at = 0
         while at < len(names) and len(kept) < want:
-            batch = names[at : at + max(want - len(kept), _ENGINE_FAN_OUT)]
+            # Small batches, so that a call that runs out of time has a
+            # prefix of the answer in hand, not nothing.
+            batch = names[at : at + 2 * _ENGINE_FAN_OUT]
             at += len(batch)
             counts = await _bounded(functools.partial(_documents, t) for t in batch)
             for tag, found in zip(batch, counts, strict=True):
@@ -4216,11 +4252,76 @@ class HindsightProvider(MemoryProvider):
                         passed += 1
                     elif len(kept) < want:
                         kept.append({"tag": tag, "documents": found})
-                    else:
-                        reply["has_more"] = True
-        if len(kept) >= want and at < len(names):
-            reply["has_more"] = True
-        reply["items"] = kept
+        reply["items"] = list(kept)
+        return reply
+
+    async def _model_tag_page(
+        self,
+        bank: str,
+        caller: str,
+        q: str | None,
+        want: int,
+        skip: int,
+        reply: dict[str, Any],
+        state: dict[str, Any],
+    ) -> dict[str, Any]:
+        """``{tag, models}`` rows for the mental models ``caller`` may list.
+
+        Every page of the bank's models is read at metadata detail and judged
+        by :meth:`_readable_models`, the rule the model list uses. The
+        engine's own tag listing for models is not used: it covers every
+        model in the bank, those scoped to another agent included.
+        """
+        counts: dict[str, int] = {}
+        read = 0
+        for _page in range(_MODEL_TAG_PAGES):
+            try:
+                resp = await self._call(
+                    "list_mental_models", bank_id=bank, limit=_MODEL_TAG_PAGE, offset=read
+                )
+                items = resp.get("items") if isinstance(resp, dict) else None
+                total = resp.get("total") if isinstance(resp, dict) else None
+                if not isinstance(items, list) or isinstance(total, bool):
+                    raise ValueError("malformed model listing")
+                readable = await self._readable_models(
+                    bank,
+                    items,
+                    caller,
+                    relist=functools.partial(
+                        self._call,
+                        "list_mental_models",
+                        bank_id=bank,
+                        detail="content",
+                        limit=_MODEL_TAG_PAGE,
+                        offset=read,
+                    ),
+                )
+            except Exception:
+                reply["incomplete"] = True
+                return reply
+            for model in readable:
+                for tag in set(model.get("tags") or ()):
+                    if isinstance(tag, str):
+                        counts[tag] = counts.get(tag, 0) + 1
+            read += len(items)
+            # The engine's page cap for models is 1000 and that is what is
+            # asked for, so a short page is the last one when no total says.
+            if (
+                not items
+                or (isinstance(total, int) and read >= total)
+                or (not isinstance(total, int) and len(items) < _MODEL_TAG_PAGE)
+            ):
+                break
+        else:
+            reply["incomplete"] = True
+            return reply
+        pattern = None
+        if q:
+            pattern = re.compile(".*".join(map(re.escape, q.split("*"))), re.IGNORECASE)
+        names = sorted(t for t in counts if pattern is None or pattern.fullmatch(t))
+        page = [{"tag": t, "models": counts[t]} for t in names[skip : skip + want]]
+        state["items"] = page
+        reply["items"] = page
         return reply
 
     async def _tag_filter_applied(self, bank: str, caller: str) -> bool:
@@ -4294,22 +4395,30 @@ class HindsightProvider(MemoryProvider):
             if counted and await _two_owners(own_filter):
                 return None
             return counted
-        private_before = await self._document_count(bank, _all_of(tag, _VISIBILITY_PRIVATE))
-        if private_before is None:
-            return None
-        everyone = await self._document_count(bank, [tag])
-        if everyone is None:
-            return None
-        if await self._document_count(bank, _all_of(tag, _VISIBILITY_PRIVATE)) != private_before:
-            return None
-        own = 0
-        if identified and private_before:
-            own_filter = _all_of(tag, _VISIBILITY_PRIVATE, own_tag)
-            counted = await self._document_count(bank, own_filter)
-            if counted is None or (counted and await _two_owners(own_filter)):
+        for _attempt in range(2):
+            private_before = await self._document_count(bank, _all_of(tag, _VISIBILITY_PRIVATE))
+            if private_before is None:
                 return None
-            own = counted
-        return max(0, everyone - private_before + own)
+            everyone = await self._document_count(bank, [tag])
+            if everyone is None:
+                return None
+            if (
+                await self._document_count(bank, _all_of(tag, _VISIBILITY_PRIVATE))
+                != private_before
+            ):
+                # A private document came or went while counting. A single
+                # concurrent write should not cost the tag its place: read
+                # once more, and give up only if it moved again.
+                continue
+            own = 0
+            if identified and private_before:
+                own_filter = _all_of(tag, _VISIBILITY_PRIVATE, own_tag)
+                counted = await self._document_count(bank, own_filter)
+                if counted is None or (counted and await _two_owners(own_filter)):
+                    return None
+                own = counted
+            return max(0, everyone - private_before + own)
+        return None
 
     # ── knowledge base (folders/pages — #showcase) ──────────────────────────
     #

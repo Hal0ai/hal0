@@ -93,11 +93,15 @@ returns rows of `{"tag", "documents"}` sorted by tag name, where `documents`
 is the number of documents the caller can read that carry the tag. The
 engine's `count`, its order and its paging are not used, because each would
 show private memory. `offset` and `limit` apply to the rows the caller can
-see, `has_more` says tags after the page were not checked (the next page may
-be empty), and a tag with no readable document is left out. A tag whose
-visibility could not be established is left out too, and the reply says
-`incomplete: true`. A bank with no other agent's private memory returns the
-engine's `{tag, count}` rows as they are. `memory_bank_stats` returns only its health fields, with
+see; `limit` defaults to 100 and is at most 500. A page with fewer rows than
+`limit` is the last one, and a full page may be followed by an empty one. A
+tag with no readable document is left out. A tag whose visibility could not
+be established is left out too, and the reply says `incomplete: true`; so
+does a call that ran out of its 20-second budget, which returns the rows it
+had gathered, in order. With `source: "mental_models"` the rows are
+`{"tag", "models"}`, built from the mental models the caller can list. A bank
+with no other agent's private memory returns the engine's `{tag, count}` rows
+as they are. `memory_bank_stats` returns only its health fields, with
 `counts_withheld: true`, while the bank holds another agent's private memory.
 The dashboard's admin API (`/api/memory/banks/{bank}/...`) is not filtered.
 

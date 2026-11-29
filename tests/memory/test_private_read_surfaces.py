@@ -802,8 +802,8 @@ async def test_rows_are_documents_sorted_by_name_with_no_engine_count(layout):
     p, _engine, _bank = _provider(layout)
     listed = await p.list_tags(client_id="bob")
     assert listed["items"] == BOB_SEES
-    assert listed["has_more"] is False and "incomplete" not in listed
-    assert "total" not in listed
+    assert "incomplete" not in listed
+    assert "total" not in listed and "has_more" not in listed
     assert all(set(r) == {"tag", "documents"} for r in listed["items"])
 
 
@@ -832,7 +832,7 @@ async def test_a_caller_with_no_matching_identity_gets_the_same_shape(layout, ca
     listed = await p.list_tags(client_id=caller)
     assert listed["items"] == BOB_SEES
     assert all(set(r) == {"tag", "documents"} for r in listed["items"])
-    assert listed["has_more"] is False
+    assert "has_more" not in listed
 
 
 @pytest.mark.asyncio
@@ -902,14 +902,41 @@ async def test_offset_and_limit_apply_to_the_rows_the_caller_may_see(layout):
     from bob), topic:x, visibility:private (hidden). A hidden tag does not
     use up an offset or a place on a page."""
     p, _engine, _bank = _provider(layout)
-    first = await p.list_tags(client_id="bob", limit=2)
-    assert _names(first) == ["agent:alice", "agent:bob"] and first["has_more"] is True
-    second = await p.list_tags(client_id="bob", limit=2, offset=2)
-    assert _names(second) == ["scope:global", "topic:x"] and second["has_more"] is False
-    third = await p.list_tags(client_id="bob", limit=2, offset=3)
-    assert _names(third) == ["topic:x"] and third["has_more"] is False
+    assert _names(await p.list_tags(client_id="bob", limit=2)) == ["agent:alice", "agent:bob"]
+    assert _names(await p.list_tags(client_id="bob", limit=2, offset=2)) == [
+        "scope:global",
+        "topic:x",
+    ]
+    assert _names(await p.list_tags(client_id="bob", limit=2, offset=3)) == ["topic:x"]
     assert (await p.list_tags(client_id="bob", limit=2, offset=4))["items"] == []
     assert (await p.list_tags(client_id="bob", limit=0))["items"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("q", [None, "u:*", "u:0*", "*:03", "agent:*"])
+@pytest.mark.parametrize("limit", [1, 2, 3, 6, 50])
+async def test_a_reply_is_the_same_with_or_without_private_only_tags_after_it(layout, q, limit):
+    """The reply for a page says nothing about tags the caller cannot see:
+    not through a flag, a length, a total or an order. Tags only another
+    agent's private documents carry, sorting after and among the caller's
+    (and matching the same pattern), change no reply."""
+    p, engine, bank = _provider(layout)
+    for n in range(6):
+        engine.doc(bank, f"b-{n}", ["agent:bob", f"u:{n:02d}"])
+
+    async def every_page() -> list[dict[str, Any]]:
+        return [
+            await p.list_tags(client_id="bob", q=q, limit=limit, offset=offset)
+            for offset in range(0, 14, limit)
+        ]
+
+    before = await every_page()
+    for n in range(6):
+        engine.doc(bank, f"a-{n}", ["visibility:private", "agent:alice", f"u:{n:02d}x", "u:99"])
+    engine.doc(bank, "a-last", ["visibility:private", "agent:alice", "u:zzz", "agent:zzz-alice"])
+    assert await every_page() == before
+    assert all("has_more" not in page and "total" not in page for page in before)
 
 
 @pytest.mark.asyncio
@@ -948,9 +975,10 @@ async def test_only_the_tags_needed_to_fill_the_page_are_counted(layout):
         engine.doc(bank, f"s-{n:03d}", ["agent:bob", f"u:{n:03d}"])
     p = HindsightProvider(client=engine, **layout)
     listed = await p.list_tags(client_id="bob", limit=5)
-    assert len(listed["items"]) == 5 and listed["has_more"] is True
+    assert len(listed["items"]) == 5
     tag_counts = [c for c in engine.listings if c["limit"] == 1 and len(c.get("tags") or []) == 1]
-    assert 5 <= len(tag_counts) <= 5 + 8  # the page, and at most one batch beyond it
+    # One batch of sixteen and the check's own counts, not three hundred.
+    assert 5 <= len(tag_counts) <= 16 + 2
 
 
 @pytest.mark.asyncio
@@ -978,26 +1006,54 @@ async def test_a_tag_whose_counts_fail_is_left_out_and_the_reply_says_incomplete
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("layout", LAYOUTS)
-async def test_a_private_document_arriving_between_the_counts_leaves_the_tag_out(layout):
-    """bob's only document with the tag goes and a private one of alice's
-    arrives between the counts: the totals would say "one visible"."""
+async def test_a_private_document_that_keeps_arriving_leaves_the_tag_out(layout):
+    """Every time the tag's private documents are counted another one has
+    arrived since the last count: the bracket never closes, so the tag is
+    left out and the reply says incomplete."""
     engine = _CountingEngine()
     bank = layout["bank"]
     _seed(engine, bank)
     engine.doc(bank, "b-y", ["agent:bob", "topic:y"])
     engine.doc(bank, "a-y", ["visibility:private", "agent:alice", "topic:y"])
     p = HindsightProvider(client=engine, **layout)
+    arrived = [0]
 
-    def swap(_n: int) -> None:
-        last = engine.listings[-1]
-        if last.get("tags") == ["topic:y"] and "b-y" in engine.docs[bank]:
-            del engine.docs[bank]["b-y"]
-            engine.doc(bank, "a-y2", ["visibility:private", "agent:alice", "topic:y"])
+    def keep_arriving(_n: int) -> None:
+        if engine.listings[-1].get("tags") == ["topic:y", "visibility:private"]:
+            arrived[0] += 1
+            engine.doc(bank, f"a-y-{arrived[0]}", ["visibility:private", "agent:alice", "topic:y"])
 
-    engine.on_listing = swap
+    engine.on_listing = keep_arriving
     listed = await p.list_tags(client_id="bob")
     assert "topic:y" not in _names(listed)
     assert listed["incomplete"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_a_single_concurrent_write_does_not_cost_the_tag_its_place(layout):
+    """One private document arrives between the first two private counts. The
+    bracket is read once more and closes: the tag stays, correctly counted,
+    and the reply is not marked incomplete."""
+    engine = _CountingEngine()
+    bank = layout["bank"]
+    _seed(engine, bank)
+    engine.doc(bank, "b-y", ["agent:bob", "topic:y"])
+    engine.doc(bank, "b-y2", ["agent:bob", "topic:y"])
+    engine.doc(bank, "a-y", ["visibility:private", "agent:alice", "topic:y"])
+    p = HindsightProvider(client=engine, **layout)
+    once = [True]
+
+    def arrive(_n: int) -> None:
+        last = engine.listings[-1]
+        if once[0] and last.get("tags") == ["topic:y"]:  # the count of everyone, mid-bracket
+            once[0] = False
+            engine.doc(bank, "a-y2", ["visibility:private", "agent:alice", "topic:y"])
+
+    engine.on_listing = arrive
+    listed = await p.list_tags(client_id="bob")
+    assert _tag_rows(listed)["topic:y"] == {"tag": "topic:y", "documents": 2}
+    assert "incomplete" not in listed
 
 
 @pytest.mark.asyncio
@@ -1055,7 +1111,7 @@ async def test_a_listing_that_is_not_whole_gives_no_rows(layout):
 
     engine.list_tags = short
     listed = await p.list_tags(client_id="bob")
-    assert listed == {"items": [], "limit": 100, "offset": 0, "has_more": False, "incomplete": True}
+    assert listed == {"items": [], "limit": 100, "offset": 0, "incomplete": True}
 
 
 @pytest.mark.asyncio
@@ -1092,24 +1148,137 @@ async def test_a_tag_that_looks_like_a_marker_is_an_ordinary_tag(layout):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("layout", LAYOUTS)
-async def test_mental_model_tags_are_dropped_when_another_agents_private_document_carries_them(
-    layout,
-):
-    p, engine, _bank = _provider(layout)
-    real = engine.list_tags
+async def test_mental_model_tags_are_those_of_the_models_the_caller_may_list(layout):
+    """The engine's tag listing for models covers every model in the bank,
+    models scoped to another agent included. The rows are built from the
+    models the caller may list instead: {tag, models}, by name, no engine
+    count, and a tag only a model of another agent carries is absent."""
+    p, engine, bank = _provider(layout)
+    # Another agent's private memory in the bank, so the confined rule applies.
+    engine.doc(bank, "b-priv", ["visibility:private", "agent:bob", "topic:b"])
+    for n in range(3):
+        engine.models[bank][f"mm-own-{n}"] = {
+            "id": f"mm-own-{n}",
+            "name": f"own {n}",
+            "tags": ["agent:alice", "visibility:private", "topic:mine", f"own:{n}"],
+            "trigger": {"exclude_mental_models": True},
+            "content": "x",
+        }
+    engine.models[bank]["mm-bob"] = {
+        "id": "mm-bob",
+        "name": "bob's",
+        "tags": ["agent:bob", "visibility:private", "topic:bobs-model"],
+        "trigger": {"exclude_mental_models": True},
+        "content": "y",
+    }
 
-    async def model_tags(**kw):
+    async def engines_model_tags(**kw):
+        # What the engine would list: every model's tags, with counts.
         return {
-            "items": [{"tag": "topic:secret", "count": 4}, {"tag": "team:docs", "count": 2}],
+            "items": [{"tag": "topic:bobs-model", "count": 9}, {"tag": "topic:mine", "count": 3}],
             "total": 2,
             "limit": 100,
             "offset": 0,
         }
 
-    engine.list_tags = model_tags
-    listed = await p.list_tags(client_id="bob", source="mental_models")
-    assert listed["items"] == [{"tag": "team:docs", "count": 2}]
-    engine.list_tags = real
+    engine.list_tags = engines_model_tags
+    listed = await p.list_tags(client_id="alice", source="mental_models")
+    names = _names(listed)
+    assert names == sorted(names)
+    assert "topic:bobs-model" not in names and "agent:bob" not in names
+    rows = _tag_rows(listed)
+    assert rows["topic:mine"] == {"tag": "topic:mine", "models": 3}
+    assert rows["own:1"] == {"tag": "own:1", "models": 1}
+    assert all(set(r) == {"tag", "models"} for r in listed["items"])
+    assert "incomplete" not in listed
+    # Paged after filtering, and narrowed by the engine's wildcard pattern.
+    assert _names(await p.list_tags(client_id="alice", source="mental_models", q="own:*")) == [
+        "own:0",
+        "own:1",
+        "own:2",
+    ]
+    page = await p.list_tags(client_id="alice", source="mental_models", limit=2, offset=1)
+    assert _names(page) == names[1:3]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_mental_model_tags_fail_closed_when_the_models_cannot_be_read(layout):
+    p, engine, bank = _provider(layout)
+    engine.doc(bank, "b-priv", ["visibility:private", "agent:bob", "topic:b"])
+
+    async def down(**kw):
+        raise _EngineDown()
+
+    engine.list_mental_models = down
+    listed = await p.list_tags(client_id="alice", source="mental_models")
+    assert listed["items"] == [] and listed["incomplete"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_a_call_that_runs_out_of_time_returns_what_it_gathered(layout, monkeypatch):
+    """No error after seconds of work: the rows gathered so far, in order,
+    and incomplete. Each batch of counts is slow; the budget is short."""
+    import hal0.memory.hindsight_provider as hp
+
+    engine = _CountingEngine()
+    bank = layout["bank"]
+    _seed(engine, bank)
+    for n in range(60):
+        engine.doc(bank, f"s-{n:02d}", ["agent:bob", f"v:{n:02d}"])
+    real = engine.list_documents
+    slow = [False]
+
+    async def slow_counts(**kw):
+        if slow[0] and kw.get("limit") == 1 and len(kw.get("tags") or []) == 1:
+            await asyncio.sleep(0.05)
+        return await real(**kw)
+
+    engine.list_documents = slow_counts
+    p = HindsightProvider(client=engine, **layout)
+    monkeypatch.setattr(hp, "_TAG_LIST_BUDGET_S", 0.25)
+    slow[0] = True
+    listed = await p.list_tags(client_id="bob", limit=500)
+    assert listed["incomplete"] is True
+    names = _names(listed)
+    assert 0 < len(names) < 64 and names == sorted(names)
+    # A prefix of the full answer: nothing skipped, nothing out of order.
+    slow[0] = False
+    monkeypatch.setattr(hp, "_TAG_LIST_BUDGET_S", 20.0)
+    full = _names(await p.list_tags(client_id="bob", limit=500))
+    assert full[: len(names)] == names
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_a_call_that_times_out_before_anything_is_known_has_no_rows(layout, monkeypatch):
+    import hal0.memory.hindsight_provider as hp
+
+    engine = _CountingEngine()
+    bank = layout["bank"]
+    _seed(engine, bank)
+    real = engine.list_documents
+
+    async def hang(**kw):
+        await asyncio.sleep(10)
+        return await real(**kw)
+
+    engine.list_documents = hang
+    monkeypatch.setattr(hp, "_TAG_LIST_BUDGET_S", 0.1)
+    listed = await HindsightProvider(client=engine, **layout).list_tags(client_id="bob")
+    assert listed == {"items": [], "limit": 100, "offset": 0, "incomplete": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_limit_has_a_default_and_a_cap(layout):
+    p, engine, bank = _provider(layout)
+    for n in range(700):
+        engine.doc(bank, f"s-{n:03d}", ["agent:bob", f"w:{n:03d}"])
+    assert len((await p.list_tags(client_id="bob"))["items"]) == 100
+    capped = await p.list_tags(client_id="bob", limit=10_000)
+    assert len(capped["items"]) == 500 and capped["limit"] == 500
 
 
 # ── list calls that check each row start a few engine requests at a time (#3577) ─
