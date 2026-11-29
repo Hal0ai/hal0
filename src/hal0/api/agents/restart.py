@@ -164,19 +164,50 @@ async def unit_is_active(agent_id: str) -> bool | None:
     return state == "active"
 
 
-def _resolve_actor(request: Request) -> str:
-    """Identify the caller for the audit log.
+#: What the credential a request was admitted on says about its caller (#3671).
+_SOURCE_ACTORS: dict[tuple[str, str], str] = {
+    ("admin", "cookie"): "dashboard-session",
+    ("admin", "bearer"): "admin-key",
+    ("admin", "api_key"): "admin-key",
+    ("client", "bearer"): "client-key",
+    ("client", "api_key"): "client-key",
+}
 
-    There is no Bearer token store (auth was removed in v0.3). We fall back
-    to the ``X-hal0-Agent`` header (see memory ``hal0_v0.3_auth_removed``),
-    defaulting to ``"hal0-dashboard"`` when neither is present. Best-effort
-    forensic grounding — the audit row is for "what happened", not "who
-    can do this" (the LAN-trust posture handles authorization).
+
+def _resolve_actor(request: Request) -> str:
+    """Name the caller for the audit log and a repair job's record (#3671).
+
+    The actor comes from the credential the request was admitted on
+    (:func:`hal0.api.auth.judged_principal`), never from a header alone:
+
+    * ``dashboard-session``: the operator's signed-in dashboard cookie.
+    * ``admin-key`` / ``client-key``: a box key, as a bearer or ``?api_key=``.
+      A script, the CLI or an agent's MCP client sends one of these.
+    * ``bridge:<name>``: a bridge client's key (ADR-0043).
+    * ``unauthenticated``: no credential, on a box with sign-in off (or a
+      request the gate admits without one). The caller cannot be told apart.
+
+    A well-formed ``X-hal0-Agent`` claim is appended as ``as <name>
+    (verified)`` when the request carries that agent's identity key
+    (``X-hal0-Agent-Key``), else ``as <name> (unverified)``: a label the
+    caller chose. A bridge client's header is ignored, as everywhere else:
+    its identity is its key's name. Until #3671 the actor was the header, or
+    ``hal0-dashboard`` without one, so a repair an agent or a script started
+    was credited to the operator.
     """
-    actor = request.headers.get("x-hal0-agent")
-    if isinstance(actor, str) and actor.strip():
-        return actor.strip()
-    return "hal0-dashboard"
+    from hal0.agent_identity import AGENT_KEY_HEADER, CLAIM_VERIFIED, judge_claim
+    from hal0.api.auth import judged_principal
+    from hal0.api.mcp_mount import _header_claim
+
+    principal = judged_principal(request)
+    if principal.tier == "bridge":
+        return f"bridge:{principal.name or 'unknown'}"
+    actor = _SOURCE_ACTORS.get((principal.tier, principal.source), "unauthenticated")
+    claim = _header_claim(request.headers)
+    if claim is None:
+        return actor
+    verdict = judge_claim(claim, request.headers.get(AGENT_KEY_HEADER))
+    return f"{actor} as {claim} ({'verified' if verdict == CLAIM_VERIFIED else 'unverified'})"
 
 
 @router.post("/{agent_id}/restart")
