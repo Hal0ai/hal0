@@ -992,11 +992,20 @@ async def _stop_on_cancel(job: PullJob) -> AsyncIterator[None]:
     :func:`asyncio.timeout` does for a deadline, and the cancellation comes
     out as the explicit cancel it is. A cancellation from anywhere else
     (hal0-api shutting down, #1225) still propagates as ``CancelledError``.
+
+    The cancel can also surface as another error, such as a response that
+    fails while it closes or a read timeout at the same moment; that is still
+    the user's cancel. Whenever the watcher fired, its cancel is taken back
+    off the task's count, however the block ends.
     """
     task = asyncio.current_task()
     if task is None:  # not running in a task: there is no await to interrupt
         yield
         return
+    # The cancels already counted on the task when the block starts (one a
+    # caller swallowed stays counted). Ours is the only new one when the count
+    # drops back to this, which is how asyncio.timeout tells its own apart.
+    entry = task.cancelling()
     fired = False
 
     async def _watch() -> None:
@@ -1008,16 +1017,17 @@ async def _stop_on_cancel(job: PullJob) -> AsyncIterator[None]:
     watcher = asyncio.create_task(_watch())
     try:
         yield
-    except asyncio.CancelledError:
-        # Ours alone when no other cancel is pending on the task.
-        if fired and task.uncancel() == 0:
-            raise _PullCancelled() from None
-        raise
-    else:
+    except (asyncio.CancelledError, Exception) as exc:
         if fired:
-            task.uncancel()  # the block finished anyway; keep the task's count straight
+            fired = False  # taken back here, so not again below
+            if task.uncancel() <= entry:
+                cause = None if isinstance(exc, asyncio.CancelledError) else exc
+                raise _PullCancelled() from cause
+        raise
     finally:
         watcher.cancel()
+        if fired:
+            task.uncancel()  # the block ended some other way; keep the task's count straight
 
 
 async def _download_one(
@@ -1105,7 +1115,13 @@ async def _download_one(
     else:
         _discard_partial(part, sidecar)
 
-    captured_etag: str | None = None
+    # The tag the bytes on disk belong to: the resume's own until a response
+    # replaces it, so a failure before the headers arrive writes the sidecar
+    # back with its If-Range guard intact (#3986).
+    captured_etag: str | None = resume_meta.get("etag") if resume_meta is not None else None
+    # Whether the current request has its response headers, which decides how
+    # a read timeout is worded.
+    answered = False
     try:
         # A cancel ends whatever the loop is waiting on (a stalled read, the
         # response headers, the prefix re-hash), not only at the next chunk (#3986).
@@ -1114,7 +1130,9 @@ async def _download_one(
             # to a clean full download in the same invocation. The happy path runs
             # the body exactly once and breaks.
             while True:
+                answered = False
                 async with client.stream("GET", url, headers=headers) as resp:
+                    answered = True
                     if resp.status_code == 416 and resume_from > 0:
                         # Range not satisfiable (already complete or bad range) —
                         # discard the prefix and restart from zero.
@@ -1330,8 +1348,9 @@ async def _download_one(
         if isinstance(exc, httpx.HTTPError):
             _write_resume_sidecar(part, sidecar, url=url, etag=captured_etag, total=rec.bytes_total)
             if isinstance(exc, httpx.ReadTimeout):
+                what = "sent no data" if answered else "did not answer"
                 raise PullStalled(
-                    f"the download of {rec.hf_filename} stalled: Hugging Face sent no data "
+                    f"the download of {rec.hf_filename} stalled: Hugging Face {what} "
                     f"for {_READ_TIMEOUT_S:g} s. Pull it again to resume; the bytes already "
                     "downloaded are kept.",
                     details={"file": rec.hf_filename, "read_timeout_s": _READ_TIMEOUT_S},
