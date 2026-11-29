@@ -65,6 +65,8 @@ an agent creates through it (see
 before hal0 set the flag, or written straight to the engine, answers 404 to
 its own agent on every route, and the agent cannot add the flag itself.
 
+The refresh `mm repair --apply` queues is not awaited and can fail behind a busy engine, which leaves a cleared model empty. Every run of `mm repair`, with or without `--apply`, lists the agent-owned models that are empty with a failed last refresh and names `hal0 memory mm refresh <bank> <id>` for each; with `--apply` (and without `--no-refresh`) it queues their refresh again. `--json` lists them under `empty`. The `memory_model_owners` row of `hal0 doctor all` warns about the same models.
+
 The command lists, one line per model, every model that lacks the flag and
 whose scope would then be confined to exactly one agent: tags or
 `trigger.tag_groups` on that agent's tag under `all_strict`, `exact`, or

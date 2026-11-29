@@ -3290,6 +3290,24 @@ def test_model_owners_warns_when_the_survey_ran_out_of_time() -> None:
     assert check.status == "warn" and "survey incomplete" in check.detail
 
 
+def test_model_owners_warns_about_models_a_failed_refresh_left_empty() -> None:
+    """#3598: nothing pointed at a repaired model whose refresh failed."""
+    from hal0.memory.model_owner_repair import Finding
+
+    report = _owners_survey()
+    report.empty = [Finding("hal0:private", f"mm-{i}", "", "bob", False) for i in range(5)]
+    check = da.check_memory_model_owners(memory=_LIVE_MEMORY, fetch=lambda _b: report)
+    assert check.status == "warn"
+    assert "5 agent-owned mental model(s) are empty after a failed refresh" in check.detail
+    assert "`hal0 memory mm refresh hal0:private mm-0`" in check.detail
+    assert "mm-2" in check.detail and "mm-3" not in check.detail
+    assert "2 more" in check.detail and "hal0 memory mm repair" in check.detail
+
+    report.empty = report.empty[:1]
+    one = da.check_memory_model_owners(memory=_LIVE_MEMORY, fetch=lambda _b: report)
+    assert one.status == "warn" and "more" not in one.detail
+
+
 def test_model_owners_names_skipped_models() -> None:
     from hal0.memory.model_owner_repair import Finding
 

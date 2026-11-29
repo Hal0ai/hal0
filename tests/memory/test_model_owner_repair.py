@@ -13,9 +13,11 @@ from typing import Any
 import pytest
 
 from hal0.memory.model_owner_repair import (
+    REFRESH_COMMAND,
     REPAIR_COMMAND,
     apply_repairs,
     model_owner,
+    refresh_empty,
     survey,
 )
 from hal0.memory.read_scope import model_scope_confined_to
@@ -332,3 +334,96 @@ def test_apply_reports_a_failed_write_and_goes_on():
 
 def test_repair_command_name():
     assert REPAIR_COMMAND == "hal0 memory mm repair"
+
+
+# ── a repaired model that a failed refresh left empty (#3598) ───────────────
+
+FLAGGED = {"exclude_mental_models": True}
+FAILED_AT = "2026-11-12T10:00:00+00:00"
+
+
+def _empty_bank(admin: FakeAdmin) -> None:
+    admin.bank(
+        "shared",
+        models=[
+            # Repaired, cleared, and the refresh failed: empty, with the stamp.
+            {
+                **_mm("bob-empty", ["agent:bob"], FLAGGED),
+                "content": "",
+                "last_refresh_failed_at": FAILED_AT,
+            },
+            # Cleared a moment ago, refresh still queued: empty, no stamp.
+            {**_mm("bob-queued", ["agent:bob"], FLAGGED), "content": ""},
+            # Its last refresh failed but it still has its content.
+            {**_mm("bob-stale", ["agent:bob"], FLAGGED), "last_refresh_failed_at": FAILED_AT},
+            # A whole-bank model is nobody's, empty or not.
+            {**_mm("whole", [], FLAGGED), "content": "", "last_refresh_failed_at": FAILED_AT},
+            {
+                **_mm("bob-blank", ["agent:bob"], FLAGGED),
+                "content": "  \n",
+                "last_refresh_failed_at": FAILED_AT,
+            },
+        ],
+        docs=[[PRIVATE, "agent:alice"]],
+    )
+
+
+def test_survey_lists_a_flagged_model_left_empty_by_a_failed_refresh():
+    """The rehearsal case: the repair cleared the model, both refreshes ran
+    into the engine's reflect clock, and a second dry run said "Nothing to
+    repair" while the model stayed empty."""
+    admin = FakeAdmin()
+    _empty_bank(admin)
+    report = survey(admin)
+    assert report.findings == []
+    assert [(f.bank, f.model_id, f.owner) for f in report.empty] == [
+        ("shared", "bob-empty", "bob"),
+        ("shared", "bob-blank", "bob"),
+    ]
+    assert admin.writes() == []
+
+
+def test_a_listing_row_without_content_is_read_before_it_is_judged():
+    """A listing that carries the trigger but no content says nothing about
+    emptiness; the model is read on its own."""
+    admin = FakeAdmin()
+    _empty_bank(admin)
+    real = admin.__call__
+
+    def listing_with_triggers(method: str, path: str, *, params: Any = None, json: Any = None):
+        out = real(method, path, params=params, json=json)
+        if method == "GET" and path.endswith("/mental-models"):
+            stored = admin.banks["shared"]["models"]
+            for row in out["items"]:
+                row["trigger"] = stored[row["id"]].get("trigger") or {}
+                del row["content"]
+        return out
+
+    report = survey(listing_with_triggers)
+    assert {f.model_id for f in report.empty} == {"bob-empty", "bob-blank"}
+
+
+def test_refresh_empty_queues_a_full_refresh_and_reports_a_failure():
+    admin = FakeAdmin()
+    _empty_bank(admin)
+    report = survey(admin)
+    admin.calls.clear()
+    results = refresh_empty(admin, report.empty)
+    assert [(r.finding.model_id, r.operation_id, r.error) for r in results] == [
+        ("bob-empty", "op-bob-empty", None),
+        ("bob-blank", "op-bob-blank", None),
+    ]
+    assert admin.writes() == [
+        ("POST", "/api/memory/banks/shared/mental-models/bob-empty/refresh", {"mode": "full"}),
+        ("POST", "/api/memory/banks/shared/mental-models/bob-blank/refresh", {"mode": "full"}),
+    ]
+
+    def busy(method: str, path: str, **kw: Any) -> Any:
+        raise RuntimeError("engine busy")
+
+    failed = refresh_empty(busy, report.empty[:1])
+    assert failed[0].error == "refresh failed: engine busy" and failed[0].operation_id is None
+
+
+def test_refresh_command_name():
+    assert REFRESH_COMMAND == "hal0 memory mm refresh"
