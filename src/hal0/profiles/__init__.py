@@ -48,6 +48,9 @@ RuntimeFamily = Literal[
 ]
 SlotType = Literal["llm", "embedding", "reranking", "transcription", "tts", "image"]
 
+#: Profile names: kebab-case, leading alphanumeric, at most 32 characters.
+#: Always apply it with ``fullmatch``: with ``match`` the trailing ``$`` also
+#: matches just before a final newline, so ``"dense\n"`` passed (#4152).
 _PROFILE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 #: Marks a :class:`ProfilePatch` field the caller left out (``None`` clears).
@@ -551,7 +554,7 @@ def screen_profile(name: str, profile: ProfileConfig) -> ProfileConfig:
     :mod:`hal0.profiles.addon_catalog`) calls this instead of repeating the
     list, so the two cannot drift apart.
     """
-    if not _PROFILE_NAME_RE.match(name):
+    if not _PROFILE_NAME_RE.fullmatch(name):
         raise Conflict(
             "profile name must be kebab-case (a-z0-9_-), ≤32 chars, start with alphanumeric",
             code="profiles.invalid_name",
