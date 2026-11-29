@@ -2233,9 +2233,11 @@ def test_command_approvals_invalid_value_warns(tmp_path) -> None:
     assert c.status == "warn" and "'bogus'" in c.detail
 
 
-def test_command_approvals_unreadable_config_is_not_a_finding(tmp_path) -> None:
+def test_command_approvals_config_without_the_key_passes(tmp_path) -> None:
+    # A readable config.yaml with no approvals.mode passes; an unreadable or
+    # refused one warns (test_doctor_rows_file_states.py).
     c = _approvals_check(tmp_path, rendered=None, in_sync=None)
-    assert c.status == "pass" and "run as root" in c.detail
+    assert c.status == "pass" and "approvals.mode is not set" in c.detail
 
 
 def test_delegation_slot_default_passes() -> None:
@@ -2837,7 +2839,7 @@ def test_profiles_mcp_reports_a_falsy_document_as_unreadable(tmp_path) -> None:
     home = _profiles_home(tmp_path, coder="[]\n", lab="")
     c = da.check_hermes_profiles_mcp(auth={"auth_required": True}, home=home)
     assert c.status == "warn"
-    assert "coder is unreadable or not a mapping" in c.detail and "fix it by hand" in c.detail
+    assert "coder (not a mapping)" in c.detail and "fix it by hand" in c.detail
     assert "lab not wired" in c.detail.replace("profile(s) ", "")
 
 
@@ -2858,7 +2860,7 @@ def test_profiles_mcp_rejects_a_fifo_config_without_reading_it(tmp_path) -> None
     home = _profiles_home(tmp_path, pipe=None, coder=_WIRED)
     os.mkfifo(home / "profiles" / "pipe" / "config.yaml")
     c = da.check_hermes_profiles_mcp(auth={"auth_required": True}, home=home)
-    assert c.status == "warn" and "pipe is unreadable or not a mapping" in c.detail
+    assert c.status == "warn" and "pipe (refused: not a regular file)" in c.detail
 
 
 def test_profiles_mcp_warns_on_a_symlinked_home(tmp_path) -> None:

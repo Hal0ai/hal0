@@ -2265,6 +2265,7 @@ def _memory_headers_check(key: str, label: str, path: Path, *, subject: str) -> 
     return Check(key, label, _PASS, f"{subject} memory: {mode}")
 
 
+@_report_unreadable("hermes_profiles_mcp", "Hermes profile MCP wiring")
 def check_hermes_profiles_mcp(
     *,
     auth: dict[str, Any] | None,
@@ -2348,13 +2349,18 @@ def check_hermes_profiles_mcp(
         except FileNotFoundError:
             no_config.append(name)  # the writer skips it too: Hermes owns creation
             continue
+        except PermissionError:
+            raise  # this account cannot read it: the row's sudo hint
+        except agent_files.REFUSED_ERRORS as exc:
+            unreadable.append(f"{name} (refused: {agent_files.refusal_reason(exc)})")
+            continue
         except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError):
-            unreadable.append(name)
+            unreadable.append(f"{name} (not valid YAML)")
             continue
         if data is None:  # an empty file is an empty mapping
             data = {}
         if not isinstance(data, dict):  # ``[]`` / ``false``: the writer refuses these too
-            unreadable.append(name)
+            unreadable.append(f"{name} (not a mapping)")
             continue
         servers = data.get("mcp_servers")
         servers = servers if isinstance(servers, dict) else {}
@@ -2443,7 +2449,7 @@ def check_hermes_profiles_mcp(
         )
     if unreadable:
         parts.append(
-            f"config.yaml of profile(s) {', '.join(unreadable)} is unreadable or not a mapping; "
+            f"hal0 does not read the config.yaml of profile(s) {', '.join(unreadable)}; "
             "hal0 leaves it alone, fix it by hand"
         )
     if no_config:
@@ -3271,6 +3277,8 @@ def check_hermes_command_approvals(
     worth surfacing. An ``approvals.mode`` in overrides.yaml is the expected
     value when it is set.
     """
+    import yaml
+
     from hal0.agents import agent_files
     from hal0.agents import hermes_command_approvals as cmd
     from hal0.agents.hermes_provision import HERMES_HOME_DEFAULT
@@ -3304,12 +3312,24 @@ def check_hermes_command_approvals(
         )
     rendered, effective = st.get("rendered"), st.get("effective")
     if rendered is None:
-        return Check(
-            name,
-            label,
-            _PASS,
-            f"could not read approvals.mode from {path} — run as root to check it",
-        )
+        # Absent key, or a file hal0 does not read: only the first is a pass.
+        # A PermissionError goes up to the row's sudo hint.
+        try:
+            agent_files.load_yaml(agent_files.read_untrusted_text(path))
+        except (*agent_files.REFUSED_ERRORS, yaml.YAMLError, UnicodeError) as exc:
+            reason = (
+                agent_files.refusal_reason(exc)
+                if isinstance(exc, agent_files.REFUSED_ERRORS)
+                else "not valid YAML"
+            )
+            return Check(
+                name,
+                label,
+                _WARN,
+                f"{path} is refused ({reason}), so approvals.mode is not checked; "
+                "see hermes_config_files",
+            )
+        return Check(name, label, _PASS, f"approvals.mode is not set in {path}")
     if st.get("in_sync") is False:
         fix = (
             "run `hal0 agent reprovision hermes` to re-apply overrides.yaml"
@@ -3441,6 +3461,22 @@ def check_hermes_api_upstreams(
         return unreadable
     except OSError:
         return Check(key, label, _PASS, "no Hermes agent installed")
+    # The API server's address and the default key come from config.yaml: a file
+    # hal0 refuses is named, never read as "no key" or "default address".
+    try:
+        agent_files.load_yaml(agent_files.read_untrusted_text(root / "config.yaml"))
+    except PermissionError:
+        return unreadable
+    except agent_files.REFUSED_ERRORS as exc:
+        return Check(
+            key,
+            label,
+            _WARN,
+            f"{root / 'config.yaml'} is refused ({agent_files.refusal_reason(exc)}), so the "
+            "API path is not checked; see hermes_config_files",
+        )
+    except (OSError, UnicodeError):
+        return unreadable
     get = http_get if http_get is not None else _hermes_http_get
     base = ha.api_server_base(root)
     health = (probe if probe is not None else ha.probe_status)(f"{base}/health")
@@ -4917,6 +4953,9 @@ def check_hermes_config_files(*, hermes_home: Path | None = None) -> Check:
 
     name, title = "hermes_config_files", "Hermes config files hal0 reads"
     home = hermes_home if hermes_home is not None else hp.HERMES_HOME_DEFAULT
+    for directory in (home, home / "profiles"):
+        if agent_files.lexists(directory) and not _can_list(directory):
+            raise PermissionError(13, "Permission denied", str(directory))
     paths = [home / "config.yaml"]
     paths += [home / "profiles" / p / "config.yaml" for p in ha.profile_dirs(home)]
     refused: list[str] = []
@@ -4986,6 +5025,7 @@ def check_hermes_model_choice(
     errors = (agent_files.RefusedFile, yaml.YAMLError, RecursionError, UnicodeError)
     try:
         text = agent_files.read_untrusted_text(path)
+        agent_files.load_yaml(text)  # a refused document is a warn, not "no pick"
         kept = hp._operator_model_choice(
             text,
             primary_model_id="",
