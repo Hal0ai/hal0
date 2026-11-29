@@ -257,7 +257,8 @@ def report() -> dict[str, Any]:
             "reason": f"the engine's working directory {cwd} is missing",
         }
     else:
-        decision = _run_gate(gate, env, cwd)
+        # hal0 does not trust the gate's text: it carries names from the cache.
+        decision = _sanitised(_run_gate(gate, env, cwd))  # type: ignore[assignment]
     result["state"] = str(decision.get("outcome") or "error")
     result["reason"] = str(decision.get("reason") or "")
     result["item"] = decision.get("item")
@@ -271,8 +272,34 @@ def report() -> dict[str, Any]:
     return result
 
 
+def escape_controls(text: object) -> str:
+    """``text`` with every C0 control, DEL and C1 control escaped as ``\\xNN``.
+
+    The same rule as the gate's own ``clean``; applied again here because
+    what the gate returns names files from a cache another account writes,
+    and it is printed on root's terminal.
+    """
+    return "".join(
+        f"\\x{ord(ch):02x}" if ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F else ch for ch in str(text)
+    )
+
+
+def _sanitised(value: object) -> object:
+    if isinstance(value, str):
+        return escape_controls(value)
+    if isinstance(value, dict):
+        return {escape_controls(k): _sanitised(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitised(v) for v in value]
+    return value
+
+
 def describe(result: dict[str, Any]) -> str:
-    """One sentence for a person: what the next start does, and why."""
+    """One sentence for a person: what the next start does, and why. Never a control character."""
+    return escape_controls(_describe(result))
+
+
+def _describe(result: dict[str, Any]) -> str:
     state = result.get("state")
     reason = str(result.get("reason") or "")
     if state == "not_installed":

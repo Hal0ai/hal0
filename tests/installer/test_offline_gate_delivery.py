@@ -42,7 +42,6 @@ StartLimitIntervalSec=0
 
 [Service]
 RuntimeDirectory=hal0-hindsight
-RuntimeDirectoryPreserve=restart
 EnvironmentFile=-/run/hal0-hindsight/offline.env
 ExecStartPre=/var/lib/hal0/memory/hindsight/.venv/bin/python -I /usr/lib/hal0/bin/hal0-hs-start-gate
 Restart=on-failure
@@ -123,6 +122,13 @@ def test_the_runtime_directory_name_is_used_by_nothing_else() -> None:
     names = re.findall(r"^RuntimeDirectory=(.+)$", units, re.M)
     assert names.count("hal0-hindsight") == 1
     assert "hal0" in names, "the agent unit's /run/hal0 is a different directory"
+
+
+def test_the_runtime_directory_is_not_preserved_across_restarts() -> None:
+    """systemd then removes it whenever the service stops, an automatic restart
+    included (v254 service.c service_enter_dead -> unit_destroy_runtime_data),
+    so the gate's environment never holds the previous start's offline file."""
+    assert "RuntimeDirectoryPreserve" not in DROPIN.read_text(encoding="utf-8")
 
 
 def test_restart_steps_ceiling_and_no_start_limit() -> None:

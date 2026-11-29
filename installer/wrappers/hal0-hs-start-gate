@@ -206,7 +206,20 @@ def open_dir(path: str) -> int:
 
 
 def _read_at(dfd: int, name: str, label: str, max_bytes: int) -> bytes | None:
-    """Bytes of regular file ``name`` in ``dfd`` (``None`` when absent); never follows a link."""
+    """Bytes of regular file ``name`` in ``dfd`` (``None`` when absent); never follows a link.
+
+    The type is checked with ``lstat`` before anything is opened, so a FIFO or
+    a device is never opened at all; the open itself is ``O_NOFOLLOW|O_NONBLOCK``
+    and the type is checked again on the descriptor, for a swap in between.
+    """
+    try:
+        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        raise UnsafePath(label, "a symlink")
+    if not stat.S_ISREG(st.st_mode):
+        raise UnsafePath(label, "not a regular file")
     try:
         fd = os.open(name, _FILE_READ_FLAGS, dir_fd=dfd)
     except FileNotFoundError:
@@ -624,10 +637,16 @@ def probe_endpoint(
 # ── the decision ────────────────────────────────────────────────────────────
 
 
-def _forced(environ: dict[str, str], from_own_file: set[str]) -> str | None:
-    """An offline variable set to on by something other than this gate's own file."""
+def _forced(environ: dict[str, str]) -> str | None:
+    """An offline variable the unit itself sets to on.
+
+    The drop-in does not preserve the runtime directory, so systemd removes it
+    whenever the service stops, an automatic restart included: the gate's own
+    previous file is never in its environment, and any offline variable there
+    is the unit's.
+    """
     for var in OFFLINE_VARIABLES:
-        if var not in from_own_file and environ.get(var, "").strip().upper() in _TRUTHY:
+        if environ.get(var, "").strip().upper() in _TRUTHY:
             return var
     return None
 
@@ -705,22 +724,13 @@ def decide(
 # ── the runtime file ────────────────────────────────────────────────────────
 
 
-def _take_previous(runtime_dir: str) -> set[str]:
-    """Names the previous runtime file set, after unlinking it (never followed)."""
+def _remove_previous(runtime_dir: str) -> None:
+    """Unlink a runtime file left in the directory (a guard: systemd removes the
+    directory when the service stops). Never read, never followed."""
     dfd = open_dir(runtime_dir)
     try:
-        try:
-            raw = _read_at(dfd, ENV_FILE_NAME, ENV_FILE_NAME, CONTENT_CAP) or b""
-        except UnsafePath:
-            raw = b""
-        names = {
-            line.split("=", 1)[0].strip()
-            for line in raw.decode("utf-8", "replace").splitlines()
-            if "=" in line
-        }
         with contextlib.suppress(FileNotFoundError):
             os.unlink(ENV_FILE_NAME, dir_fd=dfd)
-        return names
     finally:
         os.close(dfd)
 
@@ -751,8 +761,38 @@ def _timeout(_signum: int, _frame: object) -> None:
     raise Deadline(f"the gate did not finish within {DEADLINE_S} s")
 
 
-def _line(text: str) -> str:
-    return " ".join(str(text).split())
+def clean(text: object) -> str:
+    """``text`` with every C0 control, DEL and C1 control escaped as ``\\xNN``.
+
+    Reasons carry names read from the cache (a ``tokenizer_config.json``'s
+    ``vocab_file``, say), and they reach root's terminal and the journal: no
+    escape sequence, and no line break, gets through.
+    """
+    return "".join(
+        f"\\x{ord(ch):02x}" if ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F else ch for ch in str(text)
+    )
+
+
+def _sanitised(value: object) -> object:
+    if isinstance(value, str):
+        return clean(value)
+    if isinstance(value, dict):
+        return {clean(k): _sanitised(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitised(v) for v in value]
+    return value
+
+
+def _emit(decision: dict, *, report: bool) -> int:
+    """The one way out: every reason passes :func:`clean` here, to stdout or stderr."""
+    decision = _sanitised(decision)  # type: ignore[assignment]
+    if report:
+        print(json.dumps(decision, sort_keys=True))
+        return 0
+    if decision.get("outcome") in ("refuse", "error"):
+        print(f"hal0-hs-start-gate: refusing the start: {decision.get('reason')}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def main(
@@ -773,44 +813,20 @@ def main(
     signal.signal(signal.SIGALRM, _timeout)
     signal.alarm(DEADLINE_S)
     try:
-        if report:
-            # hal0 builds the environment without this gate's runtime file,
-            # so an offline variable in it is the unit's own.
-            try:
-                decision = decide(
-                    env,
-                    cwd=here,
-                    dotenv_top=dotenv_top,
-                    probe=probe,
-                    forced=_forced(env, set()),
-                )
-            except Exception as exc:
-                decision = {"outcome": "error", "reason": _line(f"{type(exc).__name__}: {exc}")}
-            print(json.dumps(decision, sort_keys=True))
-            return 0
-        previous = _take_previous(runtime_dir)
-        decision = decide(
-            env, cwd=here, dotenv_top=dotenv_top, probe=probe, forced=_forced(env, previous)
-        )
-        if decision["outcome"] == "refuse":
-            print(
-                f"hal0-hs-start-gate: refusing the start: {_line(decision['reason'])}",
-                file=sys.stderr,
+        if not report:
+            _remove_previous(runtime_dir)
+        decision = decide(env, cwd=here, dotenv_top=dotenv_top, probe=probe, forced=_forced(env))
+        if not report and decision["outcome"] != "refuse":
+            _write_env_file(
+                runtime_dir, OFFLINE_ENV_TEXT if decision["outcome"] == "offline" else ""
             )
-            return 1
-        _write_env_file(runtime_dir, OFFLINE_ENV_TEXT if decision["outcome"] == "offline" else "")
-        return 0
     except Deadline as exc:
-        print(f"hal0-hs-start-gate: refusing the start: {exc}", file=sys.stderr)
-        return 1
+        decision = {"outcome": "error", "reason": str(exc)}
     except Exception as exc:  # anything unexpected refuses the start, in one line
-        print(
-            f"hal0-hs-start-gate: refusing the start: {_line(f'{type(exc).__name__}: {exc}')}",
-            file=sys.stderr,
-        )
-        return 1
+        decision = {"outcome": "error", "reason": f"{type(exc).__name__}: {exc}"}
     finally:
         signal.alarm(0)
+    return _emit(decision, report=report)
 
 
 if __name__ == "__main__":

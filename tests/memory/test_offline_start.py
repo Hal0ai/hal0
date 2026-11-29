@@ -342,6 +342,80 @@ def test_the_report_writes_nothing(box: Box) -> None:
     assert tree() == before
 
 
+def test_report_mode_runs_the_gate_with_hals_own_interpreter_isolated(
+    box: Box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess as sp
+    import sys
+
+    seen: list[list[str]] = []
+    real = offline_start.subprocess.run
+
+    def spy(argv: list[str], **kw: Any) -> sp.CompletedProcess[str]:
+        seen.append(list(argv))
+        return real(argv, **kw)
+
+    monkeypatch.setattr(offline_start.subprocess, "run", spy)
+    offline_start.report()
+    assert seen == [[sys.executable, "-I", str(box.gate), "--report"]]
+
+
+_ESC = "vo\x1b]0;owned\x07cab\n\x9bx.txt"
+
+
+def _has_control(text: str) -> bool:
+    return any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in text)
+
+
+def _lying_gate(box: Box) -> None:
+    """A gate that returns raw control characters: hal0 must not trust its text."""
+    decision = {
+        "outcome": "refuse",
+        "item": "x\x1b[2J",
+        "reason": f"embedder a/b: {_ESC} is missing",
+        "models": [{"role": "embedder", "repo": "a/b\x1b", "revision": None, "missing": _ESC}],
+    }
+    box.gate.write_text(f"print({json.dumps(json.dumps(decision))})\n", encoding="utf-8")
+
+
+def test_hal0_escapes_what_the_gate_returns(box: Box) -> None:
+    _lying_gate(box)
+    result = offline_start.report()
+    assert result["state"] == "refuse"
+    for text in (result["line"], result["reason"], str(result["item"]), json.dumps(result)):
+        assert not _has_control(text), text
+    assert "\\x1b" in result["line"]
+    assert not _has_control(result["models"][0]["missing"])
+
+
+def test_offline_check_and_the_doctor_row_print_no_control_characters(box: Box) -> None:
+    from typer.testing import CliRunner
+
+    from hal0.cli import doctor_all, memory_commands
+
+    _lying_gate(box)
+    out = CliRunner().invoke(memory_commands.app, ["offline-check"])
+    assert out.exit_code == 0, out.output
+    assert not _has_control(out.output.rstrip("\n").replace("\n", " "))
+    row = doctor_all.check_memory_offline_start()
+    assert not _has_control(row.detail)
+
+
+def test_a_control_character_from_the_cache_is_escaped_end_to_end(box: Box) -> None:
+    """The real gate over a tokenizer config naming an ESC-and-newline file."""
+    tok = json.dumps({"vocab_file": _ESC})
+    model = box.hf_home / "hub" / f"models--{EMBED.replace('/', '--')}"
+    box.complete()
+    snap = _snap(box.hf_home, EMBED)
+    (snap / "tokenizer.json").unlink()
+    blob = hashlib.sha256(tok.encode()).hexdigest()
+    (model / "blobs" / blob).write_text(tok, encoding="utf-8")
+    (snap / "tokenizer_config.json").symlink_to(Path("..", "..", "blobs", blob))
+    result = offline_start.report()
+    assert result["state"] == "refuse", result
+    assert "\\x1b" in result["line"] and not _has_control(result["line"])
+
+
 def test_the_names_match_the_gate_and_the_drop_in() -> None:
     from hal0.updater import updater
 

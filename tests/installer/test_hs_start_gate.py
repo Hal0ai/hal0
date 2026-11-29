@@ -528,12 +528,126 @@ def test_a_unit_that_forces_offline_on_an_incomplete_cache_is_refused(cache: Cac
     assert code == 1 and "HF_HUB_OFFLINE" in err
 
 
-def test_the_offline_variable_from_the_gates_own_previous_file_is_not_forcing(cache: Cache) -> None:
-    """``RuntimeDirectoryPreserve=restart`` keeps the last file, and systemd loads it for the gate."""
+def test_a_unit_set_offline_variable_is_never_taken_for_the_previous_file(cache: Cache) -> None:
+    """The runtime directory is not preserved, so an offline variable in the gate's
+    environment is the unit's own, even when a previous offline file is there."""
     cache.env_file.write_text("HF_HUB_OFFLINE=1\nTRANSFORMERS_OFFLINE=1\n", encoding="utf-8")
     (cache.snap(EMBED) / "modules.json").unlink()
-    code, _err = cache.run(probe=_answers, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
-    assert code == 0 and cache.env_file.read_bytes() == b""
+    code, err = cache.run(probe=_answers, HF_HUB_OFFLINE="1")
+    assert code == 1 and "HF_HUB_OFFLINE" in err and err.count("\n") == 1
+    assert not cache.env_file.exists()
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        gate.main(
+            ["--report", "--runtime-dir", str(cache.run_dir)],
+            environ=cache.env(HF_HUB_OFFLINE="1"),
+            cwd=str(cache.workdir),
+            dotenv_top=str(cache.root),
+            probe=_answers,
+        )
+    assert json.loads(out.getvalue())["outcome"] == "refuse"
+
+
+def test_a_unit_set_offline_variable_on_a_complete_snapshot_starts_offline(cache: Cache) -> None:
+    assert cache.run(HF_HUB_OFFLINE="1") == (0, "")
+    assert cache.env_file.read_text(encoding="utf-8") == gate.OFFLINE_ENV_TEXT
+
+
+# ── text from the cache never reaches a terminal raw ───────────────────────
+
+
+_NASTY = "vo\x1b]0;owned\x07cab\n\x9bx.txt"
+
+
+def _nasty_tokenizer(tmp_path: Path) -> Cache:
+    c = Cache(tmp_path)
+    names = [n for n in EMBED_FILES if n != "tokenizer.json"] + ["tokenizer_config.json"]
+    c.add(EMBED, names, contents={"tokenizer_config.json": json.dumps({"vocab_file": _NASTY})})
+    c.add(RERANK, RERANK_FILES)
+    return c
+
+
+def _has_control(text: str) -> bool:
+    return any(ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in text)
+
+
+def test_control_characters_from_the_cache_are_escaped_on_stderr(tmp_path: Path) -> None:
+    code, err = _nasty_tokenizer(tmp_path).run(probe=_silent)
+    assert code == 1
+    line = err[:-1]
+    assert err.endswith("\n") and not _has_control(line)
+    assert "\\x1b" in line and "\\x0a" in line and "\\x9b" in line
+
+
+def test_control_characters_from_the_cache_are_escaped_in_the_report(tmp_path: Path) -> None:
+    c = _nasty_tokenizer(tmp_path)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        gate.main(
+            ["--report", "--runtime-dir", str(c.run_dir)],
+            environ=c.env(),
+            cwd=str(c.workdir),
+            dotenv_top=str(c.root),
+            probe=_silent,
+        )
+    decision = json.loads(out.getvalue())
+    assert decision["outcome"] == "refuse"
+    texts = [decision["reason"], *(m["missing"] or "" for m in decision["models"])]
+    assert all(not _has_control(t) for t in texts)
+    assert "\\x1b" in decision["reason"]
+
+
+def test_the_sanitiser_escapes_c0_del_c1_and_leaves_the_rest() -> None:
+    assert gate.clean("a\x00b\x1bc\x7fd\x85e\x9ff é") == "a\\x00b\\x1bc\\x7fd\\x85e\\x9ff é"
+
+
+# ── FIFOs are never opened in a way that blocks ────────────────────────────
+
+
+@pytest.mark.parametrize("where", ["refs-main", "snapshot-entry", "blob", "module-config"])
+def test_a_planted_fifo_refuses_within_the_deadline(cache: Cache, where: str) -> None:
+    snap = cache.snap(EMBED)
+    if where == "refs-main":
+        target = cache.model_dir(EMBED) / "refs" / "main"
+    elif where == "snapshot-entry":
+        target = snap / "modules.json"
+    elif where == "module-config":
+        target = snap / "1_Pooling" / "config.json"
+    else:
+        blob = os.readlink(snap / "modules.json").rsplit("/", 1)[1]
+        target = cache.model_dir(EMBED) / "blobs" / blob
+    target.unlink()
+    os.mkfifo(target)
+    started = time.monotonic()
+    code, err = cache.run(probe=_silent)
+    assert code == 1 and err.count("\n") == 1
+    assert time.monotonic() - started < gate.DEADLINE_S
+    assert not cache.env_file.exists()
+
+
+def test_a_fifo_as_the_previous_runtime_file_is_removed_not_read(cache: Cache) -> None:
+    os.mkfifo(cache.env_file)
+    started = time.monotonic()
+    assert cache.run() == (0, "")
+    assert time.monotonic() - started < gate.DEADLINE_S
+    assert stat.S_ISREG(os.lstat(cache.env_file).st_mode)
+
+
+def test_the_reader_checks_the_type_before_it_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    os.mkfifo(tmp_path / "pipe")
+    opened: list[str] = []
+    real_open = os.open
+
+    def spy(path: Any, *a: Any, **k: Any) -> int:
+        opened.append(str(path))
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr(gate.os, "open", spy)
+    with pytest.raises(OSError):
+        gate.read_bytes(str(tmp_path / "pipe"))
+    assert "pipe" not in opened
 
 
 # ── the probe: one attempt, bounded ────────────────────────────────────────
