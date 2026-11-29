@@ -473,6 +473,24 @@ Re-checked for the new account:
     relays bytes between it and the operator's terminal. Anything the agent
     pushes into its terminal lands in its own pseudo-terminal.
 
+**Three requirements for what the service manager loads.** The split must
+meet each of these, and each is judged by what the agent account can steer,
+not only by what `hal0` can.
+
+- **Environment files.** Every environment file the service manager reads for
+  a unit must be owned by root or by that unit's own account. It must sit in a
+  directory that no less-privileged account can write, and it must never be
+  reached through a link that another account controls. PR 8 carries this for
+  every unit it writes, and its doctor row checks it.
+- **Container unit files.** The helper verb that writes container unit files
+  must accept only a fixed list of keys. For volume, capability, device and
+  exec lines it must also accept only a fixed list of values or shapes, and it
+  must refuse anything else. This is its own change, and PR 8 does not merge
+  before it.
+- **One write path.** Every unit file must be rendered through that one checked
+  write path, with no code path writing a unit beside it. The same change
+  carries this, and it also comes before PR 8.
+
 ### 7. The migration of an existing box
 
 **One owner: `hal0.install.agent_account.converge()`.** It runs as root and
@@ -989,6 +1007,9 @@ Order:
 - PR 9 ships in the same release as PR 8.
 - PR 8 also needs the two companion and memory-engine rules of section 8.
   Each is its own issue.
+- PR 8 also needs the container-unit helper change of section 6: a fixed key
+  and value list, and one write path for every unit file. That change has its
+  own issue, #4196.
 
 ### Proofs on a real box
 
