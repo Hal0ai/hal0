@@ -861,6 +861,30 @@ class FLMProvider(Provider):
         paths = slot_cfg.get("_paths", {}) or {}
         return str(paths.get("flm_models") or _host_flm_models_dir())
 
+    def prepare_load(self, slot_cfg: dict[str, Any]) -> None:
+        """What only a load does: drop the cached FLM catalog (#3442).
+
+        A load or restart can bring a different runner image or model store,
+        and the catalog's tags and ``installed`` flags come from both. Called
+        once per load by
+        :meth:`hal0.providers.container.ContainerProvider.load_sync`, never
+        from :meth:`container_spec`, which status and drift reads call on
+        every poll and which would defeat the cache.
+        """
+        reset_flm_catalog_cache()
+
+    def unit_started(self, slot_cfg: dict[str, Any]) -> None:
+        """Drop the FLM catalog again once the load has (re)started the unit.
+
+        A catalog read between :meth:`prepare_load` and the start can still
+        ``podman exec`` into the old container and cache its answer; this
+        second reset discards it. A read while the new container boots falls
+        back to a one-shot container of the slot's image
+        (:func:`hal0.providers.flm_cli.flm_list_output`), so it reads the new
+        image and store.
+        """
+        reset_flm_catalog_cache()
+
     def container_spec(
         self,
         slot_cfg: dict[str, Any],
@@ -1186,10 +1210,13 @@ class FLMProvider(Provider):
 # hal0.capabilities.catalog, which calls flm_served_models() to learn
 # which model tags the NPU advertises.
 #
-# Catalog changes are invalidated by lifecycle events below (pull completion
-# and FLM slot launch).  Keep a long backstop for out-of-band operator changes
-# such as replacing the runner image directly; the normal event paths never
-# wait for this window.
+# reset_flm_catalog_cache() drops the cache on hal0's own events: an FLM model
+# pull completing (registry/pull.py), an FLM model removal
+# (slots/flm_remove.py), an FLM slot load or restart
+# (FLMProvider.prepare_load) and a runner-image pull completing
+# (registry/runner_pull.py). The TTL is the only thing standing between a
+# change made outside hal0 (a `podman pull` by hand, weights copied into the
+# store) and a stale catalog.
 _FLM_CATALOG_TTL_S = 3600.0
 
 _FLM_CATALOG_CACHE: list[dict[str, Any]] | None = None
