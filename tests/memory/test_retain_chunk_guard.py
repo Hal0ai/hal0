@@ -162,6 +162,111 @@ def test_put_graph_with_a_clearing_cap_does_not_warn(pinned_box: TestClient) -> 
     assert "warnings" not in r.json()
 
 
+# ── #3595: a new cap that does not clear a bank is refused, not saved ───────
+
+
+def _stored_cap(tmp_path: Path) -> Any:
+    import tomllib
+
+    toml = tomllib.loads((tmp_path / "home" / "etc" / "hal0" / "hal0.toml").read_text())
+    return toml.get("memory", {}).get("graph", {}).get("extraction_max_tokens")
+
+
+@pytest.fixture
+def healthy_box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    """A box on the default cap (16384), with the plugin's 12000 strategy."""
+    yield from _client(tmp_path, monkeypatch, _Provider(BANKS), {})
+
+
+@pytest.mark.parametrize("cap", [8192, 12000])
+def test_put_graph_refuses_a_cap_at_or_below_a_bank_chunk(
+    healthy_box: TestClient, tmp_path: Path, cap: int
+) -> None:
+    """The reported case: 8192 was accepted and every conversation retain
+    failed. Equal to the chunk size is refused too, as the engine does."""
+    r = healthy_box.put("/api/memory/graph", json={"extraction_max_tokens": cap})
+
+    assert r.status_code == 422, r.text
+    error = r.json()["error"]
+    assert error["code"] == "config.memory_graph_max_tokens_below_chunk"
+    assert PLUGIN_BANK in error["message"] and "12001" in error["message"]
+    assert error["details"]["minimum"] == 12001
+    assert error["details"]["conflicts"] == [{"bank_id": PLUGIN_BANK, "chunk_size": 12000}]
+    # Nothing was saved, and the engine was not restarted.
+    assert _stored_cap(tmp_path) is None
+    assert healthy_box.get("/api/memory/graph/chunk-check").json()["chunk_check"]["verdict"] == "ok"
+
+
+def test_a_chunk_size_no_allowed_cap_clears_names_no_value_to_choose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bank whose chunk size is at or above the key's own maximum: the
+    message proposes no value the schema would then refuse."""
+    bodies = {"shared": _cfg(3000), PLUGIN_BANK: _cfg(3000, gitlog=40000)}
+    (client,) = list(_client(tmp_path, monkeypatch, _Provider(bodies), {}))[:1]
+    r = client.put("/api/memory/graph", json={"extraction_max_tokens": 20000})
+    assert r.status_code == 422, r.text
+    error = r.json()["error"]
+    assert "40001" not in error["message"] and "or more" not in error["message"]
+    assert "lower those banks' retain chunk size first" in error["message"]
+    assert error["details"]["minimum"] is None
+    assert error["details"]["conflicts"] == [{"bank_id": PLUGIN_BANK, "chunk_size": 40000}]
+    assert _stored_cap(tmp_path) is None
+    # The boundary: a chunk size of 32767 still has a value that clears it.
+    bodies[PLUGIN_BANK] = _cfg(3000, gitlog=32767)
+    r = client.put("/api/memory/graph", json={"extraction_max_tokens": 20000})
+    assert r.status_code == 422 and r.json()["error"]["details"]["minimum"] == 32768
+    assert "32768 or more" in r.json()["error"]["message"]
+
+
+def test_put_graph_refuses_the_cap_and_everything_sent_with_it(
+    healthy_box: TestClient, tmp_path: Path
+) -> None:
+    r = healthy_box.put(
+        "/api/memory/graph", json={"extraction_max_tokens": 8192, "llm_timeout_s": 900}
+    )
+    assert r.status_code == 422
+    assert "900" not in (tmp_path / "home" / "etc" / "hal0" / "hal0.toml").read_text()
+
+
+def test_put_graph_accepts_the_smallest_cap_that_clears(
+    healthy_box: TestClient, tmp_path: Path
+) -> None:
+    r = healthy_box.put("/api/memory/graph", json={"extraction_max_tokens": 12001})
+    assert r.status_code == 200, r.text
+    assert "warnings" not in r.json()
+    assert _stored_cap(tmp_path) == 12001
+
+
+def test_a_box_already_in_conflict_can_still_save_other_settings(
+    pinned_box: TestClient, tmp_path: Path
+) -> None:
+    """The stored 4096 already conflicts. Sending it back unchanged with
+    another setting is not a new mistake: it saves, with the warning."""
+    r = pinned_box.put(
+        "/api/memory/graph", json={"extraction_max_tokens": 4096, "llm_timeout_s": 600}
+    )
+    assert r.status_code == 200, r.text
+    assert PLUGIN_BANK in r.json()["warnings"][0]
+
+
+def test_a_box_in_conflict_is_refused_a_new_cap_that_still_conflicts(
+    pinned_box: TestClient, tmp_path: Path
+) -> None:
+    r = pinned_box.put("/api/memory/graph", json={"extraction_max_tokens": 8192})
+    assert r.status_code == 422
+    assert _stored_cap(tmp_path) == 4096
+
+
+def test_an_unreachable_engine_cannot_refute_a_new_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (client,) = list(_client(tmp_path, monkeypatch, _Provider(None), {}))[:1]
+    r = client.put("/api/memory/graph", json={"extraction_max_tokens": 8192})
+    assert r.status_code == 200, r.text
+    assert _stored_cap(tmp_path) == 8192
+
+
 def test_absent_key_resolves_to_the_new_default_and_passes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

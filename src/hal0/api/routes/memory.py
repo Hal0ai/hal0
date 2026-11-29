@@ -235,6 +235,31 @@ class MemoryGraphSlotInvalid(Hal0Error):
     status = 422
 
 
+#: The largest ``extraction_max_tokens`` the schema allows, read from the
+#: field so there is one owner of the number (#3595).
+_MAX_TOKENS_CEILING: int = next(
+    m.le
+    for m in MemoryGraphConfig.model_fields["extraction_max_tokens"].metadata
+    if getattr(m, "le", None) is not None
+)
+
+
+class MemoryGraphMaxTokensBelowChunk(Hal0Error):
+    """Rejected: the new ``extraction_max_tokens`` does not clear a bank's
+    retain chunk size (#3595).
+
+    hindsight-api refuses every retain into a bank whose resolved
+    ``retain_chunk_size`` is not strictly below the completion cap hal0
+    renders from this key. Saving such a cap turned every write into that
+    bank into a failed operation, with nothing on the Health page to say why.
+    ``details`` carries the banks, their chunk sizes and the smallest value
+    that clears them all.
+    """
+
+    code = "config.memory_graph_max_tokens_below_chunk"
+    status = 422
+
+
 class MemoryGraphModelInvalid(Hal0Error):
     """Rejected: ``extraction_model`` is not a model any upstream advertises.
 
@@ -1047,6 +1072,46 @@ async def update_graph_config(request: Request) -> dict[str, Any]:
         raise BadRequest("request body must be a JSON object", code="request.invalid_json")
 
     wrapper = _wrapper(request)
+
+    # #3595: a NEW completion cap must clear every bank's retain chunk size,
+    # or the engine refuses every retain into the banks it does not clear.
+    # Checked before anything is written, and outside the config lock like
+    # the audit at the end. Only a changed value is refused: a box that
+    # already carries a conflicting cap can still save its other settings
+    # (the warning below keeps naming the conflict). An engine that cannot be
+    # read cannot refute the value, so it stands, as it does for a slot.
+    requested_cap = body.get("extraction_max_tokens")
+    if (
+        isinstance(requested_cap, int)
+        and not isinstance(requested_cap, bool)
+        and requested_cap != load_hal0_config().memory.graph.extraction_max_tokens
+    ):
+        cap_audit = await _audit_retain_chunks(request, requested_cap)
+        if cap_audit is not None and cap_audit.conflicts:
+            worst = max(c.chunk_size for c in cap_audit.conflicts)
+            names = ", ".join(f"{c.bank_id} ({c.chunk_size})" for c in cap_audit.conflicts)
+            # The smallest cap that clears them, if the setting allows one.
+            minimum = worst + 1 if worst + 1 <= _MAX_TOKENS_CEILING else None
+            advice = (
+                f"Choose a value of {minimum} or more, or lower those banks' retain chunk "
+                "size first."
+                if minimum is not None
+                else "No value this setting allows clears them: lower those banks' retain "
+                "chunk size first."
+            )
+            raise MemoryGraphMaxTokensBelowChunk(
+                f"extraction_max_tokens = {requested_cap} is not above the retain chunk "
+                f"size of {len(cap_audit.conflicts)} bank(s): {names}. The engine would "
+                f"refuse every retain into them, so nothing was changed. {advice}",
+                details={
+                    "extraction_max_tokens": requested_cap,
+                    "minimum": minimum,
+                    "conflicts": [
+                        {"bank_id": c.bank_id, "chunk_size": c.chunk_size}
+                        for c in cap_audit.conflicts
+                    ],
+                },
+            )
 
     # One serialized RMW path for every hal0.toml writer (#1721): the txn takes
     # the shared in-process lock plus the cross-process advisory lock and loads

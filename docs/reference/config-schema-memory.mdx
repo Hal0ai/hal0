@@ -47,7 +47,7 @@ config files are in [Config schema: slot files](/docs/reference/config-schema-sl
 | `extraction_model` | str \| null | `null` | an upstream model id hal0's `/v1` routes (regex `^[A-Za-z0-9][A-Za-z0-9_./:-]{0,127}$`, never `hal0/…`); set → the engine runs on it instead of `extraction_slot`, validated against the live upstream catalogs at set-time |
 | `llm_timeout_s` | int | `300` | `30-3600` |
 | `extraction_max_concurrent` | int | `1` | `1-8` |
-| `extraction_max_tokens` | int | `16384` | `3072-32768` |
+| `extraction_max_tokens` | int | `16384` | `3072-32768`. Must be above every bank's retain chunk size, per-strategy sizes included (the coding-agents plugin uses `12000`): the engine refuses every retain into a bank it does not clear. `PUT /api/memory/graph` answers `422 config.memory_graph_max_tokens_below_chunk` for a new value that does not, and saves nothing; `GET /api/memory/graph/chunk-check` and the `memory_retain_chunk` row of `hal0 doctor all` show the current state. |
 | `extraction_llm_retries` | int | `1` | `0-5` |
 | `extraction_task_retries` | int | `2` | `0-10` |
 | `extraction_retry_backoff_s` | int | `120` | `10-3600` |
