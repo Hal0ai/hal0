@@ -98,7 +98,7 @@ Close the browser when done.
 
 13. **Dock SLOTS chip, all pages in one pass.** Record `[data-testid=foot-health-runtimes]` on every nav page, with a fetch of `/api/slots` inside each page. The value is page-independent and moves only when slots change (`footer-slots-chip-counts-configured-slots`); a disagreement with `/api/slots` unchanged is a finding. On `#slots/inference` the slot rail's `N / M ready` (`[data-testid=slot-rail-count]`) must equal the dock's slots fraction.
 14. **Services panel vs dock.** For any service with `state: "stopped"` in `/api/services/health` (ComfyUI on a fresh box) compare the Settings > Overview Services chip with the dock pip; the panel showing a warn "down" is #2705.
-15. **Tooling fallback.** If Playwright MCP tools are absent use the container: `docker run --rm --network host mcr.microsoft.com/playwright:v1.64.0-noble` with a script. Nav rail rows are `div.sb-row` hash routes, not links: take an `ariaSnapshot` and check each row exposes a role and is keyboard-focusable.
+15. **Tooling fallback.** If Playwright MCP tools are absent use the container: `docker run --rm --network host mcr.microsoft.com/playwright:v<version>-noble` with a script, where `<version>` is the `@playwright/test` version locked in `ui/package-lock.json` (see `ui/tests/e2e/README.md`). Nav rail rows are `div.sb-row` hash routes, not links: take an `ariaSnapshot` and check each row exposes a role and is keyboard-focusable.
 
 16. **Overview percentages agree.** Settings > Overview "CPU/GPU utilization" within 5 points of the dashboard igpu/cpu tiles read in the same second from `/api/stats/hardware` (#2726: fractions rendered as 0%/1%).
 
@@ -114,7 +114,7 @@ Close the browser when done.
 
 22. **Models panel numbers.** Open Settings > Memory > Models > Decision model; 'Largest request' must show the saved value, not blank (open #3805).
 
-23. **Playwright without the MCP tools.** The browser MCP tools are often absent; use the docker `playwright:v1.64.1` image with an existing `node_modules` mount (see `hal0-playwright-via-docker` notes) rather than skipping the lane.
+23. **Playwright without the MCP tools.** The browser MCP tools are often absent; use the docker `playwright:v<version>-noble` image (the version locked in `ui/package-lock.json`) with an existing `node_modules` mount (see `hal0-playwright-via-docker` notes) rather than skipping the lane.
 24. **Throughput numbers agree.** Compare the Slots page THROUGHPUT tok/s hero with the Overview tok/s and the per-slot tok/s read in the same few seconds; report a disagreement beyond sampling noise.
 
 ## Carry-forward

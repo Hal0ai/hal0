@@ -19,23 +19,25 @@ asserting it.
 When the host has no browsers installed, run the suite in Microsoft's Playwright
 image:
 
-- The image tag must match `@playwright/test` in `ui/package.json`:
-  `mcr.microsoft.com/playwright:v<version>-noble`. A mismatched browser build
-  fails to launch.
+- The image tag must match the `@playwright/test` version locked in
+  `ui/package-lock.json`: `mcr.microsoft.com/playwright:v<version>-noble`. A
+  mismatched browser build fails to launch. CI names the image from the
+  lockfile the same way (the `image` job in `.github/workflows/playwright.yml`).
 - Run as the host user with a writable home, so the container neither writes
   root-owned files into `ui/` nor fails on a read-only `HOME`:
   `-u $(id -u):$(id -g) -e HOME=/tmp`.
 - Mount `ui/` and run `npx playwright test --reporter=line` from it.
 
 ```bash
+PW="$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")"
 docker run --rm --network host -u "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD":/work -w /work \
-  mcr.microsoft.com/playwright:v1.65.1-noble \
+  "mcr.microsoft.com/playwright:v${PW}-noble" \
   npx playwright test --reporter=line
 ```
 
-Run it from `ui/`; the tag above matches `@playwright/test` 1.64.1, so change
-both together.
+Run it from `ui/`. The first line reads the locked version, so there is no tag
+to keep in step by hand.
 
 ## Retinting the unified warm color (`warm-color-tones.spec.ts`)
 
