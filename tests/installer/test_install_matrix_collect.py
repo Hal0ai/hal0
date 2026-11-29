@@ -108,6 +108,14 @@ BARE_TOOLS = [
 ]
 
 
+# What the non-bare tests may use besides the stubs: the bare set and what the
+# collector and the stubs call (never hal0, systemctl, podman, curl or python).
+GUEST_TOOLS = [
+    *BARE_TOOLS, "sha256sum", "seq", "rm", "grep", "awk", "id", "cp", "mv", "chmod", "touch",
+    "wc", "stat", "true", "false", "printf", "uniq", "cut", "tee",
+]  # fmt: skip
+
+
 class Guest:
     def __init__(self, tmp_path: Path):
         self.root = tmp_path / "root"
@@ -151,18 +159,24 @@ class Guest:
         d.mkdir(parents=True)
         (d / "rx_bytes").write_text(f"{rx}\n")
 
+    def _tools(self, name: str, wanted: list[str]) -> Path:
+        tools = self.bin.parent / name
+        tools.mkdir(exist_ok=True)
+        for t in wanted:
+            src = shutil.which(t)
+            if src and not (tools / t).exists():
+                (tools / t).symlink_to(src)
+        return tools
+
     def run(self, mode: str, extra_env: dict[str, str] | None = None, bare: bool = False):
-        path = str(self.bin)
+        # The collector's PATH never includes the machine's own: a real `hal0` (a
+        # CI runner has the package installed in its environment) would be found
+        # before the stub that a test moved to a fixed location. Both PATHs are
+        # directories of symlinks to the named system programs only.
         if bare:
-            tools = self.bin.parent / "tools"
-            tools.mkdir(exist_ok=True)
-            for t in BARE_TOOLS:
-                src = shutil.which(t)
-                if src and not (tools / t).exists():
-                    (tools / t).symlink_to(src)
-            path = str(tools)
+            path = str(self._tools("tools", BARE_TOOLS))
         else:
-            path = f"{self.bin}:{os.environ['PATH']}"
+            path = f"{self.bin}:{self._tools('sys-tools', GUEST_TOOLS)}"
         env = {
             "PATH": path,
             "HOME": str(self.root),
@@ -494,6 +508,27 @@ def test_probes_find_hal0_by_full_path_when_path_lacks_it(guest: Guest, where: s
     assert post["hal0_bin"] == str(target)
 
 
+def test_a_real_hal0_on_the_runners_path_is_hidden_from_the_collector(
+    guest: Guest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """On a CI runner the hal0 package is installed into the job's environment, so
+    a real `hal0` console script is early on the PATH the tests inherit. The
+    collector's PATH is built from the fixture's own directories only, so it
+    never sees it: the stub moved to the fixed location is the one that is found."""
+    runner_bin = tmp_path / "runner-bin"
+    runner_bin.mkdir()
+    real = runner_bin / "hal0"
+    real.write_text("#!/usr/bin/env bash\nexit 1\n")  # prints nothing, exits 1
+    real.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{runner_bin}:{os.environ['PATH']}")
+    target = _hide_hal0_from_path(guest, "usr/local/bin")
+    _, kv = guest.run("probe")
+    assert (kv["doctor_ok"], kv["doctor_warn"], kv["doctor_critical"]) == ("2", "1", "1")
+    _, post = guest.run("post")
+    assert post["hal0_bin"] == str(target)
+    assert str(runner_bin) not in post["guest_path"]
+
+
 def test_hal0_on_path_wins_over_the_fixed_locations(guest: Guest):
     other = guest.root / "usr/local/bin"
     other.mkdir(parents=True)
@@ -524,7 +559,7 @@ def test_no_hal0_anywhere_reports_empty_bin_and_minus_one(guest: Guest):
 
 def test_post_reports_the_guest_path(guest: Guest):
     _, kv = guest.run("post")
-    assert kv["guest_path"] == f"{guest.bin}:{os.environ['PATH']}"[:200]
+    assert kv["guest_path"] == f"{guest.bin}:{guest.root.parent / 'sys-tools'}"[:200]
 
 
 def test_diagnostics_are_printable_and_capped(guest: Guest):
@@ -543,7 +578,9 @@ def test_hal0_bin_value_is_sanitised(guest: Guest):
     (weird / "hal0").write_text("#!/usr/bin/env bash\nexit 0\n")
     (weird / "hal0").chmod(0o755)
     (guest.bin / "hal0").unlink()
-    _, kv = guest.run("post", extra_env={"PATH": f"{weird}:{guest.bin}:{os.environ['PATH']}"})
+    tools = guest.root.parent / "sys-tools"
+    guest.run("post")  # makes the tools directory
+    _, kv = guest.run("post", extra_env={"PATH": f"{weird}:{guest.bin}:{tools}"})
     assert kv["hal0_bin"].endswith("/weird/hal0")
     assert all(" " <= ch <= "~" for ch in kv["hal0_bin"] if ch.isascii())
 
