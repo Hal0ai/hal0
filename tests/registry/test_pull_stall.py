@@ -13,7 +13,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import threading
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import httpx
 import pytest
@@ -90,9 +92,39 @@ async def test_a_stalled_download_fails_and_keeps_its_bytes_for_resume(
     assert job.error_code == "model.pull_failed"
     assert job.error is not None
     assert "sent no data for 0.5 s" in job.error
+    assert "continue from the part already saved" in job.error
     part, sidecar = pull_mod._staging_paths("quiet-model", "quiet.gguf")
     assert part.stat().st_size == len(first)
     assert json.loads(sidecar.read_text(encoding="utf-8"))["bytes"] == len(first)
+
+
+@pytest.mark.asyncio
+async def test_a_stall_before_the_first_chunk_says_the_next_pull_starts_over(
+    tmp_hal0_home: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bytes reach the ``.part`` in whole chunks: a stall before the first one keeps nothing."""
+    for var in _PROXY_VARS:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(pull_mod, "_READ_TIMEOUT_S", 0.5)
+    async with _quiet_server(b"a" * 10, _CHUNK_BYTES * 3) as url:
+        monkeypatch.setattr(
+            pull_mod, "hf_download_url", lambda repo, filename, revision="main": url
+        )
+        job = make_job("quiet-early")
+        await asyncio.wait_for(
+            run_pull(
+                job, hf_repo="Org/QuietEarly-GGUF", hf_file="qe.gguf", registry=ModelRegistry()
+            ),
+            timeout=_BOUND_S,
+        )
+
+    assert job.state == "failed"
+    assert job.error is not None
+    assert "sent no data for 0.5 s" in job.error
+    assert "Nothing had been saved yet; pulling it again starts over." in job.error
+    part, sidecar = pull_mod._staging_paths("quiet-early", "qe.gguf")
+    assert not part.exists()
+    assert not sidecar.exists()
 
 
 @pytest.mark.asyncio
@@ -355,3 +387,198 @@ async def test_a_resume_that_gets_no_answer_keeps_its_if_range_tag(tmp_hal0_home
     meta = json.loads(sidecar.read_text(encoding="utf-8"))
     assert meta["etag"] == '"v1"'
     assert meta["bytes"] == _CHUNK_BYTES
+
+
+def _client_for(stream: httpx.AsyncByteStream, size: int) -> httpx.AsyncClient:
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"Content-Length": str(size)}, stream=stream)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+class _TimesOutAsTheCancelLands(httpx.AsyncByteStream):
+    """One chunk, then the user's cancel and a read timeout in the same step.
+
+    Nothing in between gives the loop a turn, so the cancel's watcher has not
+    run when the timeout leaves the stream.
+    """
+
+    def __init__(self, job: pull_mod.PullJob) -> None:
+        self._job = job
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b"a" * _CHUNK_BYTES
+        self._job.cancel_requested = True
+        raise httpx.ReadTimeout("quiet", request=httpx.Request("GET", "http://hf.test/x"))
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_that_lands_with_a_read_timeout_is_a_cancel(tmp_hal0_home: str) -> None:
+    """The pull ends ``cancelled`` and drops the partial, not ``failed`` with it kept as a stall."""
+    job = make_job("cancel-timeout")
+    async with _client_for(_TimesOutAsTheCancelLands(job), _CHUNK_BYTES * 2) as client:
+        await asyncio.wait_for(
+            run_pull(
+                job,
+                hf_repo="Org/CancelTimeout-GGUF",
+                hf_file="ct.gguf",
+                registry=ModelRegistry(),
+                client=client,
+            ),
+            _BOUND_S,
+        )
+
+    assert job.state == "cancelled", job.error
+    part, sidecar = pull_mod._staging_paths("cancel-timeout", "ct.gguf")
+    assert not part.exists()
+    assert not sidecar.exists()
+
+
+class _CancelAfterTheLastChunk(httpx.AsyncByteStream):
+    """The whole file in one chunk; the user's cancel lands as the stream ends."""
+
+    def __init__(self, job: pull_mod.PullJob) -> None:
+        self._job = job
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b"a" * _CHUNK_BYTES
+        self._job.cancel_requested = True
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_after_the_last_chunk_installs_nothing(tmp_hal0_home: str) -> None:
+    """The flag is read once more before the install, so a cancel at the end is still honoured."""
+    job = make_job("cancel-last")
+    async with _client_for(_CancelAfterTheLastChunk(job), _CHUNK_BYTES) as client:
+        await asyncio.wait_for(
+            run_pull(
+                job,
+                hf_repo="Org/CancelLast-GGUF",
+                hf_file="cl.gguf",
+                registry=ModelRegistry(),
+                client=client,
+            ),
+            _BOUND_S,
+        )
+
+    assert job.state == "cancelled", job.error
+    assert list(Path(tmp_hal0_home).rglob("cl.gguf")) == []
+    part, sidecar = pull_mod._staging_paths("cancel-last", "cl.gguf")
+    assert not part.exists()
+    assert not sidecar.exists()
+
+
+class _FailsWhileClosingUnderAShutdown(httpx.AsyncByteStream):
+    """Stalls after one chunk; while the cancelled pull closes it, a shutdown lands and the close fails."""
+
+    def __init__(self, first_chunk_in: asyncio.Event, closing: asyncio.Event) -> None:
+        self._first_chunk_in = first_chunk_in
+        self._closing = closing
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        async for chunk in _stalling_body(self._first_chunk_in):
+            yield chunk
+
+    async def aclose(self) -> None:
+        self._closing.set()
+        try:
+            await asyncio.sleep(_BOUND_S * 4)  # bounded; the shutdown's cancel lands here
+        except asyncio.CancelledError:
+            raise httpx.ReadError("the connection broke while closing") from None
+
+
+@pytest.mark.asyncio
+async def test_a_shutdown_while_a_cancelled_pull_closes_is_not_swallowed(
+    tmp_hal0_home: str,
+) -> None:
+    """A shutdown still pending when the block ends propagates, whatever the close raised.
+
+    The task ends cancelled rather than returning a failed job, and the
+    partial stays for resume, as on any shutdown (#1225).
+    """
+    first_chunk_in = asyncio.Event()
+    closing = asyncio.Event()
+    job = make_job("cancel-shutdown-close")
+    stream = _FailsWhileClosingUnderAShutdown(first_chunk_in, closing)
+    async with _client_for(stream, _CHUNK_BYTES + 1) as client:
+        task = asyncio.create_task(
+            run_pull(
+                job,
+                hf_repo="Org/CancelShutdownClose-GGUF",
+                hf_file="csc.gguf",
+                registry=ModelRegistry(),
+                client=client,
+            )
+        )
+        await asyncio.wait_for(first_chunk_in.wait(), _BOUND_S)
+        job.cancel_requested = True
+        await asyncio.wait_for(closing.wait(), _BOUND_S)
+        task.cancel()  # hal0-api shutting down
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, _BOUND_S)
+
+    assert job.state == "cancelled"
+    part, sidecar = pull_mod._staging_paths("cancel-shutdown-close", "csc.gguf")
+    assert part.stat().st_size == _CHUNK_BYTES
+    assert json.loads(sidecar.read_text(encoding="utf-8"))["bytes"] == _CHUNK_BYTES
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_prefix_rehash_stops_its_thread(
+    tmp_hal0_home: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The re-hash of a resumed prefix runs on a thread; a cancel stops the thread, not only the wait."""
+    url = pull_mod.hf_download_url("Org/Rehash-GGUF", "rh.gguf")
+    part, sidecar = pull_mod._staging_paths("rehash-cancel", "rh.gguf")
+    part.parent.mkdir(parents=True, exist_ok=True)
+    part.write_bytes(b"a" * _CHUNK_BYTES)
+    pull_mod._write_resume_sidecar(part, sidecar, url=url, etag='"v1"', total=_CHUNK_BYTES * 2)
+    started = threading.Event()
+    stopped = threading.Event()
+
+    def slow_rehash(path: Path, hasher: object, stop: threading.Event | None = None) -> int:
+        started.set()
+        if stop is not None and stop.wait(_BOUND_S):
+            stopped.set()
+        return 0
+
+    monkeypatch.setattr(pull_mod, "_rehash_prefix", slow_rehash)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            206,
+            headers={
+                "Content-Range": f"bytes {_CHUNK_BYTES}-{_CHUNK_BYTES * 2 - 1}/{_CHUNK_BYTES * 2}",
+                "Content-Length": str(_CHUNK_BYTES),
+            },
+            content=b"a" * _CHUNK_BYTES,
+        )
+
+    job = make_job("rehash-cancel")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        task = asyncio.create_task(
+            run_pull(
+                job,
+                hf_repo="Org/Rehash-GGUF",
+                hf_file="rh.gguf",
+                registry=ModelRegistry(),
+                client=client,
+            )
+        )
+        assert await asyncio.to_thread(started.wait, _BOUND_S)
+        job.cancel_requested = True
+        await asyncio.wait_for(task, _BOUND_S)
+
+    assert job.state == "cancelled", job.error
+    assert await asyncio.to_thread(stopped.wait, _BOUND_S)
+
+
+def test_the_prefix_rehash_reads_nothing_more_once_stopped(tmp_path: Path) -> None:
+    part = tmp_path / "x.part"
+    part.write_bytes(b"a" * (_CHUNK_BYTES * 4))
+    stop = threading.Event()
+    stop.set()
+    hasher = pull_mod.hashlib.sha256()
+
+    assert pull_mod._rehash_prefix(part, hasher) == _CHUNK_BYTES * 4
+    assert pull_mod._rehash_prefix(part, pull_mod.hashlib.sha256(), stop) == 0

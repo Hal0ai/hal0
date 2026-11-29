@@ -30,6 +30,7 @@ import re
 import secrets
 import shutil
 import tempfile
+import threading
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -141,7 +142,9 @@ class PullStalled(PullError):
     """The download sent no data for ``_READ_TIMEOUT_S`` (#3986).
 
     Transient: the ``.part`` and its resume sidecar stay on disk, so pulling
-    the model again continues from the last byte that arrived.
+    the model again continues from the last whole chunk written. Bytes reach
+    the ``.part`` in chunks of ``_CHUNK_BYTES``, so a stall before the first
+    one keeps nothing, and the next pull starts over.
     """
 
 
@@ -926,11 +929,17 @@ def _parse_content_range_total(header: str | None, resume_from: int) -> int | No
     return total
 
 
-def _rehash_prefix(part: Path, hasher: Any) -> int:
-    """Feed the on-disk prefix into ``hasher``; return the byte count read."""
+def _rehash_prefix(part: Path, hasher: Any, stop: threading.Event | None = None) -> int:
+    """Feed the on-disk prefix into ``hasher``; return the byte count read.
+
+    Returns early, with what it has read so far, once ``stop`` is set: the
+    pull that waits on it was cancelled, and a worker thread cannot be
+    interrupted, so without it the thread would hash the whole prefix for
+    nothing and hold up hal0-api's shutdown (#3986).
+    """
     total = 0
     with open(part, "rb") as f:
-        while True:
+        while stop is None or not stop.is_set():
             block = f.read(_CHUNK_BYTES)
             if not block:
                 break
@@ -994,8 +1003,11 @@ async def _stop_on_cancel(job: PullJob) -> AsyncIterator[None]:
     (hal0-api shutting down, #1225) still propagates as ``CancelledError``.
 
     The cancel can also surface as another error, such as a response that
-    fails while it closes or a read timeout at the same moment; that is still
-    the user's cancel. Whenever the watcher fired, its cancel is taken back
+    fails while it closes, or land as the block fails some other way (a read
+    timing out at the same moment) before the watcher has run; either is
+    still the user's cancel. A cancellation from outside that is still
+    pending when the block ends wins over both, and over whatever a cleanup
+    raised meanwhile. Whenever the watcher fired, its cancel is taken back
     off the task's count, however the block ends.
     """
     task = asyncio.current_task()
@@ -1018,11 +1030,24 @@ async def _stop_on_cancel(job: PullJob) -> AsyncIterator[None]:
     try:
         yield
     except (asyncio.CancelledError, Exception) as exc:
+        ours = fired
         if fired:
             fired = False  # taken back here, so not again below
-            if task.uncancel() <= entry:
-                cause = None if isinstance(exc, asyncio.CancelledError) else exc
-                raise _PullCancelled() from cause
+            task.uncancel()
+        if task.cancelling() > entry or (isinstance(exc, asyncio.CancelledError) and not ours):
+            # A cancellation from outside (hal0-api shutting down) is pending,
+            # or is what ended the block: propagate it as one, even when a
+            # cleanup raised something else, such as a response that failed
+            # while it closed. Swallowing it would end the task normally.
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            raise asyncio.CancelledError() from exc
+        if ours or job.cancel_requested:
+            # The user's cancel, also when it landed as the block failed some
+            # other way before the watcher ran (a read timeout at the same
+            # moment would otherwise keep the partial as a stall).
+            cause = None if isinstance(exc, asyncio.CancelledError) else exc
+            raise _PullCancelled() from cause
         raise
     finally:
         watcher.cancel()
@@ -1061,7 +1086,9 @@ async def _download_one(
     Staging cleanup contract (mirrors the historic single-file behaviour):
       * user cancel        → discard partial + sidecar, raise ``_PullCancelled``
                              (at once, even while a read waits on a stalled
-                             stream: :func:`_stop_on_cancel`, #3986)
+                             stream: :func:`_stop_on_cancel`, #3986; also when
+                             it lands as the stream fails, or after the last
+                             chunk, before the install)
       * checksum mismatch  → KEEP the completed ``.part`` for diagnosis, drop
                              the sidecar, raise :class:`PullChecksumMismatch`
       * permanent Hal0Error→ discard partial + sidecar, re-raise
@@ -1191,8 +1218,16 @@ async def _download_one(
                         job.bytes_total = base_total + total
                         # Re-hash the on-disk prefix so the final SHA-256 is exact
                         # (stdlib hashlib can't restore a checkpoint). Off the event
-                        # loop: a 20-40 GB prefix takes tens of seconds to hash.
-                        hashed = await asyncio.to_thread(_rehash_prefix, part, hasher)
+                        # loop: a 20-40 GB prefix takes tens of seconds to hash. A
+                        # cancel stops the thread too, not only the wait for it.
+                        stop_rehash = threading.Event()
+                        try:
+                            hashed = await asyncio.to_thread(
+                                _rehash_prefix, part, hasher, stop_rehash
+                            )
+                        except BaseException:
+                            stop_rehash.set()
+                            raise
                         if hashed != resume_from:
                             raise PullError(
                                 f"resume prefix changed for {job.model_id}: expected "
@@ -1283,6 +1318,13 @@ async def _download_one(
                                 persist_pull_job(job)
                 break
 
+        # The loop reads the flag only when a chunk arrives, and the watcher
+        # can be stopped before it fires, so a cancel made after the last chunk
+        # would otherwise still install the file. Nothing below awaits until
+        # the install, so a cancel cannot land after this check (#3986).
+        if job.cancel_requested:
+            raise _PullCancelled()
+
         # Stream complete — verify against the HF-advertised hash (WS-12)
         # BEFORE the atomic install so a corrupt object never lands at the
         # final path.
@@ -1349,11 +1391,26 @@ async def _download_one(
             _write_resume_sidecar(part, sidecar, url=url, etag=captured_etag, total=rec.bytes_total)
             if isinstance(exc, httpx.ReadTimeout):
                 what = "sent no data" if answered else "did not answer"
+                # Bytes reach the .part in whole chunks, and a resume needs the
+                # sidecar, which is written only for a part with bytes in it: a
+                # stall before the first chunk keeps nothing to resume from.
+                kept_bytes = 0
+                if sidecar.exists():
+                    with contextlib.suppress(OSError):
+                        kept_bytes = part.stat().st_size
+                again = (
+                    "Pull it again to continue from the part already saved."
+                    if kept_bytes > 0
+                    else "Nothing had been saved yet; pulling it again starts over."
+                )
                 raise PullStalled(
                     f"the download of {rec.hf_filename} stalled: Hugging Face {what} "
-                    f"for {_READ_TIMEOUT_S:g} s. Pull it again to resume; the bytes already "
-                    "downloaded are kept.",
-                    details={"file": rec.hf_filename, "read_timeout_s": _READ_TIMEOUT_S},
+                    f"for {_READ_TIMEOUT_S:g} s. {again}",
+                    details={
+                        "file": rec.hf_filename,
+                        "read_timeout_s": _READ_TIMEOUT_S,
+                        "kept_bytes": kept_bytes,
+                    },
                 ) from exc
         else:
             _discard_partial(part, sidecar)

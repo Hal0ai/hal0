@@ -1286,9 +1286,9 @@ async def test_resume_rehash_runs_off_event_loop(
     calls: list[int] = []
     real = pull_mod._rehash_prefix
 
-    def spy(part: Path, hasher: Any) -> int:
+    def spy(part: Path, hasher: Any, stop: Any = None) -> int:
         calls.append(threading.get_ident())
-        return real(part, hasher)
+        return real(part, hasher, stop)
 
     monkeypatch.setattr(pull_mod, "_rehash_prefix", spy)
 

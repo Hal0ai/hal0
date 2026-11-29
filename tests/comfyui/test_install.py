@@ -297,15 +297,35 @@ async def test_install_cancel() -> None:
     assert called == []
 
 
+def _cancel_once_installed(
+    monkeypatch: pytest.MonkeyPatch, job: PullJob, cancel_after: str
+) -> None:
+    """Raise ``cancel_requested`` once the downloader has installed ``cancel_after``.
+
+    The file itself completes, so the cancel is first seen by the installer, not by the
+    downloader. A cancel the downloader sees before a file's install drops that file
+    (#3986): see :func:`_cancel_once_served`.
+    """
+    real = install._download_one
+
+    async def download_one(job_: PullJob, rec: Any, **kwargs: Any) -> str:
+        digest = await real(job_, rec, **kwargs)
+        if rec.hf_filename == cancel_after:
+            job.cancel_requested = True
+        return digest
+
+    monkeypatch.setattr(install, "_download_one", download_one)
+
+
 def _cancel_once_served(
     job: PullJob, cancel_after: str
 ) -> Callable[[httpx.Request], httpx.Response]:
     """A handler that raises ``cancel_requested`` once the whole of ``cancel_after`` is sent.
 
-    The flag goes up after the last chunk of that file, so the file itself completes and
-    the cancel is first seen by the installer, not by the downloader. That file is exactly
-    one chunk long: the stream re-chunks to ``_CHUNK_BYTES`` and holds a shorter tail back
-    until the body ends, which would show the downloader the flag first.
+    The flag goes up after the last chunk of that file, before the downloader installs
+    it. That file is exactly one chunk long: the stream re-chunks to ``_CHUNK_BYTES`` and
+    holds a shorter tail back until the body ends, which would show the chunk loop the
+    flag first.
     """
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -328,7 +348,48 @@ def _cancel_once_served(
     return handler
 
 
-async def test_install_cancel_between_components_never_starts_the_next() -> None:
+async def test_install_cancel_between_components_never_starts_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = _fake_model()
+    job = make_job(model.id)
+    hub = _Hub()
+    _cancel_once_installed(monkeypatch, job, _CKPT.hf_path)
+
+    await _install(model, hub.transport, job=job)
+
+    assert job.state == "cancelled"
+    assert hub.paths == [_CKPT.hf_path]
+    assert _CKPT.dest.is_file()  # the finished file stays, so a retry carries on
+    assert not _VAE.dest.exists()
+    assert not (paths.workflows_dir() / model.workflow_filename).exists()
+
+
+async def test_install_cancel_after_the_last_file_skips_the_workflow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = _fake_model()
+    job = make_job(model.id)
+    called: list[str] = []
+
+    async def on_complete(m: ImageModel) -> None:
+        called.append(m.id)
+
+    _cancel_once_installed(monkeypatch, job, _VAE.hf_path)
+    await _install(model, _Hub().transport, job=job, on_complete=on_complete)
+
+    assert job.state == "cancelled"
+    assert install_state(model).state == "complete"
+    assert not (paths.workflows_dir() / model.workflow_filename).exists()
+    assert called == []
+
+
+async def test_install_cancel_after_a_files_last_chunk_drops_that_file() -> None:
+    """A cancel the downloader sees before it installs a file drops the file (#3986).
+
+    The flag goes up after the file's last chunk, so the bytes are all there; the
+    person still asked to stop, so nothing more is installed and no partial stays.
+    """
     model = _fake_model()
     job = make_job(model.id)
     requested: list[str] = []
@@ -342,26 +403,10 @@ async def test_install_cancel_between_components_never_starts_the_next() -> None
 
     assert job.state == "cancelled"
     assert requested == [_CKPT.hf_path]
-    assert _CKPT.dest.is_file()  # the finished file stays, so a retry carries on
+    assert not _CKPT.dest.exists()
     assert not _VAE.dest.exists()
+    assert list(_tmp_dir().glob("*.part*")) == []
     assert not (paths.workflows_dir() / model.workflow_filename).exists()
-
-
-async def test_install_cancel_after_the_last_file_skips_the_workflow() -> None:
-    model = _fake_model()
-    job = make_job(model.id)
-    called: list[str] = []
-
-    async def on_complete(m: ImageModel) -> None:
-        called.append(m.id)
-
-    handler = _cancel_once_served(job, _VAE.hf_path)
-    await _install(model, httpx.MockTransport(handler), job=job, on_complete=on_complete)
-
-    assert job.state == "cancelled"
-    assert install_state(model).state == "complete"
-    assert not (paths.workflows_dir() / model.workflow_filename).exists()
-    assert called == []
 
 
 async def test_install_resumes_existing_partial() -> None:
