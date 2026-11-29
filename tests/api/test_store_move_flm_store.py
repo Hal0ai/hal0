@@ -37,6 +37,12 @@ _BUSY = "models.store_busy"
 def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HAL0_FLM_MODELS_DIR", raising=False)
     monkeypatch.setattr("hal0.templates.seed_chat_templates", lambda: None)
+    # The ownership walk asks whether uid 1000 (the FLM container) can write
+    # what the test wrote, which depends on the account the tests run as. The
+    # warning it drives has its own test below; everywhere else it is quiet.
+    monkeypatch.setattr(
+        "hal0.providers.flm._folders_the_container_cannot_write", lambda store: (0, 0)
+    )
 
 
 class _Slots:
