@@ -83,8 +83,6 @@ SAVE_COPY_KEY = "_save_copy_to"  # where a copy goes; never written to the docum
 SAVE_FIELD = "save"
 TOKEN_FIELD = "token"
 UNCHECKED = "could not be checked on this box"
-TOO_SMALL = "no larger chat model fits this box; the small assistant model will be used"
-UNKNOWN_SIZE = "a chat model; its size is shown before it downloads"
 
 
 def make_row(
@@ -225,17 +223,49 @@ def auto_row(s: State) -> ModelRow | None:
 
 
 def auto_outcome(s: State) -> str | None:
-    """How the automatic pick turns out: `fits`, `too_small`, `unknown`, or None for no ladder.
+    """How the automatic pick turns out: `fits`, `too_small`, `unread`, or None for no ladder.
 
-    `too_small` means the box is known not to run any starter row; `unknown` means
-    none fit but the usable GPU's memory is not known, so one still might.
+    `too_small` means the box is known not to run any starter row; `unread` means none
+    fit and the usable GPU's memory could not be read. Neither installs a chat model.
     """
     if not any(r.role == "starter" for r in s.catalog.model_ladder):
         return None
     if auto_row(s) is not None:
         return "fits"
     known = s.facts.gpu_outcome != "usable" or s.facts.gpu_pool_gb is not None
-    return "too_small" if known else "unknown"
+    return "too_small" if known else "unread"
+
+
+def _starter_need(s: State) -> float | None:
+    """The least GPU memory any starter row asks for, if one asks for any."""
+    needs = [
+        r.min_gpu_pool_gb
+        for r in s.catalog.model_ladder
+        if r.role == "starter" and r.min_gpu_pool_gb is not None
+    ]
+    return min(needs, default=None)
+
+
+def no_chat_model_text(s: State, outcome: str) -> str:
+    """Why the automatic pick installs no chat model: `too_small` or `unread`."""
+    need = _starter_need(s)
+    if outcome == "unread":
+        # The kind of memory is not known either, so never the shared phrase.
+        return "none: hal0 could not read how much GPU memory this box has"
+    phrase = gpu_memory_phrase(s.facts)
+    if need is None:
+        return "none: no chat model fits this box"
+    return f"none: this box has less than the {fmt_gb(need)} GB of {phrase} it needs"
+
+
+def auto_detail(s: State) -> str | None:
+    """The Customize detail of the automatic pick: the model and size, or why none."""
+    outcome = auto_outcome(s)
+    row = auto_row(s)
+    if row is not None:
+        size = "" if row.download_gb is None else f" ({fmt_gb(row.download_gb)} GB)"
+        return row.label + size
+    return None if outcome is None else no_chat_model_text(s, outcome)
 
 
 def pick_model(s: State, doc: Document) -> Pick | None:
@@ -247,26 +277,39 @@ def pick_model(s: State, doc: Document) -> Pick | None:
         row = auto_row(s)
         if row is not None:
             return Pick(row.label, row.download_gb, True)
-        if auto_outcome(s) == "too_small":
-            return Pick(TOO_SMALL, None, False, "too_small")
-        return Pick(UNKNOWN_SIZE, None, False, "unknown")
+        outcome = auto_outcome(s) or "too_small"
+        return Pick(no_chat_model_text(s, outcome), None, False, outcome)
     named = next((r for r in ladder if r.model == starter), None)
     if named is None:
         return Pick(str(starter), None, False)
     return Pick(named.label, named.download_gb, False)
 
 
+def gpu_memory_phrase(facts: Facts) -> str:
+    """What to call the memory models run in on this box."""
+    if facts.gpu_memory == "shared":
+        return "memory the GPU shares with the system"
+    return "GPU memory"
+
+
+def _gpu_words(facts: Facts) -> str:
+    """The memory's name in a row's reason; an unread figure never says `shared`."""
+    return "GPU memory" if facts.gpu_pool_gb is None else gpu_memory_phrase(facts)
+
+
 def model_requirement(row: ModelRow, facts: Facts) -> tuple[str, str]:
     """Whether a model row can be picked here (`open` or `unavailable`) and why not."""
     checks = (
-        ("GPU memory", row.min_gpu_pool_gb, facts.gpu_pool_gb),
-        ("memory", row.min_ram_gb, facts.ram_gb),
+        (_gpu_words(facts), row.min_gpu_pool_gb, facts.gpu_pool_gb, True),
+        ("memory", row.min_ram_gb, facts.ram_gb, False),
     )
     unchecked = ""
-    for what, need, have in checks:
+    for what, need, have, unread_fails in checks:
         if need is None:
             continue
         text = f"needs {fmt_gb(need)} GB of {what}"
+        if have is None and unread_fails:
+            return "unavailable", f"{text}; hal0 could not read how much this box has"
         if have is None:
             unchecked = unchecked or f"{text}; {UNCHECKED}"
         elif have < need:
@@ -296,7 +339,7 @@ def download_items(s: State, doc: Document, without: str = "") -> list[tuple[str
         if c.download_gb is not None and c.id != without
     ]
     pick = pick_model(s, doc)
-    if pick is not None and pick.outcome != "too_small":
+    if pick is not None and pick.outcome == "fits":
         text = pick.label if pick.gb is None else f"{pick.label} ({fmt_gb(pick.gb)} GB)"
         items.append((text, pick.gb))
     return items

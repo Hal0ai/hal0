@@ -18,13 +18,11 @@ from .flow_model import (
     DEFAULT_HOST,
     DEFAULT_PORT,
     TOKEN_FIELD,
-    TOO_SMALL,
     UNCHECKED,
     Row,
     State,
     assistant_change,
-    auto_outcome,
-    auto_row,
+    auto_detail,
     disk_of,
     effective_doc,
     failing_need,
@@ -154,12 +152,7 @@ def _extra_row(s: State, q: Question, value: str, fixed_note: str | None) -> Row
         return None
     detail = option.help
     if value == "auto":
-        pick = auto_row(s)
-        if pick is not None:
-            size = "" if pick.download_gb is None else f" ({fmt_gb(pick.download_gb)} GB)"
-            detail = pick.label + size
-        else:
-            detail = TOO_SMALL if auto_outcome(s) == "too_small" else _AFTER_CHECK
+        detail = auto_detail(s) or _AFTER_CHECK
     state, note = ("open", "") if fixed_note is None else ("fixed", fixed_note)
     return make_row(value, option.label, detail, "choice", value, state, note)
 
