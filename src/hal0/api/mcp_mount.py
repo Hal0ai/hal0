@@ -42,6 +42,7 @@ from hal0.api.auth import (
     ANON,
     AuthPrincipal,
     bearer_token,
+    bears_agent_key,
     bears_bridge_key,
     judged_principal,
 )
@@ -288,6 +289,11 @@ def bearer_resolver() -> tuple[str | None, str]:
     (:func:`hal0.api.auth.judged_principal`); the key is never verified again
     here. A bridge-shaped bearer without one gets ``(None, "anonymous")``:
     never the service key, and never the bridge key forwarded as a bearer.
+
+    An agent principal (ADR-0065) is treated the same way: the service key as
+    element 0 and ``agent:<name>`` as element 1. Its agent key is never
+    forwarded, and an agent-shaped bearer the middleware did not admit as an
+    agent principal gets ``(None, "anonymous")``.
     """
     request = _current_mcp_request()
     if request is None:
@@ -295,7 +301,11 @@ def bearer_resolver() -> tuple[str | None, str]:
     principal = judged_principal(request)
     if principal.tier == "bridge" and "admin" in principal.scopes:
         return service_key(prefer="admin"), f"bridge:{principal.name}"
+    if principal.tier == "agent" and principal.name:
+        return service_key(prefer="admin"), f"agent:{principal.name}"
     if principal.tier != "bridge" and bears_bridge_key(request):
+        return None, "anonymous"
+    if bears_agent_key(request):
         return None, "anonymous"
     bearer = _resolve_bearer(request)
     return bearer, _bearer_label(bearer) if bearer else "anonymous"

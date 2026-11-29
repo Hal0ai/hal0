@@ -131,7 +131,12 @@ def test_bearer_admin_key_gets_403_and_decides_nothing(
 @pytest.mark.parametrize("verb", ["approve", "deny"])
 @pytest.mark.parametrize(
     ("key", "why"),
-    [(CLIENT_KEY, "client tier"), ("hal0bk_nobody.nope", "bridge-shaped"), ("wrong", "unknown")],
+    [
+        (CLIENT_KEY, "client tier"),
+        ("hal0bk_nobody.nope", "bridge-shaped"),
+        ("hal0ag_hermes.nope", "agent-shaped"),
+        ("wrong", "unknown"),
+    ],
 )
 def test_any_other_bearer_gets_403_at_the_open_posture(verb: str, key: str, why: str) -> None:
     box = _Box()

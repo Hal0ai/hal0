@@ -4,7 +4,8 @@ Three-tier, deny-by-default auth built around one classification table
 (:mod:`hal0.security.exposure`, seam S9). This module owns:
 
 - :class:`AuthPrincipal` — the resolved identity of a request (``anon`` /
-  ``client`` / ``admin``, plus ``bridge`` for an agent-bridge client key).
+  ``client`` / ``admin``, plus ``bridge`` for an agent-bridge client key and
+  ``agent`` for the key of one of the box's own agents).
 - Key resolution: cookie -> ``Authorization: Bearer`` -> ``?api_key=``,
   in that priority order (browsers can't set headers on a WebSocket
   upgrade, hence the query-param fallback for WS/SSE).
@@ -91,6 +92,27 @@ identity resolvers, ``GET /api/bridge/me``) read it there through
 :func:`_still_admitted` verifies a second time, live, so revoking a key ends
 the streams it opened.
 
+The box's own agents' credential (ADR-0065)
+-------------------------------------------
+One of the box's own agents (``hermes``, ``pi``) can carry a key of its own,
+``hal0ag_<agent>.<token>``, kept as a hash in the ``agent_keys`` table of
+``bridge.db``. :func:`resolve_principal` accepts it from ``Authorization:
+Bearer`` only, never from ``?api_key=``, and resolves it to the ``agent`` tier
+carrying the agent's name; a revoked, re-issued-over or unknown key resolves to
+``anon``. Outside OPEN routes the tier is admitted on exactly three things
+(:func:`agent_admits`): the ``/mcp/admin`` and ``/mcp/memory`` mounts, every
+CLIENT-class route, and the memory plugin's own requests
+(:data:`hal0.security.exposure.AGENT_MEMORY_ROUTES`). Every other route
+refuses it with 403: the rest of the ADMIN class, the BRIDGE class, the
+BOOTSTRAP class, and the approval routes. Like a bridge key it is judged ahead
+of the dev-open bypass, at every posture, so it never reaches more than its
+tier on a box with auth off. A request admitted as an agent principal carries
+it on its ASGI scope (:data:`AGENT_PRINCIPAL_SCOPE_KEY`), read back through
+:func:`judged_principal`. An agent key verifies whether or not ``[bridge]`` is
+enabled: the table only shares the bridge's file. While the bridge is off and
+``bridge.db`` does not exist, no agent key verifies and the file is not
+created on a request's behalf.
+
 Who may decide an approval (ADR-0048)
 -------------------------------------
 Approving a gated call needs more than the ADMIN tier, or a key holder could
@@ -133,17 +155,17 @@ import structlog
 
 from hal0.api import live_sockets
 from hal0.api.agents._auth import SESSION_COOKIE_NAME, verify_session_cookie
-from hal0.bridge.keys import KEY_PREFIX, SCOPE_SERVERS, is_reserved_name
+from hal0.bridge.keys import AGENT_KEY_PREFIX, KEY_PREFIX, SCOPE_SERVERS, is_reserved_name
 from hal0.comfyui.gate_version import GATE_USER_AGENT_PREFIX, GATE_VERSION_HEADER
 from hal0.config.network import bind_host, is_loopback_bind
-from hal0.security.exposure import AuthClass, classify
+from hal0.security.exposure import AuthClass, agent_memory_route, classify
 
 if TYPE_CHECKING:
     from hal0.bridge.store import BridgeStore
 
 log = structlog.get_logger(__name__)
 
-Tier = Literal["anon", "client", "admin", "bridge"]
+Tier = Literal["anon", "client", "admin", "bridge", "agent"]
 
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
@@ -158,9 +180,11 @@ class AuthPrincipal:
     needs a session and not merely the tier (ADR-0048). Everywhere else
     ``tier`` is what authorizes, and for a bridge principal so is ``scopes``.
 
-    ``name`` and ``scopes`` are set for the ``bridge`` tier only: the bridge
-    client's name and the scopes it was granted (ADR-0043). Every other tier
-    leaves them empty.
+    ``name`` and ``scopes`` are set for the ``bridge`` tier: the bridge
+    client's name and the scopes it was granted (ADR-0043). ``name`` is also
+    set for the ``agent`` tier, the agent's name (ADR-0065); its ``scopes``
+    stay empty, because the tier, not a scope, says what it opens. Every other
+    tier leaves both empty.
     """
 
     tier: Tier
@@ -479,21 +503,105 @@ def bears_bridge_key(scope: Any) -> bool:
 
 
 def judged_principal(scope: Any) -> AuthPrincipal:
-    """The principal a handler acts as, without verifying a bridge key again.
+    """The principal a handler acts as, without verifying a bridge or agent key again.
 
-    The bridge principal the middleware stored on the scope
-    (:data:`BRIDGE_PRINCIPAL_SCOPE_KEY`) when it admitted the request, else
-    the cookie or box key the request carries. A bridge-shaped bearer with no
-    stored principal is never looked up here: it resolves as an unknown key
-    does, so a store error or a revoke race can never hand a handler an
-    identity the gate did not judge. Accepts a raw ASGI scope or a Starlette
-    ``Request``/``WebSocket``.
+    The bridge or agent principal the middleware stored on the scope
+    (:data:`BRIDGE_PRINCIPAL_SCOPE_KEY`, :data:`AGENT_PRINCIPAL_SCOPE_KEY`)
+    when it admitted the request, else the cookie or box key the request
+    carries. A bridge- or agent-shaped bearer with no stored principal is
+    never looked up here: it resolves as an unknown key does, so a store error
+    or a revoke race can never hand a handler an identity the gate did not
+    judge. Accepts a raw ASGI scope or a Starlette ``Request``/``WebSocket``.
     """
     raw_scope = getattr(scope, "scope", scope)
     stored = raw_scope.get(BRIDGE_PRINCIPAL_SCOPE_KEY)
     if isinstance(stored, AuthPrincipal) and stored.tier == "bridge":
         return stored
+    stored = raw_scope.get(AGENT_PRINCIPAL_SCOPE_KEY)
+    if isinstance(stored, AuthPrincipal) and stored.tier == "agent":
+        return stored
     return resolve_principal(raw_scope, verify_bridge=False)
+
+
+# ---------------------------------------------------------------------------
+# The box's own agents' credential (ADR-0065) — see the module docstring.
+
+#: The MCP mounts an ``agent`` principal is admitted on, beside every
+#: CLIENT-class route and :data:`hal0.security.exposure.AGENT_MEMORY_ROUTES`.
+AGENT_MCP_PREFIXES: tuple[str, ...] = ("/mcp/admin", "/mcp/memory")
+
+#: Set on the ASGI scope of a request the middleware admitted as an agent
+#: principal: the :class:`AuthPrincipal` it was judged as. Handlers read it
+#: through :func:`judged_principal`; a client cannot set an ASGI scope key.
+AGENT_PRINCIPAL_SCOPE_KEY = "hal0.agent_principal"
+
+_agent_store_warned = False
+
+
+def _agent_principal(candidate: str) -> AuthPrincipal | None:
+    """Resolve a ``hal0ag_`` key to its agent principal, or ``None``.
+
+    ``None`` for an unknown, revoked or re-issued-over key, and when the store
+    cannot be opened or read: the key then simply does not verify. While
+    ``[bridge]`` is off and ``bridge.db`` does not exist, ``None`` without
+    building the store, so the file is never created on a request's behalf. A
+    store failure is logged once per process at warning, and never fails the
+    request.
+    """
+    global _agent_store_warned
+    try:
+        if not _bridge_enabled:
+            from hal0.config import paths
+
+            if not paths.bridge_db().exists():
+                return None
+        row = bridge_store().verify_agent_key(candidate)
+    except Exception as exc:  # deny by default; never 500 the auth gate
+        if not _agent_store_warned:
+            _agent_store_warned = True
+            log.warning(
+                "hal0.auth.agent_key_store_unavailable", error=f"{type(exc).__name__}: {exc}"
+            )
+        return None
+    if row is None:
+        return None
+    return AuthPrincipal(tier="agent", source="bearer", name=row.name)
+
+
+def bears_agent_key(scope: Any) -> bool:
+    """True iff the request's bearer is shaped like an agent key (no store read).
+
+    Accepts a raw ASGI scope or a Starlette ``Request``/``WebSocket``. The
+    admin MCP mount uses it to never forward an agent-shaped bearer the
+    middleware did not admit as an agent principal.
+    """
+    raw_scope = getattr(scope, "scope", scope)
+    token = bearer_token(_headers_from_scope(raw_scope))
+    return token is not None and token.startswith(AGENT_KEY_PREFIX)
+
+
+def agent_admits(auth_class: AuthClass, method: str, path: str, principal: AuthPrincipal) -> bool:
+    """True iff an ``agent`` principal may make this request (ADR-0065 section 4).
+
+    Only an ``agent`` principal is ever admitted. Outside OPEN, which anyone may
+    call, it is admitted on a CLIENT-class route, under an
+    :data:`AGENT_MCP_PREFIXES` mount (boundary-safe), and on the memory
+    plugin's own requests (:func:`hal0.security.exposure.agent_memory_route`),
+    and nowhere else. A path with a ``.`` or ``..`` segment is refused outright
+    rather than reasoned about.
+    """
+    if principal.tier != "agent":
+        return False
+    if auth_class is AuthClass.OPEN:
+        return True
+    if any(segment in (".", "..") for segment in path.split("/")):
+        return False
+    if auth_class is AuthClass.CLIENT:
+        return True
+    for prefix in AGENT_MCP_PREFIXES:
+        if path == prefix or path.startswith(prefix + "/"):
+            return True
+    return agent_memory_route(method, path)
 
 
 # ---------------------------------------------------------------------------
@@ -550,12 +658,19 @@ def resolve_principal(scope: dict[str, Any], *, verify_bridge: bool = True) -> A
     that ever does; this module never mints its own cookie signature).
 
     A bearer carrying the ``hal0bk_`` prefix is looked up in the bridge store
-    (ADR-0043) and, when it verifies, resolves to the ``bridge`` tier. One
-    that does not verify goes on to the box keys, which it cannot match, and
-    so ends ``anon``. The ``?api_key=`` fallback never accepts a bridge key.
-    Any other bearer never touches the store. ``verify_bridge=False`` skips
-    the store for a bridge-shaped bearer too, treating it as unknown; that is
-    what :func:`judged_principal` uses once the middleware has judged it.
+    (ADR-0043) and, when it verifies, resolves to the ``bridge`` tier. A
+    bearer carrying the ``hal0ag_`` prefix is looked up in the same store's
+    agent keys (ADR-0065) and, when it verifies, resolves to the ``agent``
+    tier. One that does not verify goes on to the box keys, which it cannot
+    match, and so ends ``anon``. The ``?api_key=`` fallback never accepts a
+    bridge or agent key. Any other bearer never touches the store.
+    ``verify_bridge=False`` skips the store for a bridge- or agent-shaped
+    bearer, treating it as unknown; that is what :func:`judged_principal`
+    uses once the middleware has judged it.
+
+    Precedence, first match wins: a valid session cookie (``admin``), then the
+    bearer (a bridge key, an agent key, then the admin and client keys), then
+    ``?api_key=`` (the admin and client keys only).
     """
     headers = _headers_from_scope(scope)
 
@@ -571,6 +686,10 @@ def resolve_principal(scope: dict[str, Any], *, verify_bridge: bool = True) -> A
             bridge = _bridge_principal(candidate)
             if bridge is not None:
                 return bridge
+        if verify_bridge and candidate.startswith(AGENT_KEY_PREFIX):
+            agent = _agent_principal(candidate)
+            if agent is not None:
+                return agent
         tier = _tier_for_key(candidate)
         if tier is not None:
             return AuthPrincipal(tier=tier, source="bearer")
@@ -906,20 +1025,29 @@ def reserved_bridge_principal(principal: AuthPrincipal) -> bool:
     return principal.tier == "bridge" and bool(principal.name) and is_reserved_name(principal.name)
 
 
-def _verdict(auth_class: AuthClass, principal: AuthPrincipal, path: str) -> tuple[bool, int, str]:
-    """:func:`_decide`, with a bridge principal held to its scopes (ADR-0043).
+def _verdict(
+    auth_class: AuthClass, principal: AuthPrincipal, path: str, method: str = "GET"
+) -> tuple[bool, int, str]:
+    """:func:`_decide`, with a bridge principal held to its scopes (ADR-0043)
+    and an agent principal held to its tier (ADR-0065).
 
     Outside OPEN and BRIDGE, a bridge principal is admitted only on the MCP
     mount of a scope it holds (:func:`bridge_scope_admits`) and refused with
     403 everywhere else, whatever class the path has. A bridge principal
     under a reserved client name (:func:`reserved_bridge_principal`) is
     refused with 403 :data:`BRIDGE_NAME_RESERVED_CODE` on every path but an
-    OPEN one, which anyone may call without a key.
+    OPEN one, which anyone may call without a key. An agent principal is
+    admitted where :func:`agent_admits` says and refused with 403 everywhere
+    else, BRIDGE and BOOTSTRAP included.
     """
     if auth_class is not AuthClass.OPEN and reserved_bridge_principal(principal):
         return False, 403, BRIDGE_NAME_RESERVED_CODE
     if principal.tier == "bridge" and auth_class not in (AuthClass.OPEN, AuthClass.BRIDGE):
         if bridge_scope_admits(path, principal):
+            return True, 200, ""
+        return False, 403, "auth.forbidden"
+    if principal.tier == "agent":
+        if agent_admits(auth_class, method, path, principal):
             return True, 200, ""
         return False, 403, "auth.forbidden"
     return _decide(auth_class, principal)
@@ -930,9 +1058,10 @@ def _enforced_principal(auth_class: AuthClass, scope: dict[str, Any]) -> AuthPri
 
     The bypass (enforcement off and the posture-coupled ADMIN gate not in
     effect) never applies to a BRIDGE-class request, and never to a bridge
-    key outside OPEN routes: a bridge key is held to its scopes whatever the
-    posture (ADR-0043). Otherwise the bypass is as before and resolves no
-    principal; only a bearer shaped like a bridge key costs a store read.
+    or agent key outside OPEN routes: a bridge key is held to its scopes and
+    an agent key to its tier whatever the posture (ADR-0043, ADR-0065).
+    Otherwise the bypass is as before and resolves no principal; only a
+    bearer shaped like a bridge or agent key costs a store read.
     """
     if (
         auth_class is AuthClass.BRIDGE
@@ -940,10 +1069,10 @@ def _enforced_principal(auth_class: AuthClass, scope: dict[str, Any]) -> AuthPri
         or _lan_admin_gate(auth_class, scope)
     ):
         return resolve_principal(scope)
-    if auth_class is AuthClass.OPEN or not bears_bridge_key(scope):
+    if auth_class is AuthClass.OPEN or not (bears_bridge_key(scope) or bears_agent_key(scope)):
         return None
     principal = resolve_principal(scope)
-    return principal if principal.tier == "bridge" else None
+    return principal if principal.tier in ("bridge", "agent") else None
 
 
 def admin_gated(scope: Any) -> bool:
@@ -996,29 +1125,38 @@ def _still_admitted(auth_class: AuthClass, scope: dict[str, Any]) -> bool:
     repeated: it cannot change for an open connection.
 
     A request the middleware admitted as a bridge principal
-    (:data:`BRIDGE_PRINCIPAL_SCOPE_KEY` on its scope) is held to that
-    credential whatever the posture (ADR-0043). With enforcement off, a key
+    (:data:`BRIDGE_PRINCIPAL_SCOPE_KEY` on its scope) or an agent principal
+    (:data:`AGENT_PRINCIPAL_SCOPE_KEY`) is held to that credential whatever
+    the posture (ADR-0043, ADR-0065). With enforcement off, a key
     that stops verifying leaves :func:`_enforced_principal` with nothing to
     judge on a CLIENT-class route, which reads as the dev-open bypass and
     would keep the stream alive. So the bearer is verified again, live, and
-    the stream ends unless it still resolves to the same bridge client (not
-    revoked, rotated out or switched off with the bridge). A stream that
-    never held a bridge principal, an anonymous dev-open one, is judged as
-    before. The stored principal is cleared on failure, so a handler behind
-    the ended stream no longer acts as that client.
+    the stream ends unless it still resolves to the same bridge client or
+    agent (not revoked, rotated out, or for a bridge client switched off with
+    the bridge). A stream that never held either principal, an anonymous
+    dev-open one, is judged as before. The stored principal is cleared on
+    failure, so a handler behind the ended stream no longer acts as that
+    client or agent.
     """
-    stored = scope.get(BRIDGE_PRINCIPAL_SCOPE_KEY)
-    if isinstance(stored, AuthPrincipal) and stored.tier == "bridge":
+    stored_key = None
+    stored: Any = None
+    for key, tier in ((BRIDGE_PRINCIPAL_SCOPE_KEY, "bridge"), (AGENT_PRINCIPAL_SCOPE_KEY, "agent")):
+        candidate = scope.get(key)
+        if isinstance(candidate, AuthPrincipal) and candidate.tier == tier:
+            stored_key, stored = key, candidate
+            break
+    if stored_key is not None:
         principal = resolve_principal(scope)
-        if principal.tier != "bridge" or principal.name != stored.name:
-            scope.pop(BRIDGE_PRINCIPAL_SCOPE_KEY, None)
+        if principal.tier != stored.tier or principal.name != stored.name:
+            scope.pop(stored_key, None)
             return False
     else:
         enforced = _enforced_principal(auth_class, scope)
         if enforced is None:
             return True
         principal = enforced
-    allowed, _status, _code = _verdict(auth_class, principal, scope.get("path", "/"))
+    method = scope.get("method", "GET") if scope.get("type") == "http" else "GET"
+    allowed, _status, _code = _verdict(auth_class, principal, scope.get("path", "/"), method)
     return allowed
 
 
@@ -1083,7 +1221,8 @@ class AuthEnforcementMiddleware:
     even while the dev-open bypass is otherwise in effect. The bridge
     credential (ADR-0043) is the other: a BRIDGE-class request, and any
     request bearing a bridge key outside OPEN routes, is judged here at
-    every posture (:func:`_enforced_principal`).
+    every posture (:func:`_enforced_principal`). A request bearing an agent
+    key (ADR-0065) outside OPEN routes is judged at every posture too.
     """
 
     def __init__(self, app: Any) -> None:
@@ -1143,13 +1282,16 @@ class AuthEnforcementMiddleware:
             await self.app(scope, receive, send)
             return
 
-        allowed, status, code = _verdict(auth_class, principal, path)
+        allowed, status, code = _verdict(auth_class, principal, path, method)
 
         if allowed:
             if principal.tier == "bridge" and not reserved_bridge_principal(principal):
                 # What the handlers behind this request act as (ADR-0043); they
                 # read it through judged_principal() and never verify again.
                 scope[BRIDGE_PRINCIPAL_SCOPE_KEY] = principal
+            elif principal.tier == "agent":
+                # Same for an agent principal (ADR-0065).
+                scope[AGENT_PRINCIPAL_SCOPE_KEY] = principal
             if scope_type == "websocket":
                 # The upgrade was the only check; keep the socket only while
                 # its credential still passes this same gate (#2801).
@@ -1197,7 +1339,8 @@ class AuthEnforcementMiddleware:
             method=method,
             auth_class=auth_class.value,
             principal_tier=principal.tier,
-            bridge_client=principal.name,
+            bridge_client=principal.name if principal.tier == "bridge" else None,
+            agent=principal.name if principal.tier == "agent" else None,
             status=status,
         )
 
@@ -1227,6 +1370,8 @@ class AuthEnforcementMiddleware:
 
 
 __all__ = [
+    "AGENT_MCP_PREFIXES",
+    "AGENT_PRINCIPAL_SCOPE_KEY",
     "ANON",
     "BRIDGE_NAME_RESERVED_CODE",
     "BRIDGE_PRINCIPAL_SCOPE_KEY",
@@ -1237,8 +1382,10 @@ __all__ = [
     "Tier",
     "admin_gated",
     "admin_sign_in_required",
+    "agent_admits",
     "approval_decision_refusal",
     "bearer_token",
+    "bears_agent_key",
     "bears_bridge_key",
     "bridge_enabled",
     "bridge_scope_admits",
