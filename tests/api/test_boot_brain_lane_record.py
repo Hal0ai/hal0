@@ -265,3 +265,31 @@ async def test_a_seed_that_seeds_nothing_keeps_the_record(monkeypatch: pytest.Mo
     await bank_seed.seed_missing_banks(object(), {"shared": {"bank": {}}})
     await lane.boot()
     assert lane.calls == _FULL
+
+
+def test_forget_never_follows_a_linked_state_directory(tmp_path: Path) -> None:
+    """``forget`` can run as root (the installer's bank seed). With the state
+    directory swapped for a link, a file of the record's name behind it stays."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    planted = elsewhere / brain_lane_record.RECORD_NAME
+    planted.write_text("{}", encoding="utf-8")
+    state = brain_lane_record.record_path().parent
+    state.parent.mkdir(parents=True, exist_ok=True)
+    # Like /var/lib/hal0 (hal0:hal0 2775): a group-writable parent is one root
+    # does not trust, so nofollow.open_dir does not follow a link inside it.
+    state.parent.chmod(0o2775)
+    state.symlink_to(elsewhere)
+
+    brain_lane_record.forget("test")
+
+    assert planted.exists()
+
+
+def test_forget_removes_the_record_in_a_plain_directory() -> None:
+    path = brain_lane_record.record_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}", encoding="utf-8")
+    brain_lane_record.forget("test")
+    assert not path.exists()
+    brain_lane_record.forget("again")  # nothing to remove: quiet

@@ -7,10 +7,18 @@ or the hal0 and Hermes versions for the self-report.
 
 The record is hal0's own state: ``state/memory-brain-lane.json`` under hal0's
 state directory, beside the other memory state files, written by the service
-account. Only the lane reads and writes it. Anything in hal0 that deletes or
-empties a bank, or seeds one that was missing, calls :func:`forget`, so the
-next start publishes everything again rather than trusting a record of
-writes that bank no longer holds.
+account. :func:`read_record` and :func:`write_record` run only in hal0-api,
+as the service account. Anything in hal0 that deletes or empties a bank, or
+seeds one that was missing, calls :func:`forget`, so the next start publishes
+everything again rather than trusting a record of writes that bank no longer
+holds.
+
+:func:`forget` can run as root: ``seed_missing_banks`` is also reached from
+``hal0 memory bank seed``, which the installer runs as root and an operator
+may run with sudo. The admin bank-delete routes and the seed's heal hook run
+in hal0-api as the service account. So :func:`forget` never removes by path:
+it opens the state directory without following a link and removes the fixed
+name relative to that descriptor.
 """
 
 from __future__ import annotations
@@ -64,14 +72,28 @@ def forget(reason: str) -> None:
     """Drop the record, so the next start publishes every record again.
 
     Called by whatever in hal0 deletes or empties a bank, or seeds one that
-    was missing. Never raises: a record that could not be removed is logged.
+    was missing, possibly as root (see the module docstring). The record is
+    removed relative to its own directory, opened without following a link
+    (:func:`hal0.security.nofollow.open_dir`); a directory that cannot be
+    opened that way is logged and left alone. Never raises.
     """
+    from hal0.security.nofollow import open_dir
+
     path = record_path()
     try:
-        path.unlink()
+        dir_fd = open_dir(path.parent)
+    except FileNotFoundError:
+        return  # no state directory, so no record
+    except OSError as exc:
+        log.warning("brain_lane.record_forget_failed", path=str(path), error=str(exc))
+        return
+    try:
+        os.unlink(path.name, dir_fd=dir_fd)
     except FileNotFoundError:
         return  # nothing recorded, nothing to say
     except OSError as exc:
         log.warning("brain_lane.record_forget_failed", path=str(path), error=str(exc))
         return
+    finally:
+        os.close(dir_fd)
     log.info("brain_lane.record_forgotten", reason=reason)
