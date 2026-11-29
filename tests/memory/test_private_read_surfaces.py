@@ -168,13 +168,28 @@ class _Engine:
             return dict(op)
         return {k: v for k, v in op.items() if k != "task_payload"}
 
-    async def list_tags(self, *, bank_id, **_kwargs):
+    #: The most rows one tag listing returns, whatever ``limit`` asks for.
+    tag_page_cap = 1000
+
+    async def list_tags(self, *, bank_id, q=None, limit=None, offset=None, **_kwargs):
+        """The engine's tag listing: ``q`` is a wildcard pattern matched
+        without regard to case, rows are ordered by count then tag, and
+        ``total`` counts every match, not the page."""
+        import fnmatch
+
         counts: dict[str, int] = {}
         for doc in self.docs.get(bank_id, {}).values():
             for tag in doc["tags"]:
                 counts[tag] = counts.get(tag, 0) + 1
-        items = [{"tag": t, "count": c} for t, c in counts.items()]
-        return {"items": items, "total": len(items), "limit": 100, "offset": 0}
+        items = [
+            {"tag": t, "count": c}
+            for t, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+            if q is None or fnmatch.fnmatchcase(t.lower(), q.lower())
+        ]
+        limit = min(100 if limit is None else limit, self.tag_page_cap)
+        offset = offset or 0
+        page = items[offset : offset + limit]
+        return {"items": page, "total": len(items), "limit": limit, "offset": offset}
 
     async def bank_stats(self, *, bank_id, refresh=None):
         n = len(self.docs.get(bank_id, {}))
@@ -831,10 +846,97 @@ async def test_an_agent_whose_name_starts_another_agents_name_owns_nothing_of_it
 @pytest.mark.parametrize("layout", LAYOUTS)
 async def test_more_agent_tags_than_are_read_fall_back_to_the_scan(layout):
     p, engine, bank = _busy_provider(layout)
-    for n in range(500):
+    for n in range(520):
         engine.doc(bank, f"s-{n}", [f"agent:worker-{n}", "scope:global"])
     assert (await p.bank_stats(client_id="alice"))["counts_withheld"] is True
-    assert len(engine.tag_listings) == 5
+    assert [c["offset"] for c in engine.tag_listings] == [0, 100, 200, 300, 400]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_agent_tags_are_read_across_pages_to_the_listings_total(layout):
+    """250 agents with shared memory and nothing foreign: three pages, and
+    the list is complete because the rows add up to the total."""
+    p, engine, bank = _busy_provider(layout)
+    for n in range(250):
+        engine.doc(bank, f"s-{n}", [f"agent:worker-{n:03d}", "scope:global"])
+    stats = await p.bank_stats(client_id="alice")
+    assert "counts_withheld" not in stats
+    assert [c["offset"] for c in engine.tag_listings] == [0, 100, 200]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_a_short_page_is_not_taken_for_the_end_of_the_agent_tags(layout):
+    """An engine that returns fewer rows than asked for. bob's tag, the one
+    on the two-owner document, is on a later page: stopping at the short
+    first page would miss him and answer "nothing foreign"."""
+    p, engine, bank = _busy_provider(layout)
+    engine.tag_page_cap = 1
+    engine.doc(bank, "z-two-owners", BOBS_WITH_ALICES_TAG)
+    assert (await p.bank_stats(client_id="alice"))["counts_withheld"] is True
+    # agent:alice is the first row (it has the most documents); agent:bob is
+    # read from the second page, at the offset the rows read so far give.
+    assert [c["offset"] for c in engine.tag_listings] == [0, 1]
+    # The second-owner count for bob's tag was taken.
+    assert any("agent:bob" in (call.get("tags") or []) for call in engine.listings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("total", ["absent", None, True, "2", 1, 99])
+async def test_an_agent_tag_listing_that_does_not_add_up_falls_back_to_the_scan(layout, total):
+    """No total, a total that is not an integer, or one the rows read do not
+    reach or overshoot: the list cannot be shown complete."""
+    p, engine, _bank = _busy_provider(layout)
+    real = engine.list_tags
+
+    async def odd(**kw):
+        resp = await real(**kw)
+        if total == "absent":
+            del resp["total"]
+        else:
+            resp["total"] = total
+        return resp
+
+    engine.list_tags = odd
+    assert (await p.bank_stats(client_id="alice"))["counts_withheld"] is True
+    assert len(engine.listings) == 4 + 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_a_tag_seen_on_two_pages_falls_back_to_the_scan(layout):
+    """The listing is ordered by count; a write between two pages can move a
+    tag across the boundary, repeating one and hiding another."""
+    p, engine, bank = _busy_provider(layout)
+    for n in range(150):
+        engine.doc(bank, f"s-{n}", [f"agent:worker-{n:03d}", "scope:global"])
+    real = engine.list_tags
+
+    async def shifted(**kw):
+        resp = await real(**kw)
+        if kw.get("offset"):
+            resp["items"][0] = {"tag": "agent:worker-000", "count": 1}
+        return resp
+
+    engine.list_tags = shifted
+    assert (await p.bank_stats(client_id="alice"))["counts_withheld"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", LAYOUTS)
+async def test_an_owner_tag_in_another_case_is_listed_but_is_not_an_owner(layout):
+    """The engine's pattern match ignores case; the row rule does not. A
+    document tagged Agent:Bob beside agent:alice has one owner, alice."""
+    engine = _CountingEngine()
+    bank = layout["bank"]
+    _seed(engine, bank)
+    del engine.docs[bank]["b-shared"]
+    engine.doc(bank, "odd-case", ["visibility:private", "agent:alice", "Agent:Bob"])
+    p = HindsightProvider(client=engine, **layout)
+    assert "counts_withheld" not in await p.bank_stats(client_id="alice")
+    assert all(call["limit"] == 1 for call in engine.listings)  # counts only, no scan
 
 
 @pytest.mark.asyncio

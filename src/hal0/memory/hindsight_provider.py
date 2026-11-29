@@ -1890,35 +1890,51 @@ class HindsightProvider(MemoryProvider):
 
     async def _other_owner_tags(self, bank: str, caller: str) -> list[str] | None:
         """The ``agent:`` tags in ``bank`` other than the caller's, or
-        ``None`` when they cannot all be listed (the listing failed, came
-        back malformed, or ran past :data:`_OWNER_TAG_PAGES`).
+        ``None`` when the list cannot be shown to be complete.
 
         From the engine's tag listing with the pattern ``agent:*``. The
         engine matches that pattern without regard to case and
         :func:`_agent_of` does not, so only tags that start with the exact
         prefix are taken. The listing is built from memory units: the tags
         of a document that produced no fact are not in it.
+
+        A missed owner tag is the unsafe direction, so the list counts as
+        complete only when the rows read add up to the listing's own
+        ``total``, with no tag seen twice. A page is never taken for the
+        last one because it is short: an engine may cap the page size. It is
+        ``None`` when a read fails or is malformed, when ``total`` is missing
+        or not an integer, when a tag repeats (the listing is ordered by
+        count and moved between two pages), and past
+        :data:`_OWNER_TAG_PAGES` pages.
         """
         own = f"{_AGENT_TAG_PREFIX}{caller}"
-        others: list[str] = []
+        seen: set[str] = set()
+        rows = 0
         try:
-            for page in range(_OWNER_TAG_PAGES):
+            for _page in range(_OWNER_TAG_PAGES):
                 resp = await self._call(
                     "list_tags",
                     bank_id=bank,
                     q=f"{_AGENT_TAG_PREFIX}*",
                     limit=_PRIVATE_SCAN_PAGE,
-                    offset=page * _PRIVATE_SCAN_PAGE,
+                    offset=rows,
                 )
                 items = resp.get("items") if isinstance(resp, dict) else None
-                if not isinstance(items, list):
+                total = resp.get("total") if isinstance(resp, dict) else None
+                if not isinstance(items, list) or not isinstance(total, int):
+                    return None
+                if isinstance(total, bool):
                     return None
                 for row in items:
                     tag = row.get("tag") if isinstance(row, dict) else None
-                    if isinstance(tag, str) and tag.startswith(_AGENT_TAG_PREFIX) and tag != own:
-                        others.append(tag)
-                if len(items) < _PRIVATE_SCAN_PAGE:
-                    return others
+                    if not isinstance(tag, str) or tag in seen:
+                        return None
+                    seen.add(tag)
+                rows += len(items)
+                if rows == total:
+                    return sorted(t for t in seen if t.startswith(_AGENT_TAG_PREFIX) and t != own)
+                if rows > total or not items:
+                    return None
         except Exception:
             return None
         return None
