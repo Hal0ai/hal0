@@ -278,7 +278,7 @@ class ServerConfig(BaseModel):
             return v
         cleaned: dict[str, str] = {}
         for key, value in v.items():
-            if not _ENV_VAR_NAME_RE.match(str(key)):
+            if not _ENV_VAR_NAME_RE.fullmatch(str(key)):
                 raise ValueError(
                     f"[server].env key {key!r} is not a valid environment variable name "
                     "(must match [A-Za-z_][A-Za-z0-9_]*)"

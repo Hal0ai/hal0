@@ -271,12 +271,14 @@ def reject_slot_llama_env(payload: dict[str, Any]) -> None:
     (``slot.llama_env_denied``; :func:`hal0.slots.argv.deny_llama_env`).
     Checked on the ``[server]`` table.
     """
-    from hal0.slots.argv import deny_llama_env
+    from hal0.slots.argv import deny_bad_env, deny_llama_env
 
     if not isinstance(payload, dict):
         return
     server = payload.get("server")
     if isinstance(server, dict):
+        # Plain assignments first: the env is rendered into the slot's unit.
+        deny_bad_env(server.get("env"), segment="slot [server].env")
         deny_llama_env(server.get("env"), segment="slot [server].env")
 
 
