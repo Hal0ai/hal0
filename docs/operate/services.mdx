@@ -345,27 +345,34 @@ WantedBy=multi-user.target
     (`HINDSIGHT_API_RERANKER_LOCAL_MODEL`) and `HF_HOME`. For each model it
     reads `refs/main` as the Hugging Face library does offline, and checks
     the snapshot it names for `config.json`, the weights, the tokenizer and,
-    for the embedder, `modules.json` and the `config.json` of every module it
-    lists, each linked into the repo's `blobs/` the way the library links it.
+    for the embedder, `modules.json`, `sentence_bert_config.json`,
+    `config_sentence_transformers.json` and the `config.json` of every module
+    `modules.json` lists, each linked into `blobs/` as the library links it.
     No link is followed and no model file is opened.
   - **Complete:** the gate writes `HF_HUB_OFFLINE=1` and
-    `TRANSFORMERS_OFFLINE=1` to the runtime file, and the engine starts
-    offline.
-  - **Not complete:** the gate makes one attempt, of at most 3 seconds and
-    with no retry, to the endpoint the engine would use (`HF_ENDPOINT`, or
-    `https://huggingface.co`), through the proxy the unit names. If it
-    answers, the gate writes an empty file and the engine starts online and
-    fetches what it lacks. If it does not, the start is refused with one
-    journal line naming the model and the file
-    (`journalctl -u hindsight-api`), and systemd tries again with a back-off
-    that grows from 3 seconds to 5 minutes over ten steps, with no start
-    limit. The engine starts by itself once the network or the file is back;
-    memory is on the volatile fallback until then. Each refused start writes
-    the gate's line and about five lines of systemd's own, so a box that
-    stays offline for a day with an incomplete snapshot writes about 290
-    refused starts and about 1,800 journal lines. On systemd older than 254
-    (Debian 12, Ubuntu 22.04) the back-off settings are ignored, and the start
-    is retried every 3 seconds instead: thousands of refused starts a day.
+    `TRANSFORMERS_OFFLINE=1` to the runtime file (mode 0600), and the engine
+    starts offline.
+  - **Not complete:** one `HEAD` of at most 3 seconds, no retry, no redirect
+    followed, through the unit's proxy, for the embedder's
+    `<endpoint>/<repo>/resolve/<revision>/config.json`. With the default
+    endpoint (`https://huggingface.co`) the host answers only with a 2xx or
+    3xx status and an `X-Repo-Commit` header of 40 hex digits, so a captive
+    portal or a proxy's error page does not count; a custom `HF_ENDPOINT`
+    answers with any 2xx or 3xx. Answered: an empty file, and the engine
+    starts online and fetches. Not answered: the start is refused with one
+    journal line naming the model and the file, and retried with a back-off
+    from 3 seconds to 5 minutes over ten steps and no start limit, so the
+    engine starts by itself once the network or the file is back (memory is
+    on the volatile fallback until then). An estimate, to be measured: a day
+    offline with an incomplete snapshot is about 290 refused starts and about
+    1,800 journal lines (the gate's line and about five of systemd's each).
+  - **Needs systemd 254:** the back-off settings arrived in systemd 254; an
+    older one would retry every 3 seconds. The installer and `hal0 update`
+    write the drop-in only on systemd 254 or newer (and remove one an earlier
+    run left), and the `Offline start` row says so. Debian 12 (systemd 252)
+    and Ubuntu 22.04 (systemd 249), on which hal0 still installs (see
+    [bare metal](/docs/getting-started/bare-metal/)), keep starting online;
+    the versions are those distributions' published systemd packages.
   - **Cannot tell:** the engine starts online, as before, when a model
     variable is unset (the engine loads its own default), a `.env` sits in
     `/var/lib/hal0/memory/hindsight` or above it, the reranker has fallback
@@ -384,14 +391,19 @@ WantedBy=multi-user.target
     vectors that silently differ from the stored ones.
   - **Limits:** files are checked for presence and links, not contents, so a
     file truncated in place passes. When the host answers the gate and then
-    fails during the fetch, the engine is online and the library can still
-    fall back as above. It is a correctness guard, not a security boundary:
-    the gate runs as the engine's own account.
-  - **Who writes it:** only root: the installer, and `hal0 update` when it
-    refreshes the root wrappers (or `sudo hal0 doctor wrappers --fix`), the
-    gate first and the drop-in second, each by atomic rename. The `hal0`
-    account cannot ask root to change either. Uninstall removes the drop-in,
-    then the gate.
+    fails during the fetch, or a custom `HF_ENDPOINT` mirror sits behind a
+    captive portal that answers 2xx, the engine is online and the library can
+    still fall back as above. It is a correctness guard, not a security
+    boundary: the gate runs as the engine's own account.
+  - **Who writes it:** only root: the installer, `hal0 update` when it
+    refreshes the root wrappers, and `sudo hal0 doctor wrappers --fix` (the
+    same function), the gate first, each by atomic rename. The `hal0` account
+    cannot ask root to change either. Uninstall removes the drop-in, then the
+    gate. The first `hal0 update` from a release without this code does not
+    install the gate or the drop-in, and the engine keeps starting online as
+    before; they arrive with the next update, an installer re-run, or
+    `sudo hal0 doctor wrappers --fix`, which the update's summary and the
+    `Offline start` row name.
   - **Reports:** `sudo hal0 memory offline-check`, the `Offline start` row
     of `hal0 memory status` and the `memory_offline_start` doctor row run
     the gate in report mode and say what the next start would do and why.
@@ -417,8 +429,8 @@ pins and the `memory_decision_lane` doctor row are described under
 |---|---|
 | `/etc/hal0/hindsight-llm.env` | Optional `EnvironmentFile`, `-` prefixed (ignored if absent) — supplies the real `HINDSIGHT_API_LLM_API_KEY`, written by `installer/install.sh` and kept fresh by `hal0 auth rotate`. A `HINDSIGHT_API_LLM_PROVIDER`, `_BASE_URL` or `_MODEL` line here overrides hal0's engine target. |
 | `hindsight-api.service.d/extraction-model.conf` | hal0-owned systemd drop-in under `/etc/systemd/system` — sets `HINDSIGHT_API_LLM_MODEL=hal0/memory`, `HINDSIGHT_API_LLM_TIMEOUT` and the extraction limits; written when the timeout or a limit changes (`hal0 memory graph enable`, the Memory settings page) or the file is stale. |
-| `hindsight-api.service.d/zzzz-hal0-offline-gate.conf` | Fixed hal0 drop-in, the same on every box, written by the installer and `hal0 update` only — runs the offline start gate as `ExecStartPre=`, adds the runtime directory and its environment file, and sets the restart back-off (see **Offline start** above). |
-| `/run/hal0-hindsight/offline.env` | Written by the start gate before each start: the two offline variables, or empty. Optional (`-` prefixed); gone when the engine is stopped. |
+| `hindsight-api.service.d/zzzz-hal0-offline-gate.conf` | Fixed drop-in that runs the offline start gate (see **Offline start** above). |
+| `/run/hal0-hindsight/offline.env` | The start gate's file: the two offline variables, or empty. |
 
 ### Health endpoint
 
