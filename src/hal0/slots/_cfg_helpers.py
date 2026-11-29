@@ -58,6 +58,24 @@ def _cfg_provider(cfg: SlotConfig | dict[str, Any]) -> str:
     return str(d.get("provider") or d.get("slot", {}).get("provider") or "llama-server")
 
 
+def is_image_editor_cfg(cfg: SlotConfig | dict[str, Any]) -> bool:
+    """True for the image editor's slot (ComfyUI), in either config shape.
+
+    Provider or profile ``comfyui``, or ``type = "image"``, read at the top
+    level or in a ``[slot]`` table as :func:`_cfg_provider` does. The model
+    store's move uses it: the editor writes under ``<store>/comfyui`` and must
+    not run through a move (#3987).
+    """
+    d = _cfg_to_dict(cfg)
+    slot = d.get("slot")
+    nested: dict[str, Any] = slot if isinstance(slot, dict) else {}
+    return (
+        _cfg_provider(d) == "comfyui"
+        or str(d.get("profile") or nested.get("profile") or "") == "comfyui"
+        or str(d.get("type") or nested.get("type") or "") == "image"
+    )
+
+
 def _model_default(cfg: SlotConfig | dict[str, Any]) -> str:
     d = _cfg_to_dict(cfg)
     model = d.get("model") or {}

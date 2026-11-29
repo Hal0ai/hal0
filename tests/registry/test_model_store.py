@@ -7,14 +7,23 @@ Covers:
   * plan_migration — needed when source has data + paths differ; not
     needed for no-prior / same-path / empty / missing.
   * execute_migration — moves entries, skips dot-entries, records
-    per-entry failures without aborting the whole migration.
+    per-entry failures without aborting the whole migration; across
+    filesystems, copies under a temporary name and clears what a cut-off
+    move left behind, so running it again finishes it (#3987).
 """
 
 from __future__ import annotations
 
+import errno
+import os
+import shutil
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from hal0.config import paths as cfg_paths
+from hal0.registry import model_store
 from hal0.registry.model_store import (
     build_suggestions,
     describe_store_state,
@@ -201,3 +210,173 @@ def test_execute_noop_when_plan_says_not_needed(tmp_path: Path) -> None:
     result = execute_migration(plan)
     assert result.moved == []
     assert result.failed == []
+
+
+# ── A move across filesystems, cut off and run again (#3987) ─────────────
+
+
+def _two_filesystems(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Make a rename between two directories fail as it does across filesystems.
+
+    A rename inside one directory (a temporary name to the final one, a
+    source entry to its done-name) still works, as it does on one
+    filesystem. Returns the renames tried.
+    """
+    real = os.rename
+    tried: list[tuple[str, str]] = []
+
+    def rename(src: Any, dst: Any) -> None:
+        tried.append((str(src), str(dst)))
+        if Path(src).parent != Path(dst).parent:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real(src, dst)
+
+    monkeypatch.setattr(model_store.os, "rename", rename)
+    return tried
+
+
+def _model_dir(root: Path, name: str = "Model") -> Path:
+    model = root / name
+    model.mkdir(parents=True)
+    (model / "a.gguf").write_bytes(b"a" * 4096)
+    (model / "b.gguf").write_bytes(b"b" * 4096)
+    return model
+
+
+def test_a_copy_to_another_filesystem_takes_the_models_name_only_once_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    _model_dir(src)
+    _two_filesystems(monkeypatch)
+    real_copytree = shutil.copytree
+    seen: dict[str, Any] = {}
+
+    def copytree(source: Any, target: Any, **kwargs: Any) -> Any:
+        seen["target"] = Path(target).name
+        seen["final_name_during_copy"] = (dst / "Model").exists()
+        return real_copytree(source, target, **kwargs)
+
+    monkeypatch.setattr(model_store.shutil, "copytree", copytree)
+
+    result = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert result.moved == ["Model"]
+    assert result.failed == []
+    assert seen == {"target": ".Model.hal0-move-partial", "final_name_during_copy": False}
+    assert (dst / "Model" / "a.gguf").read_bytes() == b"a" * 4096
+    assert (dst / "Model" / "b.gguf").read_bytes() == b"b" * 4096
+    assert sorted(p.name for p in dst.iterdir()) == ["Model"]
+    assert sorted(p.name for p in src.iterdir()) == []
+
+
+def test_a_copy_cut_off_by_a_stop_is_done_again_on_the_next_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a killed hal0-api leaves mid-copy: the source whole, half a copy under the temporary name."""
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    _model_dir(src)
+    partial = dst / ".Model.hal0-move-partial"
+    partial.mkdir(parents=True)
+    (partial / "a.gguf").write_bytes(b"a" * 100)  # cut off part-way
+    _two_filesystems(monkeypatch)
+
+    plan = plan_migration(current=str(src), target=str(dst))
+    assert plan.needed  # the source still holds the model
+    result = execute_migration(plan)
+
+    assert result.moved == ["Model"]
+    assert result.failed == []
+    assert (dst / "Model" / "a.gguf").read_bytes() == b"a" * 4096
+    assert (dst / "Model" / "b.gguf").read_bytes() == b"b" * 4096
+    assert not partial.exists()
+    assert not (src / "Model").exists()
+
+
+def test_a_copy_that_fails_leaves_no_copy_and_keeps_the_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    _model_dir(src)
+    _two_filesystems(monkeypatch)
+    real_copytree = shutil.copytree
+
+    def copytree_runs_out_of_space(source: Any, target: Any, **kwargs: Any) -> Any:
+        Path(target).mkdir()
+        (Path(target) / "a.gguf").write_bytes(b"a" * 10)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(model_store.shutil, "copytree", copytree_runs_out_of_space)
+    failed = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert failed.moved == []
+    assert [row["name"] for row in failed.failed] == ["Model"]
+    assert sorted(p.name for p in dst.iterdir()) == []
+    assert (src / "Model" / "b.gguf").read_bytes() == b"b" * 4096
+
+    # Space freed: the next move copies it afresh.
+    monkeypatch.setattr(model_store.shutil, "copytree", real_copytree)
+    again = execute_migration(plan_migration(current=str(src), target=str(dst)))
+    assert again.moved == ["Model"]
+    assert (dst / "Model" / "a.gguf").read_bytes() == b"a" * 4096
+
+
+def test_a_source_a_stop_left_half_deleted_is_not_moved_and_is_cleared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a killed hal0-api leaves mid-delete: the copy complete, the source under its done-name."""
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    _model_dir(dst)  # the copy had completed and taken its name
+    done = src / ".Model.hal0-move-done"
+    done.mkdir(parents=True)
+    (done / "b.gguf").write_bytes(b"b" * 4096)  # a.gguf already deleted
+    _model_dir(src, "Other")
+    _two_filesystems(monkeypatch)
+
+    result = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert result.moved == ["Other"]
+    assert result.failed == []
+    assert not done.exists()
+    assert sorted(p.name for p in dst.iterdir()) == ["Model", "Other"]
+    assert (dst / "Model" / "a.gguf").read_bytes() == b"a" * 4096
+
+
+def test_a_move_on_one_filesystem_is_a_rename_and_never_a_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    _model_dir(src)
+
+    def no_copy(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("copied on one filesystem")
+
+    monkeypatch.setattr(model_store.shutil, "copytree", no_copy)
+    monkeypatch.setattr(model_store.shutil, "copy2", no_copy)
+
+    result = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert result.moved == ["Model"]
+    assert (dst / "Model" / "a.gguf").exists()
+
+
+def test_a_rename_that_fails_for_another_reason_fails_the_entry_without_a_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, dst = tmp_path / "src", tmp_path / "dst"
+    _model_dir(src)
+
+    def denied(src_path: Any, dst_path: Any) -> None:
+        raise OSError(errno.EACCES, "Permission denied")
+
+    def no_copy(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("fell back to a copy")
+
+    monkeypatch.setattr(model_store.os, "rename", denied)
+    monkeypatch.setattr(model_store.shutil, "copytree", no_copy)
+
+    result = execute_migration(plan_migration(current=str(src), target=str(dst)))
+
+    assert result.moved == []
+    assert [row["name"] for row in result.failed] == ["Model"]
+    assert (src / "Model" / "a.gguf").exists()

@@ -788,6 +788,11 @@ async def enqueue(
                 code="model.draft_mismatch",
                 details={"reasons": verdict["fit"]["reasons"]},
             )
+    # A download that lands during a store move ends up in the old store
+    # (#3987). Checked after the last await and before the registry stub is
+    # written, so nothing is written for a refused download and no change can
+    # start between this check and the insert below.
+    refuse_during_store_change("start the download")
     if from_body:
         labels = body.get("labels") if isinstance(body, dict) else None
         if not isinstance(labels, list):
@@ -809,8 +814,6 @@ async def enqueue(
         seed_registry_from_body(request, model_id, hf_repo, hf_file, labels, chat_template)
     job = make_job(model_id)
     ensure_not_deleting(model_id)  # atomic with the insert below (ADR-0026)
-    # A download that lands during a store move ends up in the old store (#3987).
-    refuse_during_store_change("start the download")
     jobs[model_id] = job
     # Persist the queued snapshot before returning so a status poll resolves
     # even if the daemon restarts before the background task runs (#626).

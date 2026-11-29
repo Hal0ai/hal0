@@ -15,11 +15,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
 
 from hal0.api._audit import record_action
+from hal0.api.deps import holds_model_store
 from hal0.api.middleware.error_codes import BadRequest, NotFound
 from hal0.config.loader import load_hal0_config
 from hal0.model_meta import derive_model_provider
@@ -320,7 +321,7 @@ async def scan_preview(request: Request) -> dict[str, Any]:
     }
 
 
-@router.post("/scan")
+@router.post("/scan", dependencies=[Depends(holds_model_store)])
 async def scan_models(request: Request) -> dict[str, Any]:
     """Walk model roots and register new files — legacy auto-scan, or
     commit a user-edited preview when ``rows`` is supplied.
@@ -373,7 +374,7 @@ async def scan_models(request: Request) -> dict[str, Any]:
     return await _svc.auto_scan_and_register(registry, cfg.models, event_bus, prune=prune)
 
 
-@router.post("/add-from-path", status_code=201)
+@router.post("/add-from-path", status_code=201, dependencies=[Depends(holds_model_store)])
 async def add_model_from_path(request: Request) -> dict[str, Any]:
     """Register a single already-downloaded model file by absolute path.
 
@@ -411,6 +412,8 @@ async def add_model_from_path(request: Request) -> dict[str, Any]:
     Detection + derivation + registry write + event emit live in
     :func:`hal0.services.models_service.add_from_path`.
     """
+    # The model store is being changed: its files are in flight (#3987).
+    refuse_during_store_change("register the model")
     registry = request.app.state.model_registry
     try:
         body = await request.json()
@@ -433,7 +436,7 @@ def _refuse_comfyui_path(body: dict[str, Any]) -> None:
         raise ImageAsset(details={"path": raw_path})
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, dependencies=[Depends(holds_model_store)])
 async def create_model(request: Request) -> dict[str, Any]:
     """Register a new model in the local ModelRegistry.
 
@@ -452,6 +455,8 @@ async def create_model(request: Request) -> dict[str, Any]:
     explicit non-empty ``provider`` in the body is never overridden; a null
     or blank ``provider`` is replaced with the derived value (#2199).
     """
+    # The model store is being changed: its files are in flight (#3987).
+    refuse_during_store_change("register the model")
     from hal0.registry.store import Model
 
     registry = request.app.state.model_registry
@@ -881,7 +886,7 @@ async def get_model(model_id: str, request: Request) -> dict[str, Any]:
     )
 
 
-@router.put("/{model_id}")
+@router.put("/{model_id}", dependencies=[Depends(holds_model_store)])
 async def update_model(model_id: str, request: Request) -> dict[str, Any]:
     """Apply partial updates to a registered model's metadata.
 
@@ -927,6 +932,8 @@ async def update_model(model_id: str, request: Request) -> dict[str, Any]:
         which the image catalog owns.
       * ``404 model.not_found`` — ``model_id`` not registered.
     """
+    # The model store is being changed: its files are in flight (#3987).
+    refuse_during_store_change("change the model")
     registry = request.app.state.model_registry
     try:
         body = await request.json()
@@ -998,7 +1005,7 @@ async def update_model(model_id: str, request: Request) -> dict[str, Any]:
     return _model_to_dict(model)
 
 
-@router.delete("/{model_id}/draft")
+@router.delete("/{model_id}/draft", dependencies=[Depends(holds_model_store)])
 async def delete_model_draft(model_id: str, request: Request) -> dict[str, Any]:
     """Unpair a model's speculative-decoding drafter and delete the file.
 
@@ -1010,6 +1017,8 @@ async def delete_model_draft(model_id: str, request: Request) -> dict[str, Any]:
     Errors: ``404 model.not_found`` (unknown model), ``404 model.draft_not_found``
     (no drafter paired).
     """
+    # The model store is being changed: its files are in flight (#3987).
+    refuse_during_store_change("remove the drafter")
     registry = request.app.state.model_registry
     async with record_action(
         request, category="model", action="model.draft_delete", target=model_id
@@ -1101,7 +1110,7 @@ async def set_model_default(model_id: str, request: Request) -> dict[str, Any]:
 # the 404/409 policy checks, and the terminal ``model.deleted`` emit.
 
 
-@router.delete("/{model_id}")
+@router.delete("/{model_id}", dependencies=[Depends(holds_model_store)])
 async def delete_model(
     model_id: str,
     request: Request,
@@ -1134,8 +1143,6 @@ async def delete_model(
     (``[{path, reason}]``), ``bytes_freed``, ``tombstoned`` and
     ``warnings``.
     """
-    # The store is being moved: its files are in flight (#3987).
-    refuse_during_store_change("delete the model")
     registry = request.app.state.model_registry
     # Wrap the whole resolve+cascade+remove so the durable audit row captures
     # BOTH the denied/unknown-id paths (404 / 409) and the successful delete
@@ -1144,6 +1151,9 @@ async def delete_model(
     async with record_action(
         request, category="model", action="model.delete", target=model_id
     ) as rec:
+        # The store is being moved: its files are in flight (#3987). Inside the
+        # audit block, so the refusal leaves an audit row like any other.
+        refuse_during_store_change("delete the model")
         if not registry.has(model_id):
             # Mirror the registry's typed envelope. We don't raise ModelNotFound
             # directly to avoid importing it at module scope; the registry's

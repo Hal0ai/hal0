@@ -18,10 +18,11 @@ import asyncio
 import ipaddress
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import ValidationError
 
 from hal0.api._redact import redact_config
+from hal0.api.deps import holds_model_store
 from hal0.api.middleware.error_codes import BadRequest, Hal0Error
 from hal0.comfyui.reach import editor_on_lan
 from hal0.config import network
@@ -375,7 +376,7 @@ async def get_models_config() -> dict[str, Any]:
     return redact_config(cfg.models.model_dump(mode="json"))
 
 
-@router.put("/models")
+@router.put("/models", dependencies=[Depends(holds_model_store)])
 async def update_models_config(request: Request) -> dict[str, Any]:
     """Replace the [models] section, persist hal0.toml, then re-scan.
 

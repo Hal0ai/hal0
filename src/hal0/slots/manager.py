@@ -54,6 +54,7 @@ from hal0.slots._cfg_helpers import (
     _cfg_to_dict,
     _model_default,
     heal_missing_llm_type,
+    is_image_editor_cfg,
 )
 from hal0.slots.abandon import abandon_probe, is_abandoned, wait_for_load
 from hal0.slots.activation import autoload_enabled, is_xdna_slot
@@ -2194,6 +2195,20 @@ class SlotManager:
         log.info("slot.load_wait_abandoned", extra={"slot": slot_name})
         return await self.status(self._resolve_alias(slot_name))
 
+    @staticmethod
+    def _refuse_image_editor_during_store_change(cfg: dict[str, Any]) -> None:
+        """Raise 409 ``models.store_migration_running`` for the image editor during a store change.
+
+        The editor writes under ``<store>/comfyui`` and mounts folders from it;
+        a store change moves that tree, and only starts while the editor is
+        stopped (#3987). Checked under the slot's lock, after a change could
+        have claimed the store while this load queued.
+        """
+        from hal0.registry.model_store import refuse_during_store_change
+
+        if is_image_editor_cfg(cfg):
+            refuse_during_store_change("start the image editor")
+
     async def _load(
         self,
         slot_name: str,
@@ -2245,6 +2260,7 @@ class SlotManager:
                 self._check_readmit_still_wanted(slot_name)
             cfg = await self._load_slot_config(slot_name)
             resolved_model = model_id or _model_default(cfg)
+            self._refuse_image_editor_during_store_change(cfg)
 
             current = self._current_state(slot_name)
             if current in (SlotState.READY, SlotState.SERVING, SlotState.IDLE):

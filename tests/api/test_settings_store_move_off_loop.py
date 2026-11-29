@@ -30,6 +30,7 @@ import hal0.registry.pull_jobs as pull_jobs
 from hal0.api import create_app
 from hal0.config import paths as cfg_paths
 from hal0.errors import Conflict
+from hal0.registry.store import ModelRegistry
 
 # The longest any test waits on the code under test.
 _BOUND_S = 5.0
@@ -345,8 +346,12 @@ async def test_writers_of_the_store_wait_for_a_store_change(
     target = tmp_path / "new-store"
     target.mkdir()
 
+    app = create_app()
+    # The delete looks the registry up before its refusal, inside its audit
+    # record; without the lifespan the app has none.
+    app.state.model_registry = ModelRegistry()
     with _held_move(monkeypatch) as (moving, release):
-        async with _asgi_client() as client:
+        async with _asgi_client(app) as client:
             move = asyncio.create_task(
                 client.post(_STORE, json={"path": str(target), "migrate": True})
             )
