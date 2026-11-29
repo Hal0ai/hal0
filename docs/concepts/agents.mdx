@@ -60,7 +60,11 @@ vetted v0.22.4 or v0.22.2 build is refused as a downgrade. Those older commits s
 vetted so the automatic flip-back to the previous release when a new one fails
 its start check, and a box still on it, keep working.
 
-The agent process binds to **loopback only**. Chatting with Hermes happens in
+The agent process binds to **loopback only**. hal0 reaches its API server on
+loopback whatever host `config.yaml` or `.env` names: a host other than
+`localhost`, `127.0.0.0/8` or `::1` is read as `127.0.0.1`, so a gateway bound
+to all interfaces is still reached, and one bound to a single LAN address only
+reads as down. Chatting with Hermes happens in
 Hermes's own dashboard (its Chat tab), which the hal0 dashboard links to once
 its address is set on Settings → Network (`[network].hermes_public_url`); hal0
 does not proxy it. The old agent chat

@@ -441,7 +441,20 @@ The move leaves an old entry where it is, and names it in the `hal0-api` log as
   an `active.txt` whose value is not such an id.
 
 It also leaves the whole old directory alone when that directory is a symlink
-or not owned by `hal0`. `hal0 doctor all` shows the result in its "Persona
+or not owned by `hal0`.
+
+Three consequences of the move:
+
+- The store is `0750`, so `hal0 agent personas list` and `show` need an
+  account in the `hal0` group, or `sudo hal0 agent personas list`.
+- A root-run persona command, or `hal0 agent install hermes --reset-personas`,
+  before `hal0-api` first starts on the new release writes the default
+  `hermes.toml` and `active.txt` into the new store. The move then does not
+  carry an edited `hermes.toml` or the old active pointer; custom personas are
+  still carried.
+- A rollback to an earlier release reads the old files as they were at the
+  move. After rolling forward again the new store wins: an edit made in the old
+  place during the rollback is not carried. `hal0 doctor all` shows the result in its "Persona
 store move" row: a failure when the new store cannot be used or a file is still
 to be copied, and a warning that names each entry the move left behind.
 
