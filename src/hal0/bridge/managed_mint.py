@@ -189,7 +189,11 @@ def mint_and_share(
     try:
         home, path, data = _hal0_section(harness, name)
     except OwnerWorkTimeout:
-        raise  # a stalled read is an error, never "absent" (#4312)
+        # Cannot fire today: this runs only as the hal0 user (in-process, or
+        # re-run through as_hal0_argv), and as_owner applies the time limit
+        # only when the caller is root. If it is ever run as root, a stalled
+        # read must stay the command's error, never "absent" (#4312).
+        raise
     except Exception:  # read_client_config does not raise; belt and braces
         home, path, data = Path.home(), Path(), None
     harnesses = data.get("harnesses") if data is not None else None

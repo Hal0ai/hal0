@@ -641,10 +641,14 @@ def test_a_grandchild_holding_the_pipe_is_killed_with_the_child(tmp_path: Path) 
             os.kill(grandchild, 0)
         except ProcessLookupError:
             break
-        # A killed grandchild is init's zombie for a moment.
-        with open(f"/proc/{grandchild}/stat") as fh:
-            if fh.read().split(") ", 1)[1].startswith("Z"):
-                break
+        # A killed grandchild is init's zombie for a moment; it can also be
+        # reaped between the two reads, which means it is gone.
+        try:
+            with open(f"/proc/{grandchild}/stat") as fh:
+                if fh.read().split(") ", 1)[1].startswith("Z"):
+                    break
+        except FileNotFoundError:
+            break
         time.sleep(0.05)
     else:
         _kill_recorded(tmp_path / "grandchild")
@@ -704,6 +708,50 @@ def test_as_owner_names_the_tree_and_path_when_the_limit_passes(tmp_path, monkey
     with pytest.raises(owner_fs.OwnerWorkTimeout) as caught:
         owner_fs.as_owner(tmp_path, target, lambda: time.sleep(30) or b"", timeout=0.5)
     assert str(target) in str(caught.value) and str(tmp_path) in str(caught.value)
+
+
+def test_a_child_that_answers_and_then_does_not_exit_is_stopped(tmp_path: Path) -> None:
+    """The limit holds until the child is reaped: one that answered, closed the
+    pipe and then hangs on its way out is ended within the bound, and the call
+    raises OwnerWorkTimeout saying it answered, never returns its answer."""
+    import time
+
+    def answers_then_hangs() -> bytes:
+        _record_self(tmp_path / "pid")
+        real_exit = os._exit
+
+        def hanging_exit(code: int) -> None:
+            os.closerange(3, 65536)  # the answer pipe is closed: it has answered
+            time.sleep(30)
+            real_exit(code)
+
+        os._exit = hanging_exit  # type: ignore[assignment]
+        return b"the answer"
+
+    started = time.monotonic()
+    try:
+        with pytest.raises(
+            owner_fs.OwnerWorkTimeout, match="answered, but its process did not end"
+        ):
+            owner_fs.run_as_owner(os.getuid(), os.getgid(), answers_then_hangs, timeout=1.0)
+        assert time.monotonic() - started < 1.0 + owner_fs.EXIT_GRACE_S + 6
+        pid = _recorded_pid(tmp_path / "pid")
+        with pytest.raises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
+    finally:
+        _kill_recorded(tmp_path / "pid")
+
+
+def test_an_answer_at_the_edge_of_the_limit_is_kept() -> None:
+    """A child that answers just before the limit and exits at once is not
+    stopped: it gets EXIT_GRACE_S to exit."""
+    import time
+
+    def late_but_honest() -> bytes:
+        time.sleep(0.8)
+        return b"ok"
+
+    assert owner_fs.run_as_owner(os.getuid(), os.getgid(), late_but_honest, timeout=1.0) == b"ok"
 
 
 def test_quick_work_and_a_long_limit_are_unaffected() -> None:

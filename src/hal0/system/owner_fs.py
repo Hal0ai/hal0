@@ -168,7 +168,12 @@ def run_as_owner(
     child and its process group are killed and :class:`OwnerWorkTimeout` is
     raised (#4312), so the account whose tree the work is in cannot hold root's
     command indefinitely. The child is killed the same way when the wait
-    itself is interrupted.
+    itself is interrupted; the interruption then propagates as it was raised.
+    The limit holds until the child has exited, not only until it answered:
+    one that answered and then does not exit in time (given
+    :data:`EXIT_GRACE_S` when it answered at the very edge) is ended too, and
+    the call raises :class:`OwnerWorkTimeout` saying that it answered and that
+    what it wrote may be in place. Its answer is not used.
 
     The child first starts a session of its own (so root's controlling
     terminal is not reachable through ``/dev/tty``), puts stdin, stdout and
@@ -235,6 +240,7 @@ def run_as_owner(
     deadline = None if timeout is None else time.monotonic() + timeout
     timed_out = False
     answered = False
+    late_exit = False
     try:
         poller = select.poll()
         poller.register(rfd, select.POLLIN | select.POLLHUP | select.POLLERR)
@@ -256,6 +262,16 @@ def run_as_owner(
             chunks.append(chunk)
     finally:
         os.close(rfd)
+        status: int | None = None
+        if answered:
+            # The answer is in; the deadline still holds until the child has
+            # exited. One that answered and then does not exit in time (stuck
+            # on its way out) is ended like one that never answered, and the
+            # call raises: its answer is not used (#4312 review).
+            exit_by = None if deadline is None else max(deadline, time.monotonic() + EXIT_GRACE_S)
+            status = _wait_until(pid, exit_by)
+            if status is None:
+                answered, timed_out, late_exit = False, True, True
         if not answered:
             # Past the limit, or the wait itself was interrupted (Ctrl-C, a
             # signal handler): the child is ended either way, with its process
@@ -265,7 +281,12 @@ def run_as_owner(
                 os.killpg(pid, signal.SIGKILL)
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.kill(pid, signal.SIGKILL)
-        status = _reap(pid, killed=not answered)
+            status = _reap(pid, killed=True)
+    if late_exit:
+        raise OwnerWorkTimeout(
+            f"the work as uid {uid} answered, but its process did not end within "
+            f"{timeout:g} s and was stopped; what it wrote may be in place"
+        )
     if timed_out:
         raise OwnerWorkTimeout(
             f"the work as uid {uid} took longer than {timeout:g} s and was stopped"
@@ -288,6 +309,26 @@ def run_as_owner(
         err = answer.get("errno")
         raise OSError(err, msg) if isinstance(err, int) else OSError(msg)
     return base64.b64decode(answer.get("data") or "")
+
+
+#: Seconds a child that answered at the very edge of its time limit is
+#: still given to exit, so an honest one is not stopped for answering late.
+EXIT_GRACE_S = 3.0
+
+
+def _wait_until(pid: int, deadline: float | None) -> int | None:
+    """Wait for ``pid`` to exit by ``deadline`` (``time.monotonic``); its wait
+    status, or ``None`` when the deadline passed first. With no deadline the
+    wait has no limit, as the caller asked for none."""
+    if deadline is None:
+        return os.waitpid(pid, 0)[1]
+    while True:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            return status
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.01)
 
 
 def _reap(pid: int, *, killed: bool) -> int | None:
