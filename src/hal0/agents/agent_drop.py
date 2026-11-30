@@ -154,7 +154,6 @@ _libc = ctypes.CDLL(None, use_errno=True)
 
 #: Module-level seams for tests (they never drop).
 _getpid = os.getpid
-_setsid = os.setsid
 
 
 def _set_no_new_privs() -> None:
@@ -208,16 +207,15 @@ def as_agent(
     umask: int = DEFAULT_UMASK,
 ) -> bytes:
     """``fn()`` through :func:`owner_fs.as_owner`. When that runs it in a forked
-    child dropped to the tree's owner, the child, after the drop, starts a new
-    session, sets ``no_new_privs``, resets its environment (``env`` adds to
-    it), takes stdin from ``/dev/null``, cwd ``/`` and ``umask``, and only then
-    runs ``fn``. Any of those failing fails the work."""
+    child, :func:`owner_fs.run_as_owner` creates the session and drops to the
+    tree's owner. The child then sets ``no_new_privs``, resets its environment
+    (``env`` adds to it), takes stdin from ``/dev/null``, cwd ``/`` and ``umask``,
+    and only then runs ``fn``. Any of those failing fails the work."""
     parent = _getpid()
     child_env = _child_env(tree, env)
 
     def guarded() -> bytes:
         if _getpid() != parent:
-            _setsid()
             _set_no_new_privs()
             _reset_environ(child_env if child_env is not None else {"PATH": owner_fs.SYSTEM_PATH})
             _reset_process(umask)

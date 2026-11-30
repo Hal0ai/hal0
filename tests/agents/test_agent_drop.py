@@ -124,7 +124,6 @@ def test_drop_command_refuses_unexpected_shape(monkeypatch, bins, tmp_path):
 @pytest.fixture
 def child_steps(monkeypatch):
     calls: list[object] = []
-    monkeypatch.setattr(agent_drop, "_setsid", lambda: calls.append("setsid"))
     monkeypatch.setattr(agent_drop, "_set_no_new_privs", lambda: calls.append("nnp"))
     monkeypatch.setattr(agent_drop, "_reset_environ", lambda env: calls.append(("env", dict(env))))
     monkeypatch.setattr(agent_drop, "_reset_process", lambda umask: calls.append(("reset", umask)))
@@ -137,7 +136,7 @@ def test_as_agent_not_root_runs_directly(monkeypatch, tmp_path, child_steps):
     assert child_steps == []
 
 
-def test_as_agent_child_sets_session_nnp_env_before_work(monkeypatch, tmp_path, child_steps):
+def test_as_agent_child_sets_nnp_and_environment_before_work(monkeypatch, tmp_path, child_steps):
     monkeypatch.setattr(owner_fs, "is_root", lambda: True)
     monkeypatch.setattr(owner_fs, "check_tree_entry", lambda tree: None)
     monkeypatch.setattr(owner_fs, "tree_owner", lambda tree: (4242, 4242))
@@ -167,8 +166,8 @@ def test_as_agent_child_sets_session_nnp_env_before_work(monkeypatch, tmp_path, 
     )
     assert out == b"done"
     assert seen["ids"] == (4242, 4242)
-    assert child_steps[:2] == ["setsid", "nnp"]
-    kind, env = child_steps[2]
+    assert child_steps[0] == "nnp"
+    kind, env = child_steps[1]
     assert kind == "env"
     assert env == {
         "HOME": "/h/agent",
@@ -177,8 +176,24 @@ def test_as_agent_child_sets_session_nnp_env_before_work(monkeypatch, tmp_path, 
         "PATH": owner_fs.SYSTEM_PATH,
         "HERMES_HOME": "/h/agent/.hermes",
     }
-    assert child_steps[3] == ("reset", 0o077)
-    assert child_steps[4] == "work"
+    assert child_steps[2:] == [("reset", 0o077), "work"]
+
+
+def test_as_agent_runs_in_the_owner_childs_new_session(monkeypatch, tmp_path):
+    import os
+
+    uid, gid = os.getuid(), os.getgid()
+    monkeypatch.setattr(os, "geteuid", lambda: uid)
+
+    def fork_owner(tree, path, fn, *, check):
+        return owner_fs.run_as_owner(uid, gid, fn)
+
+    monkeypatch.setattr(owner_fs, "as_owner", fork_owner)
+
+    def work() -> bytes:
+        return b"new session" if os.getsid(0) == os.getpid() else b"old session"
+
+    assert agent_drop.as_agent(tmp_path, tmp_path / "f", work) == b"new session"
 
 
 def test_as_agent_child_step_failure_fails_work(monkeypatch, tmp_path, child_steps):
