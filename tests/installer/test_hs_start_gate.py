@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
@@ -1354,7 +1355,7 @@ def test_the_probe_bound_holds_even_when_the_attempt_hangs(monkeypatch: pytest.M
 def test_the_probe_goes_through_the_proxy_the_unit_names() -> None:
     with _endpoint() as (proxy, hits):
         assert gate.probe_endpoint("http://hub.invalid", {"http_proxy": proxy}) is True
-    assert len(hits) == 1 and hits[0].startswith("http://hub.invalid")
+    assert len(hits) == 1 and urllib.parse.urlsplit(hits[0]).hostname == "hub.invalid"
 
 
 def test_no_proxy_is_honoured() -> None:
