@@ -93,16 +93,18 @@ def _pipe_above_std() -> tuple[int, int]:
     With the parent's standard streams closed, ``os.pipe`` hands out 0-2, and
     the child's ``dup2`` of ``/dev/null`` onto them would overwrite its answer
     pipe. Both ends are moved up with ``F_DUPFD_CLOEXEC``."""
-    rfd, wfd = os.pipe()
-    out = []
-    for fd in (rfd, wfd):
-        if fd > 2:
-            out.append(fd)
-            continue
-        moved = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
-        os.close(fd)
-        out.append(moved)
-    return out[0], out[1]
+    fds = list(os.pipe())
+    try:
+        for index, fd in enumerate(fds):
+            if fd < 3:
+                fds[index] = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+                os.close(fd)
+    except BaseException:
+        for fd in fds:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        raise
+    return fds[0], fds[1]
 
 
 def _close_all_but(keep: int) -> None:
@@ -111,15 +113,12 @@ def _close_all_but(keep: int) -> None:
 
     The open descriptors are listed from ``/proc/self/fd``, so the cost does
     not grow with the descriptor limit and a descriptor numbered above the
-    current soft limit is closed too (#4311 review: ``closerange`` up to a
-    limit of 2**30 took about 105 s where Python lacks ``close_range``). Only
-    without ``/proc`` does it fall back to a bounded ``closerange``."""
+    current soft limit is closed too. If the list is unavailable, refuse the
+    work because the current limits cannot account for every inherited fd."""
     try:
         listed = os.listdir("/proc/self/fd")
-    except OSError:
-        os.closerange(3, keep)
-        os.closerange(keep + 1, 1 << 16)
-        return
+    except OSError as exc:
+        raise OSError(exc.errno, "cannot list inherited descriptors in /proc/self/fd") from exc
     for name in listed:
         try:
             fd = int(name)
@@ -127,8 +126,11 @@ def _close_all_but(keep: int) -> None:
             continue
         if fd > 2 and fd != keep:
             # The listing's own descriptor is already closed.
-            with contextlib.suppress(OSError):
+            try:
                 os.close(fd)
+            except OSError as exc:
+                if exc.errno != errno.EBADF:
+                    raise
 
 
 def run_as_owner(uid: int, gid: int, fn: Callable[[], bytes]) -> bytes:

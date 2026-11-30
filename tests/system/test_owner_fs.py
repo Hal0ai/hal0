@@ -441,21 +441,58 @@ def test_the_answer_still_arrives_after_the_descriptors_are_closed(tmp_path: Pat
 def test_a_descriptor_above_a_lowered_soft_limit_is_closed(tmp_path: Path) -> None:
     """A descriptor root opened at a high number, then the soft limit lowered:
     the child still closes it (a closerange up to the limit would not)."""
+    import fcntl
     import json
     import resource
 
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft != resource.RLIM_INFINITY and soft < 16:
+        pytest.skip("the descriptor limit leaves too little room for the child")
+    target = 4000 if soft == resource.RLIM_INFINITY else min(soft - 1, 4000)
     held = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
-    high = __import__("fcntl").fcntl(held, __import__("fcntl").F_DUPFD, min(hard - 1, 4000))
-    os.close(held)
     try:
-        resource.setrlimit(resource.RLIMIT_NOFILE, (min(soft, 1024), hard))
+        high = fcntl.fcntl(held, fcntl.F_DUPFD, target)
+    finally:
+        os.close(held)
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (high, hard))
         fds = json.loads(owner_fs.run_as_owner(os.getuid(), os.getgid(), _child_fds))
     finally:
         resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
         os.close(high)
     assert str(high) not in fds
     assert str(tmp_path) not in fds.values()
+
+
+def test_pipe_relocation_failure_closes_both_ends(monkeypatch: pytest.MonkeyPatch) -> None:
+    import errno
+    from unittest.mock import Mock
+
+    close = Mock()
+    duplicate = Mock(side_effect=[3, OSError(errno.EMFILE, "too many open files")])
+    with monkeypatch.context() as patch:
+        patch.setattr(owner_fs.os, "pipe", lambda: (0, 1))
+        patch.setattr(owner_fs.os, "close", close)
+        patch.setattr(owner_fs.fcntl, "fcntl", duplicate)
+        with pytest.raises(OSError) as exc:
+            owner_fs._pipe_above_std()
+    assert exc.value.errno == errno.EMFILE
+    assert sorted(call.args[0] for call in close.call_args_list) == [0, 1, 3]
+
+
+def test_the_child_refuses_work_when_descriptors_cannot_be_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listdir = os.listdir
+
+    def without_proc(path):
+        if path == "/proc/self/fd":
+            raise FileNotFoundError(path)
+        return listdir(path)
+
+    monkeypatch.setattr(os, "listdir", without_proc)
+    with pytest.raises(OSError, match="cannot list inherited descriptors"):
+        owner_fs.run_as_owner(os.getuid(), os.getgid(), lambda: b"unexpected result")
 
 
 def test_a_parent_with_its_standard_streams_closed_still_gets_its_answer(tmp_path: Path) -> None:
