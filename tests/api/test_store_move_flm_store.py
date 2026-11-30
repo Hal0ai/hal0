@@ -302,6 +302,32 @@ def test_the_link_follows_when_the_old_place_holds_only_the_same_folders(
     assert os.readlink(link) == str(new)
 
 
+@pytest.mark.parametrize("old_copy_left", [False, True])
+def test_a_link_made_through_an_alias_of_the_old_store_follows(
+    tmp_hal0_home: str, tmp_path: Path, old_copy_left: bool
+) -> None:
+    """#4294: a cache link written through a directory link that leads to the
+    old store is a link to the old store, and follows the move: when the old
+    place is gone, and when it still holds a copy of what moved."""
+    from hal0.providers.flm import repoint_flm_link_after_store_move
+
+    disk = tmp_path / "old-disk"
+    old = disk / "flm" / "models"
+    alias = tmp_path / "alias"
+    disk.mkdir()
+    alias.symlink_to(disk, target_is_directory=True)
+    link = _cache_link(alias / "flm" / "models")
+    new = tmp_path / "new-flm"
+    _flm_folder(new, "moved")
+    if old_copy_left:
+        _flm_folder(old, "moved")
+
+    out = repoint_flm_link_after_store_move(str(old), str(new))
+
+    assert out == {"link": "repointed", "target": str(new)}
+    assert os.readlink(link) == str(new)
+
+
 def test_a_cache_that_is_no_link_is_left_for_the_next_pull(
     tmp_hal0_home: str, tmp_path: Path
 ) -> None:
