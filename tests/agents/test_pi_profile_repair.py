@@ -334,8 +334,11 @@ def test_an_entry_replaced_after_the_listing_stops_the_apply(
     """Same path, another inode: not the entry the operator approved."""
     plan = po.plan_repair(home, OWNER, OWNER)
     settings = home / ".pi" / "agent" / "settings.json"
-    settings.unlink()
-    settings.write_text("{}")
+    # Written beside it and moved over it, so the new inode exists before the
+    # old one is freed and cannot reuse its number.
+    fresh = settings.with_name("settings.json.new")
+    fresh.write_text("{}")
+    os.replace(fresh, settings)
     done, record = _recorder()
     with pytest.raises(po.RepairStopped, match=r"settings\.json changed since the listing"):
         po.apply_repair(plan, fchown_entry=record)  # type: ignore[arg-type]
@@ -358,8 +361,9 @@ def test_a_file_swapped_after_it_was_seen_is_not_reowned(home: Path, as_root_lef
     fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         s = po.Seen(fd, "settings.json", ".pi/agent/settings.json", os.lstat(path), ME)
-        path.unlink()
-        path.write_text("{}")  # a new inode under the same name
+        fresh = path.with_name("settings.json.new")
+        fresh.write_text("{}")
+        os.replace(fresh, path)  # a new inode under the same name, never a reused number
         with pytest.raises(OSError) as caught:
             po._fchown_entry(s, ME, os.getgid())
     finally:
