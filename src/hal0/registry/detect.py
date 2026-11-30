@@ -451,13 +451,16 @@ def has_hgn_magic(path: Path) -> bool:
 
 
 def _companion_target(sibling: Path, checkpoint_inside: bool) -> Path | None:
-    """The path to examine for one companion file, or ``None`` to leave it out.
+    """The path to examine for one sibling of a halogen file, or ``None``.
 
-    A companion is examined only through its real path, and only when that
-    lies under a model root (:func:`hal0.config.paths.inside_model_roots`) or,
-    for a checkpoint that is not under one, in the checkpoint's own real
-    directory. A link next to a checkpoint that points anywhere else is left
-    out exactly as a missing companion is.
+    The one rule for both directions of the companion relation: a
+    checkpoint's companions (:func:`_halogen_companions`) and a companion's
+    owning checkpoints (:func:`halogen_companion_owners`). A sibling is
+    examined only through its real path, and only when that lies under a
+    model root (:func:`hal0.config.paths.inside_model_roots`) or, for a file
+    that is not under one (``checkpoint_inside`` false), in that file's own
+    real directory. A link that points anywhere else is left out exactly as a
+    missing file is.
     """
     from hal0.config.paths import inside_model_roots
 
@@ -563,20 +566,31 @@ def halogen_companion_owners(path: Path) -> list[str]:
     """Names of the halogen checkpoints a companion file at ``path`` belongs to.
 
     Every non-companion ``.hgn`` file with the ``HGN1`` magic in the same
-    directory, sorted. Empty when the directory holds none or cannot be listed.
+    directory, sorted, each examined through :func:`_companion_target` (the
+    rule a checkpoint's own companions are read by), so a link that leads
+    anywhere else is not examined and not named. Empty when the directory
+    holds none or cannot be listed.
     """
+    from hal0.config.paths import inside_model_roots
+
     try:
         siblings = sorted(path.parent.iterdir())
     except OSError:
         return []
-    return [
-        sibling.name
-        for sibling in siblings
-        if sibling.suffix.lower() == ".hgn"
-        and not is_halogen_companion(sibling.name)
-        and sibling.is_file()
-        and has_hgn_magic(sibling)
-    ]
+    inside = inside_model_roots(path) is not None
+    owners: list[str] = []
+    for sibling in siblings:
+        if sibling.suffix.lower() != ".hgn" or is_halogen_companion(sibling.name):
+            continue
+        target = _companion_target(sibling, inside)
+        if target is None:
+            continue
+        try:
+            if target.is_file() and has_hgn_magic(target):
+                owners.append(sibling.name)
+        except OSError:
+            continue
+    return owners
 
 
 def halogen_registration(detection: DetectionResult) -> tuple[list[str], dict[str, Any]]:

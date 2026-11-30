@@ -5,6 +5,8 @@ from __future__ import annotations
 import struct
 from pathlib import Path
 
+import pytest
+
 from hal0.registry.detect import (
     HALOGEN_COMPANION_SUFFIXES,
     HALOGEN_VISION_SIDECAR,
@@ -670,3 +672,35 @@ class TestHalogenCompanionOwners:
         table.write_bytes(HGN_MAGIC + b"n" * 20)
         (tmp_path / "other.hgn").write_bytes(b"NOPE" + b"\x00" * 8)  # no HGN1 magic
         assert halogen_companion_owners(table) == []
+
+    def test_a_checkpoint_named_link_out_of_the_roots_is_not_named(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#4331: a sibling is examined through the same rule as a checkpoint's
+        own companions; a link to a file outside the roots is left out and its
+        target is not opened."""
+        import os
+
+        store = tmp_path / "store"
+        store.mkdir()
+        monkeypatch.setenv("HAL0_MODEL_STORE", str(store))
+        outside = tmp_path / "elsewhere"
+        outside.mkdir()
+        (outside / "secret.hgn").write_bytes(HGN_MAGIC + b"s" * 20)
+        (store / "qwen38-flash-next-ht43.hgn").write_bytes(HGN_MAGIC + b"c" * 20)
+        (store / "linked-ckpt.hgn").symlink_to(outside / "secret.hgn")
+        table = store / "qwen38-flash-next-ngram.hgn"
+        table.write_bytes(HGN_MAGIC + b"n" * 20)
+        opened: list[str] = []
+        real_open = os.open
+
+        def spy(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+            opened.append(os.path.realpath(os.fspath(path)))
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", spy)
+        assert halogen_companion_owners(table) == ["qwen38-flash-next-ht43.hgn"]
+        assert str((outside / "secret.hgn").resolve()) not in opened
+
+    def test_an_unreadable_directory_names_none(self, tmp_path: Path) -> None:
+        assert halogen_companion_owners(tmp_path / "missing" / "qwen38-flash-next-ngram.hgn") == []
