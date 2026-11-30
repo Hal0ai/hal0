@@ -351,14 +351,32 @@ class ApprovalQueue:
 
         try:
             result = await executor(entry.args)
-            entry.state = "executed"
             entry.result = result
-            log.info(
-                "mcp.approval.executed",
-                approval_id=approval_id,
-                tool=entry.tool,
-            )
-            await self._emit(_Event(kind="executed", entry=entry.as_dict()))
+            error = result.get("error") if isinstance(result, dict) else None
+            # Match the MCP failure envelope, not a domain object's status
+            # (a crashed slot can successfully report status="error").
+            if (
+                isinstance(result, dict)
+                and result.get("status") == "error"
+                and isinstance(error, dict)
+                and isinstance(error.get("code"), str)
+            ):
+                entry.state = "failed"
+                entry.error = error["code"]
+                log.warning(
+                    "mcp.approval.failed",
+                    approval_id=approval_id,
+                    tool=entry.tool,
+                    error=entry.error,
+                )
+            else:
+                entry.state = "executed"
+                log.info(
+                    "mcp.approval.executed",
+                    approval_id=approval_id,
+                    tool=entry.tool,
+                )
+            await self._emit(_Event(kind=entry.state, entry=entry.as_dict()))
         except Exception as exc:  # pragma: no cover — surfaced to caller
             entry.state = "failed"
             entry.error = f"{type(exc).__name__}: {exc}"
