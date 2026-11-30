@@ -1563,3 +1563,29 @@ def test_other_policies_keep_every_stale_page_as_attention(
     assert body["knowledge"]["stale_grace_s"] is None
     step = _steps(body)["knowledge"]
     assert step["reason_code"] == "knowledge_stale"
+
+
+def test_a_failed_page_read_ends_the_other_page_reads() -> None:
+    """#4305: when one page of a read-together set fails, the other page reads
+    are cancelled and awaited instead of running on past the collection."""
+    from hal0.api.routes._memory_health_collect import _gather_or_cancel
+
+    ended: list[str] = []
+
+    async def fails() -> None:
+        await asyncio.sleep(0)
+        raise RuntimeError("page failed")
+
+    async def slow() -> None:
+        try:
+            await asyncio.sleep(30)
+        finally:
+            ended.append("slow")
+
+    async def run() -> None:
+        with pytest.raises(RuntimeError, match="page failed"):
+            await _gather_or_cancel([slow(), fails(), slow()])
+        # Checked before asyncio.run's own shutdown cancels whatever is left.
+        assert ended == ["slow", "slow"]
+
+    asyncio.run(run())

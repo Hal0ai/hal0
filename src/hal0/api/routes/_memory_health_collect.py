@@ -39,7 +39,7 @@ import logging
 import re
 import time
 from collections import Counter, deque
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Coroutine, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -350,6 +350,22 @@ def _operations_page(page: Any) -> tuple[list[Any], int | None]:
     return page["operations"], _count(page.get("total"))
 
 
+async def _gather_or_cancel(coros: Iterable[Awaitable[Any]]) -> list[Any]:
+    """Await every read; when one fails or the wait is cancelled, end the rest.
+
+    A plain ``gather`` passes the first error on and leaves the other reads
+    running, holding their reader slots past the collection (#4305).
+    """
+    tasks = [asyncio.ensure_future(c) for c in coros]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+
 async def read_operations(
     reader: EngineReader,
     bank_id: str,
@@ -395,8 +411,8 @@ async def read_operations(
         # The total names every remaining page, so they are read together (the reader
         # bounds how many are in flight) rather than one after another.
         offsets = range(read, min(total, cap), OPERATIONS_PAGE)
-        pages = await asyncio.gather(
-            *(reader.get(path, {**base, "offset": offset}) for offset in offsets)
+        pages = await _gather_or_cancel(
+            reader.get(path, {**base, "offset": offset}) for offset in offsets
         )
         for page in pages:
             out.absorb(_operations_page(page)[0], status, now, keep=keep)
