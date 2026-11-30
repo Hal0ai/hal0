@@ -322,6 +322,15 @@ def _config_lines(config: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _clean(value: Any) -> str:
+    """One line of plan text for the panel: control characters replaced,
+    a line break shown as " ⏎ ", and markup escaped. Refusals and warnings
+    can carry names another account chose (#4312 review)."""
+    from hal0.cli._shared import plain_text
+
+    return escape(plain_text(str(value), keep_newlines=False))
+
+
 def _print_plan(plan: dict[str, Any], *, applied: bool) -> None:
     rows = plan.get("banks") or []
     if rows:
@@ -355,8 +364,8 @@ def _print_plan(plan: dict[str, Any], *, applied: bool) -> None:
         lines.append(f"duration: about {max(1, round(plan['estimate_s'] / 60))} min")
     for blocker in plan.get("blocking") or []:
         lines.append(
-            f"cutover: [yellow]held back by {escape(str(blocker.get('bank')))}[/yellow]: "
-            f"{escape(str(blocker.get('reason')))}. {escape(str(blocker.get('fix')))}"
+            f"cutover: [yellow]held back by {_clean(blocker.get('bank'))}[/yellow]: "
+            f"{_clean(blocker.get('reason'))}. {_clean(blocker.get('fix'))}"
         )
     if plan.get("pending"):
         lines.append(
@@ -379,10 +388,10 @@ def _print_plan(plan: dict[str, Any], *, applied: bool) -> None:
         "what the targets are missing is sent. --apply is your consent to that"
     )
     for warning in plan.get("warnings") or []:
-        lines.append(f"[yellow]note: {escape(str(warning))}[/yellow]")
+        lines.append(f"[yellow]note: {_clean(warning)}[/yellow]")
     refusals = plan.get("refusals") or []
     for refusal in refusals:
-        lines.append(f"[red]refused: {escape(str(refusal.get('message')))}[/red]")
+        lines.append(f"[red]refused: {_clean(refusal.get('message'))}[/red]")
     if not refusals and not applied:
         lines.append("[dim]Plan only, nothing was changed. Re-run as root with --apply.[/dim]")
     console.print(Panel("\n".join(lines), border_style="red" if refusals else "dim"))

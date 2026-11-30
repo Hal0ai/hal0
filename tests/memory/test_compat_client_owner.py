@@ -31,7 +31,7 @@ def _as_root_in(
     owner-run was asked to drop to; the work itself runs in-process."""
     dropped: list[tuple[int, int]] = []
 
-    def run(uid: int, gid: int, fn: Callable[[], bytes]) -> bytes:
+    def run(uid: int, gid: int, fn: Callable[[], bytes], *, timeout: float | None) -> bytes:
         dropped.append((uid, gid))
         return fn()
 

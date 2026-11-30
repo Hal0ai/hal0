@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Protocol
 
 from hal0.config import paths as _paths
+from hal0.system.owner_fs import OwnerWorkTimeout
 
 # ── Errors ────────────────────────────────────────────────────────────────────
 
@@ -457,6 +458,11 @@ class AgentManager:
         try:
             driver = _driver_for(name)
             driver.uninstall()
+        except OwnerWorkTimeout:
+            # The driver's work in the home was stopped part-way: the record
+            # stays, so the operator sees it and can run the uninstall again
+            # (#4312), rather than "uninstalled" with hal0's entries left.
+            raise
         except Exception:
             # Surface? No — log via stderr. The caller (CLI/API) wraps
             # this in their own error envelope. We intentionally

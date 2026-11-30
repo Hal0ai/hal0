@@ -195,9 +195,9 @@ def test_root_does_every_home_operation_as_the_homes_owner(home, tmp_path, monke
     drops: list[int] = []
     real_run = owner_fs.run_as_owner
 
-    def run(uid, gid, fn):
+    def run(uid, gid, fn, *, timeout):
         drops.append(uid)
-        return real_run(uid, gid, fn)
+        return real_run(uid, gid, fn, timeout=timeout)
 
     monkeypatch.setattr(owner_fs, "run_as_owner", run)
     for name in ("write_atomic", "read_regular", "remove_tree"):

@@ -26,6 +26,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from hal0.cli._shared import CliApiError, _api_base, _api_unreachable, api_get, die
+from hal0.system.owner_fs import OwnerWorkTimeout
 
 models_app = typer.Typer(help="Inspect the configured embeddings/reranker/decision models.")
 agents_app = typer.Typer(help="Install and configure coding-agent memory integrations.")
@@ -432,7 +433,8 @@ def agents_install_cmd(
             )
         merged = _merge_coding_agent_config(after, harness, url=url, key=key)
         _write_private_json(config_path, merged)
-    except (ValueError, OSError) as exc:
+    # A stopped owner run is neither (#4312): one Error: line, not a traceback.
+    except (ValueError, OSError, OwnerWorkTimeout) as exc:
         die(f"could not write {config_path}: {exc}")
         return
     shown = _redacted(merged)

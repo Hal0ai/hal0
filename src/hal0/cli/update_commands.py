@@ -1505,6 +1505,7 @@ def _update_pi() -> None:
     from hal0.agents.manager import AgentError, _driver_for
     from hal0.components.pi_arm import converge_pi
     from hal0.components.state import record_component_result
+    from hal0.system.owner_fs import OwnerWorkTimeout
 
     upgrade = getattr(_driver_for("pi"), "upgrade", None)
     if upgrade is None:
@@ -1515,7 +1516,8 @@ def _update_pi() -> None:
         # The driver reports what it changed outside pi's own tree; a stand-in
         # driver that returns nothing changed nothing.
         result = upgrade() or {}
-    except (AgentError, OSError) as exc:  # a refused path is an OSError (#4292)
+    # A refused path is an OSError (#4292); a stopped owner run is neither (#4312).
+    except (AgentError, OSError, OwnerWorkTimeout) as exc:
         die(f"pi update failed: {exc}")
         return
     record_component_result("pi", converge_pi())

@@ -305,11 +305,13 @@ def _install_pi() -> None:
         return
 
     from hal0.agents.manager import AgentError, AgentManager
+    from hal0.system.owner_fs import OwnerWorkTimeout
 
     console.print("[bold]Provisioning pi[/bold] → ~/.pi (theme · hal0 provider · memory wiring) …")
     try:
         rec = AgentManager().install("pi")
-    except (AgentError, OSError) as exc:  # a refused path is an OSError (#4292)
+    # A refused path is an OSError (#4292); a stopped owner run is neither (#4312).
+    except (AgentError, OSError, OwnerWorkTimeout) as exc:
         die(f"pi install failed: {exc}")
         return
     console.print(
@@ -1467,8 +1469,16 @@ def agent_uninstall(
             die("pi was provisioned into the invoking user's home — run as root to uninstall.")
             return
         from hal0.agents.manager import AgentManager
+        from hal0.system.owner_fs import OwnerWorkTimeout
 
-        if AgentManager().uninstall("pi"):
+        try:
+            removed = AgentManager().uninstall("pi")
+        except OwnerWorkTimeout as exc:
+            # The work in the home was stopped part-way; the record stays, so
+            # the uninstall can be run again (#4312).
+            die(f"pi uninstall stopped: {exc}")
+            return
+        if removed:
             console.print("[bold]Uninstalled[/bold] pi.")
         else:
             console.print("[dim]pi was not installed.[/dim]")

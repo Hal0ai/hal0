@@ -205,12 +205,14 @@ def as_agent(
     check: Callable[[Path], Path] | None = None,
     env: Mapping[str, str] | None = None,
     umask: int = DEFAULT_UMASK,
+    timeout: float | None = owner_fs.OWNER_WORK_TIMEOUT_S,
 ) -> bytes:
     """``fn()`` through :func:`owner_fs.as_owner`. When that runs it in a forked
     child, :func:`owner_fs.run_as_owner` creates the session and drops to the
     tree's owner. The child then sets ``no_new_privs``, resets its environment
     (``env`` adds to it), takes stdin from ``/dev/null``, cwd ``/`` and ``umask``,
-    and only then runs ``fn``. Any of those failing fails the work."""
+    and only then runs ``fn``. Any of those failing fails the work. ``timeout`` bounds the
+    work (:func:`owner_fs.run_as_owner`); slow work passes a longer one."""
     parent = _getpid()
     child_env = _child_env(tree, env)
 
@@ -221,4 +223,4 @@ def as_agent(
             _reset_process(umask)
         return fn()
 
-    return owner_fs.as_owner(tree, path, guarded, check=check)
+    return owner_fs.as_owner(tree, path, guarded, check=check, timeout=timeout)
