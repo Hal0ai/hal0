@@ -18,6 +18,11 @@ stops at :data:`TOTAL_BUDGET_S`: whatever did not finish is reported with
 what is known and its section is named in ``partial``. And the result is kept
 for :data:`CACHE_TTL_S`.
 
+A collection that is cancelled — a shutdown that cancels the in-flight
+request, for one — ends its reads with it: the reads still running are
+cancelled and gathered, so no engine request outlives the collection that
+started it.
+
 Nothing here raises to the route. A read that fails, times out or returns a
 shape this module does not recognise leaves its section partial.
 
@@ -652,15 +657,23 @@ async def _soft(what: str, work: Coroutine[Any, Any, None]) -> None:
 
 
 async def _run_until(work: list[tuple[str, Coroutine[Any, Any, None]]], deadline: float) -> None:
-    """Run the reads together until they finish or ``deadline``; cancel the rest."""
+    """Run the reads together until they finish or ``deadline``; cancel the rest.
+
+    A cancelled caller ends its reads too: the reads still running are
+    cancelled and gathered before the cancellation is passed on, so no engine
+    request outlives the collection that started it (#4305).
+    """
     tasks = [asyncio.ensure_future(_soft(what, coro)) for what, coro in work]
     if not tasks:
         return
-    _done, late = await asyncio.wait(tasks, timeout=max(0.0, deadline - time.monotonic()))
-    for task in late:
-        task.cancel()
-    if late:
-        await asyncio.gather(*late, return_exceptions=True)
+    try:
+        await asyncio.wait(tasks, timeout=max(0.0, deadline - time.monotonic()))
+    finally:
+        # The deadline passed, or the caller was cancelled: the reads that
+        # are still running end with the collection.
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 # ── the collection ─────────────────────────────────────────────────────────

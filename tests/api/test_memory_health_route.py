@@ -1435,6 +1435,80 @@ def test_failed_rows_are_read_in_parallel_within_the_bound() -> None:
     assert [r["id"] for r in out.rows] == [f"op-{i}" for i in range(1000)]  # page order kept
 
 
+# ── a cancelled collection ends its reads (#4305) ─────────────────────────
+
+
+class _HangingEngine:
+    """Answers the probe and the bank list, then holds every bank read open.
+
+    Counts the reads in flight, so a test can see an engine request that
+    outlived the collection that started it.
+    """
+
+    def __init__(self) -> None:
+        self.live = 0
+        self.reading = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        timeout_s: float | None = None,
+    ) -> Any:
+        if path == "/version":
+            return {"api_version": "1.2.0", "features": {}}
+        if path == "/v1/default/banks" or path.startswith("/v1/default/banks?"):
+            return {"banks": [{"bank_id": "shared", "fact_count": 1}], "total": 1}
+        # A bank read: it never answers, and it counts itself in flight.
+        self.live += 1
+        self.reading.set()
+        try:
+            await self.release.wait()
+            return {"items": [], "total": 0}
+        finally:
+            self.live -= 1
+
+
+async def test_a_cancelled_health_request_leaves_no_engine_read_running() -> None:
+    """A cancelled collection ends its reads; none outlives it (#4305).
+
+    The cancellation is explicit and in-process: the request task is
+    cancelled over the ASGI transport, the way a shutdown that cancels the
+    in-flight request does. A client that goes away does not cancel the
+    handler by itself, so that is not what this stands for.
+    """
+    engine = _HangingEngine()
+    app = _app(_Provider(engine), "memory")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://hal0.test"
+    ) as http:
+        cancelled_request = asyncio.create_task(http.get("/api/memory/health"))
+        await asyncio.wait_for(engine.reading.wait(), 5.0)
+        cancelled_request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled_request
+    assert engine.live == 0, "an engine read outlived the cancelled collection"
+    assert [t for t in asyncio.all_tasks() if t.get_coro().__qualname__ == "_soft"] == []
+
+
+async def test_a_cancelled_collection_gives_the_readers_slot_back() -> None:
+    """The cancelled read hands its slot back; the reader serves the next read."""
+    engine = _HangingEngine()
+    reader = collect.EngineReader(engine, max_concurrent=1)
+    work = [("stats", reader.get("/v1/default/banks/shared/stats"))]
+    collection = asyncio.create_task(collect._run_until(work, time.monotonic() + 30.0))
+    await asyncio.wait_for(engine.reading.wait(), 5.0)
+    collection.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await collection
+    assert engine.live == 0, "an engine read outlived the cancelled collection"
+    engine.release.set()
+    await asyncio.wait_for(reader.get("/v1/default/banks/shared/stats"), 2.0)
+
+
 # ── stale knowledge under a refresh schedule (#3764) ─────────────────────
 
 
