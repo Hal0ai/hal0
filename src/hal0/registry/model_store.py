@@ -194,6 +194,7 @@ def build_suggestions(current: str | None = None) -> list[dict[str, Any]]:
 # had passed it. The settings routes set and clear it; every other writer asks
 # :func:`refuse_during_store_change` first.
 _STORE_CHANGE: dict[str, str] = {}
+_STORE_MOVING_SOURCE: str | None = None
 
 # Requests that work in the store and are still running, by what they are
 # (``DELETE /api/models/x``). A writer checks for a running change when it
@@ -338,7 +339,9 @@ async def deferred_store_hold() -> AsyncIterator[StoreHold]:
         hold.release()
 
 
-def begin_store_change(*, source: str | None, target: str, flm_store: str | None = None) -> None:
+def begin_store_change(
+    *, source: str | None, target: str, flm_store: str | None = None, move_files: bool = False
+) -> None:
     """Claim the store for one change; 409 when another change or a writer holds it.
 
     Synchronous, so a caller that checks for downloads first and claims next
@@ -346,6 +349,7 @@ def begin_store_change(*, source: str | None, target: str, flm_store: str | None
     carries with it (:func:`plan_flm_store_move`), so an NPU slot start can
     refuse while it moves (#4174).
     """
+    global _STORE_MOVING_SOURCE
     refuse_during_store_change("retry the change")
     if _STORE_WRITERS:
         writers = sorted(_STORE_WRITERS)
@@ -356,13 +360,16 @@ def begin_store_change(*, source: str | None, target: str, flm_store: str | None
             details={"writers": writers},
         )
     _STORE_CHANGE.update({"source": source or "", "target": target})
+    _STORE_MOVING_SOURCE = source if move_files else None
     if flm_store:
         _STORE_CHANGE["flm_store"] = flm_store
 
 
 def end_store_change() -> None:
     """Release the claim :func:`begin_store_change` took."""
+    global _STORE_MOVING_SOURCE
     _STORE_CHANGE.clear()
+    _STORE_MOVING_SOURCE = None
 
 
 def flm_store_moving() -> str | None:
@@ -446,27 +453,34 @@ def plan_flm_store_move(
     return FlmStorePlan("moves", flm_store, target=moved_to, entry=entry)
 
 
-def flm_store_inside_model_store() -> bool:
-    """Whether the FLM store the setting names lies below the model store (#4174).
-
-    A move of the model store then carries it. Reads hal0.toml: call it off
-    the event loop. ``False`` when the config cannot be read.
-    """
+def flm_store_inside_model_store(mounted: str) -> bool:
+    """Whether the mounted FLM store is inside the current model store."""
     try:
         from hal0.config.loader import load_hal0_config
 
-        models = load_hal0_config().models
-        store = models.effective_store()
-        plan = plan_flm_store_move(
-            (models.flm_store or "").strip(),
-            environment=os.environ.get("HAL0_FLM_MODELS_DIR", "").strip(),
-            default=paths.default_flm_models_dir(),
-            source=store,
-            target=store,
-        )
+        store = load_hal0_config().models.effective_store()
     except Exception:
         return False
-    return plan.state == "moves"
+    return flm_store_is_carried(mounted, store)
+
+
+def flm_store_is_carried(mounted: str, source: str | None) -> bool:
+    return (
+        plan_flm_store_move(
+            mounted, environment="", default="", source=source, target=source or ""
+        ).state
+        == "moves"
+    )
+
+
+def moving_store_for_flm_mount(mounted: str | None) -> str | None:
+    """Identify a file move that would affect this FLM mount, if any."""
+    shared = flm_store_moving()
+    if shared and (mounted is None or same_flm_store(shared, mounted)):
+        return shared
+    if mounted is not None and flm_store_is_carried(mounted, _STORE_MOVING_SOURCE):
+        return mounted
+    return None
 
 
 #: How a change ended that may not have switched the setting: cut off by a

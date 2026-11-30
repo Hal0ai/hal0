@@ -746,10 +746,15 @@ async def test_an_npu_slot_whose_own_flm_store_is_the_moving_one_still_holds_up_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("through_alias", [False, True])
+@pytest.mark.parametrize("shared_inside", [False, True])
 async def test_an_npu_slot_with_an_override_inside_the_moving_store_blocks_it(
-    tmp_hal0_home: str, tmp_path: Path, through_alias: bool
+    tmp_hal0_home: str, tmp_path: Path, through_alias: bool, shared_inside: bool
 ) -> None:
     old, _flm, _folder, _link = _co_located(tmp_path)
+    if not shared_inside:
+        shared = tmp_path / "shared-elsewhere"
+        _flm_folder(shared)
+        _write_models(flm_store=str(shared))
     own = old / "own-flm"
     folder = _flm_folder(own)
     mount = own

@@ -863,7 +863,7 @@ async def _running_image_slots(request: Request) -> list[str] | None:
 
 
 async def _running_flm_slots(
-    request: Request, flm_store: str, source: str | None, target: str
+    request: Request, flm_store: str | None, source: str | None
 ) -> list[str] | None:
     """Running FLM (NPU) slots over stores this move carries, or ``None`` when unsure.
 
@@ -875,18 +875,15 @@ async def _running_flm_slots(
     the moving FLM store or another path the model store move carries.
     """
     from hal0.providers.flm import slot_flm_store
-    from hal0.registry.model_store import same_flm_store
+    from hal0.registry.model_store import flm_store_is_carried, same_flm_store
     from hal0.slots._cfg_helpers import is_flm_slot_cfg
 
     def mounts_it(cfg: dict[str, Any]) -> bool:
         if not is_flm_slot_cfg(cfg):
             return False
         mounted = slot_flm_store(cfg)
-        return same_flm_store(mounted, flm_store) or (
-            plan_flm_store_move(
-                mounted, environment="", default="", source=source, target=target
-            ).state
-            == "moves"
+        return flm_store_is_carried(mounted, source) or (
+            flm_store is not None and same_flm_store(mounted, flm_store)
         )
 
     return await _running_slots_that(request, mounts_it)
@@ -910,12 +907,12 @@ def _refuse_while_image_editor_runs(running: list[str] | None) -> None:
         )
 
 
-def _refuse_while_flm_slots_run(running: list[str] | None, flm_store: str) -> None:
+def _refuse_while_flm_slots_run(running: list[str] | None) -> None:
     """Answer 409 ``models.store_busy`` while an FLM slot runs over a moving FLM store (#4174)."""
     if running is None:
         raise Conflict(
-            f"the model store cannot be moved now: it carries the FLM store {flm_store}, and "
-            "the slot list could not be read to check that no NPU slot uses it; retry shortly",
+            "the model store cannot be moved now: the slot list could not be read "
+            "to check that no NPU slot uses a store carried by the move; retry shortly",
             code="models.store_busy",
             details={"npu_slots": None},
         )
@@ -1222,7 +1219,8 @@ async def _apply_store_change(
     refuse_during_store_change("retry the change")
     if plan.needed:
         _refuse_while_downloading(request)
-    begin_store_change(source=source, target=path, flm_store=flm.current if flm_moves else None)
+    moving_flm = flm.current if flm_moves else None
+    begin_store_change(source=source, target=path, flm_store=moving_flm, move_files=plan.needed)
     try:
         if plan.needed:
             # Claimed first, then looked: an editor load that starts from now on
@@ -1231,10 +1229,7 @@ async def _apply_store_change(
             # started while it awaited the slot list. The same holds for an NPU
             # slot over an FLM store the move carries.
             _refuse_while_image_editor_runs(await _running_image_slots(request))
-            if flm_moves:
-                _refuse_while_flm_slots_run(
-                    await _running_flm_slots(request, flm.current, source, path), flm.current
-                )
+            _refuse_while_flm_slots_run(await _running_flm_slots(request, moving_flm, source))
         # A change that ran while this request was planning moved the store
         # under the plan: its source is no longer where the models are.
         fresh = await asyncio.to_thread(load_hal0_config)

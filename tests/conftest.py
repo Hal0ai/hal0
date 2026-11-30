@@ -339,10 +339,10 @@ def _no_store_change_left_over() -> Iterator[None]:
     from hal0.api.routes import settings as settings_routes
     from hal0.registry import model_store
 
-    model_store._STORE_CHANGE.clear()
+    model_store.end_store_change()
     model_store._STORE_WRITERS.clear()
     yield
-    model_store._STORE_CHANGE.clear()
+    model_store.end_store_change()
     model_store._STORE_WRITERS.clear()
     settings_routes._STORE_CHANGES.clear()
 
