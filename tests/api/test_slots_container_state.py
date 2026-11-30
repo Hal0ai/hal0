@@ -337,8 +337,11 @@ def test_profileless_slot_reports_resolved_image_and_command(
 ) -> None:
     """A profile-less llm slot still launches a runner image (#2750), so the
     view reports it: profile='', image + resolved_command resolved, and an
-    image_status that is a real probe answer rather than not-configured."""
+    image_status that reflects the image-store probe."""
+    from hal0.config.schema import HardwareInfo
+
     with (
+        patch("hal0.hardware.probe.HardwareProbe.probe", return_value=HardwareInfo()),
         patch(
             "hal0.providers.container.ContainerProvider.is_active",
             return_value=True,
@@ -348,6 +351,8 @@ def test_profileless_slot_reports_resolved_image_and_command(
             new_callable=AsyncMock,
             return_value={"ok": True, "status": "healthy"},
         ),
+        patch("hal0.providers.container.ContainerProvider.running_image", return_value=None),
+        patch("hal0.providers.container.ContainerProvider.image_present", return_value=False),
     ):
         r = client_with_container_slot.get("/api/slots")
     assert r.status_code == 200, r.text
@@ -358,7 +363,7 @@ def test_profileless_slot_reports_resolved_image_and_command(
     assert chat["profile"] == ""
     assert chat["image"]
     assert chat["resolved_command"] and chat["resolved_command"][0] == chat["image"]
-    assert chat["image_status"] in {"present", "missing", "unknown"}
+    assert chat["image_status"] == "missing"
 
 
 # ── #663: actual_image + image_mismatch via running_image (podman inspect) ──────
