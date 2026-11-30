@@ -742,6 +742,40 @@ def test_a_child_that_answers_and_then_does_not_exit_is_stopped(tmp_path: Path) 
         _kill_recorded(tmp_path / "pid")
 
 
+def test_an_interrupted_exit_wait_ends_the_child(tmp_path: Path, monkeypatch) -> None:
+    """Ctrl-C (or any exception) while waiting for a child that has answered
+    to exit ends the child too, and the interruption propagates as raised."""
+    import time
+
+    def answers_then_hangs() -> bytes:
+        _record_self(tmp_path / "pid")
+        real_exit = os._exit
+
+        def hanging_exit(code: int) -> None:
+            os.closerange(3, 65536)  # the answer pipe is closed: it has answered
+            time.sleep(30)
+            real_exit(code)
+
+        os._exit = hanging_exit  # type: ignore[assignment]
+        return b"the answer"
+
+    def interrupted(pid: int, deadline: float | None) -> int | None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(owner_fs, "_wait_until", interrupted)
+    started = time.monotonic()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            owner_fs.run_as_owner(os.getuid(), os.getgid(), answers_then_hangs, timeout=10.0)
+        assert time.monotonic() - started < 10
+        pid = _recorded_pid(tmp_path / "pid")
+        with pytest.raises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
+        assert _start_time(pid) != (tmp_path / "pid").read_text().split()[1]
+    finally:
+        _kill_recorded(tmp_path / "pid")
+
+
 def test_an_answer_at_the_edge_of_the_limit_is_kept() -> None:
     """A child that answers just before the limit and exits at once is not
     stopped: it gets EXIT_GRACE_S to exit."""

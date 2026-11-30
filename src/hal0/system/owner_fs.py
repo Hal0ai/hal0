@@ -269,19 +269,18 @@ def run_as_owner(
             # on its way out) is ended like one that never answered, and the
             # call raises: its answer is not used (#4312 review).
             exit_by = None if deadline is None else max(deadline, time.monotonic() + EXIT_GRACE_S)
-            status = _wait_until(pid, exit_by)
+            try:
+                status = _wait_until(pid, exit_by)
+            except BaseException:
+                # This wait interrupted too (Ctrl-C, a signal handler): the
+                # child is ended the same way, then the interruption goes on.
+                _end_child(pid)
+                raise
             if status is None:
                 answered, timed_out, late_exit = False, True, True
         if not answered:
-            # Past the limit, or the wait itself was interrupted (Ctrl-C, a
-            # signal handler): the child is ended either way, with its process
-            # group (it leads one, #4311), so a grandchild holding the pipe
-            # goes with it (#4312 review).
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(pid, signal.SIGKILL)
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.kill(pid, signal.SIGKILL)
-            status = _reap(pid, killed=True)
+            # Past the limit, or the wait itself was interrupted.
+            status = _end_child(pid)
     if late_exit:
         raise OwnerWorkTimeout(
             f"the work as uid {uid} answered, but its process did not end within "
@@ -309,6 +308,18 @@ def run_as_owner(
         err = answer.get("errno")
         raise OSError(err, msg) if isinstance(err, int) else OSError(msg)
     return base64.b64decode(answer.get("data") or "")
+
+
+def _end_child(pid: int) -> int | None:
+    """End the owner child and its process group (it leads one, #4311), so a
+    grandchild holding the pipe goes with it, then reap it within a bound;
+    its wait status, or ``None`` (:func:`_reap`). The one cleanup for every
+    way a wait for the child ends without its answer (#4312 review)."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, signal.SIGKILL)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.kill(pid, signal.SIGKILL)
+    return _reap(pid, killed=True)
 
 
 #: Seconds a child that answered at the very edge of its time limit is
