@@ -357,6 +357,25 @@ _ADOPTED_WARMING_PROBE_MAX_S: float = 5.0
 #: and adoption after an api restart keeps them owed. Like
 #: ``_ADOPTED_WARMING_KEY``, any transition that does not set it again drops it.
 _READY_WAIT_TIMED_OUT_KEY = "ready_wait_timed_out"
+
+
+def _is_halogen(cfg: dict[str, Any]) -> bool:
+    """Whether the slot runs on the halogen runner; True when that cannot be told (#4086)."""
+    try:
+        from hal0.providers.container import _spec_provider_for
+        from hal0.providers.halogen import HalogenProvider
+
+        return isinstance(_spec_provider_for(cfg), HalogenProvider)
+    except Exception:
+        return True
+
+
+#: #4086: the identity of the unit start whose readiness gates passed, as
+#: ``[InvocationID, ExecMainStartTimestampMonotonic]``. Stamped only where a
+#: load's gates ran and passed in this process (:meth:`SlotManager._ready_gates`),
+#: never by an adoption. An ERROR record is put back to READY on ``/health``
+#: alone only while the unit's current start is that one.
+_GATED_INVOCATION_KEY = "gated_invocation"
 #: The record message of a timed-out load whose readiness gates could not run
 #: because the slot's configuration could not be read (#3985).
 _READY_WAIT_CONFIG_UNREADABLE_MESSAGE = (
@@ -1738,6 +1757,12 @@ class SlotManager:
             # #2738: the slow-stop mark belongs to the one ERROR that stamped
             # it; any other transition (including a different ERROR) retires it.
             carried_extra.pop("slow_stop", None)
+        if to_state in (SlotState.OFFLINE, SlotState.PULLING, SlotState.STARTING) and not (
+            extra and extra.get(_GATED_INVOCATION_KEY)
+        ):
+            # #4086: the identity belongs to the start whose gates passed; the
+            # unit going down or a new load's start retires it.
+            carried_extra.pop(_GATED_INVOCATION_KEY, None)
         if not carried_extra.get("gtt_leak_warning") or to_state == SlotState.OFFLINE:
             # The GTT-leak suspicion belongs to one load attempt: an empty value
             # (this load found none) or the slot going down retires it.
@@ -2560,6 +2585,17 @@ class SlotManager:
                 # Retry-After) with NO transition while the backoff window
                 # is open or the slot is parked.
                 self._check_crash_loop_gate(slot_name)
+                # #4086: an ERROR from the fail-watcher's health strikes can be
+                # two refused probes on an engine that is serving requests. A
+                # slot whose unit is active and whose /health answers now has
+                # recovered: adopt it instead of terminating it under its
+                # requests. Not for a swap to another model, nor for a slot
+                # whose TOML moved under the unit (the teardown below
+                # re-renders it); a dead unit or a silent engine is torn down
+                # as before.
+                recovered = await self._adopt_recovered_error_slot(slot_name, cfg, model_id)
+                if recovered is not None:
+                    return recovered
                 # Allowed retry — best-effort terminate + OFFLINE first
                 # (mirrors restart()'s ERROR branch) so the systemd
                 # start-limit state from the previous crash loop is
@@ -5945,6 +5981,83 @@ class SlotManager:
         *,
         model_id: str | None = None,
     ) -> SlotState:
+        """Run the readiness gates; on READY, record which unit start passed them (#4086).
+
+        The one place a load's gates are run, for a normal load
+        (:meth:`_await_ready`) and for one whose wait timed out
+        (:meth:`_finish_timed_out_load`). When they pass, the unit's current
+        start identity (:meth:`_unit_start_identity`) is put on the record as
+        :data:`_GATED_INVOCATION_KEY`, which the READY transition that follows
+        carries to disk. The identity is read before the first gate probe and
+        after the last, and recorded only when both reads are readable and
+        equal. Otherwise nothing is recorded, so no later ERROR of this start
+        is adopted on ``/health`` alone.
+        """
+        # Read before the first gate probe and again after the last: a unit
+        # that restarted while the gates ran would otherwise be stamped with a
+        # start whose output was not the one checked. A new start gets a new
+        # InvocationID, so equal reads mean one start throughout.
+        before = await self._unit_start_identity(slot_name)
+        state = await self._run_ready_gates(slot_name, cfg, slot_port, model_id=model_id)
+        if state is SlotState.READY:
+            after = await self._unit_start_identity(slot_name)
+            identity = before if before is not None and before == after else None
+            rec = self._states.get(self._key(slot_name))
+            if rec is not None:
+                if identity is not None:
+                    rec.extra[_GATED_INVOCATION_KEY] = identity
+                else:
+                    rec.extra.pop(_GATED_INVOCATION_KEY, None)
+        return state
+
+    async def _unit_start_identity(self, slot_name: str) -> list[str] | None:
+        """``[InvocationID, ExecMainStartTimestampMonotonic]`` of the unit's current start, or None.
+
+        Read fresh through the unprivileged ``systemctl show`` the watcher uses.
+        None when either is missing, empty or zero (a unit not started, or a
+        read that failed): that is "cannot tell", never a match.
+        """
+        props = await self._watchdog._unit_props(slot_name)
+        invocation = str(props.get("InvocationID", "")).strip()
+        started = str(props.get("ExecMainStartTimestampMonotonic", "")).strip()
+        if not invocation or not started or started == "0":
+            return None
+        return [invocation, started]
+
+    async def _gated_start_matches(
+        self,
+        slot_name: str,
+        cfg: dict[str, Any],
+        rec: SlotStateRecord | None,
+        *,
+        refuse_halogen: bool,
+    ) -> bool:
+        """True only when the unit's current start is the one whose gates passed (#4086).
+
+        ``refuse_halogen`` is the load path's rule (#4086): a halogen slot never
+        comes back from ERROR there. Its image's single-container mode carries
+        its own watchdog, and whether that respawns the engine inside one unit
+        start (which neither identity would show) has not been read from its
+        source; read that, and the condition can go. The ``status()``
+        adoption keeps its existing halogen recovery from the stall ceiling
+        (#3282) and is narrowed by the identity only.
+        """
+        if refuse_halogen and _is_halogen(cfg):
+            return False
+        recorded = rec.extra.get(_GATED_INVOCATION_KEY) if rec is not None else None
+        if not isinstance(recorded, list) or len(recorded) != 2:
+            return False
+        current = await self._unit_start_identity(slot_name)
+        return current is not None and [str(v) for v in recorded] == current
+
+    async def _run_ready_gates(
+        self,
+        slot_name: str,
+        cfg: dict[str, Any],
+        slot_port: int,
+        *,
+        model_id: str | None = None,
+    ) -> SlotState:
         """The proof a slot gives after ``/health`` answers, before it is READY.
 
         Runs the one gate that applies to the slot's runtime: the FLM inference
@@ -6271,6 +6384,25 @@ class SlotManager:
             )
             return None
 
+        # #4274: an ERROR record goes back to READY (or WARMING, which its poll
+        # promotes on /health alone) only while the unit's current start is the
+        # one whose readiness gates passed. A restarted engine, or one whose
+        # gate raised and was left running, waits for a load that runs them.
+        # For halogen only the stall ceiling's ERROR may come back here
+        # (ADR-0047's recovery, which assumes the engine that answers is the one
+        # that stalled, #4333); a health-strike halogen ERROR waits for a load,
+        # which refuses to adopt it too (#4086), so both paths give one answer.
+        if prior is not None and prior.state is SlotState.ERROR:
+            halogen_strike = _is_halogen(cfg) and not prior.extra.get("stall_ceiling")
+            if halogen_strike or not await self._gated_start_matches(
+                slot_name, cfg, prior, refuse_halogen=False
+            ):
+                log.info(
+                    _event("slot.adopt_refused_not_gated_start", slot=slot_name),
+                    extra={"slot": slot_name, "halogen_strike": halogen_strike},
+                )
+                return None
+
         # #3282: the stall ceiling's ERROR sticks. Adoption's non-strict probe
         # reads a stall (or a probe that raises) as healthy, so without this the
         # slot would flip back to READY (and a fresh watcher) on the next
@@ -6379,6 +6511,71 @@ class SlotManager:
                 },
             )
         )
+
+    async def _adopt_recovered_error_slot(
+        self, slot_name: str, cfg: dict[str, Any], model_id: str | None
+    ) -> Slot | None:
+        """Adopt an ERROR slot whose engine is back, for :meth:`load` (#4086).
+
+        Returns the adopted snapshot, or ``None`` when the slot must be torn
+        down and reloaded: the caller asked for another model, the unit is not
+        active, the TOML no longer matches the running unit, or ``/health``
+        does not answer a strict probe within ``_ADOPTED_WARMING_PROBE_MAX_S``.
+        The slot lock is held by the caller. Adoption itself refuses a slot
+        that failed the output-sanity gate (#1922), so that ERROR still sticks.
+        """
+        rec = self._states.get(self._key(slot_name))
+        running_model = rec.model_id if rec is not None else None
+        wanted = model_id or _model_default(cfg) or None
+        if running_model and wanted and wanted != running_model:
+            return None
+        if not await self._is_active(slot_name):
+            return None
+        # Only the start whose gates passed may come back on /health alone: an
+        # engine systemd restarted (two refused probes are what its reload
+        # looks like) never ran them. Checked before either probe, so the
+        # adopted WARMING below is also only ever that start's.
+        if not await self._gated_start_matches(slot_name, cfg, rec, refuse_halogen=True):
+            log.info(
+                _event("slot.load_recovered_error_not_gated_start", slot=slot_name),
+                extra={"slot": slot_name},
+            )
+            return None
+        try:
+            answered = await asyncio.wait_for(
+                self._probe_health(slot_name, strict=True),
+                timeout=_ADOPTED_WARMING_PROBE_MAX_S,
+            )
+        except TimeoutError:
+            answered = False
+        if not answered:
+            return None
+        if await self._should_converge(slot_name, cfg):
+            return None
+        adopted = await self._maybe_adopt_running_slot(slot_name, cfg)
+        if adopted is None:
+            # Adoption refused it (a failed output-sanity verdict): tear down.
+            return None
+        if adopted.state is not SlotState.READY:
+            # The engine went quiet again between the two probes. Adoption put
+            # it in WARMING and armed its promotion poll; leave the engine
+            # alone and refuse retryably, as for an adopted WARMING (#4082).
+            raise SlotNotReady(
+                f"slot {slot_name!r} is running but its model server stopped answering "
+                f"/health again; it was left as it is. Retry shortly, or run "
+                f"`hal0 slot restart {slot_name}` to recycle it",
+                details={
+                    "slot": slot_name,
+                    "state": adopted.state.value,
+                    "retry_after_s": _ADOPTED_WARMING_RETRY_AFTER_S,
+                    "restart": f"hal0 slot restart {slot_name}",
+                },
+            )
+        log.info(
+            _event("slot.load_adopted_recovered_error", slot=slot_name),
+            extra={"slot": slot_name, "prior_message": rec.message if rec else None},
+        )
+        return adopted
 
     def _start_adopt_promoter(self, slot_name: str) -> None:
         """Arm the adopted-WARMING ``/health`` poll for ``slot_name`` (#2442)."""

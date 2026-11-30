@@ -100,6 +100,28 @@ class FakeContainerProvider:
         # time" (``probe_timeout``): the inconclusive result that parks a load
         # in plain WARMING for the next load to restart.
         self.sanity_timeout: bool = False
+        # #4086 — how many times each slot's unit has started. The unit's
+        # start identity (``InvocationID`` + main start time) is derived from
+        # it; ``restart_by_systemd`` bumps it as a Restart=always restart would.
+        self.starts: dict[str, int] = {}
+        # Set True to make the identity unreadable (a ``systemctl show`` that
+        # failed): the manager must then never match it.
+        self.identity_unreadable: bool = False
+
+    def restart_by_systemd(self, name: str) -> None:
+        """A new start of the slot's unit that hal0 did not ask for."""
+        self.starts[name] = self.starts.get(name, 0) + 1
+        self.active.add(name)
+
+    def unit_status(self, slot: Any) -> dict[str, str]:
+        name = probe_slot_name(slot)
+        if self.identity_unreadable or name not in self.active:
+            return {"InvocationID": "", "ExecMainStartTimestampMonotonic": "0"}
+        n = self.starts.get(name, 0)
+        return {
+            "InvocationID": f"inv-{name}-{n}",
+            "ExecMainStartTimestampMonotonic": str(1000 * (n + 1)),
+        }
 
     # — SlotManager._spawn_locked / terminate (sync, executor-run) —
 
@@ -107,7 +129,9 @@ class FakeContainerProvider:
         if self.fail_load is not None:
             raise self.fail_load
         self.load_calls.append((dict(cfg), dict(model_info)))
-        self.active.add(str(cfg.get("name")))
+        name = str(cfg.get("name"))
+        self.starts[name] = self.starts.get(name, 0) + 1
+        self.active.add(name)
 
     def unload_sync(self, cfg: dict[str, Any]) -> None:
         self.unload_calls.append(dict(cfg))
