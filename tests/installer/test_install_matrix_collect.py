@@ -312,7 +312,8 @@ PROBE_KEYS = {
     "api_health_s", "doctor_ok", "doctor_warn", "doctor_critical", "doctor_exit",
     "chat_ok", "chat_first_token_s", "chat_model", "memory_write_ok", "memory_read_ok",
     "memory_read_state", "memory_queue_depth", "memory_queue_oldest_s", "memory_write_op_done",
-    "hermes_reply_ok", "hermes_reply_s",
+    "hermes_reply_ok", "hermes_reply_s", "hermes_model", "hermes_model_source",
+    "chat_model_source", "memory_write_model", "memory_read_model",
 }  # fmt: skip
 
 
@@ -403,6 +404,39 @@ def test_probe_chat_success(guest: Guest):
     assert kv["chat_ok"] == "1"
     assert float(kv["chat_first_token_s"]) >= 0
     assert kv["chat_model"] == "hal0-agent-q4"
+    assert kv["chat_model_source"] == "response"
+
+
+def test_chat_identity_belongs_to_first_text_frame(guest: Guest):
+    (guest.stubs / "chat.sse").write_text(
+        'data: {"model":"hal0/agent","choices":[{"delta":{"role":"assistant"}}]}\n\n'
+        'data: {"model":"lfm2.5-2.6b","choices":[{"delta":{"content":"ready"}}]}\n\n'
+    )
+    _, kv = guest.run("probe")
+    assert kv["chat_ok"] == "1"
+    assert kv["chat_model"] == "lfm2.5-2.6b"
+    assert kv["chat_model_source"] == "response"
+
+
+@pytest.mark.parametrize(
+    "model", [None, 42, "hal0/agent", "agent", "hermes-agent", "x\ny", "x" * 201]
+)
+def test_chat_does_not_turn_an_alias_or_bad_response_into_identity(guest: Guest, model):
+    frame = {"model": model, "choices": [{"delta": {"content": "ready"}}]}
+    (guest.stubs / "chat.sse").write_text(f"data: {json.dumps(frame)}\n\n")
+    _, kv = guest.run("probe")
+    assert kv["chat_ok"] == "1"
+    assert kv["chat_model"] == kv["chat_model_source"] == ""
+
+
+def test_chat_never_uses_a_role_only_model_or_a_model_in_the_answer(guest: Guest):
+    (guest.stubs / "chat.sse").write_text(
+        'data: {"model":"wrong-model","choices":[{"delta":{"role":"assistant"}}]}\n\n'
+        'data: {"choices":[{"delta":{"content":"ready","model":"invented-model"}}]}\n\n'
+    )
+    _, kv = guest.run("probe")
+    assert kv["chat_ok"] == "1"
+    assert kv["chat_model"] == ""
 
 
 def test_probe_chat_failure_is_not_fatal(guest: Guest):
@@ -430,6 +464,152 @@ def test_probe_hermes_reply(guest: Guest):
     _, kv = guest.run("probe")
     assert kv["hermes_reply_ok"] == "1"
     assert float(kv["hermes_reply_s"]) >= 0
+    assert kv["hermes_model"] == kv["hermes_model_source"] == ""
+
+
+def test_hermes_records_the_served_runtime_not_the_requested_model(guest: Guest):
+    # Pinned Hermes caafe538 api_server_runs._served_runtime / _drive_run:
+    # top-level model echoes the request; runtime is read after the turn (and
+    # any provider fallback), with requested metadata kept separately.
+    guest.hermes_env()
+    guest.set_run(
+        json.dumps(
+            {
+                "run_id": "run_1",
+                "status": "completed",
+                "output": "ready",
+                "model": "hermes-agent",
+                "runtime": {
+                    "provider": "custom",
+                    "model": "lfm2.5-2.6b",
+                    "route_source": "global",
+                    "requested": {"model": "primary-model", "provider": "custom"},
+                },
+            }
+        )
+    )
+    _, kv = guest.run("probe")
+    assert kv["hermes_reply_ok"] == "1"
+    assert kv["hermes_model"] == "lfm2.5-2.6b"
+    assert kv["hermes_model_source"] == "run_runtime"
+
+
+def test_hermes_top_level_model_without_runtime_is_unknown(guest: Guest):
+    guest.hermes_env()
+    guest.set_run(
+        '{"run_id":"run_1","status":"completed","output":"ready","model":"a-physical-looking-id"}'
+    )
+    _, kv = guest.run("probe")
+    assert kv["hermes_reply_ok"] == "1"
+    assert kv["hermes_model"] == kv["hermes_model_source"] == ""
+
+
+@pytest.mark.parametrize("model", [None, "hal0/agent", "hermes-agent", {}, "bad\ridentity"])
+def test_hermes_unknown_responder_stays_unknown_despite_config(guest: Guest, model):
+    guest.hermes_env()
+    (guest.root / "hermes/config.yaml").write_text("model:\n  default: configured-model\n")
+    guest.set_run(
+        json.dumps(
+            {
+                "run_id": "run_1",
+                "status": "completed",
+                "output": "ready",
+                "model": "plausible-but-requested-model",
+                "runtime": {"model": model, "requested": {"model": "requested-model"}},
+                "metadata": {"model": "another-model"},
+            }
+        )
+    )
+    _, kv = guest.run("probe")
+    assert kv["hermes_reply_ok"] == "1"
+    assert kv["hermes_model"] == kv["hermes_model_source"] == ""
+
+
+def test_failed_hermes_run_does_not_identify_a_responder(guest: Guest):
+    guest.hermes_env()
+    guest.set_run('{"status":"failed","runtime":{"model":"a-model"},"output":""}')
+    _, kv = guest.run("probe")
+    assert kv["hermes_reply_ok"] == "0"
+    assert kv["hermes_model"] == ""
+
+
+def test_memory_roundtrip_does_not_infer_an_extraction_responder(guest: Guest):
+    _, kv = guest.run("probe")
+    assert kv["memory_write_ok"] == kv["memory_read_ok"] == "1"
+    assert kv["memory_write_model"] == kv["memory_read_model"] == ""
+    assert not any(
+        "graph/status" in u for u in (guest.stubs / "curl.urls").read_text().splitlines()
+    )
+
+
+@pytest.mark.parametrize("hermes_model", ["lfm2.5-2.6b", None, "hal0/agent"])
+def test_throwaway_probe_to_result_to_report(guest: Guest, tmp_path: Path, hermes_model):
+    """Real collector, assembler and report; bounded local stubs, no hosts."""
+    guest.hermes_env()
+    guest.set_run(
+        json.dumps(
+            {
+                "run_id": "run_1",
+                "status": "completed",
+                "output": "ready",
+                "model": "hermes-agent",
+                "runtime": {"model": hermes_model, "provider": "custom", "route_source": "global"},
+            }
+        )
+    )
+    proc, _ = guest.run("probe")
+    assert proc.returncode == 0
+    result_dir = tmp_path / "results" / "throwaway"
+    result_dir.mkdir(parents=True)
+    probe = result_dir / "probe.txt"
+    probe.write_text(proc.stdout)
+    result_file = result_dir / "result.json"
+    assembled = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(COLLECT.with_name("result.py")),
+            "assemble",
+            "--shape",
+            "u2604-cpu-unattended",
+            "--source",
+            "throwaway",
+            "--vmid",
+            "172",
+            "--started",
+            "2026-11-30T00:00:00Z",
+            "--probe",
+            str(probe),
+            "--out",
+            str(result_file),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert assembled.returncode == 0, assembled.stderr
+    result = json.loads(result_file.read_text())
+    assert result["chat"]["model"] == "hal0-agent-q4"
+    expected_model = None if hermes_model == "hal0/agent" else hermes_model
+    assert result["hermes"]["model"] == expected_model
+    assert result["hermes"]["reply_ok"] is True
+    assert result["memory"]["write_ok"] is result["memory"]["read_ok"] is True
+    assert result["memory"]["write_model"] is result["memory"]["read_model"] is None
+    report = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(COLLECT.with_name("report.py")),
+            str(result_dir.parent),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert report.returncode == 0, report.stderr
+    assert "hal0-agent-q4" in report.stdout
+    assert (expected_model or "unknown") in report.stdout
+    assert "ok/ok / unknown" in report.stdout
 
 
 def test_probe_hermes_completed_with_empty_output_is_not_a_reply(guest: Guest):

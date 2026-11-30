@@ -37,7 +37,12 @@ def make_result(shape: str, started: str, **over) -> dict:
         "doctor": {"ok": 20, "warn": 2, "critical": 0, "exit": 0},
         "failed_units": [],
         "api_health_seconds": 4.5,
-        "chat": {"ok": True, "first_token_seconds": 1.25, "model": "qwen"},
+        "chat": {
+            "ok": True,
+            "first_token_seconds": 1.25,
+            "model": "qwen",
+            "model_source": "response",
+        },
         "memory": {"write_ok": True, "read_ok": False},
         "hermes": {"reply_ok": True, "reply_seconds": 7.5},
     }
@@ -92,6 +97,72 @@ def test_table_has_one_row_per_result(tmp_path):
         "7.5",
     ):
         assert cell in gpu, cell
+
+
+def test_report_shows_the_hermes_responder_beside_its_timing(tmp_path):
+    put(
+        tmp_path,
+        "run",
+        make_result(
+            "u2604-cpu-terminal",
+            "2026-11-28T10:00:00Z",
+            hermes={
+                "reply_ok": True,
+                "reply_seconds": 7.5,
+                "model": "lfm2.5-2.6b",
+                "model_source": "run_runtime",
+            },
+        ),
+    )
+    proc = run(tmp_path)
+    assert proc.returncode == 0
+    assert "7.5 / lfm2.5-2.6b" in table_rows(proc.stdout)[0]
+
+
+def test_fast_replies_without_identity_are_explicitly_unknown(tmp_path):
+    put(
+        tmp_path,
+        "run",
+        make_result(
+            "u2604-cpu-terminal",
+            "2026-11-28T10:00:00Z",
+            chat={"ok": True, "first_token_seconds": 0.01, "model": None},
+            hermes={"reply_ok": True, "reply_seconds": 0.02, "model": None},
+        ),
+    )
+    proc = run(tmp_path)
+    row = table_rows(proc.stdout)[0]
+    assert "0.01s unknown" in row
+    assert "0.02 / unknown" in row
+    assert "ok/fail / unknown" in row
+
+
+@pytest.mark.parametrize("source", [None, "status", "config"])
+def test_report_never_presents_a_snapshot_as_the_responder(tmp_path, source):
+    put(
+        tmp_path,
+        "run",
+        make_result(
+            "u2604-cpu-terminal",
+            "2026-11-28T10:00:00Z",
+            chat={
+                "ok": True,
+                "first_token_seconds": 0.01,
+                "model": "snapshot-model",
+                "model_source": source,
+            },
+            hermes={
+                "reply_ok": True,
+                "reply_seconds": 0.02,
+                "model": "snapshot-model",
+                "model_source": source,
+            },
+        ),
+    )
+    proc = run(tmp_path)
+    assert "snapshot-model" not in proc.stdout
+    assert "0.01s unknown" in table_rows(proc.stdout)[0]
+    assert "0.02 / unknown" in table_rows(proc.stdout)[0]
 
 
 def test_rows_in_shape_order(tmp_path):
@@ -242,8 +313,8 @@ def test_a_read_that_ran_out_with_retains_pending_is_not_shown_as_a_plain_fail(t
         for r in table_rows(out)
     }
     mem = [c for c in cells["u2604-cpu-unattended"] if c.startswith("ok/")]
-    assert mem == ["ok/queued"]
-    assert "ok/fail" in cells["u2604-gpu"]
+    assert mem == ["ok/queued / unknown"]
+    assert "ok/fail / unknown" in cells["u2604-gpu"]
     section = out.split("## Memory read not confirmed", 1)[1]
     assert "u2604-cpu-unattended" in section and "u2604-gpu" not in section
     assert "42 retain operations still pending" in section and "oldest 1234 s" in section
