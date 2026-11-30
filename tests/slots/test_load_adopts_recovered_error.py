@@ -20,6 +20,7 @@ import asyncio
 import contextlib
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -399,3 +400,22 @@ async def test_a_ready_record_without_the_key_still_adopts_at_startup(
 
     second = SlotManager(upstreams_registry=UpstreamRegistry())
     assert (await second.status("chat")).state is SlotState.READY
+
+
+async def test_a_restart_while_the_gates_run_leaves_no_stamp(
+    slot_root: Path, container_stub: FakeContainerProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The identity is read before the first gate probe and after the last; a
+    start that changed in between is not recorded, so a later ERROR of it is
+    reloaded, not adopted."""
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+    real_gates = sm._run_ready_gates
+
+    async def restart_inside(*a: Any, **k: Any) -> SlotState:
+        state = await real_gates(*a, **k)
+        container_stub.restart_by_systemd("chat")  # after the gate's answer
+        return state
+
+    monkeypatch.setattr(sm, "_run_ready_gates", restart_inside)
+    await sm.load("chat")
+    assert _gated(sm) is None, "no stamp for a start the gates did not see throughout"

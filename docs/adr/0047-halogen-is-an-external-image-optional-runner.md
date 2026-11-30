@@ -193,6 +193,14 @@ Four properties of the engine shape the decisions below:
    the unit is alive the next request is refused (the lazy load does not terminate
    it) until `hal0 slot restart <name>`; a unit that has died takes the normal ERROR
    path and reloads. The GTT-leak check counts the marked slot as holding GPU memory.
+   *Addition (#4086, #4274):* the re-promotion now also requires the unit's current start to be
+   the one whose readiness checks passed (systemd's `InvocationID` and main start time, recorded
+   when the checks pass). The re-promotion assumes the engine process that answers is the one that
+   stalled. A unit restart is caught by that identity, but an engine replaced inside the container
+   within one unit start would not be. Whether the image's in-container watchdog can do that is
+   open (#4333). If it can, this recovery should require a load instead, as its own change with its
+   own record. A halogen `ERROR` that is not the stall ceiling's is never re-promoted on `/health`
+   alone.
    A slot with requests in flight is never stamped, and stalled probes during a run
    do not count. Any answered probe resets the count. The per-request readiness gate waits at most 5 s on that
    probe and reads a stall as "starting", so a request gets the retryable
