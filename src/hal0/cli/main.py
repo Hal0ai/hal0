@@ -323,12 +323,19 @@ def serve(
     # `systemctl restart hal0-api` would hang until systemd's own
     # TimeoutStopSec (default ~90s) SIGKILLs the process mid-download. This
     # bound guarantees lifespan.shutdown fires promptly either way.
+    #
+    # #4184: ``http=`` is hal0's protocol, which records at accept which
+    # account owns the other end of a connection from the box itself
+    # (hal0.api.local_attribution). A string, so uvicorn imports it in the
+    # serving process (and again under --reload). It reports only; no access
+    # decision reads it. uvicorn's proxy-header settings are left as they are.
     uvicorn.run(
         "hal0.api:app",
         host=host,
         port=port,
         reload=reload,
         timeout_graceful_shutdown=20,
+        http="hal0.api.local_attribution:Hal0HttpProtocol",
     )
 
 

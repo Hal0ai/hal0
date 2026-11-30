@@ -188,6 +188,185 @@ def check_auth_posture(auth: dict[str, Any] | None) -> Check:
     return Check("auth", "Auth posture", _PASS, "auth required, admin key configured")
 
 
+# ── local callers (ADR-0065 section 5, #4184) — read GET /api/auth/local-callers ──
+
+
+def _local_callers_unavailable(key: str, label: str, auth: dict[str, Any] | None) -> Check:
+    """The row's answer when the ADMIN report could not be read."""
+    if auth is None:
+        why = "hal0-api did not answer"
+    else:
+        why = (
+            "GET /api/auth/local-callers needs the admin tier (or hal0-api is older than "
+            "this CLI); re-run with `sudo hal0 doctor all`, or export HAL0_ADMIN_KEY"
+        )
+    return Check(key, label, _WARN, f"could not run this check: {why}")
+
+
+def check_local_attribution(report: dict[str, Any] | None, *, auth: dict[str, Any] | None) -> Check:
+    """Whether hal0-api can tell which account a local connection comes from (#4184).
+
+    Reports the start-up self-test and the lookup path it chose. It fails when
+    neither path attributes hal0-api's own test connection, which is what the
+    enforcing half (#4280) will need. Nothing reads this to decide access.
+    """
+    key, label = "local-attribution", "Local attribution"
+    if report is None:
+        return _local_callers_unavailable(key, label, auth)
+    attribution = report.get("attribution") or {}
+    test = attribution.get("self_test") or {}
+    forwarded = report.get("forwarded") or {}
+    if forwarded.get("source") == "environment":
+        return Check(
+            key,
+            label,
+            _WARN,
+            "hal0-api is not running under `hal0 serve`, so no local connection is "
+            "attributed; start it with `hal0 serve` (the hal0-api unit does)",
+        )
+    if not test.get("ran"):
+        return Check(key, label, _WARN, "the start-up check has not run yet")
+    detail = test.get("detail") or {}
+    if not test.get("ok"):
+        reasons = "; ".join(f"{path}: {why}" for path, why in sorted(detail.items()))
+        return Check(
+            key,
+            label,
+            _FAIL,
+            "neither kernel lookup attributes a local connection to its account "
+            f"({reasons}); local callers all read as unattributed",
+        )
+    paths = ", ".join(test.get("paths") or [])
+    timing = attribution.get("lookup_ms") or {}
+    tail = ""
+    if timing.get("p50") is not None:
+        tail = f"; lookup p50 {timing['p50']} ms, p99 {timing.get('p99')} ms"
+    return Check(key, label, _PASS, f"local connections are attributed (path: {paths}){tail}")
+
+
+def _top(counts: dict[str, int], limit: int = 5) -> str:
+    ordered = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+    return ", ".join(f"{name} ({n})" for name, n in ordered)
+
+
+def check_loopback_keyless(report: dict[str, Any] | None, *, auth: dict[str, Any] | None) -> Check:
+    """Keyless ADMIN requests from the box since hal0-api started (warn-only rule 1, #4184).
+
+    These are admitted today. Once rule 1 is enforced (#4281) each needs a
+    credential, so the row names who makes them and where.
+    """
+    key, label = "loopback-keyless", "Loopback keyless ADMIN"
+    if report is None:
+        return _local_callers_unavailable(key, label, auth)
+    if not report.get("has_admin_key"):
+        return Check(key, label, _PASS, "no admin key on this box: rule 1 does not apply")
+    counts = report.get("loopback_keyless") or {}
+    total = int(counts.get("total") or 0)
+    if total == 0:
+        return Check(
+            key, label, _PASS, "no keyless ADMIN request from the box since hal0-api started"
+        )
+    return Check(
+        key,
+        label,
+        _WARN,
+        f"{total} keyless ADMIN request(s) from the box since hal0-api started; "
+        f"by account: {_top(counts.get('by_account') or {})}; "
+        f"by route: {_top(counts.get('by_route') or {})}. They are admitted today and will "
+        "need a credential once rule 1 is enforced: run the CLI as `sudo hal0 ...`, or "
+        "send the admin key",
+    )
+
+
+def _allow_list(value: Any) -> list[str]:
+    if isinstance(value, list | tuple):
+        return [str(v).strip() for v in value if str(v).strip()]
+    return [part.strip() for part in str(value or "").split(",") if part.strip()]
+
+
+def _beyond_loopback(entries: list[str]) -> list[str]:
+    import ipaddress
+
+    wide: list[str] = []
+    for entry in entries:
+        if entry.startswith("unix:"):
+            continue
+        try:
+            if ipaddress.ip_network(entry, strict=False).is_loopback:
+                continue
+        except ValueError:
+            pass
+        wide.append(entry)
+    return wide
+
+
+def check_forwarded_allow_ips(
+    report: dict[str, Any] | None, *, auth: dict[str, Any] | None
+) -> Check:
+    """WARN when uvicorn trusts ``X-Forwarded-For`` from more than loopback (#4184).
+
+    uvicorn rewrites a request's address from that header for every peer on its
+    trusted list (``FORWARDED_ALLOW_IPS``, 127.0.0.1 by default), and hal0's
+    sign-in decisions read the rewritten address.
+    """
+    key, label = "forwarded-allow-ips", "Forwarded proxy trust"
+    if report is None:
+        return _local_callers_unavailable(key, label, auth)
+    forwarded = report.get("forwarded") or {}
+    if not forwarded.get("proxy_headers", True):
+        return Check(key, label, _PASS, "uvicorn ignores forwarded headers")
+    entries = _allow_list(forwarded.get("forwarded_allow_ips"))
+    wide = _beyond_loopback(entries)
+    if not wide:
+        return Check(key, label, _PASS, "uvicorn trusts forwarded headers from loopback only")
+    return Check(
+        key,
+        label,
+        _WARN,
+        f"uvicorn trusts X-Forwarded-For from {', '.join(wide)} (FORWARDED_ALLOW_IPS in "
+        "hal0-api's environment): a request from any of them can name another caller's "
+        "address, and hal0's sign-in decisions read that address. Keep the list to 127.0.0.1",
+    )
+
+
+def check_forwarded_for_agreement(
+    report: dict[str, Any] | None, *, auth: dict[str, Any] | None
+) -> Check:
+    """WARN when sign-in and the login rate limiter disagree about a caller's address (#4184).
+
+    The sign-in decisions read the address uvicorn hands the app, rewritten
+    from ``X-Forwarded-For`` for its trusted proxies only. The rate limiter,
+    with ``[security].trust_forwarded_for`` on, takes the header's left-most
+    entry from any caller.
+    """
+    key, label = "forwarded-for-agreement", "Forwarded address agreement"
+    if report is None:
+        return _local_callers_unavailable(key, label, auth)
+    forwarded = report.get("forwarded") or {}
+    if not forwarded.get("trust_forwarded_for"):
+        return Check(key, label, _PASS, "sign-in and the login rate limiter read the same address")
+    proxy_headers = forwarded.get("proxy_headers", True)
+    entries = _allow_list(forwarded.get("forwarded_allow_ips"))
+    if proxy_headers and "*" in entries:
+        return Check(
+            key, label, _PASS, "sign-in and the login rate limiter both trust X-Forwarded-For"
+        )
+    sign_in = (
+        f"the address uvicorn rewrites for {', '.join(entries) or 'no peer'} only"
+        if proxy_headers
+        else "the raw peer address"
+    )
+    return Check(
+        key,
+        label,
+        _WARN,
+        f"sign-in decisions read {sign_in}, but the login rate limiter "
+        "(`[security].trust_forwarded_for` on) takes X-Forwarded-For from any caller: "
+        "the two disagree about whose address a request has. Turn trust_forwarded_for off "
+        "unless your reverse proxy overwrites that header",
+    )
+
+
 #: Secret-bearing files whose mode ``doctor`` refuses to let drift open.
 _SECRET_FILES: tuple[Callable[[], Path], ...] = (
     lambda: paths.api_env(),
@@ -5338,8 +5517,14 @@ def build_all_checks(base: str | None = None) -> list[Check]:
     # One fetch, two rows: /api/slots container-probes every slot, so paying for
     # it twice would double the roll-up's slowest leg.
     slots_payload = _get_any("/api/slots", base, timeout=SLOTS_PROBE_TIMEOUT_S)
+    # One ADMIN read for the four local-caller rows (#4184); None without the admin tier.
+    local_callers = _get_any("/api/auth/local-callers", base) if auth_payload is not None else None
     extra_rows = [
         _row(check_auth_posture, auth_payload),
+        _row(check_local_attribution, local_callers, auth=auth_payload),
+        _row(check_loopback_keyless, local_callers, auth=auth_payload),
+        _row(check_forwarded_allow_ips, local_callers, auth=auth_payload),
+        _row(check_forwarded_for_agreement, local_callers, auth=auth_payload),
         _row(check_model_store, _get_any("/api/models", base)),
         _row(check_leftover_registry_toml),
         _row(check_ui_dist),
@@ -5488,6 +5673,8 @@ __all__ = [
     "build_all_checks",
     "check_agent_bridge",
     "check_auth_posture",
+    "check_forwarded_allow_ips",
+    "check_forwarded_for_agreement",
     "check_hal0_target",
     "check_hermes_anchor_window",
     "check_hermes_config_files",
@@ -5496,6 +5683,8 @@ __all__ = [
     "check_hermes_mcp_config_auth",
     "check_hermes_model_choice",
     "check_hindsight_llm_auth",
+    "check_local_attribution",
+    "check_loopback_keyless",
     "check_mcp_mounts",
     "check_memory_decision_lane",
     "check_memory_embedder",

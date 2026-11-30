@@ -1198,6 +1198,52 @@ def approval_decision_refusal(scope: Any) -> tuple[int, str] | None:
 
 
 # ---------------------------------------------------------------------------
+# Warn-only rule 1 (ADR-0065 section 5, #4184) — observes, decides nothing
+
+_observe_failed_logged = False
+
+
+def _observe_local_keyless_admin(
+    scope: dict[str, Any], auth_class: AuthClass, method: str, path: str
+) -> None:
+    """Count an ADMIN request from the box that rides the dev-open bypass without the admin tier.
+
+    Called only for a request the middleware has already decided to admit
+    through the bypass, after that decision, and it changes nothing: no
+    verdict, posture or principal reads what it records. It counts when the
+    box has an admin key, the class is ADMIN or BOOTSTRAP (which is ADMIN once
+    a key exists), the connection's accept-time record
+    (:func:`hal0.api.local_attribution.from_scope`, never ``scope["client"]``)
+    is a caller on the box, and the request carries no admin credential.
+    """
+    global _observe_failed_logged
+    try:
+        if auth_class not in (AuthClass.ADMIN, AuthClass.BOOTSTRAP) or not has_admin_key():
+            return
+        from hal0.api import local_attribution, local_callers
+        from hal0.security.exposure import match_rule
+
+        record = local_attribution.from_scope(scope)
+        if not record.is_local:
+            return
+        principal = resolve_principal(scope, verify_bridge=False)
+        if principal.tier == "admin":
+            return
+        rule = match_rule(method, path)
+        local_callers.note(
+            method=method,
+            route=rule.label if rule is not None else "unclassified",
+            account=local_attribution.account_label(record),
+            uid=record.uid,
+            credential="none" if principal.tier == "anon" else principal.tier,
+        )
+    except Exception as exc:  # a report must never touch the request
+        if not _observe_failed_logged:
+            _observe_failed_logged = True
+            log.warning("hal0.auth.loopback_keyless_unavailable", error=type(exc).__name__)
+
+
+# ---------------------------------------------------------------------------
 # Pure-ASGI enforcement middleware
 
 
@@ -1279,6 +1325,7 @@ class AuthEnforcementMiddleware:
 
         principal = _enforced_principal(auth_class, scope)
         if principal is None:
+            _observe_local_keyless_admin(scope, auth_class, method, path)
             await self.app(scope, receive, send)
             return
 

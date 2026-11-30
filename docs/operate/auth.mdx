@@ -252,6 +252,30 @@ instead, set `HAL0_BIND_HOST=127.0.0.1` in `/etc/hal0/api.env` and restart
 `hal0-api` (the value sits in the installer-managed `hal0-network` block, which
 a later `install.sh` run rewrites).
 
+## Keyless ADMIN requests from the box itself
+
+A later release will require a credential for ADMIN and bootstrap requests from
+the box itself too, once it has an admin key (ADR-0065, rule 1). For now hal0
+only reports them, and **no caller's access changes**.
+
+When `hal0 serve` accepts a connection from loopback or one of the box's own
+addresses, it asks the kernel which account owns the other end, once per
+connection and within 50 ms. The answer comes from the connection itself, never
+from a header such as `X-Forwarded-For`. A socket that is closing, gone, owned
+by an account outside the box's user namespace, or not answered in time is
+recorded as unattributed, never as root. Running `uvicorn hal0.api:app` by hand
+attributes nothing.
+
+On a box with an admin key, each ADMIN request from the box that the dev-open
+posture admits without the admin tier is counted, and logged as
+`hal0.auth.loopback_keyless` with the route and the account, at most once a
+minute for each route and account. The line never carries a key, a header or a
+query string. To be ready for the change, run the CLI as `sudo hal0 ...` (it
+then reads the key from `api.env`) and send a key from your own scripts.
+`GET /api/auth/local-callers` returns the counts, and the `local-attribution`
+and `loopback-keyless` rows of `hal0 doctor all` report them
+([doctor rows](/docs/reference/cli-doctor-rows/)).
+
 ## Endpoints
 
 All under `/api/auth`:
@@ -264,6 +288,7 @@ All under `/api/auth`:
 | `PUT /api/auth/require` | admin | Turn enforcement on/off |
 | `POST /api/auth/rotate` | admin | Rotate the admin or client key |
 | `GET /api/auth/exposure` | admin | Dump the full route classification table |
+| `GET /api/auth/local-callers` | admin | Local-connection attribution, keyless ADMIN counts, proxy-header settings |
 
 ### `POST /api/auth/login`
 

@@ -44,8 +44,10 @@ done
 # ── Detect environment ──────────────────────────────────────
 ON_HAL0=false
 if hostname | grep -qi hal0 || grep -q "hal0" /etc/hosts 2>/dev/null; then
-  if curl -sf http://127.0.0.1:8080/mcp/admin/mcp \
-       -H "Accept: application/json" -o /dev/null --connect-timeout 2 2>/dev/null; then
+  # An OPEN route: an ADMIN one stops answering keyless callers on the box
+  # once ADR-0065 rule 1 is enforced (#4184).
+  if curl -sf http://127.0.0.1:8080/api/health \
+       -o /dev/null --connect-timeout 2 2>/dev/null; then
     ON_HAL0=true
   fi
 fi

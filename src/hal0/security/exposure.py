@@ -272,6 +272,10 @@ RULES: tuple[_Rule, ...] = (
     # full auth posture — same "surface map is sensitive-ish" reasoning this
     # module already applies to /api/docs and /api/openapi.json below.
     _Rule("auth exposure table (GET)", _exact("/api/auth/exposure"), AuthClass.ADMIN, _GET),
+    # Which accounts on the box connect, and the keyless ADMIN requests they
+    # make (ADR-0065 section 5, #4184). ADMIN: the account names are not for
+    # a caller who does not already hold the admin tier.
+    _Rule("auth local callers report", _exact("/api/auth/local-callers"), AuthClass.ADMIN, _GET),
     # ── BOOTSTRAP: installer, open only until an admin key exists ──────
     _Rule("installer", _prefix("/api/install"), AuthClass.BOOTSTRAP, None),
     # ── explicit ADMIN for FastAPI's own docs/meta routes ──────────────
