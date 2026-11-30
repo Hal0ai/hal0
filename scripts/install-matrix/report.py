@@ -32,7 +32,7 @@ SHAPES_FILE = Path(__file__).resolve().with_name("shapes.json")
 HEADERS = (
     "Shape", "Source / version", "Exit", "Total", "Slowest step", "Disk GB", "Downloaded GB",
     "Questions", "Slots", "Doctor ok/warn/critical", "Dashboard s", "First chat token / model",
-    "Memory write/read", "Hermes reply s",
+    "Memory write/read / responder", "Hermes reply s / model",
 )  # fmt: skip
 
 
@@ -202,14 +202,23 @@ def row(res: dict) -> list[str]:
         doc = "/".join(d(doctor.get(k)) for k in ("ok", "warn", "critical"))
     else:
         doc = "-"
-    token, model = chat.get("first_token_seconds"), chat.get("model")
+    token = chat.get("first_token_seconds")
+    model = chat.get("model") if chat.get("model_source") == "response" else None
     chat_cell = (
         "-"
         if token is None and not model
-        else f"{secs(token) + 's' if is_num(token) else '-'} {d(model)}"
+        else f"{secs(token) + 's' if is_num(token) else '-'} {d(model) if model else 'unknown'}"
     )
     read = "queued" if queue_not_drained(res) else okfail(memory.get("read_ok"))
-    mem = "-" if not memory else f"{okfail(memory.get('write_ok'))}/{read}"
+    mem = "-" if not memory else f"{okfail(memory.get('write_ok'))}/{read} / unknown"
+    hermes_model = hermes.get("model") if hermes.get("model_source") == "run_runtime" else None
+    hermes_cell = (
+        "-"
+        if not hermes
+        else (
+            f"{secs(hermes.get('reply_seconds'))} / {d(hermes_model) if hermes_model else 'unknown'}"
+        )
+    )
     slots = res.get("slot_count")
     return [
         d(res.get("shape")),
@@ -225,7 +234,7 @@ def row(res: dict) -> list[str]:
         secs(res.get("api_health_seconds")),
         chat_cell,
         mem,
-        secs(hermes.get("reply_seconds")),
+        hermes_cell,
     ]  # fmt: skip
 
 

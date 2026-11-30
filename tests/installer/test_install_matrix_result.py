@@ -23,7 +23,8 @@ POST = (
 )
 PROBE = (
     "api_health_s=4.5\ndoctor_ok=20\ndoctor_warn=2\ndoctor_critical=0\ndoctor_exit=0\n"
-    "chat_ok=1\nchat_first_token_s=1.25\nchat_model=qwen\nmemory_write_ok=1\nmemory_read_ok=0\n"
+    "chat_ok=1\nchat_first_token_s=1.25\nchat_model=qwen\nchat_model_source=response\n"
+    "memory_write_ok=1\nmemory_read_ok=0\n"
     "hermes_reply_ok=1\nhermes_reply_s=7.5\n"
 )
 
@@ -100,12 +101,22 @@ def test_assemble_from_fixtures(tmp_path):
     assert res["failed_units"] == ["hal0-x.service"]
     assert res["doctor"] == {"ok": 20, "warn": 2, "critical": 0, "exit": 0}
     assert res["api_health_seconds"] == 4.5
-    assert res["chat"] == {"ok": True, "first_token_seconds": 1.25, "model": "qwen"}
+    assert res["chat"] == {
+        "ok": True,
+        "first_token_seconds": 1.25,
+        "model": "qwen",
+        "model_source": "response",
+    }
     assert res["memory"] == {
         "write_ok": True, "read_ok": False, "read_state": None, "queue_depth": None,
-        "queue_oldest_s": None, "write_op_done": None,
+        "queue_oldest_s": None, "write_op_done": None, "write_model": None, "read_model": None,
     }  # fmt: skip
-    assert res["hermes"] == {"reply_ok": True, "reply_seconds": 7.5}
+    assert res["hermes"] == {
+        "reply_ok": True,
+        "reply_seconds": 7.5,
+        "model": None,
+        "model_source": None,
+    }
     assert res["harness_prereqs"] == ["curl", "ca-certificates"]
     assert res["warnings"] == 1 and res["errors"] == 0
     assert res["components"] == {"hermes": "selected"}
@@ -130,7 +141,48 @@ def test_unknown_measurements_are_null(tmp_path):
     files["probe"] = "api_health_s=-1\nchat_ok=0\nchat_first_token_s=-1\nchat_model=\n"
     _, res = assemble(tmp_path, **files)
     assert res["api_health_seconds"] is None
-    assert res["chat"] == {"ok": False, "first_token_seconds": None, "model": None}
+    assert res["chat"] == {
+        "ok": False,
+        "first_token_seconds": None,
+        "model": None,
+        "model_source": None,
+    }
+
+
+@pytest.mark.parametrize("prefix", ["chat", "hermes"])
+def test_responder_identity_and_provenance_survive_assembly(tmp_path, prefix):
+    files = full_inputs()
+    source = "run_runtime" if prefix == "hermes" else "response"
+    files["probe"] += f"{prefix}_model=lfm2.5-2.6b\n{prefix}_model_source={source}\n"
+    _, res = assemble(tmp_path, **files)
+    assert res[prefix]["model"] == "lfm2.5-2.6b"
+    assert res[prefix]["model_source"] == source
+
+
+@pytest.mark.parametrize("prefix", ["chat", "hermes"])
+@pytest.mark.parametrize(
+    "model,source",
+    [
+        ("configured-model", "status"),
+        ("configured-model", "config"),
+        ("a-model", ""),
+        ("hal0/agent", "response"),
+        ("hermes-agent", "response"),
+        ("x" * 201, "response"),
+        ("bad\tmodel", "response"),
+        ("hal0/agent", "run_runtime"),
+        ("hermes-agent", "run_runtime"),
+        ("bad\tmodel", "run_runtime"),
+    ],
+)
+def test_assembly_does_not_promote_snapshots_or_aliases_to_responders(
+    tmp_path, prefix, model, source
+):
+    files = full_inputs()
+    files["probe"] += f"{prefix}_model={model}\n{prefix}_model_source={source}\n"
+    _, res = assemble(tmp_path, **files)
+    assert res[prefix]["model"] is None
+    assert res[prefix]["model_source"] is None
 
 
 def test_last_step_follows_installer_order(tmp_path):
@@ -213,6 +265,7 @@ def test_memory_queue_keys_reach_result_json(tmp_path):
     assert res["memory"] == {
         "write_ok": True, "read_ok": False, "read_state": "queue_not_drained",
         "queue_depth": 42, "queue_oldest_s": 1234, "write_op_done": False,
+        "write_model": None, "read_model": None,
     }  # fmt: skip
 
 

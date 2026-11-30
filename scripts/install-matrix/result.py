@@ -235,6 +235,10 @@ def memory_block(probe: dict[str, str] | None):
         "queue_depth": capped(probe, "memory_queue_depth", 999999),
         "queue_oldest_s": capped(probe, "memory_queue_oldest_s", 99999999),
         "write_op_done": {"1": True, "0": False}.get(done) if done is not None else None,
+        # Retain acknowledgements and recall results do not establish an LLM
+        # responder. Keep that absence explicit, separate from round-trip success.
+        "write_model": None,
+        "read_model": None,
     }
 
 
@@ -298,6 +302,21 @@ def diag_text(kv: dict[str, str] | None, key: str):
     if value is not None and _DIAG.fullmatch(value):
         return value
     return None
+
+
+def responder_fields(probe: dict[str, str] | None, prefix: str) -> dict:
+    """Only bounded response evidence counts; a config/status id is not a reply."""
+    model = diag_text(probe, f"{prefix}_model")
+    source = "run_runtime" if prefix == "hermes" else "response"
+    observed = text(probe, f"{prefix}_model_source") == source
+    valid = (
+        observed
+        and model
+        and not any(c.isspace() for c in model)
+        and not model.startswith("hal0/")
+        and model not in ("hermes-agent", "hermes", "agent", "brain", "memory")
+    )
+    return {"model": model if valid else None, "model_source": source if valid else None}
 
 
 _REASON = re.compile(r"[a-z][a-z0-9_]{0,39}")
@@ -595,7 +614,7 @@ def assemble(args: argparse.Namespace) -> dict:
         else {
             "ok": flag(probe, "chat_ok"),
             "first_token_seconds": num(probe, "chat_first_token_s", as_float=True),
-            "model": text(probe, "chat_model") or None,
+            **responder_fields(probe, "chat"),
         },
         "memory": memory_block(probe),
         "hermes": None
@@ -603,6 +622,7 @@ def assemble(args: argparse.Namespace) -> dict:
         else {
             "reply_ok": flag(probe, "hermes_reply_ok"),
             "reply_seconds": num(probe, "hermes_reply_s", as_float=True),
+            **responder_fields(probe, "hermes"),
         },
         "harness_prereqs": prereqs,
         "warnings": _int(summary.get("warnings")),

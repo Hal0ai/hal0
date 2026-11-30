@@ -267,17 +267,41 @@ except Exception:
     emit doctor_exit "$rc"
 }
 
+# Chat's response model and Hermes's served runtime are separate contracts.
+# Hermes's top-level model ECHOES THE REQUEST (pinned api_server_runs.py,
+# _served_runtime); only runtime.model describes the served turn. Even that can
+# be a hal0 alias, which does not establish a physical responder. Never consult
+# answer text, tool results or config. No parser means unknown, not a guess.
+response_model() {
+    [[ -n "$PY" ]] || return 0
+    "$PY" -I -c '
+import json, sys
+try:
+    obj = json.load(sys.stdin)
+    if sys.argv[1] == "hermes":
+        obj = obj.get("runtime") if isinstance(obj, dict) else None
+    model = obj.get("model") if isinstance(obj, dict) else None
+    if (isinstance(model, str) and 0 < len(model) <= 200
+        and all(33 <= ord(c) <= 126 for c in model)
+        and not model.startswith("hal0/")
+        and model not in ("hermes-agent", "hermes", "agent", "brain", "memory")):
+        print(model)
+except Exception:
+    pass
+' "${1:-chat}" 2>/dev/null || true
+}
+
 probe_chat() {
     local ok=0 first=-1 model="" start line cpid
     local body
     body='{"model":"hal0/agent","stream":true,"messages":[{"role":"user","content":"'"$PROMPT"'"}]}'
     start="$(now_ns)"
     while IFS= read -r line; do
-        if [[ -z "$model" && "$line" =~ \"model\":\ *\"([^\"]+)\" ]]; then
-            model="${BASH_REMATCH[1]}"
-        fi
         if [[ "$line" =~ \"content\":\ *\"[^\"] ]]; then
             first="$(fmt_ms "$start" "$(now_ns)")"
+            # Bind identity to the chunk carrying the first text, not an earlier
+            # role-only frame (which can advertise an alias or another model).
+            model="$(printf '%s' "${line#data: }" | response_model)"
             ok=1
             break
         fi
@@ -291,6 +315,7 @@ probe_chat() {
     emit chat_ok "$ok"
     emit chat_first_token_s "$first"
     emit chat_model "$model"
+    emit chat_model_source "${model:+response}"
 }
 
 # The engine's operation queue as the probe last read it, through hal0's own
@@ -401,6 +426,10 @@ probe_memory() {
     emit memory_queue_depth "$Q_DEPTH"
     emit memory_queue_oldest_s "$Q_OLDEST"
     emit memory_write_op_done "$Q_OWN"
+    # These APIs acknowledge a retain and return retrieved facts, respectively;
+    # neither identifies an LLM responder. Do not substitute the extraction config.
+    emit memory_write_model ""
+    emit memory_read_model ""
 }
 
 # dotenv_get FILE NAME -> value (quotes stripped); never evaluates the file
@@ -493,7 +522,7 @@ print(key.replace("\n", " "))
 }
 
 probe_hermes() {
-    local ok=0 secs=-1 key base start deadline_ns resp rid st
+    local ok=0 secs=-1 model="" key base start deadline_ns resp rid st
     hermes_resolve
     key="$H_KEY"
     base="$H_BASE"
@@ -516,6 +545,7 @@ probe_hermes() {
                 if [[ "$st" == completed && "$resp" =~ \"output\":\ *\"(\\[^nrt]|[^\"\\\ ]) ]]; then
                     ok=1
                     secs="$(fmt_ms "$start" "$(now_ns)")"
+                    model="$(printf '%s' "$resp" | response_model hermes)"
                     break
                 fi
                 case "$st" in failed | cancelled | interrupted | completed) break ;; esac
@@ -526,6 +556,8 @@ probe_hermes() {
     fi
     emit hermes_reply_ok "$ok"
     emit hermes_reply_s "$secs"
+    emit hermes_model "$model"
+    emit hermes_model_source "${model:+run_runtime}"
 }
 
 # ---------------------------------------------------------------------------
