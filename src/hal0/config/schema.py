@@ -1622,6 +1622,14 @@ class GPUInfo(BaseModel):
     vram_mb: int = Field(
         default=0, ge=0, description="VRAM (or GTT pool for UMA) in MiB; 0 = unknown."
     )
+    model_pool_mb: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Usable device memory for model sizing in MiB. Uses dedicated VRAM or shared "
+            "GTT as appropriate. Zero means unreadable; null identifies an older probe."
+        ),
+    )
     pci_id: str = Field(default="", description="PCI bus id, e.g. '0000:01:00.0'.")
     driver: str = Field(default="", description="Driver name reported by sysfs.")
     drm_path: str = Field(

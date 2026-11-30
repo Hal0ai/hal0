@@ -116,7 +116,13 @@ def test_full_amd_box(tmp_path: Path) -> None:
         "distro": {"id": "ubuntu", "release": "26.04", "package_manager": "apt-get"},
         "container": "none",
         "podman": {"present": True, "runs": True},
-        "gpu": {"outcome": "usable", "reason": None, "vendor": "amd", "pool_gb": 96.0},
+        "gpu": {
+            "outcome": "usable",
+            "reason": None,
+            "vendor": "amd",
+            "pool_gb": 96.0,
+            "memory": "shared",
+        },
         "npu": {"device": True, "memlock_ok": True, "flm_build": True},
         "install": {"state": "fresh", "version": None},
         "hermes": {"installed": False, "stopped_by_setup": False},
@@ -140,13 +146,24 @@ def test_gpu_return_codes_map(tmp_path: Path, rc: int, outcome: str, reason: str
     assert gpu["reason"] == reason
 
 
-def test_pool_is_larger_of_vram_and_gtt(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("vram", "gtt", "pool", "kind"),
+    [
+        (8 * GIB, 64 * GIB, 8.0, "dedicated"),
+        (2 * GIB, 64 * GIB, 2.0, "dedicated"),
+        (512 * 1024**2, 96 * GIB, 96.0, "shared"),
+        (24 * GIB, None, 24.0, "dedicated"),
+        (None, 64 * GIB, None, None),
+    ],
+)
+def test_gpu_pool_depends_on_the_card_memory_type(
+    tmp_path: Path, vram: int | None, gtt: int | None, pool: float | None, kind: str | None
+) -> None:
     sysroot = tmp_path / "sysfs"
-    _make_sys(sysroot, vram=24 * GIB, gtt=8 * GIB + GIB // 2)
-    assert _facts(tmp_path, sys_root=sysroot)["gpu"]["pool_gb"] == 24.0
-    sysroot2 = tmp_path / "sysfs2"
-    _make_sys(sysroot2, vram=None, gtt=8 * GIB + GIB // 2)
-    assert _facts(tmp_path, sys_root=sysroot2)["gpu"]["pool_gb"] == 8.5
+    _make_sys(sysroot, vram=vram, gtt=gtt)
+    gpu = _facts(tmp_path, sys_root=sysroot)["gpu"]
+    assert gpu["pool_gb"] == pool
+    assert gpu["memory"] == kind
 
 
 def test_no_drm_tree_gives_null_pool_and_vendor(tmp_path: Path) -> None:
@@ -250,7 +267,13 @@ def test_writer_needs_no_python(tmp_path: Path) -> None:
         "distro": {"id": "ubuntu", "release": "26.04", "package_manager": "apt-get"},
         "container": "none",
         "podman": {"present": True, "runs": True},
-        "gpu": {"outcome": "usable", "reason": None, "vendor": None, "pool_gb": None},
+        "gpu": {
+            "outcome": "usable",
+            "reason": None,
+            "vendor": None,
+            "pool_gb": None,
+            "memory": None,
+        },
         "npu": {"device": True, "memlock_ok": True, "flm_build": True},
         "install": {"state": "fresh", "version": None},
         "hermes": {"installed": False, "stopped_by_setup": False},

@@ -44,31 +44,32 @@ def _image_pool(hw: HardwareInfo) -> tuple[float, Literal["ram", "gpu"]] | None:
     """The image pool in GB and what limited it, or ``None`` when the pool reads zero.
 
     The one place the pool is worked out, so :func:`image_pool_gb` and the recommendation
-    reason cannot disagree. The pool is ``pool_gb(hw)`` unless the smallest positive value of
-    ``hw.ram_mb`` and ``hw.cgroup_max_mb`` is smaller, and that RAM limit is then what
-    limited it (``"ram"``). Otherwise the pool itself is the figure: the box's unified
-    GPU memory (``"gpu"``), or its system RAM when it has no unified memory (``"ram"``,
-    because that is what the pool is made of).
+    reason cannot disagree. A detected GPU uses the same pool as the agent
+    sizing code. CPU-only and older snapshots without GPU rows use their
+    recorded unified memory or RAM. The smallest known RAM limit caps both.
     """
-    pool = pool_gb(hw)
+    source: Literal["ram", "gpu"]
+    if hw.gpus:
+        pool, source = pool_gb(hw), "gpu"
+    else:
+        pool = (hw.unified_memory_mb or hw.ram_mb) / 1024
+        source = "gpu" if hw.unified_memory_mb else "ram"
     if not pool:
         return None
     limits = [mb for mb in (hw.ram_mb, hw.cgroup_max_mb) if mb]
     if limits and min(limits) / 1024 < pool:
         return min(limits) / 1024, "ram"
-    return pool, "gpu" if hw.unified_memory_mb else "ram"
+    return pool, source
 
 
 def image_pool_gb(hw: HardwareInfo) -> float | None:
     """The memory, in GB, an image model can be loaded into on this box.
 
-    ``min(pool_gb(hw), limit)``, where ``limit`` is the smallest positive value of
-    ``hw.ram_mb`` and ``hw.cgroup_max_mb``. On a unified-memory host an LXC guest reads the
-    host's whole pool as ``unified_memory_mb`` while ``ram_mb`` (MemTotal through lxcfs) and
-    ``cgroup_max_mb`` carry the guest's limit. ComfyUI reads the weights into process memory,
-    which the guest's memory cgroup is charged for, so the limit bounds what loads
-    (#3057). The agent-model offer keeps :func:`pool_gb` as it is: GTT allocations are not
-    charged to the guest's cgroup.
+    The GPU's model pool is capped at the smallest positive value of
+    ``hw.ram_mb`` and ``hw.cgroup_max_mb``. ComfyUI reads the weights into
+    process memory, which the guest's memory cgroup is charged for, so the
+    limit bounds what loads (#3057). Agent-model offers use the device pool
+    directly because GTT allocations are outside this cgroup limit.
 
     A limit of zero or ``None`` is not known, not a zero-byte guest. ``None`` is returned
     when the pool reads zero: a box that was never probed, not a tiny one.

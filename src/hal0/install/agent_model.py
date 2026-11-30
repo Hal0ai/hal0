@@ -74,14 +74,17 @@ SKIP_NOTICE = (
 
 
 def pool_gb(hw: HardwareInfo) -> float:
-    """Detected memory pool in GB — unified first, else system RAM.
-
-    Identical to :func:`hal0.install.suggest._ram_gb` on purpose: the
-    install-time offer and the dashboard's fit badges must rank the same
-    catalogue the same way, or the prompt recommends something the Models
-    view then greys out.
-    """
-    return (hw.unified_memory_mb or hw.ram_mb) / 1024
+    """Largest known model pool among usable GPUs, in GiB."""
+    pools = []
+    for gpu in hw.gpus:
+        if not (gpu.compute_capable or gpu.vulkan_capable):
+            continue
+        if gpu.model_pool_mb is not None:
+            pools.append(gpu.model_pool_mb)
+        elif gpu.vendor == "nvidia":
+            # Older NVIDIA snapshots already recorded dedicated VRAM.
+            pools.append(gpu.vram_mb)
+    return max(pools, default=0) / 1024
 
 
 def agent_model_for_hardware(hw: HardwareInfo, *, override: str | None = None) -> str | None:

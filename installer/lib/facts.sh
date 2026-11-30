@@ -8,7 +8,7 @@
 #          pkg_mgr and _os_release_field. The caller runs preflight_gpu once
 #          (HAL0_GPU_GATE=1) and passes its return code to hal0_facts_gather.
 #          Plain bash and coreutils only: this runs before any Python exists.
-# Provides: hal0_json_string, hal0_gpu_pool_gb, hal0_install_state,
+# Provides: hal0_json_string, hal0_install_state,
 #          hal0_hermes_installed, hal0_facts_gather, hal0_facts_write.
 # Safety:  Every call here only reads. Nothing installs a package, pulls an
 #          image, or changes a device or group. The functions of preflight.sh
@@ -37,23 +37,39 @@ hal0_json_string() {
     printf '"%s"' "${v}"
 }
 
-# Largest of mem_info_vram_total and mem_info_gtt_total (bytes) over every
-# card's device directory, in GiB to one decimal. Prints nothing when none is
-# readable. Same rule as src/hal0/hardware/probe.py.
-hal0_gpu_pool_gb() {
+_hal0_gpu_counter_bytes() {
+    local value=""
+    [[ -r "$1" ]] || return 0
+    { read -r value < "$1" || true; } 2>/dev/null
+    if [[ "${value}" =~ ^[0-9]{1,15}$ ]]; then
+        printf '%d\n' "$((10#${value}))"
+    fi
+}
+
+# Report the largest usable AMD GPU pool and its type. Match the UMA signature
+# in src/hal0/hardware/gpu_view.py: a GTT pool and a VRAM carve-out below 2 GiB.
+# A missing VRAM counter cannot distinguish UMA from a discrete card.
+_hal0_amd_gpu_pool() {
     local drm="${HAL0_FACTS_SYS_ROOT:-}/sys/class/drm"
-    local best=0 f v
-    for f in "${drm}"/card*/device/mem_info_vram_total "${drm}"/card*/device/mem_info_gtt_total; do
-        [[ -r "${f}" ]] || continue
-        v=""
-        read -r v < "${f}" 2>/dev/null || true
-        [[ "${v}" =~ ^[0-9]{1,15}$ ]] || continue
-        v=$((10#${v}))
-        ((v > best)) && best="${v}"
+    local best=0 best_kind="" device vram gtt capacity kind
+    for device in "${drm}"/card*/device; do
+        vram="$(_hal0_gpu_counter_bytes "${device}/mem_info_vram_total")"
+        [[ -n "${vram}" ]] || continue
+        gtt="$(_hal0_gpu_counter_bytes "${device}/mem_info_gtt_total")"
+        capacity="${vram}"
+        kind=dedicated
+        if ((vram < (2 << 30) && ${gtt:-0} > 0)); then
+            capacity="${gtt}"
+            kind=shared
+        fi
+        if ((capacity > best)); then
+            best="${capacity}"
+            best_kind="${kind}"
+        fi
     done
     ((best > 0)) || return 0
     local tenths=$(((best * 10 + (1 << 29)) >> 30))
-    printf '%d.%d\n' $((tenths / 10)) $((tenths % 10))
+    printf '%d.%d %s\n' $((tenths / 10)) $((tenths % 10)) "${best_kind}"
 }
 
 _hal0_facts_fhs_root() { printf '%s' "${HAL0_FACTS_FHS_ROOT:-${HAL0_PREFIX:-/usr/lib/hal0}}"; }
@@ -210,9 +226,10 @@ hal0_facts_gather() {
 
     FACT_GPU_VENDOR=""
     FACT_GPU_POOL_GB=""
+    FACT_GPU_MEMORY=""
     if [[ -d "${HAL0_FACTS_SYS_ROOT:-}/sys/module/amdgpu" ]]; then
         FACT_GPU_VENDOR=amd
-        FACT_GPU_POOL_GB="$(hal0_gpu_pool_gb)"
+        read -r FACT_GPU_POOL_GB FACT_GPU_MEMORY <<< "$(_hal0_amd_gpu_pool)"
     fi
 
     # NPU: node present and /sys still has the device (preflight_gpu's stale test).
@@ -299,11 +316,12 @@ hal0_facts_write() {
         printf '  "container": "%s",\n' "${FACT_CONTAINER:-other}"
         printf '  "podman": {"present": %s, "runs": %s},\n' \
             "${FACT_PODMAN_PRESENT:-false}" "${FACT_PODMAN_RUNS:-false}"
-        printf '  "gpu": {"outcome": "%s", "reason": %s, "vendor": %s, "pool_gb": %s},\n' \
+        printf '  "gpu": {"outcome": "%s", "reason": %s, "vendor": %s, "pool_gb": %s, "memory": %s},\n' \
             "${FACT_GPU_OUTCOME:-usable}" \
             "$(_hal0_facts_str_or_null "${FACT_GPU_REASON:-}")" \
             "$(_hal0_facts_str_or_null "${FACT_GPU_VENDOR:-}")" \
-            "${pool}"
+            "${pool}" \
+            "$(_hal0_facts_str_or_null "${FACT_GPU_MEMORY:-}")"
         printf '  "npu": {"device": %s, "memlock_ok": %s, "flm_build": %s},\n' \
             "${FACT_NPU_DEVICE:-false}" "${FACT_NPU_MEMLOCK_OK:-false}" "${FACT_NPU_FLM_BUILD:-false}"
         printf '  "install": {"state": "%s", "version": %s},\n' \

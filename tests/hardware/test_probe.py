@@ -182,6 +182,7 @@ def test_detect_nvidia(monkeypatch: pytest.MonkeyPatch) -> None:
     assert info.index == 0
     assert info.name == "GeForce RTX 4080"
     assert info.vram_mb == 16376.0
+    assert info.model_pool_mb == 16376
     assert info.pci_id == "00000000:01:00.0"
     assert info.driver.startswith("nvidia 535")
     assert info.compute_capable is True
@@ -223,6 +224,7 @@ def test_detect_amd_via_drm(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     assert info.index == 0
     assert "Radeon" in info.name or "AMD" in info.name
     # max(vram_total, gtt_total) wins — the UMA pool
+    assert info.model_pool_mb == 96 * 1024
     assert info.vram_mb == pytest.approx(96 * 1024, rel=0.01)
     assert info.pci_id == "0000:c5:00.0"
     assert info.compute_capable is True
