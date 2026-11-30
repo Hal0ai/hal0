@@ -1498,3 +1498,62 @@ def test_is_skippable_drops_halogen_companions() -> None:
     assert is_skippable(Path("/m/qwen38-flash-next-ngram.hgn"))
     assert is_skippable(Path("/m/qwen38-flash-next-mtp.hgn"))
     assert not is_skippable(Path("/m/qwen38-flash-next-ht43.hgn"))
+
+
+# ── #4329: the automatic scan keeps to the model roots ─────────────────────
+
+
+def _outside_gguf(tmp_path: Path) -> Path:
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    target = outside / "leak-q4_k_m.gguf"
+    target.write_bytes(b"\x00" * 64)
+    return target
+
+
+def test_find_candidates_takes_a_link_whose_target_is_under_a_root(tmp_path: Path) -> None:
+    root = tmp_path / "models"
+    (root / "real").mkdir(parents=True)
+    (root / "real" / "inside-q4_k_m.gguf").write_bytes(b"\x00" * 64)
+    (root / "alias-q4_k_m.gguf").symlink_to(root / "real" / "inside-q4_k_m.gguf")
+    paths = {
+        Path(c.path).resolve()
+        for c in find_candidates(roots=[root], extensions=[".gguf"], known_paths=set())
+    }
+    assert (root / "real" / "inside-q4_k_m.gguf").resolve() in paths
+
+
+def test_find_candidates_leaves_out_a_link_that_leads_out_of_every_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The link is named in ``skipped`` and its target is never opened."""
+    import os
+
+    target = _outside_gguf(tmp_path)
+    root = tmp_path / "models"
+    root.mkdir()
+    (root / "leak-q4_k_m.gguf").symlink_to(target)
+    opened: list[str] = []
+    real_open = os.open
+
+    def spy_open(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        opened.append(os.path.realpath(os.fspath(path)))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", spy_open)
+    skipped: list[dict] = []
+    found = find_candidates(roots=[root], extensions=[".gguf"], known_paths=set(), skipped=skipped)
+    assert all(Path(c.path).resolve() != target.resolve() for c in found)
+    assert {"path": str(root / "leak-q4_k_m.gguf"), "reason": "outside_model_roots"} in skipped
+    assert str(target.resolve()) not in opened
+
+
+def test_find_candidates_still_does_not_enter_a_linked_directory(tmp_path: Path) -> None:
+    target = _outside_gguf(tmp_path)
+    root = tmp_path / "models"
+    root.mkdir()
+    (root / "linked-dir").symlink_to(target.parent, target_is_directory=True)
+    assert all(
+        Path(c.path).resolve() != target.resolve()
+        for c in find_candidates(roots=[root], extensions=[".gguf"], known_paths=set())
+    )
