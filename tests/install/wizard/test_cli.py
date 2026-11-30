@@ -1057,6 +1057,9 @@ class _ScriptedTerminal:
     def width(self) -> int:
         return 100
 
+    def height(self) -> int:
+        return 1000  # tall: these tests are about what is said, not about scrolling
+
     def draw(self, lines: list[str]) -> None:
         self.frames.append("\n".join(lines))
 
@@ -1324,7 +1327,8 @@ def test_an_internal_error_is_one_line_exit_70_and_writes_nothing(
     def broken(*args: object, **kwargs: object) -> list[str]:
         raise LookupError("a latent bug")
 
-    monkeypatch.setattr(session, "render", broken)
+    monkeypatch.setattr(session, "render", broken)  # the plain form draws with this
+    monkeypatch.setattr(session, "render_parts", broken)  # the cursor form, with this
     out, sec = tmp_path / "a.json", tmp_path / "s"
     argv = ["--catalog", str(catalog_path), "--out", str(out), "--secret-out", str(sec)]
     env = {"TERM": "xterm", **({"HAL0_PLAIN": "1"} if plain else {})}

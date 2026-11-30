@@ -200,6 +200,15 @@ def test_width_follows_a_resize(pty_pair: tuple[int, str]) -> None:
         assert t.width() == 37
 
 
+def test_height_follows_a_resize(pty_pair: tuple[int, str]) -> None:
+    master, slave_path = pty_pair
+    with Terminal(slave_path, raw=True) as t:
+        set_winsize(master, rows=24, cols=80)
+        assert t.height() == 24
+        set_winsize(master, rows=40, cols=80)
+        assert t.height() == 40
+
+
 def test_width_falls_back_to_eighty(pty_pair: tuple[int, str]) -> None:
     _, slave_path = pty_pair
     with Terminal(slave_path, raw=True) as t:

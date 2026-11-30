@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from .flow_model import Row, View
 
@@ -235,21 +235,34 @@ def _plain_hint(view: View) -> str:
     return f"{text} Also: {', '.join(extra)}." if extra else text
 
 
-def render(view: View, *, width: int, plain: bool, color: bool) -> list[str]:
-    """The screen as lines no wider than `width - 1` visible characters.
+@dataclass(frozen=True)
+class Parts:
+    """A screen in three pieces, so a tall one can show a window of its rows.
 
-    Control characters in the view's text are drawn as `?`; only the renderer's
-    own colour codes reach the terminal.
+    `head` (title and intro) and `foot` (error, field, key hint) stay on screen;
+    `body` is the rows. `spans[i]` is the (first, one past last) body line of row i.
     """
+
+    head: list[str]
+    body: list[str]
+    foot: list[str]
+    spans: list[tuple[int, int]]
+
+    def lines(self) -> list[str]:
+        return [*self.head, *self.body, *self.foot]
+
+
+def render_parts(view: View, *, width: int, plain: bool, color: bool) -> Parts:
+    """Like `render`, but with the head, the rows and the foot kept apart."""
     view = _cleaned(view)
     avail = max(width - 1, 1)
     colored = color and not plain
-    lines: list[_Line] = _title_lines(view, avail)
-    lines.append([])
-    lines.extend(_wrap(view.title, avail, " "))
+    head: list[_Line] = _title_lines(view, avail)
+    head.append([])
+    head.extend(_wrap(view.title, avail, " "))
     for text in view.intro:
-        lines.extend(_wrap(text, avail, " "))
-    lines.append([])
+        head.extend(_wrap(text, avail, " "))
+    head.append([])
     number = 0
     leads: list[str] = []
     for index, row in enumerate(view.rows):
@@ -261,17 +274,36 @@ def render(view: View, *, width: int, plain: bool, color: bool) -> list[str]:
         else:
             leads.append(" > " if _selected(row, index, view.cursor) else "   ")
     under = _placement(view.rows, leads, view.cursor, avail, plain)
+    body: list[_Line] = []
+    spans: list[tuple[int, int]] = []
     for index, row in enumerate(view.rows):
-        lines.extend(
+        first = len(body)
+        body.extend(
             _row_lines(row, leads[index], _selected(row, index, view.cursor), avail, plain, under)
         )
+        spans.append((first, len(body)))
+    foot: list[_Line] = []
     if view.error:
-        lines.extend(_wrap(view.error, avail, "   ", ACCENT))
+        foot.extend(_wrap(view.error, avail, "   ", ACCENT))
     if view.editing is not None:
-        lines.extend(_field_lines(view.editing, avail))
-    lines.append([])
-    lines.extend(_wrap(_plain_hint(view) if plain else view.hint, avail, " "))
-    return [_paint(line, avail, colored) for line in lines]
+        foot.extend(_field_lines(view.editing, avail))
+    foot.append([])
+    foot.extend(_wrap(_plain_hint(view) if plain else view.hint, avail, " "))
+    return Parts(
+        [_paint(line, avail, colored) for line in head],
+        [_paint(line, avail, colored) for line in body],
+        [_paint(line, avail, colored) for line in foot],
+        spans,
+    )
+
+
+def render(view: View, *, width: int, plain: bool, color: bool) -> list[str]:
+    """The screen as lines no wider than `width - 1` visible characters.
+
+    Control characters in the view's text are drawn as `?`; only the renderer's
+    own colour codes reach the terminal.
+    """
+    return render_parts(view, width=width, plain=plain, color=color).lines()
 
 
 def _paint(line: _Line, avail: int, colored: bool) -> str:

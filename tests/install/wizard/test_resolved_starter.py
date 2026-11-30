@@ -13,11 +13,12 @@ from hal0.install.wizard import cli, flow
 from hal0.install.wizard.catalog import Catalog, load_catalog
 from hal0.install.wizard.document import Override
 from hal0.install.wizard.facts import Disk, Facts
-from hal0.install.wizard.flow import Row, Screen, State, press, start, view
+from hal0.install.wizard.flow import Row, Screen, State, View, press, start, view
 from hal0.install.wizard.flow_basic import short_name
 from hal0.install.wizard.flow_model import AGENT_SLOT, fits_box, fmt_below, fmt_gb
-from hal0.install.wizard.render import render, strip_ansi
-from hal0.install.wizard.session import Inputs
+from hal0.install.wizard.render import render, render_parts, strip_ansi
+from hal0.install.wizard.session import Inputs, Session
+from hal0.install.wizard.window import row_top, show
 
 STARTER = {
     "role": "starter",
@@ -51,6 +52,38 @@ ALLOW_CPU = [Override("hardware.allow_cpu_only", True, "HAL0_ALLOW_CPU_ONLY")]
 
 def facts_with(base: Facts, pool: float | None) -> Facts:
     return replace(base, gpu_pool_gb=pool, gpu_memory=None, ram_gb=None)
+
+
+def assert_reachable_in_24_lines(v: View, plain: bool, color: bool) -> None:
+    """The review at 80x24: every window leaves the last line free, keeps the head and the
+    hint, stays 80 columns wide, and together the windows reach every row line."""
+    parts = render_parts(v, width=80, plain=plain, color=color)
+    whole = parts.lines()
+    assert len(whole) >= 24  # it is the tall case: the window has something to do
+    if plain:
+        # the plain form never windows: the whole screen is what it prints
+        assert whole == render(v, width=80, plain=True, color=False)
+        return
+    reached: set[int] = set()  # indices of body lines, from each frame's top
+    top = 0
+    while True:
+        frame = show(parts, height=24, width=80, top=top, color=color)
+        assert frame.windowed and len(frame.lines) <= 23
+        assert frame.lines[: len(parts.head)] == parts.head
+        assert frame.lines[-len(parts.foot) :] == parts.foot
+        assert all(len(strip_ansi(x)) <= 80 for x in frame.lines)
+        markers = sum("more above" in x or "more below" in x for x in frame.lines)
+        shown = len(frame.lines) - len(parts.head) - len(parts.foot) - markers
+        assert (
+            frame.lines[len(parts.head) + (frame.top > 0) :][:shown]
+            == (parts.body[frame.top : frame.top + shown])
+        )
+        reached.update(range(frame.top, frame.top + shown))
+        if frame.at_bottom:
+            break
+        top = row_top(parts.spans, frame.top, len(parts.body), frame.room, down=True)
+        assert top > frame.top
+    assert reached == set(range(len(parts.body)))  # exactly every row line, none missed
 
 
 def rows_of(state: State) -> dict[str, Row]:
@@ -201,13 +234,8 @@ def test_a_pool_of_exactly_the_need_fits_and_a_little_less_does_not(
     assert fmt_gb(24.96) == fmt_gb(25.0)  # the figure alone would hide the difference
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#4197: measured 28 lines at 80 columns, 4 over: ten rows of two lines, none "
-    "wraps now that Installing lists short names; a scrolling review fixes it",
-)
 @pytest.mark.parametrize("memory", [None, "shared"])
-def test_the_busiest_review_fits_80_by_24_plain_and_coloured(
+def test_the_busiest_review_is_shown_in_a_24_line_window_plain_and_coloured(
     qwen_catalog: Catalog, usable_facts: Facts, memory: str | None
 ) -> None:
     sized = tuple(
@@ -229,9 +257,7 @@ def test_the_busiest_review_fits_80_by_24_plain_and_coloured(
     assert {"model_later", "assistant_stop", "terminal_tool", "warning"} <= rows
     for plain in (False, True):
         for color in (False, True):
-            lines = render(v, width=80, plain=plain, color=color)
-            assert len(lines) <= 24, (memory, plain, color, len(lines))
-            assert all(len(strip_ansi(x)) <= 80 for x in lines)
+            assert_reachable_in_24_lines(v, plain, color)
 
 
 # ------------------------------------------------------------- item 5: a named model
@@ -294,14 +320,8 @@ def test_the_automatic_pick_below_or_unread_has_no_download_and_no_model_warning
     assert doc["models"]["starter"] == "none"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="#4197: measured 25 lines at 80 columns, 1 over: the Warning row wraps to two "
-    "lines (the shared-memory text and the could-not-read text both exceed one line); "
-    "a scrolling review fixes it",
-)
 @pytest.mark.parametrize("pool", [8.0, None])
-def test_the_review_with_a_named_model_and_a_warning_fits_80_by_24_on_an_npu_box(
+def test_the_review_with_a_named_model_and_a_warning_is_shown_in_a_24_line_window_on_an_npu_box(
     qwen_catalog: Catalog, usable_facts: Facts, pool: float | None
 ) -> None:
     facts = replace(
@@ -315,8 +335,7 @@ def test_the_review_with_a_named_model_and_a_warning_fits_80_by_24_on_an_npu_box
     assert len(model_warnings(v.rows)) == 1
     for plain in (False, True):
         for color in (False, True):
-            lines = render(v, width=80, plain=plain, color=color)
-            assert len(lines) <= 24, (pool, plain, color, len(lines))
+            assert_reachable_in_24_lines(v, plain, color)
 
 
 # ------------------------------------------------------ fix round 1
@@ -366,3 +385,383 @@ def test_the_box_figure_is_rounded_down_next_to_the_need(
     assert model_warnings(view(review).rows) == [
         f"qwen3.8-27b: needs 25 GB of GPU memory; this box has {text}"
     ]
+
+
+# ------------------------------------------------- #4197: a review that scrolls
+
+
+class WindowTerm:
+    """A terminal of a given height; keys come from a list, and every draw is kept.
+
+    `before[i]` is called with this terminal just before key i is read (a resize).
+    """
+
+    def __init__(self, keys: list[str], height: int = 24, width: int = 80) -> None:
+        self.keys = list(keys)
+        self.rows = height
+        self.columns = width
+        self.frames: list[list[str]] = []
+        self.before: dict[int, int] = {}
+        self.pressed = 0
+
+    def width(self) -> int:
+        return self.columns
+
+    def height(self) -> int:
+        return self.rows
+
+    def draw(self, lines: list[str]) -> None:
+        self.frames.append(list(lines))
+
+    def read_key(self) -> str:
+        assert self.keys, "the screens asked for a key the test did not script"
+        if self.pressed in self.before:
+            self.rows = self.before[self.pressed]
+        self.pressed += 1
+        return self.keys.pop(0)
+
+
+def tall_inputs(catalog: Catalog, usable_facts: Facts) -> Inputs:
+    """The 28-line review of the busiest case."""
+    sized = tuple(
+        replace(c, download_gb=3.0) if c.id == "openwebui" else c for c in catalog.components
+    )
+    facts = replace(
+        facts_with(usable_facts, None),
+        gpu_memory="shared",
+        npu_device=True,
+        npu_flm_build=True,
+        hermes_installed=True,
+        hermes_stopped_by_setup=True,
+        disks=(Disk("/", 1.0, 500.0),),
+    )
+    over = (Override("apps.hermes.terminal_tool", True, "--terminal-tool"),)
+    return Inputs(replace(catalog, components=sized), facts, None, None, over, "v")
+
+
+def run_session(inp: Inputs, term: WindowTerm) -> State:
+    return Session(inp, term, lambda chosen: {}, plain=False).run()  # type: ignore[arg-type]
+
+
+def last_row_shown(frame: list[str]) -> bool:
+    return any("Warning" in strip_ansi(x) for x in frame[-6:-2]) and not any(
+        "more below" in x for x in frame
+    )
+
+
+REVIEW_KEYS = ["ENTER", "ENTER"]  # the type screen, the folder screen: then the review
+
+
+def test_enter_on_a_tall_review_waits_until_the_last_row_has_been_shown(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    term = WindowTerm([*REVIEW_KEYS, "ENTER", "ENTER", "ENTER", "ENTER", "ENTER"])
+    state = run_session(inp, term)
+    assert flow.outcome(state) is flow.Outcome.DONE
+    review = term.frames[len(REVIEW_KEYS) :]  # the draws of the review
+    assert len(review) == 2  # the first Enter scrolled and drew again; the second confirmed
+    assert all(len(f) <= 23 for f in review)
+    first = [strip_ansi(x) for x in review[0]]
+    assert any("Installing" in x for x in first)  # the top is what opens
+    assert any("more below" in x for x in first)
+    assert "Down to see the rest, then Enter to install" in " ".join(first)
+    assert not any("Enter start the install" in x for x in first)
+    assert not last_row_shown(review[0]) and last_row_shown(review[1])
+    assert term.keys == ["ENTER", "ENTER", "ENTER"]  # confirmed on the second Enter
+
+
+def test_enter_confirms_only_after_the_draw_that_showed_the_last_row(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    term = WindowTerm([*REVIEW_KEYS, "END", "ENTER", "q"])
+    state = run_session(inp, term)
+    assert flow.outcome(state) is flow.Outcome.DONE  # END showed the bottom; Enter confirmed
+    last = term.frames[-1]
+    assert last_row_shown(last)
+    assert "Enter start the install" in " ".join(strip_ansi(x) for x in last)
+    assert term.keys == ["q"]
+
+
+def test_enter_before_the_bottom_scrolls_a_window_and_does_not_confirm(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    term = WindowTerm([*REVIEW_KEYS, "ENTER", "q"])
+    state = run_session(inp, term)
+    # a 28-line review in 24 lines is one window and a bit: one Enter scrolls to the end
+    assert flow.outcome(state) is flow.Outcome.QUIT
+    assert last_row_shown(term.frames[-1])
+
+
+def test_up_and_down_scroll_a_row_at_a_time_on_the_review(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    term = WindowTerm([*REVIEW_KEYS, "DOWN", "UP", "q"])
+    run_session(inp, term)
+    top, down, up = (term.frames[len(REVIEW_KEYS) + n] for n in range(3))
+    assert down != top and up == top
+    assert any("more above" in x for x in down)
+    assert not any("more above" in x for x in top)
+
+
+def test_page_keys_and_home_and_end_scroll_by_a_window(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    term = WindowTerm([*REVIEW_KEYS, "PAGE_DOWN", "HOME", "END", "PAGE_UP", "HOME", "q"])
+    run_session(inp, term)
+    n = len(REVIEW_KEYS)
+    frames = term.frames
+    assert last_row_shown(frames[n + 1])  # one Page Down reaches the end of a 28-line review
+    assert frames[n + 2][:-1] == frames[n][:-1]  # Home (the hint line differs: it was seen)
+    assert last_row_shown(frames[n + 3])  # End
+    assert frames[n + 4] != frames[n + 3] and not last_row_shown(frames[n + 4])  # Page Up
+    assert frames[n + 5] == frames[n + 2]
+
+
+def test_a_review_that_fits_confirms_at_once(qwen_catalog: Catalog, usable_facts: Facts) -> None:
+    inp = Inputs(qwen_catalog, usable_facts, None, None, (), "v")
+    term = WindowTerm([*REVIEW_KEYS, "ENTER"])
+    state = run_session(inp, term)
+    assert flow.outcome(state) is flow.Outcome.DONE
+    review = term.frames[len(REVIEW_KEYS)]
+    joined = " ".join(strip_ansi(x) for x in review)
+    assert "more below" not in joined and "Enter start the install" in joined
+
+
+def test_going_back_and_returning_resets_the_review(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    # see the bottom, go back to the folder screen, come back: Enter must hold again
+    term = WindowTerm([*REVIEW_KEYS, "END", "b", "ENTER", "ENTER", "q"])
+    state = run_session(inp, term)
+    assert flow.outcome(state) is flow.Outcome.QUIT
+    n = len(REVIEW_KEYS)
+    again = term.frames[n + 3]  # the review, drawn again
+    joined = " ".join(strip_ansi(x) for x in again)
+    assert "Down to see the rest" in joined and "more below" in joined
+    assert term.keys == []  # the second Enter scrolled instead of confirming
+
+
+def test_a_resize_between_draws_uses_the_new_height(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    term = WindowTerm([*REVIEW_KEYS, "DOWN", "DOWN", "q"])
+    term.before[len(REVIEW_KEYS) + 1] = 40  # the window grows before the second key
+    run_session(inp, term)
+    n = len(REVIEW_KEYS)
+    assert len(term.frames[n]) <= 23
+    assert len(term.frames[n + 1]) <= 23  # the first DOWN, still 24 lines tall
+    taller = term.frames[n + 2]  # drawn after the window grew to 40 lines
+    assert 24 < len(taller) <= 39
+    assert not any("more above" in x or "more below" in x for x in taller)
+    assert "Warning" in " ".join(strip_ansi(x) for x in taller)
+
+
+def test_a_resize_that_makes_a_seen_review_taller_than_the_window_keeps_it_seen(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    n = len(REVIEW_KEYS)
+    term = WindowTerm([*REVIEW_KEYS, "DOWN", "DOWN", "UP", "ENTER"])
+    term.before[n + 1] = 40  # the draw after the second key: the whole review, so it is seen
+    term.before[n + 2] = 24  # the draw after the UP: windowed again, with the hint of a seen review
+    state = run_session(inp, term)
+    windowed = term.frames[-1]
+    assert any("more below" in x for x in windowed) and len(windowed) <= 23
+    assert "Enter start the install" in " ".join(strip_ansi(x) for x in windowed)
+    assert flow.outcome(state) is flow.Outcome.DONE  # still seen: Enter confirmed
+
+
+FALLBACK_HINT = "make the terminal taller to see the whole review, or q to quit"
+
+
+@pytest.mark.parametrize("rows", [5, 6])
+def test_a_review_on_a_terminal_too_short_for_a_window_holds_enter_and_says_why(
+    qwen_catalog: Catalog, usable_facts: Facts, rows: int
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    n = len(REVIEW_KEYS)
+    term = WindowTerm([*REVIEW_KEYS, "ENTER", "ENTER", "ENTER", "END", "ENTER"], height=24)
+    term.before[n - 1] = rows  # the review is first drawn at this height
+    term.before[n + 2] = 24  # grown after the third held Enter: the next draw is windowed
+    state = run_session(inp, term)
+    assert flow.outcome(state) is flow.Outcome.DONE and term.keys == []
+    short = [" ".join(strip_ansi(x) for x in f) for f in term.frames[n : n + 3]]
+    assert all(FALLBACK_HINT in f and "Down to see the rest" not in f for f in short)
+    grown = [" ".join(strip_ansi(x) for x in f) for f in term.frames[n + 3 :]]
+    assert "Down to see the rest" in grown[0] and FALLBACK_HINT not in grown[0]
+    assert "Enter start the install" in grown[-1]
+
+
+def test_a_one_draw_shrink_to_the_fallback_does_not_mark_an_unseen_review_seen(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    n = len(REVIEW_KEYS)
+    term = WindowTerm([*REVIEW_KEYS, "UP", "UP", "UP", "ENTER", "q"])
+    term.before[n + 1] = 5  # the draw after the second UP
+    term.before[n + 2] = 24
+    state = run_session(inp, term)
+    assert flow.outcome(state) is flow.Outcome.QUIT  # the Enter scrolled; it did not confirm
+    assert "Down to see the rest" in " ".join(strip_ansi(x) for x in term.frames[n + 3])
+
+
+def test_page_home_and_end_change_nothing_on_a_screen_that_is_not_windowed(
+    catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = Inputs(catalog, usable_facts, None, None, (), "v")
+    term = WindowTerm(["?", "PAGE_DOWN", "HOME", "END", "PAGE_UP", "q"], height=1000)
+    run_session(inp, term)
+    plain, helped, *after = term.frames
+    assert helped != plain  # the help text is open
+    assert all(f == helped for f in after[:4])  # none of the four keys closed it
+
+
+def test_the_plain_form_prints_the_whole_tall_review(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    # as test_cli's plain-form tests: numbered lines, no window, Enter confirms at once
+    inp = tall_inputs(qwen_catalog, usable_facts)
+
+    class Lines(WindowTerm):
+        def read_line(self, prompt: str, *, echo: bool = True) -> str | None:
+            return self.keys.pop(0)
+
+    term = Lines(["", "", ""])
+    state = Session(inp, term, lambda c: {}, plain=True).run()  # type: ignore[arg-type]
+    assert flow.outcome(state) is flow.Outcome.DONE
+    review = term.frames[-1]
+    assert len(review) >= 24
+    assert not any("more below" in x or "more above" in x for x in review)
+    at_review = run(start(inp.catalog, inp.facts, over=list(inp.over)), "ENTER", "ENTER")
+    assert review == render(view(at_review), width=80, plain=True, color=False)
+
+
+# ------------------------------------------- #4197 round 2: seen is decided on what is drawn
+
+
+def joined(frame: list[str]) -> str:
+    return " ".join(strip_ansi(x) for x in frame)
+
+
+def test_a_review_is_never_windowed_under_the_hint_that_asks_for_a_taller_terminal(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    # At 70 columns the long unseen hint wraps to one line more than the "taller" hint, so a
+    # terminal of 7 lines used to get a real window under the "make it taller" hint, and
+    # scrolling to its end never counted as having seen the review.
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    n = len(REVIEW_KEYS)
+    for width in range(40, 100, 3):
+        for rows in range(4, 14):
+            term = WindowTerm([*REVIEW_KEYS, "ENTER", "ENTER", "q"], height=rows, width=width)
+            term.before[n - 1] = rows
+            run_session(inp, term)
+            for frame in term.frames[n:]:
+                windowed = "more below" in joined(frame) or "more above" in joined(frame)
+                says_taller = FALLBACK_HINT in joined(frame)
+                assert not (windowed and says_taller), (width, rows)
+
+
+def test_a_terminal_of_seven_lines_at_70_columns_holds_enter_until_it_is_taller(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    n = len(REVIEW_KEYS)
+    term = WindowTerm([*REVIEW_KEYS, "ENTER", "END", "ENTER", "END", "ENTER"], height=7, width=70)
+    term.before[n + 2] = 24  # grown as the third key is read: the next draw is a window, unseen
+    state = run_session(inp, term)
+    assert flow.outcome(state) is flow.Outcome.DONE and term.keys == []
+    short = term.frames[n : n + 3]
+    assert all(FALLBACK_HINT in joined(f) and "more below" not in joined(f) for f in short)
+    grown = term.frames[n + 3 :]
+    assert "Down to see the rest" in joined(grown[0]) and FALLBACK_HINT not in joined(grown[0])
+    assert "Enter start the install" in joined(grown[-1])
+
+
+def test_the_save_field_cancelled_on_an_unseen_tall_review_still_gates_enter(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    # s opens the field, an empty Enter cancels it; the next Enter must scroll, not install
+    term = WindowTerm([*REVIEW_KEYS, "s", "ENTER", "ENTER", "q"])
+    state = run_session(inp, term)
+    assert flow.outcome(state) is flow.Outcome.QUIT
+    assert term.keys == []
+    assert last_row_shown(term.frames[-1])
+
+
+def test_a_saved_copy_on_an_unseen_tall_review_does_not_lift_the_gate(
+    qwen_catalog: Catalog, usable_facts: Facts, tmp_path: Path
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    path = str(tmp_path / "copy.json")
+    term = WindowTerm([*REVIEW_KEYS, "s", *path, "ENTER", "ENTER", "q"])
+    state = run_session(inp, term)
+    assert (tmp_path / "copy.json").exists()  # the path was committed
+    assert flow.outcome(state) is flow.Outcome.QUIT  # the Enter after it scrolled
+    assert term.keys == []
+    assert last_row_shown(term.frames[-1])
+
+
+def windows_to_the_bottom(inp: Inputs, rows: int, width: int) -> int:
+    """How many Page Downs it takes to draw the last row of the review."""
+    term = WindowTerm([*REVIEW_KEYS, *["PAGE_DOWN"] * 30, "q"], height=rows, width=width)
+    term.before[len(REVIEW_KEYS) - 1] = rows
+    run_session(inp, term)
+    review = term.frames[len(REVIEW_KEYS) :]
+    shown = [i for i, f in enumerate(review) if "more below" not in joined(f)]
+    assert shown, "the review never reached its bottom"
+    return shown[0]
+
+
+def test_every_enter_of_a_run_is_gated_by_a_draw(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    rows = 12
+    scrolls = windows_to_the_bottom(inp, rows, 80)
+    assert scrolls >= 3  # several windows, or the test says nothing
+    term = WindowTerm([*REVIEW_KEYS, *["ENTER"] * (scrolls + 1), "q"], height=rows)
+    state = run_session(inp, term)
+    assert flow.outcome(state) is flow.Outcome.DONE
+    assert term.keys == ["q"]  # the Enter after the last scroll confirmed
+    review = term.frames[len(REVIEW_KEYS) :]
+    assert len(review) == scrolls + 1  # the first draw, one per scrolling Enter; none to confirm
+    assert all("more below" in joined(f) for f in review[:-1])
+    assert "more below" not in joined(review[-1])
+
+
+def test_a_row_that_wraps_to_many_lines_is_reachable_and_counts_only_when_drawn(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    width, rows = 40, 12
+    n = len(REVIEW_KEYS)
+    scrolls = windows_to_the_bottom(inp, rows, width)
+    # walking down a window at a time draws every line of the review
+    walk = WindowTerm([*REVIEW_KEYS, *["PAGE_DOWN"] * scrolls, "q"], height=rows, width=width)
+    walk.before[n - 1] = rows
+    session = Session(inp, walk, lambda chosen: {}, plain=False)  # type: ignore[arg-type]
+    session.run()
+    assert session._frame_info is not None  # the last draw's parts: the review's own lines
+    parts = session._frame_info[1]
+    assert max(last - first + 1 for first, last in parts.spans) >= 3  # a row of 3+ lines
+    body = [strip_ansi(x).rstrip() for x in parts.body]
+    drawn = {strip_ansi(x).rstrip() for f in walk.frames[n:] for x in f}
+    assert set(body) <= drawn
+    # Enter confirms only on the Enter after the draw that held the last line
+    term = WindowTerm([*REVIEW_KEYS, *["ENTER"] * (scrolls + 1), "q"], height=rows, width=width)
+    term.before[n - 1] = rows
+    done = run_session(inp, term)
+    assert flow.outcome(done) is flow.Outcome.DONE and term.keys == ["q"]
+    frames = [[strip_ansi(x).rstrip() for x in f] for f in term.frames[n:]]
+    assert len(frames) == scrolls + 1
+    assert all(body[-1] not in f for f in frames[:-1])
+    assert body[-1] in frames[-1]
