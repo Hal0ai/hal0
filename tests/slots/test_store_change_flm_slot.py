@@ -104,6 +104,19 @@ def test_a_start_goes_ahead_during_a_change_that_leaves_its_flm_store() -> None:
         model_store.end_store_change()
 
 
+def test_a_start_refuses_when_only_its_own_flm_store_is_moving() -> None:
+    model_store.begin_store_change(source="/s", target="/t", move_files=True)
+    try:
+        with pytest.raises(Conflict) as refused:
+            SlotManager._hold_store_for_slot(
+                _StoreUse("flm", mounted="/s/own-flm"), "npu", model_store.StoreHold()
+            )
+    finally:
+        model_store.end_store_change()
+    assert refused.value.code == "models.store_migration_running"
+    assert refused.value.details["flm_store"] == "/s/own-flm"
+
+
 async def test_an_npu_slot_does_not_start_while_the_setting_names_a_moved_away_flm_store(
     slot_root: Path,
     container_stub: FakeContainerProvider,

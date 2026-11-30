@@ -47,9 +47,8 @@ from hal0.registry.model_store import (
     deferred_store_hold,
     flm_store_inside_model_store,
     flm_store_moved_away,
-    flm_store_moving,
+    moving_store_for_flm_mount,
     refuse_during_store_change,
-    same_flm_store,
 )
 from hal0.slot_config import (
     reject_identity_change,
@@ -237,7 +236,7 @@ def _flm_store_facts(cfg: Any) -> tuple[bool, dict[str, str] | None, str]:
     from hal0.providers.flm import slot_flm_store
 
     mounted = slot_flm_store(_cfg_to_dict(cfg))
-    return flm_store_inside_model_store(), flm_store_moved_away(mounted), mounted
+    return flm_store_inside_model_store(mounted), flm_store_moved_away(mounted), mounted
 
 
 class RegistryUnavailableError(Hal0Error):
@@ -2326,8 +2325,8 @@ class SlotManager:
             return
         if use.kind != "flm":
             return
-        moving = flm_store_moving()
-        if moving and (use.mounted is None or same_flm_store(moving, use.mounted)):
+        moving = moving_store_for_flm_mount(use.mounted)
+        if moving:
             raise Conflict(
                 f"the NPU slot {slot_name!r} cannot start while the model store change "
                 f"moves its FLM store {moving}; retry once the change has finished",
