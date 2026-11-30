@@ -745,6 +745,29 @@ async def test_an_npu_slot_whose_own_flm_store_is_the_moving_one_still_holds_up_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("through_alias", [False, True])
+async def test_an_npu_slot_with_an_override_inside_the_moving_store_blocks_it(
+    tmp_hal0_home: str, tmp_path: Path, through_alias: bool
+) -> None:
+    old, _flm, _folder, _link = _co_located(tmp_path)
+    own = old / "own-flm"
+    folder = _flm_folder(own)
+    mount = own
+    if through_alias:
+        mount = tmp_path / "flm-alias"
+        mount.symlink_to(own, target_is_directory=True)
+    slot = {"name": "npu", "provider": "flm", "_paths": {"flm_models": str(mount)}}
+    slots = _Slots([slot], {"npu": SlotState.READY})
+
+    r = await _move(_app(slots), tmp_path / "new-store")
+
+    assert r.status_code == 409, r.text
+    assert r.json()["error"]["code"] == _BUSY
+    assert r.json()["error"]["details"]["npu_slots"] == ["npu"]
+    assert (folder / "model.q4nx").is_file()
+
+
+@pytest.mark.asyncio
 async def test_an_xdna_slot_does_not_count_as_an_flm_slot(
     tmp_hal0_home: str, tmp_path: Path
 ) -> None:
