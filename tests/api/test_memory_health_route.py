@@ -739,7 +739,7 @@ def test_a_slow_engine_costs_the_drain_figures_first_and_nothing_else(
         assert (row["completed_is_floor"], row["drain_eta_s"]) == (None, None)
 
 
-def test_paged_reads_finish_before_a_completed_read_takes_a_slot(
+def test_paged_reads_take_slots_before_waiting_completed_reads(
     client: TestClient, engine: _Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The case from the review of #4234: eight banks with 200 failed
@@ -747,8 +747,8 @@ def test_paged_reads_finish_before_a_completed_read_takes_a_slot(
     batch, the eight completed reads took the reader's eight slots before any
     second page asked for one, held them until the budget ran out, and the
     failed lists (extraction and queue) came back partial though the engine
-    had answered them. The completed reads now wait until every other read
-    is done."""
+    had answered them. Waiting primary pages now take the freed slots
+    ahead of waiting completed reads."""
     for i in range(8):
         engine.add_bank(
             f"bank-{i}",
@@ -769,6 +769,37 @@ def test_paged_reads_finish_before_a_completed_read_takes_a_slot(
 
 
 # ── fail-soft ────────────────────────────────────────────────────────────
+
+
+def test_a_slow_knowledge_read_does_not_hold_back_other_banks_drain_figures(
+    client: TestClient, engine: _Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for i in range(12):
+        engine.add_bank(f"bank-{i}", ops=[_op("pending", 60.0), _op("completed", 120.0)])
+    rest = client.app.state.memory_provider.hindsight_client
+    request_json = rest.request_json
+    completed_banks: set[str] = set()
+    drained = asyncio.Event()
+
+    async def delayed(method: str, path: str, **kwargs: Any) -> Any:
+        # Hold one primary read until idle slots have read every bank's
+        # completions. A global phase barrier cannot make progress.
+        if path == "/v1/default/banks/bank-0/mental-models":
+            await drained.wait()
+        response = await request_json(method, path, **kwargs)
+        if (kwargs.get("params") or {}).get("status") == "completed":
+            completed_banks.add(path)
+            if len(completed_banks) == 12:
+                drained.set()
+        return response
+
+    monkeypatch.setattr(rest, "request_json", delayed)
+    monkeypatch.setattr(collect, "TOTAL_BUDGET_S", _AMPLE_BUDGET_S)
+    body = _health(client)
+    assert body["partial"] == []
+    for row in body["queue"]["by_bank"]:
+        assert row["completed_1h"] == row["completed_24h"] == 1
+        assert row["drain_eta_s"] == 3600.0
 
 
 def test_engine_down_is_unreachable_not_an_error(client: TestClient, engine: _Engine) -> None:
@@ -1314,6 +1345,53 @@ def test_lanes_rows_are_read_past_the_first_page(client: TestClient, engine: _En
 
 
 # ── page reads run together, within the reader's bound ─────────────────────
+
+
+@pytest.mark.parametrize("cancel_after_handoff", [False, True])
+def test_reader_prioritises_primary_waiters_and_returns_cancelled_slots(
+    cancel_after_handoff: bool,
+) -> None:
+    async def run() -> None:
+        started: list[str] = []
+        release = asyncio.Event()
+        primary_started = asyncio.Event()
+
+        async def request_json(_method: str, path: str, **_kwargs: Any) -> dict[str, Any]:
+            started.append(path)
+            if path == "primary":
+                primary_started.set()
+            await release.wait()
+            return {}
+
+        client = MagicMock()
+        client.request_json = request_json
+        reader = collect.EngineReader(client, max_concurrent=1)
+        active = asyncio.create_task(reader.get("active"))
+        await asyncio.sleep(0)
+        completed = asyncio.create_task(reader.get("completed", {"status": "completed"}))
+        cancelled = asyncio.create_task(reader.get("cancelled"))
+        primary = asyncio.create_task(reader.get("primary"))
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        await asyncio.gather(cancelled, return_exceptions=True)
+        active.cancel()
+        await asyncio.sleep(0)
+        if cancel_after_handoff:
+            # Run immediately after the handoff, before its recipient resumes.
+            asyncio.get_running_loop().call_later(0, primary.cancel)
+        else:
+            await asyncio.wait_for(primary_started.wait(), 1.0)
+            assert started == ["active", "primary"]
+            primary.cancel()
+        await asyncio.gather(active, primary, return_exceptions=True)
+        if cancel_after_handoff:
+            assert not primary_started.is_set()
+        release.set()
+        await asyncio.wait_for(completed, 1.0)
+        assert started[-1] == "completed"
+        await asyncio.wait_for(reader.get("after"), 1.0)
+
+    asyncio.run(run())
 
 
 class _TrackingClient:

@@ -145,9 +145,11 @@ of them (up to 2,000), and normally one or two for waiting operations however de
 the queue is, since the engine returns the total and lists newest first. A quiet
 box with 20 banks costs 83 requests.
 
-The completed-operation reads behind the drain figures start only after every other read,
-further pages included, has finished, and they get what is left of the 8 seconds. On a slow
-engine, the drain figures are the ones that go missing.
+The completed-operation reads behind the drain figures use idle request slots.
+Whenever a slot is freed, waiting primary reads, including further pages, take it
+before waiting completed reads. One slow primary read therefore does not hold
+back every bank's drain figures. On a busy engine, completed reads have lower
+priority and their figures may be missing when the budget ends.
 
 `GET /api/memory/lanes` takes its per-bank `pending`, `processing`, `failed` and
 `oldest_pending_age_s` from the same reads.
