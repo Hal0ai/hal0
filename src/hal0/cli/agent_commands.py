@@ -31,6 +31,7 @@ from hal0.cli._shared import (
     api_put,
     auth_client,
     die,
+    plain_text,
 )
 from hal0.cli._shared import _console as _stderr_console
 from hal0.mcp.approval_queue import _PRIMARY_TARGET_ARG
@@ -2491,15 +2492,87 @@ def agent_log(
     Those are the repair transcripts (job-<id>.log); for the per-phase result of
     a provisioning run use ``hal0 agent status``.
     """
-    from pathlib import Path
+    from rich.text import Text
 
-    log_dir = Path(f"/var/lib/hal0/state/agents/{name}/provision-logs")
+    log_dir = _provision_log_dir(name)
     if not log_dir.exists():
-        console.print(f"[dim]{name}: no logs dir at {log_dir}[/dim]")
+        console.print(Text(f"{name}: no logs dir at {log_dir}", style="dim"))
         raise typer.Exit(0)
     for log_file in _provision_log_files(log_dir, phase):
-        console.print(f"[bold]== {log_file.name} ==[/bold]")
-        console.print(log_file.read_text())
+        # The hal0 account can write this directory, so it chooses the names:
+        # each is cleaned once here, on one line, and only that form is printed.
+        name = plain_text(log_file.name, keep_newlines=False)
+        console.print(Text(f"== {name} ==", style="bold"), soft_wrap=True)
+        # #4279: a log is printed as plain text, never read as console markup
+        # (``[memory]`` would vanish and a stray ``[/red]`` stop the command),
+        # with control characters replaced, its end only when it is large,
+        # and read without following a link.
+        try:
+            body, omitted = _read_log_tail(log_file, _LOG_PRINT_LIMIT)
+        except OSError as exc:
+            console.print(
+                Text(
+                    f"{name}: not read ({plain_text(str(exc), keep_newlines=False)})",
+                    style="yellow",
+                ),
+                soft_wrap=True,
+            )
+            continue
+        if omitted:
+            where = f"{plain_text(str(log_file.parent), keep_newlines=False)}/{name}"
+            console.print(
+                Text(f"… {omitted} earlier bytes not shown; the file is {where}", style="dim"),
+                soft_wrap=True,
+            )
+        console.print(Text(plain_text(body)))
+
+
+#: Largest part of one log ``hal0 agent log`` prints: its last this many bytes.
+_LOG_PRINT_LIMIT = 256 * 1024
+
+
+def _provision_log_dir(name: str) -> Path:
+    """The agent's provision-log directory. Module-level seam for tests."""
+    from pathlib import Path as _Path
+
+    return _Path(f"/var/lib/hal0/state/agents/{name}/provision-logs")
+
+
+def _read_log_tail(path: Path, limit: int) -> tuple[str, int]:
+    """The last ``limit`` bytes of ``path`` as text, and how many came before.
+
+    Opened ``O_NOFOLLOW|O_NONBLOCK`` relative to its directory's descriptor
+    (:func:`hal0.security.nofollow.open_dir`), so a planted link or FIFO is
+    refused, not read as root; only a regular file is read. The listing that
+    found the name (:func:`_provision_log_files`, a ``glob``) is still by
+    path; that is harmless, because every name is then opened through the
+    walked descriptor, and a listing through a link finds names this open
+    refuses."""
+    import stat as _stat
+
+    from hal0.security import nofollow
+
+    dfd = nofollow.open_dir(path.parent)
+    try:
+        fd = os.open(
+            path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd
+        )
+    finally:
+        os.close(dfd)
+    try:
+        st = os.fstat(fd)
+        if not _stat.S_ISREG(st.st_mode):
+            raise OSError("not a regular file")
+        start = max(0, st.st_size - limit)
+        os.lseek(fd, start, os.SEEK_SET)
+        chunks: list[bytes] = []
+        left = limit
+        while left > 0 and (chunk := os.read(fd, min(left, 65536))):
+            chunks.append(chunk)
+            left -= len(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8", errors="replace"), start
 
 
 def _provision_log_files(log_dir: Path, phase: str | None) -> list[Path]:

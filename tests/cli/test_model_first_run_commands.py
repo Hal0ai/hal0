@@ -846,3 +846,29 @@ def test_model_repoint_shows_first_and_applies_on_request(
     assert f"m {verb}: /old/U/u.gguf → /new/U/u.gguf" in out
     assert "held by d-q4" in out
     assert ("--apply" in out) is (not apply)
+
+
+def test_model_run_load_error_is_one_line_and_the_hint_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#4279: the API's error text cannot add lines of its own; only hal0's
+    hint is on a line of its own, and an escape byte in the error is replaced."""
+
+    def fake_get(path: str, **_kw: Any) -> Any:
+        if path == "/api/models/qwen3-4b":
+            return {"id": "qwen3-4b"}
+        if path == "/api/slots":
+            return {"slots": [{"name": "chat"}]}
+        raise AssertionError(path)
+
+    def fake_post(path: str, **_kw: Any) -> Any:
+        raise shared.CliApiError("load failed\nError: forged \x1b[31mred")
+
+    monkeypatch.setattr(model_commands, "api_get", fake_get)
+    monkeypatch.setattr(shared, "api_post", fake_post)
+    result = runner.invoke(model_commands.app, ["run", "qwen3-4b"])
+    assert result.exit_code == 1
+    lines = result.output.splitlines()
+    assert not any(line.startswith("Error: forged") for line in lines)
+    assert "\x1b" not in result.output
+    assert "Check compatibility with: hal0 slot show chat" in lines
