@@ -1161,7 +1161,11 @@ def _signalled(box, unit, sig, marker, *, group=True, bug="", **env):
     )
     try:
         _wait_for(marker, f"the step {marker.name}")
-        proc.resolv_at_signal = box.resolv.read_text()  # what the guest had when it was signalled
+        proc.resolv_at_signal = ""
+        # During restore, the old resolver has been removed and the copy can
+        # still be in flight. Send the signal even in that intermediate state.
+        with contextlib.suppress(FileNotFoundError):
+            proc.resolv_at_signal = box.resolv.read_text()
         if group:
             os.killpg(proc.pid, sig)
         else:
