@@ -33,8 +33,8 @@ import contextlib
 import logging
 import re
 import time
-from collections import Counter
-from collections.abc import Coroutine
+from collections import Counter, deque
+from collections.abc import AsyncIterator, Coroutine
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -77,9 +77,8 @@ OPERATIONS_CAP_PER_BANK = 2000
 #: roughly in that order, so what finished lately is near the top. Past the
 #: cap the counts are a floor. The rows are read in pages of 100, so one bank
 #: costs up to three requests per collection (the first page, then the
-#: other two together), and those reads are queued after every other read of
-#: every bank: under the time budget the figures that come from them are the
-#: first to go missing, never the older ones.
+#: other two together). These reads take idle slots, but every waiting
+#: primary read (including further pages) has priority over them.
 COMPLETED_CAP_PER_BANK = 300
 #: The windows the drain rate is counted over.
 DRAIN_WINDOW_SHORT_S = 3600.0
@@ -201,7 +200,7 @@ class _Malformed(Exception):
 
 
 class EngineReader:
-    """Bounded GETs: a concurrency cap, a per-request timeout, an optional deadline."""
+    """Bounded GETs, with waiting primary reads ahead of completed reads."""
 
     def __init__(
         self,
@@ -212,11 +211,51 @@ class EngineReader:
     ) -> None:
         self._client = client
         self._deadline = deadline
-        self._slots = asyncio.Semaphore(max_concurrent)
+        self._available = max_concurrent
+        self._primary: deque[asyncio.Future[None]] = deque()
+        self._completed: deque[asyncio.Future[None]] = deque()
         self.requests = 0
 
+    def _release(self) -> None:
+        # Let runnable readers enqueue their follow-up pages (including
+        # gather-created tasks) before choosing who receives the freed slot.
+        asyncio.get_running_loop().call_later(0, self._handoff)
+
+    def _handoff(self) -> None:
+        for queue in (self._primary, self._completed):
+            while queue:
+                waiter = queue.popleft()
+                if not waiter.done():
+                    waiter.set_result(None)
+                    return
+        self._available += 1
+
+    @contextlib.asynccontextmanager
+    async def _slot(self, *, completed: bool) -> AsyncIterator[None]:
+        if self._available:
+            self._available -= 1
+        else:
+            queue = self._completed if completed else self._primary
+            waiter = asyncio.get_running_loop().create_future()
+            queue.append(waiter)
+            try:
+                await waiter
+            except asyncio.CancelledError:
+                # Cancellation after handoff must return the reserved slot;
+                # cancellation before handoff never owned one.
+                if not waiter.cancelled():
+                    self._release()
+                raise
+            finally:
+                if waiter in queue:
+                    queue.remove(waiter)
+        try:
+            yield
+        finally:
+            self._release()
+
     async def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        async with self._slots:
+        async with self._slot(completed=(params or {}).get("status") == STATUS_COMPLETED):
             timeout_s = REQUEST_TIMEOUT_S
             if self._deadline is not None:
                 remaining = self._deadline - time.monotonic()
@@ -785,8 +824,8 @@ async def collect(request: Request) -> tuple[dict[str, Any], HealthFacts]:
     for bank in retired:
         work.append(("stats", _read_stats(reader, bank)))
     grace_s = _stale_grace(cfg, now)
-    #: Read only once every other read of every bank has finished (see the two
-    #: phases below), so a slow engine costs the drain figures first.
+    # Start completed tasks after primary tasks; EngineReader also gives
+    # primary follow-up pages priority whenever a request slot is freed.
     late_work: list[tuple[str, Coroutine[Any, Any, None]]] = []
     for bank in banks:
         bank.knowledge.grace_s, bank.knowledge.now = grace_s, now
@@ -823,14 +862,9 @@ async def collect(request: Request) -> tuple[dict[str, Any], HealthFacts]:
             )
         )
 
-    # Two phases, by construction (#4289): every other read, including the
-    # later pages of the paged ones, runs to the end before a completed read
-    # may ask for one of the reader's slots. Queued in one batch, the completed
-    # reads took the slots ahead of the paged reads' second requests and could
-    # hold them until the budget ran out. The completed reads get what is left
-    # of the budget.
-    await _run_until(work, deadline)
-    await _run_until(late_work, deadline)
+    # No phase barrier: one slow primary read must not hold back every
+    # bank's drain figures while the other request slots sit idle (#4304).
+    await _run_until(work + late_work, deadline)
 
     failures_6h, top_errors = _extraction_failures(banks, now)
     oldest = [b.waiting.oldest_retain_s for b in banks if b.waiting.oldest_retain_s is not None]
