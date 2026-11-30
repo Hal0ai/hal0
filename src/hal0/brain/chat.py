@@ -120,6 +120,20 @@ _APPROVAL_WAIT_S = 300.0
 _APPROVAL_POLL_S = 1.0
 _APPROVAL_PING_EVERY_S = 15.0
 
+
+def _failed_approval_result(entry: Any) -> dict[str, Any]:
+    """The tool result the model sees for an approved call that failed.
+
+    An MCP error envelope the call returned is passed on whole, so the model
+    keeps its ``detail`` and ``message`` and reads ``error`` as the same dict a
+    direct call would give; ``entry.error`` holds only the code (#4326).
+    """
+    raw = entry.result
+    if isinstance(raw, dict) and raw.get("status") == "error":
+        return raw
+    return {"status": "error", "error": entry.error or "approved call failed"}
+
+
 # Per-round completion cap. The request is non-streaming with a bounded
 # transport timeout ([brain_chat] completion_timeout_s), so an uncapped
 # runaway generation (observed: ~25k tokens at ~84 tok/s on the agent-slot
@@ -2513,10 +2527,7 @@ async def _dispatch_round(
                     )
                     break
                 if entry.state == "failed":
-                    decided = {
-                        "status": "error",
-                        "error": entry.error or "approved call failed",
-                    }
+                    decided = _failed_approval_result(entry)
                     break
                 if entry.state == "denied":
                     decided = {

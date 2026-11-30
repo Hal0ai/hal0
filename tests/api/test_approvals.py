@@ -111,6 +111,57 @@ def test_approve_runs_executor(client: TestClient, queue: ApprovalQueue) -> None
     assert client.get("/api/agent/approvals").json() == {"approvals": []}
 
 
+@pytest.mark.parametrize("missing", [True, False])
+def test_approved_memory_delete_smoke(
+    client: TestClient, queue: ApprovalQueue, missing: bool
+) -> None:
+    """Admin gating → inbox → approve → memory dispatcher → final result (#4326)."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from hal0.errors import NotFound
+    from hal0.mcp import admin, memory
+
+    wrapper = AsyncMock()
+    if missing:
+        wrapper.delete_mental_model.side_effect = NotFound(
+            "mental model is missing", code="memory.mental_model_not_found"
+        )
+    else:
+        wrapper.delete_mental_model.return_value = {"deleted": True}
+    dispatcher = memory.make_dispatcher(wrapper)
+    args = {"id": "missing" if missing else "existing"}
+    pending = asyncio.run(
+        admin.dispatch(
+            tool="memory_mental_model_delete",
+            args=args,
+            client_id="pi",
+            bearer=None,
+            base_url="http://unused",
+            approval_queue=queue,
+            memory_dispatcher=dispatcher,
+        )
+    )
+    assert pending["status"] == "pending_approval"
+    wrapper.delete_mental_model.assert_not_awaited()
+    aid = pending["approval_id"]
+    assert client.get("/api/agent/approvals").json()["approvals"][0]["id"] == aid
+
+    response = client.post(f"/api/agent/approvals/{aid}/approve")
+    assert response.status_code == 200
+    approval = response.json()["approval"]
+    assert approval["state"] == ("failed" if missing else "executed")
+    if missing:
+        assert approval["error"] == "memory.mental_model_not_found"
+        assert approval["result"]["error"]["detail"] == "mental model is missing"
+    else:
+        assert approval["error"] is None
+        assert approval["result"] == {"status": "ok", "deleted": True}
+    wrapper.delete_mental_model.assert_awaited_once()
+    assert client.get("/api/agent/approvals").json() == {"approvals": []}
+    assert client.post(f"/api/agent/approvals/{aid}/approve").status_code == 409
+
+
 def test_deny_does_not_run_executor(client: TestClient, queue: ApprovalQueue) -> None:
     import asyncio
 
