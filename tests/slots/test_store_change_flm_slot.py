@@ -184,6 +184,56 @@ async def test_an_npu_slot_load_reads_the_flm_facts_once_and_off_the_loop(
     assert dict(model_store._STORE_WRITERS) == {}
 
 
+async def test_a_change_that_ends_while_the_facts_are_read_makes_the_load_read_them_again(
+    slot_root: Path,
+    container_stub: FakeContainerProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """#4296: facts read while a change runs cannot see how it ends. A change
+    that fails at its config write after moving the FLM folder, and lets go of
+    the store before the load reaches its hold, must not leave the load
+    admitted on what it read meanwhile."""
+    _write_npu_slot(slot_root)
+    old_flm = tmp_path / "old" / "flm" / "models"
+    moved = {
+        "source": str(tmp_path / "old"),
+        "target": str(tmp_path / "new"),
+        "from": str(old_flm),
+        "to": str(tmp_path / "new" / "flm" / "models"),
+    }
+    reads: list[bool] = []
+
+    def facts(cfg: object) -> tuple[bool, dict[str, str] | None, str]:
+        reads.append(model_store.store_change_running())
+        if len(reads) == 1:
+            # Read while the change ran: its record is hidden, nothing moved away.
+            # Meanwhile it fails at its config write and lets go of the store.
+            model_store.end_store_change()
+            return True, None, str(old_flm)
+        return True, moved, str(old_flm)
+
+    monkeypatch.setattr(manager_mod, "_flm_store_facts", facts)
+
+    async def stop_after_the_hold(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("the load was admitted")
+
+    sm = _manager()
+    monkeypatch.setattr(sm, "_resolve_model_info", stop_after_the_hold)
+    model_store.begin_store_change(
+        source=str(tmp_path / "old"), target=str(tmp_path / "new"), flm_store=str(old_flm)
+    )
+    try:
+        with pytest.raises(Conflict) as refused:
+            await asyncio.wait_for(sm.load("npu"), 5.0)
+    finally:
+        model_store.end_store_change()
+
+    assert refused.value.code == "models.flm_store_moved_away"
+    assert reads == [True, False], "read again once the change had ended"
+    assert dict(model_store._STORE_WRITERS) == {}
+
+
 def _write_npu_slot_with_its_own_store(slot_root: Path, own: Path) -> None:
     (slot_root / "npu.toml").write_text(
         "\n".join(

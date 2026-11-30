@@ -49,6 +49,7 @@ from hal0.registry.model_store import (
     flm_store_moved_away,
     moving_store_for_flm_mount,
     refuse_during_store_change,
+    store_change_events,
 )
 from hal0.slot_config import (
     reject_identity_change,
@@ -223,12 +224,21 @@ class _StoreUse:
     ``mounted`` is the FLM store it mounts (its own ``[_paths].flm_models``
     first), and ``moved_away`` holds the facts when a change that never
     switched the setting moved that store (:func:`flm_store_moved_away`).
+    ``events`` is :func:`~hal0.registry.model_store.store_change_events` as it
+    stood when the facts were read: once it moves, a store change began or
+    ended since, and the facts may miss how it ended (#4296).
     """
 
     kind: str | None
     in_store: bool = False
     moved_away: dict[str, str] | None = None
     mounted: str | None = None
+    events: int = 0
+
+
+#: How many times a load reads the FLM store facts before it gives up on a
+#: read that no store change began or ended during (#4296).
+_FLM_FACTS_READS = 3
 
 
 def _flm_store_facts(cfg: Any) -> tuple[bool, dict[str, str] | None, str]:
@@ -2405,23 +2415,48 @@ class SlotManager:
             resolved_model = model_id or _model_default(cfg)
             use_known: _StoreUse | None = None
 
+            async def flm_store_use() -> _StoreUse:
+                # The FLM facts, from a read that no store change began or ended
+                # during. A change hides its own record while it runs, so facts
+                # read then cannot see that it failed after moving the FLM
+                # folder; read again once it has started or ended (#4296).
+                for _attempt in range(_FLM_FACTS_READS):
+                    events = store_change_events()
+                    in_store, moved_away, mounted = await asyncio.to_thread(_flm_store_facts, cfg)
+                    if events == store_change_events():
+                        return _StoreUse(
+                            "flm",
+                            in_store=in_store,
+                            moved_away=moved_away,
+                            mounted=mounted,
+                            events=events,
+                        )
+                raise Conflict(
+                    f"the NPU slot {slot_name!r} cannot start while model store changes keep "
+                    "starting and ending; retry once they have finished",
+                    code="models.store_migration_running",
+                    details={"slot": slot_name},
+                )
+
             async def store_use() -> _StoreUse:
                 # How this slot's start touches the model store, resolved once;
                 # the provider lookup reads the profile catalog and the FLM
                 # facts read hal0.toml and the change record, so off the loop.
+                # FLM facts a store change has overtaken since are read again.
                 nonlocal use_known
+                if (
+                    use_known is not None
+                    and use_known.kind == "flm"
+                    and use_known.events != store_change_events()
+                ):
+                    use_known = None
                 if use_known is None:
                     if image_editor_by_config(cfg) or await asyncio.to_thread(
                         is_image_editor_cfg, cfg
                     ):
                         use_known = _StoreUse("editor")
                     elif flm_slot_by_config(cfg) or await asyncio.to_thread(is_flm_slot_cfg, cfg):
-                        in_store, moved_away, mounted = await asyncio.to_thread(
-                            _flm_store_facts, cfg
-                        )
-                        use_known = _StoreUse(
-                            "flm", in_store=in_store, moved_away=moved_away, mounted=mounted
-                        )
+                        use_known = await flm_store_use()
                     else:
                         use_known = _StoreUse(None)
                 return use_known
