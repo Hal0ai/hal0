@@ -838,6 +838,11 @@ function ScanDirectoryModal({ open, onClose }) {
   };
 
   const rows = preview.data?.preview ?? [];
+  // Paths the preview did not examine because they lie outside every model
+  // root (#4262): say so, rather than showing an empty result.
+  const outsideRoots = (preview.data?.skipped ?? [])
+    .filter(s => s && s.reason === "outside_model_roots")
+    .map(s => s.path);
 
   const togglePick = (path) => {
     setPicked(prev => {
@@ -956,6 +961,14 @@ function ScanDirectoryModal({ open, onClose }) {
       {preview.isError && (
         <div className="err" style={{marginBottom: 10}}>
           {preview.error?.message || "Scan failed"}
+        </div>
+      )}
+
+      {outsideRoots.length > 0 && (
+        <div data-testid="scan-outside-roots" style={{padding: "10px 12px", marginBottom: 10, background: "var(--warn-soft)", border: "1px solid var(--warn-line)", borderRadius: "var(--rad-sm)", fontFamily: "var(--jbm)", fontSize: 12, color: "var(--warn)"}}>
+          Not scanned: {outsideRoots.length === 1
+            ? <span className="mono">{outsideRoots[0]}</span>
+            : `${outsideRoots.length} paths`} {outsideRoots.length === 1 ? "is" : "are"} outside the model store and the scan dirs. Add the directory to <span className="mono">[models].roots</span> in <span className="mono">Settings → Storage</span> to scan it, or register a single file with <span className="mono">hal0 model add</span>.
         </div>
       )}
 

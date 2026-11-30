@@ -720,6 +720,7 @@ def preview_scan_rows(
     already-registered model); unpaired ones also go to ``skipped`` as
     ``{path, reason}``.
     """
+    from hal0.config.paths import inside_model_roots, model_roots
     from hal0.registry.discover import (
         _scan_drafter,
         is_skippable,
@@ -727,48 +728,80 @@ def preview_scan_rows(
     )
 
     drafters = []
+    roots = model_roots()
+
+    def _refuse(path: str) -> None:
+        if skipped is not None:
+            skipped.append({"path": path, "reason": "outside_model_roots"})
 
     preview: list[dict[str, Any]] = []
     seen: set[Path] = set()
     for raw in raw_paths:
         if not isinstance(raw, str) or not raw.strip():
             continue
-        root = Path(raw).expanduser()
+        # Only paths under a model root are examined at all (#4262): one
+        # outside is named in ``skipped`` before any existence check, listing
+        # or header read. The walk starts from the checked (real) path.
+        inside = inside_model_roots(raw, roots)
+        if inside is None:
+            _refuse(raw)
+            continue
+        # The commit refuses such a path (``Model`` strips whitespace, so it
+        # would store a different path); the preview says the same up front.
+        if inside != inside.strip():
+            if skipped is not None:
+                skipped.append({"path": raw, "reason": "path_has_surrounding_whitespace"})
+            continue
+        root = Path(inside)
         if not root.exists():
             continue
-        candidates: list[Path] = []
+        # (walked path, checked real path): every file operation below uses
+        # the second; the first gives the row its name.
+        candidates: list[tuple[Path, Path]] = []
         if root.is_file():
-            candidates = [root]
+            candidates = [(Path(os.path.normpath(raw)), root)]
         elif root.is_dir():
             it = root.rglob("*") if recursive else root.iterdir()
             try:
                 for p in it:
+                    # The extension is read from the name alone.
+                    if p.suffix.lower() not in extensions:
+                        continue
+                    # A link under the root that leads out of every model
+                    # root is refused before its target is looked at; only
+                    # resolving the link itself reads anything.
+                    checked = inside_model_roots(p, roots)
+                    if checked is None:
+                        _refuse(str(p))
+                        continue
+                    if checked != checked.strip():
+                        if skipped is not None:
+                            skipped.append(
+                                {"path": str(p), "reason": "path_has_surrounding_whitespace"}
+                            )
+                        continue
                     # Reuse the discovery skip rules so the preview list
                     # obeys the same filters as the on-disk auto-scan:
                     # mmproj sidecars, multi-file shards, hex blobs,
-                    # HF/ComfyUI accessory dirs, etc.
+                    # HF/ComfyUI accessory dirs, etc. (after the check: the
+                    # ComfyUI rule resolves the path).
                     if is_skippable(p):
                         continue
+                    resolved_p = Path(checked)
                     try:
-                        if not p.is_file():
+                        if not resolved_p.is_file():
                             continue
                     except OSError:
                         continue
-                    if p.suffix.lower() not in extensions:
-                        continue
-                    candidates.append(p)
+                    candidates.append((p, resolved_p))
             except OSError:
                 continue
-        for p in candidates:
-            try:
-                resolved = p.resolve()
-            except OSError:
-                resolved = p
+        for p, resolved in candidates:
             # NOTE: do NOT run is_skippable(resolved). HF cache always
             # resolves symlinks through `blobs/<hex>`, and the hex-stem +
-            # blobs-dir checks would reject every snapshot symlink. We
-            # trust the symlink's filename for naming; resolved is only
-            # used for the in-this-scan dedup below.
+            # blobs-dir checks would reject every snapshot symlink. The
+            # walked path's file name names the row; ``resolved`` (the
+            # checked path) is what is read.
             if resolved in seen:
                 continue
             seen.add(resolved)
@@ -776,7 +809,7 @@ def preview_scan_rows(
             if drafter is not None:
                 drafters.append(drafter)
                 continue
-            result: DetectionResult = detect(p)
+            result: DetectionResult = detect(resolved, filename_hint=p.name)
             try:
                 size_bytes = resolved.stat().st_size
             except OSError:
