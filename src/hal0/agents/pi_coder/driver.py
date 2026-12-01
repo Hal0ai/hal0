@@ -414,6 +414,32 @@ def _ownership_message(home: Path, uid: int, found: list[str], action: str) -> s
     return "\n".join(lines)
 
 
+#: The files whose presence makes a profile "installed" (#4313), relative
+#: to ``~/.pi/agent``.
+_DEPLOYED_MARKERS = (
+    "extensions/hal0-provider/index.ts",
+    "extensions/hindsight/index.ts",
+    "themes/hal0.json",
+)
+
+
+def _deployed_files_present(home: Path) -> bytes:
+    """``b"yes"`` when every deployed marker file is there, ``b"no"`` when one
+    is missing, ``b"unreadable"`` when this process cannot look into ``home``
+    (the hal0 daemon in an operator's 0700 home). Meant to run inside
+    :func:`hal0.system.owner_fs.as_owner`, as the home's owner."""
+    if not os.access(home, os.R_OK | os.X_OK):
+        return b"unreadable"
+    agent_dir = home / ".pi" / "agent"
+    return b"yes" if all((agent_dir / rel).exists() for rel in _DEPLOYED_MARKERS) else b"no"
+
+
+def _lexists_in_home(path: Path) -> bytes:
+    """``b"1"`` when something (a link included) is at ``path``. Meant to run
+    inside :func:`hal0.system.owner_fs.as_owner`."""
+    return b"1" if os.path.lexists(path) else b"0"
+
+
 def _bundle(src: Path) -> list[tuple[str, bytes, int]]:
     """Every regular file under hal0's bundled ``src`` as (relative path,
     bytes, mode), read in this process from hal0's own tree.
@@ -626,16 +652,23 @@ class PiDriver(AgentDriver):
             home = Path(json.loads(nofollow.read_text(self._profile_marker_path()) or "")["home"])
         except (OSError, json.JSONDecodeError, KeyError, TypeError):
             return "broken"
-        if not os.access(home, os.R_OK | os.X_OK):
-            return "installed"  # daemon context — marker + binary is the contract
-        agent_dir = home / ".pi" / "agent"
-        if (
-            (agent_dir / "extensions" / "hal0-provider" / "index.ts").exists()
-            and (agent_dir / "extensions" / "hindsight" / "index.ts").exists()
-            and (agent_dir / "themes" / "hal0.json").exists()
-        ):
+        # The deep check looks into the profiled home as its owner (#4313):
+        # root never stats a path there itself.
+        try:
+            present = owner_fs.as_owner(
+                home,
+                home / ".pi" / "agent",
+                lambda: _deployed_files_present(home),
+                check=lambda p: _read_target_in(home, p),
+            )
+        except (OSError, owner_fs.OwnerWorkTimeout):
+            # Cannot look (or looking took too long): marker + binary is the
+            # contract, as in the daemon's context. A status is not a write,
+            # so nothing is taken for absent here.
             return "installed"
-        return "broken"
+        if present == b"unreadable":
+            return "installed"  # daemon context — marker + binary is the contract
+        return "installed" if present == b"yes" else "broken"
 
     # ── pi config-tree path helpers ──────────────────────────────────────
     #
@@ -662,12 +695,6 @@ class PiDriver(AgentDriver):
 
     def _hindsight_client_config(self) -> Path:
         return Path.home() / ".hindsight" / "coding-agent.json"
-
-    def _provider_extension_deployed(self) -> bool:
-        return (self._provider_ext_dst() / "index.ts").exists()
-
-    def _hindsight_extension_deployed(self) -> bool:
-        return (self._hindsight_ext_dst() / "index.ts").exists()
 
     # ── Work in the profile home ────────────────────────────────────────
     #
@@ -923,9 +950,15 @@ class PiDriver(AgentDriver):
         the vendored package.json)."""
         # As the home's owner when root works in someone else's home: npm
         # runs package scripts, and the directory is the owner's.
+        # The package directory is named with --prefix and the process starts
+        # in /, so root's process never enters a directory in the home before
+        # it drops to the owner (#4313).
         self._runner.run(  # type: ignore[attr-defined]
-            owner_fs.owner_command(Path.home(), ["npm", "install", "--omit=dev"]),
-            cwd=str(self._hindsight_ext_dst()),
+            owner_fs.owner_command(
+                Path.home(),
+                ["npm", "--prefix", str(self._hindsight_ext_dst()), "install", "--omit=dev"],
+            ),
+            cwd="/",
             check=True,
         )
 
@@ -1117,7 +1150,8 @@ class PiDriver(AgentDriver):
         (no symlinked temporary file, nothing outside the home), since Pi's
         section will carry a bridge key."""
         path = self._hindsight_client_config()
-        if path.exists() or path.is_symlink():
+        # Looked at as the home's owner, not by root (#4313).
+        if self._in_home(path, lambda: _lexists_in_home(path)) == b"1":
             return
         payload: dict[str, Any] = {
             "serverMode": "self-hosted",
