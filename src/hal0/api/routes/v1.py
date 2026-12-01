@@ -814,7 +814,7 @@ async def _normalize_chat_body(request: Request, body: dict[str, Any]) -> dict[s
     normalised body too.
     """
     from hal0.normalize.messages import normalize_system_messages
-    from hal0.normalize.resolver import LiveSlotResolver
+    from hal0.normalize.resolver import ANCHOR_VIRTUAL_NAME, LiveSlotResolver
     from hal0.normalize.thinking import apply_thinking_policy
 
     # Step 1: collapse + hoist system messages to position 0. Done before
@@ -858,7 +858,20 @@ async def _normalize_chat_body(request: Request, body: dict[str, Any]) -> dict[s
             raw_model = None
         else:
             raw_model = target
-    if isinstance(raw_model, str) and raw_model:
+    # #2666: no ``model`` or an empty one means the default anchor, so it takes
+    # the route ``hal0/agent`` takes: the resolver names the anchor's model and the
+    # lane pin makes the backend-aware load wake it. Only a model-bound anchor
+    # counts (``fallback=False``): with none bound the body is left as sent and
+    # keeps the dispatcher's own answer, as it always did.
+    # ``"default"`` is an unknown model name like any other and is not touched.
+    default_marker = raw_model is None or raw_model == ""
+    if default_marker and not upstream_only:
+        res = await resolver.resolve(ANCHOR_VIRTUAL_NAME)
+        if res is not None and res.model_id and not res.fallback and res.matched_name:
+            body = {**body, "model": res.model_id}
+            set_lane_pin(request, res.matched_name)
+            pinned = res.matched_name
+    elif isinstance(raw_model, str) and raw_model:
         res = await resolver.resolve(raw_model)
         if res is not None and res.model_id:
             body = {**body, "model": res.model_id}
