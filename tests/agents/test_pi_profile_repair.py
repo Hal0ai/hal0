@@ -588,8 +588,11 @@ def test_a_stop_inside_the_reown_still_names_what_was_changed(
 
     def reown(s: po.Seen, uid: int, gid: int) -> None:
         if s.rel == ".pi/agent/settings.json":
-            settings.unlink()
-            settings.write_text("{}")
+            # Written beside it and moved over it, so the new inode exists before
+            # the old one is freed: unlink-then-write can get the same number back.
+            fresh = settings.with_name("settings.json.new")
+            fresh.write_text("{}")
+            os.replace(fresh, settings)
             po._fchown_entry(s, ME, os.getgid())  # sees the new inode: ESTALE
         changed.append(s.rel)
 
