@@ -1181,14 +1181,23 @@ class Dispatcher:
                 details={"model": model_id, "path": path, "error": str(exc)},
             ) from exc
 
+        # #2663: llama-server's embeddings and rerank handlers echo the request's
+        # ``model`` back, so forwarding the client's label would name a model
+        # that never answered. Name the slot's one advertised model instead, as
+        # the registry path does; with none or several there is nothing to name.
+        serving_model = original_model
+        if any(frag in path for frag in (*_EMBED_PATHS, *_RERANK_PATHS)):
+            advertised = self._cached_models(slot_upstream.name)
+            if len(advertised) == 1:
+                serving_model = advertised[0]
         call = UpstreamCall(
             upstream_name=slot_upstream.name,
             target_url=_join_url(slot_upstream.url, path),
             headers=self._build_headers(request, slot_upstream),
-            body=_remap_model(body, original_model),
+            body=_remap_model(body, serving_model),
             streaming=streaming,
             method=method,
-            resolved_model=original_model or model_id,
+            resolved_model=serving_model or model_id,
             requested_model=original_model,
             resolution_path=f"legacy_slot:{slot_upstream.name}",
             slot_name=_slot_name_of(slot_upstream),
