@@ -14,6 +14,7 @@ the dispatch choke point:
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -253,6 +254,38 @@ async def test_a_rerank_request_for_an_unknown_model_follows_the_setting() -> No
     assert call.slot_name == "rerank"
     exc = await _refused(RERANK, "rerank-english-v3.0", unknown_model="error")
     assert exc.code == "model_not_found"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "model", "served"),
+    [
+        (RERANK, "rerank-english-v3.0", _RERANK_MODEL),
+        (RERANK, None, _RERANK_MODEL),
+        (EMBED, "embed", _EMBED_MODEL),
+    ],
+)
+async def test_legacy_slot_path_names_the_serving_model_not_the_clients(
+    path: str, model: str | None, served: str
+) -> None:
+    """#2663: llama-server's embeddings and rerank handlers echo the request's
+    ``model``, so a name the client made up came back as the model that answered.
+    The legacy-slot call carries the slot's own advertised model instead."""
+    call = await _routed(path, model)
+    assert call.resolution_path.startswith("legacy_slot:")
+    assert call.resolved_model == served
+    assert json.loads(call.body)["model"] == served
+    # The label the client sent is still on record for the logs and metrics.
+    assert call.requested_model == (model or "")
+
+
+@pytest.mark.asyncio
+async def test_legacy_slot_path_leaves_a_slot_that_advertises_several_models() -> None:
+    """With no single model to name, the client's own label goes through untouched."""
+    dispatcher = _dispatcher()
+    dispatcher._cached_models = lambda name: ["a", "b"] if name == "rerank" else []
+    call = await dispatcher.dispatch(_request(RERANK), body={"model": "x", "input": "x"})
+    assert json.loads(call.body)["model"] == "x"
 
 
 # ── fix round: case, safety valves, the production path, two embed slots ─────
