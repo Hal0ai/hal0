@@ -178,7 +178,15 @@ def serialize_slot(slot: Any, model_cache: dict[str, Any] | None = None) -> dict
     if "config_drift" in meta:
         base["config_drift"] = meta.get("config_drift")
     if model_cache is not None:
-        loaded = list(model_cache.get(slot.name, []))
+        # #3879: the cache entry is written on READY and never dropped, so it
+        # outlives an unload, a delete and an unbound ``[model]``. A slot that
+        # is not dispatchable serves nothing, whatever the cache last held.
+        # Gating the read here covers every exit from serving in one place and
+        # leaves the entry intact for the dispatcher (which holds multiplex
+        # tags that only a restart re-seeds).
+        from hal0.slots.state import is_dispatchable_state
+
+        loaded = list(model_cache.get(slot.name, [])) if is_dispatchable_state(slot.state) else []
         if slot.model_id and slot.model_id in loaded:
             loaded.remove(slot.model_id)
             loaded.insert(0, slot.model_id)
