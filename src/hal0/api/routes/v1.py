@@ -864,7 +864,11 @@ async def _normalize_chat_body(request: Request, body: dict[str, Any]) -> dict[s
     # counts (``fallback=False``): with none bound the body is left as sent and
     # keeps the dispatcher's own answer, as it always did.
     # ``"default"`` is an unknown model name like any other and is not touched.
-    default_marker = raw_model is None or raw_model == ""
+    # A body with no ``messages`` list is not a chat request (an empty, malformed
+    # or non-object body reaches here as ``{}``) and must not load a slot.
+    default_marker = (raw_model is None or raw_model == "") and isinstance(
+        body.get("messages"), list
+    )
     if default_marker and not upstream_only:
         res = await resolver.resolve(ANCHOR_VIRTUAL_NAME)
         if res is not None and res.model_id and not res.fallback and res.matched_name:

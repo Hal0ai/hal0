@@ -47,6 +47,7 @@ def _run(
     model: Any,
     slot_state: SlotState = SlotState.OFFLINE,
     dispatcher: Any = None,
+    raw: bytes | None = None,
 ) -> tuple[Any, _ColdSlotManager]:
     """``slots`` maps name -> bound model; ``model`` is the request value or ``_UNSET``."""
     from fastapi.testclient import TestClient
@@ -77,7 +78,14 @@ def _run(
         app.state.slot_manager = sm
         if dispatcher is not None:
             app.state.dispatcher = dispatcher
-        r = client.post("/v1/chat/completions", json=body)
+        if raw is not None:
+            r = client.post(
+                "/v1/chat/completions",
+                content=raw,
+                headers={"content-type": "application/json"},
+            )
+        else:
+            r = client.post("/v1/chat/completions", json=body)
     return r, sm
 
 
@@ -195,3 +203,19 @@ def test_default_marker_with_a_ready_anchor_routes_like_hal0_agent(
     assert r.status_code == 200
     assert d.models == ref.models == ["big"]
     assert sm.loaded == ["agent"]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b"", b"{", b"[]", b"{}", b'{"messages": "hi"}'],
+    ids=["empty", "malformed", "non-object", "no-messages", "messages-not-a-list"],
+)
+def test_a_body_that_is_not_a_chat_request_wakes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_hal0_home: str,
+    raw: bytes,
+) -> None:
+    """An empty, malformed or non-object body is read as ``{}``; that, and an object
+    with no ``messages`` list, is not a chat request and must not load the anchor."""
+    _r, sm = _run(monkeypatch, {"agent": "big"}, _UNSET, raw=raw)
+    assert sm.loaded == []
