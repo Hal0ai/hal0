@@ -147,6 +147,7 @@ def derive_modalities(
     preferred_runner: str | None = None,
     pooling_type: int | None = None,
     model_id: str = "",
+    capabilities: Iterable[Any] | None = None,
     explicit: Iterable[Any] | None = None,
 ) -> list[Modality]:
     """Derive a model's modality list from launch-time facts.
@@ -161,6 +162,12 @@ def derive_modalities(
       * ``asr`` ⟸ runner in ``{"flm", "moonshine"}``.
       * ``tts`` ⟸ runner in ``{"kokoro", "qwen3tts"}``.
       * ``image`` ⟸ runner ``"comfyui"``.
+      * ``capabilities`` (``Model.capabilities``) is folded in as a fact
+        source: registry rows on real deployments often carry no launch
+        facts for audio/embedding models (``backends=["cpu"]``/``["npu"]``,
+        no pooling metadata), so the declared capability is the only
+        signal (#2192). ``chat`` and ``vision`` are not taken from it:
+        vision needs the ``mmproj`` launch fact.
       * ``chat`` is the default when nothing else is derived.
 
     ``explicit`` (usually ``Model.modalities_override``) is folded in as
@@ -189,6 +196,11 @@ def derive_modalities(
     if runner == "comfyui":
         _add(Modality.IMAGE)
 
+    for m in normalize_modalities(capabilities):
+        # chat and vision are launch facts (mmproj), never declared ones.
+        if m not in (Modality.CHAT, Modality.VISION):
+            _add(m)
+
     if not found:
         _add(Modality.CHAT)
     if mmproj:
@@ -206,7 +218,7 @@ def derive_modalities_from_model_info(model_info: Mapping[str, Any]) -> list[Mod
     Accepts the shape :meth:`hal0.registry.model.Model.model_dump` (or the
     ``_resolve_model_info``-style dict SlotManager already builds):
     ``mmproj``, ``backends``, ``metadata.pooling_type``, ``id``,
-    ``modalities_override``.
+    ``capabilities``, ``modalities_override``.
 
     spec-hw-slot-ownership: the model no longer carries ``preferred_runner`` —
     the runtime-family hint that drives ASR/TTS/IMAGE now comes from the model's
@@ -227,6 +239,7 @@ def derive_modalities_from_model_info(model_info: Mapping[str, Any]) -> list[Mod
         preferred_runner=runner_hint,
         pooling_type=pooling_type,
         model_id=str(model_info.get("id") or model_info.get("_model_key") or ""),
+        capabilities=model_info.get("capabilities"),
         explicit=model_info.get("modalities_override"),
     )
 

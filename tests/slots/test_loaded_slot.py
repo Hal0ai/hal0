@@ -202,6 +202,41 @@ async def test_resolve_for_request_label_overlay_falls_back_to_derived_transcrip
 
 
 @pytest.mark.asyncio
+async def test_resolve_for_request_label_overlay_reads_declared_capabilities(
+    slot_root: Path, tmp_hal0_home: str
+) -> None:
+    """#2192: real-deployment rows (``backends=["cpu"]``/``["npu"]``, no
+    pooling metadata) carry no launch facts, only ``capabilities``."""
+    ModelRegistry().add(
+        Model(
+            id="moonshine-base-en",
+            path="/tmp/moonshine-base-en.bin",
+            backends=["cpu"],
+            capabilities=["asr"],
+        )
+    )
+    ModelRegistry().add(
+        Model(
+            id="qwen3-embedding-0-6b-q8-0",
+            path="/tmp/qwen3-embedding.gguf",
+            capabilities=["embed"],
+        )
+    )
+    _write_slot(slot_root, "asr", slot_type="transcription", model="moonshine-base-en")
+    _write_slot(slot_root, "embedder", slot_type="embedding", model="qwen3-embedding-0-6b-q8-0")
+
+    asr = await SlotManager().resolve_for_request(
+        "transcription", required_labels=("transcription",)
+    )
+    embed = await SlotManager().resolve_for_request("embedding", required_labels=("embeddings",))
+
+    assert asr is not None
+    assert asr.name == "asr"
+    assert embed is not None
+    assert embed.name == "embedder"
+
+
+@pytest.mark.asyncio
 async def test_resolve_for_request_label_overlay_has_no_fallback_for_edit(
     slot_root: Path, tmp_hal0_home: str
 ) -> None:
