@@ -1699,6 +1699,10 @@ async def get_model(
     if virtual_entry is not None:
         return virtual_entry
 
+    slot_entry = await _chat_slot_model_entry(request, model_id, data)
+    if slot_entry is not None:
+        return slot_entry
+
     from hal0.dispatcher.router import NoRouteFound
 
     raise NoRouteFound(
@@ -1735,6 +1739,27 @@ def _catalog_entry_for(
             and entry.get("owned_by") == resolved.upstream.name
         ):
             return entry
+    return None
+
+
+async def _chat_slot_model_entry(
+    request: Request, model_id: str, data: list[dict[str, Any]]
+) -> dict[str, object] | None:
+    """The row of the chat slot that binds ``model_id`` as its raw model id.
+
+    Chat completions route a chat slot's raw model id, but the catalog lists
+    that slot under its alias only (``_aggregate_models`` suppresses the raw
+    id), so the by-id match above misses it (#3880). Answer with the alias row
+    of the first slot that binds the id, ``id`` rewritten to the requested
+    one. Only enabled llm slots are read, so an id no chat slot binds gets no
+    row, and no answer crosses model families.
+    """
+    for view in await _normalize_slot_views(request):
+        if view.model_id != model_id:
+            continue
+        for entry in data:
+            if isinstance(entry, dict) and entry.get("id") == view.name:
+                return {**entry, "id": model_id}
     return None
 
 
