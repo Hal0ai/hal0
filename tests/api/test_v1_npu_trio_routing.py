@@ -351,7 +351,8 @@ def test_dispatch_via_npu_trio_does_not_mutate_callers_body(
 
     client, _captures = trio_client
     body = {"model": "flm-embed", "input": "x"}
-    request = SimpleNamespace(app=client.app)
+    # The seam reads headers and client off the request to attribute its row.
+    request = SimpleNamespace(app=client.app, headers={}, client=None)
     asyncio.run(_dispatch_via_npu_trio(request, body=body, kind="embed"))  # type: ignore[arg-type]
     assert body == {"model": "flm-embed", "input": "x"}
 
@@ -638,3 +639,118 @@ def test_npu_embed_response_names_the_model_and_slot_that_answered(
     assert r.status_code == 200, r.text
     assert r.headers["x-hal0-resolved-model"] == "embed-gemma"
     assert r.headers["x-hal0-slot"] == "flm-embed"
+
+
+# ── request_metric rows (#3706) ──────────────────────────────────────────
+
+
+class _RowWriter:
+    """Stand-in for the metrics writer: keeps every enqueued row."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    def enqueue(self, table: str, row: dict[str, Any]) -> None:
+        assert table == "request_metric"
+        self.rows.append(row)
+
+
+def _capture_metric_rows(client: TestClient) -> _RowWriter:
+    from hal0.metrics.seam import RequestSeam
+
+    writer = _RowWriter()
+    client.app.state.metrics_seam = RequestSeam(writer, enabled=True)  # type: ignore[arg-type]
+    return writer
+
+
+def test_embed_npu_writes_exactly_one_metric_row(
+    trio_client: tuple[TestClient, dict[str, Any]],
+) -> None:
+    client, _captures = trio_client
+    writer = _capture_metric_rows(client)
+
+    r = client.post("/v1/embeddings", json={"model": "embed-gemma", "input": "hi"})
+
+    assert r.status_code == 200, r.text
+    assert len(writer.rows) == 1, writer.rows
+    row = writer.rows[0]
+    assert row["slot_id"] == "flm-embed"
+    assert row["model_id"] == "embed-gemma"
+    assert row["ok"] == 1
+    assert row["error_code"] is None
+    assert row["total_ms"] is not None
+
+
+def test_embed_npu_upstream_error_writes_one_failed_row(
+    trio_client: tuple[TestClient, dict[str, Any]],
+) -> None:
+    client, _captures = trio_client
+    client.app.state.npu_trio_router._http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda req: httpx.Response(500, json={"detail": "boom"}))
+    )
+    writer = _capture_metric_rows(client)
+
+    r = client.post("/v1/embeddings", json={"model": "embed-gemma", "input": "hi"})
+
+    assert r.status_code == 500, r.text
+    assert len(writer.rows) == 1, writer.rows
+    assert writer.rows[0]["slot_id"] == "flm-embed"
+    assert writer.rows[0]["ok"] == 0
+    assert writer.rows[0]["error_code"] == "http_500"
+
+
+def test_embed_npu_exception_writes_one_failed_row(
+    trio_client: tuple[TestClient, dict[str, Any]],
+) -> None:
+    client, _captures = trio_client
+    writer = _capture_metric_rows(client)
+
+    async def _none() -> None:
+        return None
+
+    client.app.state.npu_trio_router.resolve_npu_url = _none
+
+    r = client.post("/v1/embeddings", json={"model": "embed-gemma", "input": "hi"})
+
+    assert r.status_code == 503, r.text
+    assert len(writer.rows) == 1, writer.rows
+    assert writer.rows[0]["slot_id"] == "flm-embed"
+    assert writer.rows[0]["ok"] == 0
+    assert writer.rows[0]["error_code"] == "npu.trio_unavailable"
+
+
+def test_stt_npu_writes_exactly_one_metric_row(
+    trio_client: tuple[TestClient, dict[str, Any]],
+) -> None:
+    client, _captures = trio_client
+    writer = _capture_metric_rows(client)
+
+    files = {"file": ("clip.wav", b"RIFF\x00\x00", "audio/wav")}
+    r = client.post("/v1/audio/transcriptions", files=files, data={"model": "flm-stt"})
+
+    assert r.status_code == 200, r.text
+    assert len(writer.rows) == 1, writer.rows
+    row = writer.rows[0]
+    assert row["slot_id"] == "flm-stt"
+    # hal0 has no reading of which model FastFlowLM transcribed with.
+    assert row["model_id"] is None
+    assert row["ok"] == 1
+
+
+def test_stt_npu_upstream_error_writes_one_failed_row(
+    trio_client: tuple[TestClient, dict[str, Any]],
+) -> None:
+    client, _captures = trio_client
+    client.app.state.npu_trio_router._http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda req: httpx.Response(502, json={"detail": "bad"}))
+    )
+    writer = _capture_metric_rows(client)
+
+    files = {"file": ("clip.wav", b"RIFF\x00\x00", "audio/wav")}
+    r = client.post("/v1/audio/transcriptions", files=files, data={"model": "flm-stt"})
+
+    assert r.status_code == 502, r.text
+    assert len(writer.rows) == 1, writer.rows
+    assert writer.rows[0]["slot_id"] == "flm-stt"
+    assert writer.rows[0]["ok"] == 0
+    assert writer.rows[0]["error_code"] == "http_502"
