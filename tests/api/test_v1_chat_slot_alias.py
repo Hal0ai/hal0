@@ -108,6 +108,7 @@ class _FakeRequest:
 
     def __init__(self, slot_manager: Any):
         self.app = _FakeApp(slot_manager)
+        self.state = type("RS", (), {})()
         self._body = b""
 
 
@@ -150,6 +151,50 @@ async def test_rewrite_is_noop_for_bare_model_id() -> None:
     body = await _rewrite_chat_slot_alias(req, {"model": "hermes-4-14b-q5km", "messages": []})
     assert body["model"] == "hermes-4-14b-q5km"
     assert req._body == b""  # not rewritten
+
+
+@pytest.mark.asyncio
+async def test_rewrite_pins_the_lane_to_the_slot_the_alias_names() -> None:
+    """#2665: two slots bound to one model id — a bare alias must reach the slot
+    it names, not whichever same-model slot the dispatcher ranks first. The
+    rewrite collapses the alias to the model id, so it carries the slot forward
+    as the same lane pin ``hal0/<slot>`` sets."""
+    from hal0.api.routes.v1 import _rewrite_chat_slot_alias
+    from hal0.dispatcher.lane_pin import lane_slot_pin
+
+    shared = {"default": "lfm2.5-2.6b"}
+    sm = _FakeSlotManager(
+        [
+            {"name": "utility", "type": "llm", "port": 8081, "model": shared},
+            {"name": "brain", "type": "llm", "port": 8082, "model": shared},
+        ]
+    )
+    for alias in ("brain", "utility"):
+        req = _FakeRequest(sm)
+        body = await _rewrite_chat_slot_alias(req, {"model": alias, "messages": []})
+        assert body["model"] == "lfm2.5-2.6b"
+        assert lane_slot_pin(req) == alias
+
+
+@pytest.mark.asyncio
+async def test_rewrite_pins_the_canonical_slot_for_a_legacy_slot_alias() -> None:
+    from hal0.api.routes.v1 import _rewrite_chat_slot_alias
+    from hal0.dispatcher.lane_pin import lane_slot_pin
+
+    sm = _FakeSlotManager([{"name": "flm", "type": "llm", "port": 8083, "model": {"default": "m"}}])
+    req = _FakeRequest(sm)
+    await _rewrite_chat_slot_alias(req, {"model": "qwen3-4b", "messages": []})
+    assert lane_slot_pin(req) == "flm"
+
+
+@pytest.mark.asyncio
+async def test_rewrite_sets_no_pin_for_a_bare_model_id() -> None:
+    from hal0.api.routes.v1 import _rewrite_chat_slot_alias
+    from hal0.dispatcher.lane_pin import lane_slot_pin
+
+    req = _FakeRequest(_FakeSlotManager(_three_chat_slots()))
+    await _rewrite_chat_slot_alias(req, {"model": "hermes-4-14b-q5km", "messages": []})
+    assert lane_slot_pin(req) == ""
 
 
 # ── hal0/memory: the memory engine's one fixed id (#2919) ────────────────────
