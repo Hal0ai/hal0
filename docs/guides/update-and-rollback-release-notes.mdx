@@ -75,6 +75,10 @@ The first `hal0 update` to 1.6.0 changes how Hermes is installed. One step is ne
 - **The agent chat proxy is removed.** `/api/agents/{id}/events`, `/submit` and `/session/*` return 404.
 - **Key rotation now ends open sockets and streams** (WebSocket close code `4401`, SSE `event: revoked`).
 
+## Upgrading to 1.9.0
+
+v1.9.0 accepts upgrades from 1.5.0 and later. In v1.10.0 the minimum installed version rises to 1.6.5. If your box runs 1.5.0 through 1.6.4, upgrade to v1.9.0 before moving to v1.10.0. For earlier installations, see [Upgrading from an older release](#upgrading-from-an-older-release).
+
 ## Upgrading to 1.8.4
 
 1.8.4 is a security fix release on 1.8.3. An ordinary `hal0 update` takes it,
