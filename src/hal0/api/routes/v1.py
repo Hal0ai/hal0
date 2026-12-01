@@ -527,6 +527,14 @@ async def _rewrite_chat_slot_alias(request: Request, body: dict[str, Any]) -> di
         except Exception:
             alias_to_model = {}
         target = alias_to_model.get(raw_model) or raw_model
+        if raw_model in alias_to_model:
+            # #2665: the alias names a slot, but the model id it collapses to
+            # does not — two slots may bind one model id. Pin the lane to the
+            # named slot, as ``hal0/<slot>`` does in ``_normalize_chat_body``
+            # (#1418). A legacy alias (``embed-rerank``) pins its canonical slot.
+            from hal0.slots.routing import SLOT_ALIASES
+
+            set_lane_pin(request, SLOT_ALIASES.get(raw_model, raw_model))
 
     # Step 2: FLM catalog id → native served tag (gemma4-it-e2b-FLM →
     # gemma4-it:e2b). Independent of the slot manager — a directly-requested
@@ -824,7 +832,7 @@ async def _normalize_chat_body(request: Request, body: dict[str, Any]) -> dict[s
         loaded_models_provider=lambda: _normalize_loaded_models(request),
     )
     raw_model = body.get("model")
-    pinned: str | None = None
+    pinned: str | None = lane_slot_pin(request) or None
     upstream_only = False
     if raw_model == MEMORY_ALIAS:
         setattr(request.state, MEMORY_REQUEST_ATTR, True)
