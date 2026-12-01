@@ -65,6 +65,17 @@ def _recorder() -> tuple[list[str], object]:
     return done, _record
 
 
+def _replace_with_new_inode(path: Path, contents: str) -> None:
+    """Atomically replace an existing entry with a distinct inode.
+
+    Creating the replacement while the original still exists prevents filesystems
+    that eagerly reuse recently freed inode numbers from weakening race tests.
+    """
+    replacement = path.with_name(f".{path.name}.replacement")
+    replacement.write_text(contents)
+    os.replace(replacement, path)
+
+
 EXPECTED = [
     ".pi",
     ".pi/agent",
@@ -334,8 +345,7 @@ def test_an_entry_replaced_after_the_listing_stops_the_apply(
     """Same path, another inode: not the entry the operator approved."""
     plan = po.plan_repair(home, OWNER, OWNER)
     settings = home / ".pi" / "agent" / "settings.json"
-    settings.unlink()
-    settings.write_text("{}")
+    _replace_with_new_inode(settings, "{}")
     done, record = _recorder()
     with pytest.raises(po.RepairStopped, match=r"settings\.json changed since the listing"):
         po.apply_repair(plan, fchown_entry=record)  # type: ignore[arg-type]
@@ -358,8 +368,7 @@ def test_a_file_swapped_after_it_was_seen_is_not_reowned(home: Path, as_root_lef
     fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         s = po.Seen(fd, "settings.json", ".pi/agent/settings.json", os.lstat(path), ME)
-        path.unlink()
-        path.write_text("{}")  # a new inode under the same name
+        _replace_with_new_inode(path, "{}")
         with pytest.raises(OSError) as caught:
             po._fchown_entry(s, ME, os.getgid())
     finally:
@@ -584,8 +593,7 @@ def test_a_stop_inside_the_reown_still_names_what_was_changed(
 
     def reown(s: po.Seen, uid: int, gid: int) -> None:
         if s.rel == ".pi/agent/settings.json":
-            settings.unlink()
-            settings.write_text("{}")
+            _replace_with_new_inode(settings, "{}")
             po._fchown_entry(s, ME, os.getgid())  # sees the new inode: ESTALE
         changed.append(s.rel)
 
