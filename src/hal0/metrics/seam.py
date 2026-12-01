@@ -83,19 +83,32 @@ class RequestSeam:
         request: Request,
         t_entry: float,
         dispatch_started: float,
+        slot_id: str | None = None,
+        model_id: str | None = None,
+        status_code: int | None = None,
     ) -> None:
+        """Record a finished non-streaming response.
+
+        ``slot_id`` / ``model_id`` name the lane when there is no
+        ``UpstreamCall`` to read them from (the FLM trio paths, which post
+        straight to the NPU container). ``status_code``, when given, marks a
+        4xx/5xx the upstream returned as a failed row; without it the row is
+        ``ok`` as before.
+        """
         if not self.enabled:
             return
         now = time.monotonic()
         payload = parse_json_object(body_bytes) if body_bytes else None
+        failed = status_code is not None and status_code >= 400
         row = build_request_metric_row(
             ts=now_iso(),
             request_id=_current_request_id(request),
-            slot_id=getattr(call, "upstream_name", None) or None,
-            model_id=getattr(call, "resolved_model", None) or None,
+            slot_id=slot_id or getattr(call, "upstream_name", None) or None,
+            model_id=model_id or getattr(call, "resolved_model", None) or None,
             queue_ms=(dispatch_started - t_entry) * 1000.0,
             total_ms=(now - t_entry) * 1000.0,
-            ok=True,
+            ok=not failed,
+            error_code=f"http_{status_code}" if failed else None,
             client=_client_host(request),
             payload=payload,
         )
@@ -228,6 +241,8 @@ class RequestSeam:
         call: UpstreamCall | None,
         request: Request,
         t_entry: float,
+        slot_id: str | None = None,
+        model_id: str | None = None,
     ) -> None:
         if not self.enabled:
             return
@@ -241,8 +256,8 @@ class RequestSeam:
         row = build_request_metric_row(
             ts=now_iso(),
             request_id=_current_request_id(request),
-            slot_id=getattr(call, "upstream_name", None) or None,
-            model_id=getattr(call, "resolved_model", None) or None,
+            slot_id=slot_id or getattr(call, "upstream_name", None) or None,
+            model_id=model_id or getattr(call, "resolved_model", None) or None,
             queue_ms=None,
             total_ms=(now - t_entry) * 1000.0,
             ok=False,
