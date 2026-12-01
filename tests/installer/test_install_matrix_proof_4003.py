@@ -10,6 +10,7 @@ gate, /proc, the proof directory) is a temp path reached through the script's ow
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import re
@@ -46,7 +47,7 @@ PART_B = [
 class Box:
     """A pretend guest in a temp tree, and the environment the proof script runs in."""
 
-    def __init__(self, tmp: Path):
+    def __init__(self, tmp: Path, *, build: bool = True):
         self.t = tmp
         self.bin = tmp / "bin"
         self.tools = tmp / "tools"
@@ -58,6 +59,8 @@ class Box:
         self.gate = tmp / "lib" / "hal0-hs-start-gate"
         self.proc = tmp / "proc"
         self.hf = tmp / "hf"
+        if not build:  # attach to a tree another worker built
+            return
         for d in (self.bin, self.tools, self.state, self.unit_dir, self.proc, self.gate.parent):
             d.mkdir(parents=True)
         for name in TOOLS:
@@ -100,8 +103,9 @@ class Box:
             "HOME": str(self.t),
             "FAKEBOX_DIR": str(self.state),
             "FAKEBOX_HF": str(self.hf),
-            "FAKEBOX_RATE": "100",
+            "FAKEBOX_RATE": "800",  # simulated seconds per real second
             "FAKEBOX_STAT_OK": "1",
+            "FAKEBOX_CUT_WAIT": "5",
             "HAL0_PROOF_DIR": str(self.proof),
             "HAL0_PROOF_RESOLV": str(self.resolv),
             "HAL0_PROOF_RUN_DIR": str(self.run_dir),
@@ -110,11 +114,11 @@ class Box:
             "HAL0_PROOF_HOSTNAME_FILE": str(self.t / "hostname"),
             "HAL0_PROOF_PROC": str(self.proc),
             "FAKEBOX_PROC": str(self.proc),
-            "HAL0_PROOF_POLL": "0.2",
-            "HAL0_PROOF_START_WAIT": "10",
-            "HAL0_PROOF_RECOVER_WAIT": "10",
-            "HAL0_PROOF_BACKOFF_OBSERVE": "10",
-            "HAL0_PROOF_BACKOFF_STEP_WAIT": "10",
+            "HAL0_PROOF_POLL": "0.05",
+            "HAL0_PROOF_START_WAIT": "3",
+            "HAL0_PROOF_RECOVER_WAIT": "4",
+            "HAL0_PROOF_BACKOFF_OBSERVE": "2",  # 1600 simulated s: past the 300 s ceiling
+            "HAL0_PROOF_BACKOFF_STEP_WAIT": "3",
             "HAL0_PROOF_DRAIN_WAIT": "2",
             "HAL0_PROOF_SWITCH_WAIT": "30",
             "HAL0_PROOF_SWITCH_RESTORE_AFTER": "1",
@@ -145,6 +149,54 @@ def box(tmp_path: Path) -> Box:
     return Box(tmp_path)
 
 
+def _shared_run(request, tmp_path_factory, name, build):
+    """Run ``build(box)`` once per session and hand every worker the same outcome.
+
+    A whole proof run takes tens of seconds and several tests only read what it left.
+    Under xdist each worker would otherwise do its own, so the first one runs it under
+    a lock in the temp directory all the workers share and the others read the result.
+    """
+    if not hasattr(request.config, "workerinput"):  # one process: no sharing to do
+        box = Box(tmp_path_factory.mktemp(name))
+        return box, build(box)
+    root = tmp_path_factory.getbasetemp().parent
+    with open(root / f"{name}.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        done = root / f"{name}.json"
+        if not done.exists():
+            box = Box(root / name)
+            proc = build(box)
+            done.write_text(json.dumps([proc.returncode, proc.stdout, proc.stderr]))
+    code, out, err = json.loads(done.read_text())
+    box = Box(root / name, build=False)
+    return box, subprocess.CompletedProcess([], code, out, err)
+
+
+@pytest.fixture(scope="module")
+def part_a_run(request, tmp_path_factory):
+    """One whole part A on a healthy box, shared by the tests that only read its outcome."""
+    return _shared_run(request, tmp_path_factory, "part-a", lambda box: box.run())
+
+
+@pytest.fixture(scope="module")
+def part_b_run(request, tmp_path_factory):
+    """One whole part B after a boot with the queue drained, shared the same way."""
+
+    def build(box: Box) -> subprocess.CompletedProcess:
+        _booted(box)
+        return box.run("--after-reboot")
+
+    return _shared_run(request, tmp_path_factory, "part-b", build)
+
+
+@pytest.fixture(scope="module")
+def backoff_run(request, tmp_path_factory):
+    """The backoff check alone on a healthy box, shared by the tests that read its reason."""
+    return _shared_run(
+        request, tmp_path_factory, "backoff", lambda box: box.run("--only", "backoff")
+    )
+
+
 def lines(out: str) -> list[tuple[str, str, str]]:
     found = []
     for line in out.splitlines():
@@ -167,8 +219,8 @@ def only(box: Box, unit: str, **extra: str) -> dict[str, tuple[str, str]]:
 # --- the whole of part A on a healthy box ------------------------------------------
 
 
-def test_part_a_passes_on_a_healthy_box_and_ends_with_the_reboot_request(box):
-    proc = box.run()
+def test_part_a_passes_on_a_healthy_box_and_ends_with_the_reboot_request(part_a_run):
+    box, proc = part_a_run
     assert proc.returncode == 0, proc.stderr
     got = lines(proc.stdout)
     assert [i for i, _, _ in got] == PART_A
@@ -180,8 +232,8 @@ def test_part_a_passes_on_a_healthy_box_and_ends_with_the_reboot_request(box):
     assert box.gate.exists()
 
 
-def test_every_check_leaves_its_journal_and_its_reports(box):
-    box.run()
+def test_every_check_leaves_its_journal_and_its_reports(part_a_run):
+    box, _proc = part_a_run
     for check in ("complete", "incomplete-offline", "unit-forces", "gate-removed", "backoff"):
         assert (box.proof / f"{check}.journal").exists(), check
         assert (box.proof / f"{check}.report-before.json").exists(), check
@@ -191,8 +243,8 @@ def test_every_check_leaves_its_journal_and_its_reports(box):
     assert tsv[0] == "index\tepoch\tdelay_s" and len(tsv) > 3
 
 
-def test_the_reasons_carry_the_numbers_the_orchestrator_asked_for(box):
-    got = by_id(box.run().stdout)
+def test_the_reasons_carry_the_numbers_the_orchestrator_asked_for(part_a_run):
+    got = by_id(part_a_run[1].stdout)
     recovers, backoff = got["recovers"][1], got["backoff"][1]
     assert "NRestarts=" in recovers and "after the last refused attempt" in recovers
     assert "refused starts" in backoff and "journal lines" in backoff
@@ -211,9 +263,8 @@ def _booted(box: Box) -> None:
     box.fake("systemctl", "start", "hindsight-api")
 
 
-def test_part_b_passes_after_a_boot_with_the_queue_drained(box):
-    _booted(box)
-    proc = box.run("--after-reboot")
+def test_part_b_passes_after_a_boot_with_the_queue_drained(part_b_run):
+    box, proc = part_b_run
     assert proc.returncode == 0, proc.stderr
     got = lines(proc.stdout)
     assert [i for i, _, _ in got] == PART_B
@@ -225,9 +276,8 @@ def test_part_b_passes_after_a_boot_with_the_queue_drained(box):
     assert box.resolv.read_text() == ORIGINAL_RESOLV
 
 
-def test_the_switch_runs_last_after_the_boot_checks(box):
-    _booted(box)
-    out = box.run("--after-reboot").stdout
+def test_the_switch_runs_last_after_the_boot_checks(part_b_run):
+    out = part_b_run[1].stdout
     ids = [i for i, _, _ in lines(out)]
     assert ids[-3:] == ["switch-refused-first", "no-cst-offline", "evidence-scan"]
 
@@ -399,23 +449,24 @@ def test_missing_dir_passes_and_says_how_the_engine_came_back(box):
     assert box.run_dir.is_dir()
 
 
-def test_backoff_passes_with_the_numbers_in_the_reason(box):
-    res, why = only(box, "backoff")["backoff"]
+def test_backoff_passes_with_the_numbers_in_the_reason(backoff_run):
+    res, why = by_id(backoff_run[1].stdout)["backoff"]
     assert res == "PASS", why
     assert re.search(r"longest delay (2[4-9][0-9]|3[0-5][0-9])s", why)
 
 
 def test_backoff_fails_when_the_delays_never_step_up(box):
-    res, why = only(box, "backoff", HAL0_PROOF_BACKOFF_OBSERVE="2")["backoff"]
+    # a window of 400 simulated seconds ends before the delay has reached 240 s
+    res, why = only(box, "backoff", FAKEBOX_RATE="400", HAL0_PROOF_BACKOFF_OBSERVE="1")["backoff"]
     assert res == "FAIL"
     assert "longest delay" in why
 
 
-BACKOFF_ENV = {"HAL0_PROOF_BACKOFF_STEP_WAIT": "15"}
+BACKOFF_ENV = {"HAL0_PROOF_BACKOFF_STEP_WAIT": "3"}
 
 
-def test_backoff_passes_with_stepping_delays_a_restart_at_the_ceiling_and_a_reset(box):
-    res, why = only(box, "backoff", **BACKOFF_ENV)["backoff"]
+def test_backoff_passes_with_stepping_delays_a_restart_at_the_ceiling_and_a_reset(backoff_run):
+    res, why = by_id(backoff_run[1].stdout)["backoff"]
     assert res == "PASS", why
     assert "stepped up" in why and "reset-failed restarted from the bottom" in why
 
@@ -433,13 +484,17 @@ def test_backoff_fails_when_reset_failed_does_not_restart_the_delays(box):
 
 
 def test_backoff_fails_when_a_wait_ran_out(box):
-    res, why = only(box, "backoff", HAL0_PROOF_BACKOFF_STEP_WAIT="1")["backoff"]
+    # 1 s is less than the 1.5 s the two delays at the ceiling take
+    res, why = only(
+        box, "backoff", FAKEBOX_RATE="400", HAL0_PROOF_BACKOFF_OBSERVE="3",
+        HAL0_PROOF_BACKOFF_STEP_WAIT="1",
+    )["backoff"]  # fmt: skip
     assert res == "FAIL"
     assert "timed out" in why
 
 
-def test_backoff_says_what_it_saw_after_the_manual_restart(box):
-    _res, why = only(box, "backoff", **BACKOFF_ENV)["backoff"]
+def test_backoff_says_what_it_saw_after_the_manual_restart(backoff_run):
+    _res, why = by_id(backoff_run[1].stdout)["backoff"]
     assert re.search(r"after a manual restart: [0-9]+,[0-9]+", why), why
 
 
@@ -792,9 +847,9 @@ def test_missing_dir_fails_when_only_the_reports_json_misses_the_problem(box):
 
 
 def test_backoff_fails_when_the_delays_climb_past_the_ceiling(box):
-    # a window long enough (14 s = 1400 simulated seconds) to see the delay past 360 s
+    # a window long enough (3 s = 2400 simulated seconds) to see the delay past 360 s
     res, why = only(
-        box, "backoff", FAKEBOX_BUG="ceiling_600", HAL0_PROOF_BACKOFF_OBSERVE="14", **BACKOFF_ENV
+        box, "backoff", FAKEBOX_BUG="ceiling_600", HAL0_PROOF_BACKOFF_OBSERVE="3", **BACKOFF_ENV
     )["backoff"]
     assert res == "FAIL" and re.search(r"longest delay (4|5|6)[0-9][0-9]s", why), why
 
@@ -1004,8 +1059,8 @@ def test_the_evidence_scan_fails_when_it_cannot_read_a_file(box):
     assert res == "FAIL" and "locked.journal" in why
 
 
-def test_the_scan_runs_before_the_reboot_request_and_at_the_end_of_part_b(box):
-    out = box.run().stdout.splitlines()
+def test_the_scan_runs_before_the_reboot_request_and_at_the_end_of_part_b(part_a_run):
+    out = part_a_run[1].stdout.splitlines()
     assert out[-1] == "PROOF-REBOOT-REQUEST"
     assert out[-2].startswith("PROOF evidence-scan ")
 
@@ -1067,9 +1122,8 @@ def test_what_could_not_be_undone_is_named(box):
     assert res == "FAIL" and "could not undo: resolver" in why
 
 
-def test_a_clean_start_prints_no_startup_cleanup_line(box):
-    _booted(box)
-    assert "startup-cleanup" not in by_id(box.run("--after-reboot").stdout)
+def test_a_clean_start_prints_no_startup_cleanup_line(part_b_run):
+    assert "startup-cleanup" not in by_id(part_b_run[1].stdout)
 
 
 def test_a_proof_line_never_carries_a_token(box):
@@ -1170,10 +1224,13 @@ def _signalled(box, unit, sig, marker, *, group=True, bug="", **env):
             os.killpg(proc.pid, sig)
         else:
             os.kill(proc.pid, sig)
-        proc.communicate(timeout=30)
+        # the script itself, not the pipes: an orphan the script left (a `sleep`) would hold
+        # them open until it ends
+        proc.wait(timeout=30)
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
+    proc.stdout_text, proc.stderr_text = proc.communicate()
     return proc
 
 
@@ -1189,13 +1246,13 @@ def test_a_signal_inside_a_long_foreground_command_restores_the_resolver(box, si
 
 def _slow_tool(box: Box, name: str, when: str, marker: str) -> None:
     """A shim that, when ``when`` matches its arguments, leaves ``marker`` and then
-    takes 3 s with the signals ignored (a command that cannot be interrupted)."""
+    takes half a second with the signals ignored (a command that cannot be interrupted)."""
     real = shutil.which(name)
     box.shim(
         name,
         "#!/usr/bin/env bash\n"
         f'if [[ -n "${{FAKEBOX_SLOW:-}}" && {when} ]]; then\n'
-        f'  trap "" INT TERM HUP\n  touch "$FAKEBOX_DIR/{marker}"\n  sleep 3\nfi\n'
+        f'  trap "" INT TERM HUP\n  touch "$FAKEBOX_DIR/{marker}"\n  sleep 0.5\nfi\n'
         f'exec {real} "$@"\n',
     )
 
@@ -1291,7 +1348,7 @@ def test_a_check_cut_off_by_its_deadline_restores_what_it_changed_itself(box):
     script has nothing left to undo and says nothing; a straight KILL would leave a cut."""
     _booted(box)
     proc = box.run(
-        "--after-reboot", FAKEBOX_BUG="switch_hangs", HAL0_PROOF_UNIT_TIMEOUT="8",
+        "--after-reboot", FAKEBOX_BUG="switch_hangs", HAL0_PROOF_UNIT_TIMEOUT="4",
         HAL0_PROOF_SWITCH_RESTORE_AFTER="60", HAL0_PROOF_SWITCH_WAIT="120", timeout=150,
     )  # fmt: skip
     assert proc.returncode == 0, proc.stderr
@@ -1348,10 +1405,11 @@ def test_a_signal_to_the_script_reaches_the_check_it_is_running(box):
     try:
         _wait_for(marker, "the hang")
         os.killpg(proc.pid, signal.SIGTERM)
-        proc.communicate(timeout=30)
+        proc.wait(timeout=30)
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
+    proc.communicate()
     for pid in [int(p) for p in marker.read_text().split()]:
         deadline = time.monotonic() + 8
         while _alive(pid) and time.monotonic() < deadline:
@@ -1409,8 +1467,8 @@ def test_without_hal0_the_script_says_so_and_asks_for_no_reboot(box):
     assert "PROOF-REBOOT-REQUEST" not in proc.stdout
 
 
-def test_every_reason_is_one_line_of_printable_ascii_at_most_200_characters(box):
-    out = box.run().stdout
+def test_every_reason_is_one_line_of_printable_ascii_at_most_200_characters(part_a_run):
+    out = part_a_run[1].stdout
     for line in out.splitlines():
         if line.startswith("PROOF "):
             reason = line.split(" ", 3)[3]

@@ -164,11 +164,11 @@ case "$cmd" in
     exit 0 ;;
   "pct start "*)
     [[ -z "${FAKE_START_FAILS:-}" ]] || exit 1
-    [[ -z "${FAKE_START_HANGS:-}" ]] || exec sleep 10
+    [[ -z "${FAKE_START_HANGS:-}" ]] || exec sleep 5
     exit 0 ;;
   *"pct destroy "*)
     touch "$FAKE_STATE/destroy-started"
-    [[ -z "${FAKE_DESTROY_HANGS:-}" ]] || exec sleep 10
+    [[ -z "${FAKE_DESTROY_HANGS:-}" ]] || exec sleep 5
     [[ -z "${FAKE_DESTROY_SLEEP:-}" ]] || sleep "$FAKE_DESTROY_SLEEP"
     [[ -z "${FAKE_DESTROY_FAILS:-}" ]] || exit 1
     rm -f "$FAKE_STATE/present"; exit 0 ;;
@@ -740,11 +740,11 @@ def test_dry_run_plan_shows_the_probe_deadline_and_its_override(host):
 
 
 def test_the_probe_deadline_override_ends_a_slow_probe(host):
-    """HAL0_MATRIX_TIMEOUT_PROBE=2 against a probe that sleeps 10 s: the probe
+    """HAL0_MATRIX_TIMEOUT_PROBE=2 against a probe that sleeps 6 s: the probe
     is cut by its 2 s deadline, the run goes on and still destroys its container."""
     r = host.run(
         "u2604-cpu-unattended", "--vmid", "172", "--out", str(host.out),
-        HAL0_MATRIX_TIMEOUT_PROBE="2", FAKE_PROBE_SLEEP="10",
+        HAL0_MATRIX_TIMEOUT_PROBE="2", FAKE_PROBE_SLEEP="6",
     )  # fmt: skip
     assert "collect probe failed" in r.stderr, r.stderr
     assert (host.state / "probe-started").exists()
@@ -2037,7 +2037,7 @@ def test_a_leftovers_collector_that_hangs_is_cut_and_the_guest_is_still_destroye
     started = time.monotonic()
     host.run(
         UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
-        HAL0_MATRIX_TIMEOUT_LEFTOVERS="2", FAKE_LEFTOVERS_SLEEP="60",
+        HAL0_MATRIX_TIMEOUT_LEFTOVERS="2", FAKE_LEFTOVERS_SLEEP="6",
     )  # fmt: skip
     assert time.monotonic() - started < 90
     assert "destroyed=172" in (host.out / "run.txt").read_text()
@@ -2601,7 +2601,7 @@ def test_a_hung_diag_times_out_and_the_uninstall_and_the_destroy_still_happen(ho
     started = time.monotonic()
     r = host.run(
         UNATT, "--vmid", "172", "--uninstall", "purge", "--out", str(host.out),
-        HAL0_MATRIX_TIMEOUT_DIAG="2", FAKE_DIAG_SLEEP="60",
+        HAL0_MATRIX_TIMEOUT_DIAG="2", FAKE_DIAG_SLEEP="6",
     )  # fmt: skip
     assert time.monotonic() - started < 90
     assert r.returncode == 0, "a diag that hung does not change the verdict"
@@ -2806,7 +2806,7 @@ def test_the_whole_copy_out_has_one_deadline_and_a_slow_pull_cuts_it(host):
 def test_a_pull_that_hits_its_deadline_uses_up_its_files_share_of_the_byte_budget(host):
     r = _proof_run(
         host, FAKE_PROOF_FILES="a.journal b.journal c.journal", FAKE_PROOF_FILE_BYTES="1000",
-        FAKE_PROOF_PULL_SLEEP="30", FAKE_PROOF_SLOW_FILES="a.journal",
+        FAKE_PROOF_PULL_SLEEP="6", FAKE_PROOF_SLOW_FILES="a.journal",
         HAL0_MATRIX_TIMEOUT_PULL="2", HAL0_MATRIX_PROOF_MAX_BYTES="2500",
     )  # fmt: skip
     assert r.returncode == 0, r.stderr

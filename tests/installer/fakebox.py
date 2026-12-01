@@ -227,14 +227,14 @@ def begin(box: dict) -> int:
     now = time.time()
     if was_retrying and "restart_no_attempt_now" in BUGS:
         box["unit"] = "retrying"  # a restart that only re-arms the timer
-        box["next"] = now + delay(box["idx"], box) / RATE
+        box["next"] = now + 1200 / RATE  # (well after the script has looked for an attempt)
         return 1
     if attempt(box, now):
         return 0
     box["unit"] = "retrying"
     box["next"] = now + delay(box["idx"], box) / RATE
     if was_retrying and "manual_restart_slow_first" in BUGS:
-        box["next"] = now + 2000 / RATE  # the first delay after a manual restart is far too long
+        box["next"] = now + 4000 / RATE  # the first delay after a manual restart is far too long
     return 1
 
 
@@ -256,6 +256,11 @@ def spawn_term_proof_child(pid_file: str) -> None:
 def systemctl(argv: list[str]) -> int:
     box = load()
     verb = argv[0] if argv else ""
+    if verb in ("start", "restart", "reset-failed"):
+        # The script reads the clock in whole seconds and runs the command a moment later;
+        # journalctl --since uses this to tell what happened before the command from what
+        # followed it, which a whole second cannot do when the attempts come this fast.
+        box["cmd_real"] = time.time()
     # A start or restart cancels the retry timer that was running; every other call
     # first lets the attempts that fell due meanwhile happen.
     if verb not in ("start", "restart"):
@@ -296,8 +301,8 @@ def systemctl(argv: list[str]) -> int:
         box["reset_seen"] = True
         if "reset_stalls" in BUGS and box["unit"] == "retrying":
             box["next"] = (
-                time.time() + 2000 / RATE
-            )  # the waiting attempt is 20 s away (past the wait)
+                time.time() + 4000 / RATE
+            )  # the waiting attempt is far away (past the wait)
     save(box)
     return rc
 
@@ -310,6 +315,8 @@ def journalctl(argv: list[str]) -> int:
     if "--since" in argv:
         value = argv[argv.index("--since") + 1]
         since = float(value[1:]) if value.startswith("@") else 0.0
+        if 0 <= box.get("cmd_real", 0) - since < 1.5:
+            since = box["cmd_real"]
     fmt = argv[argv.index("-o") + 1] if "-o" in argv else "short"
     for row in box["journal"]:
         if row["real"] < since:
@@ -454,7 +461,7 @@ def hal0(argv: list[str]) -> int:
             save(box)
         if "switch_hangs" in BUGS:
             time.sleep(60)
-        deadline = time.time() + 30
+        deadline = time.time() + float(os.environ.get("FAKEBOX_CUT_WAIT", "30"))
         while cut() and time.time() < deadline:
             time.sleep(0.1)
         box = load()

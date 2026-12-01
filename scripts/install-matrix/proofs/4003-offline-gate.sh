@@ -812,15 +812,19 @@ check_backoff() {
     fi
     # reset-failed: the next delay after the attempt already waiting is the bottom's
     sleep 1
-    npre="$(attempt_times "$mark" | grep -c .)"
     m3="$(now)"
     t 30 systemctl reset-failed "$UNIT" >/dev/null 2>&1
     why3="after reset-failed "
-    mapfile -t all < <(attempt_times "$mark")
     if wait_attempts "$m3" 2 "$BACKOFF_STEP_WAIT"; then
+        # the first two attempts since the command: the one already waiting, then the next
+        mapfile -t p2 < <(attempt_times "$m3")
         mapfile -t all < <(attempt_times "$mark")
-        d=$((all[npre] - all[npre - 1]))
-        i=$((all[npre + 1] - all[npre]))
+        npre=0
+        for ((i = 0; i < ${#all[@]}; i++)); do
+            [[ "${all[i]}" == "${p2[0]}" ]] && { npre=$i; break; }
+        done
+        d=$((npre > 0 ? all[npre] - all[npre - 1] : 0))
+        i=$((p2[1] - p2[0]))
         if ((i <= 20)); then
             why3="${why3}restarted from the bottom: $d,$i"
         else
