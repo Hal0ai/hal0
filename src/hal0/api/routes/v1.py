@@ -475,6 +475,12 @@ def _memory_alias_timeout_s(request: Request) -> float:
     return float(graph.llm_timeout_s)
 
 
+#: The config key ``_memory_alias_timeout_s`` reads — named in the dispatcher's
+#: 504 body when that deadline expires, so the operator lands on the knob that
+#: set it (#3471).
+_MEMORY_GRAPH_TIMEOUT_KEY = "[memory.graph].llm_timeout_s"
+
+
 async def _rewrite_chat_slot_alias(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     """Translate a chat-slot ALIAS in ``body["model"]`` to its model id.
 
@@ -832,7 +838,11 @@ async def _normalize_chat_body(request: Request, body: dict[str, Any]) -> dict[s
         kind, target = _memory_alias_target(request)
         # #3347: Hindsight sends this call non-streaming with its own budget
         # (llm_timeout_s); the dispatcher must not cut it earlier than that.
-        set_read_timeout(request, _memory_alias_timeout_s(request))
+        set_read_timeout(
+            request,
+            _memory_alias_timeout_s(request),
+            config_key=_MEMORY_GRAPH_TIMEOUT_KEY,
+        )
         if kind == "upstream":
             body = {**body, "model": target}
             set_upstream_only(request, target)

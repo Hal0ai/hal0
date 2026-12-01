@@ -73,6 +73,7 @@ from hal0.dispatcher.admission import AdmissionTimeout
 from hal0.dispatcher.lane_pin import (
     lane_slot_pin,
     rank_slot_name,
+    read_timeout_key,
     read_timeout_override,
     upstream_only_model,
 )
@@ -176,6 +177,11 @@ _DISPATCHER_MAX_CONNECTIONS: int = 64
 _DISPATCHER_MAX_KEEPALIVE: int = 16
 # How long a request waits for a free pooled connection before PoolTimeout.
 _DISPATCHER_POOL_TIMEOUT_S: float = 5.0
+
+# The config key the dispatcher's own non-streaming read deadline comes from.
+# Named in the 504 body so the operator is sent to the knob that set the
+# deadline (#3471).
+_DIRECT_READ_TIMEOUT_KEY = "[dispatcher].direct_read_timeout_s"
 
 # Non-streaming (direct) read timeout.  300 s was too generous: a stuck
 # upstream could hold a connection slot for 5 min, rapidly exhausting the
@@ -507,6 +513,14 @@ class UpstreamCall:
     Admission queue wait (hal0.dispatcher.admission) happens before this
     clock starts, so it is never counted against it."""
 
+    read_timeout_key: str = ""
+    """The config key that set :attr:`read_timeout_s` (#3471).
+
+    The dispatcher names it in the 504 body, so the operator is sent to the
+    knob that produced the deadline — ``[memory.graph].llm_timeout_s`` for a
+    ``hal0/memory`` request — and not to ``[dispatcher].direct_read_timeout_s``,
+    which did not set it. Empty when the deadline is the dispatcher's own."""
+
     priority: int = 1
     """Admission priority (hal0.dispatcher.admission.PRIORITY_*).
 
@@ -768,6 +782,7 @@ class Dispatcher:
                 exc.upstream_call = call  # type: ignore[attr-defined]
                 raise
         call.read_timeout_s = read_timeout_override(request)
+        call.read_timeout_key = read_timeout_key(request)
         return call
 
     def _pinned_owner(self, model_id: str) -> Upstream | None:
@@ -1604,8 +1619,26 @@ class Dispatcher:
             },
         }
 
+    def _read_deadline(self, call: UpstreamCall) -> tuple[float, str]:
+        """The non-streaming read deadline and the config key that set it.
+
+        A per-request override only counts when it *lengthened* the
+        dispatcher's own bound (see :meth:`_forward_direct`): the override
+        then is the deadline, and the key that set it is the one to name.
+        Every other read deadline is ``[dispatcher].direct_read_timeout_s``
+        — the only source of the key the message falls back to (#3471).
+        """
+        override = call.read_timeout_s
+        if override and override > self._direct_read_timeout_s:
+            return float(override), call.read_timeout_key or _DIRECT_READ_TIMEOUT_KEY
+        return self._direct_read_timeout_s, _DIRECT_READ_TIMEOUT_KEY
+
     def _timeout_error(
-        self, call: UpstreamCall, exc: BaseException
+        self,
+        call: UpstreamCall,
+        exc: BaseException,
+        *,
+        read_deadline: tuple[float, str] | None = None,
     ) -> UpstreamTimeout | DispatcherPoolExhausted:
         """Map a ``_TIMEOUT_ERRORS`` member to its typed error (#2282).
 
@@ -1616,6 +1649,11 @@ class Dispatcher:
         per-request override reports its real value.  The builtin
         ``TimeoutError`` is the streaming header-wait bound, which is
         ``direct_read_timeout_s`` itself.
+
+        ``read_deadline`` is the ``(seconds, config key)`` pair that owns the
+        read deadline at this call site; the message names that key (#3471),
+        so a ``hal0/memory`` timeout points at ``[memory.graph].llm_timeout_s``
+        — the key that set the deadline — and not at the dispatcher's own.
         """
         if isinstance(exc, httpx.WriteTimeout):
             kind = "write"
@@ -1629,8 +1667,9 @@ class Dispatcher:
                 timeout_s = exc.request.extensions["timeout"][kind]
             except (RuntimeError, KeyError, TypeError):  # no request attached
                 timeout_s = None
+        deadline_s, deadline_key = read_deadline or self._read_deadline(call)
         if timeout_s is None and kind == "read":
-            timeout_s = self._direct_read_timeout_s
+            timeout_s = deadline_s
         within = f" within {timeout_s:g}s" if timeout_s is not None else ""
         name = call.upstream_name
         details: dict[str, Any] = {
@@ -1652,9 +1691,7 @@ class Dispatcher:
                 details=details,
             )
         if kind == "read":
-            message = (
-                f"upstream {name!r} did not respond{within} ([dispatcher].direct_read_timeout_s)"
-            )
+            message = f"upstream {name!r} did not respond{within} ({deadline_key})"
             if not call.streaming:
                 message += "; for long generations send stream: true"
         else:
@@ -1728,11 +1765,12 @@ class Dispatcher:
         # #3347: a caller that states a longer budget than the dispatcher default
         # (the memory engine's llm_timeout_s) gets it; a shorter one never
         # shrinks the default.
+        deadline_s, deadline_key = self._read_deadline(call)
         extra: dict[str, Any] = {}
-        if call.read_timeout_s and call.read_timeout_s > self._direct_read_timeout_s:
+        if deadline_s > self._direct_read_timeout_s:
             extra["timeout"] = httpx.Timeout(
                 connect=5.0,
-                read=call.read_timeout_s,
+                read=deadline_s,
                 write=10.0,
                 pool=_DISPATCHER_POOL_TIMEOUT_S,
             )
@@ -1763,7 +1801,7 @@ class Dispatcher:
                 },
             ) from exc
         except _TIMEOUT_ERRORS as exc:
-            err = self._timeout_error(call, exc)
+            err = self._timeout_error(call, exc, read_deadline=(deadline_s, deadline_key))
             log.warning(
                 "dispatch.forward_failed",
                 upstream=call.upstream_name,
@@ -1824,7 +1862,11 @@ class Dispatcher:
         try:
             return await asyncio.wait_for(_read(), timeout=self._direct_read_timeout_s)
         except _TIMEOUT_ERRORS as exc:
-            raise self._timeout_error(call, exc) from exc
+            raise self._timeout_error(
+                call,
+                exc,
+                read_deadline=(self._direct_read_timeout_s, _DIRECT_READ_TIMEOUT_KEY),
+            ) from exc
         except (httpx.HTTPError, OSError) as exc:
             raise UpstreamUnavailable(
                 f"upstream {call.upstream_name!r} failed mid-body: {type(exc).__name__}",
@@ -1908,7 +1950,11 @@ class Dispatcher:
                 },
             ) from exc
         except _TIMEOUT_ERRORS as exc:
-            err = self._timeout_error(call, exc)
+            err = self._timeout_error(
+                call,
+                exc,
+                read_deadline=(self._direct_read_timeout_s, _DIRECT_READ_TIMEOUT_KEY),
+            )
             log.warning(
                 "dispatch.forward_stream_open_failed",
                 upstream=call.upstream_name,
