@@ -1800,9 +1800,12 @@ async def _resolve_virtual_model_entry(
         candidate_ids.append(res.matched_name)
     candidate_ids.extend(v.name for v in views if v.model_id == res.model_id)
     candidate_ids.append(res.model_id)
-    for entry in data:
-        if isinstance(entry, dict) and entry.get("id") in candidate_ids:
-            return {**entry, "id": requested}
+    # Candidates are tried in priority order, so the matched slot's own row
+    # wins over an earlier catalog row of another slot on the same model (#2676).
+    for candidate in candidate_ids:
+        for entry in data:
+            if isinstance(entry, dict) and entry.get("id") == candidate:
+                return {**entry, "id": requested}
     return None
 
 

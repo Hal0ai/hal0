@@ -185,3 +185,33 @@ def test_get_model_unresolvable_virtual_name_still_404s(client, monkeypatch):
 
     response = client.get("/v1/models/hal0/does-not-exist")
     assert response.status_code == 404
+
+
+class _TwoSlotsOneModelManager:
+    """Two enabled llm slots (``brain`` first, ``utility`` second) on ONE model."""
+
+    async def iter_configs(self):
+        return [
+            {
+                "name": name,
+                "type": "llm",
+                "model": {"default": "big"},
+                "profile": "agent",
+                "device": "gpu-vulkan",
+            }
+            for name in ("brain", "utility")
+        ]
+
+
+def test_get_model_virtual_name_answers_with_the_matched_slot_row(client, monkeypatch):
+    """#2676: with two slots on one model, ``hal0/utility`` answers with the
+    utility slot's row, not the first catalog row that owns the model."""
+    client.app.state.slot_manager = _TwoSlotsOneModelManager()
+    client.app.state.model_registry = _FakeModelRegistry()
+    monkeypatch.setattr("hal0.api.hal0_chat_slot_model_ids", lambda sm: {"big"})
+
+    row = client.get("/v1/models/hal0/utility").json()
+    assert row["id"] == "hal0/utility"
+    assert row["name"].startswith("utility"), row["name"]
+    row = client.get("/v1/models/hal0/brain").json()
+    assert row["name"].startswith("brain"), row["name"]
