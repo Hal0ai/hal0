@@ -832,7 +832,7 @@ async def _normalize_chat_body(request: Request, body: dict[str, Any]) -> dict[s
         loaded_models_provider=lambda: _normalize_loaded_models(request),
     )
     raw_model = body.get("model")
-    pinned: str | None = None
+    pinned: str | None = lane_slot_pin(request) or None
     upstream_only = False
     if raw_model == MEMORY_ALIAS:
         setattr(request.state, MEMORY_REQUEST_ATTR, True)
