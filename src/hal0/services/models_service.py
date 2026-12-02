@@ -2624,7 +2624,7 @@ def screen_vision_mmproj(
         )
     if not require_on_disk:
         return
-    from hal0.config.paths import inside_model_roots
+    from hal0.config.paths import inside_model_roots, model_roots
 
     checked = inside_model_roots(str(projector))
     if checked is None:
@@ -2633,7 +2633,11 @@ def screen_vision_mmproj(
             code="model.mmproj_outside_store",
         )
     safe_projector = os.path.realpath(checked)
-    if safe_projector != checked:
+    real_roots = [os.path.realpath(root) for root in model_roots()]
+    if not any(
+        safe_projector == root or safe_projector.startswith(root.rstrip(os.sep) + os.sep)
+        for root in real_roots
+    ):
         raise BadRequest(
             "mmproj path must be inside a configured model root",
             code="model.mmproj_outside_store",
