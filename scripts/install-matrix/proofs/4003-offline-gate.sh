@@ -167,16 +167,20 @@ resolve_hal0() {
 
 RESOLV_SAVED="$PROOF_DIR/resolv.conf.orig"
 RESOLV_LINK="$PROOF_DIR/resolv.conf.link"
+RESOLV_ABSENT="$PROOF_DIR/resolv.conf.absent"
 
-# save_resolver: keep the original once per run, never a cut one.
+# save_resolver: keep the original once per run, never a cut one. A resolver that is
+# absent is recorded as absent: the restore then removes the cut one instead of leaving it.
 save_resolver() {
     mkdir -p "$PROOF_DIR"
     if grep -q "$CUT_ADDRESS" "$RESOLV" 2>/dev/null; then return 0; fi
-    rm -f "$RESOLV_SAVED" "$RESOLV_LINK"
+    rm -f "$RESOLV_SAVED" "$RESOLV_LINK" "$RESOLV_ABSENT"
     if [[ -L "$RESOLV" ]]; then
         readlink "$RESOLV" >"$RESOLV_LINK"
     elif [[ -e "$RESOLV" ]]; then
         cp -p "$RESOLV" "$RESOLV_SAVED"
+    else
+        : >"$RESOLV_ABSENT"
     fi
 }
 
@@ -216,6 +220,9 @@ restore_resolver() {
     elif [[ -e "$RESOLV_SAVED" ]]; then
         rm -f "$RESOLV"
         cp -p "$RESOLV_SAVED" "$RESOLV"
+    elif [[ -e "$RESOLV_ABSENT" ]] && grep -q "$CUT_ADDRESS" "$RESOLV" 2>/dev/null; then
+        # there was none to begin with: only the cut one is taken away
+        rm -f "$RESOLV"
     fi
     return 0
 }
@@ -236,13 +243,18 @@ kill_background() {
 
 # leftovers: what this proof changed on the guest and has not undone, one word each:
 # resolver (the cut one is in place), operator-conf and nostop-conf (its two drop-ins),
-# gate-aside (the gate is set aside).
+# gate-aside (the gate is set aside), snapshot-link (a removed modules.json link is not back).
 leftovers() {
-    local out=""
+    local out="" recorded
     if grep -q "$CUT_ADDRESS" "$RESOLV" 2>/dev/null; then out="resolver"; fi
     [[ -e "$UNIT_DIR/$OPERATOR_CONF" ]] && out="${out:+$out,}operator-conf"
     [[ -e "$UNIT_DIR/$NOSTOP_CONF" ]] && out="${out:+$out,}nostop-conf"
     if [[ ! -e "$GATE" && -e "$PROOF_DIR/gate.aside" ]]; then out="${out:+$out,}gate-aside"; fi
+    if [[ -e "$LINK_RECORD" ]]; then
+        recorded=""
+        IFS= read -r recorded <"$LINK_RECORD" || true
+        if [[ -z "$recorded" || ( ! -e "$recorded" && ! -L "$recorded" ) ]]; then out="${out:+$out,}snapshot-link"; fi
+    fi
     echo "$out"
 }
 
@@ -250,6 +262,7 @@ leftovers() {
 # could not be undone: the words are printed, comma list, empty when all is undone.
 undo_all() {
     restore_resolver
+    restore_link_record || true
     if [[ -e "$UNIT_DIR/$OPERATOR_CONF" || -e "$UNIT_DIR/$NOSTOP_CONF" ]]; then
         rm -f "$UNIT_DIR/$OPERATOR_CONF" "$UNIT_DIR/$NOSTOP_CONF"
         t 60 systemctl daemon-reload >/dev/null 2>&1
@@ -340,6 +353,7 @@ predicted() {
 # find_snapshot FILE: the report's embedder and the snapshot's modules.json link.
 find_snapshot() {
     local line env
+    local -a words=()
     EMB_REPO="" EMB_REV="" HF_HOME_DIR="" SNAP_LINK=""
     line="$(t 20 "$PY" -I -c 'import json, sys
 try:
@@ -349,7 +363,10 @@ except Exception:
     pass' "$1" 2>/dev/null)"
     read -r EMB_REPO EMB_REV <<<"$line"
     env="$(t 20 systemctl show "$UNIT" -p Environment --value 2>/dev/null)"
-    for line in $env; do
+    # split on blanks only: an unquoted expansion would also expand a glob character
+    # in the unit's environment against the files of the current directory
+    read -r -a words <<<"$env"
+    for line in "${words[@]}"; do
         case "$line" in HF_HOME=*) HF_HOME_DIR="${line#HF_HOME=}" ;; esac
     done
     if [[ -z "$HF_HOME_DIR" ]]; then
@@ -365,19 +382,94 @@ except Exception:
 # snapshot_complete: the embedder's modules.json link is there.
 snapshot_complete() { [[ -n "$SNAP_LINK" && ( -L "$SNAP_LINK" || -e "$SNAP_LINK" ) ]]; }
 
-# unlink_recorded: remove the snapshot's modules.json link, remembering its target.
+# The removed link's target is kept in a file in the proof directory, not only in
+# SAVED_TARGET: each check is its own process, and one that is killed between the unlink
+# and the relink would otherwise leave the link missing with nothing that can put it back.
+# The record is two lines, the link's path and its target, written by a temp file and a
+# rename, and removed once the link is back.
+LINK_RECORD="$PROOF_DIR/snapshot-link.record"
+REC_LINK="" REC_TARGET="" REC_ERR=""
+
+write_link_record() { # LINK TARGET
+    local tmp="$LINK_RECORD.tmp.$$"
+    mkdir -p "$PROOF_DIR"
+    printf '%s\n%s\n' "$1" "$2" >"$tmp" && mv -f "$tmp" "$LINK_RECORD"
+}
+
+# read_link_record: REC_LINK and REC_TARGET from the record, only when both are what this
+# script itself would have recorded, checked against the snapshot directory the link is in
+# (nothing in the file is ever followed blindly into `ln`). The link is an absolute
+# .../hub/models--*/snapshots/<rev>/modules.json in a real directory, with no dot segments;
+# the target is exactly ../../blobs/<name> and resolves to an existing file inside that
+# model's own blobs directory. Fails with REC_ERR saying what was wrong.
+read_link_record() {
+    local link="" target="" extra="" dir resolved blobs
+    REC_LINK="" REC_TARGET="" REC_ERR=""
+    if [[ ! -f "$LINK_RECORD" || -L "$LINK_RECORD" ]]; then
+        REC_ERR="the record is not a plain file"
+        return 1
+    fi
+    { IFS= read -r link; IFS= read -r target; IFS= read -r extra; } <"$LINK_RECORD" || true
+    if [[ -n "$extra" ]]; then REC_ERR="the record has more than two lines"; return 1; fi
+    if [[ "$link" != /*/hub/models--*/snapshots/*/modules.json || "$link" == *"/../"* || "$link" == *"/./"* ]]; then
+        REC_ERR="the recorded link is not a snapshot's modules.json"
+        return 1
+    fi
+    dir="${link%/*}"
+    if [[ ! -d "$dir" || -L "$dir" ]]; then REC_ERR="the recorded link's directory is not a real directory"; return 1; fi
+    if [[ ! "$target" =~ ^\.\./\.\./blobs/[A-Za-z0-9._-]+$ ]]; then
+        REC_ERR="the recorded target is not ../../blobs/<name>"
+        return 1
+    fi
+    resolved="$(readlink -f -- "$dir/$target" 2>/dev/null)"
+    blobs="$(readlink -f -- "$dir/../../blobs" 2>/dev/null)"
+    if [[ -z "$blobs" || "$resolved" != "$blobs"/* || ! -f "$resolved" ]]; then
+        REC_ERR="the recorded target is not a file in the model's blobs directory"
+        return 1
+    fi
+    REC_LINK="$link"
+    REC_TARGET="$target"
+}
+
+# restore_link_record: put back the link the record names. 0 when there is no record or the
+# link is back (the record is then removed); 1 when the record was refused (REC_ERR says
+# why; the record stays, as evidence) or the link could not be made.
+restore_link_record() {
+    [[ -e "$LINK_RECORD" || -L "$LINK_RECORD" ]] || return 0
+    read_link_record || return 1
+    if [[ ! -e "$REC_LINK" && ! -L "$REC_LINK" ]]; then
+        ln -s -- "$REC_TARGET" "$REC_LINK" 2>/dev/null
+        chown -h "$ACCOUNT:" "$REC_LINK" 2>/dev/null
+    fi
+    if [[ -e "$REC_LINK" || -L "$REC_LINK" ]]; then
+        rm -f "$LINK_RECORD"
+        return 0
+    fi
+    REC_ERR="the link could not be made"
+    return 1
+}
+
+# unlink_recorded: remove the snapshot's modules.json link, recording its target first.
 unlink_recorded() {
     [[ -n "$SNAP_LINK" ]] || return 1
-    if [[ -L "$SNAP_LINK" ]]; then SAVED_TARGET="$(readlink "$SNAP_LINK")"; fi
+    if [[ -L "$SNAP_LINK" ]]; then
+        SAVED_TARGET="$(readlink "$SNAP_LINK")"
+        write_link_record "$SNAP_LINK" "$SAVED_TARGET" || return 1
+    fi
     rm -f "$SNAP_LINK"
 }
 
-# relink: put the link back (the engine's account owns the cache).
+# relink: put the link back (the engine's account owns the cache). In the process that
+# removed it the target is in SAVED_TARGET; in any other it is read from the record.
 relink() {
-    [[ -n "$SNAP_LINK" && -n "$SAVED_TARGET" ]] || return 1
-    [[ -e "$SNAP_LINK" || -L "$SNAP_LINK" ]] || ln -s "$SAVED_TARGET" "$SNAP_LINK"
-    chown -h "$ACCOUNT:" "$SNAP_LINK" 2>/dev/null
-    return 0
+    REC_ERR=""
+    if [[ -n "$SNAP_LINK" && -n "$SAVED_TARGET" ]]; then
+        [[ -e "$SNAP_LINK" || -L "$SNAP_LINK" ]] || ln -s "$SAVED_TARGET" "$SNAP_LINK"
+        chown -h "$ACCOUNT:" "$SNAP_LINK" 2>/dev/null
+        if [[ -e "$SNAP_LINK" || -L "$SNAP_LINK" ]]; then rm -f "$LINK_RECORD"; fi
+        return 0
+    fi
+    restore_link_record
 }
 
 refusal_since() {
@@ -524,7 +616,9 @@ describe() { printf 'predicted %s, start %s (%s), %s' "$S_PRED" "$OUTCOME" "$DET
 ensure_complete() {
     capture setup before
     find_snapshot "$PROOF_DIR/setup.report-before.json" || true
-    snapshot_complete || relink || true
+    if ! snapshot_complete && ! relink && [[ -n "$REC_ERR" ]]; then
+        fail snapshot-link "the saved link target was refused: $REC_ERR; the snapshot link was not put back"
+    fi
 }
 
 # wait_active SECONDS: true when the unit is active within the bound.

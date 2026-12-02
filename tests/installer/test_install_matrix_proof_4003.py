@@ -128,10 +128,13 @@ class Box:
         env.update(extra)
         return env
 
-    def run(self, *args: str, timeout: int = 150, **extra: str) -> subprocess.CompletedProcess:
+    def run(
+        self, *args: str, timeout: int = 150, cwd: Path | None = None, **extra: str
+    ) -> subprocess.CompletedProcess:
         return subprocess.run(
             ["bash", str(PROOF), *args],
             env=self.env(**extra),
+            cwd=cwd,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -732,6 +735,131 @@ def test_incomplete_online_fails_when_the_file_does_not_come_back(box):
     res, why = only(box, "incomplete-online", FAKEBOX_BUG="no_fetch")["incomplete-online"]
     assert res == "FAIL" and "the file is not back" in why
     assert "engine active and healthy" in why, "only the file check failed"
+
+
+# --- the saved link target outlives the process that removed the link -----------------
+
+
+def _snapshot_link(box: Box) -> Path:
+    return box.hf / "hub" / "models--org--emb" / "snapshots" / "rev1" / "modules.json"
+
+
+def _record(box: Box) -> Path:
+    return box.proof / "snapshot-link.record"
+
+
+def _killed_after_unlink(box: Box) -> None:
+    """A check that is KILLed (no trap runs) inside the start that follows its unlink."""
+    (box.state / "hang.pid").unlink(missing_ok=True)
+    _signalled(box, "incomplete-online", signal.SIGKILL, box.state / "hang.pid", bug="hang")
+    assert not os.path.lexists(_snapshot_link(box)), "the link is gone"
+
+
+def test_a_check_killed_after_the_unlink_leaves_the_target_on_disk(box):
+    _killed_after_unlink(box)
+    assert _record(box).read_text() == f"{_snapshot_link(box)}\n../../blobs/b1\n"
+    assert not list(box.proof.glob("snapshot-link.record.tmp.*")), "written by rename"
+
+
+def test_the_next_check_in_a_new_process_puts_the_link_back(box):
+    _killed_after_unlink(box)
+    # no_fetch: the engine does not make the file itself, so only the restore can
+    res, why = only(box, "complete", FAKEBOX_BUG="no_fetch")["complete"]
+    assert res == "PASS", why
+    assert os.readlink(_snapshot_link(box)) == "../../blobs/b1"
+    assert not _record(box).exists(), "removed once the link is back"
+
+
+def test_the_cleanup_of_any_later_process_puts_the_link_back(box):
+    _killed_after_unlink(box)
+    only(box, "owner-mode")  # never reads the snapshot: only its exit cleanup can restore it
+    assert os.readlink(_snapshot_link(box)) == "../../blobs/b1"
+    assert not _record(box).exists()
+
+
+def test_a_check_that_ends_normally_leaves_no_record_and_the_link_in_place(box):
+    only(box, "incomplete-offline")
+    assert os.readlink(_snapshot_link(box)) == "../../blobs/b1"
+    assert not _record(box).exists()
+
+
+def _tamper_cases(box: Box) -> dict[str, str]:
+    link = str(_snapshot_link(box))
+    return {
+        "absolute-target": f"{link}\n/etc/hostname\n",
+        "dot-dot-target": f"{link}\n../../blobs/..\n",
+        "target-outside-blobs": f"{link}\n../../../../hostname\n",
+        "link-elsewhere": f"{box.t}/hostname.link\n../../blobs/b1\n",
+        "link-with-dot-dot": f"{box.hf}/hub/models--org--emb/snapshots/rev1/../rev1/modules.json\n../../blobs/b1\n",
+        "target-missing-blob": f"{link}\n../../blobs/nothere\n",
+        "extra-line": f"{link}\n../../blobs/b1\nmore\n",
+        "empty": "",
+    }
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "absolute-target", "dot-dot-target", "target-outside-blobs", "link-elsewhere",
+        "link-with-dot-dot", "target-missing-blob", "extra-line", "empty",
+    ],
+)  # fmt: skip
+def test_a_tampered_record_is_refused_and_reported_and_no_link_is_made(box, case):
+    _killed_after_unlink(box)
+    _record(box).write_text(_tamper_cases(box)[case])
+    marker = box.t / "elsewhere-marker"
+    got = only(box, "complete", FAKEBOX_BUG="no_fetch")
+    res, why = got["snapshot-link"]
+    assert res == "FAIL" and "the saved link target was refused" in why, why
+    assert not os.path.lexists(_snapshot_link(box)), "nothing was linked"
+    assert not os.path.lexists(box.t / "hostname.link") and not marker.exists()
+    assert _record(box).exists(), "the record stays as evidence"
+    # and a later process's cleanup says what could not be undone, once per exit
+    out = box.run("--only", "owner-mode").stdout
+    assert re.search(r"^PROOF cleanup FAIL could not undo: snapshot-link", out, re.M), out
+
+
+def test_a_symlinked_record_is_refused(box):
+    _killed_after_unlink(box)
+    real = _record(box).read_text()
+    other = box.t / "other-record"
+    other.write_text(real)
+    _record(box).unlink()
+    _record(box).symlink_to(other)
+    res, why = only(box, "complete", FAKEBOX_BUG="no_fetch")["snapshot-link"]
+    assert res == "FAIL" and "not a plain file" in why
+    assert not os.path.lexists(_snapshot_link(box))
+
+
+# --- two smaller things: globs in the unit's environment, a resolver that was absent ------
+
+
+def test_a_glob_character_in_the_units_environment_is_not_expanded(box):
+    """`*` in Environment= must not expand against the files of the current directory."""
+    work = box.t / "cwd"
+    work.mkdir()
+    (work / "HF_HOME=nonexistent-cache").write_text("")
+    proc = box.run("--only", "complete", cwd=work, FAKEBOX_UNIT_ENV="*")
+    assert proc.returncode == 0, proc.stderr
+    res, why = by_id(proc.stdout)["complete"]
+    assert res == "PASS", why
+
+
+def test_a_resolver_that_was_absent_is_absent_again_after_a_cut(box):
+    box.resolv.unlink()
+    proc = box.run("--only", "incomplete-offline")
+    assert proc.returncode == 0, proc.stderr
+    assert not box.resolv.exists(), "the cut resolver was left in place"
+    assert by_id(proc.stdout)["incomplete-offline"][0] == "PASS"
+
+
+def test_an_absent_resolver_that_a_system_made_in_the_meantime_is_not_removed(box):
+    """Only a cut resolver is taken away: a real one that appeared since stays."""
+    box.resolv.unlink()
+    box.run("--only", "owner-mode")  # saves "absent" and exits through the cleanup
+    box.resolv.write_text(ORIGINAL_RESOLV)
+    only(box, "owner-mode")
+    assert box.resolv.read_text() == ORIGINAL_RESOLV
 
 
 # --- the signals the script was started with -------------------------------------------
