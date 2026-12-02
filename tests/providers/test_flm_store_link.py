@@ -45,6 +45,36 @@ def test_noop_when_store_is_default(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert not same.is_symlink()
 
 
+@pytest.mark.parametrize("overlap", ["same", "store-inside-cache", "cache-inside-store"])
+def test_overlapping_store_and_cache_refuse_without_moving_files(
+    stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, overlap: str
+) -> None:
+    default, store = stores
+    default.mkdir(parents=True)
+    keep = default / "Model-NPU2" / "weights.bin"
+    keep.parent.mkdir()
+    keep.write_bytes(b"only-copy")
+
+    if overlap == "same":
+        store.parent.mkdir(parents=True)
+        store.symlink_to(default, target_is_directory=True)
+    elif overlap == "store-inside-cache":
+        store = default / "nested-store"
+    else:
+        store = default.parent
+    monkeypatch.setattr("hal0.config.paths.flm_models_dir", lambda: str(store))
+
+    with pytest.raises(flm.FLMStoreLinkError) as exc_info:
+        flm.ensure_host_flm_store_link()
+
+    assert "overlapping directory" in exc_info.value.message
+    assert "[models].flm_store" in exc_info.value.message
+    assert keep.read_bytes() == b"only-copy"
+    assert not default.is_symlink()
+    if overlap == "store-inside-cache":
+        assert not store.exists(), "the invalid nested store is not created"
+
+
 def test_symlinks_default_to_store_when_absent(stores: tuple[Path, Path]) -> None:
     default, store = stores
     out = flm.ensure_host_flm_store_link()
