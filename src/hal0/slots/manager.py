@@ -658,6 +658,7 @@ class SlotManager:
         # write.  Callers receive deep copies — the cached dict is never
         # handed out for mutation.
         self._cfg_cache: dict[int, tuple[int, int, dict[str, Any]]] = {}
+        self._cfg_inventory_complete = False
         # #2631: shadowed duplicate slot TOMLs already warned about.
         self._warned_duplicate_tomls: set[Path] = set()
         # In-memory copy of the latest state per slot (mirrors state.json).
@@ -3660,6 +3661,7 @@ class SlotManager:
             the names (or bare file stems, for a pre-enumeration drop) of
             the slots this read did not see.
         """
+        self._cfg_inventory_complete = False
         out: list[dict[str, Any]] = []
         skipped: list[str] = []
         entries = self._iter_configured_slots(dropped=skipped)
@@ -3674,6 +3676,7 @@ class SlotManager:
                 skipped.append(name)
                 continue
             out.append(cfg)
+        self._cfg_inventory_complete = not skipped
         return out, skipped
 
     # ── PR-10: seeded slot catalogue + routing helpers ──────────────────────
@@ -5601,6 +5604,17 @@ class SlotManager:
             return None
         return copy.deepcopy(cached[2])
 
+    def cached_slot_configs(self) -> list[dict[str, Any]] | None:
+        """Return the latest complete slot inventory without reading disk.
+
+        ``None`` means no complete ``iter_configs_detailed`` pass has run
+        since the last config write. Hot-path callers must treat that as
+        unknown rather than infer that an uncached slot is absent.
+        """
+        if not self._cfg_inventory_complete:
+            return None
+        return [copy.deepcopy(entry[2]) for entry in self._cfg_cache.values()]
+
     def effective_max_inflight(self, slot_name: str) -> int | None:
         """Sync admission cap for ``slot_name`` (ADR-0056).
 
@@ -5772,6 +5786,7 @@ class SlotManager:
         masked even on a filesystem with coarse mtime resolution.
         """
         key = self._peek_key(slot_name)
+        self._cfg_inventory_complete = False
         if key is not None:
             self._cfg_cache.pop(key, None)
 

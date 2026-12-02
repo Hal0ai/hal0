@@ -81,6 +81,7 @@ from hal0.dispatcher.single_flight import SingleFlightGroup
 from hal0.errors import Hal0Error
 from hal0.forwarded_headers import forwardable_request_headers
 from hal0.http_client import async_client
+from hal0.normalize.resolver import DEFAULT_CHAINS
 from hal0.services.models_service import is_alias
 from hal0.slots.activation import slot_model_id
 from hal0.slots.state import SlotCrashLooping, SlotNotReady, SlotNpuConflict, SlotState
@@ -1547,7 +1548,70 @@ class Dispatcher:
             return False
         if self._default_for_path(path) != _DEFAULT_MODEL:
             return False
-        return original_model.lower() not in {_DEFAULT_MODEL, f"hal0/{_DEFAULT_MODEL}"}
+        if not any(fragment in path for fragment in _CHAT_SHAPED_PATHS):
+            return False
+
+        name = original_model.lower()
+        # The resolver's own chain table is authoritative: aliases ending in
+        # the anchor can resolve to it when their named slot is unavailable.
+        if name == _DEFAULT_MODEL or any(
+            name == alias.lower() and chain[-1] == _DEFAULT_MODEL
+            for alias, chain in DEFAULT_CHAINS.items()
+        ):
+            return False
+        # The resolver also supports hal0/<live-slot> dynamically. Without
+        # reading the full slot inventory here, a missing alias target cannot
+        # be distinguished from one that resolves through an empty slot to
+        # the anchor.
+        if name.startswith("hal0/"):
+            return False
+
+        # A missing route is not proof that the model name is unknown. These
+        # checks are all local/in-memory except the registry's indexed SQLite
+        # `has` lookup; failures conservatively preserve the established error.
+        has_model = getattr(self._models, "has", None)
+        if self._models is not None:
+            if not callable(has_model):
+                return False
+            try:
+                if has_model(original_model):
+                    return False
+            except Exception:
+                return False
+
+        try:
+            upstreams = self._upstreams.list()
+            advertised_or_catalogued = any(
+                original_model in self._cached_models(upstream.name)
+                or original_model in upstream.owned_models
+                or any(model.id == original_model for model in upstream.models)
+                for upstream in upstreams
+            )
+        except Exception:
+            return False
+        if advertised_or_catalogued:
+            return False
+
+        # Offline slots have no upstream row. Consult the complete inventory
+        # already cached by SlotManager, never a disk read on this path.
+        cached_configs = getattr(self._slot_manager, "cached_slot_configs", None)
+        if self._slot_manager is not None:
+            if not callable(cached_configs):
+                return False
+            try:
+                configs = cached_configs()
+            except Exception:
+                return False
+            if configs is None:
+                return False
+            if any(
+                isinstance(config, dict)
+                and isinstance(config.get("model"), dict)
+                and config["model"].get("default") == original_model
+                for config in configs
+            ):
+                return False
+        return True
 
     def _broken_slot_detail(self, exc: LegacyResolutionFailed) -> dict[str, Any] | None:
         """``slot``/``state``/``load_error`` for a capability pick that is in ERROR (#3502).

@@ -52,9 +52,21 @@ def _slot(name: str) -> Upstream:
 
 
 def _dispatcher(slots: list[str]) -> Dispatcher:
-    registry = SimpleNamespace(route_for=lambda _model_id: None)
+    registry = SimpleNamespace(route_for=lambda _model_id: None, has=lambda _model_id: False)
     return Dispatcher(
         upstream_registry=_Registry([_slot(n) for n in slots]),
+        model_registry=registry,  # type: ignore[arg-type]
+        cached_models=lambda _name: [],
+    )
+
+
+def _dispatcher_with_model(model_id: str) -> Dispatcher:
+    registry = SimpleNamespace(
+        route_for=lambda _model_id: None,
+        has=lambda candidate: candidate == model_id,
+    )
+    return Dispatcher(
+        upstream_registry=_Registry([]),
         model_registry=registry,  # type: ignore[arg-type]
         cached_models=lambda _name: [],
     )
@@ -96,6 +108,60 @@ async def test_a_named_unknown_model_is_named_in_the_404(model: str) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_registered_but_unserved_model_keeps_the_old_message() -> None:
+    with pytest.raises(NoRouteFound) as caught:
+        await _dispatcher_with_model("catalogued-model").dispatch(
+            _request(), body={"model": "catalogued-model", "messages": []}
+        )
+    assert caught.value.message == OLD_MESSAGE.format(model="catalogued-model")
+    assert "unknown_model" not in caught.value.details
+
+
+@pytest.mark.asyncio
+async def test_a_slot_configured_model_keeps_the_old_message() -> None:
+    dispatcher = Dispatcher(
+        upstream_registry=_Registry([]),
+        model_registry=SimpleNamespace(
+            route_for=lambda _model_id: None, has=lambda _model_id: False
+        ),  # type: ignore[arg-type]
+        cached_models=lambda _name: [],
+        slot_manager=SimpleNamespace(
+            cached_slot_configs=lambda: [
+                {"name": "offline", "model": {"default": "configured-model"}}
+            ]
+        ),  # type: ignore[arg-type]
+    )
+    with pytest.raises(NoRouteFound) as caught:
+        await dispatcher.dispatch(_request(), body={"model": "configured-model", "messages": []})
+    assert caught.value.message == OLD_MESSAGE.format(model="configured-model")
+    assert "unknown_model" not in caught.value.details
+
+
+@pytest.mark.asyncio
+async def test_a_generalized_resolver_alias_keeps_the_old_message() -> None:
+    dispatcher = Dispatcher(
+        upstream_registry=_Registry([_slot("offline")]),
+        model_registry=SimpleNamespace(
+            route_for=lambda _model_id: None, has=lambda _model_id: False
+        ),  # type: ignore[arg-type]
+        cached_models=lambda _name: [],
+        slot_manager=SimpleNamespace(
+            cached_slot_configs=lambda: [
+                {
+                    "name": "offline",
+                    "device": "gpu-vulkan",
+                    "model": {"default": ""},
+                }
+            ]
+        ),  # type: ignore[arg-type]
+    )
+    with pytest.raises(NoRouteFound) as caught:
+        await dispatcher.dispatch(_request(), body={"model": "hal0/offline", "messages": []})
+    assert caught.value.message == OLD_MESSAGE.format(model="hal0/offline")
+    assert "unknown_model" not in caught.value.details
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("body", [{"messages": []}, {"model": "", "messages": []}])
 async def test_no_model_keeps_the_old_message(body: dict[str, Any]) -> None:
     exc = await _no_route(body)
@@ -105,7 +171,9 @@ async def test_no_model_keeps_the_old_message(body: dict[str, Any]) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("model", ["agent", "hal0/agent"])
+@pytest.mark.parametrize(
+    "model", ["agent", "hal0/agent", "hal0/memory", "hal0/utility", "hal0/npu", "hal0/brain"]
+)
 async def test_naming_the_anchor_keeps_the_old_message(model: str) -> None:
     exc = await _no_route({"model": model, "messages": []})
     assert exc.message == OLD_MESSAGE.format(model=model)
