@@ -812,6 +812,28 @@ def _same_stream(a: Any, b: Any) -> bool:
             return True
 
 
+def _same_file_contents(a: Path, b: Path) -> bool:
+    """Compare regular files without following a path replaced by a symlink."""
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fds: list[int] = []
+    try:
+        left_fd = os.open(a, flags)
+        fds.append(left_fd)
+        right_fd = os.open(b, flags)
+        fds.append(right_fd)
+        left = os.fdopen(left_fd, "rb")
+        fds.remove(left_fd)
+        right = os.fdopen(right_fd, "rb")
+        fds.remove(right_fd)
+        with left, right:
+            return _same_stream(left, right)
+    except OSError:
+        return False
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
 def _listing(root: Path) -> dict[str, _Entry]:
     """Every entry under ``root`` by relative path (``""`` for ``root``), links not followed."""
     import stat as _stat
@@ -862,10 +884,10 @@ def _entries_missing_from(here: Path, there: Path) -> list[str]:
     """Relative entries under ``here`` that ``there`` lacks or holds differently.
 
     Differently: another kind, size or link text, or a file whose modification
-    time differs. A copy keeps its source's modification time, so a file the
-    cache kept because it was written during a move (#4287) shows up here even
-    at the same size. Empty when either side cannot be read. Cheap: no file is
-    read.
+    time differs and its bytes differ. Copies can have rounded timestamps on
+    coarse-resolution filesystems; comparing content only on that mismatch
+    avoids false conflicts while preserving same-size changed-file detection.
+    Empty when either directory cannot be listed.
     """
     try:
         mine, theirs = _listing(here), _listing(there)
@@ -883,7 +905,7 @@ def _entries_missing_from(here: Path, there: Path) -> list[str]:
                 b = os.lstat(there / rel).st_mtime_ns
             except OSError:
                 continue
-            if a != b:
+            if a != b and not _same_file_contents(here / rel, there / rel):
                 out.append(rel)
     return sorted(out)
 

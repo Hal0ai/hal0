@@ -497,6 +497,50 @@ def test_a_conflict_after_kept_late_files_never_advises_deleting_them(
     assert "keep the larger copy, in the store" not in message
 
 
+def test_rounded_copy_timestamp_does_not_mark_identical_file_as_missing(
+    tmp_path: Path,
+) -> None:
+    cache, store = tmp_path / "cache", tmp_path / "store"
+    cache.mkdir()
+    store.mkdir()
+    cached, stored = cache / "model.bin", store / "model.bin"
+    cached.write_bytes(b"same model bytes")
+    stored.write_bytes(b"same model bytes")
+    os.utime(cached, ns=(1_700_000_000_900_000_000, 1_700_000_000_900_000_000))
+    os.utime(stored, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+
+    assert flm._entries_missing_from(cache, store) == []
+
+
+def test_same_size_changed_file_is_still_reported_when_timestamps_differ(
+    tmp_path: Path,
+) -> None:
+    cache, store = tmp_path / "cache", tmp_path / "store"
+    cache.mkdir()
+    store.mkdir()
+    cached, stored = cache / "model.bin", store / "model.bin"
+    cached.write_bytes(b"cache contents")
+    stored.write_bytes(b"store contents")
+    os.utime(cached, ns=(1_700_000_000_900_000_000, 1_700_000_000_900_000_000))
+    os.utime(stored, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+
+    assert flm._entries_missing_from(cache, store) == ["model.bin"]
+
+
+def test_matching_symlink_text_is_compared_without_following_targets(tmp_path: Path) -> None:
+    cache, store = tmp_path / "cache", tmp_path / "store"
+    cache.mkdir()
+    store.mkdir()
+    (cache / "target").write_bytes(b"cache target")
+    (store / "target").write_bytes(b"store target")
+    os.utime(cache / "target", ns=(1_700_000_000_900_000_000, 1_700_000_000_900_000_000))
+    os.utime(store / "target", ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    (cache / "model.link").symlink_to("target")
+    (store / "model.link").symlink_to("target")
+
+    assert flm._entries_missing_from(cache, store) == ["target"]
+
+
 def test_a_2775_lock_directory_is_repaired_by_the_permission_table_then_moves(
     tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
