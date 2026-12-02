@@ -1353,13 +1353,14 @@ def _seam_record_response(
     dispatch_started: float,
     slot_id: str | None = None,
     model_id: str | None = None,
-    status_code: int | None = None,
 ) -> None:
     """Write the request_metric row for a finished non-streaming response.
 
     The one place a ``/v1`` path hands a response to the OBS-1 seam, shared
     by the probed dispatch path and the two paths that never reach it (the
     FLM trio embed role and multipart routes, #3706). A no-op without a seam.
+    The status is read from ``response``, so a 4xx/5xx the engine returned is
+    a failed row on every path (#4398).
     """
     seam = getattr(request.app.state, "metrics_seam", None)
     if seam is None:
@@ -1372,7 +1373,7 @@ def _seam_record_response(
         dispatch_started=dispatch_started,
         slot_id=slot_id,
         model_id=model_id,
-        status_code=status_code,
+        status_code=getattr(response, "status_code", None),
     )
 
 
@@ -2280,7 +2281,6 @@ async def _dispatch_via_npu_trio(
         dispatch_started=t_entry,
         slot_id="flm-embed",
         model_id=tag,
-        status_code=response.status_code,
     )
     # The tag is what hal0 itself put in the forwarded body's ``model`` above
     # (FastFlowLM validates that field), so hal0 can vouch for it.
@@ -3165,7 +3165,6 @@ async def _forward_multipart(
                     t_entry=t_entry,
                     dispatch_started=t_entry,
                     slot_id="flm-stt",
-                    status_code=stt_response.status_code,
                 )
                 # Slot only. The multipart body is forwarded verbatim, the
                 # caller's ``model`` field included, and FastFlowLM chooses
@@ -3212,6 +3211,5 @@ async def _forward_multipart(
             call=call,
             t_entry=t_entry,
             dispatch_started=dispatch_started,
-            status_code=forwarded.status_code,
         )
     return forwarded
