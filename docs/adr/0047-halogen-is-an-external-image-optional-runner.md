@@ -207,8 +207,8 @@ Four properties of the engine shape the decisions below:
      the whole container down;
    - the in-container restart applies only to the separate NPU engine (#4333).
 
-   A halogen `ERROR` that is not the stall ceiling's is not re-promoted on `/health` alone, and a
-   load never adopts a halogen `ERROR`. Lifting that, now that the image is read, is #4343.
+   A halogen `ERROR` is re-promoted on `/health` alone only when the current unit start is the one
+   whose readiness gates passed, the same rule used for other runners (#4343).
    A slot with requests in flight is never stamped, and stalled probes during a run
    do not count. Any answered probe resets the count. The per-request readiness gate waits at most 5 s on that
    probe and reads a stall as "starting", so a request gets the retryable
