@@ -733,7 +733,7 @@ def test_a_slow_engine_costs_the_drain_figures_first_and_nothing_else(
     queue = body["queue"]
     assert (queue["waiting"], queue["failed"]) == (12, 12)
     assert body["knowledge"]["pages"] == 12
-    assert queue["completed_1h"] == 0 and queue["completed_24h"] == 0
+    assert queue["completed_1h"] is None and queue["completed_24h"] is None
     for row in queue["by_bank"]:
         assert (row["completed_1h"], row["completed_24h"]) == (None, None)
         assert (row["completed_is_floor"], row["drain_eta_s"]) == (None, None)
