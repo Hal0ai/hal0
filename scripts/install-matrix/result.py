@@ -551,6 +551,77 @@ def diag_block(note: dict[str, str] | None):
     return None
 
 
+PROOF_LINE = re.compile(r"PROOF ([a-z0-9-]{1,32}) (PASS|FAIL) (.+)")
+MAX_PROOF_LINES = 200
+MAX_PROOF_REASON = 200
+PROOF_EXIT_WORDS = ("timeout", "ssh_failed", "interrupted")
+PROOF_REBOOT_WORDS = ("done", "refused", "refused_no_time", "failed")
+PROOF_PART_B_WORDS = ("ran", "not_run")
+#: What only the harness writes. A proof script's own line that claims one of
+#: these is dropped: the harness's word on part B is the one run.txt gives.
+HARNESS_PROOF_IDS = ("after-reboot",)
+HARNESS_PROOF_PREFIX = "harness-"
+MAX_PART_B_REASON = 160
+
+
+def proof_lines(path: str | None) -> list[dict[str, str]]:
+    """The ``PROOF <id> PASS|FAIL <reason>`` lines of proof.txt, in order. The
+    file is what a guest script printed: a line must start at column 0 and fit
+    the form exactly, the reason keeps only printable ASCII and is cut at 200
+    characters, and at most 200 lines are kept."""
+    raw = read_capped(path)
+    if raw is None:
+        return []
+    found: list[dict[str, str]] = []
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        match = PROOF_LINE.fullmatch(line)
+        if not match:
+            continue
+        if match.group(1) in HARNESS_PROOF_IDS or match.group(1).startswith(HARNESS_PROOF_PREFIX):
+            continue
+        reason = "".join(ch for ch in match.group(3) if " " <= ch <= "~")[:MAX_PROOF_REASON]
+        if not reason.strip():
+            continue
+        found.append({"id": match.group(1), "result": match.group(2), "reason": reason})
+        if len(found) >= MAX_PROOF_LINES:
+            break
+    return found
+
+
+def proof_block(note: dict[str, str] | None, path: str | None):
+    """``proof`` for result.json: null when no proof step ran (run.txt has no
+    valid ``proof_exit``). Else its exit (a number, or timeout, ssh_failed or
+    interrupted), the proof file's name, the reboot outcome (done, refused or
+    failed; null when none was asked) and the parsed lines. Never part of any
+    verdict."""
+    value = text(note, "proof_exit")
+    if value in PROOF_EXIT_WORDS:
+        code: int | str = value
+    elif value is not None and re.fullmatch(r"[0-9]{1,3}", value):
+        code = int(value)
+    else:
+        return None
+    reboot = text(note, "proof_reboot")
+    part_b = text(note, "proof_part_b")
+    if part_b not in PROOF_PART_B_WORDS:
+        part_b = None
+    why = None
+    lines = proof_lines(path)
+    if part_b == "not_run":
+        raw = text(note, "proof_part_b_reason") or "no reason given"
+        why = "".join(ch for ch in raw if " " <= ch <= "~")[:MAX_PART_B_REASON] or "no reason given"
+        # the harness's own statement that part B is missing
+        lines.append({"id": "after-reboot", "result": "FAIL", "reason": f"not run: {why}"})
+    return {
+        "exit": code,
+        "file": "proof.txt",
+        "reboot": reboot if reboot in PROOF_REBOOT_WORDS else None,
+        "part_b": part_b,
+        "part_b_reason": why,
+        "lines": lines,
+    }
+
+
 def assemble(args: argparse.Namespace) -> dict:
     pre, post, probe = read_kv(args.pre), read_kv(args.post), read_kv(args.probe)
     leftovers = read_kv(args.leftovers)
@@ -617,6 +688,7 @@ def assemble(args: argparse.Namespace) -> dict:
         "hal0_bin": diag_text(post, "hal0_bin"),
         "uninstall": uninstall_block(note, pre, leftovers),
         "diag": diag_block(note),
+        "proof": proof_block(note, getattr(args, "proof", None)),
     }
 
 
@@ -640,7 +712,7 @@ def main(argv: list[str]) -> int:
     a.add_argument("--shape", required=True)
     a.add_argument("--source", required=True)
     a.add_argument("--vmid", type=int, required=True)
-    for name in ("pre", "post", "probe", "leftovers", "driver", "summary", "run"):
+    for name in ("pre", "post", "probe", "leftovers", "driver", "summary", "run", "proof"):
         a.add_argument(f"--{name}", default=None)
     a.add_argument("--prereqs", default="")
     a.add_argument("--started", required=True)
@@ -651,7 +723,8 @@ def main(argv: list[str]) -> int:
         payload = assemble(args)
     except Exception:  # a result is always written: fall back to no inputs at all
         blank = {
-            name: None for name in ("pre", "post", "probe", "leftovers", "driver", "summary", "run")
+            name: None
+            for name in ("pre", "post", "probe", "leftovers", "driver", "summary", "run", "proof")
         }
         payload = assemble(argparse.Namespace(**{**vars(args), **blank}))
     write_private(args.out, payload)

@@ -417,6 +417,7 @@ def _hangs_then_gives_up(fake, call, env_name, rules=()):
     [
         ("ct_exec 172 id", "HAL0_MATRIX_TIMEOUT_EXEC", "pct exec 172"),
         ("ct_start 172", "HAL0_MATRIX_TIMEOUT_START", "pct start 172"),
+        ("ct_reboot 172", "HAL0_MATRIX_TIMEOUT_REBOOT", "pct reboot 172"),
         ("ct_push 172 /etc/hostname /root/x", "HAL0_MATRIX_TIMEOUT_PULL", "pct exec 172"),
         ("ct_pull 172 /root/x /dev/null", "HAL0_MATRIX_TIMEOUT_PULL", "pct exec 172"),
     ],
@@ -616,6 +617,7 @@ def test_pick_vmid_range_full(fake):
 
 ACTIONS = [
     ("ct_start 172", "pct start 172"),
+    ("ct_reboot 172", "pct reboot 172"),
     (
         "ct_exec 172 'id'",
         "pct exec 172 -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash -c",
@@ -792,6 +794,7 @@ def test_a_silly_range_refuses_everything_before_any_ssh(fake, lo, hi):
     for call in (
         "ct_destroy 175 $CT_NONCE",
         "ct_start 175",
+        "ct_reboot 175",
         "ct_exec 175 id",
         "ct_owned 175 $CT_NONCE",
         "pve_pick_vmid",
@@ -908,6 +911,7 @@ def test_destroy_does_not_trust_a_dead_ssh_as_gone(fake):
     [
         "ct_exec {v} 'id'",
         "ct_start {v}",
+        "ct_reboot {v}",
         "ct_push {v} /etc/hostname /tmp/x",
         "ct_pull {v} /tmp/x /dev/null",
         "ct_apply_device_rules {v} 0 226",
@@ -926,6 +930,7 @@ def test_guest_actions_refuse_unowned(fake, call, conf):
     [
         "ct_exec 105 id",
         "ct_start 105",
+        "ct_reboot 105",
         "ct_apply_device_rules 105 0 226",
         "ct_destroy 105 $CT_NONCE",
     ],
@@ -1141,6 +1146,7 @@ NONCE_GUARDED = [
     "ct_guard 172 {n}",
     "ct_destroy 172 {n}",
     "ct_start 172",
+    "ct_reboot 172",
     "ct_exec 172 id",
     "ct_push 172 {src} /root/x",
     "ct_pull 172 /root/x {dst}",
@@ -1322,6 +1328,70 @@ def test_start_runs_pct_start(fake):
     fake.rule("pct start 172", "")
     assert fake.run("ct_start 172").returncode == 0
     assert any(c.endswith("pct start 172") for c in fake.calls())
+
+
+def test_reboot_runs_pct_reboot_behind_the_same_guard_text_as_destroy(fake):
+    _owned_rules(fake, 172)
+    fake.rule("pct reboot 172", "")
+    assert fake.run("ct_reboot 172").returncode == 0
+    reboot = [c for c in fake.calls() if c.endswith("pct reboot 172 --timeout 90")]
+    assert len(reboot) == 1
+    guard = reboot[0].split("; } && ")[0]
+    fake.run("ct_destroy 172 $CT_NONCE")
+    destroy = [c for c in fake.calls() if "pct destroy 172" in c]
+    assert destroy and destroy[0].split("; } && ")[0] == guard
+
+
+@pytest.mark.parametrize(
+    ("deadline", "wait"), [("120", "90"), ("200", "170"), ("60", "30"), ("35", "5")]
+)
+def test_reboot_asks_pct_to_wait_30_seconds_less_than_the_call_may_take(fake, deadline, wait):
+    """pct reboot's own --timeout (the shutdown wait) must end before the ssh deadline
+    (HAL0_MATRIX_TIMEOUT_REBOOT, 120 s): 120 - 30 = 90."""
+    _owned_rules(fake, 172)
+    fake.rule("pct reboot 172", "")
+    r = fake.run("ct_reboot 172", env={"HAL0_MATRIX_TIMEOUT_REBOOT": deadline})
+    assert r.returncode == 0
+    assert any(c.endswith(f"pct reboot 172 --timeout {wait}") for c in fake.calls()), fake.calls()
+
+
+def test_reboot_timeout_never_goes_below_one_second(fake):
+    _owned_rules(fake, 172)
+    fake.rule("pct reboot 172", "")
+    fake.run("ct_reboot 172", env={"HAL0_MATRIX_TIMEOUT_REBOOT": "10"})
+    assert any(c.endswith("pct reboot 172 --timeout 1") for c in fake.calls()), fake.calls()
+
+
+def test_pull_with_a_byte_cap_reads_at_most_that_many_bytes_in_the_guest(fake, tmp_path):
+    _owned_rules(fake, 172)
+    fake.rule("pct exec 172", "")
+    fake.run(f"ct_pull 172 /root/x {shlex.quote(str(tmp_path / 'out'))} 500")
+    pulls = [c for c in fake.calls() if "pct exec 172" in c]
+    assert pulls and "head -c 500" in pulls[-1].replace("\\", ""), pulls
+    assert "cat" not in pulls[-1].replace("\\", "").split("head -c 500")[0].split("&&")[-1]
+
+
+def test_pull_without_a_cap_still_reads_the_whole_file(fake, tmp_path):
+    _owned_rules(fake, 172)
+    fake.rule("pct exec 172", "")
+    fake.run(f"ct_pull 172 /root/x {shlex.quote(str(tmp_path / 'out'))}")
+    pulls = [c for c in fake.calls() if "pct exec 172" in c]
+    assert pulls and "head -c" not in pulls[-1] and "cat" in pulls[-1]
+
+
+def test_pull_refuses_a_cap_that_is_not_a_number(fake, tmp_path):
+    _owned_rules(fake, 172)
+    fake.rule("pct exec 172", "")
+    r = fake.run(f"ct_pull 172 /root/x {shlex.quote(str(tmp_path / 'out'))} '5; id'")
+    assert r.returncode == 1
+    assert not [c for c in fake.calls() if "pct exec 172" in c]
+
+
+def test_reboot_refuses_a_guest_with_another_runs_description(fake):
+    _owned_rules(fake, 172, OTHER_RUN_CONF)
+    r = fake.run("ct_reboot 172")
+    assert r.returncode == 1
+    assert not [c for c in fake.calls() if "pct reboot" in c]
 
 
 def test_push_and_pull_quote_paths(fake, tmp_path):
@@ -2142,13 +2212,14 @@ OTHER_RUN_CONF = (
 )
 ACTIONS = [
     "ct_start 172",
+    "ct_reboot 172",
     "ct_exec 172 id",
     "ct_push 172 {src} /root/x",
     "ct_pull 172 /root/x {dst}",
     "ct_apply_device_rules 172 1 226",
     "ct_wait_network 172 1",
 ]
-ACTION_RE = r"pct (start|exec)|/etc/pve/lxc/172\.conf"
+ACTION_RE = r"pct (start|reboot|exec)|/etc/pve/lxc/172\.conf"
 
 
 def _acts(fake):
@@ -2174,6 +2245,7 @@ def test_an_action_carries_the_nonce_test_in_the_same_remote_command(fake, tmp_p
     src.write_text("x")
     _owned_rules(fake, 172)
     fake.rule("pct start 172", "")
+    fake.rule("pct reboot 172", "")
     fake.rule("pct exec 172", "")
     fake.rule("/etc/pve/lxc/172.conf", "")
     body = f"CT_NONCE={NONCE}\n" + action.format(src=src, dst=tmp_path / "out")

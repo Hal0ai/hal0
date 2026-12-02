@@ -167,6 +167,24 @@ def exit_cell(res: dict) -> str:
     return d(reason.replace("_", " "))
 
 
+def proof_lines(res: dict) -> list[str]:
+    """What a run's proof step said: its exit (and the reboot outcome, when one was
+    asked) and one line per PROOF line. Listed, never part of the verdict."""
+    pr = sub(res, "proof")
+    who = f"{d(res.get('shape'))} ({d(started(res))})"
+    head = f"- {who}: proof exit {d(pr.get('exit'))}"
+    if pr.get("reboot"):
+        head += f", reboot {d(pr.get('reboot'))}"
+    if pr.get("part_b"):
+        head += f", part B {d(pr.get('part_b'))}"
+    out = [head]
+    items = pr.get("lines")
+    for it in items if isinstance(items, list) else []:
+        if isinstance(it, dict):
+            out.append(f"- {who}: {d(it.get('id'))} {d(it.get('result'))} {d(it.get('reason'))}")
+    return out
+
+
 def queue_not_drained(res: dict) -> bool:
     """The memory probe ran out of time with retains still queued: the token was
     not recalled, but the engine had not finished its queue either."""
@@ -307,6 +325,11 @@ def render(results: list[dict]) -> str:
                 f"- {d(res.get('shape'))} ({d(started(res))}): diagnostics taken, "
                 f"exit {d(dg.get('exit'))}, see {d(dg.get('file'))}"
             )
+    proofs = [r for r in results if isinstance(r.get("proof"), dict)]
+    if proofs:
+        lines += ["", "## Proof", ""]
+        for res in proofs:
+            lines += proof_lines(res)
     per_run = [ul for ul in (uninstall_lines(r) for r in results) if ul is not None]
     if per_run:
         lines += ["", "## Uninstall leftovers", ""]

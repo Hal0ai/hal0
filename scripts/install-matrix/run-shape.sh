@@ -6,6 +6,9 @@
 #   run-shape.sh <shape-id> [--source stable|preview|nightly|tree:<dir>]
 #                [--vmid N] [--keep] [--uninstall none|default|purge] [--out DIR]
 #                [--timeout SECONDS] [--dry-run] [--hold-on-agent-fail]
+#                [--proof SCRIPT [--proof-allow-reboot]]
+# A proof gets HAL0_MATRIX_TIMEOUT_PROOF seconds in all (default 5700; set it for
+# the run: a long proof needs more, and a reboot is refused if too little is left).
 #
 # --hold-on-agent-fail (default off): when the Hermes probe records
 # hermes_reply_ok=0, run post and diag, then neither uninstall nor destroy: the
@@ -35,6 +38,33 @@
 # own deadline, HAL0_MATRIX_TIMEOUT_DIAG (default 180 s), written to diag.txt. Its
 # exit goes to run.txt (diag_exit=<n>|timeout) and result.json `diag`; a failure or a
 # hang there never changes the verdict and never stops the uninstall or the destroy.
+#
+# --proof SCRIPT: a long check of one behaviour on the installed guest. SCRIPT must
+# be a regular file (not a symlink) directly inside scripts/install-matrix/proofs/;
+# anything else is refused before any call to the host. After the probes, post and diag
+# and before any uninstall, the script is copied to /root/proof.sh and run as root as
+# one guarded exec in its own session (setsid -w, its pid in a pidfile, as the uninstall
+# runs) under HAL0_MATRIX_TIMEOUT_PROOF (default 5700 s). Its output goes to proof.txt,
+# capped like every stream; what it wrote under /root/hal0-proof/ is copied to proof/
+# (names checked; journals and reports first; one deadline of 300 s for the whole copy,
+# HAL0_MATRIX_TIMEOUT_PROOF_COPY; 32 MiB in all, HAL0_MATRIX_PROOF_MAX_BYTES, applied
+# in the guest; 500 files, HAL0_MATRIX_PROOF_MAX_FILES; a cap that was hit is noted as
+# truncated=proof and proof_cap=bytes|count|deadline). On the deadline the
+# session is killed by its pidfile. run.txt gets proof_exit=<code|timeout|ssh_failed|
+# interrupted> (ssh_failed also covers a status line lost to the output cap); the uninstall
+# and the destroy follow whatever the proof did, and the proof never changes the exit
+# status. result.json `proof` carries the exit and the `PROOF <id> PASS|FAIL <reason>`
+# lines. A script that prints PROOF-REBOOT-REQUEST as its last line and exits 0 asks for
+# one reboot: only with --proof-allow-reboot does the harness run `pct reboot` on its own
+# container (ct_reboot, behind the same guard as the destroy), wait for the guest's
+# network, and run the script again with --after-reboot under what is left of the
+# deadline; at most one reboot per run (proof_reboot=done|refused|refused_no_time|failed
+# in run.txt). The request may name the seconds part B needs (PROOF-REBOOT-REQUEST
+# <seconds>); the reboot is refused when that plus the reboot's own bounds (240 s) is more
+# than the proof has left. When part B does not run the harness says so: a
+# `PROOF after-reboot FAIL not run: <reason>` line in proof.txt and result.json proof.part_b.
+# A proof line that claims the id after-reboot or a harness- id is ignored by result.py.
+# The memory watch stays on, and an abort for host memory destroys the container regardless.
 #
 # --uninstall (default none: nothing more is done or called than without it):
 # after the install, the probes and the post collection, the artifacts are copied
@@ -112,6 +142,7 @@ T_SLOW=300      # package install, unpacking a tree, downloading install.sh
 # leaves about 300 s of margin.
 T_PROBE="$(_pve_t PROBE 2700)"
 T_DIAG="$(_pve_t DIAG 180)"                # collect.sh diag; HAL0_MATRIX_TIMEOUT_DIAG
+T_PROOF="$(_pve_t PROOF 5700)"             # --proof, both parts together; HAL0_MATRIX_TIMEOUT_PROOF
 T_UNINSTALL="$(_pve_t UNINSTALL 900)"      # the uninstaller; HAL0_MATRIX_TIMEOUT_UNINSTALL
 T_LEFTOVERS="$(_pve_t LEFTOVERS 120)"      # collect.sh leftovers; HAL0_MATRIX_TIMEOUT_LEFTOVERS
 T_READ="$(_pve_t READ 60)"                 # the ownership check every guarded exec runs first; HAL0_MATRIX_TIMEOUT_READ
@@ -145,6 +176,19 @@ uninstall_kill_script() {
   printf '%s' 'p=$(cat '"$1"' 2>/dev/null); case "$p" in "" | *[!0-9]*) exit 0 ;; esac; [ "$p" -gt 1 ] || exit 0; tr "\0" " " </proc/$p/cmdline 2>/dev/null | grep -q "installer/[u]ninstall\.sh" || exit 0; kill -KILL -- -$p 2>/dev/null; exit 0'
 }
 
+# The proof script runs the same way: its own session, its pid in a pidfile, the
+# status as the last line the guest's shell prints. Its end differs in one thing:
+# the group first gets TERM (the script's trap puts /etc/resolv.conf back) and, 3 s
+# later, KILL. Same rules as above: a plain number above 1, and only a process whose
+# command line holds the proof script's name; the bracket keeps this text from matching.
+PROOF_PIDFILE="/root/.hal0-matrix-proof.pid"
+PROOF_RC_MARK="hal0-matrix-proof-rc="
+PROOF_GUEST_DIR="/root/hal0-proof"
+proof_kill_script() {
+  # shellcheck disable=SC2016  # the text is for the guest's shell: nothing expands here
+  printf '%s' 'p=$(cat '"$1"' 2>/dev/null); case "$p" in "" | *[!0-9]*) exit 0 ;; esac; [ "$p" -gt 1 ] || exit 0; tr "\0" " " </proc/$p/cmdline 2>/dev/null | grep -q "root/[p]roof\.sh" || exit 0; kill -TERM -- -$p 2>/dev/null; sleep 3; kill -KILL -- -$p 2>/dev/null; exit 0'
+}
+
 INSTALL_URL="https://hal0.dev/install.sh"
 SUMMARY_PATH="/root/hal0-summary.json"
 
@@ -156,7 +200,7 @@ die2() {
   log "$*"
   exit 2
 }
-usage() { sed -n '2,26p' "${BASH_SOURCE[0]}" >&2; }
+usage() { sed -n '2,29p' "${BASH_SOURCE[0]}" >&2; }
 
 # end_run <reason> <detail> <message>: the run ends before the install (a failed
 # create, start, network wait, precondition or push). The reason key and a
@@ -173,11 +217,13 @@ end_run() {
 
 # ── arguments ────────────────────────────────────────────────────────────────
 SHAPE_ID="" SOURCE="stable" VMID="" KEEP=0 UNINSTALL="none" OUT="" TIMEOUT=5400 DRY_RUN=0 HOLD=0 HELD=0
+PROOF_SCRIPT="" PROOF_ALLOW_REBOOT=0 PROOF_FILE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --source | --vmid | --out | --timeout | --uninstall)
+    --source | --vmid | --out | --timeout | --uninstall | --proof)
       [[ $# -ge 2 ]] || die2 "$1 needs a value"
       case "$1" in
+        --proof) PROOF_SCRIPT="$2" ;;
         --source) SOURCE="$2" ;;
         --vmid) VMID="$2" ;;
         --out) OUT="$2" ;;
@@ -188,6 +234,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --keep) KEEP=1; shift ;;
     --hold-on-agent-fail) HOLD=1; shift ;;
+    --proof-allow-reboot) PROOF_ALLOW_REBOOT=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h | --help) usage; exit 0 ;;
     -*) usage; die2 "unknown option: $1" ;;
@@ -206,6 +253,17 @@ case "$UNINSTALL" in
   *) die2 "--uninstall must be none, default or purge (got '${UNINSTALL}')" ;;
 esac
 [[ -z "$VMID" || "$VMID" =~ ^[1-9][0-9]{0,8}$ ]] || die2 "--vmid must be a number"
+[[ -n "$PROOF_SCRIPT" || "$PROOF_ALLOW_REBOOT" == "0" ]] || die2 "--proof-allow-reboot needs --proof"
+# --proof names a script that runs as root in the guest: a regular file, not a
+# symlink, directly inside this tree's proofs/ directory, by a plain name.
+if [[ -n "$PROOF_SCRIPT" ]]; then
+  proofs_dir="$(cd "${HERE}/proofs" 2>/dev/null && pwd -P)" || die2 "--proof: there is no proofs directory in the harness"
+  proof_real="$(realpath -e -- "$PROOF_SCRIPT" 2>/dev/null)" || die2 "--proof: no such file: ${PROOF_SCRIPT}"
+  [[ -f "$proof_real" && ! -L "$PROOF_SCRIPT" ]] || die2 "--proof: not a regular file: ${PROOF_SCRIPT}"
+  [[ "$(dirname -- "$proof_real")" == "$proofs_dir" ]] || die2 "--proof: the script must be inside ${proofs_dir}/ (got ${PROOF_SCRIPT})"
+  [[ "$(basename -- "$proof_real")" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.sh$ ]] || die2 "--proof: the script's name must be plain and end in .sh"
+  PROOF_FILE="$proof_real"
+fi
 
 CHANNEL="" TREE_DIR=""
 case "$SOURCE" in
@@ -348,6 +406,12 @@ POST_DONE=0 PULL_DONE=0 RESULT_WRITTEN=0
 UNINSTALL_STARTED=0 LEFTOVERS_DONE=0   # the uninstall began / the leftovers were collected
 UNINSTALL_SESSION="own"                # own: run under setsid -w; none: the guest's setsid has no -w
 UNINSTALL_EXIT_NOTED=0                 # run.txt has an uninstall_exit line
+PROOF_STARTED=0                        # the proof step began
+PROOF_EXIT_NOTED=0                     # run.txt has its proof_exit line
+PROOF_KILL_PENDING=0                   # the proof was cut short: cleanup ends its session in the guest
+PROOF_SESSION="own"                    # own: run under setsid -w; none: the guest's setsid has no -w
+PROOF_RESULT=""                        # the exit of the proof run just made: a code, timeout or ssh_failed
+PROOF_DEADLINE=0                       # SECONDS when the proof's whole time is up
 CHILD_PID="" CHILD_TREE=0
 CUT_ON_VERDICT=0   # cleanup only: a verdict from the memory watch ends the collection
 CLEANED=0
@@ -511,6 +575,7 @@ write_result() {
     --pre "${ART}/pre.txt" --post "${ART}/post.txt" --probe "${ART}/probe.txt" \
     --leftovers "${ART}/leftovers.txt" \
     --driver "${ART}/driver.json" --summary "${ART}/summary.json" --run "${ART}/run.txt" \
+    --proof "${ART}/proof.txt" \
     --prereqs "$PREREQS" --started "$STARTED" --out "${ART}/result.json" \
     || log "could not write result.json"
 }
@@ -534,9 +599,265 @@ kill_guest_uninstall() {
   CT_EXEC_TIMEOUT=$T_KILL ct_exec "$VMID" "$(uninstall_kill_script "$UNINSTALL_PIDFILE")" >/dev/null 2>&1 || true
 }
 
+# ── the proof step (--proof) ─────────────────────────────────────────────────
+# kill_guest_proof: end the proof's process group in the guest (TERM, then KILL
+# 3 s later: see proof_kill_script). One guarded exec; whatever goes wrong is lost.
+kill_guest_proof() {
+  if [[ "$PROOF_SESSION" == "none" ]]; then
+    log "the proof ran without its own session (no setsid -w in the guest): there is no process group to end"
+    return 0
+  fi
+  CT_EXEC_TIMEOUT=$((T_KILL + 10)) ct_exec "$VMID" "$(proof_kill_script "$PROOF_PIDFILE")" >/dev/null 2>&1 || true
+}
+
+# ct_exec_proof: one run of the script, merged output cut at the stream cap on
+# this side. PROOF_CMD and PROOF_LEFT are set by run_proof_once.
+ct_exec_proof() {
+  CT_EXEC_TIMEOUT=$((PROOF_LEFT + 60)) _PVE_STREAM=proof.txt ct_exec "$VMID" "$PROOF_CMD" 2>&1 \
+    | _pve_cap_stream proof.txt "$(_pve_cap)" >"${ART}/proof.run"
+}
+
+# run_proof_once [--after-reboot]: runs the pushed script as root in its own
+# session (setsid -w; its shell first writes its pid, then the outer shell prints
+# the status, which is how a lost call is told from the script's own 255) under
+# what is left of the proof's deadline. Sets PROOF_RESULT to the script's exit
+# code, timeout, or ssh_failed (no status line: the call failed or the output was
+# cut), appends the output to proof.txt, and ends the guest's session when the
+# deadline or a missing status line says it may still be running.
+run_proof_once() {
+  local args="${1:-}" brc=0 mark=""
+  PROOF_LEFT=$((PROOF_DEADLINE - SECONDS))
+  if ((PROOF_LEFT < 1)); then
+    PROOF_RESULT="timeout"
+    return 0
+  fi
+  # shellcheck disable=SC2016  # the text is for the guest's shell: $$, $? and $rc are its own
+  PROOF_CMD='rm -f '"${PROOF_PIDFILE}"'; '"${PROOF_SETSID}"'bash -c "echo \$\$ >'"${PROOF_PIDFILE}"'; bash /root/proof.sh'"${args:+ ${args}}"' < /dev/null"; rc=$?; echo "'"${PROOF_RC_MARK}"'$rc"; exit $rc'
+  : >"${ART}/proof.run"
+  run_bounded "$PROOF_LEFT" ct_exec_proof || brc=$?
+  cat "${ART}/proof.run" >>"${ART}/proof.txt" 2>/dev/null || true
+  if [[ "$brc" == "124" ]]; then
+    PROOF_RESULT="timeout"
+    log "the proof passed its ${T_PROOF}s deadline and was stopped"
+    kill_guest_proof
+    return 0
+  fi
+  mark="$(grep -x "${PROOF_RC_MARK}[0-9]\{1,3\}" "${ART}/proof.run" 2>/dev/null | tail -n 1)" || mark=""
+  mark="${mark#"${PROOF_RC_MARK}"}"
+  if [[ -z "$mark" ]]; then
+    PROOF_RESULT="ssh_failed"
+    log "the guest never reported the proof's exit status"
+    kill_guest_proof
+    return 0
+  fi
+  PROOF_RESULT="$mark"
+}
+
+# proof_asked_for_reboot: the last line the script printed (the status line and
+# an empty line do not count) is PROOF-REBOOT-REQUEST, optionally followed by the
+# seconds its part B needs, and it exited 0. Sets PROOF_PART_B_NEED (0 when the
+# request names none).
+proof_asked_for_reboot() {
+  local last
+  PROOF_PART_B_NEED=0
+  [[ "$PROOF_RESULT" == "0" ]] || return 1
+  last="$(grep -v -x "${PROOF_RC_MARK}[0-9]\{1,3\}" "${ART}/proof.run" 2>/dev/null | grep -v '^$' | tail -n 1)" || last=""
+  [[ "$last" =~ ^PROOF-REBOOT-REQUEST(\ ([0-9]{1,6}))?$ ]] || return 1
+  PROOF_PART_B_NEED="${BASH_REMATCH[2]:-0}"
+}
+
+# proof_part_b_missing REASON: the reboot was asked for and part B did not run. A
+# stated failure, in proof.txt (the harness's own line) and in run.txt, which
+# result.py turns into the result's part_b field and its own after-reboot line.
+proof_part_b_missing() {
+  local why
+  why="$(printf '%s' "$1" | LC_ALL=C tr -c '\40-\176' ' ' | cut -c1-160)"
+  printf 'PROOF after-reboot FAIL not run: %s\n' "$why" >>"${ART}/proof.txt"
+  printf 'proof_part_b=not_run\nproof_part_b_reason=%s\n' "$why" >>"${ART}/run.txt"
+}
+
+# proof_time_for_reboot: the proof's deadline covers the reboot, the network wait
+# and part B. Needs what the request named for part B plus the reboot's own bounds
+# (HAL0_MATRIX_TIMEOUT_REBOOT 120 s + HAL0_MATRIX_TIMEOUT_NETWORK 120 s = 240 s by
+# default); a request that names nothing needs the 240 s alone. Sets PROOF_NEED and
+# PROOF_LEFT_NOW for the message.
+proof_time_for_reboot() {
+  PROOF_LEFT_NOW=$((PROOF_DEADLINE - SECONDS))
+  PROOF_NEED=$((PROOF_PART_B_NEED + $(_pve_t REBOOT 120) + $(_pve_t NETWORK 120)))
+  ((PROOF_LEFT_NOW >= PROOF_NEED))
+}
+
+# guest_boot_id: the guest's boot id, so a reboot is told from a guest that has
+# not gone down yet. One guarded exec; prints nothing and fails when it cannot be read.
+guest_boot_id() {
+  local out
+  out="$(CT_EXEC_TIMEOUT=30 ct_exec "$VMID" 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null)" || return 1
+  [[ "$out" =~ ^[0-9a-f-]{8,64}$ ]] || return 1
+  printf '%s' "$out"
+}
+
+# proof_reboot: reboot this run's own guest through ct_reboot (the destroy's
+# guard, in pve.sh), wait until its boot id is a new one (HAL0_MATRIX_TIMEOUT_REBOOT_WAIT,
+# default 300 s), then until it has network as after create. Fails, with nothing
+# rebooted, when the boot id cannot be read first or the guard refuses.
+proof_reboot() {
+  local before after wait_s deadline net left
+  before="$(guest_boot_id)" || { log "the guest's boot id could not be read: it is not rebooted"; return 1; }
+  ct_reboot "$VMID" || { log "the guest was not rebooted"; return 1; }
+  # Every wait here ends by the proof's own deadline too.
+  wait_s="$(_pve_t REBOOT_WAIT 300)"
+  left=$((PROOF_DEADLINE - SECONDS))
+  ((wait_s <= left)) || wait_s="$left"
+  deadline=$((SECONDS + wait_s))
+  while :; do
+    after="$(guest_boot_id)" || after=""
+    [[ -z "$after" || "$after" == "$before" ]] || break
+    if ((SECONDS >= deadline)); then
+      log "the guest did not come back with a new boot within ${wait_s}s"
+      return 1
+    fi
+    sleep "${HAL0_MATRIX_POLL_SLEEP:-2}"
+  done
+  net="$(_pve_t NETWORK 120)"
+  left=$((PROOF_DEADLINE - SECONDS))
+  ((left >= 1)) || { log "the proof's time ran out before the guest's network was checked"; return 1; }
+  ((net <= left)) || net="$left"
+  ct_wait_network "$VMID" "$net" || { log "the guest has no network after its reboot"; return 1; }
+}
+
+# proof_order: stdin is the guest's `size name` lines; prints the valid ones with
+# the journals first, then the reports, the tables and the rest, so a cap cuts the
+# least useful files. The guest names the files, so each name is checked (plain, at
+# most 80 characters, no leading dot) before it becomes a path.
+proof_order() {
+  local line size name
+  local -a j=() r=() t=() o=()
+  while IFS= read -r line; do
+    [[ "$line" =~ ^([0-9]{1,15})\ ([A-Za-z0-9][A-Za-z0-9._-]{0,79})$ ]] || continue
+    size="${BASH_REMATCH[1]}"
+    name="${BASH_REMATCH[2]}"
+    case "$name" in
+      *.journal) j+=("$size $name") ;;
+      *.json) r+=("$size $name") ;;
+      *.tsv) t+=("$size $name") ;;
+      *) o+=("$size $name") ;;
+    esac
+  done
+  printf '%s\n' ${j[@]+"${j[@]}"} ${r[@]+"${r[@]}"} ${t[@]+"${t[@]}"} ${o[@]+"${o[@]}"}
+}
+
+# proof_copy_out: what the script wrote under /root/hal0-proof/ comes back under
+# proof/ in the run folder. The whole copy-out has ONE deadline (HAL0_MATRIX_TIMEOUT_
+# PROOF_COPY, 300 s); each file goes through ct_pull (a regular file only) with
+# the guest's own byte cap (`head -c` of what is left of HAL0_MATRIX_PROOF_MAX_BYTES,
+# 32 MiB) and at most HAL0_MATRIX_PROOF_MAX_FILES files (500) are taken. A pull
+# that hits its deadline uses up its file's listed size of the byte budget. A cap
+# that was hit is noted: truncated=proof and proof_cap=bytes|count|deadline.
+proof_copy_out() {
+  local listing name size budget cap per maxfiles copy_dl left pdl pull_dl hit="" n=0 got rc
+  budget="${HAL0_MATRIX_PROOF_MAX_BYTES:-}"
+  [[ "$budget" =~ ^[1-9][0-9]{0,14}$ ]] || budget=33554432
+  maxfiles="${HAL0_MATRIX_PROOF_MAX_FILES:-}"
+  [[ "$maxfiles" =~ ^[1-9][0-9]{0,5}$ ]] || maxfiles=500
+  copy_dl=$((SECONDS + $(_pve_t PROOF_COPY 300)))
+  listing="$(CT_EXEC_TIMEOUT=60 _PVE_STREAM=proof-list ct_exec "$VMID" "find ${PROOF_GUEST_DIR} -maxdepth 1 -type f -printf '%s %f\\n' 2>/dev/null | head -n 2000" 2>/dev/null)" || return 0
+  mkdir -p "${ART}/proof" && chmod 700 "${ART}/proof" || return 0
+  cap="$(_pve_cap)"
+  pdl="$(_pve_t PULL 300)"
+  while read -r size name; do
+    [[ -n "$name" ]] || continue
+    if ((n >= maxfiles)); then hit+=" count"; break; fi
+    left=$((copy_dl - SECONDS))
+    if ((left <= 0)); then hit+=" deadline"; break; fi
+    if ((budget <= 0)); then hit+=" bytes"; break; fi
+    n=$((n + 1))
+    per=$((budget < cap ? budget : cap))
+    pull_dl=$((left < pdl ? left : pdl))
+    rc=0
+    HAL0_MATRIX_TIMEOUT_PULL="$pull_dl" HAL0_MATRIX_MAX_STREAM_BYTES="$per" \
+      ct_pull "$VMID" "${PROOF_GUEST_DIR}/${name}" "${ART}/proof/${name}" "$budget" 2>/dev/null || rc=$?
+    if ((rc == 124 || rc == 137)); then
+      hit+=" deadline"
+      budget=$((budget - size))
+      log "proof/${name}: the pull passed its ${pull_dl}s deadline"
+      continue
+    fi
+    if ((rc != 0)); then
+      log "could not copy proof/${name}"
+      continue
+    fi
+    got="$(stat -c %s -- "${ART}/proof/${name}" 2>/dev/null)" || got=0
+    budget=$((budget - got))
+    if ((size > got)); then hit+=" bytes"; fi
+  done < <(proof_order <<<"$listing")
+  if [[ -n "$hit" ]]; then
+    printf 'truncated=proof\n' >>"${ART}/run.txt" 2>/dev/null || true
+    hit="$(printf '%s\n' "${hit# }" | tr ' ' '\n' | sort -u)"
+    while read -r cap; do
+      printf 'proof_cap=%s\n' "$cap" >>"${ART}/run.txt" 2>/dev/null || true
+    done <<<"$hit"
+    log "the proof's files were cut short (caps hit: ${hit//$'\n'/ })"
+  fi
+}
+
+# run_proof: push the script, run it, maybe reboot once and run it again, note the
+# result, copy the files out. Whatever happens here is noted and never stops the
+# uninstall or the destroy that follow, and never changes the run's exit status.
+run_proof() {
+  PROOF_STARTED=1
+  PROOF_SESSION="own"
+  PROOF_SETSID="setsid -w "
+  if grep -qx 'setsid_wait=no' "${ART}/pre.txt" 2>/dev/null; then
+    PROOF_SESSION="none"
+    PROOF_SETSID=""
+  fi
+  PROOF_DEADLINE=$((SECONDS + T_PROOF))
+  : >"${ART}/proof.txt"
+  if ! ct_push "$VMID" "$PROOF_FILE" /root/proof.sh; then
+    log "the proof script could not be copied into the guest"
+    printf 'proof_exit=ssh_failed\n' >>"${ART}/run.txt"
+    PROOF_EXIT_NOTED=1
+    return 0
+  fi
+  log "running the proof ${PROOF_FILE##*/} (deadline ${T_PROOF}s)"
+  run_proof_once ""
+  if proof_asked_for_reboot; then
+    if [[ "$PROOF_ALLOW_REBOOT" != "1" ]]; then
+      printf 'proof_reboot=refused\n' >>"${ART}/run.txt"
+      log "the proof asked for a reboot: refused (no --proof-allow-reboot)"
+      proof_part_b_missing "the proof asked for a reboot and --proof-allow-reboot was not given"
+    elif ! proof_time_for_reboot; then
+      printf 'proof_reboot=refused_no_time\n' >>"${ART}/run.txt"
+      log "the proof asked for a reboot: refused (${PROOF_LEFT_NOW}s left, ${PROOF_NEED}s needed)"
+      proof_part_b_missing "part B needs ${PROOF_NEED}s (${PROOF_PART_B_NEED}s of its own and the reboot's) and the proof has ${PROOF_LEFT_NOW}s left; raise HAL0_MATRIX_TIMEOUT_PROOF"
+    elif proof_reboot; then
+      printf 'proof_reboot=done\n' >>"${ART}/run.txt"
+      run_proof_once "--after-reboot"
+      printf 'proof_part_b=ran\n' >>"${ART}/run.txt"
+      if proof_asked_for_reboot; then
+        printf 'proof_reboot_again=refused\n' >>"${ART}/run.txt"
+        log "the proof asked for a second reboot: refused (one per run)"
+      fi
+    else
+      printf 'proof_reboot=failed\n' >>"${ART}/run.txt"
+      proof_part_b_missing "the reboot did not complete: the guest was not rebooted or did not come back (see the harness log)"
+    fi
+  fi
+  printf 'proof_exit=%s\n' "$PROOF_RESULT" >>"${ART}/run.txt"
+  PROOF_EXIT_NOTED=1
+  log "proof exited ${PROOF_RESULT}"
+  proof_copy_out
+}
+
 finish_result() {
   [[ "$RESULT_WRITTEN" == "0" ]] || return 0
   if [[ "$GUEST_UP" == "1" ]]; then
+    # A proof that was cut short (a signal) may still be running in the guest:
+    # end it first, before anything is collected or copied beside it.
+    if [[ "$PROOF_KILL_PENDING" == "1" ]]; then
+      PROOF_KILL_PENDING=0
+      kill_guest_proof
+    fi
     [[ "$POST_DONE" == "1" ]] || collect_post
     [[ "$PULL_DONE" == "1" ]] || pull_artifacts
     # An uninstall that began and was cut short (a signal) has no exit status:
@@ -788,6 +1109,13 @@ cleanup() {
   [[ -n "$ABORT_REASON" ]] || load_verdict || true
   stop_child
   note_abort
+  # A proof that was running when the run stopped: say so (a local note), and have
+  # finish_result end its session in the guest when the guest is still collected from.
+  if [[ "$PROOF_STARTED" == "1" && "$PROOF_EXIT_NOTED" == "0" && -n "$ART" ]]; then
+    PROOF_EXIT_NOTED=1
+    PROOF_KILL_PENDING=1
+    printf 'proof_exit=interrupted\n' >>"${ART}/run.txt" 2>/dev/null || true
+  fi
   if [[ "$INTERRUPTED" != "0" && -z "$INSTALL_RC" ]]; then
     INSTALL_RC=$((128 + INTERRUPTED))
   fi
@@ -864,6 +1192,12 @@ cleanup() {
         log "the run was aborted (${ABORT_REASON}): the held container is destroyed after all"
       fi
       if [[ "$KEEP" == "1" ]]; then
+        # A kept guest keeps running whatever was running in it: after an abort
+        # (finish_result did not run) a proof still in flight is ended here.
+        if [[ "$PROOF_KILL_PENDING" == "1" ]]; then
+          PROOF_KILL_PENDING=0
+          kill_guest_proof
+        fi
         log "--keep: container ${VMID} left in place; destroy it with: $(destroy_hint)"
       elif ct_destroy "$VMID" "$NONCE"; then
         [[ -z "$ART" ]] || printf 'destroyed=%s\n' "$VMID" >>"${ART}/run.txt"
@@ -924,6 +1258,14 @@ if [[ "$DRY_RUN" == "1" ]]; then
   plan "would write artifacts to ${OUT:-tests/harness/reports/install-matrix/<UTC timestamp>-${SHAPE_ID}}"
   plan "probe deadline: ${T_PROBE} s (HAL0_MATRIX_TIMEOUT_PROBE)"
   plan "diag deadline: ${T_DIAG} s (HAL0_MATRIX_TIMEOUT_DIAG)"
+  if [[ -n "$PROOF_FILE" ]]; then
+    plan "proof: ${PROOF_FILE##*/} after the diag and before any uninstall, deadline ${T_PROOF} s (HAL0_MATRIX_TIMEOUT_PROOF)"
+    if [[ "$PROOF_ALLOW_REBOOT" == "1" ]]; then
+      plan "proof: one reboot of the container (pct reboot, behind the destroy's guard) if the script asks for it"
+    else
+      plan "proof: a reboot request is refused (no --proof-allow-reboot)"
+    fi
+  fi
   if [[ "$UNINSTALL" != "none" ]]; then
     plan "uninstall deadline: ${T_UNINSTALL} s (HAL0_MATRIX_TIMEOUT_UNINSTALL), leftovers deadline: ${T_LEFTOVERS} s (HAL0_MATRIX_TIMEOUT_LEFTOVERS)"
   fi
@@ -1153,12 +1495,17 @@ if [[ "$INSTALL_RC" == "0" ]]; then
   # Only a probe that recorded hermes_reply_ok=0 holds: missing or empty output
   # says nothing about the agent.
   if [[ "$HOLD" == "1" && "$DRY_RUN" != "1" ]] && grep -qx 'hermes_reply_ok=0' "${ART}/probe.txt" 2>/dev/null; then
+    # An abort may undo only a keep the hold set, never one --keep asked for.
+    [[ "$KEEP" == "1" ]] || HELD=1
     KEEP=1
-    HELD=1
     printf 'uninstall_exit=skipped_held\n' >>"${ART}/run.txt"
     UNINSTALL_EXIT_NOTED=1
     log "container ${VMID} is held: the agent did not reply, so it is neither uninstalled nor destroyed and it still holds its memory limit; destroy it with: $(destroy_hint)"
     end_run held_agent_no_reply "the Hermes probe recorded no reply; the container is held (--hold-on-agent-fail)" "held container ${VMID}: agent did not reply"
+  fi
+  # --proof: after the probes, post and diag, before any uninstall.
+  if [[ -n "$PROOF_FILE" && "$DRY_RUN" != "1" ]]; then
+    run_proof
   fi
 fi
 
