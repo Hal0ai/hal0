@@ -897,7 +897,21 @@ class SlotManager:
             state = self._current_state(name)
             if state in (SlotState.READY, SlotState.SERVING, SlotState.IDLE):
                 # Already dispatchable — just restore the in-memory route.
-                pass
+                # #3512: a persisted health_ok=false survives an api restart
+                # because this path never transitions. Re-stamp through the
+                # same READY/IDLE/SERVING owner so Prometheus matches the
+                # live unit without inventing a second writer.
+                rec = self._states.get(self._key(name))
+                if rec is not None and rec.extra.get("health_ok") is False:
+                    with contextlib.suppress(IllegalSlotTransition):
+                        await self._transition(
+                            name,
+                            state,
+                            model_id=rec.model_id,
+                            port=rec.port or port,
+                            message=rec.message or "",
+                            extra={"health_ok": True},
+                        )
             elif state in (SlotState.OFFLINE, SlotState.ERROR):
                 # Inverse drift: the container survived the api restart (or
                 # was started out-of-band) but state.json reads OFFLINE.
@@ -1801,6 +1815,22 @@ class SlotManager:
 
             for sanity_key in SANITY_EXTRA_KEYS:
                 carried_extra.pop(sanity_key, None)
+            # …and the health verdict (#3512). A confirmed /health failure
+            # stamps health_ok=false; without a refresh here that false rides
+            # every later READY/IDLE transition (load completion, soft idle
+            # demotion, serving exit) and forces hal0_slot_up=0 (#791) while
+            # the FSM says dispatchable. Only rewrite an explicit False —
+            # leave absent alone so NPU trio shadows (no model server of
+            # their own; they reach READY via force without a probe) are not
+            # stamped healthy by READY alone. This is the one recovery owner
+            # for a stale False.
+            if carried_extra.get("health_ok") is False:
+                carried_extra["health_ok"] = True
+        elif to_state is SlotState.SERVING and carried_extra.get("health_ok") is False:
+            # #3512: READY/IDLE → SERVING must not carry a stale false either;
+            # otherwise a request against an idle-but-stale slot keeps
+            # Prometheus at up=0 for the whole serve.
+            carried_extra["health_ok"] = True
         effective_model_id = (
             model_id if model_id is not None else (prior.model_id if prior else None)
         )
