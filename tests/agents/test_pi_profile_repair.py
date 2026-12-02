@@ -358,7 +358,9 @@ def test_a_walk_error_after_changes_reports_what_was_reowned(
         return enter(self, dfd, name, st)
 
     monkeypatch.setattr(po._Walk, "_enter", stop_on_extensions)
-    with pytest.raises(po.RepairStopped, match="extensions changed while it was looked at") as caught:
+    with pytest.raises(
+        po.RepairStopped, match="extensions changed while it was looked at"
+    ) as caught:
         po.apply_repair(plan, fchown_entry=record)  # type: ignore[arg-type]
 
     assert done
