@@ -81,6 +81,7 @@ from hal0.dispatcher.single_flight import SingleFlightGroup
 from hal0.errors import Hal0Error
 from hal0.forwarded_headers import forwardable_request_headers
 from hal0.http_client import async_client
+from hal0.normalize.resolver import DEFAULT_CHAINS
 from hal0.services.models_service import is_alias
 from hal0.slots.activation import slot_model_id
 from hal0.slots.state import SlotCrashLooping, SlotNotReady, SlotNpuConflict, SlotState
@@ -1164,6 +1165,18 @@ class Dispatcher:
                     f"{broken['state']}: {broken['load_error'] or 'no load error recorded'}"
                 )
                 details.update(broken)
+            elif self._named_unknown_at_anchor(exc, path, original_model, lane_slot):
+                # #4395: the request named a model nothing serves and ended at
+                # the anchor fallback with no anchor registered. Say the name
+                # is unknown instead of talking about a slot the client never
+                # asked for. Routing is unchanged: the name never wakes the
+                # anchor.
+                message = (
+                    f"model {original_model!r} is unknown: no slot or upstream serves it. "
+                    f"To use the default model, omit `model` or send "
+                    f"`hal0/{_DEFAULT_MODEL}`"
+                )
+                details["unknown_model"] = True
             raise NoRouteFound(message, details=details) from exc
         except Hal0Error:
             # Typed errors are caller-meaningful: re-raise unchanged.
@@ -1514,6 +1527,91 @@ class Dispatcher:
                     },
                 },
             )
+
+    def _named_unknown_at_anchor(
+        self,
+        exc: LegacyResolutionFailed,
+        path: str,
+        original_model: str,
+        lane_slot: str | None,
+    ) -> bool:
+        """True when a named model matched nothing and rule 9 sent it to the missing anchor (#4395).
+
+        The request must have named a model (not omitted or empty, which take
+        the path default), on a path whose default is the anchor (chat, not
+        embeddings, rerank, speech or images), without a ``hal0/<slot>`` lane,
+        and the name must not be the anchor itself.
+        """
+        if not original_model or lane_slot:
+            return False
+        if (exc.details or {}).get("slot") != _DEFAULT_MODEL:
+            return False
+        if self._default_for_path(path) != _DEFAULT_MODEL:
+            return False
+        if not any(fragment in path for fragment in _CHAT_SHAPED_PATHS):
+            return False
+
+        name = original_model.lower()
+        # The resolver's own chain table is authoritative: aliases ending in
+        # the anchor can resolve to it when their named slot is unavailable.
+        if name == _DEFAULT_MODEL or any(
+            name == alias.lower() and chain[-1] == _DEFAULT_MODEL
+            for alias, chain in DEFAULT_CHAINS.items()
+        ):
+            return False
+        # The resolver also supports hal0/<live-slot> dynamically. Without
+        # reading the full slot inventory here, a missing alias target cannot
+        # be distinguished from one that resolves through an empty slot to
+        # the anchor.
+        if name.startswith("hal0/"):
+            return False
+
+        # A missing route is not proof that the model name is unknown. These
+        # checks are all local/in-memory except the registry's indexed SQLite
+        # `has` lookup; failures conservatively preserve the established error.
+        has_model = getattr(self._models, "has", None)
+        if self._models is not None:
+            if not callable(has_model):
+                return False
+            try:
+                if has_model(original_model):
+                    return False
+            except Exception:
+                return False
+
+        try:
+            upstreams = self._upstreams.list()
+            advertised_or_catalogued = any(
+                original_model in self._cached_models(upstream.name)
+                or original_model in upstream.owned_models
+                or any(model.id == original_model for model in upstream.models)
+                for upstream in upstreams
+            )
+        except Exception:
+            return False
+        if advertised_or_catalogued:
+            return False
+
+        # Offline slots have no upstream row. Consult the complete inventory
+        # already cached by SlotManager, never a disk read on this path.
+        cached_configs = getattr(self._slot_manager, "cached_slot_configs", None)
+        if self._slot_manager is not None:
+            if not callable(cached_configs):
+                return False
+            try:
+                configs = cached_configs()
+            except Exception:
+                return False
+            if configs is None:
+                return False
+            if any(
+                isinstance(config, dict)
+                and isinstance(config.get("model"), dict)
+                and config["model"].get("default") == original_model
+                for config in configs
+            ):
+                return False
+        return True
 
     def _broken_slot_detail(self, exc: LegacyResolutionFailed) -> dict[str, Any] | None:
         """``slot``/``state``/``load_error`` for a capability pick that is in ERROR (#3502).
