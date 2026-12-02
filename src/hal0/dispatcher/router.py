@@ -1164,6 +1164,18 @@ class Dispatcher:
                     f"{broken['state']}: {broken['load_error'] or 'no load error recorded'}"
                 )
                 details.update(broken)
+            elif self._named_unknown_at_anchor(exc, path, original_model, lane_slot):
+                # #4395: the request named a model nothing serves and ended at
+                # the anchor fallback with no anchor registered. Say the name
+                # is unknown instead of talking about a slot the client never
+                # asked for. Routing is unchanged: the name never wakes the
+                # anchor.
+                message = (
+                    f"model {original_model!r} is unknown: no slot or upstream serves it. "
+                    f"To use the default model, omit `model` or send "
+                    f"`hal0/{_DEFAULT_MODEL}`"
+                )
+                details["unknown_model"] = True
             raise NoRouteFound(message, details=details) from exc
         except Hal0Error:
             # Typed errors are caller-meaningful: re-raise unchanged.
@@ -1514,6 +1526,28 @@ class Dispatcher:
                     },
                 },
             )
+
+    def _named_unknown_at_anchor(
+        self,
+        exc: LegacyResolutionFailed,
+        path: str,
+        original_model: str,
+        lane_slot: str | None,
+    ) -> bool:
+        """True when a named model matched nothing and rule 9 sent it to the missing anchor (#4395).
+
+        The request must have named a model (not omitted or empty, which take
+        the path default), on a path whose default is the anchor (chat, not
+        embeddings, rerank, speech or images), without a ``hal0/<slot>`` lane,
+        and the name must not be the anchor itself.
+        """
+        if not original_model or lane_slot:
+            return False
+        if (exc.details or {}).get("slot") != _DEFAULT_MODEL:
+            return False
+        if self._default_for_path(path) != _DEFAULT_MODEL:
+            return False
+        return original_model.lower() not in {_DEFAULT_MODEL, f"hal0/{_DEFAULT_MODEL}"}
 
     def _broken_slot_detail(self, exc: LegacyResolutionFailed) -> dict[str, Any] | None:
         """``slot``/``state``/``load_error`` for a capability pick that is in ERROR (#3502).
