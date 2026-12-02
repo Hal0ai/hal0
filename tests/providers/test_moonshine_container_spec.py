@@ -93,6 +93,50 @@ def test_spec_security_opts_for_lxc(bundle) -> None:
     assert "seccomp=unconfined" in spec.security_opt
 
 
+def test_relative_profile_path_uses_configured_model_store(tmp_path, monkeypatch) -> None:
+    from hal0.providers import moonshine as ms
+
+    store = tmp_path / "models"
+    monkeypatch.setenv("HAL0_MODEL_STORE", str(store))
+    bundle = store / "local" / "moonshine"
+    (bundle / "quantized" / "base-en").mkdir(parents=True)
+    (bundle / "quantized" / "base-en" / "encoder_model.ort").write_bytes(b"\0")
+
+    class _Profile:
+        resolved_flags = "--model_path local/moonshine --model_arch base"
+
+    monkeypatch.setattr("hal0.providers.container._resolve_profile", lambda _name: _Profile())
+    spec = ms.MoonshineProvider().container_spec(_slot_cfg(), {})
+    assert spec.command[spec.command.index("--model_path") + 1] == str(
+        bundle / "quantized" / "base-en"
+    )
+
+
+def test_relative_profile_path_cannot_escape_model_store(monkeypatch) -> None:
+    from hal0.errors import BadRequest
+    from hal0.providers import moonshine as ms
+
+    class _Profile:
+        resolved_flags = "--model_path ../outside --model_arch base"
+
+    monkeypatch.setattr("hal0.providers.container._resolve_profile", lambda _name: _Profile())
+    with pytest.raises(BadRequest) as exc_info:
+        ms.MoonshineProvider().container_spec(_slot_cfg(), {})
+    assert exc_info.value.code == "slot.model_path_outside_store"
+
+
+def test_empty_profile_path_keeps_huggingface_fallback(monkeypatch) -> None:
+    from hal0.providers import moonshine as ms
+
+    class _Profile:
+        # Use a quoted empty argument so shlex keeps it as the value.
+        resolved_flags = '--model_path "" --model_arch base'
+
+    monkeypatch.setattr("hal0.providers.container._resolve_profile", lambda _name: _Profile())
+    spec = ms.MoonshineProvider().container_spec(_slot_cfg(), {})
+    assert spec.command[spec.command.index("--model_path") + 1] == ""
+
+
 def test_renderer_no_device_args_publish_volume_command(bundle) -> None:
     spec = MoonshineProvider().container_spec(_slot_cfg(), _model_info(bundle))
     unit = _render_from_spec("stt", spec)
