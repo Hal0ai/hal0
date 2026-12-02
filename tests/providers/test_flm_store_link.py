@@ -83,6 +83,17 @@ def test_symlinks_default_to_store_when_absent(stores: tuple[Path, Path]) -> Non
     assert Path(default).resolve() == store.resolve()
 
 
+def test_existing_default_symlink_to_store_is_a_noop(stores: tuple[Path, Path]) -> None:
+    default, store = stores
+    store.mkdir(parents=True)
+    default.parent.mkdir(parents=True)
+    default.symlink_to(store, target_is_directory=True)
+
+    assert flm.ensure_host_flm_store_link() == str(store)
+    assert default.is_symlink()
+    assert default.resolve() == store.resolve()
+
+
 def test_replaces_empty_default_dir_with_symlink(stores: tuple[Path, Path]) -> None:
     default, store = stores
     default.mkdir(parents=True)
