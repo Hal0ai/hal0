@@ -2632,9 +2632,15 @@ def screen_vision_mmproj(
             "mmproj path must be inside a configured model root",
             code="model.mmproj_outside_store",
         )
+    safe_projector = os.path.realpath(checked)
+    if safe_projector != checked:
+        raise BadRequest(
+            "mmproj path must be inside a configured model root",
+            code="model.mmproj_outside_store",
+        )
     from pathlib import Path
 
-    if not Path(checked).is_file():
+    if not Path(safe_projector).is_file():
         raise BadRequest(
             f"mmproj path does not exist on this host: {projector}. It is passed "
             "verbatim to the runner as --mmproj, so a missing file fails the "
