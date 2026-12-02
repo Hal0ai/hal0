@@ -2593,13 +2593,14 @@ def screen_vision_mmproj(
     ``vision`` without mentioning ``mmproj``) and false-positives (a
     defaults-only save on an already-valid vision row).
 
-    Two violations, two codes:
+    Three violations, three codes:
 
     * ``model.vision_requires_mmproj`` — ``vision`` present, projector absent.
     * ``model.mmproj_outside_store`` — a projector path outside configured
       model roots. It is rejected before checking whether the path exists.
     * ``model.mmproj_not_found`` — a projector path under a configured root
-      that is not a file on this host. Checked only when ``require_on_disk``; the pull route passes
+      that is not a file on this host. Checked only when ``require_on_disk``;
+      the pull route passes
       ``require_on_disk=False`` because its ``mmproj`` is an HF *filename* that
       by definition has not been downloaded yet. Every path that reaches the
       registry with ``require_on_disk=True`` is a caller-supplied host path
