@@ -468,6 +468,88 @@ def _capture_metric_rows(client: TestClient) -> _RowWriter:
     return writer
 
 
+@pytest.mark.parametrize("status_code", [400, 500])
+def test_v1_chat_refused_stream_writes_one_failed_metric_row(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, status_code: int
+) -> None:
+    from fastapi.responses import StreamingResponse
+
+    client.app.state.upstreams.upsert(
+        Upstream(
+            name="chat",
+            kind="slot",
+            url="http://127.0.0.1:8081/v1",
+            slot_name="chat",
+            auth_style="none",
+        )
+    )
+    _pin_slot_ready(client)
+    writer = _capture_metric_rows(client)
+
+    async def _body():
+        yield b'{"detail":"refused"}'
+
+    async def _forward(_call):
+        return StreamingResponse(_body(), status_code=status_code, media_type="application/json")
+
+    monkeypatch.setattr(client.app.state.dispatcher, "forward", _forward)
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": "chat", "messages": [], "stream": True},
+    )
+
+    assert response.status_code == status_code
+    assert response.content == b'{"detail":"refused"}'
+    assert len(writer.rows) == 1
+    assert writer.rows[0]["ok"] == 0
+    assert writer.rows[0]["error_code"] == f"http_{status_code}"
+
+
+def test_v1_chat_successful_stream_keeps_usage_and_ttft_metric_fields(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.responses import StreamingResponse
+
+    client.app.state.upstreams.upsert(
+        Upstream(
+            name="chat",
+            kind="slot",
+            url="http://127.0.0.1:8081/v1",
+            slot_name="chat",
+            auth_style="none",
+        )
+    )
+    _pin_slot_ready(client)
+    writer = _capture_metric_rows(client)
+    stream = (
+        b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'
+        b'data: {"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}\n\n'
+        b"data: [DONE]\n\n"
+    )
+
+    async def _body():
+        yield stream
+
+    async def _forward(_call):
+        return StreamingResponse(_body(), status_code=200, media_type="text/event-stream")
+
+    monkeypatch.setattr(client.app.state.dispatcher, "forward", _forward)
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": "chat", "messages": [], "stream": True},
+    )
+
+    assert response.status_code == 200
+    assert response.content == stream
+    assert len(writer.rows) == 1
+    assert writer.rows[0]["ok"] == 1
+    assert writer.rows[0]["prompt_tokens"] == 2
+    assert writer.rows[0]["completion_tokens"] == 1
+    assert writer.rows[0]["ttft_ms"] is not None
+
+
 def test_v1_audio_transcriptions_writes_exactly_one_metric_row(client: TestClient) -> None:
     _seed_stt_upstream(client)
     _install_mock_transport(client, lambda req: httpx.Response(200, json={"text": "hi"}))

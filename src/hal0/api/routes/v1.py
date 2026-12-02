@@ -1478,6 +1478,7 @@ async def _dispatch_and_forward_probed(
                 request=request,
                 t_entry=t_entry,
                 dispatch_started=dispatch_started,
+                status_code=response.status_code,
             )
         if strip_usage:
             # Outside the seam: the seam has already read the usage chunk.
