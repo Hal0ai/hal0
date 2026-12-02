@@ -26,18 +26,13 @@ from tests.registry.test_gguf_header import _build_gguf, _enc_str
 def add_path_client(
     tmp_hal0_home: str,
 ) -> Iterator[tuple[TestClient, Path]]:
-    """Empty-config app + a tmp dir to drop fixture files into.
-
-    The dir is NOT registered as a [models].roots root — add-from-path
-    must work on any absolute path the operator points at, regardless of
-    whether that path lives inside the configured scan roots.
-    """
+    """App with the fixture directory configured as a model root."""
     drop = Path(tmp_hal0_home) / "drop"
     drop.mkdir(parents=True)
     etc = Path(tmp_hal0_home) / "etc" / "hal0"
     etc.mkdir(parents=True, exist_ok=True)
     (etc / "hal0.toml").write_text(
-        "[models]\nroots = []\nauto_scan_on_start = false\n",
+        f'[models]\nroots = ["{drop}"]\nauto_scan_on_start = false\n',
         encoding="utf-8",
     )
     app: FastAPI = create_app()
@@ -447,20 +442,19 @@ def _dflash_drafter(path: Path, *, width: int = 4096) -> Path:
     )
 
 
-def test_add_from_path_with_draft(add_path_client: tuple[TestClient, Path]) -> None:
+def test_add_from_path_refuses_draft_beside_out_of_root_model(
+    add_path_client: tuple[TestClient, Path],
+) -> None:
     client, drop = add_path_client
-    target = _qwen3_target(drop / "tgt.gguf")
-    drafter = _dflash_drafter(drop / "tgt-dflash.gguf")
+    outside = drop.parent / "outside"
+    outside.mkdir()
+    target = _qwen3_target(outside / "tgt.gguf")
+    drafter = _dflash_drafter(outside / "tgt-dflash.gguf")
 
     r = client.post("/api/models/add-from-path", json={"path": str(target), "draft": str(drafter)})
-    assert r.status_code == 201, r.text
-    body = r.json()
-    assert body["draft"] == str(drafter)
-    assert body["draft_kind"] == "dflash"
-    assert body["metadata"]["draft"]["variant"] == "dflash"
-    assert body["metadata"]["draft"]["size_bytes"] == drafter.stat().st_size
-    stored = client.get(f"/api/models/{body['id']}").json()
-    assert stored["draft_kind"] == "dflash"
+    assert r.status_code == 422, r.text
+    assert r.json()["error"]["code"] == "model.draft_outside_store"
+    assert client.get("/api/models/tgt").status_code == 404
 
 
 def test_add_from_path_draft_mismatch_422_and_registers_nothing(
