@@ -212,6 +212,54 @@ class TestWrapStreaming:
         assert row["completion_tokens"] == 2
         assert row["stop_reason"] == "stop"
 
+    @pytest.mark.parametrize("status_code", [400, 500])
+    @pytest.mark.asyncio
+    async def test_refused_stream_records_http_failure(
+        self, status_code: int, seam: RequestSeam, writer: _FakeWriter
+    ) -> None:
+        async def _gen():
+            yield b'{"detail":"refused"}'
+
+        response = StreamingResponse(_gen(), status_code=status_code)
+        t_entry = time.monotonic()
+        wrapped = seam.wrap_streaming(
+            response,
+            call=_FakeCall(),
+            request=_FakeRequest(),
+            t_entry=t_entry,
+            dispatch_started=t_entry,
+            status_code=response.status_code,
+        )
+        assert await self._drain(wrapped) == [b'{"detail":"refused"}']
+        assert len(writer.rows) == 1
+        _, row = writer.rows[0]
+        assert row["ok"] == 0
+        assert row["error_code"] == f"http_{status_code}"
+
+    @pytest.mark.asyncio
+    async def test_midstream_exception_records_one_failed_row(
+        self, seam: RequestSeam, writer: _FakeWriter
+    ) -> None:
+        async def _gen():
+            yield b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'
+            raise RuntimeError("stream broke")
+
+        response = StreamingResponse(_gen())
+        t_entry = time.monotonic()
+        wrapped = seam.wrap_streaming(
+            response,
+            call=_FakeCall(),
+            request=_FakeRequest(),
+            t_entry=t_entry,
+            dispatch_started=t_entry,
+        )
+        with pytest.raises(RuntimeError, match="stream broke"):
+            await self._drain(wrapped)
+        assert len(writer.rows) == 1
+        _, row = writer.rows[0]
+        assert row["ok"] == 0
+        assert row["error_code"] == "RuntimeError"
+
     @pytest.mark.asyncio
     async def test_stall_guard_frame_recorded_as_failure_not_success(
         self, seam: RequestSeam, writer: _FakeWriter

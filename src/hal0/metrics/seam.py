@@ -44,6 +44,11 @@ log = structlog.get_logger("hal0.metrics.seam")
 _TABLE = "request_metric"
 
 
+def _http_status_result(status_code: int | None) -> tuple[bool, str | None]:
+    failed = status_code is not None and status_code >= 400
+    return failed, f"http_{status_code}" if failed else None
+
+
 def _current_request_id(request: Request) -> str:
     """Best-effort read of the id ``request_id.install()`` bound this request to.
 
@@ -99,7 +104,7 @@ class RequestSeam:
             return
         now = time.monotonic()
         payload = parse_json_object(body_bytes) if body_bytes else None
-        failed = status_code is not None and status_code >= 400
+        failed, error_code = _http_status_result(status_code)
         row = build_request_metric_row(
             ts=now_iso(),
             request_id=_current_request_id(request),
@@ -108,7 +113,7 @@ class RequestSeam:
             queue_ms=(dispatch_started - t_entry) * 1000.0,
             total_ms=(now - t_entry) * 1000.0,
             ok=not failed,
-            error_code=f"http_{status_code}" if failed else None,
+            error_code=error_code,
             client=_client_host(request),
             payload=payload,
         )
@@ -124,6 +129,7 @@ class RequestSeam:
         request: Request,
         t_entry: float,
         dispatch_started: float,
+        status_code: int | None = None,
     ) -> StreamingResponse:
         if not self.enabled:
             return response
@@ -139,8 +145,8 @@ class RequestSeam:
             last_payload: dict[str, Any] | None = None
             stop_reason: str | None = None
             stall_reason: str | None = None
-            ok = True
-            error_code: str | None = None
+            failed, error_code = _http_status_result(status_code)
+            ok = not failed
             try:
                 async for chunk in original:
                     raw = chunk if isinstance(chunk, (bytes, bytearray)) else None
