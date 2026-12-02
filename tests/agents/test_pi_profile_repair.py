@@ -345,6 +345,26 @@ def test_an_entry_replaced_after_the_listing_stops_the_apply(
     assert ".pi/agent/settings.json" not in done
 
 
+def test_a_walk_error_after_changes_reports_what_was_reowned(
+    home: Path, as_root_left_it: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = po.plan_repair(home, OWNER, OWNER)
+    done, record = _recorder()
+    enter = po._Walk._enter
+
+    def stop_on_extensions(self, dfd, name, st):
+        if name == "extensions":
+            raise OSError(errno.ESTALE, "extensions changed while it was looked at")
+        return enter(self, dfd, name, st)
+
+    monkeypatch.setattr(po._Walk, "_enter", stop_on_extensions)
+    with pytest.raises(po.RepairStopped, match="extensions changed while it was looked at") as caught:
+        po.apply_repair(plan, fchown_entry=record)  # type: ignore[arg-type]
+
+    assert done
+    assert caught.value.done == done
+
+
 def test_an_entry_that_turned_bad_after_the_plan_stops_the_apply(
     home: Path, as_root_left_it: None
 ) -> None:

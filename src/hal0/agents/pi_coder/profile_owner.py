@@ -402,8 +402,16 @@ def apply_repair(
                     done,
                 ) from exc
             done.append(s.rel)
-    except ProfileWalkRefused as exc:
-        raise RepairStopped(str(exc.strerror or exc), done) from exc
+    except RepairStopped:
+        raise
+    except OSError as exc:
+        # A directory can be replaced after earlier entries were changed.
+        # Preserve the partial result so the caller can tell the operator what
+        # happened before the walk stopped.
+        raise RepairStopped(
+            f"{exc.strerror or exc}; nothing more was changed. Run the command again.",
+            done,
+        ) from exc
     finally:
         os.close(hfd)
     return done

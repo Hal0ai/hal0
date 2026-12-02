@@ -784,7 +784,7 @@ class PiDriver(AgentDriver):
         agent_dir = self._pi_agent_dir()
         try:
             raw = self._in_home(
-                home,
+                agent_dir,
                 lambda: _foreign_owned_entries(home),
                 check=lambda p: _read_target_in(home, p),
             )

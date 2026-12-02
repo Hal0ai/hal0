@@ -772,3 +772,21 @@ def test_root_runs_the_check_as_the_homes_owner(home, monkeypatch):
     monkeypatch.setattr(owner_fs, "check_tree_entry", lambda tree: None)
     PiDriver(runner=_FakeRunner())._require_profile_owned("install")
     assert calls == [(os.getuid(), pwd.getpwuid(os.getuid()).pw_gid)]
+
+
+def test_root_owned_home_check_keeps_its_guard_target_inside_the_home(home, monkeypatch):
+    checked: list[tuple[Path, Path]] = []
+
+    def _require_root_tree(tree: Path, directory: Path) -> None:
+        checked.append((tree, directory))
+        assert directory.is_relative_to(tree)
+
+    monkeypatch.setattr(owner_fs, "is_root", lambda: True)
+    monkeypatch.setattr(owner_fs, "tree_owner", lambda tree: (0, 0))
+    monkeypatch.setattr(owner_fs, "check_tree_entry", lambda tree: None)
+    monkeypatch.setattr(owner_fs, "require_root_links", lambda tree, path: None)
+    monkeypatch.setattr(owner_fs, "require_root_tree", _require_root_tree)
+
+    PiDriver(runner=_FakeRunner())._require_profile_owned("install")
+
+    assert len(checked) == 1
