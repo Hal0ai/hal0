@@ -2596,8 +2596,10 @@ def screen_vision_mmproj(
     Two violations, two codes:
 
     * ``model.vision_requires_mmproj`` — ``vision`` present, projector absent.
-    * ``model.mmproj_not_found`` — a projector path that is not a file on this
-      host. Checked only when ``require_on_disk``; the pull route passes
+    * ``model.mmproj_outside_store`` — a projector path outside configured
+      model roots. It is rejected before checking whether the path exists.
+    * ``model.mmproj_not_found`` — a projector path under a configured root
+      that is not a file on this host. Checked only when ``require_on_disk``; the pull route passes
       ``require_on_disk=False`` because its ``mmproj`` is an HF *filename* that
       by definition has not been downloaded yet. Every path that reaches the
       registry with ``require_on_disk=True`` is a caller-supplied host path
@@ -2622,9 +2624,17 @@ def screen_vision_mmproj(
         )
     if not require_on_disk:
         return
+    from hal0.config.paths import inside_model_roots
+
+    checked = inside_model_roots(str(projector))
+    if checked is None:
+        raise BadRequest(
+            "mmproj path must be inside a configured model root",
+            code="model.mmproj_outside_store",
+        )
     from pathlib import Path
 
-    if not Path(str(projector)).is_file():
+    if not Path(checked).is_file():
         raise BadRequest(
             f"mmproj path does not exist on this host: {projector}. It is passed "
             "verbatim to the runner as --mmproj, so a missing file fails the "

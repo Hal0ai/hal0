@@ -1146,6 +1146,39 @@ def test_put_with_mmproj_pointing_at_a_directory_rejected(
     assert r.json()["error"]["code"] == "model.mmproj_not_found"
 
 
+def test_mmproj_outside_configured_roots_is_rejected_without_existence_check(
+    crud_client: TestClient,
+    crud_models_root: Path,
+    tmp_path: Path,
+) -> None:
+    target = crud_models_root / "outside-mmproj-target.gguf"
+    target.write_bytes(b"\x00" * 16)
+    outside = tmp_path / "mmproj.gguf"
+    create_body = {
+        "id": "outside-mmproj",
+        "path": str(target),
+        "capabilities": ["chat", "vision"],
+        "mmproj": str(outside),
+    }
+    crud_client.post("/api/models", json={"id": "outside-mmproj", "path": str(target)})
+
+    for request in (
+        lambda: crud_client.post("/api/models/validate", json=create_body),
+        lambda: crud_client.put(
+            "/api/models/outside-mmproj",
+            json={"capabilities": ["chat", "vision"], "mmproj": str(outside)},
+        ),
+    ):
+        absent = request()
+        assert absent.status_code == 400, absent.text
+        assert absent.json()["error"]["code"] == "model.mmproj_outside_store"
+        outside.write_bytes(b"\x00" * 16)
+        present = request()
+        assert present.status_code == 400, present.text
+        assert present.json()["error"] == absent.json()["error"]
+        outside.unlink()
+
+
 def test_put_clearing_mmproj_and_vision_together_accepted(
     crud_client: TestClient,
     crud_models_root: Path,
