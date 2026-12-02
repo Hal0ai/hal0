@@ -2633,14 +2633,13 @@ def screen_vision_mmproj(
             code="model.mmproj_outside_store",
         )
     safe_projector = os.path.realpath(checked)
-    allowed = False
     for root in model_roots():
         real_root = os.path.realpath(root)
-        root_prefix = real_root if real_root.endswith(os.sep) else real_root + os.sep
-        if safe_projector == real_root or safe_projector.startswith(root_prefix):
-            allowed = True
+        if safe_projector == real_root or safe_projector.startswith(
+            real_root.rstrip(os.sep) + os.sep
+        ):
             break
-    if not allowed:
+    else:
         raise BadRequest(
             "mmproj path must be inside a configured model root",
             code="model.mmproj_outside_store",
