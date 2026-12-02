@@ -23,7 +23,12 @@
 # A check passes only if what `hal0 memory offline-check` predicted before a
 # restart (offline, online or refused) equals what the start did, and the report
 # after it agrees with the state seen (a complete snapshot reads as offline, an
-# incomplete one as online or refused). Every check runs even if an earlier one
+# incomplete one as online or refused). A check that expects the engine to work offline
+# (complete, no-cst-offline, complete-boot) also needs all three of: both variables in the
+# engine process's own environment, /health answered within HAL0_PROOF_HEALTH_WAIT, and no
+# name-resolution or hub-retry line in the unit's journal since the start (since the boot
+# for complete-boot): an engine that is active while it retries the hub is #4003 itself.
+# Every check runs even if an earlier one
 # failed: each is its own process under its own `timeout`, and the resolver is put
 # back after each.
 #
@@ -67,12 +72,19 @@ BACKOFF_STEP_WAIT="${HAL0_PROOF_BACKOFF_STEP_WAIT:-700}"
 DRAIN_WAIT="${HAL0_PROOF_DRAIN_WAIT:-1200}"
 SWITCH_WAIT="${HAL0_PROOF_SWITCH_WAIT:-2400}"
 SWITCH_RESTORE_AFTER="${HAL0_PROOF_SWITCH_RESTORE_AFTER:-20}"
+# how long an engine that is active may take to answer /health before the offline checks
+# call it not healthy (each check also runs under its own deadline, see run_unit)
+HEALTH_WAIT="${HAL0_PROOF_HEALTH_WAIT:-120}"
+# What the engine's journal says while it retries the model hub with no name resolution
+# (#4003: "Temporary failure in name resolution" for the embedder, from the hub client's
+# retry loop). One place, one extended regular expression, matched without regard to case.
+HUB_RETRY_PATTERN='Temporary failure in name resolution|Name or service not known|Failed to resolve|NameResolutionError|Max retries exceeded|MaxRetryError|huggingface\.co.*(retry|retrying|connection error)|(retry|retrying|connection error).*huggingface\.co'
 SWITCH_MODEL="intfloat/e5-small-v2"
 JOURNAL_CAP=400000
 
 HAL0="" PY=""
 EMB_REPO="" EMB_REV="" HF_HOME_DIR="" SNAP_LINK="" SAVED_TARGET=""
-MARK=0 OUTCOME="" DETAIL="" S_PRED="" S_STATE="" S_AFTER=""
+MARK=0 OUTCOME="" DETAIL="" S_PRED="" S_STATE="" S_AFTER="" PROOF_WHY=""
 
 # ── small helpers ────────────────────────────────────────────────────────────
 
@@ -380,6 +392,54 @@ health_ok() {
     t 15 curl -fsS --max-time 10 -o /dev/null "$ENGINE_URL/health" 2>/dev/null
 }
 
+# hub_retry_since SINCE|boot: the first journal line of the engine, since the epoch second
+# SINCE (or since the guest's boot), that shows it retrying the model hub; empty when none.
+hub_retry_since() {
+    local -a window=(--since "@$1")
+    [[ "$1" == boot ]] && window=(-b)
+    t 30 journalctl -u "$UNIT" "${window[@]}" --no-pager -o cat 2>/dev/null | grep -m1 -o -E -i -e "$HUB_RETRY_PATTERN"
+}
+
+# engine_offline_proof SINCE|boot: the engine works offline, which "active, and offline.env
+# holds the variables" does not show (#4003 is an engine that stays active while it retries
+# the hub). Passes (status 0) only with all three: both variables in the engine process's own
+# environment, /health answered within HEALTH_WAIT, and no name-resolution or hub-retry line
+# in the unit's journal since SINCE. PROOF_WHY says what each one found.
+engine_offline_proof() {
+    local ok=0 pid environ="" hit until healthy=0
+    PROOF_WHY=""
+    pid="$(unit_prop MainPID)"
+    if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then environ="$(tr '\0' '\n' <"$PROC/$pid/environ" 2>/dev/null)"; fi
+    if grep -qx 'HF_HUB_OFFLINE=1' <<<"$environ" && grep -qx 'TRANSFORMERS_OFFLINE=1' <<<"$environ"; then
+        PROOF_WHY="engine environ has both"
+    else
+        ok=1
+        PROOF_WHY="engine environ lacks the offline variables (pid ${pid:-none})"
+    fi
+    until=$(($(now) + HEALTH_WAIT))
+    while :; do
+        if health_ok; then healthy=1; break; fi
+        # a unit that is not active will not start answering: no wait for it
+        [[ "$(unit_state)" == active ]] || break
+        (($(now) >= until)) && break
+        nap "$POLL"
+    done
+    if ((healthy)); then
+        PROOF_WHY="$PROOF_WHY, /health ok"
+    else
+        ok=1
+        PROOF_WHY="$PROOF_WHY, /health not ok within ${HEALTH_WAIT}s"
+    fi
+    hit="$(hub_retry_since "$1")"
+    if [[ -n "$hit" ]]; then
+        ok=1
+        PROOF_WHY="$PROOF_WHY, journal shows a hub retry: ${hit:0:50}"
+    else
+        PROOF_WHY="$PROOF_WHY, journal has no hub retry"
+    fi
+    return "$ok"
+}
+
 # start_unit restart|start: begin a start and note the time.
 start_unit() {
     # a whole second after what came before, so the journal window (--since takes
@@ -480,19 +540,11 @@ wait_active() {
 # ── the checks ───────────────────────────────────────────────────────────────
 
 check_complete() {
-    local id=complete ok=0 pid environ="" extra=""
+    local id=complete ok=0
     ensure_complete
     scenario "$id" offline || ok=1
-    pid="$(unit_prop MainPID)"
-    if [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then environ="$(tr '\0' '\n' <"$PROC/$pid/environ" 2>/dev/null)"; fi
-    if grep -qx 'HF_HUB_OFFLINE=1' <<<"$environ" && grep -qx 'TRANSFORMERS_OFFLINE=1' <<<"$environ"; then
-        extra="engine environ has both"
-    else
-        ok=1
-        extra="engine environ lacks the offline variables (pid ${pid:-none})"
-    fi
-    if health_ok; then extra="$extra, /health ok"; else ok=1; extra="$extra, /health not ok"; fi
-    verdict "$id" "$ok" "$extra; $(describe)"
+    engine_offline_proof "$MARK" || ok=1
+    verdict "$id" "$ok" "$PROOF_WHY; $(describe)"
 }
 
 check_incomplete_online() {
@@ -870,7 +922,9 @@ check_complete_boot() {
     case "$(envfile_kind)" in offline) S_PRED="offline" ;; empty) S_PRED="online" ;; *) S_PRED="unknown" ;; esac
     [[ "$want" == offline && "$S_PRED" == "$want" ]] || ok=1
     after_agrees "$PROOF_DIR/$id.report-after.json" || ok=1
-    verdict "$id" "$ok" "predicted $want before the reboot, the engine came up $S_PRED, after-report $(report_state "$PROOF_DIR/$id.report-after.json")"
+    # the engine started on its own at boot: its journal since the boot is the window
+    engine_offline_proof boot || ok=1
+    verdict "$id" "$ok" "$PROOF_WHY; predicted $want before the reboot, the engine came up $S_PRED, after-report $(report_state "$PROOF_DIR/$id.report-after.json")"
 }
 
 # queue_read: prints "DEPTH OLDEST" (pending or running retain-type operations and
@@ -984,8 +1038,10 @@ check_no_cst_offline() {
         return 0
     fi
     scenario "$id" offline || ok=1
+    # still cut: an engine that retries the hub shows it here, not once the network is back
+    engine_offline_proof "$MARK" || ok=1
     restore_resolver
-    verdict "$id" "$ok" "$(describe)"
+    verdict "$id" "$ok" "$PROOF_WHY; $(describe)"
 }
 
 # ── evidence ─────────────────────────────────────────────────────────────────

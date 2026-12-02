@@ -20,6 +20,11 @@ second. ``FAKEBOX_BUG`` names a defect to play (comma-separated):
   fix_leaves_strays doctor wrappers --fix leaves what is in the runtime directory
   hang              systemctl start/restart never returns
   switch_fails      the embedder switch exits 1
+  environ_lacks     an engine that starts offline has no offline variables in its own environment
+  hub_retry         an engine that starts offline stays active but logs name-resolution retries
+                    of the model hub (the #4003 symptom)
+
+``FAKEBOX_UNIT_ENV`` adds words to the unit's ``Environment`` property.
 """
 
 from __future__ import annotations
@@ -174,10 +179,15 @@ def attempt(box: dict, real: float) -> bool:
     box["active_sim"] = sim(box, real)
     os.makedirs(f"{PROC}/{PID}", exist_ok=True)
     with open(f"{PROC}/{PID}/environ", "w", encoding="utf-8") as fh:
-        fh.write(
-            "\0".join(OFFLINE_TEXT.split()) + "\0" if outcome == "offline" else "PATH=/usr/bin\0"
-        )
+        has_both = outcome == "offline" and "environ_lacks" not in BUGS
+        fh.write("\0".join(OFFLINE_TEXT.split()) + "\0" if has_both else "PATH=/usr/bin\0")
     log(box, real, "Started hindsight-api")
+    if "hub_retry" in BUGS:
+        log(
+            box, real,
+            "huggingface_hub: ConnectionError: Temporary failure in name resolution "
+            "(retrying for hindsight-ai/hs-embed-1)",
+        )  # fmt: skip
     return True
 
 
@@ -279,7 +289,8 @@ def systemctl(argv: list[str]) -> int:
         elif prop == "ActiveEnterTimestamp":
             print(time.strftime("%a %Y-%m-%d %H:%M:%S UTC", time.gmtime(box["active_sim"])))
         elif prop == "Environment":
-            print(f"HF_HOME={HF} HINDSIGHT_API_EMBEDDINGS_PROVIDER=local")
+            extra = os.environ.get("FAKEBOX_UNIT_ENV", "")
+            print(f"HF_HOME={HF} HINDSIGHT_API_EMBEDDINGS_PROVIDER=local {extra}".rstrip())
     elif verb == "start" and "start_dead" in BUGS:
         pass  # the start does nothing: the unit stays down
     elif verb in ("start", "restart"):

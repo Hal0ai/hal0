@@ -117,6 +117,7 @@ class Box:
             "HAL0_PROOF_POLL": "0.05",
             "HAL0_PROOF_START_WAIT": "3",
             "HAL0_PROOF_RECOVER_WAIT": "4",
+            "HAL0_PROOF_HEALTH_WAIT": "2",
             "HAL0_PROOF_BACKOFF_OBSERVE": "2",  # 1600 simulated s: past the 300 s ceiling
             "HAL0_PROOF_BACKOFF_STEP_WAIT": "3",
             "HAL0_PROOF_DRAIN_WAIT": "2",
@@ -257,10 +258,10 @@ def test_the_reasons_carry_the_numbers_the_orchestrator_asked_for(part_a_run):
 # --- part B ------------------------------------------------------------------------
 
 
-def _booted(box: Box) -> None:
+def _booted(box: Box, **env: str) -> None:
     box.proof.mkdir(exist_ok=True)
     (box.proof / "complete-boot.report-before.json").write_text('{"state": "offline"}')
-    box.fake("systemctl", "start", "hindsight-api")
+    box.fake("systemctl", "start", "hindsight-api", **env)
 
 
 def test_part_b_passes_after_a_boot_with_the_queue_drained(part_b_run):
@@ -339,6 +340,67 @@ def test_complete_fails_when_the_engine_does_not_carry_the_offline_variables(box
     empty.mkdir()
     res, why = only(box, "complete", HAL0_PROOF_PROC=str(empty))["complete"]
     assert res == "FAIL" and "environ" in why
+
+
+# --- an engine that is active is not yet an engine that works offline (#4003) --------
+
+
+def _offline_boxes():
+    return [("no-cst-offline", False), ("complete-boot", True), ("complete", False)]
+
+
+@pytest.mark.parametrize("unit,booted", _offline_boxes())
+def test_the_offline_checks_pass_when_environment_health_and_journal_are_all_good(
+    box, unit, booted
+):
+    if booted:
+        _booted(box)
+    res, why = only(box, unit)[unit]
+    assert res == "PASS", why
+    assert "engine environ has both" in why and "/health ok" in why and "no hub retry" in why
+
+
+@pytest.mark.parametrize("unit,booted", _offline_boxes())
+def test_an_active_engine_whose_own_environment_lacks_the_variables_fails(box, unit, booted):
+    """offline.env is right and the unit is active, but the process never got the variables."""
+    if booted:
+        _booted(box, FAKEBOX_BUG="environ_lacks")
+    res, why = only(box, unit, FAKEBOX_BUG="environ_lacks")[unit]
+    assert res == "FAIL", why
+    assert "engine environ lacks the offline variables" in why
+    assert "/health ok" in why and "no hub retry" in why, "only the environment failed"
+
+
+@pytest.mark.parametrize("unit,booted", _offline_boxes())
+def test_an_active_engine_that_never_answers_health_fails_within_the_bound(box, unit, booted):
+    if booted:
+        _booted(box)
+    started = time.monotonic()
+    res, why = only(box, unit, FAKEBOX_BUG="unhealthy", HAL0_PROOF_HEALTH_WAIT="2")[unit]
+    assert res == "FAIL", why
+    assert time.monotonic() - started < 30, "the wait is bounded by HAL0_PROOF_HEALTH_WAIT"
+    assert "/health not ok within 2s" in why
+    assert "engine environ has both" in why and "no hub retry" in why, "only /health failed"
+
+
+@pytest.mark.parametrize("unit,booted", _offline_boxes())
+def test_a_healthy_active_engine_that_retries_the_model_hub_fails(box, unit, booted):
+    """#4003 itself: active, variables right, answering, and still resolving huggingface.co."""
+    if booted:
+        _booted(box, FAKEBOX_BUG="hub_retry")
+    res, why = only(box, unit, FAKEBOX_BUG="hub_retry")[unit]
+    assert res == "FAIL", why
+    assert "journal shows a hub retry" in why and "name resolution" in why
+    assert "engine environ has both" in why and "/health ok" in why, "only the journal failed"
+
+
+def test_only_a_journal_line_since_the_mark_counts_as_a_hub_retry(box):
+    """An old retry line from before this start does not fail it."""
+    box.fake("systemctl", "start", "hindsight-api", FAKEBOX_BUG="hub_retry")
+    box.fake("systemctl", "stop", "hindsight-api")
+    time.sleep(1.2)  # the script's mark is a whole second after the old line
+    res, why = only(box, "no-cst-offline")["no-cst-offline"]
+    assert res == "PASS", why
 
 
 def test_incomplete_online_passes_and_the_file_is_back(box):
