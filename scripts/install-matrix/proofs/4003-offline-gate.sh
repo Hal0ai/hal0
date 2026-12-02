@@ -12,8 +12,9 @@
 # `hal0 memory offline-check --json` said before and after each restart).
 #
 # Part A runs the checks below in order and ends with the line
-# PROOF-REBOOT-REQUEST (the harness reboots the container once, if it was
-# allowed to, and runs this script again with --after-reboot, which runs part B):
+# PROOF-REBOOT-REQUEST <seconds>, the seconds part B needs (the harness reboots the
+# container once, if it was allowed to and has that much proof time left besides the
+# reboot's own bounds, and runs this script again with --after-reboot, which runs part B):
 #
 #   complete, incomplete-online, incomplete-offline (+ stop-hook-refused, recovers),
 #   unit-forces, owner-mode, account-cannot, stop-hook-clean, leftover,
@@ -1174,6 +1175,19 @@ run_unit() {
     report_leftovers "cleanup-$name" "the check was cut off"
 }
 
+# part_b_budget: the seconds part B can take, from the bounds it waits on (so it follows
+# the HAL0_PROOF_* overrides): the engine's start after the boot and its /health
+# (RECOVER_WAIT, HEALTH_WAIT), the queue drain and the embedder switch with its own
+# 60 s of slack (DRAIN_WAIT, SWITCH_WAIT), the last cut start and its /health (START_WAIT,
+# HEALTH_WAIT), and PART_B_FIXED for the five report captures (90 s each) and the two short
+# checks. The harness adds the reboot's own bounds. Never more than the 6 digits the
+# harness reads.
+PART_B_FIXED=600
+part_b_budget() {
+    local n=$((RECOVER_WAIT + HEALTH_WAIT + DRAIN_WAIT + SWITCH_WAIT + 60 + START_WAIT + HEALTH_WAIT + PART_B_FIXED))
+    echo $((n > 999999 ? 999999 : n))
+}
+
 part_a() {
     run_unit complete 900 complete
     run_unit incomplete-online 900 incomplete-online
@@ -1189,7 +1203,7 @@ part_a() {
     run_unit evidence-scan 300 evidence-scan
     # the prediction the boot is judged against: a whole snapshot, the network on
     capture complete-boot before
-    printf 'PROOF-REBOOT-REQUEST\n'
+    printf 'PROOF-REBOOT-REQUEST %s\n' "$(part_b_budget)"
 }
 
 part_b() {
@@ -1240,4 +1254,5 @@ main() {
     return 0
 }
 
-main "$@"
+# run as a script, not when a test sources it for one of the functions
+if [[ "${BASH_SOURCE[0]:-}" == "$0" ]]; then main "$@"; fi

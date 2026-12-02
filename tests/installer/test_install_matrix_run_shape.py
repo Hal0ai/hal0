@@ -3118,6 +3118,28 @@ def test_a_reboot_is_refused_when_the_proofs_remaining_time_cannot_cover_part_b(
     assert re.search(r"^PROOF after-reboot FAIL not run: .*9000", text, re.MULTILINE), text
 
 
+def test_the_reboot_is_refused_when_the_time_left_is_under_the_named_seconds_plus_240(host):
+    # need = 500 + 120 (reboot) + 120 (network) = 740 s; the proof has 600 s in all
+    r = _proof_run(
+        host, "--proof-allow-reboot", FAKE_PROOF_REBOOT="1", FAKE_PROOF_REBOOT_SECONDS="500",
+        HAL0_MATRIX_TIMEOUT_PROOF="600",
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    assert "proof_reboot=refused_no_time" in _notes(host)
+    assert not [c for c in host.calls() if "pct reboot" in c]
+    assert _count(host, "proof-runs") == 1
+
+
+def test_the_reboot_goes_ahead_when_the_time_left_covers_the_named_seconds_plus_240(host):
+    r = _proof_run(
+        host, "--proof-allow-reboot", FAKE_PROOF_REBOOT="1", FAKE_PROOF_REBOOT_SECONDS="500",
+        HAL0_MATRIX_TIMEOUT_PROOF="2000",
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    assert "proof_reboot=done" in _notes(host)
+    assert _count(host, "proof-runs") == 2
+
+
 def test_a_reboot_goes_ahead_when_the_time_left_covers_part_b_and_the_reboot(host):
     r = _proof_run(
         host, "--proof-allow-reboot", FAKE_PROOF_REBOOT="1", FAKE_PROOF_REBOOT_SECONDS="9000",

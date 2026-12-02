@@ -220,6 +220,15 @@ def only(box: Box, unit: str, **extra: str) -> dict[str, tuple[str, str]]:
 # --- the whole of part A on a healthy box ------------------------------------------
 
 
+def _budget(box: Box, **extra: str) -> int:
+    """part_b_budget as the script computes it, with the box's environment (sourced, not run)."""
+    out = subprocess.run(
+        ["bash", "-c", 'source "$1" && part_b_budget', "_", str(PROOF)],
+        env=box.env(**extra), capture_output=True, text=True, timeout=30, check=True,
+    )  # fmt: skip
+    return int(out.stdout)
+
+
 def test_part_a_passes_on_a_healthy_box_and_ends_with_the_reboot_request(part_a_run):
     box, proc = part_a_run
     assert proc.returncode == 0, proc.stderr
@@ -227,7 +236,7 @@ def test_part_a_passes_on_a_healthy_box_and_ends_with_the_reboot_request(part_a_
     assert [i for i, _, _ in got] == PART_A
     failed = [(i, why) for i, res, why in got if res != "PASS"]
     assert not failed, proc.stdout
-    assert proc.stdout.rstrip("\n").splitlines()[-1] == "PROOF-REBOOT-REQUEST"
+    assert proc.stdout.rstrip("\n").splitlines()[-1] == f"PROOF-REBOOT-REQUEST {_budget(box)}"
     assert box.resolv.read_text() == ORIGINAL_RESOLV, "the resolver is back"
     assert not (box.unit_dir / "zz-proof-operator.conf").exists()
     assert box.gate.exists()
@@ -256,6 +265,38 @@ def test_the_reasons_carry_the_numbers_the_orchestrator_asked_for(part_a_run):
 
 
 # --- part B ------------------------------------------------------------------------
+
+
+def test_the_reboot_request_names_the_seconds_part_b_needs_from_its_own_bounds(box):
+    """RECOVER 4 + HEALTH 2 + DRAIN 2 + SWITCH 30 + 60 + START 3 + HEALTH 2 + 600 fixed."""
+    assert _budget(box) == 4 + 2 + 2 + 30 + 60 + 3 + 2 + 600
+
+
+@pytest.mark.parametrize(
+    "var,delta",
+    [
+        ("HAL0_PROOF_SWITCH_WAIT", 500),
+        ("HAL0_PROOF_DRAIN_WAIT", 70),
+        ("HAL0_PROOF_START_WAIT", 40),
+        ("HAL0_PROOF_RECOVER_WAIT", 90),
+        ("HAL0_PROOF_HEALTH_WAIT", 25),
+    ],
+)
+def test_the_budget_follows_the_proof_environment_overrides(box, var, delta):
+    base = int(box.env()[var])
+    more = _budget(box, **{var: str(base + delta)})
+    # the health wait is counted for two checks
+    assert more - _budget(box) == delta * (2 if var.endswith("HEALTH_WAIT") else 1)
+
+
+def test_the_budget_never_exceeds_the_six_digits_the_harness_reads(box):
+    assert _budget(box, HAL0_PROOF_SWITCH_WAIT="99999999") == 999999
+
+
+def test_part_a_prints_the_request_as_its_last_line_and_nothing_after_it(part_a_run):
+    proc = part_a_run[1]
+    last = proc.stdout.rstrip("\n").splitlines()[-1]
+    assert re.fullmatch(r"PROOF-REBOOT-REQUEST [0-9]{1,6}", last), last
 
 
 def _booted(box: Box, **env: str) -> None:
@@ -1123,7 +1164,7 @@ def test_the_evidence_scan_fails_when_it_cannot_read_a_file(box):
 
 def test_the_scan_runs_before_the_reboot_request_and_at_the_end_of_part_b(part_a_run):
     out = part_a_run[1].stdout.splitlines()
-    assert out[-1] == "PROOF-REBOOT-REQUEST"
+    assert re.fullmatch(r"PROOF-REBOOT-REQUEST [0-9]+", out[-1]), out[-1]
     assert out[-2].startswith("PROOF evidence-scan ")
 
 
