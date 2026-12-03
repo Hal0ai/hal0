@@ -2625,34 +2625,31 @@ def screen_vision_mmproj(
         )
     if not require_on_disk:
         return
+    from pathlib import Path
+
     from hal0.config.paths import model_roots
 
-    candidate = os.path.normpath(os.path.expanduser(str(projector)))
+    candidate = Path(os.path.normpath(os.path.expanduser(str(projector))))
     safe_projector: str | None = None
     for configured_root in model_roots():
-        root = os.path.normpath(os.path.expanduser(configured_root))
-        if not os.path.isabs(root):
+        root = Path(os.path.normpath(os.path.expanduser(str(configured_root))))
+        if not root.is_absolute():
             continue
-        real_root = os.path.realpath(root)
-        root_prefix = root.rstrip(os.sep) + os.sep
-        real_root_prefix = real_root.rstrip(os.sep) + os.sep
-        if (
-            candidate != root
-            and not candidate.startswith(root_prefix)
-            and candidate != real_root
-            and not candidate.startswith(real_root_prefix)
-        ):
-            continue
-        real_candidate = os.path.realpath(candidate)
-        if real_candidate == real_root or real_candidate.startswith(real_root_prefix):
-            safe_projector = real_candidate
+        # Both sides are resolved, so a symlink out of the root, a ".."
+        # segment and a symlinked root all land on the real path. The
+        # projector must be the root itself or sit inside it. The roots come
+        # from the configuration, never from the request, so the request
+        # cannot widen them.
+        real_root = root.resolve()
+        real_candidate = candidate.resolve()
+        if real_candidate == real_root or real_candidate.is_relative_to(real_root):
+            safe_projector = str(real_candidate)
             break
     if safe_projector is None:
         raise BadRequest(
             "mmproj path must be inside a configured model root",
             code="model.mmproj_outside_store",
         )
-    from pathlib import Path
 
     if not Path(safe_projector).is_file():
         raise BadRequest(
