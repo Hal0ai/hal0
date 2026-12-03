@@ -312,6 +312,9 @@ if [[ "$DRY_RUN" == "1" ]]; then
       "pvesm status"*) printf 'Name Type Status Total Used Available %%\nlocal dir active 1000000000 1 500000000 1.0%%\n' ;;
       "pvesh get"*) printf '[]\n' ;;
       "if test -e"*) printf 'absent\n' ;;
+      # The device nodes the host shows. A gpu+npu host has an accelerator of
+      # its own; a gpu host never does.
+      "bash -s -- gpu+npu"*) printf 'dev /dev/dri/renderD128 render\ndev /dev/dri/card0 video\ndev /dev/kfd render\ndev /dev/accel/accel0 render\n' ;;
       "bash -s -- gpu"*) printf 'dev /dev/dri/renderD128 render\ndev /dev/dri/card0 video\ndev /dev/kfd render\n' ;;
       # The group ids the container itself has: the render group and the video
       # group of a fresh guest.
@@ -968,6 +971,18 @@ if [[ "$SHAPE_HARDWARE" == "gpu" || "$SHAPE_HARDWARE" == "gpu+npu" ]]; then
     esac
   done <<<"$dev_text"
   [[ ${#DEVS[@]} -gt 0 ]] || die2 "refusing: the host shows no GPU device nodes for a ${SHAPE_HARDWARE} shape"
+  # A gpu+npu shape needs an NPU of its own: without an accelerator node the
+  # host is GPU-only, and no result may carry the NPU shape's id and row.
+  if [[ "$SHAPE_HARDWARE" == "gpu+npu" ]]; then
+    npu=0
+    for spec in "${DEVS[@]}"; do
+      case "${spec%% *}" in
+        /dev/accel/accel*) npu=1; break ;;
+      esac
+    done
+    [[ "$npu" == "1" ]] \
+      || die2 "refusing: shape ${SHAPE_ID} needs an NPU, but the host shows no /dev/accel/accel* node"
+  fi
 fi
 if [[ -n "$TREE_DIR" ]]; then
   # Under the run's own output folder, like the other temporary files: the

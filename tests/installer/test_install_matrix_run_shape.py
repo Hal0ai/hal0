@@ -125,6 +125,10 @@ case "$cmd" in
   "bash -s -- gpu+npu"*)
     # The NPU shape discovers the NPU node as well: one "dev <path> <group>"
     # line per node, the group the node must carry inside the container.
+    # FAKE_HOST_NO_NPU answers as a host that has a GPU and no accelerator.
+    if [[ -n "${FAKE_HOST_NO_NPU:-}" ]]; then
+      printf 'dev /dev/dri/renderD128 render\ndev /dev/dri/card0 video\ndev /dev/kfd render\n'; exit 0
+    fi
     printf 'dev /dev/dri/renderD128 render\ndev /dev/dri/card0 video\ndev /dev/kfd render\ndev /dev/accel/accel0 render\n'; exit 0 ;;
   "bash -s -- gpu"*)
     # The device list the harness reads: one "dev <path> <group>" line per node,
@@ -365,6 +369,16 @@ def plan_lines(proc) -> list[str]:
 
 
 # --- refusals --------------------------------------------------------------
+
+
+def test_a_gpu_npu_shape_is_refused_when_the_host_shows_no_npu(host):
+    # A host with a GPU and no accelerator cannot run the gpu+npu shape: the
+    # run refuses before it creates anything, so no result can carry the NPU
+    # shape's row with an NPU behind it.
+    r = host.run("u2604-gpu-npu", "--out", str(host.out), FAKE_HOST_NO_NPU="1")
+    assert r.returncode == 2
+    assert "no /dev/accel/accel* node" in r.stderr
+    assert not any("pct create" in c for c in host.calls())
 
 
 def test_refuses_shape_not_runnable(host):
