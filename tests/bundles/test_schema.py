@@ -19,12 +19,12 @@ def _sample_bundle() -> Bundle:
         name="hal0-Pro",
         min_ram_gb=64,
         primary=ModelEntry(
-            slot="chat.primary",
+            slot="agent",
             model_name="Qwen3.6-27B-MTP",
             size_gb=18.8,
         ),
         coder=ModelEntry(
-            slot="chat.coder",
+            slot="coder",
             model_name="Qwen3-Coder-30B-A3B",
             size_gb=18.6,
             lru=True,

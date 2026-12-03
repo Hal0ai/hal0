@@ -915,7 +915,7 @@ a per-tier concept, not a default-install concept.
 
 ### bundle tiers (first-run picker)
 
-| Tier | Min unified RAM | `chat.primary` | `chat.coder` | Aux | NPU trio |
+| Tier | Min unified RAM | `agent` slot | `coder` slot | Aux | NPU trio |
 |---|---|---|---|---|---|
 | `hal0-Lite` | 16 GB | qwen3.5-0.8b | — | — | — (not shown) |
 | `hal0-Default` | 32 GB | qwen3.5-9b | — | nomic-v1.5, kokoro:cpu | — (not shown) |
@@ -933,7 +933,10 @@ Notes:
   pull`.
 - Bundle definitions live in `installer/manifests/omni/<name>.json`. Each
   carries a `collection.omni` block (the inherited model-kit manifest
-  shape) plus a `hal0` block of slot-selection metadata.
+  shape) plus a `hal0` block of slot-selection metadata. A manifest names
+  the slot it fills by that slot's own name (`agent`, `coder`, `embed`,
+  `rerank`, `tts`, `img`); ADR-0023 retired `chat`/`primary` as slot
+  names, so no manifest may name one.
 - hal0 reads `/proc/meminfo` at install; tiers that don't fit are greyed
   out in the picker with a tooltip explaining why.
 
