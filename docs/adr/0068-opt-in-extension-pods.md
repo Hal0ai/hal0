@@ -1,4 +1,4 @@
-# ADR-0067: Third-party apps are opt-in and each managed app has its own pod
+# ADR-0068: Third-party apps are opt-in and each managed app has its own pod
 
 ## Status
 
