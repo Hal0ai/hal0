@@ -171,6 +171,136 @@ def test_apply_pro_tier_fills_the_agent_and_coder_slots(
     assert coder["port"] == 8082
 
 
+def test_apply_reuses_the_seeded_modelless_agent_slot(
+    isolated_app_client, tmp_hal0_home, monkeypatch
+):
+    """#4424: the first-run bundle REUSES the slot the installer seeded.
+
+    A fresh box ships a model-less ``agent`` slot, and the bundle's primary
+    selects that same slot. Before the fix the apply refused the existing
+    slot, dropped the row with an error and queued NO pull — the operator's
+    explicit pick never landed. Now the slot is reused, the pull is queued,
+    and the model is bound once the bytes arrive.
+    """
+    import shutil
+
+    app, client = isolated_app_client
+    app.state.hardware_probe = _FakeProbe()
+
+    seeds = Path(__file__).resolve().parents[2] / "installer" / "etc-hal0" / "slots"
+    slots_dir = Path(tmp_hal0_home) / "etc" / "hal0" / "slots"
+    slots_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(seeds / "agent.toml", slots_dir / "agent.toml")
+
+    async def _fake_run_pull(job, **kw):
+        job.state = "completed"
+
+    monkeypatch.setattr("hal0.registry.pull.run_pull", _fake_run_pull)
+
+    r = client.post(
+        "/api/install/apply",
+        json={"tier": "hal0-default", "storage_dir": tmp_hal0_home, "npu_opt_in": False},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+
+    agent = next(s for s in body["slots"] if s["slot"] == "agent")
+    assert agent["reused"] is True
+    assert agent["created"] is False
+    assert agent["error"] is None
+    # The model was queued for the reused slot...
+    assert "qwen3.5-9b" in body["model_ids"]
+    # ...and bound once the (fake) pull landed.
+    cfg = tomllib.loads((slots_dir / "agent.toml").read_text())
+    assert cfg["model"]["default"] == "qwen3.5-9b"
+
+
+def test_apply_never_overwrites_an_operator_model_on_the_seeded_slot(
+    isolated_app_client, tmp_hal0_home, monkeypatch
+):
+    """#4424: an operator's pick on the seeded slot survives the apply.
+
+    The seeded slot already names a model, so it is NOT reusable: the apply
+    reports the refusal, queues no pull, and the file keeps the operator's
+    model (#2131 — an operator's pick is never overwritten).
+    """
+    app, client = isolated_app_client
+    app.state.hardware_probe = _FakeProbe()
+
+    slots_dir = Path(tmp_hal0_home) / "etc" / "hal0" / "slots"
+    slots_dir.mkdir(parents=True, exist_ok=True)
+    (slots_dir / "agent.toml").write_text(
+        'name = "agent"\ntype = "llm"\ndevice = "gpu-rocm"\nprofile = "agent"\nport = 8081\n'
+        '\n[model]\ndefault = "operator-pick"\n',
+        encoding="utf-8",
+    )
+
+    async def _fake_run_pull(job, **kw):
+        job.state = "completed"
+
+    monkeypatch.setattr("hal0.registry.pull.run_pull", _fake_run_pull)
+
+    r = client.post(
+        "/api/install/apply",
+        json={"tier": "hal0-default", "storage_dir": tmp_hal0_home, "npu_opt_in": False},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+
+    agent = next(s for s in body["slots"] if s["slot"] == "agent")
+    assert agent["reused"] is False
+    assert agent["error"]
+    assert "qwen3.5-9b" not in body["model_ids"]
+    cfg = tomllib.loads((slots_dir / "agent.toml").read_text())
+    assert cfg["model"]["default"] == "operator-pick"
+
+
+def test_apply_selections_still_creates_a_slot_that_does_not_exist(
+    isolated_app_client, tmp_hal0_home, monkeypatch
+):
+    """The raw ``/apply-selections`` path is unchanged for an absent slot.
+
+    #4424 added the reuse of an existing MODEL-LESS slot. The absent-slot
+    path — the one the ``hal0 setup`` TUI's API-up branch uses — must stay
+    exactly as it was: the slot is created, model-less, and the model is
+    bound once its pull lands.
+    """
+    app, client = isolated_app_client
+    app.state.hardware_probe = _FakeProbe()
+
+    async def _fake_run_pull(job, **kw):
+        job.state = "completed"
+
+    monkeypatch.setattr("hal0.registry.pull.run_pull", _fake_run_pull)
+
+    r = client.post(
+        "/api/install/apply-selections",
+        json={
+            "storage_dir": tmp_hal0_home,
+            "slots": [
+                {
+                    "capability": "chat",
+                    "slot_name": "agent",
+                    "port": 8081,
+                    "model_id": "qwen3.5-9b",
+                }
+            ],
+            "extensions": {},
+            "npu_opt_in": False,
+        },
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    slot = next(s for s in body["slots"] if s["slot"] == "agent")
+    assert slot["created"] is True
+    assert slot["reused"] is False
+    assert slot["error"] is None
+    assert "qwen3.5-9b" in body["model_ids"]
+
+    cfg = tomllib.loads((Path(tmp_hal0_home) / "etc" / "hal0" / "slots" / "agent.toml").read_text())
+    assert cfg["model"]["default"] == "qwen3.5-9b"
+
+
 def test_every_shipped_manifest_slot_has_an_explicit_slot_meta_row():
     """No shipped manifest may fall through the slot table's silent default.
 
