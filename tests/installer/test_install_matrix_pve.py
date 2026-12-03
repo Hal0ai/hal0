@@ -628,7 +628,7 @@ ACTIONS = [
         "ct_pull 172 /root/x {tmp}",
         "pct exec 172 -- env LC_ALL=C.UTF-8 LANG=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin bash -c",
     ),
-    ("ct_apply_device_rules 172 0 226", "lxc.cgroup2.devices.allow"),
+    ("ct_forward_devices 172 1 gpu '/dev/dri/renderD128 render'", "pct set 172"),
     ("ct_destroy 172 $CT_NONCE", "pct destroy 172 --force --purge"),
 ]
 GUARD_HOST = "pct config 172 | grep -q '^hostname: hal0-mx-172$'"
@@ -638,8 +638,11 @@ GUARD_TAG = "pct config 172 | grep -Eq '^tags: ([^;,]*[;,])*hal0-matrix([;,].*)?
 @pytest.mark.parametrize("call,marker", ACTIONS)
 def test_every_state_changing_call_carries_the_ownership_test(fake, tmp_path, call, marker):
     _owned_rules(fake, 172)
+    fake.rule(r"getent\ group\ render", "render:x:101:\n")
     fake.rule("pct exec 172", "")
     fake.rule("pct start 172", "")
+    fake.rule("pct set 172", "")
+    fake.rule("pct reboot 172", "")
     fake.rule("/etc/pve/lxc/172.conf", "")
     fake.rule("pct destroy 172", "")
     fake.run(call.format(tmp=tmp_path / "out"))
@@ -910,7 +913,7 @@ def test_destroy_does_not_trust_a_dead_ssh_as_gone(fake):
         "ct_start {v}",
         "ct_push {v} /etc/hostname /tmp/x",
         "ct_pull {v} /tmp/x /dev/null",
-        "ct_apply_device_rules {v} 0 226",
+        "ct_forward_devices {v} 1 gpu '/dev/dri/renderD128 render'",
     ],
 )
 @pytest.mark.parametrize("conf", [UNTAGGED_CONF, WRONG_HOST_CONF])
@@ -926,7 +929,7 @@ def test_guest_actions_refuse_unowned(fake, call, conf):
     [
         "ct_exec 105 id",
         "ct_start 105",
-        "ct_apply_device_rules 105 0 226",
+        "ct_forward_devices 105 1 gpu '/dev/dri/renderD128 render'",
         "ct_destroy 105 $CT_NONCE",
     ],
 )
@@ -951,7 +954,7 @@ def _create(fake, tail="", env=None):
 
 
 def test_create_mirrors_proxmox_script_features(fake):
-    r = _create(fake, "/dev/dri/renderD128,gid=44 /dev/kfd")
+    r = _create(fake)
     assert r.returncode == 0, r.stderr
     call = next(c for c in fake.calls() if "pct create" in c)
     assert FEATURES in call
@@ -961,8 +964,9 @@ def test_create_mirrors_proxmox_script_features(fake):
     assert "--net0 name=eth0,bridge=vmbr0,ip=dhcp" in call
     assert "--rootfs local:40" in call
     assert "--unprivileged 0" in call
-    assert "--dev0 /dev/dri/renderD128,gid=44" in call
-    assert "--dev1 /dev/kfd" in call
+    # The devices are not in the create: the gid a node must carry is the
+    # container's own, and it cannot be known before the container exists.
+    assert "--dev" not in call, call
 
 
 def test_create_uses_bridge_env(fake):
@@ -1144,7 +1148,7 @@ NONCE_GUARDED = [
     "ct_exec 172 id",
     "ct_push 172 {src} /root/x",
     "ct_pull 172 /root/x {dst}",
-    "ct_apply_device_rules 172 1 226",
+    "ct_forward_devices 172 1 gpu '/dev/dri/renderD128 render'",
     "ct_wait_network 172 1",
 ]
 
@@ -1272,29 +1276,113 @@ def test_feature_parser_fails_on_an_unmapped_value(tmp_path):
         _helper_features(changed)
 
 
-# --- device rules, exec, push/pull -----------------------------------------
+# --- the devices, exec, push/pull -------------------------------------------
 
 
-def test_apply_device_rules_appends_idempotently(fake):
-    _owned_rules(fake, 172)
-    fake.rule("/etc/pve/lxc/172.conf", "")
-    r = fake.run("ct_apply_device_rules 172 0 226 238 226")
+# The fake host's answers for a container this run owns: the guest's group
+# ids, the `pct set` that adds a device, the container's own config file and
+# the restart that follows.
+def _device_rules(fake: Fake, vmid: int = 172):
+    _owned_rules(fake, vmid)
+    fake.rule(r"getent\ group\ render", "render:x:101:\n")
+    fake.rule(r"getent\ group\ video", "video:x:44:\n")
+    fake.rule(f"pct set {vmid}", "")
+    fake.rule(f"/etc/pve/lxc/{vmid}.conf", "")
+    fake.rule(f"pct reboot {vmid}", "")
+
+
+def _forward(
+    fake: Fake, unpriv: int = 1, hardware: str = "gpu", specs=("/dev/dri/renderD128 render",)
+):
+    """Forward the devices the way run-shape.sh does, and return the run."""
+    _device_rules(fake)
+    body = f"ct_forward_devices 172 {unpriv} {hardware} " + " ".join(shlex.quote(s) for s in specs)
+    r = fake.run(body)
     assert r.returncode == 0, r.stderr
-    call = next(c for c in fake.calls() if "/etc/pve/lxc/172.conf" in c)
-    assert call.count("lxc.cgroup2.devices.allow:") >= 2
-    assert "c\\ 226:\\*\\ rwm" in call and "c\\ 238:\\*\\ rwm" in call
-    assert "lxc.prlimit.memlock:\\ unlimited" in call
-    assert "grep -qxF" in call
-    # 226 is deduplicated
-    assert call.count("c\\ 226:") == 2  # once in grep, once in printf
+    return r
 
 
-@pytest.mark.parametrize("bad", ["226;id", "x", "-1", ""])
-def test_apply_device_rules_rejects_bad_major(fake, bad):
-    _owned_rules(fake, 172)
-    r = fake.run(f"ct_apply_device_rules 172 0 {shlex.quote(bad)}")
+def _set_calls(fake: Fake) -> list[str]:
+    return [c for c in fake.calls() if "pct set 172" in c]
+
+
+def _config_call(fake: Fake) -> str:
+    return next(c for c in fake.calls() if "/etc/pve/lxc/172.conf" in c)
+
+
+def test_the_forwarded_nodes_take_the_containers_own_group_ids(fake):
+    _forward(fake, specs=("/dev/dri/renderD128 render", "/dev/dri/card0 video"))
+    sets = _set_calls(fake)
+    # The ids come from the guest (render:x:101:, video:x:44:), not from the
+    # host: the two gid spaces disagree.
+    assert any("--dev0 /dev/dri/renderD128,gid=101" in c for c in sets), sets
+    assert any("--dev1 /dev/dri/card0,gid=44" in c for c in sets), sets
+
+
+def test_the_device_nodes_are_added_one_by_one(fake):
+    _forward(fake, specs=("/dev/dri/renderD128 render", "/dev/dri/card0 video", "/dev/kfd render"))
+    sets = _set_calls(fake)
+    assert len(sets) == 3, sets
+    assert "--dev0" in sets[0] and "--dev1" in sets[1] and "--dev2" in sets[2]
+
+
+def test_a_node_without_a_group_is_refused(fake):
+    _device_rules(fake)
+    r = fake.run("ct_forward_devices 172 1 gpu /dev/dri/renderD128")
     assert r.returncode == 1
-    assert [c for c in fake.calls() if "/etc/pve/lxc/172.conf" in c] == []
+    assert "bad device spec" in r.stderr
+    assert _set_calls(fake) == []
+
+
+def test_an_unknown_group_is_refused(fake):
+    _device_rules(fake)
+    r = fake.run("ct_forward_devices 172 1 gpu '/dev/dri/renderD128 wheel'")
+    assert r.returncode == 1
+    assert "bad device group" in r.stderr
+    assert _set_calls(fake) == []
+
+
+def test_a_bad_privilege_flag_is_refused(fake):
+    _device_rules(fake)
+    r = fake.run("ct_forward_devices 172 2 gpu '/dev/dri/renderD128 render'")
+    assert r.returncode == 1
+    assert "unprivileged must be 0 or 1" in r.stderr
+    assert _set_calls(fake) == []
+
+
+def test_a_container_without_a_render_group_is_refused(fake):
+    _owned_rules(fake, 172)
+    fake.rule(r"getent\ group\ render", "")
+    fake.rule(r"getent\ group\ video", "video:x:44:\n")
+    r = fake.run("ct_forward_devices 172 1 gpu '/dev/dri/renderD128 render'")
+    assert r.returncode == 1
+    assert "no render group" in r.stderr
+    assert _set_calls(fake) == []
+
+
+def test_a_container_without_a_video_group_uses_the_render_id_for_the_card_nodes(fake):
+    _owned_rules(fake, 172)
+    fake.rule(r"getent\ group\ render", "render:x:101:\n")
+    fake.rule(r"getent\ group\ video", "")
+    fake.rule("pct set 172", "")
+    fake.rule("/etc/pve/lxc/172.conf", "")
+    fake.rule("pct reboot 172", "")
+    r = fake.run("ct_forward_devices 172 1 gpu '/dev/dri/card0 video'")
+    assert r.returncode == 0, r.stderr
+    assert any("--dev0 /dev/dri/card0,gid=101" in c for c in _set_calls(fake))
+    assert "no video group" in r.stderr
+
+
+def test_a_guest_answer_that_is_not_a_group_is_not_read_as_one(fake):
+    _owned_rules(fake, 172)
+    fake.rule(r"getent\ group\ render", "render:x:$(id):\n")
+    fake.rule(r"getent\ group\ video", "video:x:44:\n")
+    fake.rule("pct set 172", "")
+    fake.rule("/etc/pve/lxc/172.conf", "")
+    fake.rule("pct reboot 172", "")
+    r = fake.run("ct_forward_devices 172 1 gpu '/dev/dri/renderD128 render'")
+    assert r.returncode == 1
+    assert _set_calls(fake) == []
 
 
 def test_exec_quotes_command_as_one_argument(fake):
@@ -1572,6 +1660,7 @@ def _devtree(tmp_path: Path) -> Path:
     (root / "dev" / "accel").mkdir(parents=True)
     (root / "dev" / "dri" / "renderD128").write_text("")
     (root / "dev" / "dri" / "renderD129").write_text("")
+    (root / "dev" / "dri" / "card0").write_text("")
     (root / "dev" / "dri" / "by-link").symlink_to("renderD128")
     (root / "dev" / "dri" / "renderD130").symlink_to("renderD129")
     (root / "dev" / "kfd").write_text("")
@@ -1579,35 +1668,12 @@ def _devtree(tmp_path: Path) -> Path:
     return root
 
 
-def _stat_stub(tmp_path: Path) -> Path:
-    b = tmp_path / "statbin"
-    b.mkdir()
-    s = b / "stat"
-    s.write_text(
-        "#!/usr/bin/env bash\n"
-        'fmt="$2"; path="$3"\n'
-        'case "$fmt:$path" in\n'
-        "  %g:*renderD128) echo 44;;\n"
-        "  %g:*renderD129) echo 44;;\n"
-        "  %g:*kfd) echo 0;;\n"
-        "  %g:*accel0) echo 109;;\n"
-        "  %t:*renderD*) echo e2;;\n"
-        "  %t:*kfd) echo f0;;\n"
-        "  %t:*accel0) echo ea;;\n"
-        "  *) exit 1;;\n"
-        "esac\n"
-    )
-    s.chmod(0o755)
-    return b
-
-
 def _host_devices(tmp_path: Path, arg: str):
     root = _devtree(tmp_path)
-    stub = _stat_stub(tmp_path)
     return subprocess.run(
         ["bash", str(HOST_DEVICES_SH), arg],
         env={
-            "PATH": f"{stub}:/usr/bin:/bin",
+            "PATH": "/usr/bin:/bin",
             "HAL0_MATRIX_DEV_ROOT": str(root),
         },
         capture_output=True,
@@ -1617,27 +1683,26 @@ def _host_devices(tmp_path: Path, arg: str):
     )
 
 
-def test_host_devices_skips_symlinks_and_zero_gid(tmp_path):
+def test_host_devices_lists_the_nodes_the_helper_forwards(tmp_path):
     r = _host_devices(tmp_path, "gpu")
     assert r.returncode == 0, r.stderr
     lines = r.stdout.splitlines()
-    assert "dev /dev/dri/renderD128,gid=44" in lines
-    assert "dev /dev/dri/renderD129,gid=44" in lines
-    assert "dev /dev/kfd" in lines  # gid 0: no gid=
+    # The render nodes and the kfd node take the container's render group, the
+    # card nodes its video group: the group, not the host's id.
+    assert "dev /dev/dri/renderD128 render" in lines
+    assert "dev /dev/dri/renderD129 render" in lines
+    assert "dev /dev/dri/card0 video" in lines
+    assert "dev /dev/kfd render" in lines
+    # A symlink is not a node, and the NPU is not in a GPU shape.
     assert not any("by-link" in x or "renderD130" in x for x in lines)
     assert not any("accel" in x for x in lines)
-    assert sorted(x for x in lines if x.startswith("major ")) == [
-        "major 226",
-        "major 240",
-    ]
     assert not any(str(tmp_path) in x for x in lines)
 
 
 def test_host_devices_gpu_plus_npu_adds_accel(tmp_path):
     r = _host_devices(tmp_path, "gpu+npu")
     lines = r.stdout.splitlines()
-    assert "dev /dev/accel/accel0,gid=109" in lines
-    assert "major 234" in lines
+    assert "dev /dev/accel/accel0 render" in lines
 
 
 def test_host_devices_rejects_unknown_mode(tmp_path):
@@ -1645,76 +1710,104 @@ def test_host_devices_rejects_unknown_mode(tmp_path):
     assert r.returncode != 0 and r.stdout == ""
 
 
-# --- privileged vs unprivileged raw config ---------------------------------
+# --- the container's own rules -----------------------------------------------
 
 
-def _rules_call(fake, unpriv):
-    _owned_rules(fake, 172)
-    fake.rule("/etc/pve/lxc/172.conf", "")
-    r = fake.run(f"ct_apply_device_rules 172 {unpriv} 226 240")
+def test_an_unprivileged_container_gets_no_device_rule_of_its_own(fake):
+    _forward(fake, unpriv=1)
+    # The devN entries grant the access themselves: the helper writes no
+    # cgroup rule, no capability line and no AppArmor line for these, so the
+    # harness writes no line into the container's config at all.
+    assert not [c for c in fake.calls() if "/etc/pve/lxc/172.conf" in c]
+    assert not any("cgroup2" in c or "cap.drop" in c or "apparmor" in c for c in fake.calls())
+
+
+def test_a_privileged_container_gets_the_engines_own_rules(fake):
+    _forward(fake, unpriv=0)
+    call = _config_call(fake)
+    # What the community-scripts engine writes for var_unprivileged=0: every
+    # device, and no dropped capabilities.
+    assert "lxc.cgroup2.devices.allow:\\ a" in call
+    assert "lxc.cap.drop:" in call
+
+
+def test_a_gpu_container_gets_no_memlock_line(fake):
+    _forward(fake, hardware="gpu", specs=("/dev/dri/renderD128 render",))
+    assert not any("memlock" in c for c in fake.calls())
+
+
+def test_the_npu_brings_the_memlock_limit(fake):
+    # hal0-npu-passthrough is the only thing in the helper that sets it, and
+    # it sets it where the NPU is forwarded.
+    _forward(fake, hardware="gpu+npu", specs=("/dev/accel/accel0 render",))
+    assert "lxc.prlimit.memlock:\\ unlimited" in _config_call(fake)
+
+
+def test_the_npu_is_added_after_the_container_exists(fake):
+    fake.rule("pvesm status --content rootdir", STORAGE)
+    fake.rule("test -e /etc/pve/lxc/172.conf", "absent\n")
+    fake.rule("pct create", "")
+    _device_rules(fake)
+    r = fake.run(
+        "ct_create 172 local:vztmpl/ubuntu-26.04-standard_26.04-1_amd64.tar.zst 1 4 8192 40\n"
+        "ct_forward_devices 172 1 gpu+npu '/dev/accel/accel0 render'"
+    )
     assert r.returncode == 0, r.stderr
-    return next(c for c in fake.calls() if "/etc/pve/lxc/172.conf" in c)
+    calls = fake.calls()
+    created = next(i for i, c in enumerate(calls) if "pct create" in c)
+    added = next(i for i, c in enumerate(calls) if "pct set 172 --dev0 /dev/accel/accel0" in c)
+    assert added > created, calls
+    # And never with the create itself.
+    assert not any("pct create" in c and "--dev" in c for c in calls)
 
 
-def test_privileged_gpu_guest_gets_apparmor_unconfined(fake):
-    call = _rules_call(fake, 0)
-    assert "lxc.apparmor.profile:\\ unconfined" in call
-    assert "c\\ 226:" in call and "c\\ 240:" in call
-    assert "lxc.prlimit.memlock:\\ unlimited" in call
+def test_the_create_carries_no_devices(fake):
+    fake.rule("pvesm status --content rootdir", STORAGE)
+    fake.rule("test -e /etc/pve/lxc/172.conf", "absent\n")
+    fake.rule("pct create", "")
+    r = fake.run(
+        "ct_create 172 local:vztmpl/ubuntu-26.04-standard_26.04-1_amd64.tar.zst 1 4 8192 40"
+    )
+    assert r.returncode == 0, r.stderr
+    create = next(c for c in fake.calls() if "pct create" in c)
+    assert "--dev" not in create, create
 
 
-def test_unprivileged_guest_gets_no_apparmor_line(fake):
-    call = _rules_call(fake, 1)
-    assert "apparmor" not in call
-    assert "c\\ 226:" in call and "lxc.prlimit.memlock" in call
+def test_the_container_is_restarted_after_the_devices_are_added(fake):
+    _forward(fake, specs=("/dev/dri/renderD128 render", "/dev/kfd render"))
+    calls = fake.calls()
+    last = max(i for i, c in enumerate(calls) if "pct set 172" in c)
+    reboot = next(i for i, c in enumerate(calls) if "pct reboot 172" in c)
+    assert reboot > last, calls
 
 
-def test_device_rules_reject_bad_privilege_flag(fake):
-    _owned_rules(fake, 172)
-    r = fake.run("ct_apply_device_rules 172 2 226")
-    assert r.returncode == 1
-    assert [c for c in fake.calls() if "/etc/pve/lxc/172.conf" in c] == []
-
-
-def test_device_rules_match_proxmox_script_lines():
-    """Lockstep for what the helper script and the harness still share."""
-    mine = PVE_SH.read_text()
-    devices = HOST_DEVICES_SH.read_text()
-    npu = HELPER_NPU_SH.read_text()
-    install = HELPER_INSTALL_SH.read_text()
-    # The memlock line: the helper writes it in hal0-npu-passthrough (the
-    # engine does not), the harness writes it for every guest it gives devices.
-    assert 'MEMLOCK_LINE="lxc.prlimit.memlock: unlimited"' in npu
-    assert "lxc.prlimit.memlock: unlimited" in mine
-    # The nodes both sides forward: render nodes, the kfd node, NPU nodes.
-    assert "/dev/dri/renderD*" in install and "/dev/dri/renderD" in devices
-    assert "/dev/accel/accel*" in npu and "/dev/accel/accel" in devices
-    assert "/dev/kfd" in HELPER_README.read_text() and "emit /dev/kfd" in devices
-    # A device is forwarded as a devN entry carrying gid=, on both sides.
-    assert "--dev${idx}" in npu and "gid=" in npu
-    assert "--dev${i}" in mine and "gid=${gid}" in devices
-
-
-# Where the harness differs from the helper script. Each row is pinned on both
-# sides: the helper's side is asserted below, the harness's side by the tests
-# above and by test_privileged_gpu_guest_gets_apparmor_unconfined. If the helper
-# changes one of these, this table fails and the harness decision is revisited.
+# The harness must build the container the rebuilt Proxmox helper builds
+# (scripts/proxmox-ve/), so that a GPU or NPU run of the harness measures the
+# container a user actually gets. Each row of the table below is checked on
+# both sides, so this test fails when either side changes and the decision
+# has to be revisited.
 #
-#   fact                       helper script                      harness            because
-#   cgroup2 allow, unpriv.     none (devN entry grants access)    c MAJ:* rwm        harness predates the rebuilt script
-#   cgroup2 allow, privileged  `a` (every device)                 c MAJ:* rwm        harness keeps the narrow per-major rule
-#   apparmor, privileged       no line (add by hand)              unconfined         harness privileged shape needs it to start slots
-#   cap.drop, privileged       cleared (`lxc.cap.drop:`)          not written        harness leaves the default drop list
-#   memlock                    only via hal0-npu-passthrough      every device guest harness needs ROCm pinning without the NPU step
-#   NPU at create time         after create, passthrough script   at create          harness has no second reboot step
-#   device gid=                container's render/video gid       host node's gid    harness reads the host only
-#   /dev/dri/card*             forwarded                          not forwarded      harness forwards render nodes only
+#   fact                       helper script                       harness
+#   nodes forwarded            renderD*, card*, kfd, accel*       the same four
+#   gid on a forwarded node    the container's own group id       the same
+#   cgroup2 allow, unpriv.     none (the devN entries grant it)   none
+#   cgroup2 allow, privileged  `a` (every device)                 `a`
+#   cap.drop, privileged       cleared (`lxc.cap.drop:`)          cleared
+#   memlock                    only hal0-npu-passthrough sets it  only with the NPU
+#   when the NPU is added      after the container exists          after the container exists
+#   apparmor, privileged       no line; the operator adds it      unconfined (the one
+#                                                                intentional difference)
 #
-# Not in the table: mount entries, idmaps and AppArmor for unprivileged guests
-# are owned by the external engine and cannot be read from this repo
-# (unverified). The harness's own create settings (swap, onboot, tags, rootfs,
-# net) differ from the helper's defaults (8192 MB, 40 GB) on purpose.
-def test_helper_script_differences_are_pinned():
+# The harness's side of each row is proved from the fake host's transcripts
+# by the tests above; the helper's side is proved here, from the README and
+# the helper's own sources.
+#
+# Not in the table: mount entries, idmaps and the AppArmor profile of an
+# unprivileged guest are owned by the external engine and cannot be read from
+# this repo (unverified). The harness's own create settings (swap, onboot,
+# tags, rootfs, net) differ from the helper's defaults (8192 MB, 40 GB) on
+# purpose.
+def test_the_harness_builds_the_container_the_helper_builds():
     ct = HELPER_CT_SH.read_text()
     npu = HELPER_NPU_SH.read_text()
     install = HELPER_INSTALL_SH.read_text()
@@ -1724,27 +1817,44 @@ def test_helper_script_differences_are_pinned():
     helper_sources = ct + npu + install
     # Helper default is unprivileged; the harness picks per shape.
     assert 'var_unprivileged="${var_unprivileged:-1}"' in ct
-    # No per-major cgroup2 rule and no apparmor line anywhere in the helper
-    # sources; the privileged engine rule is documented in the README.
-    assert not re.search(r"lxc\.cgroup2\.devices\.allow:\s*c", helper_sources)
-    assert not re.search(r"lxc\.apparmor\.profile\s*:", helper_sources)
+    # The nodes both sides forward: the render nodes, the card nodes and the
+    # kfd node, plus the NPU node with the NPU shape.
+    for node in ("/dev/dri/renderD*", "/dev/dri/card*", "/dev/kfd"):
+        assert node in readme, f"the helper no longer forwards {node}"
+        assert node in devices, f"the harness no longer forwards {node}"
+    assert "/dev/accel/accel*" in npu and "/dev/accel/accel*" in devices
+    # The gid on a forwarded node is the container's own: the helper's NPU tool
+    # reads the guest's render group, and so does the harness. The host's id
+    # is never used.
+    assert "getent group render" in npu
+    assert "getent group" in mine
+    assert "stat -c '%g'" not in devices
+    # The device rules: the engine writes `a` and an empty cap.drop for a
+    # privileged container, and nothing for an unprivileged one, because the
+    # devN entries grant the access themselves.
     assert "lxc.cgroup2.devices.allow: a" in readme
+    assert "lxc.cgroup2.devices.allow: a" in mine
     assert "lxc.cap.drop:" in readme
-    assert "It writes no AppArmor line" in readme
-    assert "lxc.cap.drop" not in mine
-    assert "lxc.cgroup2.devices.allow: c ${maj}:* rwm" in mine
-    assert "lxc.apparmor.profile: unconfined" in mine
-    # Memlock lives in the NPU tool only; ct/hal0.sh never writes it.
+    assert "lxc.cap.drop:" in mine
+    # Neither side writes a per-major rule.
+    assert not re.search(r"lxc\.cgroup2\.devices\.allow:\s*c", helper_sources)
+    assert not re.search(r"lxc\.cgroup2\.devices\.allow:\s*c", mine)
+    assert not re.search(r"lxc\.cgroup2\.devices\.allow:\s*c", devices)
+    # The memlock line: the helper's NPU tool is the only thing that sets it,
+    # and it sets it where the NPU is forwarded.
+    assert 'MEMLOCK_LINE="lxc.prlimit.memlock: unlimited"' in npu
+    assert "lxc.prlimit.memlock: unlimited" in mine
     assert "memlock" not in ct
-    # The helper puts the NPU in after create; the harness at create time.
+    # The NPU goes in after the container exists, on both sides.
     assert "after the container exists" in readme
-    assert "gpu+npu" in devices
-    # The helper takes the container's group ids; the harness the host's.
-    assert "container's own `render` and `video` group ids" in readme
-    assert "stat -c '%g'" in devices
-    # The helper forwards card nodes too; the harness does not.
-    assert "/dev/dri/card*" in readme
-    assert "/dev/dri/card" not in devices
+    assert "pct set" in mine
+    # The one intentional difference: the helper writes no AppArmor line and
+    # the operator adds it by hand (the product's own guide says GPU/NPU
+    # passthrough on a privileged container needs an unconfined profile); the
+    # harness's privileged shape writes it, so the row can be started.
+    assert not re.search(r"lxc\.apparmor\.profile\s*:", helper_sources)
+    assert "It writes no AppArmor line" in readme
+    assert "lxc.apparmor.profile: unconfined" in mine
 
 
 # --- stay alive under the caller's set -euo pipefail ------------------------
@@ -1812,8 +1922,14 @@ def test_strict_create_success_continues(fake):
             ],
         ),
         (
-            "ct_apply_device_rules 172 0 226",
-            [("pct config 172", TAGGED_CONF.format(vmid=172)), ("172.conf", "")],
+            "ct_forward_devices 172 1 gpu '/dev/dri/renderD128 render'",
+            [
+                ("pct config 172", TAGGED_CONF.format(vmid=172)),
+                ("172.conf", ""),
+                (r"getent\ group\ render", "render:x:101:\n"),
+                ("pct set 172", ""),
+                ("pct reboot 172", ""),
+            ],
         ),
     ],
 )
@@ -2145,7 +2261,7 @@ ACTIONS = [
     "ct_exec 172 id",
     "ct_push 172 {src} /root/x",
     "ct_pull 172 /root/x {dst}",
-    "ct_apply_device_rules 172 1 226",
+    "ct_forward_devices 172 1 gpu '/dev/dri/renderD128 render'",
     "ct_wait_network 172 1",
 ]
 ACTION_RE = r"pct (start|exec)|/etc/pve/lxc/172\.conf"

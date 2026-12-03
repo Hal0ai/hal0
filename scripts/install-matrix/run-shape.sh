@@ -312,7 +312,11 @@ if [[ "$DRY_RUN" == "1" ]]; then
       "pvesm status"*) printf 'Name Type Status Total Used Available %%\nlocal dir active 1000000000 1 500000000 1.0%%\n' ;;
       "pvesh get"*) printf '[]\n' ;;
       "if test -e"*) printf 'absent\n' ;;
-      "bash -s -- gpu"*) printf 'dev /dev/dri/renderD128\nmajor 226\n' ;;
+      "bash -s -- gpu"*) printf 'dev /dev/dri/renderD128 render\ndev /dev/dri/card0 video\ndev /dev/kfd render\n' ;;
+      # The group ids the container itself has: the render group and the video
+      # group of a fresh guest.
+      *'getent\ group\ render'*) printf 'render:x:101:\n' ;;
+      *'getent\ group\ video'*) printf 'video:x:44:\n' ;;
       *'ip\ -o\ -4\ addr\ show'*) printf '2: eth0    inet 192.0.2.10/24 brd 192.0.2.255 scope global eth0\n' ;;
       "pct config "*)
         vm="${cmd#pct config }"
@@ -351,7 +355,7 @@ UNINSTALL_EXIT_NOTED=0                 # run.txt has an uninstall_exit line
 CHILD_PID="" CHILD_TREE=0
 CUT_ON_VERDICT=0   # cleanup only: a verdict from the memory watch ends the collection
 CLEANED=0
-declare -a DEVS=() MAJORS=()
+declare -a DEVS=()
 
 # The exact command that destroys this run's container by hand.
 GUEST_LOCKED=0     # the guest's config shows a lock: line
@@ -951,10 +955,15 @@ VOLID="$(pve_template_volid "$SHAPE_TEMPLATE")" || die2 "refusing: template ${SH
 if [[ "$SHAPE_HARDWARE" == "gpu" || "$SHAPE_HARDWARE" == "gpu+npu" ]]; then
   dev_text="$(_pve_ssh 1 "bash -s -- ${SHAPE_HARDWARE}" <"${HERE}/lib/host-devices.sh")" \
     || die2 "refusing: could not read the host's device nodes"
-  while read -r kind value; do
+  # One "dev <path> <group>" line per node: the group the node must carry
+  # inside the container (render or video). The gid itself is the container's
+  # own and is read from the guest once the container exists.
+  while read -r kind path group; do
     case "$kind" in
-      dev) DEVS+=("$value") ;;
-      major) MAJORS+=("$value") ;;
+      dev)
+        [[ -n "$path" && -n "$group" ]] || die2 "the host's device list has a broken line: ${kind} ${path} ${group}"
+        DEVS+=("${path} ${group}")
+        ;;
       *) ;;
     esac
   done <<<"$dev_text"
@@ -991,7 +1000,7 @@ create_rcfile="$(mktemp "${ART}/create-rc.XXXXXX")"
   # folder: this script's standard output carries the path of result.json and
   # nothing else. A refusal's reason is written there too and is shown below.
   ct_create "$VMID" "$VOLID" "$SHAPE_UNPRIVILEGED" "$SHAPE_CORES" "$SHAPE_MEMORY_MB" "$SHAPE_DISK_GB" \
-    ${DEVS[@]+"${DEVS[@]}"} >>"${ART}/create.log" 2>&1 || rc=$?
+    >>"${ART}/create.log" 2>&1 || rc=$?
   printf '%s' "$rc" >"$create_rcfile"
 ) &
 create_pid=$!
@@ -1023,12 +1032,16 @@ if [[ "$create_rc" != "0" ]]; then
 fi
 announce_container
 [[ "$DRY_RUN" == "1" ]] || start_watchdog
-if [[ ${#MAJORS[@]} -gt 0 ]]; then
-  ct_apply_device_rules "$VMID" "$SHAPE_UNPRIVILEGED" "${MAJORS[@]}" \
-    || end_run device_rules_failed "the device rules could not be applied to the container" "could not apply device rules"
-fi
 ct_start "$VMID" || end_run start_failed "the container could not be started" "could not start container ${VMID}"
 GUEST_UP=1
+# The devices go in after the container exists: the gid a node must carry is
+# the container's own, and it cannot be known before the container exists
+# (docs/getting-started/proxmox.mdx). The helper's engine does it in this
+# order too: boot, read the guest's group ids, add the devices, restart.
+if [[ ${#DEVS[@]} -gt 0 ]]; then
+  ct_forward_devices "$VMID" "$SHAPE_UNPRIVILEGED" "$SHAPE_HARDWARE" "${DEVS[@]}" \
+    || end_run device_rules_failed "the devices could not be forwarded to the container" "could not forward the devices to the container"
+fi
 if ! ct_wait_network "$VMID"; then
   # CT_NET_STATE is the state the wait found; a refusal leaves it empty.
   case "$CT_NET_STATE" in

@@ -5,7 +5,7 @@
 # string). The library never sets shell options or traps and never exits the
 # caller's shell: functions return non-zero instead.
 #
-# Ownership guard: ct_destroy, ct_apply_device_rules, ct_start, ct_exec,
+# Ownership guard: ct_destroy, ct_forward_devices, ct_start, ct_exec,
 # ct_push and ct_pull act on a guest only after ct_owned passes (VMID inside
 # the harness range, tag hal0-matrix, hostname hal0-mx-*, and the description
 # `hal0-matrix run <nonce>` carrying THIS run's 16-hex nonce), and the same
@@ -502,14 +502,17 @@ _ct_require_owned() {
   ct_owned "${1:-}" "${2:-}" || { _pve_err "refusing: guest '${1:-}' is not a harness-owned container"; return 1; }
 }
 
-# ct_create <vmid> <volid> <unprivileged 0|1> <cores> <memory_mb> <disk_gb> [device...]
+# ct_create <vmid> <volid> <unprivileged 0|1> <cores> <memory_mb> <disk_gb>
+# The devices are NOT passed here: the gid a node must carry is the
+# container's own, and it cannot be known before the container exists, so they
+# go in afterwards (ct_forward_devices), the way the helper's engine does it.
 # Returns _CT_REFUSED (90) when it refused before running `pct create`; any
 # other non-zero status is pct's, and a guest may then exist.
 ct_create() {
   local vmid="${1:-}" volid="${2:-}" unpriv="${3:-}" cores="${4:-}" mem="${5:-}" disk="${6:-}"
-  shift 6 2>/dev/null || { _pve_err "ct_create: too few arguments"; return "$_CT_REFUSED"; }
-  local bridge="${HAL0_MATRIX_BRIDGE:-vmbr0}" storage dev i=0 cmd st nameserver _PVE_DEADLINE
+  local bridge="${HAL0_MATRIX_BRIDGE:-vmbr0}" storage cmd st nameserver _PVE_DEADLINE
   _PVE_DEADLINE="$(_pve_t CREATE 600)"
+  [[ $# -ge 6 ]] || { _pve_err "ct_create: too few arguments"; return "$_CT_REFUSED"; }
   _pve_in_range "$vmid" || { _pve_err "refusing: VMID '${vmid}' is outside the harness range"; return "$_CT_REFUSED"; }
   [[ "$volid" =~ ^[A-Za-z0-9._+-]+:[A-Za-z0-9._+/-]+$ ]] || { _pve_err "bad template volume id"; return "$_CT_REFUSED"; }
   [[ "$unpriv" =~ ^[01]$ ]] || { _pve_err "unprivileged must be 0 or 1"; return "$_CT_REFUSED"; }
@@ -521,10 +524,6 @@ ct_create() {
   [[ "$bridge" =~ ^[A-Za-z0-9_.-]+$ ]] || { _pve_err "bad HAL0_MATRIX_BRIDGE"; return "$_CT_REFUSED"; }
   # Checked before anything is sent; empty when the setting is unset.
   nameserver="$(pve_nameserver)" || return "$_CT_REFUSED"
-  for dev in "$@"; do
-    [[ "$dev" =~ ^/dev/[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*(,gid=[0-9]+)?$ ]] \
-      || { _pve_err "bad device argument: ${dev}"; return "$_CT_REFUSED"; }
-  done
   # Never create over an existing guest, and not when that cannot be told.
   case "$(_ct_presence "$vmid")" in
     absent) ;;
@@ -544,10 +543,6 @@ ct_create() {
   cmd+=" --unprivileged ${unpriv}"
   cmd+=" --features $(_pve_q "$_PVE_FEATURES")"
   cmd+=" --onboot 0"
-  for dev in "$@"; do
-    cmd+=" --dev${i} $(_pve_q "$dev")"
-    i=$((i + 1))
-  done
   pve_run "$cmd" && st=0 || st=$?
   if [[ "$st" -ne 0 ]]; then
     _pve_err "pct create failed for ${vmid} (exit ${st})"
@@ -588,36 +583,133 @@ ct_lock_held() {
   grep -q '^lock:' <<<"$conf"
 }
 
-# ct_apply_device_rules <vmid> <unprivileged 0|1> <major...>
-# Modelled on the raw config the old scripts/proxmox-ve/hal0.sh wrote, not on
-# the rebuilt helper script, which differs (a test pins each difference).
-# For a guest with GPU devices: one cgroup2 allow rule per major, the memlock limit, and for a
-# privileged guest the unconfined AppArmor profile. Each line is appended only
-# if absent.
-ct_apply_device_rules() {
-  local vmid="${1:-}" unpriv="${2:-}" maj line cmd="" conf seen=" " _PVE_DEADLINE
+# ct_group_gid <vmid> <group>: the id the group has INSIDE the container, read
+# from the guest. That is the gid a forwarded node must carry: the two gid
+# spaces disagree (docs/getting-started/proxmox.mdx), and on an unprivileged
+# container Proxmox maps the container's id, so the host's number is wrong.
+# The helper's engine reads it the same way, and hal0-npu-passthrough reuses
+# the guest's render gid for the node it adds.
+# The guest's answer is untrusted text: only a "name:x:gid:" line is read, and
+# nothing in it is evaluated. Nothing is printed when the group is not there;
+# the caller says what that means.
+ct_group_gid() {
+  local vmid="${1:-}" group="${2:-}" out line gid
+  [[ "$group" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || { _pve_err "bad group name: ${group}"; return 1; }
+  out="$(ct_exec "$vmid" "getent group ${group}")" || return 1
+  line="$(printf '%s\n' "$out" | grep -E '^[A-Za-z0-9._-]+:[^:]*:[0-9]{1,9}:' | head -n 1)" || line=""
+  [[ -n "$line" ]] || return 1
+  gid="${line%:*}"
+  gid="${gid##*:}"
+  [[ "$gid" =~ ^[0-9]{1,9}$ ]] || { _pve_err "bad group id for '${group}'"; return 1; }
+  printf '%s\n' "$gid"
+}
+
+# ct_set_device <vmid> <index> <path> <gid>: add one device to the container,
+# with the gid it must carry inside it. `pct set --devN` replaces an entry
+# that is already there, so the same call adds a device and re-points it.
+ct_set_device() {
+  local vmid="${1:-}" idx="${2:-}" path="${3:-}" gid="${4:-}" dev _PVE_DEADLINE
   _PVE_DEADLINE="$(_pve_t EXEC 120)"
-  shift 2 2>/dev/null || { _pve_err "ct_apply_device_rules: too few arguments"; return 1; }
   _ct_require_owned "$vmid" "$CT_NONCE" || return 1
-  [[ "$unpriv" =~ ^[01]$ ]] || { _pve_err "unprivileged must be 0 or 1"; return 1; }
-  [[ $# -gt 0 ]] || { _pve_err "ct_apply_device_rules: no device majors given"; return 1; }
-  for maj in "$@"; do
-    _pve_uint_ok "$maj" || { _pve_err "bad device major: ${maj}"; return 1; }
-  done
+  [[ "$idx" =~ ^[0-9]{1,2}$ ]] || { _pve_err "bad device index: ${idx}"; return 1; }
+  [[ "$path" =~ ^/dev/[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$ ]] || { _pve_err "bad device path: ${path}"; return 1; }
+  [[ "$gid" =~ ^[0-9]{1,9}$ ]] || { _pve_err "bad device gid: ${gid}"; return 1; }
+  dev="${path},gid=${gid}"
+  pve_run "$(ct_guard "$vmid" "$CT_NONCE")pct set ${vmid} --dev${idx} $(_pve_q "$dev")"
+}
+
+# ct_write_config_lines <vmid> <line>...: write the container's own config
+# lines into /etc/pve/lxc/<vmid>.conf, each only when it is not there yet.
+# The lines are the helper's own (the engine's privileged rules and
+# hal0-npu-passthrough's memlock line); see ct_forward_devices.
+ct_write_config_lines() {
+  local vmid="${1:-}" line cmd="" conf ok_re='^[A-Za-z0-9._:/ -]+$' _PVE_DEADLINE
+  _PVE_DEADLINE="$(_pve_t EXEC 120)"
+  shift 1 2>/dev/null || { _pve_err "ct_write_config_lines: too few arguments"; return 1; }
+  _ct_require_owned "$vmid" "$CT_NONCE" || return 1
   conf="/etc/pve/lxc/${vmid}.conf"
-  for maj in "$@"; do
-    [[ "$seen" == *" ${maj} "* ]] && continue
-    seen+="${maj} "
-    line="lxc.cgroup2.devices.allow: c ${maj}:* rwm"
-    cmd+="{ grep -qxF -- $(_pve_q "$line") ${conf} || printf '%s\\n' $(_pve_q "$line") >> ${conf}; } && "
+  for line in "$@"; do
+    [[ "$line" =~ $ok_re ]] || { _pve_err "bad config line: ${line}"; return 1; }
+    [[ -z "$cmd" ]] || cmd+=" && "
+    cmd+="{ grep -qxF -- $(_pve_q "$line") ${conf} || printf '%s\\n' $(_pve_q "$line") >> ${conf}; }"
   done
-  line="lxc.prlimit.memlock: unlimited"
-  cmd+="{ grep -qxF -- $(_pve_q "$line") ${conf} || printf '%s\\n' $(_pve_q "$line") >> ${conf}; }"
-  if [[ "$unpriv" != "1" ]]; then
-    line="lxc.apparmor.profile: unconfined"
-    cmd+=" && { grep -qxF -- $(_pve_q "$line") ${conf} || printf '%s\\n' $(_pve_q "$line") >> ${conf}; }"
-  fi
+  [[ -n "$cmd" ]] || return 0
   pve_run "$(ct_guard "$vmid" "$CT_NONCE")${cmd}"
+}
+
+# ct_restart <vmid>: restart the container, so that the devices and the config
+# lines just written are in effect. hal0-npu-passthrough reboots the container
+# for the same reason.
+ct_restart() {
+  local _PVE_DEADLINE
+  _PVE_DEADLINE="$(_pve_t START 120)"
+  _ct_require_owned "${1:-}" "$CT_NONCE" || return 1
+  pve_run "$(ct_guard "$1" "$CT_NONCE")pct reboot $1"
+}
+
+# ct_forward_devices <vmid> <unprivileged 0|1> <hardware none|gpu|gpu+npu> <spec>...
+# The devices go into the container AFTER it exists, the way the helper's
+# engine does it: the gid a node must carry is the container's own, and it
+# cannot be known before the container exists (docs/getting-started/proxmox.mdx).
+# So the container is booted (ct_start), the group ids are read from the guest,
+# every node is added with `pct set --devN`, the container's own config lines
+# are written, and the container is restarted so the devices are there.
+#
+# A spec is "<path> <group>": the group the node must carry inside the
+# container (render or video), as lib/host-devices.sh found it.
+#
+# The config lines are the helper's own:
+#   * a privileged container gets `lxc.cgroup2.devices.allow: a` and an empty
+#     `lxc.cap.drop:` (what the engine writes for var_unprivileged=0); an
+#     unprivileged one gets no line at all, because the devN entries grant
+#     the access themselves;
+#   * `lxc.prlimit.memlock: unlimited` only where the NPU is forwarded, the
+#     one place hal0-npu-passthrough sets it;
+#   * `lxc.apparmor.profile: unconfined` for a privileged container, which
+#     the helper does not write: the product's own guide says GPU/NPU
+#     passthrough on a privileged container needs an unconfined profile and
+#     that the operator adds the line by hand (docs/getting-started/proxmox.mdx).
+ct_forward_devices() {
+  local vmid="${1:-}" unpriv="${2:-}" hardware="${3:-}"
+  shift 3 2>/dev/null || { _pve_err "ct_forward_devices: too few arguments"; return 1; }
+  local render_gid="" video_gid="" spec path group gid idx=0
+  local -a lines=()
+  [[ "$unpriv" =~ ^[01]$ ]] || { _pve_err "unprivileged must be 0 or 1"; return 1; }
+  case "$hardware" in
+    none | gpu | gpu+npu) ;;
+    *) _pve_err "bad hardware: ${hardware}"; return 1 ;;
+  esac
+  [[ $# -gt 0 ]] || { _pve_err "ct_forward_devices: no devices given"; return 1; }
+  render_gid="$(ct_group_gid "$vmid" render)" \
+    || { _pve_err "the container has no render group: the devices cannot be given the gid they need"; return 1; }
+  # The video group is the card nodes' group. A container without one gets
+  # the render id for them too.
+  video_gid="$(ct_group_gid "$vmid" video)" \
+    || { video_gid=""; _pve_err "note: the container has no video group; its card nodes take the render id"; }
+  for spec in "$@"; do
+    path="${spec%% *}"
+    group="${spec#* }"
+    [[ "$group" != "$spec" && -n "$group" ]] || { _pve_err "bad device spec: ${spec}"; return 1; }
+    case "$group" in
+      render) gid="$render_gid" ;;
+      video) gid="${video_gid:-$render_gid}" ;;
+      *) _pve_err "bad device group: ${group}"; return 1 ;;
+    esac
+    ct_set_device "$vmid" "$idx" "$path" "$gid" || return 1
+    idx=$((idx + 1))
+  done
+  if [[ "$unpriv" != "1" ]]; then
+    lines+=("lxc.cgroup2.devices.allow: a")
+    lines+=("lxc.cap.drop:")
+    lines+=("lxc.apparmor.profile: unconfined")
+  fi
+  if [[ "$hardware" == "gpu+npu" ]]; then
+    lines+=("lxc.prlimit.memlock: unlimited")
+  fi
+  if [[ ${#lines[@]} -gt 0 ]]; then
+    ct_write_config_lines "$vmid" "${lines[@]}" || return 1
+  fi
+  ct_restart "$vmid" || return 1
 }
 
 # ct_start <vmid>
