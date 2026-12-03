@@ -1331,6 +1331,9 @@ table, fork-only quants refused, one conversion migration). `0029` (profile-cent
 `0022` are gaps in this tree, not missing numbers to fill — see the next
 paragraph.
 
+[ADR-0067](docs/adr/0067-opt-in-extension-pods.md) proposes opt-in Hub apps,
+one pod per managed app, and an explicit migration for existing 1.x installs.
+
 A second ADR tree, `docs/internal/adr/`, is gitignored
 (`.gitignore`, closed by #627/#638): decisions whose write-up leans on
 lab topology, box names, or LAN addresses stay there, local to the
