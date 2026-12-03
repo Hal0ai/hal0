@@ -1287,8 +1287,7 @@ def test_put_draft_relative_path_refused(crud_client: TestClient, crud_models_ro
 def test_put_draft_outside_the_store_and_the_models_dir_refused(
     crud_client: TestClient, crud_models_root: Path, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
-    """A slot container mounts only the model-store roots (and the model's own
-    directory), so a drafter anywhere else would never be reachable."""
+    """Only configured model-store roots allow a drafter path."""
     _register(crud_client, crud_models_root)
     for draft in (
         "/tmp/elsewhere/d.gguf",
