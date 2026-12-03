@@ -2593,11 +2593,14 @@ def screen_vision_mmproj(
     ``vision`` without mentioning ``mmproj``) and false-positives (a
     defaults-only save on an already-valid vision row).
 
-    Two violations, two codes:
+    Three violations, three codes:
 
     * ``model.vision_requires_mmproj`` — ``vision`` present, projector absent.
-    * ``model.mmproj_not_found`` — a projector path that is not a file on this
-      host. Checked only when ``require_on_disk``; the pull route passes
+    * ``model.mmproj_outside_store`` — a projector path outside configured
+      model roots. It is rejected before checking whether the path exists.
+    * ``model.mmproj_not_found`` — a projector path under a configured root
+      that is not a file on this host. Checked only when ``require_on_disk``;
+      the pull route passes
       ``require_on_disk=False`` because its ``mmproj`` is an HF *filename* that
       by definition has not been downloaded yet. Every path that reaches the
       registry with ``require_on_disk=True`` is a caller-supplied host path
@@ -2624,7 +2627,31 @@ def screen_vision_mmproj(
         return
     from pathlib import Path
 
-    if not Path(str(projector)).is_file():
+    from hal0.config.paths import model_roots
+
+    candidate = Path(os.path.normpath(os.path.expanduser(str(projector)))).resolve()
+    safe_projector: str | None = None
+    for configured_root in model_roots():
+        root = Path(os.path.normpath(os.path.expanduser(str(configured_root))))
+        if not root.is_absolute():
+            continue
+        # The root is resolved too, so a symlinked root lands on its target.
+        # The projector must sit inside a configured model root: a symlink
+        # out of the root, a ".." segment and a path outside every root all
+        # resolve outside and are refused. The roots come from the
+        # configuration, never from the request, so a request cannot widen
+        # them.
+        real_root = root.resolve()
+        if candidate.is_relative_to(real_root):
+            safe_projector = str(candidate)
+            break
+    if safe_projector is None:
+        raise BadRequest(
+            "mmproj path must be inside a configured model root",
+            code="model.mmproj_outside_store",
+        )
+
+    if not Path(safe_projector).is_file():
         raise BadRequest(
             f"mmproj path does not exist on this host: {projector}. It is passed "
             "verbatim to the runner as --mmproj, so a missing file fails the "
