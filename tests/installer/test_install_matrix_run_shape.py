@@ -122,8 +122,14 @@ case "$cmd" in
     fi
     if [[ -e "$FAKE_STATE/present" ]]; then echo present; else echo absent; fi
     exit 0 ;;
+  "bash -s -- gpu+npu"*)
+    # The NPU shape discovers the NPU node as well: one "dev <path> <group>"
+    # line per node, the group the node must carry inside the container.
+    printf 'dev /dev/dri/renderD128 render\ndev /dev/dri/card0 video\ndev /dev/kfd render\ndev /dev/accel/accel0 render\n'; exit 0 ;;
   "bash -s -- gpu"*)
-    printf 'dev /dev/dri/renderD128,gid=44\nmajor 226\n'; exit 0 ;;
+    # The device list the harness reads: one "dev <path> <group>" line per node,
+    # the group the node must carry inside the container.
+    printf 'dev /dev/dri/renderD128 render\ndev /dev/dri/card0 video\ndev /dev/kfd render\n'; exit 0 ;;
   "pct config "*)
     [[ -e "$FAKE_STATE/present" ]] || exit 2
     vm="${cmd#pct config }"
@@ -181,6 +187,12 @@ case "$plain" in
     # FAKE_NO_RESOLVER=1: the guest has an address, and no name resolves.
     [[ -z "${FAKE_NO_RESOLVER:-}" ]] || exit 2
     exit 0 ;;
+  # The group ids the container itself has: the harness reads them from the
+  # guest, because a forwarded node must carry the container's own gid.
+  *"getent group render"*)
+    printf 'render:x:101:\n'; exit 0 ;;
+  *"getent group video"*)
+    printf 'video:x:44:\n'; exit 0 ;;
   *"command -v curl"*) [[ -z "${FAKE_PREREQ_FAILS:-}" ]] || exit 1; exit 0 ;;
   # FAKE_PUSH_FAILS=<file name>: copying that file into the guest fails.
   *"cat > "*)
