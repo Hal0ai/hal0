@@ -147,6 +147,20 @@ def test_read_text_refuses_fifo(state_root: Path) -> None:
         nofollow.read_text(state_root / "pipe")
 
 
+def test_read_bytes_max_bytes_refuses_a_longer_file(state_root: Path) -> None:
+    """#4003: a size cap for reads of files another account controls (the model cache)."""
+    (state_root / "refs").write_bytes(b"x" * 65)
+    with pytest.raises(nofollow.UnsafePathError, match="larger than 64 bytes"):
+        nofollow.read_bytes(state_root / "refs", max_bytes=64)
+    (state_root / "refs").write_bytes(b"x" * 64)
+    assert nofollow.read_bytes(state_root / "refs", max_bytes=64) == b"x" * 64
+
+
+def test_read_bytes_without_max_bytes_is_unchanged(state_root: Path) -> None:
+    (state_root / "big").write_bytes(b"y" * 200_000)
+    assert len(nofollow.read_bytes(state_root / "big") or b"") == 200_000
+
+
 def test_chown_chmod_refuse_symlinks(state_root: Path, elsewhere: Path) -> None:
     victim = elsewhere / "shadow"
     victim.write_text("x")

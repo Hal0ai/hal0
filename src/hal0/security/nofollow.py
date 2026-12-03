@@ -144,12 +144,18 @@ def _parent(path: Path, **kwargs: object) -> Iterator[int]:
         os.close(fd)
 
 
-def read_bytes(path: Path | str, *, require_trusted_dir: bool = False) -> bytes | None:
+def read_bytes(
+    path: Path | str, *, require_trusted_dir: bool = False, max_bytes: int | None = None
+) -> bytes | None:
     """Bytes of regular file ``path``, or ``None`` when it is absent.
 
     The file is opened ``O_NOFOLLOW|O_NONBLOCK`` relative to its directory, so
     a planted symlink (or FIFO) is refused instead of read as root. Raises
-    :class:`UnsafePathError` for a link or a non-regular file.
+    :class:`UnsafePathError` for a link or a non-regular file, and, with
+    ``max_bytes``, for a file longer than that (at most ``max_bytes + 1``
+    bytes are read to tell). The memory engine's start gate
+    (``installer/wrappers/hal0-hs-start-gate``) carries a copy of this reader
+    that a test holds to the same cases.
     """
     path = Path(path)
     try:
@@ -172,7 +178,12 @@ def read_bytes(path: Path | str, *, require_trusted_dir: bool = False) -> bytes 
     with fh:
         if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
             raise UnsafePathError(path, "not a regular file")
-        return fh.read()
+        if max_bytes is None:
+            return fh.read()
+        data = fh.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise UnsafePathError(path, f"larger than {max_bytes} bytes")
+    return data
 
 
 def read_text(path: Path | str, *, require_trusted_dir: bool = False) -> str | None:

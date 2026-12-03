@@ -1691,6 +1691,13 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
         lambda **_kw: Check("memory_engine_env", "Memory engine env", "pass", "stubbed"),
     )
 
+    # Offline-start row (#4003) runs the start gate in report mode otherwise.
+    monkeypatch.setattr(
+        da,
+        "check_memory_offline_start",
+        lambda **_kw: Check("memory_offline_start", "Memory engine offline start", "pass", "s"),
+    )
+
     # Layout row (ADR-0058 decision 7) reads the layout record otherwise.
     monkeypatch.setattr(
         da,
@@ -1733,7 +1740,7 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
     assert set(projects_kwargs) == {"memory", "base"}
     assert set(owners_kwargs) == {"memory", "base"}
     # Verify rows plus the extra evidence rows (gtt-leak, api-unit).
-    assert keys[-60:] == [
+    assert keys[-61:] == [
         "auth",
         "models",
         "registry-toml",
@@ -1785,6 +1792,7 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
         "hindsight_llm_auth",
         "memory_engine_version",
         "memory_engine_env",
+        "memory_offline_start",
         "memory_layout",
         "memory_embedder",
         "memory_extraction_throughput",

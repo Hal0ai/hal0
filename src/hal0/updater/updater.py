@@ -2300,6 +2300,17 @@ def run_post_activation_migrations(
             # Non-fatal: the engine keeps its current cap and saving the graph
             # settings (or `hal0 doctor`'s chunk row) names the way out.
 
+    # #4003: log when the memory engine's offline start is not set up. This
+    # runs in the incoming release's process; the outgoing release's end
+    # summary shows the note only if it knows the event, so the first update
+    # from a release without this code records it in the journal alone.
+    # Reads only; not at boot (converge_companions is False there).
+    if converge_companions:
+        try:
+            note_offline_start(job_id=job_id)
+        except Exception as exc:
+            log.debug("updater.offline_start_note_failed", job_id=job_id, error=str(exc))
+
     # Retire a leftover registry.toml: back it up, rename it, never import
     # it (every box at the 1.3.0 floor already did its first-boot import).
     # Non-fatal: nothing reads the file, so a box that cannot retire it
@@ -4313,14 +4324,287 @@ def refresh_privileged_wrappers(target: Path, *, job_id: str | None = None) -> d
             )
             log.warning("updater.sudoers_refresh_failed", job_id=job_id, seam=seam.name, error=msg)
 
+    offline_gate = _refresh_offline_gate(target, SEAM_BIN_DIR, errors, job_id=job_id)
+
     log.info(
         "updater.wrappers_refreshed",
         job_id=job_id,
         refreshed=refreshed,
         sudoers_refreshed=sudoers_refreshed,
+        offline_gate=offline_gate,
         errors=errors or None,
     )
-    return {"refreshed": refreshed, "sudoers_refreshed": sudoers_refreshed, "errors": errors}
+    return {
+        "refreshed": refreshed,
+        "sudoers_refreshed": sudoers_refreshed,
+        "offline_gate": offline_gate,
+        "errors": errors,
+    }
+
+
+#: The memory engine's start gate (#4003, ADR-0067), beside the sudo wrappers
+#: but not one of them: no sudoers grant, not in ``SEAMS``, no wrapper verb.
+OFFLINE_GATE_NAME = "hal0-hs-start-gate"
+#: The fixed drop-in that runs the gate as ``ExecStartPre=``.
+OFFLINE_GATE_DROPIN_NAME = "zzzz-hal0-offline-gate.conf"
+#: The fixed tmpfiles file that makes the gate's runtime directory (root's)
+#: and the one empty file in it that the engine's account may fill.
+OFFLINE_TMPFILES_NAME = "hal0-hindsight.conf"
+OFFLINE_TMPFILES_DIR = Path("/etc/tmpfiles.d")
+OFFLINE_RUNTIME_DIR = Path("/run/hal0-hindsight")
+#: The uid that must own the runtime directory (tests redirect it).
+OFFLINE_RUNTIME_OWNER_UID = 0
+
+
+#: ``systemd-tmpfiles`` is run from one of these fixed paths.
+OFFLINE_TMPFILES_BINARIES_DEFAULT = ("/usr/bin/systemd-tmpfiles", "/bin/systemd-tmpfiles")
+OFFLINE_TMPFILES_BINARIES: tuple[str, ...] = OFFLINE_TMPFILES_BINARIES_DEFAULT
+
+
+def _tmpfiles_binary() -> str | None:
+    """The first of :data:`OFFLINE_TMPFILES_BINARIES` that is a regular file (lstat), else None."""
+    for path in OFFLINE_TMPFILES_BINARIES:
+        try:
+            if stat.S_ISREG(os.lstat(path).st_mode):
+                return path
+        except OSError:
+            continue
+    return None
+
+
+def _tmpfiles_error(conf: Path) -> str | None:
+    """Run ``systemd-tmpfiles --create <conf>`` by its fixed path; a description of the failure, or None."""
+    binary = _tmpfiles_binary()
+    if binary is None:
+        return "systemd-tmpfiles: no regular file at " + " or ".join(OFFLINE_TMPFILES_BINARIES)
+    try:
+        done = subprocess.run(
+            [binary, "--create", str(conf)],
+            check=False,
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"systemd-tmpfiles: {exc}"
+    if done.returncode == 0:
+        return None
+    stderr = (done.stderr or b"").decode(errors="replace").strip()[:400]
+    return f"systemd-tmpfiles: rc={done.returncode} {stderr}".strip()
+
+
+def _prepare_offline_runtime(conf: Path) -> str | None:
+    """Make the gate's runtime directory root's; a description of the failure, or None.
+
+    Root-only. A runtime directory that is not a real directory owned by
+    :data:`OFFLINE_RUNTIME_OWNER_UID` with no write for others (a link, a
+    directory the engine's account owns) is removed whole, links inside it
+    unlinked and never followed; ``systemd-tmpfiles --create`` then makes the
+    root-owned directory and the one file in it. A directory that is already
+    root's is left as it is.
+    """
+    try:
+        st = os.lstat(OFFLINE_RUNTIME_DIR)
+    except FileNotFoundError:
+        st = None
+    except OSError as exc:
+        return f"{OFFLINE_RUNTIME_DIR}: {exc}"
+    if st is not None and not (
+        stat.S_ISDIR(st.st_mode)
+        and st.st_uid == OFFLINE_RUNTIME_OWNER_UID
+        and not st.st_mode & 0o022
+    ):
+        try:
+            if stat.S_ISDIR(st.st_mode):
+                shutil.rmtree(OFFLINE_RUNTIME_DIR)
+            else:
+                os.unlink(OFFLINE_RUNTIME_DIR)
+        except OSError as exc:
+            return f"{OFFLINE_RUNTIME_DIR}: {exc}"
+    return _tmpfiles_error(conf)
+
+
+def _install_root_file(src: Path, dest: Path, mode: int) -> bool:
+    """Put ``src``'s bytes at ``dest`` by rename from a fixed temp name; False when already so.
+
+    Root-only caller. The temp name ``.<name>.hal0-new`` in ``dest``'s own
+    directory is unlinked first (a link there is removed, never followed),
+    then created ``O_EXCL|O_NOFOLLOW``, written, given ``mode`` and fsynced,
+    and renamed over ``dest``: ``dest`` is the old file or the new one, and a
+    link at ``dest`` is replaced, not written through. A new file made by
+    root is root's.
+    """
+    data = src.read_bytes()
+    with contextlib.suppress(OSError):
+        st = os.lstat(dest)
+        if (
+            stat.S_ISREG(st.st_mode)
+            and stat.S_IMODE(st.st_mode) == mode
+            and dest.read_bytes() == data
+        ):
+            return False
+    dest.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    tmp = dest.parent / f".{dest.name}.hal0-new"
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view) :]
+            os.fchmod(fd, mode)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, dest)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    return True
+
+
+def _refresh_offline_gate(
+    target: Path, bin_dir: Path, errors: dict[str, str], *, job_id: str | None
+) -> str:
+    """Refresh the memory engine's start gate, then its drop-in, from the release tree (#4003).
+
+    Fixed sources (``installer/wrappers/hal0-hs-start-gate``,
+    ``installer/systemd/hindsight-api.service.d/zzzz-hal0-offline-gate.conf``),
+    fixed destinations (``bin_dir``, :data:`SYSTEMD_UNIT_DIR`), nothing per
+    box. Skipped unless the release ships all three files (the gate, the
+    drop-in, and ``installer/tmpfiles.d/hal0-hindsight.conf``). The gate goes
+    first; then the tmpfiles file, with the root-owned runtime directory it
+    makes (:func:`_prepare_offline_runtime`); the drop-in only once both are in
+    place, so it never names a gate or a directory that is not there; then one
+    ``daemon-reload`` when the drop-in changed.
+
+    The drop-in goes only to systemd 254 or newer
+    (:data:`hal0.memory.offline_start.MIN_SYSTEMD`): older ones ignore its
+    ``RestartSteps=``/``RestartMaxDelaySec=`` and would retry a refusing gate
+    every 3 s for ever. There the gate is still refreshed (harmless without
+    the drop-in), a drop-in an earlier run left is removed with a reload, and
+    the result is ``"needs_systemd_254"``.
+
+    Returns ``"refreshed"``, ``"unchanged"``, ``"skipped"``,
+    ``"needs_systemd_254"`` or ``"failed"``; a failure is recorded in
+    ``errors``, never raised. ``sudo hal0 doctor wrappers --fix`` reaches this
+    same function through :func:`refresh_privileged_wrappers`.
+    """
+    from hal0.memory import offline_start
+
+    gate_src = target / "installer" / "wrappers" / OFFLINE_GATE_NAME
+    dropin_src = (
+        target / "installer" / "systemd" / "hindsight-api.service.d" / OFFLINE_GATE_DROPIN_NAME
+    )
+    tmpfiles_src = target / "installer" / "tmpfiles.d" / OFFLINE_TMPFILES_NAME
+    if not (gate_src.is_file() and dropin_src.is_file() and tmpfiles_src.is_file()):
+        return "skipped"
+    tmpfiles_dest = OFFLINE_TMPFILES_DIR / OFFLINE_TMPFILES_NAME
+    dropin_dest = SYSTEMD_UNIT_DIR / "hindsight-api.service.d" / OFFLINE_GATE_DROPIN_NAME
+    version = offline_start.systemd_version()
+    systemd_ok = version is not None and version >= offline_start.MIN_SYSTEMD
+    steps = [(OFFLINE_GATE_NAME, gate_src, bin_dir / OFFLINE_GATE_NAME, 0o755)]
+    if systemd_ok:
+        # The tmpfiles file, then (below) the runtime directory it makes, then
+        # the drop-in that uses that directory.
+        steps.append((OFFLINE_TMPFILES_NAME, tmpfiles_src, tmpfiles_dest, 0o644))
+        steps.append((OFFLINE_GATE_DROPIN_NAME, dropin_src, dropin_dest, 0o644))
+    else:
+        log.warning(
+            "updater.offline_gate_needs_systemd_254",
+            job_id=job_id,
+            systemd=version,
+            detail="the memory engine keeps starting online",
+        )
+        if dropin_dest.exists() or dropin_dest.is_symlink():
+            try:
+                dropin_dest.unlink()
+            except OSError as exc:
+                errors[OFFLINE_GATE_DROPIN_NAME] = str(exc)
+                log.warning(
+                    "updater.wrapper_refresh_failed",
+                    job_id=job_id,
+                    seam=OFFLINE_GATE_DROPIN_NAME,
+                    error=str(exc),
+                )
+                return "failed"
+            reload_error = _systemctl_error("daemon-reload")
+            if reload_error is not None:
+                errors[OFFLINE_GATE_DROPIN_NAME] = f"daemon-reload: {reload_error}"
+                return "failed"
+    changed = False
+    for name, src, dest, mode in steps:
+        try:
+            wrote = _install_root_file(src, dest, mode)
+        except OSError as exc:
+            errors[name] = str(exc)
+            log.warning("updater.wrapper_refresh_failed", job_id=job_id, seam=name, error=str(exc))
+            return "failed"
+        changed = changed or wrote
+        if name == OFFLINE_TMPFILES_NAME:
+            runtime_error = _prepare_offline_runtime(dest)
+            if runtime_error is not None:
+                errors[name] = runtime_error
+                log.warning(
+                    "updater.wrapper_refresh_failed", job_id=job_id, seam=name, error=runtime_error
+                )
+                return "failed"
+        if wrote and name == OFFLINE_GATE_DROPIN_NAME:
+            reload_error = _systemctl_error("daemon-reload")
+            if reload_error is not None:
+                errors[name] = f"daemon-reload: {reload_error}"
+                log.warning(
+                    "updater.wrapper_refresh_failed",
+                    job_id=job_id,
+                    seam=name,
+                    error=f"daemon-reload: {reload_error}",
+                )
+                return "failed"
+    if not systemd_ok:
+        return "needs_systemd_254"
+    return "refreshed" if changed else "unchanged"
+
+
+def note_offline_start(*, job_id: str | None = None) -> str | None:
+    """Log when offline start is not set up on this box, for the update's summary (#4003).
+
+    This runs in the incoming release's child process. The outgoing release's
+    end summary reads the child's stderr for the event names it knows
+    (``_NON_FATAL_MIGRATION_FAILURE_EVENTS``), so an update from a release
+    that has this code shows the note in its summary; the first update from an
+    older release records it in the journal only, and ``hal0 memory status``
+    names the command afterwards.
+
+    The first ``hal0 update`` from a release without the start gate runs the
+    outgoing release's :func:`refresh_privileged_wrappers`, which knows
+    nothing of the gate, so the gate and its drop-in are not installed then;
+    they arrive with the next update, an installer re-run, or
+    ``sudo hal0 doctor wrappers --fix``. This post-activation note (new code)
+    logs ``updater.offline_start_not_set_up`` naming that command, or
+    ``updater.offline_start_needs_systemd_254`` on an older systemd. Only on
+    a real install with the memory engine's unit. Returns the event, or
+    ``None``. Reads only.
+    """
+    from hal0.memory import offline_start
+    from hal0.system.seam_check import SEAM_BIN_DIR
+
+    if _is_editable_install() or not (SYSTEMD_UNIT_DIR / "hindsight-api.service").is_file():
+        return None
+    gate = Path(SEAM_BIN_DIR) / OFFLINE_GATE_NAME
+    dropin = SYSTEMD_UNIT_DIR / "hindsight-api.service.d" / OFFLINE_GATE_DROPIN_NAME
+    if gate.is_file() and dropin.is_file():
+        return None
+    version = offline_start.systemd_version()
+    if version is None or version < offline_start.MIN_SYSTEMD:
+        log.warning("updater.offline_start_needs_systemd_254", job_id=job_id, systemd=version)
+        return "updater.offline_start_needs_systemd_254"
+    log.warning(
+        "updater.offline_start_not_set_up",
+        job_id=job_id,
+        remedy=offline_start.TURN_ON_COMMAND,
+    )
+    return "updater.offline_start_not_set_up"
 
 
 #: Where ``install.sh`` symlinks the CLI onto PATH (installer/install.sh:1078,
@@ -4697,6 +4981,9 @@ _NON_FATAL_MIGRATION_FAILURE_EVENTS: tuple[str, ...] = (
     "updater.embedder_record_failed",
     "updater.hermes_plugin_mirror_failed",
     "updater.hermes_plugin_mirror_pass_failed",
+    # Not failures: the memory engine's offline start is not set up (#4003).
+    "updater.offline_start_not_set_up",
+    "updater.offline_start_needs_systemd_254",
     # Not a failure: an operator-facing note that the update changed a stored
     # lane limit or adopted a hand-made drop-in value (config migration v5).
     "updater.lane_limits_converted",
