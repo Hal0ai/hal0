@@ -786,3 +786,39 @@ def test_installer_script_path_missing_everywhere_returns_fhs_candidate(
     resolved = mgr_mod.installer_script_path("widget")
     assert resolved == fhs_root / "installer" / "agents" / "widget.sh"
     assert not resolved.is_file()
+
+
+def test_uninstall_keeps_everything_when_the_driver_refuses_before_changing_anything(
+    manager: AgentManager,
+    stub_drivers: dict[str, _StubDriver],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#4293: a driver that refuses before it changes anything is not swallowed.
+    The seed and the data dir stay, so the operator can repair what the message
+    names and run the uninstall again."""
+    rec = manager.install("widget")
+
+    def _refuse() -> None:
+        raise mgr_mod.AgentRefusedError("files the owner does not own: /home/x/.pi/agent/mcp.json")
+
+    monkeypatch.setattr(stub_drivers["widget"], "uninstall", _refuse)
+    with pytest.raises(mgr_mod.AgentRefusedError, match="does not own"):
+        manager.uninstall("widget")
+    assert Path(rec.config_path).exists()
+    assert Path(rec.data_dir).exists()
+    assert manager.installed_names() == ["widget"]
+
+
+def test_uninstall_still_swallows_any_other_driver_failure(
+    manager: AgentManager,
+    stub_drivers: dict[str, _StubDriver],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rec = manager.install("widget")
+
+    def _boom() -> None:
+        raise RuntimeError("npm gone")
+
+    monkeypatch.setattr(stub_drivers["widget"], "uninstall", _boom)
+    manager.uninstall("widget")
+    assert not Path(rec.config_path).exists()

@@ -235,6 +235,11 @@ The `doctor`, `upstream`, `capabilities`, `comfyui`, `agent` and `app` sub-apps 
 their own page,
 [hal0 CLI reference: doctor, upstream, capabilities, ComfyUI, agents & apps](/docs/reference/cli-doctor-agents/).
 
+`sudo hal0 agent repair pi` (`--user NAME` for the account, by default the one that ran
+sudo; `--yes`/`-y` to skip the question) gives the root-owned entries hal0 manages in
+that account's Pi profile back to it; see
+[Agents](/docs/concepts/agents/#pi-the-optional-terminal-coding-agent).
+
 ## Runner images, profiles, MCP, auth and the rest
 
 The `memory`, `runner-images`, `profile`, `mcp`, `bridge`, `auth`, `network`, `oauth` and

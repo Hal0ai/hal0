@@ -1502,7 +1502,7 @@ def _update_pi() -> None:
 
     # Call-time imports: the manager pulls in every driver lazily, and a test
     # (or a dev box missing one driver's dependencies) swaps `_driver_for`.
-    from hal0.agents.manager import AgentError, _driver_for
+    from hal0.agents.manager import AgentError, AgentRefusedError, _driver_for
     from hal0.components.pi_arm import converge_pi
     from hal0.components.state import record_component_result
     from hal0.system.owner_fs import OwnerWorkTimeout
@@ -1518,7 +1518,8 @@ def _update_pi() -> None:
         result = upgrade() or {}
     # A refused path is an OSError (#4292); a stopped owner run is neither (#4312).
     except (AgentError, OSError, OwnerWorkTimeout) as exc:
-        die(f"pi update failed: {exc}")
+        # A refusal (#4293) is laid out over lines; its names cannot carry a break.
+        die(f"pi update failed: {exc}", multiline=isinstance(exc, AgentRefusedError))
         return
     record_component_result("pi", converge_pi())
     compat = result.get("memory_compat")

@@ -62,7 +62,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from hal0.agents.manager import AgentDriver, AgentError, installer_script_path
+from hal0.agents.manager import AgentDriver, AgentError, AgentRefusedError, installer_script_path
+from hal0.agents.pi_coder.profile_owner import foreign_entries
 from hal0.config import paths as _paths
 from hal0.memory.compat_client import (
     compat_url,
@@ -353,6 +354,66 @@ def _read_home_file(home: Path, path: Path) -> bytes:
     return f"{mode:o} {was_link}\n".encode("ascii") + data
 
 
+def _own_uid() -> int:
+    """This process's uid. Module-level seam for tests (they cannot chown)."""
+    return os.getuid()
+
+
+def _foreign_owned_entries(home: Path) -> bytes:
+    """The managed profile entries this process's uid does not own, and the
+    directories it cannot look into, as a JSON list of paths relative to the
+    home (:func:`hal0.agents.pi_coder.profile_owner.foreign_entries`). Meant to
+    run inside :func:`hal0.system.owner_fs.as_owner`, as the home's owner:
+    read-only, by descriptor, following no link."""
+    return json.dumps(foreign_entries(_read_target_in(home, home), _own_uid())).encode("utf-8")
+
+
+def _account_label(uid: int) -> str:
+    """``uid 1000 (alice)``: the numeric id always, the name when there is one."""
+    import pwd
+
+    try:
+        name = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return f"uid {uid}"
+    return f"uid {uid} ({name if name.isprintable() else repr(name)})"
+
+
+#: How many root-owned entries a refusal names before "and N more".
+_NAMED_UP_TO = 20
+
+
+def _ownership_message(home: Path, uid: int, found: list[str], action: str) -> str:
+    """What the install, upgrade or uninstall stops with when ``found`` is not
+    empty: what was found, who should own it (``uid``, the home's owner), and
+    the one hal0 command that repairs it, which names that account by its
+    numeric id. Names are shown on one line each, in Python's quoted form when
+    they hold a control character or a line break."""
+    owner = _account_label(uid)
+
+    def shown(p: str) -> str:
+        return p if p.isprintable() else repr(p)
+
+    named = found[:_NAMED_UP_TO]
+    lines = [
+        f"Root-owned entries were found in pi's profile in {shown(str(home))}: these are not "
+        f"owned by the home's owner, {owner}, or are directories that account cannot look "
+        f"into, so the {action} cannot replace them. hal0 changed nothing; the {action} "
+        "stopped here.",
+        "",
+        *(f"  {shown(rel)}" for rel in named),
+    ]
+    if len(found) > len(named):
+        lines.append(f"  and {len(found) - len(named)} more")
+    lines += [
+        "",
+        "To give hal0's own entries there back to that owner, run as root:",
+        f"  hal0 agent repair pi --user {int(uid)}",
+        f"It lists what it will change and asks first. Then run the {action} again.",
+    ]
+    return "\n".join(lines)
+
+
 def _bundle(src: Path) -> list[tuple[str, bytes, int]]:
     """Every regular file under hal0's bundled ``src`` as (relative path,
     bytes, mode), read in this process from hal0's own tree.
@@ -402,6 +463,9 @@ class PiDriver(AgentDriver):
     # ── AgentDriver protocol ────────────────────────────────────────────
 
     def install(self, *, bearer_token: str | None = None) -> None:
+        # Before anything runs: files an earlier hal0 left root-owned in the
+        # profile cannot be replaced by the owner (#4293).
+        self._require_profile_owned("install")
         # Before anything runs: a settings.json or mcp.json that is there but
         # cannot be read stops the install here, not after the extensions are
         # deployed (#4292 review).
@@ -474,6 +538,7 @@ class PiDriver(AgentDriver):
                 f"`sudo HOME={marker_home} hal0 update component pi`, or uninstall "
                 "and reinstall pi."
             )
+        self._require_profile_owned("upgrade")
         # install() starts over from an unusable settings.json / mcp.json; an
         # upgrade would discard what the operator had in it, so refuse first.
         self._require_json_object_or_absent(self._settings_file())
@@ -501,6 +566,10 @@ class PiDriver(AgentDriver):
         return {"memory_compat": compat}
 
     def uninstall(self) -> None:
+        # Stops with the same message as install before anything runs, so a
+        # profile left root-owned is not half removed (#4293). The command it
+        # prints makes the uninstall possible.
+        self._require_profile_owned("uninstall")
         # Best-effort: run the uninstall companion installer/agents/pi.sh
         # wrote into the data dir at install time (npm uninstall -g of
         # both packages). Must happen BEFORE the config teardown below —
@@ -701,6 +770,35 @@ class PiDriver(AgentDriver):
             "The file it pointed to is unchanged and is no longer the one pi reads."
         )
 
+    def _require_profile_owned(self, action: str) -> None:
+        """Stop before anything changes when a file or directory hal0 manages
+        in the profile is not owned by the home's owner (#4293).
+
+        A profile an earlier hal0 installed as root left root-owned files that
+        the owner, whom every write now runs as, cannot replace. Root does not
+        change their owner: the check is read-only, made as the owner by
+        descriptor (:func:`_foreign_owned_entries`), and the error names the
+        paths and the hal0 command that repairs them (``hal0 agent repair pi``)."""
+
+        home = Path.home()
+        agent_dir = self._pi_agent_dir()
+        try:
+            raw = self._in_home(
+                agent_dir,
+                lambda: _foreign_owned_entries(home),
+                check=lambda p: _read_target_in(home, p),
+            )
+        except OSError as exc:
+            raise AgentRefusedError(
+                f"{str(agent_dir)!r} cannot be checked ({exc}); hal0 changed nothing. Fix it, "
+                f"then run the {action} again."
+            ) from exc
+        found = json.loads(raw.decode("utf-8"))
+        if not found:
+            return
+        uid = owner_fs.tree_owner(home)[0] if owner_fs.is_root() else _own_uid()
+        raise AgentRefusedError(_ownership_message(home, uid, found, action))
+
     def _home_write(self, path: Path, body: bytes, *, mode: int | None = None) -> None:
         self._in_home(
             path,
@@ -716,6 +814,17 @@ class PiDriver(AgentDriver):
 
     def _data_dir(self) -> Path:
         return _paths.var_lib() / "agents" / self.name
+
+    def marker_home(self) -> str | None:
+        """The home pi's profile marker in hal0's state tree names, as
+        written, or ``None`` when there is no readable marker. Another account
+        can write that tree, so this is shown, never acted on, by
+        ``hal0 agent repair pi``."""
+        try:
+            home = json.loads(nofollow.read_text(self._profile_marker_path()) or "")["home"]
+        except (OSError, json.JSONDecodeError, KeyError, TypeError):
+            return None
+        return home if isinstance(home, str) else None
 
     def _profile_marker_path(self) -> Path:
         return self._data_dir() / _PROFILE_MARKER

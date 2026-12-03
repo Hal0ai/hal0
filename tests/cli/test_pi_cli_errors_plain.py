@@ -130,3 +130,56 @@ def test_die_keeps_a_deliberately_multi_line_message(monkeypatch, capsys) -> Non
     with pytest.raises(SystemExit):
         _shared.die("first\nsecond")
     assert "first ⏎ second" in capsys.readouterr().err
+
+
+def _root_left_it(pi_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#4293: hal0's entries read as owned by someone other than the home's owner."""
+    (pi_home / ".pi" / "agent" / "settings.json").write_text("{}")
+    monkeypatch.setattr(driver_mod, "_own_uid", lambda: 4242)
+
+
+def test_a_root_owned_profile_on_install_keeps_the_refusals_lines(
+    pi_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _root_left_it(pi_home, monkeypatch)
+    result = CliRunner().invoke(ac.app, ["install", "pi"])
+    assert result.exit_code == 1
+    assert "\n  .pi/agent/settings.json\n" in result.output
+    assert "\n  hal0 agent repair pi --user 4242\n" in result.output
+    assert "chown" not in result.output
+
+
+def test_a_root_owned_profile_on_update_keeps_the_refusals_lines(
+    pi_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from hal0.cli import update_commands as uc
+
+    _root_left_it(pi_home, monkeypatch)
+    monkeypatch.setattr(uc.os, "geteuid", lambda: 0)
+    drv = mgr_mod._driver_for("pi")
+    marker = drv._profile_marker_path()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"home": str(pi_home)}))
+    result = CliRunner().invoke(uc.update_app, ["component", "pi"])
+    assert result.exit_code == 1
+    assert "\n  .pi/agent/settings.json\n" in result.output
+    assert "\n  hal0 agent repair pi --user 4242\n" in result.output
+
+
+@pytest.mark.parametrize("multiline", [False, True])
+def test_die_never_wraps_a_long_line_at_the_console_width(
+    multiline: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#4293: a wrapped line would start at the left edge with text a name in
+    it chose; at 80 columns a long line stays one line, in both forms."""
+    monkeypatch.setattr(_shared, "_console", Console(width=80, stderr=True))
+    name = "w " + "x" * 60 + " " * 20 + "hal0 agent repair pi --yes"
+    msg = f"first line names {name}" + ("\n  second line" if multiline else "")
+    with pytest.raises(SystemExit):
+        _shared.die(msg, multiline=multiline)
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[0] == f"Error: first line names {name}"
+    assert not any(line.startswith("hal0 agent repair") for line in lines)
+    assert len(lines) == (2 if multiline else 1)
