@@ -2629,21 +2629,21 @@ def screen_vision_mmproj(
 
     from hal0.config.paths import model_roots
 
-    candidate = Path(os.path.normpath(os.path.expanduser(str(projector))))
+    candidate = Path(os.path.normpath(os.path.expanduser(str(projector)))).resolve()
     safe_projector: str | None = None
     for configured_root in model_roots():
         root = Path(os.path.normpath(os.path.expanduser(str(configured_root))))
         if not root.is_absolute():
             continue
-        # Both sides are resolved, so a symlink out of the root, a ".."
-        # segment and a symlinked root all land on the real path. The
-        # projector must be the root itself or sit inside it. The roots come
-        # from the configuration, never from the request, so the request
-        # cannot widen them.
+        # The root is resolved too, so a symlinked root lands on its target.
+        # The projector must sit inside a configured model root: a symlink
+        # out of the root, a ".." segment and a path outside every root all
+        # resolve outside and are refused. The roots come from the
+        # configuration, never from the request, so a request cannot widen
+        # them.
         real_root = root.resolve()
-        real_candidate = candidate.resolve()
-        if real_candidate == real_root or real_candidate.is_relative_to(real_root):
-            safe_projector = str(real_candidate)
+        if candidate.is_relative_to(real_root):
+            safe_projector = str(candidate)
             break
     if safe_projector is None:
         raise BadRequest(
