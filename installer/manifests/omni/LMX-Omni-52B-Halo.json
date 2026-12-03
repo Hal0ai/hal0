@@ -4,7 +4,7 @@
     "name": "LMX-Omni-52B-Halo",
     "min_ram_gb": 100,
     "primary": {
-      "slot": "chat.primary",
+      "slot": "agent",
       "model_name": "Qwen3.6-35B-A3B-MTP-GGUF",
       "size_gb": 23.8,
       "lru": false

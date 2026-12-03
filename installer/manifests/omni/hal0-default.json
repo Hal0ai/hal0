@@ -4,7 +4,7 @@
     "name": "hal0-Default",
     "min_ram_gb": 32,
     "primary": {
-      "slot": "chat.primary",
+      "slot": "agent",
       "model_name": "qwen3.5-9b",
       "size_gb": 6.9,
       "lru": false

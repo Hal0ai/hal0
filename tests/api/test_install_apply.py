@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import tomllib
 from pathlib import Path
 
 import pytest
 
 from hal0.api.routes.installer import (
+    _SLOT_META,
     CuratedModelNotFound,
     _resolve_tier,
 )
@@ -120,7 +122,7 @@ def test_apply_seeds_jobs_and_creates_slots(isolated_app_client, tmp_hal0_home, 
     body = r.json()
     # The default tier's primary is a curated chat model → a job + slot exist.
     assert "qwen3.5-9b" in body["model_ids"]
-    # chat.primary -> slot_name "agent" (ADR-0023 LLM anchor).
+    # The manifest names the `agent` slot (ADR-0023 LLM anchor).
     chat = next(s for s in body["slots"] if s["slot"] == "agent")
     assert chat["profile"] in ("chat", "dense", "moe", "chat-long-context")
     assert chat["created"] is True
@@ -133,6 +135,56 @@ def test_apply_seeds_jobs_and_creates_slots(isolated_app_client, tmp_hal0_home, 
     # which IS the activation. No separate flag is written.
     assert cfg["model"]["default"] == "qwen3.5-9b"
     assert "enabled" not in cfg
+
+
+def test_apply_pro_tier_fills_the_agent_and_coder_slots(
+    isolated_app_client, tmp_hal0_home, monkeypatch, image_store
+):
+    """hal0-Pro names two LLM slots: the primary and the coder one. Each must
+    land on the slot hal0 knows — the ``agent`` anchor for chat, the ``coder``
+    slot for the coding model — on the port that slot has everywhere else
+    (#4349)."""
+    app, client = isolated_app_client
+    app.state.hardware_probe = _FakeProbe()
+
+    async def _fake_run_pull(job, **kw):
+        job.state = "completed"
+
+    monkeypatch.setattr("hal0.registry.pull.run_pull", _fake_run_pull)
+
+    r = client.post(
+        "/api/install/apply",
+        json={"tier": "hal0-Pro", "storage_dir": tmp_hal0_home, "npu_opt_in": False},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    slots = {s["slot"]: s for s in body["slots"]}
+    assert slots["agent"]["model_id"] == "Qwen3.6-27B-MTP-GGUF"
+    assert slots["coder"]["model_id"] == "Qwen3-Coder-30B-A3B-Instruct-GGUF"
+    assert slots["agent"]["created"] is True
+    assert slots["coder"]["created"] is True
+
+    slots_dir = Path(tmp_hal0_home) / "etc" / "hal0" / "slots"
+    agent = tomllib.loads((slots_dir / "agent.toml").read_text())
+    coder = tomllib.loads((slots_dir / "coder.toml").read_text())
+    assert agent["port"] == 8081
+    assert coder["port"] == 8082
+
+
+def test_every_shipped_manifest_slot_has_an_explicit_slot_meta_row():
+    """No shipped manifest may fall through the slot table's silent default.
+
+    A slot id the table does not know becomes a slot of that literal name on
+    the default port 8090, so the tier would land on a port no other path
+    uses. Every slot a shipped manifest names must have its own row (#4349).
+    """
+    manifest_dir = Path(__file__).resolve().parents[2] / "installer" / "manifests" / "omni"
+    for path in sorted(manifest_dir.glob("*.json")):
+        hal0_block = json.loads(path.read_text(encoding="utf-8"))["hal0"]
+        entries = [hal0_block.get("primary"), hal0_block.get("coder"), *hal0_block.get("aux", [])]
+        for entry in entries:
+            if entry:
+                assert entry["slot"] in _SLOT_META, (path.name, entry["slot"])
 
 
 def test_apply_tier_with_an_image_model_starts_its_catalog_install(
@@ -230,7 +282,7 @@ def test_apply_honors_per_slot_override(isolated_app_client, tmp_hal0_home, monk
             "tier": "hal0-default",
             "storage_dir": tmp_hal0_home,
             "npu_opt_in": False,
-            # Override the agent slot (chat.primary -> "agent"): a different
+            # Override the agent slot: a different
             # curated model + the vulkan profile/device (coherent pair)
             # instead of the auto-derived rocm.
             "overrides": {
