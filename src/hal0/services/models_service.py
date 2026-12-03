@@ -2649,28 +2649,24 @@ def _prior(existing: Any, key: str) -> Any:
 # CodeQL note: the two drafter sinks in screen_draft_write, `os.path.isfile` and
 # `os.path.getsize`, still report py/path-injection (the rule this repo already
 # carries standing alerts for). Both take ONLY the value this guard returns,
-# which is confined to a model-store mount root or the model's own directory
-# by the lexical and the realpath `startswith` checks below. The model-directory
-# root is derived from the model row's `path`, which CodeQL counts as user
-# input, so the analyser cannot see the guard as a sanitiser. No new
+# which is confined to a configured model root by the lexical and realpath
+# `startswith` checks below. Request-provided target paths cannot widen these
+# roots. No new
 # capability: screen_vision_mmproj already checks the projector path on disk
 # the same way.
-def _require_draft_inside_store(draft: str, target_path: Any) -> str:
+def _require_draft_inside_store(draft: str) -> str:
     """The sanitised drafter path, or ``422 model.draft_outside_store``.
 
     The candidate is ``normpath(expanduser(draft))``; it must be absolute and
-    sit inside a model-store root (:func:`hal0.config.paths.model_mount_roots`)
-    or the model's own directory, lexically or once symlinks are resolved. Every
-    later file operation on the drafter uses ONLY the returned value. The
-    target path is normalised lexically to derive its directory and is never
-    touched on disk here.
+    sit inside a configured model root (:func:`hal0.config.paths.model_roots`)
+    lexically or once symlinks are resolved. Every later file operation on the
+    drafter uses ONLY the returned value. Request paths never widen allowed
+    roots.
     """
-    from hal0.config.paths import model_mount_roots
+    from hal0.config.paths import model_roots
     from hal0.errors import UnprocessableEntity
 
-    roots = [os.path.normpath(str(r)) for r in model_mount_roots()]
-    if target_path:
-        roots.append(os.path.dirname(os.path.normpath(os.path.expanduser(str(target_path)))))
+    roots = [os.path.normpath(str(r)) for r in model_roots()]
     roots = [r for r in roots if os.path.isabs(r)]
 
     candidate = os.path.normpath(os.path.expanduser(draft))
@@ -2684,7 +2680,7 @@ def _require_draft_inside_store(draft: str, target_path: Any) -> str:
             if real == real_root or real.startswith(real_root + os.sep):
                 return candidate
     raise UnprocessableEntity(
-        f"draft must be an absolute path inside the model store or beside the model: {draft}",
+        f"draft must be an absolute path inside a configured model store root: {draft}",
         code="model.draft_outside_store",
         details={"draft": draft, "allowed_roots": roots},
     )
@@ -2706,8 +2702,7 @@ def screen_draft_write(
     * ``422 model.draft_kind_readonly`` — the body carries ``draft_kind``; it is
       derived from the file, never set.
     * ``422 model.draft_outside_store`` — the path is not absolute, or resolves
-      outside every model-store root and outside the model's own directory, so
-      a slot container (which mounts only those) could never open it.
+      outside every configured model root.
     * ``422 model.draft_not_found`` — ``require_on_disk`` and the path is not a
       file. With ``require_on_disk=False`` (the pull route, whose drafter is
       not downloaded yet) a missing file is not screened and nothing is
@@ -2741,7 +2736,7 @@ def screen_draft_write(
             details={"field": "draft"},
         )
     target_path = body.get("path", _prior(existing, "path"))
-    safe_draft = _require_draft_inside_store(draft, target_path)
+    safe_draft = _require_draft_inside_store(draft)
     # The normalised path is the stored fact; nothing below reads the raw value.
     body["draft"] = safe_draft
     if not os.path.isfile(safe_draft):
