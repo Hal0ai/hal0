@@ -319,37 +319,46 @@ async def test_a_quiet_engine_of_another_start_is_torn_down_not_left_warming(
     assert container_stub.unload_calls, "torn down, not left in an adopted WARMING"
 
 
-async def test_a_halogen_slot_is_never_adopted_from_error_on_load(
+async def test_a_halogen_health_strike_error_is_adopted_by_load(
     slot_root: Path, container_stub: FakeContainerProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Named condition: halogen's in-container watchdog has not been read, so
-    the load path never brings a halogen slot back from ERROR."""
+    """A recovered health-strike error keeps the already gated halogen start."""
     sm = SlotManager(upstreams_registry=UpstreamRegistry())
     await _strike_into_error(sm, container_stub)
     container_stub.healthy = True
-    cfg = await sm._load_slot_config("chat")
     rec = sm._states[sm._key("chat")]
-    assert await sm._gated_start_matches("chat", cfg, rec, refuse_halogen=True)
+    assert await sm._gated_start_matches("chat", rec)
 
     from hal0.providers import halogen
 
     monkeypatch.setattr(
         "hal0.providers.container._spec_provider_for", lambda _cfg: halogen.HalogenProvider()
     )
-    assert not await sm._gated_start_matches("chat", cfg, rec, refuse_halogen=True)
-    assert await sm._gated_start_matches("chat", cfg, rec, refuse_halogen=False)
+    assert await sm._gated_start_matches("chat", rec)
+
+    slot = await sm.load("chat")
+    assert slot.state is SlotState.READY
+    assert container_stub.unload_calls == [] and container_stub.load_calls == []
 
 
 # ── status() adopting an ERROR record (#4274) ───────────────────────────────
 
 
-async def test_status_does_not_publish_a_restarted_engine_as_ready(
-    slot_root: Path, container_stub: FakeContainerProvider
+async def test_status_does_not_publish_a_restarted_halogen_engine_as_ready(
+    slot_root: Path,
+    container_stub: FakeContainerProvider,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sm = SlotManager(upstreams_registry=UpstreamRegistry())
     await _strike_into_error(sm, container_stub)
     container_stub.restart_by_systemd("chat")
     container_stub.healthy = True
+
+    from hal0.providers import halogen
+
+    monkeypatch.setattr(
+        "hal0.providers.container._spec_provider_for", lambda _cfg: halogen.HalogenProvider()
+    )
 
     snap = await sm.status("chat")
     assert snap.state is SlotState.ERROR, "a new start waits for a load that runs the gates"
@@ -362,6 +371,23 @@ async def test_status_still_adopts_the_gated_start(
     await _strike_into_error(sm, container_stub)
     container_stub.healthy = True
     assert (await sm.status("chat")).state is SlotState.READY
+
+
+async def test_status_adopts_a_recovered_halogen_health_strike(
+    slot_root: Path, container_stub: FakeContainerProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sm = SlotManager(upstreams_registry=UpstreamRegistry())
+    await _strike_into_error(sm, container_stub)
+    container_stub.healthy = True
+
+    from hal0.providers import halogen
+
+    monkeypatch.setattr(
+        "hal0.providers.container._spec_provider_for", lambda _cfg: halogen.HalogenProvider()
+    )
+    snap = await sm.status("chat")
+    assert snap.state is SlotState.READY
+    assert container_stub.unload_calls == [] and container_stub.load_calls == []
 
 
 async def test_status_does_not_adopt_a_load_whose_gate_raised(

@@ -998,6 +998,26 @@ def _reconcile_flm_store_link(store: str | None = None, *, still_locked: Any = N
     if os.path.normpath(store) == os.path.normpath(default):
         return store
 
+    # A default cache link that already resolves exactly to the configured
+    # store is the expected linked state. Every other canonical overlap is a
+    # configuration error: moving entries between these paths can compare a
+    # file with itself, or create a link loop when one path contains the other.
+    store_real = Path(os.path.realpath(store_p))
+    default_real = Path(os.path.realpath(default_p))
+    if default_p.is_symlink() and default_real == store_real:
+        return store
+    if (
+        store_real == default_real
+        or store_real.is_relative_to(default_real)
+        or default_real.is_relative_to(store_real)
+    ):
+        raise FLMStoreLinkError(
+            f"flm's cache {default} and the configured FLM store {store} resolve to the "
+            "same or overlapping directory. Set [models].flm_store to a separate path "
+            "outside flm's cache (or to the exact cache path), then retry.",
+            details=details,
+        )
+
     try:
         require_flm_store(store)
 
