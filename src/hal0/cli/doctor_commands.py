@@ -1104,6 +1104,16 @@ def wrappers(
         console.print(
             f"[green]✓[/green]  sudoers refreshed: {', '.join(wrappers_result['sudoers_refreshed'])}"
         )
+    # #4003: the memory engine's start gate and its fixed drop-in, through the
+    # same refresh_privileged_wrappers → _refresh_offline_gate as `hal0 update`.
+    gate_outcome = wrappers_result.get("offline_gate")
+    if gate_outcome == "refreshed":
+        console.print("[green]✓[/green]  memory engine start gate and its drop-in refreshed")
+    elif gate_outcome == "needs_systemd_254":
+        console.print(
+            "[yellow]![/yellow]  memory engine start gate installed, but offline start needs "
+            "systemd 254 or newer: its drop-in was not written"
+        )
     for seam, err in wrappers_result["errors"].items():
         console.print(f"[red]✗[/red]  {seam}: {err}")
 

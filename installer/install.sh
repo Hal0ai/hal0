@@ -176,6 +176,73 @@ unit_left_off_note() {
     info "${unit} is ${state}; left as is (run '${turn_on}' to turn it on)"
 }
 
+# install_root_file_atomic SRC DST MODE — replace DST with a copy of SRC by
+# rename (#4003): a temp file made by mktemp in DST's own directory, the bytes,
+# the mode, fsync, then `mv -fT` over DST, so DST is the old file or the new
+# one and never half of either, and a link at DST is replaced, not written
+# through. A root caller's new file is root's. The temp file goes on failure.
+install_root_file_atomic() {
+    local src="$1" dst="$2" mode="$3" tmp=""
+    tmp="$(mktemp "$(dirname -- "${dst}")/.$(basename -- "${dst}").XXXXXX")" || return 1
+    if cat -- "${src}" > "${tmp}" \
+        && chmod "${mode}" "${tmp}" \
+        && sync -- "${tmp}" \
+        && mv -fT -- "${tmp}" "${dst}"; then
+        return 0
+    fi
+    rm -f -- "${tmp}"
+    return 1
+}
+
+# offline_gate_systemd_ok — true when this box's systemd is 254 or newer (#4003).
+# The memory engine's offline-gate drop-in relies on RestartSteps= and
+# RestartMaxDelaySec=, which systemd 254 added; an older one ignores them and
+# would retry a refusing gate every 3 s for ever. The first line of
+# `systemctl --version` must be exactly `systemd <N>` or `systemd <N> ...`;
+# anything else, or no systemctl, counts as too old. Same rule as
+# hal0.memory.offline_start.parse_systemd_version.
+offline_gate_systemd_ok() {
+    local out="" first="" re='^systemd ([0-9]{1,6})( .*)?$'
+    out="$(systemctl --version 2>/dev/null)" || return 1
+    first="${out%%$'\n'*}"
+    [[ "${first}" =~ ${re} ]] || return 1
+    (( 10#${BASH_REMATCH[1]} >= 254 ))
+}
+
+# offline_gate_runtime_setup CONF [DIR] [OWNER_UID] — make the memory engine's
+# runtime directory root's (#4003, ADR-0067). CONF is the fixed tmpfiles file
+# already written to /etc/tmpfiles.d. A DIR (default /run/hal0-hindsight) that is
+# not a real directory owned by OWNER_UID (default 0) with no write for others
+# is removed whole first, without following any link (`rm -rf` unlinks a link
+# instead of entering it, at the top and inside); then `systemd-tmpfiles
+# --create CONF` makes the root-owned directory and the one empty file in it
+# that the engine's account may fill. A directory that is already root's is
+# left as it is. systemd-tmpfiles creates the file with O_EXCL|O_NOFOLLOW.
+offline_gate_runtime_setup() {
+    local conf="$1" dir="${2:-/run/hal0-hindsight}" owner="${3:-0}" facts="" uid="" mode=""
+    if [[ -e "${dir}" || -L "${dir}" ]]; then
+        facts="$(stat -c '%u %a' -- "${dir}" 2>/dev/null)" || facts=""
+        uid="${facts%% *}"
+        mode="${facts##* }"
+        if [[ -L "${dir}" || ! -d "${dir}" || "${uid}" != "${owner}" || -z "${mode}" ]] \
+            || (( 8#${mode} & 8#022 )); then
+            rm -rf --one-file-system -- "${dir}" || return 1
+        fi
+    fi
+    # systemd-tmpfiles runs from one of these fixed paths: the first that is a
+    # regular file and not a link. Any further arguments replace the list (tests).
+    local candidates=("${@:4}") tool="" candidate=""
+    (( ${#candidates[@]} )) || candidates=(/usr/bin/systemd-tmpfiles /bin/systemd-tmpfiles)
+    for candidate in "${candidates[@]}"; do
+        if [[ -f "${candidate}" && ! -L "${candidate}" ]]; then
+            tool="${candidate}"
+            break
+        fi
+    done
+    [[ -n "${tool}" ]] || return 1
+    "${tool}" --create "${conf}"
+}
+
 # Report the exit of `hermes_gateway_regen install|migrate`. Exit 3 means the
 # gateway moved onto hermes-gateway.service and only the old suffixed unit
 # file is left (GatewayCleanupError); any other non-zero exit warns `failed`.
@@ -2436,6 +2503,64 @@ PYEOF
         die "${SYSTEMCTL_SRC} not found — the slot-lifecycle seam cannot be installed; hal0 would be unable to start any slot"
     else
         warn "${SYSTEMCTL_SRC} not found — systemctl seam helper not installed"
+    fi
+
+    # #4003 (ADR-0067): the memory engine's start gate and the fixed drop-in
+    # that runs it as ExecStartPre= before every engine start. The gate decides
+    # each time whether the engine starts offline, online, or not at all (a
+    # model file missing and no network). Real installs only: the drop-in names
+    # the gate at the fixed /usr/lib/hal0/bin (LIB_DIR is /usr/lib/hal0 whatever
+    # HAL0_PREFIX says), which a dev install does not have. The gate goes first
+    # and the drop-in second, each by atomic rename, so the drop-in never names
+    # a gate that is not there; a failed gate write leaves the drop-in alone.
+    # The `systemctl daemon-reload` after this seam section picks the drop-in
+    # up, before the engine's own block below starts the engine. `hal0 update`
+    # refreshes both the same way (updater.refresh_privileged_wrappers). Fixed
+    # text, nothing per box; only root writes either. The drop-in goes only to
+    # systemd 254 or newer (offline_gate_systemd_ok); on an older one an
+    # earlier run's drop-in is removed, and the same reload picks that up.
+    START_GATE_SRC="${REPO_ROOT}/installer/wrappers/hal0-hs-start-gate"
+    OFFLINE_GATE_DROPIN_SRC="${REPO_ROOT}/installer/systemd/hindsight-api.service.d/zzzz-hal0-offline-gate.conf"
+    OFFLINE_TMPFILES_SRC="${REPO_ROOT}/installer/tmpfiles.d/hal0-hindsight.conf"
+    if [[ "${DEV_MODE}" -eq 0 && -f "${START_GATE_SRC}" && -f "${OFFLINE_GATE_DROPIN_SRC}" \
+        && -f "${OFFLINE_TMPFILES_SRC}" ]]; then
+        OFFLINE_GATE_DROPIN_DST="${UNIT_DIR}/hindsight-api.service.d/zzzz-hal0-offline-gate.conf"
+        OFFLINE_TMPFILES_DST="/etc/tmpfiles.d/hal0-hindsight.conf"
+        offline_gate_ok=0
+        offline_gate_systemd_ok && offline_gate_ok=1
+        if [[ "${offline_gate_ok}" -eq 0 ]]; then
+            info "the memory engine keeps starting online: offline start needs systemd 254 or newer"
+            if [[ -e "${OFFLINE_GATE_DROPIN_DST}" || -L "${OFFLINE_GATE_DROPIN_DST}" ]]; then
+                if rm -f -- "${OFFLINE_GATE_DROPIN_DST}"; then
+                    info "removed ${OFFLINE_GATE_DROPIN_DST}"
+                else
+                    warn "could not remove ${OFFLINE_GATE_DROPIN_DST}"
+                fi
+            fi
+        fi
+        if install -d -m 0755 -o root -g root "${LIB_DIR}/bin" \
+            && install_root_file_atomic "${START_GATE_SRC}" "${LIB_DIR}/bin/hal0-hs-start-gate" 0755; then
+            info "wrote ${LIB_DIR}/bin/hal0-hs-start-gate"
+            if [[ "${offline_gate_ok}" -eq 1 ]]; then
+                # Root's runtime directory first (the tmpfiles file, then the
+                # directory and its one file), then the drop-in that uses it.
+                if install -d -m 0755 -o root -g root "$(dirname -- "${OFFLINE_TMPFILES_DST}")" \
+                    && install_root_file_atomic "${OFFLINE_TMPFILES_SRC}" "${OFFLINE_TMPFILES_DST}" 0644 \
+                    && offline_gate_runtime_setup "${OFFLINE_TMPFILES_DST}"; then
+                    info "wrote ${OFFLINE_TMPFILES_DST} and set up /run/hal0-hindsight"
+                    if install -d -m 0755 -o root -g root "${UNIT_DIR}/hindsight-api.service.d" \
+                        && install_root_file_atomic "${OFFLINE_GATE_DROPIN_SRC}" "${OFFLINE_GATE_DROPIN_DST}" 0644; then
+                        info "wrote ${OFFLINE_GATE_DROPIN_DST}"
+                    else
+                        warn "could not write the memory engine's offline-gate drop-in; it keeps starting online"
+                    fi
+                else
+                    warn "could not set up the memory engine's runtime directory; it keeps starting online"
+                fi
+            fi
+        else
+            warn "could not install ${LIB_DIR}/bin/hal0-hs-start-gate; the memory engine keeps starting online"
+        fi
     fi
 
     # sudoers grant for the systemctl seam. Real installs only; visudo-validate

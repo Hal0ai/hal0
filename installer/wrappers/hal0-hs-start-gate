@@ -1,0 +1,1114 @@
+#!/usr/bin/env python3
+"""hal0-hs-start-gate: decide at every start whether the memory engine runs offline (#4003).
+
+ADR-0067. hal0's fixed drop-in for ``hindsight-api``
+(``hindsight-api.service.d/zzzz-hal0-offline-gate.conf``) runs this file
+before every start of the unit, hal0's and the service manager's alike (a
+boot, a crash restart, a restart by hand)::
+
+    ExecStartPre=/var/lib/hal0/memory/hindsight/.venv/bin/python -I /usr/lib/hal0/bin/hal0-hs-start-gate
+
+It runs as the unit's ``User=`` (``hal0``), in the unit's working directory,
+with the unit's environment, and reads which models the engine will load and
+where their cache is from that environment only. For each model it resolves
+``refs/main`` the way huggingface_hub does offline, and checks that the
+snapshot it names holds every file the engine will load, each linked the way
+the hub links it. Then:
+
+* complete: it writes ``HF_HUB_OFFLINE=1`` and ``TRANSFORMERS_OFFLINE=1`` to
+  ``/run/hal0-hindsight/offline.env`` (the drop-in's ``EnvironmentFile=-``,
+  which systemd reads again for ``ExecStart=``) and exits 0: the engine
+  starts offline;
+* not complete, and one bounded attempt to the endpoint the engine would use
+  answers: it writes an empty file and exits 0: the engine starts online and
+  fetches;
+* not complete, and that attempt fails: one line on stderr naming the model
+  and the file, exit 1. systemd refuses the start and its restart runs the
+  gate again, so the engine starts by itself once the network or the file
+  returns;
+* a configuration on :data:`CANNOT_TELL`: an empty file, exit 0 (online, as
+  before this gate);
+* any internal error, or its own deadline: one line, exit 1.
+
+The runtime directory ``/run/hal0-hindsight`` belongs to root (mode 0755,
+made by systemd-tmpfiles from a fixed ``/etc/tmpfiles.d`` file that root-run
+steps write), and in it is the one file ``offline.env``, empty, mode 0600,
+owned by the engine's account. Nothing in that directory can be created,
+replaced or linked by that account: the gate writes only the content of that
+one file. It opens the existing file ``O_WRONLY|O_NOFOLLOW`` (never
+``O_CREAT``), checks with ``fstat`` that it is a regular file owned by its own
+uid with a link count of 1 (and that the directory is root's and not writable
+by others), truncates it, and writes into it. Anything else refuses the start
+with one line. systemd, as root, reads that file for ``ExecStart=``, so what
+root reads is a file the account can only fill with text. Nothing else is
+written, and no model file is opened (only the small JSON files that say
+which other files a model needs).
+
+It is a correctness guard, not a security boundary: it runs as the engine's
+own account and writes a file that account owns.
+
+Standard library only: the engine's interpreter cannot import hal0.
+``--report`` prints the decision as JSON and writes nothing; hal0's status
+and doctor rows run it that way, so they say what the next start would do by
+the same rules. ``--runtime-dir`` exists for tests.
+"""
+
+from __future__ import annotations
+
+import errno
+import json
+import os
+import re
+import signal
+import stat
+import sys
+import threading
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+
+#: Made by systemd-tmpfiles (``/etc/tmpfiles.d/hal0-hindsight.conf``): a
+#: directory root owns, with the one file the account writes.
+RUNTIME_DIR = "/run/hal0-hindsight"
+#: The uid that must own :data:`RUNTIME_DIR` (``--runtime-owner-uid`` is for tests).
+RUNTIME_OWNER_UID = 0
+#: The remedy every runtime-file refusal names.
+RUNTIME_FIX = "run `sudo hal0 doctor wrappers --fix`"
+#: The stderr reason is cut at this many characters.
+REASON_CAP = 300
+CUT_MARKER = " ...[cut]"
+#: The drop-in's ``EnvironmentFile=-/run/hal0-hindsight/offline.env``.
+ENV_FILE_NAME = "offline.env"
+ENV_FILE_MODE = 0o600
+OFFLINE_ENV_TEXT = "HF_HUB_OFFLINE=1\nTRANSFORMERS_OFFLINE=1\n"
+#: The whole gate, well under the unit's ``TimeoutStartSec=120``.
+DEADLINE_S = 10
+#: The one attempt to the model host.
+PROBE_TIMEOUT_S = 3.0
+#: huggingface_hub's endpoint when ``HF_ENDPOINT`` is not set.
+DEFAULT_ENDPOINT = "https://huggingface.co"
+#: ``refs/main`` is a 40-character revision; anything longer is refused.
+REF_CAP = 256
+#: Every JSON file read from the cache (``modules.json`` and the like).
+CONTENT_CAP = 64 * 1024
+
+# The variables the engine reads to pick its models (hindsight_api/config.py
+# ENV_EMBEDDINGS_* / ENV_RERANKER_*). A test pins them against what hal0
+# renders (src/hal0/memory/extraction_env.py, embedder_record.py).
+EMBEDDINGS_PROVIDER_ENV = "HINDSIGHT_API_EMBEDDINGS_PROVIDER"
+EMBEDDINGS_MODEL_ENV = "HINDSIGHT_API_EMBEDDINGS_LOCAL_MODEL"
+RERANKER_PROVIDER_ENV = "HINDSIGHT_API_RERANKER_PROVIDER"
+RERANKER_MODEL_ENV = "HINDSIGHT_API_RERANKER_LOCAL_MODEL"
+MODEL_VARIABLES = (
+    EMBEDDINGS_PROVIDER_ENV,
+    EMBEDDINGS_MODEL_ENV,
+    RERANKER_PROVIDER_ENV,
+    RERANKER_MODEL_ENV,
+)
+#: The provider whose model the engine loads in-process from the hub cache.
+LOCAL_PROVIDER = "local"
+#: Reranker providers that load nothing from the hub (hal0's RERANKER_PROVIDERS).
+NO_HUB_RERANKERS = frozenset({"rrf", "litellm", "tei"})
+#: Variables that say where the hub cache is.
+CACHE_VARIABLES = (
+    "HF_HOME",
+    "HF_HUB_CACHE",
+    "HUGGINGFACE_HUB_CACHE",
+    "TRANSFORMERS_CACHE",
+    "SENTENCE_TRANSFORMERS_HOME",
+)
+ENDPOINT_VARIABLE = "HF_ENDPOINT"
+PROXY_VARIABLES = (
+    "https_proxy",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "HTTP_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+)
+OFFLINE_VARIABLES = ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+
+#: What the gate cannot judge, in the order it looks. Each starts the engine
+#: online, as before this gate. ``hal0 memory status`` names the item.
+CANNOT_TELL: dict[str, str] = {
+    "dotenv": "a .env file in the engine's working directory or above it, which the engine "
+    "loads over its unit's environment",
+    "reranker_members": "reranker fallback members (HINDSIGHT_API_RERANKER_<n>_*)",
+    "in_process_llm": "an in-process LLM provider that downloads its model (llamacpp)",
+    "cache_moved": "a model cache variable that points outside HF_HOME's layout",
+    "model_unset": "a model variable left unset, so the engine loads its own default",
+    "non_local_provider": "a provider the gate does not check",
+    "model_not_repo": "a model that is not named by a plain hub repo id",
+}
+
+_REPO_RE = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9._-]{0,95}/)?[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+_REV_RE = re.compile(r"[0-9a-f]{40}")
+_BLOB_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+#: A file or directory name taken from a JSON file of the snapshot.
+_NAME_RE = re.compile(
+    r"[A-Za-z0-9_][A-Za-z0-9._-]{0,199}(?:/[A-Za-z0-9_][A-Za-z0-9._-]{0,199}){0,7}"
+)
+_RERANKER_MEMBER_RE = re.compile(r"HINDSIGHT_API_RERANKER_[0-9]+_[A-Z0-9_]*")
+_PROVIDER_KEY_RE = re.compile(r"HINDSIGHT_API_[A-Z0-9_]*PROVIDER")
+_DOWNLOADING_LLM_PROVIDERS = frozenset({"llamacpp"})
+_TRUTHY = frozenset({"1", "ON", "YES", "TRUE"})
+
+_WEIGHTS = ("model.safetensors", "pytorch_model.bin")
+_WEIGHT_INDEXES = ("model.safetensors.index.json", "pytorch_model.bin.index.json")
+_VOCAB_FILES = (
+    "vocab.txt",
+    "vocab.json",
+    "spiece.model",
+    "sentencepiece.bpe.model",
+    "tokenizer.model",
+)
+_TOKENIZER_FILE_KEYS = ("vocab_file", "merges_file", "tokenizer_file")
+#: sentence-transformers files the embedder is loaded with when the model
+#: ships them, and without, silently and on the library's defaults, when it
+#: does not (``load_file_path`` turns "not found" into ``None``). Each must be
+#: in the snapshot or recorded as absent upstream (:meth:`_Snapshot.marker`).
+SENTENCE_BERT_CONFIG = "sentence_bert_config.json"
+ST_CONFIG = "config_sentence_transformers.json"
+MODULES_FILE = "modules.json"
+#: Where huggingface_hub records "the hub said 404 for this file at this
+#: commit": ``<repo cache>/.no_exist/<commit>/<file>``, an empty file.
+NO_EXIST_DIR = ".no_exist"
+#: The hub answers a resolve with this header: the commit, 40 hex digits.
+_COMMIT_HEADER = "X-Repo-Commit"
+#: The hub's reason for a refusal ("GatedRepo", ...): sent on a gated repo's 401.
+_ERROR_CODE_HEADER = "X-Error-Code"
+#: What :func:`probe_endpoint` returns (instead of ``False``) when the hub is
+#: there but the repository is gated or private and the engine has no token.
+NEEDS_TOKEN = "needs_token"
+#: Where huggingface_hub reads the token from, in this order: ``HF_TOKEN``,
+#: ``HUGGING_FACE_HUB_TOKEN``, then the file named by ``HF_TOKEN_PATH`` (else
+#: ``$HF_HOME/token``); ``HF_HUB_DISABLE_IMPLICIT_TOKEN`` turns all three off
+#: (huggingface_hub utils/_auth.py ``get_token``, utils/_headers.py
+#: ``get_token_to_send``, constants.py ``HF_TOKEN_PATH``).
+_TOKEN_VARIABLES = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")
+#: sentence-transformers modules that load no file of their own.
+_FILELESS_MODULE_SUFFIXES = (".Normalize",)
+
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+_FILE_READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
+
+
+class UnsafePath(OSError):
+    """A link, a non-regular file or an oversize file where a plain file was expected."""
+
+    def __init__(self, path: str, reason: str) -> None:
+        super().__init__(errno.ELOOP, f"{path}: {reason}")
+
+
+class Incomplete(Exception):
+    """The snapshot lacks something the engine will load; the message says what."""
+
+
+class Absent(Incomplete):
+    """Nothing at all is there under that name (not a broken link or a gone blob)."""
+
+
+class Deadline(Exception):
+    """The gate ran past :data:`DEADLINE_S`."""
+
+
+# ── the no-follow reader (same rules as src/hal0/security/nofollow.py) ──────
+
+
+def _is_trusted(st: os.stat_result) -> bool:
+    return st.st_uid in {0, os.geteuid()} and not st.st_mode & 0o022
+
+
+def open_dir(path: str) -> int:
+    """Descriptor of ``path``, walked from ``/``; below an untrusted directory no link is followed."""
+    fd = os.open("/", _DIR_FLAGS)
+    try:
+        for name in os.path.abspath(path).split("/")[1:]:
+            if not name:
+                continue
+            flags = _DIR_FLAGS if _is_trusted(os.fstat(fd)) else _DIR_FLAGS | os.O_NOFOLLOW
+            try:
+                nfd = os.open(name, flags, dir_fd=fd)
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise UnsafePath(path, "a symlink or not a directory on the way") from exc
+                raise
+            os.close(fd)
+            fd = nfd
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _read_at(dfd: int, name: str, label: str, max_bytes: int) -> bytes | None:
+    """Bytes of regular file ``name`` in ``dfd`` (``None`` when absent); never follows a link.
+
+    The type is checked with ``lstat`` before anything is opened, so a FIFO or
+    a device is never opened at all; the open itself is ``O_NOFOLLOW|O_NONBLOCK``
+    and the type is checked again on the descriptor, for a swap in between.
+    """
+    try:
+        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        raise UnsafePath(label, "a symlink")
+    if not stat.S_ISREG(st.st_mode):
+        raise UnsafePath(label, "not a regular file")
+    try:
+        fd = os.open(name, _FILE_READ_FLAGS, dir_fd=dfd)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise UnsafePath(label, "a symlink") from exc
+        raise
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise UnsafePath(label, "not a regular file")
+        data = fh.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise UnsafePath(label, f"larger than {max_bytes} bytes")
+    return data
+
+
+def read_bytes(path: str, max_bytes: int = CONTENT_CAP) -> bytes | None:
+    """Bytes of regular file ``path`` (``None`` when absent); a link, non-file or oversize is refused."""
+    try:
+        dfd = open_dir(os.path.dirname(os.path.abspath(path)))
+    except FileNotFoundError:
+        return None
+    try:
+        return _read_at(dfd, os.path.basename(path), path, max_bytes)
+    finally:
+        os.close(dfd)
+
+
+# ── the snapshot ────────────────────────────────────────────────────────────
+
+
+def _subdir(dfd: int, name: str, label: str) -> int:
+    """``name`` in ``dfd`` as a real directory; :class:`Incomplete` when missing or a link."""
+    try:
+        return os.open(name, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=dfd)
+    except FileNotFoundError:
+        raise Absent(f"{label} is missing") from None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise Incomplete(f"{label} is a link or not a directory") from None
+        raise
+
+
+class _Snapshot:
+    """One model's snapshot under the hub cache, opened without following any link."""
+
+    def __init__(self) -> None:
+        self.fds: list[int] = []
+        self.revision: str | None = None
+        self.model = self.snap = self.blobs = -1
+
+    def open(self, hf_home: str, repo: str) -> None:
+        try:
+            home = open_dir(hf_home)
+        except FileNotFoundError:
+            raise Incomplete(f"the model cache {hf_home} is missing") from None
+        except UnsafePath:
+            raise Incomplete(f"the model cache {hf_home} is reached through a link") from None
+        self.fds.append(home)
+        hub = self._open(home, "hub", "hub/")
+        model = self._open(hub, "models--" + repo.replace("/", "--"), "the model's cache entry")
+        self.model = model
+        refs = self._open(model, "refs", "refs/")
+        try:
+            raw = _read_at(refs, "main", "refs/main", REF_CAP)
+        except UnsafePath as exc:
+            raise Incomplete(f"refs/main cannot be read ({exc.strerror})") from None
+        if raw is None:
+            raise Incomplete("refs/main is missing")
+        try:
+            rev = raw.decode("ascii")
+        except UnicodeDecodeError:
+            rev = ""
+        if not _REV_RE.fullmatch(rev):
+            raise Incomplete("refs/main does not name a revision")
+        self.revision = rev
+        snapshots = self._open(model, "snapshots", "snapshots/")
+        self.snap = self._open(snapshots, rev, f"snapshot {rev}")
+        self.blobs = self._open(model, "blobs", "blobs/")
+
+    def _open(self, dfd: int, name: str, label: str) -> int:
+        fd = _subdir(dfd, name, label)
+        self.fds.append(fd)
+        return fd
+
+    def close(self) -> None:
+        for fd in reversed(self.fds):
+            os.close(fd)
+        self.fds = []
+
+    def _blob(self, name: str) -> str:
+        """The blob behind entry ``name``; :class:`Incomplete` unless the hub would have linked it so.
+
+        huggingface_hub makes every snapshot entry a relative link into the
+        repo's ``blobs/``: exactly ``../`` * (depth + 1) + ``blobs/<hex>``,
+        every directory on the way a real one, the blob a regular file.
+        """
+        if not _NAME_RE.fullmatch(name):
+            raise Incomplete(f"{name!r} is not a file name the gate checks")
+        parts = name.split("/")
+        opened: list[int] = []
+        try:
+            dfd = self.snap
+            for i, part in enumerate(parts[:-1]):
+                dfd = _subdir(dfd, part, "/".join(parts[: i + 1]))
+                opened.append(dfd)
+            try:
+                target = os.readlink(parts[-1], dir_fd=dfd)
+            except FileNotFoundError:
+                raise Absent(f"{name} is missing") from None
+            except OSError as exc:
+                if exc.errno == errno.EINVAL:
+                    raise Incomplete(f"{name} is not a link into the cache's blobs") from None
+                raise
+        finally:
+            for fd in reversed(opened):
+                os.close(fd)
+        prefix = "../" * (len(parts) + 1) + "blobs/"
+        blob = target[len(prefix) :] if target.startswith(prefix) else ""
+        if not _BLOB_RE.fullmatch(blob):
+            raise Incomplete(f"{name} links out of its snapshot")
+        try:
+            st = os.stat(blob, dir_fd=self.blobs, follow_symlinks=False)
+        except FileNotFoundError:
+            raise Incomplete(f"{name} is missing (its blob is gone)") from None
+        if not stat.S_ISREG(st.st_mode):
+            raise Incomplete(f"{name} is not a regular file in the cache")
+        return blob
+
+    def has(self, name: str) -> bool:
+        try:
+            self._blob(name)
+        except Incomplete:
+            return False
+        return True
+
+    def need(self, name: str) -> None:
+        self._blob(name)
+
+    def marker(self, name: str) -> bool:
+        """True when huggingface_hub recorded ``name`` as absent upstream at this revision.
+
+        The library writes ``<repo cache>/.no_exist/<commit>/<name>`` as an
+        empty file when the hub answers 404 for the file (and sends the commit
+        in ``X-Repo-Commit``). The cache belongs to the engine's account, so
+        the marker is read with lstat only: an empty regular file counts; a
+        link (at any step), a FIFO, a directory or a file with content does
+        not, and nothing is opened but directories.
+        """
+        if not _NAME_RE.fullmatch(name) or self.revision is None:
+            return False
+        *directories, last = name.split("/")
+        opened: list[int] = []
+        try:
+            dfd = self.model
+            for part in (NO_EXIST_DIR, self.revision, *directories):
+                dfd = os.open(part, _DIR_FLAGS | os.O_NOFOLLOW, dir_fd=dfd)
+                opened.append(dfd)
+            st = os.stat(last, dir_fd=dfd, follow_symlinks=False)
+        except OSError:
+            return False
+        finally:
+            for fd in reversed(opened):
+                os.close(fd)
+        return stat.S_ISREG(st.st_mode) and st.st_size == 0
+
+    def need_or_absent_upstream(self, name: str) -> None:
+        """``name`` is in the snapshot, or the hub is on record as not having it.
+
+        A marker excuses only a name with nothing there at all: a link that
+        points the wrong way, or a gone blob, is still incomplete.
+        """
+        try:
+            self._blob(name)
+        except Absent:
+            if not self.marker(name):
+                raise
+
+    def json(self, name: str) -> object:
+        blob = self._blob(name)
+        try:
+            raw = _read_at(self.blobs, blob, name, CONTENT_CAP)
+        except UnsafePath as exc:
+            raise Incomplete(f"{name} cannot be read ({exc.strerror})") from None
+        if raw is None:
+            raise Incomplete(f"{name} is missing (its blob is gone)")
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise Incomplete(f"{name} is not valid JSON") from None
+
+    def directory(self, name: str) -> None:
+        dfd = self.snap
+        opened: list[int] = []
+        try:
+            parts = name.split("/")
+            for i, part in enumerate(parts):
+                dfd = _subdir(dfd, part, "/".join(parts[: i + 1]))
+                opened.append(dfd)
+        finally:
+            for fd in reversed(opened):
+                os.close(fd)
+
+
+def _weights(snap: _Snapshot, where: str = "") -> None:
+    if any(snap.has(where + name) for name in _WEIGHTS):
+        return
+    for index in _WEIGHT_INDEXES:
+        if not snap.has(where + index):
+            continue
+        data = snap.json(where + index)
+        shards = data.get("weight_map") if isinstance(data, dict) else None
+        names = set(shards.values()) if isinstance(shards, dict) else set()
+        if not names or not all(isinstance(n, str) for n in names):
+            raise Incomplete(f"{where}{index} names no shards")
+        for shard in sorted(names):
+            snap.need(where + shard)
+        return
+    raise Incomplete(f"{where}{_WEIGHTS[0]} (the weights) is missing")
+
+
+def _tokenizer(snap: _Snapshot, where: str = "") -> None:
+    """The tokenizer's files.
+
+    ``tokenizer_config.json`` carries ``model_max_length``: without it
+    transformers sets the maximum to ``VERY_LARGE_INTEGER`` and stops
+    truncating to it (``tokenization_utils_base.py`` 1057 and 2415-2424 at
+    5.22.1), so ``tokenizer.json`` alone is not a complete tokenizer; a model
+    that ships no config has the hub's 404 on record (a marker).
+    ``special_tokens_map.json`` is read only when the config has no
+    ``added_tokens_decoder`` (1892), the special tokens' behaviour is in
+    ``tokenizer.json``, and a missing pad token raises (2429): not required.
+    """
+    if snap.has(where + "tokenizer.json"):
+        snap.need_or_absent_upstream(where + "tokenizer_config.json")
+        return
+    if not snap.has(where + "tokenizer_config.json"):
+        raise Incomplete(f"{where}tokenizer.json (the tokenizer) is missing")
+    data = snap.json(where + "tokenizer_config.json")
+    named = [data.get(k) for k in _TOKENIZER_FILE_KEYS] if isinstance(data, dict) else []
+    named = [n for n in named if isinstance(n, str) and n]
+    if named:
+        for name in named:
+            if not snap.has(where + name):
+                raise Incomplete(f"{where}{name}, which the tokenizer config names, is missing")
+        return
+    vocab = [name for name in _VOCAB_FILES if snap.has(where + name)]
+    if not vocab:
+        raise Incomplete(
+            f"{where}tokenizer.json (the tokenizer) is missing, and so is its vocabulary"
+        )
+    if vocab == ["vocab.json"] and not snap.has(where + "merges.txt"):
+        raise Incomplete(f"{where}merges.txt, which the tokenizer's vocab.json needs, is missing")
+
+
+def _module_list(snap: _Snapshot) -> list[dict]:
+    """The modules ``modules.json`` lists, each checked to be a path and a type."""
+    data = snap.json(MODULES_FILE)
+    if not isinstance(data, list) or not data:
+        raise Incomplete("modules.json lists no modules")
+    for module in data:
+        if not isinstance(module, dict):
+            raise Incomplete("modules.json has an entry that is not a module")
+        if not isinstance(module.get("path"), str) or not isinstance(module.get("type"), str):
+            raise Incomplete("modules.json has a module with no path or type")
+    return data
+
+
+def _transformer_dir(modules: list[dict]) -> str:
+    """Where the Transformer's own files are: ``""`` (the root) or ``<dir>/``.
+
+    Models saved by older sentence-transformers keep them under
+    ``0_Transformer`` and list that as the first module's path.
+    """
+    first = modules[0]
+    path = first["path"]
+    if not first["type"].endswith(".Transformer") or path == "":
+        return ""
+    if not _NAME_RE.fullmatch(path):
+        raise Incomplete(f"modules.json names a module path the gate cannot check: {path!r}")
+    return path + "/"
+
+
+def _modules(snap: _Snapshot, modules: list[dict]) -> None:
+    """For every module ``modules.json`` lists: its directory and its configuration.
+
+    Without ``modules.json`` sentence-transformers does not fail: it builds a
+    Transformer with mean pooling and no Normalize, which for
+    ``BAAI/bge-small-en-v1.5`` (CLS pooling and Normalize) gives other vectors.
+    A module directory is never excused by a marker.
+    """
+    for module in modules:
+        path, kind = module["path"], module["type"]
+        if path == "" or kind.endswith(_FILELESS_MODULE_SUFFIXES):
+            continue  # the root Transformer (config.json, checked) or a module with no files
+        if not _NAME_RE.fullmatch(path):
+            raise Incomplete(f"modules.json names a module path the gate cannot check: {path!r}")
+        snap.directory(path)
+        snap.need(f"{path}/config.json")
+        if kind.endswith(".Dense"):
+            _weights(snap, f"{path}/")
+
+
+def check_model(hf_home: str, repo: str, role: str) -> tuple[str | None, str | None]:
+    """``(revision, None)`` when the snapshot ``refs/main`` names is complete, else ``(rev, problem)``."""
+    snap = _Snapshot()
+    try:
+        snap.open(hf_home, repo)
+        modules: list[dict] | None = None
+        where = ""
+        if role == "embedder" and snap.has(MODULES_FILE):
+            modules = _module_list(snap)
+            where = _transformer_dir(modules)
+        snap.need(where + "config.json")
+        _weights(snap, where)
+        _tokenizer(snap, where)
+        if role == "embedder":
+            # sentence-transformers loads each of these when the model ships it
+            # and, silently, on its defaults when the hub says it does not: so
+            # each is in the snapshot or on record as absent upstream (a marker).
+            # A model with no modules.json at all gets the default modules; the
+            # marker is accepted for modules.json only in that case, never for
+            # a modules.json that is there.
+            snap.need_or_absent_upstream(where + SENTENCE_BERT_CONFIG)
+            snap.need_or_absent_upstream(ST_CONFIG)
+            if modules is None:
+                snap.need_or_absent_upstream(MODULES_FILE)
+            else:
+                _modules(snap, modules)
+    except Incomplete as exc:
+        return snap.revision, str(exc)
+    finally:
+        snap.close()
+    return snap.revision, None
+
+
+# ── which models the engine loads ──────────────────────────────────────────
+
+
+def _dotenv(cwd: str, top: str | None) -> str | None:
+    """The ``.env`` the engine would load (``find_dotenv(usecwd=True)`` walks up from its cwd)."""
+    directory = os.path.abspath(cwd)
+    stop = os.path.abspath(top) if top else None
+    while True:
+        candidate = os.path.join(directory, ".env")
+        try:
+            os.lstat(candidate)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return candidate
+        else:
+            return candidate
+        parent = os.path.dirname(directory)
+        if directory == stop or parent == directory:
+            return None
+        directory = parent
+
+
+def _cannot_tell(
+    environ: dict[str, str], cwd: str, dotenv_top: str | None
+) -> tuple[str, str] | None:
+    found = _dotenv(cwd, dotenv_top)
+    if found:
+        return "dotenv", found
+    members = sorted(k for k in environ if _RERANKER_MEMBER_RE.fullmatch(k))
+    if members:
+        return "reranker_members", members[0]
+    llm = sorted(
+        k
+        for k, v in environ.items()
+        if _PROVIDER_KEY_RE.fullmatch(k) and v.strip().lower() in _DOWNLOADING_LLM_PROVIDERS
+    )
+    if llm:
+        return "in_process_llm", f"{llm[0]}={environ[llm[0]]}"
+    hf_home = environ.get("HF_HOME")
+    if not hf_home or not os.path.isabs(hf_home):
+        return "cache_moved", f"HF_HOME is {hf_home!r}, not an absolute path"
+    hub = os.path.join(os.path.normpath(hf_home), "hub")
+    for var in CACHE_VARIABLES[1:]:
+        value = environ.get(var)
+        if value is not None and os.path.normpath(value or ".") != hub:
+            return "cache_moved", f"{var} is {value!r}, not {hub}"
+    embed_provider = environ.get(EMBEDDINGS_PROVIDER_ENV)
+    embed_model = environ.get(EMBEDDINGS_MODEL_ENV)
+    rerank_provider = environ.get(RERANKER_PROVIDER_ENV)
+    for var, value in (
+        (EMBEDDINGS_PROVIDER_ENV, embed_provider),
+        (EMBEDDINGS_MODEL_ENV, embed_model),
+    ):
+        if not value:
+            return "model_unset", f"{var} is not set"
+    if embed_provider != LOCAL_PROVIDER:
+        return "non_local_provider", f"{EMBEDDINGS_PROVIDER_ENV}={embed_provider}"
+    if not rerank_provider:
+        return "model_unset", f"{RERANKER_PROVIDER_ENV} is not set"
+    names = [embed_model]
+    if rerank_provider == LOCAL_PROVIDER:
+        rerank_model = environ.get(RERANKER_MODEL_ENV)
+        if not rerank_model:
+            return "model_unset", f"{RERANKER_MODEL_ENV} is not set"
+        names.append(rerank_model)
+    elif rerank_provider not in NO_HUB_RERANKERS:
+        return "non_local_provider", f"{RERANKER_PROVIDER_ENV}={rerank_provider}"
+    for name in names:
+        if not _REPO_RE.fullmatch(name):
+            return "model_not_repo", repr(name)
+        if os.path.lexists(os.path.join(cwd, name)):
+            return "model_not_repo", f"{name} is also a path beside the engine"
+    return None
+
+
+def _models(environ: dict[str, str]) -> list[tuple[str, str]]:
+    models = [("embedder", environ[EMBEDDINGS_MODEL_ENV])]
+    if environ.get(RERANKER_PROVIDER_ENV) == LOCAL_PROVIDER:
+        models.append(("reranker", environ[RERANKER_MODEL_ENV]))
+    return models
+
+
+# ── the probe ───────────────────────────────────────────────────────────────
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args: object, **_kwargs: object) -> None:
+        return None  # a redirect is an answer; following it would be a second attempt
+
+
+def _proxies(environ: dict[str, str], host: str) -> dict[str, str]:
+    def first(*names: str) -> str:
+        return next((environ[n] for n in names if environ.get(n)), "")
+
+    no_proxy = first("no_proxy", "NO_PROXY")
+    if no_proxy and urllib.request.proxy_bypass_environment(host, {"no": no_proxy}):
+        return {}
+    every = first("all_proxy", "ALL_PROXY")
+    out = {}
+    for scheme in ("http", "https"):
+        value = first(f"{scheme}_proxy", f"{scheme.upper()}_PROXY") or every
+        if value:
+            out[scheme] = value
+    return out
+
+
+def token_lookup(environ: dict[str, str]) -> tuple[bool, str | None]:
+    """``(visible, problem)``: whether the engine would send a token, and why we could not tell.
+
+    huggingface_hub sends ``HF_TOKEN``, else ``HUGGING_FACE_HUB_TOKEN``, else
+    the contents of the file ``HF_TOKEN_PATH`` names (default
+    ``$HF_HOME/token``), unless ``HF_HUB_DISABLE_IMPLICIT_TOKEN`` is on. The
+    variables are tested for being non-empty and the file with lstat: a
+    regular, non-empty file. No value is read, kept or printed, and the file
+    is never opened. ``problem`` is set (``"permission denied"`` and the like)
+    when the file could not be looked at, so "no token" is not claimed of an
+    account that was not allowed to look.
+    """
+    if environ.get("HF_HUB_DISABLE_IMPLICIT_TOKEN", "").strip().upper() in _TRUTHY:
+        return False, None
+    if any((environ.get(name) or "").strip() for name in _TOKEN_VARIABLES):
+        return True, None
+    if "HF_TOKEN_PATH" in environ:
+        path = environ["HF_TOKEN_PATH"]
+    else:
+        path = os.path.join(environ.get("HF_HOME", ""), "token")
+    try:
+        st = os.lstat(os.path.expandvars(os.path.expanduser(path)))
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return False, None
+    except OSError as exc:
+        return False, (exc.strerror or type(exc).__name__).lower()
+    return stat.S_ISREG(st.st_mode) and st.st_size > 0, None
+
+
+def token_visible(environ: dict[str, str]) -> bool:
+    """Whether the engine would send a Hugging Face token (:func:`token_lookup`)."""
+    return token_lookup(environ)[0]
+
+
+def _answers(
+    status: int, headers: object, require_commit_header: bool, token: bool = False
+) -> bool | str:
+    """``True`` when the host answers; :data:`NEEDS_TOKEN` for a gated repo and no token; else ``False``."""
+    get = getattr(headers, "get", None)
+    if not 200 <= status < 400:
+        # The default endpoint only. The hub says why it refuses (X-Error-Code,
+        # "GatedRepo" for a gated repository) and names the commit it knows
+        # (X-Repo-Commit) even in a 404, which is what a model with no
+        # config.json at its root (the Transformer under 0_Transformer) gets
+        # for resolve/main/config.json; a captive portal or a proxy sends none.
+        if require_commit_header and get is not None:
+            if status == 404:
+                value = get(_COMMIT_HEADER)
+                return isinstance(value, str) and _REV_RE.fullmatch(value) is not None
+            if status in (401, 403):
+                code = get(_ERROR_CODE_HEADER)
+                if isinstance(code, str) and code.strip():
+                    return True if token else NEEDS_TOKEN
+        return False
+    if not require_commit_header:
+        return True
+    value = get(_COMMIT_HEADER) if get is not None else None
+    return isinstance(value, str) and _REV_RE.fullmatch(value) is not None
+
+
+def probe_endpoint(
+    url: str,
+    environ: dict[str, str],
+    *,
+    require_commit_header: bool = False,
+    opener: object = None,
+) -> bool | str:
+    """One ``HEAD`` to ``url``, bounded by :data:`PROBE_TIMEOUT_S`; True when the host answers.
+
+    The host answers with a 2xx or 3xx status; with ``require_commit_header``
+    (the default hub endpoint) the response must also carry ``X-Repo-Commit``
+    of exactly 40 hex digits, as the hub's resolve answers do, so a captive
+    portal or a proxy's error page does not count. On that endpoint a 401 or
+    403 that carries the hub's ``X-Error-Code`` header also answers when the
+    engine would send a token (:func:`token_visible`): the hub is there, and
+    whether the engine's token gets the file is the engine's business, as
+    before this gate. With no token visible it is :data:`NEEDS_TOKEN`, which
+    is not an answer. No retry, no redirect
+    followed, the proxies from ``environ`` (the unit's) honoured. The attempt
+    runs in a thread the gate stops waiting for, so a name lookup that never
+    returns is bounded too.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    if opener is None:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler(_proxies(environ, parsed.hostname)), _NoRedirect()
+        )
+    request = urllib.request.Request(url, method="HEAD")
+    result: list[bool | str] = []
+    token = token_visible(environ)
+
+    def attempt() -> None:
+        try:
+            response = opener.open(request, timeout=PROBE_TIMEOUT_S)  # type: ignore[attr-defined]
+            try:
+                result.append(
+                    _answers(response.status, response.headers, require_commit_header, token)
+                )
+            finally:
+                response.close()
+        except urllib.error.HTTPError as exc:
+            try:
+                result.append(_answers(exc.code, exc.headers, require_commit_header, token))
+            finally:
+                exc.close()
+        except Exception:
+            result.append(False)
+
+    thread = threading.Thread(target=attempt, daemon=True)
+    thread.start()
+    thread.join(PROBE_TIMEOUT_S)
+    return result[0] if result else False
+
+
+# ── the decision ────────────────────────────────────────────────────────────
+
+
+def _forced(environ: dict[str, str]) -> str | None:
+    """An offline variable the unit itself sets to on.
+
+    The drop-in does not preserve the runtime directory, so systemd removes it
+    whenever the service stops, an automatic restart included: the gate's own
+    previous file is never in its environment, and any offline variable there
+    is the unit's.
+    """
+    for var in OFFLINE_VARIABLES:
+        if environ.get(var, "").strip().upper() in _TRUTHY:
+            return var
+    return None
+
+
+def decide(
+    environ: dict[str, str],
+    *,
+    cwd: str,
+    dotenv_top: str | None = None,
+    probe: object = None,
+    forced: str | None = None,
+) -> dict:
+    """What this start does: ``outcome`` is ``offline``, ``online``, ``refuse`` or ``cannot_tell``."""
+    item = _cannot_tell(environ, cwd, dotenv_top)
+    if item is not None:
+        code, detail = item
+        return {
+            "outcome": "cannot_tell",
+            "item": code,
+            "reason": f"{CANNOT_TELL[code]}: {detail}",
+            "models": [],
+        }
+    hf_home = environ["HF_HOME"]
+    models = []
+    first: tuple[str, str, str] | None = None
+    for role, repo in _models(environ):
+        revision, missing = check_model(hf_home, repo, role)
+        models.append({"role": role, "repo": repo, "revision": revision, "missing": missing})
+        if missing and first is None:
+            first = (role, repo, missing)
+    if first is None:
+        names = ", ".join(f"{m['role']} {m['repo']}@{m['revision']}" for m in models)
+        return {
+            "outcome": "offline",
+            "item": None,
+            "reason": f"every file is in the snapshot refs/main names ({names})",
+            "models": models,
+        }
+    role, repo, missing = first
+    if forced:
+        return {
+            "outcome": "refuse",
+            "item": None,
+            "reason": f"{role} {repo}: {missing}, and the unit sets {forced} itself, so the "
+            "engine would start offline without it; the engine will start when the file returns",
+            "models": models,
+        }
+    endpoint = (environ.get(ENDPOINT_VARIABLE) or DEFAULT_ENDPOINT).rstrip("/")
+    # The embedder's config at ``main``, always: after an upstream history
+    # rewrite the hub has no record of the commit refs/main names and answers
+    # 404 for it, while ``main`` still answers. A path only the hub, or a
+    # mirror of it, answers.
+    embedder = models[0]
+    url = f"{endpoint}/{embedder['repo']}/resolve/main/config.json"
+    answered = (probe or probe_endpoint)(  # type: ignore[operator]
+        url, environ, require_commit_header=endpoint == DEFAULT_ENDPOINT
+    )
+    if answered == NEEDS_TOKEN:
+        problem = token_lookup(environ)[1]
+        looked = f"; could not check for a token file: {problem}" if problem else ""
+        return {
+            "outcome": "refuse",
+            "item": None,
+            "reason": f"{role} {repo}: {missing}, and {embedder['repo']} needs a token: {endpoint} "
+            "refuses it with a 401 or 403 and the engine has none (HF_TOKEN, "
+            f"HUGGING_FACE_HUB_TOKEN or a token file{looked}); the engine will start when "
+            "the file returns or a token is set",
+            "models": models,
+            "endpoint": endpoint,
+        }
+    if answered:
+        return {
+            "outcome": "online",
+            "item": None,
+            "reason": f"{role} {repo}: {missing}, and {endpoint} answers, so the engine "
+            "starts online and fetches it",
+            "models": models,
+            "endpoint": endpoint,
+        }
+    return {
+        "outcome": "refuse",
+        "item": None,
+        "reason": f"{role} {repo}: {missing}, and {endpoint} did not answer; the engine will "
+        "start when the network or the file returns",
+        "models": models,
+        "endpoint": endpoint,
+    }
+
+
+# ── the runtime file ────────────────────────────────────────────────────────
+
+
+class RuntimeFileError(Exception):
+    """The runtime directory or file is not what the root-run setup makes; the message says how."""
+
+
+def open_runtime_file(runtime_dir: str, owner_uid: int = RUNTIME_OWNER_UID) -> int:
+    """Descriptor of the existing ``offline.env``, emptied, ready to be written.
+
+    The directory must be a real directory owned by ``owner_uid`` (root) that
+    others cannot write. The file is checked with lstat before it is opened
+    (a FIFO or a device is never opened), opened ``O_WRONLY|O_NOFOLLOW`` with
+    no ``O_CREAT``, and checked again on the descriptor: a regular file, owned
+    by this process's uid, with a link count of 1, the one lstat saw.
+    """
+    shown = os.path.join(runtime_dir, ENV_FILE_NAME)
+    try:
+        dfd = open_dir(runtime_dir)
+    except FileNotFoundError:
+        raise RuntimeFileError(
+            f"the runtime directory {runtime_dir} is missing; {RUNTIME_FIX}"
+        ) from None
+    except UnsafePath:
+        raise RuntimeFileError(
+            f"the runtime directory {runtime_dir} is reached through a link; {RUNTIME_FIX}"
+        ) from None
+    try:
+        dst = os.fstat(dfd)
+        if dst.st_uid != owner_uid or dst.st_mode & 0o022:
+            raise RuntimeFileError(
+                f"the runtime directory {runtime_dir} is not owned by uid {owner_uid} with no "
+                f"write for others (owner {dst.st_uid}, mode {stat.S_IMODE(dst.st_mode):04o}); "
+                f"{RUNTIME_FIX}"
+            )
+        try:
+            seen = os.stat(ENV_FILE_NAME, dir_fd=dfd, follow_symlinks=False)
+        except FileNotFoundError:
+            raise RuntimeFileError(f"the runtime file {shown} is missing; {RUNTIME_FIX}") from None
+        if stat.S_ISLNK(seen.st_mode):
+            raise RuntimeFileError(f"the runtime file {shown} is a link; {RUNTIME_FIX}")
+        if not stat.S_ISREG(seen.st_mode):
+            raise RuntimeFileError(f"the runtime file {shown} is not a regular file; {RUNTIME_FIX}")
+        try:
+            fd = os.open(
+                ENV_FILE_NAME,
+                os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC,
+                dir_fd=dfd,
+            )
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise RuntimeFileError(
+                    f"the runtime file {shown} is a link; {RUNTIME_FIX}"
+                ) from None
+            raise
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or (st.st_ino, st.st_dev) != (seen.st_ino, seen.st_dev):
+                raise RuntimeFileError(
+                    f"the runtime file {shown} is not a regular file; {RUNTIME_FIX}"
+                )
+            if st.st_uid != os.geteuid():
+                raise RuntimeFileError(
+                    f"the runtime file {shown} is owned by uid {st.st_uid}, not by this "
+                    f"account (uid {os.geteuid()}); {RUNTIME_FIX}"
+                )
+            if st.st_nlink != 1:
+                raise RuntimeFileError(
+                    f"the runtime file {shown} has a link count of {st.st_nlink}, not 1; "
+                    f"{RUNTIME_FIX}"
+                )
+            os.ftruncate(fd, 0)
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+    finally:
+        os.close(dfd)
+
+
+def write_runtime_file(fd: int, text: str) -> None:
+    """The one write: ``text`` into the descriptor :func:`open_runtime_file` returned."""
+    os.write(fd, text.encode("ascii"))
+    os.fsync(fd)
+
+
+# ── entry point ─────────────────────────────────────────────────────────────
+
+
+def _timeout(_signum: int, _frame: object) -> None:
+    raise Deadline(f"the gate did not finish within {DEADLINE_S} s")
+
+
+def _escape(ch: str) -> str:
+    code = ord(ch)
+    if code < 0x20 or 0x7F <= code <= 0x9F:
+        return f"\\x{code:02x}"
+    # Format characters (category Cf: the bidirectional overrides and isolates,
+    # zero-width marks, the BOM, tag characters) and the line and paragraph
+    # separators change what a terminal or a log viewer shows.
+    if unicodedata.category(ch) == "Cf" or code in (0x2028, 0x2029):
+        return f"\\u{code:04x}" if code <= 0xFFFF else f"\\U{code:08x}"
+    return ch
+
+
+def clean(text: object) -> str:
+    """``text`` with every control, format character and line separator escaped.
+
+    C0, DEL and C1 controls become ``\\xNN``; Unicode format characters
+    (category Cf, so the bidirectional overrides and isolates U+202A-202E and
+    U+2066-2069, U+200E/200F, zero-width marks) and U+2028/2029 become
+    ``\\uNNNN``. Reasons carry names read from the cache (a
+    ``tokenizer_config.json``'s ``vocab_file``, say), and they reach root's
+    terminal and the journal: nothing that moves the cursor, reorders the line
+    or breaks it gets through.
+    """
+    return "".join(_escape(ch) for ch in str(text))
+
+
+def _cut(reason: str) -> str:
+    return reason if len(reason) <= REASON_CAP else reason[:REASON_CAP] + CUT_MARKER
+
+
+def _sanitised(value: object) -> object:
+    if isinstance(value, str):
+        return clean(value)
+    if isinstance(value, dict):
+        return {clean(k): _sanitised(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitised(v) for v in value]
+    return value
+
+
+def _emit(decision: dict, *, report: bool) -> int:
+    """The one way out: every reason passes :func:`clean` here, to stdout or stderr."""
+    decision = _sanitised(decision)  # type: ignore[assignment]
+    if report:
+        print(json.dumps(decision, sort_keys=True))
+        return 0
+    if decision.get("outcome") in ("refuse", "error"):
+        reason = _cut(str(decision.get("reason")))
+        print(f"hal0-hs-start-gate: refusing the start: {reason}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    environ: dict[str, str] | None = None,
+    cwd: str | None = None,
+    dotenv_top: str | None = None,
+    probe: object = None,
+) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    report = "--report" in args
+    runtime_dir = RUNTIME_DIR
+    if "--runtime-dir" in args:
+        runtime_dir = args[args.index("--runtime-dir") + 1]
+    owner_uid = RUNTIME_OWNER_UID
+    if "--runtime-owner-uid" in args:
+        owner_uid = int(args[args.index("--runtime-owner-uid") + 1])
+    env = dict(os.environ if environ is None else environ)
+    here = os.getcwd() if cwd is None else cwd
+    signal.signal(signal.SIGALRM, _timeout)
+    signal.alarm(DEADLINE_S)
+    fd = -1
+    try:
+        if not report:
+            # First, whatever the decision: the file must be the one the
+            # root-run setup made, and it is emptied, so a refused start leaves
+            # nothing of a previous one in it.
+            fd = open_runtime_file(runtime_dir, owner_uid)
+        decision = decide(env, cwd=here, dotenv_top=dotenv_top, probe=probe, forced=_forced(env))
+        if not report and decision["outcome"] == "offline":
+            write_runtime_file(fd, OFFLINE_ENV_TEXT)
+    except RuntimeFileError as exc:
+        decision = {"outcome": "error", "reason": str(exc)}
+    except Deadline as exc:
+        decision = {"outcome": "error", "reason": str(exc)}
+    except Exception as exc:  # anything unexpected refuses the start, in one line
+        decision = {"outcome": "error", "reason": f"{type(exc).__name__}: {exc}"}
+    finally:
+        signal.alarm(0)
+        if fd >= 0:
+            os.close(fd)
+    return _emit(decision, report=report)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
