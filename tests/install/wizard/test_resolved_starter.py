@@ -421,6 +421,14 @@ class WindowTerm:
         return self.keys.pop(0)
 
 
+class PlainTerm(WindowTerm):
+    """A terminal that reads whole lines, the way the plain form does."""
+
+    def read_line(self, prompt: str, *, echo: bool = True) -> str | None:
+        assert self.keys, "the plain form asked for a line the test did not script"
+        return self.keys.pop(0)
+
+
 def tall_inputs(catalog: Catalog, usable_facts: Facts) -> Inputs:
     """The 28-line review of the busiest case."""
     sized = tuple(
@@ -623,24 +631,90 @@ def test_page_home_and_end_change_nothing_on_a_screen_that_is_not_windowed(
     assert all(f == helped for f in after[:4])  # none of the four keys closed it
 
 
-def test_the_plain_form_prints_the_whole_tall_review(
+def test_the_plain_form_prints_a_tall_review_a_page_at_a_time(
     qwen_catalog: Catalog, usable_facts: Facts
 ) -> None:
-    # as test_cli's plain-form tests: numbered lines, no window, Enter confirms at once
+    # the plain form cannot scroll, so a review that does not fit is printed a page
+    # at a time: every line of it is printed once, over the pages
     inp = tall_inputs(qwen_catalog, usable_facts)
-
-    class Lines(WindowTerm):
-        def read_line(self, prompt: str, *, echo: bool = True) -> str | None:
-            return self.keys.pop(0)
-
-    term = Lines(["", "", ""])
+    at_review = run(start(inp.catalog, inp.facts, over=list(inp.over)), "ENTER", "ENTER")
+    whole = render(view(at_review), width=80, plain=True, color=False)
+    assert len(whole) > 21  # it does not fit on a terminal of 24 lines
+    term = PlainTerm(["", "", "", ""], height=24)
     state = Session(inp, term, lambda c: {}, plain=True).run()  # type: ignore[arg-type]
     assert flow.outcome(state) is flow.Outcome.DONE
-    review = term.frames[-1]
-    assert len(review) >= 24
-    assert not any("more below" in x or "more above" in x for x in review)
-    at_review = run(start(inp.catalog, inp.facts, over=list(inp.over)), "ENTER", "ENTER")
-    assert review == render(view(at_review), width=80, plain=True, color=False)
+    pages = term.frames[2:]  # the draws of the review
+    assert len(pages) == 2  # the first Enter turned the page, the second started the install
+    assert all(len(page) <= 22 for page in pages)  # a page and its page line fit the terminal
+    printed = [line for page in pages for line in page if not line.startswith("-- page")]
+    assert printed == whole  # every line of the review was printed, once
+    assert pages[0][-1] == "-- page 1, Enter for the next page --"
+    assert pages[1][-1] == "-- page 2 --"
+
+
+def test_the_plain_form_starts_the_install_only_after_the_last_page_is_printed(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    # the third Enter only turns the page: the install has not started yet
+    term = PlainTerm(["", "", "", "q"], height=24)
+    state = Session(inp, term, lambda c: {}, plain=True).run()  # type: ignore[arg-type]
+    assert flow.outcome(state) is flow.Outcome.QUIT  # so the install did not start
+    assert term.keys == []  # the fourth line was read, so the run went on
+    assert term.frames[-1][-1] == "-- page 2 --"  # the last page was printed
+
+
+def test_the_plain_form_pages_the_review_again_after_it_is_left_and_entered_again(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    # "b" goes back to the folder screen; the review is then read from its first page
+    term = PlainTerm(["", "", "", "b", "", "", ""], height=24)
+    state = Session(inp, term, lambda c: {}, plain=True).run()  # type: ignore[arg-type]
+    assert flow.outcome(state) is flow.Outcome.DONE
+    markers = [f[-1] for f in term.frames if f and f[-1].startswith("-- page")]
+    assert markers == [
+        "-- page 1, Enter for the next page --",
+        "-- page 2 --",
+        "-- page 1, Enter for the next page --",
+        "-- page 2 --",
+    ]
+
+
+def test_the_plain_form_does_not_turn_the_page_on_a_line_it_does_not_know(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    # a line the review does not act on leaves the page as it was
+    term = PlainTerm(["", "", "x", "", "", ""], height=24)
+    Session(inp, term, lambda c: {}, plain=True).run()  # type: ignore[arg-type]
+    assert term.frames[2] == term.frames[3]  # the screen drawn again is the same page
+
+
+def test_the_plain_form_keeps_the_save_field_on_its_own_path(
+    qwen_catalog: Catalog, usable_facts: Facts, tmp_path: Path
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    copy = tmp_path / "copy.json"
+    term = PlainTerm(["", "", "s", str(copy), "", "", ""], height=24)
+    state = Session(inp, term, lambda c: {}, plain=True).run()  # type: ignore[arg-type]
+    assert copy.exists()  # the path was committed
+    assert flow.outcome(state) is flow.Outcome.DONE
+    field = term.frames[3]
+    assert any("Type the value" in x for x in field)  # the field is drawn as it always was
+    assert not any(x.startswith("-- page") for x in field)
+
+
+def test_the_plain_form_holds_enter_on_a_terminal_too_short_for_a_page(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    # three lines leave no room for a page: Enter is held, but back and quit still work
+    term = PlainTerm(["", "", "", "q"], height=3)
+    state = Session(inp, term, lambda c: {}, plain=True).run()  # type: ignore[arg-type]
+    assert flow.outcome(state) is flow.Outcome.QUIT
+    assert term.keys == []  # the Enter was held, so the quit was read
+    assert flow.HINT_REVIEW_TALLER in " ".join(term.frames[2])
 
 
 # ------------------------------------------- #4197 round 2: seen is decided on what is drawn
@@ -765,3 +839,22 @@ def test_a_row_that_wraps_to_many_lines_is_reachable_and_counts_only_when_drawn(
     assert len(frames) == scrolls + 1
     assert all(body[-1] not in f for f in frames[:-1])
     assert body[-1] in frames[-1]
+
+
+def test_a_review_row_that_wraps_to_many_lines_is_read_a_line_at_a_time(
+    qwen_catalog: Catalog, usable_facts: Facts
+) -> None:
+    # Down moves a row at a time, but a row longer than the window is not skipped
+    # over: every line of the review is on screen by the time it is at the bottom
+    inp = tall_inputs(qwen_catalog, usable_facts)
+    width, rows = 40, 12
+    n = len(REVIEW_KEYS)
+    term = WindowTerm([*REVIEW_KEYS, *["DOWN"] * 40, "q"], height=rows, width=width)
+    term.before[n - 1] = rows
+    run_session(inp, term)
+    at_review = run(start(inp.catalog, inp.facts, over=list(inp.over)), "ENTER", "ENTER")
+    parts = render_parts(view(at_review), width=width, plain=False, color=True)
+    body = [strip_ansi(x).rstrip() for x in parts.body]
+    drawn = {strip_ansi(x).rstrip() for f in term.frames[n:] for x in f}
+    assert max(last - first + 1 for first, last in parts.spans) >= 3  # a row of 3+ lines
+    assert set(body) <= drawn  # every line of the review was on screen

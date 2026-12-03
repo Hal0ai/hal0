@@ -45,12 +45,24 @@ def clamp(top: int, count: int, room: int) -> int:
 
 
 def row_top(spans: list[tuple[int, int]], top: int, count: int, room: int, *, down: bool) -> int:
-    """The `top` one row further down or up: a row's first line, or an end."""
+    """The `top` one row further down or up: a row's first line, or an end.
+
+    A row longer than the window is not skipped over: the move is held to the
+    window's step, so the lines of that row that are not on screen yet are shown
+    on the way. A row that fits is still moved a row at a time.
+
+    The step is the smallest a window can be, so that the window left behind and
+    the window that comes always touch: a window one line taller than the step
+    would leave a line unread between them.
+    """
+    step = max(room - 2, 1)
     if down:
         later = [first for first, _ in spans if first > top]
-        return clamp(later[0] if later else count, count, room)
+        target = later[0] if later else count
+        return clamp(min(target, top + step), count, room)
     earlier = [first for first, _ in spans if first < top]
-    return clamp(earlier[-1] if earlier else 0, count, room)
+    target = earlier[-1] if earlier else 0
+    return clamp(max(target, top - step), count, room)
 
 
 def follow(top: int, span: tuple[int, int], count: int, room: int) -> int:

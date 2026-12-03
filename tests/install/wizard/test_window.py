@@ -102,6 +102,16 @@ def test_bottom_pins_the_window_to_the_end() -> None:
     assert frame.at_bottom and frame.lines[-3] == "row 39"
 
 
+def test_a_row_longer_than_the_window_is_not_skipped_over() -> None:
+    # a row of five lines in a window that shows two: Down shows the row, not the
+    # next row, so that no line of it is left unread
+    spans = [(0, 5), (5, 6)]
+    count, room = 6, 4
+    assert row_top(spans, 0, count, room, down=True) == 2
+    assert row_top(spans, 2, count, room, down=True) == 3
+    assert row_top(spans, 2, count, room, down=False) == 0
+
+
 def test_follow_brings_a_span_on_screen() -> None:
     room = 18
     assert follow(0, (30, 31), 40, room) == clamp(31 - (room - 2), 40, room)
