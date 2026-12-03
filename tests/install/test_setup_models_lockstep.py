@@ -37,7 +37,7 @@ def _hw(pool_gb: float) -> HardwareInfo:
         ram_mb=mb,
         ram_available_mb=mb,
         unified_memory_mb=mb,
-        gpus=[GPUInfo(vendor="amd", vram_mb=512, compute_capable=True, vulkan_capable=True)],
+        gpus=[GPUInfo(vendor="amd", model_pool_mb=mb, compute_capable=True, vulkan_capable=True)],
     )
 
 

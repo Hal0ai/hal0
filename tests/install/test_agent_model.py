@@ -58,16 +58,16 @@ def _hw(
 
 
 def _strix(unified_mb: int) -> HardwareInfo:
-    return _hw(platform="strix-halo", unified_mb=unified_mb)
+    gpu = GPUInfo(vendor="amd", vulkan_capable=True, model_pool_mb=unified_mb)
+    return _hw(platform="strix-halo", gpus=[gpu], unified_mb=unified_mb)
 
 
 # ── who gets offered what ───────────────────────────────────────────────────
 
 
-def test_pool_gb_is_unified_memory_first_else_system_ram() -> None:
-    """The one memory-pool figure the agent ladder and the image starter pick both read."""
-    assert pool_gb(HardwareInfo(ram_mb=32 * 1024, unified_memory_mb=96 * 1024)) == 96
-    assert pool_gb(HardwareInfo(ram_mb=32 * 1024)) == 32
+def test_pool_gb_uses_the_device_memory_only() -> None:
+    assert pool_gb(_strix(96 * 1024)) == 96
+    assert pool_gb(HardwareInfo(ram_mb=32 * 1024)) == 0
     assert pool_gb(HardwareInfo()) == 0
 
 
@@ -105,13 +105,16 @@ def test_pool_below_the_rung_is_offered_nothing() -> None:
 
 
 def test_vulkan_only_gpu_counts_as_capable() -> None:
-    hw = _hw(gpus=[GPUInfo(vendor="amd", vulkan_capable=True)], ram_mb=64 * 1024)
+    gpu = GPUInfo(vendor="amd", vulkan_capable=True, model_pool_mb=32 * 1024)
+    hw = _hw(gpus=[gpu], ram_mb=64 * 1024)
     assert agent_model_for_hardware(hw) == AGENT_MODEL_ANCHOR
 
 
-def test_ram_is_used_when_there_is_no_unified_pool() -> None:
-    hw = _hw(platform="strix-halo", unified_mb=0, ram_mb=32 * 1024)
-    assert agent_model_for_hardware(hw) == AGENT_MODEL_ANCHOR
+@pytest.mark.parametrize("pool", [None, 0, 8 * 1024])
+def test_small_or_unknown_gpu_memory_cannot_be_replaced_with_ram(pool: int | None) -> None:
+    gpu = GPUInfo(vendor="amd", vulkan_capable=True, model_pool_mb=pool)
+    hw = _hw(gpus=[gpu], ram_mb=64 * 1024, unified_mb=64 * 1024)
+    assert agent_model_for_hardware(hw) is None
 
 
 def test_override_selects_a_known_rung_even_on_a_small_box() -> None:

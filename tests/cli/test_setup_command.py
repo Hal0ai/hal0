@@ -32,7 +32,17 @@ def _hw(ram_gb=96):
         ram_mb=ram_gb * 1024,
         ram_available_mb=ram_gb * 1024,
         unified_memory_mb=ram_gb * 1024,
-        gpus=[GPUInfo(vendor="amd", vram_mb=512, compute_capable=True, vulkan_capable=True)],
+        # The GPU's own measured pool decides the starter sizing (#4171):
+        # this box's pool is the size of its memory.
+        gpus=[
+            GPUInfo(
+                vendor="amd",
+                vram_mb=512,
+                model_pool_mb=ram_gb * 1024,
+                compute_capable=True,
+                vulkan_capable=True,
+            )
+        ],
         npu=NPUInfo(present=True),
     )
 

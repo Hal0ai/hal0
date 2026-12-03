@@ -18,7 +18,7 @@ import pytest
 
 from hal0.comfyui import inventory, paths, picker
 from hal0.comfyui.catalog import CATALOG, component_path, weights_gib
-from hal0.config.schema import HardwareInfo
+from hal0.config.schema import GPUInfo, HardwareInfo
 from hal0.hardware.memory_budget import MemoryBudget, RamBudget
 
 _ROW_KEYS = {
@@ -265,9 +265,18 @@ def test_the_agent_ladder_still_sees_the_host_pool() -> None:
     """Only the image pick follows the guest's limit: GTT is not charged to its cgroup."""
     from hal0.install.agent_model import pool_gb
 
-    hardware = HardwareInfo(unified_memory_mb=128 * 1024, ram_mb=48 * 1024)
+    gpu = GPUInfo(vendor="amd", vulkan_capable=True, model_pool_mb=128 * 1024)
+    hardware = HardwareInfo(gpus=[gpu], unified_memory_mb=128 * 1024, ram_mb=48 * 1024)
 
     assert pool_gb(hardware) == 128.0
+    assert picker.image_pool_gb(hardware) == 48.0
+
+
+def test_discrete_device_limits_the_image_pool() -> None:
+    gpu = GPUInfo(vendor="amd", vulkan_capable=True, model_pool_mb=8 * 1024)
+    hardware = HardwareInfo(gpus=[gpu], unified_memory_mb=64 * 1024, ram_mb=64 * 1024)
+
+    assert picker.image_pool_gb(hardware) == 8.0
 
 
 # ── a models tree the service user cannot read ──────────────────────────────

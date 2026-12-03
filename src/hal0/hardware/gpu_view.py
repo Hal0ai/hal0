@@ -39,6 +39,14 @@ from hal0.hardware.probe import _amd_drm_device, _read_sysfs_mb, _run
 _UMA_VRAM_CARVEOUT_MAX_MB = 2048.0
 
 
+def amd_uses_shared_memory(vram_total_mb: float | None, gtt_total_mb: float | None) -> bool:
+    return (
+        vram_total_mb is not None
+        and vram_total_mb < _UMA_VRAM_CARVEOUT_MAX_MB
+        and (gtt_total_mb or 0) > 0
+    )
+
+
 class _Runner(Protocol):
     def __call__(self, cmd: list[str], timeout: float = 4.0) -> tuple[int, str, str]: ...
 
@@ -163,7 +171,7 @@ def _sample_amd(drm: Path) -> GPUMemorySample:
     # Physical carve-out signature (single home for the UMA heuristic):
     # a real GTT pool plus a sub-2GiB VRAM carve-out is UMA; a discrete
     # card reports multi-GiB VRAM and zero/absent GTT.
-    is_uma = (gtt_total or 0) > 0 and (vram_total or 0) < _UMA_VRAM_CARVEOUT_MAX_MB
+    is_uma = amd_uses_shared_memory(vram_total, gtt_total)
 
     # Factual read only — gpu_busy stays raw; the flag tells consumers the
     # utilization counter is pinned by a forced performance level.

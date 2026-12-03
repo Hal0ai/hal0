@@ -371,6 +371,7 @@ def _detect_nvidia_gpus() -> list[GPUInfo]:
                 index=index,
                 name=name,
                 vram_mb=vram_mb,
+                model_pool_mb=vram_mb,
                 pci_id=pci_id,
                 driver=f"nvidia {driver}".strip(),
                 compute_capable=True,  # nvidia-smi presence => CUDA capable
@@ -404,9 +405,12 @@ def _amd_gpu_info(drm: Path, index: int, compute_capable: bool) -> GPUInfo:
     ``rocmfpx_capable()`` return True and installed the FPX brain quant onto a
     box that could never load it, SIGSEGV-ing the runner).
     """
-    vram_total = _read_sysfs_mb(drm / "mem_info_vram_total") or 0.0
-    gtt_total = _read_sysfs_mb(drm / "mem_info_gtt_total") or 0.0
-    effective_mb = round(max(vram_total, gtt_total))
+    from hal0.hardware.gpu_view import amd_uses_shared_memory
+
+    vram_total = _read_sysfs_mb(drm / "mem_info_vram_total")
+    gtt_total = _read_sysfs_mb(drm / "mem_info_gtt_total")
+    effective_mb = round(max(vram_total or 0, gtt_total or 0))
+    model_pool = gtt_total if amd_uses_shared_memory(vram_total, gtt_total) else vram_total
 
     # Name + PCI id via lspci on the device's PCI slot
     name = ""
@@ -429,6 +433,7 @@ def _amd_gpu_info(drm: Path, index: int, compute_capable: bool) -> GPUInfo:
         index=index,
         name=name or "AMD GPU",
         vram_mb=effective_mb,
+        model_pool_mb=round(model_pool or 0),
         pci_id=pci_id,
         driver="amdgpu",
         drm_path=str(drm),
