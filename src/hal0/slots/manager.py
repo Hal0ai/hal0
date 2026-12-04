@@ -4898,6 +4898,69 @@ class SlotManager:
         """See :func:`hal0.slots.npu.trio.reconcile_trio_slots`."""
         return await _npu_reconcile_trio_slots(self)
 
+    async def bind_model_default_if_modelless(self, slot_name: str, model_id: str) -> str:
+        """Bind ``[model].default`` only if the slot is still MODEL-LESS.
+
+        The atomic twin of :meth:`_persist_model_default`, for the
+        install-time reuse path (#4424): a slot the installer REUSED (it
+        already existed on disk) must not have an operator's pick stamped
+        over it while its pull was in flight.
+
+        The check and the write happen in ONE ``slot_write_lock()``
+        critical section — the same coarse cross-process lock every other
+        slot-TOML read-modify-write takes — so a concurrent
+        ``update_config`` / CLI edit cannot slip between "the slot is
+        model-less" and "the model is written". A check-then-write
+        outside the lock would race exactly there.
+
+        Returns what the slot names afterwards:
+
+          * ``model_id`` — the slot was model-less and now names *model_id*;
+          * the EXISTING id — the slot already named a model; the operator's
+            pick wins and nothing is written;
+          * ``""`` — the slot could not be read, could not be written, or
+            has no config file any more (the slot was deleted while the
+            pull ran). Nothing was bound.
+
+        Never raises: this runs on the pull-activation path, where a
+        failure must not abort the pull driver.
+        """
+        if not model_id:
+            return ""
+        try:
+            with slot_write_lock():
+                try:
+                    cfg = await self._load_slot_config(slot_name)
+                except SlotNotFound:
+                    # The slot went away while its pull ran — there is
+                    # nothing to bind to.
+                    return ""
+                cfg_dict = _cfg_to_dict(cfg)
+                existing_model = cfg_dict.get("model")
+                base_model = existing_model if isinstance(existing_model, dict) else {}
+                current = str(base_model.get("default") or "")
+                if current:
+                    # An operator's pick (or an earlier bind) — it wins.
+                    return current
+                cfg_dict = {**cfg_dict, "model": {**base_model, "default": model_id}}
+                cfg_path = self._config_file_for(slot_name)
+                try:
+                    write_slot_toml(cfg_path, cfg_dict)
+                except OSError as exc:
+                    log.warning(
+                        "slot.bind_model_default_failed",
+                        extra={"slot": slot_name, "model_id": model_id, "error": str(exc)},
+                    )
+                    return ""
+                self._invalidate_cfg_cache(slot_name)
+            return model_id
+        except Exception as exc:
+            log.warning(
+                "slot.bind_model_default_failed",
+                extra={"slot": slot_name, "model_id": model_id, "error": str(exc)},
+            )
+            return ""
+
     async def _persist_model_default(self, slot_name: str, model_id: str) -> None:
         """Write ``[model] default = <model_id>`` into the slot's TOML.
 

@@ -74,6 +74,12 @@ class SlotOutcome:
     pull_job_id: str | None = None
     skipped: str | None = None
     error: str | None = None
+    #: True when the slot already existed on disk and was REUSED instead of
+    #: created (#4424) — the installer seeded a model-less slot (the shipped
+    #: ``agent`` seed), and the operator's bundle selected that same slot. The
+    #: slot keeps its own identity and settings; only its ``[model].default``
+    #: is bound, and only after the pull succeeds.
+    reused: bool = False
 
 
 @dataclass
@@ -105,6 +111,13 @@ class PullPlan:
     job: Any  # registry.pull.PullJob
     kwargs: dict[str, Any]
     slot_names: list[str] = field(default_factory=list)
+    #: The slots in ``slot_names`` that already existed on disk and were
+    #: REUSED (#4424). A reused slot keeps the operator's settings, so its
+    #: ``[model].default`` may only be bound if the slot is STILL model-less
+    #: when the pull lands — the check is atomic (inside the slot-config
+    #: write lock), not a read-then-write. A slot this plan CREATED is
+    #: model-less by construction, so it is stamped unconditionally.
+    reused_slot_names: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -265,7 +278,9 @@ def _budgeted_profile(
 # ── Activate-on-pull-success (WS-E / #1108) ─────────────────────────────────────
 
 
-async def _activate_slot_model(slot_manager, slot_name: str, model_id: str | None) -> None:
+async def _activate_slot_model(
+    slot_manager, slot_name: str, model_id: str | None, *, reused: bool = False
+) -> None:
     """Best-effort stamp of a slot's ``model.default`` after its pull settles.
 
     ``model_id`` is the id to bind on success, or ``None`` to leave the slot
@@ -275,11 +290,29 @@ async def _activate_slot_model(slot_manager, slot_name: str, model_id: str | Non
     ``[meta].pull_failed``: nothing read it, nothing cleared it, and
     ``SlotConfig`` forbids keys it does not declare).
 
+    *reused* marks a slot that already existed on disk and was REUSED
+    (#4424). Such a slot may carry an OPERATOR's pick that landed while the
+    pull was in flight, so its ``[model].default`` is bound only if it is
+    STILL model-less — and the check is atomic (inside the shared
+    slot-config write lock), not a read-then-write that could race.
+
     Non-aborting by design: a failed config rewrite must not crash the pull
     driver.
     """
     if not model_id:
         log.warning("install.slot_left_model_less slot=%s", slot_name)
+        return
+    if reused:
+        # The operator's pick wins if it landed in the meantime; the atomic
+        # bind reports what the slot names afterwards.
+        bound = await _bind_reused_slot_model(slot_manager, slot_name, model_id)
+        if bound != model_id:
+            log.info(
+                "install.slot_bind_skipped slot=%s wanted=%s bound=%s",
+                slot_name,
+                model_id,
+                bound or "",
+            )
         return
     # Activation is best-effort — the model still downloaded; the operator can
     # bind it by hand. Never let this abort the pull driver.
@@ -296,10 +329,20 @@ async def run_pull_and_activate(plan: PullPlan, *, slot_manager) -> None:
     ``state == "failed"``): leave the slot(s) model-less, so nothing
     crash-loops against a missing model.
 
+    A REUSED slot (``plan.reused_slot_names``) is bound only if it is still
+    model-less at that moment (#4424) — a failed or cancelled pull leaves it
+    exactly as it was, and an operator's pick that landed mid-pull is never
+    overwritten.
+
     Re-raises the original exception after parking, so callers that inspect
     ``gather(..., return_exceptions=True)`` results still see the failure.
     """
     from hal0.registry.pull import run_pull
+
+    reused = set(plan.reused_slot_names)
+
+    def _is_reused(name: str) -> bool:
+        return name in reused
 
     try:
         await run_pull(plan.job, **plan.kwargs)
@@ -312,7 +355,7 @@ async def run_pull_and_activate(plan: PullPlan, *, slot_manager) -> None:
             await _activate_slot_model(slot_manager, name, None)
         return
     for name in plan.slot_names:
-        await _activate_slot_model(slot_manager, name, plan.model_id)
+        await _activate_slot_model(slot_manager, name, plan.model_id, reused=_is_reused(name))
 
 
 def _ensure_registry_entry(registry, model_id) -> None:
@@ -585,6 +628,82 @@ async def _create_img_slot(
 # ── Core orchestration ─────────────────────────────────────────────────────────
 
 
+async def _existing_slot_binding(slot_manager, slot_name: str) -> str | None:
+    """What the slot's ``[model].default`` names, or ``None`` if there is no
+    readable slot with that name (#4424).
+
+    One read, three answers:
+
+      * a model id — the slot exists and carries an OPERATOR's pick. It is
+        not reusable: the pick wins (#2131), and the apply must not queue a
+        pull that would bind over it.
+      * ``""`` — the slot exists and is MODEL-LESS. That is the shipped
+        seed state (#1369), so the slot IS reusable: its identity and
+        settings stay, the requested model is queued for it, and its
+        ``[model].default`` is bound only after the pull succeeds.
+      * ``None`` — there is no readable slot with that name. The caller
+        creates it (the pre-#4424 behaviour).
+
+    A slot manager with no read surface answers ``None``, so the caller
+    creates the slot as before.
+    """
+    getter = getattr(slot_manager, "get_config", None)
+    if getter is None:
+        return None
+    try:
+        cfg = await getter(slot_name)
+    except Exception:
+        # Absent (SlotNotFound) or unreadable (a malformed TOML) — either
+        # way there is no binding to read, and the caller creates the slot
+        # (create() refuses a file that is already there, which is the
+        # pre-#4424 behaviour for that case).
+        return None
+    try:
+        from hal0.slots._cfg_helpers import _model_default
+
+        return _model_default(cfg)
+    except Exception:  # pragma: no cover — defensive
+        return None
+
+
+async def _bind_reused_slot_model(slot_manager, slot_name: str, model_id: str) -> str:
+    """Bind *model_id* to a REUSED slot, only if it is still model-less.
+
+    The atomic check-and-bind lives on the slot manager
+    (:meth:`hal0.slots.manager.SlotManager.bind_model_default_if_modelless`),
+    which does it inside the shared slot-config write lock — a
+    check-then-write outside that lock would race an operator's edit that
+    lands while the pull is in flight.
+
+    Falls back to the plain ``update_config`` stamp when the slot manager
+    has no atomic helper (a test double, or an older surface): the
+    operator-pick protection then comes from the model-less check this
+    function does first.
+    """
+    binder = getattr(slot_manager, "bind_model_default_if_modelless", None)
+    if binder is not None:
+        return await binder(slot_name, model_id)
+    getter = getattr(slot_manager, "get_config", None)
+    if getter is not None:
+        try:
+            cfg = await getter(slot_name)
+        except Exception:
+            return ""
+        try:
+            from hal0.slots._cfg_helpers import _model_default
+
+            if _model_default(cfg):
+                return ""
+        except Exception:  # pragma: no cover — defensive
+            pass
+    try:
+        await slot_manager.update_config(slot_name, {"model": {"default": model_id}})
+    except Exception as exc:
+        log.warning("install.slot_bind_failed slot=%s id=%s err=%s", slot_name, model_id, exc)
+        return ""
+    return model_id
+
+
 async def apply_setup(
     selections: Selections,
     *,
@@ -694,13 +813,36 @@ async def apply_setup(
             profile=profile,
             port=s.port,
         )
-        try:
-            await slot_manager.create(s.slot_name, cfg)
-            rec.created = True
-        except Exception as exc:  # best-effort
-            rec.error = str(exc)
+        # #4424: an existing slot is not a failure here. A fresh install
+        # seeds a MODEL-LESS `agent` slot, and the operator's bundle selects
+        # that same slot — so the slot the operator asked for is ALREADY on
+        # disk. Reuse it: its identity and settings stay untouched, the
+        # requested model is queued for it, and the bind happens only after
+        # the pull succeeds (and only if the slot is still model-less then).
+        #
+        # A slot that already names a model is an OPERATOR's pick (#2131):
+        # it is NOT reused, and no pull is queued for it.
+        bound = await _existing_slot_binding(slot_manager, s.slot_name)
+        if bound is None:
+            try:
+                await slot_manager.create(s.slot_name, cfg)
+                rec.created = True
+            except Exception as exc:  # best-effort
+                rec.error = str(exc)
+                slot_outcomes.append(rec)
+                continue
+        elif bound:
+            log.info(
+                "install.slot_model_bound_not_reused slot=%s bound=%s",
+                s.slot_name,
+                bound,
+            )
+            rec.error = f"slot {s.slot_name!r} already exists and names a model"
             slot_outcomes.append(rec)
             continue
+        else:
+            # Model-less: REUSE the seeded slot as it is.
+            rec.reused = True
 
         existing = get_job(jobs, s.model_id)
         own_plan = plans_by_model.get(s.model_id)
@@ -708,6 +850,8 @@ async def apply_setup(
             # Second slot for a model WE already planned this run — ride the
             # same pull so it, too, gets its model stamped on success.
             own_plan.slot_names.append(s.slot_name)
+            if rec.reused:
+                own_plan.reused_slot_names.append(s.slot_name)
             job = own_plan.job
         elif existing is not None and getattr(existing, "state", None) in ("queued", "running"):
             # A pull for this model is already in flight from elsewhere; don't
@@ -729,6 +873,7 @@ async def apply_setup(
                     capability=s.capability,
                 ),
                 slot_names=[s.slot_name],
+                reused_slot_names=[s.slot_name] if rec.reused else [],
             )
             plans_by_model[s.model_id] = plan
             pulls.append(plan)

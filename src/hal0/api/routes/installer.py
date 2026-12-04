@@ -453,6 +453,15 @@ async def install_apply(request: Request, background: BackgroundTasks) -> dict[s
     ``/api/models/{id}/pull/stream`` SSE. The response's ``image_installs`` lists the
     ``img`` selections' installs (``{"model_id", "job_id"}``): image models are not registry
     models, so those jobs are followed on ``/api/comfyui/jobs``.
+
+    A slot the installer already SEEDED is REUSED rather than refused
+    (#4424): a fresh box ships a model-less ``agent`` slot, and this bundle
+    selects that same slot. The slot keeps its own identity and settings,
+    the requested model is queued for it, and ``[model].default`` is bound
+    only after the pull succeeds — and only if the slot is still model-less
+    then, so an operator's pick that landed in the meantime is never
+    overwritten. The response's per-slot ``reused`` flag says which slots
+    were reused; ``created`` stays false for them.
     """
     try:
         body = await request.json()
