@@ -75,8 +75,10 @@ from hal0.errors import Hal0Error
 
 # Imported here, not lazily inside the activation step (#3874): that step runs
 # after the venv re-pip, when a first import loads the INCOMING tree's copy,
-# and on a rollback that tree may lack what this code calls.
+# and on a rollback that tree may lack what this code calls. The offline-start
+# module is one such: a release from before #4003 has none (#4437).
 from hal0.install import perms
+from hal0.memory import offline_start
 from hal0.release.policy import ReleaseKind, ReleasePolicy, ReleaseTagError
 
 log = structlog.get_logger(__name__)
@@ -4491,8 +4493,6 @@ def _refresh_offline_gate(
     ``errors``, never raised. ``sudo hal0 doctor wrappers --fix`` reaches this
     same function through :func:`refresh_privileged_wrappers`.
     """
-    from hal0.memory import offline_start
-
     gate_src = target / "installer" / "wrappers" / OFFLINE_GATE_NAME
     dropin_src = (
         target / "installer" / "systemd" / "hindsight-api.service.d" / OFFLINE_GATE_DROPIN_NAME
@@ -4586,7 +4586,6 @@ def note_offline_start(*, job_id: str | None = None) -> str | None:
     a real install with the memory engine's unit. Returns the event, or
     ``None``. Reads only.
     """
-    from hal0.memory import offline_start
     from hal0.system.seam_check import SEAM_BIN_DIR
 
     if _is_editable_install() or not (SYSTEMD_UNIT_DIR / "hindsight-api.service").is_file():
