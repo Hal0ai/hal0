@@ -857,3 +857,31 @@ def test_activation_repairs_only_registry_locks(
         plugins = paths.var_lib() / ".hermes" / "plugins"
         assert plans[1].diffs
         assert all(d.path == plugins or plugins in d.path.parents for d in plans[1].diffs)
+
+
+def test_a_rollback_to_a_release_without_the_offline_module_still_activates(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#4437: activation runs after the previous release is reinstalled, so a
+    first import of ``hal0.memory.offline_start`` at that point fails on a
+    release from before #4003. The updater must already hold the module."""
+    import sys
+
+    import hal0.memory
+    from hal0.updater import updater
+
+    monkeypatch.delattr(hal0.memory, "offline_start", raising=False)
+    monkeypatch.setitem(sys.modules, "hal0.memory.offline_start", None)
+    with pytest.raises(ImportError):
+        from hal0.memory import offline_start  # noqa: F401
+
+    errors: dict[str, str] = {}
+    older_release = tmp_path / "hal0-older"
+    older_release.mkdir()
+    assert (
+        updater._refresh_offline_gate(older_release, tmp_path / "bin", errors, job_id=None)
+        == "skipped"
+    )
+    assert errors == {}
+    monkeypatch.setattr(updater, "_is_editable_install", lambda: True)
+    assert updater.note_offline_start(job_id="j") is None
