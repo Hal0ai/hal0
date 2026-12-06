@@ -57,7 +57,12 @@ from hal0.updater import (
     releases_url_override,
     validate_release_version,
 )
-from hal0.updater.updater import _is_newer, installed_version, is_channel_switch
+from hal0.updater.updater import (
+    _is_newer,
+    installed_version,
+    is_channel_switch,
+    remember_config_before_channel_switch,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -1127,12 +1132,19 @@ async def set_channel(request: Request) -> dict[str, str]:
             ) from exc
 
         try:
+            before = paths.hal0_toml().read_bytes()
+        except OSError:
+            before = None
+        try:
             txn.save(merged)
         except OSError as exc:
             raise UpdateError(
                 f"could not persist channel to hal0.toml: {exc}",
                 details={"error": str(exc)},
             ) from exc
+        # #4442: a rollback restores hal0.toml as it was before the update, so
+        # keep what this channel switch replaced.
+        remember_config_before_channel_switch(before)
     return {"channel": channel}
 
 

@@ -2778,6 +2778,119 @@ def _previous_record() -> Path:
     return paths.var_lib() / "hal0.previous"
 
 
+def _config_snapshot_path() -> Path:
+    """The ``hal0.toml`` an update replaced, kept beside :func:`_previous_record` (#4442)."""
+    return paths.var_lib() / "hal0.previous-config.json"
+
+
+def _channel_preimage_path() -> Path:
+    """``hal0.toml`` as it was before the last channel switch (#4442)."""
+    return paths.var_lib() / "hal0.channel-switch.json"
+
+
+def _read_json_object(path: Path) -> dict[str, Any] | None:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def remember_config_before_channel_switch(before: bytes | None) -> None:
+    """Keep the ``hal0.toml`` that a channel switch just replaced (#4442).
+
+    ``hal0 update --channel X`` saves the channel before the update job starts,
+    so by the time :meth:`Updater.commit` runs the file already names the new
+    channel. The pre-switch bytes are stored with the hash of what the switch
+    wrote; the next commit only trusts them while the file still has that hash.
+    Call this after the new file is saved, still holding the config lock.
+    """
+    if before is None:
+        return
+    try:
+        live = paths.hal0_toml().read_bytes()
+    except OSError:
+        return
+    if live == before:
+        return
+    payload = {
+        "toml": before.decode("utf-8", errors="replace"),
+        "after_sha256": hashlib.sha256(live).hexdigest(),
+    }
+    with contextlib.suppress(OSError):
+        _write_atomic_text(_channel_preimage_path(), json.dumps(payload))
+
+
+def _config_before_update() -> str | None:
+    """``hal0.toml`` as it was before the update wrote anything, or ``None``.
+
+    The channel switch is the first write of ``hal0 update --channel``; when its
+    pre-image still matches the live file it is the answer, otherwise the live
+    file is. Consumes the pre-image either way.
+    """
+    try:
+        live = paths.hal0_toml().read_bytes()
+    except OSError:
+        return None
+    text = live.decode("utf-8", errors="replace")
+    pending = _read_json_object(_channel_preimage_path())
+    if pending is not None and pending.get("after_sha256") == hashlib.sha256(live).hexdigest():
+        before = pending.get("toml")
+        if isinstance(before, str):
+            text = before
+    with contextlib.suppress(OSError):
+        _channel_preimage_path().unlink(missing_ok=True)
+    return text
+
+
+def _restore_config_snapshot(release: str) -> tuple[bool, str | None]:
+    """Put back the ``hal0.toml`` saved for ``release``; say why not when it cannot.
+
+    The copy is used only when it was recorded for the release being rolled back
+    to (the ``hal0.previous`` record's value), so a copy left by an older update
+    never overwrites newer settings. The replacement keeps the live file's owner
+    and mode and lands with one ``os.replace``.
+
+    Returns ``(restored, note)``; ``note`` is set when nothing was restored.
+    """
+    snap_path = _config_snapshot_path()
+    snap = _read_json_object(snap_path)
+    not_restored = (
+        "the configuration was not restored; [telemetry].channel in hal0.toml "
+        "may still name the channel the update used"
+    )
+    if snap is None:
+        return False, f"no saved copy of hal0.toml for this release: {not_restored}"
+    text = snap.get("toml")
+    if snap.get("release") != release or not isinstance(text, str):
+        return False, f"the saved copy of hal0.toml belongs to a different release: {not_restored}"
+    with hal0_config_file_lock() as target:
+        try:
+            st = target.stat()
+        except OSError:
+            st = None
+        fd, tmp_str = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+        tmp = Path(tmp_str)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                if st is not None:
+                    os.fchmod(f.fileno(), stat.S_IMODE(st.st_mode))
+                os.fsync(f.fileno())
+            if st is not None:
+                with contextlib.suppress(PermissionError):
+                    os.chown(tmp, st.st_uid, st.st_gid)
+            os.replace(tmp, target)
+        except OSError as exc:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
+            return False, f"could not restore hal0.toml ({exc}): {not_restored}"
+    with contextlib.suppress(OSError):
+        snap_path.unlink(missing_ok=True)
+    return True, None
+
+
 def _cache_dir(version: str) -> Path:
     """Return ``/var/lib/hal0/cache/<version>/`` — the per-release download cache."""
     return paths.var_lib() / "cache" / version
@@ -5358,6 +5471,9 @@ class Updater:
         # version (#495); activate rolls the symlink back itself if the re-pip
         # fails, so `current` and the installed code never disagree.
         link = _current_symlink()
+        # #4442: the config as it stands before the swap and the migrations
+        # rewrite it, kept for a rollback to restore.
+        config_before = _config_before_update()
         try:
             activated = await seam.activate(release_dir_name(target_version))
         except UpdateSwapError:
@@ -5441,6 +5557,11 @@ class Updater:
 
         if prior is not None:
             _write_atomic_text(_previous_record(), str(prior))
+            if config_before is not None:
+                _write_atomic_text(
+                    _config_snapshot_path(),
+                    json.dumps({"release": str(prior), "toml": config_before}),
+                )
         log.info(
             "updater.swap_ok",
             job_id=self.job_id,
@@ -5584,6 +5705,10 @@ class Updater:
             )
 
         log.info("updater.rollback_start", job_id=self.job_id, previous=str(prior_path))
+        try:
+            config_before_rollback = paths.hal0_toml().read_text(encoding="utf-8")
+        except OSError:
+            config_before_rollback = ""
         # ADR-0045: a release before per-slot [tune] refuses a slot file that
         # carries the table, a profile with reasoning keys and a stack entry with
         # tune. Strip them and leave a .bak-<stamp> copy of each file touched.
@@ -5618,6 +5743,16 @@ class Updater:
         if not _is_editable_install():
             await _rerender_units_after_swap(self.job_id)
             await _refresh_api_unit_after_swap(self.job_id)
+
+        # #4442: put back the hal0.toml the update replaced, and keep the one
+        # being replaced so a double-rollback restores it the same way.
+        config_restored, config_note = _restore_config_snapshot(str(prior_path))
+        if config_restored and current_target is not None:
+            with contextlib.suppress(OSError):
+                _write_atomic_text(
+                    _config_snapshot_path(),
+                    json.dumps({"release": str(current_target), "toml": config_before_rollback}),
+                )
 
         # Re-record what we just swapped away from so a double-rollback
         # bounces between the two installs (matches haloai semantics).
@@ -5666,6 +5801,8 @@ class Updater:
             "schema_warning": warning,
             "tune_stripped": tune_stripped,
             "catalog_stripped": catalog_stripped,
+            "config_restored": config_restored,
+            "config_note": config_note,
             "pass_warnings": pass_warnings,
         }
 

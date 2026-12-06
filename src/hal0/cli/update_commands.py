@@ -827,7 +827,15 @@ def _render_rollback_result(body: dict) -> None:
         if reverted
         else "[green]rolled back[/green]"
     )
-    lines = [headline, f"[dim]update channel: {channel} (unchanged by a rollback)[/dim]"]
+    if body.get("config_restored"):
+        # #4442: the rollback put back the hal0.toml saved before the update, so
+        # the channel line from before the rollback no longer applies.
+        lines = [headline, "[dim]hal0.toml restored to what it was before the update[/dim]"]
+    else:
+        lines = [headline, f"[dim]update channel: {channel} (unchanged by a rollback)[/dim]"]
+        config_note = body.get("config_note")
+        if config_note:
+            lines.append(f"[yellow]{config_note}[/yellow]")
     previous_now = body.get("previous_now")
     if previous_now:
         lines.append(
