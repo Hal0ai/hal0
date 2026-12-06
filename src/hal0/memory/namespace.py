@@ -51,6 +51,9 @@ in the active provider — this layer is for transport-side resolution.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 DEFAULT_DATASET = "shared"
 PRIVATE_PREFIX = "private:"
@@ -73,6 +76,53 @@ RETIRED_PROJECT_PREFIX = "project:"
 # must be rejected, not mis-scoped into a ``private:anonymous`` bank. See
 # ``mcp_mount.client_id_resolver`` whose contract delegates that rejection here.
 ANONYMOUS_CLIENT_ID = "anonymous"
+
+
+# Identity grammar the MCP/REST resolvers enforce on a header claim.
+AGENT_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_\-]{1,64}$")
+
+# The (identity, private) a queued call was made under, set while an approved
+# call runs outside the request that queued it. The identity resolvers read it
+# before the live request, which an approval executor does not have (#4325).
+_replayed_caller: ContextVar[tuple[str, bool] | None] = ContextVar(
+    "hal0_replayed_memory_caller", default=None
+)
+
+
+def replayed_caller() -> tuple[str, bool] | None:
+    """The ``(identity, private)`` being replayed, or ``None`` outside a replay."""
+    return _replayed_caller.get()
+
+
+@contextmanager
+def replay_caller(identity: str, private: bool) -> Iterator[None]:
+    """Run a block as ``identity`` with ``private`` mode, as captured at queue time.
+
+    The values come from the pending record, never from the approver's request.
+    ``identity`` must fit :data:`AGENT_ID_PATTERN` (or be ``anonymous``);
+    anything else raises :class:`MemoryNamespaceError` rather than act as
+    an identity the resolver would have refused.
+    """
+    if identity != ANONYMOUS_CLIENT_ID and not AGENT_ID_PATTERN.match(identity):
+        raise MemoryNamespaceError(f"captured identity {identity!r} is not a valid identity")
+    token = _replayed_caller.set((identity, private))
+    try:
+        yield
+    finally:
+        _replayed_caller.reset(token)
+
+
+def namespace_label(identity: str | None, private: bool | None) -> str:
+    """The namespace a call made under ``identity``/``private`` acts in.
+
+    ``shared`` or ``private:<id>``; ``unknown`` when nothing was captured.
+    A private call with no usable identity acts in ``shared``.
+    """
+    if identity is None or private is None:
+        return "unknown"
+    if private and identity and identity != ANONYMOUS_CLIENT_ID:
+        return f"{PRIVATE_PREFIX}{identity}"
+    return DEFAULT_DATASET
 
 
 class MemoryNamespaceError(ValueError):

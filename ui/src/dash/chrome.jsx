@@ -860,6 +860,7 @@ function ApprovalModal({ open, onClose, items, onApprove, onDeny }) {
                 <span className="ag mono">{a.agent}</span>
                 <span className="sep mono">requests</span>
                 <span className="tool mono"><b>{a.tool}</b></span>
+                {a.namespace && <span className="ns mono" title="memory namespace the call acts in">{a.namespace}</span>}
               </div>
               <div className="approval-body mono">
                 <ApprovalArgs args={a.args} targetArgs={a.targetArgs} />

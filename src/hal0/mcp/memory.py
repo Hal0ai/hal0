@@ -1444,6 +1444,7 @@ def make_dispatcher(
                     args=args,
                     client_id=client_id or "anonymous",
                     executor=_run,
+                    memory_caller=(client_id or "anonymous", private),
                 )
                 audit_log.info(
                     "mcp.memory.gated",

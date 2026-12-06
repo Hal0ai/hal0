@@ -46,6 +46,7 @@ from hal0.api.auth import (
     bears_bridge_key,
     judged_principal,
 )
+from hal0.memory.namespace import replayed_caller
 from hal0.service_identity import service_key
 
 if TYPE_CHECKING:
@@ -374,6 +375,9 @@ def client_id_resolver() -> str:
     """
     from hal0.agent_identity import AGENT_KEY_HEADER, CLAIM_VERIFIED, judge_claim
 
+    replayed = replayed_caller()
+    if replayed is not None:
+        return replayed[0]
     request = _current_mcp_request()
     if request is None:
         return "anonymous"
@@ -481,10 +485,16 @@ def provenance_resolver() -> dict[str, str]:
 def private_resolver() -> bool:
     """Return whether the calling client toggled ``--private`` mode.
 
+    An approved call replays the value captured when it was queued
+    (:func:`hal0.memory.namespace.replay_caller`), first.
+
     Read from the ``X-hal0-Private: 1`` request header off the live MCP
     request context — namespace promotion is opt-in per
     client.
     """
+    replayed = replayed_caller()
+    if replayed is not None:
+        return replayed[1]
     request = _current_mcp_request()
     if request is None:
         return False
@@ -583,6 +593,7 @@ def mount_mcp_servers(
         bearer_resolver=bearer_resolver,
         caller_tier_resolver=caller_tier_resolver,
         memory_identity_resolver=client_id_resolver,
+        memory_private_resolver=private_resolver,
     )
     admin_server.settings.transport_security = transport_security
     # ``streamable_http_app()`` must be called BEFORE

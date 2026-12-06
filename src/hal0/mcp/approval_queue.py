@@ -62,6 +62,8 @@ from typing import Any, Literal
 
 import structlog
 
+from hal0.memory.namespace import namespace_label
+
 log = structlog.get_logger("hal0.mcp.approvals")
 
 
@@ -164,6 +166,10 @@ class ApprovalEntry:
     hit_count: int = 1
     target_args: list[str] = field(default_factory=list)
     decided_at: float | None = None
+    # The memory identity and private mode the call was queued under
+    # (#4325); ``None`` when not captured (an older build, or not a memory call).
+    memory_identity: str | None = None
+    memory_private: bool | None = None
     result: Any = None
     error: str | None = None
     # Stored separately from the dataclass-serialised payload — callers
@@ -183,9 +189,27 @@ class ApprovalEntry:
         self._executor = None
         self._on_deny = None
 
+    @property
+    def dedup_key(self) -> tuple[str, str]:
+        """The key a repeat of this call is merged under.
+
+        A memory call is also keyed by the namespace it acts in: two callers
+        deleting the same id from different namespaces are two approvals.
+        """
+        target = _primary_target(self.tool, self.args)
+        if self.memory_identity is not None:
+            target = f"{target}@{namespace_label(self.memory_identity, self.memory_private)}"
+        return (self.tool, target)
+
     def as_dict(self) -> dict[str, Any]:
         """JSON-safe projection for REST / SSE consumers."""
+        namespace = (
+            {"namespace": namespace_label(self.memory_identity, self.memory_private)}
+            if self.tool.startswith("memory_")
+            else {}
+        )
         return {
+            **namespace,
             "id": self.id,
             "tool": self.tool,
             "args": self.args,
@@ -238,6 +262,7 @@ class ApprovalQueue:
         executor: Callable[[dict[str, Any]], Awaitable[Any]],
         target_args: Iterable[str] = (),
         on_deny: Callable[[dict[str, Any]], Awaitable[Any]] | None = None,
+        memory_caller: tuple[str, bool] | None = None,
     ) -> str:
         """Queue a gated tool call. Returns the approval id.
 
@@ -248,12 +273,24 @@ class ApprovalQueue:
         ``on_deny`` is awaited with the args when the owner denies the entry;
         most tools pass nothing, because a denied call simply never runs.
 
+        ``memory_caller`` is the ``(identity, private)`` a memory call was
+        made under; the entry stores it for the card and the executor replays it.
+
         If an existing pending entry shares the same dedup key, its
         ``hit_count`` bumps and the existing id is returned — no new
         row, no new event.
         """
-        target = _primary_target(tool, args)
-        dedup_key = (tool, target)
+        identity, private = memory_caller if memory_caller is not None else (None, None)
+        candidate = ApprovalEntry(
+            id="",
+            tool=tool,
+            args=args,
+            client_id=client_id,
+            enqueued_at=0.0,
+            memory_identity=identity,
+            memory_private=private,
+        )
+        dedup_key = candidate.dedup_key
         async with self._lock:
             existing_id = self._dedup.get(dedup_key)
             if existing_id is not None:
@@ -279,6 +316,8 @@ class ApprovalQueue:
                 target_args=_target_args(tool, args, target_args),
                 client_id=client_id,
                 enqueued_at=time.time(),
+                memory_identity=identity,
+                memory_private=private,
                 _executor=executor,
                 _on_deny=on_deny,
             )
@@ -324,8 +363,7 @@ class ApprovalQueue:
                 raise ValueError(f"approval {approval_id} already resolved (state={entry.state})")
             entry.state = "approved"
             entry.decided_at = time.time()
-            target = _primary_target(entry.tool, entry.args)
-            self._dedup.pop((entry.tool, target), None)
+            self._dedup.pop(entry.dedup_key, None)
             executor = entry._executor
 
         log.info(
@@ -405,8 +443,7 @@ class ApprovalQueue:
                 raise ValueError(f"approval {approval_id} already resolved (state={entry.state})")
             entry.state = "denied"
             entry.decided_at = time.time()
-            target = _primary_target(entry.tool, entry.args)
-            self._dedup.pop((entry.tool, target), None)
+            self._dedup.pop(entry.dedup_key, None)
             on_deny = entry._on_deny
             entry.release()
 
@@ -440,8 +477,7 @@ class ApprovalQueue:
             entry.state = "failed"
             entry.error = reason
             entry.decided_at = time.time()
-            target = _primary_target(entry.tool, entry.args)
-            self._dedup.pop((entry.tool, target), None)
+            self._dedup.pop(entry.dedup_key, None)
             entry.release()
 
         log.info("mcp.approval.withdrawn", approval_id=approval_id, tool=entry.tool)

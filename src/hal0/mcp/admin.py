@@ -184,7 +184,7 @@ from hal0.config.schema import VALID_PRICE_UNITS as _VALID_PRICE_UNITS
 from hal0.mcp.approval_queue import ApprovalQueue
 from hal0.mcp.memory import _ANNOTATIONS as _MEMORY_TOOL_ANNOTATIONS
 from hal0.mcp.probes import PROBE_TOOLS, dispatch_probe
-from hal0.memory.namespace import is_callers_namespace
+from hal0.memory.namespace import is_callers_namespace, replay_caller
 from hal0.redaction import redact_audit_args as _redact_audit_args_shared
 from hal0.slot_lifecycle_budget import STACK_APPLY_SLOT_ALLOWANCE, slot_lifecycle_timeout_s
 from hal0.upstreams.catalog import MODEL_TYPES as _UPSTREAM_MODEL_TYPES
@@ -2763,6 +2763,7 @@ async def dispatch(
     policy: ToolPolicy | None = None,
     caller_tier: str | None = None,
     memory_identity: str | None = None,
+    memory_private: bool = False,
 ) -> dict[str, Any]:
     """Run one tool. Autonomous tools execute now; gated tools enqueue.
 
@@ -2860,14 +2861,27 @@ async def dispatch(
 
     if gated:
         # Build the bound executor that runs when the owner approves.
+        # A memory call acts as the caller who queued it, not as the approver
+        # whose request runs it (#4325): capture identity and private mode now
+        # and replay them around the call.
+        memory_caller = (
+            (memory_identity, memory_private)
+            if tool.startswith("memory_") and memory_identity is not None
+            else None
+        )
+
         async def _executor(approved_args: dict[str, Any]) -> dict[str, Any]:
-            return await _execute_tool(
+            run = _execute_tool(
                 tool=tool,
                 args=approved_args,
                 bearer=bearer,
                 base_url=base_url,
                 memory_dispatcher=memory_dispatcher,
             )
+            if memory_caller is None:
+                return await run
+            with replay_caller(*memory_caller):
+                return await run
 
         approval_id = await approval_queue.enqueue(
             tool=tool,
@@ -2875,6 +2889,7 @@ async def dispatch(
             client_id=client_id,
             executor=_executor,
             target_args=_PATH_ARGS.get(tool, ()),
+            memory_caller=memory_caller,
         )
         _audit(client_id=client_id, tool=tool, args=args, gated=True, outcome="enqueued")
         return {
@@ -4441,6 +4456,8 @@ def _make_admin_tool(tool_name: str, description: str) -> Tool:
         memory_identity = (
             memory_identity_resolver() if memory_identity_resolver is not None else None
         )
+        memory_private_resolver = server.hal0_hooks.get("memory_private_resolver")
+        memory_private = bool(memory_private_resolver()) if memory_private_resolver else False
         result = await dispatch(
             tool=tool_name,
             args=args or {},
@@ -4451,6 +4468,7 @@ def _make_admin_tool(tool_name: str, description: str) -> Tool:
             memory_dispatcher=getattr(state, "memory_dispatcher", None),
             caller_tier=caller_tier,
             memory_identity=memory_identity,
+            memory_private=memory_private,
         )
         # dispatch()/_execute_tool() signal failure (bad/missing args,
         # unknown tool, denied/refused policy, REST 4xx/5xx, ...) by
@@ -4541,6 +4559,7 @@ def build_server(
     state: Any = None,
     caller_tier_resolver: Callable[[], str | None] | None = None,
     memory_identity_resolver: Callable[[], str | None] | None = None,
+    memory_private_resolver: Callable[[], bool] | None = None,
 ) -> FastMCP:
     """Construct a hal0-admin FastMCP server over the shared tool definitions.
 
@@ -4595,6 +4614,7 @@ def build_server(
             "bearer_resolver": bearer_resolver,
             "caller_tier_resolver": caller_tier_resolver,
             "memory_identity_resolver": memory_identity_resolver,
+            "memory_private_resolver": memory_private_resolver,
         },
     )
 
