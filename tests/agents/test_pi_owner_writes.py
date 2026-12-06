@@ -592,3 +592,216 @@ def test_a_refusal_names_the_file_that_was_asked_for(home):
     with pytest.raises(owner_fs.UnsafePath) as caught:
         PiDriver(runner=_FakeRunner())._home_read(agent / "mcp.json")
     assert "mcp.json" in str(caught.value) and "pipe" in str(caught.value)
+
+
+# ── #4293: a profile an earlier hal0 left root-owned ────────────────────────
+# The suite cannot chown, so the profile's real owner is moved instead: the
+# driver's own uid seam says "uid 4242", and every entry the test made reads
+# as owned by someone else, as root's leftovers do on a real box.
+
+
+def _profile_left_by_root(home: Path) -> Path:
+    agent = _agent_dir(home)
+    (agent / "mcp.json").write_text(json.dumps({"mcpServers": {"mine": {}}}))
+    (agent / "settings.json").write_text(json.dumps({"packages": ["npm:mine"]}))
+    ext = agent / "extensions" / "hal0-provider"
+    ext.mkdir(parents=True)
+    (ext / "index.ts").write_text("// hal0\n")
+    return agent
+
+
+def _as_other_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(driver_mod, "_own_uid", lambda: 4242)
+
+
+def _snapshot(agent: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(agent)): p.read_bytes() for p in agent.rglob("*") if p.is_file()}
+
+
+def _refusal(home: Path, action: str = "install") -> str:
+    with pytest.raises(driver_mod.AgentError) as caught:
+        PiDriver(runner=_FakeRunner())._require_profile_owned(action)
+    return str(caught.value)
+
+
+def test_a_home_that_vanishes_after_the_scan_is_a_refusal(home, monkeypatch):
+    """The owner lookup is part of the check: an uninstall that let its
+    ``OSError`` through would drop pi's install record (#4360 review)."""
+    monkeypatch.setattr(PiDriver, "_in_home", lambda self, *a, **k: b'[".pi"]')
+    monkeypatch.setattr(driver_mod.owner_fs, "is_root", lambda: True)
+
+    def gone(path):
+        raise driver_mod.owner_fs.UnsafePath(f"{path} is gone")
+
+    monkeypatch.setattr(driver_mod.owner_fs, "tree_owner", gone)
+    with pytest.raises(driver_mod.AgentRefusedError, match="cannot be checked"):
+        PiDriver(runner=_FakeRunner())._require_profile_owned("uninstall")
+
+
+@pytest.mark.parametrize("action", ["install", "upgrade", "uninstall"])
+def test_a_root_owned_profile_stops_the_run_before_anything_changes(home, monkeypatch, action):
+    agent = _profile_left_by_root(home)
+    before = _snapshot(agent)
+    _as_other_owner(monkeypatch)
+    runner = _FakeRunner()
+    drv = PiDriver(runner=runner)
+    if action == "upgrade":
+        marker = drv._profile_marker_path()
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({"home": str(home)}))
+    with pytest.raises(driver_mod.AgentError) as caught:
+        getattr(drv, action)()
+    message = str(caught.value)
+    assert f"the {action} stopped here" in message
+    assert message.startswith("Root-owned entries were found in pi's profile")
+    assert "most likely" not in message
+    assert "hal0 changed nothing" in message
+    for rel in (
+        ".pi/agent/mcp.json",
+        ".pi/agent/settings.json",
+        ".pi/agent/extensions/hal0-provider",
+        ".pi/agent/extensions/hal0-provider/index.ts",
+    ):
+        assert f"  {rel}" in message.splitlines()
+    assert "  hal0 agent repair pi --user 4242" in message.splitlines()
+    assert "chown" not in message and "HOME" not in message
+    assert "replace the link with a real directory" in message  # the way out of a link
+    assert runner.calls == []  # neither the installer nor npm ran
+    assert _snapshot(agent) == before
+
+
+def test_the_refusal_names_the_owner_by_numeric_id(home, monkeypatch):
+    _profile_left_by_root(home)
+    _as_other_owner(monkeypatch)
+    assert "uid 4242" in _refusal(home)
+
+
+def test_root_owned_directories_hal0_creates_are_named(home, monkeypatch):
+    """The chain hal0 creates is examined, not only the files in it."""
+    agent = _agent_dir(home)
+    (agent / "themes").mkdir()
+    (agent / "extensions").mkdir()
+    _as_other_owner(monkeypatch)
+    lines = _refusal(home).splitlines()
+    for rel in (".pi", ".pi/agent", ".pi/agent/themes", ".pi/agent/extensions"):
+        assert f"  {rel}" in lines
+
+
+def test_a_directory_the_owner_cannot_look_into_is_named_not_skipped(home):
+    """A 0700 root-owned tree top reads, to the owner, as a directory it
+    cannot open; it is named as an entry, with no owner seam needed."""
+    agent = _agent_dir(home)
+    top = agent / "extensions" / "hindsight"
+    (top / "deep").mkdir(parents=True)
+    top.chmod(0)
+    try:
+        lines = _refusal(home).splitlines()
+    finally:
+        top.chmod(0o755)
+    assert "  .pi/agent/extensions/hindsight" in lines
+
+
+def test_a_deeper_directory_the_owner_cannot_open_is_named(home):
+    agent = _agent_dir(home)
+    deep = agent / "extensions" / "hindsight" / "node_modules" / "pkg"
+    deep.mkdir(parents=True)
+    (deep / "f").write_text("x")
+    deep.chmod(0)
+    try:
+        lines = _refusal(home).splitlines()
+    finally:
+        deep.chmod(0o755)
+    assert "  .pi/agent/extensions/hindsight/node_modules/pkg" in lines
+
+
+@pytest.mark.parametrize("name", ["a file; rm -rf ~", "two\nlines", "-rf", "$(id)", "it's"])
+def test_every_name_is_one_line_and_no_shell_command_is_printed(home, monkeypatch, name):
+    agent = _agent_dir(home)
+    odd = agent / "extensions" / "hal0-provider"
+    odd.mkdir(parents=True)
+    (odd / name).write_text("x")
+    _as_other_owner(monkeypatch)
+    message = _refusal(home)
+    rel = f".pi/agent/extensions/hal0-provider/{name}"
+    shown = rel if rel.isprintable() else repr(rel)
+    assert f"  {shown}" in message.splitlines()
+    assert "chown" not in message
+    assert not any(line.startswith("lines") for line in message.splitlines())
+
+
+def test_a_long_list_is_bounded(home, monkeypatch):
+    agent = _agent_dir(home)
+    tree = agent / "extensions" / "hindsight"
+    tree.mkdir(parents=True)
+    for i in range(driver_mod._NAMED_UP_TO + 7):
+        (tree / f"f{i:02d}").write_text("x")
+    _as_other_owner(monkeypatch)
+    message = _refusal(home)
+    assert "more" in message.splitlines()[-4] or any(
+        line.strip().startswith("and ") and line.strip().endswith(" more")
+        for line in message.splitlines()
+    )
+
+
+def test_the_repair_command_line_does_not_wrap(home, monkeypatch, capsys):
+    """Through the real die() at 80 columns: the command is one line."""
+    from rich.console import Console
+
+    from hal0.cli import _shared
+
+    _profile_left_by_root(home)
+    _as_other_owner(monkeypatch)
+    monkeypatch.setattr(_shared, "_console", Console(width=80, stderr=True))
+    with pytest.raises(SystemExit):
+        _shared.die(f"pi install failed: {_refusal(home)}", multiline=True)
+    assert "  hal0 agent repair pi --user 4242" in capsys.readouterr().err.splitlines()
+
+
+def test_a_profile_owned_by_its_owner_passes_the_check(home):
+    _profile_left_by_root(home)
+    PiDriver(runner=_FakeRunner())._require_profile_owned("install")
+
+
+def test_the_check_reads_through_no_link_and_nothing_outside(home, outside, monkeypatch):
+    agent = _agent_dir(home)
+    (agent / "extensions").mkdir()
+    (agent / "extensions" / "hal0-provider").symlink_to(outside, target_is_directory=True)
+    _as_other_owner(monkeypatch)
+    message = _refusal(home)
+    # The link itself is named; nothing under the outside directory is.
+    assert "  .pi/agent/extensions/hal0-provider" in message.splitlines()
+    assert "sentinel" not in message
+    assert _intact(outside)
+
+
+def test_root_runs_the_check_as_the_homes_owner(home, monkeypatch):
+    calls: list[tuple[int, int]] = []
+
+    def _record(uid, gid, fn, *, timeout):
+        assert timeout is not None  # the check runs under the time limit
+        calls.append((uid, gid))
+        return fn()
+
+    monkeypatch.setattr(owner_fs, "is_root", lambda: True)
+    monkeypatch.setattr(owner_fs, "run_as_owner", _record)
+    monkeypatch.setattr(owner_fs, "check_tree_entry", lambda tree: None)
+    PiDriver(runner=_FakeRunner())._require_profile_owned("install")
+    assert calls == [(os.getuid(), pwd.getpwuid(os.getuid()).pw_gid)]
+
+
+def test_root_owned_home_check_keeps_its_guard_target_inside_the_home(home, monkeypatch):
+    checked: list[tuple[Path, Path]] = []
+
+    def _require_root_tree(tree: Path, directory: Path) -> None:
+        checked.append((tree, directory))
+        assert directory.is_relative_to(tree)
+
+    monkeypatch.setattr(owner_fs, "is_root", lambda: True)
+    monkeypatch.setattr(owner_fs, "tree_owner", lambda tree: (0, 0))
+    monkeypatch.setattr(owner_fs, "check_tree_entry", lambda tree: None)
+    monkeypatch.setattr(owner_fs, "require_root_links", lambda tree, path: None)
+    monkeypatch.setattr(owner_fs, "require_root_tree", _require_root_tree)
+
+    PiDriver(runner=_FakeRunner())._require_profile_owned("install")
+
+    assert len(checked) == 1
