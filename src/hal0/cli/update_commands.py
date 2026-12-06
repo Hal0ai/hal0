@@ -767,11 +767,18 @@ def _saved_channel() -> str | None:
     return None
 
 
-def _save_channel(channel: str) -> None:
-    """Save ``channel`` as the box's update channel and say what changed."""
+def _save_channel(channel: str, *, for_update: bool = False) -> None:
+    """Save ``channel`` as the box's update channel and say what changed.
+
+    ``for_update`` marks a switch that an update job follows, so the daemon
+    keeps the replaced ``hal0.toml`` for a later rollback (#4442).
+    """
     previous = _saved_channel()
     try:
-        api_put("/api/updates/channel", json={"channel": channel})
+        body: dict[str, str | bool] = {"channel": channel}
+        if for_update:
+            body["for_update"] = True
+        api_put("/api/updates/channel", json=body)
     except CliApiError as exc:
         die(str(exc))
         return
@@ -958,7 +965,7 @@ def update(
         raise typer.Exit(1)
 
     if channel is not None and not check:
-        _save_channel(channel.value)
+        _save_channel(channel.value, for_update=True)
 
     # Standalone action: bounce drifted slots on demand, then stop. Kept
     # separate from the check/apply flow so an operator can clear post-update

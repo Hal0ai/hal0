@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import stat
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -131,6 +132,9 @@ def test_config_before_update_prefers_the_channel_switch_preimage(
     updater_module.remember_config_before_channel_switch(before)
 
     assert updater_module._config_before_update() == STABLE
+    # Kept until commit() has activated and written the snapshot (#4444).
+    assert updater_module._channel_preimage_path().exists()
+    updater_module._discard_channel_preimage()
     assert not updater_module._channel_preimage_path().exists()
 
 
@@ -144,3 +148,95 @@ def test_config_before_update_ignores_a_stale_preimage(tmp_hal0_home: str) -> No
     toml.write_text(newer, encoding="utf-8")
 
     assert updater_module._config_before_update() == newer
+
+
+def test_restore_runs_off_the_event_loop(
+    tmp_hal0_home: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old, _new = _setup_rollback(tmp_hal0_home, monkeypatch)
+    _write_snapshot(old, STABLE)
+    seen: list[int] = []
+    real = updater_module._restore_config_snapshot
+
+    def spy(release: str) -> tuple[bool, str | None]:
+        seen.append(threading.get_ident())
+        return real(release)
+
+    monkeypatch.setattr(updater_module, "_restore_config_snapshot", spy)
+    loop_thread: list[int] = []
+
+    async def go() -> None:
+        loop_thread.append(threading.get_ident())
+        await updater_module.Updater().rollback()
+
+    asyncio.run(go())
+
+    assert seen
+    assert seen[0] != loop_thread[0]
+
+
+def test_units_are_rendered_from_the_restored_config(
+    tmp_hal0_home: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old, _new = _setup_rollback(tmp_hal0_home, monkeypatch)
+    _write_snapshot(old, STABLE)
+    monkeypatch.setattr(updater_module, "_is_editable_install", lambda: False)
+    read_at_render: list[str] = []
+
+    async def render(job_id: str | None) -> None:
+        read_at_render.append(paths.hal0_toml().read_text(encoding="utf-8"))
+
+    monkeypatch.setattr(updater_module, "_rerender_units_after_swap", render)
+
+    _rollback()
+
+    assert read_at_render == [STABLE]
+
+
+def test_a_failed_restore_still_finishes_the_rollback(
+    tmp_hal0_home: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old, new = _setup_rollback(tmp_hal0_home, monkeypatch)
+    _write_snapshot(old, STABLE)
+
+    real_mkstemp = updater_module.tempfile.mkstemp
+
+    def boom(*args: Any, **kwargs: Any) -> tuple[int, str]:
+        if str(kwargs.get("prefix", "")).startswith(".hal0.toml"):
+            raise OSError("no space left")
+        return real_mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(updater_module.tempfile, "mkstemp", boom)
+    result = _rollback()
+    assert result["config_restored"] is False
+    assert "no space left" in result["config_note"]
+    assert paths.hal0_toml().read_text(encoding="utf-8") == NIGHTLY
+    assert updater_module._previous_record().read_text(encoding="utf-8") == str(new)
+
+
+def test_a_failing_config_lock_still_finishes_the_rollback(
+    tmp_hal0_home: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old, new = _setup_rollback(tmp_hal0_home, monkeypatch)
+    _write_snapshot(old, STABLE)
+
+    def locked() -> None:
+        raise PermissionError("lock file is not writable")
+
+    monkeypatch.setattr(updater_module, "hal0_config_file_lock", locked)
+    result = _rollback()
+    assert result["config_restored"] is False
+    assert "lock file" in result["config_note"]
+    assert updater_module._previous_record().read_text(encoding="utf-8") == str(new)
+
+
+def test_a_relative_release_in_the_snapshot_matches_the_resolved_one(
+    tmp_hal0_home: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old, _new = _setup_rollback(tmp_hal0_home, monkeypatch)
+    relative = os.path.relpath(old, updater_module._current_symlink().parent)
+    assert not os.path.isabs(relative)
+    _write_snapshot(Path(relative), STABLE)
+
+    assert _rollback()["config_restored"] is True
+    assert paths.hal0_toml().read_text(encoding="utf-8") == STABLE

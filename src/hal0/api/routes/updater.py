@@ -1027,6 +1027,14 @@ async def rollback_update(request: Request) -> dict[str, Any]:
     updater = Updater(channel=channel)
     try:
         result = await updater.rollback()
+        if result.get("config_restored"):
+            # The rollback rewrote hal0.toml: refresh the cached config so this
+            # still-running API reports the restored channel without a restart.
+            try:
+                request.app.state.hal0_config = load_hal0_config()
+            except Exception as exc:
+                log.warning("updater.config_cache_refresh_failed", error=str(exc))
+            channel = _current_channel(request)
     except Hal0Error:
         # Already-typed updater errors surface as their own envelope.
         raise
@@ -1143,8 +1151,11 @@ async def set_channel(request: Request) -> dict[str, str]:
                 details={"error": str(exc)},
             ) from exc
         # #4442: a rollback restores hal0.toml as it was before the update, so
-        # keep what this channel switch replaced.
-        remember_config_before_channel_switch(before)
+        # keep what this channel switch replaced, but only when an update job
+        # follows it (``hal0 update --channel``); a standalone switch must not
+        # become the pre-image of some later, unrelated update.
+        if body.get("for_update") is True:
+            remember_config_before_channel_switch(before)
     return {"channel": channel}
 
 

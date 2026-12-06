@@ -2826,7 +2826,9 @@ def _config_before_update() -> str | None:
 
     The channel switch is the first write of ``hal0 update --channel``; when its
     pre-image still matches the live file it is the answer, otherwise the live
-    file is. Consumes the pre-image either way.
+    file is. The pre-image is left in place; :meth:`Updater.commit` discards it
+    with :func:`_discard_channel_preimage` once the swap and the snapshot write
+    both succeeded, so a failed activation can be retried with it.
     """
     try:
         live = paths.hal0_toml().read_bytes()
@@ -2838,9 +2840,46 @@ def _config_before_update() -> str | None:
         before = pending.get("toml")
         if isinstance(before, str):
             text = before
+    return text
+
+
+def _discard_channel_preimage() -> None:
     with contextlib.suppress(OSError):
         _channel_preimage_path().unlink(missing_ok=True)
-    return text
+
+
+def _replace_config_text(target: Path, text: str) -> None:
+    """Replace ``target`` with ``text``, keeping its owner and mode, in one ``os.replace``."""
+    try:
+        st: os.stat_result | None = target.stat()
+    except OSError:
+        st = None
+    fd, tmp_str = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    tmp = Path(tmp_str)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            if st is not None:
+                os.fchmod(f.fileno(), stat.S_IMODE(st.st_mode))
+            os.fsync(f.fileno())
+        if st is not None:
+            with contextlib.suppress(PermissionError):
+                os.chown(tmp, st.st_uid, st.st_gid)
+        os.replace(tmp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def _release_key(release: object) -> str:
+    """A release path in the form rollback compares: relative targets resolved
+    against the ``current`` symlink's parent."""
+    path = Path(str(release))
+    if not path.is_absolute():
+        path = _current_symlink().parent / path
+    return str(path.resolve())
 
 
 def _restore_config_snapshot(release: str) -> tuple[bool, str | None]:
@@ -2862,30 +2901,15 @@ def _restore_config_snapshot(release: str) -> tuple[bool, str | None]:
     if snap is None:
         return False, f"no saved copy of hal0.toml for this release: {not_restored}"
     text = snap.get("toml")
-    if snap.get("release") != release or not isinstance(text, str):
+    if not isinstance(text, str) or _release_key(snap.get("release") or "") != _release_key(
+        release
+    ):
         return False, f"the saved copy of hal0.toml belongs to a different release: {not_restored}"
-    with hal0_config_file_lock() as target:
-        try:
-            st = target.stat()
-        except OSError:
-            st = None
-        fd, tmp_str = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
-        tmp = Path(tmp_str)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(text)
-                f.flush()
-                if st is not None:
-                    os.fchmod(f.fileno(), stat.S_IMODE(st.st_mode))
-                os.fsync(f.fileno())
-            if st is not None:
-                with contextlib.suppress(PermissionError):
-                    os.chown(tmp, st.st_uid, st.st_gid)
-            os.replace(tmp, target)
-        except OSError as exc:
-            with contextlib.suppress(OSError):
-                tmp.unlink(missing_ok=True)
-            return False, f"could not restore hal0.toml ({exc}): {not_restored}"
+    try:
+        with hal0_config_file_lock() as target:
+            _replace_config_text(target, text)
+    except Exception as exc:
+        return False, f"could not restore hal0.toml ({exc}): {not_restored}"
     with contextlib.suppress(OSError):
         snap_path.unlink(missing_ok=True)
     return True, None
@@ -5562,6 +5586,7 @@ class Updater:
                     _config_snapshot_path(),
                     json.dumps({"release": str(prior), "toml": config_before}),
                 )
+        _discard_channel_preimage()
         log.info(
             "updater.swap_ok",
             job_id=self.job_id,
@@ -5735,6 +5760,20 @@ class Updater:
         current_str = activated.get("previous")
         current_target = Path(current_str) if current_str else None
 
+        # #4442: put back (before the units are rendered, so they read it) the hal0.toml the update replaced, and keep the one
+        # being replaced so a double-rollback restores it the same way.
+        # Off the event loop: the config lock is a blocking flock and a memory
+        # route may hold it across awaits.
+        config_restored, config_note = await asyncio.to_thread(
+            _restore_config_snapshot, str(prior_path)
+        )
+        if config_restored and current_target is not None:
+            with contextlib.suppress(OSError):
+                _write_atomic_text(
+                    _config_snapshot_path(),
+                    json.dumps({"release": str(current_target), "toml": config_before_rollback}),
+                )
+
         # Step 8c: re-render existing slot units through the rolled-back
         # code, mirroring commit()'s same step (GH #1475) — otherwise the
         # on-disk units keep carrying argv rendered by the version this
@@ -5743,16 +5782,6 @@ class Updater:
         if not _is_editable_install():
             await _rerender_units_after_swap(self.job_id)
             await _refresh_api_unit_after_swap(self.job_id)
-
-        # #4442: put back the hal0.toml the update replaced, and keep the one
-        # being replaced so a double-rollback restores it the same way.
-        config_restored, config_note = _restore_config_snapshot(str(prior_path))
-        if config_restored and current_target is not None:
-            with contextlib.suppress(OSError):
-                _write_atomic_text(
-                    _config_snapshot_path(),
-                    json.dumps({"release": str(current_target), "toml": config_before_rollback}),
-                )
 
         # Re-record what we just swapped away from so a double-rollback
         # bounces between the two installs (matches haloai semantics).
