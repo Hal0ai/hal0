@@ -1125,6 +1125,14 @@ def _emit(decision: dict, *, report: bool) -> int:
         reason = _cut(str(decision.get("reason")))
         print(f"hal0-hs-start-gate: refusing the start: {reason}", file=sys.stderr)
         return 1
+    # An allowed start gets one line too, so the journal says how the engine came
+    # up. The gate runs once per start and an allowed start is not retried, so
+    # this is one line per start; the reason carries model names and the
+    # endpoint, never a token.
+    mode = "offline" if decision.get("outcome") == "offline" else "online"
+    print(
+        f"hal0-hs-start-gate: starting {mode}: {_cut(str(decision.get('reason')))}", file=sys.stderr
+    )
     return 0
 
 

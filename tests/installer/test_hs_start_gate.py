@@ -204,6 +204,16 @@ class Cache:
         return self.env_file.read_bytes() == b""
 
 
+def _one_line(err: str, what: str) -> bool:
+    """``err`` is exactly one journal line from the gate, saying ``what``."""
+    return err.count("\n") == 1 and err.startswith(f"hal0-hs-start-gate: {what}: ")
+
+
+def _started(result: tuple[int, str], mode: str) -> bool:
+    """The gate allowed the start and said so in one line: ``mode`` is offline or online."""
+    return result[0] == 0 and _one_line(result[1], f"starting {mode}")
+
+
 def _never_called(*_a: object, **_k: object) -> bool:
     raise AssertionError("the gate probed the network when it had no reason to")
 
@@ -228,14 +238,14 @@ def cache(tmp_path: Path) -> Cache:
 
 
 def test_a_complete_cache_starts_offline(cache: Cache) -> None:
-    assert cache.run() == (0, "")
+    assert _started(cache.run(), "offline")
     assert cache.env_file.read_text(encoding="utf-8") == gate.OFFLINE_ENV_TEXT
     assert gate.OFFLINE_ENV_TEXT == "HF_HUB_OFFLINE=1\nTRANSFORMERS_OFFLINE=1\n"
 
 
 def test_an_incomplete_cache_with_a_host_that_answers_starts_online(cache: Cache) -> None:
     (cache.snap(EMBED) / "modules.json").unlink()
-    assert cache.run(probe=_answers) == (0, "")
+    assert _started(cache.run(probe=_answers), "online")
     assert cache.env_file.read_bytes() == b""
 
 
@@ -338,7 +348,7 @@ def test_a_marker_stands_in_for_an_optional_file_the_model_does_not_ship(
 ) -> None:
     cache.drop(EMBED, name)
     cache.mark_absent(EMBED, name)
-    assert cache.run() == (0, "")  # complete: the probe is never called
+    assert _started(cache.run(), "offline")  # complete: the probe is never called
     assert cache.env_file.read_text(encoding="utf-8") == gate.OFFLINE_ENV_TEXT
 
 
@@ -404,7 +414,7 @@ def test_a_model_with_no_modules_at_all_is_complete_once_modules_json_is_marked(
     tmp_path: Path,
 ) -> None:
     c = _model_without_modules_json(tmp_path, marker=True)
-    assert c.run() == (0, "")
+    assert _started(c.run(), "offline")
     assert c.env_file.read_text(encoding="utf-8") == gate.OFFLINE_ENV_TEXT
 
 
@@ -499,7 +509,7 @@ def _old_layout(tmp_path: Path, *, drop: str | None = None) -> Cache:
 
 def test_a_zero_transformer_layout_is_complete(tmp_path: Path) -> None:
     c = _old_layout(tmp_path)
-    assert c.run() == (0, "")
+    assert _started(c.run(), "offline")
 
 
 @pytest.mark.parametrize(
@@ -521,7 +531,7 @@ def test_each_file_of_a_zero_transformer_layout_is_needed(tmp_path: Path, name: 
 def test_a_zero_transformer_layout_can_have_no_sentence_bert_config(tmp_path: Path) -> None:
     c = _old_layout(tmp_path, drop="0_Transformer/sentence_bert_config.json")
     c.mark_absent(EMBED, "0_Transformer/sentence_bert_config.json")
-    assert c.run() == (0, "")
+    assert _started(c.run(), "offline")
 
 
 def test_the_root_transformer_still_needs_its_files_at_the_root(tmp_path: Path) -> None:
@@ -554,7 +564,7 @@ def test_a_marker_stands_in_for_a_tokenizer_config_the_model_does_not_ship(
 ) -> None:
     cache.drop(repo, "tokenizer_config.json")
     cache.mark_absent(repo, "tokenizer_config.json")
-    assert cache.run() == (0, "")
+    assert _started(cache.run(), "offline")
 
 
 def test_special_tokens_map_json_is_not_required(cache: Cache) -> None:
@@ -676,7 +686,7 @@ def test_a_blob_that_is_a_link_makes_it_incomplete(cache: Cache, tmp_path: Path)
 def test_blobs_linked_into_the_shared_store_pass(cache: Cache) -> None:
     for repo in (EMBED, RERANK):
         cache.share(repo)
-    assert cache.run() == (0, "")
+    assert _started(cache.run(), "offline")
     assert cache.env_file.read_text(encoding="utf-8") == gate.OFFLINE_ENV_TEXT
 
 
@@ -809,7 +819,7 @@ def test_each_cannot_tell_item_starts_online_without_a_probe(cache: Cache, item:
     assert decision["outcome"] == "cannot_tell"
     assert decision["item"] == item
     assert decision["reason"].startswith(gate.CANNOT_TELL[item])
-    assert cache.run(**CANNOT_TELL_CASES[item]) == (0, "")
+    assert _started(cache.run(**CANNOT_TELL_CASES[item]), "online")
     assert cache.env_file.read_bytes() == b""
 
 
@@ -902,7 +912,7 @@ def test_a_unit_set_offline_variable_is_never_taken_for_the_previous_file(cache:
 
 
 def test_a_unit_set_offline_variable_on_a_complete_snapshot_starts_offline(cache: Cache) -> None:
-    assert cache.run(HF_HUB_OFFLINE="1") == (0, "")
+    assert _started(cache.run(HF_HUB_OFFLINE="1"), "offline")
     assert cache.env_file.read_text(encoding="utf-8") == gate.OFFLINE_ENV_TEXT
 
 
@@ -1553,7 +1563,7 @@ def test_the_deadline_is_ten_seconds_well_under_the_units_start_timeout() -> Non
 
 def test_the_gate_writes_only_the_content_of_the_one_existing_file(cache: Cache) -> None:
     before = os.lstat(cache.env_file)
-    assert cache.run() == (0, "")
+    assert _started(cache.run(), "offline")
     after = os.lstat(cache.env_file)
     assert (after.st_ino, stat.S_IMODE(after.st_mode)) == (before.st_ino, 0o600)
     assert cache.env_file.read_text(encoding="utf-8") == gate.OFFLINE_ENV_TEXT
@@ -1562,10 +1572,10 @@ def test_the_gate_writes_only_the_content_of_the_one_existing_file(cache: Cache)
 
 def test_the_content_is_replaced_not_appended_on_every_start(cache: Cache) -> None:
     cache.env_file.write_text("X=" + "y" * 500 + "\n", encoding="utf-8")
-    assert cache.run() == (0, "")
+    assert _started(cache.run(), "offline")
     assert cache.env_file.read_text(encoding="utf-8") == gate.OFFLINE_ENV_TEXT
     (cache.snap(EMBED) / "modules.json").unlink()
-    assert cache.run(probe=_answers) == (0, "")
+    assert _started(cache.run(probe=_answers), "online")
     assert cache.env_file.read_bytes() == b""
 
 
@@ -1688,7 +1698,8 @@ def test_the_gate_runs_for_real_with_the_isolated_interpreter(cache: Cache) -> N
         timeout=30,
         check=False,
     )
-    assert (done.returncode, done.stderr) == (0, "")
+    assert done.returncode == 0
+    assert _one_line(done.stderr, "starting offline")
     assert cache.env_file.read_text(encoding="utf-8") == gate.OFFLINE_ENV_TEXT
 
     (cache.snap(EMBED) / "modules.json").unlink()
@@ -1801,3 +1812,47 @@ def test_the_gates_reader_and_nofollow_agree(tmp_path: Path, case: str) -> None:
     theirs = outcome(lambda: nofollow.read_bytes(target, max_bytes=100))
     assert ours == theirs
     assert ours == {"regular": "read", "exact-cap": "read", "absent": "absent"}.get(case, "refused")
+
+
+# ── the journal line of an allowed start ────────────────────────────────────
+
+
+def test_an_offline_start_says_why_in_one_line(cache: Cache) -> None:
+    code, err = cache.run()
+    assert code == 0 and _one_line(err, "starting offline")
+    assert "every file is in the snapshot refs/main names" in err and EMBED in err
+
+
+def test_an_online_start_names_the_missing_file_and_the_host_that_answered(cache: Cache) -> None:
+    (cache.snap(EMBED) / "modules.json").unlink()
+    code, err = cache.run(probe=_answers)
+    assert code == 0 and _one_line(err, "starting online")
+    assert "modules.json" in err and gate.DEFAULT_ENDPOINT in err and "answers" in err
+
+
+def test_a_start_that_cannot_be_judged_says_so_in_its_line(cache: Cache) -> None:
+    code, err = cache.run(**CANNOT_TELL_CASES["model_unset"])
+    assert code == 0 and _one_line(err, "starting online")
+
+
+def test_the_line_of_an_allowed_start_never_carries_a_token(cache: Cache) -> None:
+    secret = "hf_" + "s3cr3tT0ken" * 3
+    (cache.snap(EMBED) / "modules.json").unlink()
+    code, err = cache.run(probe=_answers, HF_TOKEN=secret, HUGGING_FACE_HUB_TOKEN=secret)
+    assert code == 0 and secret not in err
+    code, err = cache.run(HF_TOKEN=secret)
+    assert secret not in err
+
+
+def test_a_report_prints_no_journal_line(cache: Cache) -> None:
+    err = io.StringIO()
+    out = io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+        gate.main(
+            ["--report"],
+            environ=cache.env(),
+            cwd=str(cache.workdir),
+            dotenv_top=str(cache.root),
+            probe=_never_called,
+        )
+    assert err.getvalue() == "" and json.loads(out.getvalue())["outcome"] == "offline"
