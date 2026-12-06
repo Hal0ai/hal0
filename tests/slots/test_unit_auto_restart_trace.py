@@ -332,13 +332,22 @@ async def test_a_restarted_engine_that_is_still_loading_moves_the_slot_to_warmin
     sm._transition = recording  # type: ignore[method-assign]
 
     with caplog.at_level(logging.INFO, logger="hal0.slots"):
-        container_stub.healthy = False  # the model is loading again
+        # The model is loading again, but only once the engine has been killed:
+        # until the watcher has seen the unit down, the old engine still
+        # answers. Flipping ``healthy`` outright let a poll already past its
+        # is-active read see the old engine fail /health and, with one strike
+        # allowed, stamp ERROR before the restart was ever noted (#4443).
+        old_engine_health = container_stub.health
+
+        async def health_of_the_engine_now(port: int, cfg: Any = None) -> dict[str, Any]:
+            if unit.inactive_seen == 0:
+                return {"ok": True}
+            return await old_engine_health(port, cfg)
+
+        container_stub.health = health_of_the_engine_now  # type: ignore[method-assign]
+        container_stub.healthy = False
         unit.killed_and_restarted(real)
-        # This test can be starved briefly by the full xdist suite on hosted CI.
-        await _until(
-            lambda: sm._current_state("chat") is SlotState.WARMING,
-            timeout_s=15.0,
-        )
+        await _until(lambda: sm._current_state("chat") is SlotState.WARMING)
         rec = sm._states[sm._key("chat")]
         assert rec.extra.get(mgr_mod._ADOPTED_WARMING_KEY) is True
         assert rec.extra.get("health_ok") is False
