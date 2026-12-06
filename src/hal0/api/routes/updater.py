@@ -523,6 +523,9 @@ async def _run_commit_job(
         # re-attaches after the restart reads `convergence: None` and
         # _print_convergence reports a clean success for a run that wasn't.
         job["convergence"] = (result or {}).get("convergence")
+        # #4442: set when hal0.toml could not be saved for rollback; the update
+        # itself completed, so this is a note and not a failure.
+        job["config_snapshot_note"] = (result or {}).get("config_snapshot_note")
 
         # Terminal state first, then the restart - see the long note in
         # _run_apply_job. commit() is the path #1540 was reported against:

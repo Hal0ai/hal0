@@ -5579,14 +5579,31 @@ class Updater:
         if not _is_editable_install():
             await _rerender_units_after_swap(self.job_id)
 
+        config_snapshot_note: str | None = None
         if prior is not None:
             _write_atomic_text(_previous_record(), str(prior))
             if config_before is not None:
-                _write_atomic_text(
-                    _config_snapshot_path(),
-                    json.dumps({"release": str(prior), "toml": config_before}),
-                )
-        _discard_channel_preimage()
+                try:
+                    _write_atomic_text(
+                        _config_snapshot_path(),
+                        json.dumps({"release": str(prior), "toml": config_before}),
+                    )
+                except OSError as exc:
+                    # The swap is done: a full disk or a read-only state dir
+                    # must not turn a completed update into a failed job that
+                    # skips the API restart. Rollback just will not restore
+                    # hal0.toml, and the channel pre-image stays for a retry.
+                    config_snapshot_note = (
+                        "hal0.toml was not saved for rollback "
+                        f"({exc.__class__.__name__}: {exc}); a rollback will leave it as it is."
+                    )
+                    log.warning(
+                        "updater.config_snapshot_failed",
+                        job_id=self.job_id,
+                        error=str(exc),
+                    )
+        if config_snapshot_note is None:
+            _discard_channel_preimage()
         log.info(
             "updater.swap_ok",
             job_id=self.job_id,
@@ -5644,6 +5661,7 @@ class Updater:
             "migrations": {"from": migration_info[0], "to": migration_info[1]},
             "installed_at": time.time(),
             "convergence": convergence,
+            "config_snapshot_note": config_snapshot_note,
         }
 
     async def apply(self, version: str | None = None) -> dict[str, Any]:

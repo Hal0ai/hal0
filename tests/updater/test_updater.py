@@ -26,6 +26,7 @@ import pytest
 
 import hal0.updater as updater_package
 import hal0.updater.updater as updater_module
+from hal0.config import paths as hal0_paths
 from hal0.updater import (
     ReleaseInfo,
     ReleaseManifest,
@@ -3106,3 +3107,35 @@ def test_release_tree_lock_refuses_activate_and_discard_while_held(
     lock = _versioned_install_dir(version).parent / ".update.lock"
     assert lock.is_file()
     assert lock.stat().st_mode & 0o777 == 0o600
+
+
+def test_commit_survives_a_failed_config_snapshot_write(
+    synthetic_release: dict[str, Any], cosign_skip: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4442: the swap is done by then, so an OSError saving hal0.toml for
+    rollback is a note on the result, not a failed update. The channel
+    pre-image stays, since nothing recorded the config."""
+    old = updater_module._usr_lib_root() / "hal0-0.0.1"
+    old.mkdir(parents=True)
+    updater_module._current_symlink().parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(old, updater_module._current_symlink())
+    toml = hal0_paths.hal0_toml()
+    toml.parent.mkdir(parents=True, exist_ok=True)
+    toml.write_text('schema_version = 1\n[telemetry]\nchannel = "nightly"\n', encoding="utf-8")
+    updater_module.remember_config_before_channel_switch(b"schema_version = 1\n")
+
+    real = updater_module._write_atomic_text
+
+    def flaky(path: Path, content: str) -> None:
+        if path == updater_module._config_snapshot_path():
+            raise OSError(28, "No space left on device")
+        real(path, content)
+
+    monkeypatch.setattr(updater_module, "_write_atomic_text", flaky)
+    monkeypatch.setattr(updater_module, "_is_editable_install", lambda: False)
+
+    result = asyncio.run(Updater().apply())
+
+    assert "No space left" in result["config_snapshot_note"]
+    assert updater_module._channel_preimage_path().exists()
+    assert not updater_module._config_snapshot_path().exists()
