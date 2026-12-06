@@ -756,8 +756,9 @@ def _bank_role(provider: Any, bank_id: str) -> str | None:
     return None
 
 
-def _known_sum(values: list[int | None]) -> int:
-    return sum(v for v in values if v is not None)
+def _known_sum(values: list[int | None], *, default: int | None = 0) -> int | None:
+    known = [v for v in values if v is not None]
+    return sum(known) if known else default
 
 
 def _embedder_section(status: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -956,9 +957,12 @@ async def collect(request: Request) -> tuple[dict[str, Any], HealthFacts]:
             "consolidation_pending": _known_sum([b.consolidation_pending for b in banks]),
             "consolidation_failed": _known_sum([b.consolidation_failed for b in banks]),
             # #3588: how fast the queue drains. A bank whose completed rows
-            # could not be read reports None and is left out of the sums.
-            "completed_1h": _known_sum([d["completed_1h"] for d in drains.values()]),
-            "completed_24h": _known_sum([d["completed_24h"] for d in drains.values()]),
+            # could not be read reports None and is left out of the sums; when
+            # no bank was read, the aggregate is unknown too.
+            "completed_1h": _known_sum([d["completed_1h"] for d in drains.values()], default=None),
+            "completed_24h": _known_sum(
+                [d["completed_24h"] for d in drains.values()], default=None
+            ),
             "by_bank": [
                 {
                     "bank_id": b.bank_id,

@@ -812,6 +812,28 @@ def _same_stream(a: Any, b: Any) -> bool:
             return True
 
 
+def _same_file_contents(a: Path, b: Path) -> bool:
+    """Compare regular files without following a path replaced by a symlink."""
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fds: list[int] = []
+    try:
+        left_fd = os.open(a, flags)
+        fds.append(left_fd)
+        right_fd = os.open(b, flags)
+        fds.append(right_fd)
+        left = os.fdopen(left_fd, "rb")
+        fds.remove(left_fd)
+        right = os.fdopen(right_fd, "rb")
+        fds.remove(right_fd)
+        with left, right:
+            return _same_stream(left, right)
+    except OSError:
+        return False
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
 def _listing(root: Path) -> dict[str, _Entry]:
     """Every entry under ``root`` by relative path (``""`` for ``root``), links not followed."""
     import stat as _stat
@@ -835,23 +857,27 @@ def _listing(root: Path) -> dict[str, _Entry]:
     return out
 
 
-def _tree_totals(path: Path) -> tuple[int, int] | None:
-    """``(files, bytes)`` under ``path`` without following links, or None if unreadable."""
+def _tree_totals(path: Path) -> tuple[int, int, bool] | None:
+    """Return file count, regular-file bytes, and whether any symlink exists."""
     import stat as _stat
 
     files = size = 0
     try:
         st = path.lstat()
         if not _stat.S_ISDIR(st.st_mode):
-            return 1, st.st_size if _stat.S_ISREG(st.st_mode) else 0
-        for root, _dirs, names in os.walk(path, followlinks=False, onerror=_raise):
+            return 1, st.st_size if _stat.S_ISREG(st.st_mode) else 0, _stat.S_ISLNK(st.st_mode)
+        links = False
+        for root, dirs, names in os.walk(path, followlinks=False, onerror=_raise):
+            for name in dirs:
+                links |= _stat.S_ISLNK(os.lstat(os.path.join(root, name)).st_mode)
             for name in names:
                 est = os.lstat(os.path.join(root, name))
                 files += 1
+                links |= _stat.S_ISLNK(est.st_mode)
                 size += est.st_size if _stat.S_ISREG(est.st_mode) else 0
     except OSError:
         return None
-    return files, size
+    return files, size, links
 
 
 def _raise(exc: OSError) -> None:
@@ -862,10 +888,10 @@ def _entries_missing_from(here: Path, there: Path) -> list[str]:
     """Relative entries under ``here`` that ``there`` lacks or holds differently.
 
     Differently: another kind, size or link text, or a file whose modification
-    time differs. A copy keeps its source's modification time, so a file the
-    cache kept because it was written during a move (#4287) shows up here even
-    at the same size. Empty when either side cannot be read. Cheap: no file is
-    read.
+    time differs and its bytes differ. Copies can have rounded timestamps on
+    coarse-resolution filesystems; comparing content only on that mismatch
+    avoids false conflicts while preserving same-size changed-file detection.
+    Empty when either directory cannot be listed.
     """
     try:
         mine, theirs = _listing(here), _listing(there)
@@ -883,7 +909,7 @@ def _entries_missing_from(here: Path, there: Path) -> list[str]:
                 b = os.lstat(there / rel).st_mtime_ns
             except OSError:
                 continue
-            if a != b:
+            if a != b and not _same_file_contents(here / rel, there / rel):
                 out.append(rel)
     return sorted(out)
 
@@ -901,7 +927,9 @@ def _conflict_message(cache: Path, store: Path, conflicts: list[str]) -> str:
         label = _printable(name)
         only_here = _entries_missing_from(cache / name, store / name)
         cache_larger = here is not None and there is not None and here[1] > there[1]
-        if only_here and not cache_larger:
+        if here is not None and there is not None and (here[2] or there[2]):
+            parts.append(f"{label} (one or both copies contain links; compare them by hand)")
+        elif only_here and not cache_larger:
             # A run that kept late files in the cache on purpose (#4287), or a
             # cache that simply holds more: keeping "the larger copy" could
             # delete the files only the cache has.
@@ -915,7 +943,7 @@ def _conflict_message(cache: Path, store: Path, conflicts: list[str]) -> str:
             )
         elif here is None or there is None:
             parts.append(f"{label} (one copy could not be read; compare them by hand)")
-        elif here == there:
+        elif here[:2] == there[:2]:
             parts.append(f"{label} (both {here[0]} files, {here[1]} bytes: they look the same)")
         else:
             keep = "flm's cache" if here[1] > there[1] else "the store"
@@ -997,6 +1025,26 @@ def _reconcile_flm_store_link(store: str | None = None, *, still_locked: Any = N
     # Default box: flm already writes to the store — nothing to reconcile.
     if os.path.normpath(store) == os.path.normpath(default):
         return store
+
+    # A default cache link that already resolves exactly to the configured
+    # store is the expected linked state. Every other canonical overlap is a
+    # configuration error: moving entries between these paths can compare a
+    # file with itself, or create a link loop when one path contains the other.
+    store_real = Path(os.path.realpath(store_p))
+    default_real = Path(os.path.realpath(default_p))
+    if default_p.is_symlink() and default_real == store_real:
+        return store
+    if (
+        store_real == default_real
+        or store_real.is_relative_to(default_real)
+        or default_real.is_relative_to(store_real)
+    ):
+        raise FLMStoreLinkError(
+            f"flm's cache {default} and the configured FLM store {store} resolve to the "
+            "same or overlapping directory. Set [models].flm_store to a separate path "
+            "outside flm's cache (or to the exact cache path), then retry.",
+            details=details,
+        )
 
     try:
         require_flm_store(store)

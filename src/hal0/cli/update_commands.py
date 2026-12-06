@@ -340,6 +340,15 @@ _MIGRATION_PASS_LABELS: dict[str, str] = {
         "memory embedder record (the engine drop-ins were left as they were; "
         "see journalctl for hal0-api)"
     ),
+    # #4003: not failures; the memory engine keeps starting online as before.
+    "updater.offline_start_not_set_up": (
+        "memory engine offline start is not set up yet (run: sudo hal0 doctor wrappers --fix "
+        "to turn it on now; the next update or an installer re-run also does)"
+    ),
+    "updater.offline_start_needs_systemd_254": (
+        "memory engine offline start needs systemd 254 or newer; the engine keeps starting "
+        "online as before"
+    ),
     # Config migration v5 (#3758, #3759, #3762): not failures, notes the operator
     # should read because the update changed or adopted a stored lane limit.
     "updater.lane_limits_converted": (
@@ -1502,7 +1511,7 @@ def _update_pi() -> None:
 
     # Call-time imports: the manager pulls in every driver lazily, and a test
     # (or a dev box missing one driver's dependencies) swaps `_driver_for`.
-    from hal0.agents.manager import AgentError, _driver_for
+    from hal0.agents.manager import AgentError, AgentRefusedError, _driver_for
     from hal0.components.pi_arm import converge_pi
     from hal0.components.state import record_component_result
     from hal0.system.owner_fs import OwnerWorkTimeout
@@ -1518,7 +1527,8 @@ def _update_pi() -> None:
         result = upgrade() or {}
     # A refused path is an OSError (#4292); a stopped owner run is neither (#4312).
     except (AgentError, OSError, OwnerWorkTimeout) as exc:
-        die(f"pi update failed: {exc}")
+        # A refusal (#4293) is laid out over lines; its names cannot carry a break.
+        die(f"pi update failed: {exc}", multiline=isinstance(exc, AgentRefusedError))
         return
     record_component_result("pi", converge_pi())
     compat = result.get("memory_compat")

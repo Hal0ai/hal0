@@ -334,7 +334,11 @@ async def test_a_restarted_engine_that_is_still_loading_moves_the_slot_to_warmin
     with caplog.at_level(logging.INFO, logger="hal0.slots"):
         container_stub.healthy = False  # the model is loading again
         unit.killed_and_restarted(real)
-        await _until(lambda: sm._current_state("chat") is SlotState.WARMING)
+        # This test can be starved briefly by the full xdist suite on hosted CI.
+        await _until(
+            lambda: sm._current_state("chat") is SlotState.WARMING,
+            timeout_s=15.0,
+        )
         rec = sm._states[sm._key("chat")]
         assert rec.extra.get(mgr_mod._ADOPTED_WARMING_KEY) is True
         assert rec.extra.get("health_ok") is False

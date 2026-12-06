@@ -149,6 +149,10 @@ tokenizer inside whatever directory it is handed. Two consequences:
   `…/base-en/quantized/base-en` work. If the resolved path is outside the
   model store root, the slot mounts it read-only at the same absolute path
   (plus the symlink target, if any) so the container can read it.
+- Relative `--model_path` values resolve under the configured model store;
+  paths that escape that store are refused. Absolute paths keep their
+  existing meaning. The seeded profile uses `local/moonshine`, which works
+  with fresh installs whose model store is `/var/lib/hal0/models`.
 
 Verify staging before enabling the capability:
 

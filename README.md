@@ -1312,9 +1312,10 @@ server URL (usually `http://127.0.0.1:5173`).
 
 ## Roadmap
 
-No dates — items are direction. The closer to the left, the closer to
-running on your box. Full version at
-[hal0.dev/#roadmap](https://hal0.dev/#roadmap).
+See the [roadmap to Hal0 2.0](./ROADMAP.md) for the release sequence,
+implementation dependencies, and readiness criteria. GitHub milestones and
+tracking issues carry release scope and dates. The project site has a
+[roadmap overview](https://hal0.dev/#roadmap).
 
 ### Shipped
 

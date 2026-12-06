@@ -43,6 +43,7 @@ if TYPE_CHECKING:
 app = typer.Typer(help="Manage bundled agents (Phase 8 — Hermes-Agent).")
 console = Console()
 
+
 # Approvals lives as a sub-sub-app so ``hal0 agent approvals list``
 # renders correctly in --help. Same pattern as the slot sub-app.
 approvals_app = typer.Typer(help="Manage agent approval requests (gated destructives).")
@@ -304,7 +305,7 @@ def _install_pi() -> None:
         )
         return
 
-    from hal0.agents.manager import AgentError, AgentManager
+    from hal0.agents.manager import AgentError, AgentManager, AgentRefusedError
     from hal0.system.owner_fs import OwnerWorkTimeout
 
     console.print("[bold]Provisioning pi[/bold] → ~/.pi (theme · hal0 provider · memory wiring) …")
@@ -312,7 +313,7 @@ def _install_pi() -> None:
         rec = AgentManager().install("pi")
     # A refused path is an OSError (#4292); a stopped owner run is neither (#4312).
     except (AgentError, OSError, OwnerWorkTimeout) as exc:
-        die(f"pi install failed: {exc}")
+        die(f"pi install failed: {exc}", multiline=isinstance(exc, AgentRefusedError))
         return
     console.print(
         Panel(
@@ -1430,6 +1431,129 @@ def _wait_active_unit(unit: str, timeout: float = 15.0) -> bool:
     return False
 
 
+@app.command("repair")
+def agent_repair(
+    name: str = typer.Argument(..., help="Bundled agent name (only pi)."),
+    user: str | None = typer.Option(
+        None,
+        "--user",
+        "-u",
+        help=(
+            "The account whose home holds pi's profile, by name or numeric id. "
+            "Defaults to the account that ran sudo."
+        ),
+    ),
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Re-own without asking (for scripts); the list is still printed."
+    ),
+) -> None:
+    """Give hal0's own root-owned entries in pi's profile back to the home's owner.
+
+    For a profile an earlier hal0 installed as root (#4293): the install,
+    update and uninstall refuse while hal0's entries there are root-owned and
+    name this command. The account is the one named by --user, or the one
+    that ran sudo; its home and ids come from the account database. It lists
+    the root-owned regular files and directories hal0 manages there, asks,
+    and then changes exactly those, each through its own descriptor without
+    following a link. Root-owned links are listed and left as they are: once
+    their directory is the account's, it can replace them. It refuses
+    anything else it finds. Run as root."""
+    import pwd
+    from pathlib import Path
+
+    from rich.text import Text
+
+    from hal0.cli._shared import plain_text
+
+    def line(text: str) -> None:
+        console.print(Text(plain_text(text, keep_newlines=False)), soft_wrap=True)
+
+    if name != "pi":
+        die(f"agent repair supports pi only, not {name!r}.")
+        return
+    if os.geteuid() != 0:
+        die("agent repair re-owns files in another account's home: run it as root.")
+        return
+    try:
+        if user is not None:
+            # Only ASCII digits are a uid; anything else is a name.
+            is_uid = user.isascii() and user.isdigit()
+            pw = pwd.getpwuid(int(user)) if is_uid else pwd.getpwnam(user)
+        elif (sudo_uid := os.environ.get("SUDO_UID", "")).isascii() and sudo_uid.isdigit():
+            pw = pwd.getpwuid(int(os.environ["SUDO_UID"]))
+        else:
+            die(
+                "name the account whose home holds pi's profile: --user NAME (or run it with sudo)."
+            )
+            return
+    except (KeyError, OverflowError):
+        die(f"no account {user!r} in the account database.")
+        return
+    if not os.path.isabs(pw.pw_dir):
+        die(
+            f"the account database gives {plain_text(pw.pw_name, keep_newlines=False)} "
+            "no absolute home directory; nothing was changed."
+        )
+        return
+    if pw.pw_uid == 0:
+        die("that is root's own account: there is nothing to give back.")
+        return
+
+    from hal0.agents.pi_coder import PiDriver
+    from hal0.agents.pi_coder.profile_owner import RepairStopped, apply_repair, plan_repair
+
+    home, uid, gid = Path(pw.pw_dir), pw.pw_uid, pw.pw_gid
+    who = f"{pw.pw_name} (uid {uid}, gid {gid})"
+    marked = PiDriver().marker_home()
+    if marked is not None and marked != str(home):
+        line(f"pi's profile marker names another home, {marked}; it is not used. Repairing {home}.")
+    try:
+        plan = plan_repair(home, uid, gid)
+    except OSError as exc:
+        die(f"pi repair of {home}: {exc}")
+        return
+    if plan.refusals:
+        die(
+            f"pi repair refused; nothing was changed in "
+            f"{plain_text(str(home), keep_newlines=False)}:\n"
+            + "\n".join(f"  {_shown_rel(r)}" for r in plan.refusals),
+            multiline=True,
+        )
+        return
+    if plan.links_left:
+        line(f"Root-owned links in pi's profile in {home}, left as they are:")
+        for rel in plan.links_left:
+            line(f"  {_shown_rel(rel)}")
+    if not plan.changes:
+        line(f"pi's profile in {home}: nothing to repair.")
+        return
+    line(f"pi's profile in {home}: these root-owned entries go to {who}:")
+    for entry in plan.changes:
+        line(f"  {_shown_rel(entry.rel)}")
+    if not yes and not typer.confirm("Re-own them?", default=False):
+        line("Nothing was changed.")
+        raise typer.Exit(1)
+    try:
+        done = apply_repair(plan)
+    except RepairStopped as exc:
+        for rel in exc.done:
+            line(f"Re-owned {_shown_rel(rel)}")
+        die(f"pi repair stopped: {exc.strerror or exc}")
+        return
+    except OSError as exc:
+        die(f"pi repair stopped: {exc}")
+        return
+    for rel in done:
+        line(f"Re-owned {_shown_rel(rel)}")
+    line(f"Re-owned {len(done)} entries. Run the install, update or uninstall again.")
+
+
+def _shown_rel(rel: str) -> str:
+    """A name from the account's home on one line: Python's quoted form when it
+    holds a control character or a line break."""
+    return rel if rel.isprintable() else repr(rel)
+
+
 @app.command("uninstall")
 def agent_uninstall(
     name: str = typer.Argument(..., help="Bundled agent name."),
@@ -1468,11 +1592,15 @@ def agent_uninstall(
         if os.geteuid() != 0:
             die("pi was provisioned into the invoking user's home — run as root to uninstall.")
             return
-        from hal0.agents.manager import AgentManager
+        from hal0.agents.manager import AgentManager, AgentRefusedError
         from hal0.system.owner_fs import OwnerWorkTimeout
 
         try:
             removed = AgentManager().uninstall("pi")
+        except AgentRefusedError as exc:
+            # A refusal is laid out over lines; its names cannot carry a break (#4293).
+            die(f"pi uninstall stopped: {exc}", multiline=True)
+            return
         except OwnerWorkTimeout as exc:
             # The work in the home was stopped part-way; the record stays, so
             # the uninstall can be run again (#4312).

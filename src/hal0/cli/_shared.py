@@ -497,10 +497,16 @@ def die(msg: str, code: int = 1, *, multiline: bool = False) -> None:
     ``[/red]`` in it would vanish or stop the print (#4292). It is one error,
     so it is printed on one line: a newline in it is shown as " ⏎ ", and a
     file name that holds one cannot forge a second line. A caller whose own
-    message is laid out over several lines passes ``multiline=True``."""
+    message is laid out over several lines passes ``multiline=True``.
+
+    It is never wrapped at the console's width: a wrapped line would start at
+    the left edge with whatever text came next, which may be a name the
+    account chose (#4293), so a long line stays one line however wide the
+    terminal is."""
     from rich.text import Text
 
     _console.print(
-        Text.assemble(("Error:", "bold red"), " ", plain_text(msg, keep_newlines=multiline))
+        Text.assemble(("Error:", "bold red"), " ", plain_text(msg, keep_newlines=multiline)),
+        soft_wrap=True,
     )
     sys.exit(code)
