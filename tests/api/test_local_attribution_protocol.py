@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import contextlib
 import http.client
-import inspect
 import json
 import os
 import socket
@@ -21,7 +20,6 @@ from typing import Any
 
 import pytest
 import uvicorn
-from uvicorn.protocols.http.flow_control import FlowControl
 from uvicorn.protocols.http.h11_impl import H11Protocol
 from uvicorn.protocols.http.httptools_impl import HttpToolsProtocol
 
@@ -306,27 +304,6 @@ def test_hal0_protocol_is_the_auto_protocol_with_the_hook() -> None:
     assert module == la.__name__ and getattr(la, name) is la.Hal0HttpProtocol
 
 
-@pytest.mark.parametrize("cls", [H11Protocol, HttpToolsProtocol])
-def test_pin_the_uvicorn_internals_the_hook_uses(cls: type) -> None:
-    """Fails loudly when a uvicorn upgrade moves what the mixin relies on."""
-    src = inspect.getsource(cls)
-    for needle in (
-        "self.app_state = app_state",
-        "self.flow = FlowControl(transport)",
-        "self.server = get_local_addr(transport)",
-        "self.client = get_remote_addr(transport)",
-        "self.transport = transport",
-        "self.loop = ",
-        '"state": self.app_state.copy()',
-        "app_state=self.app_state",
-    ):
-        assert needle in src, f"{cls.__name__} no longer has {needle!r}"
-    params = inspect.signature(cls.__init__).parameters
-    assert list(params)[:4] == ["self", "config", "server_state", "app_state"]
-    for attr in ("read_paused", "pause_reading", "resume_reading"):
-        assert hasattr(FlowControl(transport=None), attr)  # type: ignore[arg-type]
-
-
 # ── locality ─────────────────────────────────────────────────────────────────
 
 
@@ -387,6 +364,51 @@ def test_account_label_never_calls_nss_on_the_request_path(
         "unattributed (timeout)"
     )
     assert la.account_label(la.Attribution("network")) == "network"
+
+
+def test_a_hung_name_service_never_takes_a_lookup_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Names resolve off the lookup pool: a stuck NSS call costs the name, not the slot."""
+    import pwd
+
+    gate = threading.Event()
+
+    def stuck(_uid: int) -> Any:
+        gate.wait(5)
+        raise KeyError
+
+    monkeypatch.setattr(pwd, "getpwuid", stuck)
+    monkeypatch.setattr(la, "_names", {})
+    monkeypatch.setattr(la, "_name_pending", set())
+    monkeypatch.setattr(la, "_name_thread", None)
+    monkeypatch.setattr(la, "_name_queue", la.queue.Queue(maxsize=la._NAME_QUEUE_MAX))
+    monkeypatch.setattr(
+        la, "_provider", _CountingProvider(SocketOwner("attributed", 1234, "", "f"))
+    )
+    try:
+        with _serve(la.Hal0HttpProtocol) as (port, _server):
+            for _ in range(la.MAX_CONCURRENT_LOOKUPS + 2):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                got = _get(conn)
+                conn.close()
+                assert (got["kind"], got["uid"]) == ("attributed", 1234)
+            assert _wait_for(lambda: la.inflight() == 0)
+        assert la.account_label(la.Attribution("attributed", uid=1234)) == "uid 1234"
+    finally:
+        gate.set()
+
+
+def test_the_name_replaces_the_uid_once_it_resolves(monkeypatch: pytest.MonkeyPatch) -> None:
+    import pwd
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(pwd, "getpwuid", lambda _uid: SimpleNamespace(pw_name="operator"))
+    monkeypatch.setattr(la, "_names", {})
+    monkeypatch.setattr(la, "_name_pending", set())
+    monkeypatch.setattr(la, "_name_thread", None)
+    monkeypatch.setattr(la, "_name_queue", la.queue.Queue(maxsize=la._NAME_QUEUE_MAX))
+    record = la.Attribution("attributed", uid=1234)
+    la._prime_name(1234)
+    assert _wait_for(lambda: la.account_label(record) == "operator")
 
 
 # ── the real kernel ──────────────────────────────────────────────────────────

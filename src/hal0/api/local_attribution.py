@@ -72,6 +72,7 @@ from __future__ import annotations
 import contextlib
 import os
 import pwd
+import queue
 import socket
 import threading
 import time
@@ -242,21 +243,54 @@ def lookup_owner(peer: Endpoint, local: Endpoint) -> SocketOwner:
 _provider: Callable[[Endpoint, Endpoint], SocketOwner] = lookup_owner
 
 
-def _prime_name(uid: int | None) -> None:
-    """Resolve ``uid``'s account name in the worker thread, off the request path."""
-    if uid is None:
-        return
-    with _lock:
-        if uid in _names:
-            return
+#: Names waiting to be resolved. Bounded: a slow account directory costs
+#: names, never kernel lookups.
+_NAME_QUEUE_MAX = 8
+_name_queue: queue.Queue[int] = queue.Queue(maxsize=_NAME_QUEUE_MAX)
+_name_pending: set[int] = set()
+_name_thread: threading.Thread | None = None
+
+
+def _resolve_name(uid: int) -> None:
     try:
         name: str | None = pwd.getpwuid(uid).pw_name
     except (KeyError, OverflowError):
         name = None
     with _lock:
+        _name_pending.discard(uid)
         if len(_names) >= _NAMES_KEPT:
             _names.pop(next(iter(_names)))
         _names[uid] = name
+
+
+def _name_worker() -> None:
+    while True:
+        _resolve_name(_name_queue.get())
+
+
+def _prime_name(uid: int | None) -> None:
+    """Ask the name thread to resolve ``uid``'s account name. Never blocks.
+
+    The thread is its own, apart from the socket-lookup pool, and a daemon,
+    so a name service that hangs cannot starve attribution or delay exit.
+    Until a name arrives the label is the uid.
+    """
+    global _name_thread
+    if uid is None:
+        return
+    with _lock:
+        if uid in _names or uid in _name_pending:
+            return
+        if _name_thread is None:
+            _name_thread = threading.Thread(
+                target=_name_worker, name="hal0-attribution-names", daemon=True
+            )
+            _name_thread.start()
+        try:
+            _name_queue.put_nowait(uid)
+        except queue.Full:
+            return
+        _name_pending.add(uid)
 
 
 def account_label(record: Attribution) -> str:
@@ -388,7 +422,7 @@ def _note_server_config(config: Any) -> None:
 class _AttributionMixin:
     """Attribute the connection at accept; see the module docstring.
 
-    Uses these uvicorn protocol attributes, pinned by a test:
+    Uses these uvicorn protocol attributes, which the real-server tests exercise:
     ``client``, ``server``, ``flow``, ``loop``, ``transport``, ``app_state``.
     """
 

@@ -176,3 +176,17 @@ def test_a_failing_counter_never_touches_the_request(keyed, monkeypatch) -> None
 
     monkeypatch.setattr(local_callers, "note", boom)
     assert _client(PERSON).get("/api/settings").status_code == 200
+
+
+def test_an_account_name_arriving_later_does_not_split_the_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(local_callers, "_clock", lambda: 1000.0)
+    with capture_logs() as logs:
+        local_callers.note(method="GET", route="a", account="uid 1000", uid=1000, credential="none")
+        local_callers.note(method="GET", route="a", account="operator", uid=1000, credential="none")
+    assert len(_lines(logs)) == 1
+    snap = local_callers.snapshot()
+    assert snap["total"] == 2
+    assert snap["by_account"] == {"operator": 2}
+    assert len(snap["pairs"]) == 1
