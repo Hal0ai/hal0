@@ -1,6 +1,10 @@
 """FastAPI application factory.
 
 The module-level `app` exists so `uvicorn hal0.api:app` works directly.
+Run that way, hal0-api serves as usual but cannot tell which account a local
+connection comes from: that is recorded at accept by the protocol `hal0 serve`
+passes uvicorn (`hal0.api.local_attribution`, #4184), so every local caller
+then reads as unattributed in `GET /api/auth/local-callers` and `hal0 doctor`.
 For tests and alternate entrypoints, call `create_app()`.
 """
 
@@ -1217,6 +1221,23 @@ async def _run_boot_phase(
         report.record(name, "error", (time.monotonic() - start) * 1000.0, type(exc).__name__)
         raise
     report.record(name, "ok", (time.monotonic() - start) * 1000.0)
+
+
+async def _boot_local_attribution(_app: FastAPI, _ctx: BootState) -> None:
+    """Check which kernel lookup attributes a local connection (#4184). Never fails the boot.
+
+    uvicorn runs the lifespan before it binds, so the check dials a throwaway
+    loopback listener of its own rather than hal0-api's port
+    (:func:`hal0.api.local_attribution.run_self_test`). It reports only.
+    """
+    from hal0.api import local_attribution
+
+    try:
+        await asyncio.wait_for(
+            asyncio.to_thread(local_attribution.run_self_test, timeout=1.0), timeout=5.0
+        )
+    except Exception as exc:
+        log.warning("hal0.local_attribution.self_test_failed", error=type(exc).__name__)
 
 
 def _pending_pull_model_ids() -> set[str]:
@@ -3109,6 +3130,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     report = ctx.boot_report
     app.state.boot_report = report
 
+    await _run_boot_phase(report, "local_attribution", lambda: _boot_local_attribution(app, ctx))
     await _run_boot_phase(report, "registries", lambda: _boot_registries(app, ctx))
     await _run_boot_phase(report, "model_cache", lambda: _boot_model_cache(app, ctx))
     await _run_boot_phase(

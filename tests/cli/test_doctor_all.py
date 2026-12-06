@@ -1740,8 +1740,12 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
     assert set(projects_kwargs) == {"memory", "base"}
     assert set(owners_kwargs) == {"memory", "base"}
     # Verify rows plus the extra evidence rows (gtt-leak, api-unit).
-    assert keys[-61:] == [
+    assert keys[-65:] == [
         "auth",
+        "local-attribution",
+        "loopback-keyless",
+        "forwarded-allow-ips",
+        "forwarded-for-agreement",
         "models",
         "registry-toml",
         "ui-dist",
