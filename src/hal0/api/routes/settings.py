@@ -1390,6 +1390,25 @@ async def _follow_moved_flm_store(
         )
 
 
+def _execute_migration(plan: MigrationPlan, *, holds_flm_store: bool) -> Any:
+    """Run the file move, under flm's cache-move lock when it carries the FLM store (#4316).
+
+    ``hal0 doctor perms --fix`` moves flm's cache into the FLM store from
+    another process, under this lock (#4287). A store move that carries the
+    FLM store renames or copies that same folder, so it takes the lock too.
+    A second mover waits up to ten seconds, then the move stops with
+    ``FLMStoreLinkError`` before it has changed anything. Not for the event
+    loop's thread.
+    """
+    if not holds_flm_store:
+        return execute_migration(plan)
+    from hal0.config.paths import default_flm_models_dir
+    from hal0.providers.flm import _flm_store_lock
+
+    with _flm_store_lock(default_flm_models_dir()):
+        return execute_migration(plan)
+
+
 async def _move_then_switch(
     *,
     request: Request,
@@ -1425,7 +1444,9 @@ async def _move_then_switch(
     migration_result_dict: dict[str, Any] | None = None
     if plan.needed:
         try:
-            mig = await asyncio.to_thread(execute_migration, plan)
+            mig = await asyncio.to_thread(
+                _execute_migration, plan, holds_flm_store=flm is not None and flm.state == "moves"
+            )
         except OSError as exc:
             raise Hal0Error(
                 f"migration failed: {exc}",
