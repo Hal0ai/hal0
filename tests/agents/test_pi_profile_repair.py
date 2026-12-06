@@ -228,6 +228,15 @@ def test_detection_looks_behind_a_profile_link_inside_the_home(
     assert po.foreign_entries(home, ME) == [".pi/agent/settings.json"]
 
 
+def test_detection_names_a_profile_link_whose_target_is_not_the_owners(
+    home: Path, dotfiles: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert po.foreign_entries(home, ME) == []
+    # "." is how the walk stats the opened link target.
+    monkeypatch.setattr(po, "_stat_at", _root_owned("."))
+    assert po.foreign_entries(home, ME) == [".pi/agent"]
+
+
 def test_detection_looks_behind_a_linked_tree_root(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

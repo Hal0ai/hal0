@@ -229,6 +229,9 @@ class _Walk:
                         yield Seen(fd, part, here, st, parent_uid, why)
                     return
                 self.opened.append(lfd)
+                # Judge the directory really there, not only the link to it
+                # (already counted: the same path, so one entry).
+                yield Seen(fd, part, here, _stat_at(".", lfd), parent_uid, None)
                 fd, parent_uid = lfd, os.fstat(lfd).st_uid
                 continue
             if not (descend and stat.S_ISDIR(st.st_mode)):
