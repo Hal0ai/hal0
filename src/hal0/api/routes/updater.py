@@ -57,7 +57,12 @@ from hal0.updater import (
     releases_url_override,
     validate_release_version,
 )
-from hal0.updater.updater import _is_newer, installed_version, is_channel_switch
+from hal0.updater.updater import (
+    _is_newer,
+    installed_version,
+    is_channel_switch,
+    remember_config_before_channel_switch,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -518,6 +523,9 @@ async def _run_commit_job(
         # re-attaches after the restart reads `convergence: None` and
         # _print_convergence reports a clean success for a run that wasn't.
         job["convergence"] = (result or {}).get("convergence")
+        # #4442: set when hal0.toml could not be saved for rollback; the update
+        # itself completed, so this is a note and not a failure.
+        job["config_snapshot_note"] = (result or {}).get("config_snapshot_note")
 
         # Terminal state first, then the restart - see the long note in
         # _run_apply_job. commit() is the path #1540 was reported against:
@@ -1022,6 +1030,14 @@ async def rollback_update(request: Request) -> dict[str, Any]:
     updater = Updater(channel=channel)
     try:
         result = await updater.rollback()
+        if result.get("config_restored"):
+            # The rollback rewrote hal0.toml: refresh the cached config so this
+            # still-running API reports the restored channel without a restart.
+            try:
+                request.app.state.hal0_config = load_hal0_config()
+            except Exception as exc:
+                log.warning("updater.config_cache_refresh_failed", error=str(exc))
+            channel = _current_channel(request)
     except Hal0Error:
         # Already-typed updater errors surface as their own envelope.
         raise
@@ -1127,12 +1143,22 @@ async def set_channel(request: Request) -> dict[str, str]:
             ) from exc
 
         try:
+            before = paths.hal0_toml().read_bytes()
+        except OSError:
+            before = None
+        try:
             txn.save(merged)
         except OSError as exc:
             raise UpdateError(
                 f"could not persist channel to hal0.toml: {exc}",
                 details={"error": str(exc)},
             ) from exc
+        # #4442: a rollback restores hal0.toml as it was before the update, so
+        # keep what this channel switch replaced, but only when an update job
+        # follows it (``hal0 update --channel``); a standalone switch must not
+        # become the pre-image of some later, unrelated update.
+        if body.get("for_update") is True:
+            remember_config_before_channel_switch(before)
     return {"channel": channel}
 
 

@@ -1823,3 +1823,64 @@ def test_a_checked_channel_is_the_allow_lists_own_value() -> None:
     assert known is updater_routes._CHANNELS_BY_NAME["stable"]
     for other in ("beta", "../stable", "stable\n", "", None, 1):
         assert updater_routes._known_channel(other) is None
+
+
+def test_channel_put_keeps_a_pre_image_only_for_an_update(
+    isolated_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A standalone channel switch must not become a later update's pre-image (#4444)."""
+    from hal0.updater import updater as updater_module
+
+    class _Checked:
+        def __init__(self, channel: str | None = None) -> None:
+            pass
+
+        async def check(self) -> None:
+            return None
+
+    monkeypatch.setattr("hal0.api.routes.updater.Updater", _Checked)
+    pre_image = updater_module._channel_preimage_path()
+
+    r = isolated_client.put("/api/updates/channel", json={"channel": "nightly"})
+    assert r.status_code == 200, r.text
+    assert not pre_image.exists()
+
+    r = isolated_client.put("/api/updates/channel", json={"channel": "stable", "for_update": True})
+    assert r.status_code == 200, r.text
+    assert pre_image.exists()
+
+
+def test_rollback_refreshes_the_cached_config_after_a_restore(
+    isolated_app_client: tuple[FastAPI, TestClient],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_hal0_home: str,
+) -> None:
+    """The running API reports the restored channel without a restart (#4444)."""
+    app, client = isolated_app_client
+    toml_path = Path(tmp_hal0_home) / "etc" / "hal0" / "hal0.toml"
+    toml_path.parent.mkdir(parents=True, exist_ok=True)
+    toml_path.write_text('schema_version = 1\n[telemetry]\nchannel = "nightly"\n', encoding="utf-8")
+    app.state.hal0_config = None
+
+    class _Restoring:
+        def __init__(self, channel: str | None = None) -> None:
+            pass
+
+        async def rollback(self) -> dict[str, object]:
+            toml_path.write_text(
+                'schema_version = 1\n[telemetry]\nchannel = "stable"\n', encoding="utf-8"
+            )
+            return {
+                "rolled_back_to": "/usr/lib/hal0/hal0-0.0.1",
+                "previous_now": None,
+                "config_restored": True,
+                "config_note": None,
+            }
+
+    monkeypatch.setattr("hal0.api.routes.updater.Updater", _Restoring)
+    app.state.hal0_config = None
+    r = client.post("/api/updates/rollback")
+    assert r.status_code == 200, r.text
+    assert r.json()["channel"] == "stable"
+    assert app.state.hal0_config.telemetry.channel == "stable"
+    assert client.get("/api/updates/channel").json() == {"channel": "stable"}

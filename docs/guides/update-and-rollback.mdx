@@ -302,9 +302,20 @@ config's schema version is ahead of what the previous tree understands —
 migrations are forward-only, so the older tree just parses what it can.
 If no previous-version record exists, there's nothing to roll back to.
 
-Rollback swaps the code tree only. It does not restore `profiles.toml`,
-slot files or any other config: that is config state, deliberately decoupled
-from the code tree. The one exception is the per-slot `[tune]` table
+Rollback swaps the code tree and restores `hal0.toml`. Before an update
+writes anything, it saves a copy of `hal0.toml` beside `hal0.previous`
+(`hal0.previous-config.json`); a rollback puts that copy back in one atomic
+replace, keeping the file's owner and mode, and says so in its output. That
+includes the update channel, so a box that went to nightly for one update is
+back on the channel it followed. Any `hal0.toml` setting changed after the
+update is reverted with it. The copy is used only when it belongs to the release
+being rolled back to; a rollback after an update by an older release, which saved
+no copy, leaves `hal0.toml` alone and says that the configuration was not
+restored and that `[telemetry].channel` may still name the channel the update used.
+
+Rollback does not restore `profiles.toml`, slot files or any other config:
+that is config state, deliberately decoupled from the code tree. The one
+exception is the per-slot `[tune]` table
 ([ADR-0045](/docs/adr/0045-slots-carry-a-sparse-tune-override-table)): rolling back to a release
 that predates it first copies each slot file, `profiles.toml` and `stacks.toml`
 that carries tune settings to `<file>.bak-<UTC timestamp>`, then removes the

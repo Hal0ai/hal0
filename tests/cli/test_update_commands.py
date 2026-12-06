@@ -2201,7 +2201,8 @@ def test_channel_set_saves_without_checking_or_updating(monkeypatch: pytest.Monk
 
 def test_channel_without_check_names_old_and_new(monkeypatch: pytest.MonkeyPatch) -> None:
     out, puts = _channel_run(monkeypatch, "nightly", ["--channel", "stable"])
-    assert puts == [{"channel": "stable"}]
+    # An update follows, so the daemon keeps the replaced hal0.toml (#4442).
+    assert puts == [{"channel": "stable", "for_update": True}]
     assert "update channel changed from nightly to stable" in out
     assert "--check only stops" not in out
 
