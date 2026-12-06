@@ -5,7 +5,7 @@
 // prototype layout stays unchanged before the first response lands.
 
 import { useSlots } from '@/api/hooks/useSlots'
-import { ApprovalArgs } from './approval-args.jsx'
+import { ApprovalArgs, runsAsLabel } from './approval-args.jsx'
 import { useModels, fmtSpeed, fmtEta, pullFileLabel } from '@/api/hooks/useModels'
 import { apiPost } from '@/api/client'
 import { ENDPOINTS } from '@/api/endpoints'
@@ -860,6 +860,7 @@ function ApprovalModal({ open, onClose, items, onApprove, onDeny }) {
                 <span className="ag mono">{a.agent}</span>
                 <span className="sep mono">requests</span>
                 <span className="tool mono"><b>{a.tool}</b></span>
+                {a.runsAs !== undefined && <span className="ns mono" title="the identity the call runs as when approved">{runsAsLabel(a.runsAs)}</span>}
               </div>
               <div className="approval-body mono">
                 <ApprovalArgs args={a.args} targetArgs={a.targetArgs} />

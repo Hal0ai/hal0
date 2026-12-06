@@ -37,6 +37,15 @@ export function approvalArgParts(args, targetArgs) {
   return { targets, rest, full }
 }
 
+/** The "runs as" line for a memory call: `runsAs` is `{identity, private}`, or
+ *  null for a record queued by a build that did not capture it. */
+export function runsAsLabel(runsAs) {
+  if (!runsAs) return 'Runs as: unknown (queued by an older build)'
+  return runsAs.private
+    ? `Runs as ${runsAs.identity}, private mode`
+    : `Runs as ${runsAs.identity}`
+}
+
 export function ApprovalArgs({ args, targetArgs }) {
   const { targets, rest, full } = approvalArgParts(args, targetArgs)
   if (targets.length === 0 && rest.length === 0) {
