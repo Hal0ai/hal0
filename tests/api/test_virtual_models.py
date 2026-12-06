@@ -185,3 +185,57 @@ def test_get_model_unresolvable_virtual_name_still_404s(client, monkeypatch):
 
     response = client.get("/v1/models/hal0/does-not-exist")
     assert response.status_code == 404
+
+
+class _TwoSlotsOneModelManager:
+    """Two enabled llm slots (``brain`` first, ``utility`` second) on ONE model."""
+
+    async def iter_configs(self):
+        return [
+            {
+                "name": name,
+                "type": "llm",
+                "model": {"default": "big"},
+                "profile": "agent",
+                "device": "gpu-vulkan",
+            }
+            for name in ("brain", "utility")
+        ]
+
+
+def test_get_model_virtual_name_answers_with_the_matched_slot_row(client, monkeypatch):
+    """#2676: with two slots on one model, ``hal0/utility`` answers with the
+    utility slot's row, not the first catalog row that owns the model."""
+    client.app.state.slot_manager = _TwoSlotsOneModelManager()
+    client.app.state.model_registry = _FakeModelRegistry()
+    monkeypatch.setattr("hal0.api.hal0_chat_slot_model_ids", lambda sm: {"big"})
+
+    row = client.get("/v1/models/hal0/utility").json()
+    assert row["id"] == "hal0/utility"
+    assert row["name"].startswith("utility"), row["name"]
+    row = client.get("/v1/models/hal0/brain").json()
+    assert row["name"].startswith("brain"), row["name"]
+
+
+def test_get_model_by_a_chat_slots_raw_model_id(client, monkeypatch):
+    """#3880: chat completions route a chat slot's raw model id, so the by-id
+    lookup answers it too (the catalog lists the slot under its alias only)."""
+    client.app.state.slot_manager = _FakeSlotManager()
+    client.app.state.model_registry = _FakeModelRegistry()
+    monkeypatch.setattr("hal0.api.hal0_chat_slot_model_ids", lambda sm: {"big"})
+
+    response = client.get("/v1/models/big")
+    assert response.status_code == 200, response.text
+    row = response.json()
+    assert row["id"] == "big"
+    assert row["owned_by"] == "hal0"
+    assert row["context_length"] == 65536
+
+
+def test_get_model_unknown_raw_id_still_404s(client, monkeypatch):
+    """#3880 adds no catch-all: an id no chat slot binds stays a 404."""
+    client.app.state.slot_manager = _FakeSlotManager()
+    client.app.state.model_registry = _FakeModelRegistry()
+    monkeypatch.setattr("hal0.api.hal0_chat_slot_model_ids", lambda sm: {"big"})
+
+    assert client.get("/v1/models/not-bound").status_code == 404

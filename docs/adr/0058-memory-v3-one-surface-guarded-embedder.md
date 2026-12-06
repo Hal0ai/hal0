@@ -3,8 +3,11 @@
 ## Status
 
 **ACCEPTED (2026-11-10).** The operator agreed each decision in turn on
-2026-11-10. Decisions 1, 4, 5 and 6 are on main (#3540, #3541, #3542); the
-rest are in progress or planned in the order given under Consequences.
+2026-11-10. Decisions 1 to 6 are on main: decision 1 the embedder record
+(#3541), decision 2 the embedder switch (#3548, amended #3597/#3602, #3612
+and #3620), decision 3 the install-age default and the mixed verdict (#3541,
+#3546, #3548), decision 4 the write envelope (#3540), decisions 5 and 6 the
+stable document ids and the engine's reflect (#3542).
 
 Decision 2 amended 2026-11-12 (#3597): the bank that replaces an original is
 a second restore of its archive into the original's own id, not the rebuilt

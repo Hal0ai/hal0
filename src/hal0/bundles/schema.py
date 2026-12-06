@@ -45,9 +45,12 @@ SCHEMA_VERSION: int = 1
 class ModelEntry:
     """One model assignment inside a bundle.
 
-    ``slot`` is the hal0 slot id (``chat.primary``, ``chat.coder``,
-    ``embed``, ``rerank``, ``stt``, ``tts``, ``img``, plus the FLM trio
-    slots ``flm-stt`` / ``flm-embed`` when present).
+    ``slot`` is the hal0 slot id — the slot's own name (``agent``,
+    ``coder``, ``embed``, ``rerank``, ``stt``, ``tts``, ``img``, plus the
+    FLM trio slots ``flm-stt`` / ``flm-embed`` when present). ADR-0023
+    retired ``chat``/``primary`` as slot names and no install has created
+    them since, so a manifest names the slot it fills by that slot's name
+    (#4349).
     ``model_name`` is the catalog model id (the registry's ``model.id``).
     ``size_gb`` is the on-disk pull size; informational only — the actual
     download honours whatever the pull engine resolves at pull time.

@@ -340,6 +340,15 @@ _MIGRATION_PASS_LABELS: dict[str, str] = {
         "memory embedder record (the engine drop-ins were left as they were; "
         "see journalctl for hal0-api)"
     ),
+    # #4003: not failures; the memory engine keeps starting online as before.
+    "updater.offline_start_not_set_up": (
+        "memory engine offline start is not set up yet (run: sudo hal0 doctor wrappers --fix "
+        "to turn it on now; the next update or an installer re-run also does)"
+    ),
+    "updater.offline_start_needs_systemd_254": (
+        "memory engine offline start needs systemd 254 or newer; the engine keeps starting "
+        "online as before"
+    ),
     # Config migration v5 (#3758, #3759, #3762): not failures, notes the operator
     # should read because the update changed or adopted a stored lane limit.
     "updater.lane_limits_converted": (

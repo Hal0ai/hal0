@@ -190,6 +190,56 @@ async def test_approve_runs_executor_and_records_result() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "state", "error"),
+    [
+        (
+            {"status": "error", "error": {"code": "mcp.memory_failed", "detail": "missing"}},
+            "failed",
+            "mcp.memory_failed",
+        ),
+        ({"status": "ok", "deleted": True}, "executed", None),
+        ({"status": "error", "name": "crashed-slot"}, "executed", None),
+        ({"status": "error", "error": "domain message"}, "executed", None),
+        (None, "executed", None),
+    ],
+)
+async def test_approve_records_result_and_emits_matching_event(
+    payload: Any, state: str, error: str | None
+) -> None:
+    async def execute(args: dict[str, Any]) -> Any:
+        return payload
+
+    q = ApprovalQueue()
+    async with q.subscribe() as events:
+        aid = await q.enqueue(
+            tool="memory_mental_model_delete",
+            args={"id": "missing"},
+            client_id="pi",
+            executor=execute,
+        )
+        result = await q.approve(aid)
+        assert result["state"] == state
+        assert result["error"] == error
+        assert result["result"] == payload
+        frames = [events.get_nowait() for _ in range(3)]
+        assert [frame.kind for frame in frames] == ["enqueued", "approved", state]
+        assert frames[-1].entry == result
+    assert q.list_pending() == []
+    entry = q.get(aid)
+    assert entry is not None and entry._executor is None
+    with pytest.raises(ValueError):
+        await q.approve(aid)
+    retry = await q.enqueue(
+        tool="memory_mental_model_delete",
+        args={"id": "missing"},
+        client_id="pi",
+        executor=execute,
+    )
+    assert retry != aid
+
+
+@pytest.mark.asyncio
 async def test_approve_failure_lands_failed_state() -> None:
     async def _boom(args: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError("nope")

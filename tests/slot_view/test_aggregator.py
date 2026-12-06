@@ -198,6 +198,43 @@ class TestSerializeSlot:
         )
         assert out["models"] == ["b-model", "a-model", "c-model"]
 
+    @pytest.mark.parametrize(
+        "state",
+        [SlotState.OFFLINE, SlotState.ERROR, SlotState.UNLOADING],
+    )
+    def test_models_empty_when_slot_not_serving(self, state: SlotState) -> None:
+        # #3879: the cache entry outlives an unload; a slot that is not in the
+        # dispatchable set must not list the model it last served.
+        out = serialize_slot(
+            _slot(state=state, model_id="qwen3-4b"),
+            model_cache={"chat": ["qwen3-4b", "embed-gemma"]},
+        )
+        assert out["models"] == []
+
+    def test_models_empty_when_binding_cleared_and_offline(self) -> None:
+        # #3879: ``model_id`` null beside a non-empty ``models`` contradicted.
+        out = serialize_slot(
+            _slot(state=SlotState.OFFLINE, model_id=None),
+            model_cache={"chat": ["qwen3-4b"]},
+        )
+        assert out["model_id"] is None
+        assert out["models"] == []
+
+    @pytest.mark.parametrize("state", [SlotState.READY, SlotState.SERVING, SlotState.IDLE])
+    def test_models_listed_while_dispatchable(self, state: SlotState) -> None:
+        out = serialize_slot(
+            _slot(state=state, model_id="qwen3-4b"),
+            model_cache={"chat": ["qwen3-4b"]},
+        )
+        assert out["models"] == ["qwen3-4b"]
+
+    def test_models_repopulate_after_reload(self) -> None:
+        cache = {"chat": ["qwen3-4b"]}
+        off = serialize_slot(_slot(state=SlotState.OFFLINE), model_cache=cache)
+        on = serialize_slot(_slot(state=SlotState.READY), model_cache=cache)
+        assert off["models"] == []
+        assert on["models"] == ["qwen3-4b"]
+
     def test_no_cache_omits_models_key(self) -> None:
         out = serialize_slot(_slot(), model_cache=None)
         assert "models" not in out

@@ -73,6 +73,7 @@ from hal0.dispatcher.admission import AdmissionTimeout
 from hal0.dispatcher.lane_pin import (
     lane_slot_pin,
     rank_slot_name,
+    read_timeout_key,
     read_timeout_override,
     upstream_only_model,
 )
@@ -80,6 +81,7 @@ from hal0.dispatcher.single_flight import SingleFlightGroup
 from hal0.errors import Hal0Error
 from hal0.forwarded_headers import forwardable_request_headers
 from hal0.http_client import async_client
+from hal0.normalize.resolver import DEFAULT_CHAINS
 from hal0.services.models_service import is_alias
 from hal0.slots.activation import slot_model_id
 from hal0.slots.state import SlotCrashLooping, SlotNotReady, SlotNpuConflict, SlotState
@@ -176,6 +178,11 @@ _DISPATCHER_MAX_CONNECTIONS: int = 64
 _DISPATCHER_MAX_KEEPALIVE: int = 16
 # How long a request waits for a free pooled connection before PoolTimeout.
 _DISPATCHER_POOL_TIMEOUT_S: float = 5.0
+
+# The config key the dispatcher's own non-streaming read deadline comes from.
+# Named in the 504 body so the operator is sent to the knob that set the
+# deadline (#3471).
+_DIRECT_READ_TIMEOUT_KEY = "[dispatcher].direct_read_timeout_s"
 
 # Non-streaming (direct) read timeout.  300 s was too generous: a stuck
 # upstream could hold a connection slot for 5 min, rapidly exhausting the
@@ -507,6 +514,14 @@ class UpstreamCall:
     Admission queue wait (hal0.dispatcher.admission) happens before this
     clock starts, so it is never counted against it."""
 
+    read_timeout_key: str = ""
+    """The config key that set :attr:`read_timeout_s` (#3471).
+
+    The dispatcher names it in the 504 body, so the operator is sent to the
+    knob that produced the deadline — ``[memory.graph].llm_timeout_s`` for a
+    ``hal0/memory`` request — and not to ``[dispatcher].direct_read_timeout_s``,
+    which did not set it. Empty when the deadline is the dispatcher's own."""
+
     priority: int = 1
     """Admission priority (hal0.dispatcher.admission.PRIORITY_*).
 
@@ -768,6 +783,7 @@ class Dispatcher:
                 exc.upstream_call = call  # type: ignore[attr-defined]
                 raise
         call.read_timeout_s = read_timeout_override(request)
+        call.read_timeout_key = read_timeout_key(request)
         return call
 
     def _pinned_owner(self, model_id: str) -> Upstream | None:
@@ -1149,6 +1165,18 @@ class Dispatcher:
                     f"{broken['state']}: {broken['load_error'] or 'no load error recorded'}"
                 )
                 details.update(broken)
+            elif self._named_unknown_at_anchor(exc, path, original_model, lane_slot):
+                # #4395: the request named a model nothing serves and ended at
+                # the anchor fallback with no anchor registered. Say the name
+                # is unknown instead of talking about a slot the client never
+                # asked for. Routing is unchanged: the name never wakes the
+                # anchor.
+                message = (
+                    f"model {original_model!r} is unknown: no slot or upstream serves it. "
+                    f"To use the default model, omit `model` or send "
+                    f"`hal0/{_DEFAULT_MODEL}`"
+                )
+                details["unknown_model"] = True
             raise NoRouteFound(message, details=details) from exc
         except Hal0Error:
             # Typed errors are caller-meaningful: re-raise unchanged.
@@ -1166,14 +1194,23 @@ class Dispatcher:
                 details={"model": model_id, "path": path, "error": str(exc)},
             ) from exc
 
+        # #2663: llama-server's embeddings and rerank handlers echo the request's
+        # ``model`` back, so forwarding the client's label would name a model
+        # that never answered. Name the slot's one advertised model instead, as
+        # the registry path does; with none or several there is nothing to name.
+        serving_model = original_model
+        if any(frag in path for frag in (*_EMBED_PATHS, *_RERANK_PATHS)):
+            advertised = self._cached_models(slot_upstream.name)
+            if len(advertised) == 1:
+                serving_model = advertised[0]
         call = UpstreamCall(
             upstream_name=slot_upstream.name,
             target_url=_join_url(slot_upstream.url, path),
             headers=self._build_headers(request, slot_upstream),
-            body=_remap_model(body, original_model),
+            body=_remap_model(body, serving_model),
             streaming=streaming,
             method=method,
-            resolved_model=original_model or model_id,
+            resolved_model=serving_model or model_id,
             requested_model=original_model,
             resolution_path=f"legacy_slot:{slot_upstream.name}",
             slot_name=_slot_name_of(slot_upstream),
@@ -1491,6 +1528,91 @@ class Dispatcher:
                 },
             )
 
+    def _named_unknown_at_anchor(
+        self,
+        exc: LegacyResolutionFailed,
+        path: str,
+        original_model: str,
+        lane_slot: str | None,
+    ) -> bool:
+        """True when a named model matched nothing and rule 9 sent it to the missing anchor (#4395).
+
+        The request must have named a model (not omitted or empty, which take
+        the path default), on a path whose default is the anchor (chat, not
+        embeddings, rerank, speech or images), without a ``hal0/<slot>`` lane,
+        and the name must not be the anchor itself.
+        """
+        if not original_model or lane_slot:
+            return False
+        if (exc.details or {}).get("slot") != _DEFAULT_MODEL:
+            return False
+        if self._default_for_path(path) != _DEFAULT_MODEL:
+            return False
+        if not any(fragment in path for fragment in _CHAT_SHAPED_PATHS):
+            return False
+
+        name = original_model.lower()
+        # The resolver's own chain table is authoritative: aliases ending in
+        # the anchor can resolve to it when their named slot is unavailable.
+        if name == _DEFAULT_MODEL or any(
+            name == alias.lower() and chain[-1] == _DEFAULT_MODEL
+            for alias, chain in DEFAULT_CHAINS.items()
+        ):
+            return False
+        # The resolver also supports hal0/<live-slot> dynamically. Without
+        # reading the full slot inventory here, a missing alias target cannot
+        # be distinguished from one that resolves through an empty slot to
+        # the anchor.
+        if name.startswith("hal0/"):
+            return False
+
+        # A missing route is not proof that the model name is unknown. These
+        # checks are all local/in-memory except the registry's indexed SQLite
+        # `has` lookup; failures conservatively preserve the established error.
+        has_model = getattr(self._models, "has", None)
+        if self._models is not None:
+            if not callable(has_model):
+                return False
+            try:
+                if has_model(original_model):
+                    return False
+            except Exception:
+                return False
+
+        try:
+            upstreams = self._upstreams.list()
+            advertised_or_catalogued = any(
+                original_model in self._cached_models(upstream.name)
+                or original_model in upstream.owned_models
+                or any(model.id == original_model for model in upstream.models)
+                for upstream in upstreams
+            )
+        except Exception:
+            return False
+        if advertised_or_catalogued:
+            return False
+
+        # Offline slots have no upstream row. Consult the complete inventory
+        # already cached by SlotManager, never a disk read on this path.
+        cached_configs = getattr(self._slot_manager, "cached_slot_configs", None)
+        if self._slot_manager is not None:
+            if not callable(cached_configs):
+                return False
+            try:
+                configs = cached_configs()
+            except Exception:
+                return False
+            if configs is None:
+                return False
+            if any(
+                isinstance(config, dict)
+                and isinstance(config.get("model"), dict)
+                and config["model"].get("default") == original_model
+                for config in configs
+            ):
+                return False
+        return True
+
     def _broken_slot_detail(self, exc: LegacyResolutionFailed) -> dict[str, Any] | None:
         """``slot``/``state``/``load_error`` for a capability pick that is in ERROR (#3502).
 
@@ -1604,8 +1726,26 @@ class Dispatcher:
             },
         }
 
+    def _read_deadline(self, call: UpstreamCall) -> tuple[float, str]:
+        """The non-streaming read deadline and the config key that set it.
+
+        A per-request override only counts when it *lengthened* the
+        dispatcher's own bound (see :meth:`_forward_direct`): the override
+        then is the deadline, and the key that set it is the one to name.
+        Every other read deadline is ``[dispatcher].direct_read_timeout_s``
+        — the only source of the key the message falls back to (#3471).
+        """
+        override = call.read_timeout_s
+        if override and override > self._direct_read_timeout_s:
+            return float(override), call.read_timeout_key or _DIRECT_READ_TIMEOUT_KEY
+        return self._direct_read_timeout_s, _DIRECT_READ_TIMEOUT_KEY
+
     def _timeout_error(
-        self, call: UpstreamCall, exc: BaseException
+        self,
+        call: UpstreamCall,
+        exc: BaseException,
+        *,
+        read_deadline: tuple[float, str] | None = None,
     ) -> UpstreamTimeout | DispatcherPoolExhausted:
         """Map a ``_TIMEOUT_ERRORS`` member to its typed error (#2282).
 
@@ -1616,6 +1756,11 @@ class Dispatcher:
         per-request override reports its real value.  The builtin
         ``TimeoutError`` is the streaming header-wait bound, which is
         ``direct_read_timeout_s`` itself.
+
+        ``read_deadline`` is the ``(seconds, config key)`` pair that owns the
+        read deadline at this call site; the message names that key (#3471),
+        so a ``hal0/memory`` timeout points at ``[memory.graph].llm_timeout_s``
+        — the key that set the deadline — and not at the dispatcher's own.
         """
         if isinstance(exc, httpx.WriteTimeout):
             kind = "write"
@@ -1629,8 +1774,9 @@ class Dispatcher:
                 timeout_s = exc.request.extensions["timeout"][kind]
             except (RuntimeError, KeyError, TypeError):  # no request attached
                 timeout_s = None
+        deadline_s, deadline_key = read_deadline or self._read_deadline(call)
         if timeout_s is None and kind == "read":
-            timeout_s = self._direct_read_timeout_s
+            timeout_s = deadline_s
         within = f" within {timeout_s:g}s" if timeout_s is not None else ""
         name = call.upstream_name
         details: dict[str, Any] = {
@@ -1652,9 +1798,7 @@ class Dispatcher:
                 details=details,
             )
         if kind == "read":
-            message = (
-                f"upstream {name!r} did not respond{within} ([dispatcher].direct_read_timeout_s)"
-            )
+            message = f"upstream {name!r} did not respond{within} ({deadline_key})"
             if not call.streaming:
                 message += "; for long generations send stream: true"
         else:
@@ -1728,11 +1872,12 @@ class Dispatcher:
         # #3347: a caller that states a longer budget than the dispatcher default
         # (the memory engine's llm_timeout_s) gets it; a shorter one never
         # shrinks the default.
+        deadline_s, deadline_key = self._read_deadline(call)
         extra: dict[str, Any] = {}
-        if call.read_timeout_s and call.read_timeout_s > self._direct_read_timeout_s:
+        if deadline_s > self._direct_read_timeout_s:
             extra["timeout"] = httpx.Timeout(
                 connect=5.0,
-                read=call.read_timeout_s,
+                read=deadline_s,
                 write=10.0,
                 pool=_DISPATCHER_POOL_TIMEOUT_S,
             )
@@ -1763,7 +1908,7 @@ class Dispatcher:
                 },
             ) from exc
         except _TIMEOUT_ERRORS as exc:
-            err = self._timeout_error(call, exc)
+            err = self._timeout_error(call, exc, read_deadline=(deadline_s, deadline_key))
             log.warning(
                 "dispatch.forward_failed",
                 upstream=call.upstream_name,
@@ -1824,7 +1969,11 @@ class Dispatcher:
         try:
             return await asyncio.wait_for(_read(), timeout=self._direct_read_timeout_s)
         except _TIMEOUT_ERRORS as exc:
-            raise self._timeout_error(call, exc) from exc
+            raise self._timeout_error(
+                call,
+                exc,
+                read_deadline=(self._direct_read_timeout_s, _DIRECT_READ_TIMEOUT_KEY),
+            ) from exc
         except (httpx.HTTPError, OSError) as exc:
             raise UpstreamUnavailable(
                 f"upstream {call.upstream_name!r} failed mid-body: {type(exc).__name__}",
@@ -1908,7 +2057,11 @@ class Dispatcher:
                 },
             ) from exc
         except _TIMEOUT_ERRORS as exc:
-            err = self._timeout_error(call, exc)
+            err = self._timeout_error(
+                call,
+                exc,
+                read_deadline=(self._direct_read_timeout_s, _DIRECT_READ_TIMEOUT_KEY),
+            )
             log.warning(
                 "dispatch.forward_stream_open_failed",
                 upstream=call.upstream_name,

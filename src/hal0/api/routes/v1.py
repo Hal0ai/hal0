@@ -475,6 +475,12 @@ def _memory_alias_timeout_s(request: Request) -> float:
     return float(graph.llm_timeout_s)
 
 
+#: The config key ``_memory_alias_timeout_s`` reads — named in the dispatcher's
+#: 504 body when that deadline expires, so the operator lands on the knob that
+#: set it (#3471).
+_MEMORY_GRAPH_TIMEOUT_KEY = "[memory.graph].llm_timeout_s"
+
+
 async def _rewrite_chat_slot_alias(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     """Translate a chat-slot ALIAS in ``body["model"]`` to its model id.
 
@@ -521,6 +527,14 @@ async def _rewrite_chat_slot_alias(request: Request, body: dict[str, Any]) -> di
         except Exception:
             alias_to_model = {}
         target = alias_to_model.get(raw_model) or raw_model
+        if raw_model in alias_to_model:
+            # #2665: the alias names a slot, but the model id it collapses to
+            # does not — two slots may bind one model id. Pin the lane to the
+            # named slot, as ``hal0/<slot>`` does in ``_normalize_chat_body``
+            # (#1418). A legacy alias (``embed-rerank``) pins its canonical slot.
+            from hal0.slots.routing import SLOT_ALIASES
+
+            set_lane_pin(request, SLOT_ALIASES.get(raw_model, raw_model))
 
     # Step 2: FLM catalog id → native served tag (gemma4-it-e2b-FLM →
     # gemma4-it:e2b). Independent of the slot manager — a directly-requested
@@ -800,7 +814,7 @@ async def _normalize_chat_body(request: Request, body: dict[str, Any]) -> dict[s
     normalised body too.
     """
     from hal0.normalize.messages import normalize_system_messages
-    from hal0.normalize.resolver import LiveSlotResolver
+    from hal0.normalize.resolver import ANCHOR_VIRTUAL_NAME, LiveSlotResolver
     from hal0.normalize.thinking import apply_thinking_policy
 
     # Step 1: collapse + hoist system messages to position 0. Done before
@@ -818,7 +832,7 @@ async def _normalize_chat_body(request: Request, body: dict[str, Any]) -> dict[s
         loaded_models_provider=lambda: _normalize_loaded_models(request),
     )
     raw_model = body.get("model")
-    pinned: str | None = None
+    pinned: str | None = lane_slot_pin(request) or None
     upstream_only = False
     if raw_model == MEMORY_ALIAS:
         setattr(request.state, MEMORY_REQUEST_ATTR, True)
@@ -832,7 +846,11 @@ async def _normalize_chat_body(request: Request, body: dict[str, Any]) -> dict[s
         kind, target = _memory_alias_target(request)
         # #3347: Hindsight sends this call non-streaming with its own budget
         # (llm_timeout_s); the dispatcher must not cut it earlier than that.
-        set_read_timeout(request, _memory_alias_timeout_s(request))
+        set_read_timeout(
+            request,
+            _memory_alias_timeout_s(request),
+            config_key=_MEMORY_GRAPH_TIMEOUT_KEY,
+        )
         if kind == "upstream":
             body = {**body, "model": target}
             set_upstream_only(request, target)
@@ -840,7 +858,24 @@ async def _normalize_chat_body(request: Request, body: dict[str, Any]) -> dict[s
             raw_model = None
         else:
             raw_model = target
-    if isinstance(raw_model, str) and raw_model:
+    # #2666: no ``model`` or an empty one means the default anchor, so it takes
+    # the route ``hal0/agent`` takes: the resolver names the anchor's model and the
+    # lane pin makes the backend-aware load wake it. Only a model-bound anchor
+    # counts (``fallback=False``): with none bound the body is left as sent and
+    # keeps the dispatcher's own answer, as it always did.
+    # ``"default"`` is an unknown model name like any other and is not touched.
+    # A body with no ``messages`` list is not a chat request (an empty, malformed
+    # or non-object body reaches here as ``{}``) and must not load a slot.
+    default_marker = (raw_model is None or raw_model == "") and isinstance(
+        body.get("messages"), list
+    )
+    if default_marker and not upstream_only:
+        res = await resolver.resolve(ANCHOR_VIRTUAL_NAME)
+        if res is not None and res.model_id and not res.fallback and res.matched_name:
+            body = {**body, "model": res.model_id}
+            set_lane_pin(request, res.matched_name)
+            pinned = res.matched_name
+    elif isinstance(raw_model, str) and raw_model:
         res = await resolver.resolve(raw_model)
         if res is not None and res.model_id:
             body = {**body, "model": res.model_id}
@@ -1309,6 +1344,57 @@ async def _dispatch_and_forward(
         abandon_probe.reset(probe_token)
 
 
+def _seam_record_response(
+    request: Request,
+    response: Response,
+    *,
+    call: Any,
+    t_entry: float,
+    dispatch_started: float,
+    slot_id: str | None = None,
+    model_id: str | None = None,
+) -> None:
+    """Write the request_metric row for a finished non-streaming response.
+
+    The one place a ``/v1`` path hands a response to the OBS-1 seam, shared
+    by the probed dispatch path and the two paths that never reach it (the
+    FLM trio embed role and multipart routes, #3706). A no-op without a seam.
+    The status is read from ``response``, so a 4xx/5xx the engine returned is
+    a failed row on every path (#4398).
+    """
+    seam = getattr(request.app.state, "metrics_seam", None)
+    if seam is None:
+        return
+    seam.record_nonstreaming(
+        getattr(response, "body", b"") or b"",
+        call=call,
+        request=request,
+        t_entry=t_entry,
+        dispatch_started=dispatch_started,
+        slot_id=slot_id,
+        model_id=model_id,
+        status_code=getattr(response, "status_code", None),
+    )
+
+
+def _seam_record_error(
+    request: Request,
+    exc: BaseException,
+    *,
+    call: Any,
+    t_entry: float,
+    slot_id: str | None = None,
+    model_id: str | None = None,
+) -> None:
+    """Write the request_metric row for a request that raised (see above)."""
+    seam = getattr(request.app.state, "metrics_seam", None)
+    if seam is None:
+        return
+    seam.record_error(
+        exc, call=call, request=request, t_entry=t_entry, slot_id=slot_id, model_id=model_id
+    )
+
+
 async def _dispatch_and_forward_probed(
     request: Request,
     dispatcher: DispatcherDep,
@@ -1373,8 +1459,7 @@ async def _dispatch_and_forward_probed(
             live_sockets.mark_long_lived(request.scope)
         response = await dispatcher.forward(call)
     except Exception as exc:
-        if seam is not None:
-            seam.record_error(exc, call=call, request=request, t_entry=t_entry)
+        _seam_record_error(request, exc, call=call, t_entry=t_entry)
         raise
     if isinstance(response, Response):
         model, slot = await _resolved_identity(request, call)
@@ -1393,6 +1478,7 @@ async def _dispatch_and_forward_probed(
                 request=request,
                 t_entry=t_entry,
                 dispatch_started=dispatch_started,
+                status_code=response.status_code,
             )
         if strip_usage:
             # Outside the seam: the seam has already read the usage chunk.
@@ -1405,14 +1491,9 @@ async def _dispatch_and_forward_probed(
             call.upstream_name,
             dispatch_started=dispatch_started,
         )
-        if seam is not None:
-            seam.record_nonstreaming(
-                response.body,
-                call=call,
-                request=request,
-                t_entry=t_entry,
-                dispatch_started=dispatch_started,
-            )
+        _seam_record_response(
+            request, response, call=call, t_entry=t_entry, dispatch_started=dispatch_started
+        )
     return response
 
 
@@ -1699,6 +1780,10 @@ async def get_model(
     if virtual_entry is not None:
         return virtual_entry
 
+    slot_entry = await _chat_slot_model_entry(request, model_id, data)
+    if slot_entry is not None:
+        return slot_entry
+
     from hal0.dispatcher.router import NoRouteFound
 
     raise NoRouteFound(
@@ -1735,6 +1820,27 @@ def _catalog_entry_for(
             and entry.get("owned_by") == resolved.upstream.name
         ):
             return entry
+    return None
+
+
+async def _chat_slot_model_entry(
+    request: Request, model_id: str, data: list[dict[str, Any]]
+) -> dict[str, object] | None:
+    """The row of the chat slot that binds ``model_id`` as its raw model id.
+
+    Chat completions route a chat slot's raw model id, but the catalog lists
+    that slot under its alias only (``_aggregate_models`` suppresses the raw
+    id), so the by-id match above misses it (#3880). Answer with the alias row
+    of the first slot that binds the id, ``id`` rewritten to the requested
+    one. Only enabled llm slots are read, so an id no chat slot binds gets no
+    row, and no answer crosses model families.
+    """
+    for view in await _normalize_slot_views(request):
+        if view.model_id != model_id:
+            continue
+        for entry in data:
+            if isinstance(entry, dict) and entry.get("id") == view.name:
+                return {**entry, "id": model_id}
     return None
 
 
@@ -1800,9 +1906,12 @@ async def _resolve_virtual_model_entry(
         candidate_ids.append(res.matched_name)
     candidate_ids.extend(v.name for v in views if v.model_id == res.model_id)
     candidate_ids.append(res.model_id)
-    for entry in data:
-        if isinstance(entry, dict) and entry.get("id") in candidate_ids:
-            return {**entry, "id": requested}
+    # Candidates are tried in priority order, so the matched slot's own row
+    # wins over an earlier catalog row of another slot on the same model (#2676).
+    for candidate in candidate_ids:
+        for entry in data:
+            if isinstance(entry, dict) and entry.get("id") == candidate:
+                return {**entry, "id": requested}
     return None
 
 
@@ -2149,12 +2258,31 @@ async def _dispatch_via_npu_trio(
     # Stamp at dispatch start too, so the capability reads as active while
     # the request is still in flight (the counter increments on completion).
     _stamp_slot_last_used(request.app.state, "flm-embed")
-    # Copy: the caller's dict is not ours to mutate.
-    tag = await _npu_embed_tag(request, body)
-    body = {**body, "model": tag}
-    upstream_resp = await router_obj.dispatch_embed_npu(body=body)
+    # OBS-1 (#3706): this path returns before the probed dispatch, so it
+    # writes its own request_metric row, attributed to the shadow slot.
+    t_entry = time.monotonic()
+    tag: str | None = None
+    try:
+        # Copy: the caller's dict is not ours to mutate.
+        tag = await _npu_embed_tag(request, body)
+        body = {**body, "model": tag}
+        upstream_resp = await router_obj.dispatch_embed_npu(body=body)
+    except Exception as exc:
+        _seam_record_error(
+            request, exc, call=None, t_entry=t_entry, slot_id="flm-embed", model_id=tag
+        )
+        raise
     _touch_npu_shadow_count(request, "flm-embed")
     response = _wrap_npu_trio_response(upstream_resp)
+    _seam_record_response(
+        request,
+        response,
+        call=None,
+        t_entry=t_entry,
+        dispatch_started=t_entry,
+        slot_id="flm-embed",
+        model_id=tag,
+    )
     # The tag is what hal0 itself put in the forwarded body's ``model`` above
     # (FastFlowLM validates that field), so hal0 can vouch for it.
     _stamp_resolved(response, model=tag, slot="flm-embed")
@@ -2990,6 +3118,7 @@ async def _forward_multipart(
 
     from hal0.errors import BadRequest
 
+    t_entry = time.monotonic()
     raw_body = await request.body()
     headers = dict(request.headers)
     content_type = headers.get("content-type") or "multipart/form-data"
@@ -3018,39 +3147,70 @@ async def _forward_multipart(
                 # Stamp at dispatch start — STT on a cold NPU can run for
                 # seconds, and the card should tint while it's in flight.
                 _stamp_slot_last_used(request.app.state, "flm-stt")
-                upstream_resp = await router_obj.dispatch_stt_npu(
-                    body=raw_body,
-                    content_type=content_type,
-                )
+                try:
+                    upstream_resp = await router_obj.dispatch_stt_npu(
+                        body=raw_body,
+                        content_type=content_type,
+                    )
+                except Exception as exc:
+                    _seam_record_error(request, exc, call=None, t_entry=t_entry, slot_id="flm-stt")
+                    raise
                 _touch_npu_shadow_count(request, "flm-stt")
                 stt_response = _wrap_npu_trio_response(upstream_resp)
+                # No model id: hal0 has no reading of which model FastFlowLM
+                # transcribed with (see the stamp below).
+                _seam_record_response(
+                    request,
+                    stt_response,
+                    call=None,
+                    t_entry=t_entry,
+                    dispatch_started=t_entry,
+                    slot_id="flm-stt",
+                )
                 # Slot only. The multipart body is forwarded verbatim, the
                 # caller's ``model`` field included, and FastFlowLM chooses
                 # from it; hal0 has no reading of which model transcribed.
                 _stamp_resolved(stt_response, model="", slot="flm-stt")
                 return stt_response
 
-    call = await dispatcher.dispatch(request, body={"model": model_value} if model_value else {})
-
-    last_used = getattr(request.app.state, "last_used_model", None)
-    if last_used is not None and call.upstream_name and call.resolved_model:
-        last_used[call.upstream_name] = call.resolved_model
-
-    # Replace the dispatcher's JSON-encoded body with the raw multipart bytes.
-    call.body = raw_body
-    call.headers = {**call.headers, "content-type": content_type}
-
-    # Reuse the dispatcher's existing forward path.
+    call = None
     try:
-        forwarded = await dispatcher.forward(call)
-        if isinstance(forwarded, Response):
-            model, slot = await _resolved_identity(request, call, sent_model=model_value or "")
-            _stamp_resolved(forwarded, model=model, slot=slot)
-        return forwarded
-    except httpx.HTTPError as exc:
-        from hal0.dispatcher.router import UpstreamUnavailable
+        call = await dispatcher.dispatch(
+            request, body={"model": model_value} if model_value else {}
+        )
 
-        raise UpstreamUnavailable(
-            f"upstream {call.upstream_name!r} multipart forward failed: {exc}",
-            details={"upstream": call.upstream_name, "error": str(exc)},
-        ) from exc
+        last_used = getattr(request.app.state, "last_used_model", None)
+        if last_used is not None and call.upstream_name and call.resolved_model:
+            last_used[call.upstream_name] = call.resolved_model
+
+        # Replace the dispatcher's JSON-encoded body with the raw multipart bytes.
+        call.body = raw_body
+        call.headers = {**call.headers, "content-type": content_type}
+
+        # Reuse the dispatcher's existing forward path.
+        dispatch_started = time.monotonic()
+        try:
+            forwarded = await dispatcher.forward(call)
+        except httpx.HTTPError as exc:
+            from hal0.dispatcher.router import UpstreamUnavailable
+
+            raise UpstreamUnavailable(
+                f"upstream {call.upstream_name!r} multipart forward failed: {exc}",
+                details={"upstream": call.upstream_name, "error": str(exc)},
+            ) from exc
+    except Exception as exc:
+        # OBS-1 (#3706): multipart routes never reach the probed dispatch
+        # path, so they record their own row.
+        _seam_record_error(request, exc, call=call, t_entry=t_entry)
+        raise
+    if isinstance(forwarded, Response):
+        model, slot = await _resolved_identity(request, call, sent_model=model_value or "")
+        _stamp_resolved(forwarded, model=model, slot=slot)
+        _seam_record_response(
+            request,
+            forwarded,
+            call=call,
+            t_entry=t_entry,
+            dispatch_started=dispatch_started,
+        )
+    return forwarded

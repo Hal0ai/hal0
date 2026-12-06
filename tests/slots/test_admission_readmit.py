@@ -765,4 +765,7 @@ async def test_no_route_on_an_offline_anchor_is_unchanged(
             body={"model": "claude-sonnet-5", "messages": [{"role": "user", "content": "hi"}]},
         )
     assert "load_error" not in excinfo.value.details
-    assert excinfo.value.message.startswith("model 'claude-sonnet-5' not found in registry")
+    assert excinfo.value.message == (
+        "model 'claude-sonnet-5' not found in registry, no upstream advertised it, "
+        "and legacy slot resolution failed"
+    )

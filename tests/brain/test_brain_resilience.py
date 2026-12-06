@@ -253,3 +253,28 @@ async def test_chat_stream_serves_without_a_hermes_client() -> None:
     result = next(f for f in frames if f["type"] == "tool_result")
     assert result["result"] == {"tasks": [{"id": "t1", "title": "local"}]}
     assert frames[-1] == {"type": "done"}
+
+
+# ── #4326 an approved call that returned an error envelope ───────────────────
+
+
+def test_failed_approval_passes_the_error_envelope_on_whole() -> None:
+    envelope = {
+        "status": "error",
+        "error": {"code": "mcp.memory_failed", "message": "bank is read-only"},
+        "detail": "bank is read-only",
+    }
+    entry = SimpleNamespace(result=envelope, error="mcp.memory_failed")
+    assert bc._failed_approval_result(entry) == envelope
+
+
+def test_failed_approval_without_an_envelope_reports_the_error_text() -> None:
+    entry = SimpleNamespace(result=None, error="RuntimeError: boom")
+    assert bc._failed_approval_result(entry) == {
+        "status": "error",
+        "error": "RuntimeError: boom",
+    }
+    assert bc._failed_approval_result(SimpleNamespace(result={"ok": True}, error=None)) == {
+        "status": "error",
+        "error": "approved call failed",
+    }

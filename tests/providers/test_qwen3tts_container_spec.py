@@ -88,6 +88,31 @@ def test_spec_command_carries_port_host_model_path_and_voice() -> None:
     assert c[c.index("--default_language") + 1] == "Auto"
 
 
+def test_relative_profile_path_uses_configured_model_store(monkeypatch, tmp_path) -> None:
+    store = tmp_path / "models"
+    monkeypatch.setenv("HAL0_MODEL_STORE", str(store))
+    spec = Qwen3TTSProvider().container_spec(_slot_cfg(), {})
+    assert spec.command[spec.command.index("--model_path") + 1] == str(
+        store / "local/qwen3-tts/Qwen3-TTS-12Hz-1.7B-CustomVoice"
+    )
+
+
+def test_relative_profile_path_cannot_escape_model_store(monkeypatch, tmp_path) -> None:
+    from hal0.errors import BadRequest
+
+    monkeypatch.setenv("HAL0_MODEL_STORE", str(tmp_path / "models"))
+
+    class _Profile:
+        resolved_flags = "--model_path ../outside --default_voice Ryan"
+
+    with (
+        patch("hal0.providers.container.resolve_named_profile", return_value=_Profile()),
+        pytest.raises(BadRequest) as exc_info,
+    ):
+        Qwen3TTSProvider().container_spec(_slot_cfg(), {})
+    assert exc_info.value.code == "slot.model_path_outside_store"
+
+
 def test_spec_miopen_env_set_no_hsa_override() -> None:
     spec = Qwen3TTSProvider().container_spec(_slot_cfg(), {})
     assert spec.env.get("MIOPEN_USER_DB_PATH") == "/cache/miopen"

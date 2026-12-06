@@ -22,6 +22,8 @@ log = structlog.get_logger("hal0-normalize")
 # of whether the slot is named `npu`, `flm`, or `npuchat`).
 _ANCHOR_NAME = "agent"
 _VIRTUAL_PREFIX = "hal0/"
+#: The anchor's own virtual name: what a chat request that names no model means.
+ANCHOR_VIRTUAL_NAME = _VIRTUAL_PREFIX + _ANCHOR_NAME
 
 # Canonical virtual names -> ordered chain of slot names; the first model-bound one wins.
 # These include the reserved memory-engine alias. Any other

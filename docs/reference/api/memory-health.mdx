@@ -151,6 +151,10 @@ before waiting completed reads. One slow primary read therefore does not hold
 back every bank's drain figures. On a busy engine, completed reads have lower
 priority and their figures may be missing when the budget ends.
 
+A collection that is cancelled — a shutdown that cancels the in-flight request,
+for one — ends the reads it started: they are cancelled and gathered, so no
+engine request outlives the collection that started them.
+
 `GET /api/memory/lanes` takes its per-bank `pending`, `processing`, `failed` and
 `oldest_pending_age_s` from the same reads.
 

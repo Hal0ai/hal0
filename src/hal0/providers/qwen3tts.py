@@ -33,7 +33,7 @@ Writable cache mount:
   itself stays read-only (identical-path, same as every other slot).
 
 Self-managed weights:
-  Qwen3-TTS weights are operator-staged under /mnt/ai-models (not
+  Qwen3-TTS weights are operator-staged under the configured model store (not
   hal0-registry-managed), so the provider name is in the slot subsystem's
   ``SELF_MANAGED_PROVIDERS`` set.
 """
@@ -51,6 +51,7 @@ from hal0.config.paths import model_store_root
 from hal0.errors import Hal0Error
 from hal0.http_client import async_client
 from hal0.providers._gpu import resolve_gpu_device_paths, resolve_gpu_group_ids
+from hal0.providers._model_path import resolve_model_path
 from hal0.providers.base import Mount, Provider, RuntimeLaunchPlan
 
 # Default profile name if the slot TOML omits one.
@@ -179,6 +180,15 @@ class Qwen3TTSProvider(Provider):
         profile = resolve_named_profile(slot_cfg, profile_name)
         # ``resolved_flags`` includes --model_path + voice/language defaults.
         flag_tokens = shlex.split(profile.resolved_flags) if profile.resolved_flags.strip() else []
+        store_root = model_store_root()
+        try:
+            model_path_index = flag_tokens.index("--model_path") + 1
+        except ValueError:
+            pass
+        else:
+            flag_tokens[model_path_index] = resolve_model_path(
+                flag_tokens[model_path_index], store_root
+            )
 
         # command = profile flags + mandatory server binding args.
         command: list[str] = [
@@ -190,9 +200,8 @@ class Qwen3TTSProvider(Provider):
         ]
 
         # Effective model-store root ([models].store / HAL0_MODEL_STORE,
-        # default /mnt/ai-models), mounted identical-path read-only so the
+        # default /var/lib/hal0/models), mounted identical-path read-only so the
         # profile-baked --model_path resolves inside the container.
-        store_root = model_store_root()
         cache_dir = _cache_dir()
 
         return RuntimeLaunchPlan(

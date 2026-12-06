@@ -54,6 +54,12 @@ UPSTREAM_ONLY_ATTR = "hal0_upstream_only"
 #: when it is longer than its own default and never when it is shorter.
 READ_TIMEOUT_ATTR = "hal0_read_timeout_s"
 
+#: Attribute carrying the config key that set the per-request read timeout
+#: (#3471). The dispatcher names it in the 504 body, so the operator is sent
+#: to the knob that produced the deadline (``[memory.graph].llm_timeout_s``)
+#: and not to the one that did not set it.
+READ_TIMEOUT_KEY_ATTR = "hal0_read_timeout_key"
+
 #: The cheap-helper slot (ADR-0023). Keyed on the slot NAME, as the reaper's
 #: pinned set is (:data:`hal0.slots.reaper._PINNED_BY_DEFAULT`): ADR-0023 fixes
 #: the name, and a role/label lookup would need a config read on the dispatch
@@ -64,10 +70,12 @@ __all__ = [
     "LANE_PIN_ATTR",
     "MEMORY_REQUEST_ATTR",
     "READ_TIMEOUT_ATTR",
+    "READ_TIMEOUT_KEY_ATTR",
     "UPSTREAM_ONLY_ATTR",
     "lane_slot_pin",
     "preferred_slot",
     "rank_slot_name",
+    "read_timeout_key",
     "read_timeout_override",
     "set_lane_pin",
     "set_read_timeout",
@@ -117,13 +125,19 @@ def upstream_only_model(request: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
-def set_read_timeout(request: Any, timeout_s: float) -> None:
+def set_read_timeout(request: Any, timeout_s: float, *, config_key: str) -> None:
     """Ask the dispatcher for a non-streaming read timeout of ``timeout_s`` seconds
-    (see :data:`READ_TIMEOUT_ATTR`). Never raises on a request stand-in."""
+    (see :data:`READ_TIMEOUT_ATTR`) and name the config key that set it
+    (:data:`READ_TIMEOUT_KEY_ATTR`).
+
+    ``config_key`` is required: the dispatcher puts it in the 504 body when the
+    deadline expires, and a timeout without its source would send the operator
+    to the wrong knob (#3471). Never raises on a request stand-in."""
     if not timeout_s or timeout_s <= 0:
         return
     with contextlib.suppress(Exception):
         setattr(request.state, READ_TIMEOUT_ATTR, float(timeout_s))
+        setattr(request.state, READ_TIMEOUT_KEY_ATTR, str(config_key))
 
 
 def read_timeout_override(request: Any) -> float | None:
@@ -135,6 +149,19 @@ def read_timeout_override(request: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value) if value > 0 else None
+
+
+def read_timeout_key(request: Any) -> str:
+    """The config key that set the per-request read timeout, or ``""``.
+
+    Never raises and never returns a non-string: a bare-router test or a mock
+    request simply has no key.
+    """
+    try:
+        value = getattr(request.state, READ_TIMEOUT_KEY_ATTR, "")
+    except Exception:
+        return ""
+    return value if isinstance(value, str) else ""
 
 
 def _in_flight(slot_manager: Any, slot_name: str) -> int:

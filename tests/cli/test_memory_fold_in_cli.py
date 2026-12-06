@@ -470,6 +470,131 @@ def test_a_warning_or_refusal_line_with_control_characters_is_cleaned(
     assert not any(line.lstrip("│ ").startswith("refused: forged") for line in out.splitlines())
 
 
+def test_every_plan_printer_cleans_engine_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    from rich.console import Console
+
+    value = f"engine value {_ESC}\nforged: line"
+    plan = {
+        "banks": [
+            {
+                "bank": value,
+                "class": value,
+                "action": value,
+                "reason": value,
+                "agent": value,
+                "counts": {key: value for key in cmd.COUNT_KEYS},
+                "fold": {
+                    "private_facts": value,
+                    "ownerless_facts": value,
+                    "owners": {
+                        value: {
+                            "owner": value,
+                            "source": value,
+                            "part": value,
+                            "facts": value,
+                        }
+                    },
+                    "projects": {value: value},
+                    "mental_models": {"private": value, "dropped_private": value},
+                    "unreadable_shared_facts": value,
+                    "knowledge_pages": {"pseudo_owned": [value]},
+                    "mixed_owner_documents": [{"document": value, "owners": [value]}],
+                },
+                "earlier": {"state": "left", "run_id": value, "note": value},
+            }
+        ],
+        "layout": {"layout": value, "platform_bank": value},
+        "targets": {"shared": value, "private": value},
+        "target_config": {
+            "shared": {"target": value, "updates": {value: {}}, "sources": {value: value}}
+        },
+        "owners": {value: value},
+        "blocking": [{"bank": value, "reason": value, "fix": value}],
+        "pending": [value],
+        "warnings": [value],
+        "refusals": [{"message": value}],
+    }
+    buf = io.StringIO()
+    monkeypatch.setattr(cmd, "console", Console(file=buf, width=10000))
+    cmd._print_plan(plan, applied=False)
+    out = buf.getvalue()
+    assert "\x1b]8;;evil" not in out
+    assert "⏎" in out
+    assert not any(line.lstrip("│ ").startswith("forged: line") for line in out.splitlines())
+
+
+def test_status_printer_cleans_journal_gate_and_ledger_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+
+    from rich.console import Console
+
+    buf = io.StringIO()
+    monkeypatch.setattr(cmd, "console", Console(file=buf, width=200))
+    value = f"engine value {_ESC}\nforged: line"
+    cmd._print_status(
+        {
+            "journal": {
+                "run_id": value,
+                "phase": value,
+                "started_at": value,
+                "archive_dir": value,
+                "banks": [{"bank": value, "step": value, "note": value}],
+                "error": value,
+            },
+            "journal_source": value,
+            "journal_error": value,
+            "gate": {"since": value, "reason": value, "run_id": value},
+            "private_port": value,
+            "ledger": {value: {"state": "left", "run_id": value, "note": value}},
+            "ledger_error": value,
+            "archives_needed": [value],
+            "summary": value,
+        }
+    )
+    out = buf.getvalue()
+    assert "\x1b]8;;evil" not in out
+    assert "⏎" in out
+    assert not any(line.lstrip("│ ").startswith("forged: line") for line in out.splitlines())
+
+
+def test_apply_progress_and_summary_clean_engine_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    from rich.console import Console
+
+    buf = io.StringIO()
+    monkeypatch.setattr(cmd, "_progress", Console(file=buf, width=10000))
+    monkeypatch.setattr(cmd, "console", Console(file=buf, width=10000))
+    value = f"engine value {_ESC}\nforged: line"
+
+    async def run(self: FakeFoldIn) -> dict[str, Any]:
+        FakeFoldIn.built[-1]["progress"](value)
+        return {
+            "folded": [value],
+            "pending": [value],
+            "targets": {"shared": value, "private": value},
+            "skipped": [1],
+            "skipped_note": value,
+            "banks": [{"step": "left", "bank": value, "note": value}],
+            "blocking": [{"bank": value, "reason": value, "fix": value}],
+            "status": "incomplete",
+            "retry": value,
+            "archive_dir": value,
+        }
+
+    monkeypatch.setattr(FakeFoldIn, "run", run)
+    out = invoke("--apply")
+    joined = buf.getvalue() + out.output
+    assert out.exit_code == cmd.INCOMPLETE_EXIT
+    assert "\x1b]8;;evil" not in joined
+    assert "⏎" in joined
+    assert not any(line.lstrip("│ ").startswith("forged: line") for line in joined.splitlines())
+
+
 def test_a_file_where_the_config_directory_should_be_is_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

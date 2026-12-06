@@ -140,7 +140,8 @@ async def test_registry_exact_routes_to_bound_upstream_when_online() -> None:
 @pytest.mark.asyncio
 async def test_dispatch_carries_the_request_read_timeout_onto_the_call() -> None:
     """#3347: the route layer's per-request read timeout (the memory engine's
-    llm_timeout_s) reaches the call the dispatcher forwards."""
+    llm_timeout_s) reaches the call the dispatcher forwards — with the config
+    key that set it, so the 504 body names the right knob (#3471)."""
     from hal0.dispatcher.lane_pin import set_read_timeout
 
     primary = make_slot("chat", "http://127.0.0.1:8081/v1")
@@ -156,11 +157,13 @@ async def test_dispatch_carries_the_request_read_timeout_onto_the_call() -> None
     )
     plain = await dispatcher.dispatch(make_request(), body={"model": "qwen3-4b", "messages": []})
     assert plain.read_timeout_s is None
+    assert plain.read_timeout_key == ""
 
     request = make_request()
-    set_read_timeout(request, 900)
+    set_read_timeout(request, 900, config_key="[memory.graph].llm_timeout_s")
     call = await dispatcher.dispatch(request, body={"model": "qwen3-4b", "messages": []})
     assert call.read_timeout_s == 900.0
+    assert call.read_timeout_key == "[memory.graph].llm_timeout_s"
 
 
 @pytest.mark.asyncio

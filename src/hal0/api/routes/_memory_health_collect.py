@@ -18,6 +18,11 @@ stops at :data:`TOTAL_BUDGET_S`: whatever did not finish is reported with
 what is known and its section is named in ``partial``. And the result is kept
 for :data:`CACHE_TTL_S`.
 
+A collection that is cancelled — a shutdown that cancels the in-flight
+request, for one — ends its reads with it: the reads still running are
+cancelled and gathered, so no engine request outlives the collection that
+started it.
+
 Nothing here raises to the route. A read that fails, times out or returns a
 shape this module does not recognise leaves its section partial.
 
@@ -34,7 +39,7 @@ import logging
 import re
 import time
 from collections import Counter, deque
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator, Awaitable, Coroutine, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -345,6 +350,22 @@ def _operations_page(page: Any) -> tuple[list[Any], int | None]:
     return page["operations"], _count(page.get("total"))
 
 
+async def _gather_or_cancel(coros: Iterable[Awaitable[Any]]) -> list[Any]:
+    """Await every read; when one fails or the wait is cancelled, end the rest.
+
+    A plain ``gather`` passes the first error on and leaves the other reads
+    running, holding their reader slots past the collection (#4305).
+    """
+    tasks = [asyncio.ensure_future(c) for c in coros]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+
 async def read_operations(
     reader: EngineReader,
     bank_id: str,
@@ -390,8 +411,8 @@ async def read_operations(
         # The total names every remaining page, so they are read together (the reader
         # bounds how many are in flight) rather than one after another.
         offsets = range(read, min(total, cap), OPERATIONS_PAGE)
-        pages = await asyncio.gather(
-            *(reader.get(path, {**base, "offset": offset}) for offset in offsets)
+        pages = await _gather_or_cancel(
+            reader.get(path, {**base, "offset": offset}) for offset in offsets
         )
         for page in pages:
             out.absorb(_operations_page(page)[0], status, now, keep=keep)
@@ -652,15 +673,23 @@ async def _soft(what: str, work: Coroutine[Any, Any, None]) -> None:
 
 
 async def _run_until(work: list[tuple[str, Coroutine[Any, Any, None]]], deadline: float) -> None:
-    """Run the reads together until they finish or ``deadline``; cancel the rest."""
+    """Run the reads together until they finish or ``deadline``; cancel the rest.
+
+    A cancelled caller ends its reads too: the reads still running are
+    cancelled and gathered before the cancellation is passed on, so no engine
+    request outlives the collection that started it (#4305).
+    """
     tasks = [asyncio.ensure_future(_soft(what, coro)) for what, coro in work]
     if not tasks:
         return
-    _done, late = await asyncio.wait(tasks, timeout=max(0.0, deadline - time.monotonic()))
-    for task in late:
-        task.cancel()
-    if late:
-        await asyncio.gather(*late, return_exceptions=True)
+    try:
+        await asyncio.wait(tasks, timeout=max(0.0, deadline - time.monotonic()))
+    finally:
+        # The deadline passed, or the caller was cancelled: the reads that
+        # are still running end with the collection.
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 # ── the collection ─────────────────────────────────────────────────────────
@@ -727,8 +756,9 @@ def _bank_role(provider: Any, bank_id: str) -> str | None:
     return None
 
 
-def _known_sum(values: list[int | None]) -> int:
-    return sum(v for v in values if v is not None)
+def _known_sum(values: list[int | None], *, default: int | None = 0) -> int | None:
+    known = [v for v in values if v is not None]
+    return sum(known) if known else default
 
 
 def _embedder_section(status: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -927,9 +957,12 @@ async def collect(request: Request) -> tuple[dict[str, Any], HealthFacts]:
             "consolidation_pending": _known_sum([b.consolidation_pending for b in banks]),
             "consolidation_failed": _known_sum([b.consolidation_failed for b in banks]),
             # #3588: how fast the queue drains. A bank whose completed rows
-            # could not be read reports None and is left out of the sums.
-            "completed_1h": _known_sum([d["completed_1h"] for d in drains.values()]),
-            "completed_24h": _known_sum([d["completed_24h"] for d in drains.values()]),
+            # could not be read reports None and is left out of the sums; when
+            # no bank was read, the aggregate is unknown too.
+            "completed_1h": _known_sum([d["completed_1h"] for d in drains.values()], default=None),
+            "completed_24h": _known_sum(
+                [d["completed_24h"] for d in drains.values()], default=None
+            ),
             "by_bank": [
                 {
                     "bank_id": b.bank_id,

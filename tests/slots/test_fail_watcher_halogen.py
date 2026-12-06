@@ -61,6 +61,15 @@ def _http(handler: Callable[[httpx.Request], Any]) -> Any:
 
 async def _ready(sm: SlotManager) -> None:
     await sm._transition("chat", SlotState.READY, model_id="m", port=8081, force=True)
+    # This helper stands in for a gated load: the tests force READY instead of
+    # loading, so it records what a load whose readiness gates passed leaves on
+    # the record (#4086), the identity of this unit start. Without it no ERROR
+    # of this start may recover on /health alone.
+    from hal0.slots import manager as mgr_mod
+
+    identity = await sm._unit_start_identity("chat")
+    assert identity is not None
+    sm._states[sm._key("chat")].extra[mgr_mod._GATED_INVOCATION_KEY] = identity
 
 
 async def _wait_for(sm: SlotManager, target: SlotState, *, timeout_s: float = 3.0) -> SlotState:
@@ -639,3 +648,39 @@ async def test_a_live_unit_keeps_the_ceiling_mark(provider: _RealHealth, ceiling
         snap = await sm.status("chat")
     assert snap.state is SlotState.ERROR
     assert sm._states[sm._key("chat")].extra.get("stall_ceiling") is True
+
+
+# --- the gated start (#4086, #4274) ------------------------------------------
+
+
+async def test_a_ceiling_error_whose_unit_restarted_stays_error(
+    provider: _RealHealth, ceiling: int
+) -> None:
+    """The stall ceiling's recovery assumes the engine that answers is the one
+    that stalled. A unit systemd restarted since is another start: status()
+    does not republish it, whatever it answers."""
+    sm = SlotManager()
+    with _http(_hangs):
+        await _stalled_to_error(sm)
+    provider.restart_by_systemd("chat")
+    with _http(lambda request: httpx.Response(200, json={})):
+        assert (await sm.status("chat")).state is SlotState.ERROR
+        await sm.list()
+        assert sm.state("chat") is SlotState.ERROR
+    await sm._transition("chat", SlotState.OFFLINE, force=True)
+
+
+async def test_a_health_strike_error_on_halogen_recovers_in_status(
+    provider: _RealHealth,
+) -> None:
+    """A health-strike ERROR of the gated start can recover in status and list."""
+    sm = SlotManager()
+    with _http(_refused):
+        await _ready(sm)
+        assert await _wait_for(sm, SlotState.ERROR) is SlotState.ERROR
+    assert not sm._states[sm._key("chat")].extra.get("stall_ceiling")
+    with _http(lambda request: httpx.Response(200, json={})):
+        assert (await sm.status("chat")).state is SlotState.READY
+        await sm.list()
+        assert sm.state("chat") is SlotState.READY
+    await sm._transition("chat", SlotState.OFFLINE, force=True)

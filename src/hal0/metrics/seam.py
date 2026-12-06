@@ -44,6 +44,11 @@ log = structlog.get_logger("hal0.metrics.seam")
 _TABLE = "request_metric"
 
 
+def _http_status_result(status_code: int | None) -> tuple[bool, str | None]:
+    failed = status_code is not None and status_code >= 400
+    return failed, f"http_{status_code}" if failed else None
+
+
 def _current_request_id(request: Request) -> str:
     """Best-effort read of the id ``request_id.install()`` bound this request to.
 
@@ -83,19 +88,32 @@ class RequestSeam:
         request: Request,
         t_entry: float,
         dispatch_started: float,
+        slot_id: str | None = None,
+        model_id: str | None = None,
+        status_code: int | None = None,
     ) -> None:
+        """Record a finished non-streaming response.
+
+        ``slot_id`` / ``model_id`` name the lane when there is no
+        ``UpstreamCall`` to read them from (the FLM trio paths, which post
+        straight to the NPU container). ``status_code``, when given, marks a
+        4xx/5xx the upstream returned as a failed row; without it the row is
+        ``ok`` as before.
+        """
         if not self.enabled:
             return
         now = time.monotonic()
         payload = parse_json_object(body_bytes) if body_bytes else None
+        failed, error_code = _http_status_result(status_code)
         row = build_request_metric_row(
             ts=now_iso(),
             request_id=_current_request_id(request),
-            slot_id=getattr(call, "upstream_name", None) or None,
-            model_id=getattr(call, "resolved_model", None) or None,
+            slot_id=slot_id or getattr(call, "upstream_name", None) or None,
+            model_id=model_id or getattr(call, "resolved_model", None) or None,
             queue_ms=(dispatch_started - t_entry) * 1000.0,
             total_ms=(now - t_entry) * 1000.0,
-            ok=True,
+            ok=not failed,
+            error_code=error_code,
             client=_client_host(request),
             payload=payload,
         )
@@ -111,6 +129,7 @@ class RequestSeam:
         request: Request,
         t_entry: float,
         dispatch_started: float,
+        status_code: int | None = None,
     ) -> StreamingResponse:
         if not self.enabled:
             return response
@@ -126,8 +145,8 @@ class RequestSeam:
             last_payload: dict[str, Any] | None = None
             stop_reason: str | None = None
             stall_reason: str | None = None
-            ok = True
-            error_code: str | None = None
+            failed, error_code = _http_status_result(status_code)
+            ok = not failed
             try:
                 async for chunk in original:
                     raw = chunk if isinstance(chunk, (bytes, bytearray)) else None
@@ -228,6 +247,8 @@ class RequestSeam:
         call: UpstreamCall | None,
         request: Request,
         t_entry: float,
+        slot_id: str | None = None,
+        model_id: str | None = None,
     ) -> None:
         if not self.enabled:
             return
@@ -241,8 +262,8 @@ class RequestSeam:
         row = build_request_metric_row(
             ts=now_iso(),
             request_id=_current_request_id(request),
-            slot_id=getattr(call, "upstream_name", None) or None,
-            model_id=getattr(call, "resolved_model", None) or None,
+            slot_id=slot_id or getattr(call, "upstream_name", None) or None,
+            model_id=model_id or getattr(call, "resolved_model", None) or None,
             queue_ms=None,
             total_ms=(now - t_entry) * 1000.0,
             ok=False,

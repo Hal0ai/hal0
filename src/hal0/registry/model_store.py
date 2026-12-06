@@ -209,6 +209,17 @@ def store_change_running() -> bool:
     return bool(_STORE_CHANGE)
 
 
+#: Every start and every end of a store change in this process, counted (#4296).
+#: A reader that read store facts off the loop compares it before and after to
+#: tell whether a change began or ended while it read.
+_STORE_CHANGE_EVENTS = 0
+
+
+def store_change_events() -> int:
+    """How many store changes have started or ended in this process (#4296)."""
+    return _STORE_CHANGE_EVENTS
+
+
 def running_store_change() -> dict[str, str] | None:
     """The change of ``[models].store`` running now (``source``, ``target``), or ``None``."""
     return dict(_STORE_CHANGE) or None
@@ -349,7 +360,7 @@ def begin_store_change(
     carries with it (:func:`plan_flm_store_move`), so an NPU slot start can
     refuse while it moves (#4174).
     """
-    global _STORE_MOVING_SOURCE
+    global _STORE_MOVING_SOURCE, _STORE_CHANGE_EVENTS
     refuse_during_store_change("retry the change")
     if _STORE_WRITERS:
         writers = sorted(_STORE_WRITERS)
@@ -363,11 +374,14 @@ def begin_store_change(
     _STORE_MOVING_SOURCE = source if move_files else None
     if flm_store:
         _STORE_CHANGE["flm_store"] = flm_store
+    _STORE_CHANGE_EVENTS += 1
 
 
 def end_store_change() -> None:
     """Release the claim :func:`begin_store_change` took."""
-    global _STORE_MOVING_SOURCE
+    global _STORE_MOVING_SOURCE, _STORE_CHANGE_EVENTS
+    if _STORE_CHANGE:
+        _STORE_CHANGE_EVENTS += 1
     _STORE_CHANGE.clear()
     _STORE_MOVING_SOURCE = None
 

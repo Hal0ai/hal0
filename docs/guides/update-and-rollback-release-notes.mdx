@@ -75,6 +75,17 @@ The first `hal0 update` to 1.6.0 changes how Hermes is installed. One step is ne
 - **The agent chat proxy is removed.** `/api/agents/{id}/events`, `/submit` and `/session/*` return 404.
 - **Key rotation now ends open sockets and streams** (WebSocket close code `4401`, SSE `event: revoked`).
 
+## Upgrading to 1.9.0
+
+v1.9.0 accepts upgrades from 1.5.0 and later. In v1.10.0 the minimum installed version rises to 1.6.5. If your box runs 1.5.0 through 1.6.4, upgrade to v1.9.0 before moving to v1.10.0. For earlier installations, see [Upgrading from an older release](#upgrading-from-an-older-release).
+
+Once v1.9.0 is published, you can select it explicitly even after the stable channel advances:
+
+```sh
+curl -fsSL https://hal0.dev/install.sh \
+  | sudo env HAL0_RELEASES_URL=https://github.com/hal0ai/hal0/releases/download/v1.9.0/stable.json bash
+```
+
 ## Upgrading to 1.8.4
 
 1.8.4 is a security fix release on 1.8.3. An ordinary `hal0 update` takes it,
@@ -375,6 +386,8 @@ it:
 
 A nightly counts as a prerelease of its base version, so a `1.5.0` nightly is
 below the floor and a `1.6.0` nightly is inside it.
+
+When the stable channel reaches v1.10.0, insert the [v1.9.0 installer step](#upgrading-to-190) immediately before the final `hal0 update -y` in either sequence below. That takes the box from 1.5.0 to a supported version for the final update.
 
 From a 1.3.x or 1.4.x box, step through 1.5.0 with its installer, which
 upgrades in place and keeps `/etc/hal0` and `/var/lib/hal0`, then update

@@ -633,6 +633,11 @@ _UNIT_SHOW_PROPS: tuple[str, ...] = (
     "SubState",
     "Result",
     "NRestarts",
+    # #4086: the identity of the unit's current start. A new one for every
+    # start, automatic or manual; with the main process's start time it tells
+    # the start whose readiness gates passed from any later one.
+    "InvocationID",
+    "ExecMainStartTimestampMonotonic",
     # #2126: the exit status of the last main process. podman propagates a
     # container's signal death as 128+signal, so this is where SIGILL shows
     # up as a plain `132` and the reason string can name the fault instead of

@@ -7,6 +7,8 @@ slot-type projection, and the fact-based derivation rules.
 
 from __future__ import annotations
 
+import pytest
+
 from hal0.model_meta.modality import (
     MODALITY_ALIASES,
     Modality,
@@ -122,3 +124,43 @@ def test_derive_modalities_from_model_info_reads_metadata_pooling() -> None:
         "metadata": {"pooling_type": 1},
     }
     assert derive_modalities_from_model_info(model_info) == [Modality.EMBED]
+
+
+# #2192: real-deployment registry rows carry no launch facts for audio and
+# embedding models; only the ``capabilities`` list says what they do.
+_REAL_DEPLOYMENT_ROWS = [
+    # moonshine-base-en: backends=["cpu"], no family hint
+    ({"id": "moonshine-base-en", "backends": ["cpu"], "capabilities": ["asr"]}, [Modality.ASR]),
+    # whisper-v3:turbo: backends=["npu"], capability spelled "stt"
+    ({"id": "whisper-v3:turbo", "backends": ["npu"], "capabilities": ["stt"]}, [Modality.ASR]),
+    # qwen3-embedding: pooling_type None, backends []
+    (
+        {
+            "id": "qwen3-embedding-0-6b-q8-0",
+            "backends": [],
+            "metadata": {"pooling_type": None},
+            "capabilities": ["embed"],
+        },
+        [Modality.EMBED],
+    ),
+    ({"id": "some-tts", "backends": ["cpu"], "capabilities": ["tts"]}, [Modality.TTS]),
+]
+
+
+@pytest.mark.parametrize(("model_info", "expected"), _REAL_DEPLOYMENT_ROWS)
+def test_derive_modalities_from_model_info_reads_capabilities(
+    model_info: dict, expected: list[Modality]
+) -> None:
+    assert derive_modalities_from_model_info(model_info) == expected
+
+
+def test_derive_modalities_from_model_info_chat_capability_stays_chat() -> None:
+    info = {"id": "qwen3-4b", "backends": [], "capabilities": ["chat"]}
+    assert derive_modalities_from_model_info(info) == [Modality.CHAT]
+
+
+def test_derive_modalities_from_model_info_vision_capability_needs_mmproj() -> None:
+    info = {"id": "vlm", "backends": [], "capabilities": ["chat", "vision"]}
+    assert derive_modalities_from_model_info(info) == [Modality.CHAT]
+    with_mmproj = {**info, "mmproj": "/m/mmproj.gguf"}
+    assert derive_modalities_from_model_info(with_mmproj) == [Modality.CHAT, Modality.VISION]

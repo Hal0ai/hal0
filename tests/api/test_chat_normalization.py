@@ -187,6 +187,24 @@ async def test_memory_alias_without_config_falls_back_to_the_default_slot():
 
 
 @pytest.mark.asyncio
+async def test_alias_lane_pin_picks_the_thinking_default_slot(monkeypatch):
+    """#2665: a bare slot alias pins its lane in ``_rewrite_chat_slot_alias``; the
+    thinking default must read THAT slot's tune, not the first slot bound to the
+    model."""
+    seen: list[str | None] = []
+
+    async def _spy(request, model_id, slot_name=None):
+        seen.append(slot_name)
+        return None
+
+    monkeypatch.setattr(v1, "_slot_thinking_default", _spy)
+    req = _make_request(cfgs=_PRIMARY, loaded={"big"})
+    set_lane_pin(req, "brain")
+    await v1._normalize_chat_body(req, {"model": "big", "messages": []})
+    assert seen == ["brain"]
+
+
+@pytest.mark.asyncio
 async def test_physical_model_passthrough_still_gets_thinking():
     req = _make_request(cfgs=_PRIMARY, loaded={"big"})
     out = await v1._normalize_chat_body(req, {"model": "big", "messages": []})

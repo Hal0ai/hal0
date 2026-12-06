@@ -193,6 +193,22 @@ Four properties of the engine shape the decisions below:
    the unit is alive the next request is refused (the lazy load does not terminate
    it) until `hal0 slot restart <name>`; a unit that has died takes the normal ERROR
    path and reloads. The GTT-leak check counts the marked slot as holding GPU memory.
+   *Addition (#4086, #4274):* the re-promotion now also requires the unit's current start to be
+   the one whose readiness checks passed (systemd's `InvocationID` and main start time, recorded
+   when the checks pass). It assumes the engine process that answers is the one that stalled. A
+   unit restart is caught by that identity, and the image does not replace the engine within one
+   unit start. Read from the `all` mode of the pinned 0.18.22 image (manifest
+   `sha256:273714ccb64dabb7fac0418ee1b6dd83eb57d2fd44cf286eb68a7c694a27c203`, entrypoint
+   `sha256:235200ff80f8a02038afd6e023850cf1ad336f86f4fff157d079907cb3d4b7fe`) and of 0.20.7
+   (manifest `sha256:773073448dc9ff4a8c6b6c278802e254fd5f1546764e27531aeb3b77cb13482e`, entrypoint
+   `sha256:71bfab8eaaea0bc10c9e5e8010af8ed8e537cbca7f61ddae7fc4a32f422a75d9`):
+   - the Flash engine is started once;
+   - its watchdog waits for that same process to answer again, or returns failure, which takes
+     the whole container down;
+   - the in-container restart applies only to the separate NPU engine (#4333).
+
+   A halogen `ERROR` is re-promoted on `/health` alone only when the current unit start is the one
+   whose readiness gates passed, the same rule used for other runners (#4343).
    A slot with requests in flight is never stamped, and stalled probes during a run
    do not count. Any answered probe resets the count. The per-request readiness gate waits at most 5 s on that
    probe and reads a stall as "starting", so a request gets the retryable

@@ -2225,21 +2225,26 @@ known_issues:
     review_due: true
 
   - id: omitted-model-404-agent-bound-offline
-    status: open
+    status: fixed
+    fixed_in: v1.10.0
     issue: 2666
     summary: >-
       With an agent model bound in agent.toml and the agent slot offline, POST
-      /v1/chat/completions with no `model`, "" or "default" returns 404 dispatch.no_route in <
-      0.1 s and nothing wakes the anchor, while hal0/agent wakes it.
+      /v1/chat/completions with no `model` or `""` returned 404 dispatch.no_route in < 0.1 s and
+      nothing woke the anchor, while hal0/agent woke it. Fixed for those two forms only.
+      `"default"` is an unknown model name like any other, unchanged, and still 404s.
     why: >-
-      Open P2 #2666, never fixed (no commit on main): _ensure_backend_for_model
-      (routes/v1.py:583) returns early on a falsy model. This is exactly the third
-      still_report_if clause of model-default-marker-is-per-type-fallback; the model-less agent
-      case stays by design (v1-malformed-body-404-agent).
+      Fixed by the #2666 change: _normalize_chat_body (routes/v1.py) resolves an absent or empty
+      model through the anchor's own virtual name (normalize/resolver.py ANCHOR_VIRTUAL_NAME), so
+      the body carries the anchor's model and the lane pin and the backend-aware load wakes it.
+      The string "default" has no special meaning (model-default-marker-is-per-type-fallback)
+      and is not rewritten. An anchor with NO model bound is unchanged and stays by design
+      (v1-malformed-body-404-agent).
     still_report_if: >-
-      #2666 is closed as fixed and an omitted model still 404s on a box whose agent slot has a
-      model bound; OR the omitted-model request returns 2xx from a different slot than the one
-      hal0/agent would pick.
+      An omitted or "" model still 404s on a box whose agent slot has a model bound and is
+      offline; OR the omitted-model request returns 2xx from a different slot than the one
+      hal0/agent would pick; OR it wakes any slot on a box whose agent anchor has no model bound;
+      OR `"default"` is rewritten to the anchor.
     review_at: v1.5.0
     review_due: true
 

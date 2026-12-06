@@ -446,3 +446,177 @@ def test_v1_audio_transcriptions_names_the_slot_and_drops_an_upstream_copy(
     # so the header is that slot's recorded model, not the name in the form.
     assert r.headers["x-hal0-slot"] == "agent"
     assert r.headers["x-hal0-resolved-model"] == "test-model"
+
+
+# ── request_metric rows for multipart routes (#3706) ──────────────────────────
+
+
+class _RowWriter:
+    def __init__(self) -> None:
+        self.rows: list[dict[str, object]] = []
+
+    def enqueue(self, table: str, row: dict[str, object]) -> None:
+        assert table == "request_metric"
+        self.rows.append(row)
+
+
+def _capture_metric_rows(client: TestClient) -> _RowWriter:
+    from hal0.metrics.seam import RequestSeam
+
+    writer = _RowWriter()
+    client.app.state.metrics_seam = RequestSeam(writer, enabled=True)  # type: ignore[arg-type]
+    return writer
+
+
+@pytest.mark.parametrize("status_code", [400, 500])
+def test_v1_chat_refused_stream_writes_one_failed_metric_row(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, status_code: int
+) -> None:
+    from fastapi.responses import StreamingResponse
+
+    client.app.state.upstreams.upsert(
+        Upstream(
+            name="chat",
+            kind="slot",
+            url="http://127.0.0.1:8081/v1",
+            slot_name="chat",
+            auth_style="none",
+        )
+    )
+    _pin_slot_ready(client)
+    writer = _capture_metric_rows(client)
+
+    async def _body():
+        yield b'{"detail":"refused"}'
+
+    async def _forward(_call):
+        return StreamingResponse(_body(), status_code=status_code, media_type="application/json")
+
+    monkeypatch.setattr(client.app.state.dispatcher, "forward", _forward)
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": "chat", "messages": [], "stream": True},
+    )
+
+    assert response.status_code == status_code
+    assert response.content == b'{"detail":"refused"}'
+    assert len(writer.rows) == 1
+    assert writer.rows[0]["ok"] == 0
+    assert writer.rows[0]["error_code"] == f"http_{status_code}"
+
+
+def test_v1_chat_successful_stream_keeps_usage_and_ttft_metric_fields(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.responses import StreamingResponse
+
+    client.app.state.upstreams.upsert(
+        Upstream(
+            name="chat",
+            kind="slot",
+            url="http://127.0.0.1:8081/v1",
+            slot_name="chat",
+            auth_style="none",
+        )
+    )
+    _pin_slot_ready(client)
+    writer = _capture_metric_rows(client)
+    stream = (
+        b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'
+        b'data: {"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}}\n\n'
+        b"data: [DONE]\n\n"
+    )
+
+    async def _body():
+        yield stream
+
+    async def _forward(_call):
+        return StreamingResponse(_body(), status_code=200, media_type="text/event-stream")
+
+    monkeypatch.setattr(client.app.state.dispatcher, "forward", _forward)
+
+    response = client.post(
+        "/v1/chat/completions",
+        json={"model": "chat", "messages": [], "stream": True},
+    )
+
+    assert response.status_code == 200
+    assert response.content == stream
+    assert len(writer.rows) == 1
+    assert writer.rows[0]["ok"] == 1
+    assert writer.rows[0]["prompt_tokens"] == 2
+    assert writer.rows[0]["completion_tokens"] == 1
+    assert writer.rows[0]["ttft_ms"] is not None
+
+
+def test_v1_audio_transcriptions_writes_exactly_one_metric_row(client: TestClient) -> None:
+    _seed_stt_upstream(client)
+    _install_mock_transport(client, lambda req: httpx.Response(200, json={"text": "hi"}))
+    writer = _capture_metric_rows(client)
+
+    files = {"file": ("clip.wav", b"RIFF" + b"\x00" * 64, "audio/wav")}
+    r = client.post(
+        "/v1/audio/transcriptions", files=files, data={"model": "moonshine-small-streaming-en"}
+    )
+
+    assert r.status_code == 200, r.text
+    assert len(writer.rows) == 1, writer.rows
+    assert writer.rows[0]["slot_id"] == "agent"
+    assert writer.rows[0]["ok"] == 1
+
+
+def test_v1_audio_transcriptions_upstream_error_writes_one_failed_row(
+    client: TestClient,
+) -> None:
+    _seed_stt_upstream(client)
+    _install_mock_transport(client, lambda req: httpx.Response(503, json={"detail": "down"}))
+    writer = _capture_metric_rows(client)
+
+    files = {"file": ("clip.wav", b"RIFF" + b"\x00" * 64, "audio/wav")}
+    r = client.post(
+        "/v1/audio/transcriptions", files=files, data={"model": "moonshine-small-streaming-en"}
+    )
+
+    assert r.status_code == 503, r.text
+    assert len(writer.rows) == 1, writer.rows
+    assert writer.rows[0]["slot_id"] == "agent"
+    assert writer.rows[0]["ok"] == 0
+    assert writer.rows[0]["error_code"] == "http_503"
+
+
+def test_v1_audio_transcriptions_forward_exception_writes_one_failed_row(
+    client: TestClient,
+) -> None:
+    _seed_stt_upstream(client)
+
+    def boom(req: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=req)
+
+    _install_mock_transport(client, boom)
+    writer = _capture_metric_rows(client)
+
+    files = {"file": ("clip.wav", b"RIFF" + b"\x00" * 64, "audio/wav")}
+    r = client.post(
+        "/v1/audio/transcriptions", files=files, data={"model": "moonshine-small-streaming-en"}
+    )
+
+    assert r.status_code >= 500, r.text
+    assert len(writer.rows) == 1, writer.rows
+    assert writer.rows[0]["ok"] == 0
+
+
+def test_v1_audio_speech_still_writes_exactly_one_metric_row(client: TestClient) -> None:
+    """The JSON path already reached the seam; the shared helper must not double it."""
+    _seed_tts_upstream(client)
+    _install_mock_transport(
+        client,
+        lambda req: httpx.Response(200, content=b"RIFFwav", headers={"content-type": "audio/wav"}),
+    )
+    writer = _capture_metric_rows(client)
+
+    r = client.post("/v1/audio/speech", json={"model": "kokoro", "input": "hi", "voice": "af"})
+
+    assert r.status_code == 200, r.text
+    assert len(writer.rows) == 1, writer.rows
+    assert writer.rows[0]["ok"] == 1
