@@ -62,7 +62,6 @@ from typing import Any, Literal
 
 import structlog
 
-
 log = structlog.get_logger("hal0.mcp.approvals")
 
 
