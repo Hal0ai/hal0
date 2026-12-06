@@ -245,7 +245,11 @@ WantedBy=multi-user.target
     for the embedder, `modules.json`, `sentence_bert_config.json`,
     `config_sentence_transformers.json` and the `config.json` of every module
     `modules.json` lists, each linked into `blobs/` as the library links it.
-    No link is followed and no model file is opened. A model that keeps its
+    A `blobs/` entry may itself be a link into the cache-wide shared store
+    (`hub/blobs/<xx>/<hash>`, written by huggingface_hub 2.x) when the chain
+    ends in a regular file inside `hub/`; a chain that leaves it, dangles or
+    loops is incomplete. No directory link is followed and no model file is
+    opened. A model that keeps its
     Transformer under `0_Transformer` is checked there.
   - **Files a model does not ship:** some embedders have no
     `config_sentence_transformers.json` or no `modules.json` at all. When the
