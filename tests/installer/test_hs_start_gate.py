@@ -702,9 +702,11 @@ def test_a_chain_out_of_the_hub_directory_is_refused(cache: Cache, tmp_path: Pat
 
 def test_an_absolute_link_is_refused_even_inside_the_cache(cache: Cache) -> None:
     entry = cache.share(EMBED, "model.safetensors")
-    real = (entry.parent / entry.resolve().name).resolve()
+    real = entry.resolve()
+    assert real.is_file()
     entry.unlink()
     entry.symlink_to(real)
+    assert entry.resolve().is_file()
     assert cache.decide(probe=_silent)["outcome"] == "refuse"
 
 
