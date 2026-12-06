@@ -103,7 +103,7 @@ def replay_caller(identity: str, private: bool) -> Iterator[None]:
     anything else raises :class:`MemoryNamespaceError` rather than act as
     an identity the resolver would have refused.
     """
-    if identity != ANONYMOUS_CLIENT_ID and not AGENT_ID_PATTERN.match(identity):
+    if identity != ANONYMOUS_CLIENT_ID and not AGENT_ID_PATTERN.fullmatch(identity):
         raise MemoryNamespaceError(f"captured identity {identity!r} is not a valid identity")
     token = _replayed_caller.set((identity, private))
     try:
