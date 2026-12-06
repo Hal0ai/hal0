@@ -237,16 +237,79 @@ def test_detection_names_a_profile_link_whose_target_is_not_the_owners(
     assert po.foreign_entries(home, ME) == [".pi/agent"]
 
 
-def test_detection_looks_behind_a_linked_tree_root(
+def test_a_linked_tree_root_is_not_followed_and_a_dangling_one_blocks_nothing(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The install removes the link itself and writes a real directory, so the
+    owner can replace a link at a tree root, dangling or not (#4360 review)."""
+    tree = home / ".pi" / "agent" / "extensions" / "hal0-provider"
+    tree.rename(home / "gone")
+    tree.symlink_to(home / "nowhere")
+    assert po.foreign_entries(home, ME) == []
+    tree.unlink()
+    tree.symlink_to(home / "gone", target_is_directory=True)
+    monkeypatch.setattr(po, "_stat_at", _root_owned("index.ts"))
+    assert po.foreign_entries(home, ME) == []  # nothing behind the root is looked at
+
+
+def test_detection_looks_behind_a_linked_directory_inside_a_tree_path(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ext = home / ".pi" / "agent" / "extensions"
+    ext.rename(home / "ext")
+    ext.symlink_to(home / "ext", target_is_directory=True)
+    monkeypatch.setattr(po, "_stat_at", _root_owned("index.ts"))
+    assert po.foreign_entries(home, ME) == [".pi/agent/extensions/hal0-provider/index.ts"]
+
+
+def test_a_profile_link_behind_a_search_only_directory_is_followed(home: Path) -> None:
+    """The climb back to the home needs search permission, not read."""
+    agent = home / ".pi" / "agent"
+    dotfiles = home / "dotfiles"
+    dotfiles.mkdir()
+    agent.rename(dotfiles / "agent")
+    agent.symlink_to(dotfiles / "agent", target_is_directory=True)
+    dotfiles.chmod(0o111)
+    try:
+        assert po.foreign_entries(home, ME) == []
+    finally:
+        dotfiles.chmod(0o755)
+
+
+def test_a_directory_over_the_entry_budget_is_refused_before_it_is_all_read(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     tree = home / ".pi" / "agent" / "extensions" / "hal0-provider"
-    target = home / "dotfiles" / "provider"
-    target.parent.mkdir()
-    tree.rename(target)
-    tree.symlink_to(target, target_is_directory=True)
-    monkeypatch.setattr(po, "_stat_at", _root_owned("index.ts"))
-    assert po.foreign_entries(home, ME) == [".pi/agent/extensions/hal0-provider/index.ts"]
+    for i in range(200):
+        (tree / f"f{i}").write_text("x")
+    monkeypatch.setattr(po, "MAX_ENTRIES", 20)
+    pulled: list[str] = []
+    real = po.os.scandir
+
+    class _Spy:
+        def __init__(self, fd: int) -> None:
+            self.inner = real(fd)
+
+        def __enter__(self) -> _Spy:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self.inner.close()
+
+        def __iter__(self):  # type: ignore[no-untyped-def]
+            for e in self.inner:
+                pulled.append(e.name)
+                yield e
+
+    monkeypatch.setattr(po.os, "scandir", _Spy)
+
+    def no_listdir(*a: object, **k: object) -> list[str]:
+        raise AssertionError("a whole directory was read")
+
+    monkeypatch.setattr(po.os, "listdir", no_listdir)
+    with pytest.raises(po.ProfileWalkRefused):
+        po.foreign_entries(home, ME)
+    assert len(pulled) <= 21
 
 
 def test_detection_looks_behind_a_linked_dot_pi(
@@ -304,12 +367,13 @@ def test_the_repair_refuses_a_profile_behind_a_link_and_changes_nothing(
     assert not any("settings.json" in c for c in _rels(plan))
 
 
-def test_the_repair_refuses_a_linked_tree_root(home: Path, as_root_left_it: None) -> None:
+def test_the_repair_leaves_a_linked_tree_root_as_a_link(home: Path, as_root_left_it: None) -> None:
     tree = home / ".pi" / "agent" / "extensions" / "hindsight"
     (home / "dotfiles").mkdir()
     tree.symlink_to(home / "dotfiles", target_is_directory=True)
     plan = po.plan_repair(home, OWNER, OWNER)
-    assert plan.refusals == [f".pi/agent/extensions/hindsight: {po.LINK_NOT_FOLLOWED}"]
+    assert plan.refusals == []
+    assert ".pi/agent/extensions/hindsight" in plan.links_left
 
 
 def test_the_cli_says_why_it_refuses_a_linked_profile(
@@ -701,6 +765,8 @@ def test_marker_home_is_what_the_marker_says_or_none(
     marker.write_text(json.dumps({"home": "/x"}))
     assert drv.marker_home() == "/x"
     marker.write_text(json.dumps({"home": 3}))
+    assert drv.marker_home() is None
+    marker.write_bytes(b'{"home": "\xff\xfe"}')
     assert drv.marker_home() is None
 
 

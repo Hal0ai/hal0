@@ -624,6 +624,20 @@ def _refusal(home: Path, action: str = "install") -> str:
     return str(caught.value)
 
 
+def test_a_home_that_vanishes_after_the_scan_is_a_refusal(home, monkeypatch):
+    """The owner lookup is part of the check: an uninstall that let its
+    ``OSError`` through would drop pi's install record (#4360 review)."""
+    monkeypatch.setattr(PiDriver, "_in_home", lambda self, *a, **k: b'[".pi"]')
+    monkeypatch.setattr(driver_mod.owner_fs, "is_root", lambda: True)
+
+    def gone(path):
+        raise driver_mod.owner_fs.UnsafePath(f"{path} is gone")
+
+    monkeypatch.setattr(driver_mod.owner_fs, "tree_owner", gone)
+    with pytest.raises(driver_mod.AgentRefusedError, match="cannot be checked"):
+        PiDriver(runner=_FakeRunner())._require_profile_owned("uninstall")
+
+
 @pytest.mark.parametrize("action", ["install", "upgrade", "uninstall"])
 def test_a_root_owned_profile_stops_the_run_before_anything_changes(home, monkeypatch, action):
     agent = _profile_left_by_root(home)
@@ -651,6 +665,7 @@ def test_a_root_owned_profile_stops_the_run_before_anything_changes(home, monkey
         assert f"  {rel}" in message.splitlines()
     assert "  hal0 agent repair pi --user 4242" in message.splitlines()
     assert "chown" not in message and "HOME" not in message
+    assert "replace the link with a real directory" in message  # the way out of a link
     assert runner.calls == []  # neither the installer nor npm ran
     assert _snapshot(agent) == before
 

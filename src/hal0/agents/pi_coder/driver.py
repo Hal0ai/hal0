@@ -410,6 +410,8 @@ def _ownership_message(home: Path, uid: int, found: list[str], action: str) -> s
         "To give hal0's own entries there back to that owner, run as root:",
         f"  hal0 agent repair pi --user {int(uid)}",
         f"It lists what it will change and asks first. Then run the {action} again.",
+        "It does not go through a link: if one of these is reached through a link, replace "
+        "the link with a real directory, or change the owners behind it yourself.",
     ]
     return "\n".join(lines)
 
@@ -788,15 +790,17 @@ class PiDriver(AgentDriver):
                 lambda: _foreign_owned_entries(home),
                 check=lambda p: _read_target_in(home, p),
             )
+            found = json.loads(raw.decode("utf-8"))
+            if not found:
+                return
+            # The home can vanish after the scan: refuse, as for a failed scan, so
+            # an uninstall keeps pi's install record instead of dropping it.
+            uid = owner_fs.tree_owner(home)[0] if owner_fs.is_root() else _own_uid()
         except OSError as exc:
             raise AgentRefusedError(
                 f"{str(agent_dir)!r} cannot be checked ({exc}); hal0 changed nothing. Fix it, "
                 f"then run the {action} again."
             ) from exc
-        found = json.loads(raw.decode("utf-8"))
-        if not found:
-            return
-        uid = owner_fs.tree_owner(home)[0] if owner_fs.is_root() else _own_uid()
         raise AgentRefusedError(_ownership_message(home, uid, found, action))
 
     def _home_write(self, path: Path, body: bytes, *, mode: int | None = None) -> None:
@@ -822,7 +826,7 @@ class PiDriver(AgentDriver):
         ``hal0 agent repair pi``."""
         try:
             home = json.loads(nofollow.read_text(self._profile_marker_path()) or "")["home"]
-        except (OSError, json.JSONDecodeError, KeyError, TypeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError):
             return None
         return home if isinstance(home, str) else None
 

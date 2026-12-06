@@ -20,12 +20,14 @@ manages there:
   changes only the entries of the plan the operator approved, each known by
   its path, device and inode, and stops at anything else.
 
-A managed path reached through a link (``.pi``, ``.pi/agent`` or a tree root
-linked into a dotfiles directory) is checked, not skipped. Detection, which is
+A managed path reached through a link (``.pi``, ``.pi/agent``, ``themes`` or
+``extensions`` linked into a dotfiles directory) is checked, not skipped. Detection, which is
 read-only and runs as the owner, follows such a link when its target is a
 directory inside the home on the home's filesystem, and names the link
 otherwise. The repair runs as root and never follows a link an account
-controls: it refuses, naming the link.
+controls: it refuses, naming the link. A link at the end of a managed path, an
+extension tree's root included, is not followed: the install removes the link
+itself and writes a real directory, so it is judged as any link is.
 
 The walk does not leave the home's filesystem and is bounded: at most
 :data:`MAX_DEPTH` components below the home and :data:`MAX_ENTRIES` entries,
@@ -59,13 +61,19 @@ MAX_ENTRIES = 50_000
 _ROOT_UID = 0
 
 _DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+#: A descriptor that only names a directory (no read permission needed), enough
+#: to ``fstat`` it and to open ``..`` from it, which needs search permission.
+_DIR_PATH = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
 
 #: Why an entry was not looked into.
 CANNOT_LOOK = "cannot be looked into"
 OTHER_FILESYSTEM = "is on another filesystem; not entered"
 #: Why a link on the way to a managed entry was not followed.
-LINK_NOT_FOLLOWED = "is a link to a directory; hal0 does not change owners through a link"
+LINK_NOT_FOLLOWED = (
+    "is a link to a directory; hal0 does not change owners through a link. Replace the link "
+    "with a real directory, or change the owners behind it yourself"
+)
 LINK_LEAVES_HOME = "is a link that does not stay inside the home's filesystem; not entered"
 LINK_NO_DIRECTORY = "is a link that does not lead to a directory; not entered"
 
@@ -120,6 +128,25 @@ class _Walk:
         self.count = 0
         self.opened: list[int] = []
 
+    def _names(self, fd: int) -> Iterator[str]:
+        """The sorted names in directory ``fd``, read only as far as the entries
+        still allowed: a directory with more than that is refused as the count
+        refuses it, before its names are all buffered."""
+        left = MAX_ENTRIES - self.count
+        names: list[str] = []
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                names.append(entry.name)
+                if len(names) > left:
+                    raise self._too_many()
+        return iter(sorted(names))
+
+    @staticmethod
+    def _too_many() -> ProfileWalkRefused:
+        return ProfileWalkRefused(
+            errno.E2BIG, f"pi's profile holds more than {MAX_ENTRIES} entries; not walked"
+        )
+
     def _counted(self, rel: str) -> bool:
         """Whether ``rel`` is new; counts it, and stops past the bounds."""
         if rel in self.seen:
@@ -127,9 +154,7 @@ class _Walk:
         self.seen.add(rel)
         self.count += 1
         if self.count > MAX_ENTRIES:
-            raise ProfileWalkRefused(
-                errno.E2BIG, f"pi's profile holds more than {MAX_ENTRIES} entries; not walked"
-            )
+            raise self._too_many()
         if rel.count("/") + 1 > MAX_DEPTH:
             raise ProfileWalkRefused(
                 errno.E2BIG, f"{rel!r} is deeper than {MAX_DEPTH} levels; not walked"
@@ -169,7 +194,7 @@ class _Walk:
                     return True
                 if st.st_dev != self.dev:
                     return False
-                up = os.open("..", _DIR, dir_fd=cur)
+                up = os.open("..", _DIR_PATH, dir_fd=cur)
                 up_st = os.fstat(up)
                 os.close(cur)
                 cur = up
@@ -217,7 +242,10 @@ class _Walk:
                 return
             last = i == len(parts) - 1
             descend = not last or whole_tree
-            if descend and stat.S_ISLNK(st.st_mode):
+            # Only a link on the way to a managed entry is followed. The link at
+            # the end of a path, a tree root included, is never written through:
+            # the install removes the link itself and writes a real directory.
+            if not last and stat.S_ISLNK(st.st_mode):
                 if self._counted(here):
                     yield Seen(fd, part, here, st, parent_uid, self._dev_note(st))
                 lfd, why = (
@@ -254,7 +282,7 @@ class _Walk:
         A directory's descriptor is closed once its entries are done, so the
         walk holds at most one per level."""
         stack: list[tuple[int, str, int, Iterator[str]]] = [
-            (top_fd, top_rel, top_uid, iter(sorted(os.listdir(top_fd))))
+            (top_fd, top_rel, top_uid, self._names(top_fd))
         ]
         try:
             yield from self._tree(stack)
@@ -286,7 +314,7 @@ class _Walk:
             nfd, note = self._enter(dfd, name, st)
             if nfd is not None:
                 try:
-                    names_in = iter(sorted(os.listdir(nfd)))
+                    names_in = self._names(nfd)
                 except BaseException:
                     os.close(nfd)
                     raise

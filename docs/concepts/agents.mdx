@@ -187,11 +187,12 @@ then, it stops, names what it had already changed, changes nothing more and
 asks you to run it again. Root-owned links that are managed entries
 themselves are listed and left as they are: once their directory is the
 account's, they can be replaced. When it lists a link on the way to a managed
-entry (`.pi`, `.pi/agent` or an extension tree that is a link), it refuses and
+entry (`.pi`, `.pi/agent`, `themes` or `extensions` as a link), it refuses and
 changes nothing, naming the link: root does not change owners through a link
-an account controls. It also refuses, before changing anything, when it finds
-a file with more than one link, anything that is not a regular file, a
-directory or a link, an entry owned by a third account, another filesystem
+an account controls, so replace it with a real directory or change the owners
+behind it yourself. It also refuses, before changing anything, when it finds
+a root-owned file with more than one link, a root-owned entry that is not a
+regular file, a directory or a link, an entry owned by a third account, another filesystem
 mounted inside the profile, or a profile deeper or larger than hal0 manages.
 Run again after a repair, it changes nothing.
 
