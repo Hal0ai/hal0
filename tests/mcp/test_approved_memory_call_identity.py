@@ -87,6 +87,22 @@ async def test_same_call_from_two_namespaces_is_two_approvals(queue: ApprovalQue
 
 
 @pytest.mark.asyncio
+async def test_same_shared_call_from_two_callers_is_two_approvals(queue: ApprovalQueue) -> None:
+    # Both act in ``shared`` by name, but some memory tools also reach the
+    # caller's own private records, so each caller keeps its own approval.
+    a = await _queue_call(queue, _recorder([]), identity="hermes-a", private=False)
+    b = await _queue_call(queue, _recorder([]), identity="hermes-b", private=False)
+    assert a["approval_id"] != b["approval_id"]
+
+
+@pytest.mark.asyncio
+async def test_same_call_from_the_same_caller_still_merges(queue: ApprovalQueue) -> None:
+    a = await _queue_call(queue, _recorder([]), identity="hermes-a", private=False)
+    b = await _queue_call(queue, _recorder([]), identity="hermes-a", private=False)
+    assert a["approval_id"] == b["approval_id"]
+
+
+@pytest.mark.asyncio
 async def test_replay_resets_after_the_call_even_when_it_raises() -> None:
     with pytest.raises(RuntimeError), replay_caller("hermes-a", True):
         assert client_id_resolver() == "hermes-a"

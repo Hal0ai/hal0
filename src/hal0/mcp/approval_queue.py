@@ -193,12 +193,15 @@ class ApprovalEntry:
     def dedup_key(self) -> tuple[str, str]:
         """The key a repeat of this call is merged under.
 
-        A memory call is also keyed by the namespace it acts in: two callers
-        deleting the same id from different namespaces are two approvals.
+        A memory call is also keyed by the caller it runs as (identity and
+        private mode), not only the namespace it names: a shared call still
+        reaches the caller's own private records in some tools, so two
+        callers' identical calls are two approvals.
         """
         target = _primary_target(self.tool, self.args)
         if self.memory_identity is not None:
-            target = f"{target}@{namespace_label(self.memory_identity, self.memory_private)}"
+            mode = "private" if self.memory_private else "shared"
+            target = f"{target}@{self.memory_identity}/{mode}"
         return (self.tool, target)
 
     def as_dict(self) -> dict[str, Any]:
