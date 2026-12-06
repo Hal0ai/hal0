@@ -130,12 +130,10 @@ def test_a_root_owned_link_is_left_as_it_is_and_never_entered(
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "secret").write_text("x")
-    hindsight = home / ".pi" / "agent" / "extensions" / "hindsight"
-    hindsight.symlink_to(outside, target_is_directory=True)
     (home / ".pi" / "agent" / "mcp.json").symlink_to(outside / "secret")
     plan = po.plan_repair(home, OWNER, OWNER)
-    assert plan.links_left == [".pi/agent/mcp.json", ".pi/agent/extensions/hindsight"]
-    assert not any("hindsight" in c or "mcp.json" in c for c in _rels(plan))
+    assert plan.links_left == [".pi/agent/mcp.json"]
+    assert not any("mcp.json" in c for c in _rels(plan))
     assert not any("secret" in c for c in _rels(plan))
     done, record = _recorder()
     po.apply_repair(plan, fchown_entry=record)  # type: ignore[arg-type]
@@ -206,6 +204,125 @@ def test_hal0_replaces_a_tree_holding_a_link_and_leaves_the_target(
     driver_mod.PiDriver()._home_remove(tree)
     assert not tree.exists()
     assert (outside / "keep").read_text() == "x"
+
+
+# ── a profile reached through a link ──────────────────────────────────────────
+
+
+@pytest.fixture
+def dotfiles(home: Path) -> Path:
+    """``.pi/agent`` replaced by a link to a directory inside the home."""
+    agent = home / ".pi" / "agent"
+    target = home / "dotfiles" / "agent"
+    target.parent.mkdir()
+    agent.rename(target)
+    agent.symlink_to(target, target_is_directory=True)
+    return target
+
+
+def test_detection_looks_behind_a_profile_link_inside_the_home(
+    home: Path, dotfiles: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert po.foreign_entries(home, ME) == []
+    monkeypatch.setattr(po, "_stat_at", _root_owned("settings.json"))
+    assert po.foreign_entries(home, ME) == [".pi/agent/settings.json"]
+
+
+def test_detection_looks_behind_a_linked_tree_root(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = home / ".pi" / "agent" / "extensions" / "hal0-provider"
+    target = home / "dotfiles" / "provider"
+    target.parent.mkdir()
+    tree.rename(target)
+    tree.symlink_to(target, target_is_directory=True)
+    monkeypatch.setattr(po, "_stat_at", _root_owned("index.ts"))
+    assert po.foreign_entries(home, ME) == [".pi/agent/extensions/hal0-provider/index.ts"]
+
+
+def test_detection_looks_behind_a_linked_dot_pi(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (home / ".pi").rename(home / "dotpi")
+    (home / ".pi").symlink_to(home / "dotpi", target_is_directory=True)
+    monkeypatch.setattr(po, "_stat_at", _root_owned("mcp.json", "themes"))
+    (home / "dotpi" / "agent" / "mcp.json").write_text("{}")
+    assert po.foreign_entries(home, ME) == [".pi/agent/themes", ".pi/agent/mcp.json"]
+
+
+def test_a_profile_link_leaving_the_home_is_named(home: Path, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    (home / ".pi" / "agent").rename(outside)
+    (home / ".pi" / "agent").symlink_to(outside, target_is_directory=True)
+    assert po.foreign_entries(home, ME) == [".pi/agent"]
+
+
+def test_a_profile_link_to_a_file_or_nowhere_is_named(home: Path) -> None:
+    agent = home / ".pi" / "agent"
+    (agent / "extensions").rename(home / "ext")
+    (agent / "extensions").symlink_to(home / "nowhere")
+    (agent / "themes").rename(home / "th")
+    (agent / "themes").symlink_to(home / "ext" / "hal0-provider" / "index.ts")
+    assert po.foreign_entries(home, ME) == [
+        ".pi/agent/themes",
+        ".pi/agent/extensions",
+    ]
+
+
+def test_a_profile_link_cycle_ends_in_a_name_not_a_hang(home: Path) -> None:
+    agent = home / ".pi" / "agent"
+    (home / "a").symlink_to(home / "b")
+    (home / "b").symlink_to(home / "a")
+    for name in ("themes", "extensions"):
+        (agent / name).rename(home / f"moved-{name}")
+    (agent / "themes").symlink_to(home / "a")
+    (agent / "extensions").symlink_to(agent / "extensions")
+    assert po.foreign_entries(home, ME) == [".pi/agent/themes", ".pi/agent/extensions"]
+
+
+def test_the_repair_refuses_a_profile_behind_a_link_and_changes_nothing(
+    home: Path, dotfiles: Path, as_root_left_it: None
+) -> None:
+    plan = po.plan_repair(home, OWNER, OWNER)
+    assert [r for r in plan.refusals if r.startswith(".pi/agent: ")] == [
+        f".pi/agent: {po.LINK_NOT_FOLLOWED}"
+    ]
+    done, record = _recorder()
+    with pytest.raises(OSError) as caught:
+        po.apply_repair(plan, fchown_entry=record)  # type: ignore[arg-type]
+    assert caught.value.errno == errno.EPERM
+    assert done == []
+    assert not any("settings.json" in c for c in _rels(plan))
+
+
+def test_the_repair_refuses_a_linked_tree_root(home: Path, as_root_left_it: None) -> None:
+    tree = home / ".pi" / "agent" / "extensions" / "hindsight"
+    (home / "dotfiles").mkdir()
+    tree.symlink_to(home / "dotfiles", target_is_directory=True)
+    plan = po.plan_repair(home, OWNER, OWNER)
+    assert plan.refusals == [f".pi/agent/extensions/hindsight: {po.LINK_NOT_FOLLOWED}"]
+
+
+def test_the_cli_says_why_it_refuses_a_linked_profile(
+    cli: list[str], home: Path, dotfiles: Path
+) -> None:
+    result = CliRunner().invoke(ac.app, ["repair", "pi", "--user", "alice", "--yes"])
+    assert result.exit_code == 1
+    assert "nothing was changed" in result.output
+    assert ".pi/agent: is a link to a directory; hal0 does not change owners" in result.output
+    assert cli == []
+
+
+@pytest.mark.parametrize("pw_dir", ["", "home/alice"])
+def test_repair_refuses_an_account_home_that_is_not_absolute(
+    cli: list[str], monkeypatch: pytest.MonkeyPatch, pw_dir: str
+) -> None:
+    alice = pwd.struct_passwd(("alice", "x", OWNER, OWNER, "", pw_dir, "/bin/sh"))
+    monkeypatch.setattr(pwd, "getpwnam", lambda n: alice)
+    result = CliRunner().invoke(ac.app, ["repair", "pi", "--user", "alice", "--yes"])
+    assert result.exit_code == 1
+    assert "no absolute home directory" in result.output
+    assert cli == []
 
 
 # ── refusals and bounds ───────────────────────────────────────────────────────

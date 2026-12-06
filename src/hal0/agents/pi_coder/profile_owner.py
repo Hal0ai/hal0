@@ -20,6 +20,13 @@ manages there:
   changes only the entries of the plan the operator approved, each known by
   its path, device and inode, and stops at anything else.
 
+A managed path reached through a link (``.pi``, ``.pi/agent`` or a tree root
+linked into a dotfiles directory) is checked, not skipped. Detection, which is
+read-only and runs as the owner, follows such a link when its target is a
+directory inside the home on the home's filesystem, and names the link
+otherwise. The repair runs as root and never follows a link an account
+controls: it refuses, naming the link.
+
 The walk does not leave the home's filesystem and is bounded: at most
 :data:`MAX_DEPTH` components below the home and :data:`MAX_ENTRIES` entries,
 past which it stops with :class:`ProfileWalkRefused`.
@@ -57,6 +64,14 @@ _FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC
 #: Why an entry was not looked into.
 CANNOT_LOOK = "cannot be looked into"
 OTHER_FILESYSTEM = "is on another filesystem; not entered"
+#: Why a link on the way to a managed entry was not followed.
+LINK_NOT_FOLLOWED = "is a link to a directory; hal0 does not change owners through a link"
+LINK_LEAVES_HOME = "is a link that does not stay inside the home's filesystem; not entered"
+LINK_NO_DIRECTORY = "is a link that does not lead to a directory; not entered"
+
+#: Parent steps taken to find whether a link's target is inside the home.
+_CLIMB_LIMIT = 4096
+_DIR_VIA_LINK = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
 
 
 class ProfileWalkRefused(OSError):
@@ -93,10 +108,13 @@ class Seen:
 
 
 class _Walk:
-    def __init__(self, home_fd: int) -> None:
+    def __init__(self, home_fd: int, follow_links: bool) -> None:
         self.home_fd = home_fd
+        self.follow_links = follow_links
         home_st = os.fstat(home_fd)
         self.dev = home_st.st_dev
+        self.home_id = (home_st.st_dev, home_st.st_ino)
+        self.noted: set[str] = set()
         self.home_uid = home_st.st_uid
         self.seen: set[str] = set()
         self.count = 0
@@ -140,6 +158,54 @@ class _Walk:
             raise OSError(errno.ESTALE, f"{name!r} changed while it was looked at; not walked")
         return fd, None
 
+    def _inside_home(self, fd: int) -> bool:
+        """Whether the directory ``fd`` is the home or below it, by climbing
+        ``..`` from the descriptor until the home or the filesystem's root."""
+        cur = os.dup(fd)
+        try:
+            for _ in range(_CLIMB_LIMIT):
+                st = os.fstat(cur)
+                if (st.st_dev, st.st_ino) == self.home_id:
+                    return True
+                if st.st_dev != self.dev:
+                    return False
+                up = os.open("..", _DIR, dir_fd=cur)
+                up_st = os.fstat(up)
+                os.close(cur)
+                cur = up
+                if (up_st.st_dev, up_st.st_ino) == (st.st_dev, st.st_ino):
+                    return False  # the root: ``..`` is itself
+            return False
+        except PermissionError:
+            return False
+        finally:
+            os.close(cur)
+
+    def _follow(self, dfd: int, name: str) -> tuple[int | None, str | None]:
+        """Open the directory the link ``name`` in ``dfd`` leads to, or say
+        why not: it must be a directory inside the home, on its filesystem,
+        that can be looked into. What was opened is what is checked."""
+        try:
+            fd = os.open(name, _DIR_VIA_LINK, dir_fd=dfd)
+        except PermissionError:
+            return None, CANNOT_LOOK
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOENT, errno.ENOTDIR):
+                return None, LINK_NO_DIRECTORY
+            raise
+        try:
+            if (
+                os.fstat(fd).st_dev != self.dev
+                or not os.access(".", os.R_OK | os.X_OK, dir_fd=fd)
+                or not self._inside_home(fd)
+            ):
+                os.close(fd)
+                return None, LINK_LEAVES_HOME
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd, None
+
     def path(self, rel: str, whole_tree: bool) -> Iterator[Seen]:
         parts = rel.split("/")
         fd, parent_uid = self.home_fd, self.home_uid
@@ -150,7 +216,22 @@ class _Walk:
             except FileNotFoundError:
                 return
             last = i == len(parts) - 1
-            if not ((not last or whole_tree) and stat.S_ISDIR(st.st_mode)):
+            descend = not last or whole_tree
+            if descend and stat.S_ISLNK(st.st_mode):
+                if self._counted(here):
+                    yield Seen(fd, part, here, st, parent_uid, self._dev_note(st))
+                lfd, why = (
+                    self._follow(fd, part) if self.follow_links else (None, LINK_NOT_FOLLOWED)
+                )
+                if lfd is None:
+                    if here not in self.noted:
+                        self.noted.add(here)
+                        yield Seen(fd, part, here, st, parent_uid, why)
+                    return
+                self.opened.append(lfd)
+                fd, parent_uid = lfd, os.fstat(lfd).st_uid
+                continue
+            if not (descend and stat.S_ISDIR(st.st_mode)):
                 if self._counted(here):
                     yield Seen(fd, part, here, st, parent_uid, self._dev_note(st))
                 return
@@ -216,11 +297,13 @@ class _Walk:
         self.opened.clear()
 
 
-def _walk(home_fd: int) -> Iterator[Seen]:
+def _walk(home_fd: int, *, follow_links: bool) -> Iterator[Seen]:
     """Every managed entry under the home's descriptor, each once, without
-    following a link or leaving the home's filesystem, within the bounds.
-    Only ``os`` functions: it may run in a forked child."""
-    walk = _Walk(home_fd)
+    leaving the home's filesystem, within the bounds. A link on the way to a
+    managed entry is followed only with ``follow_links`` (detection, as the
+    owner) and only to a directory inside the home; otherwise the walk stops
+    there with a note. Only ``os`` functions: it may run in a forked child."""
+    walk = _Walk(home_fd, follow_links)
     try:
         for rel in (*MANAGED_DIRS, *MANAGED_FILES, *MANAGED_TREES):
             yield from walk.path(rel, rel in MANAGED_TREES)
@@ -253,7 +336,8 @@ def foreign_entries(home_target: Path, uid: int) -> list[str]:
     except FileNotFoundError:
         return []
     try:
-        return [s.rel for s in _walk(hfd) if _blocks(s, uid)]
+        # A link that is itself unreplaceable and not followable is seen twice.
+        return list(dict.fromkeys(s.rel for s in _walk(hfd, follow_links=True) if _blocks(s, uid)))
     finally:
         os.close(hfd)
 
@@ -328,7 +412,7 @@ def plan_repair(home: Path, uid: int, gid: int) -> RepairPlan:
     plan = RepairPlan(home=home, uid=uid, gid=gid)
     hfd = _open_home(home, uid)
     try:
-        for s in _walk(hfd):
+        for s in _walk(hfd, follow_links=False):
             verdict = _judge(s, uid)
             if verdict == _CHANGE:
                 plan.changes.append(Entry(s.rel, s.st.st_dev, s.st.st_ino))
@@ -378,7 +462,7 @@ def apply_repair(
     done: list[str] = []
     hfd = _open_home(plan.home, plan.uid)
     try:
-        for s in _walk(hfd):
+        for s in _walk(hfd, follow_links=False):
             verdict = _judge(s, plan.uid)
             if verdict is None or verdict == _LINK:
                 continue

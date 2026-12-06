@@ -1489,6 +1489,12 @@ def agent_repair(
     except (KeyError, OverflowError):
         die(f"no account {user!r} in the account database.")
         return
+    if not os.path.isabs(pw.pw_dir):
+        die(
+            f"the account database gives {plain_text(pw.pw_name, keep_newlines=False)} "
+            "no absolute home directory; nothing was changed."
+        )
+        return
     if pw.pw_uid == 0:
         die("that is root's own account: there is nothing to give back.")
         return
