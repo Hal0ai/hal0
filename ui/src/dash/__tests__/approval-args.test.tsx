@@ -7,7 +7,7 @@ import { createRoot } from 'react-dom/client'
 import { act } from 'react-dom/test-utils'
 import { describe, expect, it } from 'vitest'
 
-import { ApprovalArgs, approvalArgParts } from '../approval-args.jsx'
+import { ApprovalArgs, approvalArgParts, runsAsLabel } from '../approval-args.jsx'
 
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -56,5 +56,13 @@ describe('ApprovalArgs', () => {
     const host = render(<ApprovalArgs args={{}} targetArgs={[]} />)
     expect(host.textContent).toContain('no arguments')
     expect(host.querySelector('details')).toBeNull()
+  })
+})
+
+describe('runsAsLabel', () => {
+  it('names the identity and private mode, or says unknown', () => {
+    expect(runsAsLabel({ identity: 'hermes-a', private: true })).toBe('Runs as hermes-a, private mode')
+    expect(runsAsLabel({ identity: 'hermes-a', private: false })).toBe('Runs as hermes-a')
+    expect(runsAsLabel(null)).toBe('Runs as: unknown (queued by an older build)')
   })
 })

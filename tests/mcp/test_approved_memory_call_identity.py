@@ -13,7 +13,7 @@ import pytest
 from hal0.api.mcp_mount import client_id_resolver, private_resolver
 from hal0.mcp import admin
 from hal0.mcp.approval_queue import ApprovalQueue
-from hal0.memory.namespace import MemoryNamespaceError, namespace_label, replay_caller
+from hal0.memory.namespace import MemoryNamespaceError, replay_caller
 
 
 @pytest.fixture
@@ -51,7 +51,7 @@ async def test_approved_call_replays_captured_identity_and_private(queue: Approv
     queued = await _queue_call(queue, _recorder(seen), identity="hermes-a", private=True)
     entry = queue.get(queued["approval_id"])
     assert entry is not None
-    assert entry.as_dict()["namespace"] == "private:hermes-a"
+    assert entry.as_dict()["runs_as"] == {"identity": "hermes-a", "private": True}
     # Approve from a context that has no request: the resolvers would say
     # anonymous / not private without the replay.
     await queue.approve(queued["approval_id"])
@@ -63,7 +63,10 @@ async def test_approved_call_replays_captured_identity_and_private(queue: Approv
 async def test_shared_caller_is_shown_and_replayed_as_shared(queue: ApprovalQueue) -> None:
     seen: list[tuple[str, bool]] = []
     queued = await _queue_call(queue, _recorder(seen), identity="hermes-a", private=False)
-    assert queue.get(queued["approval_id"]).as_dict()["namespace"] == "shared"  # type: ignore[union-attr]
+    assert queue.get(queued["approval_id"]).as_dict()["runs_as"] == {
+        "identity": "hermes-a",
+        "private": False,
+    }  # type: ignore[union-attr]
     await queue.approve(queued["approval_id"])
     assert seen == [("hermes-a", False)]
 
@@ -74,7 +77,7 @@ async def test_record_without_captured_values_runs_as_today_and_reads_unknown(
 ) -> None:
     seen: list[tuple[str, bool]] = []
     queued = await _queue_call(queue, _recorder(seen), identity=None, private=False)
-    assert queue.get(queued["approval_id"]).as_dict()["namespace"] == "unknown"  # type: ignore[union-attr]
+    assert queue.get(queued["approval_id"]).as_dict()["runs_as"] is None  # type: ignore[union-attr]
     await queue.approve(queued["approval_id"])
     assert seen == [("anonymous", False)]
 
@@ -114,10 +117,3 @@ def test_replay_refuses_an_identity_the_resolver_would_refuse() -> None:
     for bad in ("../x", "a b", "x" * 65, ""):
         with pytest.raises(MemoryNamespaceError), replay_caller(bad, True):
             pass
-
-
-def test_namespace_label() -> None:
-    assert namespace_label("a", True) == "private:a"
-    assert namespace_label("a", False) == "shared"
-    assert namespace_label("anonymous", True) == "shared"
-    assert namespace_label(None, None) == "unknown"

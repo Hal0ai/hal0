@@ -223,7 +223,7 @@ function App() {
     // on demand, so a long first body field cannot hide the target (#3052).
     args: e.args ?? {},
     targetArgs: e.target_args ?? [],
-    namespace: e.namespace,
+    runsAs: e.runs_as,
   }));
 
   useEffectA(() => {

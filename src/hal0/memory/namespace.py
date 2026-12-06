@@ -112,19 +112,6 @@ def replay_caller(identity: str, private: bool) -> Iterator[None]:
         _replayed_caller.reset(token)
 
 
-def namespace_label(identity: str | None, private: bool | None) -> str:
-    """The namespace a call made under ``identity``/``private`` acts in.
-
-    ``shared`` or ``private:<id>``; ``unknown`` when nothing was captured.
-    A private call with no usable identity acts in ``shared``.
-    """
-    if identity is None or private is None:
-        return "unknown"
-    if private and identity and identity != ANONYMOUS_CLIENT_ID:
-        return f"{PRIVATE_PREFIX}{identity}"
-    return DEFAULT_DATASET
-
-
 class MemoryNamespaceError(ValueError):
     """Raised when namespace resolution can't be satisfied (e.g. private
     requested without an authenticated client_id, or an unknown

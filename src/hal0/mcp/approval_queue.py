@@ -62,7 +62,6 @@ from typing import Any, Literal
 
 import structlog
 
-from hal0.memory.namespace import namespace_label
 
 log = structlog.get_logger("hal0.mcp.approvals")
 
@@ -206,13 +205,22 @@ class ApprovalEntry:
 
     def as_dict(self) -> dict[str, Any]:
         """JSON-safe projection for REST / SSE consumers."""
-        namespace = (
-            {"namespace": namespace_label(self.memory_identity, self.memory_private)}
+        # Who the call runs as: the identity and private mode captured at queue
+        # time. The namespaces it reaches depend on the tool and its dataset
+        # argument, which the card already shows, so none is claimed here.
+        runs_as = (
+            {
+                "runs_as": (
+                    {"identity": self.memory_identity, "private": bool(self.memory_private)}
+                    if self.memory_identity is not None
+                    else None
+                )
+            }
             if self.tool.startswith("memory_")
             else {}
         )
         return {
-            **namespace,
+            **runs_as,
             "id": self.id,
             "tool": self.tool,
             "args": self.args,
