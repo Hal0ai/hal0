@@ -3985,6 +3985,31 @@ def check_memory_engine_env(*, report: dict[str, Any] | None = None) -> Check:
     return Check(name, title, _PASS, f"hindsight-api runs with the values hal0 renders{in_force}")
 
 
+def check_memory_offline_start(*, result: dict[str, Any] | None = None) -> Check:
+    """What the memory engine's next start would do: offline, online, or refused (#4003).
+
+    Reports only (:func:`hal0.memory.offline_start.report`, which runs the
+    start gate in report mode). ``warn`` when the next start would be refused,
+    when it cannot be told, when the drop-in is there and the gate file is not
+    (the engine then starts online with no check), and loudly when the running
+    engine's snapshot is incomplete now. ``result`` is the test seam.
+    """
+    name, title = "memory_offline_start", "Memory engine offline start"
+    if result is None:
+        try:
+            from hal0.memory import offline_start
+
+            result = offline_start.report()
+        except Exception as exc:
+            return Check(name, title, _WARN, f"could not check: {exc}")
+    line = str(result.get("line") or "")
+    if result.get("loud"):
+        return Check(name, title, _WARN, f"{result['loud']} ({line})")
+    if result.get("state") in ("refuse", "error", "gate_missing") or result.get("runtime_problem"):
+        return Check(name, title, _WARN, line)
+    return Check(name, title, _PASS, line)
+
+
 def check_memory_layout(*, path: Any = None, memory: dict[str, Any] | None = None) -> Check:
     """Which banks the memory store is laid out in (ADR-0058 decision 7).
 
@@ -5369,6 +5394,7 @@ def build_all_checks(base: str | None = None) -> list[Check]:
         _row(check_hindsight_llm_auth, auth=auth_payload),
         _row(check_memory_engine_version, memory=payloads["memory"]),
         _row(check_memory_engine_env),
+        _row(check_memory_offline_start),
         _row(check_memory_layout, memory=payloads["memory"]),
         _row(check_memory_embedder),
         _row(check_memory_extraction_throughput, memory=payloads["memory"], base=base),
@@ -5477,6 +5503,7 @@ __all__ = [
     "check_memory_engine_version",
     "check_memory_extraction_throughput",
     "check_memory_layout",
+    "check_memory_offline_start",
     "check_memory_projects",
     "check_memory_queue",
     "check_memory_retain_chunk",

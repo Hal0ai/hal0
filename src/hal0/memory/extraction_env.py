@@ -1526,12 +1526,46 @@ def showcase_ceiling(graph: MemoryGraphConfig | None) -> int | None:
     return effective_limits(graph).max_concurrent
 
 
+def _unit_is_retrying(seam: SystemCtlSeam) -> bool:
+    """True when ``hindsight-api`` is waiting for systemd to retry its start on its own.
+
+    ``systemctl restart`` ends in failure when ``ExecStartPre=`` refuses the
+    start (the offline start gate does while the model host is down and a
+    model file is missing): systemd finishes the start job as failed at the
+    first refusal and, in the same step, puts the unit in ``auto-restart``
+    (v254 ``unit_notify`` and ``service_enter_dead``). The retry can still
+    succeed, so a caller that has its own wait for the engine's health must
+    not read that failure as the end.
+    """
+    try:
+        done = seam.systemctl(
+            "systemctl",
+            "show",
+            SERVICE,
+            "-p",
+            "ActiveState",
+            "-p",
+            "SubState",
+            check=False,
+            timeout=_SYSTEMCTL_TIMEOUT_S,
+        )
+    except (OSError, subprocess.SubprocessError, SeamTimeout):
+        return False
+    facts = dict(
+        line.partition("=")[::2] for line in (getattr(done, "stdout", "") or "").splitlines()
+    )
+    return facts.get("ActiveState") == "activating" and facts.get("SubState") == "auto-restart"
+
+
 def reload_and_restart_hindsight(*, seam: SystemCtlSeam | None = None) -> dict[str, Any]:
     """``daemon-reload`` then ``restart hindsight-api``, in that order. Never raises.
 
     A drop-in is read only at unit load: restarting without the reload would
     bring the engine back on the old environment. Returns
-    ``{"daemon_reloaded", "restarted", "error"}``.
+    ``{"daemon_reloaded", "restarted", "error"}``. A restart whose start the
+    unit's own gate refused, and which systemd is retrying (:func:`_unit_is_retrying`),
+    counts as restarted, with ``"retrying": True`` added: the engine can still
+    come up on that retry.
     """
     seam = seam if seam is not None else SystemCtlSeam()
     result: dict[str, Any] = {"daemon_reloaded": False, "restarted": False, "error": None}
@@ -1544,6 +1578,16 @@ def reload_and_restart_hindsight(*, seam: SystemCtlSeam | None = None) -> dict[s
             result[step] = True
             _invalidate_unit_env_cache()
         except (OSError, subprocess.SubprocessError, SeamTimeout) as exc:
+            if (
+                step == "restarted"
+                and isinstance(exc, subprocess.CalledProcessError)
+                and _unit_is_retrying(seam)
+            ):
+                result["restarted"] = True
+                result["retrying"] = True
+                log.info("hal0.memory.hindsight_restart_retrying", error=str(exc))
+                _invalidate_unit_env_cache()
+                return result
             result["error"] = f"{' '.join(args)} failed: {_detail(exc)}"
             log.warning("hal0.memory.hindsight_reload_restart_failed", step=step, error=str(exc))
             return result

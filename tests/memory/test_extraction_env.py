@@ -1503,6 +1503,80 @@ def test_reload_and_restart_reloads_first_and_reports_a_seam_timeout():
     assert "did not return within 30s" in out["error"]
 
 
+class _RefusedStartSeam:
+    """A seam whose ``restart`` fails the way ``systemctl restart`` does when ``ExecStartPre=`` fails.
+
+    systemd v254 ends the start job as failed at the first refusal
+    (unit.c ``unit_notify``: a running start job whose unit goes to FAILED,
+    here ``FAILED_BEFORE_AUTO_RESTART``, finishes ``JOB_FAILED``) and then, in
+    the same step, sets the unit to ``auto-restart`` (service.c
+    ``service_enter_dead``). ``show`` says which state the unit is in.
+    """
+
+    def __init__(self, shown: str, *, show_raises: bool = False) -> None:
+        self.shown = shown
+        self.show_raises = show_raises
+        self.calls: list[tuple[str, ...]] = []
+
+    def systemctl(self, *args, **kwargs):
+        self.calls.append(args)
+        if "restart" in args:
+            raise subprocess.CalledProcessError(1, list(args), "", "Job failed")
+        if "show" in args:
+            if self.show_raises:
+                raise OSError("no systemctl")
+            return subprocess.CompletedProcess(list(args), 0, self.shown, "")
+        return subprocess.CompletedProcess(list(args), 0, "", "")
+
+
+def test_a_refused_start_that_systemd_is_retrying_is_not_a_failed_restart():
+    """The embedder switch waits 600 s for health; the gate's refusal while the hub is slow
+    must not end it before systemd's own retry can succeed."""
+    from hal0.memory.extraction_env import reload_and_restart_hindsight
+
+    seam = _RefusedStartSeam("ActiveState=activating\nSubState=auto-restart\n")
+    out = reload_and_restart_hindsight(seam=seam)  # type: ignore[arg-type]
+    assert out == {"daemon_reloaded": True, "restarted": True, "error": None, "retrying": True}
+    shows = [c for c in seam.calls if "show" in c]
+    assert len(shows) == 1 and "hindsight-api.service" in shows[0]
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        "ActiveState=failed\nSubState=failed\n",
+        "ActiveState=inactive\nSubState=dead\n",
+        "ActiveState=activating\nSubState=start-pre\n",
+        "",
+    ],
+)
+def test_a_failed_restart_that_is_not_a_retry_still_fails(shown):
+    from hal0.memory.extraction_env import reload_and_restart_hindsight
+
+    out = reload_and_restart_hindsight(seam=_RefusedStartSeam(shown))  # type: ignore[arg-type]
+    assert out["restarted"] is False and out["error"] and "retrying" not in out
+
+
+def test_a_failed_restart_whose_state_cannot_be_read_still_fails():
+    from hal0.memory.extraction_env import reload_and_restart_hindsight
+
+    seam = _RefusedStartSeam("", show_raises=True)
+    out = reload_and_restart_hindsight(seam=seam)  # type: ignore[arg-type]
+    assert out["restarted"] is False and out["error"]
+
+
+def test_a_failed_daemon_reload_is_never_a_retry():
+    from hal0.memory.extraction_env import reload_and_restart_hindsight
+
+    class _Seam:
+        def systemctl(self, *args, **kwargs):
+            raise subprocess.CalledProcessError(1, list(args), "", "no")
+
+    out = reload_and_restart_hindsight(seam=_Seam())  # type: ignore[arg-type]
+    assert out["daemon_reloaded"] is False and out["restarted"] is False and out["error"]
+    assert "retrying" not in out
+
+
 @pytest.mark.parametrize(
     ("section", "body"),
     [

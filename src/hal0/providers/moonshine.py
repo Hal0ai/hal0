@@ -47,6 +47,7 @@ from hal0.config import store as model_store_module
 from hal0.config.paths import model_store_root
 from hal0.errors import Hal0Error
 from hal0.http_client import async_client
+from hal0.providers._model_path import resolve_model_path
 from hal0.providers.base import Mount, Provider, RuntimeLaunchPlan
 from hal0.registry.detect import (
     MOONSHINE_ENCODER_FILES,
@@ -354,6 +355,7 @@ class MoonshineProvider(Provider):
         profile_name: str = str(slot_cfg.get("profile") or _DEFAULT_PROFILE)
         profile = resolve_named_profile(slot_cfg, profile_name)
         flag_tokens = shlex.split(profile.resolved_flags) if profile.resolved_flags.strip() else []
+        store_root = model_store_root()
 
         # A registry-bound model path beats the profile-baked --model_path,
         # but ONLY when it resolves to a bundle this engine can actually
@@ -410,6 +412,7 @@ class MoonshineProvider(Provider):
             # this the container silently falls back to a HuggingFace
             # download despite the weights sitting right there on disk.
             raw_path = _flag_value(flag_tokens, "--model_path")
+            raw_path = resolve_model_path(raw_path, store_root)
             model_path = _resolve_model_leaf(raw_path, _flag_value(flag_tokens, "--model_arch"))
             if model_path != raw_path:
                 flag_tokens = [
@@ -428,7 +431,6 @@ class MoonshineProvider(Provider):
             str(port),
         ]
 
-        store_root = model_store_root()
         mounts = [model_store_module.mount_for(store_root, read_only=True)]
         mounts.extend(_extra_weight_mounts(model_path, store_root))
 

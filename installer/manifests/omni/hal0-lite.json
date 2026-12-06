@@ -4,7 +4,7 @@
     "name": "hal0-Lite",
     "min_ram_gb": 16,
     "primary": {
-      "slot": "chat.primary",
+      "slot": "agent",
       "model_name": "qwen3.5-0.8b",
       "size_gb": 1.0,
       "lru": false

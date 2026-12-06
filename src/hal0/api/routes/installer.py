@@ -285,14 +285,24 @@ async def curated_models() -> dict[str, Any]:
 #: Map a manifest ``ModelEntry.slot`` → (capability, slot_name, port). The
 #: capability drives both the on-disk store group (design D2) and the
 #: device/profile derivation (design D4).
+#:
+#: A manifest names a slot by the slot's own name (#4349): ADR-0023 retired
+#: ``chat``/``primary`` as slot names and no install has created them since,
+#: so the key IS the slot the picker fills. The tuple still says which
+#: capability drives the slot's device/profile and which port it gets.
 _SLOT_META: dict[str, tuple[str, str, int]] = {
     # The chat capability's slot is NAMED `agent` (ADR-0023 LLM anchor) —
     # mirrors setup_command._SETUP_SLOTS so both first-run paths agree.
-    "chat.primary": ("chat", "agent", 8081),
-    "chat.coder": ("coder", "coder", 8082),
+    "agent": ("chat", "agent", 8081),
+    "coder": ("coder", "coder", 8082),
     "embed": ("embed", "embed", 8083),
     "stt": ("stt", "stt", 8084),
     "tts": ("tts", "tts", 8085),
+    # 8086 is the rerank slot's port everywhere else: the rerank seed
+    # (installer/etc-hal0/slots/rerank.toml) and setup_command._SETUP_SLOTS.
+    # Without this row the two tiers that name a rerank slot fell through to
+    # the table's default port and landed on 8090 instead.
+    "rerank": ("rerank", "rerank", 8086),
     # 8188 is ComfyUI's canonical port: the img.toml seed, the slot
     # port-range special case (schema.py), and the /services repair
     # mapping below all assume the img slot owns :8188.
@@ -443,6 +453,15 @@ async def install_apply(request: Request, background: BackgroundTasks) -> dict[s
     ``/api/models/{id}/pull/stream`` SSE. The response's ``image_installs`` lists the
     ``img`` selections' installs (``{"model_id", "job_id"}``): image models are not registry
     models, so those jobs are followed on ``/api/comfyui/jobs``.
+
+    A slot the installer already SEEDED is REUSED rather than refused
+    (#4424): a fresh box ships a model-less ``agent`` slot, and this bundle
+    selects that same slot. The slot keeps its own identity and settings,
+    the requested model is queued for it, and ``[model].default`` is bound
+    only after the pull succeeds — and only if the slot is still model-less
+    then, so an operator's pick that landed in the meantime is never
+    overwritten. The response's per-slot ``reused`` flag says which slots
+    were reused; ``created`` stays false for them.
     """
     try:
         body = await request.json()

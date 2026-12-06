@@ -61,6 +61,14 @@ class AgentNotFoundError(AgentError):
     """Raised when ``name`` is not in :data:`BUNDLED_AGENTS`."""
 
 
+class AgentRefusedError(AgentError):
+    """A driver refused before it changed anything, and says why (#4293).
+
+    Unlike any other driver failure during :meth:`AgentManager.uninstall`, it
+    is not swallowed: the seed, data dir and state dir stay, so the operator
+    can repair what the message names and run the uninstall again."""
+
+
 class AgentAlreadyInstalledError(AgentError):
     """Raised when ``install()`` is called and a different agent is already
     bundled (single-pick enforcement). Pass ``switch=True``
@@ -458,6 +466,9 @@ class AgentManager:
         try:
             driver = _driver_for(name)
             driver.uninstall()
+        except AgentRefusedError:
+            # Nothing was changed; keep the seed and dirs for the re-run.
+            raise
         except OwnerWorkTimeout:
             # The driver's work in the home was stopped part-way: the record
             # stays, so the operator sees it and can run the uninstall again

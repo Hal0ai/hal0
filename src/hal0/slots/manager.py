@@ -359,17 +359,6 @@ _ADOPTED_WARMING_PROBE_MAX_S: float = 5.0
 _READY_WAIT_TIMED_OUT_KEY = "ready_wait_timed_out"
 
 
-def _is_halogen(cfg: dict[str, Any]) -> bool:
-    """Whether the slot runs on the halogen runner; True when that cannot be told (#4086)."""
-    try:
-        from hal0.providers.container import _spec_provider_for
-        from hal0.providers.halogen import HalogenProvider
-
-        return isinstance(_spec_provider_for(cfg), HalogenProvider)
-    except Exception:
-        return True
-
-
 #: #4086: the identity of the unit start whose readiness gates passed, as
 #: ``[InvocationID, ExecMainStartTimestampMonotonic]``. Stamped only where a
 #: load's gates ran and passed in this process (:meth:`SlotManager._ready_gates`),
@@ -4909,6 +4898,69 @@ class SlotManager:
         """See :func:`hal0.slots.npu.trio.reconcile_trio_slots`."""
         return await _npu_reconcile_trio_slots(self)
 
+    async def bind_model_default_if_modelless(self, slot_name: str, model_id: str) -> str:
+        """Bind ``[model].default`` only if the slot is still MODEL-LESS.
+
+        The atomic twin of :meth:`_persist_model_default`, for the
+        install-time reuse path (#4424): a slot the installer REUSED (it
+        already existed on disk) must not have an operator's pick stamped
+        over it while its pull was in flight.
+
+        The check and the write happen in ONE ``slot_write_lock()``
+        critical section — the same coarse cross-process lock every other
+        slot-TOML read-modify-write takes — so a concurrent
+        ``update_config`` / CLI edit cannot slip between "the slot is
+        model-less" and "the model is written". A check-then-write
+        outside the lock would race exactly there.
+
+        Returns what the slot names afterwards:
+
+          * ``model_id`` — the slot was model-less and now names *model_id*;
+          * the EXISTING id — the slot already named a model; the operator's
+            pick wins and nothing is written;
+          * ``""`` — the slot could not be read, could not be written, or
+            has no config file any more (the slot was deleted while the
+            pull ran). Nothing was bound.
+
+        Never raises: this runs on the pull-activation path, where a
+        failure must not abort the pull driver.
+        """
+        if not model_id:
+            return ""
+        try:
+            with slot_write_lock():
+                try:
+                    cfg = await self._load_slot_config(slot_name)
+                except SlotNotFound:
+                    # The slot went away while its pull ran — there is
+                    # nothing to bind to.
+                    return ""
+                cfg_dict = _cfg_to_dict(cfg)
+                existing_model = cfg_dict.get("model")
+                base_model = existing_model if isinstance(existing_model, dict) else {}
+                current = str(base_model.get("default") or "")
+                if current:
+                    # An operator's pick (or an earlier bind) — it wins.
+                    return current
+                cfg_dict = {**cfg_dict, "model": {**base_model, "default": model_id}}
+                cfg_path = self._config_file_for(slot_name)
+                try:
+                    write_slot_toml(cfg_path, cfg_dict)
+                except OSError as exc:
+                    log.warning(
+                        "slot.bind_model_default_failed",
+                        extra={"slot": slot_name, "model_id": model_id, "error": str(exc)},
+                    )
+                    return ""
+                self._invalidate_cfg_cache(slot_name)
+            return model_id
+        except Exception as exc:
+            log.warning(
+                "slot.bind_model_default_failed",
+                extra={"slot": slot_name, "model_id": model_id, "error": str(exc)},
+            )
+            return ""
+
     async def _persist_model_default(self, slot_name: str, model_id: str) -> None:
         """Write ``[model] default = <model_id>`` into the slot's TOML.
 
@@ -6042,23 +6094,14 @@ class SlotManager:
     async def _gated_start_matches(
         self,
         slot_name: str,
-        cfg: dict[str, Any],
         rec: SlotStateRecord | None,
-        *,
-        refuse_halogen: bool,
     ) -> bool:
         """True only when the unit's current start is the one whose gates passed (#4086).
 
-        ``refuse_halogen`` is the load path's rule (#4086): a halogen slot never
-        comes back from ERROR there. Its image's single-container mode carries
-        its own watchdog, and whether that respawns the engine inside one unit
-        start (which neither identity would show) has not been read from its
-        source; read that, and the condition can go. The ``status()``
-        adoption keeps its existing halogen recovery from the stall ceiling
-        (#3282) and is narrowed by the identity only.
+        This identity applies to all runners. A unit restart after its gates
+        passed changes the systemd invocation, so ERROR from that new start
+        waits for a load that runs its gates again.
         """
-        if refuse_halogen and _is_halogen(cfg):
-            return False
         recorded = rec.extra.get(_GATED_INVOCATION_KEY) if rec is not None else None
         if not isinstance(recorded, list) or len(recorded) != 2:
             return False
@@ -6403,20 +6446,16 @@ class SlotManager:
         # promotes on /health alone) only while the unit's current start is the
         # one whose readiness gates passed. A restarted engine, or one whose
         # gate raised and was left running, waits for a load that runs them.
-        # For halogen only the stall ceiling's ERROR may come back here
-        # (ADR-0047's recovery, which assumes the engine that answers is the one
-        # that stalled, #4333); a health-strike halogen ERROR waits for a load,
-        # which refuses to adopt it too (#4086), so both paths give one answer.
-        if prior is not None and prior.state is SlotState.ERROR:
-            halogen_strike = _is_halogen(cfg) and not prior.extra.get("stall_ceiling")
-            if halogen_strike or not await self._gated_start_matches(
-                slot_name, cfg, prior, refuse_halogen=False
-            ):
-                log.info(
-                    _event("slot.adopt_refused_not_gated_start", slot=slot_name),
-                    extra={"slot": slot_name, "halogen_strike": halogen_strike},
-                )
-                return None
+        if (
+            prior is not None
+            and prior.state is SlotState.ERROR
+            and not await self._gated_start_matches(slot_name, prior)
+        ):
+            log.info(
+                _event("slot.adopt_refused_not_gated_start", slot=slot_name),
+                extra={"slot": slot_name},
+            )
+            return None
 
         # #3282: the stall ceiling's ERROR sticks. Adoption's non-strict probe
         # reads a stall (or a probe that raises) as healthy, so without this the
@@ -6550,7 +6589,7 @@ class SlotManager:
         # engine systemd restarted (two refused probes are what its reload
         # looks like) never ran them. Checked before either probe, so the
         # adopted WARMING below is also only ever that start's.
-        if not await self._gated_start_matches(slot_name, cfg, rec, refuse_halogen=True):
+        if not await self._gated_start_matches(slot_name, rec):
             log.info(
                 _event("slot.load_recovered_error_not_gated_start", slot=slot_name),
                 extra={"slot": slot_name},

@@ -670,17 +670,17 @@ async def test_a_ceiling_error_whose_unit_restarted_stays_error(
     await sm._transition("chat", SlotState.OFFLINE, force=True)
 
 
-async def test_a_health_strike_error_on_halogen_stays_error_in_status(
+async def test_a_health_strike_error_on_halogen_recovers_in_status(
     provider: _RealHealth,
 ) -> None:
-    """Only the stall ceiling's ERROR may come back for halogen without a load
-    (ADR-0047). A health-strike ERROR, even of the gated start, stays ERROR in
-    status(), as load() also refuses to adopt it."""
+    """A health-strike ERROR of the gated start can recover in status and list."""
     sm = SlotManager()
     with _http(_refused):
         await _ready(sm)
         assert await _wait_for(sm, SlotState.ERROR) is SlotState.ERROR
     assert not sm._states[sm._key("chat")].extra.get("stall_ceiling")
     with _http(lambda request: httpx.Response(200, json={})):
-        assert (await sm.status("chat")).state is SlotState.ERROR
+        assert (await sm.status("chat")).state is SlotState.READY
+        await sm.list()
+        assert sm.state("chat") is SlotState.READY
     await sm._transition("chat", SlotState.OFFLINE, force=True)

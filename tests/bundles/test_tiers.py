@@ -9,10 +9,17 @@ other fails fast.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from hal0.bundles import tiers as bundle_tiers
 from hal0.comfyui.catalog import CATALOG, get_model
+
+#: Slots hal0 creates that ship no seed file of their own: the transcription
+#: slot is built from the selection (``setup_command._SETUP_SLOTS``), and the
+#: NPU trio's two companion slots ride the ``flm`` process.
+_SLOTS_WITHOUT_A_SEED = ("stt", "flm-stt", "flm-embed")
 
 
 def setup_function(_):
@@ -121,6 +128,32 @@ def test_bundle_img_members_are_catalog_ids():
             assert entry.size_gb == get_model(entry.model_name).approx_gb
             assert entry.model_name in members, (manifest.bundle.name, entry.model_name)
     assert with_img == ["hal0-Pro", "hal0-Max", "LMX-Omni-52B-Halo"]
+
+
+def test_every_manifest_slot_is_one_an_install_creates(tmp_path, monkeypatch):
+    """A manifest may only name a slot hal0 can create (#4349).
+
+    The picker writes each model into the slot its manifest names, so a name
+    no install creates leaves the operator with a tile that can never answer
+    — the dead end #3431 was filed about. The seed files under
+    ``installer/etc-hal0/slots/`` are the vocabulary of slot names an
+    install can create: a job's slot is created from its seed when the job
+    is switched on (see #4099, the fresh-install seed slimming).
+    """
+    bundle_tiers.reset_cache()
+    monkeypatch.delenv("HAL0_BUNDLES_DIR", raising=False)
+    # Read the manifests this repo ships, not an installed copy.
+    monkeypatch.setenv("HAL0_HOME", str(tmp_path))
+
+    seed_dir = Path(__file__).resolve().parents[2] / "installer" / "etc-hal0" / "slots"
+    creatable = {p.stem for p in seed_dir.glob("*.toml")} | set(_SLOTS_WITHOUT_A_SEED)
+
+    for manifest in bundle_tiers.load_all_bundles():
+        entries = [
+            e for e in (manifest.bundle.primary, manifest.bundle.coder, *manifest.bundle.aux) if e
+        ]
+        for entry in entries:
+            assert entry.slot in creatable, (manifest.bundle.name, entry.slot)
 
 
 def test_list_bundle_summaries_matches_load_all_bundles():

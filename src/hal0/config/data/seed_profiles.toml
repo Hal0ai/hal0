@@ -112,11 +112,11 @@ intent = "Kokoro TTS"
 # store (multi-file ONNX bundle, not registry-pulled). --model_arch picks the
 # checkpoint family the server loads; --model_path points at the staged
 # bundle root (the server resolves the quantized/<variant> leaf itself).
-flags = "--model_path /mnt/ai-models/local/moonshine --model_arch base"
+flags = "--model_path local/moonshine --model_arch base"
 intent = "Moonshine STT (CPU)"
 
 [profile.qwen3-tts]
-flags = "--model_path /mnt/ai-models/local/qwen3-tts/Qwen3-TTS-12Hz-1.7B-CustomVoice --default_voice Ryan --default_language Auto"
+flags = "--model_path local/qwen3-tts/Qwen3-TTS-12Hz-1.7B-CustomVoice --default_voice Ryan --default_language Auto"
 intent = "Qwen3-TTS"
 
 [profile.comfyui]

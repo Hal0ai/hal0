@@ -64,7 +64,7 @@ def _kill_hook() -> Callable[[str], None] | None:
 
     def hook(reached: str) -> None:
         if reached == point:
-            _progress.print(f"[red]{KILL_AT_ENV}={point}: killing this process[/red]")
+            _progress.print(f"[red]{KILL_AT_ENV}={_clean(point)}: killing this process[/red]")
             os.kill(os.getpid(), signal.SIGKILL)
 
     return hook
@@ -76,7 +76,7 @@ def _pairs(values: list[str], flag: str) -> dict[str, str]:
     for raw in values:
         key, sep, value = raw.partition("=")
         if not sep or not key.strip() or not value.strip():
-            _progress.print(f"[red]error:[/red] {flag} takes KEY=VALUE, not {raw!r}")
+            _progress.print(f"[red]error:[/red] {flag} takes KEY=VALUE, not {_clean(raw)!r}")
             raise typer.Exit(2)
         out[key.strip()] = value.strip()
     return out
@@ -116,12 +116,12 @@ def _bank_table(title: str, rows: list[dict[str, Any]]) -> Table:
         counts = row.get("counts") or {}
         fold = row.get("fold") or {}
         t.add_row(
-            escape(str(row.get("bank"))),
-            escape(str(row.get("class"))),
-            *(str(counts.get(k, "")) for k in COUNT_KEYS),
-            str(fold.get("private_facts", "")),
-            str(fold.get("ownerless_facts", "")),
-            escape(str(row.get("action"))),
+            _clean(str(row.get("bank"))),
+            _clean(str(row.get("class"))),
+            *(_clean(counts.get(k, "")) for k in COUNT_KEYS),
+            _clean(fold.get("private_facts", "")),
+            _clean(fold.get("ownerless_facts", "")),
+            _clean(str(row.get("action"))),
         )
     return t
 
@@ -133,18 +133,20 @@ def _bank_lines(rows: list[dict[str, Any]]) -> list[str]:
         counts = row.get("counts") or {}
         fold = row.get("fold") or {}
         numbers = [
-            f"{counts[k]} {k.replace('_', ' ')}" for k in COUNT_KEYS if counts.get(k) is not None
+            _clean(f"{counts[k]} {k.replace('_', ' ')}")
+            for k in COUNT_KEYS
+            if counts.get(k) is not None
         ]
         for key, label in (
             ("private_facts", "private facts"),
             ("ownerless_facts", "owner-less"),
         ):
             if fold.get(key) is not None:
-                numbers.append(f"{fold[key]} {label}")
+                numbers.append(_clean(f"{fold[key]} {label}"))
         lines.append(
-            f"[bold]{escape(str(row.get('bank')))}[/bold] ({escape(str(row.get('class')))}) "
-            f"{escape(str(row.get('action')))}"
-            + (f": {escape(', '.join(numbers))}" if numbers else "")
+            f"[bold]{_clean(str(row.get('bank')))}[/bold] ({_clean(str(row.get('class')))}) "
+            f"{_clean(str(row.get('action')))}"
+            + (f": {_clean(', '.join(numbers))}" if numbers else "")
         )
     return lines
 
@@ -172,7 +174,7 @@ def _print_banks(title: str, rows: list[dict[str, Any]]) -> None:
     if _table_fits(table, console.width):
         console.print(table)
     else:
-        console.print(f"[bold]{escape(title)}[/bold]")
+        console.print(f"[bold]{_clean(title)}[/bold]")
         for line in _bank_lines(rows):
             console.print(line)
     for line in _action_lines(rows):
@@ -187,8 +189,8 @@ def _action_lines(rows: list[dict[str, Any]]) -> list[str]:
     into it cannot be read. Rich wraps each line to the console instead.
     """
     return [
-        f"{escape(str(row.get('bank')))}: {escape(str(row.get('action')))}: "
-        f"{escape(str(row['reason']))}"
+        f"{_clean(str(row.get('bank')))}: {_clean(str(row.get('action')))}: "
+        f"{_clean(str(row['reason']))}"
         for row in rows
         if row.get("reason")
     ]
@@ -203,12 +205,12 @@ def _owner_table(rows: list[dict[str, Any]]) -> Table | None:
         for candidate, info in sorted(((row.get("fold") or {}).get("owners") or {}).items()):
             any_row = True
             t.add_row(
-                escape(str(row.get("bank"))),
-                escape(candidate),
-                escape(str(info.get("owner"))),
-                escape(str(info.get("source"))),
-                escape(str(info.get("part"))),
-                str(info.get("facts")),
+                _clean(str(row.get("bank"))),
+                _clean(candidate),
+                _clean(str(info.get("owner"))),
+                _clean(str(info.get("source"))),
+                _clean(str(info.get("part"))),
+                _clean(info.get("facts")),
             )
     return t if any_row else None
 
@@ -222,7 +224,7 @@ def _project_table(rows: list[dict[str, Any]]) -> Table | None:
     for row in rows:
         for slug, n in sorted(((row.get("fold") or {}).get("projects") or {}).items()):
             any_row = True
-            t.add_row(escape(str(row.get("bank"))), escape(slug), str(n))
+            t.add_row(_clean(str(row.get("bank"))), _clean(slug), _clean(n))
     return t if any_row else None
 
 
@@ -231,22 +233,22 @@ def _bank_notes(rows: list[dict[str, Any]]) -> list[str]:
     lines: list[str] = []
     for row in rows:
         fold = row.get("fold") or {}
-        bank = escape(str(row.get("bank")))
+        bank = _clean(str(row.get("bank")))
         models = fold.get("mental_models") or {}
         if models.get("private"):
             lines.append(
-                f"{bank}: {models['private']} mental model(s) go to the private bank, readable "
-                f"by {escape(str(row.get('agent') or 'their agent'))} alone"
+                f"{bank}: {_clean(models['private'])} mental model(s) go to the private bank, readable "
+                f"by {_clean(str(row.get('agent') or 'their agent'))} alone"
             )
         if models.get("dropped_private"):
             lines.append(
-                f"[yellow]{bank}: {models['dropped_private']} mental model(s) are not carried "
+                f"[yellow]{bank}: {_clean(models['dropped_private'])} mental model(s) are not carried "
                 "(a model behind a private bank's knowledge page, or one tagged "
                 "visibility:private outside a private bank)[/yellow]"
             )
         if fold.get("unreadable_shared_facts"):
             lines.append(
-                f"[yellow]{bank}: {fold['unreadable_shared_facts']} shared fact(s) will be "
+                f"[yellow]{bank}: {_clean(fold['unreadable_shared_facts'])} shared fact(s) will be "
                 "readable by no agent: they have no project (project:unresolved) and their "
                 "owner is a reserved pseudo-owner no client holds. Name the harness's client with "
                 "--owner HARNESS=CLIENT to give them a reader[/yellow]"
@@ -274,7 +276,7 @@ def _bank_notes(rows: list[dict[str, Any]]) -> list[str]:
             )
         pseudo = pages.get("pseudo_owned") or []
         if pseudo:
-            shown = ", ".join(escape(str(n)) for n in pseudo[:10])
+            shown = ", ".join(_clean(str(n)) for n in pseudo[:10])
             more = f" and {len(pseudo) - 10} more" if len(pseudo) > 10 else ""
             lines.append(
                 f"[yellow]{bank}: {len(pseudo)} knowledge page(s) will be filed under a reserved "
@@ -284,15 +286,15 @@ def _bank_notes(rows: list[dict[str, Any]]) -> list[str]:
             )
         for mixed in fold.get("mixed_owner_documents") or []:
             lines.append(
-                f"[red]{bank}: private document {escape(str(mixed.get('document')))} holds "
-                f"facts of {', '.join(escape(str(o)) for o in mixed.get('owners') or [])}; "
+                f"[red]{bank}: private document {_clean(str(mixed.get('document')))} holds "
+                f"facts of {', '.join(_clean(str(o)) for o in mixed.get('owners') or [])}; "
                 "the bank will be left[/red]"
             )
         earlier = row.get("earlier") or {}
         if earlier.get("state") == "left":
             lines.append(
-                f"{bank}: left by run {escape(str(earlier.get('run_id')))}: "
-                f"{escape(str(earlier.get('note')))}"
+                f"{bank}: left by run {_clean(str(earlier.get('run_id')))}: "
+                f"{_clean(str(earlier.get('note')))}"
             )
     return lines
 
@@ -301,7 +303,7 @@ def _config_lines(config: dict[str, Any]) -> list[str]:
     """One line per target: the config the run sets on it, each key with the bank it comes from."""
     lines: list[str] = []
     for row in config.values():
-        target = escape(str(row.get("target")))
+        target = _clean(str(row.get("target")))
         updates = row.get("updates") or {}
         sources = row.get("sources") or {}
         if not updates:
@@ -315,17 +317,15 @@ def _config_lines(config: dict[str, Any]) -> list[str]:
                 for name, bank in sorted(source.items()):
                     by.setdefault(str(bank), []).append(str(name))
                 origin = "; ".join(f"{', '.join(n)} from {b}" for b, n in sorted(by.items()))
-                parts.append(f"{key} ({escape(origin)})")
+                parts.append(f"{_clean(key)} ({_clean(origin)})")
             else:
-                parts.append(f"{key} from {escape(str(source))}")
+                parts.append(f"{_clean(key)} from {_clean(str(source))}")
         lines.append(f"config for {target}: " + ", ".join(parts))
     return lines
 
 
 def _clean(value: Any) -> str:
-    """One line of plan text for the panel: control characters replaced,
-    a line break shown as " ⏎ ", and markup escaped. Refusals and warnings
-    can carry names another account chose (#4312 review)."""
+    """Render an untrusted value as one line, replacing controls and escaping Rich markup."""
     from hal0.cli._shared import plain_text
 
     return escape(plain_text(str(value), keep_newlines=False))
@@ -343,22 +343,22 @@ def _print_plan(plan: dict[str, Any], *, applied: bool) -> None:
     targets = plan.get("targets") or {}
     if layout:
         lines.append(
-            f"layout: {escape(str(layout.get('layout')))}"
+            f"layout: {_clean(str(layout.get('layout')))}"
             + (
-                f" (platform bank {escape(str(layout.get('platform_bank')))})"
+                f" (platform bank {_clean(str(layout.get('platform_bank')))})"
                 if layout.get("platform_bank")
                 else ""
             )
         )
     if targets:
         lines.append(
-            f"into: {escape(str(targets.get('shared')))} and {escape(str(targets.get('private')))}"
+            f"into: {_clean(str(targets.get('shared')))} and {_clean(str(targets.get('private')))}"
         )
     lines.extend(_config_lines(plan.get("target_config") or {}))
     owners = plan.get("owners") or {}
     if owners:
         lines.append(
-            "owners: " + ", ".join(f"{escape(k)} → {escape(v)}" for k, v in sorted(owners.items()))
+            "owners: " + ", ".join(f"{_clean(k)} → {_clean(v)}" for k, v in sorted(owners.items()))
         )
     if plan.get("estimate_s") is not None:
         lines.append(f"duration: about {max(1, round(plan['estimate_s'] / 60))} min")
@@ -370,7 +370,7 @@ def _print_plan(plan: dict[str, Any], *, applied: bool) -> None:
     if plan.get("pending"):
         lines.append(
             "cutover: [yellow]not in this run[/yellow]. "
-            + ", ".join(escape(str(b)) for b in plan["pending"])
+            + ", ".join(_clean(str(b)) for b in plan["pending"])
             + " are not part of it, and the store moves to the two banks only once every old "
             "bank is folded"
         )
@@ -402,24 +402,24 @@ def _print_status(status: dict[str, Any]) -> None:
     journal = status.get("journal")
     if journal:
         lines.append(
-            f"journal: run {journal.get('run_id')}, phase [bold]{journal.get('phase')}[/bold], "
-            f"started {journal.get('started_at')}"
+            f"journal: run {_clean(journal.get('run_id'))}, phase [bold]{_clean(journal.get('phase'))}[/bold], "
+            f"started {_clean(journal.get('started_at'))}"
         )
-        lines.append(f"read from: {escape(str(status.get('journal_source')))}")
-        lines.append(f"archives: {escape(str(journal.get('archive_dir')))}")
+        lines.append(f"read from: {_clean(str(status.get('journal_source')))}")
+        lines.append(f"archives: {_clean(str(journal.get('archive_dir')))}")
         for bank in journal.get("banks") or []:
-            note = f" — {escape(str(bank['note']))}" if bank.get("note") else ""
-            lines.append(f"  {escape(str(bank.get('bank')))}: {bank.get('step')}{note}")
+            note = f" — {_clean(str(bank['note']))}" if bank.get("note") else ""
+            lines.append(f"  {_clean(str(bank.get('bank')))}: {_clean(bank.get('step'))}{note}")
         if journal.get("error"):
-            lines.append(f"[red]stopped on: {escape(str(journal['error']))}[/red]")
+            lines.append(f"[red]stopped on: {_clean(str(journal['error']))}[/red]")
     else:
         lines.append("journal: none")
     if status.get("journal_error"):
-        lines.append(f"[red]journal problem: {escape(str(status['journal_error']))}[/red]")
+        lines.append(f"[red]journal problem: {_clean(str(status['journal_error']))}[/red]")
     gate = status.get("gate")
     lines.append(
-        f"[yellow]memory writes are paused[/yellow] since {gate.get('since')} "
-        f"(reason {gate.get('reason')}, run {gate.get('run_id')})"
+        f"[yellow]memory writes are paused[/yellow] since {_clean(gate.get('since'))} "
+        f"(reason {_clean(gate.get('reason'))}, run {_clean(gate.get('run_id'))})"
         if gate
         else "memory writes: open"
     )
@@ -428,18 +428,18 @@ def _print_status(status: dict[str, Any]) -> None:
     )
     if status.get("private_port") is not None:
         lines.append(
-            f"[yellow]the engine is isolated on 127.0.0.1:{status['private_port']}[/yellow]"
+            f"[yellow]the engine is isolated on 127.0.0.1:{_clean(status['private_port'])}[/yellow]"
         )
     for bank, row in sorted((status.get("ledger") or {}).items()):
         if row.get("state") == "left":
             lines.append(
-                f"[yellow]left: {escape(str(bank))}[/yellow] (run {row.get('run_id')}) — "
-                f"{escape(str(row.get('note')))}"
+                f"[yellow]left: {_clean(str(bank))}[/yellow] (run {_clean(row.get('run_id'))}) — "
+                f"{_clean(str(row.get('note')))}"
             )
         else:
-            lines.append(f"folded: {escape(str(bank))} (run {row.get('run_id')})")
+            lines.append(f"folded: {_clean(str(bank))} (run {_clean(row.get('run_id'))})")
     if status.get("ledger_error"):
-        lines.append(f"[red]ledger problem: {escape(str(status['ledger_error']))}[/red]")
+        lines.append(f"[red]ledger problem: {_clean(str(status['ledger_error']))}[/red]")
     needed = status.get("archives_needed") or []
     if needed:
         lines.append(
@@ -447,8 +447,8 @@ def _print_status(status: dict[str, Any]) -> None:
             "part of a bank; a later run reads what they sent from them, and refuses a bank "
             "whose record is gone:"
         )
-        lines.extend(f"  {escape(str(d))}" for d in needed)
-    lines.append(f"[bold]{escape(str(status.get('summary')))}[/bold]")
+        lines.extend(f"  {_clean(str(d))}" for d in needed)
+    lines.append(f"[bold]{_clean(str(status.get('summary')))}[/bold]")
     console.print(Panel("\n".join(lines), title="memory · fold-in · status"))
 
 
@@ -477,7 +477,7 @@ def _fail(exc: FoldInError, json_out: bool, *, code: int = 1) -> None:
                 "No bank was changed: the engine is back at its normal address and memory "
                 "writes are open."
             )
-        console.print(Panel(f"[red]{escape(exc.message)}[/red]\n{after}", border_style="red"))
+        console.print(Panel(f"[red]{_clean(exc.message)}[/red]\n{after}", border_style="red"))
     raise typer.Exit(code)
 
 
@@ -579,7 +579,7 @@ def fold_in_cmd(
     }
 
     def say(message: str) -> None:
-        _progress.print(f"[dim]{escape(message)}[/dim]")
+        _progress.print(f"[dim]{_clean(message)}[/dim]")
 
     try:
         if status:
@@ -619,7 +619,7 @@ def fold_in_cmd(
         elif exc.plan:
             _print_plan(exc.plan, applied=True)
         else:
-            console.print(Panel(f"[red]{escape(exc.message)}[/red]", border_style="red"))
+            console.print(Panel(f"[red]{_clean(exc.message)}[/red]", border_style="red"))
         raise typer.Exit(1) from exc
     except FoldInError as exc:
         _fail(exc, json_out)
@@ -646,8 +646,8 @@ def fold_in_cmd(
         )
         console.print(
             Panel(
-                f"[green]Memory writes are open again.[/green] Run {escape(str(result.get('run_id')))} "
-                f"had finished ({escape(str(result.get('phase')))}) but stopped before lifting the "
+                f"[green]Memory writes are open again.[/green] Run {_clean(str(result.get('run_id')))} "
+                f"had finished ({_clean(str(result.get('phase')))}) but stopped before lifting the "
                 f"pause; {state}. `{_COMMAND} --status` shows the ledger.",
                 border_style="green",
             )
@@ -659,7 +659,7 @@ def fold_in_cmd(
     incomplete = result.get("status") == "incomplete"
     body = [
         f"[bold {'yellow' if incomplete else 'green'}]{len(folded)} bank(s) folded into "
-        f"{escape(str(targets.get('shared')))} and {escape(str(targets.get('private')))}[/]",
+        f"{_clean(str(targets.get('shared')))} and {_clean(str(targets.get('private')))}[/]",
     ]
     if incomplete:
         body.append(
@@ -674,11 +674,11 @@ def fold_in_cmd(
         skipped = result.get("skipped") or []
         if skipped:
             body.append(
-                f"[yellow]{len(skipped)} bank(s) {escape(str(result.get('skipped_note')))}:[/yellow]"
+                f"[yellow]{len(skipped)} bank(s) {_clean(str(result.get('skipped_note')))}:[/yellow]"
             )
             body.extend(
-                f"  {escape(str(row.get('bank')))}: {row.get('facts')} fact(s), "
-                f"{row.get('documents')} document(s)"
+                f"  {_clean(str(row.get('bank')))}: {_clean(row.get('facts'))} fact(s), "
+                f"{_clean(row.get('documents'))} document(s)"
                 for row in skipped
             )
     for entry in result.get("banks") or []:
@@ -692,7 +692,7 @@ def fold_in_cmd(
                 else ""
             )
             body.append(
-                f"{escape(str(entry.get('bank')))}: {rebuild} observation(s) were not carried "
+                f"{_clean(str(entry.get('bank')))}: {rebuild} observation(s) were not carried "
                 f"(observations_to_rebuild){extra}; they are rebuilt when consolidation runs on "
                 "the target (automatically only while auto-consolidation is on), and only for "
                 f"the {int(report.get('facts_requeued_for_rebuild') or 0)} facts requeued. "
@@ -701,23 +701,23 @@ def fold_in_cmd(
     for entry in result.get("banks") or []:
         if entry.get("step") == "left":
             body.append(
-                f"[yellow]left: {escape(str(entry.get('bank')))}[/yellow] — "
-                f"{escape(str(entry.get('note')))}"
+                f"[yellow]left: {_clean(str(entry.get('bank')))}[/yellow] — "
+                f"{_clean(str(entry.get('note')))}"
             )
     if pending:
-        body.append("not in this run: " + ", ".join(escape(str(b)) for b in pending))
+        body.append("not in this run: " + ", ".join(_clean(str(b)) for b in pending))
     for blocker in result.get("blocking") or []:
         body.append(
-            f"[yellow]holds the cutover back: {escape(str(blocker.get('bank')))}[/yellow] — "
-            f"{escape(str(blocker.get('reason')))}. {escape(str(blocker.get('fix')))}"
+            f"[yellow]holds the cutover back: {_clean(str(blocker.get('bank')))}[/yellow] — "
+            f"{_clean(str(blocker.get('reason')))}. {_clean(str(blocker.get('fix')))}"
         )
     if incomplete:
         body.append(
-            f"Fix what is named above, then run `{escape(str(result.get('retry')))}` (or "
+            f"Fix what is named above, then run `{_clean(str(result.get('retry')))}` (or "
             f"`sudo {_COMMAND} --apply` for every bank). Banks folded now are re-checked, not "
             "imported again; the cutover runs once every bank is folded."
         )
-    body.append(f"Archives: {escape(str(result.get('archive_dir')))}")
+    body.append(f"Archives: {_clean(str(result.get('archive_dir')))}")
     console.print(Panel("\n".join(body), border_style="yellow" if incomplete else "green"))
     if incomplete:
         raise typer.Exit(INCOMPLETE_EXIT)

@@ -497,6 +497,74 @@ def test_a_conflict_after_kept_late_files_never_advises_deleting_them(
     assert "keep the larger copy, in the store" not in message
 
 
+def test_rounded_copy_timestamp_does_not_mark_identical_file_as_missing(
+    tmp_path: Path,
+) -> None:
+    cache, store = tmp_path / "cache", tmp_path / "store"
+    cache.mkdir()
+    store.mkdir()
+    cached, stored = cache / "model.bin", store / "model.bin"
+    cached.write_bytes(b"same model bytes")
+    stored.write_bytes(b"same model bytes")
+    os.utime(cached, ns=(1_700_000_000_900_000_000, 1_700_000_000_900_000_000))
+    os.utime(stored, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+
+    assert flm._entries_missing_from(cache, store) == []
+
+
+def test_same_size_changed_file_is_still_reported_when_timestamps_differ(
+    tmp_path: Path,
+) -> None:
+    cache, store = tmp_path / "cache", tmp_path / "store"
+    cache.mkdir()
+    store.mkdir()
+    cached, stored = cache / "model.bin", store / "model.bin"
+    cached.write_bytes(b"cache contents")
+    stored.write_bytes(b"store contents")
+    os.utime(cached, ns=(1_700_000_000_900_000_000, 1_700_000_000_900_000_000))
+    os.utime(stored, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+
+    assert flm._entries_missing_from(cache, store) == ["model.bin"]
+
+
+def test_matching_symlink_text_is_compared_without_following_targets(tmp_path: Path) -> None:
+    cache, store = tmp_path / "cache", tmp_path / "store"
+    cache.mkdir()
+    store.mkdir()
+    (cache / "target").write_bytes(b"cache target")
+    (store / "target").write_bytes(b"store target")
+    os.utime(cache / "target", ns=(1_700_000_000_900_000_000, 1_700_000_000_900_000_000))
+    os.utime(store / "target", ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    (cache / "model.link").symlink_to("target")
+    (store / "model.link").symlink_to("target")
+
+    assert flm._entries_missing_from(cache, store) == ["target"]
+
+
+@pytest.mark.parametrize("link_model_directory", [False, True])
+def test_conflict_with_linked_model_data_recommends_manual_comparison(
+    tmp_path: Path,
+    link_model_directory: bool,
+) -> None:
+    cache, store = tmp_path / "cache", tmp_path / "store"
+    complete = tmp_path / "complete-model"
+    (cache / _NAME).mkdir(parents=True)
+    (store / _NAME).mkdir(parents=True)
+    complete.mkdir()
+    (complete / "weights.gguf").write_bytes(b"complete weights" * 64)
+    (store / _NAME / "weights.gguf").write_bytes(b"partial")
+    if link_model_directory:
+        (cache / _NAME).rmdir()
+        (cache / _NAME).symlink_to(complete, target_is_directory=True)
+    else:
+        (cache / _NAME / "weights.gguf").symlink_to(complete / "weights.gguf")
+
+    message = flm._conflict_message(cache, store, [_NAME])
+
+    assert "contain links; compare them by hand" in message
+    assert "keep the larger copy" not in message
+
+
 def test_a_2775_lock_directory_is_repaired_by_the_permission_table_then_moves(
     tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

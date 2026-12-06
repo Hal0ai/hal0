@@ -2593,11 +2593,14 @@ def screen_vision_mmproj(
     ``vision`` without mentioning ``mmproj``) and false-positives (a
     defaults-only save on an already-valid vision row).
 
-    Two violations, two codes:
+    Three violations, three codes:
 
     * ``model.vision_requires_mmproj`` — ``vision`` present, projector absent.
-    * ``model.mmproj_not_found`` — a projector path that is not a file on this
-      host. Checked only when ``require_on_disk``; the pull route passes
+    * ``model.mmproj_outside_store`` — a projector path outside configured
+      model roots. It is rejected before checking whether the path exists.
+    * ``model.mmproj_not_found`` — a projector path under a configured root
+      that is not a file on this host. Checked only when ``require_on_disk``;
+      the pull route passes
       ``require_on_disk=False`` because its ``mmproj`` is an HF *filename* that
       by definition has not been downloaded yet. Every path that reaches the
       registry with ``require_on_disk=True`` is a caller-supplied host path
@@ -2624,7 +2627,31 @@ def screen_vision_mmproj(
         return
     from pathlib import Path
 
-    if not Path(str(projector)).is_file():
+    from hal0.config.paths import model_roots
+
+    candidate = Path(os.path.normpath(os.path.expanduser(str(projector)))).resolve()
+    safe_projector: str | None = None
+    for configured_root in model_roots():
+        root = Path(os.path.normpath(os.path.expanduser(str(configured_root))))
+        if not root.is_absolute():
+            continue
+        # The root is resolved too, so a symlinked root lands on its target.
+        # The projector must sit inside a configured model root: a symlink
+        # out of the root, a ".." segment and a path outside every root all
+        # resolve outside and are refused. The roots come from the
+        # configuration, never from the request, so a request cannot widen
+        # them.
+        real_root = root.resolve()
+        if candidate.is_relative_to(real_root):
+            safe_projector = str(candidate)
+            break
+    if safe_projector is None:
+        raise BadRequest(
+            "mmproj path must be inside a configured model root",
+            code="model.mmproj_outside_store",
+        )
+
+    if not Path(safe_projector).is_file():
         raise BadRequest(
             f"mmproj path does not exist on this host: {projector}. It is passed "
             "verbatim to the runner as --mmproj, so a missing file fails the "
@@ -2649,28 +2676,24 @@ def _prior(existing: Any, key: str) -> Any:
 # CodeQL note: the two drafter sinks in screen_draft_write, `os.path.isfile` and
 # `os.path.getsize`, still report py/path-injection (the rule this repo already
 # carries standing alerts for). Both take ONLY the value this guard returns,
-# which is confined to a model-store mount root or the model's own directory
-# by the lexical and the realpath `startswith` checks below. The model-directory
-# root is derived from the model row's `path`, which CodeQL counts as user
-# input, so the analyser cannot see the guard as a sanitiser. No new
+# which is confined to a configured model root by the lexical and realpath
+# `startswith` checks below. Request-provided target paths cannot widen these
+# roots. No new
 # capability: screen_vision_mmproj already checks the projector path on disk
 # the same way.
-def _require_draft_inside_store(draft: str, target_path: Any) -> str:
+def _require_draft_inside_store(draft: str) -> str:
     """The sanitised drafter path, or ``422 model.draft_outside_store``.
 
     The candidate is ``normpath(expanduser(draft))``; it must be absolute and
-    sit inside a model-store root (:func:`hal0.config.paths.model_mount_roots`)
-    or the model's own directory, lexically or once symlinks are resolved. Every
-    later file operation on the drafter uses ONLY the returned value. The
-    target path is normalised lexically to derive its directory and is never
-    touched on disk here.
+    sit inside a configured model root (:func:`hal0.config.paths.model_roots`)
+    lexically or once symlinks are resolved. Every later file operation on the
+    drafter uses ONLY the returned value. Request paths never widen allowed
+    roots.
     """
-    from hal0.config.paths import model_mount_roots
+    from hal0.config.paths import model_roots
     from hal0.errors import UnprocessableEntity
 
-    roots = [os.path.normpath(str(r)) for r in model_mount_roots()]
-    if target_path:
-        roots.append(os.path.dirname(os.path.normpath(os.path.expanduser(str(target_path)))))
+    roots = [os.path.normpath(str(r)) for r in model_roots()]
     roots = [r for r in roots if os.path.isabs(r)]
 
     candidate = os.path.normpath(os.path.expanduser(draft))
@@ -2684,7 +2707,7 @@ def _require_draft_inside_store(draft: str, target_path: Any) -> str:
             if real == real_root or real.startswith(real_root + os.sep):
                 return candidate
     raise UnprocessableEntity(
-        f"draft must be an absolute path inside the model store or beside the model: {draft}",
+        f"draft must be an absolute path inside a configured model store root: {draft}",
         code="model.draft_outside_store",
         details={"draft": draft, "allowed_roots": roots},
     )
@@ -2706,8 +2729,7 @@ def screen_draft_write(
     * ``422 model.draft_kind_readonly`` — the body carries ``draft_kind``; it is
       derived from the file, never set.
     * ``422 model.draft_outside_store`` — the path is not absolute, or resolves
-      outside every model-store root and outside the model's own directory, so
-      a slot container (which mounts only those) could never open it.
+      outside every configured model root.
     * ``422 model.draft_not_found`` — ``require_on_disk`` and the path is not a
       file. With ``require_on_disk=False`` (the pull route, whose drafter is
       not downloaded yet) a missing file is not screened and nothing is
@@ -2741,7 +2763,7 @@ def screen_draft_write(
             details={"field": "draft"},
         )
     target_path = body.get("path", _prior(existing, "path"))
-    safe_draft = _require_draft_inside_store(draft, target_path)
+    safe_draft = _require_draft_inside_store(draft)
     # The normalised path is the stored fact; nothing below reads the raw value.
     body["draft"] = safe_draft
     if not os.path.isfile(safe_draft):
