@@ -135,6 +135,29 @@ class Cache:
         """Remove a snapshot entry (the link only; the blob stays, as after a partial cleanup)."""
         (self.snap(repo) / name).unlink()
 
+    def share(self, repo: str, name: str | None = None) -> Path:
+        """Move blobs into the shared store huggingface_hub 2.x keeps at the cache root.
+
+        ``<hub>/blobs/<xx>/<hash>`` is the regular file; the repo's
+        ``blobs/<etag>`` becomes a link to it. Returns the repo's blob entry
+        for ``name`` (every blob of the repo when ``name`` is None; the last one moved).
+        """
+        model = self.model_dir(repo)
+        store = self.hf_home / "hub" / "blobs"
+        entries = (
+            [os.readlink(self.snap(repo) / name).rsplit("/", 1)[1]]
+            if name
+            else [p.name for p in (model / "blobs").iterdir()]
+        )
+        for etag in entries:
+            entry = model / "blobs" / etag
+            shared = hashlib.sha256(etag.encode()).hexdigest()
+            target = store / shared[:2] / shared
+            target.parent.mkdir(parents=True, exist_ok=True)
+            entry.replace(target)
+            entry.symlink_to(Path("..", "..", "blobs", shared[:2], shared))
+        return entry
+
     def env(self, **extra: str | None) -> dict[str, str]:
         env = {
             "HF_HOME": str(self.hf_home),
@@ -647,6 +670,68 @@ def test_a_blob_that_is_a_link_makes_it_incomplete(cache: Cache, tmp_path: Path)
     blob.unlink()
     (tmp_path / "real").write_text("x", encoding="utf-8")
     blob.symlink_to(tmp_path / "real")
+    assert cache.decide(probe=_silent)["outcome"] == "refuse"
+
+
+def test_blobs_linked_into_the_shared_store_pass(cache: Cache) -> None:
+    for repo in (EMBED, RERANK):
+        cache.share(repo)
+    assert cache.run() == (0, "")
+    assert cache.env_file.read_text(encoding="utf-8") == gate.OFFLINE_ENV_TEXT
+
+
+def test_a_shared_store_blob_with_json_content_is_read(cache: Cache) -> None:
+    """modules.json is read through the store: its content still decides what is checked."""
+    cache.share(EMBED, "modules.json")
+    snap = cache.snap(EMBED)
+    cache.drop(EMBED, "1_Pooling/config.json")
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "1_Pooling" in decision["reason"]
+    assert (snap / "modules.json").exists()
+
+
+def test_a_chain_out_of_the_hub_directory_is_refused(cache: Cache, tmp_path: Path) -> None:
+    entry = cache.share(EMBED, "model.safetensors")
+    outside = tmp_path / "outside"
+    outside.write_text("x", encoding="utf-8")
+    entry.unlink()
+    entry.symlink_to(Path("..", "..", "..", "..", "outside"))
+    decision = cache.decide(probe=_silent)
+    assert decision["outcome"] == "refuse" and "model.safetensors" in decision["reason"]
+
+
+def test_an_absolute_link_is_refused_even_inside_the_cache(cache: Cache) -> None:
+    entry = cache.share(EMBED, "model.safetensors")
+    real = entry.resolve()
+    assert real.is_file()
+    entry.unlink()
+    entry.symlink_to(real)
+    assert entry.resolve().is_file()
+    assert cache.decide(probe=_silent)["outcome"] == "refuse"
+
+
+def test_a_dangling_shared_blob_link_is_refused(cache: Cache) -> None:
+    entry = cache.share(EMBED, "model.safetensors")
+    entry.resolve().unlink()
+    assert cache.decide(probe=_silent)["outcome"] == "refuse"
+
+
+def test_a_loop_of_blob_links_is_refused(cache: Cache) -> None:
+    entry = cache.share(EMBED, "model.safetensors")
+    store_file = entry.resolve()
+    store_file.unlink()
+    store_file.symlink_to(
+        Path("..", "..", "models--" + EMBED.replace("/", "--"), "blobs", entry.name)
+    )
+    assert cache.decide(probe=_silent)["outcome"] == "refuse"
+
+
+def test_a_store_directory_that_is_a_link_is_refused(cache: Cache, tmp_path: Path) -> None:
+    entry = cache.share(EMBED, "model.safetensors")
+    store_dir = entry.resolve().parent
+    moved = tmp_path / "moved-store-dir"
+    store_dir.rename(moved)
+    store_dir.symlink_to(moved)
     assert cache.decide(probe=_silent)["outcome"] == "refuse"
 
 
