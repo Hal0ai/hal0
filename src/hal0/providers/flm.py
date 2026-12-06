@@ -1262,6 +1262,13 @@ def ensure_host_flm_store_link() -> str:
         # made for one).
         return _reconcile_flm_store_link(store)
     with _flm_store_lock(default) as still_locked:
+        # Read again now that the lock is held: a store move holds it from its
+        # file move to its link re-point and switches the setting inside that,
+        # so a store read before the wait can be the one the move just left,
+        # and reconciling it would put models back into the old folder (#4316).
+        store = _host_flm_models_dir()
+        if os.path.normpath(store) == os.path.normpath(default):
+            return _reconcile_flm_store_link(store)
         return _reconcile_flm_store_link(store, still_locked=still_locked)
 
 
@@ -1277,7 +1284,9 @@ def slot_flm_store(slot_cfg: dict[str, Any]) -> str:
     return str(paths.get("flm_models") or _host_flm_models_dir())
 
 
-def repoint_flm_link_after_store_move(old_store: str, new_store: str) -> dict[str, str]:
+def repoint_flm_link_after_store_move(
+    old_store: str, new_store: str, *, lock_held: bool = False
+) -> dict[str, str]:
     """Point flm's host cache at the FLM store a model store change just moved (#4174).
 
     The cache (:func:`~hal0.config.paths.default_flm_models_dir`) is a link to
@@ -1292,7 +1301,9 @@ def repoint_flm_link_after_store_move(old_store: str, new_store: str) -> dict[st
     Returns ``{"link": <outcome>, ...}``: ``repointed``, ``not_a_link`` (a
     directory or nothing; the next pull reconciles it), ``points_elsewhere``,
     ``left`` (with ``reason``) or ``failed`` (with ``error``). Never raises.
-    Not for the event loop's thread.
+    ``lock_held`` is for a caller that already holds :func:`_flm_store_lock`
+    (the store move holds it from the file move on, #4316); the lock is not
+    reentrant, so it is not taken again. Not for the event loop's thread.
     """
     from hal0.config.paths import default_flm_models_dir
 
@@ -1300,6 +1311,8 @@ def repoint_flm_link_after_store_move(old_store: str, new_store: str) -> dict[st
     default = default_flm_models_dir()
     if os.path.normpath(new_store) == os.path.normpath(default):
         return {"link": "not_a_link"}
+    if lock_held:
+        return _repoint_locked(default, old_store, new_store)
     try:
         with _flm_store_lock(default):
             return _repoint_locked(default, old_store, new_store)

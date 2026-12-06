@@ -471,7 +471,7 @@ async def test_a_kill_after_the_config_write_does_not_lock_the_npu_slot(
         lambda record: real_record(record) if record.get("state") == "running" else True,
     )
     monkeypatch.setattr(
-        flm_mod, "repoint_flm_link_after_store_move", lambda old, new: {"link": "killed"}
+        flm_mod, "repoint_flm_link_after_store_move", lambda old, new, **_: {"link": "killed"}
     )
 
     r = await _move(_app(), target)
@@ -513,7 +513,7 @@ async def test_a_stop_after_the_config_write_is_recorded_as_switched(
     real_repoint = flm_mod.repoint_flm_link_after_store_move
     entered, release = threading.Event(), threading.Event()
 
-    def hang(old: str, new: str) -> dict[str, str]:
+    def hang(old: str, new: str, **_: bool) -> dict[str, str]:
         entered.set()
         release.wait(5.0)
         return {"link": "stopped"}
@@ -871,7 +871,7 @@ async def test_a_moved_flm_store_the_container_cannot_write_names_the_repair(
     monkeypatch.setattr(
         flm_mod,
         "repoint_flm_link_after_store_move",
-        lambda old, new: {"link": "repointed", "target": new},
+        lambda old, new, **_: {"link": "repointed", "target": new},
     )
     monkeypatch.setattr(flm_mod, "_folders_the_container_cannot_write", lambda store: blocked)
     reply: dict[str, Any] = {}
