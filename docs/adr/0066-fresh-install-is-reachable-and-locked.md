@@ -2,8 +2,9 @@
 
 ## Status
 
-**PROPOSED (2026-12-01).** Records the operator's decision of 2026-12-01
-(Decision comment on #4387). Nothing below is built yet. It amends ADR-0012
+**ACCEPTED (2026-12-07).** Records the operator's decision of 2026-12-01,
+and the operator accepted this record on 2026-12-07 (both Decision comments
+are on #4387). Nothing below is built yet. It amends ADR-0012
 (Remove auth and Caddy entirely) for what a fresh install does. It does not
 change what an existing install does.
 
