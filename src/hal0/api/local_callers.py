@@ -22,7 +22,7 @@ pair would exceed it, the pair updated longest ago is dropped and its count
 added to ``evicted``, so the total stays exact.
 """
 
-# HAL0-SUNSET: v1.10.0 — the warn-only mode ends when rule 1 is enforced (#4281)
+# The warn-only mode ends when rule 1 is enforced (#4281, not yet planned for a release).
 
 from __future__ import annotations
 
