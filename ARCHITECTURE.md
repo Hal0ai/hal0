@@ -476,6 +476,26 @@ spec. Update inline as new terms get resolved during design sessions or
 PR reviews. Decisions that still matter are explained where the term is
 defined.
 
+### app, managed app, Hub, app catalog, model catalog (2.0 vocabulary)
+
+Product words for the 2.0 work, settled by the operator on 2026-12-07 (the
+Decision comment is on #3391). They replace the older words used in the 2.0
+issues and in ADR-0068.
+
+- **app**: a third-party program hal0 can install and connect, such as
+  Hindsight, Hermes, Open WebUI, ComfyUI or Pi. "Extension" is retired as a
+  product word.
+- **managed app**: an app that hal0 installed in its own pod and keeps
+  updated ([ADR-0068](docs/adr/0068-opt-in-extension-pods.md)).
+- **Hub**: where apps are chosen, installed and connected. It covers apps
+  only.
+- **app catalog**: the published list of app versions hal0 has tested, with
+  their pins. It replaces "component catalog" and "compatibility catalog".
+- **model catalog**: the list of models to discover and pull. "Model Hub" is
+  retired.
+- **component**: stays an internal code word for anything
+  `hal0 update component` converges. It is not user-facing.
+
 ### agent
 
 Two distinct senses in this repo. Disambiguate by context.
