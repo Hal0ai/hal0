@@ -1099,8 +1099,8 @@ key is rendered, each of these must work:
 
 ## Release
 
-The managing session decided the following on 2026-11-29. This record stays
-PROPOSED until it approves the revised sections 5 and 7.
+The managing session decided the following on 2026-11-29, before it accepted
+the revised record later that day (see Status).
 
 - **v1.9.0 (freeze about 2026-12-11, tag by 2026-12-18), if each is read clear
   before the freeze:**
