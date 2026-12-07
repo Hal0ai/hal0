@@ -68,6 +68,12 @@ data and the settings that connect it to hal0.
    verification can restore matching data and digest together.
    [Catalog and bump bot (#4037)](https://github.com/Hal0ai/hal0/issues/4037).
 
+   **Follow-up (operator, 2026-12-07; the Decision comment is on #4037).**
+   The catalog is a signed file in its own repository that boxes fetch. A
+   pin moves only after an automated install, connect and smoke run passes
+   on real hardware. Scheduled windows on the test guests serve until a
+   dedicated gate box exists; whether to buy one is a separate decision.
+
 ## Upgrading a 1.x installation
 
 The 2.0 updater detects existing apps and lists them in the Hub with migration
@@ -83,6 +89,12 @@ app data and the selected hal0 connections before retiring the old service.
 A failed cutover must allow the previous version to resume with its original
 state. Validate each migration against a populated 1.x fixture, including
 the case where the operator defers migration and the case where cutover fails.
+
+**How long an unmigrated 1.x app is kept (operator, 2026-12-07; the Decision
+comment is on #4038).** 2.0 runs an app the operator has not migrated
+unchanged, and still moves its pin. From 2.1 an unmigrated app keeps running
+but is frozen: its pin no longer moves, and the Hub shows "migrate to update"
+for it. The 1.x install code for apps is deleted at the next major release.
 
 ## Relationship to existing decisions
 
