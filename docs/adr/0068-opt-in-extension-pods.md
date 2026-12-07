@@ -10,6 +10,15 @@ before the work it gates is built.
 [Extension pod decision (#4033)](https://github.com/Hal0ai/hal0/issues/4033)
 and [Hub epic (#4384)](https://github.com/Hal0ai/hal0/issues/4384).
 
+**Superseded in part (2026-12-07).** The operator set a new direction for
+2.0; the Decision comments are on #3391. Decision 1 is reversed for 2.0: a
+fresh 2.0 install ships Hermes and memory, wired. Installing apps is not part
+of 2.0, so the pod and Hub plan in decisions 2 to 5 is not a 2.0 gate and
+moves to after 2.0. Decisions 2 to 5 and the 2026-12-07 additions remain the
+starting point for that later work. The design keeps room for two types of
+app: one hal0 installs and runs, and one that connects with an endpoint and a
+key.
+
 ## Context
 
 In 1.x, a hal0 release carries pins for applications whose configuration
