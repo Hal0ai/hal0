@@ -1,5 +1,15 @@
 # Roadmap to Hal0 2.0
 
+> **Out of date (2026-12-07).** The operator has set a new direction for 2.0,
+> recorded on [#3391](https://github.com/Hal0ai/hal0/issues/3391) and in the
+> [v2.0.0 milestone](https://github.com/Hal0ai/hal0/milestone/16). The headline
+> is that slots are the switchboard: apps call a slot name, never a model name.
+> The chat is chat-forward and aimed at Hermes, and a fresh install ships Hermes
+> and memory. The native Brain chat engine, Memory Core, routed virtual model ids
+> as a 2.0 gate, and the Extension Store below no longer describe the plan. This
+> file will be rewritten once the remaining open question, whether and how hal0
+> installs other apps, is settled. Until then, the issues are the plan.
+
 Hal0 2.0 should let a home-lab operator discover and install a model that fits
 their hardware, chat with it in Hal0, route requests across local capabilities,
 and optionally connect shared memory and coding agents. AMD Strix Halo is the
