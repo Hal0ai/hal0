@@ -146,6 +146,10 @@ CANNOT_TELL: dict[str, str] = {
 
 _REPO_RE = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9._-]{0,95}/)?[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 _REV_RE = re.compile(r"[0-9a-f]{40}")
+#: One name in a blob link's target (``..`` and ``.`` are handled apart).
+_LINK_PART_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,199}")
+#: The links a blob may pass through before a regular file (repo link, store link, one spare).
+MAX_BLOB_HOPS = 4
 _BLOB_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 #: A file or directory name taken from a JSON file of the snapshot.
 _NAME_RE = re.compile(
@@ -309,7 +313,8 @@ class _Snapshot:
     def __init__(self) -> None:
         self.fds: list[int] = []
         self.revision: str | None = None
-        self.model = self.snap = self.blobs = -1
+        self.model = self.snap = self.blobs = self.hub = -1
+        self.model_name = ""
 
     def open(self, hf_home: str, repo: str) -> None:
         try:
@@ -320,7 +325,9 @@ class _Snapshot:
             raise Incomplete(f"the model cache {hf_home} is reached through a link") from None
         self.fds.append(home)
         hub = self._open(home, "hub", "hub/")
-        model = self._open(hub, "models--" + repo.replace("/", "--"), "the model's cache entry")
+        self.hub = hub
+        self.model_name = "models--" + repo.replace("/", "--")
+        model = self._open(hub, self.model_name, "the model's cache entry")
         self.model = model
         refs = self._open(model, "refs", "refs/")
         try:
@@ -350,12 +357,62 @@ class _Snapshot:
             os.close(fd)
         self.fds = []
 
-    def _blob(self, name: str) -> str:
-        """The blob behind entry ``name``; :class:`Incomplete` unless the hub would have linked it so.
+    def _follow(self, path: list[str], name: str) -> list[str]:
+        """The regular file that ``path`` (names below the hub directory) ends in.
+
+        The last name may be a link, to a name in a directory or above it
+        (huggingface_hub 2.x links a repo's ``blobs/<etag>`` to the shared
+        store ``<hub>/blobs/<xx>/<hash>``). Every directory on the way is
+        opened without following a link, so a chain cannot leave the hub
+        directory: a ``..`` past it, an absolute target, a dangling link, a
+        loop (at most :data:`MAX_BLOB_HOPS` links) and a final non-file are
+        all :class:`Incomplete`.
+        """
+        for _ in range(MAX_BLOB_HOPS + 1):
+            opened: list[int] = []
+            try:
+                dfd = self.hub
+                for i, part in enumerate(path[:-1]):
+                    dfd = _subdir(dfd, part, "/".join(path[: i + 1]))
+                    opened.append(dfd)
+                try:
+                    st = os.stat(path[-1], dir_fd=dfd, follow_symlinks=False)
+                    target = os.readlink(path[-1], dir_fd=dfd) if stat.S_ISLNK(st.st_mode) else ""
+                except FileNotFoundError:
+                    raise Incomplete(f"{name} is missing (its blob is gone)") from None
+            except Absent:
+                raise Incomplete(f"{name} is missing (its blob is gone)") from None
+            finally:
+                for fd in reversed(opened):
+                    os.close(fd)
+            if stat.S_ISREG(st.st_mode):
+                return path
+            if not target:
+                raise Incomplete(f"{name} is not a regular file in the cache")
+            below = path[:-1]
+            for part in target.split("/"):
+                if part in ("", "."):
+                    continue
+                if part == "..":
+                    if not below:
+                        raise Incomplete(f"{name} links out of the model cache")
+                    below.pop()
+                elif _LINK_PART_RE.fullmatch(part):
+                    below.append(part)
+                else:
+                    raise Incomplete(f"{name} links out of the model cache")
+            if target.startswith("/") or not below or below == path[:-1]:
+                raise Incomplete(f"{name} links out of the model cache")
+            path = below
+        raise Incomplete(f"{name} is a chain of links that does not end (a loop or too long)")
+
+    def _blob(self, name: str) -> list[str]:
+        """The blob behind entry ``name`` (names below the hub directory); :class:`Incomplete` unless the hub would have linked it so.
 
         huggingface_hub makes every snapshot entry a relative link into the
         repo's ``blobs/``: exactly ``../`` * (depth + 1) + ``blobs/<hex>``,
-        every directory on the way a real one, the blob a regular file.
+        every directory on the way a real one. The blob is a regular file, or a
+        link chain that ends in one inside the hub directory (:meth:`_follow`).
         """
         if not _NAME_RE.fullmatch(name):
             raise Incomplete(f"{name!r} is not a file name the gate checks")
@@ -381,13 +438,7 @@ class _Snapshot:
         blob = target[len(prefix) :] if target.startswith(prefix) else ""
         if not _BLOB_RE.fullmatch(blob):
             raise Incomplete(f"{name} links out of its snapshot")
-        try:
-            st = os.stat(blob, dir_fd=self.blobs, follow_symlinks=False)
-        except FileNotFoundError:
-            raise Incomplete(f"{name} is missing (its blob is gone)") from None
-        if not stat.S_ISREG(st.st_mode):
-            raise Incomplete(f"{name} is not a regular file in the cache")
-        return blob
+        return self._follow([self.model_name, "blobs", blob], name)
 
     def has(self, name: str) -> bool:
         try:
@@ -439,11 +490,21 @@ class _Snapshot:
                 raise
 
     def json(self, name: str) -> object:
-        blob = self._blob(name)
+        path = self._blob(name)
+        opened: list[int] = []
         try:
-            raw = _read_at(self.blobs, blob, name, CONTENT_CAP)
+            dfd = self.hub
+            for i, part in enumerate(path[:-1]):
+                dfd = _subdir(dfd, part, "/".join(path[: i + 1]))
+                opened.append(dfd)
+            raw = _read_at(dfd, path[-1], name, CONTENT_CAP)
+        except Absent:
+            raise Incomplete(f"{name} is missing (its blob is gone)") from None
         except UnsafePath as exc:
             raise Incomplete(f"{name} cannot be read ({exc.strerror})") from None
+        finally:
+            for fd in reversed(opened):
+                os.close(fd)
         if raw is None:
             raise Incomplete(f"{name} is missing (its blob is gone)")
         try:
@@ -1064,6 +1125,14 @@ def _emit(decision: dict, *, report: bool) -> int:
         reason = _cut(str(decision.get("reason")))
         print(f"hal0-hs-start-gate: refusing the start: {reason}", file=sys.stderr)
         return 1
+    # An allowed start gets one line too, so the journal says how the engine came
+    # up. The gate runs once per start and an allowed start is not retried, so
+    # this is one line per start; the reason carries model names and the
+    # endpoint, never a token.
+    mode = "offline" if decision.get("outcome") == "offline" else "online"
+    print(
+        f"hal0-hs-start-gate: starting {mode}: {_cut(str(decision.get('reason')))}", file=sys.stderr
+    )
     return 0
 
 

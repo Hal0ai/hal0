@@ -394,6 +394,35 @@ async def status(request: Request) -> dict[str, object]:
     }
 
 
+@router.get("/local-callers")
+async def local_callers_report() -> dict[str, object]:
+    """Who on the box connects, and the keyless ADMIN requests they make (#4184).
+
+    ADMIN-gated (its rule in ``exposure.py``): it names accounts. It reports
+    only, and nothing reads it to decide access:
+
+    - ``attribution``: the start-up self-test, the lookup paths in use, the
+      outcome counts, lookup p50 and p99, and the last 32 local records;
+    - ``loopback_keyless``: warn-only rule 1's counts per route and per account
+      since hal0-api started;
+    - ``forwarded``: uvicorn's proxy-header settings as this server runs them,
+      and hal0's own ``trust_forwarded_for``.
+
+    Never returns a key, a header or a query string.
+    """
+    from hal0.api import local_attribution, local_callers
+
+    return {
+        "has_admin_key": has_admin_key(),
+        "attribution": local_attribution.snapshot(),
+        "loopback_keyless": local_callers.snapshot(),
+        "forwarded": {
+            **local_attribution.forwarded_settings(),
+            "trust_forwarded_for": trust_forwarded_for_enabled(),
+        },
+    }
+
+
 @router.get("/exposure", response_model=ExposureResponse)
 async def exposure() -> ExposureResponse:
     """Serialize the deny-by-default route classification table.

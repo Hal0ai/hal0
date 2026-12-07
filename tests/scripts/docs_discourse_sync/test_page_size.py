@@ -237,6 +237,17 @@ def test_split_rest_api_pages_have_distinct_topics() -> None:
     )
 
 
+def test_split_doctor_rows_page_has_distinct_topic() -> None:
+    # The doctor all row descriptions moved out of cli-doctor-agents, which sat
+    # at the cap, when the local-caller rows were added (#4184). The original
+    # keeps its topic; the rows page gets one of its own.
+    docs = {d.rel_key: d for d in discovery.discover_docs(REPO_ROOT / "docs")}
+    first = docs["reference/cli-doctor-agents"]
+    second = docs["reference/cli-doctor-rows"]
+    assert first.external_id == "hal0-docs--reference--cli-doctor-agents"
+    assert second.external_id == "hal0-docs--reference--cli-doctor-rows"
+
+
 def test_split_memory_pages_have_distinct_topics() -> None:
     # Three memory pages sat within 300 characters of the headroom (#3896,
     # #3955). The embedder switch moved out of enable-memory, the knowledge

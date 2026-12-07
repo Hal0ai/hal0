@@ -354,7 +354,7 @@ next `hal0 agent reprovision hermes --repair`.
 A rotation does end connections that were using the old key: open WebSockets
 close with code `4401` and open SSE streams end with an `event: revoked` frame,
 so a long-lived MCP or event client must reconnect with the new key. See
-[Revoked streams](/docs/operate/auth#revoked-streams).
+[Revoked streams](/docs/operate/auth-sessions#revoked-streams).
 
 <Aside type="tip">
 `X-hal0-Agent` is a caller **label**, not a credential: it stamps the audit

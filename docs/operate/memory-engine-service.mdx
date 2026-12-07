@@ -245,7 +245,11 @@ WantedBy=multi-user.target
     for the embedder, `modules.json`, `sentence_bert_config.json`,
     `config_sentence_transformers.json` and the `config.json` of every module
     `modules.json` lists, each linked into `blobs/` as the library links it.
-    No link is followed and no model file is opened. A model that keeps its
+    A `blobs/` entry may itself be a link into the cache-wide shared store
+    (`hub/blobs/<xx>/<hash>`, written by huggingface_hub 2.x) when the chain
+    ends in a regular file inside `hub/`; a chain that leaves it, dangles or
+    loops is incomplete. No directory link is followed and no model file is
+    opened. A model that keeps its
     Transformer under `0_Transformer` is checked there.
   - **Files a model does not ship:** some embedders have no
     `config_sentence_transformers.json` or no `modules.json` at all. When the
@@ -282,7 +286,10 @@ WantedBy=multi-user.target
     and the journal line says the repository needs one; from an account that
     is not allowed to look at the token file, the line says it could not check
     for one. Answered: an empty
-    file, and the engine starts online and fetches. Not answered: the start is
+    file, and the engine starts online and fetches. Every allowed start writes
+    one journal line, `hal0-hs-start-gate: starting offline: <why>` or
+    `starting online: <why>`, naming the models and the file or host behind
+    the decision (never a token). Not answered: the start is
     refused with one journal line naming the model and the file, and retried
     with a back-off from 3 seconds to 5 minutes over ten steps and no start
     limit, so the engine starts by itself once the network or the file is

@@ -2,9 +2,11 @@
 
 ## Status
 
-**Proposed for hal0 2.0.** This draft records the operator's 2026-12-03
-decisions for the extension pod and Hub work. The implementation and the
-open questions below still need review.
+**ACCEPTED (2026-12-07) for hal0 2.0.** The operator accepted this record on
+2026-12-07; the Decision comment is on #4033. It records the operator's
+2026-12-03 decisions for the extension pod and Hub work. Nothing below is
+built yet. Each open decision listed at the end is settled, with its evidence,
+before the work it gates is built.
 [Extension pod decision (#4033)](https://github.com/Hal0ai/hal0/issues/4033)
 and [Hub epic (#4384)](https://github.com/Hal0ai/hal0/issues/4384).
 

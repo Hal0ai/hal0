@@ -52,8 +52,9 @@ import contextlib
 import functools
 import logging
 import os
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -1359,7 +1360,7 @@ def _flm_store_moved(
 
 
 async def _follow_moved_flm_store(
-    new_flm_store: str, reply: dict[str, Any], *, old_store: str
+    new_flm_store: str, reply: dict[str, Any], *, old_store: str, lock_held: bool = False
 ) -> None:
     """After the switch: point flm's host cache at the moved FLM store, and check ownership.
 
@@ -1376,7 +1377,9 @@ async def _follow_moved_flm_store(
 
     if not _same_place(old_store, new_flm_store):
         reply["link"] = await asyncio.to_thread(
-            repoint_flm_link_after_store_move, old_store, new_flm_store
+            functools.partial(
+                repoint_flm_link_after_store_move, old_store, new_flm_store, lock_held=lock_held
+            )
         )
     blocked, unreadable = await asyncio.to_thread(
         _folders_the_container_cannot_write, new_flm_store
@@ -1388,6 +1391,46 @@ async def _follow_moved_flm_store(
             + (f" ({unreadable} could not be read)" if unreadable else "")
             + "; run `sudo hal0 doctor perms --fix` before the next FLM pull"
         )
+
+
+@contextlib.asynccontextmanager
+async def _hold_flm_store_lock() -> AsyncIterator[None]:
+    """Hold flm's cache-move lock across awaits (#4316).
+
+    ``hal0 doctor perms --fix`` moves flm's cache into the FLM store from
+    another process, under :func:`~hal0.providers.flm._flm_store_lock` (#4287).
+    A store move that carries the FLM store holds it for the file move, the
+    hal0.toml switch and the link re-point. The lock is a thread lock plus an
+    ``flock``, so one worker thread takes it, parks, and releases it when the
+    section ends; the event loop never blocks on it. A second mover waits up to
+    ten seconds, then ``FLMStoreLinkError`` stops this move before it has
+    changed anything.
+    """
+    from hal0.config.paths import default_flm_models_dir
+    from hal0.providers.flm import _flm_store_lock
+
+    loop = asyncio.get_running_loop()
+    acquired: asyncio.Future[None] = loop.create_future()
+    release = threading.Event()
+
+    def hold() -> None:
+        try:
+            with _flm_store_lock(default_flm_models_dir()):
+                loop.call_soon_threadsafe(acquired.set_result, None)
+                release.wait()
+        except BaseException as exc:
+            if not acquired.done():
+                loop.call_soon_threadsafe(acquired.set_exception, exc)
+            else:
+                raise
+
+    worker = loop.run_in_executor(None, hold)
+    try:
+        await acquired
+        yield
+    finally:
+        release.set()
+        await asyncio.shield(worker)
 
 
 async def _move_then_switch(
@@ -1422,78 +1465,88 @@ async def _move_then_switch(
     config, so a concurrent settings/graph/auth/channel write survives and the
     critical section stays as short as every other writer's.
     """
-    migration_result_dict: dict[str, Any] | None = None
-    if plan.needed:
-        try:
-            mig = await asyncio.to_thread(execute_migration, plan)
-        except OSError as exc:
-            raise Hal0Error(
-                f"migration failed: {exc}",
-                code="models.store_migration_failed",
-                details={
-                    "source": plan.source,
-                    "target": plan.target,
-                    "error": str(exc),
-                },
-            ) from exc
-        if mig.failed and not mig.moved:
-            raise Hal0Error(
-                f"migration moved no files; first failure: {mig.failed[0]}",
-                code="models.store_migration_failed",
-                details={
-                    "source": plan.source,
-                    "target": plan.target,
-                    "failed": mig.failed,
-                },
+    # One critical section when the move carries the FLM store (#4316): the file
+    # move, the hal0.toml switch and the link re-point. ``hal0 doctor perms --fix``
+    # takes the same lock from another process and reads ``flm_store`` after it
+    # has it, so it sees either the old store with the models still in it or the
+    # new store with the link moved, never the old setting over moved models.
+    holds_flm_store = flm is not None and flm.state == "moves"
+    async with _hold_flm_store_lock() if holds_flm_store else contextlib.nullcontext():
+        migration_result_dict: dict[str, Any] | None = None
+        if plan.needed:
+            try:
+                mig = await asyncio.to_thread(execute_migration, plan)
+            except OSError as exc:
+                raise Hal0Error(
+                    f"migration failed: {exc}",
+                    code="models.store_migration_failed",
+                    details={
+                        "source": plan.source,
+                        "target": plan.target,
+                        "error": str(exc),
+                    },
+                ) from exc
+            if mig.failed and not mig.moved:
+                raise Hal0Error(
+                    f"migration moved no files; first failure: {mig.failed[0]}",
+                    code="models.store_migration_failed",
+                    details={
+                        "source": plan.source,
+                        "target": plan.target,
+                        "failed": mig.failed,
+                    },
+                )
+            migration_result_dict = {
+                "source": mig.source,
+                "target": mig.target,
+                "moved": list(mig.moved),
+                "failed": list(mig.failed),
+                # Moved whole, but the old copy could not be removed (#3987).
+                "left_behind": list(mig.left_behind),
+            }
+
+        # The FLM store follows the files when the move carried it (#4174): its key
+        # is rewritten in the same write as ``store``, so the two never disagree.
+        new_flm_store: str | None = None
+        flm_reply: dict[str, Any] | None = None
+        if flm is not None:
+            new_flm_store, flm_reply = _flm_store_moved(
+                flm, migration_result_dict, moved_from=flm_moved_from
             )
-        migration_result_dict = {
-            "source": mig.source,
-            "target": mig.target,
-            "moved": list(mig.moved),
-            "failed": list(mig.failed),
-            # Moved whole, but the old copy could not be removed (#3987).
-            "left_behind": list(mig.left_behind),
-        }
 
-    # The FLM store follows the files when the move carried it (#4174): its key
-    # is rewritten in the same write as ``store``, so the two never disagree.
-    new_flm_store: str | None = None
-    flm_reply: dict[str, Any] | None = None
-    if flm is not None:
-        new_flm_store, flm_reply = _flm_store_moved(
-            flm, migration_result_dict, moved_from=flm_moved_from
-        )
+        # Persist hal0.toml — short critical section, fresh read (see the
+        # lock-scope note in this function's docstring).
+        async with hal0_config_txn(request) as txn:
+            fresh = txn.config
+            new_models_raw = dict(fresh.models.model_dump(mode="python"))
+            new_models_raw["store"] = path
+            if new_flm_store is not None:
+                new_models_raw["flm_store"] = new_flm_store
+            try:
+                merged_models = fresh.models.__class__.model_validate(new_models_raw)
+            except ValidationError as exc:
+                raise ConfigInvalidError(
+                    "models config failed schema validation",
+                    details=_validation_error_details(exc),
+                ) from exc
+            merged = fresh.model_copy(update={"models": merged_models})
+            try:
+                txn.save(merged)
+            except OSError as exc:
+                raise Hal0Error(
+                    f"could not persist hal0 config: {exc}",
+                    details={"error": str(exc), "errno": getattr(exc, "errno", None)},
+                ) from exc
 
-    # Persist hal0.toml — short critical section, fresh read (see the
-    # lock-scope note in this function's docstring).
-    async with hal0_config_txn(request) as txn:
-        fresh = txn.config
-        new_models_raw = dict(fresh.models.model_dump(mode="python"))
-        new_models_raw["store"] = path
-        if new_flm_store is not None:
-            new_models_raw["flm_store"] = new_flm_store
-        try:
-            merged_models = fresh.models.__class__.model_validate(new_models_raw)
-        except ValidationError as exc:
-            raise ConfigInvalidError(
-                "models config failed schema validation",
-                details=_validation_error_details(exc),
-            ) from exc
-        merged = fresh.model_copy(update={"models": merged_models})
-        try:
-            txn.save(merged)
-        except OSError as exc:
-            raise Hal0Error(
-                f"could not persist hal0 config: {exc}",
-                details={"error": str(exc), "errno": getattr(exc, "errno", None)},
-            ) from exc
-
-    # Only after the write: a failed write leaves the store, the FLM store and
-    # flm's host link as they were.
-    if flm is not None and new_flm_store is not None and flm_reply is not None:
-        await _follow_moved_flm_store(
-            new_flm_store, flm_reply, old_store=flm_moved_from or flm.current
-        )
+        # Only after the write: a failed write leaves the store, the FLM store and
+        # flm's host link as they were.
+        if flm is not None and new_flm_store is not None and flm_reply is not None:
+            await _follow_moved_flm_store(
+                new_flm_store,
+                flm_reply,
+                old_store=flm_moved_from or flm.current,
+                lock_held=holds_flm_store,
+            )
 
     registry = getattr(request.app.state, "model_registry", None)
     # The moved models' registry paths follow them, still inside the change's

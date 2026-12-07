@@ -438,6 +438,45 @@ def _auth_dev_open_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HAL0_BIND_HOST", "127.0.0.1")
 
 
+def _test_only_absent_record_policy(scope):
+    """TEST SUITE ONLY: a connection record for a request no real server accepted.
+
+    ``TestClient`` and ``httpx.ASGITransport`` never run hal0's uvicorn
+    protocol, so no request they send carries the accept-time record
+    (``hal0.api.local_attribution``). In production a missing record is
+    unattributed. Here a loopback peer reads as root and anything else as a
+    network caller, so tests that use a loopback peer keep behaving as a
+    caller at the console would (#4184). This lives in ``tests/`` only:
+    ``tests/security/test_local_attribution_fallback_guard.py`` fails if
+    ``src/`` names it or reads an environment variable to pick a policy.
+    """
+    import ipaddress
+
+    from hal0.api import local_attribution as la
+
+    client = scope.get("client")
+    try:
+        loopback = bool(client) and ipaddress.ip_address(str(client[0])).is_loopback
+    except ValueError:
+        loopback = False
+    if loopback:
+        return la.Attribution("attributed", uid=0, path="test-fallback", peer=tuple(client))
+    return la.Attribution("network", peer=tuple(client) if client else None)
+
+
+@pytest.fixture(autouse=True)
+def _local_attribution_trusts_test_peers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Install :func:`_test_only_absent_record_policy` for every test (#4184).
+
+    A test that needs production's answer for a missing record sets
+    ``hal0.api.local_attribution._absent_record_policy`` back to
+    ``_production_absent_record_policy`` itself.
+    """
+    from hal0.api import local_attribution
+
+    monkeypatch.setattr(local_attribution, "_absent_record_policy", _test_only_absent_record_policy)
+
+
 @pytest.fixture(autouse=True)
 def _bridge_enabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     """Start every test with the agent bridge recorded as enabled (ADR-0043).

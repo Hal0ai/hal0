@@ -69,3 +69,20 @@ def test_serve_bounds_graceful_shutdown(captured_bind: dict[str, Any]) -> None:
     assert result.exit_code == 0, result.output
     assert isinstance(captured_bind.get("timeout_graceful_shutdown"), int)
     assert captured_bind["timeout_graceful_shutdown"] > 0
+
+
+def test_serve_runs_the_attributing_protocol(captured_bind: dict[str, Any]) -> None:
+    """#4184: local connections are attributed at accept by hal0's protocol."""
+    result = runner.invoke(cli_main.app, ["serve"])
+    assert result.exit_code == 0, result.output
+    from hal0.api.local_attribution import PROTOCOL_PATH
+
+    assert captured_bind["http"] == PROTOCOL_PATH == "hal0.api.local_attribution:Hal0HttpProtocol"
+
+
+def test_serve_leaves_uvicorns_proxy_settings_alone(captured_bind: dict[str, Any]) -> None:
+    """#4184 reports the trusted proxy list; passing it explicitly is #4280's change."""
+    result = runner.invoke(cli_main.app, ["serve"])
+    assert result.exit_code == 0, result.output
+    assert "proxy_headers" not in captured_bind
+    assert "forwarded_allow_ips" not in captured_bind
