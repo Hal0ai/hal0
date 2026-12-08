@@ -165,9 +165,8 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
     return {
       key: `slot-${s.name}`,
       lead: (
-        <span className="agents-slotlead">
+        <span className="agents-pillcell" data-state={ready ? 'ready' : 'off'}>
           <SlotPill slot={s.name} kind="model" off={!ready} />
-          <StateMark tone={ready ? 'ok' : 'idle'} tip={fill(ready ? COPY.tip.slotReady : COPY.tip.slotOff, { slot: s.name })} />
         </span>
       ),
       lane: laneOf(s.name),
@@ -267,7 +266,11 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
     lead: <AgentMark name={a.name} />,
     name: a.name,
     nameTip: fill(COPY.tip.delegate, { name: a.name, kind: KIND_LABEL[a.kind] }),
-    detail: a.grants.default_slot ? <SlotPill slot={a.grants.default_slot} kind="model" /> : KIND_LABEL[a.kind],
+    detail: a.grants.default_slot ? (
+      <span className="agents-pillcell">
+        <SlotPill slot={a.grants.default_slot} kind="model" />
+      </span>
+    ) : KIND_LABEL[a.kind],
     detailTip: KIND_LABEL[a.kind],
     control: (
       <Switch

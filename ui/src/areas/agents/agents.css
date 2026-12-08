@@ -315,14 +315,14 @@
   white-space: nowrap;
 }
 
-.agents-slotlead {
+.agents-pillcell {
   display: inline-flex;
+  width: calc(var(--space-8) * 2);
   max-width: 100%;
   min-width: 0;
-  overflow: hidden;
-  padding-left: var(--space-3);
-  align-items: center;
-  gap: var(--space-2);
+}
+.u-list .agents-pillcell {
+  width: 100%;
 }
 .agents-bankrow {
   display: flex;

@@ -152,7 +152,11 @@ export function AgentsView({ route }: { route: Route }) {
           </b>
           <span className="agents-row-sub">
             <RowMark agent={a} slot={slot} state={st} />
-            {slot ? <SlotPill slot={slot} kind="model" off={st?.state !== 'ready'} /> : null}
+            {slot ? (
+              <span className="agents-pillcell">
+                <SlotPill slot={slot} kind="model" off={st?.state !== 'ready'} />
+              </span>
+            ) : null}
           </span>
         </span>
         <Icon name="right" />
