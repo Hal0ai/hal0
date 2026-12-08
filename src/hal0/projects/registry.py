@@ -130,6 +130,16 @@ class ProjectStore:
             row = conn.execute("SELECT * FROM project WHERE slug = ?", (slug,)).fetchone()
         return _project(row) if row else None
 
+    def unregister(self, slug: str) -> bool:
+        """Forget a project. The folder on disk is never touched; only the row goes.
+
+        True when a project was registered under that slug. No other table holds a foreign key to
+        it: a run keeps its project name as plain text.
+        """
+        with connect(self._path) as conn, tx(conn):
+            gone = conn.execute("DELETE FROM project WHERE slug = ?", (slug,)).rowcount
+        return gone > 0
+
     def list(self) -> list[Project]:
         with connect(self._path) as conn:
             rows = conn.execute("SELECT * FROM project ORDER BY slug").fetchall()

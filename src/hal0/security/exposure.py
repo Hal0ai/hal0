@@ -595,6 +595,8 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/projects"),
         ("POST", "/api/projects"),
         ("PATCH", "/api/projects/{slug}"),
+        ("DELETE", "/api/projects/{slug}"),
+        ("GET", "/api/projects/{slug}/files"),
         ("POST", "/api/projects/{slug}/runs/{run_id}/merge-request"),
         ("GET", "/api/projects/{slug}/runs/{run_id}/merge-request"),
         ("POST", "/api/projects/{slug}/runs/{run_id}/decline"),

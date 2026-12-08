@@ -14,7 +14,8 @@ export const V2 = {
   banks: '/api/memory/banks', // GET (E, proposed)
   bank: (id: string) => `/api/memory/banks/${enc(id)}`, // PATCH { consolidation } (E, proposed)
   projects: '/api/projects', // GET, POST (C, proposed)
-  project: (slug: string) => `/api/projects/${enc(slug)}`, // PATCH, DELETE (C, proposed)
+  project: (slug: string) => `/api/projects/${enc(slug)}`, // PATCH, DELETE (exact: projects2.py; DELETE only unregisters, the folder stays)
+  projectFiles: (slug: string) => `/api/projects/${enc(slug)}/files`, // GET { files: [{path,size}], truncated } (exact: projects2.py)
   runMerge: (slug: string, id: string) => `/api/projects/${enc(slug)}/runs/${enc(id)}/merge-request`, // GET (exact: projects2.py:239)
   runMergeDo: (slug: string, id: string) => `/api/projects/${enc(slug)}/runs/${enc(id)}/merge`, // POST { target } (exact: projects2.py:277)
   runMergeDecline: (slug: string, id: string) => `/api/projects/${enc(slug)}/runs/${enc(id)}/decline`, // POST (exact: projects2.py:257)
@@ -49,6 +50,7 @@ export const V2_METHODS: Record<V2Key, readonly string[]> = {
   bank: ['PATCH'],
   projects: ['GET', 'POST'],
   project: ['PATCH', 'DELETE'],
+  projectFiles: ['GET'],
   runMerge: ['GET'],
   runMergeDo: ['POST'],
   runMergeDecline: ['POST'],

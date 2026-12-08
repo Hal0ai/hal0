@@ -1354,5 +1354,20 @@
       "area": "memory (the route exists; it needs the memory engine)",
       "code": "memory.engine_unsupported"
     }
+  ],
+  "with_project": [
+    {
+      "method": "GET",
+      "path": "/api/projects/demo/files",
+      "shape": {
+        "files": [
+          {
+            "path": "string",
+            "size": "number"
+          }
+        ],
+        "truncated": "boolean"
+      }
+    }
   ]
 }

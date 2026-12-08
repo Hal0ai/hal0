@@ -108,6 +108,11 @@ add('PATCH', new RegExp(`^/api/memory/banks/${ID}$`), (m, r, s) => {
   b.consolidation = Boolean(asObj(r.body).consolidation)
   return ok(b)
 })
+const PROJECT_FILES = [
+  { path: 'README.md', size: 1204 },
+  { path: 'docs/guide.md', size: 5310 },
+  { path: 'src/index.ts', size: 880 },
+]
 add('GET', rx(V2.projects), (_m, _r, s) => ok({ projects: s.projects.map(({ name: _n, default_agent: _a, instructions: _i, ...row }) => row) }))
 add('POST', rx(V2.projects), (_m, r, s) => {
   const p = { ...PROJECTS[0], ...asObj(r.body) } as Project
@@ -121,9 +126,16 @@ add('PATCH', new RegExp(`^/api/projects/${ID}$`), (m, r, s) => {
   return ok(p)
 })
 add('DELETE', new RegExp(`^/api/projects/${ID}$`), (m, _r, s) => {
-  s.projects = s.projects.filter((x) => x.slug !== seg(m))
-  return ok({ ok: true })
+  const slug = seg(m)
+  if (!s.projects.some((x) => x.slug === slug)) return missing()
+  s.projects = s.projects.filter((x) => x.slug !== slug)
+  return ok({ slug, unregistered: true })
 })
+add('GET', new RegExp(`^/api/projects/${ID}/files$`), (m, _r, s) =>
+  s.projects.some((x) => x.slug === seg(m))
+    ? ok({ files: PROJECT_FILES, truncated: false })
+    : missing(),
+)
 add('GET', new RegExp(`^/api/projects/${ID}/runs/${ID}/merge-request$`), () => ok(MERGE))
 add('POST', new RegExp(`^/api/projects/${ID}/runs/${ID}/merge$`), () => ok({ sha: 'abc1234', undo_tag: 'hal0/undo-1', mode: 'manual' }))
 add('POST', new RegExp(`^/api/projects/${ID}/runs/${ID}/decline$`), () => ok({ state: 'declined' }))

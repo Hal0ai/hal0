@@ -171,7 +171,8 @@
     {
       "method": "DELETE",
       "path": "/api/projects/{slug}",
-      "served": false
+      "served": true,
+      "model": null
     },
     {
       "method": "PATCH",
