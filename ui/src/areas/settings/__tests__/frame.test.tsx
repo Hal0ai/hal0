@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from 'react'
-import { beforeEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { mount } from '../../../test/mount'
 import { SettingsView } from '../SettingsView'
 import { SECTIONS, SETTINGS_INDEX, searchSettings } from '../index-entries'
@@ -13,7 +13,11 @@ const route = { area: 'settings' as const, tab: 'access', params: {} }
 beforeEach(() => {
   usePendingStore.setState({ pending: [] })
   window.location.hash = ''
+  // The frame's section reads the box; the tests here are about the frame itself.
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } })))
 })
+
+afterEach(() => vi.unstubAllGlobals())
 
 interface ProbeProps {
   id: string

@@ -294,6 +294,17 @@ export const handlers: MockHandler[] = [
   { method: 'GET', path: rx('/api/services/health'), reply: (_r, s) => ok(serviceHealth(s)) },
   { method: 'GET', path: rx('/api/profiles'), reply: (_r, s) => ok(profiles(s)) },
   {
+    method: 'POST',
+    path: new RegExp(`^/api/installs/${ID}/rotate$`),
+    reply: (r, s) => {
+      const id = decodeURIComponent(r.url.pathname.split('/').pop() ?? '')
+      const install = s.installs.find((x) => x.id === id)
+      if (!install) return { status: 404, body: { error: { code: 'not_found', message: 'Not found' } } }
+      // The raw key is in this one answer and nowhere else.
+      return ok({ ...install, fingerprint: 'f00d', key: 'h0_0123456789abcdef0123456789abcdef' })
+    },
+  },
+  {
     method: 'GET',
     path: rx('/api/auth/status'),
     reply: (_r, s) => ok({ auth_required: fixture(s).requireAuth, has_admin_key: true, lan_exposed: false, admin_gated: true, admin_sign_in_required: false, tier: 'admin' }),

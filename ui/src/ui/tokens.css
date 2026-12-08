@@ -114,5 +114,7 @@
   /* area: memory */
   /* area: activity */
   /* area: settings */
+  --cols-keys: 34px 64px minmax(0, 1fr) 200px 96px 88px;
+  --cols-keys-phone: 24px 56px minmax(0, 1fr) 76px;
   /* area: runs */
 }

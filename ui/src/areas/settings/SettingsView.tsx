@@ -5,9 +5,10 @@ import { ApplyBar } from './ApplyBar'
 import { COPY, text } from './copy'
 import { SECTIONS, searchSettings, sectionLabel, type SectionId } from './index-entries'
 import { usePending, usePendingStore } from './pending'
+import { Access } from './sections/Access'
 
 /** The body of each section. A task adds its section here as it lands. */
-const BODIES: Partial<Record<SectionId, ComponentType>> = {}
+const BODIES: Partial<Record<SectionId, ComponentType>> = { access: Access }
 
 export interface SettingsViewProps {
   route: Route
