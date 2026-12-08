@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react'
 import { useHardware } from '../../api/hooks/useHardware'
 import { useSlots } from '../../api/hooks/useSlots'
 import { useStatsHardware } from '../../api/hooks/useStatsHardware'
@@ -6,13 +7,49 @@ import { useSystemStats } from '../../api/hooks/useSystemStats'
 import { useThroughputHistory } from '../../api/hooks/useThroughputHistory'
 import type { Route } from '../../app/route'
 import { toHash } from '../../app/route'
-import { AgentMarks, Card, Meter, EmptyState, ListGrid, SlotPill, Spark, StateMark, type Column } from '../../ui'
+import { AgentMark, Card, Meter, EmptyState, laneOf, ListGrid, SlotPill, Spark, StateMark, type Column } from '../../ui'
 import { COPY } from './copy'
-import { PluginCard } from './PluginCard'
-import { callersBySlot, hardwareRows, servingRows, servingTip, servingTone, useAreaAgents, usePluginHealth } from './rows'
+import { callersBySlot, hardwareRows, servingRows, servingTip, servingTone, useAreaAgents } from './rows'
 
 export interface NowTabProps {
   route: Route
+}
+
+const TRAIL = 48
+const TRAIL_MS = 5000
+
+/** The last readings of each metric, kept here because the API serves only the speed history. A point lands every few seconds. */
+function useTrails(latest: Record<string, number | null>): Record<string, number[]> {
+  const now = useRef(latest)
+  now.current = latest
+  const [trails, setTrails] = useState<Record<string, number[]>>({})
+  useEffect(() => {
+    const push = () =>
+      setTrails((prev) => {
+        const next: Record<string, number[]> = {}
+        for (const [k, v] of Object.entries(now.current)) {
+          if (v === null) continue
+          const old = prev[k] ?? [v]
+          next[k] = [...old, v].slice(-TRAIL)
+        }
+        return next
+      })
+    push()
+    const id = setInterval(push, TRAIL_MS)
+    return () => clearInterval(id)
+  }, [])
+  return trails
+}
+
+/** "35 %" becomes a number and a small dim unit. */
+function reading(value: string) {
+  const at = value.indexOf(' ')
+  if (at < 0) return value
+  return (
+    <>
+      {value.slice(0, at)} <i className="ac-unit">{value.slice(at + 1)}</i>
+    </>
+  )
 }
 
 export function NowTab({ route }: NowTabProps) {
@@ -25,8 +62,6 @@ export function NowTab({ route }: NowTabProps) {
   const statsHardware = useStatsHardware()
 
   const agents = agentQuery.status === 'ok' ? agentQuery.data : []
-  const plugin = usePluginHealth(agents)
-  const pluginMissing = agentQuery.status === 'unavailable' || plugin.missing
 
   const hwRows = hardwareRows({
     stats: statsHardware.data,
@@ -34,6 +69,7 @@ export function NowTab({ route }: NowTabProps) {
     throughput: throughput.data,
     hardware: hardware.data,
   })
+  const trails = useTrails(Object.fromEntries(hwRows.map((r) => [r.key, r.raw])))
   const serving = servingRows({
     slots: slotQuery.data ?? [],
     stats: systemStats.data,
@@ -43,38 +79,61 @@ export function NowTab({ route }: NowTabProps) {
   const shown = focus ? serving.filter((r) => r.slot === focus) : serving
 
   const hwColumns: Column<(typeof hwRows)[number]>[] = [
-    { key: 'metric', header: COPY.header.metric, kind: 'text', cell: (r) => r.metric, phone: 'line' },
-    { key: 'value', header: COPY.header.value, kind: 'num', cell: (r) => r.value, tip: (r) => r.value, phone: 1 },
+    { key: 'metric', header: '', kind: 'text', cell: (r) => r.metric, phone: 'line' },
+    { key: 'value', header: '', kind: 'num', cell: (r) => reading(r.value), tip: (r) => r.value, phone: 1 },
     {
       key: 'spark',
       header: '',
       kind: 'chips',
-      cell: (r) => (r.points.length > 0 ? <Spark points={r.points} label={COPY.tip.speed} /> : null),
+      cell: (r) => {
+        const pts = r.points.length > 0 ? r.points : (trails[r.key] ?? [])
+        return pts.length > 1 ? <Spark points={pts} label={COPY.tip.speed} /> : null
+      },
       phone: 'drop',
     },
   ]
 
   const servingColumns: Column<(typeof serving)[number]>[] = [
     {
-      key: 'state',
-      header: '',
-      kind: 'mark',
-      cell: (r) => <StateMark tone={servingTone(r.state)} tip={servingTip(r.state)} />,
+      key: 'slot',
+      header: COPY.header.slot,
+      kind: 'pill',
+      cell: (r) => (
+        <span className="ac-slotcell">
+          <span className="ac-slotname" data-lane={laneOf(r.slot)}>
+            <StateMark tone={servingTone(r.state)} tip={servingTip(r.state)} />
+            {r.slot}
+          </span>
+          <span className="ac-model">{r.model ?? ''}</span>
+        </span>
+      ),
+      tip: (r) => `${r.slot} ${r.model ?? ''}`,
       phone: 'line',
     },
-    { key: 'slot', header: COPY.header.slot, kind: 'pill', cell: (r) => <SlotPill slot={r.slot} kind={r.kind} />, phone: 'line' },
     {
       key: 'agents',
-      header: COPY.header.agents,
+      header: COPY.header.forAgent,
       kind: 'chips',
-      cell: (r) => (r.agents.length > 0 ? <AgentMarks names={r.agents} /> : null),
+      cell: (r) =>
+        r.agents.length > 0 ? (
+          <span className="ac-foragent">
+            <AgentMark name={r.agents[0]} />
+            {r.agents.length > 1 ? `${r.agents[0]} +${r.agents.length - 1}` : r.agents[0]}
+          </span>
+        ) : null,
       tip: (r) => r.agents.join(', '),
       phone: 'drop',
     },
-    { key: 'speed', header: COPY.header.speed, kind: 'num', cell: (r) => (r.speed === null ? '' : r.speed.toFixed(1)), tip: (r) => (r.speed === null ? '' : `${r.speed.toFixed(1)} tok/s`), phone: 1 },
-    { key: 'first', header: COPY.header.first, kind: 'num', cell: (r) => (r.first === null ? '' : String(r.first)), tip: (r) => (r.first === null ? '' : `${r.first} ms`), phone: 'drop' },
-    { key: 'ctx', header: COPY.header.ctx, kind: 'num', cell: (r) => (r.ctx === null ? '' : String(r.ctx)), tip: (r) => (r.ctx === null ? '' : `${r.ctx}`), phone: 'drop' },
-    { key: 'queue', header: COPY.header.queue, kind: 'num', cell: (r) => (r.queue === null ? '' : String(r.queue)), tip: (r) => (r.queue === null ? '' : `${r.queue}`), phone: 'drop' },
+    {
+      key: 'speed',
+      header: COPY.header.speed,
+      kind: 'num',
+      cell: (r) => (r.speed === null || r.speed <= 0 ? '' : <>{r.speed.toFixed(1)} <i className="ac-unit">{COPY.label.tokS}</i></>),
+      tip: (r) => (r.speed === null ? '' : `${r.speed.toFixed(1)} tok/s`),
+      phone: 1,
+    },
+    { key: 'inflight', header: COPY.header.inflight, kind: 'num', cell: (r) => (r.queue === null ? '' : String(r.queue)), tip: (r) => (r.queue === null ? '' : `${r.queue}`), phone: 'drop' },
+    { key: 'queue', header: COPY.header.queue, kind: 'num', cell: () => '', phone: 'drop' },
   ]
 
   const mem = statsHardware.data?.memory
@@ -88,20 +147,22 @@ export function NowTab({ route }: NowTabProps) {
   const system = Math.max(0, limit - free - slotsGb)
   const tones = ['live', 'ok', 'warn', 'err'] as const
   const memParts = [
-    { key: 'sys', value: system, tone: 'idle' as const, tip: `${COPY.label.sysUsed} ${system.toFixed(1)} GB` },
-    ...perSlot.map((p, i) => ({ key: p.name, value: p.gb, tone: tones[i % tones.length] as (typeof tones)[number], tip: `${p.name} ${p.gb.toFixed(1)} GB` })),
-    { key: 'free', value: free, tone: 'idle' as const, tip: `${COPY.label.freeLeg} ${free.toFixed(1)} GB` },
+    { key: 'sys', value: system, tone: 'idle' as const, tip: `${COPY.label.sysUsed} ${system.toFixed(1)} GB`, lane: 'other', label: COPY.label.sys },
+    ...perSlot.map((p, i) => ({ key: p.name, value: p.gb, tone: tones[i % tones.length] as (typeof tones)[number], tip: `${p.name} ${p.gb.toFixed(1)} GB`, lane: laneOf(p.name), label: p.gb > limit / 16 ? `${p.name} ${p.gb.toFixed(1)}` : '' })),
+    { key: 'free', value: free, tone: 'idle' as const, tip: `${COPY.label.freeLeg} ${free.toFixed(1)} GB`, lane: 'free', label: `${COPY.label.free} ${free.toFixed(1)}` },
   ]
 
   return (
     <div className="ac-pg">
       {limit > 0 ? (
-        <Card title={COPY.label.memory} tip={COPY.tip.memory}>
+        <Card title={COPY.label.memory} tip={COPY.tip.memory} actions={<span className="ac-memfree">{COPY.label.free} <b>{free.toFixed(1)} GB</b></span>}>
           <div className="ac-mem">
+            <p className="ac-note">{`${limit.toFixed(0)} GB ${COPY.label.sharedBy}`}</p>
             <Meter parts={memParts} total={limit} />
             <ul className="ac-mem-legend">
               {memParts.map((p) => (
-                <li key={p.key}>
+                <li key={p.key} data-lane={p.lane}>
+                  <i className="ac-sw" />
                   {p.tip}
                 </li>
               ))}
@@ -112,27 +173,27 @@ export function NowTab({ route }: NowTabProps) {
           </div>
         </Card>
       ) : null}
-    <div className="ac-cols">
-      <Card title={COPY.label.hardware} tip={COPY.tip.hardware}>
-        <ListGrid
-          id="hardware"
-          columns={hwColumns}
-          groups={[{ key: 'hardware', rows: hwRows }]}
-          rowKey={(r) => r.key}
-          empty={<EmptyState title={String(COPY.text.nothingRunning)} />}
-        />
-      </Card>
-      <Card title={COPY.label.serving} tip={COPY.tip.serving}>
-        <ListGrid
-          id="serving"
-          columns={servingColumns}
-          groups={[{ key: 'serving', rows: shown }]}
-          rowKey={(r) => r.slot}
-          empty={<EmptyState title={String(COPY.text.nothingRunning)} />}
-        />
-      </Card>
-      <PluginCard health={plugin.health} missing={pluginMissing} />
-    </div>
+      <div className="ac-cols">
+        <Card title={COPY.label.hardware} tip={COPY.tip.hardware} actions={<span className="ac-note">{COPY.label.lastFew}</span>}>
+          <ListGrid
+            id="hardware"
+            columns={hwColumns}
+            groups={[{ key: 'hardware', rows: hwRows }]}
+            rowKey={(r) => r.key}
+            empty={<EmptyState title={String(COPY.text.nothingRunning)} />}
+          />
+        </Card>
+        <Card title={COPY.label.serving} tip={COPY.tip.serving}>
+          <ListGrid
+            id="serving"
+            columns={servingColumns}
+            groups={[{ key: 'serving', rows: shown }]}
+            rowKey={(r) => r.slot}
+            empty={<EmptyState title={String(COPY.text.nothingRunning)} />}
+          />
+          <p className="ac-note ac-card-foot">{String(COPY.text.queueNote)}</p>
+        </Card>
+      </div>
     </div>
   )
 }

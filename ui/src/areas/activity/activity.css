@@ -58,3 +58,23 @@
 .ac-log-line[data-level='error'] { background: var(--err-soft); color: var(--err); }
 .ac-log-line[data-level='debug'] { color: var(--fg-4); }
 .ac-log-line:hover { background: var(--bg-3); }
+
+/* now */
+.ac-cols { align-items: stretch; }
+.ac-cols > :first-child { flex: 3 1 calc(var(--space-8) * 8); }
+.ac-cols > :last-child { flex: 2 1 calc(var(--space-8) * 6); }
+.ac-unit { font-style: normal; font-size: var(--text-xs); color: var(--fg-4); }
+.ac-memfree { margin-left: auto; color: var(--fg-3); font-family: var(--font-mono); font-size: var(--text-sm); }
+.ac-memfree b { color: var(--fg); font-weight: var(--weight-bold); }
+.ac-mem-legend li { display: inline-flex; align-items: center; gap: var(--space-2); }
+.ac-sw { width: var(--space-3); height: var(--space-3); border-radius: var(--radius-sm); background: var(--lane); }
+.ac-mem-legend [data-lane='free'] .ac-sw { background: transparent; border: var(--border-w) solid var(--line-strong); }
+.ac-slotcell { display: flex; flex-direction: column; min-width: 0; }
+.ac-slotname { display: inline-flex; align-items: center; gap: var(--space-3); color: var(--lane); font-family: var(--font-mono); font-weight: var(--weight-bold); }
+.ac-model { color: var(--fg-4); font-family: var(--font-mono); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac-foragent { display: inline-flex; align-items: center; gap: var(--space-3); }
+.ac-card-foot { padding: var(--space-3) var(--space-4); }
+[data-list='hardware'] .u-spark { width: 100%; height: var(--space-6); color: var(--accent); }
+[data-list='hardware'] [data-col='spark'] { padding-right: var(--space-4); }
+.ac-mem { --meter-h: var(--membar-h); }
+.ac-mem .ac-note { margin: 0; }

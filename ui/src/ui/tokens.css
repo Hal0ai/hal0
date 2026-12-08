@@ -187,10 +187,10 @@
   --cols-backends-phone: auto 1fr auto;
   /* area: memory */
   /* area: activity */
-  --cols-hardware: minmax(5rem, 8rem) 5rem minmax(0, 1fr);
+  --cols-hardware: minmax(6rem, 9rem) 6rem minmax(0, 1fr);
   --cols-hardware-phone: minmax(5rem, 8rem) 5rem minmax(0, 1fr);
-  --cols-serving: 1.5rem minmax(0, 1.2fr) minmax(0, 1fr) 6rem 6rem 6rem 5rem;
-  --cols-serving-phone: 1.5rem 1fr 4rem;
+  --cols-serving: minmax(0, 1.4fr) minmax(0, 1fr) 6rem 4.5rem 4rem;
+  --cols-serving-phone: 1fr 5rem;
   --cols-plugin: 9rem 1fr;
   --cols-plugin-phone: 4rem 1fr;
   --cols-usage: minmax(0, 1.3fr) 6rem 6rem 5rem 5rem 5rem;
