@@ -125,3 +125,21 @@ def test_history_keeps_only_the_newest(client: TestClient, monkeypatch) -> None:
     for i in range(6):
         svc.record_event(rid, "text.delta", {"text": str(i)})
     assert [s for s, _, _ in svc.runs.events_after(rid, -1)] == [3, 4, 5]
+
+
+def test_list_narrows_in_the_query_not_after_a_cap(client: TestClient) -> None:
+    svc = client.app.state.run_service  # type: ignore[attr-defined]
+    lead = _key(client)
+    mine = _start(client, lead)
+    for _ in range(12):  # newer runs of someone else, more than the limit
+        svc.runs.create(agent="worker", task="noise", install_id="not-mine")
+    got = client.get("/api/runs?limit=5", headers=lead).json()["runs"]
+    assert [r["id"] for r in got] == [mine["id"]]
+    assert len(client.get("/api/runs?limit=5", headers=OP).json()["runs"]) == 5
+
+
+def test_operator_reads_one_run_and_a_foreign_agent_does_not(client: TestClient) -> None:
+    root = _start(client, _key(client))
+    assert client.get(f"/api/runs/{root['id']}", headers=OP).json()["id"] == root["id"]
+    assert client.get(f"/api/runs/{root['id']}", headers=_other(client)).status_code == 404
+    assert client.get(f"/api/runs/{root['id']}").status_code == 401

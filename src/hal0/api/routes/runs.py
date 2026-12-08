@@ -126,20 +126,15 @@ async def list_runs(
     caller: Caller = Depends(require_caller),
 ) -> JSONResponse:
     """Newest first. The operator sees every run; any other caller sees what it owns."""
-    runs = run_service(request).visible(caller, limit=500)
-    keep = [
-        r
-        for r in runs
-        if (state is None or r.state == state)
-        and (agent is None or r.agent == agent)
-        and (project is None or r.project == project)
-    ]
-    return JSONResponse({"runs": [_json(r) for r in keep[: min(max(limit, 1), 500)]]})
+    runs = run_service(request).visible(
+        caller, state=state, agent=agent, project=project, limit=min(max(limit, 1), 500)
+    )
+    return JSONResponse({"runs": [_json(r) for r in runs]})
 
 
 @router.get("/{run_id}")
 async def get_run(
-    run_id: str, request: Request, caller: Caller = Depends(require_agent)
+    run_id: str, request: Request, caller: Caller = Depends(require_caller)
 ) -> JSONResponse:
     svc = run_service(request)
     run = svc.get_owned(caller, run_id)

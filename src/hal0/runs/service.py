@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import itertools
 import json
 import time
 from collections.abc import Callable
@@ -196,10 +195,29 @@ class RunService:
 
     # -- reads -----------------------------------------------------------------
 
-    def visible(self, caller: Caller, *, limit: int = 100) -> list[Run]:
-        """Newest first: every run for the operator, else what the caller owns."""
-        mine = (r for r in self.runs.list_all() if self.owns(caller, r))
-        return list(itertools.islice(mine, limit))
+    def visible(
+        self,
+        caller: Caller,
+        *,
+        state: str | None = None,
+        agent: str | None = None,
+        project: str | None = None,
+        limit: int = 100,
+    ) -> list[Run]:
+        """Newest first: every run for the operator, else what the caller owns (as ``owns``)."""
+        who: dict[str, str | None] = {}
+        if caller.kind == "run":
+            who = {"run_id": caller.run_id}
+        elif caller.kind != "operator":
+            who = {
+                "agent": caller.agent.name if caller.agent else None,
+                "install_id": caller.install.id if caller.install else None,
+            }
+            if not any(who.values()):
+                return []
+        return self.runs.list_filtered(
+            **who, state=state, by_agent=agent, project=project, limit=limit
+        )
 
     def tree(self, caller: Caller, run_id: str) -> tuple[Run, list[Run]]:
         """A run the caller owns and everything under it, shallowest first."""

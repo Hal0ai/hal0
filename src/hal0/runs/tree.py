@@ -165,11 +165,40 @@ class RunStore:
             ).fetchall()
         return [_run(r) for r in rows]
 
-    def list_all(self, *, limit: int = 500) -> list[Run]:
-        """Newest first; the caller narrows to what it may see."""
+    def list_filtered(
+        self,
+        *,
+        agent: str | None = None,
+        install_id: str | None = None,
+        run_id: str | None = None,
+        state: str | None = None,
+        by_agent: str | None = None,
+        project: str | None = None,
+        limit: int = 100,
+    ) -> list[Run]:
+        """Newest first. ``agent``/``install_id``/``run_id`` narrow to what that caller owns
+        (its agent, its install, or the run and its tree); with none of them every run
+        matches. ``state``/``by_agent``/``project`` are plain filters. The limit applies last."""
+        owner: list[str] = []
+        args: list[Any] = []
+        for col, val in (("agent", agent), ("install_id", install_id), ("id", run_id)):
+            if val is not None:
+                owner.append(f"{col}=?")
+                args.append(val)
+        if run_id is not None:
+            owner.append("root_id=?")
+            args.append(run_id)
+        where = [f"({' OR '.join(owner)})"] if owner else []
+        for col, val in (("state", state), ("agent", by_agent), ("project", project)):
+            if val is not None:
+                where.append(f"{col}=?")
+                args.append(val)
+        sql = "SELECT * FROM run"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
         with connect(self._path) as conn:
             rows = conn.execute(
-                "SELECT * FROM run ORDER BY started_at DESC, id LIMIT ?", (limit,)
+                sql + " ORDER BY started_at DESC, id LIMIT ?", (*args, limit)
             ).fetchall()
         return [_run(r) for r in rows]
 
