@@ -50,6 +50,8 @@ await import('../chrome.jsx')
 const { NotificationBell } = window as unknown as { NotificationBell: React.ComponentType }
 
 
+const { announceNextMajor } = await import('../notifications.jsx')
+
 const URL_ = 'https://hal0.dev/docs/guides/moving-to-2-0/'
 const announce = (version: string | null) => {
   box.updates = {
@@ -79,9 +81,33 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   vi.restoreAllMocks()
+  // The announcement belongs to the store and outlives an unmount; take it back.
+  announceNextMajor(null, () => {})
 })
 
 describe('next-major notice', () => {
+  it('stays when one of two consumers unmounts', () => {
+    announce('2.4.0')
+    const other = document.createElement('div')
+    document.body.appendChild(other)
+    const otherRoot = createRoot(other)
+    act(() => otherRoot.render(React.createElement(NotificationBell)))
+    open()
+    expect(rows().length).toBe(1)
+    act(() => otherRoot.unmount())
+    other.remove()
+    expect(rows().length).toBe(1)
+  })
+
+  it('goes when the state stops announcing it', () => {
+    announce('2.5.0')
+    open()
+    expect(rows().length).toBe(1)
+    announce(null)
+    render()
+    expect(rows().length).toBe(0)
+  })
+
   it('shows nothing when the state carries no announcement', () => {
     announce(null)
     open()

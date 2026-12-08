@@ -68,6 +68,16 @@ export function retractNotifMessage(id) {
   _emit()
 }
 
+// The one next-major announcement on show (#4485). Several components run useNotifications
+// at once, so the message belongs to the store, not to whichever of them mounted: a newer
+// announcement replaces it and an answer without one removes it, but an unmount does not.
+let _nextMajorId = null
+export function announceNextMajor(id, publish) {
+  if (_nextMajorId && _nextMajorId !== id) retractNotifMessage(_nextMajorId)
+  _nextMajorId = id
+  if (id) publish()
+}
+
 export function dismissNotifMessage(id) {
   _store.msgs = _store.msgs.filter((m) => m.id !== id)
   _store.dismissed.add(id)
@@ -145,19 +155,16 @@ export function useNotifications() {
   const nextMajorVersion = nextMajor?.version
   const nextMajorUrl = nextMajor?.url
   useEN(() => {
-    if (!nextMajorVersion || !nextMajorUrl) return
-    const id = `next-major:${nextMajorVersion}`
-    hal0Notify({
-      id,
+    if (!updates.data) return // not answered yet: keep what is shown
+    announceNextMajor(nextMajorVersion && nextMajorUrl ? `next-major:${nextMajorVersion}` : null, () => hal0Notify({
+      id: `next-major:${nextMajorVersion}`,
       kind: 'info',
       title: `hal0 ${nextMajorVersion} is out.`,
       body: 'It is a fresh install, not an update: settings and agents are not carried over. Your model files are kept.',
       link: nextMajorUrl,
       linkLabel: 'How to move to 2.0',
-    })
-    // A newer announcement replaces this one, and none removes it.
-    return () => retractNotifMessage(id)
-  }, [nextMajorVersion, nextMajorUrl])
+    }))
+  }, [!!updates.data, nextMajorVersion, nextMajorUrl])
 
   // Model updates (HF) — probed app-level so the bell fires without the
   // Models page ever being opened. Derives LIVE from /api/models
