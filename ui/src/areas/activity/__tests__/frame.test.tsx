@@ -29,7 +29,7 @@ describe('activity frame', () => {
     restore.push(stubFetch({}))
     restore.push(stubEventSource().restore)
     const m = mount(<ActivityView route={route()} />)
-    expect(m.all('.u-tab').map((t) => t.textContent)).toEqual(['Now', 'Usage', 'Events', 'Logs', 'Runs'])
+    expect(m.all('.u-tab').map((t) => t.textContent)).toEqual(['Now', 'Runs', 'Usage', 'Events', 'Logs'])
     m.unmount()
   })
 

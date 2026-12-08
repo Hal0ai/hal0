@@ -7,7 +7,6 @@ describe('hardwareRows load figures', () => {
     const rows = hardwareRows({
       stats: { gpu_util: 0.85, cpu_util: 0.111, npu_util: 0.5 } as never,
       power: null,
-      throughput: null,
       hardware: undefined,
     })
     const by = Object.fromEntries(rows.map((r) => [r.key, r.value]))

@@ -2,7 +2,7 @@ import './activity.css'
 import { useState } from 'react'
 import { useRoute, type Route } from '../../app/route'
 import { useSlots } from '../../api/hooks/useSlots'
-import { useStatsHardware } from '../../api/hooks/useStatsHardware'
+import { useBoxMemory } from '../../api/v2/boxMemory'
 import { Button, PageHeader, Tabs } from '../../ui'
 import { COPY } from './copy'
 import { Diagnostics } from './Diagnostics'
@@ -15,7 +15,7 @@ import { LOADED_SLOT_STATES, useVerdictInput } from './rows'
 import { VerdictStrip } from './VerdictStrip'
 import { verdict } from './verdict'
 
-export const ACTIVITY_TABS = ['now', 'usage', 'events', 'logs', 'runs'] as const
+export const ACTIVITY_TABS = ['now', 'runs', 'usage', 'events', 'logs'] as const
 export type ActivityTab = (typeof ACTIVITY_TABS)[number]
 
 /** The tab of a route; anything unknown is the first tab. */
@@ -25,10 +25,10 @@ export function tabOf(value: string | undefined): ActivityTab {
 
 const TAB_LIST = [
   { value: 'now' as const, label: COPY.tab.now },
+  { value: 'runs' as const, label: COPY.tab.runs },
   { value: 'usage' as const, label: COPY.tab.usage },
   { value: 'events' as const, label: COPY.tab.events },
   { value: 'logs' as const, label: COPY.tab.logs },
-  { value: 'runs' as const, label: COPY.tab.runs },
 ]
 
 export function ActivityView({ route }: { route: Route }) {
@@ -37,7 +37,7 @@ export function ActivityView({ route }: { route: Route }) {
   const tab = tabOf(route.tab)
   const problems = verdict(useVerdictInput())
   const slots = useSlots().data ?? []
-  const free = useStatsHardware().data?.memory?.ram?.free_gb
+  const free = useBoxMemory()?.freeGb
   const loaded = slots.filter((x) => LOADED_SLOT_STATES.has(String(x.state ?? '').toLowerCase()))
   const summary = {
     loaded: loaded.length,

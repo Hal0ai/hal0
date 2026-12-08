@@ -77,3 +77,16 @@
 [data-list='hardware'] [data-col='spark'] { padding-right: var(--space-4); }
 .ac-mem { --meter-h: var(--membar-h); }
 .ac-mem .ac-note { margin: 0; }
+
+/* hardware rows: dot, name, info icon | value | line across the rest */
+.ac-hwname { display: inline-flex; align-items: center; gap: var(--space-3); }
+.ac-info { display: inline-grid; place-items: center; color: var(--fg-4); }
+.ac-info .u-icon { width: var(--space-4); height: var(--space-4); }
+.ac-hwval { display: inline-flex; flex-direction: column; align-items: flex-end; }
+.ac-hwsub { font-style: normal; font-size: var(--text-xs); color: var(--fg-4); }
+[data-list='hardware'] [data-col='spark'] .u-spark { width: 100%; height: var(--space-6); color: var(--warn); }
+
+/* the plugin line on Now */
+.ac-plugin { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: var(--border-w) solid var(--line); border-radius: var(--radius-md); background: var(--bg-1); flex-wrap: wrap; }
+.ac-plugin-line { color: var(--fg-3); font-size: var(--text-sm); flex: 1; min-width: 0; }
+.ac-reading { white-space: nowrap; }
