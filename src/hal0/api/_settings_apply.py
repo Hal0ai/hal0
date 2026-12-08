@@ -150,8 +150,7 @@ SERVICE_HAL0_API: str = "hal0-api"
 #                                            .realtime`` fresh on every WS
 #                                            connect; the settings PUT
 #                                            refreshes app.state.hal0_config
-#                                            in place, same as brain_chat.*
-#                                            above — no restart needed).
+#                                            in place — no restart needed).
 #
 # Nested field names are written dot-notation (``slots.max_slots``)
 # because the registry is keyed off the path the PUT body uses. The
@@ -369,17 +368,6 @@ _HAL0_REGISTRY: dict[str, ApplyPlanEntry] = {
     "activity.enabled": {"apply_class": "service-restart", "services": [SERVICE_HAL0_API]},
     "activity.retention_days": {"apply_class": "service-restart", "services": [SERVICE_HAL0_API]},
     "activity.max_rows": {"apply_class": "service-restart", "services": [SERVICE_HAL0_API]},
-    # [brain_chat] — every key is read live per chat turn via
-    # board_chat._brain_chat_config() off app.state.hal0_config, which the
-    # settings PUT refreshes in place, so all of them apply immediately.
-    "brain_chat.enabled": {"apply_class": "immediate", "services": []},
-    "brain_chat.read_only": {"apply_class": "immediate", "services": []},
-    "brain_chat.model": {"apply_class": "immediate", "services": []},
-    # Was missing, so a settings PUT touching it came back badged "unknown key"
-    # even though BrainChatConfig has declared it since spec-p3-brain §5a.
-    "brain_chat.tool_model": {"apply_class": "immediate", "services": []},
-    "brain_chat.max_rounds": {"apply_class": "immediate", "services": []},
-    "brain_chat.completion_timeout_s": {"apply_class": "immediate", "services": []},
     # [meta]
     "meta.schema_version": {"apply_class": "manual-restart", "services": []},
     # [security] — both toggles are read live off hal0.toml with an

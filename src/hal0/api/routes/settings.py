@@ -644,11 +644,7 @@ async def _live_target_for(request: Request, value: Any) -> bool | None:
     reported as ``False``.
 
     Returns ``None`` when ``value`` isn't a virtual model reference (nothing
-    to say), ``True``/``False`` otherwise. Used to flag #2108's fresh-install
-    gap: ``[brain_chat].tool_model`` defaults to ``hal0/agent``, and that
-    slot ships unbound by design, so the default has nowhere live to route
-    tool turns until an operator pulls a model into it — this lets the
-    renderer say so plainly instead of the operator discovering it mid-chat.
+    to say), ``True``/``False`` otherwise.
     """
     if not isinstance(value, str) or not value.startswith("hal0/"):
         return None
@@ -677,8 +673,7 @@ async def get_settings_fields(request: Request) -> dict[str, Any]:
     description, type/enum/range, default, current value, reload class
     (``apply_class``/``services``), and secret flag — so the dashboard
     renders a labelled row for every schema key automatically instead of
-    requiring a hand-authored FormRow per field (the gap that left
-    ``[brain_chat].tool_model`` with no dashboard path).
+    requiring a hand-authored FormRow per field.
 
     :func:`hal0.api._settings_fields.build_settings_fields` supplies
     everything a live config alone can answer (schema metadata + current

@@ -1,23 +1,7 @@
 """Install-time OPT-IN provisioning of the `agent` anchor model (v1.0).
 
-Why this exists — the fallback gap it closes
---------------------------------------------
-:mod:`hal0.install.brain_model` makes the steward work out of the box: the
-brain models are NATIVE tool-callers, so the steward chats AND executes its
-own calls on the brain slot (``installer/etc-hal0/slots/brain.toml``). The ``[brain_chat] tool_model`` reroute
-(:class:`~hal0.config.schema.BrainChatConfig`, default ``"hal0/agent"``)
-remains as the FALLBACK: it catches artefact rounds and covers older runner
-images or off-dialect models — and a bound agent model is also simply a much
-bigger tool-caller than the ~1B brain.
-
-But ``installer/etc-hal0/slots/agent.toml`` ships WITHOUT a ``[model].default``
-— deliberately, per spec-p3-brain §5b/5c: model-presence is the activation
-signal (#1369) and a surprise 20 GB download during a platform install is not
-acceptable. So on a fresh box the fallback resolves to a slot with no model:
-the steward still tool-calls, but without a net and without the quality
-upgrade, until an operator picks something.
-
-This module is the bridge, and the shape of it is the whole point:
+The `agent` slot ships without a model binding. This step offers an
+optional binding for operators with enough memory to run the anchor.
 
 **Opt-in, size disclosed, default SKIP.** Unlike the brain pull (which is
 unconditional and ~1-3 GB), the agent anchor is about 18.5 GB. install.sh asks
@@ -31,7 +15,7 @@ explicit unattended opt-in for automation that genuinely wants the bytes.
 
 **Never fatal.** Same posture as the brain pull (ruling 7): a declined,
 skipped or failed agent pull leaves the slot model-less, prints what that
-means for tool calls, and the install still succeeds.
+means for the slot, and the install still succeeds.
 """
 
 from __future__ import annotations
@@ -47,8 +31,7 @@ from hal0.upstreams.huggingface import hf_token_from_env
 
 log = logging.getLogger(__name__)
 
-#: The slot this binds to. ADR-0023's always-on LLM anchor, and the model
-#: ``[brain_chat] tool_model`` resolves to by default (``hal0/agent``).
+#: ADR-0023's LLM anchor slot.
 AGENT_SLOT_NAME = "agent"
 
 #: The anchor ladder, LARGEST FIRST. One rung (ADR-0027 decision 6): Qwen3.8
@@ -65,11 +48,8 @@ AGENT_MODEL_IDS = (AGENT_MODEL_ANCHOR,)
 #: skipped, headless, no fitting rung, or a failed pull. The one thing an
 #: operator must not have to discover from a silent empty reply.
 SKIP_NOTICE = (
-    "the brain steward chats and calls tools on its own; the [brain_chat] "
-    "tool_model fallback (default hal0/agent) has no live target until an "
-    "agent model is bound to the agent slot. Bind one from the dashboard, or "
-    "run 'hal0 model pull <id> && hal0 slot load agent --model <id>', "
-    "whenever you like."
+    "the agent slot has no model bound. Bind one from the dashboard, or "
+    "run 'hal0 model pull <id> && hal0 slot load agent --model <id>'."
 )
 
 
@@ -290,7 +270,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {SKIP_NOTICE}", file=sys.stderr)
         return 1
     print(f"  agent model ready: {landed} bound to the '{AGENT_SLOT_NAME}' slot")
-    print("  brain tool calls now route here ([brain_chat] tool_model = hal0/agent)")
     return 0
 
 

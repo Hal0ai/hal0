@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import os
 import time
 import uuid
@@ -70,9 +69,6 @@ from hal0.api.routes import (
 )
 from hal0.api.routes import (
     board as board_routes,
-)
-from hal0.api.routes import (
-    brain as brain_routes,
 )
 from hal0.api.routes import (
     bridge as bridge_routes,
@@ -2076,36 +2072,7 @@ async def _boot_publish_runtime(app: FastAPI, ctx: BootState) -> None:
 
 
 async def _boot_seeds(app: FastAPI, ctx: BootState) -> None:
-    """Phase — idempotent persona + static-slot fresh-install seeds.
-
-    RELOCATE(brain-lane): folds in two of the five relocated
-    hermes_provision install steps — both are local-FS-only, no memory
-    call, so they belong here beside the pre-existing seed calls rather
-    than in the memory-dependent terminal ``_boot_brain_lane`` phase:
-
-    - ``persona_seed`` — DEDUPED, not re-added. This phase already called
-      ``seed_default_personas`` below before persona_seed existed as an
-      install step at all; that call IS this relocation for personas — the standalone
-      ``hermes_provision._phase_persona_seed`` function is kept only for
-      its own direct-call unit coverage (its wider agent_id/overwrite
-      handling collapses to the same defaults this call already used).
-    - ``brain_profile_mcp_wire`` — genuinely new here (see below).
-    """
-    # Agent personas — idempotently seed any missing defaults (hermes /
-    # coder / hal0-brain). The dashboard's agent-chat slide-out embodies the
-    # hal0-brain profile (routes/board_chat), so a box updated from a release
-    # that predates a seed must still grow its editable TOML: this seed
-    # is the only hook every install path (update, editable/dev, fresh)
-    # shares, now that RELOCATE(brain-lane) retired the install-time
-    # persona_seed step entirely (see hermes_provision.py). Existing files
-    # are never touched (overwrite=False) — there is no boot-time
-    # equivalent of `hal0 agent install hermes --repair`'s forced reset;
-    # an operator who needs a hard reset removes the persona TOML(s) and
-    # restarts hal0-api, or re-runs `--repair` (still installed, just no
-    # longer touching personas). The store is personas.personas_root(), under
-    # paths.var_lib(), so HAL0_HOME installs (tests, dev boxes) seed under their
-    # own tree instead of the host's /var/lib/hal0.
-    #
+    """Seed local agent and slot configuration."""
     # Files hal0 reads as configuration live in a path hal0 owns: the store is
     # /var/lib/hal0/personas, and the files a box kept in HERMES_HOME/personas
     # are copied there first (migrate_out_of_agent_home, as hal0), so the
@@ -2164,15 +2131,7 @@ async def _boot_seeds(app: FastAPI, ctx: BootState) -> None:
     except Exception as exc:  # seeding must never block startup
         log.warning("slots.startup_seed_failed", error=str(exc))
 
-    # RELOCATE(brain-lane): brain_profile_mcp_wire — deep-merge hal0's two
-    # MCP servers (hal0-admin, hal0-memory) + memory.provider into the
-    # hal0-brain hermes profile's config.yaml, reproducibly. Local FS only
-    # (reads/writes ~/.hermes/profiles/hal0-brain/config.yaml, no memory
-    # call), so it runs here instead of the memory-dependent
-    # _boot_brain_lane phase. Skips when the profile config is absent (the
-    # upstream hermes binary owns profile creation) or PyYAML is missing;
-    # only rewrites when the merged content actually differs, so a
-    # correctly configured box is left byte-untouched on every restart.
+    # Keep the provisioned Hermes profile's MCP entries and tool gate converged.
     try:
         from hal0.agents.hermes_provision import BootstrapState as _BrainWireState
         from hal0.agents.hermes_provision import InstallIO as _BrainWireIO
@@ -2214,7 +2173,7 @@ async def _boot_seeds(app: FastAPI, ctx: BootState) -> None:
     except Exception as exc:  # must never block startup
         log.warning("hermes.default_profile_agent_key_failed", error=str(exc))
 
-    # #2304: drop Hermes/brain joins for user-installed MCP servers whose
+    # #2304: drop Hermes joins for user-installed MCP servers whose
     # record no longer loads (e.g. refused by the TLS gate after an
     # upgrade). sync_exposure otherwise runs only on MCP mutation routes, so
     # the stale entry and its resolved secret headers would stay live.
@@ -2357,7 +2316,7 @@ async def _memory_reprobe_loop(
     TRIED spends the budget: a drain whose armed hooks were all still waiting
     on their arming boot phase (``last_drain_attempted`` False) is free, so a
     short ``HAL0_MEMORY_REPROBE_INTERVAL_S`` cannot exhaust the cap before
-    the brain lane finishes and hands its replay over (#1912 review). A tick
+    a boot phase hands its replay over. A tick
     while the memory write gate is set runs no hook and is free too: every
     replayed write would be refused until ``hal0 memory embedder switch``
     lifts it (#3518).
@@ -2642,424 +2601,6 @@ async def _boot_background_tasks(app: FastAPI, ctx: BootState) -> None:
         app.state.npu_trio_router = None
 
 
-# RELOCATE(brain-lane): namespace_register, brain_profile_seed, and
-# self_report (hermes_provision.py) used to run once at `hal0 agent install
-# hermes` time. They now run on every hal0-api boot instead, via the
-# terminal ``_boot_brain_lane`` phase below. All three call out through
-# hermes_provision's ``ctx.io.mcp_memory_call`` seam, whose production
-# default (``_mcp_memory_call``) POSTs to ``/api/memory/*`` over loopback
-# HTTP (http://127.0.0.1:8080) — that only works once uvicorn's socket is
-# bound and accepting connections. uvicorn.Server.startup() runs
-# ``await self.lifespan.startup()`` BEFORE it creates the listening socket,
-# so at every point during lifespan startup (including every boot phase in
-# this module) that socket does not exist yet — reusing ``_mcp_memory_call``
-# as-is here would always fail with connection-refused, regardless of which
-# phase it ran in.
-#
-# ``_boot_memory_dispatch`` / ``_boot_mcp_memory_call`` below are a drop-in
-# substitute for hermes_provision's IO seam that instead reaches the memory
-# provider IN-PROCESS — the same seam
-# ``hal0.dispatcher.memory_dispatcher.MemoryDispatcher`` uses so the admin
-# MCP server's own memory_* tools skip the loopback tax. That dispatcher
-# isn't reused directly because it's bound to AMBIENT per-request resolvers
-# (Bearer/header derived); there is no HTTP request during boot, so those
-# would resolve to "anonymous"/non-private and silently mis-stamp the
-# agent identity. Building a fresh ``make_dispatcher(...)`` per call with
-# explicit ``agent_id``/``private`` reproduces exactly what the HTTP path's
-# ``X-hal0-Agent`` / ``X-hal0-Private`` headers used to do.
-async def _boot_memory_dispatch(
-    app: FastAPI,
-    method: str,
-    params: dict[str, Any],
-    *,
-    agent_id: str,
-    private: bool = False,
-) -> dict[str, Any]:
-    """Boot-time, in-process substitute for ``hermes_provision._mcp_memory_call``.
-
-    Same ``{"ok": bool, "result": ...}`` / ``{"ok": False, "error": ...}``
-    envelope the hermes_provision phase bodies already expect, so they need
-    no changes to consume this instead of the HTTP-based default.
-    """
-    if method != "tools/call" or not isinstance(params, dict):
-        return {"ok": False, "error": f"unsupported method {method!r}"}
-    tool = params.get("name")
-    if tool not in ("memory_search", "memory_add", "memory_delete"):
-        return {"ok": False, "error": f"unsupported tool {tool!r}"}
-    arguments = params.get("arguments") or {}
-    memory_provider = getattr(app.state, "memory_provider", None)
-    if memory_provider is None:
-        # [memory].enabled = false, or provider construction failed in
-        # create_app() — same warn-as-OK degradation the HTTP path hits
-        # when hal0-memory is unreachable.
-        return {"ok": False, "error": "memory provider not configured"}
-
-    from hal0.api.routes.memory import make_add_preflight
-    from hal0.mcp.memory import make_dispatcher
-
-    dispatcher = make_dispatcher(
-        memory_provider,
-        client_id_resolver=lambda: agent_id,
-        private_resolver=lambda: private,
-        # Boot-time brain-lane publishes are memory_add too (#1930).
-        add_preflight=make_add_preflight(app, memory_provider),
-    )
-    try:
-        result = await dispatcher(tool, arguments)
-    except Exception as exc:  # pragma: no cover — defensive; make_dispatcher already catches
-        return {"ok": False, "error": str(exc)}
-    if result.get("status") == "ok":
-        return {"ok": True, "result": {k: v for k, v in result.items() if k != "status"}}
-    error = result.get("error") or {}
-    detail = error.get("detail") or error.get("code") or "memory dispatch failed"
-    return {"ok": False, "error": detail}
-
-
-def _boot_mcp_memory_call(
-    app: FastAPI,
-    loop: asyncio.AbstractEventLoop,
-    method: str,
-    params: dict[str, Any],
-    *,
-    agent_id: str,
-    base_url: str = "http://127.0.0.1:8080",
-    timeout: float = 5.0,
-    private: bool = False,
-) -> dict[str, Any]:
-    """Sync bridge matching ``InstallIO.mcp_memory_call``'s callable shape.
-
-    The hermes_provision phase bodies (``_phase_namespace_register`` et al.)
-    are plain synchronous functions run off the event-loop thread via
-    ``asyncio.to_thread`` (see ``_boot_brain_lane``) — required because
-    blocking that worker thread on ``future.result()`` below would deadlock
-    if it were the loop's own thread. From the worker thread this submits
-    :func:`_boot_memory_dispatch` onto the SAME running loop the memory
-    provider was constructed on (``run_coroutine_threadsafe``) and blocks
-    only the worker thread for the result — never the loop. Bounded so a
-    hung memory engine can never block boot indefinitely; ``base_url`` is
-    accepted (unused) purely for call-site / signature compatibility with
-    ``_mcp_memory_call``.
-    """
-    del base_url
-    coro = _boot_memory_dispatch(app, method, params, agent_id=agent_id, private=private)
-    future = asyncio.run_coroutine_threadsafe(coro, loop)
-    try:
-        return future.result(timeout=timeout + 5.0)
-    except Exception as exc:
-        future.cancel()
-        return {"ok": False, "error": str(exc)}
-
-
-class _BrainLaneReplay:
-    """Heal hook that re-issues the brain-lane publishes lost while degraded (#1897).
-
-    Armed on the self-healing provider BEFORE the lane's publishes run, so a
-    heal that lands mid-lane cannot drain an empty replay and leave the lane
-    with nothing to register onto. Until :meth:`finish` hands over the result,
-    the hook reports "not done" (``False``) so the drain keeps it armed.
-
-    Each run narrows ``pending`` to the publishes that still did not land, so
-    a partially successful retry never repeats one that already succeeded —
-    ``_phase_self_report`` has no dedupe, and re-running it would leave one
-    extra private self-report per tick.
-    """
-
-    def __init__(self, app: FastAPI, ctx: BootState) -> None:
-        self._app = app
-        self._ctx = ctx
-        self.pending: tuple[str, ...] = ()
-        self.ready = False
-
-    def finish(self, owed: tuple[str, ...]) -> None:
-        """Hand over the publishes the degraded window lost (may be empty)."""
-        self.pending = owed
-        self.ready = True
-
-    async def __call__(self) -> bool:
-        if not self.ready:
-            return False
-        if not self.pending:
-            return True
-        self.pending = await _boot_brain_lane(self._app, self._ctx, only=self.pending, replay=True)
-        return not self.pending
-
-
-def _card_fingerprint(card: dict[str, Any]) -> str:
-    """SHA-256 of a card's content, without the time it was built at.
-
-    ``registered_at`` is the build time, so it differs on every start; every
-    other field (text, tags, roles, the hal0 and Hermes versions) is content.
-    """
-    import copy
-    import hashlib
-
-    content = copy.deepcopy(card)
-    hal0_state = (content.get("metadata") or {}).get("hal0_state")
-    if isinstance(hal0_state, dict):
-        hal0_state.pop("registered_at", None)
-    return hashlib.sha256(json.dumps(content, sort_keys=True).encode("utf-8")).hexdigest()
-
-
-def _brain_lane_keys(state: Any) -> dict[str, str]:
-    """What each publish would write now, as the value its record entry holds.
-
-    A step whose key matches the record is skipped: the cards by content, the
-    self-report once per hal0 and Hermes version. A step whose key cannot be
-    built is left out, so it runs as before.
-    """
-    from hal0.agents import hermes_provision as hp
-
-    builders: dict[str, Callable[[], str]] = {
-        "namespace_register": lambda: _card_fingerprint(hp._build_identity_card(state)),
-        "brain_profile_seed": lambda: _card_fingerprint(hp._build_brain_identity_card()),
-        "self_report": lambda: f"{hp._hal0_version_string()}|{hp._hermes_version_pin()}",
-    }
-    keys: dict[str, str] = {}
-    for name, build in builders.items():
-        try:
-            keys[name] = build()
-        except Exception as exc:  # never block boot on a key
-            log.warning("brain_lane.key_failed", step=name, error=str(exc))
-    return keys
-
-
-async def _boot_brain_lane(
-    app: FastAPI,
-    ctx: BootState,
-    *,
-    only: tuple[str, ...] | None = None,
-    replay: bool = False,
-) -> tuple[str, ...]:
-    """Phase — RELOCATE(brain-lane): identity-card + self-report memory publishes.
-
-    Runs LAST (after ``background_tasks``, the final named phase before this
-    one) so ``app.state``/``ctx.boot_report`` reflect a fully-booted process
-    by the time ``self_report`` writes its summary. Reuses hermes_provision's
-    ``_phase_namespace_register`` / ``_phase_brain_profile_seed`` /
-    ``_phase_self_report`` bodies UNCHANGED via the same ``InstallIO`` /
-    ``_StepCtx`` injection seam their tests already use — only
-    ``mcp_memory_call`` is swapped for the boot-safe in-process adapter
-    above (see its docstring for why the HTTP-loopback default can't be
-    reused during lifespan startup). All three are warn-as-OK: memory-layer
-    unavailability must never fail boot, matching their install-time posture.
-
-    ``self_report`` originally read ``ctx.output_of("smoke_tests")`` for its
-    failure rollup — there is no lifespan analogue to a smoke-test pass, so
-    this substitutes a ``{"failures": [<phase name>, ...]}`` shape built
-    from ``ctx.boot_report``'s phases that ended in ``status == "error"``.
-    This is a DESIGN SUBSTITUTION, not a real smoke test: it reports boot
-    *phase* failures (a phase that had to raise), not a functional
-    self-test of chat/memory/etc. Flagged here and in the relocation
-    handoff notes; a future lane could add a lightweight post-boot
-    self-check if a closer smoke_tests equivalent is wanted.
-
-    #1897 — degraded-window replay. On a fresh install this phase always runs
-    inside the memory degrade window: the installer starts hal0-api and the
-    hindsight daemon in the same pass, so the engine is still cold-starting
-    (embedded postgres init + model load) and ``create_app`` handed every
-    consumer the volatile in-memory ``PgVectorProvider``. All three publishes
-    below are then accepted, warned about ("VOLATILE and will be LOST"), and
-    dropped — the durable ``agents`` bank is never created. The #1613 self-heal
-    swaps the engine in later but cannot recover writes the engine never saw,
-    so the bank stayed missing until an unrelated hal0-api restart happened to
-    re-run this phase against a healthy provider. Each publish is therefore run
-    with the fallback's volatile-write counter watched: the ones whose writes
-    the fallback actually swallowed are armed for replay on the heal path
-    (``only=`` re-runs exactly those, ``replay=True`` stops the re-run arming
-    another). Re-running a publish is safe — each searches + deletes its prior
-    card before rewriting — but is not free of consequence, which is why only
-    the lost ones are replayed: a replay of a write that already landed
-    durably races the engine's asynchronous retain and can duplicate the card.
-
-    Returns the names of the publishes it ran that did NOT report success —
-    empty means everything landed. :class:`_BrainLaneReplay` narrows its retry
-    set to exactly that, so a retry never repeats a publish that already
-    succeeded (``_phase_self_report`` has no dedupe of its own; repeating it
-    would leave a second private self-report per tick).
-    """
-    import functools
-
-    from hal0.memory import write_gate
-
-    if write_gate.read_gate() is not None:
-        # Memory writes are paused (``hal0 memory embedder switch`` or a fold-in):
-        # every publish would be refused, so nothing is written and nothing is
-        # armed for replay. The record is untouched, so the next start writes
-        # whatever is still owed.
-        log.info("brain_lane.skipped_writes_paused")
-        return ()
-
-    provider = getattr(app.state, "memory_provider", None)
-    degraded_on_entry = bool(getattr(provider, "degraded", False))
-
-    # #1897: arm the replay BEFORE the publishes run. The hook reports
-    # "not done" until this lane hands it its result, so a heal that lands
-    # mid-lane cannot drain-and-drop an empty replay and leave the lane with
-    # nothing to register onto afterwards.
-    replay_state: _BrainLaneReplay | None = None
-    if not replay and degraded_on_entry:
-        _add_heal_hook = getattr(provider, "add_heal_hook", None)
-        if _add_heal_hook is not None:
-            replay_state = _BrainLaneReplay(app, ctx)
-            if not _add_heal_hook(replay_state):  # pragma: no cover — heal beat the arm
-                replay_state = None
-
-    from hal0.agents.hermes_provision import (
-        BootstrapState,
-        InstallIO,
-        _phase_brain_profile_seed,
-        _phase_namespace_register,
-        _phase_self_report,
-        _StepCtx,
-    )
-
-    state = BootstrapState()
-    loop = asyncio.get_running_loop()
-    io = InstallIO(mcp_memory_call=functools.partial(_boot_mcp_memory_call, app, loop))
-
-    # self_report MUST run last — see docstring above re: the smoke_tests
-    # substitution.
-    boot_failures = [p.name for p in ctx.boot_report.phases if p.status == "error"]
-    steps: tuple[tuple[str, Any, str, dict[str, Any] | None], ...] = (
-        ("namespace_register", _phase_namespace_register, "registered", None),
-        ("brain_profile_seed", _phase_brain_profile_seed, "registered", None),
-        (
-            "self_report",
-            _phase_self_report,
-            "published",
-            {"smoke_tests": {"failures": boot_failures}},
-        ),
-    )
-
-    # #1897: the volatile fallback counts the writes it swallows, so we can
-    # ask — per step — whether THAT step's writes were lost, instead of
-    # replaying the whole lane on the assumption that they all were. The
-    # counter lives on the fallback object itself, so once the shell rebinds
-    # to the durable engine mid-lane it stops moving and later steps are
-    # (correctly) not replayed. Replaying a step whose writes already landed
-    # durably is what would duplicate cards: the dedupe search that makes a
-    # replay safe races the engine's asynchronous retain of the write it is
-    # meant to supersede.
-    #
-    # Known, pre-existing, very narrow window (Codex review on #1912): if the
-    # swap lands between a phase's dedupe search (ran against the empty
-    # fallback) and its add (durable), the counter does not move, the step is
-    # not replayed, and the durable dedupe never ran — a degraded RESTART on a
-    # box whose agents bank already holds a prior card can duplicate it. The
-    # window is one in-process search round-trip against a 30s reprobe tick,
-    # and it predates this replay (the #1613 loop already ran concurrently
-    # with the lane).
-    fallback = getattr(provider, "target", provider)
-
-    def _volatile_writes() -> int:
-        return int(getattr(fallback, "volatile_writes", 0) or 0)
-
-    # ``volatile`` and ``failed`` are DIFFERENT findings and drive different
-    # messaging: "the fallback swallowed this write" (durable data loss unless
-    # replayed) vs "this publish just failed" (a normal warn-as-OK outcome the
-    # per-step log above already covers — including every boot with
-    # [memory].enabled = false, where all three fail). Only their union feeds
-    # the replay set; the degraded-window warnings key off ``volatile`` alone,
-    # so a healthy-provider publish failure can never fire a WARNING claiming
-    # volatile data loss (rc-validate greps the journal for exactly that key).
-    volatile: list[str] = []
-    failed: list[str] = []
-    # #4225: skip a publish whose last durable write already holds what it would
-    # write now; record each one that lands durably.
-    from hal0.memory import brain_lane_record
-
-    keys = _brain_lane_keys(state)
-    record = brain_lane_record.read_record()
-    recorded = False
-    for name, phase, done_key, prior in steps:
-        if only is not None and name not in only:
-            continue
-        if name in keys and record.get(name) == keys[name]:
-            log.debug(f"brain_lane.{name}_unchanged")
-            continue
-        before = _volatile_writes()
-        step_ctx = (
-            _StepCtx(state=state, io=io)
-            if prior is None
-            else _StepCtx(state=state, io=io, _prior=prior)
-        )
-        try:
-            result = await asyncio.to_thread(phase, step_ctx)
-            if not result.details.get(done_key):
-                failed.append(name)
-                log.info(
-                    f"brain_lane.{name}_degraded",
-                    warnings=result.details.get("warnings") or result.details.get("warning"),
-                )
-        except Exception as exc:  # pragma: no cover — defensive, must never block boot
-            failed.append(name)
-            log.warning(f"brain_lane.{name}_failed", error=str(exc))
-        if _volatile_writes() > before:
-            volatile.append(name)
-        elif name not in failed and name in keys:
-            record[name] = keys[name]
-            recorded = True
-    if recorded:
-        await asyncio.to_thread(brain_lane_record.write_record, record)
-
-    # Owed a replay when a step's write was swallowed by the volatile fallback,
-    # or when it did not land at all — in both cases no durable card exists, so
-    # re-running cannot duplicate one.
-    owed = [name for name, *_rest in steps if name in volatile or name in failed]
-
-    if replay:
-        # The drain narrows the retry set to what came back here.
-        return tuple(failed)
-    if replay_state is not None:
-        # Hand the armed hook its work; empty means the drain drops it and
-        # the re-probe loop can exit.
-        replay_state.finish(tuple(owed))
-        if owed:
-            log.warning(
-                "brain_lane.degraded_replay_armed",
-                steps=owed,
-                detail="brain-lane publishes landed in the volatile pgvector fallback — "
-                "queued for replay once the durable memory engine heals",
-            )
-        return tuple(failed)
-    if not volatile:
-        # Nothing was swallowed by a volatile fallback. Any failed steps were
-        # plain publish failures against whatever provider is live (or absent —
-        # every [memory].enabled = false boot lands here with all three
-        # failed), already logged per-step above; no durable data was lost, so
-        # the degraded-window warnings below would be false alarms.
-        return tuple(failed)
-    if getattr(provider, "add_heal_hook", None) is None:
-        # Deliberate [memory].engine = "pgvector": no durable engine is ever
-        # coming, so there is nothing to replay onto.
-        log.warning(
-            "brain_lane.degraded_writes_volatile",
-            steps=volatile,
-            detail="brain-lane publishes accepted by a volatile provider with no self-heal "
-            "shell — the agents dataset will not survive a restart",
-        )
-        return tuple(failed)
-    # Provider healed between the degraded-on-entry check and the arming, so
-    # the shell refused the hook and nothing else will run the replay: do it
-    # inline. A replay that still does not land is out of retries here — say
-    # so loudly rather than pretending the cards are durable.
-    log.warning(
-        "brain_lane.degraded_replay_inline",
-        steps=owed,
-        detail="memory provider healed before the replay could be armed — replaying "
-        "the lost brain-lane publishes against the durable engine now",
-    )
-    still_owed = await _boot_brain_lane(app, ctx, only=tuple(owed), replay=True)
-    if still_owed:
-        log.error(
-            "brain_lane.replay_incomplete",
-            steps=still_owed,
-            detail="inline replay of the degraded-window publishes did not land — "
-            "restart hal0-api to re-run them against the durable engine",
-        )
-    return tuple(failed)
-
-
 #: Bound on each shutdown step in the lifespan teardown (#2727). uvicorn
 #: has already spent up to ``timeout_graceful_shutdown`` (20 s) draining
 #: requests by the time these run, and hal0-api.service gives the whole
@@ -3160,11 +2701,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await _run_boot_phase(report, "capabilities", lambda: _boot_capabilities(app, ctx))
         await _run_boot_phase(report, "metrics_state", lambda: _boot_metrics_state(app, ctx))
         await _run_boot_phase(report, "background_tasks", lambda: _boot_background_tasks(app, ctx))
-        # RELOCATE(brain-lane): terminal phase — namespace_register,
-        # brain_profile_seed, self_report (in that order; self_report last).
-        # Runs after every other phase so its self-report reflects a fully
-        # booted process. See _boot_brain_lane's docstring.
-        await _run_boot_phase(report, "brain_lane", lambda: _boot_brain_lane(app, ctx))
     except BaseException:
         if ctx.stop_upstream_conversion_task is not None:
             with contextlib.suppress(Exception):
@@ -3420,13 +2956,6 @@ def create_app() -> FastAPI:
     # FROZEN FE↔BE contract (SPEC §4). Mounted PRE-dashboard so /api/board/*
     # (incl. the /events WS) is not shadowed by the SPA fallback.
     app.include_router(board_routes.router, prefix="/api/board", tags=["board"])
-
-    # hal0-brain steward chat (SPEC §G / R4) — PRIMARY route. First-class
-    # brain engine (hal0.brain.chat) with zero Hermes/board import dependency.
-    # Mounted PRE-dashboard so /api/brain/chat (SSE) is not shadowed by the SPA
-    # fallback. ADMIN-gated
-    # (deny-by-default) via hal0.security.exposure's /api/brain rule.
-    app.include_router(brain_routes.router, prefix="/api/brain", tags=["brain"])
 
     app.include_router(providers.router, prefix="/api", tags=["providers"])
     app.include_router(

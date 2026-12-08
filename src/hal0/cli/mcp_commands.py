@@ -346,7 +346,7 @@ def test_cmd(
 
 
 def _print_agent_exposure(result: dict[str, Any]) -> None:
-    """Say why ``hal0 mcp expose --hermes/--brain`` is unavailable (#2358).
+    """Say why ``hal0 mcp expose --hermes`` is unavailable (#2358).
 
     Remove with #2303, together with the route's ``agent_exposure`` field.
     """
@@ -354,7 +354,7 @@ def _print_agent_exposure(result: dict[str, Any]) -> None:
     if status.get("available", True):
         return
     console.print(
-        f"[yellow]![/yellow] hermes/brain exposure unavailable "
+        f"[yellow]![/yellow] hermes exposure unavailable "
         f"([dim]{escape(str(status.get('code', '')))}[/dim]): "
         f"{escape(str(status.get('reason', '')))}",
         soft_wrap=True,
@@ -428,22 +428,15 @@ def block_cmd(
 def expose_cmd(
     server_id: str = typer.Argument(..., help="MCP server id."),
     hermes: bool = typer.Option(None, "--hermes/--no-hermes", help="Join into Hermes's config."),
-    brain: bool = typer.Option(
-        None, "--brain/--no-brain", help="Join into the hal0-brain profile."
-    ),
 ) -> None:
     """Flip which consumers can see an installed server."""
-    if hermes is None and brain is None:
-        die("pass at least one of --hermes/--no-hermes or --brain/--no-brain")
+    if hermes is None:
+        die("pass --hermes or --no-hermes")
         return
     api_url = _api_base()
     if _api_unreachable(api_url):
         raise typer.Exit(1)
-    body: dict[str, Any] = {}
-    if hermes is not None:
-        body["hermes"] = hermes
-    if brain is not None:
-        body["brain"] = brain
+    body = {"hermes": hermes}
     try:
         result = api_patch(f"/api/mcp/{server_id}/exposure", json=body)
     except CliApiError as exc:
@@ -452,8 +445,7 @@ def expose_cmd(
     exposure = result.get("server", {}).get("exposure", {})
     console.print(
         Panel(
-            f"[bold]{server_id}[/bold] exposure: "
-            f"hermes={exposure.get('hermes')} brain={exposure.get('brain')}",
+            f"[bold]{server_id}[/bold] exposure: hermes={exposure.get('hermes')}",
             border_style="green",
         )
     )

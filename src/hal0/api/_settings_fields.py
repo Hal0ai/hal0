@@ -3,7 +3,7 @@
 hal0's Settings pages used to be hand-built: each page authored its own
 FormRow list, so a schema field the page's author didn't know about (or
 added after the page shipped) had no dashboard path at all — the origin
-of #2108's ``[brain_chat].tool_model`` gap. ODS's dashboard-api instead
+of the schema-driven settings work. ODS's dashboard-api instead
 derives every settings row from the schema itself
 (``ods/extensions/services/dashboard-api/settings.py:194-241``,
 ``_build_env_fields``): whatever the schema declares is automatically a
@@ -125,7 +125,7 @@ class SettingsFieldSpec:
     """One operator-editable leaf of ``Hal0Config``, schema metadata only.
 
     ``group`` is the top-level ``Hal0Config`` section name the field lives
-    under (``"brain_chat"``, ``"memory.embedding"``, ...) — which Settings
+    under (``"memory.embedding"``, ...) — which Settings
     page renders which group is a frontend concern (``ui/src/dash/settings/
     data/fieldGroups.ts``), kept out of this module so re-organizing pages
     never needs a backend redeploy.
@@ -225,8 +225,7 @@ def build_settings_fields(cfg: Hal0Config) -> list[dict[str, Any]]:
     Pure and synchronous — deliberately does not know about live slot state,
     so it stays trivially testable without a running app. The route
     (``GET /api/settings/fields``) is the one that also asks "does this
-    field's current value resolve to a loaded slot right now" (#2108's
-    fresh-install ``tool_model`` gap) and merges that in as ``live_target``,
+    field's current value resolve to a loaded slot right now" and merges that in as ``live_target``,
     because that question needs a live ``Request`` this function never sees.
     """
     redacted = redact_config(cfg.model_dump(mode="json"))
