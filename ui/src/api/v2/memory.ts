@@ -39,7 +39,18 @@ export const MEM = {
   knowledgePages: (bank: string) => `/api/memory/banks/${enc(bank)}/knowledge-base/pages`,
   /** The engine card. src/hal0/api/routes/memory_admin.py:199 */
   engine: '/api/memory/engine',
+  /** The slot the engine runs on, and the slots it may use. src/hal0/api/routes/memory.py:510 */
+  graphStatus: '/api/memory/graph/status',
+  /** Set the slot the engine runs on. src/hal0/api/routes/memory.py:1045 */
+  graph: '/api/memory/graph',
+  /** The memory engine's lifecycle: start, stop, restart. src/hal0/api/routes/services.py:257 */
+  serviceAction: (id: string) => `/api/services/${enc(id)}/action`,
+  /** Wipe one bank; the gate wants the bank id echoed back. src/hal0/api/routes/memory_admin.py:739 */
+  emptyBank: (bank: string) => `/api/memory/banks/${enc(bank)}/memories?confirm=${enc(bank)}`,
 } as const
+
+/** The service id of the memory engine. src/hal0/services/registry.py:162 */
+export const ENGINE_SERVICE = 'hindsight'
 
 /** A bank as this area reads it: the shared record plus the last consolidation result. */
 export interface BankRow extends Bank {
@@ -404,4 +415,57 @@ export function useMemoryEngine(): AreaQuery<EngineState> {
       version: typeof o.version === 'string' ? o.version : null,
     },
   }
+}
+
+export interface EngineAction {
+  action: 'start' | 'stop' | 'restart'
+}
+
+/** The slot the memory engine runs on, and the slots it may use. */
+export interface EngineSlot {
+  extraction_slot: string
+  available_slots: string[]
+}
+
+export function useEngineSlot(): AreaQuery<EngineSlot> {
+  const q = useAreaQuery<unknown>(['memory', 'slot'], MEM.graphStatus)
+  if (q.status !== 'ok') return q
+  const o = obj(q.data)
+  return {
+    status: 'ok',
+    data: {
+      extraction_slot: str(o.extraction_slot),
+      available_slots: list(o.available_slots).filter((s): s is string => typeof s === 'string'),
+    },
+  }
+}
+
+/** Set the slot the memory engine runs on. */
+export function useSetEngineSlot(): MemoryMutation<{ slot: string }, void> {
+  return useMemoryMutation<{ slot: string }, void>(
+    async (s) => {
+      await api(MEM.graph, { method: 'PUT', body: { extraction_slot: s.slot } })
+    },
+    [['memory', 'slot']],
+  )
+}
+
+/** Start, stop or restart the memory engine. */
+export function useEngineAction(): MemoryMutation<EngineAction, void> {
+  return useMemoryMutation<EngineAction, void>(
+    async (a) => {
+      await api(MEM.serviceAction(ENGINE_SERVICE), { method: 'POST', body: { action: a.action } })
+    },
+    [['memory', 'engine']],
+  )
+}
+
+/** Wipe every memory of one bank. */
+export function useEmptyBank(): MemoryMutation<{ bank: string }, void> {
+  return useMemoryMutation<{ bank: string }, void>(
+    async (b) => {
+      await api(MEM.emptyBank(b.bank), { method: 'DELETE' })
+    },
+    [['memory', 'memories'], [BANKS_KEY]],
+  )
 }

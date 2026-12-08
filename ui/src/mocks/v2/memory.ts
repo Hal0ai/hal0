@@ -116,6 +116,8 @@ interface Store {
   memories: MemoryItem[]
   pages: KnowledgePageRow[]
   models: MentalModelRow[]
+  engine: { enabled: boolean; reachable: boolean; version: string }
+  slot: string
 }
 
 /** Each mock state gets its own copy, so one test never sees another's writes. */
@@ -131,6 +133,8 @@ function store(state: MockState): Store {
       memories: empty ? [] : structuredClone(long ? LONG_MEMORIES : MEMORIES),
       pages: empty ? [] : structuredClone(PAGES),
       models: empty ? [] : structuredClone(MODELS),
+      engine: { enabled: true, reachable: true, version: '1.2.0' },
+      slot: 'agent',
     }
     stores.set(state, s)
   }
@@ -270,7 +274,51 @@ export const handlers: MockHandler[] = [
   {
     method: 'GET',
     path: new RegExp('^/api/memory/engine$'),
-    reply: () => ok({ enabled: true, reachable: true, engine: 'hindsight', version: '1.2.0', banks_total: 4 }),
+    reply: (_req, state) => ok({ ...store(state).engine, engine: 'hindsight', banks_total: store(state).banks.length }),
+  },
+  {
+    method: 'GET',
+    path: new RegExp('^/api/memory/graph/status$'),
+    reply: (_req, state) => ok({ extraction_slot: store(state).slot, available_slots: ['agent', 'code', 'fast'] }),
+  },
+  {
+    method: 'PUT',
+    path: new RegExp('^/api/memory/graph$'),
+    reply: (req, state) => {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      if (typeof body.extraction_slot === 'string') store(state).slot = body.extraction_slot
+      return ok({ extraction_slot: store(state).slot })
+    },
+  },
+  {
+    method: 'POST',
+    path: new RegExp('^/api/services/[^/]+/action$'),
+    reply: (req, state) => {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const action = String(body.action ?? '')
+      const engine = store(state).engine
+      if (action === 'stop') {
+        engine.enabled = false
+        engine.reachable = false
+      }
+      if (action === 'start') {
+        engine.enabled = true
+        engine.reachable = true
+      }
+      return ok({ action, engine })
+    },
+  },
+  {
+    method: 'DELETE',
+    path: new RegExp(`^/api/memory/banks/${BANK}/memories$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[3] ?? '')
+      const s = store(state)
+      s.memories = s.memories.filter((m) => m.bank !== id)
+      const bank = s.banks.find((x) => x.id === id)
+      if (bank) bank.memories = 0
+      return ok({ ok: true })
+    },
   },
   {
     method: 'GET',
