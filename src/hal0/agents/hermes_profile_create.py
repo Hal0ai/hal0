@@ -102,7 +102,9 @@ def _listed_names(text: str) -> set[str]:
 
 
 def _model_keys(home: Path, slot: str) -> dict[str, Any]:
-    """The model block: the default profile's provider and endpoint, the slot's model id."""
+    """The model block: the default profile's provider name and endpoint, the slot's model id.
+
+    Named fields only, never the provider entry or config as a whole."""
     base = hermes_api.read_config(home)
     model = base.get("model") if isinstance(base.get("model"), dict) else {}
     out: dict[str, Any] = {
@@ -115,7 +117,14 @@ def _model_keys(home: Path, slot: str) -> dict[str, Any]:
         out["model"]["base_url"] = model["base_url"]
     providers = base.get("providers")
     if isinstance(providers, dict) and isinstance(providers.get("custom"), dict):
-        out["providers"] = {"custom": providers["custom"]}
+        # Named fields only: the default profile's provider entry can carry keys.
+        custom = providers["custom"]
+        out["providers"] = {
+            "custom": {k: custom[k] for k in ("name", "base_url", "discover_models") if k in custom}
+        }
+        # The discovery placeholder by name (hermes_provision.DISCOVERY_API_KEY), never read
+        # from the default profile: Hermes's model picker needs some key to run discovery.
+        out["providers"]["custom"]["api_key"] = hp.DISCOVERY_API_KEY
     return out
 
 
@@ -125,6 +134,20 @@ def _model_keys(home: Path, slot: str) -> dict[str, Any]:
 _BUNDLE_DIR = Path(__file__).parent / "hermes" / "bundle"
 PLUGIN_NAME = "hal0"
 KEY_FILE = "hal0-agent.key"
+
+
+def _ensure_config_file(profile_dir: Path) -> None:
+    """Give the profile an empty ``config.yaml`` when Hermes wrote none.
+
+    ``hermes profile create --no-credentials`` skips the model seed
+    (``hermes_cli/profile_provision.py:236`` passes ``seed_model=False``;
+    ``hermes_cli/profiles.py:1325`` then returns before ``_seed_model_config``), so the
+    profile has no ``config.yaml``. hal0 writes the model block itself from the default
+    profile's config, so the box's keys stay out and nothing is copied by Hermes.
+    """
+    path = profile_dir / "config.yaml"
+    if not agent_files.lexists(path):
+        nofollow.write_file(path, "{}\n", mode=0o600, create_dirs=False)
 
 
 def _install_bundle(profile_dir: Path) -> None:
@@ -244,6 +267,7 @@ def create_profile(
                 "agent.exists", f"{name} already exists", conflict=True
             ) from exc
         try:
+            _ensure_config_file(root / "profiles" / name)
             if not hermes_api.ensure_profile_key(name, root) and (
                 hermes_api.api_key_for(name, root) is None
             ):
