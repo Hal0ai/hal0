@@ -150,6 +150,8 @@
   --cols-agent-slots-phone: 112px minmax(0, 1fr) 76px;
   --cols-agent-reach: 40px minmax(0, 1fr) 76px;
   --cols-agent-reach-phone: 40px minmax(0, 1fr) 76px;
+  --cols-agent-images: 40px minmax(0, 1fr) 76px;
+  --cols-agent-images-phone: 40px minmax(0, 1fr) 76px;
   --cols-agent-voice: 40px minmax(0, 1fr) 76px;
   --cols-agent-voice-phone: 40px minmax(0, 1fr) 76px;
   --cols-agent-tools: 40px minmax(0, 1fr) 76px;

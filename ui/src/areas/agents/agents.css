@@ -317,13 +317,9 @@
 }
 
 .agents-pillcell {
-  display: inline-flex;
-  width: calc(var(--space-8) * 2);
-  max-width: 100%;
+  display: flex;
+  max-width: calc(var(--space-8) * 2);
   min-width: 0;
-}
-.u-list .agents-pillcell {
-  width: 100%;
 }
 .agents-bankrow {
   display: flex;
@@ -372,6 +368,7 @@
 .agents-helper-control {
   padding: 0 var(--space-3) var(--space-3);
 }
-.agents-helper-control .u-input {
-  width: 100%;
+.agents-helper-control {
+  display: flex;
+  flex-direction: column;
 }

@@ -15,6 +15,7 @@ forEachViewport('the grants of an agent keep their lists aligned', async ({ page
   await page.goto('/#agents')
   await page.locator('.agents-row').first().click()
   await expectAlignedList(page, 'agent-slots')
+  await expectAlignedList(page, 'agent-images')
   await expectAlignedList(page, 'agent-voice')
   await expectAlignedList(page, 'agent-tools')
   await expectAlignedList(page, 'agent-delegates')

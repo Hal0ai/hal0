@@ -341,6 +341,16 @@ describe('the grants drawer', () => {
     m.unmount()
   })
 
+  test('test_images_row_reads_the_vision_setting_of_the_slot_the_agent_talks_to', () => {
+    const slots = [{ name: 'code', type: 'llm', state: 'ready', model: 'q', metrics: {}, tune_effective: { vision: 'on' } } as unknown as SlotLike]
+    const m = mount(<GrantsDrawer inline agent={BUILDER} agents={[BUILDER]} slots={slots} onPatch={async () => {}} />)
+    const row = one('.u-list[data-list="agent-images"] .u-list-row:not(.u-list-head)')
+    expect(row?.textContent).toContain(String(COPY.label.seeImages))
+    expect(row?.textContent).toContain(String(COPY.label.builtIn))
+    expect(row?.querySelector('[role=switch]')).toBeNull()
+    m.unmount()
+  })
+
   test('test_delegate_rows_show_the_slot_pill_and_an_empty_agent_list_is_a_muted_line', () => {
     const m = open(HAL0, async () => {}, [HAL0, BUILDER])
     const row = all('.u-list[data-list="agent-delegates"] .u-list-row:not(.u-list-head)')[0]

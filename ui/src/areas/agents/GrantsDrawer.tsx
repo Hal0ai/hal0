@@ -258,6 +258,21 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
       ),
     }
   })
+  // Read-only: whether the model in the slot the agent talks to sees images is the slot's own setting.
+  const talksTo = slots.find((s) => s.name === current.default_slot)
+  const imageRow = (s: SlotLike): ReachRow => {
+    const vision = String((s as SlotLike & { tune_effective?: { vision?: unknown } }).tune_effective?.vision ?? 'off')
+    const on = vision !== 'off'
+    return {
+      key: 'images',
+      lead: <Icon name="eye" />,
+      name: String(COPY.label.seeImages),
+      nameTip: fill(COPY.tip.imagesRow, { slot: s.name, vision }),
+      detail: fill(String(on ? COPY.text.imagesOn : COPY.text.imagesOff), { slot: s.name }),
+      detailTip: fill(COPY.tip.imagesRow, { slot: s.name, vision }),
+      control: <Chip tip={fill(COPY.tip.imagesRow, { slot: s.name, vision })}>{on ? String(COPY.label.builtIn) : String(COPY.label.off)}</Chip>,
+    }
+  }
   voiceRows.sort((a, b) => (a.name === String(COPY.label.listen) ? -1 : b.name === String(COPY.label.listen) ? 1 : 0))
 
   const others = agents.filter((a) => a.name !== agent.name)
@@ -316,6 +331,22 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
             fill(COPY.tip.voice, { agent: agent.name }),
             <div className="agents-card">
               <ListGrid id="agent-voice" columns={REACH_COLUMNS} groups={[{ key: 'voice', rows: voiceRows }]} rowKey={(r) => r.key} empty={null} />
+            </div>,
+          )
+        : null}
+
+      {hermes && talksTo
+        ? sec(
+            COPY.header.images,
+            fill(COPY.tip.images, { agent: agent.name }),
+            <div className="agents-card">
+              <ListGrid
+                id="agent-images"
+                columns={REACH_COLUMNS}
+                groups={[{ key: 'images', rows: [imageRow(talksTo)] }]}
+                rowKey={(r) => r.key}
+                empty={null}
+              />
             </div>,
           )
         : null}
