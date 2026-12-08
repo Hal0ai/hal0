@@ -15,10 +15,16 @@ forEachViewport('the grants of an agent keep their lists aligned', async ({ page
   await page.goto('/#agents')
   await page.locator('.agents-row').first().click()
   await expectAlignedList(page, 'agent-slots')
-  await expectAlignedList(page, 'agent-reach')
   await expectAlignedList(page, 'agent-voice')
   await expectAlignedList(page, 'agent-tools')
   await expectAlignedList(page, 'agent-delegates')
+  await expectCleanText(page)
+})
+
+forEachViewport('the helper calls of an outside agent keep their list aligned', async ({ page }) => {
+  await page.goto('/#agents')
+  await page.locator('.agents-row', { hasText: 'claude-code' }).click()
+  await expectAlignedList(page, 'agent-reach')
   await expectCleanText(page)
 })
 
