@@ -145,13 +145,28 @@ def test_nightly_gate_pins_entrypoint_and_never_tests_for_workflow_call_event() 
     assert "signer_identity=${IDENT_PREFIX}refs/heads/main$" in executable
 
 
-def test_nightly_caller_invokes_release_workflow_from_main() -> None:
+def test_nightly_caller_invokes_release_workflow_and_tags_release_1x() -> None:
     nightly = yaml.safe_load(Path(".github/workflows/nightly.yml").read_text())
     release_job = nightly["jobs"]["release"]
     assert release_job["uses"] == "./.github/workflows/release.yml"
     assert release_job["with"]["channel"] == "nightly"
+    # 1.x installs follow the nightly channel, so it is cut from release/1.x
+    # while 2.0 lands on main (#4541).
     checkout = nightly["jobs"]["tag"]["steps"][0]
-    assert checkout["with"]["ref"] == "main"
+    assert checkout["with"]["ref"] == "release/1.x"
+
+
+def test_nightly_gate_can_find_the_ci_run_of_a_release_1x_commit() -> None:
+    """The gate reads the push CI run of the commit it tags, on a protected branch only."""
+    nightly_text = Path(".github/workflows/nightly.yml").read_text()
+    assert "--branch=main" not in nightly_text
+    assert '(.headBranch == "main" or .headBranch == "release/1.x")' in nightly_text
+    # The branch's protection is read, not assumed, before anything is tagged.
+    assert "branches/release%2F1.x" in nightly_text
+    assert nightly_text.index("refusing to cut a nightly") < nightly_text.index("git tag")
+    assert '--event=push --commit="${HEAD_SHA}"' in nightly_text
+    ci = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())
+    assert ci[True]["push"]["branches"] == ["main", "release/1.x"]
 
 
 def test_resolve_uses_only_tag_namespace_and_exports_target_sha() -> None:
