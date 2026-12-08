@@ -277,8 +277,8 @@ def api_key_for(profile: str, home: Path) -> str | None:
     return value.strip() if _usable(value) and value is not None else None
 
 
-def _append_env_key(target: Path, value: str) -> bool:
-    """Append ``API_SERVER_KEY=value`` to ``target`` atomically.
+def _append_env_key(target: Path, value: str, *, name: str = _KEY_NAME) -> bool:
+    """Append ``NAME=value`` (default ``API_SERVER_KEY``) to ``target`` atomically.
 
     Other lines stay byte-identical; the file keeps its mode and, as root, its
     owner. A new file is created ``0600`` and, as root, owned like its
@@ -307,7 +307,7 @@ def _append_env_key(target: Path, value: str) -> bool:
         log.warning("hermes_api.key_skipped", path=str(target), error=str(exc))
         return False
     prefix = existing if not existing or existing.endswith(b"\n") else existing + b"\n"
-    line = f"{_KEY_NAME}={value}\n".encode()
+    line = f"{name}={value}\n".encode()
     if len((prefix or b"") + line) > agent_files.ENV_CAP:
         # The reader refuses a .env over its cap, so the key would never be read.
         log.warning(
@@ -329,6 +329,18 @@ def _append_env_key(target: Path, value: str) -> bool:
         log.warning("hermes_api.key_skipped", path=str(target), error=str(exc))
         return False
     return True
+
+
+def append_profile_env(profile: str, home: Path, name: str, value: str) -> bool:
+    """Append ``name=value`` to a named profile's ``.env`` (same checks as the API key).
+
+    ``value`` must be one line of printable ASCII, so nothing can start a second entry.
+    """
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", name) or not re.fullmatch(
+        r"[\x21-\x7e]{1,512}", value
+    ):
+        return False
+    return _append_env_key(profile_env_path(profile, home), value, name=name)
 
 
 def ensure_profile_key(profile: str, home: Path) -> bool:

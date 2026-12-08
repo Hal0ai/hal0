@@ -6803,6 +6803,7 @@ def wire_profile(
     name: str,
     *,
     extra: dict[str, Any] | None = None,
+    hal0_mcp: bool = True,
 ) -> dict[str, Any]:
     """Wire one named profile the way :func:`wire_named_profiles` wires each of them.
 
@@ -6811,6 +6812,10 @@ def wire_profile(
     creation route has just made. ``extra`` is merged under hal0's own keys
     (the model the profile talks to). Returns the merge result; ``error`` is
     set when the profile could not be written.
+
+    ``hal0_mcp=False`` leaves out hal0's MCP pair, the memory provider and the identity
+    key: only the terminal gate (and ``extra``) is written, for a profile that reaches
+    hal0 through the plugin bundle with its own key.
     """
     if not HERMES_PROFILE_ID_RE.match(name) or name == _BRAIN_PROFILE_NAME:
         return {"wired": False, "error": "not a profile hal0 wires"}
@@ -6830,7 +6835,11 @@ def wire_profile(
             )
 
             def desired(base: dict[str, Any]) -> dict[str, Any]:
-                fixed = wanted(base)
+                fixed = (
+                    wanted(base)
+                    if hal0_mcp
+                    else _terminal_profile_keys(base, terminal_enabled=terminal_enabled)
+                )
                 return _deep_merge(extra, fixed) if extra else fixed
 
             return _merge_profile_config_at(
@@ -6838,7 +6847,7 @@ def wire_profile(
                 Path(home) / "profiles" / name / "config.yaml",
                 desired,
                 still_named=lambda: _same_inode(root_fd, name, dir_fd),
-                identity_agent=profile_agent_id(name),
+                identity_agent=profile_agent_id(name) if hal0_mcp else None,
             )
         finally:
             os.close(dir_fd)

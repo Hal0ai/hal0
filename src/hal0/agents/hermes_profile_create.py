@@ -5,14 +5,17 @@
 1. validate the name (one allow-list, :func:`validate_name`) and refuse a name any of hal0's
    records, the profiles directory or ``hermes profile list`` already holds;
 2. ``hermes profile create`` (no wrapper script, no copied keys or logins);
-3. write the profile's API server key with :func:`hal0.agents.hermes_api.ensure_profile_key`;
-4. wire the profile with :func:`hal0.agents.hermes_provision.wire_profile`: hal0's MCP pair,
-   the memory provider, the identity key, the terminal gate and the model it talks to;
-5. insert the identity row.
+3. insert the identity row (grants: the one slot and the agent's own memory bank);
+4. write the profile's API server key, copy the plugin bundle into the profile, mint the
+   agent's own key into a 0600 file and set ``HAL0_AGENT_KEY_FILE``, ``HAL0_API_BASE`` and
+   ``HAL0_AGENT_NAME`` in the profile's ``.env``;
+5. wire the profile with :func:`hal0.agents.hermes_provision.wire_profile` without hal0's MCP
+   pair, memory provider or identity key (the profile reaches hal0 through the bundle with its
+   own key, never the box admin key): the terminal gate, ``plugins.enabled`` and the model.
 
 A failure, a timeout or a lost race after step 2 deletes the profile again
 (``hermes profile delete``), so there is never a profile without a row or a row without a
-profile. One process-wide lock covers the whole sequence; a second create while it is held is
+profile; the row goes too. One process-wide lock covers the whole sequence; a second create while it is held is
 refused rather than queued.
 """
 
@@ -28,8 +31,10 @@ import structlog
 
 from hal0.agents import agent_files, hermes_api, hermes_cli_runner
 from hal0.agents import hermes_provision as hp
+from hal0.agents.hermes.bundle import _http
 from hal0.agents.hermes_layout import HERMES_BIN_PATH
 from hal0.identity import Grants
+from hal0.security import nofollow
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -114,6 +119,46 @@ def _model_keys(home: Path, slot: str) -> dict[str, Any]:
     return out
 
 
+#: Where the bundle is read from, and the folder Hermes scans for a profile's own plugins
+#: (``hermes_cli/plugins_discovery.py``: user plugins are ``<profile home>/plugins/<name>``,
+#: and a plugin runs only when named in the profile's ``plugins.enabled``).
+_BUNDLE_DIR = Path(__file__).parent / "hermes" / "bundle"
+PLUGIN_NAME = "hal0"
+KEY_FILE = "hal0-agent.key"
+
+
+def _install_bundle(profile_dir: Path) -> None:
+    """Copy the plugin bundle into ``<profile>/plugins/hal0`` (no links, files 0644)."""
+    files = sorted(_BUNDLE_DIR.glob("*.py")) + [_BUNDLE_DIR / "plugin.yaml"]
+    for src in files:
+        nofollow.write_file(
+            profile_dir / "plugins" / PLUGIN_NAME / src.name,
+            src.read_bytes(),
+            mode=0o644,
+            mkdir_mode=0o755,
+        )
+
+
+def _write_agent_access(store: IdentityStore, name: str, root: Path) -> None:
+    """Mint the agent's own key, put it in a 0600 file in the profile and point the env at it.
+
+    ``HAL0_AGENT_KEY_FILE``, ``HAL0_API_BASE`` and ``HAL0_AGENT_NAME`` go into the profile's
+    ``.env``, which Hermes loads for that profile (``hermes_cli/env_loader.py``).
+    """
+    profile_dir = root / "profiles" / name
+    _install, raw = store.add_install(name, "hermes")
+    key_path = profile_dir / KEY_FILE
+    nofollow.write_file(key_path, raw + "\n", mode=0o600, create_dirs=False)
+    base = os.environ.get("HAL0_API_BASE") or _http.DEFAULT_BASE
+    for var, value in (
+        ("HAL0_AGENT_KEY_FILE", str(key_path)),
+        ("HAL0_API_BASE", base),
+        ("HAL0_AGENT_NAME", name),
+    ):
+        if not hermes_api.append_profile_env(name, root, var, value):
+            raise OSError(f"{var} was not written")
+
+
 def _rollback(
     name: str,
     home: Path,
@@ -188,7 +233,8 @@ def create_profile(
 
         # The identity row comes first: the profile is wired with this agent's own key, so a
         # later failure must remove the row as well as what this call made on disk.
-        grants = Grants(slots=(slot,), default_slot=slot)
+        # Least power: the one slot, and the agent's own memory bank. No shared memory, no tools.
+        grants = Grants(slots=(slot,), default_slot=slot, private_read=True, private_write=True)
         try:
             agent = store.create_agent(name, "hermes-profile", grants)
         except ValueError as exc:
@@ -202,7 +248,17 @@ def create_profile(
                 hermes_api.api_key_for(name, root) is None
             ):
                 raise OSError("no API server key was written")
-            wired = hp.wire_profile(root, name, extra=_model_keys(root, slot))
+            _install_bundle(root / "profiles" / name)
+            _write_agent_access(store, name, root)
+            extra = hp._deep_merge(
+                _model_keys(root, slot),
+                {
+                    "plugins": {"enabled": [PLUGIN_NAME]},
+                    # no hal0 MCP entries, now or from the periodic sweep
+                    "hal0": {hp.PROFILE_MCP_OPT_OUT_KEY: False},
+                },
+            )
+            wired = hp.wire_profile(root, name, extra=extra, hal0_mcp=False)
             if not wired.get("wired") or wired.get("error"):
                 raise OSError(str(wired.get("error") or wired.get("reason") or "not wired"))
             return agent

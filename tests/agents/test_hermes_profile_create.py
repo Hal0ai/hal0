@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import shutil
 import subprocess
 import threading
 from collections.abc import Iterator
@@ -61,9 +63,7 @@ class FakeHermes:
             return subprocess.CompletedProcess(argv, 0, "", "")
         if self.fail_delete:
             raise subprocess.CalledProcessError(1, argv)
-        for child in target.glob("*"):
-            child.unlink()
-        target.rmdir()
+        shutil.rmtree(target)
         return subprocess.CompletedProcess(argv, 0, "", "")
 
 
@@ -139,13 +139,15 @@ def test_existing_names_refused_across_all_three_sources(box: dict[str, Any]) ->
 def test_creates_a_wired_profile_with_least_grants(box: dict[str, Any]) -> None:
     agent = _make(box, "writer", "agent")
     assert agent.kind == "hermes-profile" and agent.name == "writer"
-    assert agent.grants == Grants(slots=("agent",), default_slot="agent")
+    assert agent.grants == Grants(
+        slots=("agent",), default_slot="agent", private_read=True, private_write=True
+    )
     create = next(c for c in box["fake"].calls if c[2] == "create")
     assert create[3:] == ["--no-alias", "--no-credentials", "writer"]
     cfg = yaml.safe_load((box["home"] / "profiles" / "writer" / "config.yaml").read_text())
     assert cfg["model"]["default"] == "hal0/agent" and cfg["model"]["provider"] == "custom"
-    assert cfg["memory"]["provider"] == "hal0-memory"
-    assert set(cfg["mcp_servers"]) >= {"hal0-admin", "hal0-memory"}
+    assert "mcp_servers" not in cfg and "memory" not in cfg
+    assert cfg["plugins"]["enabled"] == ["hal0"]
     assert "terminal" in cfg["hal0"]["terminal_disabled_added"]
     env = (box["home"] / "profiles" / "writer" / ".env").read_text()
     assert env.startswith("API_SERVER_KEY=")
@@ -159,7 +161,6 @@ def test_toolsets_and_terminal_match_other_profiles(box: dict[str, Any]) -> None
         yaml.safe_load((box["home"] / "profiles" / n / "config.yaml").read_text())
         for n in ("first", "second")
     )
-    assert a["mcp_servers"].keys() == b["mcp_servers"].keys()
     assert a.get("terminal") == b.get("terminal")
     assert a.get("platform_toolsets") == b.get("platform_toolsets")
     assert a.get("agent") == b.get("agent")
@@ -382,3 +383,148 @@ def test_identity_row_exists_when_wiring_runs_and_is_deleted_on_failure(
     assert _refused(box, "early").code == "agent.wire_failed"
     assert seen == [True]
     _nothing_left(box, "early")
+
+
+# -- round 3: least power ----------------------------------------------------------------
+
+SERVICE_KEY = "SERVICE-KEY-must-not-appear-0123456789"
+
+
+def _env(profile: Path) -> dict[str, str]:
+    out = {}
+    for line in (profile / ".env").read_text().splitlines():
+        k, _, v = line.partition("=")
+        out[k] = v
+    return out
+
+
+@pytest.fixture
+def service_key(monkeypatch: pytest.MonkeyPatch) -> str:
+    from hal0 import service_identity
+
+    monkeypatch.setattr(service_identity, "service_key", lambda **_k: SERVICE_KEY)
+    return SERVICE_KEY
+
+
+def test_no_admin_or_memory_mcp_entry_and_no_service_key(
+    box: dict[str, Any], service_key: str
+) -> None:
+    from hal0.agents import hermes_provision as hp
+
+    # the grep can find it: the old wiring does carry it
+    assert service_key in str(hp._build_profile_mcp_servers("x"))
+    _make(box, "lean")
+    profile = box["home"] / "profiles" / "lean"
+    cfg = yaml.safe_load((profile / "config.yaml").read_text())
+    assert "hal0-admin" not in str(cfg) and "hal0-memory" not in str(cfg)
+    assert not cfg.get("mcp_servers")
+    assert cfg["hal0"]["wire_mcp"] is False  # the periodic sweep leaves it alone
+    for f in (p for p in profile.rglob("*") if p.is_file()):
+        assert service_key.encode() not in f.read_bytes(), f
+    # the sweep that wires every other profile adds no MCP entry here
+    hp.wire_named_profiles(box["home"])
+    assert not yaml.safe_load((profile / "config.yaml").read_text()).get("mcp_servers")
+
+
+def test_key_file_and_env(box: dict[str, Any]) -> None:
+    import os
+
+    _make(box, "keyed")
+    profile = box["home"] / "profiles" / "keyed"
+    path = profile / "hal0-agent.key"
+    st = path.stat()
+    assert st.st_mode & 0o777 == 0o600 and st.st_uid == os.getuid()
+    key = path.read_text().strip()
+    install = box["store"].find_install_by_key(key)
+    assert install is not None and install.agent == "keyed"
+    env = _env(profile)
+    assert env["HAL0_AGENT_KEY_FILE"] == str(path)
+    assert env["HAL0_AGENT_NAME"] == "keyed" and env["HAL0_API_BASE"].startswith("http")
+    assert key not in (profile / "config.yaml").read_text()
+
+
+def test_bundle_is_installed_in_the_profile(box: dict[str, Any]) -> None:
+    _make(box, "plug")
+    plugin = box["home"] / "profiles" / "plug" / "plugins" / "hal0"
+    names = {p.name for p in plugin.iterdir()}
+    assert {"__init__.py", "_http.py", "memory.py", "runs.py", "plugin.yaml"} <= names
+    assert (plugin / "_http.py").read_bytes() == (
+        Path(hermes_profile_create.__file__).parent / "hermes" / "bundle" / "_http.py"
+    ).read_bytes()
+
+
+def test_bundle_with_the_profiles_key_stays_in_its_own_bank(
+    box: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import urllib.error
+    from types import SimpleNamespace
+
+    from hal0.agents.hermes.bundle import _http, memory
+    from hal0.memory.store2 import Memory2Store
+    from tests.api.test_memory2 import FakeEngine
+
+    import os
+
+    monkeypatch.setattr(os, "geteuid", os.getuid)  # the key file check reads the real owner
+    _make(box, "keeper")
+    box["store"].create_agent("other", "claude-code", Grants(shared="write", private_write=True))
+    env = _env(box["home"] / "profiles" / "keeper")
+    for k, v in env.items():
+        if k.startswith("HAL0_"):
+            monkeypatch.setenv(k, v)
+
+    engine = FakeEngine()
+    app = FastAPI()
+    error_codes.install(app)
+    from hal0.api.routes.memory2 import router as memory_router
+
+    app.include_router(memory_router)
+    app.state.identity = box["store"]
+    app.state.memory2 = Memory2Store(box["tmp"] / "hal0.db")
+    app.state.memory_provider = SimpleNamespace(hindsight_client=engine)
+    monkeypatch.setenv("HAL0_REQUIRE_AUTH", "1")
+    tc = TestClient(app)
+
+    class Opener:
+        def open(self, req: Any, timeout: float = 0) -> Any:
+            r = tc.request(
+                req.get_method(), req.selector, content=req.data, headers=dict(req.header_items())
+            )
+            if r.status_code >= 400:
+                raise urllib.error.HTTPError(
+                    req.full_url, r.status_code, "", {}, io.BytesIO(r.content)
+                )  # type: ignore[arg-type]
+
+            class Resp:
+                def __enter__(self) -> Any:
+                    return self
+
+                def __exit__(self, *_a: Any) -> None: ...
+
+                def read(self, _n: int = -1) -> bytes:
+                    return r.content
+
+            return Resp()
+
+    monkeypatch.setattr(_http, "_opener", Opener())
+    saved = json.loads(memory.remember({"text": "keeper note", "private": True}))
+    assert saved["bank"] == "hal0:agent:keeper"
+    got = json.loads(memory.recall({"query": "note"}))
+    assert [i["text"] for i in got["items"]] == ["keeper note"]
+    assert set(engine.banks) == {"hal0:agent:keeper"}
+    # the shared bank is not this agent's
+    with pytest.raises(_http.Hal0Error) as refused:
+        memory.remember({"text": "to everyone", "private": False})
+    assert refused.value.status == 403
+    assert set(engine.banks) == {"hal0:agent:keeper"}
+    # another agent's private note is not read back
+    box["store"].create_agent("peer", "claude-code", Grants(private_read=True, private_write=True))
+    _, raw = box["store"].add_install("peer", "x")
+    tc.post(
+        "/api/memory2/save",
+        json={"text": "peer note", "private": True},
+        headers={"Authorization": f"Bearer {raw}"},
+    )
+    got = json.loads(memory.recall({"query": "note"}))
+    assert [i["text"] for i in got["items"]] == ["keeper note"]
