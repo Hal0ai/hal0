@@ -3669,6 +3669,10 @@ def create_app() -> FastAPI:
 
     app.include_router(identity_router)
 
+    from hal0.mcp.auth_meta import router as mcp_sign_in_meta_router
+
+    app.include_router(mcp_sign_in_meta_router)
+
     # ── MCP servers ──────────────────────────────────────────────
     # Mounted BEFORE _mount_dashboard so the dashboard's SPA fallback
     # doesn't shadow /mcp/* paths. ApprovalQueue + the memory provider are

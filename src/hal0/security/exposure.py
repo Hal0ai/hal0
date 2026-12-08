@@ -258,6 +258,18 @@ RULES: tuple[_Rule, ...] = (
     # agent and answers 401/403 itself.
     _Rule("identity api", _prefix("/api/identity"), AuthClass.OPEN),
     _Rule("identity me", _exact("/api/me"), AuthClass.OPEN, _GET),
+    _Rule(
+        "mcp sign-in discovery",
+        _prefix("/.well-known/oauth-protected-resource"),
+        AuthClass.OPEN,
+        _GET,
+    ),
+    _Rule(
+        "mcp sign-in server document",
+        _exact("/.well-known/oauth-authorization-server"),
+        AuthClass.OPEN,
+        _GET,
+    ),
     _Rule("login", _exact("/api/auth/login"), AuthClass.OPEN, _POST),
     _Rule("auth status", _exact("/api/auth/status"), AuthClass.OPEN, _GET),
     # Clearing your own HttpOnly session cookie is harmless and must work at
@@ -552,6 +564,10 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/auth/logout"),
         # 2.0 identity: each route authenticates in its own dependency.
         ("GET", "/api/me"),
+        # MCP sign-in discovery documents: public by design (RFC 9728, RFC 8414).
+        ("GET", "/.well-known/oauth-protected-resource"),
+        ("GET", "/.well-known/oauth-protected-resource/mcp"),
+        ("GET", "/.well-known/oauth-authorization-server"),
         ("GET", "/api/identity/agents"),
         ("POST", "/api/identity/agents"),
         ("PATCH", "/api/identity/agents/{name}/grants"),
