@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from hal0.errors import Forbidden, NotFound
+from hal0.errors import BadRequest, Forbidden, NotFound
 from hal0.identity import Grants, IdentityStore
 from hal0.identity.caller import Caller
 from hal0.projects import Project, ProjectStore
@@ -33,7 +33,7 @@ class FakeLauncher:
         self.steered.append((run.id, text))
 
     def session_id(self, run):  # type: ignore[no-untyped-def]
-        return f"s-{run.id}"
+        return run.session_id or f"s-{run.id}"
 
     async def stop(self, run):  # type: ignore[no-untyped-def]
         self.stopped.append(run.id)
@@ -211,3 +211,59 @@ async def test_approvals_bubble_to_root_and_only_operator_decides(world) -> None
     await approvals.decide(Caller(kind="operator"), item.id, "approve")
     assert forwarded == [(child.id, "q1", 3, "approve")]
     assert approvals.pending(root.id) == []
+
+
+async def test_start_without_continues_gets_a_fresh_session_key(world) -> None:  # type: ignore[no-untyped-def]
+    svc, _ids, _launcher, _ = world
+    op = Caller(kind="operator")
+    one = await svc.start(op, "worker", "a")
+    two = await svc.start(op, "worker", "b")
+    assert one.session_id == f"s-{one.id}" and two.session_id == f"s-{two.id}"
+
+
+async def test_continues_reuses_the_session_key(world) -> None:  # type: ignore[no-untyped-def]
+    svc, _ids, _launcher, _ = world
+    op = Caller(kind="operator")
+    first = await svc.start(op, "worker", "a")
+    svc.runs.set_state(first.id, "done")
+    second = await svc.start(op, "worker", "b", continues=first.id)
+    assert second.id != first.id and second.session_id == first.session_id
+    svc.runs.set_state(second.id, "done")
+    third = await svc.start(op, "worker", "c", continues=second.id)
+    assert third.session_id == first.session_id
+
+
+async def test_continues_is_the_operators_alone(world) -> None:  # type: ignore[no-untyped-def]
+    svc, ids, launcher, _ = world
+    first = await svc.start(Caller(kind="operator"), "worker", "a")
+    svc.runs.set_state(first.id, "done")
+    with pytest.raises(Forbidden) as exc:
+        await svc.start(_agent(ids, "lead"), "worker", "b", continues=first.id)
+    assert exc.value.code == "run.continues_forbidden"
+    assert launcher.started == [(first.id, None)]
+
+
+async def test_continues_refusals_each_have_their_own_code(world) -> None:  # type: ignore[no-untyped-def]
+    svc, _ids, _launcher, _ = world
+    op = Caller(kind="operator")
+    live = await svc.start(op, "worker", "a")
+    done = await svc.start(op, "worker", "b")
+    svc.runs.set_state(done.id, "done")
+    child, _t = svc.runs.create(agent="worker", task="c", parent_id=done.id)
+    svc.runs.set_state(child.id, "done")
+    codes = {}
+    for label, agent, target in (
+        ("live", "worker", live.id),
+        ("child", "worker", child.id),
+        ("agent", "coder", done.id),
+        ("unknown", "worker", "nope"),
+    ):
+        with pytest.raises((BadRequest, NotFound)) as exc:
+            await svc.start(op, agent, "t", continues=target)
+        codes[label] = exc.value.code
+    assert codes == {
+        "live": "run.continues_live",
+        "child": "run.continues_child",
+        "agent": "run.continues_agent",
+        "unknown": "run.continues_not_found",
+    }
