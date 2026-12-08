@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import time
 from collections.abc import Awaitable, Callable
@@ -82,7 +83,7 @@ class RunFollower:
             return
         task = asyncio.create_task(self._follow(run.id), name=f"run-follow:{run.id}")
         self._tasks[run.id] = task
-        task.add_done_callback(lambda _t, rid=run.id: self._tasks.pop(rid, None))
+        task.add_done_callback(functools.partial(self._forget, run.id))
 
     def following(self, run_id: str) -> bool:
         return run_id in self._tasks
@@ -93,6 +94,9 @@ class RunFollower:
         for run in runs:
             self.follow(run)
         return len(runs)
+
+    def _forget(self, run_id: str, _task: asyncio.Task[None]) -> None:
+        self._tasks.pop(run_id, None)
 
     async def stop(self) -> None:
         self._stopped = True
@@ -134,7 +138,8 @@ class RunFollower:
                     failures = 0
                     if await self._on_event(run, state, event):
                         return
-                    if (run := self._svc.runs.get(run_id)) is None or run.over:
+                    again = self._svc.runs.get(run_id)
+                    if again is None or again.over:
                         self._flush(run_id, state)
                         return
                 self._flush(run_id, state)

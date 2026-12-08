@@ -73,7 +73,7 @@ def build_runs(app: Any) -> tuple[RunService, Approvals, RunFollower | None]:
     held = getattr(app.state, "run_approvals", None)
     launcher = svc._launcher
     if held is None:
-        held = Approvals(svc.runs, launcher.approval)
+        held = Approvals(svc.runs, HermesLauncher().approval)
         app.state.run_approvals = held
     follower = getattr(app.state, "run_follower", None)
     if follower is None and isinstance(launcher, HermesLauncher):
