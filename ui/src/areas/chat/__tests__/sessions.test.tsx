@@ -4,7 +4,8 @@ import { describe, expect, test, vi } from 'vitest'
 import type { AreaQuery } from '../../../api/v2'
 import type { Session } from '../../../api/v2/types'
 import { mount, type Mounted } from '../../../test/mount'
-import { Sessions } from '../Sessions'
+import { Sessions, type SessionsProps } from '../Sessions'
+import { resetPrefs } from '../sessionPrefs'
 
 const NOW = new Date('2026-12-09T12:00:00Z')
 
@@ -207,5 +208,130 @@ describe('conversation list', () => {
     const cell = m.q('.chat-sess')
     expect(cell.getAttribute('data-tip')).toBe(title)
     m.unmount()
+  })
+
+  describe('pins, order, projects', () => {
+    const list = [
+      session('a', '2026-12-09T08:00:00Z', 'Landing page', 'website'),
+      session('b', '2026-12-09T07:00:00Z', 'Pricing page', 'website'),
+      session('c', '2026-12-09T06:00:00Z', 'Notes', null),
+    ]
+    const props = (over: Partial<SessionsProps> = {}): SessionsProps => ({
+      sessions: ok(list),
+      groupBy: 'project',
+      activeId: null,
+      onOpen: () => {},
+      onNew: () => {},
+      onRename: async () => {},
+      onDelete: async () => {},
+      onGroupBy: () => {},
+      projects: [
+        { slug: 'website', name: 'Website' },
+        { slug: 'docs', name: 'Docs' },
+      ],
+      now: NOW,
+      ...over,
+    })
+    const titles = (m: Mounted) => m.all('.chat-sess-title').map((t) => t.textContent)
+    const groupTitles = (m: Mounted) => m.all('.chat-sgroup-title > span:first-child').map((t) => t.textContent)
+    const rowMenu = async (m: Mounted, title: string) => {
+      const row = m.all('.chat-srow').find((r) => r.textContent?.includes(title))!
+      await act(async () => {
+        ;(row.querySelector('.chat-row-menu') as HTMLElement).click()
+      })
+    }
+
+    test('test_pin_moves_a_chat_to_a_pinned_group_and_back', async () => {
+      resetPrefs()
+      const m = mount(<Sessions {...props()} />)
+      await rowMenu(m, 'Notes')
+      await pick(m, 'Pin to top')
+      expect(groupTitles(m)[0]).toBe('Pinned')
+      expect(titles(m)[0]).toBe('Notes')
+      expect(m.q('.chat-snote').textContent).toMatch(/browser/)
+      await rowMenu(m, 'Notes')
+      await pick(m, 'Unpin')
+      expect(groupTitles(m)).not.toContain('Pinned')
+      m.unmount()
+    })
+
+    test('test_move_down_reorders_within_the_group', async () => {
+      resetPrefs()
+      const m = mount(<Sessions {...props()} />)
+      await rowMenu(m, 'Landing page')
+      await pick(m, 'Move down')
+      expect(titles(m).slice(0, 2)).toEqual(['Pricing page', 'Landing page'])
+      m.unmount()
+    })
+
+    test('test_project_radio_moves_a_chat_and_no_project_clears_it', async () => {
+      resetPrefs()
+      const m = mount(<Sessions {...props()} />)
+      await rowMenu(m, 'Notes')
+      const radios = m.all('[role=menuitemradio]').map((r) => r.textContent)
+      expect(radios).toEqual(['Website', 'Docs', 'No project'])
+      await pick(m, 'Docs')
+      const docs = m.all('.chat-sgroup').find((g) => g.textContent?.startsWith('Docs'))!
+      expect(docs.textContent).toContain('Notes')
+      await rowMenu(m, 'Notes')
+      await pick(m, 'No project')
+      expect(m.all('.chat-sgroup').find((g) => g.textContent?.startsWith('Docs'))!.textContent).not.toContain('Notes')
+      m.unmount()
+    })
+
+    test('test_project_group_collapses_and_offers_its_actions', async () => {
+      resetPrefs()
+      const open = vi.fn()
+      const newIn = vi.fn()
+      const m = mount(<Sessions {...props({ onOpenProject: open, onNewChatIn: newIn })} />)
+      await m.click('.chat-gtitle')
+      expect(open).toHaveBeenCalledWith('website')
+      await m.click('.chat-gbtn[aria-label^="New chat here"]')
+      expect(newIn).toHaveBeenCalledWith('website')
+      await m.click('.chat-gcaret')
+      expect(titles(m)).toEqual(['Notes'])
+      m.unmount()
+    })
+
+    test('test_project_menu_hides_actions_the_area_cannot_do', async () => {
+      resetPrefs()
+      const m = mount(<Sessions {...props()} />)
+      await act(async () => {
+        ;(m.q('.chat-gmenu') as HTMLElement).click()
+      })
+      expect(m.all('.u-menu-item').map((i) => i.textContent)).toEqual(['Move up', 'Move down'])
+      expect(m.all('.chat-newproj')).toHaveLength(0)
+      m.unmount()
+    })
+
+    test('test_new_project_row_and_close_button', async () => {
+      resetPrefs()
+      const onNewProject = vi.fn()
+      const onClose = vi.fn()
+      const m = mount(<Sessions {...props({ onNewProject, onClose })} />)
+      await m.click('.chat-newproj')
+      expect(onNewProject).toHaveBeenCalled()
+      await m.click('.chat-sessclose')
+      expect(onClose).toHaveBeenCalled()
+      m.unmount()
+    })
+
+    test('test_dropping_a_chat_on_a_project_group_moves_it', async () => {
+      resetPrefs()
+      const m = mount(<Sessions {...props()} />)
+      const row = m.all('.chat-srow').find((r) => r.textContent?.includes('Notes'))!
+      const docs = m.all('.chat-sgroup').find((g) => g.textContent?.startsWith('Docs'))!
+      await act(async () => {
+        row.dispatchEvent(new Event('dragstart', { bubbles: true }))
+      })
+      await act(async () => {
+        docs.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }))
+      })
+      await act(async () => {
+        docs.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }))
+      })
+      expect(m.all('.chat-sgroup').find((g) => g.textContent?.startsWith('Docs'))!.textContent).toContain('Notes')
+      m.unmount()
+    })
   })
 })

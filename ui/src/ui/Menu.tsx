@@ -5,7 +5,19 @@ import './Menu.css'
 
 export interface MenuProps {
   label: string
-  items: { key: string; label: string; icon?: IconName; danger?: boolean; disabled?: boolean; tip?: string; onSelect: () => void }[]
+  items: {
+    key: string
+    label: string
+    icon?: IconName
+    danger?: boolean
+    disabled?: boolean
+    tip?: string
+    /** A radio row: the one that is on shows a tick. */
+    checked?: boolean
+    /** A small title and a rule above this row, to start a group. */
+    heading?: string
+    onSelect: () => void
+  }[]
   trigger: ReactElement<{ onClick?: () => void; 'aria-haspopup'?: string; 'aria-expanded'?: boolean }>
 }
 
@@ -31,7 +43,7 @@ export function Menu({ label, items, trigger }: MenuProps) {
     }
   }, [open])
   useEffect(() => {
-    if (open) wrap.current?.querySelector<HTMLElement>('[role=menuitem]')?.focus()
+    if (open) wrap.current?.querySelector<HTMLElement>('[role^=menuitem]:not(:disabled)')?.focus()
   }, [open])
   return (
     <span className="u-menu" ref={wrap}>
@@ -40,9 +52,11 @@ export function Menu({ label, items, trigger }: MenuProps) {
         <ul className="u-menu-list" role="menu" aria-label={label}>
           {items.map((it) => (
             <li key={it.key} role="none">
+              {it.heading ? <div className="u-menu-heading">{it.heading}</div> : null}
               <button
                 type="button"
-                role="menuitem"
+                role={it.checked === undefined ? 'menuitem' : 'menuitemradio'}
+                aria-checked={it.checked}
                 className={`u-menu-item${it.danger ? ' u-menu-danger' : ''}`}
                 disabled={it.disabled}
                 data-tip={it.tip}
@@ -54,6 +68,7 @@ export function Menu({ label, items, trigger }: MenuProps) {
               >
                 {it.icon ? <Icon name={it.icon} /> : null}
                 {it.label}
+                {it.checked ? <Icon name="ok" /> : null}
               </button>
             </li>
           ))}

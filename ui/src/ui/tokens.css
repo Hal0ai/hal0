@@ -103,6 +103,7 @@
 
   /* motion */
   --dur-fast: 120ms;
+  --rot-folded: -90deg;
   --dur-base: 200ms;
   --dur-blink: 800ms;
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);

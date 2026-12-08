@@ -31,3 +31,17 @@
 .u-menu-danger {
   color: var(--err);
 }
+
+.u-menu-heading {
+  margin-top: var(--space-2);
+  padding: var(--space-3) var(--space-4) var(--space-2);
+  border-top: var(--border-w) solid var(--line);
+  color: var(--fg-4);
+  font-size: var(--text-xs);
+}
+.u-menu-item[aria-checked='true'] {
+  color: var(--accent);
+}
+.u-menu-item[aria-checked='true'] svg:last-child {
+  margin-left: auto;
+}

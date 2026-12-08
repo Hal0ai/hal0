@@ -25,6 +25,7 @@ interface Convo {
   id: string
   title: string
   agent: string
+  project: string | null
   sent: { run: Run; task: string }[]
 }
 
@@ -67,9 +68,12 @@ export function View({ route }: { route: Route }) {
   const [reachOpen, setReachOpen] = useState(false)
   const [sideOpen, setSideOpen] = useState(false)
   const open = useSession(activeId)
+  // The project a new conversation starts in, when it was begun from a project group.
+  const [newProject, setNewProject] = useState<string | null>(null)
   const startOver = () => {
     setActiveId(null)
     setCurId(null)
+    setNewProject(null)
   }
 
   const agentList = agents.status === 'ok' ? agents.data : []
@@ -78,13 +82,13 @@ export function View({ route }: { route: Route }) {
   const projectList = projects.status === 'ok' ? projects.data : []
   const projectNames = useMemo(() => Object.fromEntries(projectList.map((p) => [p.slug, p.name])), [projectList])
   const session = open.status === 'ok' ? open.data.session : null
-  const project = projectList.find((p) => p.slug === session?.project) ?? null
+  const project = projectList.find((p) => p.slug === (session?.project ?? newProject)) ?? null
 
   const localRows: Session[] = convos.map((c) => ({
     id: c.id,
     title: c.title,
     agent: c.agent,
-    project: null,
+    project: c.project,
     updated_at: new Date().toISOString(),
   }))
   const listed: AreaQuery<Session[]> =
@@ -144,7 +148,7 @@ export function View({ route }: { route: Route }) {
     if (curId) setConvos((all) => all.map((c) => (c.id === curId ? { ...c, sent: [...c.sent, turn] } : c)))
     else {
       const id = `local-${started.id}`
-      setConvos((all) => [...all, { id, title: m.text, agent: started.agent, sent: [turn] }])
+      setConvos((all) => [...all, { id, title: m.text, agent: started.agent, project: project?.slug ?? null, sent: [turn] }])
       setCurId(id)
     }
   }
@@ -169,7 +173,15 @@ export function View({ route }: { route: Route }) {
       <aside className="chat-side" data-open={sideOpen ? 'true' : undefined}>
         <Sessions
           sessions={listed}
-          note={sessions.status === 'unavailable' ? TEXT.sessionsLocal : undefined}
+          projects={projectList}
+          onClose={() => setSideOpen(false)}
+          onNewChatIn={(slug) => {
+            startOver()
+            setNewProject(slug)
+            const pa = projectList.find((p) => p.slug === slug)?.default_agent
+            if (pa && agentList.some((a) => a.name === pa)) setAgentName(pa)
+            setSideOpen(false)
+          }}
           activeId={curId ?? activeId}
           groupBy={groupBy}
           groupLabels={projectNames}
