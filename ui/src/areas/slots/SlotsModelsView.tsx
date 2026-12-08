@@ -1,5 +1,6 @@
 // The Slots and models area: four tabs over the kept slot, model, profile and
 // backend routes. The route picks the tab; the hash keeps the place.
+import './slots.css'
 import { useMemo, useState } from 'react'
 import { api } from '../../api/client'
 import { V2, useAreaMutation, useAreaQuery } from '../../api/v2'

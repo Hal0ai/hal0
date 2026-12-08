@@ -1,3 +1,4 @@
+import './activity.css'
 import { useState } from 'react'
 import { useRoute, type Route } from '../../app/route'
 import { IconButton, Tabs } from '../../ui'

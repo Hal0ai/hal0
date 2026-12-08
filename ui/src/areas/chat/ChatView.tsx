@@ -1,6 +1,7 @@
 // The chat area: past conversations on one side, the open conversation and its composer on the
 // other. History is shown as plain text; lane C6 mounts the run tree and the merge card at the
 // marked seam once the runs kit has landed.
+import './chat.css'
 import { useMemo, useState } from 'react'
 import { V2, useAreaMutation, useAreaQuery, type Agent, type Grants, type SlotLike } from '../../api/v2'
 import { useStartRun, useSteerRun, useStopRun } from '../../api/v2/runs'
