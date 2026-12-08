@@ -35,6 +35,7 @@ type MemoryTab = 'overview' | 'memories' | 'knowledge' | 'models'
 export function MemoryView({ route }: { route: Route }) {
   const tab = (route.tab ?? 'overview') as MemoryTab
   const bank = route.params.bank ?? SHARED_BANK
+  const view = route.params.view === 'graph' ? 'graph' : 'list'
   const filters: MemoryFilters = {
     tag: route.params.tag ?? '',
     kind: route.params.kind ?? '',
@@ -193,6 +194,8 @@ export function MemoryView({ route }: { route: Route }) {
             })
           }
           onOpen={(m) => go({ id: m.id })}
+          view={view}
+          onView={(v) => go({ params: { view: v === 'graph' ? 'graph' : '' } })}
           onAdd={() => {
             setDraft('')
             setAdding(true)

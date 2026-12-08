@@ -1,6 +1,7 @@
-import { AgentMark, Chip, EmptyState, Icon, ListGrid, Select, Switch, count, relTime, type Column } from '../../ui'
+import { AgentMark, Chip, EmptyState, Icon, ListGrid, Segmented, Select, Switch, count, relTime, type Column } from '../../ui'
 import { bankLabel, memoryHow, type BankRow } from '../../api/v2/memory'
 import type { MemoryItem } from '../../api/v2/types'
+import { GraphView } from './GraphView'
 import { TagChip } from './TagChip'
 import { COPY, text } from './copy'
 
@@ -13,12 +14,15 @@ export interface MemoryFilters {
 export interface MemoriesTabProps {
   items: MemoryItem[]
   banks: BankRow[]
+  /** The picture: the list or the graph. */
+  view: 'list' | 'graph'
   /** The bank whose memories are listed. */
   bank: string
   filters: MemoryFilters
   onBank: (bank: string) => void
   onFilter: (next: { tag?: string; kind?: string; promoted?: boolean }) => void
   onOpen: (item: MemoryItem) => void
+  onView: (view: 'list' | 'graph') => void
   onAdd: () => void
   onExport: () => void
 }
@@ -33,7 +37,7 @@ function HowMark({ item }: { item: MemoryItem }) {
 
 /** The memories of one bank. One grid, one template, every row the same. */
 export function MemoriesTab(props: MemoriesTabProps) {
-  const { items, banks, bank, filters, onBank, onFilter, onOpen, onAdd, onExport } = props
+  const { items, banks, bank, filters, view, onBank, onFilter, onOpen, onView, onAdd, onExport } = props
   const tags = [...new Set(items.flatMap((m) => m.tags))].sort()
   const bankNames = new Map(banks.map((b) => [b.id, bankLabel(b)]))
 
@@ -132,6 +136,15 @@ export function MemoriesTab(props: MemoriesTabProps) {
         />
         <Switch label={COPY.label.promotedOnly} checked={filters.promoted} onChange={(v) => onFilter({ promoted: v })} />
         <span className="mm-spacer" />
+        <Segmented
+          label={COPY.label.view}
+          value={view}
+          options={[
+            { value: 'list', label: COPY.label.list, tip: COPY.tip.listView },
+            { value: 'graph', label: COPY.label.graph, tip: COPY.tip.graphView },
+          ]}
+          onChange={onView}
+        />
         <span className="mm-count">{count(items.length)}</span>
         <button type="button" className="u-btn u-btn-ghost u-btn-sm" onClick={onExport}>
           {COPY.action.export}
@@ -140,14 +153,18 @@ export function MemoriesTab(props: MemoriesTabProps) {
           {COPY.action.add}
         </button>
       </div>
-      <ListGrid
-        id="memories"
-        columns={columns}
-        groups={[{ key: 'memories', rows: items }]}
-        rowKey={(m) => m.id}
-        onRowClick={onOpen}
-        empty={<EmptyState title={COPY.text.noMemories} />}
-      />
+      {view === 'graph' ? (
+        <GraphView items={items} onOpen={(id) => onOpen(items.find((m) => m.id === id) ?? items[0])} />
+      ) : (
+        <ListGrid
+          id="memories"
+          columns={columns}
+          groups={[{ key: 'memories', rows: items }]}
+          rowKey={(m) => m.id}
+          onRowClick={onOpen}
+          empty={<EmptyState title={COPY.text.noMemories} />}
+        />
+      )}
     </>
   )
 }

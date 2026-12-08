@@ -95,9 +95,9 @@
 }
 
 .mm-graph-node {
-  fill: var(--mem);
   stroke: var(--bg);
   stroke-width: 1;
+  cursor: pointer;
 }
 
 .mm-graph-node-picked {

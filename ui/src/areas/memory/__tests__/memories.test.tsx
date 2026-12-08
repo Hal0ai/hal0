@@ -51,6 +51,8 @@ function tab(over: Partial<ComponentProps<typeof MemoriesTab>> = {}) {
   return {
     items: ITEMS,
     banks: BANKS,
+    view: 'list' as const,
+    onView: vi.fn(),
     bank: 'hal0:shared',
     filters: { tag: '', kind: '', promoted: false },
     onBank: vi.fn(),
