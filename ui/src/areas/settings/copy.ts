@@ -63,6 +63,8 @@ export const COPY: Copy = {
     files: 'Files',
     npu: 'NPU',
     cpu: 'CPU',
+    gpu: 'GPU',
+    memory: 'Memory',
     // hardware
     devices: 'Devices',
     scan: 'Scan again',
@@ -284,6 +286,9 @@ export const COPY: Copy = {
     removeSecretAsk: 'Anything that reads it stops being able to.',
     secretReaders: 'Read by {reader}.',
     noDevices: 'No devices found.',
+    gpuPool: '{size} for models',
+    memShared: '{size} shared by CPU and GPU',
+    memSystem: '{size} of memory',
     noFolders: 'No folder to hold models.',
     moveTitle: 'Move model folder',
     doesNotFit: 'It does not fit. {short} short.',

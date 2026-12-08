@@ -1,19 +1,41 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useHardware } from '../../../api/hooks/useHardware'
-import { Banner, Button, Card, EmptyState, ListGrid, StateMark, type Column } from '../../../ui'
+import { Banner, Button, Card, Chip, EmptyState, Icon, StateMark, type IconName, type Tone } from '../../../ui'
 import { backendLabel, bytes } from '../../../ui'
 import { COPY, text } from '../copy'
 import { request } from '../request'
 import { useRoute, type Route } from '../../../app/route'
 import { Row } from '../Row'
+import { fill } from '../pending'
 
-interface DeviceRow {
+function DeviceCard({ id, icon, title, tone, facts, chips }: {
   id: string
-  device: string
-  backend: string
-  memory: string
-  tone: 'ok' | 'warn' | 'idle'
+  icon: IconName
+  title: string
+  tone: Tone
+  facts: string[]
+  chips: string[]
+}) {
+  return (
+    <div className="se-hwc" data-device={id}>
+      <div className="t">
+        <Icon name={icon} />
+        <b>{title}</b>
+        <span className="se-mk"><StateMark tone={tone} tip={tone === 'ok' ? COPY.state.ok : COPY.state.warn} /></span>
+      </div>
+      {facts.filter(Boolean).map((f) => (
+        <div className="n" key={f}>{f}</div>
+      ))}
+      {chips.length ? (
+        <div className="can">
+          {chips.map((c) => (
+            <Chip key={c}><span className="se-mk"><StateMark tone={tone} tip={COPY.state.ok} /></span>{c}</Chip>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
 }
 
 const GB = 1024 * 1024 * 1024
@@ -39,63 +61,41 @@ export function Hardware() {
     }
   }
 
-  const rows: DeviceRow[] = []
+  const d = hw.data
   // The pool models load into: GTT on a shared-memory part, else the unified figure.
-  const gpuPoolMb = hw.data?.gttTotalMb || hw.data?.unifiedMb || 0
-  const gpuName = hw.data?.gpuDisplayName || hw.data?.gpu || ''
-  if (gpuName) {
-    const usable = Boolean(hw.data?.vulkanCapable || hw.data?.computeCapable)
-    rows.push({
-      id: 'gpu',
-      device: gpuName,
-      backend: hw.data?.computeCapable ? backendLabel('llama-server', 'rocm') : backendLabel('llama-server', 'vulkan'),
-      memory: gpuPoolMb ? bytes(gpuPoolMb * 1024 * 1024) : '–',
-      tone: usable ? 'ok' : 'warn',
-    })
-  }
-  if (hw.data?.npu.present) {
-    rows.push({
-      id: 'npu',
-      device: hw.data.npu.name || COPY.label.npu,
-      backend: backendLabel('flm', 'npu'),
-      memory: '–',
-      tone: 'ok',
-    })
-  }
-  rows.push({
-    id: 'cpu',
-    device: hw.data?.cpu || COPY.label.cpu,
-    backend: backendLabel('llama-server', 'cpu'),
-    memory: bytes((hw.data?.ram.total ?? 0) * GB),
-    tone: 'ok',
-  })
-
-  const columns: Column<DeviceRow>[] = [
-    {
-      key: 'state',
-      header: '',
-      kind: 'mark',
-      cell: (r) => <StateMark tone={r.tone} tip={r.tone === 'ok' ? COPY.state.ok : r.tone === 'warn' ? COPY.state.warn : COPY.state.idle} />,
-      phone: 'line',
-    },
-    { key: 'device', header: COPY.header.device, kind: 'text', cell: (r) => r.device, tip: (r) => r.device, phone: 'line' },
-    { key: 'backend', header: COPY.header.backend, kind: 'text', cell: (r) => r.backend, tip: (r) => r.backend, phone: 1 },
-    { key: 'memory', header: COPY.header.memory, kind: 'num', cell: (r) => r.memory, phone: 'drop' },
-  ]
+  const gpuPoolMb = d?.gttTotalMb || d?.unifiedMb || 0
+  const gpuName = d?.gpuDisplayName || d?.gpu || ''
+  const gpuUsable = Boolean(d?.vulkanCapable || d?.computeCapable)
+  const gpuChips: string[] = []
+  if (d?.vulkanCapable) gpuChips.push(backendLabel('llama-server', 'vulkan'))
+  if (d?.computeCapable) gpuChips.push(backendLabel('llama-server', 'rocm'))
+  const cpuFacts = [d?.cpu, d?.cores].filter(Boolean).join(' · ')
+  const ramBytes = (d?.ram.total ?? 0) * GB
+  const shared = d?.memoryKind === 'unified'
 
   return (
     <>
-      <Card title={COPY.label.devices} tip={COPY.tip.devices}>
-        <div id="se-devices" tabIndex={-1}>
-          <ListGrid
-            id="devices"
-            columns={columns}
-            groups={[{ key: 'devices', rows }]}
-            rowKey={(r) => r.id}
-            empty={<EmptyState title={text('noDevices')} />}
-          />
-        </div>
-      </Card>
+      <div className="se-hw" id="se-devices" tabIndex={-1}>
+        {!d ? (
+          <EmptyState title={text('noDevices')} />
+        ) : (
+          <>
+            {gpuName ? (
+              <DeviceCard icon="chip" title={COPY.label.gpu} tone={gpuUsable ? 'ok' : 'warn'} id="gpu"
+                facts={[gpuName, gpuPoolMb ? fill(text('gpuPool'), { size: bytes(gpuPoolMb * 1024 * 1024) }) : '']} chips={gpuChips} />
+            ) : null}
+            {d.npu.present ? (
+              <DeviceCard icon="activity" title={COPY.label.npu} tone="ok" id="npu"
+                facts={[d.npu.name]} chips={[backendLabel('flm', 'npu')]} />
+            ) : null}
+            <DeviceCard icon="chip" title={COPY.label.cpu} tone="ok" id="cpu" facts={[cpuFacts]} chips={[backendLabel('llama-server', 'cpu')]} />
+            {ramBytes ? (
+              <DeviceCard icon="memory" title={COPY.label.memory} tone="ok" id="memory"
+                facts={[fill(text(shared ? 'memShared' : 'memSystem'), { size: bytes(ramBytes) })]} chips={[]} />
+            ) : null}
+          </>
+        )}
+      </div>
 
       <Card>
         <Row id="se-runs" label={text('runsRow')} desc={text('runsDesc')}>

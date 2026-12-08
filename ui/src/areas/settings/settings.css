@@ -93,10 +93,12 @@
 .se-kind span { flex: 1; min-width: 0; }
 .se-kind small { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--fg-3); text-align: right; min-width: var(--se-kind-w); }
 .se-hw { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-bottom: var(--space-5); }
-.se-hwc { flex: 1 1 var(--se-inp-w); min-width: 0; padding: var(--space-5); background: var(--bg-1); border: var(--border-w) solid var(--line); border-radius: var(--radius-md); }
+.se-hwc { flex: 1 1 45%; min-width: var(--se-inp-w); padding: var(--space-5); background: var(--bg-1); border: var(--border-w) solid var(--line); border-radius: var(--radius-md); }
 .se-hwc .t { display: flex; align-items: center; gap: var(--space-3); margin-bottom: var(--space-3); }
 .se-hwc .t svg { width: var(--se-hw-ic); height: var(--se-hw-ic); color: var(--fg-3); }
 .se-hwc .t b { font-size: var(--text-md); }
+.se-hwc .t .se-mk { margin-left: auto; display: inline-flex; }
+.se-hwc .can .se-mk { display: inline-flex; margin-right: var(--space-2); }
 .se-hwc .n { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--fg-2); margin-bottom: var(--space-3); overflow-wrap: anywhere; }
 .se-hwc .can { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 .se-hrow { display: flex; gap: var(--space-4); align-items: start; padding: var(--space-4) 0; border-top: var(--border-w) solid var(--line-soft); }

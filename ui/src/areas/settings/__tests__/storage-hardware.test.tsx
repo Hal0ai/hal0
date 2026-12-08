@@ -189,17 +189,20 @@ describe('hardware', () => {
     stubApi({ ...baseRoutes(), 'GET /api/hardware': { body: { ...HARDWARE, ram_total_mb: 16_384, gtt_total_mb: 88_064 } } })
     const m = mount(<Hardware />)
     await settle()
-    const gpu = m.all('.u-list-row[data-list=devices]:not(.u-list-head)')[0]
-    expect(gpu.querySelector('[data-col=memory]')?.textContent).toContain('86 GB')
+    const gpu = m.q('[data-device=gpu]')
+    expect(gpu?.textContent).toContain('86 GB')
+    expect(gpu?.textContent).not.toContain('16 GB')
     m.unmount()
   })
 
-  test('test_devices_backend_column_is_engine_dot_device', async () => {
+  test('test_device_cards_list_engine_dot_device_chips', async () => {
     stubApi(baseRoutes())
     const m = mount(<Hardware />)
     await settle()
-    const rows = m.all('.u-list-row[data-list=devices]:not(.u-list-head)')
-    const backends = rows.map((r) => r.querySelector('[data-col=backend]')?.textContent ?? '')
+    const backends = m.all('.se-hwc .can .u-chip').map((c) => c.textContent ?? '')
+    expect(m.all('.se-hwc')).toHaveLength(4)
+    expect(m.q('[data-device=npu]')?.textContent).toContain('XDNA 2')
+    expect(document.body.textContent).not.toMatch(/recipe|runner/i)
     expect(backends).toContain('llama.cpp · Vulkan')
     expect(backends).toContain('FastFlowLM · NPU')
     expect(backends).toContain('llama.cpp · CPU')
