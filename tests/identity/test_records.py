@@ -76,3 +76,15 @@ def test_installs_share_agent_grants(store: IdentityStore) -> None:
 def test_grants_reject_unknown_field() -> None:
     with pytest.raises(ValueError):
         Grants.from_dict({"admin": True})
+
+
+def test_model_key_is_returned_once_and_only_its_hash_kept(store: IdentityStore) -> None:
+    store.create_agent("claude-code", "claude-code", Grants())
+    install, _ = store.add_install("claude-code", "laptop")
+    raw = store.mint_model_key(install.id)
+    assert raw.startswith("h0m_")
+    kept = store.list_installs("claude-code")[0].model_key_hash
+    assert kept is not None and raw not in kept
+    store.revoke_install(install.id)
+    with pytest.raises(KeyError):
+        store.mint_model_key(install.id)

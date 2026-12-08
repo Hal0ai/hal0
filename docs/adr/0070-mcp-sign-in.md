@@ -26,7 +26,7 @@ a fallback.
 - **Write the three endpoints on the existing stack** (chosen). The
   `mcp` package, already pinned in `pyproject.toml`, supplies the typed
   metadata documents (`OAuthMetadata`, `ProtectedResourceMetadata`). The
-  authorization code, PKCE S256 check and refresh are about a hundred lines on
+  authorization code, PKCE S256 check are about a hundred lines on
   the standard library, and the access token is the install key itself.
 
 ## Decision
@@ -35,8 +35,8 @@ No new dependency. Metadata documents use the SDK's models. `/oauth/authorize`,
 `/oauth/consent` and `/oauth/token` live in `hal0.mcp.authorize`. Codes are
 single-use, expire in 600 seconds and are held in memory only; a restart drops
 them and the agent starts again. The client is identified by an `https` client
-ID metadata document URL, or by a loopback redirect for local CLIs;
-registration is not offered.
+ID metadata document URL whose document lists its redirect URIs;
+registration is not offered. Keys do not expire, so no refresh token is issued.
 
 ## Consequences
 

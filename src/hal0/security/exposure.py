@@ -270,6 +270,9 @@ RULES: tuple[_Rule, ...] = (
         AuthClass.OPEN,
         _GET,
     ),
+    _Rule("mcp sign-in authorize", _exact("/oauth/authorize"), AuthClass.OPEN, _GET),
+    _Rule("mcp sign-in consent", _exact("/oauth/consent"), AuthClass.OPEN, _POST),
+    _Rule("mcp sign-in token", _exact("/oauth/token"), AuthClass.OPEN, _POST),
     _Rule("login", _exact("/api/auth/login"), AuthClass.OPEN, _POST),
     _Rule("auth status", _exact("/api/auth/status"), AuthClass.OPEN, _GET),
     # Clearing your own HttpOnly session cookie is harmless and must work at
@@ -568,6 +571,11 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/.well-known/oauth-protected-resource"),
         ("GET", "/.well-known/oauth-protected-resource/mcp"),
         ("GET", "/.well-known/oauth-authorization-server"),
+        # MCP sign-in: authorize and consent need an operator session in the
+        # handler; token is public by design and checks code + PKCE verifier.
+        ("GET", "/oauth/authorize"),
+        ("POST", "/oauth/consent"),
+        ("POST", "/oauth/token"),
         ("GET", "/api/identity/agents"),
         ("POST", "/api/identity/agents"),
         ("PATCH", "/api/identity/agents/{name}/grants"),
