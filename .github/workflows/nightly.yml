@@ -1,9 +1,13 @@
 name: Nightly
 
-# Cut a nightly hal0 build from green `main` and publish it on the `nightly`
-# release channel. This workflow is only the scheduler/guard/tagger — it does
+# Cut a nightly hal0 build from green `release/1.x` and publish it on the
+# `nightly` channel. It follows `release/1.x`, not `main`, while 2.0 lands on
+# `main` in pieces: installs on the nightly channel are 1.x installs (#4541).
+# This workflow still runs from `main`; only the commit it tags moved.
+#
+# This workflow is only the scheduler/guard/tagger — it does
 # NOT build or sign. It computes a timestamped v<base>-nightly.<YYYYMMDDHHMMSS>
-# tag at main HEAD, pushes it, then invokes release.yml (workflow_call) which
+# tag at the release/1.x HEAD, pushes it, then invokes release.yml (workflow_call) which
 # builds, cosign-signs, and publishes nightly.json (channel auto-derived from
 # the tag). The full UTC timestamp (vs. date-only) ensures same-day re-cuts
 # produce strictly monotonic version strings the updater can distinguish.
@@ -21,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: "Tag even if main is unchanged since the last nightly"
+        description: "Tag even if release/1.x is unchanged since the last nightly"
         type: boolean
         default: false
 
@@ -43,29 +47,31 @@ jobs:
       skip: ${{ steps.green.outputs.skip == 'true' || steps.change.outputs.skip == 'true' }}
       tag: ${{ steps.ver.outputs.tag }}
     steps:
-      - name: Checkout main (full history + tags)
+      - name: Checkout release/1.x (full history + tags)
         uses: actions/checkout@v7
         with:
-          ref: main
+          ref: release/1.x
           fetch-depth: 0
 
-      - name: Greenness gate — CI for main HEAD must be success
+      - name: Greenness gate — CI for the release/1.x HEAD must be success
         id: green
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Judge the commit we are about to tag, not "whatever run is newest":
-          # take the newest non-cancelled CI run for main's HEAD. A run that
+          # take the newest non-cancelled push CI run for that commit. No
+          # branch filter: the commit release/1.x was cut at has its run on
+          # main, later ones on release/1.x (ci.yml runs on both). A run that
           # is still pending/in progress has no conclusion, so it skips (the
           # next nightly picks the commit up) rather than tagging untested code.
           HEAD_SHA="$(git rev-parse HEAD)"
-          CONCLUSION="$(gh run list --workflow=ci.yml --branch=main \
+          CONCLUSION="$(gh run list --workflow=ci.yml \
             --event=push --commit="${HEAD_SHA}" --limit=20 \
             --json conclusion,status \
             --jq '[.[] | select(.conclusion != "cancelled")][0] | if . == null then "none" elif .status != "completed" then .status else .conclusion end')"
-          echo "main HEAD ${HEAD_SHA} CI conclusion: ${CONCLUSION}"
+          echo "release/1.x HEAD ${HEAD_SHA} CI conclusion: ${CONCLUSION}"
           if [[ "${CONCLUSION}" != "success" ]]; then
-            echo "::notice::main CI for ${HEAD_SHA} is '${CONCLUSION}', not success — skipping nightly."
+            echo "::notice::CI for ${HEAD_SHA} is '${CONCLUSION}', not success — skipping nightly."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -82,7 +88,7 @@ jobs:
           if [[ -n "${LAST_TAG}" ]]; then
             LAST_SHA="$(git rev-list -n1 "${LAST_TAG}")"
             if [[ "${HEAD_SHA}" == "${LAST_SHA}" && "${{ inputs.force }}" != "true" ]]; then
-              echo "::notice::main HEAD already tagged ${LAST_TAG} — skipping (use force to override)."
+              echo "::notice::release/1.x HEAD already tagged ${LAST_TAG} — skipping (use force to override)."
               SKIP=true
             fi
           fi
