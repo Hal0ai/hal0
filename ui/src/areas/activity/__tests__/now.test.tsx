@@ -28,7 +28,7 @@ const ROUTES = {
     fleet: { gpu_util: 38, vram_bytes: 1, gtt_bytes: 1, power_w: 96, temp_c: 61 },
     slots: [{ slot_id: 'agent', state: 'ready', vram_bytes: 1, inflight: 0, kv_used: 0.2, ts: '2026-12-08T09:00:00Z' }],
   },
-  '/api/stats/hardware': { gpu_util: 38, cpu_util: 22, npu_util: null, gpu_temp_c: 61, memory: { ram: { limit_gb: 64, used_gb: 38, free_gb: 25, source: 'system' } } },
+  '/api/stats/hardware': { gpu_util: 0.38, cpu_util: 0.22, npu_util: null, gpu_temp_c: 61, memory: { ram: { limit_gb: 64, used_gb: 38, free_gb: 25, source: 'system' } } },
   '/api/stats/power': { gpu_power_w: 96, gpu_temp_c: 61, gpu_sclk_mhz: 1180, cpu_temp_c: 58 },
   '/api/stats/throughput/history': { window_s: 100, bucket_s: 5, samples: [{ ts: 1, total_tps: 31, serving_slots: 1 }] },
   '/api/hardware': { hostname: 'box.example', ram_total_mb: 65536, ram_available_mb: 26112, disk_free_mb: 612000 },

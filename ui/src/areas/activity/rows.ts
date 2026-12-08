@@ -90,9 +90,14 @@ export function hardwareRows(input: HardwareInput): HardwareRow[] {
   const points = samples.map((s) => num(s.total_tps) ?? 0)
   const memory = stats?.memory
   const diskMb = num(input.hardware?.diskFreeMb)
-  const gpu = num(stats?.gpu_util)
-  const cpu = num(stats?.cpu_util)
-  const npu = num(stats?.npu_util)
+  // The route returns utilisation as a 0..1 fraction (hardware.py gpu_util, cpu_util).
+  const frac = (v: unknown) => {
+    const n = num(v)
+    return n === null ? null : n * 100
+  }
+  const gpu = frac(stats?.gpu_util)
+  const cpu = frac(stats?.cpu_util)
+  const npu = frac(stats?.npu_util)
   const free = num(memory?.ram.free_gb)
   const temp = num(power?.gpu_temp_c) ?? num(power?.cpu_temp_c)
   const watt = num(power?.gpu_power_w)

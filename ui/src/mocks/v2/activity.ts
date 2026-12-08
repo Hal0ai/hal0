@@ -68,8 +68,8 @@ const systemStats = (v: Variant) => ({
 })
 
 const statsHardware = (v: Variant) => ({
-  gpu_util: 38,
-  cpu_util: 22,
+  gpu_util: 0.38,
+  cpu_util: 0.22,
   npu_util: null,
   gpu_temp_c: 61,
   memory: {
