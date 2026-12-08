@@ -1,4 +1,4 @@
-import { Button, Icon, Select, StateMark, relTime, type IconName } from '../../ui'
+import { Button, Icon, Menu, StateMark, relTime, type IconName } from '../../ui'
 import type { BankRow, EngineState } from '../../api/v2/memory'
 import type { Agent, SlotLike } from '../../api/v2/types'
 import { BanksCard } from './BanksCard'
@@ -163,14 +163,18 @@ export function OverviewTab(props: OverviewTabProps) {
           </div>
           <div className="mm-engine-slot">
             <span className="mm-engine-slot-label">{COPY.label.runsOn}</span>
-            <Select
+            <Menu
               label={COPY.label.runsOn}
-              value={consolidationSlot}
-              options={[
-                ...(consolidationSlot ? [{ value: consolidationSlot, label: consolidationSlot }] : []),
-                ...modelSlots.filter((s) => s.name !== consolidationSlot).map((s) => ({ value: s.name, label: s.name })),
-              ]}
-              onChange={onPickSlot}
+              trigger={
+                <button type="button" className="u-btn u-btn-ghost u-btn-sm mm-slotpick" aria-label={`${COPY.label.runsOn}: ${consolidationSlot || COPY.text.noSlot}`}>
+                  <span>{consolidationSlot || COPY.text.noSlot}</span>
+                  <Icon name="caret" />
+                </button>
+              }
+              items={[
+                ...(consolidationSlot ? [consolidationSlot] : []),
+                ...modelSlots.filter((s) => s.name !== consolidationSlot).map((s) => s.name),
+              ].map((name) => ({ key: name, label: name, icon: name === consolidationSlot ? ('ok' as const) : undefined, onSelect: () => onPickSlot(name) }))}
             />
           </div>
           <span className="mm-spacer" />

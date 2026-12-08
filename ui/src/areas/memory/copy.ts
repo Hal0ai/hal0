@@ -274,6 +274,7 @@ export const COPY = {
     fromConsolidation: 'Consolidation',
     fromNone: 'Not recorded',
     sourcesUnread: 'Not in this bank page.',
+    noSlot: 'No slot',
     modelsTabPending: 'Memory’s own models are not shown here yet. Mental models are on the Knowledge tab.',
     modelsEmptyHint: 'Give agents a standing answer, such as how you like to work.',
     rulesEmptyHint: 'Add a rule, such as what must never be stored.',

@@ -197,10 +197,17 @@ describe('overview tab', () => {
     m.unmount()
   })
 
-  test('test_consolidation_slot_picker_offers_model_slots_only', () => {
-    const m = mount(<OverviewTab {...overview()} />)
-    const options = [...m.q('select').querySelectorAll('option')].map((o) => o.getAttribute('value'))
+  test('test_consolidation_slot_picker_offers_model_slots_only', async () => {
+    const props = overview()
+    const m = mount(<OverviewTab {...props} />)
+    expect(m.container.querySelector('select')).toBeNull()
+    const pick = m.q('.mm-slotpick')
+    expect(pick.textContent).toContain('agent')
+    await click(pick)
+    const options = [...document.querySelectorAll('[role=menuitem]')].map((o) => o.textContent?.trim())
     expect(options).toEqual(['agent'])
+    await click(document.querySelector('[role=menuitem]') as HTMLElement)
+    expect(props.onPickSlot).toHaveBeenCalledWith('agent')
     m.unmount()
   })
 
