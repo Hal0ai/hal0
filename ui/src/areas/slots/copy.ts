@@ -72,6 +72,9 @@ export const COPY: Copy = {
     memoryHead: 'Memory',
     freeOf: 'free of',
     noCallers: 'no callers',
+    newUtilitySlot: 'New utility slot',
+    pickModel: 'Pick a model',
+    loadingIntoMemory: 'Loading into memory',
   },
   header: {
     slot: 'Slot',
@@ -135,6 +138,9 @@ export const COPY: Copy = {
     modelSlotsNote: 'What agents talk to and work on: text and image.',
     utilitySlotsNote: 'Never chatted with. Each does one job that switches on a feature: voice for agents, embeddings and reranking for apps.',
     pageTip: 'Apps and agents call a slot by name. Change the model behind a slot without changing them.',
+    memoryRunsOwn: 'Memory runs its own models',
+    memoryRunsOwnSub: 'embeddings, reranking, and an optional decision model',
+    memoryOwn: 'They are set on the Memory page, not as slots. An optional decision model can be added there.',
     memoryPool: 'One pool, shared with the GPU. NPU and CPU slots use it too.',
     calledByTip: 'Agents and keys allowed to call the slot. Set on the Agents page.',
     slotHeadTip: 'The name callers use. It stays the same when the model changes.',
@@ -178,6 +184,8 @@ export const COPY: Copy = {
   },
   state: {
     loaded: 'Loaded',
+    running: 'Running',
+    stopped: 'Stopped',
     loading: 'Loading',
     unloaded: 'Unloaded',
     empty: 'Empty, no model yet',

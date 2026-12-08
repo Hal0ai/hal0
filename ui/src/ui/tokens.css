@@ -176,8 +176,8 @@
   --num-w: 74px;
   --state-w: 130px;
   --membar-h: 26px;
-  --cols-slots: minmax(150px, 190px) var(--cord-w) minmax(110px, 170px) var(--cord-w) minmax(190px, 1fr) var(--where-w) var(--num-w) var(--num-w) var(--state-w) 32px;
-  --cols-slots-phone: auto minmax(0, 1fr) auto;
+  --cols-slots: 16px 128px minmax(190px, 1fr) var(--where-w) 56px var(--num-w) 104px 112px 76px 32px;
+  --cols-slots-phone: 16px auto minmax(0, 1fr) auto auto;
   --cols-models: 24px minmax(160px, 1fr) 96px 76px 132px 132px;
   --cols-models-phone: auto 1fr auto;
   --cols-pulls: 24px minmax(160px, 1fr) 96px 76px 160px 104px;

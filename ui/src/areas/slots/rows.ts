@@ -383,6 +383,19 @@ export const SLOT_TYPE: Record<SlotJob, string> = {
   rerank: 'reranking',
 }
 
+/** The memory engine's own slot: shown as one link row, not in the lists. */
+export interface MemorySlot {
+  state: SlotState
+  bytes: number | null
+}
+
+export function memorySlot(slots: unknown[]): MemorySlot | null {
+  const o = asList(slots).map(asObj).find((s) => str(s.name) === MEMORY_SLOT && s._synthetic !== true)
+  if (!o) return null
+  const [row] = slotRows([o], [], [], true)
+  return { state: row?.state ?? 'unloaded', bytes: row?.memBytes ?? null }
+}
+
 /** A row the list shows: a real lifecycle slot, not a synthetic upstream and not the memory slot. */
 function isModelHost(s: unknown): boolean {
   const o = asObj(s)
@@ -390,10 +403,10 @@ function isModelHost(s: unknown): boolean {
 }
 
 /** The slot rows of one box. Agents give the callers column. */
-export function slotRows(slots: unknown[], agents: Agent[] = [], models: ModelRow[] = []): SlotRow[] {
+export function slotRows(slots: unknown[], agents: Agent[] = [], models: ModelRow[] = [], includeMemory = false): SlotRow[] {
   const byModel = new Map(models.map((m) => [m.id, m]))
   const byName = new Map(models.map((m) => [m.name, m]))
-  return asList(slots).filter(isModelHost).map((s) => {
+  return asList(slots).filter((s) => isModelHost(s) || (includeMemory && asObj(s)._synthetic !== true)).map((s) => {
     const o = asObj(s)
     const name = str(o.name) ?? ''
     const job = slotJob(str(o.type), str(o.group))

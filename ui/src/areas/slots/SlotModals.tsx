@@ -10,6 +10,8 @@ export type SlotModalKind = 'create' | 'rename' | 'delete' | 'swap'
 export interface SlotModal {
   kind: SlotModalKind
   row?: SlotRow
+  /** Which list the New slot row was in: it picks the first kind. */
+  group?: 'model' | 'utility'
 }
 
 export type SlotModalBody =
@@ -37,9 +39,9 @@ const JOB_OPTIONS: { value: SlotJob; label: string }[] = [
   { value: 'rerank', label: COPY.label.reranking },
 ]
 
-function CreateModal({ models, profiles, slots, onClose, onConfirm }: Omit<SlotModalsProps, 'modal' | 'freeBytes'>) {
+function CreateModal({ group, models, profiles, slots, onClose, onConfirm }: Omit<SlotModalsProps, 'modal' | 'freeBytes'> & { group?: 'model' | 'utility' }) {
   const [name, setName] = useState('')
-  const [job, setJob] = useState<SlotJob>('text')
+  const [job, setJob] = useState<SlotJob>(group === 'utility' ? 'stt' : 'text')
   const [model, setModel] = useState('')
   const [profile, setProfile] = useState('')
   const [pending, setPending] = useState(false)
@@ -239,7 +241,7 @@ function SwapModal({ row, models, freeBytes, onClose, onConfirm }: { row: SlotRo
 
 export function SlotModals({ modal, models, profiles, slots, freeBytes, onClose, onConfirm }: SlotModalsProps) {
   if (!modal) return null
-  if (modal.kind === 'create') return <CreateModal models={models} profiles={profiles} slots={slots} onClose={onClose} onConfirm={onConfirm} />
+  if (modal.kind === 'create') return <CreateModal group={modal.group} models={models} profiles={profiles} slots={slots} onClose={onClose} onConfirm={onConfirm} />
   if (modal.kind === 'rename' && modal.row) {
     return <RenameModal row={modal.row} slots={slots} onClose={onClose} onConfirm={onConfirm} />
   }

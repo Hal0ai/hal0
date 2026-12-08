@@ -9,7 +9,7 @@ import type { Agent } from '../../api/v2/types'
 import { toHash, type Route } from '../../app/route'
 import { Button, EmptyState, PageHeader, Tabs, toast, Unavailable } from '../../ui'
 import { COPY, say } from './copy'
-import { applyPulls, backendRows, catalogRows, modelRows, profileRows, providerRows, pullRows, ROUTES, slotRows, SLOT_TYPE, withParallel, type SlotRow } from './rows'
+import { applyPulls, memorySlot, backendRows, catalogRows, modelRows, profileRows, providerRows, pullRows, ROUTES, slotRows, SLOT_TYPE, withParallel, type SlotRow } from './rows'
 import { ModelsTab, type ModelAction } from './ModelsTab'
 import { BackendsTab, type BackendAction } from './BackendsTab'
 import { ProfilesTab, type ProfileAction } from './ProfilesTab'
@@ -216,7 +216,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
         }
       />
       {tab === 'slots' ? (
-        <SlotsTab rows={rows} totalBytes={totalBytes} otherBytes={otherBytes} pending={pendingSlot} onAction={onAction} onOpen={setDrawer} onCreate={() => setModal({ kind: 'create' })} />
+        <SlotsTab rows={rows} totalBytes={totalBytes} otherBytes={otherBytes} pending={pendingSlot} onAction={onAction} onOpen={setDrawer} onCreate={(kind) => setModal({ kind: 'create', group: kind })} memory={memorySlot(slotsQ.status === 'ok' ? slotsQ.data : [])} onOpenMemory={() => { window.location.hash = toHash({ area: 'memory', params: {} }) }} />
       ) : tab === 'models' ? (
         <ModelsTab
           box={models}
