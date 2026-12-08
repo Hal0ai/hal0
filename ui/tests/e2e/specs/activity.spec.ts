@@ -17,7 +17,7 @@ forEachViewport('activity opens on Now with five tabs', async ({ page }) => {
 
 forEachViewport('diagnostics lists the plugin health', async ({ page }) => {
   await page.goto('/#activity')
-  await page.getByRole('button', { name: 'Diagnostics' }).click()
+  await page.getByRole('button', { name: 'Diagnostics bundle' }).click()
   await expect(page.locator('.u-list[data-list="plugin"] .u-list-row')).toHaveCount(5)
   await expectAlignedList(page, 'plugin')
 })

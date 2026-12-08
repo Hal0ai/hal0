@@ -157,7 +157,7 @@ export const COPY: Copy = {
     merge: 'Merge',
   },
   action: {
-    diagnostics: 'Diagnostics',
+    diagnostics: 'Diagnostics bundle',
     details: 'Details',
     export: 'Export',
     copy: 'Copy',

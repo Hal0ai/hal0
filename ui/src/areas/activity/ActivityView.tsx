@@ -60,7 +60,7 @@ export function ActivityView({ route }: { route: Route }) {
           />
         }
         actions={
-          <Button variant="ghost" size="sm" icon="tool" onClick={() => setDiagnostics(true)}>
+          <Button variant="ghost" size="sm" icon="box" onClick={() => setDiagnostics(true)}>
             {COPY.action.diagnostics}
           </Button>
         }
