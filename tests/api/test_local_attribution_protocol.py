@@ -395,6 +395,10 @@ def test_a_hung_name_service_never_takes_a_lookup_slot(monkeypatch: pytest.Monke
         assert la.account_label(la.Attribution("attributed", uid=1234)) == "uid 1234"
     finally:
         gate.set()
+        # The name thread outlives the test and writes its answer into whatever
+        # ``la._names`` is when the stuck call returns. Wait for that write here,
+        # or it lands in the next test's table.
+        assert _wait_for(lambda: 1234 not in la._name_pending)
 
 
 def test_the_name_replaces_the_uid_once_it_resolves(monkeypatch: pytest.MonkeyPatch) -> None:
