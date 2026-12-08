@@ -110,7 +110,7 @@ const statsUsage = (v: Variant, window: string) => {
     from: T,
     to: T,
     bucket_s,
-    buckets: Array.from({ length: n }, (_, i) => ({ ts: T, tokens: { agent: 20_000 + (i % 7) * 3000, code: 12_000 + (i % 5) * 2000, ...(v === LONG ? { scratch: 4000 } : {}) } })),
+    buckets: Array.from({ length: n }, (_, i) => ({ ts: new Date(Date.parse(T) - (n - i) * bucket_s * 1000).toISOString(), tokens: { agent: 20_000 + (i % 7) * 3000, code: 12_000 + (i % 5) * 2000, ...(v === LONG ? { scratch: 4000 } : {}) } })),
     totals: { requests: 898, errors: 6, tokens_in: 1_330_000, tokens_out: 1_300_000, tps_avg: 33, ttft_ms: { p50: 400, p95: 2600 }, queue_ms: { p50: 210, p95: 1130 } },
     by_slot: [row('agent', 1), row('code', 0.6)],
     by_model: [row(v.longModel, 1), row('embed-large-v2', 0.2)],

@@ -37,7 +37,7 @@ function UsageChart({ bars, slots, width }: { bars: ReturnType<typeof usageBars>
         {bars.map((b, i) => {
           let y = plotH
           return (
-            <g key={b.ts} className="ac-bar" data-tip={`${new Date(b.ts).toLocaleString()}: ${count(b.total)}`} tabIndex={0}>
+            <g key={`${i}-${b.ts}`} className="ac-bar" data-tip={`${new Date(b.ts).toLocaleString()}: ${count(b.total)}`} tabIndex={0}>
               {b.parts.map((p) => {
                 const h = (p.tokens / max) * (plotH - 8)
                 y -= h
@@ -114,9 +114,9 @@ export function UsageTab({ route }: UsageTabProps) {
         {tile(totals ? count(totals.tokens_in + totals.tokens_out) : '', '', COPY.header.tokens, totals ? `${count(totals.tokens_in)} ${COPY.label.in} · ${count(totals.tokens_out)} ${COPY.label.out}` : '', String(COPY.tip.usageTokens))}
         {tile(totals ? count(totals.requests) : '', '', COPY.header.requests, '', String(COPY.tip.usageRequests))}
         {tile(totals ? count(totals.errors) : '', '', COPY.header.errors, totals ? `${errorShare(totals.errors, totals.requests)} ${COPY.label.ofRequests}`.trim() : '', String(COPY.tip.usageErrors))}
-        {tile(totals?.tps_avg == null ? '' : String(Math.round(totals.tps_avg)), COPY.label.tokS, COPY.label.avgSpeed, COPY.label.answerSpeed)}
-        {tile(sec(totals?.ttft_ms.p50 ?? null), 's', COPY.header.firstTokenLong, totals?.ttft_ms.p95 == null ? '' : `${COPY.label.median} · ${sec(totals.ttft_ms.p95)} s ${COPY.header.p95}`)}
-        {tile(sec(totals?.queue_ms.p50 ?? null), 's', COPY.label.queueWait, totals?.queue_ms.p95 == null ? '' : `${COPY.label.median} · ${sec(totals.queue_ms.p95)} s ${COPY.header.p95}`)}
+        {tile(totals?.tps_avg == null ? '' : String(Math.round(totals.tps_avg)), totals?.tps_avg == null ? '' : COPY.label.tokS, COPY.label.avgSpeed, COPY.label.answerSpeed)}
+        {tile(sec(totals?.ttft_ms.p50 ?? null), totals?.ttft_ms.p50 == null ? '' : 's', COPY.header.firstTokenLong, totals?.ttft_ms.p95 == null ? '' : `${COPY.label.median} · ${sec(totals.ttft_ms.p95)} s ${COPY.header.p95}`)}
+        {tile(sec(totals?.queue_ms.p50 ?? null), totals?.queue_ms.p50 == null ? '' : 's', COPY.label.queueWait, totals?.queue_ms.p95 == null ? '' : `${COPY.label.median} · ${sec(totals.queue_ms.p95)} s ${COPY.header.p95}`)}
       </div>
 
       <Card title={COPY.label.tokensOver} tip={COPY.tip.usageTokens} actions={<span className="ac-note">{COPY.label.stackedBySlot}</span>}>

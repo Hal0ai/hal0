@@ -105,6 +105,6 @@
 .ac-chev-open { transform: rotate(90deg); }
 .ac-chev .u-icon { width: var(--space-4); height: var(--space-4); }
 
-.ac-kpis-6 > * { flex: 1 1 calc(var(--space-8) * 4); }
+.ac-kpis-6 > * { flex: 1 1 calc(var(--space-8) * 2); }
 .ac-kpi small { display: block; color: var(--fg-4); font-size: var(--text-xs); }
 .ac-kpi .ac-unit { font-style: normal; font-size: var(--text-sm); color: var(--fg-3); font-weight: var(--weight-normal, 400); }
