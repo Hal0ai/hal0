@@ -512,6 +512,8 @@ RULES: tuple[_Rule, ...] = (
     # opposite of least privilege. The admin mount (and any future /mcp/*
     # mount, via the prefix rule below) stays ADMIN.
     _Rule("mcp memory tool-server mount", _prefix("/mcp/memory"), AuthClass.CLIENT, None),
+    # 2.0 agent endpoint: authenticates each request itself (401 + sign-in header).
+    _Rule("mcp 2.0 endpoint", _exact("/mcp"), AuthClass.OPEN, None),
     _Rule("mcp tool-server mounts", _prefix("/mcp"), AuthClass.ADMIN, None),
     # ── static SPA / assets / favicon / plugin-asset proxy ─────────────
     _Rule("static SPA shell", _outside_api_v1_mcp, AuthClass.OPEN, _GET),
@@ -576,6 +578,9 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/oauth/authorize"),
         ("POST", "/oauth/consent"),
         ("POST", "/oauth/token"),
+        ("GET", "/mcp"),
+        ("POST", "/mcp"),
+        ("DELETE", "/mcp"),
         ("GET", "/api/identity/agents"),
         ("POST", "/api/identity/agents"),
         ("PATCH", "/api/identity/agents/{name}/grants"),

@@ -3776,6 +3776,17 @@ def create_app() -> FastAPI:
         app.state.mcp_mount_error = str(exc)
         log.error("hal0.mcp.mount_failed", error=str(exc))
 
+    # 2.0 agent endpoint: one exact route, so the 1.x /mcp/* mounts stay as
+    # they are. Its session manager joins the lifespan list.
+    from hal0.mcp.surface import McpEndpoint
+
+    mcp2 = McpEndpoint()
+    app.add_route("/mcp", mcp2, methods=["GET", "POST", "DELETE"], include_in_schema=False)
+    app.state.mcp_session_managers = [
+        *(getattr(app.state, "mcp_session_managers", []) or []),
+        mcp2.session_manager,
+    ]
+
     _mount_dashboard(app)
 
     return app
