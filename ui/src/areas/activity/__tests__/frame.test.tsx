@@ -96,3 +96,25 @@ describe('activity frame', () => {
     m.unmount()
   })
 })
+
+describe('verdict: failing more often and running hot', () => {
+  const base = { slots: [], health: [], engine: { state: 'unknown' }, disk: { freeBytes: 0 } }
+  test('test_slot_failing_more_often_than_its_week', () => {
+    const out = verdict({ ...base, errors: [{ slot: 'code', hourRequests: 100, hourErrors: 5, weekRequests: 1000, weekErrors: 7 }] })
+    expect(out.map((p) => p.label)).toEqual(['code'])
+  })
+  test('test_steady_error_rate_or_thin_data_is_quiet', () => {
+    const out = verdict({
+      ...base,
+      errors: [
+        { slot: 'a', hourRequests: 100, hourErrors: 5, weekRequests: 1000, weekErrors: 50 },
+        { slot: 'b', hourRequests: 5, hourErrors: 5, weekRequests: 5, weekErrors: 0 },
+      ],
+    })
+    expect(out).toEqual([])
+  })
+  test('test_hot_box_is_a_problem', () => {
+    expect(verdict({ ...base, tempC: 84 }).map((p) => p.label)).toEqual(['Temperature'])
+    expect(verdict({ ...base, tempC: 61 })).toEqual([])
+  })
+})

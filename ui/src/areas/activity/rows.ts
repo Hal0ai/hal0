@@ -2,6 +2,7 @@ import { useQueries } from '@tanstack/react-query'
 import { apiGet } from '../../api/client'
 import { useHardware, type Hardware } from '../../api/hooks/useHardware'
 import { useServicesHealth } from '../../api/hooks/useServicesHealth'
+import { useSlotActivity } from '../../api/hooks/useSlotActivity'
 import { useSlots, type Slot } from '../../api/hooks/useSlots'
 import { useStatsHardware, type StatsHardware } from '../../api/hooks/useStatsHardware'
 import { useStatsPower, type StatsPower } from '../../api/hooks/useStatsPower'
@@ -11,6 +12,7 @@ import { V2, useAreaQuery } from '../../api/v2'
 import type { Agent, PluginHealth } from '../../api/v2/types'
 import type { Tone } from '../../ui'
 import { COPY } from './copy'
+import { HOT_C, type VerdictInput } from './verdict'
 
 /** The states in which a slot holds a model and can answer (src/hal0/slots/state.py, DISPATCHABLE_STATES). */
 export const LOADED_SLOT_STATES = new Set(['ready', 'serving', 'idle'])
@@ -90,8 +92,6 @@ const celsius = (v: number | null) => (v === null ? '' : `${Math.round(v)} C`)
 const watts = (v: number | null) => (v === null ? '' : `${Math.round(v)} W`)
 const gb = (v: number | null) => (v === null ? '' : `${v.toFixed(1)} GB`)
 
-/** At or above this a temperature is worth a look. */
-export const HOT_C = 80
 /** At or below this share of free disk is worth a look. */
 export const DISK_LOW_SHARE = 0.1
 
@@ -221,8 +221,13 @@ export function useVerdictInput(): {
   health: PluginHealth[]
   engine: { state: string }
   disk: { freeBytes: number }
+  tempC: number | null
+  errors: NonNullable<VerdictInput['errors']>
 } {
   const slots = useSlots()
+  const power = useStatsPower()
+  const hour = useSlotActivity('1h')
+  const week = useSlotActivity('7d')
   const hardware = useHardware()
   const services = useServicesHealth()
   const agents = useAreaAgents()
@@ -235,5 +240,13 @@ export function useVerdictInput(): {
     health: plugin.health,
     engine: { state: engineState },
     disk: { freeBytes: (hardware.data?.diskFreeMb ?? 0) * 1024 * 1024 },
+    tempC: num(power.data?.gpu_temp_c) ?? num(power.data?.cpu_temp_c),
+    errors: Object.entries(hour.data?.slots ?? {}).map(([slot, h]) => ({
+      slot,
+      hourRequests: h.requests,
+      hourErrors: h.errors,
+      weekRequests: week.data?.slots[slot]?.requests ?? 0,
+      weekErrors: week.data?.slots[slot]?.errors ?? 0,
+    })),
   }
 }
