@@ -103,7 +103,7 @@ function slotColumns(pending: string | null, onAction: (a: SlotAction) => void):
               </span>
             </span>
             <span>
-              {r.state === 'failed' && r.reason ? r.reason : r.state === 'loading' ? COPY.label.loadingIntoMemory : r.model ? JOB[r.job] : COPY.label.pickModel}
+              {r.state === 'failed' && r.reason ? r.reason : r.state === 'loading' ? COPY.label.loadingIntoMemory : r.model ? JOB[r.job] : ''}
               {r.vision ? (
                 <span className="slots-eye" data-tip={COPY.tip.vision}>
                   <Icon name="eye" />

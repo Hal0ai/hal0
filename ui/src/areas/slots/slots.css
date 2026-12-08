@@ -648,6 +648,43 @@
   color: var(--fg-3);
 }
 [data-col='slot'] .slots-pillbox {
-  display: block;
+  display: flex;
   width: var(--pill-w);
+}
+[data-col='slot'] .slots-pillbox > * {
+  flex: 1;
+}
+
+.slots-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  margin-top: var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--fg-3);
+}
+.slots-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.slots-legend i {
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: 50%;
+  background: var(--lane, var(--bg-4));
+}
+
+/* Models, profiles and backends lists sit in a framed card with a header band, as the slots lists do. */
+.slots-tab [role='table']:not(.slots-card *) {
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+  overflow: hidden;
+  padding: 0 var(--space-4);
+}
+.slots-tab [role='table'] [role='row']:first-child {
+  background: var(--bg-2);
+  margin: 0 calc(var(--space-4) * -1);
+  padding: 0 var(--space-4);
 }
