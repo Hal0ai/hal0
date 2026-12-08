@@ -6,7 +6,7 @@
 // its own copy, so this module stays free of visible text.
 import { V2 } from './endpoints'
 import { useAreaMutation, useAreaQuery, type AreaQuery } from './index'
-import type { Session, SlotLike } from './types'
+import type { RichState, Session, SlotLike } from './types'
 
 /** One turn of a conversation. */
 export interface Turn {
@@ -72,13 +72,8 @@ function startOfDay(d: Date): number {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
 }
 
-/** Monday of the week the day falls in. */
-function startOfWeek(d: Date): number {
-  return startOfDay(d) - ((d.getDay() + 6) % 7) * DAY_MS
-}
-
 /**
- * Buckets the conversations for the list: by day (today, yesterday, earlier this week, older),
+ * Buckets the conversations for the list: by day (today, yesterday, the six days before that, older),
  * by project (the slug, empty for none) or by agent (the agent name).
  */
 export function groupSessions(list: Session[], by: 'date' | 'project' | 'agent', now: Date): SessionGroup[] {
@@ -95,7 +90,7 @@ export function groupSessions(list: Session[], by: 'date' | 'project' | 'agent',
       const day = Number.isFinite(t) ? startOfDay(new Date(t)) : 0
       if (day === today) buckets[0].rows.push(s)
       else if (day === today - DAY_MS) buckets[1].rows.push(s)
-      else if (day >= startOfWeek(now)) buckets[2].rows.push(s)
+      else if (day > today - 7 * DAY_MS) buckets[2].rows.push(s)
       else buckets[3].rows.push(s)
     }
     return buckets.filter((b) => b.rows.length > 0)

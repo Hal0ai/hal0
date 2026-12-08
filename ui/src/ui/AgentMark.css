@@ -34,3 +34,12 @@
 .u-slotpill-off {
   opacity: 0.5;
 }
+/* The conversation list and the empty chat show an agent as a solid tile with a lowercase letter. */
+.u-agent[data-variant='tile'] {
+  border: 0;
+  border-radius: var(--radius-tile);
+  background: var(--lane, var(--fg-3));
+  color: var(--bg);
+  font-size: var(--text-sm);
+  text-transform: lowercase;
+}

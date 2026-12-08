@@ -23,7 +23,6 @@ export const TEXT = {
   noAgentSlot: 'No slot can answer. Load a model on the Slots page.',
   outsideComposer: 'This agent chats from its own terminal.',
   outsideHome: 'It chats from its own terminal. Its runs show up in Activity.',
-  lede: 'Answer plainly. Ask before you load, unload or change anything.',
   noSlots: 'No slot is free for this agent.',
   noFiles: 'The project folder has no files yet.',
   deleteFailed: 'The conversation is still here.',
@@ -61,12 +60,15 @@ export const TEXT = {
   hermes: 'Hermes profile',
 } as const
 
+/** What the empty chat says under the question when the agent has no instructions of its own. */
+export const LEDE = 'You run this box. Answer plainly, check the slots before you suggest a change, and ask before you load, unload or change anything.'
+
 /** First messages offered on an empty chat. Each is sent as typed. */
 export const STARTERS: readonly { ask: string; note: string }[] = [
   { ask: "What's loaded right now?", note: 'Slots · memory' },
-  { ask: 'Which slots could take a second model?', note: 'Asks first' },
+  { ask: 'Load slot fast for scout', note: 'Asks first' },
+  { ask: 'Make a banner for the 2.0 post', note: 'Slot img' },
   { ask: 'What do you remember about this box?', note: 'Shared + private bank' },
-  { ask: 'Summarise what ran today.', note: 'Activity' },
 ]
 
 export const COPY: Copy = {
@@ -144,8 +146,8 @@ export const COPY: Copy = {
     existingFolder: 'Existing folder',
     groupBy: 'Group by',
     byDate: 'Date',
-    byProject: 'Project',
-    byAgent: 'Agent',
+    byProject: 'Projects',
+    byAgent: 'Agents',
     add: 'Add',
     later: 'later',
     default: 'default',

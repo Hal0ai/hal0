@@ -297,7 +297,7 @@ describe("home", () => {
     expect(a.text()).toContain("Keep answers short.");
     a.unmount();
     const b = mount(<Home {...base} agent={agent("hermes-profile")} />);
-    expect(b.text()).toContain("Answer plainly.");
+    expect(b.text()).toContain("You run this box.");
     b.unmount();
   });
 

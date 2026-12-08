@@ -206,7 +206,7 @@ describe('conversation list', () => {
       />,
     )
     const cell = m.q('.chat-sess')
-    expect(cell.getAttribute('data-tip')).toBe(title)
+    expect(cell.getAttribute('data-tip')).toBe(`${title} · hal0 · No project`)
     m.unmount()
   })
 

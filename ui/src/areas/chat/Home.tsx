@@ -1,11 +1,10 @@
 // The empty chat: who you are talking to, the slot behind them, and a few ways to begin.
-import { Icon, IconButton, SlotPill } from '../../ui'
+import { AgentMark, Icon, laneOf } from '../../ui'
 import type { Agent, SlotLike } from '../../api/v2'
 import type { Project, Session } from '../../api/v2/types'
-import { AgentMark } from '../../ui'
 import { toHash } from '../../app/route'
 import { NoAgent } from './NoAgent'
-import { COPY, STARTERS, TEXT } from './copy'
+import { COPY, LEDE, STARTERS, TEXT } from './copy'
 
 /** Slot states in which a model is resident and can answer (src/hal0/slots/watchdog.py:158). */
 export const LIVE_STATES = ['ready', 'serving', 'idle', 'warming', 'loaded']
@@ -44,21 +43,21 @@ export function Home({ agent, slot, reach, onOpenReach, onOpenAgent, onAsk, proj
       ) : null}
       <h1 className="chat-hero">{project ? `${COPY.label.newChatIn} ${project.name}` : `What should ${agent.name} do?`}</h1>
       <p className="chat-lede" title={outside ? undefined : project?.instructions || agent.instructions || undefined}>
-        {outside ? TEXT.outsideHome : project?.instructions || agent.instructions || TEXT.lede}
+        {outside ? TEXT.outsideHome : project?.instructions || agent.instructions || LEDE}
       </p>
       <div className="chat-board">
         <div className="chat-board-row">
           <span className="chat-jack">
-            <AgentMark name={agent.name} />
+            <AgentMark name={agent.name} variant="tile" />
             <span>{agent.name}</span>
           </span>
-          <span className="chat-cord" aria-hidden="true" />
+          <span className="chat-cord" data-cut={off ? 'true' : undefined} aria-hidden="true" />
           {outside ? (
             <span className="chat-later">{COPY.label.later}</span>
           ) : slot ? (
-            <span className="chat-sjack" data-off={off ? 'true' : undefined}>
+            <span className="chat-sjack" data-lane={laneOf(slot.name)} data-off={off ? 'true' : undefined} data-tip={`hal0/${slot.name}`}>
               <span className="chat-sock" />
-              <SlotPill slot={slot.name} kind="model" off={off} />
+              {slot.name}
             </span>
           ) : (
             <span className="chat-sjack" data-off="true">
@@ -66,26 +65,28 @@ export function Home({ agent, slot, reach, onOpenReach, onOpenAgent, onAsk, proj
               {TEXT.noAgentSlot}
             </span>
           )}
+          {!outside && slot?.model ? <span className="chat-board-model">{slot.model}</span> : null}
         </div>
-        {!outside && slot?.model ? <div className="chat-board-model">{slot.model}</div> : null}
         <div className="chat-board-actions">
           {project ? (
             <>
-              <button type="button" className="chat-reachbtn" data-tip={COPY.tip.folderChip} onClick={() => onOpenProject?.(project.slug)}>
+              <button type="button" className="chat-mb" data-tip={COPY.tip.folderChip} onClick={() => onOpenProject?.(project.slug)}>
                 <Icon name="folder" />
                 <span className="chat-path">{project.path}</span>
               </button>
-              <span className="chat-reachbtn" data-tip={COPY.tip.filesCount}>
+              <span className="chat-mb" data-tip={COPY.tip.filesCount}>
                 <Icon name="file" />
-                <span className="chat-reachbtn-n">{files.length}</span>
+                {files.length}
               </span>
             </>
           ) : null}
-          <button type="button" className="chat-reachbtn" data-tip={COPY.tip.reachCount} onClick={onOpenReach}>
-            <Icon name="link" />
-            <span className="chat-reachbtn-n">{reach}</span>
+          <button type="button" className="chat-mb" data-tip={COPY.tip.reachCount} onClick={onOpenReach}>
+            <Icon name="map" />
+            {reach}
           </button>
-          <IconButton icon="edit" label={COPY.label.manageAgents} onClick={() => onOpenAgent(agent.name)} />
+          <button type="button" className="chat-mb" data-icon-only="true" aria-label={COPY.label.manageAgents} data-tip={COPY.label.manageAgents} onClick={() => onOpenAgent(agent.name)}>
+            <Icon name="edit" />
+          </button>
         </div>
       </div>
       <div className="chat-starters" role="group" aria-label={COPY.label.starters} hidden={outside}>

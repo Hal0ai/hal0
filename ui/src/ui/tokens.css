@@ -141,6 +141,15 @@
   --radius-ctl: 9px;
   --board-glow: #15120a;
   --cord-w: 56px;
+  --ctrl-h-md: 32px;
+  --jack-h: 28px;
+  --radius-tile: 7px;
+  --sess-pad: 14px;
+  --sess-pad-end: 30px;
+  --thread-pad: 26px;
+  --thread-top: 22px;
+  --starter-gap: 10px;
+  --home-lede-gap: 22px;
   --input-min: 44px;
   --dot-size: 8px;
   --rail-h: 56px;

@@ -5,7 +5,7 @@ import { useState, type DragEvent } from 'react'
 import { groupSessions } from '../../api/v2/chat'
 import type { AreaQuery } from '../../api/v2'
 import type { Session } from '../../api/v2/types'
-import { Button, ConfirmModal, EmptyState, Icon, Menu, Segmented, TextInput, Unavailable, relTime } from '../../ui'
+import { Button, ConfirmModal, EmptyState, Icon, Menu, Segmented, TextInput, Unavailable } from '../../ui'
 import { monogram } from '../../ui/AgentMark'
 import { agentLane } from '../../ui/lane'
 import { COPY, TEXT } from './copy'
@@ -43,6 +43,21 @@ export interface SessionsProps {
   onEditProject?(slug: string): void
   onNewProject?(): void
   onDeleteProject?(slug: string): void
+}
+
+const WEEKDAY = new Intl.DateTimeFormat('en-GB', { weekday: 'short' })
+const DAY_MONTH = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' })
+
+/** The date at the right of a row: Today, Yesterday, the weekday inside the week, then day and month. */
+function shortDate(iso: string, now: Date): string {
+  const t = Date.parse(iso)
+  if (!Number.isFinite(t)) return '\u2014'
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  const ago = Math.round((day(now) - day(new Date(t))) / 86_400_000)
+  if (ago <= 0) return COPY.label.today
+  if (ago === 1) return COPY.label.yesterday
+  if (ago < 7) return WEEKDAY.format(t)
+  return DAY_MONTH.format(t)
 }
 
 const DATE_LABEL: Record<string, string> = {
@@ -146,7 +161,6 @@ export function Sessions({
     const groupIds = group.rows.map((r) => r.id)
     const isPinned = prefs.pinned.includes(s.id)
     const projectItems = projects.length || s.project ? [...projects.map((p) => ({ slug: p.slug, name: p.name })), { slug: '', name: COPY.label.noProject }] : []
-    const meta = groupBy === 'agent' ? (s.project ? nameOf(s.project) : COPY.label.noProject) : s.agent
     return (
       <li
         key={s.id}
@@ -182,18 +196,12 @@ export function Sessions({
             <TextInput value={draft} onChange={setDraft} label={COPY.label.title} />
           </span>
         ) : (
-          <button type="button" className="chat-sess" onClick={() => onOpen(s.id)} data-tip={s.title}>
-            <span className="u-agent chat-sess-mark" data-lane={agentLane(s.agent)} aria-hidden="true">
+          <button type="button" className="chat-sess" onClick={() => onOpen(s.id)} data-tip={[s.title, s.agent, s.project ? nameOf(s.project) : COPY.label.noProject].join(' · ')}>
+            <span className="u-agent chat-sess-mark" data-lane={agentLane(s.agent)} data-variant="tile" aria-hidden="true">
               {monogram(s.agent)}
             </span>
-            <span className="chat-sess-text">
-              <span className="chat-sess-title">{s.title}</span>
-              <span className="chat-sess-meta">
-                {meta}
-                <span aria-hidden="true">·</span>
-                {relTime(s.updated_at, now)}
-              </span>
-            </span>
+            <span className="chat-sess-title">{s.title}</span>
+            <span className="chat-sess-when">{shortDate(s.updated_at, now)}</span>
           </button>
         )}
         <span className="chat-row-actions">
@@ -330,16 +338,19 @@ export function Sessions({
           aria-label={COPY.label.searchChats}
         />
       </label>
-      <Segmented
-        label={COPY.label.groupBy}
-        value={groupBy}
-        onChange={(v) => onGroupBy(v)}
-        options={[
-          { value: 'project', label: COPY.label.byProject },
-          { value: 'agent', label: COPY.label.byAgent },
-          { value: 'date', label: COPY.label.byDate },
-        ]}
-      />
+      <div className="chat-gb">
+        <Segmented
+          variant="fill"
+          label={COPY.label.groupBy}
+          value={groupBy}
+          onChange={(v) => onGroupBy(v)}
+          options={[
+            { value: 'project', label: COPY.label.byProject },
+            { value: 'agent', label: COPY.label.byAgent },
+            { value: 'date', label: COPY.label.byDate },
+          ]}
+        />
+      </div>
       <div className="chat-slist">
         {sessions.status === 'unavailable' ? <Unavailable reason={sessions.reason} retry={sessions.retry} /> : null}
         {sessions.status === 'ok' && rows.length === 0 && groups.length === 0 ? <EmptyState title={q ? TEXT.noMatch : TEXT.noSessions} /> : null}

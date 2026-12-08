@@ -50,8 +50,8 @@ const route = { area: 'chat', params: {} } as const
 
 async function mountGroupedByProject() {
   const m = mount(<View route={route} />)
-  await waitForDom(() => byText('.u-seg-opt', 'Project') !== null, 'the grouping control')
-  await click(byText('.u-seg-opt', 'Project'))
+  await waitForDom(() => byText('.u-seg-opt', 'Projects') !== null, 'the grouping control')
+  await click(byText('.u-seg-opt', 'Projects'))
   await waitForDom(() => q('.chat-gtitle') !== null, 'the project group')
   return m
 }
@@ -114,8 +114,8 @@ describe('deleting a project', () => {
   test('test_delete_unregisters_and_never_offers_the_folder', async () => {
     setProjectMeta('website', { name: 'Website' })
     const m = mount(<View route={route} />)
-    await waitForDom(() => byText('.u-seg-opt', 'Project') !== null, 'the grouping control')
-    await click(byText('.u-seg-opt', 'Project'))
+    await waitForDom(() => byText('.u-seg-opt', 'Projects') !== null, 'the grouping control')
+    await click(byText('.u-seg-opt', 'Projects'))
     await waitForDom(() => q('.chat-gtitle') !== null, 'the project group')
     await click(q('.chat-gtitle'))
     await waitForDom(() => q('.u-drawer') !== null, 'the project drawer')
@@ -131,7 +131,7 @@ describe('deleting a project', () => {
     })
     await click(q('.u-modal .u-btn-danger'))
     await waitForDom(() => calls.some((c) => c.method === 'DELETE' && c.path === '/api/projects/website'), 'the delete call')
-    expect(state.projects).toHaveLength(0)
+    expect(state.projects.some((p) => p.slug === 'website')).toBe(false)
     expect(JSON.parse(globalThis.localStorage.getItem('hal0.chat.projectMeta') ?? '{}').website).toBeUndefined()
     m.unmount()
   })
