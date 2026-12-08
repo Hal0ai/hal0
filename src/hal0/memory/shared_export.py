@@ -20,12 +20,14 @@ message says how many of what kind: counts only, never the memory text.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import shutil
 import uuid
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -158,13 +160,29 @@ class SharedExport(em.EngineMaintenance):
             )
         return str(layout.provider_kwargs(cfg)["bank"])
 
+    @contextlib.contextmanager
+    def _hold_others_out(self) -> Iterator[None]:
+        """Hold the fold-in's and the embedder switch's run locks for the export.
+
+        Both restart the engine. Probing their locks once would let one start
+        while the archive is still being written, so the export holds them: a
+        run started meanwhile is told the box is busy, by its own lock.
+        """
+        with contextlib.ExitStack() as held:
+            for other in (fold_in_mod.NAMES, embedder_switch_mod.NAMES):
+                path = em.lock_path(other)
+                fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+                held.callback(os.close, fd)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise SharedExportRefused(
+                        f"`{other.command}` is running on this box; wait for it to finish, "
+                        f"then run `{NAMES.command}` again"
+                    ) from None
+            yield
+
     def _refuse_if_busy(self) -> None:
-        for other in (fold_in_mod.NAMES, embedder_switch_mod.NAMES):
-            if em.lock_held(other):
-                raise SharedExportRefused(
-                    f"`{other.command}` is running on this box; wait for it to finish, "
-                    f"then run `{NAMES.command}` again"
-                )
         gate = write_gate.read_gate()
         if gate is not None:
             raise SharedExportRefused(
@@ -197,10 +215,19 @@ class SharedExport(em.EngineMaintenance):
 
     async def run(self) -> dict[str, Any]:
         bank = self._shared_bank()
-        with self._lock():
-            self._refuse_if_busy()
-            await self._engine_ready()
-            return await self._export(bank)
+        try:
+            with self._lock(), self._hold_others_out():
+                self._refuse_if_busy()
+                await self._engine_ready()
+                return await self._export(bank)
+        except OSError as exc:
+            # A full disk under the download, or a state folder that cannot be
+            # written: say so, as every other failure of this command does.
+            raise SharedExportError(
+                f"the export could not write to disk ({type(exc).__name__}: "
+                f"{exc.strerror or exc}); free space or fix the folder, then run "
+                f"`{NAMES.command}` again"
+            ) from exc
 
     async def _export(self, bank: str) -> dict[str, Any]:
         dest = carry_over_dir()

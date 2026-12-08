@@ -290,6 +290,34 @@ async def test_a_running_fold_in_is_refused(box: Box) -> None:
         os.close(fd)
 
 
+async def test_a_fold_in_cannot_start_while_the_export_runs(box: Box) -> None:
+    """The export holds the other runs' locks for as long as it writes the archive."""
+    run = box.export()
+    seen: dict[str, bool] = {}
+
+    async def midway(*_a: Any, **_k: Any) -> dict[str, int]:
+        seen["fold_in"] = em.lock_held(fi.NAMES)
+        raise KeyboardInterrupt
+
+    run._export_bank = midway  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        await run.run()
+    assert seen == {"fold_in": True}
+    assert em.lock_held(fi.NAMES) is False
+
+
+async def test_a_disk_error_is_reported_as_a_failure(box: Box) -> None:
+    run = box.export()
+
+    async def full(*_a: Any, **_k: Any) -> dict[str, int]:
+        raise OSError(28, "No space left on device")
+
+    run._export_bank = full  # type: ignore[method-assign]
+    with pytest.raises(se.SharedExportError, match="could not write to disk"):
+        await run.run()
+    assert list(box.dest().iterdir()) == []
+
+
 async def test_a_pause_left_by_another_run_is_refused(
     box: Box, monkeypatch: pytest.MonkeyPatch
 ) -> None:
