@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import secrets
 import sqlite3
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from hal0.db.connection import connect, tx
 from hal0.db.migrate import migrate
@@ -19,6 +20,8 @@ RunState = Literal[
 ]
 TERMINAL: frozenset[str] = frozenset({"done", "failed", "cancelled"})
 TOKEN_PREFIX = "h0r_"
+#: Events kept per run; older ones are dropped as new ones arrive.
+EVENT_KEEP = 5000
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,7 @@ class Run:
     base: str | None = None
     plan_memory_id: str | None = None
     hermes_run_id: str | None = None
+    session_id: str | None = None
 
     @property
     def over(self) -> bool:
@@ -68,6 +72,7 @@ def _run(row: sqlite3.Row) -> Run:
         base=row["base"],
         plan_memory_id=row["plan_memory_id"],
         hermes_run_id=row["hermes_run_id"],
+        session_id=row["session_id"],
     )
 
 
@@ -160,6 +165,88 @@ class RunStore:
             ).fetchall()
         return [_run(r) for r in rows]
 
+    def list_filtered(
+        self,
+        *,
+        agent: str | None = None,
+        install_id: str | None = None,
+        run_id: str | None = None,
+        state: str | None = None,
+        by_agent: str | None = None,
+        project: str | None = None,
+        limit: int = 100,
+    ) -> list[Run]:
+        """Newest first. ``agent``/``install_id``/``run_id`` narrow to what that caller owns
+        (its agent, its install, or the run and its tree); with none of them every run
+        matches. ``state``/``by_agent``/``project`` are plain filters. The limit applies last."""
+        owner: list[str] = []
+        args: list[Any] = []
+        for col, val in (("agent", agent), ("install_id", install_id), ("id", run_id)):
+            if val is not None:
+                owner.append(f"{col}=?")
+                args.append(val)
+        if run_id is not None:
+            owner.append("root_id=?")
+            args.append(run_id)
+        where = [f"({' OR '.join(owner)})"] if owner else []
+        for col, val in (("state", state), ("agent", by_agent), ("project", project)):
+            if val is not None:
+                where.append(f"{col}=?")
+                args.append(val)
+        sql = "SELECT * FROM run"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        with connect(self._path) as conn:
+            rows = conn.execute(
+                sql + " ORDER BY started_at DESC, id LIMIT ?", (*args, limit)
+            ).fetchall()
+        return [_run(r) for r in rows]
+
+    # -- event history ---------------------------------------------------------
+
+    def add_event(self, run_id: str, type_: str, data: str) -> int:
+        """Append one event; returns its ``seq``. Keeps the newest ``EVENT_KEEP`` per run."""
+        with connect(self._path) as conn, tx(conn):
+            seq = conn.execute(
+                "SELECT COALESCE(MAX(seq), -1) + 1 FROM run_event WHERE run_id=?", (run_id,)
+            ).fetchone()[0]
+            conn.execute(
+                "INSERT INTO run_event (run_id, seq, type, data, at) VALUES (?,?,?,?,?)",
+                (run_id, seq, type_, data, datetime.now(UTC).isoformat()),
+            )
+            conn.execute(
+                "DELETE FROM run_event WHERE run_id=? AND seq<=?", (run_id, seq - EVENT_KEEP)
+            )
+        return int(seq)
+
+    def events_after(
+        self, run_id: str, seq: int, *, limit: int = 500
+    ) -> list[tuple[int, str, str]]:
+        """``(seq, type, data)`` rows with ``seq`` greater than the given one, oldest first."""
+        with connect(self._path) as conn:
+            rows = conn.execute(
+                "SELECT seq, type, data FROM run_event WHERE run_id=? AND seq>? ORDER BY seq"
+                " LIMIT ?",
+                (run_id, seq, limit),
+            ).fetchall()
+        return [(r["seq"], r["type"], r["data"]) for r in rows]
+
+    # -- merge state -----------------------------------------------------------
+
+    def set_merge(self, run_id: str, view: dict[str, Any]) -> None:
+        with connect(self._path) as conn, tx(conn):
+            conn.execute(
+                "INSERT INTO run_merge (run_id, view, updated_at) VALUES (?,?,?)"
+                " ON CONFLICT(run_id) DO UPDATE SET view=excluded.view,"
+                " updated_at=excluded.updated_at",
+                (run_id, json.dumps(view), datetime.now(UTC).isoformat()),
+            )
+
+    def get_merge(self, run_id: str) -> dict[str, Any] | None:
+        with connect(self._path) as conn:
+            row = conn.execute("SELECT view FROM run_merge WHERE run_id=?", (run_id,)).fetchone()
+        return json.loads(row["view"]) if row else None
+
     def set_state(self, run_id: str, state: RunState) -> Run:
         """Change state. A run that is over stays over; ending it kills its token."""
         ended = datetime.now(UTC).isoformat() if state in TERMINAL else None
@@ -181,10 +268,12 @@ class RunStore:
         hermes_run_id: str | None = None,
         worktree: Path | None = None,
         base: str | None = None,
+        session_id: str | None = None,
     ) -> None:
         with connect(self._path) as conn, tx(conn):
             conn.execute(
                 "UPDATE run SET hermes_run_id=COALESCE(?, hermes_run_id),"
-                " worktree=COALESCE(?, worktree), base=COALESCE(base, ?) WHERE id=?",
-                (hermes_run_id, str(worktree) if worktree else None, base, run_id),
+                " worktree=COALESCE(?, worktree), base=COALESCE(base, ?),"
+                " session_id=COALESCE(?, session_id) WHERE id=?",
+                (hermes_run_id, str(worktree) if worktree else None, base, session_id, run_id),
             )
