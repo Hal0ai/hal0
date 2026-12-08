@@ -91,8 +91,8 @@ export function UsageTab({ route }: UsageTabProps) {
   ]
 
   return (
-    <div className="ac-cols">
-      <div className="ac-bar">
+    <div className="ac-pg">
+      <div className="ac-filters">
         <Segmented
           label={COPY.label.window}
           value={window}
@@ -111,14 +111,22 @@ export function UsageTab({ route }: UsageTabProps) {
         />
       </div>
 
-      <Card title={COPY.label.usage}>
-        <KeyValue
-          rows={[
-            { label: COPY.header.requests, value: count(stats.totals.requests) },
-            { label: COPY.header.tokens, value: stats.totals.tokens === null ? '' : count(stats.totals.tokens) },
-            { label: COPY.header.errors, value: count(stats.totals.errors) },
-          ]}
-        />
+      <div className="ac-kpis">
+        <div className="ac-kpi" data-tip={COPY.tip.usageTokens}>
+          <b>{stats.totals.tokens === null ? '' : count(stats.totals.tokens)}</b>
+          <span>{COPY.header.tokens}</span>
+        </div>
+        <div className="ac-kpi">
+          <b>{count(stats.totals.requests)}</b>
+          <span>{COPY.header.requests}</span>
+        </div>
+        <div className="ac-kpi">
+          <b>{count(stats.totals.errors)}</b>
+          <span>{COPY.header.errors}</span>
+        </div>
+      </div>
+
+      <Card title={COPY.label.tokensOver} tip={COPY.tip.usageTokens}>
         <UsageChart points={usageBuckets(summary.data)} />
       </Card>
 

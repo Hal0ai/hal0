@@ -105,7 +105,7 @@ export function RunsTab({ route }: { route: Route }) {
   ]
 
   return (
-    <div className="ac-cols">
+    <div className="ac-pg">
       <ListGrid
         id="runs"
         columns={columns}

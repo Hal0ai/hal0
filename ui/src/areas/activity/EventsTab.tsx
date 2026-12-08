@@ -41,7 +41,7 @@ export function EventsTab({ route }: { route: Route }) {
       cell: (r) => <StateMark tone={outcomeTone(r.record.outcome)} tip={outcomeTip(r.record.outcome)} />,
       phone: 'line',
     },
-    { key: 'when', header: COPY.header.when, kind: 'num', cell: (r) => String(r.minutes), tip: (r) => relTime(r.record.ts, now), phone: 'drop' },
+    { key: 'when', header: COPY.header.when, kind: 'num', cell: (r) => relTime(r.record.ts, now), tip: (r) => r.record.ts, phone: 'drop' },
     {
       key: 'who',
       header: COPY.header.who,
@@ -50,7 +50,7 @@ export function EventsTab({ route }: { route: Route }) {
       tip: (r) => whoTip(r),
       phone: 'line',
     },
-    { key: 'action', header: COPY.header.action, kind: 'text', cell: (r) => r.record.action ?? '', tip: (r) => r.record.message ?? '', phone: 1 },
+    { key: 'action', header: COPY.header.action, kind: 'text', cell: (r) => <span className="ac-cut">{r.record.message ?? r.record.action ?? ''}</span>, tip: (r) => r.record.action ?? '', phone: 1 },
     { key: 'target', header: COPY.header.target, kind: 'text', cell: (r) => r.record.target ?? '', tip: (r) => r.record.target ?? '', phone: 'drop' },
     {
       key: 'actions',
@@ -81,7 +81,7 @@ export function EventsTab({ route }: { route: Route }) {
   }
 
   return (
-    <div className="ac-cols">
+    <div className="ac-pg">
       <div className="ac-filters">
         <Select
           label={COPY.tip.filterCategory}

@@ -80,7 +80,7 @@ export function LogsTab({ route }: { route: Route }) {
   ]
 
   return (
-    <div className="ac-cols">
+    <div className="ac-pg">
       <div className="ac-filters">
         <Select
           label={COPY.tip.logsSource}

@@ -193,7 +193,7 @@ interface ActivityRecord {
 const activityRecords = (v: Variant): ActivityRecord[] => [
   {
     id: 1, ts: '2026-12-08T08:59:00Z', kind: 'action', category: 'slot', action: 'slot.edit_config', target: v.longTarget,
-    actor: 'dashboard', severity: 'ok', outcome: 'ok', message: 'Slot fast unloaded',
+    actor: 'dashboard', severity: 'ok', outcome: 'ok', message: 'Slot fast came off the NPU',
     before: { state: 'loaded' }, after: { state: 'unloaded' }, error: null, duration_ms: 1900, request_id: 'req_1a2b3c4d',
   },
   {
