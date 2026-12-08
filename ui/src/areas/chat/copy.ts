@@ -2,6 +2,18 @@
 // tips carry the sentences. Nothing else in the area spells a word out.
 import { emptyCopy, type Copy } from '../../ui/copy-type'
 
+/** The plain sentences of the area, kept as strings so a component can hand them over directly. */
+export const TEXT = {
+  emptyThread: 'No messages yet.',
+  noSessions: 'No conversations yet.',
+  noSlots: 'No slot is free for this agent.',
+  noFiles: 'The project folder has no files yet.',
+  deleteFailed: 'The conversation is still here.',
+  projectFailed: 'The project is still here.',
+  plainNotice: 'The rich view broke, so this reply is plain text.',
+  asksYou: 'Smart and auto will ask until a judge slot and a test command are set.',
+} as const
+
 export const COPY: Copy = {
   ...emptyCopy(),
   label: {
@@ -58,6 +70,7 @@ export const COPY: Copy = {
     shared: 'shared bank',
     private: 'private bank',
     nothing: 'Nothing yet',
+    approvals: 'Approvals',
   },
   header: {
     agent: 'Agent',
@@ -139,13 +152,6 @@ export const COPY: Copy = {
     cancelled: 'Cancelled',
   },
   text: {
-    emptyThread: 'No messages yet.',
-    noSessions: 'No conversations yet.',
-    noSlots: 'No slot is free for this agent.',
-    noFiles: 'The project folder has no files yet.',
-    deleteFailed: 'The conversation is still here.',
-    projectFailed: 'The project is still here.',
-    plainNotice: 'The rich view broke, so this reply is plain text.',
-    asksYou: 'Smart and auto will ask until a judge slot and a test command are set.',
+    ...TEXT,
   },
 }
