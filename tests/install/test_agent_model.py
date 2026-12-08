@@ -1,9 +1,6 @@
 """Install-time agent-anchor provisioning — the OPT-IN half (v1.0, Stream A).
 
-The brain pull makes steward CHAT work. This makes steward TOOL CALLS work:
-the 1B brain model does not emit tool calls, so tool turns route to
-``[brain_chat] tool_model`` (default ``hal0/agent``) — and ``agent.toml`` ships
-model-less, so that target is empty on a fresh box.
+The optional anchor pull binds a model to the otherwise unconfigured agent slot.
 
 The properties under test are the ones that would turn an ~18.5 GB download into
 an incident:
@@ -184,12 +181,9 @@ def test_offer_sizes_match_the_measured_hf_blob_sizes() -> None:
         assert curated.size_gb == pytest.approx(size, abs=0.01), model_id
 
 
-def test_skip_notice_names_the_setting_and_the_slot() -> None:
-    """The whole point of the notice is that a blank tool call is never a
-    mystery: it must say what is missing and where to fix it."""
-    assert "tool_model" in SKIP_NOTICE
-    assert "hal0/agent" in SKIP_NOTICE
-    assert "agent" in SKIP_NOTICE
+def test_skip_notice_identifies_the_unbound_slot_and_how_to_bind_it() -> None:
+    assert "agent slot has no model bound" in SKIP_NOTICE
+    assert "hal0 slot load agent --model <id>" in SKIP_NOTICE
 
 
 # ── provisioning ────────────────────────────────────────────────────────────
@@ -355,7 +349,7 @@ def test_failed_main_prints_the_skip_notice(
         lambda: (_FakeSlotManager(), _FakeRegistry()),
     )
     assert main([]) == 1
-    assert "tool_model" in capsys.readouterr().err
+    assert SKIP_NOTICE in capsys.readouterr().err
 
 
 def test_main_returns_zero_on_a_successful_pull(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -11,8 +11,7 @@ surface must not repeat:
     no-op re-stamp. Here: re-PUTting an identical value must produce an
     EMPTY changeset for that key, not a phantom "changed" entry.
   * #1967 — a round-trip silently dropped keys nobody told it to keep.
-    Here: a validator's silent normalisation (``tool_model``'s empty-string
-    coercion) must still surface as a real changeset entry, because the
+    Here: a validator's normalisation of ``network.comfyui_listen`` must still surface as a real changeset entry, because the
     diff runs over the actual post-validation values, not the caller's
     touched-key list.
   * #2195 — a preview billed added/changed flags but never removed ones.
@@ -81,22 +80,15 @@ def test_reapplying_the_same_value_produces_no_changes(isolated_client: TestClie
 
 
 def test_validator_normalisation_surfaces_as_a_real_change(isolated_client: TestClient) -> None:
-    """#1967 shape: a lossy round-trip silently drops what the caller
-    thought it was setting. Here the opposite failure mode is guarded
-    against: BrainChatConfig._normalise_tool_model coerces an explicit
-    empty string back to the default (schema.py's tool_model validator) —
-    the changeset must show the REAL post-validation value, not silently
-    report "no change" or echo the caller's raw empty string as `after`."""
-    isolated_client.put("/api/settings", json={"brain_chat": {"tool_model": "off"}})
-
-    r = isolated_client.put("/api/settings", json={"brain_chat": {"tool_model": ""}})
-    assert r.status_code == 200, r.text
-    changes = {c["path"]: c for c in r.json()["_hal0"]["changeset"]["changes"]}
-    assert "brain_chat.tool_model" in changes
-    change = changes["brain_chat.tool_model"]
-    assert change["before"] == "off"
-    # Coerced back to the default — never the raw "" the caller sent.
-    assert change["after"] == "hal0/agent"
+    """Report the value after validation instead of the requested spelling."""
+    response = isolated_client.put(
+        "/api/settings", json={"network": {"comfyui_listen": " LOOPBACK "}}
+    )
+    assert response.status_code == 200, response.text
+    changes = {c["path"]: c for c in response.json()["_hal0"]["changeset"]["changes"]}
+    change = changes["network.comfyui_listen"]
+    assert change["before"] == "lan"
+    assert change["after"] == "loopback"
     assert change["kind"] == "changed"
 
 

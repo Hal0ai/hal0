@@ -792,15 +792,15 @@ def test_reconcile_leaves_rows_outside_every_root(
     assert registry.has("mistral-7b-q4")
 
 
-def test_collect_referenced_model_ids_covers_brain_chat_and_realtime(
+def test_collect_referenced_model_ids_covers_realtime(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``[brain_chat] model``/``tool_model`` and ``[realtime] default_model``/
+    """``[realtime] default_model``/
     ``stt_model``/``tts_model`` name model ids too; they must be protected."""
     import hal0.capabilities.config as cap_config
     import hal0.config.loader as loader
     import hal0.stacks as stacks
-    from hal0.config.schema import BrainChatConfig, Hal0Config, RealtimeConfig
+    from hal0.config.schema import Hal0Config, RealtimeConfig
     from hal0.registry import discover
 
     class _NoStacks:
@@ -812,7 +812,6 @@ def test_collect_referenced_model_ids_covers_brain_chat_and_realtime(
             self.selections: dict = {}
 
     cfg = Hal0Config(
-        brain_chat=BrainChatConfig(model="brain-m", tool_model="tool-m"),
         realtime=RealtimeConfig(default_model="rt-chat", stt_model="rt-stt", tts_model="rt-tts"),
     )
     monkeypatch.setattr(loader, "list_slots", lambda: [])
@@ -822,7 +821,7 @@ def test_collect_referenced_model_ids_covers_brain_chat_and_realtime(
 
     ids, complete = discover._collect_referenced_model_ids()
     assert complete
-    assert {"brain-m", "tool-m", "rt-chat", "rt-stt", "rt-tts"} <= ids
+    assert {"rt-chat", "rt-stt", "rt-tts"} <= ids
 
 
 def test_collect_referenced_model_ids_flags_a_failed_source(

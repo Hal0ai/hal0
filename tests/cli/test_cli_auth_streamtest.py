@@ -124,7 +124,7 @@ def test_streaming_verb_401s_without_key(monkeypatch: pytest.MonkeyPatch, path: 
         assert resp.status_code == 401
 
 
-# ── hal0 chat / hal0 chat --brain (auth_client) ──────────────────────────────
+# ── hal0 chat (auth_client) ──────────────────────────────
 
 
 @pytest.mark.usefixtures("routed")
@@ -152,27 +152,6 @@ def test_chat_v1_401s_without_key(monkeypatch: pytest.MonkeyPatch) -> None:
                 "messages": [{"role": "user", "content": "hi"}],
                 "stream": False,
             },
-        )
-    assert resp.status_code == 401
-
-
-@pytest.mark.usefixtures("routed")
-def test_chat_brain_authenticates_with_key() -> None:
-    with _shared.auth_client(timeout=5.0) as client:
-        resp = client.post(
-            "http://testserver/api/brain/chat",
-            json={"messages": [{"role": "user", "content": "hi"}]},
-        )
-    assert resp.status_code not in (401, 403), resp.status_code
-
-
-@pytest.mark.usefixtures("routed")
-def test_chat_brain_401s_without_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    _strip_keys(monkeypatch)
-    with _shared.auth_client(timeout=5.0) as client:
-        resp = client.post(
-            "http://testserver/api/brain/chat",
-            json={"messages": [{"role": "user", "content": "hi"}]},
         )
     assert resp.status_code == 401
 

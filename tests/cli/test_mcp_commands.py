@@ -82,7 +82,7 @@ _EXPOSURE_UNAVAILABLE = {
 def test_test_cmd_says_why_agent_exposure_is_unavailable(
     api: dict[str, Any], probe_ok: bool
 ) -> None:
-    """#2358: the verdict table is followed by why --hermes/--brain is refused,
+    """#2358: the verdict table is followed by why --hermes is refused,
     whether or not the probe reached the server."""
     api["post_response"] = {
         "server_id": "github",
@@ -93,7 +93,7 @@ def test_test_cmd_says_why_agent_exposure_is_unavailable(
     result = runner.invoke(mcp_commands.app, ["test", "github"])
     assert result.exit_code == 0, result.output
     out = " ".join(result.output.split())
-    assert "hermes/brain exposure unavailable" in out
+    assert "hermes exposure unavailable" in out
     assert "mcp.exposure_policy_unenforced" in out
     # Rich markup is escaped: the literal [tools] survives.
     assert "[tools] policy" in out
@@ -196,7 +196,7 @@ def test_test_cmd_prints_the_redirect_warning(api: dict[str, Any], ok: bool) -> 
 
 def test_expose_prints_the_redirect_warning(api: dict[str, Any]) -> None:
     api["patch_response"] = {
-        "server": {"exposure": {"hermes": True, "brain": False}},
+        "server": {"exposure": {"hermes": True}},
         "hermes_sync": {"errors": []},
         "warnings": [_REDIRECT_WARNING],
     }
@@ -210,7 +210,7 @@ def test_expose_prints_the_redirect_warning(api: dict[str, Any]) -> None:
 
 def test_expose_hermes_patches_exposure(api: dict[str, Any]) -> None:
     api["patch_response"] = {
-        "server": {"exposure": {"hermes": True, "brain": False}},
+        "server": {"exposure": {"hermes": True}},
         "hermes_sync": {"errors": []},
     }
     result = runner.invoke(mcp_commands.app, ["expose", "github", "--hermes"])
@@ -218,17 +218,6 @@ def test_expose_hermes_patches_exposure(api: dict[str, Any]) -> None:
     path, body = api["patches"][0]
     assert path == "/api/mcp/github/exposure"
     assert body == {"hermes": True}
-
-
-def test_expose_both_flags(api: dict[str, Any]) -> None:
-    api["patch_response"] = {
-        "server": {"exposure": {"hermes": True, "brain": True}},
-        "hermes_sync": {"errors": []},
-    }
-    result = runner.invoke(mcp_commands.app, ["expose", "github", "--hermes", "--brain"])
-    assert result.exit_code == 0, result.output
-    _path, body = api["patches"][0]
-    assert body == {"hermes": True, "brain": True}
 
 
 def test_expose_no_flags_dies(api: dict[str, Any]) -> None:

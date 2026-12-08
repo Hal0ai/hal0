@@ -254,7 +254,6 @@ def test_exposure_round_trips(tmp_hal0_home: str) -> None:
     registry.install(_record("github", exposure=ExposureConfig(hermes=True)))
     reloaded = registry.get_installed("github")
     assert reloaded.exposure.hermes is True
-    assert reloaded.exposure.brain is False
 
 
 def test_list_enabled_exposed_filters_correctly(tmp_hal0_home: str) -> None:

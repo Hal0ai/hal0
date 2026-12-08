@@ -1,6 +1,6 @@
 """Truncated tool rounds — ``finish_reason: "length"`` handling (#1598).
 
-Observed live on lxc105 (v1.0.0-rc.1): steward chats "stopping after one
+Observed on a test box (v1.0.0-rc.1): steward chats "stopping after one
 reply" — the visible text cut off right after the intent prose ("Let me check
 what models are available in the catalog:") with no tool call, no error, and a
 clean ``done``. The mechanism: on a thinking model the reasoning is drawn from
@@ -25,7 +25,7 @@ What this file locks down:
 Scripted stub LLM, no network.
 
 Run targeted:
-    uv run pytest tests/brain/test_toolloop_truncation.py -q
+    uv run pytest tests/toolloop/test_toolloop_truncation.py -q
 """
 
 from __future__ import annotations

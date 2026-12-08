@@ -106,7 +106,6 @@ PROFILE_ROWS: dict[str, Callable[[Path, Path], Check]] = {
     "hermes_profiles_mcp": lambda home, f: da.check_hermes_profiles_mcp(
         auth={"auth_required": True}, home=home
     ),
-    "hermes_brain_memory": lambda home, f: da.check_hermes_brain_memory(home=home),
     "hermes_config_files": lambda home, f: da.check_hermes_config_files(hermes_home=home),
     "hermes-gateway-unit": lambda home, f: _gateway_row(home),
 }
@@ -167,11 +166,7 @@ def test_root_config_rows(key: str, state: str, tmp_path: Path) -> None:
 @pytest.mark.parametrize("state", STATES)
 @pytest.mark.parametrize("key", list(PROFILE_ROWS))
 def test_profile_config_rows(key: str, state: str, tmp_path: Path) -> None:
-    rel = (
-        "profiles/hal0-brain/config.yaml"
-        if key == "hermes_brain_memory"
-        else ("profiles/coder/config.yaml")
-    )
+    rel = "profiles/coder/config.yaml"
     row = _run(PROFILE_ROWS[key], state, tmp_path, rel)
     if key == "hermes_profiles_mcp" and state == "absent":
         assert row.status != "fail"  # an empty profile is reported, not an error
@@ -210,10 +205,10 @@ def test_a_yaml_error_in_a_detail_gives_type_and_position_never_file_text(
 
 @pytest.mark.parametrize(
     "key",
-    ["hermes_profiles_mcp", "hermes_brain_memory", "hermes_config_files", "hermes-gateway-unit"],
+    ["hermes_profiles_mcp", "hermes_config_files", "hermes-gateway-unit"],
 )
 def test_a_linked_profile_directory_is_named_not_followed(key: str, tmp_path: Path) -> None:
-    name = "hal0-brain" if key == "hermes_brain_memory" else "coder"
+    name = "coder"
     home = tmp_path / "home"
     (home / "profiles").mkdir(parents=True)
     (home / "config.yaml").write_text("model: x\n", encoding="utf-8")
@@ -257,15 +252,3 @@ def test_a_linked_home_is_refused_by_the_gateway_unit_row(tmp_path: Path) -> Non
     assert f"{home} is refused (a link)" in row.detail
     assert "no unmanaged gateway" not in row.detail
     assert "sudo hal0 doctor all" not in row.detail
-
-
-def test_a_linked_home_is_named_by_the_brain_memory_row(tmp_path: Path) -> None:
-    real = tmp_path / "real-home"
-    (real / "profiles" / "hal0-brain").mkdir(parents=True)
-    (real / "profiles" / "hal0-brain" / "config.yaml").write_text(GOOD, encoding="utf-8")
-    home = tmp_path / "home"
-    home.symlink_to(real, target_is_directory=True)
-    row = da.check_hermes_brain_memory(home=home)
-    assert row.status == "warn", row.detail
-    assert f"{home} is refused (a link)" in row.detail
-    assert "profiles/hal0-brain is refused" not in row.detail

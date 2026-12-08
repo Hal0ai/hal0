@@ -14,9 +14,7 @@ import pytest
 from pydantic import ValidationError
 
 from hal0.config.schema import (
-    BRAIN_TOOL_MODEL_DEFAULT,
     CURRENT_SCHEMA_VERSION,
-    BrainChatConfig,
     DispatcherConfig,
     GPUInfo,
     Hal0Config,
@@ -30,61 +28,6 @@ from hal0.config.schema import (
     UpstreamEntry,
     UpstreamsConfig,
 )
-
-
-class TestBrainChatConfig:
-    def test_defaults_are_safe_and_stable(self) -> None:
-        bc = BrainChatConfig()
-        assert bc.enabled is True
-        # KB-2/3: the steward SHIPS read-only; mutations need an explicit
-        # [brain_chat] read_only=false opt-in.
-        assert bc.read_only is True
-        assert bc.model == ""
-        assert bc.max_rounds == 8
-        assert bc.completion_timeout_s == 300.0
-
-    def test_present_on_hal0config_by_default(self) -> None:
-        assert Hal0Config().brain_chat == BrainChatConfig()
-
-    def test_tool_model_field_is_live_again(self) -> None:
-        """#1453 called ``tool_model`` dead ("never read anywhere") and
-        dropped it; it's back as of the tool-call reroute work (Stream G) —
-        the steward's tool-calling turns route to whatever this resolves to
-        when set, defaulting to ``hal0/agent`` (see
-        :data:`BRAIN_TOOL_MODEL_DEFAULT`). See
-        :func:`test_brain_tool_model_empty.py` for the empty-string trap this
-        field's own validator closes.
-        """
-        assert "tool_model" in BrainChatConfig.model_fields
-        assert BrainChatConfig().tool_model == BRAIN_TOOL_MODEL_DEFAULT
-
-    def test_model_override_round_trips(self) -> None:
-        cfg = Hal0Config(**tomllib.loads('[brain_chat]\nmodel = "hal0/npu"\n'))
-        assert cfg.brain_chat.model == "hal0/npu"
-
-    def test_guardrail_flags_round_trip_from_toml(self) -> None:
-        raw = tomllib.loads(
-            "[brain_chat]\n"
-            "enabled = false\n"
-            "read_only = true\n"
-            "max_rounds = 20\n"
-            "completion_timeout_s = 45.0\n"
-        )
-        cfg = Hal0Config(**raw)
-        assert cfg.brain_chat.enabled is False
-        assert cfg.brain_chat.read_only is True
-        assert cfg.brain_chat.max_rounds == 20
-        assert cfg.brain_chat.completion_timeout_s == 45.0
-
-    def test_max_rounds_bounds_enforced(self) -> None:
-        with pytest.raises(ValidationError):
-            BrainChatConfig(max_rounds=0)
-        with pytest.raises(ValidationError):
-            BrainChatConfig(max_rounds=101)
-
-    def test_completion_timeout_must_be_positive(self) -> None:
-        with pytest.raises(ValidationError):
-            BrainChatConfig(completion_timeout_s=0)
 
 
 class TestServerConfigEnv:
