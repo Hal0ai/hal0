@@ -19,7 +19,7 @@ export function useRunSlot(runId: string | null) {
   const id = runId ?? ''
   const tree = useRunTree(id)
   const approvals = useRunApprovals(id)
-  const merge = useRunMerge(id)
+  const merge = useRunMerge(id, tree.status === 'ok' ? tree.data.project : null)
   return {
     tree: runId && tree.status === 'ok' ? tree.data : null,
     approvals: runId && approvals.status === 'ok' ? approvals.data : [],
@@ -77,8 +77,8 @@ export function RunTreeSlot({ runId }: { runId: string | null }) {
 export function MergeSlot({ runId, known }: { runId: string | null; known: MergeView | null }) {
   const { tree, merge } = useRunSlot(runId)
   const projects = useProjects()
-  const actions = useMergeActions(runId ?? '')
   const view = known ?? merge
+  const actions = useMergeActions(runId ?? '', tree?.project, tree?.base ?? 'main', view)
   if (!runId || !view) return null
   const project = projects.status === 'ok' ? projects.data.find((p) => p.slug === tree?.project) : undefined
   return (

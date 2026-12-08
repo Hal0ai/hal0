@@ -20,12 +20,13 @@ function reasonFor(e: unknown): string {
   return e instanceof Error && e.message ? e.message : NOT_BUILT
 }
 
-export function useAreaQuery<T>(key: QueryKey, path: string, opts: { refetchMs?: number } = {}): AreaQuery<T> {
+export function useAreaQuery<T>(key: QueryKey, path: string, opts: { refetchMs?: number; enabled?: boolean; select?: (raw: unknown) => T } = {}): AreaQuery<T> {
   const q = useQuery<T, Error>({
     queryKey: key,
     queryFn: async () => {
       try {
-        return (await api<T>(path)) as T
+        const raw = await api<unknown>(path)
+        return (opts.select ? opts.select(raw) : raw) as T
       } catch (e) {
         // A refused read opens the sign-in surface; the area itself shows Unavailable.
         if (isSignedOut(e)) useAuthChallengeStore.getState().prompt()
@@ -33,6 +34,7 @@ export function useAreaQuery<T>(key: QueryKey, path: string, opts: { refetchMs?:
       }
     },
     refetchInterval: opts.refetchMs,
+    enabled: opts.enabled ?? true,
     retry: false,
   })
   if (q.isError) return { status: 'unavailable', reason: reasonFor(q.error), retry: () => void q.refetch() }

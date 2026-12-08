@@ -515,7 +515,7 @@ export function useEmptyBank(): MemoryMutation<{ bank: string }, void> {
 export function useAddMemory(): MemoryMutation<{ bank: string; text: string }, void> {
   return useMemoryMutation<{ bank: string; text: string }, void>(
     async (m) => {
-      await api(V2.memorySave, { method: 'POST', body: { text: m.text, bank: m.bank } })
+      await api(V2.memorySave, { method: 'POST', body: { text: m.text, private: m.bank.startsWith('hal0:agent:') } })
     },
     [['memory', 'memories']],
   )

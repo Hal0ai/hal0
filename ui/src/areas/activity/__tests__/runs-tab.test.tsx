@@ -19,10 +19,10 @@ const MERGE = { state: 'needs-operator', reason: 'Asks first', diff_stat: '2 fil
 const PROJECTS = [{ slug: 'website', name: 'Website', path: '/x', default_agent: 'hal0', instructions: '', merge_mode: 'manual', judge_slot: null, protected_paths: [], test_command: null, network_lockdown: false }]
 const APPROVAL = { id: 'ap-1', run_id: 'run-kid', root_run_id: 'run-new', agent: 'builder', summary: 'Write the page', tool: 'write_file', created_at: '2026-12-08T09:02:00Z', state: 'pending' }
 const ROUTES = {
-  '/api/runs': [OLD, NEW, CHILD],
+  '/api/runs': { runs: [OLD, NEW, CHILD] },
   '/api/runs/run-new/tree': TREE,
   '/api/runs/run-new/approvals': [APPROVAL],
-  '/api/runs/run-new/merge': MERGE,
+  '/api/projects/website/runs/run-new/merge-request': MERGE,
   '/api/projects': PROJECTS,
   '/api/identity/agents': [],
 }

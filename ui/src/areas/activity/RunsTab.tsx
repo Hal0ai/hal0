@@ -29,8 +29,8 @@ function RunDetail({ root, projects, agents }: { root: Run; projects: Project[];
   const qc = useQueryClient()
   const tree = useRunTree(root.id)
   const approvals = useRunApprovals(root.id)
-  const merge = useRunMerge(root.id)
-  const actions = useMergeActions(root.id)
+  const merge = useRunMerge(root.id, root.project)
+  const actions = useMergeActions(root.id, root.project, root.base ?? 'main', merge.status === 'ok' ? merge.data : null)
   const stream = useRunStream(root.id)
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const project = projects.find((p) => p.slug === root.project)
@@ -66,7 +66,7 @@ function RunDetail({ root, projects, agents }: { root: Run; projects: Project[];
 export function RunsTab({ route }: { route: Route }) {
   const [, go] = useRoute()
   const [open, setOpen] = useState<string | null>(route.id ?? null)
-  const runs = useAreaQuery<Run[]>(runsKey, V2.runs, { refetchMs: 5000 })
+  const runs = useAreaQuery<Run[]>(runsKey, V2.runs, { refetchMs: 5000, select: (raw) => ((raw as { runs?: Run[] }).runs ?? []) })
   const projects = useAreaQuery<Project[]>(['projects'], V2.projects)
   const agents = useAreaQuery<Agent[]>(['agents', 'v2'], V2.agents)
 
