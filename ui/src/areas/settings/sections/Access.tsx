@@ -2,10 +2,14 @@ import { useState } from 'react'
 import { useAuthStatus } from '../../../api/hooks/useAuthStatus'
 import { useSetRequireAuth } from '../../../api/hooks/useAuthActions'
 import { useAuthExposure } from '../../../api/hooks/useAuthExposure'
-import { Card, ConfirmModal, KeyValue, Switch } from '../../../ui'
+import { useAreaQuery } from '../../../api/v2'
+import { V2 } from '../../../api/v2/endpoints'
+import type { Agent } from '../../../api/v2/types'
+import { Button, Card, ConfirmModal, KeyValue, Switch } from '../../../ui'
 import { ApplyMark, useApplyClass } from '../apply-class'
 import { COPY, text } from '../copy'
 import { KeysTable } from '../KeysTable'
+import { NewKey } from '../NewKey'
 import { Row } from '../Row'
 
 /** Access: sign-in, the keys of every install, and what the box lets through. */
@@ -15,6 +19,8 @@ export function Access() {
   const exposure = useAuthExposure()
   const signInClass = useApplyClass('security.require_auth')
   const [askOff, setAskOff] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const agents = useAreaQuery<Agent[]>(['settings', 'agents'], V2.agents)
 
   const on = status.data?.auth_required ?? true
   const rules = exposure.data?.rules ?? []
@@ -23,10 +29,11 @@ export function Access() {
 
   return (
     <>
-      <Card title={COPY.label.signIn}>
+      <Card title={COPY.label.signInCard}>
         <Row
           id="se-signin"
           label={COPY.label.signIn}
+          icon="lock"
           desc={on ? COPY.tip.signIn : COPY.tip.signInOff}
           mark={<ApplyMark info={signInClass} />}
         >
@@ -43,23 +50,35 @@ export function Access() {
             }}
           />
         </Row>
+        <Row id="se-adminkey" label={COPY.label.adminKey} desc={COPY.tip.adminKeyDesc}>
+          <span className="se-dim">{status.data?.has_admin_key ? COPY.label.adminKeySet : COPY.label.adminKeyUnset}</span>
+        </Row>
       </Card>
 
-      <Card title={COPY.label.keys} tip={COPY.tip.keys}>
+      <Card
+        title={COPY.label.keys}
+        tip={COPY.tip.keys}
+        actions={
+          <Button variant="primary" size="sm" icon="plus" onClick={() => setAdding(true)}>
+            {COPY.action.newKeyBtn}
+          </Button>
+        }
+      >
         <div id="se-keys" tabIndex={-1}>
           <KeysTable />
         </div>
       </Card>
+      <NewKey open={adding} agents={agents.status === 'ok' ? agents.data : []} onClose={() => setAdding(false)} />
 
       <Card title={COPY.label.reach} tip={COPY.tip.reach}>
-        <Row id="se-reach" label={COPY.label.reach} tip={COPY.tip.reach}>
+        <div id="se-reach" tabIndex={-1}>
           <KeyValue
             rows={[
               { label: COPY.label.openRoutes, value: open },
               { label: COPY.label.adminRoutes, value: admin },
             ]}
           />
-        </Row>
+        </div>
       </Card>
 
       <ConfirmModal

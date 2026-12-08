@@ -102,22 +102,18 @@ export function KeysTable({ now = new Date() }: KeysTableProps) {
   }
 
   const columns: Column<KeyRow>[] = [
-    {
-      key: 'holder',
-      header: COPY.header.holder,
-      kind: 'mark',
-      cell: (r) => <AgentMark name={r.install.agent} tip={r.install.agent} />,
-      tip: (r) => r.install.agent,
-      phone: 'line',
-    },
+    { key: 'state', header: '', kind: 'mark', cell: stateMark, tip: (r) => r.install.agent, phone: 'line' },
     {
       key: 'install',
-      header: COPY.header.name,
+      header: COPY.header.holder,
       kind: 'text',
       cell: (r) => (
-        <span className="se-keyname">
-          <b>{r.install.label || r.install.id}</b>
-          <span>{r.install.agent}</span>
+        <span className="se-holder">
+          <AgentMark name={r.install.agent} tip={r.install.agent} />
+          <span className="se-keyname">
+            <b>{r.install.label || r.install.id}</b>
+            <span>{r.install.agent}</span>
+          </span>
         </span>
       ),
       tip: (r) => (r.install.fingerprint ? `${COPY.tip.installFingerprint} ${r.install.fingerprint}` : r.install.id),
@@ -138,7 +134,6 @@ export function KeysTable({ now = new Date() }: KeysTableProps) {
       cell: (r) => relTime(r.install.last_seen ?? '', now),
       phone: 3,
     },
-    { key: 'state', header: COPY.header.state, kind: 'text', cell: stateMark, phone: 'drop' },
     {
       key: 'actions',
       header: '',
