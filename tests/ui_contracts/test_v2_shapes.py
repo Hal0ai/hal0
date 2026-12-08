@@ -43,7 +43,13 @@ def shape_of(value: Any) -> Any:
 
 
 @pytest.fixture
-def client(tmp_hal0_home: str) -> Iterator[TestClient]:
+def client(tmp_hal0_home: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    # The recorded shapes are those of a box without an NPU. The route's NPU
+    # meter is module state that answers a number once an earlier test in the
+    # same worker has read it, so pin it to "no NPU" here.
+    from hal0.api.routes import hardware as hw_mod
+
+    monkeypatch.setattr(hw_mod, "_npu_residency_util", lambda: None)
     app: FastAPI = create_app()
     with TestClient(app) as c:
         yield c
