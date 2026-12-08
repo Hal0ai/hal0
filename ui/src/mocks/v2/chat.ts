@@ -116,7 +116,7 @@ export const handlers: MockHandler[] = [
   {
     method: 'GET',
     path: rx(V2.sessions),
-    reply: (_req, s) => ok(s.variant === 'long' ? [...s.sessions, ...LONG_SESSIONS] : s.sessions),
+    reply: (_req, s) => ok({ sessions: s.variant === 'long' ? [...s.sessions, ...LONG_SESSIONS] : s.sessions }),
   },
   {
     method: 'GET',

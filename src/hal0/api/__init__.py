@@ -3185,6 +3185,11 @@ def create_app() -> FastAPI:
     app.include_router(runs_router)
     install_run_tokens(app)
 
+    # 2.0 chat conversations: Hermes's own sessions, read through the gateway (operator only).
+    from hal0.api.routes.chat_sessions import router as chat_sessions_router
+
+    app.include_router(chat_sessions_router)
+
     from hal0.mcp.auth_meta import router as mcp_sign_in_meta_router
 
     app.include_router(mcp_sign_in_meta_router)
