@@ -6,12 +6,13 @@ hal0's own refusal reason comes back to the model verbatim, so a 403 says why.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from . import _http
 
 
-def _tool(fn):  # type: ignore[no-untyped-def]
+def _tool(fn: Callable[[dict[str, Any]], Any]) -> Callable[..., str]:
     def handler(args: dict[str, Any], **_: Any) -> str:
         try:
             return json.dumps(fn(args))
@@ -39,7 +40,9 @@ def _steer(args: dict[str, Any]) -> Any:
     return _http.call("POST", f"/api/runs/{args['run_id']}/steer", {"text": args["text"]})
 
 
-def _schema(name: str, description: str, props: dict[str, Any], required: list[str]) -> dict:
+def _schema(
+    name: str, description: str, props: dict[str, Any], required: list[str]
+) -> dict[str, Any]:
     return {
         "name": name,
         "description": description,

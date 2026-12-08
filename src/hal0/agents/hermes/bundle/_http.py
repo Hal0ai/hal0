@@ -61,9 +61,9 @@ def _reason(raw: bytes, status: int) -> str:
     if isinstance(data, dict):
         err = data.get("error")
         if isinstance(err, dict) and isinstance(err.get("message"), str):
-            return err["message"]
+            return str(err["message"])
         if isinstance(data.get("detail"), str):
-            return data["detail"]
+            return str(data["detail"])
     return json.dumps(data)[:500]
 
 
