@@ -154,7 +154,7 @@ def test_engine_down_is_503_and_writes_nothing(app: FastAPI, engine: FakeEngine)
     r = c.post("/api/memory2/session", json={"session_id": "s2", "transcript": ["a"]}, headers=h)
     assert r.status_code == 503
     assert "memory.unavailable" in r.text
-    assert app.state.memory2.seen_turns("s2") == set()
+    assert app.state.memory2.seen_turns("builder", "s2") == set()
     assert engine.banks == {}
 
 
@@ -170,3 +170,16 @@ def test_imported_one_x_stamp_recalls_and_creates_no_agent(
     )
     assert [i["text"] for i in got.json()["items"]] == ["old lore"]
     assert {a.name for a in app.state.identity.list_agents()} == before
+
+
+def test_session_ledger_is_per_agent(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    a, b = _h(app, "builder"), _h(app, "other")
+    body = {"session_id": "same", "transcript": ["a", "b"]}
+    assert c.post("/api/memory2/session", json=body, headers=b).json()["saved"] == 2
+    # B having saved "same" must not suppress A's turns ...
+    assert c.post("/api/memory2/session", json=body, headers=a).json()["saved"] == 2
+    # ... and A's later turns are still new for A, not suppressed by B.
+    more = {**body, "transcript": ["a", "b", "c"]}
+    assert c.post("/api/memory2/session", json=more, headers=a).json() == {"saved": 1, "skipped": 2}
+    assert c.post("/api/memory2/session", json=more, headers=b).json() == {"saved": 1, "skipped": 2}

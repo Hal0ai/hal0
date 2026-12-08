@@ -32,32 +32,32 @@ class Memory2Store:
 
     # -- session turns --------------------------------------------------
 
-    def seen_turns(self, session_id: str) -> set[str]:
-        """The turn keys of ``session_id`` that were already saved."""
+    def seen_turns(self, agent: str, session_id: str) -> set[str]:
+        """The turn keys of ``agent``'s ``session_id`` that were already saved."""
         with connect(self._path) as conn:
             rows = conn.execute(
-                "SELECT turn_key FROM memory2_session_turn WHERE session_id = ?",
-                (session_id,),
+                "SELECT turn_key FROM memory2_session_turn WHERE agent = ? AND session_id = ?",
+                (agent, session_id),
             ).fetchall()
         return {row["turn_key"] for row in rows}
 
-    def record_turns(self, session_id: str, turns: Iterable[tuple[str, str]]) -> None:
-        """Record the turns of ``session_id`` that were saved.
+    def record_turns(self, agent: str, session_id: str, turns: Iterable[tuple[str, str]]) -> None:
+        """Record the turns of ``agent``'s ``session_id`` that were saved.
 
         ``turns`` is ``(turn_key, document_id)`` per turn. A turn recorded
         twice keeps its first document id: the engine upserts on the
         document id, so a resend rewrites the same document.
         """
         rows = [
-            (session_id, key, document_id, datetime.now(UTC).isoformat())
+            (agent, session_id, key, document_id, datetime.now(UTC).isoformat())
             for key, document_id in turns
         ]
         if not rows:
             return
         with connect(self._path) as conn, tx(conn):
             conn.executemany(
-                "INSERT INTO memory2_session_turn (session_id, turn_key, document_id, created_at) "
-                "VALUES (?,?,?,?) ON CONFLICT(session_id, turn_key) DO NOTHING",
+                "INSERT INTO memory2_session_turn (agent, session_id, turn_key, document_id, created_at) "
+                "VALUES (?,?,?,?,?) ON CONFLICT(agent, session_id, turn_key) DO NOTHING",
                 rows,
             )
 

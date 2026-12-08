@@ -298,12 +298,14 @@ async def session(
     assert agent is not None  # write_target refuses a caller with no agent
     tags.append(SESSION_KIND)
     store = _store(request)
-    seen = store.seen_turns(body.session_id)
+    seen = store.seen_turns(agent.name, body.session_id)
     new = [
         (str(index), turn) for index, turn in enumerate(body.transcript) if str(index) not in seen
     ]
     if not new:
         return {"saved": 0, "skipped": len(body.transcript)}
+    # The document id needs no agent part: a session save always lands in the
+    # caller's own private bank, which no other agent writes.
     items = [
         {
             "content": _turn_text(turn),
@@ -315,7 +317,9 @@ async def session(
     ]
     client = _client(request)
     await _call(client.retain_batch(bank_id=bank, items=items, async_=True))
-    store.record_turns(body.session_id, [(index, f"{body.session_id}:{index}") for index, _ in new])
+    store.record_turns(
+        agent.name, body.session_id, [(index, f"{body.session_id}:{index}") for index, _ in new]
+    )
     return {"saved": len(new), "skipped": len(body.transcript) - len(new)}
 
 
