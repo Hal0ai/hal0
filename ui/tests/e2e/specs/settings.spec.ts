@@ -40,22 +40,12 @@ forEachViewport('settings secrets and health lists are aligned', async ({ page }
   await expectCleanText(page)
 })
 
-forEachViewport('settings backup leaves keys out and restore shows what changes', async ({ page }) => {
+forEachViewport('settings backup and reset offer no control the box cannot honour', async ({ page }) => {
   await page.goto('/#settings/backup')
-  await expect(page.locator('#se-bkkeys [role=switch]')).toHaveAttribute('aria-checked', 'false')
-  await page.locator('#se-restore .u-btn').click()
-  await page.locator('.u-modal input[type=file]').setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from('{"settings":{}}') })
-  await expect(page.locator('.u-modal')).toContainText('network.public_url')
-  await page.locator('#se-restore-ok .u-btn').click()
-  await expect(page.locator('.u-modal')).toHaveCount(0)
+  for (const id of ['#se-backup', '#se-restore', '#se-reset']) await expect(page.locator(id)).toContainText('not available yet')
+  await expect(page.locator('.se-row button, .se-row input, .se-row [role=switch]')).toHaveCount(0)
   await expectCleanText(page)
   await expectNoSidewaysScroll(page)
-})
-
-forEachViewport('settings reset waits for the box name', async ({ page }) => {
-  await page.goto('/#settings/backup')
-  await page.locator('#se-reset-btn .u-btn').click()
-  await expect(page.locator('.u-modal .u-btn-danger')).toBeDisabled()
 })
 
 forEachViewport('settings about shows the version', async ({ page }) => {
