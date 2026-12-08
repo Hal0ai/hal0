@@ -229,3 +229,38 @@ def resolve_role_slots(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     return RoleSlotMap(agent_id=agent_id, generation=generation, entries=frozen_entries)
+
+
+#: ``[agents].helper_slot`` value that turns model-run helper calls off.
+HELPER_SLOT_OFF = "off"
+
+
+def resolve_helper_slot(
+    setting: str | None, slots: Sequence[RoleSlotCandidate]
+) -> RoleSlotCandidate | None:
+    """The slot an agent's helper calls (titles, compression, MCP) go to, or ``None`` (#4535).
+
+    One authority for ``[agents].helper_slot``: ``off`` never; a slot name
+    uses that slot when it is a model-bound text slot, else none; empty
+    (automatic) uses a second model-bound text slot that is not the agent's
+    own, preferring the one labelled ``utility``. With ``None`` the agent's
+    model title step is off: on a one-slot box a helper call would wait in
+    the same queue as the person's message and discard its prompt cache.
+    """
+    choice = (setting or "").strip()
+    if choice.lower() == HELPER_SLOT_OFF:
+        return None
+    usable = [slot for slot in slots if _llm_capable(slot) and slot.model]
+    if choice:
+        return next((slot for slot in usable if slot.name == choice), None)
+    main = _main_candidate(tuple(slots))
+    # ADR-0053: a model-less ``agent`` slot is served by the first model-bound one.
+    own = main if main is not None and main.model else next(iter(usable), None)
+    others = [
+        slot
+        for slot in usable
+        if own is None or (slot.slot_id, slot.name) != (own.slot_id, own.name)
+    ]
+    return next((slot for slot in others if _matches(slot, "utility")), None) or (
+        others[0] if others else None
+    )

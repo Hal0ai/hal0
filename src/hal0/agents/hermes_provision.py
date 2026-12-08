@@ -73,7 +73,11 @@ from hal0.agents.hermes_layout import (
     SQLITE_MIN,
     release_root_for,
 )
-from hal0.agents.role_slots import candidate_from_slot_mapping, resolve_role_slots
+from hal0.agents.role_slots import (
+    candidate_from_slot_mapping,
+    resolve_helper_slot,
+    resolve_role_slots,
+)
 from hal0.install.perms import SECRETS_DIR_MODE, ensure_shared_dir, state_root_owner
 from hal0.normalize.output_cap import MAX_TOKENS_HEADER
 from hal0.security import nofollow
@@ -2743,6 +2747,8 @@ def _build_config_overlay(
         ]
         if cfg.get("base_url"):
             pairs.append((f"auxiliary.{task}.base_url", cfg["base_url"]))
+        if "model_upgrade_enabled" in cfg:
+            pairs.append((f"auxiliary.{task}.model_upgrade_enabled", cfg["model_upgrade_enabled"]))
 
     return pairs
 
@@ -4109,6 +4115,12 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
         extraction_slot=extraction_slot,
         extraction_model=extraction_model,
     )
+    # #4535: helper calls (titles, compression, MCP) go to the helper slot, or
+    # the model title step goes off when the box has none.
+    helper_setting = _read_helper_slot_setting(ctx.io.load_config)
+    helper_aux = helper_auxiliary(slots_all, helper_setting, hal0_base_url=hal0_v1_base)
+    for task, entry in helper_aux.items():
+        auxiliary_tasks[task] = {**auxiliary_tasks.get(task, {}), **entry}
     # Probe-driven mcp_servers: mcp_wire runs immediately BEFORE us in the linear
     # pipeline, so its live probe result is available via output_of. Fall back to
     # the builtin inventory when the probe found nothing (degraded MCP layer).
@@ -6546,7 +6558,10 @@ _UNSET: Any = object()
 
 
 def _profile_wire_desired_for(
-    agent_id: str, *, terminal_enabled: bool | Any | None = _UNSET
+    agent_id: str,
+    *,
+    terminal_enabled: bool | Any | None = _UNSET,
+    auxiliary: dict[str, dict[str, Any]] | None = None,
 ) -> Callable[[dict[str, Any]], dict[str, Any]]:
     """``desired`` for :func:`_merge_profile_config_at`, folding the terminal gate in.
 
@@ -6559,6 +6574,9 @@ def _profile_wire_desired_for(
 
     def desired(base: dict[str, Any]) -> dict[str, Any]:
         fixed = _profile_wire_desired(agent_id, private=profile_memory_private(base))
+        if auxiliary:
+            # Only hal0's own helper keys; a person's other auxiliary edits stay.
+            fixed["auxiliary"] = auxiliary
         return _deep_merge(fixed, _terminal_profile_keys(base, terminal_enabled=terminal_enabled))
 
     return desired
@@ -6687,7 +6705,10 @@ def converge_default_profile_agent_key_on_boot(
 
 
 def wire_named_profiles(
-    home: Path, *, terminal_enabled: bool | Any | None = _UNSET
+    home: Path,
+    *,
+    terminal_enabled: bool | Any | None = _UNSET,
+    auxiliary: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Give every named Hermes profile hal0's MCP servers and memory (#2891).
 
@@ -6750,7 +6771,9 @@ def wire_named_profiles(
                         dir_fd,
                         profiles / name / "config.yaml",
                         _profile_wire_desired_for(
-                            profile_agent_id(name), terminal_enabled=terminal_enabled
+                            profile_agent_id(name),
+                            terminal_enabled=terminal_enabled,
+                            auxiliary=auxiliary,
                         ),
                         still_named=lambda n=name, d=dir_fd: _same_inode(root_fd, n, d),
                         identity_agent=profile_agent_id(name),
@@ -6789,7 +6812,15 @@ def _phase_profile_mcp_wire(ctx: _StepCtx) -> PhaseResult:
         else box_terminal_decision(ctx.state.hermes_home)
     )
     backends_before = profile_backends(ctx.state.hermes_home)
-    report = wire_named_profiles(Path(ctx.state.hermes_home), terminal_enabled=terminal_enabled)
+    # #4535: the same helper-slot decision the default profile got in config_write.
+    helper_aux = helper_auxiliary(
+        ctx.io.fetch_slots(),
+        _read_helper_slot_setting(ctx.io.load_config),
+        hal0_base_url=_DEFAULT_PRIMARY_BACKEND_URL,
+    )
+    report = wire_named_profiles(
+        Path(ctx.state.hermes_home), terminal_enabled=terminal_enabled, auxiliary=helper_aux
+    )
     details = {
         **report,
         "changed": bool(report["changed"]),
@@ -8041,6 +8072,50 @@ def _resolve_auxiliary_tasks(
             "base_url": hal0_base_url,
         }
     return tasks
+
+
+#: The auxiliary tasks a helper slot serves. ``title_generation`` also carries
+#: the switch for the model-written session title (#4535).
+_HELPER_AUX_TASKS: tuple[str, ...] = ("title_generation", "compression", "mcp")
+
+
+def helper_auxiliary(
+    slots: list[dict[str, Any]], setting: str | None, *, hal0_base_url: str
+) -> dict[str, dict[str, Any]]:
+    """The ``auxiliary`` entries hal0 owns for helper calls (#4535).
+
+    One slot decision (:func:`hal0.agents.role_slots.resolve_helper_slot`) for
+    every profile. With a helper slot, the helper tasks point at it and the
+    model title step is on; without one, the helper tasks are reset to the
+    main model (so a slot that went away leaves nothing stale) and
+    ``title_generation.model_upgrade_enabled`` is false: the runtime keeps its
+    instant derived title and makes no background model call that would wait
+    behind the person's message on a one-slot box
+    (``agent/title_generator.py::_model_title_upgrade_enabled`` in the pinned
+    runtime, default true).
+    """
+    candidates = [candidate_from_slot_mapping(s) for s in slots if isinstance(s, dict)]
+    helper = resolve_helper_slot(setting, candidates)
+    named = helper is not None and bool(helper.name)
+    # The slot's own model id, as the utility lane already does; the memory
+    # lane is addressed by name.
+    model = ""
+    if named and helper is not None:
+        model = f"hal0/{helper.name}" if helper.name == "memory" else helper.model
+    out = {
+        task: {"provider": "custom", "model": model, "base_url": hal0_base_url}
+        for task in _HELPER_AUX_TASKS
+    }
+    out["title_generation"]["model_upgrade_enabled"] = named
+    return out
+
+
+def _read_helper_slot_setting(load_config: Callable[[], Any]) -> str:
+    try:
+        return str(load_config().agents.helper_slot or "")
+    except Exception as exc:
+        log.warning("hermes_provision.helper_slot_unreadable", error=str(exc))
+        return ""
 
 
 # ── Phase J: voice_wire ─────────────────────────────────────────────────────
