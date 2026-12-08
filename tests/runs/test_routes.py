@@ -178,3 +178,33 @@ def test_start_files_outside_the_project_are_refused(client: TestClient) -> None
     )
     assert bad.status_code == 400
     assert bad.json()["error"]["code"] == "run.files_project"
+
+
+def _registered_project(client: TestClient, tmp_path: Path):  # type: ignore[no-untyped-def]
+    import subprocess
+
+    repo = tmp_path / "site"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "a.txt").write_text("one\n")
+    return client.app.state.run_service._projects.register(repo)  # type: ignore[attr-defined]
+
+
+def test_start_files_that_leave_a_real_project_start_nothing(
+    client: TestClient, tmp_path: Path
+) -> None:
+    project = _registered_project(client, tmp_path)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret\n")
+    (project.path / "link.txt").symlink_to(outside)
+    launcher = client.app.state.run_service._launcher  # type: ignore[attr-defined]
+    for name in ("../x", "link.txt"):
+        bad = client.post(
+            "/api/runs",
+            json={"agent": "worker", "task": "t", "project": project.slug, "files": [name]},
+            headers=OP,
+        )
+        assert bad.status_code == 400, name
+        assert bad.json()["error"]["code"] == "run.files_path", name
+    assert launcher.started == []
+    assert client.get("/api/runs", headers=OP).json()["runs"] == []
