@@ -4,6 +4,7 @@ import type { Agent, SlotLike } from '../../api/v2'
 import type { Project, Session } from '../../api/v2/types'
 import { AgentMark } from '../../ui'
 import { toHash } from '../../app/route'
+import { NoAgent } from './NoAgent'
 import { COPY, STARTERS, TEXT } from './copy'
 
 /** Slot states in which a model is resident and can answer (src/hal0/slots/watchdog.py:158). */
@@ -29,17 +30,7 @@ export interface HomeProps {
 }
 
 export function Home({ agent, slot, reach, onOpenReach, onOpenAgent, onAsk, project = null, files = [], recent = [], onOpenProject, onMention, onOpenSession }: HomeProps) {
-  if (!agent) {
-    return (
-      <div className="chat-home">
-        <h1 className="chat-hero">{COPY.label.chat}</h1>
-        <p className="chat-lede">{TEXT.noAgent}</p>
-        <button type="button" className="chat-starter" onClick={() => (window.location.hash = toHash({ area: 'agents', params: {} }))}>
-          <span className="chat-starter-q">{COPY.label.manageAgents}</span>
-        </button>
-      </div>
-    )
-  }
+  if (!agent) return <NoAgent kind="empty" />
   // An outside agent chats from its own terminal: its mark shows, its slot and starters do not.
   const outside = agent.kind !== 'hermes-profile'
   const off = outside || !slot || !LIVE_STATES.includes(slot.state)

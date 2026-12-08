@@ -10,11 +10,12 @@ import { chatSlots, useDeleteSession, useRenameSession, useSession, useSessions 
 import { usePatchAgentGrants } from '../../api/v2/agents'
 import { toActivityRuns, toAgentGrants } from '../../app/links'
 import { toHash, type Route } from '../../app/route'
-import { AgentMark, Icon, IconButton, Menu, Unavailable } from '../../ui'
+import { AgentMark, Icon, IconButton, Menu } from '../../ui'
 import { AgentInfoContext, reachOf, slotLoaded } from './agentInfo'
 import { Composer, type ComposerMessage } from './Composer'
 import { COPY, TEXT } from './copy'
 import { Home } from './Home'
+import { NoAgent } from './NoAgent'
 import { ProjectCrumb } from './ProjectCrumb'
 import { ProjectDrawer } from './ProjectDrawer'
 import { ProjectModal, type ProjectForm } from './ProjectModal'
@@ -310,7 +311,19 @@ export function View({ route }: { route: Route }) {
   const drawerProject = projectList.find((p) => p.slug === drawerSlug) ?? null
   const formProject = formFor && formFor !== 'new' ? (projectList.find((p) => p.slug === formFor) ?? null) : null
 
-  if (agents.status === 'unavailable') return <Unavailable reason={agents.reason} retry={agents.retry} />
+  if (agents.status === 'unavailable') {
+    return (
+      <section className="chat">
+        <div className="chat-main">
+          <div className="chat-scroll">
+            <div className="chat-col">
+              <NoAgent kind="failed" reason={agents.reason} retry={agents.retry} />
+            </div>
+          </div>
+        </div>
+      </section>
+    )
+  }
 
   const reach = agent ? reachOf(agent) : 0
   const title = session?.title ?? COPY.label.newChat
