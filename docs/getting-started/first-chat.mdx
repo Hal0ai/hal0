@@ -113,10 +113,8 @@ print(resp.choices[0].message.content)
 
 ## From the terminal
 
-`hal0 chat` opens a terminal chat REPL against `/v1/chat/completions` (the
-`agent` slot by default; `--model <slot or id>` picks another). `hal0 chat
---brain` talks to the brain steward instead, which has board and memory tool
-access. It is handy on a headless box where the dashboard is out of reach.
+`hal0 chat` opens a terminal chat REPL against `/v1/chat/completions`. It uses
+the `agent` slot by default. Pick another target with `--model <slot or id>`.
 
 ## Beyond chat
 

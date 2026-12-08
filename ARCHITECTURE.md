@@ -359,13 +359,7 @@ The gateway unit (`/etc/systemd/system/hermes-gateway.service`) is rendered by u
   `report.converged`); there is no resumable `provision.json` checkpoint
   machinery — a last-run report is written to
   `/var/lib/hal0/state/agents/hermes/provision.json` purely for `hal0
-  agent status`/`log` to render, not to resume from. The brain/persona/
-  memory-identity steps (`persona_seed`, `namespace_register`,
-  `brain_profile_seed`, `brain_profile_mcp_wire`, `self_report`) used to
-  run in this pipeline too; they now run in the `hal0-api` boot lifespan
-  instead (`src/hal0/api/__init__.py`, around the `lifespan()` function) —
-  the phase functions are unchanged and still directly callable, only
-  their membership in `_INSTALL_STEPS` moved.
+  agent status`/`log` to render.
 * **Service** — `hal0-agent@<id>.service` (template; v0.3 instances:
   `hermes` only). Sandboxed (`NoNewPrivileges`, `ProtectSystem=strict`,
   `ProtectHome=yes`). Type=notify + `WatchdogSec=60`. The agent reaches
@@ -373,10 +367,7 @@ The gateway unit (`/etc/systemd/system/hermes-gateway.service`) is rendered by u
   (hal0-api, which fronts the per-slot inference containers) — a plain
   endpoint hint, not a hard systemd dependency, so the agent survives a
   slot container restart or GPU-cleanup hang.
-* **Chat** — Hermes's own dashboard (its Chat tab) is the agent chat
-  surface; hal0 does not proxy it (ADR-0033). The dashboard's
-  agent-chat slide-out talks to the hal0-brain steward at
-  `/api/brain/chat`, not to Hermes.
+* **Chat** — Hermes's own dashboard provides the agent chat surface (ADR-0033).
 * **Open WebUI and other /v1 clients** — `src/hal0/agents/hermes_upstreams.py` registers one pinned `kind="remote"` upstream per Hermes profile that has an API key (`managed_by="agent:hermes"`, bearer auth, 600 s timeout, stream idle 600 s / total 1800 s): `hermes` for the default profile (`http://127.0.0.1:8642/v1`) and `hermes.<profile>` for named ones (`/p/<profile>/v1`). Each profile appears as a model in `/v1/models`, so Open WebUI and any OpenAI-compatible client reach Hermes through hal0's `/v1` surface (ADR-0035). A Hermes model id never falls back to a slot: when its upstream is unreachable the call fails with `dispatch.upstream_unavailable`. `hal0-api` re-runs the key sweep and the reconcile every 120 s (`HERMES_RECONCILE_INTERVAL_S`, `src/hal0/api/__init__.py`), and `POST /api/agents/hermes/reconcile-upstreams` runs one on demand. The provisioning step `profile_api_keys` writes a missing per-profile key into `profiles/<p>/.env` and mirrors the default profile's vaulted key into `$HERMES_HOME/.env`; `profile_mcp_wire` (and the same sweep) gives every named profile the `hal0-admin` and `hal0-memory` MCP servers.
 * **Plugin host** — `src/hal0/api/plugins/`. Proxies upstream Hermes
   plugin manifests + serves plugin static assets so the dashboard can
@@ -385,8 +376,7 @@ The gateway unit (`/etc/systemd/system/hermes-gateway.service`) is rendered by u
   `src/hal0/api/agents/personas.py` is the REST shim. Hot-reload nudges
   hermes via JSON-RPC; system-prompt scope swaps on the next turn. The
   provisioner seeds three personas: `hermes` (general), `coder`, and
-  `hal0-brain` (the dashboard agent-chat steward — own memory namespace,
-  targets the `brain` slot via `hal0/brain` by default). The active
+  `hal0-brain`. The active
   persona is the contents of `active.txt`; switching swaps the
   system-prompt scope on the next turn without restarting the process.
 * **Memory** — `hal0-memory` MCP wraps the engine-neutral
@@ -419,7 +409,7 @@ The gateway unit (`/etc/systemd/system/hermes-gateway.service`) is rendered by u
 | Module                                         | Owns                                         |
 |------------------------------------------------|----------------------------------------------|
 | `src/hal0/agents/manager.py`                   | single-pick install / uninstall              |
-| `src/hal0/agents/hermes_provision.py`          | 14-step Hermes install pipeline (`_INSTALL_STEPS`); the brain-lane phase functions stay callable from the hal0-api lifespan |
+| `src/hal0/agents/hermes_provision.py`          | 14-step Hermes install pipeline (`_INSTALL_STEPS`) |
 | `src/hal0/agents/hermes_release.py`            | release builder, builder lock, activation + flip-back (ADR-0032/0034) |
 | `src/hal0/agents/hermes_layout.py`             | fixed release-layout paths (`/var/lib/hal0/hermes/...`, venv link) |
 | `src/hal0/agents/hermes_gateway_unit.py`       | rewrites release paths in the upstream-generated gateway unit |
