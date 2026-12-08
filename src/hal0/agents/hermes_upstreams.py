@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import weakref
 from collections.abc import Callable, MutableMapping
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,22 @@ log = structlog.get_logger(__name__)
 MANAGED_BY = "agent:hermes"
 
 _WARNED: set[str] = set()
+
+# One sync at a time per event loop. Boot, the periodic loop, the 1.x install and uninstall
+# routes and the 2.0 profile create all call sync_hermes_upstreams; without this, a pass that
+# read a profile directory before a rollback removed it could write its entry back after the
+# rollback's own pass had dropped it. Keyed by loop so a lock is never shared across loops.
+_SYNC_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _sync_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _SYNC_LOCKS.get(loop)
+    if lock is None:
+        lock = _SYNC_LOCKS[loop] = asyncio.Lock()
+    return lock
 
 
 def build_hermes_upstream(
@@ -198,8 +215,19 @@ async def sync_hermes_upstreams(
     and the Hermes converge job all go through here, so a profile created after
     hal0-api started gets its key on the next pass instead of waiting for a
     restart. A failed sweep is logged and the reconcile still runs. The report
-    is :func:`reconcile_hermes_upstreams`'s plus ``keys_written``.
+    is :func:`reconcile_hermes_upstreams`'s plus ``keys_written``. Passes never overlap
+    (:func:`_sync_lock`): the last pass to start reads the directories last and wins.
     """
+    async with _sync_lock():
+        return await _sync_hermes_upstreams_locked(registry, home=home, model_cache=model_cache)
+
+
+async def _sync_hermes_upstreams_locked(
+    registry: UpstreamRegistry,
+    *,
+    home: Path | None,
+    model_cache: MutableMapping[str, list[str]] | None,
+) -> dict[str, Any]:
     home = home if home is not None else hermes_api.hermes_home()
     try:
         written = await asyncio.to_thread(hermes_api.ensure_profile_keys, home)
