@@ -60,12 +60,25 @@ def _key(client: TestClient) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
 
 
-def test_start_needs_credentials_and_an_agent(client: TestClient) -> None:
+def test_start_needs_credentials(client: TestClient) -> None:
     body = {"agent": "worker", "task": "t"}
     assert client.post("/api/runs", json=body).status_code == 401
-    assert (
-        client.post("/api/runs", json=body, headers=OP).status_code == 403
-    )  # operator is no agent
+
+
+def test_the_operator_starts_steers_and_stops_a_run(client: TestClient) -> None:
+    """The dashboard's chat is the operator's own run (ADR-0069, decision 6)."""
+    started = client.post("/api/runs", json={"agent": "worker", "task": "t"}, headers=OP)
+    assert started.status_code == 201
+    run = started.json()
+    assert (run["agent"], run["parent_id"]) == ("worker", None)
+    steer = client.post(f"/api/runs/{run['id']}/steer", json={"text": "go on"}, headers=OP)
+    assert steer.status_code == 200
+    stopped = client.post(f"/api/runs/{run['id']}/stop", headers=OP)
+    assert (stopped.status_code, stopped.json()["state"]) == (200, "cancelled")
+    missing = client.post("/api/runs", json={"agent": "nobody", "task": "t"}, headers=OP)
+    assert missing.status_code == 404
+    # Waiting stays an agent's call.
+    assert client.get(f"/api/runs/{run['id']}/wait", headers=OP).status_code == 403
 
 
 def test_run_token_is_scoped_to_its_run_and_dies_with_it(client: TestClient) -> None:

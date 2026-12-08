@@ -101,8 +101,11 @@ class RunService:
         writes: bool = False,
         plan_memory_id: str | None = None,
     ) -> Run:
-        # may_run and the depth cap bind every caller, run tokens included.
-        if caller.agent is None or agent not in caller.agent.grants.may_run:
+        # may_run and the depth cap bind every agent caller, run tokens included.
+        # The operator starts any agent: the dashboard's chat is the operator's run.
+        if caller.kind != "operator" and (
+            caller.agent is None or agent not in caller.agent.grants.may_run
+        ):
             raise Forbidden(f"not allowed to run {agent}", {"agent": agent}, code="grant.may_run")
         parent: Run | None = None
         if caller.kind == "run":

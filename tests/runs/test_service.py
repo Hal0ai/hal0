@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from hal0.errors import Forbidden
+from hal0.errors import Forbidden, NotFound
 from hal0.identity import Grants, IdentityStore
 from hal0.identity.caller import Caller
 from hal0.projects import Project, ProjectStore
@@ -74,6 +74,14 @@ async def test_may_run_enforced(world) -> None:  # type: ignore[no-untyped-def]
     with pytest.raises(Forbidden):
         await svc.start(_agent(ids, "lead"), "nolead", "t")
     assert launcher.started == []
+
+
+async def test_operator_starts_any_agent(world) -> None:  # type: ignore[no-untyped-def]
+    svc, _ids, _launcher, _slots = world
+    run = await svc.start(Caller(kind="operator"), "worker", "hello")
+    assert (run.agent, run.parent_id, run.install_id) == ("worker", None, None)
+    with pytest.raises(NotFound):
+        await svc.start(Caller(kind="operator"), "nobody", "hello")
 
 
 async def test_outside_caller_obeys_may_run(world) -> None:  # type: ignore[no-untyped-def]

@@ -103,7 +103,7 @@ def _json(r: Run) -> dict[str, Any]:
 
 @router.post("", status_code=201)
 async def start_run(
-    body: StartBody, request: Request, caller: Caller = Depends(require_agent)
+    body: StartBody, request: Request, caller: Caller = Depends(require_caller)
 ) -> JSONResponse:
     run = await run_service(request).start(
         caller,
@@ -201,7 +201,7 @@ async def run_events(
 
 @router.post("/{run_id}/steer")
 async def steer_run(
-    run_id: str, body: TextBody, request: Request, caller: Caller = Depends(require_agent)
+    run_id: str, body: TextBody, request: Request, caller: Caller = Depends(require_caller)
 ) -> JSONResponse:
     await run_service(request).steer(caller, run_id, body.text)
     return JSONResponse({"ok": True})
@@ -209,7 +209,7 @@ async def steer_run(
 
 @router.post("/{run_id}/stop")
 async def stop_run(
-    run_id: str, request: Request, caller: Caller = Depends(require_agent)
+    run_id: str, request: Request, caller: Caller = Depends(require_caller)
 ) -> JSONResponse:
     return JSONResponse(_json(await run_service(request).stop(caller, run_id)))
 
