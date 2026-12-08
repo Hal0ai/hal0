@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { useRoute, type Route } from '../../app/route'
-import { EmptyState, IconButton, Tabs } from '../../ui'
+import { IconButton, Tabs } from '../../ui'
 import { COPY } from './copy'
 import { Diagnostics } from './Diagnostics'
 import { EventsTab } from './EventsTab'
 import { LogsTab } from './LogsTab'
 import { NowTab } from './NowTab'
+import { RunsTab } from './RunsTab'
 import { UsageTab } from './UsageTab'
 import { useVerdictInput } from './rows'
 import { VerdictStrip } from './VerdictStrip'
@@ -49,7 +50,7 @@ export function ActivityView({ route }: { route: Route }) {
       {tab === 'usage' ? <UsageTab route={route} /> : null}
       {tab === 'events' ? <EventsTab route={route} /> : null}
       {tab === 'logs' ? <LogsTab route={route} /> : null}
-      {tab === 'runs' ? <EmptyState title={String(COPY.text.runsSoon)} /> : null}
+      {tab === 'runs' ? <RunsTab route={route} /> : null}
       <Diagnostics open={diagnostics} onClose={() => setDiagnostics(false)} />
     </div>
   )

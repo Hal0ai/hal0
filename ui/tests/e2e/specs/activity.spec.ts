@@ -51,8 +51,29 @@ forEachViewport('the logs tab shows the journal', async ({ page }) => {
   await expectCleanText(page)
 })
 
-forEachViewport('the runs tab is a placeholder', async ({ page }) => {
+forEachViewport('the runs tab lists roots and opens a run with its tree and merge', async ({ page }) => {
   await page.goto('/#activity/runs')
-  await expect(page.locator('.u-empty')).toBeVisible()
+  await expect(page.locator('.u-list[data-list="runs"] .u-list-row:not(.u-list-head)').first()).toBeVisible()
+  await expectAlignedList(page, 'runs')
+  await page.locator('.u-list[data-list="runs"] .u-list-row:not(.u-list-head)').first().click()
+  await expect(page.locator('.u-list[data-list="run-tree"]')).toBeVisible()
+  await expect(page.locator('.runs-merge-compact')).toBeVisible()
+  await expectAlignedList(page, 'run-tree')
+  await expectCleanText(page)
+})
+
+forEachViewport('a run id in the route opens that run', async ({ page }) => {
+  await page.goto('/#activity/runs/run-4f2a')
+  await expect(page.locator('.u-list[data-list="run-tree"]')).toBeVisible()
+  await expectAlignedList(page, 'run-tree')
+  await expectCleanText(page)
+})
+
+forEachViewport('the runs tab holds long values', async ({ page, mock }) => {
+  mock.variant = 'long'
+  await page.goto('/#activity/runs/run-4f2a')
+  await expect(page.locator('.u-list[data-list="runs"]')).toBeVisible()
+  await expectAlignedList(page, 'runs')
+  await expectAlignedList(page, 'run-tree')
   await expectCleanText(page)
 })
