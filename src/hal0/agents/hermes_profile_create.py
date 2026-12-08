@@ -32,6 +32,7 @@ import structlog
 from hal0.agents import agent_files, hermes_api, hermes_cli_runner
 from hal0.agents import hermes_provision as hp
 from hal0.agents.hermes.bundle import _http
+from hal0.agents.hermes_gateway_control import serve_new_profile
 from hal0.agents.hermes_layout import HERMES_BIN_PATH
 from hal0.identity import Grants
 from hal0.security import nofollow
@@ -288,6 +289,10 @@ def create_profile(
             wired = hp.wire_profile(root, name, extra=extra, hal0_mcp=False)
             if not wired.get("wired") or wired.get("error"):
                 raise OSError(str(wired.get("error") or wired.get("reason") or "not wired"))
+            # A running gateway has not seen this profile: ask it to serve it and load its
+            # plugins. Best effort, never a restart; without it the tools appear at the
+            # gateway's next start.
+            serve_new_profile(root, root / "profiles" / name)
             return agent
         except Exception as exc:
             store.delete_agent(name)

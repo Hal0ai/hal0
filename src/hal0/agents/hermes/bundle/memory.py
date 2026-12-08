@@ -53,8 +53,12 @@ def recall(args: dict[str, Any], **_: Any) -> str:
 
 
 def remember(args: dict[str, Any], **_: Any) -> str:
+    text = args.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return json.dumps({"error": "hal0_remember needs the argument 'text': the fact to save"})
+    explicit = "private" in args
     body: dict[str, Any] = {
-        "text": args["text"],
+        "text": text,
         "kind": args.get("kind", "fact"),
         "private": bool(args.get("private", False)),
     }
@@ -62,6 +66,15 @@ def remember(args: dict[str, Any], **_: Any) -> str:
         body["project"] = project
     if (rid := _http.run_id()) is not None:
         body["run_id"] = rid
+    try:
+        return json.dumps(_http.call("POST", "/api/memory2/save", body))
+    except _http.Hal0Error as exc:
+        # A new profile holds private_write and no shared grant. The model does
+        # not know its grants, so a shared save the caller may not make is
+        # retried once as private, unless the model asked for shared on purpose.
+        if explicit or exc.status != 403 or "grant.memory.shared" not in exc.message:
+            raise
+    body["private"] = True
     return json.dumps(_http.call("POST", "/api/memory2/save", body))
 
 

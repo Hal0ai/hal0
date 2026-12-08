@@ -282,3 +282,67 @@ def test_an_unreadable_answer_is_a_hal0_error_with_a_fixed_message(
             _http.call("GET", "/v1/models")
     finally:
         server.close()
+
+
+# --- inside the Hermes gateway: HAL0_* come from the profile's secret scope only ---
+
+
+class _Unscoped(RuntimeError):
+    pass
+
+
+def _fake_scope(monkeypatch: pytest.MonkeyPatch, values: dict[str, str] | None) -> None:
+    """Install a stand-in for the pin's ``agent.secret_scope`` (None = unscoped read)."""
+    import sys
+    import types
+
+    def get_secret(name: str, default: str | None = None) -> str | None:
+        if values is None:
+            raise _Unscoped(name)
+        return values.get(name, default)
+
+    pkg = types.ModuleType("agent")
+    mod = types.ModuleType("agent.secret_scope")
+    mod.get_secret = get_secret  # type: ignore[attr-defined]
+    pkg.secret_scope = mod  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "agent", pkg)
+    monkeypatch.setitem(sys.modules, "agent.secret_scope", mod)
+
+
+def test_inside_hermes_the_key_comes_from_the_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _write(tmp_path / "scoped-key", 0o600)
+    monkeypatch.delenv("HAL0_AGENT_KEY_FILE", raising=False)
+    _fake_scope(monkeypatch, {"HAL0_AGENT_KEY_FILE": str(path), "HAL0_AGENT_NAME": "p1"})
+    assert _http.agent_key() == KEY
+    assert _http.agent_name() == "p1"
+
+
+def test_inside_hermes_the_environment_is_never_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = _write(tmp_path / "other-key", 0o600)
+    monkeypatch.setenv("HAL0_AGENT_KEY_FILE", str(path))
+    monkeypatch.setenv("HAL0_AGENT_NAME", "someone-else")
+    _fake_scope(monkeypatch, {})
+    assert _http.agent_key() is None
+    assert _http.agent_name() == ""
+    with pytest.raises(_http.Hal0Error, match="secret scope has no"):
+        _http.call("GET", "/api/x")
+
+
+def test_an_unscoped_read_is_a_clear_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HAL0_AGENT_KEY_FILE", "/nope")
+    _fake_scope(monkeypatch, None)
+    with pytest.raises(_http.Hal0Error, match="no profile secret scope"):
+        _http.agent_key()
+
+
+def test_outside_hermes_the_environment_is_the_source(
+    key_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    monkeypatch.setitem(sys.modules, "agent", None)  # import raises ImportError
+    assert _http.agent_key() == KEY

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 
 from hal0.agents.hermes.bundle import _http, memory, provider, runs
@@ -87,3 +88,33 @@ def test_a_403_reason_reaches_the_model_verbatim(calls: Calls, ctx: FakeCtx) -> 
 def test_provider_registers_through_the_context(ctx: FakeCtx) -> None:
     provider.register(ctx)
     assert ctx.providers and ctx.providers[0].name == "hal0"
+
+
+def test_remember_without_text_is_a_tool_error_not_a_keyerror() -> None:
+    import json
+
+    from hal0.agents.hermes.bundle import memory
+
+    out = json.loads(memory.remember({}))
+    assert "text" in out["error"]
+
+
+def test_remember_retries_private_when_shared_is_refused(monkeypatch) -> None:
+    from hal0.agents.hermes.bundle import _http, memory
+
+    sent: list[dict] = []
+
+    def fake(method, path, body=None, **_):
+        sent.append(dict(body))
+        if not body["private"]:
+            raise _http.Hal0Error(403, "grant.memory.shared")
+        return {"ok": True}
+
+    monkeypatch.setattr(_http, "call", fake)
+    monkeypatch.delenv("HAL0_RUN_ID", raising=False)
+    memory.remember({"text": "x"})
+    assert [b["private"] for b in sent] == [False, True]
+    sent.clear()
+    with contextlib.suppress(_http.Hal0Error):
+        memory.remember({"text": "x", "private": False})
+    assert len(sent) == 1

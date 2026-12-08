@@ -36,25 +36,55 @@ class KeyFileError(Exception):
     """The key file failed a check; the message names the check and the path."""
 
 
+def _scope_reader() -> Any:
+    """The pin's scope-aware secret reader, or ``None`` outside Hermes.
+
+    Inside the gateway a profile's ``.env`` reaches a turn only through the
+    profile's secret scope (``agent/secret_scope.py`` ``get_secret``); the
+    process environment belongs to whichever home started the gateway and
+    may carry another identity. So when Hermes is importable every ``HAL0_*``
+    name is read from the scope alone. Outside Hermes (tests, CLI) the
+    process environment is the source.
+    """
+    try:
+        from agent.secret_scope import get_secret  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    return get_secret
+
+
+def _env(name: str) -> str | None:
+    reader = _scope_reader()
+    if reader is None:
+        return os.environ.get(name)
+    try:
+        return reader(name) or None
+    except Exception as exc:  # UnscopedSecretError: a read with no profile bound
+        raise Hal0Error(
+            401,
+            f"no profile secret scope is bound, so {name} cannot be read ({type(exc).__name__})",
+        ) from None
+
+
 def base_url() -> str:
-    return os.environ.get("HAL0_API_BASE", DEFAULT_BASE).rstrip("/")
+    return (_env("HAL0_API_BASE") or DEFAULT_BASE).rstrip("/")
 
 
 def agent_name() -> str:
-    return os.environ.get("HAL0_AGENT_NAME", "")
+    return _env("HAL0_AGENT_NAME") or ""
 
 
 def run_id() -> str | None:
-    return os.environ.get("HAL0_RUN_ID") or None
+    return _env("HAL0_RUN_ID") or None
 
 
 def project() -> str | None:
-    return os.environ.get("HAL0_PROJECT") or None
+    return _env("HAL0_PROJECT") or None
 
 
 def agent_key() -> str | None:
     """The key from the key file, or ``None`` when no key file is configured."""
-    path = os.environ.get("HAL0_AGENT_KEY_FILE")
+    path = _env("HAL0_AGENT_KEY_FILE")
     if not path:
         return None
     try:
@@ -146,6 +176,8 @@ def call(
     (checked before the key is read)."""
     url = _address(path)
     key = agent_key()
+    if key is None and _scope_reader() is not None:
+        raise Hal0Error(401, "the profile's secret scope has no HAL0_AGENT_KEY_FILE")
     headers = {"Accept": "application/json"}
     data = None
     if body is not None:
