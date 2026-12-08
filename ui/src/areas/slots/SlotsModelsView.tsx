@@ -7,6 +7,8 @@ import { toHash, type Route } from '../../app/route'
 import { Button, EmptyState, Tabs, toast, Unavailable } from '../../ui'
 import { COPY, say } from './copy'
 import { backendRows, modelRows, profileRows, ROUTES, slotRows, type SlotRow } from './rows'
+import { SlotDrawer } from './SlotDrawer'
+import { SlotModals, type SlotModal, type SlotModalBody } from './SlotModals'
 import { SlotsTab, type SlotAction } from './SlotsTab'
 
 export type TabId = 'slots' | 'models' | 'profiles' | 'backends'
@@ -46,6 +48,12 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const load = useAreaMutation('POST', (name: string) => ROUTES.load(name), { invalidate: [['slots']] })
   const unload = useAreaMutation('POST', (name: string) => ROUTES.unload(name), { invalidate: [['slots']] })
   const restart = useAreaMutation('POST', (name: string) => ROUTES.restart(name), { invalidate: [['slots']] })
+  const create = useAreaMutation('POST', () => ROUTES.slots, { invalidate: [['slots']] })
+  const rename = useAreaMutation('POST', (body: { from: string; to: string }) => ROUTES.rename(body.from), { invalidate: [['slots']] })
+  const swap = useAreaMutation('POST', (body: { name: string; model: string }) => ROUTES.swap(body.name), { invalidate: [['slots']] })
+  const remove = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.slot(body.name), { invalidate: [['slots']] })
+  const [drawer, setDrawer] = useState<SlotRow | null>(null)
+  const [modal, setModal] = useState<SlotModal | null>(null)
 
   const models = useMemo(() => (modelsQ.status === 'ok' ? modelRows(modelsQ.data.models ?? []) : []), [modelsQ])
   const rows = useMemo(
@@ -80,6 +88,25 @@ export function SlotsModelsView({ route }: { route: Route }) {
     if (kind === 'load') void run(row.name, () => load.run(row.name), say('loadFailed'))
     else if (kind === 'unload') void run(row.name, () => unload.run(row.name), say('unloadFailed'))
     else if (kind === 'restart') void run(row.name, () => restart.run(row.name), say('restartFailed'))
+    else if (kind === 'swap') setModal({ kind: 'swap', row })
+    else if (kind === 'rename') setModal({ kind: 'rename', row })
+    else if (kind === 'delete') setModal({ kind: 'delete', row })
+    else if (kind === 'logs') {
+      window.location.hash = toHash({ area: 'activity', tab: 'logs', params: { slot: row.name } })
+    }
+  }
+
+  const onModalConfirm = async (body: SlotModalBody) => {
+    if (body.kind === 'create') {
+      await create.run({ name: body.name, type: body.job, model: body.model, profile: body.profile })
+    } else if (body.kind === 'rename') {
+      await rename.run({ from: body.row.name, to: body.name })
+    } else if (body.kind === 'swap') {
+      await swap.run({ name: body.row.name, model: body.model })
+    } else {
+      await remove.run({ name: body.row.name })
+    }
+    setModal(null)
   }
 
   const goTab = (next: string) => {
@@ -104,15 +131,25 @@ export function SlotsModelsView({ route }: { route: Route }) {
           ]}
           onChange={goTab}
         />
-        <Button variant="ghost" size="sm" icon="plus" onClick={() => goTab('slots')}>
+        <Button variant="ghost" size="sm" icon="plus" onClick={() => setModal({ kind: 'create' })}>
           {COPY.label.newSlot}
         </Button>
       </div>
       {tab === 'slots' ? (
-        <SlotsTab rows={rows} totalBytes={totalBytes} pending={pendingSlot} onAction={onAction} onOpen={() => undefined} />
+        <SlotsTab rows={rows} totalBytes={totalBytes} pending={pendingSlot} onAction={onAction} onOpen={setDrawer} />
       ) : (
         <EmptyState title={say('comingSoon')} />
       )}
+      <SlotDrawer row={drawer} onClose={() => setDrawer(null)} onAction={onAction} />
+      <SlotModals
+        modal={modal}
+        models={models}
+        profiles={profiles}
+        slots={rows}
+        freeBytes={Math.max(0, totalBytes - rows.reduce((n, r) => n + (r.memBytes ?? 0), 0))}
+        onClose={() => setModal(null)}
+        onConfirm={onModalConfirm}
+      />
     </div>
   )
 }

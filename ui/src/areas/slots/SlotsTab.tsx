@@ -62,7 +62,7 @@ function RowActions({ row, pending, onAction }: { row: SlotRow; pending: boolean
       ) : (
         <span className="slots-sp" aria-hidden="true" />
       )}
-      <Menu label={COPY.action.more} items={menu} trigger={<IconButton icon="dots" label={COPY.action.more} />} />
+      <Menu label={COPY.action.more} items={menu} trigger={<IconButton icon="dots" label={COPY.action.more} pending={pending} />} />
     </span>
   )
 }

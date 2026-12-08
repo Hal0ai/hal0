@@ -66,6 +66,8 @@ export interface ModelRow {
   bytes: number | null
   ctx: number | null
   vision: boolean
+  /** The jobs the model can serve, from its capabilities. */
+  jobs: SlotJob[]
   slots: string[]
   update: boolean
   onBox: boolean
@@ -156,6 +158,25 @@ export function slotJob(type: string | null, group: string | null): SlotJob {
 }
 
 export const isUtilityJob = (job: SlotJob): boolean => job === 'stt' || job === 'tts' || job === 'embed' || job === 'rerank'
+
+/** The jobs a model can serve, from the capabilities the registry carries. */
+export function modelJobs(capabilities: string[]): SlotJob[] {
+  const caps = capabilities.map((c) => c.toLowerCase())
+  const jobs = new Set<SlotJob>()
+  if (caps.includes('chat') || caps.includes('coding') || caps.includes('tool-calling')) jobs.add('text')
+  if (caps.includes('image')) jobs.add('image')
+  if (caps.includes('transcription') || caps.includes('asr')) jobs.add('stt')
+  if (caps.includes('tts')) jobs.add('tts')
+  if (caps.includes('embed') || caps.includes('embeddings')) jobs.add('embed')
+  if (caps.includes('rerank') || caps.includes('reranking')) jobs.add('rerank')
+  return [...jobs]
+}
+
+/** The slot name rule (src/hal0/slots/naming.py:37). */
+export const isValidSlotName = (name: string): boolean => /^[a-z0-9][a-z0-9_-]{0,31}$/.test(name)
+
+/** The profile name rule (src/hal0/api/routes/profiles.py:65). */
+export const isValidProfileName = (name: string): boolean => /^[a-z0-9][a-z0-9_-]{0,31}$/.test(name)
 
 /** The engine of each runner family, from src/hal0/runners/__init__.py:129. */
 const FAMILY_ENGINE: Record<string, string> = {
@@ -250,6 +271,7 @@ export function modelRows(models: unknown[], slots: SlotRow[] = []): ModelRow[] 
       bytes: num(o.size_bytes),
       ctx: modelCtx(o),
       vision: modelVision(o),
+      jobs: modelJobs(strList(o.capabilities)),
       slots: used.get(id) ?? used.get(name) ?? [],
       update: o.update_available === true,
       onBox: !upstream,
@@ -274,6 +296,7 @@ export function catalogRows(catalogue: unknown[], box: ModelRow[]): ModelRow[] {
       bytes: sizeGb === null ? null : Math.round(sizeGb * 1024 ** 3),
       ctx: num(o.context_length) ?? null,
       vision: Boolean(str(o.mmproj_file)),
+      jobs: modelJobs(strList(o.capabilities)),
       slots: [],
       update: false,
       onBox: onBox.has(id),
