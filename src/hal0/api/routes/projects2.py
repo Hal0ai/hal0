@@ -181,8 +181,11 @@ async def update_policy(
 async def unregister_project(
     slug: str, request: Request, _: Caller = Depends(require_operator)
 ) -> JSONResponse:
-    """Forget a project. Only the registration goes: the folder and its files stay where they are."""
+    """Forget a project. Only the registration goes: the folder and its files stay where they are.
+    Refused while a run in the project is unfinished, so no run loses the project it works in."""
     _known(request, slug)
+    if any(not run.over for run in _runs(request).list_filtered(project=slug, limit=1000)):
+        raise Conflict("a run in this project is still going", code="project.runs_live")
     async with record_action(request, category="project", action="project.unregister", target=slug):
         _store(request).unregister(slug)
     return JSONResponse({"slug": slug, "unregistered": True})

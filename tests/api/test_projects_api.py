@@ -321,3 +321,20 @@ def test_files_listing_is_operator_only_and_names_files(
     assert body["truncated"] is False
     assert [f["path"] for f in body["files"]] == ["a.txt", "docs/guide.md"]
     assert body["files"][0]["size"] == 4
+
+
+def test_unregister_is_refused_while_a_run_is_live_then_allowed(
+    client: TestClient, repo: Path
+) -> None:
+    client.post("/api/projects", json={"path": str(repo)}, headers=OP)
+    runs = client.app.state.runs  # type: ignore[attr-defined]
+    runs.create(run_id="r9", agent="claude-code", task="t", project="site", writes=False, base="main")
+    for state in ("queued", "queued-for-swap", "running", "waiting-approval"):
+        runs.set_state("r9", state)
+        r = client.delete("/api/projects/site", headers=OP)
+        assert r.status_code == 409, state
+        assert r.json()["error"]["code"] == "project.runs_live"
+        assert client.app.state.projects.get("site") is not None  # type: ignore[attr-defined]
+    runs.set_state("r9", "done")
+    assert client.delete("/api/projects/site", headers=OP).status_code == 200
+    assert (repo / "a.txt").exists()
