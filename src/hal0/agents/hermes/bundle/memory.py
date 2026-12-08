@@ -75,7 +75,14 @@ def remember(args: dict[str, Any], **_: Any) -> str:
         if explicit or exc.status != 403 or "grant.memory.shared" not in exc.message:
             raise
     body["private"] = True
-    return json.dumps(_http.call("POST", "/api/memory2/save", body))
+    result = _http.call("POST", "/api/memory2/save", body)
+    out = dict(result) if isinstance(result, dict) else {"result": result}
+    out["saved_as"] = "private"
+    out["note"] = (
+        "Saved to this agent's private memory, not shared memory: this agent may not "
+        "write shared memory. Tell the user it was saved privately."
+    )
+    return json.dumps(out)
 
 
 def on_post_llm_call(*, session_id: str = "", conversation_history: Any = None, **_: Any) -> None:

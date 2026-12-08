@@ -112,8 +112,11 @@ def test_remember_retries_private_when_shared_is_refused(monkeypatch) -> None:
 
     monkeypatch.setattr(_http, "call", fake)
     monkeypatch.delenv("HAL0_RUN_ID", raising=False)
-    memory.remember({"text": "x"})
+    out = json.loads(memory.remember({"text": "x"}))
     assert [b["private"] for b in sent] == [False, True]
+    assert out["ok"] is True
+    assert out["saved_as"] == "private"
+    assert "private memory, not shared" in out["note"]
     sent.clear()
     with contextlib.suppress(_http.Hal0Error):
         memory.remember({"text": "x", "private": False})
