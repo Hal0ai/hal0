@@ -30,6 +30,14 @@ applying. Add those subsections to a version's section to surface them; see
 
 ## [Unreleased]
 
+## [1.9.0] — 2026-12-08
+
+### Highlights
+
+- **The release a 1.x box sits on before hal0 2.0.** `hal0 update` refuses a hal0 2.0 build, which replaces a 1.x install and is a fresh install, and the box tells you in the dashboard and on the command line when 2.0 is out.
+- **`hal0 memory export-shared` writes the shared memory bank to one archive** that you can carry to a hal0 2.0 install.
+- **Five behaviour changes to read before you update**, listed under Breaking and in the upgrade notes.
+
 ### Breaking
 
 - **`hal0 update --channel X --check` is now a preview that saves nothing.** The pair used to save the channel and then check, the one command-line way to switch channel without updating, so previewing nightly on a stable box left it on the nightly channel. It now reads channel X's release and shows what it would offer, and the box keeps following its own channel. To switch without updating, run the new `hal0 update channel set X`; `hal0 update --channel X` without `--check` still saves the channel and updates. A script or runbook that used the pair to switch channel must change to `hal0 update channel set X`: there is no alias for the old meaning. (#3970)
