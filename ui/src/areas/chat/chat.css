@@ -256,3 +256,30 @@
   width: var(--icon-size-sm);
   height: var(--icon-size-sm);
 }
+
+.chat-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.chat-sessions-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.chat-row-actions {
+  display: inline-flex;
+}
+.chat-row-menu {
+  color: var(--fg-3);
+}
+.chat-title-active {
+  color: var(--accent);
+}
+.chat-rename {
+  display: block;
+}
+.chat-confirm {
+  color: var(--fg-2);
+  font-size: var(--text-sm);
+}

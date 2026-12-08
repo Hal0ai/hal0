@@ -79,6 +79,7 @@ export const COPY: Copy = {
     slotKind: 'Slot',
     planKind: 'Plan',
     topicKind: 'Topic',
+    actions: 'Actions',
   },
   header: {
     agent: 'Agent',
