@@ -2,14 +2,9 @@
 // other. History is shown as plain text; lane C6 mounts the run tree and the merge card at the
 // marked seam once the runs kit has landed.
 import { useMemo, useState } from 'react'
-import {
-  V2,
-  useAreaMutation,
-  useAreaQuery,
-  type Agent,
-  type Grants,
-  type SlotLike,
-} from '../../api/v2'
+import { V2, useAreaMutation, useAreaQuery, type Agent, type Grants, type SlotLike } from '../../api/v2'
+import { useStartRun, useSteerRun, useStopRun } from '../../api/v2/runs'
+import type { Run } from '../../api/v2/types'
 import { chatSlots, useDeleteSession, useRenameSession, useSession, useSessions } from '../../api/v2/chat'
 import type { Route } from '../../app/route'
 import { Button, EmptyState, Unavailable } from '../../ui'
@@ -17,14 +12,9 @@ import { Composer, type ComposerMessage } from './Composer'
 import { COPY, TEXT } from './copy'
 import { useProjects } from './projects'
 import { ReachDrawer } from './ReachDrawer'
-import { EMPTY_RICH } from './stream'
+import { EMPTY_RICH, useChatStream } from './stream'
 import { Sessions, type GroupBy } from './Sessions'
 import { Thread, type ThreadItem } from './Thread'
-
-/** C6 seam: the run tree and the merge card of a delegated run mount here, beside the thread. */
-function RunsSeam() {
-  return null
-}
 
 export function View({ route }: { route: Route }) {
   const agents = useAreaQuery<Agent[]>(['chat', 'agents'], V2.agents)
@@ -36,11 +26,11 @@ export function View({ route }: { route: Route }) {
   const patchGrants = useAreaMutation<{ name: string; grants: Grants }, Agent>('PATCH', (b) => V2.agentGrants(b.name), {
     invalidate: [['chat', 'agents']],
   })
-  const sendRun = useAreaMutation<{ agent: string; slot: string; text: string; session: string | null }, unknown>(
-    'POST',
-    () => V2.runs,
-    { invalidate: [['chat', 'session'], ['chat', 'sessions']] },
-  )
+  const startRun = useStartRun()
+  const [liveRun, setLiveRun] = useState<Run | null>(null)
+  const stream = useChatStream(liveRun?.id ?? null)
+  const steer = useSteerRun(liveRun?.id ?? '')
+  const stopRun = useStopRun(liveRun?.id ?? '')
 
   const [groupBy, setGroupBy] = useState<GroupBy>('date')
   const [activeId, setActiveId] = useState<string | null>(route.params.id ?? null)
@@ -56,10 +46,25 @@ export function View({ route }: { route: Route }) {
   const session = open.status === 'ok' ? open.data.session : null
   const project = projectList.find((p) => p.slug === session?.project) ?? null
 
-  const items: ThreadItem[] =
+  const history: ThreadItem[] =
     open.status === 'ok'
-      ? open.data.turns.map((turn) => ({ turn, text: turn.text, rich: EMPTY_RICH, mode: 'plain', live: false, pendingApprovals: 0 }))
+      ? open.data.turns.map((turn) => ({ turn, text: turn.text, rich: EMPTY_RICH, mode: 'rich', live: false, pendingApprovals: 0 }))
       : []
+  const running = stream.status === 'streaming'
+  const live: ThreadItem[] =
+    liveRun && !history.some((i) => i.turn.run_id === liveRun.id)
+      ? [
+          {
+            turn: { id: `live-${liveRun.id}`, role: 'agent', text: stream.text, agent: liveRun.agent, slot: liveRun.slot, run_id: liveRun.id },
+            text: stream.text,
+            rich: stream.rich,
+            mode: stream.mode,
+            live: running,
+            pendingApprovals: stream.rich.approvals.filter((a) => a.state === 'pending').length,
+          },
+        ]
+      : []
+  const items = [...history, ...live]
 
   if (agents.status === 'unavailable') return <Unavailable reason={agents.reason} retry={agents.retry} />
 
@@ -92,7 +97,6 @@ export function View({ route }: { route: Route }) {
           onOpenRuns={() => {}}
         />
       )}
-      <RunsSeam />
       {agent ? (
         <>
           <div className="chat-bar">
@@ -105,12 +109,20 @@ export function View({ route }: { route: Route }) {
             agents={agentList}
             slots={chatSlots(slotList)}
             project={project}
-            running={false}
+            running={running}
             onSend={async (m: ComposerMessage) => {
-              await sendRun.run({ agent: agent.name, slot: m.slot, text: m.text, session: activeId })
+              const started = await startRun.run({
+                agent: agent.name,
+                task: m.text,
+                writes: false,
+                slot: m.slot,
+                project: project?.slug,
+                session_id: activeId ?? undefined,
+              })
+              if (started) setLiveRun(started)
             }}
-            onSteer={async () => {}}
-            onStop={async () => {}}
+            onSteer={async (text) => void (await steer.run({ text }))}
+            onStop={async () => stopRun.stop()}
             onSwitchAgent={setAgentName}
           />
           <ReachDrawer
