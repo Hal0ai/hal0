@@ -102,26 +102,22 @@ export function KeysTable({ now = new Date() }: KeysTableProps) {
   }
 
   const columns: Column<KeyRow>[] = [
-    {
-      key: 'holder',
-      header: COPY.header.holder,
-      kind: 'mark',
-      cell: (r) => <AgentMark name={r.install.agent} tip={r.install.agent} />,
-      tip: (r) => r.install.agent,
-      phone: 'line',
-    },
+    { key: 'state', header: '', kind: 'mark', cell: stateMark, tip: (r) => r.install.agent, phone: 'line' },
     {
       key: 'install',
-      header: COPY.header.name,
+      header: COPY.header.holder,
       kind: 'text',
       cell: (r) => (
-        <span className="se-keyname">
-          <b>{r.install.label || r.install.id}</b>
-          <span>{r.install.agent}</span>
+        <span className="se-holder">
+          <AgentMark name={r.install.agent} tip={r.install.agent} />
+          <span className="se-keyname">
+            <b>{r.install.label || r.install.id}</b>
+            <span>{r.install.agent}</span>
+          </span>
         </span>
       ),
       tip: (r) => (r.install.fingerprint ? `${COPY.tip.installFingerprint} ${r.install.fingerprint}` : r.install.id),
-      phone: 1,
+      phone: 'line',
     },
     {
       key: 'reach',
@@ -129,31 +125,28 @@ export function KeysTable({ now = new Date() }: KeysTableProps) {
       kind: 'chips',
       cell: (r) => reach(r).map((c) => <Chip key={c.key}>{c.label}</Chip>),
       tip: (r) => reach(r).map((c) => c.label).join(', '),
-      phone: 'drop',
+      phone: 1,
     },
     {
       key: 'used',
       header: COPY.header.used,
       kind: 'num',
       cell: (r) => relTime(r.install.last_seen ?? '', now),
-      phone: 3,
+      phone: 2,
     },
-    { key: 'state', header: COPY.header.state, kind: 'text', cell: stateMark, phone: 'drop' },
     {
       key: 'actions',
       header: '',
       kind: 'actions',
       cell: (r) =>
-        r.install.revoked_at ? (
-          <IconButton icon="ok" label={COPY.action.restore} onClick={() => void runRotate(r)} />
-        ) : (
+        r.install.revoked_at ? null : (
           <>
             <IconButton icon="key" label={COPY.action.rotate} onClick={() => void runRotate(r)} />
             <IconButton icon="trash" label={COPY.action.revoke} onClick={() => setRevoking(r)} />
           </>
         ),
       tip: (r) => r.install.label || r.install.id,
-      phone: 'drop',
+      phone: 3,
     },
   ]
 

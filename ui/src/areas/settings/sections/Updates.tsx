@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { useSettingsFields } from '../../../api/hooks/useSettings'
-import { useSetUpdateChannel, useUpdateApply, useUpdateCheck, useUpdateJob, useUpdateRollback, useUpdateState, type UpdateChannelName } from '../../../api/hooks/useUpdates'
+import { useRestartDriftedSlots, useSetUpdateChannel, useSlotDrift, useUpdateApply, useUpdateCheck, useUpdateJob, useUpdateRollback, useUpdateState, type UpdateChannelName } from '../../../api/hooks/useUpdates'
 import { Banner, Button, Card, ConfirmModal, Segmented, StateMark } from '../../../ui'
 import { COPY, text } from '../copy'
+import { fill } from '../pending'
 import { Row } from '../Row'
 
 /** Updates: the version on the box, the channel it follows, and the way back. */
@@ -13,6 +14,9 @@ export function Updates() {
   const rollback = useUpdateRollback()
   const setChannel = useSetUpdateChannel()
   const fields = useSettingsFields()
+  const drift = useSlotDrift()
+  const restartSlots = useRestartDriftedSlots()
+  const drifted = drift.data?.count ?? 0
   const [jobId, setJobId] = useState<string | null>(null)
   const [askRollback, setAskRollback] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -36,8 +40,8 @@ export function Updates() {
 
   return (
     <>
-      <Card title={COPY.label.version}>
-        <Row id="se-version" label={COPY.label.version} tip={COPY.tip.version}>
+      <Card title={COPY.label.hal0}>
+        <Row id="se-version" label={COPY.label.version} desc={COPY.tip.version}>
           <span className="se-mono">{hal0?.current ?? ''}</span>
           <Button
             variant="ghost"
@@ -50,7 +54,7 @@ export function Updates() {
           </Button>
         </Row>
         {hal0?.available ? (
-          <Row id="se-available" label={COPY.action.update} tip={COPY.tip.version}>
+          <Row id="se-available" label={text('updateAvail')} desc={COPY.tip.updateAvail}>
             <span className="se-mono">{hal0.available}</span>
             <Button variant="primary" size="sm" pending={apply.isPending} onClick={() => void start()}>
               {COPY.action.update}
@@ -58,16 +62,23 @@ export function Updates() {
           </Row>
         ) : null}
         {job.job ? (
-          <Row id="se-job" label={COPY.action.update} tip={COPY.tip.version}>
+          <Row id="se-job" label={text('updateProgress')}>
             <StateMark tone={job.job.state === 'failed' ? 'err' : job.terminal ? 'ok' : 'live'} tip={job.job.state} />
             {job.job.error ? <span className="se-dim">{job.job.error}</span> : null}
+          </Row>
+        ) : null}
+        {drifted > 0 ? (
+          <Row id="se-slotsrestart" label={fill(text('slotsNeedRestart'), { n: drifted })} desc={COPY.tip.slotsRestart}>
+            <Button variant="ghost" size="sm" icon="refresh" pending={restartSlots.isPending} onClick={() => void restartSlots.mutateAsync(undefined).catch(() => undefined)}>
+              {COPY.action.restartSlots}
+            </Button>
           </Row>
         ) : null}
         {error ? <Banner tone="err" title={error} /> : null}
       </Card>
 
       <Card title={COPY.label.channel} tip={COPY.tip.channel}>
-        <Row id="se-channel" label={COPY.label.channel} tip={COPY.tip.channel}>
+        <Row id="se-channel" label={text('channelRow')} desc={COPY.tip.channel}>
           <Segmented
             label={COPY.label.channel}
             value={current}
@@ -77,8 +88,8 @@ export function Updates() {
         </Row>
       </Card>
 
-      <Card title={COPY.action.rollback}>
-        <Row id="se-rollback" label={COPY.action.rollback} tip={COPY.tip.rollback}>
+      <Card title={COPY.label.rollback}>
+        <Row id="se-rollback" label={text('rollbackRow')} desc={COPY.tip.rollback}>
           <Button variant="ghost" size="sm" onClick={() => setAskRollback(true)}>
             {COPY.action.rollback}
           </Button>

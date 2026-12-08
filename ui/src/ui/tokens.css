@@ -210,15 +210,33 @@
   --cols-events-phone: 1.5rem 1fr 3rem;
   --cols-runs: var(--mark-size) var(--mono-size) 6rem minmax(0, 1fr) 3rem 5rem 5rem auto;
   --cols-runs-phone: var(--mark-size) var(--mono-size) minmax(0, 1fr) 5rem;
+  /* area: settings, prototype sizes */
+  --se-nav-w: 292px;
+  --se-ic: 17px;
+  --se-ctl-h: 30px;
+  --se-inp-w: 280px;
+  --se-row-x: 200px;
+  --se-radio: 14px;
+  --se-bar-w: 780px;
+  --se-bar-x: 200px;
+  --se-use-h: 26px;
+  --se-legend-w: 360px;
+  --se-kind-w: 80px;
+  --se-hw-ic: 18px;
+  --se-gl: 22px;
+  --se-pad-main: 26px;
+  --se-pad-bottom: 100px;
+  --se-pad-bottom-phone: 130px;
+  --se-search-h: 34px;
   /* area: settings */
-  --cols-keys: 40px minmax(0, 1fr) 200px 96px 56px 88px;
-  --cols-keys-phone: 40px minmax(0, 1fr) 76px;
+  --cols-keys: 28px minmax(0, 1fr) 200px 96px 88px;
+  --cols-keys-phone: 28px minmax(0, 1fr);
   --cols-storage: 34px minmax(0, 1fr) 120px 120px;
   --cols-storage-phone: 24px minmax(0, 1fr) 88px;
   --cols-devices: 34px minmax(0, 1fr) 200px 120px;
   --cols-devices-phone: 24px minmax(0, 1fr) 150px;
   --cols-secrets: 34px minmax(0, 1fr) 160px 88px;
-  --cols-secrets-phone: 24px minmax(0, 1fr) 140px;
+  --cols-secrets-phone: 24px minmax(0, 1fr) auto;
   --cols-health: 34px minmax(0, 1fr) minmax(0, 1fr) 64px;
   --cols-health-phone: 24px minmax(0, 1fr) 100px;
   /* area: runs */

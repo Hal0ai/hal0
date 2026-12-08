@@ -1,9 +1,15 @@
 import { useEffect, useState, type ComponentType } from 'react'
 import { useRoute, type Route } from '../../app/route'
-import { Icon, PageHeader } from '../../ui'
+import { useAuthStatus } from '../../api/hooks/useAuthStatus'
+import { useSecrets } from '../../api/hooks/useSecrets'
+import { useServicesHealth } from '../../api/hooks/useServicesHealth'
+import { useUpdateState } from '../../api/hooks/useUpdates'
+import { Icon, IconButton, PageHeader } from '../../ui'
+import { toneOf } from './sections/Health'
 import { ApplyBar } from './ApplyBar'
 import { COPY, text } from './copy'
 import { SECTIONS, searchSettings, sectionLabel, type SectionId } from './index-entries'
+import { fill } from './pending'
 import { usePending, usePendingStore } from './pending'
 import { Access } from './sections/Access'
 import { Hardware } from './sections/Hardware'
@@ -63,6 +69,19 @@ export function SettingsView({ route }: SettingsViewProps) {
   const section = (SECTIONS.find((s) => s.id === route.tab)?.id ?? 'access') as SectionId
   const hits = searchSettings(query)
   const Body = BODIES[section]
+  const auth = useAuthStatus()
+  const updates = useUpdateState()
+  const secrets = useSecrets()
+  const health = useServicesHealth()
+  const services = health.services
+  const failed = services.filter((x) => toneOf(x) === 'err').length
+  const live = (id: SectionId): string => {
+    if (id === 'access') return auth.data?.auth_required === false ? text('subAccessOff') : text('subAccessOn')
+    if (id === 'updates' && updates.data?.hal0?.current) return fill(text('subVersion'), { v: updates.data.hal0.current })
+    if (id === 'secrets' && secrets.data) return fill(text('subSecrets'), { n: secrets.data.length })
+    if (id === 'health' && services.length > 0) return failed ? fill(text('subHealthFail'), { n: failed }) : text('subHealthOk')
+    return SUB[NAV[id].sub]
+  }
 
   useEffect(() => {
     if (!focusId) return
@@ -90,7 +109,7 @@ export function SettingsView({ route }: SettingsViewProps) {
   return (
     <div className="se-frame">
       <PageHeader title={COPY.label.pageTitle} tip={text('pageTip')} />
-      <div className="se-cols">
+      <div className="se-cols" data-open={Boolean(route.tab)}>
         <aside className="se-nav" aria-label={COPY.label.sections}>
         <div className="se-search">
           <Icon name="search" />
@@ -131,9 +150,14 @@ export function SettingsView({ route }: SettingsViewProps) {
               >
                 <Icon name={NAV[s.id].icon} />
                 <span className="se-sec-x">
-                  <b>{s.label}</b>
-                  <span>{SUB[NAV[s.id].sub]}</span>
+                  <b>
+                    {s.label}
+                    {s.id === 'health' && failed > 0 ? <i className="se-dot err" role="img" aria-label={text('aCheckFailed')} data-tip={text('aCheckFailed')} /> : null}
+                    {s.id === 'updates' && updates.data?.hal0?.available ? <i className="se-dot" role="img" aria-label={text('updateAvailable')} data-tip={text('updateAvailable')} /> : null}
+                  </b>
+                  <span>{live(s.id)}</span>
                 </span>
+                <span className="se-chev"><Icon name="right" /></span>
               </button>
             ))}
           </nav>
@@ -159,7 +183,17 @@ export function SettingsView({ route }: SettingsViewProps) {
         )}
       </aside>
         <section className="se-main" aria-label={sectionLabel(section)} data-focus={focusId ? `se-${focusId}` : undefined}>
-          <h2 className="se-title">{sectionLabel(section)}</h2>
+          <div className="se-mh">
+            <span className="se-back">
+              <IconButton icon="left" label={COPY.label.back} onClick={() => go({ area: 'settings', tab: undefined, params: {} } as Route)} />
+            </span>
+            <h2 className="se-title">{sectionLabel(section)}</h2>
+          </div>
+          <div className="se-lg" aria-label={text('legendLabel')}>
+            <span><Icon name="bolt" />{text('legendNow')}</span>
+            <span><Icon name="refresh" />{text('legendService')}</span>
+            <span className="hal0"><Icon name="refresh" />{text('legendHal0')}</span>
+          </div>
           {Body ? <Body /> : null}
         </section>
       </div>

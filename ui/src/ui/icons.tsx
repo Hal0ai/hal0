@@ -49,6 +49,7 @@ export type IconName =
   | 'hash'
   | 'mic'
   | 'speaker'
+  | 'chip'
 
 export const ICON_PATHS: Record<IconName, string> = {
   'chat': '<path d="M4 5h16v11H9l-5 4z"/>',
@@ -97,6 +98,7 @@ export const ICON_PATHS: Record<IconName, string> = {
   'eye': '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   'update': '<path d="M12 20V8M7 12l5-5 5 5M5 4h14"/>',
   'back': '<path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4v5h5"/>',
+  'chip': '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx=".8"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/>',
   'hash': '<path d="M9 4 7 20M17 4l-2 16M4 9h17M3 15h17"/>',
   'mic': '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
   'speaker': '<path d="M4 10v4h3l5 4V6l-5 4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/>',

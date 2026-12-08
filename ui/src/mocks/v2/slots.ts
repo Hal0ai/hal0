@@ -525,7 +525,20 @@ export const handlers: MockHandler[] = [
   {
     method: 'GET',
     path: /^\/api\/hardware$/,
-    reply: () => ok({ vram_total_mb: 32768, gtt_total_mb: 0, ram_total_mb: 32768 }),
+    reply: () =>
+      ok({
+        vram_total_mb: 32768,
+        gtt_total_mb: 0,
+        ram_total_mb: 32768,
+        cpu_model: 'Desktop CPU',
+        cpu_cores: 16,
+        cpu_threads: 32,
+        gpu_name: 'Integrated GPU',
+        gpu_display_name: 'Radeon Graphics',
+        gpus: [{ name: 'Radeon Graphics', vendor: 'amd', compute_capable: true, vulkan_capable: true }],
+        npu: { present: true, vendor: 'amd', name: 'XDNA 2', driver: 'amdxdna', columns: 16, ctx: 4096 },
+        memory_kind: 'unified',
+      }),
   },
   {
     method: 'GET',

@@ -71,10 +71,22 @@ const HARDWARE = {
   memory_kind: 'unified',
 }
 
+const MODELS = {
+  count: 5,
+  models: [
+    { id: 'a', name: 'A', size_bytes: 4_000_000_000, capabilities: ['chat'], installed: true },
+    { id: 'b', name: 'B', size_bytes: 6_000_000_000, type: 'llm', capabilities: ['chat'], installed: true },
+    { id: 'c', name: 'C', size_bytes: 1_000_000_000, capabilities: ['tts'], installed: true },
+    { id: 'd', name: 'D', size_bytes: 2_000_000_000, capabilities: ['transcription'], installed: true },
+    { id: 'e', name: 'E', size_bytes: 9_000_000_000, capabilities: ['chat'], installed: false },
+  ],
+}
+
 const baseRoutes = (): Record<string, Reply> => ({
   'GET /api/settings/models/store': { body: STORE },
   'POST /api/settings/models/store': { body: { status: 'needs_migration', plan: PLAN, state: STORE } },
   'POST /api/settings/models/store/migrate': { body: { status: 'ok', config: {}, state: STORE, migration: { source: PLAN.source, target: PLAN.target, moved: [], failed: [] } } },
+  'GET /api/models': { body: MODELS },
   'GET /api/hardware': { body: HARDWARE },
   'POST /api/hardware/probe': { body: HARDWARE },
 })
@@ -95,6 +107,25 @@ afterEach(() => {
 })
 
 describe('storage', () => {
+  test('test_space_card_shows_models_and_free_bars_and_kind_table_from_installed_models', async () => {
+    stubApi(baseRoutes())
+    const m = mount(<Storage />)
+    await settle()
+    const segs = [...document.querySelectorAll('#se-space .u-meter-part')]
+    expect(segs.map((e) => e.getAttribute('data-lane'))).toEqual(['code', null])
+    const legend = document.querySelector('#se-space .se-legend')?.textContent ?? ''
+    expect(legend).toContain('Models')
+    expect(legend).toContain('Free')
+    expect(legend).not.toContain('Memory')
+    const kinds = [...document.querySelectorAll('#se-space .se-kind')].map((e) => e.textContent)
+    expect(kinds).toEqual([expect.stringContaining('Text models'), expect.stringContaining('Voice models')])
+    expect(kinds[0]).toContain('2 models')
+    expect(kinds[0]).toContain('9.3 GB')
+    expect(kinds[1]).toContain('2 models')
+    m.unmount()
+  })
+
+
   test('test_move_check_failure_blocks_go_and_gives_reason', async () => {
     stubApi({
       ...baseRoutes(),
@@ -154,12 +185,24 @@ describe('storage', () => {
 })
 
 describe('hardware', () => {
-  test('test_devices_backend_column_is_engine_dot_device', async () => {
+  test('test_gpu_memory_is_the_gtt_pool_not_system_ram', async () => {
+    stubApi({ ...baseRoutes(), 'GET /api/hardware': { body: { ...HARDWARE, ram_total_mb: 16_384, gtt_total_mb: 88_064 } } })
+    const m = mount(<Hardware />)
+    await settle()
+    const gpu = m.q('[data-device=gpu]')
+    expect(gpu?.textContent).toContain('86 GB')
+    expect(gpu?.textContent).not.toContain('16 GB')
+    m.unmount()
+  })
+
+  test('test_device_cards_list_engine_dot_device_chips', async () => {
     stubApi(baseRoutes())
     const m = mount(<Hardware />)
     await settle()
-    const rows = m.all('.u-list-row[data-list=devices]:not(.u-list-head)')
-    const backends = rows.map((r) => r.querySelector('[data-col=backend]')?.textContent ?? '')
+    const backends = m.all('.se-hwc .can .u-chip').map((c) => c.textContent ?? '')
+    expect(m.all('.se-hwc')).toHaveLength(4)
+    expect(m.q('[data-device=npu]')?.textContent).toContain('XDNA 2')
+    expect(document.body.textContent).not.toMatch(/recipe|runner/i)
     expect(backends).toContain('llama.cpp · Vulkan')
     expect(backends).toContain('FastFlowLM · NPU')
     expect(backends).toContain('llama.cpp · CPU')

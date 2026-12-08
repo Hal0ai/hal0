@@ -17,7 +17,6 @@ function SecretValue({ value, onChange, label }: { value: string; onChange: (v: 
 }
 
 /** Who reads a secret the box stores: hal0, and nothing else. */
-const readersOf = (_s: SecretEntry): string[] => [COPY.label.hal0]
 
 /** Secrets: what the box stores, and nothing of what it stores. */
 export function Secrets() {
@@ -51,27 +50,21 @@ export function Secrets() {
       phone: 'line',
     },
     {
-      key: 'readers',
-      header: COPY.header.readers,
-      kind: 'text',
-      cell: (s) => readersOf(s).join(', '),
-      tip: (s) => readersOf(s).join(', '),
-      phone: 1,
-    },
-    {
       key: 'actions',
       header: '',
       kind: 'actions',
       cell: (s) => (
         <>
-          <IconButton icon="edit" label={COPY.action.replace} onClick={() => { setReplacing(s); setValue('') }} />
+          {s.protected ? null : (
+            <IconButton icon="edit" label={COPY.action.replace} onClick={() => { setReplacing(s); setValue('') }} />
+          )}
           {s.protected ? null : (
             <IconButton icon="trash" label={COPY.action.remove} onClick={() => setRemoving(s)} />
           )}
         </>
       ),
       tip: (s) => s.name,
-      phone: 'drop',
+      phone: 'line',
     },
   ]
 
@@ -102,7 +95,15 @@ export function Secrets() {
 
   return (
     <>
-      <Card title={COPY.label.stored} tip={COPY.tip.stored}>
+      <Card
+        title={COPY.label.stored}
+        tip={COPY.tip.stored}
+        actions={
+          <Button variant="primary" size="sm" icon="plus" onClick={() => setAdding(true)}>
+            {COPY.action.add}
+          </Button>
+        }
+      >
         <div id="se-stored" tabIndex={-1}>
           <ListGrid
             id="secrets"
@@ -112,9 +113,6 @@ export function Secrets() {
             empty={<EmptyState title={text('noSecrets')} />}
           />
         </div>
-        <Button variant="primary" size="sm" icon="plus" onClick={() => setAdding(true)}>
-          {COPY.action.add}
-        </Button>
       </Card>
 
       <Modal
@@ -179,9 +177,6 @@ export function Secrets() {
         confirmLabel={COPY.action.remove}
       >
         <p>{text('removeSecretAsk')}</p>
-        {removing && readersOf(removing).length > 0 ? (
-          <p>{text('secretReaders').replace('{reader}', readersOf(removing).join(', '))}</p>
-        ) : null}
       </ConfirmModal>
     </>
   )

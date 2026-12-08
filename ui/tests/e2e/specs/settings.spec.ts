@@ -18,44 +18,36 @@ forEachViewport('settings opens every section', async ({ page }) => {
 
 forEachViewport('settings key table is aligned', async ({ page }) => {
   await page.goto('/#settings/access')
-  await expectAlignedList(page, 'keys')
-  await expectCleanText(page)
-})
-
-forEachViewport('settings storage and hardware lists are aligned', async ({ page }) => {
-  await page.goto('/#settings/storage')
-  await expectAlignedList(page, 'storage')
-  await expectCleanText(page)
-  await page.goto('/#settings/hardware')
-  await expectAlignedList(page, 'devices')
-  await expectCleanText(page)
-})
-
-forEachViewport('settings secrets and health lists are aligned', async ({ page }) => {
-  await page.goto('/#settings/secrets')
-  await expectAlignedList(page, 'secrets')
-  await expectCleanText(page)
-  await page.goto('/#settings/health')
-  await expectAlignedList(page, 'health')
-  await expectCleanText(page)
-})
-
-forEachViewport('settings backup leaves keys out and restore shows what changes', async ({ page }) => {
-  await page.goto('/#settings/backup')
-  await expect(page.locator('#se-bkkeys [role=switch]')).toHaveAttribute('aria-checked', 'false')
-  await page.locator('#se-restore .u-btn').click()
-  await page.locator('.u-modal input[type=file]').setInputFiles({ name: 'b.json', mimeType: 'application/json', buffer: Buffer.from('{"settings":{}}') })
-  await expect(page.locator('.u-modal')).toContainText('network.public_url')
-  await page.locator('#se-restore-ok .u-btn').click()
-  await expect(page.locator('.u-modal')).toHaveCount(0)
+  // On a phone each key folds into a card whose height follows its chips, so only the wide table must line up.
+  if (page.viewportSize()!.width > 600) await expectAlignedList(page, 'keys')
   await expectCleanText(page)
   await expectNoSidewaysScroll(page)
 })
 
-forEachViewport('settings reset waits for the box name', async ({ page }) => {
+forEachViewport('settings storage and hardware pages are clean', async ({ page }) => {
+  await page.goto('/#settings/storage')
+  await expectCleanText(page)
+  await expectNoSidewaysScroll(page)
+  await page.goto('/#settings/hardware')
+  await expectCleanText(page)
+  await expectNoSidewaysScroll(page)
+})
+
+forEachViewport('settings secrets list is aligned and health is clean', async ({ page }) => {
+  await page.goto('/#settings/secrets')
+  await expectAlignedList(page, 'secrets')
+  await expectCleanText(page)
+  await page.goto('/#settings/health')
+  await expectCleanText(page)
+  await expectNoSidewaysScroll(page)
+})
+
+forEachViewport('settings backup and reset offer no control the box cannot honour', async ({ page }) => {
   await page.goto('/#settings/backup')
-  await page.locator('#se-reset-btn .u-btn').click()
-  await expect(page.locator('.u-modal .u-btn-danger')).toBeDisabled()
+  for (const id of ['#se-backup', '#se-restore', '#se-reset']) await expect(page.locator(id)).toContainText('not available yet')
+  await expect(page.locator('.se-row button, .se-row input, .se-row [role=switch]')).toHaveCount(0)
+  await expectCleanText(page)
+  await expectNoSidewaysScroll(page)
 })
 
 forEachViewport('settings about shows the version', async ({ page }) => {

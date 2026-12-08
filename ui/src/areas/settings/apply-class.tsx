@@ -1,6 +1,5 @@
 import { useApplyPlan } from '../../api/hooks/useSettings'
-import { StateMark } from '../../ui'
-import { COPY } from './copy'
+import { COPY, text } from './copy'
 import { applyClassOf, fill, type ApplyClass } from './pending'
 
 export interface ApplyInfo {
@@ -18,14 +17,14 @@ export function useApplyClass(path: string): ApplyInfo {
   return { applyClass: applyClassOf(entry?.apply_class), service: entry?.services?.[0] }
 }
 
-/** The mark that says how a setting applies. The words live in its tip. */
+/** The pill that says how a setting applies. Nothing for an instant one. */
 export function ApplyMark({ info }: { info: ApplyInfo }) {
-  const tone = info.applyClass === 'now' ? 'ok' : info.applyClass === 'service' ? 'warn' : 'err'
-  const tip =
-    info.applyClass === 'now'
-      ? COPY.tip.applyNow
-      : info.applyClass === 'service'
-        ? fill(COPY.tip.applyService, { svc: info.service ?? '' })
-        : COPY.tip.applyHal0
-  return <StateMark tone={tone} tip={tip} />
+  if (info.applyClass === 'now') return null
+  const tip = info.applyClass === 'service' ? fill(COPY.tip.applyService, { svc: info.service ?? '' }) : COPY.tip.applyHal0
+  const word = info.applyClass === 'service' ? fill(text('restartsSvc'), { svc: info.service ?? '' }) : text('restartsHal0')
+  return (
+    <span className={`se-cls${info.applyClass === 'hal0' ? ' self' : ''}`} data-tip={tip}>
+      {word}
+    </span>
+  )
 }
