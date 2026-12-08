@@ -37,8 +37,6 @@ ALLOWED: frozenset[tuple[str, str]] = frozenset(
 #: that is not HERMES_HOME, so the parameter rule does not apply.
 NOT_AGENT_HOME: frozenset[tuple[str, str]] = frozenset(
     {
-        # the Pi agent's profile home
-        ("agents/overview.py", "pi_profile_checks"),
         # a coding-agent client's own home (~/.hindsight)
         ("memory/compat_client.py", "_allowed_owners"),
         ("memory/compat_client.py", "_write_here"),
@@ -46,19 +44,6 @@ NOT_AGENT_HOME: frozenset[tuple[str, str]] = frozenset(
         ("memory/compat_client.py", "write_client_config"),
         ("memory/compat_client.py", "_as_home_owner"),
         ("memory/compat_client.py", "_read_here"),
-        # the Pi coder's own home
-        ("agents/pi_coder/driver.py", "_resolved_in"),
-        ("agents/pi_coder/driver.py", "_read_target_in"),
-        ("agents/pi_coder/driver.py", "_home_read_meta"),
-        ("agents/pi_coder/driver.py", "_read_home_file"),
-        ("agents/pi_coder/driver.py", "_foreign_owned_entries"),
-        ("agents/pi_coder/driver.py", "_require_profile_owned"),
-        ("agents/pi_coder/driver.py", "_in_home"),
-        ("agents/pi_coder/driver.py", "_home_write"),
-        ("agents/pi_coder/driver.py", "_home_remove"),
-        ("agents/pi_coder/driver.py", "_deploy_extension"),
-        ("agents/pi_coder/driver.py", "_other_pi_sections"),
-        ("agents/pi_coder/driver.py", "deploy"),
         # the memory engine's home, and coding-agent clients' homes
         ("memory/embedder_switch.py", "preflight"),
         ("memory/fold_in.py", "preflight"),

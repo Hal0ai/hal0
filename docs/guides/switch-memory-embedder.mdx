@@ -33,7 +33,7 @@ pause, no file.
 - **The engine is taken away from every other client.** For the whole run it
   listens only on a private loopback port that the switch picks. That is the
   only way to keep a client that writes to the engine's own port (the
-  Hindsight coding-agents plugin, the Pi coder's plugin) from changing a bank
+  Hindsight coding-agents plugin) from changing a bank
   while it is being rebuilt. Such a client simply fails to connect.
 - **Recall does not work**, for the whole run and not only during restarts.
   hal0 sees the engine as down: recall, search and reflect answer

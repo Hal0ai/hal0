@@ -34,7 +34,6 @@ from pydantic import (
     Field,
     PrivateAttr,
     ValidationInfo,
-    field_serializer,
     field_validator,
     model_serializer,
     model_validator,
@@ -553,16 +552,6 @@ class SlotConfig(BaseModel):
     # ``SlotManager.load()``'s empty-model guard, and every routability check
     # already required a model id. A file still carrying ``enabled`` is refused
     # (REMOVED_SLOT_KEYS).
-    # HAL0-SUNSET: v2.0.0 — runtime is Literal["container"] only; field is ceremony, drop it.
-    runtime: Literal["container"] = Field(
-        default="container",
-        description=(
-            "DEPRECATED (kept one release): slot runtime engine. 'container' "
-            "(podman, managed by ContainerProvider) is the only runtime; "
-            "legacy values are migrated on load. See the "
-            "container-runtime design doc §3."
-        ),
-    )
     profile: str | None = Field(
         default=None,
         description=(
@@ -3926,24 +3915,13 @@ class MemoryConfig(BaseModel):
             "store still on its pre-two-bank layout. Needs a hal0-api restart."
         ),
     )
-    # HAL0-SUNSET: v2.0.0 — 'cognee' engine literal retired here. It is no
-    # longer an accepted config value (was previously a back-compat alias
-    # that resolved to hindsight at runtime). provider_from_config's runtime
-    # resolution still treats any *unrecognized* engine as Hindsight as a
-    # defense-in-depth fallback for callers that bypass this validator
-    # (e.g. duck-typed namespaces), but a hal0.toml with engine = "cognee"
-    # now fails config validation outright — the Cognee store has been dark
-    # since v0.4.
     engine: str = Field(
         default="hindsight",
         description=(
             "Active memory engine. 'hindsight' (default) is the platform "
             "engine; 'pgvector' is the in-memory, non-durable fallback. "
             "'mem0' is accepted but not implemented: hal0 logs a warning and "
-            "runs Hindsight. The legacy "
-            "'cognee' value was retired in v1.0.0 (the Cognee store has been "
-            "dark since v0.4 and its wrapper was removed) — a hal0.toml "
-            "still carrying it must be updated to 'hindsight'."
+            "runs Hindsight. Any other value is refused."
         ),
     )
 
@@ -4174,9 +4152,8 @@ class ActivityConfig(BaseModel):
     # any persisted config. ``0`` is already unreachable as a genuine row cap
     # (below the ``ge=100`` floor), so it is reserved as the on-disk spelling
     # of "unlimited" — see ``_normalise_max_rows`` (load) and
-    # ``_serialize_max_rows`` (save) below. Same fix shape as
-    # ``BrainChatConfig.tool_model`` / ``BRAIN_TOOL_MODEL_DISABLED`` (#1644):
-    # give the unrepresentable sentinel a real word/value on disk instead of
+    # ``_serialize_max_rows`` (save) below.
+    # Give the unrepresentable sentinel a real word/value on disk instead of
     # relying on ``exclude_none`` to round-trip it.
     max_rows: int | None = Field(
         default=50_000,
@@ -4214,211 +4191,6 @@ class ActivityConfig(BaseModel):
         return data
 
 
-#: Where the steward sends TOOL turns when nothing else says otherwise. ADR-0023's
-#: always-on LLM anchor — the model every ``hal0/<slot>`` fallback chain ends in,
-#: and the slot ``installer/etc-hal0/slots/agent.toml`` seeds.
-BRAIN_TOOL_MODEL_DEFAULT = "hal0/agent"
-
-#: The spellings that mean "deliberately route tool turns nowhere". Written out
-#: because the obvious spelling — the empty string — is indistinguishable on
-#: disk from a key nobody set, and silently disabling tool routing is exactly
-#: the failure this vocabulary exists to prevent. See
-#: :meth:`BrainChatConfig._normalise_tool_model`.
-BRAIN_TOOL_MODEL_DISABLED = frozenset({"off", "none", "disabled"})
-
-
-class BrainChatConfig(BaseModel):
-    """``[brain_chat]`` — the dashboard's agent-chat steward (hal0-brain).
-
-    Guardrails and loop tuning for the slide-out chat that administers the
-    instance through tools (slots, models, benchmarks, the Operator Board).
-
-    ``enabled`` is a hard kill switch: when false the endpoint refuses every
-    turn, so the steward chat is off. ``read_only`` keeps the chat answering
-    and reading state but refuses every mutating or admin-write tool
-    server-side — a guardrail that holds INDEPENDENTLY of the ``hal0-brain``
-    persona's ``tools_allowed`` / approval policy (a persona edit can loosen
-    the persona, never this). ``model`` overrides which model/slot the chat
-    drives (e.g. ``hal0/npu`` to run the steward on the NPU chat slot); empty
-    keeps the persona's ``preferred_model`` (``hal0/brain``, which itself
-    falls back to the ``agent`` slot). ``max_rounds`` bounds the per-turn tool
-    loop (runaway backstop); ``completion_timeout_s`` is the transport timeout
-    for each LLM round against the target slot.
-
-    Context floor (fresh-box finding, docs/rework/r4-stage-validation.md
-    "steward config note"): whichever slot ends up serving the chat --
-    ``model`` here, the persona's ``preferred_model``, or the ``hal0/brain``
-    -> ``agent`` resolver fallback -- MUST be loaded with at least 8k tokens
-    of context. The built-in hal0-brain system prompt alone is ~7.3k tokens
-    before any conversation history or tool schemas are added; a smaller
-    context window truncates the prompt and the steward degrades silently
-    (malformed tool calls, prompt-following failures) rather than failing
-    loudly. Separately, a ``model`` (or resolver fallback) that resolves to
-    NO loaded slot at all 404s the self ``/v1/chat/completions`` call
-    outright -- surfaced by :mod:`hal0.brain.chat` as an actionable SSE
-    ``error`` frame (naming the model tried and how to fix it) rather than
-    the raw transport failure.
-
-    ``extra="forbid"`` (P3-schema Part C): a leaf tunable table. Previously
-    had no explicit ``model_config`` (pydantic's default is ``"ignore"``, not
-    ``"allow"``) -- made explicit here rather than left implicit.
-    """
-
-    model_config = {"populate_by_name": True, "extra": "forbid"}
-
-    enabled: bool = Field(
-        default=True,
-        description=(
-            "Hard kill switch for the dashboard's agent-chat steward. When "
-            "false, every chat turn is refused and the slide-out chat is off."
-        ),
-    )
-    # Ships TRUE (KB-2/3): the steward answers and reads state out of the box,
-    # but every mutating / admin-write tool is refused server-side until an
-    # operator explicitly opts in with [brain_chat] read_only=false. Safe
-    # default over convenient default — the widening path is one config line.
-    read_only: bool = Field(
-        default=True,
-        description=(
-            "When true (the shipped default), the steward answers and reads "
-            "state but every mutating or admin-write tool is refused "
-            "server-side — independently of the persona's own tool policy. "
-            "The steward's own memory_add into its private namespace is the "
-            "one exception (#2658). "
-            "Set false to let the steward act on the instance through tools."
-        ),
-    )
-    # Empty → persona preferred_model (hal0/brain). Set to a virtual slot model
-    # like "hal0/npu" / "hal0/utility" to drive the steward on that slot; an
-    # explicit per-request ``model`` in the chat body still wins over this.
-    # Whatever slot this ends up pointing at (directly, via the persona, or
-    # via the hal0/brain -> agent resolver fallback) needs >= 8k context —
-    # the steward system prompt alone is ~7.3k tokens — and must actually be
-    # LOADED, or the chat 404s (see BrainChatConfig docstring above).
-    model: str = Field(
-        default="",
-        description=(
-            "Which model/slot drives the steward chat. Empty keeps the "
-            "persona's preferred_model (hal0/brain, itself falling back to "
-            "the agent slot); set to a virtual slot like 'hal0/npu' to pin "
-            "the steward there. Whatever this resolves to must be loaded "
-            "with >= 8k context, or the chat fails outright."
-        ),
-    )
-    # Route tool-calling ROUNDS to a capable, tool-format-compatible model —
-    # the escape hatch for boxes whose ``model`` (the shipped ~1.1B brain slot)
-    # can't emit tool calls the local runtime parses natively (it leaks/500s).
-    # Point it at a model that tool-calls cleanly on this runtime (a capable
-    # local slot like ``hal0/agent``, or the fallback provider). Default
-    # "hal0/agent" per spec-p3-brain.final.md §5a + ADR-0023 (always-on anchor
-    # every fallback chain ends in), resolved through the normal virtual-model
-    # chain (:mod:`hal0.normalize.resolver`).
-    #
-    # PER ROUND, NOT PER CONVERSATION. Plain-chat rounds stay on ``model`` —
-    # that is the whole point of a fast 1B steward — and only a round that
-    # needs a tool reroutes here; once a turn is in a tool chain the tool model
-    # finishes it (it, not the 1B, reads the ``role: tool`` payloads). An
-    # explicit per-request ``model`` sets the CHAT model and does NOT suppress
-    # the reroute: the dashboard sends one on every message, so treating it as
-    # a whole-turn pin would disable this feature in the only UI that uses it.
-    # Implementation + measured failure modes: :func:`hal0.brain.chat
-    # ._tool_routing_llm`.
-    #
-    # EMPTY STRING IS NOT "DISABLED" — see _normalise_tool_model below. A live
-    # box was found with `[brain_chat] tool_model = ""`, which silently
-    # overrode this default; it is now coerced back to the default with a loud
-    # warning. Opting OUT is spelled explicitly: "off" / "none" / "disabled".
-    tool_model: str = Field(
-        default=BRAIN_TOOL_MODEL_DEFAULT,
-        description=(
-            "Where a tool-calling ROUND reroutes when the chat model can't "
-            "emit tool calls this runtime parses. Default 'hal0/agent' — the "
-            "always-on fallback anchor — but that slot ships unbound on a "
-            "fresh install, so the first tool turn has nowhere to go until "
-            "an operator pulls a model into it. Per-round, not per-"
-            "conversation: plain chat stays on 'model'. An empty string is "
-            "coerced back to the default with a warning — to genuinely "
-            "disable tool routing, set 'off', 'none', or 'disabled'."
-        ),
-    )
-    max_rounds: int = Field(
-        default=8,
-        ge=1,
-        le=100,
-        description=(
-            "Runaway backstop: max tool-calling rounds in one chat turn "
-            "before the steward stops and returns whatever it has."
-        ),
-    )
-    completion_timeout_s: float = Field(
-        default=300.0,
-        gt=0,
-        description=(
-            "Transport timeout (seconds) for each LLM round against the "
-            "target slot. A round that exceeds this fails the turn with a "
-            "timeout error instead of hanging indefinitely."
-        ),
-    )
-
-    @field_validator("tool_model", mode="before")
-    @classmethod
-    def _normalise_tool_model(cls, v: Any) -> str:
-        """Coerce an empty ``tool_model`` back to the default, loudly.
-
-        The trap this closes: ``tool_model = ""`` in ``hal0.toml`` is
-        indistinguishable, on disk, from "I never set this". It is *not*
-        indistinguishable to pydantic — an explicit empty string overrides the
-        ``"hal0/agent"`` default — so a config that looks unset silently
-        removes the steward's tool-routing target. There is no error, no
-        warning, and no observable symptom except that tool turns quietly stop
-        going anywhere useful. That is the worst class of config bug: it looks
-        like nothing happened.
-
-        Somebody who genuinely wants no tool routing has to say so out loud,
-        with one of :data:`BRAIN_TOOL_MODEL_DISABLED`, which normalises to the
-        empty string internally. That keeps the "no reroute" behaviour
-        reachable while making it impossible to arrive at by accident.
-        """
-        if v is None:
-            return BRAIN_TOOL_MODEL_DEFAULT
-        if not isinstance(v, str):
-            return v  # let pydantic's own str validation produce the error
-        text = v.strip()
-        if not text:
-            log.warning(
-                "[brain_chat] tool_model is empty — an explicit empty string OVERRIDES the "
-                "%r default and would leave the steward's tool turns with no target. "
-                "Using %r. To genuinely disable tool routing, set tool_model to one of %s.",
-                BRAIN_TOOL_MODEL_DEFAULT,
-                BRAIN_TOOL_MODEL_DEFAULT,
-                sorted(BRAIN_TOOL_MODEL_DISABLED),
-            )
-            return BRAIN_TOOL_MODEL_DEFAULT
-        if text.lower() in BRAIN_TOOL_MODEL_DISABLED:
-            return ""
-        return text
-
-    @field_serializer("tool_model")
-    def _serialize_tool_model(self, value: str) -> str:
-        """Persist "disabled" as a word, not the empty string (#1644).
-
-        In-memory/runtime, "no tool routing" is represented as ``""`` — every
-        consumer (:func:`hal0.brain.chat._tool_routing_llm` et al.) treats a
-        falsy ``tool_model`` as "don't reroute". But :meth:`_normalise_tool_model`
-        treats an on-disk ``tool_model = ""`` as "nobody set this" and coerces
-        it back to :data:`BRAIN_TOOL_MODEL_DEFAULT`. Dumping ``""`` straight to
-        ``hal0.toml`` for the disabled state collided with that rule: save
-        wrote ``""``, the next load saw an "unset" empty string and silently
-        re-enabled routing.
-
-        Route around the collision by giving the disabled state a word on
-        disk. ``"off"`` round-trips cleanly back through
-        ``_normalise_tool_model`` to ``""`` on the next load, same as any
-        other spelling in :data:`BRAIN_TOOL_MODEL_DISABLED`.
-        """
-        return "off" if value == "" else value
-
-
 class SecurityConfig(BaseModel):
     """[security] section — persisted auth-enforcement posture (KB-1 / O19).
 
@@ -4439,9 +4211,7 @@ class SecurityConfig(BaseModel):
     the ``HAL0_REQUIRE_AUTH`` env var wins over this persisted value, which
     in turn wins over the OFF default.
 
-    ``extra="forbid"`` (P3-schema Part C leaf-table policy, same as
-    ``[brain_chat]``): a typo'd key in the SECURITY section must fail loudly
-    at load, never silently no-op an enforcement toggle.
+    ``extra="forbid"`` makes a typo in the security section fail at load.
     """
 
     model_config = {"populate_by_name": True, "extra": "forbid"}
@@ -4982,7 +4752,6 @@ class Hal0Config(BaseModel):
     models: ModelsConfig = Field(default_factory=ModelsConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     activity: ActivityConfig = Field(default_factory=ActivityConfig)
-    brain_chat: BrainChatConfig = Field(default_factory=BrainChatConfig)
     security: SecurityConfig = Field(default_factory=SecurityConfig)
     network: NetworkConfig = Field(default_factory=NetworkConfig)
     bridge: BridgeConfig = Field(default_factory=BridgeConfig)
@@ -5037,7 +4806,6 @@ __all__ = [
     "AgentConfig",
     "AgentMCPConfig",
     "AgentMetadataConfig",
-    "BrainChatConfig",
     "DeviceLiteral",
     "DispatcherConfig",
     "GPUInfo",

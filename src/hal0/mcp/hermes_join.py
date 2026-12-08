@@ -1,18 +1,14 @@
-"""The Hermes/brain exposure join for user-installed MCP servers (ADR-0015).
+"""The Hermes exposure join for user-installed MCP servers (ADR-0015).
 
 `src/hal0/mcp/installed.py` persists the operator's install/tool/exposure
-choices; this module is what makes an `exposure.hermes` (or `.brain`) flag
+choices; this module is what makes an `exposure.hermes` flag
 actually reach the agent. It has four jobs, run together as
 :func:`sync_exposure` after every registry mutation that can change the
 desired set (install, uninstall, and the ``PATCH /tools``/``/exposure``/
 ``/config`` routes):
 
 1. Recompute the desired ``mcp_servers`` set for Hermes's main config and
-   the hal0-brain profile config, and additively apply / surgically remove
-   entries via :func:`hal0.agents.hermes_provision.apply_mcp_server_entries`
-   / :func:`~hal0.agents.hermes_provision.apply_brain_profile_mcp_entries` —
-   the two functions ADR-0015 added specifically so this module doesn't
-   need a second "how to edit Hermes config" mechanism.
+   apply it via :func:`hal0.agents.hermes_provision.apply_mcp_server_entries`.
 2. Mirror each exposed record's ``[tools]`` policy into the seed TOML at
    ``/etc/hal0/agents/hermes.toml`` so
    :meth:`hal0.agents.mcp_client.AgentMCPClient.classify` governs
@@ -59,10 +55,10 @@ from hal0.mcp.probe import build_headers
 
 log = structlog.get_logger(__name__)
 
-#: hal0's two-consumer scope for v1 (ADR-0015 §Decision 3/4). ``openwebui``
+#: Hermes is the supported exposure target (ADR-0015 §Decision 3/4). ``openwebui``
 #: and ``opencode`` have no join mechanism and are rejected at the route
 #: layer with ``mcp.exposure_unsupported`` before this module ever runs.
-JOIN_TARGETS = ("hermes", "brain")
+JOIN_TARGETS = ("hermes",)
 
 #: Agent identity tag applied to every user-installed server's headers —
 #: mirrors the tag `_build_config_overlay` applies to the two builtins
@@ -214,7 +210,7 @@ def _desired_entries(target: str) -> dict[str, dict[str, Any]]:
 
     Only ``streamable-http``/``sse`` records qualify — ``stdio`` has no
     supervisor yet (ADR-0015 "Deferred"), so a stdio record's
-    ``exposure.hermes``/``.brain`` is rejected before it ever reaches
+    ``exposure.hermes`` is rejected before it ever reaches
     here (see ``routes/mcp.py``'s ``PATCH /exposure`` handler). Until
     hal0 enforces a record's ``[tools]`` policy on Hermes's call path
     (:data:`hal0.mcp.installed.AGENT_CALL_PATH_ENFORCED`, #2303), every
@@ -301,9 +297,7 @@ def _entry_drifted(desired: dict[str, Any], persisted: Any) -> bool:
 def _report_errors(report: dict[str, Any]) -> list[str]:
     """Every error in a :func:`sync_exposure` report, per-target ones prefixed.
 
-    The writers report under ``report[<target>]`` (``errors``, the brain
-    writer's single ``error``, ``remove_errors``); only writer exceptions
-    reach the top-level ``errors``. Deduplicated, order kept.
+    Read both the top-level errors and the Hermes writer errors, preserving order.
     """
     out: list[str] = list(report.get("errors") or [])
     for target in JOIN_TARGETS:
@@ -316,7 +310,7 @@ def _report_errors(report: dict[str, Any]) -> list[str]:
 
 
 def reconcile_stale_joins() -> list[str]:
-    """Bring Hermes/brain joins back in line with the registry; run at hal0-api startup.
+    """Bring Hermes joins back in line with the registry; run at hal0-api startup.
 
     :func:`sync_exposure` otherwise runs only from MCP mutation routes, so
     after an upgrade (#2304):
@@ -396,7 +390,7 @@ def _seed_tools_block(records_by_id: dict[str, InstalledServer]) -> dict[str, An
 
 
 def sync_exposure(*, only_server_id: str | None = None) -> dict[str, Any]:
-    """Recompute + apply the Hermes/brain join for every exposed server.
+    """Recompute + apply the Hermes join for every exposed server.
 
     Called after any registry mutation that can change the desired set.
     ``only_server_id`` narrows the post-sync re-probe to one server (the
@@ -404,7 +398,7 @@ def sync_exposure(*, only_server_id: str | None = None) -> dict[str, Any]:
     desired set, since an uninstall/disable can change what should be
     *removed* for servers other than the one just mutated.
 
-    Returns a report dict merging both targets' results plus a `probe`
+    Returns a report dict with the Hermes result plus a `probe`
     key for the re-probed server(s); never raises — every failure is
     folded into `errors`.
     """
@@ -413,10 +407,9 @@ def sync_exposure(*, only_server_id: str | None = None) -> dict[str, Any]:
     old_manifest = _load_manifest()
     old_no_proxy_hosts = _load_no_proxy_hosts()
     new_manifest: dict[str, Any] = {}
-    report: dict[str, Any] = {"hermes": {}, "brain": {}, "errors": []}
+    report: dict[str, Any] = {"hermes": {}, "errors": []}
 
     all_records = {r.id: r for r in list_enabled_exposed(target="hermes")}
-    all_records.update({r.id: r for r in list_enabled_exposed(target="brain")})
 
     desired_by_target: dict[str, dict[str, dict[str, Any]]] = {}
     for target in JOIN_TARGETS:
@@ -425,17 +418,12 @@ def sync_exposure(*, only_server_id: str | None = None) -> dict[str, Any]:
         previously_owned = set(old_manifest.get(target, []))
         remove_ids = sorted(previously_owned - set(desired))
         try:
-            if target == "hermes":
-                result = hermes_provision.apply_mcp_server_entries(
-                    desired,
-                    remove_ids=remove_ids,
-                    hermes_home=_hermes_home(),
-                    venv=_hermes_venv(),
-                )
-            else:
-                result = hermes_provision.apply_brain_profile_mcp_entries(
-                    desired, remove_ids=remove_ids, hermes_home=_hermes_home()
-                )
+            result = hermes_provision.apply_mcp_server_entries(
+                desired,
+                remove_ids=remove_ids,
+                hermes_home=_hermes_home(),
+                venv=_hermes_venv(),
+            )
         except Exception as exc:
             log.warning("hal0.mcp.hermes_join.apply_failed", target=target, error=str(exc))
             report["errors"].append(f"{target}: {exc}")
@@ -460,8 +448,7 @@ def sync_exposure(*, only_server_id: str | None = None) -> dict[str, Any]:
     _write_manifest(new_manifest)
 
     # Seed TOML mirror (classify() source) always reflects hermes-exposed
-    # records — brain has no separate policy axis, it shares the same
-    # per-server ToolPolicy. Pruning uses the PRE-sync "hermes" ownership
+    # records. Pruning uses the PRE-sync "hermes" ownership
     # set (`old_manifest`, not `new_manifest`) — an id already written to
     # `new_manifest` above is never a stale entry to prune.
     hermes_desired_records = {
@@ -475,7 +462,7 @@ def sync_exposure(*, only_server_id: str | None = None) -> dict[str, Any]:
         log.warning("hal0.mcp.hermes_join.seed_mirror_failed", error=str(exc))
         report["errors"].append(f"seed_toml: {exc}")
 
-    changed_ids = set(report["hermes"].get("removed", [])) | set(report["brain"].get("removed", []))
+    changed_ids = set(report["hermes"].get("removed", []))
     if only_server_id:
         changed_ids.add(only_server_id)
     probes: dict[str, Any] = {}

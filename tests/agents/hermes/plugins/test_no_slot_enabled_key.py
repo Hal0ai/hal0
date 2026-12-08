@@ -14,7 +14,7 @@ pre-#1369 code fails a test instead of shipping.
 
 Scope note: this is a source-text check over the plugin trees, deliberately
 coarse. It is NOT a check on hal0's own ``enabled`` uses elsewhere — several are
-legitimate and unrelated (``BrainChatConfig.enabled``, ``mcp/admin.py``'s
+legitimate and unrelated (``mcp/admin.py``'s
 upstream-provider routing kill-switch, ``CapabilitySelection.enabled`` in
 capabilities.toml). Only these two trees are pinned.
 

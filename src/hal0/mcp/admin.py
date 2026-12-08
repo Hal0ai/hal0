@@ -136,7 +136,7 @@ Deliberate exclusions
 Some REST/CLI-level capabilities are intentionally NOT surfaced as admin
 MCP tools (policy decisions, not coverage gaps) — see
 :data:`EXCLUDED_TOOLS` for the full name → reason table (board CRUD,
-brain chat, the updater surface, auth rotation, credential reads, agent
+the updater surface, auth rotation, credential reads, agent
 session administration).
 
 Authentication
@@ -2122,7 +2122,7 @@ def tool_param_schema(tool: str) -> dict[str, Any]:
 
     Path args come from the installed map when present, else from the tool's
     ``TOOL_NAME_ALIASES`` route_id — so the advertised schema is correct even
-    if a caller (e.g. brain chat) builds it before the map is installed.
+    if a caller builds it before the map is installed.
     """
     path_args = _declared_path_args(tool)
     properties: dict[str, Any] = {arg: {"type": "string"} for arg in path_args}
@@ -2987,14 +2987,14 @@ async def _project_system_info(
     base_url: str,
     memory_dispatcher: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None,
 ) -> Any:
-    """Project ``GET /api/system-info`` for MCP callers and the steward (#3856).
+    """Project ``GET /api/system-info`` for MCP callers (#3856).
 
     The REST body is untouched. Here the runner catalogue's per-row ``backend``
     (the runner's default lane, not what serves models) is renamed
     ``default_lane``, and ``serving_backends`` is put first: the backends with a
     model loaded now, read through the same ``backend_list`` tool path (so it
     cannot be computed a second way). Empty list when nothing is serving.
-    Every MCP caller and the brain steward reach this through :func:`dispatch`.
+    Every MCP caller reaches this through :func:`dispatch`.
     """
     if not isinstance(payload, dict) or payload.get("status") == "error":
         return payload
@@ -3704,10 +3704,7 @@ _ANNOTATIONS.update(_MEMORY_TOOL_ANNOTATIONS)
 # ── Tool catalog descriptions ────────────────────────────────────────────────
 #
 # Single source of truth for the tool surface's names + descriptions.
-# build_server registers exactly this dict; the dashboard's agent chat
-# (hal0.api.routes.board_chat) surfaces the same catalog as OpenAI tool
-# schemas and routes calls through the same ``dispatch`` core — keep
-# descriptions agent-facing (state required args + side effects).
+# build_server registers this catalog. Describe required arguments and side effects.
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
     # ── Autonomous read ─────────────────────────────────────────────────
@@ -4173,16 +4170,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
 # labels, NOT tool names — they must never collide with a real catalog tool
 # (checked by :func:`_validate_catalog`).
 EXCLUDED_TOOLS: dict[str, str] = {
-    "board_crud": (
-        "Board CRUD (create/update/move cards) is better reached via the KB-2/3 "
-        "brain tool tiers than a raw MCP REST passthrough — a policy call, not "
-        "a coverage gap."
-    ),
-    "brain_chat": (
-        "Steward/brain chat is its own SSE surface (hal0.api.routes.board_chat), "
-        "not a stateless request/response REST passthrough — doesn't fit the "
-        "admin tool shape."
-    ),
+    "board_crud": "Board mutations use the dedicated Board API.",
     "updater_apply": (
         "Self-update/restart (apply/commit/rollback/prepare/restart-slots, plus the "
         "channel PUT) is a destructive host-level action; exposing it as an MCP tool "

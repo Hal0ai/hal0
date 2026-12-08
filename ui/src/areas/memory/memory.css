@@ -1,0 +1,141 @@
+/* The memory area. Tokens only: no colour, length, radius or grid template of its own. */
+
+.mm-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.mm-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.mm-title {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  color: var(--fg);
+}
+
+.mm-count {
+  font-size: var(--text-sm);
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mm-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.mm-engine {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  padding: var(--space-4) var(--space-5);
+}
+
+.mm-engine-text {
+  font-size: var(--text-sm);
+  color: var(--fg-2);
+}
+
+.mm-spacer {
+  flex: 1;
+}
+
+.mm-engine-slot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 0 var(--space-5) var(--space-4);
+}
+
+.mm-engine-slot-label {
+  font-size: var(--text-sm);
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+
+.mm-chips {
+  /* The tag icons in a chip are small; the shared icon size is the default. */
+  --icon-size: var(--icon-size-sm);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.mm-issues {
+  padding: var(--space-4) var(--space-5);
+}
+
+.mm-empty {
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+}
+
+.mm-graph {
+  width: 100%;
+  height: auto;
+  background: var(--bg-1);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+.mm-graph-line {
+  stroke: var(--line-strong);
+  stroke-width: 1;
+}
+
+.mm-graph-node {
+  stroke: var(--bg);
+  stroke-width: 1;
+  cursor: pointer;
+}
+
+.mm-graph-node-picked {
+  fill: var(--accent);
+}
+
+.mm-graph-label {
+  fill: var(--fg-3);
+  font-size: var(--text-xs);
+  font-family: var(--font-sans);
+}
+
+.mm-graph-empty {
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+  padding: var(--space-5);
+}
+
+.mm-filters {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.mm-origin {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  color: var(--fg-2);
+  font-size: var(--text-sm);
+}
+
+.mm-drawer-text {
+  color: var(--fg);
+  font-size: var(--text-md);
+  line-height: var(--leading-normal);
+  white-space: pre-wrap;
+  margin: 0 0 var(--space-4);
+}

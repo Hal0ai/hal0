@@ -48,7 +48,7 @@ global flag is controlled per-command via environment variables instead — see
 | `hal0 serve` | Start the hal0 API server (used by `hal0-api.service`). | `--host` (default `127.0.0.1`, env `HAL0_BIND_HOST`), `--port` (default `8080`, env `HAL0_PORT`), `--reload` |
 | `hal0 uninstall` | Uninstall hal0. Conservative by default. | `--purge`, `--force`/`-f` (honors `HAL0_FORCE=1`), `--dev` (tears down a dev install at `$PWD/.hal0ai`) |
 | `hal0 bench ...` | Benchmark pipeline. Raw argparse passthrough (`allow_extra_args`), see [Model roster & benchmarks](/docs/reference/model-roster-benchmark/). | verbs: `plan, run, worker, status, results, history, reindex, devices, publish, eval, bundle, upload` |
-| `hal0 chat` | Interactive chat REPL. | `--model` (default `"agent"`), `--base-url` (default `http://127.0.0.1:8080/v1`, env `HAL0_CHAT_BASE_URL`), `--no-stream`, `--brain` (talk to the hal0-brain steward instead) |
+| `hal0 chat` | Interactive chat REPL. | `--model` (default `"agent"`), `--base-url` (default `http://127.0.0.1:8080/v1`, env `HAL0_CHAT_BASE_URL`), `--no-stream` |
 | `hal0 system-info` | Host system info. | `--json` |
 | `hal0 ports` | Port allocation view. | `--json` |
 | `hal0 setup` | First-run provisioning (an internal fallback, hidden from `hal0 --help` — see caution above). | see below |
@@ -89,7 +89,7 @@ hal0 update component <id> [--check] [--target REF] [--clear-override] [--yes|-y
 |---|---|
 | `--channel` | Switch this box to an update channel and save it, then check and update. With `--check` it is a preview instead: it shows what that channel offers and saves nothing. To change channel without updating, use `hal0 update channel set <name>`. |
 | `--check` | Check for updates and stop before applying. With `--channel`, previews that channel and saves nothing. |
-| `--rollback` | Roll back to the previous version. When it predates per-slot tune overrides ([ADR-0045](/docs/adr/0045-slots-carry-a-sparse-tune-override-table)), the keys it refuses are removed first: `[tune]` from slot files, `reasoning_effort` and `reasoning_budget` from `profiles.toml`, and stack entry `tune` plus embedded profile reasoning keys from `stacks.toml`. Each changed file is copied to `<file>.bak-<stamp>` first and listed under `tune_stripped` in the response. Updating forward does not put the keys back. When it predates the per-model provider catalog (v1.8.0), `curated`, `models`, `catalog_id` and `budget_monthly_usd` are removed from every `[[upstream]]` row of `upstreams.toml` the same way (a converted row gets its pre-conversion `model_filters` back from `upstreams.toml.pre-convert` when that file has them), and the file is listed under `catalog_stripped`. Updating forward converts the rows again. |
+| `--rollback` | Roll back to the previous version. When it predates per-slot tune overrides ([ADR-0045](/docs/adr/0045-slots-carry-a-sparse-tune-override-table)), the keys it refuses are removed first: `[tune]` from slot files, `reasoning_effort` and `reasoning_budget` from `profiles.toml`, and stack entry `tune` plus embedded profile reasoning keys from `stacks.toml`. Each changed file is copied to `<file>.bak-<stamp>` first and listed under `tune_stripped` in the response. Updating forward does not put the keys back. |
 | `--target` | Pin an exact version. A box below the release's `upgrade_from` floor is refused with `system.update_upgrade_path_unsupported`, which names the floor. From 1.6.0 through 1.7.0 the floor is `>=1.4.0`; after 1.7.0 it is `>=1.5.0`. `--target` pins only the version the channel's manifest serves now, so it cannot step a box through an older release: a box below the floor runs that release's installer in place (see [Upgrading from an older release](/docs/guides/update-and-rollback-release-notes/#upgrading-from-an-older-release)). |
 | `--yes` / `-y` | Skip the confirmation prompt. |
 | `--restart-slots` | Bounce every drifted slot (image and argv drift) and stop. |
@@ -103,8 +103,8 @@ update (`die()` → exit 1).
 
 
 `hal0 update status` prints the same hal0 version/channel check plus a
-per-component table (installed / pinned / status) for the six
-release-pinned components — OpenWebUI, runner images, Hermes, Pi, the memory
+per-component table (installed / pinned / status) for the five
+release-pinned components — OpenWebUI, runner images, Hermes, the memory
 decision model, and Hindsight; their pins ride hal0 releases rather than updating
 independently. Exits **2** if any component isn't converged yet
 (`pending`, `stale`, `broken`, or a failure status), so it doubles as a
@@ -119,7 +119,7 @@ absent reads `not-installed` and does not change the exit code.
 per-component alternative to a full `hal0 update` for retrying just the
 piece that's stuck. `--check` prints that component's status row without
 converging it. `<id>` is one of `openwebui`, `runner-images`, `hermes`,
-`pi`, `memory-decision`, `hindsight` (see `hal0 update status` for the live list).
+`memory-decision`, `hindsight` (see `hal0 update status` for the live list).
 
 `memory-decision` is opt-in: `hal0 update component memory-decision` installs
 it (CPU PyTorch, a 1.5 GB model, about 2.7 GB of RAM while it serves), and a
@@ -130,10 +130,6 @@ which never affects the exit code. The same server is driven by
 `hal0 memory decision enable`, `hal0 memory decision disable` and
 `hal0 memory decision remove`. See
 [`[memory.decision]`](/docs/reference/config-schema-memory-lanes/#memorydecision-decision-model).
-
-`sudo hal0 update component pi` re-pins an installed pi and redeploys hal0's extensions into `~/.pi` without touching the extensions you added or your default provider, model and theme. Unlike the other components it runs in the CLI, not the daemon, so it needs root and not a running hal0-api; run it the same way you installed pi. It reruns the pinned installer and refreshes the hal0-memory MCP entry. It refuses, and changes nothing, when pi is not installed, when pi's profile is in a different home than the one it runs in, and when `settings.json` or `mcp.json` is not a JSON object; it takes no `--target` or `--clear-override`. `hal0 update` never re-pins pi; it only reports it. It also points Pi's section of `~/.hindsight/coding-agent.json` at hal0's `/api/memory/compat` with the hal0-managed bridge client `pi-coder`, and prints a line when it minted or rotated that key ([Generated files](/docs/reference/generated-files/)). That file is shared: other Hindsight-backed tools on the box read it too, and only Pi's section is written. The `pi-coder` key also holds the `agents` scope: whoever can read that 0600 file can start Hermes runs.
-
-A plain `hal0 update` only reports pi, and the row never affects the exit code: `update-available` when pi or its adapter is behind the pin (with the command above as a note), `newer-than-pin` when it is ahead, which the command would downgrade, and `unknown` when the pin cannot be read. `--check` needs hal0-api, as for every component, and `POST /api/updates/components/pi/converge` answers 400.
 
 For `hermes`, `--target SHA` builds a vetted commit other than the pin (a full 40-hex commit in `VETTED_HERMES_REFS`; nothing older than the live release). It persists across `hal0 update` until `--clear-override`, and `hal0 update status` shows the row as `override`. The pin's own commit counts as `--clear-override`. Clearing is refused, keeping the override, when the pin is older than the live release; it cannot check an override this release no longer vets, so that case needs a newer pin. Repair rebuilds the override, not the pin; an unvetted override is never built.
 
@@ -234,13 +230,6 @@ every `slots/*.toml` (the typed slot load the daemon runs at boot); it exits
 The `doctor`, `upstream`, `capabilities`, `comfyui`, `agent` and `app` sub-apps have
 their own page,
 [hal0 CLI reference: doctor, upstream, capabilities, ComfyUI, agents & apps](/docs/reference/cli-doctor-agents/).
-
-`sudo hal0 agent repair pi` (`--user NAME` for the account, by default the one that ran
-sudo; `--yes`/`-y` to skip the question) gives the root-owned entries hal0 manages in
-that account's Pi profile back to it. It refuses before changing anything when the
-profile is reached through a link (it never changes owners through one); if it stops
-during the change it names what it had already changed. See
-[Agents](/docs/concepts/agents/#pi-the-optional-terminal-coding-agent).
 
 ## Runner images, profiles, MCP, auth and the rest
 

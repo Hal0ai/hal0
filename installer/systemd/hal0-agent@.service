@@ -2,8 +2,8 @@
 # hal0 bundled-agent template — instance `%i` is the agent id
 # (e.g. `systemctl start hal0-agent@hermes.service` → agent id "hermes").
 #
-# v0.4-ready: a future `hal0-agent@piccoder.service` is a drop-in with
-# a per-instance override under hal0-agent@piccoder.service.d/.
+# v0.4-ready: a future `hal0-agent@<id>.service` is a drop-in with
+# a per-instance override under hal0-agent@<id>.service.d/.
 Description=hal0 agent (%i)
 Documentation=https://github.com/Hal0ai/hal0/blob/main/docs/guides/run-agents.mdx
 

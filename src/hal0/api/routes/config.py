@@ -208,12 +208,12 @@ async def get_urls(request: Request) -> dict[str, object]:
           "api":               "http://<host>:8080" | "https://<host>",
           "hermes":            "" | "https://hermes.<host>",
           "hermes_enabled":    true | false,
-          "hermes_source":     "" | "setting" | "env",
+          "hermes_source":     "" | "setting",
           "comfyui":           "http://<host>:8188" | "https://comfyui.<host>",
           "comfyui_public":    true | false,
           "comfyui_lan":       true | false,
           "comfyui_reason":    "" | "proxy_needs_public_url",
-          "comfyui_source":    "" | "setting" | "env",
+          "comfyui_source":    "" | "setting",
           "comfyui_ip":        "" | "http://<LAN IP>:8188",
         }
 

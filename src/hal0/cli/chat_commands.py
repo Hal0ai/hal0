@@ -16,8 +16,7 @@ note in plan §21.14:
   slot's own configured default.
 * Reasoning-token separation reuses :func:`hal0.toolloop.engine.split_thinking`
   and :func:`hal0.toolloop.engine.assistant_thinking` — the shared tool-loop
-  core both the hal0-brain dashboard chat (``hal0.api.routes.board_chat``)
-  and OmniRouter's re-entrant loop use to fold ``<think>...</think>`` /
+  core OmniRouter's re-entrant loop uses to fold ``<think>...</think>`` /
   DeepSeek-style ``reasoning_content`` out of a completion. Only the
   STRIPPED visible reply is folded back into this REPL's in-memory
   ``messages`` history before the next turn — a long session never re-feeds
@@ -42,16 +41,13 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
-from hal0.cli._shared import _api_base, auth_client, auth_hint
+from hal0.cli._shared import auth_client, auth_hint
 from hal0.normalize.thinking import apply_thinking_policy
 from hal0.toolloop.engine import assistant_text, assistant_thinking, split_thinking
 
 console = Console()
 
-# ADR-0023 canonical chat-slot alias — the tool-calling anchor every
-# fallback chain ends in (see hal0.api.routes.board_chat's BRAIN_SLOT_MODEL
-# docstring). Bare alias, not ``hal0/agent`` — matches what
-# ``_rewrite_chat_slot_alias`` (hal0.api.routes.v1) resolves directly.
+# ADR-0023 canonical chat-slot alias, resolved by the /v1 chat route.
 DEFAULT_MODEL = "agent"
 DEFAULT_BASE_URL = "http://127.0.0.1:8080/v1"
 
@@ -134,9 +130,7 @@ def _raise_for_status(resp: httpx.Response) -> None:
     resp.raise_for_status()
 
 
-def _describe_http_error(
-    exc: httpx.HTTPError, url: str, *, model: str, brain: bool
-) -> tuple[str, str | None]:
+def _describe_http_error(exc: httpx.HTTPError, url: str, *, model: str) -> tuple[str, str | None]:
     """Render an ``httpx`` failure as ``(markup-safe text, optional hint)``.
 
     A server answer carrying the hal0 error envelope
@@ -156,11 +150,10 @@ def _describe_http_error(
             code = error.get("code")
             text = f"{code}: {error['message']}" if code else str(error["message"])
             hint = None
-            if code == "dispatch.no_route" and not brain:
+            if code == "dispatch.no_route":
                 hint = (
                     f"if '{model}' is a slot with no model, load one with "
-                    f"`hal0 slot load {model} --model <id>`, or chat with the "
-                    "steward via `hal0 chat --brain`"
+                    f"`hal0 slot load {model} --model <id>`"
                 )
             return f"{escape(text)}{escape(suffix)}", hint
     return f"{escape(str(exc))}{escape(suffix)}", None
@@ -199,96 +192,6 @@ def _iter_stream_events(
                 continue
             if isinstance(parsed, dict):
                 yield parsed
-
-
-def _iter_brain_sse_events(
-    client: httpx.Client, url: str, body: dict[str, Any]
-) -> Iterator[dict[str, Any]]:
-    """Consume the hal0-brain SSE stream (``{"type": ...}`` frames).
-
-    Distinct framing from the OpenAI-style ``choices[].delta`` chunks
-    :func:`_iter_stream_events` parses for the plain ``/v1`` path: brain
-    frames are ``{"type": "token"|"thinking"|"tool_call"|"tool_result"|
-    "approval_required"|"ping"|"error"|"done", ...}`` (see
-    :mod:`hal0.brain.chat`, mounted at ``POST /api/brain/chat``). Malformed
-    lines are skipped, same tolerance as the ``/v1`` iterator.
-    """
-    with client.stream("POST", url, json=body) as resp:
-        _raise_for_status(resp)
-        for raw in resp.iter_lines():
-            if not raw or not raw.startswith("data:"):
-                continue
-            payload = raw[len("data:") :].strip()
-            try:
-                parsed = jsonlib.loads(payload)
-            except ValueError:
-                continue
-            if isinstance(parsed, dict):
-                yield parsed
-
-
-def _run_brain_turn(session: ChatSession, client: httpx.Client, url: str, user_text: str) -> None:
-    """One turn through the hal0-brain steward (``POST /api/brain/chat``, SSE).
-
-    Unlike the plain ``/v1`` path, tool calls (board CRUD, memory, …) run
-    server-side inside the steward's own tool loop — this just renders the
-    frame stream: tokens live, a dim ``(thinking) …`` prefix for reasoning,
-    and a one-line summary per tool call/result so the operator can follow
-    what the steward did without a dashboard open.
-    """
-    session.history.append({"role": "user", "content": user_text})
-    body: dict[str, Any] = {"messages": list(session.history)}
-    content_parts: list[str] = []
-    reasoning_parts: list[str] = []
-    reasoning_started = False
-    content_started = False
-    console.print("hal0> ", end="", markup=False, highlight=False)
-    for event in _iter_brain_sse_events(client, url, body):
-        etype = event.get("type")
-        if etype == "thinking":
-            text = event.get("text") or ""
-            if not reasoning_started:
-                console.print(
-                    "(thinking) ", end="", style="dim italic", markup=False, highlight=False
-                )
-                reasoning_started = True
-            reasoning_parts.append(text)
-            console.print(text, end="", style="dim italic", markup=False, highlight=False)
-        elif etype == "token":
-            text = event.get("text") or ""
-            if reasoning_started and not content_started:
-                console.print()
-            content_started = True
-            content_parts.append(text)
-            console.print(text, end="", markup=False, highlight=False)
-        elif etype == "tool_call":
-            console.print()
-            console.print(
-                f"[dim]→ tool: {event.get('name')}({event.get('arguments')})[/dim]",
-                markup=False,
-                highlight=False,
-            )
-        elif etype == "tool_result":
-            console.print(
-                f"[dim]← {event.get('name')}: {event.get('result')}[/dim]",
-                markup=False,
-                highlight=False,
-            )
-        elif etype == "approval_required":
-            console.print(
-                f"[yellow]waiting on operator approval for {event.get('name')} "
-                f"(approval_id={event.get('approval_id')})[/yellow]"
-            )
-        elif etype == "notice":
-            # Degradation the operator must see but which is not an error —
-            # e.g. `tools_unavailable` (#1789), where the reply is context-only.
-            console.print(f"[yellow]note:[/yellow] {event.get('message')}")
-        elif etype == "error":
-            console.print(f"[red]error:[/red] {event.get('message')}")
-        elif etype == "done":
-            break
-    console.print()
-    session.finish_assistant_turn("".join(content_parts), "".join(reasoning_parts))
 
 
 def _handle_think_command(session: ChatSession, line: str) -> None:
@@ -368,23 +271,14 @@ def chat_command(
         "--no-stream",
         help="Disable SSE streaming — wait for each full reply instead of printing tokens live.",
     ),
-    brain: bool = typer.Option(
-        False,
-        "--brain",
-        help=(
-            "Talk to the hal0-brain steward (POST /api/brain/chat) instead of the raw "
-            "'agent' chat slot — gets board/memory tool access, at the cost of a "
-            "different (non-OpenAI) SSE frame shape."
-        ),
-    ),
 ) -> None:
-    """Terminal chat REPL over ``/v1/chat/completions`` (or the brain steward with ``--brain``).
+    """Terminal chat REPL over ``/v1/chat/completions``.
 
     In-REPL commands:
 
     \b
       /think on|off|default   force reasoning on/off, or fall back to the
-                               slot's own configured default (ignored with --brain)
+                               slot's own configured default
       /clear                  reset the conversation history
       /quit                   exit (Ctrl-D also works)
 
@@ -392,16 +286,12 @@ def chat_command(
     reachable. Reasoning tokens are always split out of the model's reply
     before it's folded back into history, regardless of ``/think`` state —
     long sessions never balloon the context with the model's own prior
-    chain-of-thought. ``--brain`` always streams (the steward has no
-    non-streaming mode) — ``--no-stream`` is ignored when combined with it.
+    chain-of-thought.
     """
     session = ChatSession(model=model, stream=not no_stream)
-    if brain:
-        url = _api_base().rstrip("/") + "/api/brain/chat"
-    else:
-        url = base_url.rstrip("/") + "/chat/completions"
+    url = base_url.rstrip("/") + "/chat/completions"
     console.print(
-        f"[dim]hal0 chat — {'brain steward' if brain else f'model={model}'} "
+        f"[dim]hal0 chat — model={model} "
         f"think={session.think_mode} stream={session.stream} · {url}[/dim]"
     )
     console.print("[dim]/think on|off|default  ·  /clear  ·  /quit (or Ctrl-D)[/dim]")
@@ -425,14 +315,12 @@ def chat_command(
                 _handle_think_command(session, line)
                 continue
             try:
-                if brain:
-                    _run_brain_turn(session, client, url, line)
-                elif session.stream:
+                if session.stream:
                     _run_streaming_turn(session, client, url, line)
                 else:
                     _run_nonstreaming_turn(session, client, url, line)
             except httpx.HTTPError as exc:
-                text, hint = _describe_http_error(exc, url, model=model, brain=brain)
+                text, hint = _describe_http_error(exc, url, model=model)
                 console.print(f"[red]error:[/red] {text}")
                 if hint:
                     console.print(f"[dim]hint: {escape(hint)}[/dim]")

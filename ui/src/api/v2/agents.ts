@@ -1,0 +1,140 @@
+// Agent and install hooks for the 2.0 Agents area.
+//
+// Routes come from the shared contract (./endpoints.ts). The response shapes come from the
+// merged backend lane A routes: src/hal0/api/routes/agents2.py:120 and :149 wrap the lists in
+// {"agents": [...]} and {"installs": [...]}, so the readers below accept both that envelope and
+// a bare list. The generic key is returned once, by the add and rotate routes
+// (src/hal0/api/routes/agents2.py:157-176, :186-201); it is never written to the query cache.
+import { useCallback } from 'react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { api } from '../client'
+import { ENDPOINTS } from '../endpoints'
+import { V2 } from './endpoints'
+import { useAreaMutation, useAreaQuery, type AreaQuery } from './index'
+import type { Agent, AgentKind, Grants, Install, PluginHealth, SlotLike } from './types'
+
+/** The backend rule for an agent name (src/hal0/identity/records.py:32). */
+export const AGENT_NAME_PATTERN = /^[a-z][a-z0-9-]{0,31}$/
+
+export function validAgentName(s: string): boolean {
+  return AGENT_NAME_PATTERN.test(s)
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000
+const STALE_DAYS = 90
+
+/** An install nobody has used for 90 days. A revoked install is never stale. */
+export function isStale(i: Install, now: Date): boolean {
+  if (i.revoked_at) return false
+  const last = Date.parse(i.last_seen ?? i.created_at)
+  if (!Number.isFinite(last)) return false
+  return now.getTime() - last >= STALE_DAYS * DAY_MS
+}
+
+/** A list, or the list inside the backend's envelope. */
+function list<T>(data: T[] | Record<string, T[]>, key: string): T[] {
+  if (Array.isArray(data)) return data
+  const inner = data?.[key]
+  return Array.isArray(inner) ? inner : []
+}
+
+export function useAgents(): AreaQuery<Agent[]> {
+  const q = useAreaQuery<Agent[] | { agents: Agent[] }>(['agents'], V2.agents)
+  if (q.status !== 'ok') return q
+  return { status: 'ok', data: list(q.data, 'agents') }
+}
+
+export function useCreateAgent() {
+  return useAreaMutation<{ name: string; kind: AgentKind }, Agent>('POST', () => V2.agents, {
+    invalidate: [['agents']],
+  })
+}
+
+export function usePatchGrants(name: string) {
+  return useAreaMutation<Grants, Agent>('PATCH', () => V2.agentGrants(name), { invalidate: [['agents']] })
+}
+
+export function useInstalls(name: string): AreaQuery<Install[]> {
+  const q = useAreaQuery<Install[] | { installs: Install[] }>(['installs', name], V2.installs(name))
+  if (q.status !== 'ok') return q
+  return { status: 'ok', data: list(q.data, 'installs') }
+}
+
+/** The key is shown once. It travels in the return value and nowhere else. */
+export interface KeyOnce {
+  install: Install
+  key: string
+  warning: string
+}
+
+type InstallWithKey = Install & { key: string; warning: string }
+
+function splitKey(raw: InstallWithKey): KeyOnce {
+  const { key, warning, ...install } = raw
+  return { install: install as Install, key, warning }
+}
+
+export function useAddInstall(name: string) {
+  const qc = useQueryClient()
+  const m = useMutation<KeyOnce, Error, { label: string; memory_mode: 'hooks' | 'tools-only' }>({
+    mutationFn: async (body) => splitKey(await api<InstallWithKey>(V2.installs(name), { method: 'POST', body })),
+  })
+  const { mutateAsync } = m
+  const run = useCallback(
+    async (body: { label: string; memory_mode: 'hooks' | 'tools-only' }): Promise<KeyOnce> => {
+      const out = await mutateAsync(body)
+      await qc.invalidateQueries({ queryKey: ['installs', name] })
+      // The key rests in the caller's hands only; the mutation cache is emptied.
+      m.reset()
+      return out
+    },
+    [mutateAsync, m, qc, name],
+  )
+  return { run, pending: m.isPending, error: m.error ? m.error.message : null }
+}
+
+export function useRevokeInstall(name: string) {
+  return useAreaMutation<{ id: string }, Install>('POST', (b) => V2.installRevoke(b.id), {
+    invalidate: [['installs', name]],
+  })
+}
+
+/** Rotating shows the key once, like adding does. */
+export function useRotateInstall(name: string) {
+  const qc = useQueryClient()
+  const m = useMutation<KeyOnce, Error, { id: string }>({
+    mutationFn: async ({ id }) => splitKey(await api<InstallWithKey>(V2.installRotate(id), { method: 'POST' })),
+  })
+  const { mutateAsync } = m
+  const run = useCallback(
+    async (body: { id: string }): Promise<KeyOnce> => {
+      const out = await mutateAsync(body)
+      await qc.invalidateQueries({ queryKey: ['installs', name] })
+      m.reset()
+      return out
+    },
+    [mutateAsync, m, qc, name],
+  )
+  return { run, pending: m.isPending, error: m.error ? m.error.message : null }
+}
+
+export function usePluginHealth(name: string): AreaQuery<PluginHealth> {
+  return useAreaQuery<PluginHealth>(['plugin-health', name], V2.pluginHealth(name))
+}
+
+/** The slots the grants drawer offers. Utility slots are features, never chat slots. */
+export function useGrantSlots(): AreaQuery<SlotLike[]> {
+  const q = useAreaQuery<SlotLike[] | { slots: SlotLike[] }>(['grant-slots'], ENDPOINTS.slots)
+  if (q.status !== 'ok') return q
+  return { status: 'ok', data: list(q.data, 'slots') }
+}
+
+const UTILITY_TYPES = new Set(['embedding', 'reranking', 'transcription', 'tts'])
+const UTILITY_GROUPS = new Set(['embed', 'voice'])
+
+/** Speech to text, text to speech, embeddings and reranking are features, not chat slots. */
+export function isUtilitySlot(slot: SlotLike): boolean {
+  const type = String(slot?.type ?? '').toLowerCase()
+  const group = String(slot?.group ?? '').toLowerCase()
+  return UTILITY_TYPES.has(type) || UTILITY_GROUPS.has(group)
+}

@@ -11,7 +11,6 @@ def test_catalog_ids_and_order() -> None:
     assert [c.id for c in COMPONENTS] == [
         "runner-images",
         "hermes",
-        "pi",
         "memory-decision",
         "hindsight",
     ]

@@ -60,13 +60,12 @@ backend selection degrades to CPU rather than refusing to run.
   assignments (built-in `saber`, `forge`, and `pi`) that you can load,
   clone, and re-apply as a single declarative unit.
 - **Component-aware install** — `install.sh` probes your hardware, seeds the
-  slots, and lets you opt out of Open WebUI, ComfyUI, the Hermes and Pi agents,
+  slots, and lets you opt out of Open WebUI, ComfyUI, the Hermes agent,
   memory and the brain model (`--bare` installs inference only) — no separate
   setup wizard to run afterward.
 - **Prewired chat UI** — Open WebUI on port `3001`, zero config, with hal0's
   memory and agent-delegation tools attached.
-- **Agents and memory** — the bundled Hermes agent, an optional Pi coding
-  agent, the Hindsight memory engine, and an agent bridge that lets a remote
+- **Agents and memory** — the bundled Hermes agent, the Hindsight memory engine, and an agent bridge that lets a remote
   coding agent share hal0 memory under its own revocable key.
 - **NPU** — FastFlowLM chat, embedding and speech on the XDNA NPU, plus the
   optional `xdna` runner for plain GGUF models.

@@ -1,0 +1,244 @@
+// The Slots and models area: four tabs over the kept slot, model, profile and
+// backend routes. The route picks the tab; the hash keeps the place.
+import { useMemo, useState } from 'react'
+import { api } from '../../api/client'
+import { V2, useAreaMutation, useAreaQuery } from '../../api/v2'
+import type { Agent } from '../../api/v2/types'
+import { toHash, type Route } from '../../app/route'
+import { Button, EmptyState, Tabs, toast, Unavailable } from '../../ui'
+import { COPY, say } from './copy'
+import { applyPulls, backendRows, catalogRows, modelRows, profileRows, providerRows, pullRows, ROUTES, slotRows, withParallel, type SlotRow } from './rows'
+import { ModelsTab, type ModelAction } from './ModelsTab'
+import { BackendsTab, type BackendAction } from './BackendsTab'
+import { ProfilesTab, type ProfileAction } from './ProfilesTab'
+import { SlotDrawer } from './SlotDrawer'
+import { SlotModals, type SlotModal, type SlotModalBody } from './SlotModals'
+import { SlotsTab, type SlotAction } from './SlotsTab'
+
+export type TabId = 'slots' | 'models' | 'profiles' | 'backends'
+
+const TAB_IDS: readonly TabId[] = ['slots', 'models', 'profiles', 'backends']
+
+interface Hardware {
+  vram_total_mb?: number
+  gtt_total_mb?: number
+  ram_total_mb?: number
+}
+
+interface RunnerImages {
+  images?: unknown[]
+  families?: unknown[]
+}
+
+const MB = 1024 * 1024
+
+type Pending = Promise<unknown>
+
+function tabOf(value: string | undefined): TabId {
+  return TAB_IDS.includes(value as TabId) ? (value as TabId) : 'slots'
+}
+
+export function SlotsModelsView({ route }: { route: Route }) {
+  const tab = tabOf(route.tab)
+  const [pendingSlot, setPendingSlot] = useState<string | null>(null)
+
+  const slotsQ = useAreaQuery<unknown[]>(['slots'], ROUTES.slots)
+  const agentsQ = useAreaQuery<Agent[]>(['agents'], V2.agents)
+  const modelsQ = useAreaQuery<{ models?: unknown[] }>(['models'], ROUTES.models)
+  const profilesQ = useAreaQuery<unknown[]>(['profiles'], ROUTES.profiles)
+  const imagesQ = useAreaQuery<RunnerImages>(['runner-images'], ROUTES.runnerImages)
+  const hardwareQ = useAreaQuery<Hardware>(['hardware'], ROUTES.hardware)
+  const catalogueQ = useAreaQuery<{ pullable?: unknown[] }>(['model-catalog'], ROUTES.catalogue)
+  const pullsQ = useAreaQuery<unknown[]>(['model-pulls'], ROUTES.pulls)
+  const upstreamsQ = useAreaQuery<unknown[]>(['upstreams'], ROUTES.upstreams)
+
+  const load = useAreaMutation('POST', (name: string) => ROUTES.load(name), { invalidate: [['slots']] })
+  const unload = useAreaMutation('POST', (name: string) => ROUTES.unload(name), { invalidate: [['slots']] })
+  const restart = useAreaMutation('POST', (name: string) => ROUTES.restart(name), { invalidate: [['slots']] })
+  const create = useAreaMutation('POST', () => ROUTES.slots, { invalidate: [['slots']] })
+  const rename = useAreaMutation('POST', (body: { from: string; to: string }) => ROUTES.rename(body.from), { invalidate: [['slots']] })
+  const swap = useAreaMutation('POST', (body: { name: string; model: string }) => ROUTES.swap(body.name), { invalidate: [['slots']] })
+  const remove = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.slot(body.name), { invalidate: [['slots']] })
+  const pull = useAreaMutation('POST', (body: { id: string }) => ROUTES.modelPull(body.id), { invalidate: [['model-pulls'], ['models']] })
+  const cancelPull = useAreaMutation('POST', (body: { id: string }) => ROUTES.modelPullCancel(body.id), { invalidate: [['model-pulls']] })
+  const deleteModel = useAreaMutation('DELETE', (body: { id: string }) => ROUTES.model(body.id), { invalidate: [['models']] })
+  const updateModel = useAreaMutation('POST', (body: { id: string }) => ROUTES.modelUpdate(body.id), { invalidate: [['models'], ['model-pulls']] })
+  const addFromPath = useAreaMutation('POST', () => ROUTES.modelAddFromPath, { invalidate: [['models']] })
+  const testProvider = useAreaMutation('POST', (body: { name: string }) => ROUTES.upstreamTest(body.name), { invalidate: [['upstreams']] })
+  const removeProvider = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.upstream(body.name), { invalidate: [['upstreams']] })
+  const createProfile = useAreaMutation('POST', () => ROUTES.profiles, { invalidate: [['profiles']] })
+  const updateProfile = useAreaMutation('PUT', (body: { name: string; body: Record<string, unknown> }) => ROUTES.profile(body.name), { invalidate: [['profiles']] })
+  const deleteProfile = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.profile(body.name), { invalidate: [['profiles']] })
+  const pullImage = useAreaMutation('POST', (body: { id: string }) => ROUTES.runnerImagePull(body.id), { invalidate: [['runner-images']] })
+  const syncImages = useAreaMutation('POST', () => ROUTES.runnerImagesSync, { invalidate: [['runner-images']] })
+  const restartAffected = useAreaMutation('POST', () => ROUTES.runnerImagesRestartAffected, { invalidate: [['runner-images']] })
+  const deleteImageTag = useAreaMutation('DELETE', (body: { id: string; tag: string }) => ROUTES.runnerImageTag(body.id, body.tag), { invalidate: [['runner-images']] })
+  const removeBackend = useAreaMutation('DELETE', (body: { id: string }) => ROUTES.backend(body.id), { invalidate: [['runner-images']] })
+  const [drawer, setDrawer] = useState<SlotRow | null>(null)
+  const [modal, setModal] = useState<SlotModal | null>(null)
+
+  const models = useMemo(() => (modelsQ.status === 'ok' ? modelRows(modelsQ.data.models ?? []) : []), [modelsQ])
+  const rows = useMemo(
+    () => slotRows(slotsQ.status === 'ok' ? slotsQ.data : [], agentsQ.status === 'ok' ? agentsQ.data : [], models),
+    [slotsQ, agentsQ, models],
+  )
+  const profiles = useMemo(() => (profilesQ.status === 'ok' ? profileRows(profilesQ.data, rows) : []), [profilesQ, rows])
+  const backends = useMemo(
+    () => (imagesQ.status === 'ok' ? backendRows(imagesQ.data.images ?? [], imagesQ.data.families ?? [], rows) : []),
+    [imagesQ, rows],
+  )
+  const pulls = useMemo(() => (pullsQ.status === 'ok' ? pullRows(pullsQ.data) : []), [pullsQ])
+  const catalog = useMemo(
+    () => (catalogueQ.status === 'ok' ? applyPulls(catalogRows(catalogueQ.data, models), pulls) : []),
+    [catalogueQ, models, pulls],
+  )
+  const providers = useMemo(() => (upstreamsQ.status === 'ok' ? providerRows(upstreamsQ.data, rows) : []), [upstreamsQ, rows])
+  const totalBytes = useMemo(() => {
+    if (hardwareQ.status !== 'ok') return rows.reduce((n, r) => n + (r.memBytes ?? 0), 0)
+    const h = hardwareQ.data
+    const mb = (h.vram_total_mb ?? 0) + (h.gtt_total_mb ?? 0) + (h.ram_total_mb ?? 0)
+    return mb > 0 ? mb * MB : rows.reduce((n, r) => n + (r.memBytes ?? 0), 0)
+  }, [hardwareQ, rows])
+
+  const run = async (name: string, call: () => Pending, failure: string) => {
+    setPendingSlot(name)
+    try {
+      await call()
+    } catch (e) {
+      toast(e instanceof Error ? e.message : failure)
+    } finally {
+      setPendingSlot(null)
+    }
+  }
+
+  const onAction = (action: SlotAction) => {
+    const { kind, row } = action
+    if (kind === 'load') void run(row.name, () => load.run(row.name), say('loadFailed'))
+    else if (kind === 'unload') void run(row.name, () => unload.run(row.name), say('unloadFailed'))
+    else if (kind === 'restart') void run(row.name, () => restart.run(row.name), say('restartFailed'))
+    else if (kind === 'swap') setModal({ kind: 'swap', row })
+    else if (kind === 'rename') setModal({ kind: 'rename', row })
+    else if (kind === 'delete') setModal({ kind: 'delete', row })
+    else if (kind === 'logs') {
+      window.location.hash = toHash({ area: 'activity', tab: 'logs', params: { slot: row.name } })
+    }
+  }
+
+  const onModalConfirm = async (body: SlotModalBody) => {
+    if (body.kind === 'create') {
+      await create.run({ name: body.name, type: body.job, model: body.model, profile: body.profile })
+    } else if (body.kind === 'rename') {
+      await rename.run({ from: body.row.name, to: body.name })
+    } else if (body.kind === 'swap') {
+      await swap.run({ name: body.row.name, model: body.model })
+    } else {
+      await remove.run({ name: body.row.name })
+    }
+    setModal(null)
+  }
+
+  const onModelAction = (action: ModelAction) => {
+    if (action.kind === 'pull') void run(action.id ?? action.model?.id ?? '', () => pull.run({ id: action.id ?? action.model?.id ?? '' }), say('pullFailed'))
+    else if (action.kind === 'cancel') void run(action.pull?.id ?? '', () => cancelPull.run({ id: action.pull?.id ?? '' }), say('cancelFailed'))
+    else if (action.kind === 'delete') void run(action.model?.id ?? '', () => deleteModel.run({ id: action.model?.id ?? '' }), say('modelDeleted'))
+    else if (action.kind === 'update') void run(action.model?.id ?? '', () => updateModel.run({ id: action.model?.id ?? '' }), say('updateFailed'))
+    else if (action.kind === 'update-all') {
+      for (const m of models.filter((x) => x.update)) void run(m.id, () => updateModel.run({ id: m.id }), say('updateFailed'))
+    } else if (action.kind === 'add-file') void run(action.path ?? '', () => addFromPath.run({ path: action.path ?? '' }), say('addFailed'))
+    else if (action.kind === 'test') void run(action.provider?.name ?? '', () => testProvider.run({ name: action.provider?.name ?? '' }), say('testFailed'))
+    else if (action.kind === 'remove') void run(action.provider?.name ?? '', () => removeProvider.run({ name: action.provider?.name ?? '' }), say('removeFailed'))
+  }
+
+  const onProfileAction = (action: ProfileAction) => {
+    const profile = action.profile
+    if (action.kind === 'save' && profile) {
+      const flags = withParallel(profile.flags, action.parallel ?? null)
+      const body = { name: action.name ?? profile.name, ctx_size: action.ctx ?? null, flags, intent: profile.description }
+      if (profile.builtIn) void run(body.name, () => createProfile.run(body), say('profileSaved'))
+      else void run(profile.name, () => updateProfile.run({ name: profile.name, body }), say('profileSaved'))
+    } else if (action.kind === 'delete' && profile) {
+      void run(profile.name, () => deleteProfile.run({ name: profile.name }), say('profileDeleted'))
+    }
+  }
+
+  const onBackendAction = (action: BackendAction) => {
+    const row = action.backend
+    if (!row) return
+    if (action.kind === 'check') void run(row.id, () => syncImages.run({}), say('checkFailed'))
+    else if (action.kind === 'install') void run(row.id, () => pullImage.run({ id: row.id }), say('installFailed'))
+    else if (action.kind === 'apply-update') {
+      void run(row.id, async () => {
+        await pullImage.run({ id: row.id })
+        await restartAffected.run({})
+      }, say('updateFailed'))
+    } else if (action.kind === 'rollback') void run(row.id, () => deleteImageTag.run({ id: row.id, tag: row.build }), say('rollbackFailed'))
+    else if (action.kind === 'remove') void run(row.id, () => removeBackend.run({ id: row.id }), say('removeBackendFailed'))
+  }
+
+  const inspect = async (repo: string): Promise<{ id: string; name: string; bytes: number | null }[]> => {
+    const res = await api<{ variants?: { id: string; size_bytes?: number; info?: string }[] }>(ROUTES.modelInspect, {
+      method: 'POST',
+      body: { hf_repo: repo },
+    })
+    return (res.variants ?? []).map((v) => ({ id: v.id, name: v.info || v.id, bytes: v.size_bytes ?? null }))
+  }
+
+  const goTab = (next: string) => {
+    window.location.hash = toHash({ area: 'slots', tab: next, params: {} })
+  }
+
+  if (slotsQ.status === 'unavailable') {
+    return <Unavailable reason={slotsQ.reason} retry={slotsQ.retry} />
+  }
+
+  return (
+    <div className="slots-area">
+      <div className="slots-bar">
+        <Tabs
+          label={COPY.label.slots}
+          value={tab}
+          tabs={[
+            { value: 'slots', label: COPY.tab.slots, count: rows.length },
+            { value: 'models', label: COPY.tab.models, count: models.length },
+            { value: 'profiles', label: COPY.tab.profiles, count: profiles.length },
+            { value: 'backends', label: COPY.tab.backends, count: backends.length },
+          ]}
+          onChange={goTab}
+        />
+        <Button variant="ghost" size="sm" icon="plus" onClick={() => setModal({ kind: 'create' })}>
+          {COPY.label.newSlot}
+        </Button>
+      </div>
+      {tab === 'slots' ? (
+        <SlotsTab rows={rows} totalBytes={totalBytes} pending={pendingSlot} onAction={onAction} onOpen={setDrawer} />
+      ) : tab === 'models' ? (
+        <ModelsTab
+          box={models}
+          catalog={catalog}
+          pulls={pulls}
+          providers={providers}
+          freeBytes={Math.max(0, totalBytes - rows.reduce((n, r) => n + (r.memBytes ?? 0), 0))}
+          pending={pendingSlot}
+          onAction={onModelAction}
+          onInspect={inspect}
+        />
+      ) : tab === 'profiles' ? (
+        <ProfilesTab profiles={profiles} pending={pendingSlot} onAction={onProfileAction} />
+      ) : tab === 'backends' ? (
+        <BackendsTab backends={backends} pending={pendingSlot} onAction={onBackendAction} />
+      ) : (
+        <EmptyState title={say('comingSoon')} />
+      )}
+      <SlotDrawer row={drawer} onClose={() => setDrawer(null)} onAction={onAction} />
+      <SlotModals
+        modal={modal}
+        models={models}
+        profiles={profiles}
+        slots={rows}
+        freeBytes={Math.max(0, totalBytes - rows.reduce((n, r) => n + (r.memBytes ?? 0), 0))}
+        onClose={() => setModal(null)}
+        onConfirm={onModalConfirm}
+      />
+    </div>
+  )
+}

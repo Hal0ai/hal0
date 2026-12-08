@@ -288,22 +288,21 @@ for arg in "$@"; do
         --summary-json=*) SUMMARY_JSON_PATH="${arg#--summary-json=}" ;;
         --no-comfyui) export HAL0_IMAGE_MODELS=none; COMPONENT_FLAG_GIVEN=1 ;;
         --no-hermes) export HAL0_SKIP_HERMES=1; COMPONENT_FLAG_GIVEN=1 ;;
-        --no-pi) export HAL0_SKIP_PI=1; COMPONENT_FLAG_GIVEN=1 ;;
         --no-agents)
-            export HAL0_SKIP_HERMES=1 HAL0_SKIP_PI=1
+            export HAL0_SKIP_HERMES=1
             COMPONENT_FLAG_GIVEN=1
             ;;
         --no-memory) export HAL0_SKIP_HINDSIGHT=1; COMPONENT_FLAG_GIVEN=1 ;;
         --no-brain-model) export HAL0_SKIP_BRAIN_MODEL=1; COMPONENT_FLAG_GIVEN=1 ;;
         --bare|--bare-inference)
             export HAL0_IMAGE_MODELS=none HAL0_SKIP_HERMES=1 \
-                HAL0_SKIP_PI=1 HAL0_SKIP_HINDSIGHT=1 HAL0_SKIP_BRAIN_MODEL=1
+                HAL0_SKIP_HINDSIGHT=1 HAL0_SKIP_BRAIN_MODEL=1
             COMPONENT_FLAG_GIVEN=1
             ;;
         --help|-h)
             cat <<EOF
 Usage: install.sh [--dev] [--no-start] [--models-dir=PATH] [--summary-json=PATH]
-                  [--bare] [--no-comfyui] [--no-hermes] [--no-pi]
+                  [--bare] [--no-comfyui] [--no-hermes]
                   [--no-agents] [--no-memory] [--no-brain-model]
   --dev               install under \$PWD/.hal0ai/, no systemd setup
   --no-start          set up everything but don't enable/start the API
@@ -320,9 +319,7 @@ Usage: install.sh [--dev] [--no-start] [--models-dir=PATH] [--summary-json=PATH]
 Components (each flag skips one optional piece; env twin in parentheses):
   --no-comfyui        skip ComfyUI starter image models (HAL0_IMAGE_MODELS=none)
   --no-hermes         skip the Hermes agent (HAL0_SKIP_HERMES=1)
-  --no-pi             skip the Pi agent (HAL0_SKIP_PI=1; Pi installs unattended
-                      only with HAL0_INSTALL_PI=1)
-  --no-agents         --no-hermes and --no-pi together
+  --no-agents         skip every agent: same as --no-hermes today
   --no-memory         skip Hindsight memory (HAL0_SKIP_HINDSIGHT=1)
   --no-brain-model    skip the brain model pull (HAL0_SKIP_BRAIN_MODEL=1)
   --bare              every component above off: inference only
@@ -2884,8 +2881,8 @@ fi
 # ── Components: interactive checklist ──
 # A fresh interactive install asks which optional components to lay down. Every
 # answer only exports the same env knobs the --no-* flags set (and the gates
-# further down already honour); there is no separate gate logic downstream
-# except the Pi gate. Never shown on --dev, --no-start, an upgrade, a non-TTY,
+# further down already honour); there is no separate gate logic downstream.
+# Never shown on --dev, --no-start, an upgrade, a non-TTY,
 # HAL0_NONINTERACTIVE=1, or when any component flag was given.
 #
 # Rows whose prerequisite is missing are passed greyed with a reason and count
@@ -2911,23 +2908,15 @@ if [[ "${DEV_MODE}" -eq 0 && "${NO_START}" -eq 0 && "${IS_UPGRADE}" -eq 0 \
         [[ -n "${_cp_img_reason}" ]] || _cp_img_reason="image models cannot be planned on this box"
     fi
     [[ -n "${_cp_setup_reason}" ]] && _cp_img_reason="${_cp_setup_reason}"
-    _cp_pi_reason=""
-    # pi already on the box needs no npm; only a fresh install does.
-    if ! command -v pi >/dev/null 2>&1 && ! command -v npm >/dev/null 2>&1; then
-        _cp_pi_reason="needs npm (Node.js)"
-    fi
-
     # Row defaults follow knobs already set in the environment, so the operator
     # is never shown "on" for something that will not install.
     _cp_d_img=on; [[ "${HAL0_IMAGE_MODELS:-}" == none || "${HAL0_IMAGE_MODELS:-}" == 0 ]] && _cp_d_img=off
     _cp_d_hermes=on; [[ "${HAL0_SKIP_HERMES:-0}" == 1 ]] && _cp_d_hermes=off
-    _cp_d_pi=off; [[ "${HAL0_INSTALL_PI:-0}" == 1 && "${HAL0_SKIP_PI:-0}" != 1 ]] && _cp_d_pi=on
     _cp_d_hind=on; [[ "${HAL0_SKIP_HINDSIGHT:-0}" == 1 ]] && _cp_d_hind=off
     _cp_d_brain=on; [[ "${HAL0_SKIP_BRAIN_MODEL:-0}" == 1 ]] && _cp_d_brain=off
     _cp_rows=(
         "comfyui"$'\t'"ComfyUI"$'\t'"image/video generation, starter models"$'\t'"${_cp_d_img}"$'\t'"${_cp_img_reason}"
         "hermes"$'\t'"Hermes agent"$'\t'"venv + config + gateway; brings the Operator Board and MCP wiring"$'\t'"${_cp_d_hermes}"$'\t'
-        "pi"$'\t'"Pi agent"$'\t'"terminal coding agent (CLI/TUI)"$'\t'"${_cp_d_pi}"$'\t'"${_cp_pi_reason}"
         "hindsight"$'\t'"Hindsight memory"$'\t'"hindsight-api unit, Memory tab, Hermes memory bank"$'\t'"${_cp_d_hind}"$'\t'"${HINDSIGHT_UNAVAILABLE_REASON}"
         "brain"$'\t'"Brain model"$'\t'"~1-3 GB pull; steward chat and tools"$'\t'"${_cp_d_brain}"$'\t'"${_cp_setup_reason}"
     )
@@ -2941,25 +2930,19 @@ if [[ "${DEV_MODE}" -eq 0 && "${NO_START}" -eq 0 && "${IS_UPGRADE}" -eq 0 \
         export HAL0_IMAGE_MODELS=none
     fi
     if [[ "${_cp_res[hermes]:-on}" == "on" ]]; then unset HAL0_SKIP_HERMES; else export HAL0_SKIP_HERMES=1; fi
-    if [[ "${_cp_res[pi]:-off}" == "on" ]]; then
-        unset HAL0_SKIP_PI
-        export HAL0_INSTALL_PI=1
-    else
-        export HAL0_SKIP_PI=1
-    fi
     if [[ "${_cp_res[hindsight]:-on}" == "on" ]]; then unset HAL0_SKIP_HINDSIGHT; else export HAL0_SKIP_HINDSIGHT=1; fi
     if [[ "${_cp_res[brain]:-on}" == "on" ]]; then unset HAL0_SKIP_BRAIN_MODEL; else export HAL0_SKIP_BRAIN_MODEL=1; fi
-    info "Components: comfyui ${_cp_res[comfyui]:-on}, hermes ${_cp_res[hermes]:-on}, pi ${_cp_res[pi]:-off}, hindsight ${_cp_res[hindsight]:-on}, brain ${_cp_res[brain]:-on}"
+    info "Components: comfyui ${_cp_res[comfyui]:-on}, hermes ${_cp_res[hermes]:-on}, hindsight ${_cp_res[hindsight]:-on}, brain ${_cp_res[brain]:-on}"
     _cp_reasons=(
         "comfyui=${_cp_img_reason}"
-        "pi=${_cp_pi_reason}" "hindsight=${HINDSIGHT_UNAVAILABLE_REASON}"
+        "hindsight=${HINDSIGHT_UNAVAILABLE_REASON}"
         "brain=${_cp_setup_reason}"
     )
     for _cp_kv in "${_cp_reasons[@]}"; do
         [[ "${_cp_res[${_cp_kv%%=*}]:-}" == "unavailable" ]] && _cp_unavail["${_cp_kv%%=*}"]="${_cp_kv#*=}"
     done
-    unset _cp_d_img _cp_d_hermes _cp_d_pi _cp_d_hind _cp_d_brain
-    unset _cp_img_reason _cp_img_plan _cp_pi_reason _cp_rows _cp_res _cp_reasons _cp_kv
+    unset _cp_d_img _cp_d_hermes _cp_d_hind _cp_d_brain
+    unset _cp_img_reason _cp_img_plan _cp_rows _cp_res _cp_reasons _cp_kv
 fi
 _cp_state() {  # _cp_state ID SKIPPED(0|1): unavailable beats skipped beats selected
     if [[ -n "${_cp_unavail[$1]:-}" ]]; then
@@ -2980,8 +2963,6 @@ if [[ -n "${_cp_setup_reason}" ]]; then
 fi
 _cp_state comfyui "$([[ "${HAL0_IMAGE_MODELS:-}" == none || "${HAL0_IMAGE_MODELS:-}" == 0 ]] && echo 1 || echo 0)"
 _cp_state hermes "$([[ "${HAL0_SKIP_HERMES:-0}" == 1 ]] && echo 1 || echo 0)"
-# pi already on the box counts as selected: it is not left out, whatever the knobs say.
-_cp_state pi "$({ command -v pi >/dev/null 2>&1 || [[ "${HAL0_INSTALL_PI:-0}" == 1 && "${HAL0_SKIP_PI:-0}" != 1 ]]; } && echo 0 || echo 1)"
 _cp_state hindsight "$([[ "${HAL0_SKIP_HINDSIGHT:-0}" == 1 ]] && echo 1 || echo 0)"
 _cp_state brain "$([[ "${HAL0_SKIP_BRAIN_MODEL:-0}" == 1 ]] && echo 1 || echo 0)"
 unset -f _cp_state
@@ -4663,24 +4644,6 @@ else
         info "hal0-agent@hermes not enabled — provision with '${HAL0_BIN} agent install hermes'"
     fi
 
-    # ── Optional: pi coding agent (cli-kind bundled agent; spec 2026-08-31) ──
-    # pi is a terminal coding tool (CLI/TUI), not a daemon — it has no systemd
-    # unit and coexists with Hermes (single-pick only applies between
-    # daemon-kind agents). Unlike Hermes it rides the thin API-driven install
-    # path (`hal0 agent install pi` → POST /api/agents/install), so it must
-    # run AFTER hal0-api is up (start_or_restart_api + wait_active above),
-    # not merely after the Hermes block. Skipped on --dev / --no-start (no
-    # daemon listening). There is no prompt here: the component checklist (or
-    # HAL0_INSTALL_PI=1) is the opt-in, and HAL0_SKIP_PI=1 the opt-out.
-    if [[ "${DEV_MODE}" -eq 0 && "${NO_START}" -eq 0 ]] \
-       && ! command -v pi >/dev/null 2>&1; then
-        if [[ "${HAL0_SKIP_PI:-0}" != 1 && "${HAL0_INSTALL_PI:-0}" == 1 ]]; then
-            "${HAL0_BIN}" agent install pi || warn "pi install failed — retry later with: sudo ${HAL0_BIN} agent install pi"
-        else
-            info "pi (terminal coding agent) not installed. Add it later with: sudo ${HAL0_BIN} agent install pi"
-        fi
-    fi
-
     # Last verify action before the summary (#2066): everything the probes
     # depend on — hal0-api, slots, the steward/agent model pulls — is as up
     # as this install will get it. Fail-soft by construction (see the probe
@@ -4807,12 +4770,11 @@ fi
 # 76 columns because ui_box does not wrap (its border still breaks below 68).
 if [[ "${IS_UPGRADE}" -eq 0 ]]; then
     _summary_skipped=()
-    for _summary_cid in comfyui hermes pi hindsight brain; do
+    for _summary_cid in comfyui hermes hindsight brain; do
         if [[ "${COMPONENT_STATES[${_summary_cid}]:-}" == "skipped" ]]; then
             case "${_summary_cid}" in
                 comfyui)   _summary_clabel="ComfyUI" ;;
                 hermes)    _summary_clabel="Hermes agent" ;;
-                pi)        _summary_clabel="Pi agent" ;;
                 hindsight) _summary_clabel="Hindsight memory" ;;
                 brain)     _summary_clabel="Brain model" ;;
             esac

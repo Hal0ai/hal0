@@ -2418,44 +2418,6 @@ def check_hermes_default_memory(*, home: Path | None = None) -> Check:
     )
 
 
-@_report_unreadable("hermes_brain_memory", "Hermes hal0-brain profile memory")
-def check_hermes_brain_memory(*, home: Path | None = None) -> Check:
-    """The ``hal0-brain`` profile's memory headers match its ``memory_private`` opt-in.
-
-    ``check_hermes_profiles_mcp`` skips ``hal0-brain`` (its own provisioning
-    phase). The dashboard steward reads the same opt-in from this file, so the
-    row reports it: shared unless ``hal0: {memory_private: true}``. A profile
-    that is not there passes. ADVISORY (never critical).
-    """
-    from hal0.agents import agent_files
-    from hal0.agents import hermes_api as ha
-
-    root = home if home is not None else ha.hermes_home()
-    brain_dir = root / "profiles" / "hal0-brain"
-    if agent_files.is_link(root):
-        return Check(
-            "hermes_brain_memory",
-            "Hermes hal0-brain profile memory",
-            _WARN,
-            f"{root} is refused (a link), so hal0 reads nothing through it; make it a "
-            "real directory, then run `sudo hal0 agent reprovision hermes --repair`",
-        )
-    if agent_files.is_link(brain_dir):
-        return Check(
-            "hermes_brain_memory",
-            "Hermes hal0-brain profile memory",
-            _WARN,
-            f"{brain_dir} is refused (a link), so hal0 reads nothing through it; make it a "
-            "real directory, then run `sudo hal0 agent reprovision hermes --repair`",
-        )
-    return _memory_headers_check(
-        "hermes_brain_memory",
-        "Hermes hal0-brain profile memory",
-        root / "profiles" / "hal0-brain" / "config.yaml",
-        subject="hal0-brain profile",
-    )
-
-
 def _memory_headers_check(key: str, label: str, path: Path, *, subject: str) -> Check:
     """Compare a profile config's hal0 MCP memory headers with its ``memory_private`` opt-in."""
     from hal0.agents import agent_files
@@ -2788,7 +2750,7 @@ def check_agent_identity_secret(*, path: Path | None = None) -> Check:
     remedy = (
         "; fix with `sudo hal0 doctor perms --fix`, or delete the file so hal0-api writes a "
         "new one and re-keys the agents at its next start (hal0 agent reprovision hermes "
-        "--repair, sudo hal0 update component pi)"
+        "--repair)"
     )
     try:
         st = os.lstat(secret)
@@ -5195,7 +5157,6 @@ def build_all_checks(base: str | None = None) -> list[Check]:
         _row(check_hermes_mcp_config_auth, auth=auth_payload),
         _row(check_hermes_profiles_mcp, auth=auth_payload),
         _row(check_hermes_default_memory),
-        _row(check_hermes_brain_memory),
         _row(check_agent_identity_secret),
         _row(check_bridge_store, api_running=payloads["health"] is not None),
         _row(check_agent_bridge, base=base),

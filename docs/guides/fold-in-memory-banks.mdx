@@ -185,10 +185,10 @@ running or unfinished, an earlier fold-in unfinished, memory writes already
 paused, an update or an engine upgrade in progress, a bank it does not know,
 a bank with queued or running operations, `[memory] bank` naming the old
 platform bank, an owner no bridge client could have, too little disk, the
-engine's export or import API off, or Pi's section of
+engine's export or import API off, or a `pi` section of
 `~/.hindsight/coding-agent.json` still pointing at the engine's own port.
-Move Pi first with `sudo hal0 update component pi`; another harness pointing
-there is a warning (move it with `hal0 memory agents install <harness>`).
+Move that section with `hal0 memory agents install <harness>` first; any other
+harness pointing there is only a warning.
 
 The engine's own work on a bank (a mental-model refresh, consolidation of
 new facts) is not a refusal for the dry run, only a note. `--apply` waits for

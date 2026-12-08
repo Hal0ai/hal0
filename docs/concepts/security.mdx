@@ -205,7 +205,7 @@ the owner of `private:<agent>` notes, needs a credential
 ([ADR-0062](/docs/adr/0062-memory-identity-from-a-credential)):
 
 - a **bridge key**, whose client name is the identity (the header is ignored);
-- or, for hal0's own agents (the Hermes profiles and Pi), the agent's
+- or, for hal0's own agents (the Hermes profiles), the agent's
   **identity key** in `X-hal0-Agent-Key`, which hal0 writes into their
   configuration and derives from a secret in `/var/lib/hal0/agents/identity.bin`.
 

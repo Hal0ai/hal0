@@ -33,8 +33,7 @@ The actual install work is delegated to per-agent driver modules
 (:mod:`hal0.agents.hermes`). Drivers are looked up by :func:`_driver_for`.
 Adding a new bundled agent is: drop a driver module + add an entry to
 :data:`BUNDLED_AGENTS` (plus, if it installs by shelling out to
-``installer/agents/<name>.sh`` the way the now-removed pi-coder/opencode
-drivers did, a matching shell script and an entry in
+``installer/agents/<name>.sh``, a matching shell script and an entry in
 :data:`_SCRIPT_INSTALLED_AGENTS`).
 """
 
@@ -123,7 +122,7 @@ HermesNotHal0AwareError = HermesUpstreamMissingError
 
 # ── Bundled catalog ──────────────────────────────────────────────────────────
 
-BUNDLED_AGENTS: tuple[str, ...] = ("hermes", "pi")
+BUNDLED_AGENTS: tuple[str, ...] = ("hermes",)
 """Canonical names for bundled agents. Adding to this list requires a
 matching driver module + ``installer/agents/<name>.sh``."""
 
@@ -132,7 +131,7 @@ matching driver module + ``installer/agents/<name>.sh``."""
 # "cli" agents are operator-invoked tools with no daemon claim — they
 # install alongside anything. Unknown names default to "daemon" so a
 # future agent added without a kind gets the stricter rule.
-AGENT_KINDS: dict[str, str] = {"hermes": "daemon", "pi": "cli"}
+AGENT_KINDS: dict[str, str] = {"hermes": "daemon"}
 
 
 def agent_kind(name: str) -> str:
@@ -159,8 +158,9 @@ _AGENT_HOME_SUBDIR: dict[str, str] = {"hermes": ".hermes"}
 # (see :func:`installer_script_path`) and therefore need the
 # installer-script-exists precondition in
 # :meth:`AgentManager._verify_installable` run before a ``--switch`` tears
-# down an incumbent. Pi re-registered as script-installed.
-_SCRIPT_INSTALLED_AGENTS: frozenset[str] = frozenset({"pi"})
+# down an incumbent. Hermes provisions through its own bootstrap pipeline
+# and needs no shell script, so the set is empty today.
+_SCRIPT_INSTALLED_AGENTS: frozenset[str] = frozenset()
 
 
 def _removal_failure(path: Path, exc: BaseException) -> dict[str, str]:
@@ -226,10 +226,6 @@ def _driver_for(name: str) -> AgentDriver:
         from hal0.agents.hermes import HermesDriver
 
         return HermesDriver()
-    if name == "pi":
-        from hal0.agents.pi_coder import PiDriver
-
-        return PiDriver()
     raise AgentNotFoundError(
         f"unknown bundled agent {name!r}. Known: {', '.join(BUNDLED_AGENTS)}",
     )
@@ -294,8 +290,8 @@ class AgentManager:
 
         Disk truth — seed OR data_dir OR state dir. Used by ``install()``
         for single-pick enforcement; the old behaviour (seed-only) let
-        ``install hermes`` succeed against a half-uninstalled pi-coder
-        whose seed was gone but whose data dir survived.
+        ``install hermes`` succeed against a half-uninstalled agent whose
+        seed was gone but whose data dir survived.
         """
         return [name for name in BUNDLED_AGENTS if self.is_present_on_disk(name)]
 
@@ -303,8 +299,8 @@ class AgentManager:
         self, name: str, *, switch: bool = False, bearer_token: str | None = None
     ) -> AgentRecord:
         """Install ``name``. Single-pick enforced between daemon-kind
-        agents only (spec D1) — a cli-kind agent (e.g. pi) installs
-        alongside anything; see :func:`agent_kind`.
+        agents only (spec D1) — a cli-kind agent installs alongside
+        anything; see :func:`agent_kind`.
 
         ``switch=True`` performs atomic uninstall-then-install when a
         different agent is already bundled. ``switch=True`` with the

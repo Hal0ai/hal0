@@ -1,0 +1,30 @@
+// Token names mirror ui/src/ui/tokens.css (tokens.test.ts keeps them equal).
+export const TOKEN_NAMES = [
+  'accent', 'accent-hover', 'accent-soft', 'accent-line', 'accent-bg',
+  'bg', 'bg-1', 'bg-2', 'bg-3', 'bg-4', 'scrim',
+  'fg', 'fg-2', 'fg-3', 'fg-4', 'fg-5',
+  'line', 'line-soft', 'line-strong',
+  'ok', 'ok-soft', 'ok-line', 'warn', 'warn-soft', 'warn-line',
+  'err', 'err-soft', 'err-line', 'info', 'info-soft', 'info-line',
+  'mem', 'mem-soft', 'mem-line',
+  'font-sans', 'font-mono',
+  'text-xs', 'text-sm', 'text-md', 'text-lg', 'text-xl',
+  'weight-normal', 'weight-medium', 'weight-bold',
+  'leading-tight', 'leading-normal',
+  'space-1', 'space-2', 'space-3', 'space-4', 'space-5', 'space-6', 'space-7', 'space-8',
+  'rail-w', 'bar-h', 'drawer-w', 'modal-w', 'row-h', 'mark-size', 'mono-size',
+  'icon-size', 'icon-size-sm', 'tip-max-w', 'toast-w', 'meter-h', 'spark-h', 'spark-w',
+  'focus-w', 'border-w', 'chip-w-sm', 'chip-w-md', 'chip-w-lg',
+  'radius-sm', 'radius-md', 'radius-pill',
+  'shadow-pop', 'shadow-drawer',
+  'z-rail', 'z-drawer', 'z-modal', 'z-menu', 'z-tip', 'z-toast',
+  'dur-fast', 'dur-base', 'ease-out',
+  'bp-phone', 'bp-narrow',
+] as const
+
+export type TokenName = (typeof TOKEN_NAMES)[number]
+
+/** Computed value of a token, for canvas and SVG charts. */
+export function token(name: TokenName): string {
+  return getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim()
+}

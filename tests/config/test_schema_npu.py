@@ -20,7 +20,6 @@ def test_slot_config_accepts_npu_table() -> None:
             "name": "npu",
             "port": 8088,
             "device": "npu",
-            "runtime": "container",
             "profile": "flm",
             "model": {"default": "gemma3:4b"},
             "npu": {"asr": True, "embed": True},
@@ -86,7 +85,6 @@ def test_seed_flm_toml_validates() -> None:
     npu.toml near-duplicate was never in the loop and has been removed."""
     raw = tomllib.loads((_SEEDED_SLOTS_DIR / "flm.toml").read_text(encoding="utf-8"))
     slot = SlotConfig.model_validate(raw)
-    assert slot.runtime == "container"
     assert slot.profile == "flm"
     assert slot.device == "npu"
     assert slot.port == 8088
@@ -104,7 +102,6 @@ def test_seed_flm_toml_validates() -> None:
 def test_seed_tts_toml_validates() -> None:
     raw = tomllib.loads((_SEEDED_SLOTS_DIR / "tts.toml").read_text(encoding="utf-8"))
     slot = SlotConfig.model_validate(raw)
-    assert slot.runtime == "container"
     assert slot.profile == "kokoro"
     assert slot.device == "cpu"
     assert (

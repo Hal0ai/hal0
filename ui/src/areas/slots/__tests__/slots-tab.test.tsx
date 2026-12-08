@@ -1,0 +1,168 @@
+// @vitest-environment happy-dom
+import { act } from 'react'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import type { Agent } from '../../../api/v2/types'
+import { mount } from '../../../test/mount'
+import { SlotsModelsView } from '../SlotsModelsView'
+import { SlotsTab } from '../SlotsTab'
+import { slotRows } from '../rows'
+
+const wire = (over: Record<string, unknown> = {}) => ({
+  name: 'agent',
+  status: 'serving',
+  model: 'qwen3-8b-q4',
+  type: 'llm',
+  group: 'chat',
+  backend: 'vulkan',
+  device: 'gpu-vulkan',
+  provider: 'llama-server',
+  profile: 'agent',
+  mem_mb: 1024,
+  metrics: { tokens_per_sec: 42.5, ctx: 32768 },
+  ...over,
+})
+
+const agent = (name: string, slots: string[]): Agent => ({
+  name,
+  kind: 'hermes-profile',
+  created_at: '2026-12-08T09:00:00Z',
+  grants: { slots, default_slot: slots[0] ?? '', shared: 'read', private_read: true, private_write: false, tools: [], may_run: [] },
+})
+
+const GB = 1024 ** 3
+
+function tab(rows = slotRows([wire(), wire({ name: 'stt', type: 'transcription', group: 'speech' })])) {
+  return mount(<SlotsTab rows={rows} totalBytes={8 * GB} pending={null} onAction={() => undefined} onOpen={() => undefined} />)
+}
+
+/** The icon buttons of a row, without the row menu. */
+const rowIcons = (m: ReturnType<typeof tab>) =>
+  m
+    .all('.slots-acts .u-iconbtn')
+    .map((b) => b.getAttribute('aria-label') ?? '')
+    .filter((l) => l !== 'More')
+
+describe('slots tab', () => {
+  test('test_tabs_follow_route_and_show_counts', async () => {
+    const payloads: Record<string, unknown> = {
+      '/api/slots': [wire(), wire({ name: 'code' })],
+      '/api/agents': [agent('hal0', ['agent'])],
+      '/api/models': { models: [{ id: 'qwen3-8b-q4', name: 'Qwen3 8B', size_bytes: 1024, capabilities: ['chat'] }] },
+      '/api/profiles': [{ name: 'agent', seed: true, runtime_family: 'llama-server', runner: 'standard' }],
+      '/api/runner-images': { images: [], families: [] },
+      '/api/hardware': { vram_total_mb: 65536 },
+    }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const path = new URL(url, 'http://box.example').pathname
+        return new Response(JSON.stringify(payloads[path] ?? []), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }),
+    )
+    const seed: [string[], unknown][] = [
+      [['slots'], payloads['/api/slots']],
+      [['agents'], payloads['/api/agents']],
+      [['models'], payloads['/api/models']],
+      [['profiles'], payloads['/api/profiles']],
+      [['runner-images'], payloads['/api/runner-images']],
+      [['hardware'], payloads['/api/hardware']],
+    ]
+    const m = mount(<SlotsModelsView route={{ area: 'slots', tab: 'slots', params: {} }} />, { queryData: seed })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    const tabs = m.all('[role=tab]')
+    expect(tabs.map((t) => t.textContent)).toEqual(['Slots2', 'Models1', 'Profiles1', 'Backends0'])
+    expect(tabs.map((t) => t.querySelector('.u-tab-count')?.textContent)).toEqual(['2', '1', '1', '0'])
+    expect(tabs[0].getAttribute('aria-selected')).toBe('true')
+    m.unmount()
+
+    const other = mount(<SlotsModelsView route={{ area: 'slots', tab: 'models', params: {} }} />, { queryData: seed })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(other.all('[role=tab]')[1].getAttribute('aria-selected')).toBe('true')
+    other.unmount()
+  })
+
+  test('test_two_groups_share_one_grid', () => {
+    const m = tab()
+    expect(m.all('.u-list')).toHaveLength(1)
+    expect(m.all('.u-list-group')).toHaveLength(2)
+    expect(m.all('.u-list-row[data-list=slots]')).toHaveLength(3)
+    m.unmount()
+  })
+
+  test('test_state_first_and_no_state_word', () => {
+    const m = tab()
+    const first = m.q('.u-list-row[data-list=slots] [role=cell][data-col=state]')
+    expect(first.getAttribute('data-kind')).toBe('mark')
+    for (const row of m.all('.u-list-row[data-list=slots]')) {
+      expect(row.textContent ?? '').not.toMatch(/\b(loaded|unloaded|loading|serving|offline|ready|error)\b/i)
+    }
+    m.unmount()
+  })
+
+  test('test_failed_slot_tip_carries_reason', () => {
+    const m = tab(slotRows([wire({ name: 'fast', status: 'error', metadata: { error: 'The model file is missing' } })]))
+    expect(m.q('[role=cell][data-col=state] .u-mark').getAttribute('data-tip')).toContain('The model file is missing')
+    m.unmount()
+  })
+
+  test('test_agents_cell_empty_when_no_caller', () => {
+    const m = tab(slotRows([wire()], []))
+    expect(m.q('[role=cell][data-col=agents]').textContent).toBe('')
+    const withCaller = tab(slotRows([wire()], [agent('hal0', ['agent'])]))
+    expect(withCaller.q('[role=cell][data-col=agents]').textContent).toBe('H')
+    expect(withCaller.q('[data-col=agents] [data-tip]').getAttribute('data-tip')).toBe('hal0')
+    m.unmount()
+    withCaller.unmount()
+  })
+
+  test('test_address_only_in_pill_tip', () => {
+    const m = tab()
+    expect(m.text()).not.toContain('hal0/agent')
+    expect(m.q('[role=cell][data-col=slot] .u-slotpill').getAttribute('data-tip')).toBe('hal0/agent')
+    m.unmount()
+  })
+
+  test('test_first_run_shows_one_loading_slot', () => {
+    const m = tab(slotRows([wire({ name: 'agent', status: 'warming' })]))
+    expect(m.q('[role=cell][data-col=state] .u-mark').className).toContain('u-mark-live')
+    expect(rowIcons(m)).toEqual([])
+    m.unmount()
+  })
+
+  test('test_menu_items_depend_on_state', async () => {
+    const m = tab(slotRows([wire({ status: 'ready' })]))
+    await m.click('.slots-acts .u-menu .u-iconbtn')
+    const items = m.all('[role=menuitem]').map((b) => b.textContent)
+    expect(items).toContain('Unload')
+    expect(items).toContain('Restart')
+    expect(items).not.toContain('Load')
+    m.unmount()
+  })
+
+  test('test_row_action_icons_follow_state', () => {
+    const cases: { slot: Record<string, unknown>; expect: string[] }[] = [
+      { slot: { status: 'offline' }, expect: ['Load'] },
+      { slot: { status: 'ready' }, expect: ['Unload', 'Restart'] },
+      { slot: { status: 'warming' }, expect: [] },
+      { slot: { status: 'error' }, expect: [] },
+      { slot: { status: 'offline', model: null }, expect: [] },
+    ]
+    for (const c of cases) {
+      const m = tab(slotRows([wire(c.slot)]))
+      expect(rowIcons(m)).toEqual(c.expect)
+      for (const b of m.all('.slots-acts .u-iconbtn')) {
+        expect(b.getAttribute('data-tip')).toBeTruthy()
+        expect(b.textContent).toBe('')
+      }
+      m.unmount()
+    }
+  })
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})

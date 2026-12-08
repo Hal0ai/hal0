@@ -1,0 +1,21 @@
+.u-toasts {
+  position: fixed;
+  right: var(--space-5);
+  bottom: var(--space-5);
+  z-index: var(--z-toast);
+  display: grid;
+  gap: var(--space-3);
+}
+.u-toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  width: var(--toast-w);
+  max-width: 100%;
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-4);
+  border: var(--border-w) solid var(--line-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-pop);
+}

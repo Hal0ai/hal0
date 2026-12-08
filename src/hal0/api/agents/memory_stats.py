@@ -64,10 +64,9 @@ router = APIRouter()
 
 
 # Mirror :data:`hal0.api.agents.personas._AGENT_PERSONAS_ROOTS` in intent
-# (route handler stays unchanged when a new agent lights up). v0.3 ships
-# hermes only (`hal0.agents.manager.BUNDLED_AGENTS`) — the pi-coder entry
-# this allowlist used to carry was removed along with the pi-coder driver
-# (refs P1-drivers); a future bundled agent gets a row here the same way
+# (route handler stays unchanged when a new agent lights up). Only hermes
+# ships as a bundled agent (`hal0.agents.manager.BUNDLED_AGENTS`); a future
+# bundled agent gets a row here the same way
 # ``personas._AGENT_PERSONAS_ROOTS`` grows one.
 _KNOWN_AGENT_IDS: Final[frozenset[str]] = frozenset({"hermes"})
 

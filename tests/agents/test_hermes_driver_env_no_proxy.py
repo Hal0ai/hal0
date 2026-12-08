@@ -79,7 +79,7 @@ def test_driver_env_covers_loopback_hosts_of_exposed_records(
     _install(
         "local-b",
         "http://127.0.0.3:9000/mcp",
-        exposure=installed.ExposureConfig(brain=True),
+        exposure=installed.ExposureConfig(hermes=True),
     )
     # Not exposed, disabled, or not loopback: none of these needs an entry.
     _install("local-c", "http://127.0.0.4:9000/mcp")

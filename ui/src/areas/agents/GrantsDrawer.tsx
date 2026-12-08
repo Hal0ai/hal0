@@ -1,0 +1,275 @@
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { isUtilitySlot } from '../../api/v2/agents'
+import type { Agent, Grants, SlotLike } from '../../api/v2/types'
+import {
+  AgentMark,
+  Banner,
+  Chip,
+  Drawer,
+  EmptyState,
+  Field,
+  Icon,
+  ListGrid,
+  Segmented,
+  StateMark,
+  Switch,
+  type Column,
+} from '../../ui'
+import { BUNDLED_TOOLS, COPY, KIND_LABEL, TOOL_DETAIL, UTILITY_DETAIL, UTILITY_JOB, fill } from './copy'
+import './agents.css'
+
+export interface GrantsDrawerProps {
+  agent: Agent
+  agents: Agent[]
+  slots: SlotLike[]
+  open: boolean
+  onClose(): void
+  onPatch(next: Grants): Promise<void>
+  children?: ReactNode
+}
+
+interface ReachRow {
+  key: string
+  lead: ReactNode
+  name: string
+  nameTip: string
+  detail: string
+  detailTip: string
+  control: ReactNode
+}
+
+/** Two grant sets are the same when every field matches. */
+export function grantsEqual(a: Grants, b: Grants): boolean {
+  const same = (x: string[], y: string[]) => [...x].sort().join('|') === [...y].sort().join('|')
+  return (
+    a.default_slot === b.default_slot &&
+    a.shared === b.shared &&
+    a.private_read === b.private_read &&
+    a.private_write === b.private_write &&
+    same(a.slots, b.slots) &&
+    same(a.tools, b.tools) &&
+    same(a.may_run, b.may_run)
+  )
+}
+
+const REACH_COLUMNS: Column<ReachRow>[] = [
+  { key: 'lead', header: '', kind: 'mark', cell: (r) => r.lead, phone: 'line' },
+  { key: 'name', header: COPY.header.name, kind: 'text', cell: (r) => r.name, tip: (r) => r.nameTip, phone: 'line' },
+  { key: 'detail', header: COPY.header.detail, kind: 'text', cell: (r) => r.detail, tip: (r) => r.detailTip, phone: 'drop' },
+  { key: 'grant', header: '', kind: 'actions', cell: (r) => r.control, phone: 'line' },
+]
+
+const DELEGATE_COLUMNS: Column<ReachRow>[] = [
+  { key: 'lead', header: '', kind: 'mark', cell: (r) => r.lead, phone: 'line' },
+  { key: 'name', header: COPY.header.name, kind: 'text', cell: (r) => r.name, tip: (r) => r.nameTip, phone: 'line' },
+  { key: 'detail', header: COPY.header.detail, kind: 'text', cell: (r) => r.detail, tip: (r) => r.detailTip, phone: 'drop' },
+  { key: 'grant', header: '', kind: 'actions', cell: (r) => r.control, phone: 'line' },
+]
+
+const isVoiceSlot = (s: SlotLike) => s.type === 'transcription' || s.type === 'tts'
+
+/** What this agent reaches: slots, tool servers, voice or utility slots, and the other agents. */
+export function GrantsDrawer({ agent, agents, slots, open, onClose, onPatch, children }: GrantsDrawerProps) {
+  const [draft, setDraft] = useState<Grants | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const confirmed = agent.grants
+  const current = draft ?? confirmed
+  const hermes = agent.kind === 'hermes-profile'
+
+  // The draft stays until the server sends the same grants back.
+  useEffect(() => {
+    if (draft && grantsEqual(draft, confirmed)) setDraft(null)
+  }, [draft, confirmed])
+
+  const apply = async (next: Grants) => {
+    setError(null)
+    setDraft(next)
+    try {
+      await onPatch(next)
+    } catch (e) {
+      setDraft(null)
+      setError(e instanceof Error ? e.message : String(COPY.text.grantFailed))
+    }
+  }
+
+  const toggleSlot = (name: string, on: boolean) => {
+    const granted = on ? [...new Set([...current.slots, name])] : current.slots.filter((s) => s !== name)
+    let def = current.default_slot
+    if (!on && def === name) def = granted[0] ?? ''
+    if (on && !def) def = name
+    if (def && !granted.includes(def)) def = granted[0] ?? ''
+    void apply({ ...current, slots: granted, default_slot: def })
+  }
+
+  const toggleTool = (id: string, on: boolean) => {
+    const tools = on ? [...new Set([...current.tools, id])] : current.tools.filter((t) => t !== id)
+    void apply({ ...current, tools })
+  }
+
+  const toggleDelegate = (name: string, on: boolean) => {
+    const mayRun = on ? [...new Set([...current.may_run, name])] : current.may_run.filter((n) => n !== name)
+    void apply({ ...current, may_run: mayRun })
+  }
+
+  const modelSlots = useMemo(() => slots.filter((s) => !isUtilitySlot(s)), [slots])
+  const utilitySlots = useMemo(() => slots.filter(isUtilitySlot), [slots])
+  const jobSlots = useMemo(
+    () => (hermes ? utilitySlots.filter(isVoiceSlot) : utilitySlots),
+    [hermes, utilitySlots],
+  )
+
+  const slotRows: ReachRow[] = modelSlots.map((s) => {
+    const isDefault = s.name === current.default_slot
+    const on = current.slots.includes(s.name)
+    const ready = s.state === 'ready'
+    const slotTip = fill(COPY.tip.slotModel, { slot: s.name, model: s.model })
+    return {
+      key: `slot-${s.name}`,
+      lead: <StateMark tone={ready ? 'ok' : 'idle'} tip={fill(ready ? COPY.tip.slotReady : COPY.tip.slotOff, { slot: s.name })} />,
+      name: s.name,
+      nameTip: slotTip,
+      detail: s.model,
+      detailTip: s.model,
+      control: isDefault ? (
+        <Chip tone="accent" tip={COPY.tip.default}>
+          {COPY.label.default}
+        </Chip>
+      ) : (
+        <Switch
+          checked={on}
+          label={fill(COPY.tip.slotGrant, { agent: agent.name, slot: s.name })}
+          onChange={(v) => toggleSlot(s.name, v)}
+        />
+      ),
+    }
+  })
+
+  const toolIds = [...new Set([...BUNDLED_TOOLS, ...current.tools])]
+  const toolRows: ReachRow[] = toolIds.map((id) => {
+    const detail = TOOL_DETAIL[id] ?? ''
+    return {
+      key: `tool-${id}`,
+      lead: <Icon name="tool" />,
+      name: id,
+      nameTip: detail ? fill(COPY.tip.tool, { tool: id, does: detail }) : fill(COPY.tip.toolNoDetail, { tool: id }),
+      detail,
+      detailTip: detail || fill(COPY.tip.toolNoDetail, { tool: id }),
+      control: (
+        <Switch
+          checked={current.tools.includes(id)}
+          label={fill(COPY.tip.toolGrant, { agent: agent.name, tool: id })}
+          onChange={(v) => toggleTool(id, v)}
+        />
+      ),
+    }
+  })
+
+  const jobRows: ReachRow[] = jobSlots.map((s) => {
+    const job = UTILITY_JOB[s.type] ?? s.name
+    const does = UTILITY_DETAIL[s.type] ?? ''
+    const on = current.slots.includes(s.name)
+    return {
+      key: `job-${s.name}`,
+      lead: (
+        <StateMark
+          tone={s.state === 'ready' ? 'ok' : 'idle'}
+          tip={fill(s.state === 'ready' ? COPY.tip.slotReady : COPY.tip.slotOff, { slot: s.name })}
+        />
+      ),
+      name: job,
+      nameTip: fill(COPY.tip.job, { job, does }),
+      detail: s.model,
+      detailTip: s.model,
+      control: (
+        <Switch
+          checked={on}
+          label={fill(COPY.tip.jobGrant, { agent: agent.name, job })}
+          onChange={(v) => toggleSlot(s.name, v)}
+        />
+      ),
+    }
+  })
+
+  const others = agents.filter((a) => a.name !== agent.name)
+  const delegateRows: ReachRow[] = others.map((a) => ({
+    key: a.name,
+    lead: <AgentMark name={a.name} />,
+    name: a.name,
+    nameTip: fill(COPY.tip.delegate, { name: a.name, kind: KIND_LABEL[a.kind] }),
+    detail: KIND_LABEL[a.kind],
+    detailTip: KIND_LABEL[a.kind],
+    control: (
+      <Switch
+        checked={current.may_run.includes(a.name)}
+        label={fill(COPY.tip.delegateGrant, { agent: agent.name, name: a.name })}
+        onChange={(v) => toggleDelegate(a.name, v)}
+      />
+    ),
+  }))
+
+  const reachGroups = [
+    { key: 'slots', label: COPY.header.slots, rows: slotRows },
+    { key: 'tools', label: COPY.header.tools, rows: toolRows },
+    { key: hermes ? 'voice' : 'utility', label: hermes ? COPY.header.voice : COPY.header.utility, rows: jobRows },
+  ].filter((g) => g.rows.length > 0)
+
+  return (
+    <Drawer title={agent.name} open={open} onClose={onClose}>
+      {error ? <Banner tone="err" title={error} /> : null}
+
+      <section className="agents-section">
+        <h3 className="agents-section-title">{COPY.header.grants}</h3>
+        <ListGrid
+          id="agent-reach"
+          columns={REACH_COLUMNS}
+          groups={reachGroups}
+          rowKey={(r) => r.key}
+          empty={<EmptyState title={String(COPY.text.noSlots)} />}
+        />
+      </section>
+
+      <section className="agents-section">
+        <h3 className="agents-section-title">{COPY.header.memory}</h3>
+        <div className="agents-banks">
+          <Field label={COPY.label.shared} tip={COPY.tip.sharedBank}>
+            <Segmented
+              label={COPY.label.shared}
+              value={current.shared}
+              options={[
+                { value: 'none', label: COPY.label.none, tip: COPY.tip.none },
+                { value: 'read', label: COPY.label.read, tip: COPY.tip.read },
+                { value: 'write', label: COPY.label.write, tip: COPY.tip.write },
+              ]}
+              onChange={(v) => void apply({ ...current, shared: v })}
+            />
+          </Field>
+          <Field label={COPY.label.private} tip={COPY.tip.privateBank}>
+            <Switch
+              checked={current.private_read}
+              label={COPY.tip.privateRead}
+              onChange={(v) => void apply({ ...current, private_read: v })}
+            />
+            <Switch
+              checked={current.private_write}
+              label={COPY.tip.privateWrite}
+              onChange={(v) => void apply({ ...current, private_write: v })}
+            />
+          </Field>
+        </div>
+      </section>
+
+      <section className="agents-section">
+        <h3 className="agents-section-title">{COPY.header.delegates}</h3>
+        <ListGrid
+          id="agent-delegates"
+          columns={DELEGATE_COLUMNS}
+          groups={[{ key: 'delegates', rows: delegateRows }]}
+          rowKey={(r) => r.key}
+          empty={<EmptyState title={String(COPY.text.noDelegates)} />}
+        />
+      </section>
+
+      {children}
+    </Drawer>
+  )
+}

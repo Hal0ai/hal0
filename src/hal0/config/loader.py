@@ -178,17 +178,7 @@ def _read_toml(path: Path) -> dict[str, Any]:
 
 #: Table -> key pairs pulled out of a raw ``hal0.toml`` dict before
 #: validation, for fields that used to exist and no longer do.
-#: ``BrainChatConfig`` is ``extra="forbid"`` (a leaf tunable table), so a
-#: file written before a field's removal would otherwise hard-fail
-#: :meth:`Hal0Config.model_validate` on every boot — not just after the
-#: packaged ``hal0 update`` path (which runs ``hal0.config.migrations``
-#: first); a plain code swap + service restart hits this too. Dropping the
-#: key here makes every load path forgiving regardless of how the new code
-#: got onto disk.
-#: NOTE: ``[brain_chat] tool_model`` (#1453 briefly called it dead) is back
-#: as a real, read field — see ``BrainChatConfig.tool_model`` — routing tool
-#: rounds to a tool-capable model (Stream G, GH #1546-era). No dead keys
-#: tracked here at the moment; kept as the seam for the next one.
+#: No retired leaf keys are currently tracked here.
 _DEAD_KEYS: dict[str, tuple[str, ...]] = {}
 
 

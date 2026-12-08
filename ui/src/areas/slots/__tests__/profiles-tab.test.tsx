@@ -1,0 +1,97 @@
+// @vitest-environment happy-dom
+import { act } from 'react'
+import { describe, expect, test } from 'vitest'
+import { mount } from '../../../test/mount'
+import { ProfilesTab } from '../ProfilesTab'
+import { profileRows, slotRows } from '../rows'
+
+const wire = (over: Record<string, unknown> = {}) => ({
+  name: 'agent',
+  status: 'serving',
+  model: 'qwen3-8b-q4',
+  type: 'llm',
+  group: 'chat',
+  backend: 'vulkan',
+  device: 'gpu-vulkan',
+  provider: 'llama-server',
+  profile: 'agent',
+  mem_mb: 1024,
+  metrics: { tokens_per_sec: 42.5, ctx: 32768 },
+  ...over,
+})
+
+const profiles = profileRows(
+  [
+    { name: 'agent', seed: true, runtime_family: 'llama-server', runner: 'standard', ctx_size: 32768, flags: '-fa on -np 4', intent: 'Long-context agent' },
+    { name: 'mine', seed: false, runtime_family: 'llama-server', runner: 'standard', ctx_size: 8192, flags: '-fa on -np 2', intent: 'Mine' },
+  ],
+  slotRows([wire(), wire({ name: 'scratch', profile: 'mine', status: 'offline' })]),
+)
+
+const q = (sel: string): HTMLElement => {
+  const el = document.body.querySelector<HTMLElement>(sel)
+  if (!el) throw new Error(`no element matches "${sel}"`)
+  return el
+}
+
+async function type(input: HTMLInputElement, value: string): Promise<void> {
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    setter?.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+
+function tab() {
+  return mount(<ProfilesTab profiles={profiles} pending={null} onAction={() => undefined} />)
+}
+
+const labels = (m: ReturnType<typeof tab>) => m.all('.slots-acts .u-iconbtn').map((b) => b.getAttribute('aria-label'))
+
+describe('profiles tab', () => {
+  test('test_built_in_profile_has_no_edit_or_delete', () => {
+    const m = tab()
+    const builtIn = m.all('.u-list-row[data-list=profiles]:not(.u-list-head)')[0]
+    const icons = [...builtIn.querySelectorAll<HTMLElement>('.slots-acts .u-iconbtn')].map((b) => b.getAttribute('aria-label'))
+    expect(icons).toContain('View')
+    expect(icons).toContain('Duplicate')
+    expect(icons).not.toContain('Edit')
+    expect(icons).not.toContain('Delete')
+    m.unmount()
+  })
+
+  test('test_clone_name_rule_and_duplicate_refused', async () => {
+    const m = tab()
+    const duplicate = m.all('.u-list-row[data-list=profiles]:not(.u-list-head)')[0].querySelector<HTMLElement>('[aria-label=Duplicate]')
+    await act(async () => {
+      duplicate?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    const save = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find((b) => (b.textContent ?? '').trim() === 'Save')
+    expect(save).toBeTruthy()
+    await type(q('.u-modal input') as HTMLInputElement, 'Bad Name')
+    expect(save?.disabled).toBe(true)
+    await type(q('.u-modal input') as HTMLInputElement, 'agent')
+    expect(save?.disabled).toBe(true)
+    expect(document.body.textContent).toContain('That name is taken.')
+    await type(q('.u-modal input') as HTMLInputElement, 'mine-copy')
+    expect(save?.disabled).toBe(false)
+    m.unmount()
+  })
+
+  test('test_delete_profile_in_use_is_refused_and_names_slots', () => {
+    const m = tab()
+    const yours = m.all('.u-list-row[data-list=profiles]:not(.u-list-head)')[1]
+    const del = yours.querySelector<HTMLElement>('[aria-label=Delete]')
+    expect(del?.hasAttribute('disabled')).toBe(true)
+    expect(del?.getAttribute('data-tip')).toContain('scratch')
+    m.unmount()
+  })
+
+  test('test_backend_column_uses_engine_dot_device', () => {
+    const m = tab()
+    const cell = m.all('[role=cell][data-col=backend]')[0]
+    expect(cell.textContent).toBe('llama.cpp · ROCm')
+    m.unmount()
+  })
+})

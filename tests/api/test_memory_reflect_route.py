@@ -432,22 +432,3 @@ def test_hindsight_reflect_tool_on_an_engine_that_cannot_reflect() -> None:
         out = json.loads(plugin.handle_tool_call("hindsight_reflect", {"query": "backups?"}))
     assert out["mode"] == "recall-fallback"
     assert "cannot reflect" in out["notice"]
-
-
-def test_hindsight_reflect_tool_against_a_hal0_without_the_route() -> None:
-    """An older hal0-api: ``/recall`` exists, ``/reflect`` does not."""
-    engine = AsyncMock()
-    engine.recall.return_value = {"results": []}
-    app = FastAPI()
-    error_codes.install(app)
-    old_router = memory_routes.APIRouter()
-    old_router.add_api_route("/recall", memory_routes.memory_recall, methods=["POST"])
-    app.include_router(old_router, prefix="/api/memory")
-    app.state.memory_provider = HindsightProvider(client=engine, unified_bank=True)
-    with TestClient(app) as http:
-        plugin = _plugin(http, "hermes")
-        out = json.loads(plugin.handle_tool_call("hindsight_reflect", {"query": "backups?"}))
-    assert out["status"] == "ok"
-    assert out["mode"] == "recall-fallback"
-    assert "no reflect route" in out["notice"]
-    engine.reflect.assert_not_awaited()

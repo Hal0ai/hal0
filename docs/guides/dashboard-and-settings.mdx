@@ -66,16 +66,9 @@ into one panel, grouped into sections:
 
 The badge shows a live count; when nothing needs you, the panel says so.
 
-### Agent Chat drawer
-
-The **Agent Chat** button in the top bar (the two-hemisphere brain icon)
-toggles a slide-out drawer — the UI surface for talking to hal0's brain.
-This page only covers the drawer as a piece of chrome; for what the brain
-is and how it's configured, see [Brain](/docs/concepts/brain).
-
 ### Documentation and sidebar
 
-The book icon next to Agent Chat opens the hosted docs in a new tab. The
+The book icon opens the hosted docs in a new tab. The
 sidebar below it lists the primary destinations — Overview, Slots (with
 Inference, Image Gen, NPU on a box that has an NPU, Endpoints, Runner Images
 and Stacks as sub-pages), Models (Inference Models, Image / ComfyUI, Providers,
@@ -372,19 +365,12 @@ one line and a link here rather than a repeat.
   for the write path.
 - **Connected Accounts** — OAuth sign-in for Hermes skills; see
   [Connect accounts for OAuth skills](/docs/guides/agent-oauth-skills).
-- **Agent Chat** — the `[brain_chat]` policy surface: kill switch,
-  read-only guardrail, chat model override, tool-routing model, and loop
-  knobs. `tool_model` (where a tool-calling round reroutes when the chat
-  model can't emit tool calls this runtime parses) has its own picker
-  here, with a warning banner when the saved value has no loaded slot to
-  route to — the shipped `hal0/agent` default on a fresh install, before
-  a model is pulled into that slot. See [Brain](/docs/concepts/brain).
 - **Realtime** — the `[realtime]` WS voice-endpoint surface: kill switch,
   sample rate, which slots serve speech-to-text/text-to-speech, the
   energy-VAD turn-detection thresholds, and output framing. Every key
   applies on the next connection — no restart.
 
-Agent Chat and Realtime save through **Review & save**, which shows the exact
+Realtime settings save through **Review & save**, which shows the exact
 per-key diff from `POST /api/settings/preview` before Apply writes it.
 
 ## Settings ▸ Storage, in detail

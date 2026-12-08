@@ -1,0 +1,22 @@
+.u-field {
+  display: grid;
+  gap: var(--space-2);
+}
+.u-field-label {
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+}
+.u-field-error {
+  color: var(--err);
+  font-size: var(--text-sm);
+}
+.u-input {
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-2);
+  border: var(--border-w) solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+}
+.u-input[aria-invalid='true'] {
+  border-color: var(--err);
+}

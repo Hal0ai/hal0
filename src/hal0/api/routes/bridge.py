@@ -382,13 +382,12 @@ async def rotate_client(name: str, request: Request) -> dict[str, Any]:
 
 @_gated.post("/clients/{name}/revive")
 async def revive_client(name: str, request: Request) -> dict[str, Any]:
-    """Lift the revocation of a revoked client hal0 manages (``pi-coder``), #3622.
+    """Lift the revocation of a revoked client hal0 manages (``openwebui``), #3622.
 
     The same row comes back with a key nobody holds: the revoked key stays
     dead, and this response carries no key. The owner's next step issues one
-    (``next`` names it): ``sudo hal0 agent install pi`` for Pi, ``hal0 bridge
-    rotate <name>`` otherwise. A client hal0 does not manage, or one that is
-    not revoked, is refused with 409.
+    (``next`` names it): ``hal0 bridge rotate <name>``. A client hal0 does
+    not manage, or one that is not revoked, is refused with 409.
 
     Every revival is written to the journal (``bridge.client_revived``) and to
     the activity log. The two cannot share a transaction (the activity log is
@@ -446,8 +445,6 @@ async def revive_client(name: str, request: Request) -> dict[str, Any]:
 
 def _revive_next_step(name: str) -> str:
     """The command that gives a revived client a key its owner holds."""
-    if name == "pi-coder":
-        return "sudo hal0 agent install pi"
     return f"hal0 bridge rotate {name}"
 
 

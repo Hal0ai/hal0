@@ -1,0 +1,51 @@
+.u-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-drawer);
+  display: flex;
+  justify-content: flex-end;
+  background: var(--scrim);
+}
+.u-scrim-center {
+  z-index: var(--z-modal);
+  justify-content: center;
+  align-items: center;
+}
+.u-drawer,
+.u-modal {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-1);
+  border: var(--border-w) solid var(--line-strong);
+  box-shadow: var(--shadow-drawer);
+}
+.u-drawer {
+  width: min(var(--drawer-w), 100%);
+  height: 100%;
+}
+.u-modal {
+  width: min(var(--modal-w), 100%);
+  max-height: 100%;
+  border-radius: var(--radius-md);
+}
+.u-ov-head,
+.u-ov-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-5);
+}
+.u-ov-foot {
+  justify-content: flex-end;
+  border-top: var(--border-w) solid var(--line);
+}
+.u-ov-title {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+.u-ov-body {
+  flex: 1;
+  overflow: auto;
+  padding: var(--space-5);
+}

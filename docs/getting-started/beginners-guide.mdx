@@ -124,7 +124,6 @@ Pressing Enter always takes the safe default.
    |---|---|---|
    | ComfyUI | on | Image generation. Downloads nothing unless you pick a model |
    | Hermes agent | on | An agent that can use tools and act for you |
-   | Pi agent | off | A coding agent you run in a terminal |
    | Hindsight memory | on | Long-term memory for agents |
    | Brain model | on | A small model (1 to 3 GB) so chat works straight away |
 
@@ -341,13 +340,12 @@ the [profile settings reference](/docs/reference/config-schema-profiles/).
 ### What this is
 
 A chat model only answers. An **agent** is a model plus tools: it can look
-things up, take actions and work through a task in steps. hal0 has three:
+things up, take actions and work through a task in steps. hal0 has two:
 
 - **hal0-brain**, the built-in steward behind **Agent Chat**. It knows
   about this box. You used it in stage 3.
 - **Hermes**, a general-purpose agent that runs in the background. It is
   installed by default and uses the model in your `agent` slot.
-- **Pi**, a coding agent you run in a terminal. It is off by default.
 
 ### Run Hermes
 
@@ -360,7 +358,6 @@ agent you skipped at install time:
 
 ```sh
 sudo hal0 agent install hermes
-sudo hal0 agent install pi
 ```
 
 Some actions are **gated**: the agent has to ask you first, and you approve

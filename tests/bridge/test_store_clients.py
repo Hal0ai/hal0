@@ -250,55 +250,9 @@ def test_verify_restamps_after_a_clock_step_backwards(
 # ── reviving a revoked hal0-managed client (#3622) ─────────────────────────
 
 
-def test_revive_lifts_the_revocation_of_a_managed_client_on_the_same_row(
-    store: BridgeStore,
-) -> None:
-    row, old = store.add_client("pi-coder", created_by="system:pi-coder", scopes=["memory"])
-    store.revoke_client("pi-coder")
-    assert store.verify_key(old) is None
-
-    revived = store.revive_client("pi-coder")
-
-    assert revived.revoked_at is None
-    # Same row: name, owner, scopes, note and creation time are kept.
-    assert revived.created_by == row.created_by
-    assert revived.scopes == row.scopes
-    assert revived.note == row.note
-    assert revived.created_at == row.created_at
-    # No key verifies until the owner's next step issues one: a rotate works now.
-    assert store.verify_key(old) is None
-    _rotated, new = store.rotate_client("pi-coder")
-    assert new != old
-    assert store.verify_key(new) is not None
-
-
-def test_the_old_key_never_verifies_after_a_revive(store: BridgeStore, tmp_path: Path) -> None:
-    from hal0.bridge import keys
-
-    _row, old = store.add_client("pi-coder", created_by="system:pi-coder")
-    store.revoke_client("pi-coder")
-    store.revive_client("pi-coder")
-    assert store.verify_key(old) is None
-    # The old hash is gone from the file: no row of any name holds it.
-    with contextlib.closing(sqlite3.connect(tmp_path / "bridge.db")) as conn:
-        hashes = [r[0] for r in conn.execute("SELECT key_hash FROM clients")]
-    assert keys.hash_key(old) not in hashes
-    assert len(hashes) == 1
-    # A key issued after the revive dies on the next revoke, and stays dead
-    # across a second revive.
-    _rotated, new = store.rotate_client("pi-coder")
-    store.revoke_client("pi-coder")
-    store.revive_client("pi-coder")
-    assert store.verify_key(new) is None
-    assert store.verify_key(old) is None
-
-
-def test_revive_refuses_a_live_client(store: BridgeStore) -> None:
-    _row, key = store.add_client("pi-coder", created_by="system:pi-coder")
-    with pytest.raises(BridgeStoreError) as exc:
-        store.revive_client("pi-coder")
-    assert exc.value.code == "bridge.client_not_revoked"
-    assert store.verify_key(key) is not None  # nothing changed: not a second way to rotate
+# No client is hal0-managed once Pi and Open WebUI are gone (MANAGED_CLIENTS is
+# empty), so the revive-succeeds path has nothing to run on; the refusals below
+# keep covering the guard.
 
 
 def test_revive_refuses_a_client_an_operator_made(store: BridgeStore) -> None:

@@ -60,7 +60,6 @@ def _app(audit: AuditStore) -> FastAPI:
     error_codes.install(app)
     app.include_router(board.router, prefix="/api/board", tags=["board"])
     app.state.audit = audit
-    app.state.board_legacy_done = True
     return app
 
 

@@ -24,7 +24,7 @@ below) — see [Environment variables](/docs/reference/env-vars/) for the full l
 
 | File | Format | Purpose |
 |---|---|---|
-| `/etc/hal0/hal0.toml` | TOML | Main config — `[meta]`, `[slots]`, `[dispatcher]`, `[telemetry]`, `[updates]`, `[models]`, `[memory]`, `[activity]`, `[brain_chat]`, `[security]`, `[network]`, `[bridge]`, `[realtime]`, `[metrics]` (the last is read independently of the rest — see below). |
+| `/etc/hal0/hal0.toml` | TOML | Main config — `[meta]`, `[slots]`, `[dispatcher]`, `[telemetry]`, `[updates]`, `[models]`, `[memory]`, `[activity]`, `[security]`, `[network]`, `[bridge]`, `[realtime]`, `[metrics]` (the last is read independently of the rest — see below). |
 | `/etc/hal0/slots/<name>.toml` | TOML | One file per slot. |
 | `/etc/hal0/upstreams.toml` | TOML | Remote/cloud LLM upstream entries (`[[upstream]]`). |
 | `/etc/hal0/profiles.toml` | TOML | Named backend-tuning profiles. Optional — seeds apply if absent. |
@@ -165,32 +165,6 @@ memory; the reverse holds on save — an in-memory `None` is written back out
 as `0` (`0` is otherwise unreachable as a real cap, since it sits below the
 `>= 100` floor). Write `max_rows = 0` to disable the cap; anything you read
 back as `null` from the API is the same state (#1665).
-
-### `[brain_chat]`
-
-`extra="forbid"`.
-
-| Key | Type | Default | Constraints |
-|---|---|---|---|
-| `enabled` | bool | `true` | — |
-| `read_only` | bool | `true` | — |
-| `model` | str | `""` | empty → persona default |
-| `max_rounds` | int | `8` | `1-100` |
-| `completion_timeout_s` | float | `300.0` | `> 0` |
-| `tool_model` | str | `"hal0/agent"` | see below |
-
-`tool_model` is the model a brain turn reroutes to when it needs a tool the
-chat model's runner cannot serve natively. It is a live routing knob, not a
-dead key.
-
-<Aside type="caution">
-An empty `tool_model` is **not** how you switch tool routing off. An explicit
-`tool_model = ""` in `hal0.toml` is indistinguishable on disk from never having
-set the key, but pydantic treats it as an override of the `"hal0/agent"`
-default — which would leave tool turns with no target, silently. hal0 therefore
-coerces an empty value back to the default and logs a warning. To genuinely
-disable rerouting, say so out loud: `off`, `none` or `disabled`.
-</Aside>
 
 ### `[security]`
 

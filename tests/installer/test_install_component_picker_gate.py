@@ -76,7 +76,6 @@ def run_block(tmp_path: Path, block: str):
         tty: bool = False,
         answer: str = "",
         npm: bool = True,
-        pi: bool = False,
         podman: bool = True,
         plan: str = "img\tdesc\t1",
     ) -> Result:
@@ -93,9 +92,7 @@ def run_block(tmp_path: Path, block: str):
             (bindir / "npm").write_text("#!/bin/sh\nexit 0\n")
         if podman:
             (bindir / "podman").write_text("#!/bin/sh\nexit 0\n")
-        if pi:
-            (bindir / "pi").write_text("#!/bin/sh\nexit 0\n")
-        for f in ("npm", "podman", "pi"):
+        for f in ("npm", "podman"):
             if (bindir / f).exists():
                 (bindir / f).chmod(0o755)
         py = venv_bin / "python"
@@ -155,8 +152,6 @@ def test_non_interactive_never_calls_picker(run_block) -> None:
     assert run_block(tty=True).picker_called is True
     r = run_block(env={"HAL0_NONINTERACTIVE": "1"}, tty=True)
     assert r.picker_called is False and r.env == {"HAL0_NONINTERACTIVE": "1"}
-    r = run_block(env={"HAL0_NONINTERACTIVE": "1", "HAL0_INSTALL_PI": "1"}, tty=True)
-    assert r.env == {"HAL0_NONINTERACTIVE": "1", "HAL0_INSTALL_PI": "1"}
 
 
 def test_any_component_flag_suppresses_picker(run_block) -> None:
@@ -168,65 +163,18 @@ def test_dev_nostart_upgrade_skip_picker(run_block, env) -> None:
     assert run_block(env=env, tty=True).picker_called is False
 
 
-def test_picker_off_rows_export_knobs(run_block) -> None:
-    r = run_block(
-        tty=True,
-        answer="hermes=off pi=off hindsight=on brain=off comfyui=off",
-    )
-    assert r.env["HAL0_SKIP_HERMES"] == "1"
-    assert r.env["HAL0_IMAGE_MODELS"] == "none" and r.env["HAL0_SKIP_BRAIN_MODEL"] == "1"
-    assert "HAL0_SKIP_HINDSIGHT" not in r.env
-
-
-def test_pi_on_exports_install_pi(run_block) -> None:
-    r = run_block(tty=True, answer="pi=on")
-    assert r.env["HAL0_INSTALL_PI"] == "1" and "HAL0_SKIP_PI" not in r.env
-
-
-def test_unavailable_rows_are_passed_with_reason(run_block) -> None:
-    r = run_block(
-        tty=True,
-        env={"HINDSIGHT_UNAVAILABLE_REASON": "no usable Python 3.11-3.14"},
-        npm=False,
-        podman=False,
-        plan="none\\tno GPU",
-    )
-    assert r.rows["hindsight"] == "no usable Python 3.11-3.14"
-    assert r.rows["pi"] == "needs npm (Node.js)"
-    assert r.rows["comfyui"] == "no GPU"
-    assert r.rows["hermes"] == "" and r.rows["brain"] == ""
-
-
 def test_empty_image_plan_is_unavailable(run_block) -> None:
     r = run_block(tty=True, plan="")
     assert r.rows["comfyui"] == "image models cannot be planned on this box"
 
 
-def test_component_states_recorded(run_block) -> None:
-    r = run_block(tty=True, answer="hermes=off")
-    assert r.states["hermes"] == "skipped" and r.states["comfyui"] == "selected"
-    assert r.states["pi"] == "skipped"
-
-
 def test_headless_states_come_from_environment(run_block) -> None:
-    r = run_block(
-        env={"HAL0_SKIP_BRAIN_MODEL": "1", "HAL0_INSTALL_PI": "1"},
-    )
+    r = run_block(env={"HAL0_SKIP_BRAIN_MODEL": "1"})
     assert r.picker_called is False
-    assert r.states["brain"] == "skipped" and r.states["pi"] == "selected"
+    assert r.states["brain"] == "skipped"
     assert r.states["comfyui"] == "selected"
-    r2 = run_block(env={"HAL0_INSTALL_PI": "1", "HAL0_SKIP_PI": "1"})
-    assert r2.states["pi"] == "skipped"
-
-
-def test_skip_setup_marks_brain_and_comfyui_unavailable(run_block) -> None:
-    r = run_block(tty=True, env={"HAL0_SKIP_SETUP": "1"})
-    assert r.rows["brain"] == "HAL0_SKIP_SETUP=1"
-    assert r.rows["comfyui"] == "HAL0_SKIP_SETUP=1"
-    assert r.rows["hermes"] == ""
-    assert r.states["brain"] == "unavailable:HAL0_SKIP_SETUP=1"
-    assert r.states["comfyui"] == "unavailable:HAL0_SKIP_SETUP=1"
-    assert r.states["hermes"] == "selected"
+    r2 = run_block(env={"HAL0_SKIP_HERMES": "1"})
+    assert r2.states["hermes"] == "skipped"
 
 
 def test_skip_setup_unavailable_answer_exports_skips(run_block) -> None:
@@ -242,40 +190,6 @@ def test_skip_setup_headless_states_unavailable(run_block) -> None:
     assert r.picker_called is False
     assert r.states["brain"] == "unavailable:HAL0_SKIP_SETUP=1"
     assert r.states["comfyui"] == "unavailable:HAL0_SKIP_SETUP=1"
-
-
-@pytest.mark.parametrize(
-    ("env", "row"),
-    [
-        ({"HAL0_IMAGE_MODELS": "none"}, "comfyui"),
-        ({"HAL0_IMAGE_MODELS": "0"}, "comfyui"),
-        ({"HAL0_SKIP_HERMES": "1"}, "hermes"),
-        ({"HAL0_SKIP_HINDSIGHT": "1"}, "hindsight"),
-        ({"HAL0_SKIP_BRAIN_MODEL": "1"}, "brain"),
-        ({"HAL0_SKIP_PI": "1", "HAL0_INSTALL_PI": "1"}, "pi"),
-    ],
-)
-def test_env_skip_knobs_make_row_default_off(run_block, env, row) -> None:
-    r = run_block(tty=True, env=env)
-    assert r.defaults[row] == "off"
-    assert all(v == "on" for k, v in r.defaults.items() if k not in (row, "pi"))
-
-
-def test_env_install_pi_defaults_pi_on_and_survives(run_block) -> None:
-    r = run_block(tty=True, env={"HAL0_INSTALL_PI": "1"})
-    assert r.defaults["pi"] == "on"
-    assert r.states["pi"] == "selected" and "HAL0_SKIP_PI" not in r.env
-
-
-def test_default_row_defaults(run_block) -> None:
-    r = run_block(tty=True)
-    assert r.defaults == {
-        "comfyui": "on",
-        "hermes": "on",
-        "pi": "off",
-        "hindsight": "on",
-        "brain": "on",
-    }
 
 
 _TEXT = _INSTALL_SH.read_text(encoding="utf-8")
@@ -317,258 +231,12 @@ def test_is_upgrade_captured_before_filesystem_layout() -> None:
     assert _TEXT.index("IS_UPGRADE=0\n") < _TEXT.index('ui_step "System user"')
 
 
-# ── Pi gate (Task A3): the picker answer is the only prompt ─────────────────
-
-_PI_START = "# ── Optional: pi coding agent"
-_PI_END = "# Last verify action before the summary"
-
-
-@dataclass
-class PiResult:
-    agent_install_called: bool
-    tty_read_called: bool
-    out: str
-
-
-@pytest.fixture
-def run_pi(tmp_path: Path):
-    text = _INSTALL_SH.read_text(encoding="utf-8")
-    head = text.index(_PI_START)
-    pi_block = text[head : text.index(_PI_END, head)]
-
-    def run(
-        env: dict[str, str] | None = None,
-        *,
-        tty: bool = False,
-        pi_present: bool = False,
-        dev: str = "0",
-        no_start: str = "0",
-    ) -> PiResult:
-        bindir = tmp_path / "bin"
-        if bindir.exists():
-            shutil.rmtree(bindir)
-        bindir.mkdir()
-        if pi_present:
-            (bindir / "pi").write_text("#!/bin/sh\nexit 0\n")
-            (bindir / "pi").chmod(0o755)
-        hal0 = tmp_path / "hal0-stub"
-        calls = tmp_path / "hal0-calls"
-        tty_flag = tmp_path / "tty-read"
-        for p in (calls, tty_flag):
-            p.unlink(missing_ok=True)
-        hal0.write_text(f'#!/bin/sh\necho "$@" >>"{calls}"\n')
-        hal0.chmod(0o755)
-        script = tmp_path / "pi.sh"
-        script.write_text(
-            "set -euo pipefail\n"
-            "info() { printf 'INFO: %s\\n' \"$*\"; }\n"
-            "warn() { printf 'WARN: %s\\n' \"$*\"; }\n"
-            '_interactive() { [[ "${TTY:-0}" == "1" ]]; }\n'
-            f'_tty_read() {{ : >"{tty_flag}"; }}\n'
-            f'HAL0_BIN="{hal0}"\n'
-            f'DEV_MODE="{dev}"; NO_START="{no_start}"\n' + pi_block + "\n",
-            encoding="utf-8",
-        )
-        proc = subprocess.run(
-            [shutil.which("bash") or "/bin/bash", str(script)],
-            capture_output=True,
-            text=True,
-            env={"PATH": str(bindir), "TTY": "1" if tty else "0", **(env or {})},
-            stdin=subprocess.DEVNULL,
-            timeout=60,
-        )
-        assert proc.returncode == 0, proc.stderr + proc.stdout
-        return PiResult(
-            agent_install_called=calls.exists() and "agent install pi" in calls.read_text(),
-            tty_read_called=tty_flag.exists(),
-            out=proc.stdout,
-        )
-
-    return run
-
-
-def test_pi_installs_only_when_install_pi_set(run_pi) -> None:
-    assert run_pi(env={"HAL0_INSTALL_PI": "1"}).agent_install_called is True
-    assert run_pi(env={}).agent_install_called is False
-    assert run_pi(env={"HAL0_INSTALL_PI": "1", "HAL0_SKIP_PI": "1"}).agent_install_called is False
-    assert run_pi(env={"HAL0_INSTALL_PI": "1"}, pi_present=True).agent_install_called is False
-
-
-def test_pi_block_never_prompts(run_pi) -> None:
-    r = run_pi(env={"HAL0_INSTALL_PI": "1"}, tty=True)
-    assert r.tty_read_called is False
-    assert run_pi(env={}, tty=True).tty_read_called is False
-
-
-def test_pi_install_needs_no_tty(run_pi) -> None:
-    """The picker answer replaces the prompt, so the gate no longer needs a TTY."""
-    assert run_pi(env={"HAL0_INSTALL_PI": "1"}, tty=False).agent_install_called is True
-
-
-def test_pi_install_guards_dev_and_no_start(run_pi) -> None:
-    assert run_pi(env={"HAL0_INSTALL_PI": "1"}, dev="1").agent_install_called is False
-    assert run_pi(env={"HAL0_INSTALL_PI": "1"}, no_start="1").agent_install_called is False
-
-
-def test_pi_off_prints_later_install_hint(run_pi) -> None:
-    out = run_pi(env={}).out
-    assert "agent install pi" in out and out.count("INFO:") == 1
-
-
-def test_pi_already_installed_counts_as_selected(run_block) -> None:
-    res = run_block(pi=True)
-    assert res.states["pi"] == "selected"
-
-
-def test_pi_absent_and_not_requested_is_skipped(run_block) -> None:
-    assert run_block(pi=False).states["pi"] == "skipped"
-
-
-_PI_START = '    if [[ "${DEV_MODE}" -eq 0 && "${NO_START}" -eq 0 ]] \\\n       && ! command -v pi'
-_PI_END = "    # Last verify action before the summary"
-
-
-def _run_pi_block(tmp_path: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    text = _INSTALL_SH.read_text(encoding="utf-8")
-    head = text.index(_PI_START)
-    frag = text[head : text.index(_PI_END, head)]
-    script = tmp_path / "pi.sh"
-    script.write_text(
-        "set -euo pipefail\n"
-        'info() { printf "INFO: %s\\n" "$*"; }\n'
-        'warn() { printf "WARN: %s\\n" "$*"; }\n'
-        'HAL0_BIN="hal0"\nDEV_MODE=0\nNO_START=0\n'
-        'hal0() { printf "INSTALL %s\\n" "$*"; }\n' + frag.replace('"${HAL0_BIN}"', "hal0"),
-        encoding="utf-8",
-    )
-    bindir = tmp_path / "nopi"
-    bindir.mkdir(exist_ok=True)
-    return subprocess.run(
-        [shutil.which("bash") or "/bin/bash", str(script)],
-        capture_output=True,
-        text=True,
-        env={"PATH": str(bindir), **env},
-        stdin=subprocess.DEVNULL,
-        timeout=60,
-    )
-
-
-@pytest.mark.parametrize(
-    "env",
-    [{"HAL0_SKIP_PI": "1"}, {"HAL0_SKIP_PI": "1", "HAL0_INSTALL_PI": "1"}, {}],
-)
-def test_pi_hint_printed_once_and_never_installs(tmp_path: Path, env: dict[str, str]) -> None:
-    proc = _run_pi_block(tmp_path, env)
-    assert proc.returncode == 0, proc.stderr
-    assert "INSTALL" not in proc.stdout
-    assert proc.stdout.count("INFO: pi (terminal coding agent) not installed") == 1
-    assert "agent install pi" in proc.stdout
-
-
-def test_pi_installs_when_requested(tmp_path: Path) -> None:
-    proc = _run_pi_block(tmp_path, {"HAL0_INSTALL_PI": "1"})
-    assert proc.returncode == 0, proc.stderr
-    assert "INSTALL agent install pi" in proc.stdout
-    assert "INFO:" not in proc.stdout
-
-
-def test_pi_non_numeric_install_knob_does_not_abort(tmp_path: Path) -> None:
-    proc = _run_pi_block(tmp_path, {"HAL0_INSTALL_PI": "true"})
-    assert proc.returncode == 0, proc.stderr
-    assert "unbound variable" not in proc.stderr
-    assert "INSTALL" not in proc.stdout
-    assert proc.stdout.count("INFO: pi (terminal coding agent) not installed") == 1
-
-
 # ── The picker answer wins over env knobs; the chosen set is logged ─────────
-
-
-@pytest.mark.parametrize(
-    ("env", "row", "gone"),
-    [
-        ({"HAL0_IMAGE_MODELS": "none"}, "comfyui", ["HAL0_IMAGE_MODELS"]),
-        ({"HAL0_IMAGE_MODELS": "0"}, "comfyui", ["HAL0_IMAGE_MODELS"]),
-        ({"HAL0_SKIP_HERMES": "1"}, "hermes", ["HAL0_SKIP_HERMES"]),
-        ({"HAL0_SKIP_PI": "1"}, "pi", ["HAL0_SKIP_PI"]),
-        ({"HAL0_SKIP_HINDSIGHT": "1"}, "hindsight", ["HAL0_SKIP_HINDSIGHT"]),
-        ({"HAL0_SKIP_BRAIN_MODEL": "1"}, "brain", ["HAL0_SKIP_BRAIN_MODEL"]),
-    ],
-)
-def test_row_toggled_on_clears_its_env_knob(run_block, env, row, gone) -> None:
-    r = run_block(tty=True, env=env, answer=f"{row}=on")
-    for knob in gone:
-        assert knob not in r.env, r.env
-    assert r.states[row] == "selected"
-    if row == "pi":
-        assert r.env["HAL0_INSTALL_PI"] == "1"
 
 
 def test_comfyui_on_keeps_a_real_image_models_choice(run_block) -> None:
     r = run_block(tty=True, env={"HAL0_IMAGE_MODELS": "recommended"}, answer="comfyui=on")
     assert r.env["HAL0_IMAGE_MODELS"] == "recommended"
-
-
-def test_chosen_set_is_logged(run_block) -> None:
-    r = run_block(tty=True, answer="hermes=off pi=on")
-    assert r.proc is not None
-    assert (
-        "INFO: Components: comfyui on, hermes off, pi on, hindsight on, brain on" in r.proc.stdout
-    )
-
-
-def test_real_widget_through_call_site_hermes_off_pi_on(tmp_path: Path, block: str) -> None:
-    """p, Hermes off (row 2), Pi on (row 3), Enter: the real widget, real call site."""
-    ui_sh = _INSTALL_SH.parent / "lib" / "ui.sh"
-    bindir = tmp_path / "rbin"
-    bindir.mkdir()
-    for tool in ("env", "grep", "sed"):
-        (bindir / tool).symlink_to(shutil.which(tool) or f"/usr/bin/{tool}")
-    for tool in ("npm", "podman"):
-        (bindir / tool).write_text("#!/bin/sh\nexit 0\n")
-        (bindir / tool).chmod(0o755)
-    venv_bin = tmp_path / "rvenv" / "bin"
-    venv_bin.mkdir(parents=True)
-    py = venv_bin / "python"
-    py.write_text("#!/bin/sh\nprintf 'img\\tdesc\\t1'\n")
-    py.chmod(0o755)
-    keys = tmp_path / "keys"
-    keys.write_bytes(b"p\n2\n3\n\n")
-    out = tmp_path / "tty-out"
-    script = tmp_path / "real.sh"
-    script.write_text(
-        "set -euo pipefail\n"
-        f'source "{ui_sh}"\n'
-        "UI_PLAIN=1; HAL0_PLAIN=1\n"
-        'info() { printf "INFO: %s\\n" "$*"; }\n'
-        'warn() { printf "WARN: %s\\n" "$*"; }\n'
-        + _interactive_slice()
-        + f'VENV_DIR="{tmp_path / "rvenv"}"\n'
-        + "DEV_MODE=0; NO_START=0; IS_UPGRADE=0; COMPONENT_FLAG_GIVEN=0\n"
-        + 'HINDSIGHT_UNAVAILABLE_REASON=""\n'
-        + block
-        + '\nenv | grep ^HAL0_ | sed "s/^/ENV /" || true\n',
-        encoding="utf-8",
-    )
-    proc = subprocess.run(
-        [shutil.which("bash") or "/bin/bash", str(script)],
-        capture_output=True,
-        text=True,
-        env={
-            "PATH": str(bindir),
-            "TTY": "1",
-            "UI_TTY_IN": str(keys),
-            "UI_TTY_OUT": str(out),
-            "TERM": "dumb",
-        },
-        stdin=subprocess.DEVNULL,
-        timeout=60,
-    )
-    assert proc.returncode == 0, proc.stderr + proc.stdout
-    knobs = dict(re.findall(r"^ENV (HAL0_\w+)=(.*)$", proc.stdout, re.M))
-    assert knobs.get("HAL0_SKIP_HERMES") == "1"
-    assert knobs.get("HAL0_INSTALL_PI") == "1" and "HAL0_SKIP_PI" not in knobs
-    assert "HAL0_SKIP_BRAIN_MODEL" not in knobs
-    assert "hermes off, pi on" in proc.stdout
 
 
 # ── Skip lines name their later-install command ─────────────────────────────

@@ -62,10 +62,6 @@ class ServiceDef:
     #: service has no browser page of its own). Read through
     #: :func:`hal0.services.public_url.declared_public_url`, never directly.
     public_url_key: str | None = None
-    #: Variable in ``api.env`` that held the same address before the setting
-    #: existed (#4185). ``declared_public_url`` reads it only while the setting
-    #: is empty, so a box that declared it there keeps its links.
-    public_url_env: str | None = None
     #: Probe strategy: "http" | "systemd" | "comfyui" | "tcp" | "none".
     #: "none" is honest-by-construction: services_health/_probe never
     #: fabricates an "up" for it — it reports up=False, detail="unmonitored".
@@ -113,7 +109,6 @@ SERVICES: tuple[ServiceDef, ...] = (
         unit="hal0-slot@img.service",
         port=8188,
         public_url_key="comfyui_public_url",
-        public_url_env="HAL0_COMFYUI_PUBLIC_URL",
         probe="comfyui",
         # "start" here does NOT run `systemctl start` — the route special-cases
         # it into the GPU-arbiter switchover (drain LLM slots, hand the iGPU
@@ -137,7 +132,6 @@ SERVICES: tuple[ServiceDef, ...] = (
         description="Bundled agent + dashboard (loopback :9119).",
         unit="hal0-agent@hermes.service",
         public_url_key="hermes_public_url",
-        public_url_env="HAL0_HERMES_PUBLIC_URL",
         probe="systemd",
         actions=_FULL,
         loopback_port=9119,

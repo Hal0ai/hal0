@@ -64,12 +64,12 @@ BUNDLED_SERVER_IDS = frozenset({"hal0-admin", "hal0-memory", "hal0-agents"})
 # the note `hal0 mcp test` prints.
 
 #: Whether hal0 enforces a user-installed server's ``[tools]`` policy on the
-#: call path Hermes and the brain profile use. It does not: they call the
+#: call path Hermes uses. It does not: it calls the
 #: record's ``url`` directly (:mod:`hal0.mcp.hermes_join`), and the policy has
 #: no wildcard, so every advertised tool missing from ``allow``/``gated``/
 #: ``blocked`` is denied (``AgentMCPClient.classify`` → ``unknown_tool``) yet
 #: reachable there. While ``False``, ``PATCH /api/mcp/{id}/exposure`` refuses
-#: turning ``hermes``/``brain`` on and the join skips every installed record.
+#: turning ``hermes`` on and the join skips every installed record.
 #: Built-in servers are unaffected: Hermes reaches them through hal0's own
 #: ``/mcp`` mount, where the gate runs server-side. Tests that cover the join
 #: rendering itself patch this to ``True``.
@@ -78,7 +78,7 @@ AGENT_CALL_PATH_ENFORCED = False
 AGENT_EXPOSURE_UNENFORCED_CODE = "mcp.exposure_policy_unenforced"
 
 AGENT_EXPOSURE_UNENFORCED_REASON = (
-    "exposing a user-installed MCP server to hermes/brain is disabled until "
+    "exposing a user-installed MCP server to hermes is disabled until "
     "hal0's MCP proxy mount lands (#2303): Hermes calls the server's url "
     "directly, so hal0 cannot enforce this server's [tools] policy on that "
     "path, and any tool the policy does not allow would be reachable"
@@ -86,7 +86,7 @@ AGENT_EXPOSURE_UNENFORCED_REASON = (
 
 
 def agent_exposure_status() -> dict[str, Any]:
-    """Whether ``hermes``/``brain`` exposure is available for installed servers.
+    """Whether ``hermes`` exposure is available for installed servers.
 
     ``{"available": True}``, or ``available: False`` with the error ``code``
     and operator-facing ``reason`` the exposure route refuses with.
@@ -169,7 +169,7 @@ def _validation_reason(exc: ValidationError) -> str:
 class ExposureConfig(BaseModel):
     """``[exposure]`` — which consumers a user-installed server is joined to.
 
-    ADR-0015 §Decision 1/3/4: ``hermes`` and ``brain`` are honoured today
+    ADR-0015 §Decision 1/3/4: ``hermes`` is honoured today
     (:mod:`hal0.mcp.hermes_join`); ``openwebui``/``opencode`` have no join
     mechanism in this codebase and setting either raises
     ``501 mcp.exposure_unsupported`` at the route layer rather than being
@@ -180,7 +180,6 @@ class ExposureConfig(BaseModel):
     model_config = {"extra": "forbid"}
 
     hermes: bool = Field(default=False)
-    brain: bool = Field(default=False)
     openwebui: bool = Field(default=False)
     opencode: bool = Field(default=False)
 
@@ -336,11 +335,11 @@ class InstalledServer(BaseModel):
     def redirect_header_warning(self) -> str | None:
         """Operator-facing warning when an exposed record has :meth:`redirect_header_keys`.
 
-        ``None`` unless the record is exposed to Hermes or the brain over
+        ``None`` unless the record is exposed to Hermes over
         http(s). A warning, not a refusal: the leak needs the endpoint to
         redirect. Names header keys only, never a value.
         """
-        if not (self.exposure.hermes or self.exposure.brain):
+        if not self.exposure.hermes:
             return None
         if self.transport not in ("streamable-http", "sse") or not self.url:
             return None
@@ -716,15 +715,14 @@ def patch_config(
 def list_enabled_exposed(*, target: str) -> list[InstalledServer]:
     """Installed, enabled records with ``exposure.<target>`` set.
 
-    ``target`` is ``"hermes"`` or ``"brain"`` — the two joins ADR-0015
-    wires. Used by :mod:`hal0.mcp.hermes_join` to compute its desired
+    Used by :mod:`hal0.mcp.hermes_join` to compute its desired
     set without duplicating the enabled+exposure filter at each call site.
     """
     return [r for r in list_installed() if r.enabled and bool(getattr(r.exposure, target, False))]
 
 
 def exposed_loopback_hosts() -> list[str]:
-    """Loopback hosts in the url of a record exposed to Hermes or the brain.
+    """Loopback hosts in the url of a record exposed to Hermes.
 
     Sorted and deduplicated. Hermes's MCP client honours environment proxies,
     so each of these must be in its ``NO_PROXY`` or the record's header values
@@ -733,16 +731,15 @@ def exposed_loopback_hosts() -> list[str]:
     loopback host costs nothing.
     """
     hosts: set[str] = set()
-    for target in ("hermes", "brain"):
-        for record in list_enabled_exposed(target=target):
-            if record.transport not in ("streamable-http", "sse") or not record.url:
-                continue
-            try:
-                host = urlsplit(record.url).hostname or ""
-            except ValueError:
-                continue
-            if is_loopback_destination(host):
-                hosts.add(host)
+    for record in list_enabled_exposed(target="hermes"):
+        if record.transport not in ("streamable-http", "sse") or not record.url:
+            continue
+        try:
+            host = urlsplit(record.url).hostname or ""
+        except ValueError:
+            continue
+        if is_loopback_destination(host):
+            hosts.add(host)
     return sorted(hosts)
 
 

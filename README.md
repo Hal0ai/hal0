@@ -36,8 +36,12 @@ curl -fsSL https://hal0.dev/install.sh | sudo bash
 > plain-language walkthrough from install to your first model, slots,
 > profiles, agents and memory.
 
-> **v1.8.4 is the current stable release** (2026-11-29), a fix release on
-> 1.8.0. The 1.8 line adds the agent
+> **v1.9.0 is the current stable release** (2026-12-08). It is the release a
+> 1.x box sits on before hal0 2.0: `hal0 update` refuses a 2.0 build, the box
+> tells you when 2.0 is out, and `hal0 memory export-shared` writes the shared
+> memory bank to one archive.
+> [Upgrading to 1.9.0](docs/guides/update-and-rollback-release-notes.mdx#upgrading-to-190)
+> lists its five behaviour changes. It follows the 1.8 line, which adds the agent
 > bridge, Open WebUI's tools and shared memory, an installer component
 > checklist, an opt-in rootless podman box, slot tune overrides, the
 > optional halogen and `xdna` runners, an NPU tab and memory v3 (Hindsight
@@ -69,7 +73,7 @@ curl -fsSL https://hal0.dev/install.sh | sudo bash
 > **The installer is the whole setup.** There is no separate setup program
 > to run afterwards. On a terminal, `install.sh` shows a component checklist,
 > asks where models should live and optionally takes a Hugging Face token. It
-> seeds the curated slots, downloads the small hal0 brain steward model and
+> seeds the curated slots, downloads the small hal0 brain slot model and
 > starts the API. When it finishes, open the dashboard and assign models to
 > slots.
 
@@ -158,7 +162,7 @@ curl -fsSL https://hal0.dev/install.sh | sudo HAL0_CHANNEL=preview bash
    `rerank`, `tts`), and `api.env`. Only `brain` gets a model by default.
 4. **Hardware probe** — writes `/etc/hal0/hardware.json` and prints the
    detected backends.
-5. **Brain steward model** — pulls the curated `lfm2.5-2.6b` (LiquidAI
+5. **Brain slot model** — pulls the curated `lfm2.5-2.6b` (LiquidAI
    LFM2.5-2.6B-Q8_0, ~2.87 GB, 131k context) and binds it to the `brain`
    slot, so the dashboard's steward chat and its tool calls work out of the
    box. On an interactive terminal only, it then *offers* the larger Qwen3.8
@@ -196,9 +200,8 @@ Full step list and the complete env-var table:
 | `HAL0_PY_AUTOINSTALL=1` | Let the installer install `python3.12` when the box has no Python in 3.12-3.14 |
 | `--no-comfyui` / `HAL0_IMAGE_MODELS=none` | Skip the starter image models (the `img` slot still exists, parked) |
 | `--no-hermes` / `HAL0_SKIP_HERMES=1` | Skip the Hermes agent |
-| `--no-pi` / `HAL0_SKIP_PI=1` | Skip the Pi agent (`HAL0_INSTALL_PI=1` installs it unattended) |
 | `--no-memory` / `HAL0_SKIP_HINDSIGHT=1` | Skip the Hindsight memory service |
-| `--no-agents` | Same as `--no-hermes --no-pi` |
+| `--no-agents` | Same as `--no-hermes` |
 | `--bare` (or `--bare-inference`) | Turn every optional component off: inference only. On a terminal it still asks for the models dir, the Hugging Face token and the optional agent model `[y/N]`; set `HAL0_PULL_AGENT_MODEL=0` and `HAL0_NONINTERACTIVE=1` for a prompt-free bare install |
 | `--no-start` | Provision everything, leave services stopped |
 | `--box` | Opt in to the [rootless podman box](./docs/getting-started/box.mdx): the verified tree is handed to the box launcher instead of installing on the host (consumed by `bootstrap.sh`; `curl ... \| sudo bash -s -- --box`) |
@@ -260,7 +263,6 @@ Assign models from the dashboard, or from the shell:
 hal0 model pull <hf-repo>/<file.gguf>   # resumable, disk-preflighted
 hal0 slot load agent --model <id>       # bind a model and start the container
 hal0 status                             # system + slot summary
-hal0 chat --brain                       # terminal REPL against the steward
 ```
 
 Then point any OpenAI-compatible client at the box:
@@ -291,8 +293,8 @@ walks through the same steps in plain language.
   client, and the `hal0_hindsight_rag` Filter adds shared Hindsight chunks to
   Open WebUI's own RAG sources (opt-in). ADR-0049.
 - **An installer component checklist.** `--no-owui`, `--no-comfyui`,
-  `--no-hermes`, `--no-pi`, `--no-memory`, `--no-brain-model`, `--no-agents`
-  and `--bare`; an interactive fresh install shows a six-row checklist.
+  `--no-hermes`, `--no-memory`, `--no-brain-model`, `--no-agents`
+  and `--bare`; an interactive fresh install shows a five-row checklist.
 - **An opt-in rootless podman box.** `install.sh --box` builds a systemd box
   under a dedicated `hal0box` user and runs the unchanged installer in it;
   `sudo hal0 box status|start|stop|logs|exec|rebuild` and `sudo hal0
@@ -514,9 +516,7 @@ See [docs/concepts/strix-halo.mdx](./docs/concepts/strix-halo.mdx).
 fit-checks it before download, reports a drafter the runner image is too old
 for instead of failing the launch, and shows the acceptance rate per slot.
 
-**An agent that lives on the box.** The hal0-brain steward drives the
-platform from the dashboard's top bar, and Hermes/Pi install as real
-services prewired to the local API and MCP servers.
+**An agent that runs on the box.** Hermes connects to the local API and MCP servers.
 
 **Reliability bar.** Atomic env-file writes. Schema-validated TOML.
 Structured error envelopes (`{"error":{"code":"slot.not_ready",...}}`).
@@ -651,7 +651,7 @@ content-addressed, host-redacted archive you can attach anywhere, and
   a root-only directory with the authenticated digest pinned to the very
   file object the archive is extracted from.
 
-### Agents, MCP, and the brain steward
+### Agents and MCP
 
 hal0 ships **three MCP servers** and **two bundled agents**. The MCP servers
 (`/mcp/admin` for slot / model / capability / config / hardware / log admin,
@@ -660,34 +660,15 @@ hal0 ships **three MCP servers** and **two bundled agents**. The MCP servers
 MCP-speaking client — Claude Code, RAG services, your own scripts.
 `/mcp/admin` is ADMIN-tier; `/mcp/memory` is CLIENT-tier as of 1.0, so a
 memory-only agent does not need the platform-admin key; `/mcp/agents` takes a
-bridge client key from `hal0 bridge add` (or the admin key). The bundled agents
-are `Hermes-Agent` (service shape, via the hal0-owned `hermes` wrapper —
+bridge client key from `hal0 bridge add` (or the admin key). The bundled agent
+is `Hermes-Agent` (service shape, via the hal0-owned `hermes` wrapper —
 `hal0-hermes` remains a back-compat symlink — connecting to `hal0-api` at
-`HAL0_INFERENCE_BASE=http://127.0.0.1:8080`) and `pi` (CLI shape, from
-`@earendil-works/pi-coding-agent` on npm), and both can be installed side by
-side. Install either with `hal0 agent install <name>`. Destructive MCP
+`HAL0_INFERENCE_BASE=http://127.0.0.1:8080`). Install it with
+`hal0 agent install hermes`. Destructive MCP
 calls (`model_pull`, `slot_delete`, `config_write`, …) gate through a header bell + inbox modal
 in the dashboard, with CLI parity via
 `hal0 agent approvals {list,approve,deny}` (deciding needs `sudo` or a
 signed-in session; a bare API key gets `403 auth.forbidden`, ADR-0048).
-
-The **hal0-brain steward** is a third, built-in persona wired to the
-dashboard's top-bar agent chat — no install step. It drives the platform
-through the **full `hal0-admin` catalog** (models, slots, stacks,
-profiles, settings, upstreams, benchmarks) under a **per-persona tool
-policy**: `tools_allowed` hides tools, `require_approval` tightens them, and
-a `POLICY_NO_LOOSEN` floor keeps destructive and secret-bearing tools
-(`*_delete`, `config_write`, `provider_credential_write`) always gated — no
-persona edit can disarm them. Gated calls **pause the turn** for inline
-approve/deny. A `[brain_chat]` config gives operators a hard kill switch, a
-read-only mode, loop-budget knobs and a slot override (run the steward on
-any slot, e.g. `hal0/npu`) from **Settings → Agent Chat**. The seeded
-brain model is a native tool-caller, so the steward executes its own calls on
-the `brain` slot out of the box. Binding a larger model to the `agent` slot is
-the optional upgrade path: `[brain_chat] tool_model` (default `hal0/agent`)
-runs tool rounds there while chat stays on the brain slot, so a runner that
-cannot emit parseable tool calls reroutes instead of failing the turn. Set it
-to `off`, `none` or `disabled` to route tool turns nowhere.
 
 ### Hermes, the bundled agent
 
@@ -1313,9 +1294,6 @@ tracking issues carry release scope and dates. The project site has a
 - **Per-slot podman containers** — every inference workload in its own
   `hal0-slot@<name>.service`; `ContainerProvider` + the runner-image registry
   replaced the single-daemon model
-- **hal0-brain steward** — top-bar agent chat driving the
-  `hal0-admin` catalog under a per-persona tool policy, pausing turns on
-  gated tools for inline approve/deny
 - **Profile-owned tuning (1.4)** — a profile is the whole launch tune; the
   model holds file facts and the slot holds placement, with an optional sparse
   `[tune]` override on the slot (1.8)
@@ -1347,10 +1325,10 @@ tracking issues carry release scope and dates. The project site has a
   of every unit, drop-in and quadlet it writes; update staging is root-only
   with the verified digest pinned to the extraction handle
 - **Installer-owned first-run provisioning** — `install.sh` is the single
-  entry point: curated slot seeds, brain steward pull, service start
+  entry point: curated slot seeds, brain model pull, service start
 - **One model catalog (the SQLite registry)**, slot-state Prometheus +
   EventBus journal, `hal0 mcp` CLI with two-way MCP, cosign-keyless
-  self-update with rollback, bundled agents (Hermes-Agent / pi)
+  self-update with rollback, a bundled agent (Hermes-Agent)
 - **Speculative decoding drafters (1.5)** — a model carries a drafter file
   (LiLiCorr, DFlash, EAGLE-3) and the profile's `speculation` field picks
   `auto`, `off` or `ngram`

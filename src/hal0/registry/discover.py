@@ -1228,10 +1228,9 @@ def _collect_referenced_model_ids() -> tuple[set[str], bool]:
 
     Union of: each slot's default model, capability child selections, every
     model id referenced by a stack (slot primaries + capability rows), and the
-    hal0.toml fields that name a model id (``[brain_chat] model`` /
-    ``tool_model``, ``[realtime] default_model`` / ``stt_model`` /
-    ``tts_model``). Missing config files are not failures; a load that raises
-    is.
+    hal0.toml fields that name a model id (``[realtime] default_model`` /
+    ``stt_model`` / ``tts_model``). Missing config files are not failures; a
+    load that raises is.
     """
     ids: set[str] = set()
     complete = True
@@ -1259,11 +1258,8 @@ def _collect_referenced_model_ids() -> tuple[set[str], bool]:
         from hal0.config.loader import load_hal0_config
 
         hal0_cfg = load_hal0_config()
-        brain = hal0_cfg.brain_chat
         rt = hal0_cfg.realtime
         for model_id in (
-            brain.model,
-            brain.tool_model,
             rt.default_model,
             rt.stt_model,
             rt.tts_model,

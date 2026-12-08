@@ -32,7 +32,6 @@ name = "img"
 type = "image"
 provider = "comfyui"
 device = "gpu-rocm"
-runtime = "container"
 profile = "comfyui"
 port = 8188
 n_gpu_layers = -1

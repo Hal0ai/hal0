@@ -24,6 +24,8 @@ export interface Hardware {
   computeCapable: boolean
   vulkanCapable: boolean
   ram: { total: number; used: number; free: number }
+  /** Free space on the models disk, in MB. 0 when the probe did not report it. */
+  diskFreeMb: number
   unifiedMb: number
   gttTotalMb: number
   // Live host-truth GTT occupancy (amdgpu sysfs). null = counter not
@@ -104,6 +106,7 @@ export function normalizeHardware(raw: any): Hardware {
       used: ramTotalMb ? mbToGb(ramUsedMb) : Number(ram?.used ?? 0),
       free: ramTotalMb ? mbToGb(ramFreeMb) : Number(ram?.free ?? 0),
     },
+    diskFreeMb: Number(raw?.disk_free_mb ?? 0),
     unifiedMb: Number(raw?.unified_memory_mb ?? 0),
     gttTotalMb: Number(raw?.gtt_total_mb ?? 0),
     gttUsedMb: raw?.gtt_used_mb == null ? null : Number(raw.gtt_used_mb),

@@ -243,6 +243,34 @@ RULES: tuple[_Rule, ...] = (
     _Rule("liveness (shallow)", _exact("/api/health"), AuthClass.OPEN, _GET),
     _Rule("liveness (deep)", _exact("/api/health/system"), AuthClass.OPEN, _GET),
     _Rule("dashboard bootstrap urls", _exact("/api/config/urls"), AuthClass.OPEN, _GET),
+    # 2.0 identity routes authenticate in their own dependencies
+    # (hal0.identity.caller): an install key is not a 1.x credential, so the
+    # 1.x gate cannot judge it. Each route there requires an operator or an
+    # agent and answers 401/403 itself.
+    _Rule("identity api", _prefix("/api/identity"), AuthClass.OPEN),
+    _Rule("identity me", _exact("/api/me"), AuthClass.OPEN, _GET),
+    # 2.0 projects and merge gate: every route there requires an operator or an
+    # agent in its own dependency and answers 401/403 itself.
+    _Rule("projects api", _prefix("/api/projects"), AuthClass.OPEN),
+    # 2.0 delegated runs: each route authenticates in its own dependency.
+    _Rule("runs api", _prefix("/api/runs"), AuthClass.OPEN),
+    _Rule(
+        "mcp sign-in discovery",
+        _prefix("/.well-known/oauth-protected-resource"),
+        AuthClass.OPEN,
+        _GET,
+    ),
+    _Rule(
+        "mcp sign-in server document",
+        _exact("/.well-known/oauth-authorization-server"),
+        AuthClass.OPEN,
+        _GET,
+    ),
+    _Rule("mcp sign-in authorize", _exact("/oauth/authorize"), AuthClass.OPEN, _GET),
+    _Rule("mcp sign-in consent", _exact("/oauth/consent"), AuthClass.OPEN, _POST),
+    _Rule("mcp sign-in token", _exact("/oauth/token"), AuthClass.OPEN, _POST),
+    # 2.0 memory routes: the same reasoning, each route requires an agent.
+    _Rule("memory2 api", _prefix("/api/memory2"), AuthClass.OPEN),
     _Rule("login", _exact("/api/auth/login"), AuthClass.OPEN, _POST),
     _Rule("auth status", _exact("/api/auth/status"), AuthClass.OPEN, _GET),
     # Clearing your own HttpOnly session cookie is harmless and must work at
@@ -411,10 +439,6 @@ RULES: tuple[_Rule, ...] = (
     _Rule("memory shared RAG context", _exact("/api/memory/context"), AuthClass.CLIENT, _POST),
     _Rule("memory", _prefix("/api/memory"), AuthClass.ADMIN, None),
     _Rule("board", _prefix("/api/board"), AuthClass.ADMIN, None),
-    # hal0-brain steward chat (R4 §G): the /api/brain/chat surface. Admin-only —
-    # it drives the full platform admin tool surface (slot mutations, model
-    # pulls, board writes).
-    _Rule("brain (hal0-brain steward chat)", _prefix("/api/brain"), AuthClass.ADMIN, None),
     _Rule("providers", _prefix("/api/providers"), AuthClass.ADMIN, None),
     _Rule("upstreams", _prefix("/api/upstreams"), AuthClass.ADMIN, None),
     # OAuth passthrough (agent-driven skill connect, study 3.3). The provider
@@ -482,6 +506,8 @@ RULES: tuple[_Rule, ...] = (
     # opposite of least privilege. The admin mount (and any future /mcp/*
     # mount, via the prefix rule below) stays ADMIN.
     _Rule("mcp memory tool-server mount", _prefix("/mcp/memory"), AuthClass.CLIENT, None),
+    # 2.0 agent endpoint: authenticates each request itself (401 + sign-in header).
+    _Rule("mcp 2.0 endpoint", _exact("/mcp"), AuthClass.OPEN, None),
     _Rule("mcp tool-server mounts", _prefix("/mcp"), AuthClass.ADMIN, None),
     # ── static SPA / assets / favicon / plugin-asset proxy ─────────────
     _Rule("static SPA shell", _outside_api_v1_mcp, AuthClass.OPEN, _GET),
@@ -534,6 +560,47 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/auth/login"),
         ("GET", "/api/auth/status"),
         ("POST", "/api/auth/logout"),
+        # 2.0 identity: each route authenticates in its own dependency.
+        ("GET", "/api/me"),
+        # MCP sign-in discovery documents: public by design (RFC 9728, RFC 8414).
+        ("GET", "/.well-known/oauth-protected-resource"),
+        ("GET", "/.well-known/oauth-protected-resource/mcp"),
+        ("GET", "/.well-known/oauth-authorization-server"),
+        # MCP sign-in: authorize and consent need an operator session in the
+        # handler; token is public by design and checks code + PKCE verifier.
+        ("GET", "/oauth/authorize"),
+        ("POST", "/oauth/consent"),
+        ("POST", "/oauth/token"),
+        ("GET", "/mcp"),
+        ("POST", "/mcp"),
+        ("DELETE", "/mcp"),
+        ("GET", "/api/identity/agents"),
+        ("POST", "/api/identity/agents"),
+        ("PATCH", "/api/identity/agents/{name}/grants"),
+        ("GET", "/api/identity/agents/{name}/installs"),
+        ("POST", "/api/identity/agents/{name}/installs"),
+        ("POST", "/api/identity/installs/{install_id}/revoke"),
+        ("POST", "/api/identity/installs/{install_id}/rotate"),
+        # 2.0 projects: each route authenticates in its own dependency.
+        ("GET", "/api/projects"),
+        ("POST", "/api/projects"),
+        ("PATCH", "/api/projects/{slug}"),
+        ("POST", "/api/projects/{slug}/runs/{run_id}/merge-request"),
+        ("POST", "/api/projects/{slug}/runs/{run_id}/merge"),
+        ("POST", "/api/projects/{slug}/undo"),
+        # 2.0 delegated runs: each route authenticates in its own dependency.
+        ("POST", "/api/runs"),
+        ("GET", "/api/runs/{run_id}"),
+        ("POST", "/api/runs/{run_id}/steer"),
+        ("POST", "/api/runs/{run_id}/stop"),
+        ("GET", "/api/runs/{run_id}/wait"),
+        ("GET", "/api/runs/{run_id}/approvals"),
+        ("POST", "/api/runs/approvals/{approval_id}"),
+        # 2.0 memory: each route requires an agent (hal0.identity.caller).
+        ("POST", "/api/memory2/save"),
+        ("POST", "/api/memory2/recall"),
+        ("GET", "/api/memory2/{memory_id}"),
+        ("POST", "/api/memory2/session"),
         # OAuth passthrough callback — the provider's redirect target, has
         # no auth of ours to check (see the RULES entry above).
         ("GET", "/api/oauth/{provider_id}/callback"),

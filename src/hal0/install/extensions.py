@@ -26,9 +26,8 @@ _BY_ID = {e.id: e for e in EXTENSIONS}
 
 # Extension id -> the bundled-agent id ``hal0 agent install`` actually
 # recognises (``hal0.agents.manager.BUNDLED_AGENTS``). Empty today — every
-# extension id in :data:`EXTENSIONS` matches its bundled-agent id 1:1 (the
-# "pi" -> "pi-coder" divergence was removed with the pi-coder driver, refs
-# P1-drivers). Kept as a seam rather than deleted outright so a future
+# extension id in :data:`EXTENSIONS` matches its bundled-agent id 1:1.
+# Kept as a seam rather than deleted outright so a future
 # agent whose setup-screen label diverges from its driver's canonical id
 # has somewhere to add the translation without re-threading
 # :func:`install_extension`.

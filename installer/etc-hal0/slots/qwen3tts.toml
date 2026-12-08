@@ -17,7 +17,6 @@ type = "tts"
 # kfd-less box this seeds as an inactive tile and first use refuses loudly,
 # naming the absent /dev/kfd and how to forward it.
 device = "gpu-rocm"
-runtime = "container"
 profile = "qwen3-tts"
 port = 8095
 n_gpu_layers = -1

@@ -1635,7 +1635,7 @@ async def _aggregate_models(request: Request, *, show_all: bool) -> list[dict[st
             listed = [canonical_id(u.name, mid) for mid in enabled_ids(u)]
         else:
             # Uncurated upstreams are read live on every call: a slot swaps
-            # models, a profile renames aliases, and an unconverted remote
+            # models, a profile renames aliases, and an uncurated remote
             # advertises exactly what it serves right now.
             try:
                 advertised = await upstreams.fetch_models(u.name)

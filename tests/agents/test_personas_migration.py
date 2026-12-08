@@ -13,7 +13,6 @@ import dataclasses
 import os
 import stat
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -286,9 +285,7 @@ def test_rollback_finds_the_old_files_unchanged(old: Path, new: Path) -> None:
     assert _snapshot(old) == before
 
 
-def test_activate_and_the_brain_steward_use_the_new_store(old: Path, new: Path) -> None:
-    from hal0.brain import chat as brain_chat
-
+def test_activate_uses_the_new_store(old: Path, new: Path) -> None:
     personas.migrate_out_of_agent_home()
     personas.seed_default_personas()
     old_pointer = (old / "active.txt").read_bytes()
@@ -296,17 +293,6 @@ def test_activate_and_the_brain_steward_use_the_new_store(old: Path, new: Path) 
     assert result["active_path"] == str(new / "active.txt")
     assert (new / "active.txt").read_text(encoding="utf-8").strip() == "hermes"
     assert (old / "active.txt").read_bytes() == old_pointer
-
-    steward = dataclasses.replace(
-        personas.load_persona("hal0-brain"), system_prompt="steward from the new store"
-    )
-    personas.save_persona(steward)
-    (old / "hal0-brain.toml").write_bytes(
-        b'[persona]\nid = "hal0-brain"\n[persona.prompt]\nsystem = "from the old place"\n'
-    )
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
-    prompt, _model = brain_chat._resolve_profile_base(request)
-    assert prompt.startswith("steward from the new store")
 
 
 def test_the_persona_routes_resolve_the_new_store() -> None:

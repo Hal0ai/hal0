@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Allow access</title>
+<link rel="stylesheet" href="/consent.css">
+</head>
+<body>
+<main class="consent">
+  <div class="consent-body"><section class="u-card">
+    <header class="u-card-head"><h3 class="u-card-title">Allow Claude Code to use hal0?</h3></header>
+    <form class="consent-form" method="post" action="/consent">
+      <input type="hidden" name="request" value="r1">
+      <p>The client <strong>Claude Code</strong> asks to act as the agent <strong>claude-code</strong> (kind: claude-code).</p>
+      <label class="u-field">
+        <span class="u-field-label">Label</span>
+        <input class="u-input" name="label" value="laptop" aria-label="Label">
+      </label>
+      <label class="consent-row">
+        <span>Also give it a model key for the slots</span>
+        <input class="consent-toggle" type="checkbox" name="model_key" aria-label="Model key">
+      </label>
+      <div class="consent-actions">
+        <button class="u-btn u-btn-ghost u-btn-md" type="submit" name="decision" value="deny">Deny</button>
+        <button class="u-btn u-btn-primary u-btn-md" type="submit" name="decision" value="allow">Allow</button>
+      </div>
+    </form>
+  </section></div>
+</main>
+</body>
+</html>

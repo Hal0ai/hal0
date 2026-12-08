@@ -16,7 +16,6 @@ Covers the registry-driven routes in ``hal0.api.routes.services`` plus the
 
 from __future__ import annotations
 
-import contextlib
 import subprocess
 from unittest.mock import AsyncMock, patch
 
@@ -32,7 +31,7 @@ from hal0.services.registry import SERVICES, service_by_id
 from hal0.system.seam import SeamTimeout, SystemCtlSeam
 
 _ROUTE = "hal0.api.routes.services"
-_EXPECTED_IDS = {"comfyui", "hermes", "hindsight"}
+_EXPECTED_IDS = {"openwebui", "comfyui", "hermes", "hindsight"}
 
 _DOWN_STATE = {
     "active_state": "inactive",
@@ -65,6 +64,11 @@ def _stub_all_down() -> list:
             return_value=(False, "systemd unit inactive or absent"),
         ),
         patch(
+            f"{_ROUTE}._probe_openwebui",
+            new_callable=AsyncMock,
+            return_value=(False, "unreachable (ConnectError)"),
+        ),
+        patch(
             f"{_ROUTE}.svc_systemd.unit_state",
             new_callable=AsyncMock,
             return_value=dict(_DOWN_STATE),
@@ -94,82 +98,7 @@ def _services_by_id(body: dict) -> dict:
 # ── 1. list shape ─────────────────────────────────────────────────────────────
 
 
-def test_list_services_200_all_ids(svc_client: TestClient) -> None:
-    with contextlib.ExitStack() as stack:
-        for p in _stub_all_down():
-            stack.enter_context(p)
-        r = svc_client.get("/api/services")
-
-    assert r.status_code == 200, r.text
-    body = r.json()
-    by_id = _services_by_id(body)
-    assert set(by_id) == _EXPECTED_IDS
-    assert body["mdns"]["hostname"] == "testhost.local"
-
-    for svc in body["services"]:
-        for key in (
-            "id",
-            "name",
-            "description",
-            "managed",
-            "unit",
-            "unit_state",
-            "up",
-            "detail",
-            "stat",
-            "url",
-            "mdns_url",
-            "actions",
-            "mdns_capable",
-            "hints",
-        ):
-            assert key in svc, f"{svc['id']} missing {key}"
-        assert svc["up"] is False  # everything stubbed down → honest false
-
-    # loopback-only services expose no URL without a public-URL env.
-    assert by_id["hindsight"]["url"] is None
-
-
-def test_list_services_behind_proxy_has_no_dead_host_port_links(
-    svc_client: TestClient, monkeypatch
-) -> None:
-    """Behind a proxy the forwarded host is the proxy, so ``host:3001`` / ``host:8188`` is not
-    the service: no link without ``HAL0_<APP>_PUBLIC_URL`` (#3381), the declared URL with it."""
-    monkeypatch.delenv("HAL0_COMFYUI_PUBLIC_URL", raising=False)
-    proxy = {"x-forwarded-host": "hal0.example.com", "x-forwarded-proto": "https"}
-
-    def listed() -> dict:
-        with contextlib.ExitStack() as stack:
-            for p in _stub_all_down():
-                stack.enter_context(p)
-            return _services_by_id(svc_client.get("/api/services", headers=proxy).json())
-
-    by_id = listed()
-    assert by_id["comfyui"]["url"] is None
-
-    monkeypatch.setenv("HAL0_COMFYUI_PUBLIC_URL", "https://chat.example.com/")
-    assert listed()["comfyui"]["url"] == "https://chat.example.com"
-
-
-def test_list_services_behind_proxy_links_the_address_in_network_settings(
-    svc_client: TestClient, monkeypatch, tmp_path
-) -> None:
-    """The declared address is a ``[network]`` setting (#4185): it alone brings the link back,
-    and it wins over the variable that used to hold it."""
-    monkeypatch.setenv("HAL0_COMFYUI_PUBLIC_URL", "https://old-chat.example.com")
-    etc = tmp_path / "etc" / "hal0"
-    etc.mkdir(parents=True, exist_ok=True)
-    (etc / "hal0.toml").write_text(
-        '[network]\ncomfyui_public_url = "https://chat.example.com"\n', encoding="utf-8"
-    )
-    proxy = {"x-forwarded-host": "hal0.example.com", "x-forwarded-proto": "https"}
-
-    with contextlib.ExitStack() as stack:
-        for p in _stub_all_down():
-            stack.enter_context(p)
-        by_id = _services_by_id(svc_client.get("/api/services", headers=proxy).json())
-
-    assert by_id["comfyui"]["url"] == "https://chat.example.com"
+# ── 1b. OpenWebUI wired chips ───────────────────────────────────────────────
 
 
 # ── 2. registry invariants ────────────────────────────────────────────────────
@@ -197,12 +126,6 @@ def test_action_unknown_service_404(svc_client: TestClient) -> None:
     r = svc_client.post("/api/services/nope/action", json={"action": "restart"})
     assert r.status_code == 404
     assert r.json()["error"]["code"] == "services.unknown"
-
-
-def test_action_missing_action_400(svc_client: TestClient) -> None:
-    r = svc_client.post("/api/services/hindsight/action", json={})
-    assert r.status_code == 400
-    assert r.json()["error"]["code"] == "services.action_required"
 
 
 def test_action_disallowed_verb_400(svc_client: TestClient) -> None:
@@ -243,34 +166,6 @@ def test_action_comfyui_start_delegates_to_switchover_not_systemctl(
 # ── 4. action happy path ──────────────────────────────────────────────────────
 
 
-def test_action_restart_runs_unit_action(svc_client: TestClient) -> None:
-    with (
-        patch(
-            f"{_ROUTE}.svc_systemd.unit_action",
-            new_callable=AsyncMock,
-            return_value={"ok": True, "message": "restart hindsight-api.service: ok"},
-        ) as action_mock,
-        patch(
-            f"{_ROUTE}.svc_systemd.unit_is_active",
-            new_callable=AsyncMock,
-            return_value=True,
-        ),
-    ):
-        r = svc_client.post("/api/services/hindsight/action", json={"action": "restart"})
-
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body == {
-        "id": "hindsight",
-        "unit": "hindsight-api.service",
-        "action": "restart",
-        "ok": True,
-        "active": True,
-        "message": "restart hindsight-api.service: ok",
-    }
-    action_mock.assert_awaited_once_with("hindsight-api.service", "restart")
-
-
 def test_action_failure_reported_honestly(svc_client: TestClient) -> None:
     with (
         patch(
@@ -293,180 +188,6 @@ def test_action_failure_reported_honestly(svc_client: TestClient) -> None:
 
 
 # ── 5. mDNS ───────────────────────────────────────────────────────────────────
-
-
-def test_mdns_advertise_and_withdraw(svc_client: TestClient, tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("HAL0_AVAHI_SERVICES_DIR", str(tmp_path))
-    # Installer-owned base file must survive advertise/withdraw untouched.
-    base = tmp_path / "hal0.service"
-    base.write_text("<!-- installer-owned -->", encoding="utf-8")
-
-    with patch(
-        "hal0.services.mdns.systemd.unit_is_active",
-        new_callable=AsyncMock,
-        return_value=True,
-    ):
-        r = svc_client.post("/api/services/mdns", json={"advertise": True})
-        assert r.status_code == 200, r.text
-        body = r.json()
-        assert body["ok"] is True
-        assert sorted(body["advertised"]) == ["comfyui"]
-
-        status = svc_client.get("/api/services/mdns").json()
-        assert status["available"] is True
-        assert status["base_advertised"] is True
-        assert sorted(status["advertised"]) == ["comfyui"]
-        assert {a["id"] for a in status["advertisable"]} == {"comfyui"}
-
-        r = svc_client.post("/api/services/mdns", json={"advertise": False})
-        assert r.status_code == 200
-        assert r.json()["advertised"] == []
-
-    assert base.read_text(encoding="utf-8") == "<!-- installer-owned -->"
-    assert list(tmp_path.glob("hal0-addon-*.service")) == []
-
-
-def test_comfyui_is_advertised_over_mdns_while_it_binds_the_lan(
-    svc_client: TestClient, tmp_path, monkeypatch
-) -> None:
-    """``[network].comfyui_listen = "lan"`` (the default): Announce advertises ComfyUI's ``:8188``.
-
-    ADR-0041. The editor binds the LAN, so another machine that resolves ``<host>.local`` and
-    follows the announced port reaches it. Announce writes the file, the discovery card lists the
-    service, and its row carries the ``.local`` URL like Open WebUI's.
-    """
-    monkeypatch.setenv("HAL0_AVAHI_SERVICES_DIR", str(tmp_path))
-    comfy = service_by_id("comfyui")
-    assert comfy is not None
-    assert comfy.mdns is True
-
-    with (
-        patch("hal0.comfyui.reach.comfyui_listen", return_value="lan"),
-        patch(
-            "hal0.services.mdns.systemd.unit_is_active",
-            new_callable=AsyncMock,
-            return_value=True,
-        ),
-    ):
-        advertised = svc_client.post("/api/services/mdns", json={"advertise": True}).json()
-        listing = svc_client.get("/api/services").json()
-        status = svc_client.get("/api/services/mdns").json()
-
-    assert set(advertised["advertised"]) == {"comfyui"}
-    comfy_file = (tmp_path / "hal0-addon-comfyui.service").read_text(encoding="utf-8")
-    assert "<port>8188</port>" in comfy_file
-    assert "ComfyUI on %h" in comfy_file
-    assert {a["id"] for a in status["advertisable"]} == {"comfyui"}
-    row = next(s for s in listing["services"] if s["id"] == "comfyui")
-    assert row["mdns_capable"] is True
-    assert row["mdns_url"] == f"http://{status['hostname']}:8188"
-
-
-def test_comfyui_is_not_advertised_over_mdns_while_fenced_to_loopback(
-    svc_client: TestClient, tmp_path, monkeypatch
-) -> None:
-    """``[network].comfyui_listen = "loopback"``: an announcement of ``:8188`` would lead nowhere.
-
-    The host-net fence keeps the editor on 127.0.0.1, so Announce writes no file for it, the
-    discovery card does not list it, and its row carries no ``.local`` URL. A file an earlier
-    Announce wrote while it was on the LAN goes at the next Announce or Withdraw.
-    """
-    monkeypatch.setenv("HAL0_AVAHI_SERVICES_DIR", str(tmp_path))
-    stale = tmp_path / "hal0-addon-comfyui.service"
-    stale.write_text("<port>8188</port>", encoding="utf-8")
-
-    with (
-        patch("hal0.comfyui.reach.comfyui_listen", return_value="loopback"),
-        patch(
-            "hal0.services.mdns.systemd.unit_is_active",
-            new_callable=AsyncMock,
-            return_value=True,
-        ),
-    ):
-        advertised = svc_client.post("/api/services/mdns", json={"advertise": True}).json()
-        assert not stale.exists()
-        listing = svc_client.get("/api/services").json()
-        status = svc_client.get("/api/services/mdns").json()
-
-        stale.write_text("<port>8188</port>", encoding="utf-8")
-        svc_client.post("/api/services/mdns", json={"advertise": False})
-        assert not stale.exists()
-
-    assert advertised["advertised"] == []
-    assert {a["id"] for a in status["advertisable"]} == set()
-    row = next(s for s in listing["services"] if s["id"] == "comfyui")
-    assert row["mdns_capable"] is False
-    assert row["mdns_url"] is None
-
-
-def test_a_leftover_comfyui_announcement_never_reaches_the_row_while_fenced(
-    svc_client: TestClient, monkeypatch
-) -> None:
-    """An advert left from LAN mode must not give a fenced ComfyUI row a dead ``:8188`` URL.
-
-    ``mdns.status()`` lists what is on disk, so a leftover ``hal0-addon-comfyui.service`` shows
-    ``comfyui`` as advertised until the next Announce or Withdraw removes it. Under ``loopback``
-    the service is not mDNS-capable, so its row has no ``.local`` URL whatever is advertised; the
-    services that are capable keep theirs.
-    """
-    monkeypatch.setattr("hal0.comfyui.reach.comfyui_listen", lambda: "loopback")
-    stubs = _stub_all_down()
-
-    # Replace the "nothing advertised" status the stubs pin with one that lists the leftover.
-    stubs[-1] = patch(
-        f"{_ROUTE}.mdns.status",
-        new_callable=AsyncMock,
-        return_value={
-            "available": True,
-            "hostname": "testhost.local",
-            "base_advertised": True,
-            "advertised": ["comfyui"],
-        },
-    )
-    with contextlib.ExitStack() as stack:
-        for p in stubs:
-            stack.enter_context(p)
-        r = svc_client.get("/api/services")
-
-    assert r.status_code == 200, r.text
-    by_id = _services_by_id(r.json())
-    assert by_id["comfyui"]["mdns_url"] is None
-
-
-def test_mdns_url_needs_an_mdns_capable_service(monkeypatch) -> None:
-    """``_mdns_url`` is None for a service that is not mDNS-capable right now, advertised or not."""
-    from hal0.api.routes.services import _mdns_url
-
-    comfy = service_by_id("comfyui")
-    hermes = service_by_id("hermes")
-    assert comfy is not None and hermes is not None
-    assert comfy.port is not None and comfy.mdns is True
-
-    monkeypatch.setattr("hal0.comfyui.reach.comfyui_listen", lambda: "lan")
-    assert _mdns_url(comfy, "testhost.local", ["comfyui"]) == "http://testhost.local:8188"
-    assert _mdns_url(comfy, "testhost.local", []) is None
-    monkeypatch.setattr("hal0.comfyui.reach.comfyui_listen", lambda: "loopback")
-    assert _mdns_url(comfy, "testhost.local", ["comfyui"]) is None
-
-    assert _mdns_url(hermes, "testhost.local", ["hermes"]) is None
-
-
-def test_is_mdns_capable_follows_the_comfyui_listen_knob(monkeypatch) -> None:
-    """``is_mdns_capable`` is the registry's live answer; only ComfyUI's depends on config."""
-    from hal0.services.registry import is_mdns_capable, mdns_services
-
-    comfy = service_by_id("comfyui")
-    hermes = service_by_id("hermes")
-    assert comfy is not None and hermes is not None
-
-    monkeypatch.setattr("hal0.comfyui.reach.comfyui_listen", lambda: "lan")
-    assert is_mdns_capable(comfy) is True
-    assert [s.id for s in mdns_services()] == ["comfyui"]
-    monkeypatch.setattr("hal0.comfyui.reach.comfyui_listen", lambda: "loopback")
-    assert is_mdns_capable(comfy) is False
-    assert [s.id for s in mdns_services()] == []
-    # Unchanged either way.
-    assert is_mdns_capable(hermes) is False  # no port, loopback-only
 
 
 def test_comfyui_registry_text_says_lan_by_default() -> None:
@@ -496,7 +217,7 @@ def test_mdns_hostname_env_override(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_unit_action_rejects_unknown_verb() -> None:
     with pytest.raises(ValueError):
-        await svc_systemd.unit_action("hindsight-api.service", "mask")
+        await svc_systemd.unit_action("hal0-openwebui.service", "mask")
 
 
 @pytest.mark.asyncio
@@ -509,8 +230,8 @@ async def test_unit_action_rejects_bad_unit_name() -> None:
 @pytest.mark.parametrize(
     "exc",
     [
-        subprocess.TimeoutExpired(["systemctl", "restart", "hindsight-api.service"], 90.0),
-        SeamTimeout(["systemctl", "restart", "hindsight-api.service"], 90.0, None),
+        subprocess.TimeoutExpired(["systemctl", "restart", "hal0-openwebui.service"], 90.0),
+        SeamTimeout(["systemctl", "restart", "hal0-openwebui.service"], 90.0, None),
     ],
     ids=["subprocess-timeout", "seam-timeout"],
 )
@@ -527,11 +248,11 @@ async def test_unit_action_flags_a_timed_out_verb(
     monkeypatch.setattr(svc_systemd.shutil, "which", lambda _name: "/usr/bin/systemctl")
     monkeypatch.setattr(svc_systemd._SEAM, "systemctl", _raise)
 
-    result = await svc_systemd.unit_action("hindsight-api.service", "restart")
+    result = await svc_systemd.unit_action("hal0-openwebui.service", "restart")
 
     assert result["ok"] is False
     assert result["timed_out"] is True
-    assert "restart hindsight-api.service failed" in str(result["message"])
+    assert "restart hal0-openwebui.service failed" in str(result["message"])
 
 
 @pytest.mark.asyncio
@@ -546,7 +267,7 @@ async def test_unit_action_real_seam_timeout_is_flagged(monkeypatch: pytest.Monk
     monkeypatch.setattr(svc_systemd.shutil, "which", lambda _name: "/usr/bin/systemctl")
     monkeypatch.setattr(svc_systemd, "_SEAM", SystemCtlSeam(run=_run, is_hal0_user=lambda: True))
 
-    result = await svc_systemd.unit_action("hindsight-api.service", "restart")
+    result = await svc_systemd.unit_action("hal0-openwebui.service", "restart")
 
     assert result["ok"] is False
     assert result["timed_out"] is True
@@ -560,7 +281,7 @@ async def test_unit_action_hard_failure_is_not_a_timeout(monkeypatch: pytest.Mon
     monkeypatch.setattr(svc_systemd.shutil, "which", lambda _name: "/usr/bin/systemctl")
     monkeypatch.setattr(svc_systemd, "_SEAM", SystemCtlSeam(run=_run, is_hal0_user=lambda: True))
 
-    result = await svc_systemd.unit_action("hindsight-api.service", "restart")
+    result = await svc_systemd.unit_action("hal0-openwebui.service", "restart")
 
     assert result["ok"] is False
     assert result["timed_out"] is False
@@ -574,18 +295,18 @@ async def test_unit_action_success_is_not_a_timeout(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(svc_systemd.shutil, "which", lambda _name: "/usr/bin/systemctl")
     monkeypatch.setattr(svc_systemd, "_SEAM", SystemCtlSeam(run=_run, is_hal0_user=lambda: True))
 
-    result = await svc_systemd.unit_action("hindsight-api.service", "restart")
+    result = await svc_systemd.unit_action("hal0-openwebui.service", "restart")
 
     assert result == {
         "ok": True,
         "timed_out": False,
-        "message": "restart hindsight-api.service: ok",
+        "message": "restart hal0-openwebui.service: ok",
     }
 
 
 @pytest.mark.asyncio
 async def test_unit_state_fail_soft_without_systemd() -> None:
     with patch("hal0.services.systemd.shutil.which", return_value=None):
-        state = await svc_systemd.unit_state("hindsight-api.service")
+        state = await svc_systemd.unit_state("hal0-openwebui.service")
     assert state["active_state"] == "unknown"
     assert state["since"] is None

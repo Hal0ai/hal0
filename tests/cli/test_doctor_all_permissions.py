@@ -62,7 +62,6 @@ def test_existence_errors_warn(
         (da.check_hermes_mcp_config_auth, {"auth": {"auth_required": True}}),
         (da.check_hermes_anchor_window, {}),
         (da.check_hermes_default_memory, {}),
-        (da.check_hermes_brain_memory, {}),
         (da.check_ui_dist, {}),
         (da.check_api_env_entries, {}),
         (da.check_hindsight_llm_auth, {"auth": {"auth_required": True}}),

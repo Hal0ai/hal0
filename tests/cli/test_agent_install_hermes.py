@@ -839,9 +839,17 @@ def test_enforce_single_pick_uninstalls_incumbent_with_switch(monkeypatch) -> No
 # ``--switch`` removed a Pi that conflicted with nothing.
 
 
+def _cli_kind_agent(monkeypatch, name: str = "widget") -> None:
+    """Declare ``name`` a cli-kind agent: it installs alongside anything."""
+    from hal0.agents import manager as manager_mod
+
+    monkeypatch.setattr(manager_mod, "AGENT_KINDS", {**manager_mod.AGENT_KINDS, name: "cli"})
+
+
 def test_enforce_single_pick_ignores_a_cli_kind_agent(monkeypatch) -> None:
-    fake = _FakeAgentManager(["pi"])
+    fake = _FakeAgentManager(["widget"])
     monkeypatch.setattr(ac, "_bundled_agent_manager", lambda: fake)
+    _cli_kind_agent(monkeypatch)
 
     ac._enforce_hermes_single_pick(switch=False)  # must not exit
 
@@ -849,9 +857,10 @@ def test_enforce_single_pick_ignores_a_cli_kind_agent(monkeypatch) -> None:
 
 
 def test_enforce_single_pick_ignores_a_cli_kind_agent_beside_hermes(monkeypatch) -> None:
-    """The reinstall case: Hermes' seed and Pi are both on disk."""
-    fake = _FakeAgentManager(["hermes", "pi"])
+    """The reinstall case: Hermes' seed and a cli-kind agent are both on disk."""
+    fake = _FakeAgentManager(["hermes", "widget"])
     monkeypatch.setattr(ac, "_bundled_agent_manager", lambda: fake)
+    _cli_kind_agent(monkeypatch)
 
     ac._enforce_hermes_single_pick(switch=False)  # must not exit
     ac._enforce_hermes_single_pick(switch=True)  # nothing to swap either
@@ -859,14 +868,17 @@ def test_enforce_single_pick_ignores_a_cli_kind_agent_beside_hermes(monkeypatch)
     assert fake.uninstalled == []
 
 
-@pytest.mark.parametrize("installed", [["opencode"], ["pi", "opencode"], ["opencode", "pi"]])
+@pytest.mark.parametrize(
+    "installed", [["opencode"], ["widget", "opencode"], ["opencode", "widget"]]
+)
 def test_enforce_single_pick_names_the_daemon_incumbent(
     monkeypatch, capsys, installed: list[str]
 ) -> None:
     """A daemon-kind incumbent still refuses, and the message names it, not
-    the Pi that happens to sort first."""
+    the cli-kind agent that happens to sort first."""
     fake = _FakeAgentManager(installed)
     monkeypatch.setattr(ac, "_bundled_agent_manager", lambda: fake)
+    _cli_kind_agent(monkeypatch)
 
     with pytest.raises(SystemExit):
         ac._enforce_hermes_single_pick(switch=False)
@@ -874,13 +886,14 @@ def test_enforce_single_pick_names_the_daemon_incumbent(
     captured = capsys.readouterr()
     message = captured.out + captured.err
     assert "'opencode'" in message
-    assert "'pi'" not in message
+    assert "'widget'" not in message
     assert fake.uninstalled == []
 
 
 def test_enforce_single_pick_switch_uninstalls_only_the_daemon(monkeypatch) -> None:
-    fake = _FakeAgentManager(["pi", "opencode"])
+    fake = _FakeAgentManager(["widget", "opencode"])
     monkeypatch.setattr(ac, "_bundled_agent_manager", lambda: fake)
+    _cli_kind_agent(monkeypatch)
 
     ac._enforce_hermes_single_pick(switch=True)
 

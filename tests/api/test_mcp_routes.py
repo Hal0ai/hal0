@@ -1072,7 +1072,7 @@ def _expose_directly(server_id: str, **flags: bool) -> None:
     installed.patch_config(server_id, exposure=installed.ExposureConfig(**flags))
 
 
-@pytest.mark.parametrize("target", ["hermes", "brain"])
+@pytest.mark.parametrize("target", ["hermes"])
 @pytest.mark.parametrize(
     "policy",
     [
@@ -1100,22 +1100,10 @@ def test_patch_exposure_refused_for_every_user_installed_server(
     from hal0.mcp import installed
 
     exposure = installed.get_installed("github").exposure
-    assert (exposure.hermes, exposure.brain) == (False, False)
+    assert not exposure.hermes
 
 
-def test_patch_exposure_refuses_adding_a_target_to_an_exposed_record(
-    client: TestClient,
-) -> None:
-    _install_github(client)
-    _expose_directly("github", hermes=True)
-    response = client.patch("/api/mcp/github/exposure", json={"hermes": True, "brain": True})
-    assert response.status_code == 409, response.text
-    # #2440: the stale hermes=true is re-asserted, not narrowed, so it is
-    # refused alongside the new brain target.
-    assert response.json()["error"]["details"]["targets"] == ["hermes", "brain"]
-
-
-@pytest.mark.parametrize("target", ["hermes", "brain"])
+@pytest.mark.parametrize("target", ["hermes"])
 def test_patch_exposure_refuses_reasserting_a_stale_upgraded_flag(
     client: TestClient, target: str
 ) -> None:
@@ -1131,15 +1119,6 @@ def test_patch_exposure_refuses_reasserting_a_stale_upgraded_flag(
     assert error["details"]["targets"] == [target]
 
 
-def test_patch_exposure_refuses_reasserting_both_stale_flags(client: TestClient) -> None:
-    """Echoing every already-on target with nothing withdrawn is not narrowing."""
-    _install_github(client)
-    _expose_directly("github", hermes=True, brain=True)
-    response = client.patch("/api/mcp/github/exposure", json={"hermes": True, "brain": True})
-    assert response.status_code == 409, response.text
-    assert response.json()["error"]["details"]["targets"] == ["hermes", "brain"]
-
-
 def test_patch_exposure_can_still_turn_off_an_exposed_record(client: TestClient) -> None:
     """The guard refuses turning exposure on; withdrawing it must keep working."""
     _install_github(client)
@@ -1147,35 +1126,6 @@ def test_patch_exposure_can_still_turn_off_an_exposed_record(client: TestClient)
     response = client.patch("/api/mcp/github/exposure", json={"hermes": False})
     assert response.status_code == 200, response.text
     assert response.json()["server"]["exposure"]["hermes"] is False
-
-
-def test_patch_exposure_withdrawing_one_target_resends_the_other(client: TestClient) -> None:
-    """A body that withdraws one target while echoing the other's current
-    ``true`` still asserts that ``true``, so it is refused (#2440)."""
-    _install_github(client)
-    _expose_directly("github", hermes=True, brain=True)
-    response = client.patch("/api/mcp/github/exposure", json={"hermes": False, "brain": True})
-    assert response.status_code == 409, response.text
-    assert response.json()["error"]["details"]["targets"] == ["brain"]
-
-
-def test_patch_exposure_cli_hermes_no_brain_on_stale_both_is_refused(
-    client: TestClient,
-) -> None:
-    """#2440: ``hal0 mcp expose <id> --hermes --no-brain`` sends
-    ``{"hermes": true, "brain": false}``. On a record that still holds both
-    flags from before the guard, that must not answer 200 with hermes=True."""
-    _install_github(client)
-    _expose_directly("github", hermes=True, brain=True)
-    response = client.patch("/api/mcp/github/exposure", json={"hermes": True, "brain": False})
-    assert response.status_code == 409, response.text
-    error = response.json()["error"]
-    assert error["code"] == "mcp.exposure_policy_unenforced"
-    assert error["details"]["targets"] == ["hermes"]
-    from hal0.mcp import installed
-
-    exposure = installed.get_installed("github").exposure
-    assert (exposure.hermes, exposure.brain) == (True, True)
 
 
 def test_patch_exposure_refuses_truthy_non_bool_on_a_stale_flag(client: TestClient) -> None:
@@ -1189,18 +1139,9 @@ def test_patch_exposure_refuses_truthy_non_bool_on_a_stale_flag(client: TestClie
 def test_patch_exposure_body_without_agent_targets_is_unaffected(client: TestClient) -> None:
     """A stale ``true`` the body never mentions is not re-asserted."""
     _install_github(client)
-    _expose_directly("github", hermes=True, brain=True)
+    _expose_directly("github", hermes=True)
     response = client.patch("/api/mcp/github/exposure", json={})
     assert response.status_code == 200, response.text
-
-
-def test_patch_exposure_withdrawing_both_targets_works(client: TestClient) -> None:
-    _install_github(client)
-    _expose_directly("github", hermes=True, brain=True)
-    response = client.patch("/api/mcp/github/exposure", json={"hermes": False, "brain": False})
-    assert response.status_code == 200, response.text
-    exposure = response.json()["server"]["exposure"]
-    assert (exposure["hermes"], exposure["brain"]) == (False, False)
 
 
 def test_any_mutation_drops_a_join_written_before_the_guard(client: TestClient) -> None:
@@ -1209,7 +1150,7 @@ def test_any_mutation_drops_a_join_written_before_the_guard(client: TestClient) 
 
     _install_github(client)
     _expose_directly("github", hermes=True)
-    hermes_join._write_manifest({"hermes": ["github"], "brain": []})
+    hermes_join._write_manifest({"hermes": ["github"]})
     response = client.patch("/api/mcp/github/tools", json={"allow": ["search_repositories"]})
     assert response.status_code == 200, response.text
     assert hermes_join._load_manifest()["hermes"] == []
@@ -1226,7 +1167,7 @@ def test_patch_exposure_accepted_once_the_call_path_enforces_policy(
     response = client.patch("/api/mcp/github/exposure", json={"hermes": True})
     assert response.status_code == 200, response.text
     exposure = response.json()["server"]["exposure"]
-    assert (exposure["hermes"], exposure["brain"]) == (True, False)
+    assert exposure["hermes"] is True
     assert "hermes_sync" in response.json()
 
 
@@ -1245,7 +1186,7 @@ def _give_github_secret_headers(*keys: str) -> None:
 
 
 @pytest.mark.usefixtures("_call_path_enforced")
-@pytest.mark.parametrize("target", ["hermes", "brain"])
+@pytest.mark.parametrize("target", ["hermes"])
 def test_patch_exposure_warns_when_a_header_survives_a_redirect(
     client: TestClient, target: str
 ) -> None:
@@ -1295,9 +1236,16 @@ def test_test_endpoint_warns_for_an_exposed_redirect_unsafe_header(
     )
     assert client.post("/api/mcp/github/test").json()["warnings"] == []  # not exposed yet
 
-    assert client.patch("/api/mcp/github/exposure", json={"brain": True}).status_code == 200
+    assert client.patch("/api/mcp/github/exposure", json={"hermes": True}).status_code == 200
     [warning] = client.post("/api/mcp/github/test").json()["warnings"]
     assert "['X-Api-Key']" in warning
+
+
+def test_patch_exposure_rejects_the_removed_brain_target(client: TestClient) -> None:
+    _install_github(client)
+    response = client.patch("/api/mcp/github/exposure", json={"brain": True})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "mcp.exposure_invalid"
 
 
 def test_patch_exposure_openwebui_rejected(client: TestClient) -> None:

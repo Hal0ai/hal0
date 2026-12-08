@@ -1,6 +1,6 @@
 ---
 title: Memory
-description: hal0's memory subsystem — a Hindsight-backed brain that operators and agents share. Gated by [memory].enabled in hal0.toml (on by default on a fresh install) and degrades cleanly to a volatile fallback when the engine is unreachable.
+description: hal0's memory subsystem — a Hindsight-backed memory store that operators and agents share. Gated by [memory].enabled in hal0.toml (on by default on a fresh install) and degrades cleanly to a volatile fallback when the engine is unreachable.
 sidebar:
   order: 50
 ---
@@ -394,7 +394,7 @@ Graph extraction is covered on [Memory graph extraction](/docs/concepts/memory-g
 
 ## What memory powers
 
-When enabled, memory becomes the shared brain that ties the platform together:
+When enabled, memory becomes the shared memory for operators and agents:
 
 <CardGrid>
   <Card title="Hermes's durable memory, by default" icon="comment">

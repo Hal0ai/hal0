@@ -1,0 +1,174 @@
+/* hal0 2.0 token file: the only place a colour, length, duration, font,
+   radius, shadow, z-index or grid column width is declared. */
+:root {
+  /* colour */
+  --accent: #ffb000;
+  --accent-hover: #ffc533;
+  --accent-soft: rgba(255, 176, 0, 0.1);
+  --accent-line: rgba(255, 176, 0, 0.34);
+  --accent-bg: #1f1600;
+  --bg: #0a0a0a;
+  --bg-1: #111111;
+  --bg-2: #161616;
+  --bg-3: #1c1c1c;
+  --bg-4: #232323;
+  --scrim: rgba(0, 0, 0, 0.6);
+  --fg: #f5f5f2;
+  --fg-2: #c8c8c2;
+  --fg-3: #8a8a85;
+  --fg-4: #5c5c58;
+  --fg-5: #3d3d3a;
+  --line: #262626;
+  --line-soft: #1c1c1c;
+  --line-strong: #3a3a3a;
+  --ok: #6fcf97;
+  --ok-soft: rgba(111, 207, 151, 0.1);
+  --ok-line: rgba(111, 207, 151, 0.3);
+  --warn: #e8b94e;
+  --warn-soft: rgba(232, 185, 78, 0.1);
+  --warn-line: rgba(232, 185, 78, 0.3);
+  --err: #ef6b6b;
+  --err-soft: rgba(239, 107, 107, 0.1);
+  --err-line: rgba(239, 107, 107, 0.3);
+  --info: #7fb8ff;
+  --info-soft: rgba(127, 184, 255, 0.1);
+  --info-line: rgba(127, 184, 255, 0.3);
+  --mem: #7fd6e0;
+  --mem-soft: rgba(127, 214, 224, 0.09);
+  --mem-line: rgba(127, 214, 224, 0.32);
+
+  /* type */
+  --font-sans: 'Geist', 'Geist Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 14px;
+  --text-lg: 17px;
+  --text-xl: 22px;
+  --weight-normal: 400;
+  --weight-medium: 500;
+  --weight-bold: 600;
+  --leading-tight: 1.2;
+  --leading-normal: 1.5;
+
+  /* space */
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 48px;
+
+  /* size */
+  --rail-w: 84px;
+  --bar-h: 56px;
+  --drawer-w: 440px;
+  --modal-w: 520px;
+  --row-h: 40px;
+  --mark-size: 10px;
+  --mono-size: 24px;
+  --icon-size: 20px;
+  --icon-size-sm: 14px;
+  --tip-max-w: 280px;
+  --toast-w: 360px;
+  --meter-h: 8px;
+  --spark-h: 24px;
+  --spark-w: 96px;
+  --focus-w: 2px;
+  --border-w: 1px;
+  --chip-w-sm: 56px;
+  --chip-w-md: 96px;
+  --chip-w-lg: 160px;
+
+  /* radius */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-pill: 999px;
+
+  /* shadow */
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.5);
+  --shadow-drawer: -8px 0 24px rgba(0, 0, 0, 0.4);
+
+  /* layer */
+  --z-rail: 10;
+  --z-drawer: 40;
+  --z-modal: 50;
+  --z-menu: 60;
+  --z-tip: 70;
+  --z-toast: 80;
+
+  /* motion */
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* breakpoints (media queries repeat these two values) */
+  --bp-phone: 760px;
+  --bp-narrow: 1100px;
+
+  /* area: chat */
+  --cols-sessions: 28px minmax(0, 1fr) 64px 32px;
+  --cols-sessions-phone: 28px minmax(0, 1fr) 56px 32px;
+  /* area: agents */
+  --cols-agent-reach: 24px minmax(0, 1fr) minmax(0, 1fr) 76px;
+  --cols-agent-reach-phone: 24px minmax(0, 1fr) 76px;
+  --cols-agent-delegates: 24px minmax(0, 1fr) minmax(0, 1fr) 76px;
+  --cols-agent-delegates-phone: 24px minmax(0, 1fr) 76px;
+  --cols-installs: 24px minmax(0, 1fr) 92px 64px 24px 72px minmax(0, 200px);
+  --cols-installs-phone: 24px minmax(0, 1fr) 72px minmax(0, 120px);
+  /* area: slots */
+  --cols-slots: 24px 132px minmax(160px, 1fr) 150px 76px 92px 76px 132px 104px;
+  --cols-slots-phone: auto auto 1fr;
+  --cols-models: 24px minmax(160px, 1fr) 96px 76px 132px 104px;
+  --cols-models-phone: auto 1fr auto;
+  --cols-pulls: 24px minmax(160px, 1fr) 96px 76px 160px 104px;
+  --cols-pulls-phone: auto 1fr auto;
+  --cols-providers: 24px minmax(160px, 1fr) 96px 76px 132px 104px;
+  --cols-providers-phone: auto 1fr auto;
+  --cols-profiles: 24px minmax(180px, 1fr) 150px 76px 76px 132px 104px;
+  --cols-profiles-phone: auto 1fr auto;
+  --cols-backends: 24px minmax(160px, 1fr) 120px minmax(160px, 1fr) 132px 132px 104px;
+  --cols-backends-phone: auto 1fr auto;
+  /* area: memory */
+  /* area: activity */
+  --cols-hardware: 10rem 6rem 6rem;
+  --cols-hardware-phone: 1fr auto;
+  --cols-serving: 1.5rem 6rem 6rem 5rem 5rem 5rem 5rem;
+  --cols-serving-phone: 1.5rem 1fr 4rem;
+  --cols-plugin: 6rem 1fr;
+  --cols-plugin-phone: 4rem 1fr;
+  --cols-usage: 8rem 5rem 5rem 5rem 4rem 4rem;
+  --cols-usage-phone: 1fr auto;
+  --cols-events: 1.5rem 4rem 4rem 1fr 8rem 5rem;
+  --cols-events-phone: 1.5rem 3rem 1fr;
+  --cols-runs: var(--mark-size) var(--mark-size) 6rem minmax(0, 1fr) 3rem 5rem 5rem auto;
+  --cols-runs-phone: var(--mark-size) var(--mark-size) minmax(0, 1fr) 5rem;
+  /* area: settings */
+  --cols-keys: 34px 64px minmax(0, 1fr) 200px 96px 88px;
+  --cols-keys-phone: 24px 56px minmax(0, 1fr) 76px;
+  --cols-storage: 34px minmax(0, 1fr) 120px 120px;
+  --cols-storage-phone: 24px minmax(0, 1fr) 88px;
+  --cols-devices: 34px minmax(0, 1fr) 200px 120px;
+  --cols-devices-phone: 24px minmax(0, 1fr) 150px;
+  --cols-secrets: 34px minmax(0, 1fr) 160px 88px;
+  --cols-secrets-phone: 24px minmax(0, 1fr) 140px;
+  --cols-health: 34px minmax(0, 1fr) minmax(0, 1fr) 64px;
+  --cols-health-phone: 24px minmax(0, 1fr) 100px;
+  /* area: runs */
+  --cols-run-tree: var(--mark-size) calc(var(--mono-size) + var(--icon-size) + var(--space-4)) var(--chip-w-md) minmax(0, 1fr) auto auto auto;
+  --cols-run-tree-phone: var(--mark-size) calc(var(--mono-size) + var(--icon-size) + var(--space-4)) minmax(0, 1fr) auto;
+  --cols-merge-files: minmax(0, 1fr) auto auto;
+  --cols-merge-files-phone: minmax(0, 1fr) auto auto;
+
+  /* area: memory */
+  --cols-banks: var(--mark-size) minmax(0, 1fr) 72px var(--mono-size) minmax(0, 140px) 40px;
+  --cols-banks-phone: var(--mark-size) minmax(0, 1fr) 72px 40px;
+  --cols-memories: var(--mark-size) minmax(0, 1fr) 72px 96px var(--mono-size) minmax(0, 180px) 40px;
+  --cols-memories-phone: var(--mark-size) minmax(0, 1fr) 72px 40px;
+  --cols-knowledge: var(--mark-size) minmax(0, 1fr) 88px 96px 40px;
+  --cols-knowledge-phone: var(--mark-size) minmax(0, 1fr) 88px 40px;
+  --cols-mental-models: var(--mark-size) minmax(0, 1fr) 88px 96px 40px;
+  --cols-mental-models-phone: var(--mark-size) minmax(0, 1fr) 88px 40px;
+}

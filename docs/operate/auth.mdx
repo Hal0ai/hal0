@@ -132,7 +132,7 @@ A fresh install has no admin key and enforcement off. To lock it down:
 <Aside type="note">
 On-box companions keep working with enforcement on. The installer mints a
 **client** key (`HAL0_CLIENT_KEY`) when `/etc/hal0/api.env` has none. The memory engine reads the same client key.
-Agents (Hermes, pi) read the box key from `/etc/hal0/api.env`. A client key
+Agents (Hermes) read the box key from `/etc/hal0/api.env`. A client key
 does not turn enforcement on and does not count as an admin key for the
 LAN rule below. On a box installed before client keys existed, mint one with
 `hal0 auth rotate client`.

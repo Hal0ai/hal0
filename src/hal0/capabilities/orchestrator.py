@@ -1154,11 +1154,6 @@ class CapabilityOrchestrator:
         )
         if slot_type:
             cfg_dict["type"] = slot_type
-        # voice.tts engine switch (follow-up to #972): a (re)created tts slot
-        # runs a dedicated container image. The builtin tts.toml normally
-        # exists so this path is the deleted-slot fallback.
-        if child == "tts":
-            cfg_dict["runtime"] = "container"
         # tts/stt engine profile: stamped explicitly so the slot's on-disk
         # shape already matches what a reconciled EXISTING slot would carry via
         # SlotConfigStore._engine_profile_for, rather than relying on the

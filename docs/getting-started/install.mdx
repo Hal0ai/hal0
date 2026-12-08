@@ -165,8 +165,7 @@ curl -fsSL https://hal0.dev/install.sh | sudo bash -s -- --no-start --models-dir
 | `--summary-json=PATH` | Write a versioned, machine-readable install summary to `PATH` once the install finishes (see below) |
 | `--no-comfyui` | Skip the starter image models (same as `HAL0_IMAGE_MODELS=none`); the `img` slot still exists, parked. Left on, the installer offers the starter image-model menu, whose default is none, so Enter downloads nothing |
 | `--no-hermes` | Skip the Hermes agent and the Operator Board that goes with it (same as `HAL0_SKIP_HERMES=1`) |
-| `--no-pi` | Skip the Pi agent (same as `HAL0_SKIP_PI=1`) |
-| `--no-agents` | Skip both agents; same as `--no-hermes --no-pi` |
+| `--no-agents` | Skip the bundled agent; same as `--no-hermes` |
 | `--no-memory` | Skip the Hindsight memory service (same as `HAL0_SKIP_HINDSIGHT=1`) |
 | `--no-brain-model` | Skip the brain model pull (same as `HAL0_SKIP_BRAIN_MODEL=1`) |
 | `--bare`, `--bare-inference` | Synonyms: turn every optional component above off. On a terminal a bare install still asks for the models dir, the Hugging Face token and the optional agent model `[y/N]`; set `HAL0_PULL_AGENT_MODEL=0` and `HAL0_NONINTERACTIVE=1` for a prompt-free bare install |
@@ -183,17 +182,15 @@ curl -fsSL https://hal0.dev/install.sh | sudo bash -s -- --no-start --models-dir
 | `HAL0_PY_AUTOINSTALL` | _(unset)_ | The installer already sets this itself when the default Python is below 3.12, so you rarely need it; it allows installing `python3.12` via apt or dnf when no 3.12-3.14 is on `PATH`. Other distros need `HAL0_PYTHON` pointed at a newer interpreter |
 | `HAL0_HINDSIGHT_PYTHON` | _(auto)_ | Interpreter (Python 3.11-3.14) for the Hindsight memory engine venv; use it when the installer reports none usable |
 | `HAL0_SKIP_HERMES` | _(unset)_ | Set to `1` to skip provisioning the bundled Hermes agent; install it later with `hal0 agent install hermes` |
-| `HAL0_INSTALL_PI` | _(unset)_ | Set to `1` to install the Pi agent unattended; the checklist sets it when the Pi row is on |
 | `HAL0_IMAGE_MODELS` | _(unset)_ | Starter image models to download without a prompt: `recommended` or a list of ids; `none` skips the step |
 
 ### Choosing components
 
-On an interactive fresh install the installer shows a checklist of the six
+On an interactive fresh install the installer shows a checklist of the five
 optional components before it installs them:
 
 - ComfyUI (starter image models): on (the starter image-model menu is offered; its default is none, so Enter downloads nothing)
 - Hermes agent: on
-- Pi agent: off
 - Hindsight memory: on
 - Brain model: on
 
@@ -222,10 +219,10 @@ script and run `sudo bash install.sh`, or pass the flags above.
 
 To add a skipped component later:
 `hal0 agent install hermes`,
-`sudo hal0 agent install pi`, `hal0 comfyui models install <id>`, and
+`hal0 comfyui models install <id>`, and
 `hal0 model pull <id>` for the brain model. Hindsight memory has no deferred
 install command; re-run the installer to add it. A re-run also re-enables the
-other components you skipped, except Pi, which stays opt-in, unless you repeat
+other components you skipped, unless you repeat
 the opt-outs, for example
 `sudo bash install.sh --no-comfyui --no-hermes --no-brain-model`.
 
@@ -295,7 +292,7 @@ binaries and every hal0 podman container, but keeps `/etc/hal0` (config,
 including each agent's policy and override files under `/etc/hal0/agents`)
 and the data directory (models, registry, and the agents'
 identity secret and data directories under `/var/lib/hal0/agents`) so a
-re-install reuses them. A bundled agent's own packages (Pi's npm packages)
+re-install reuses them. A bundled agent's own packages
 stay installed with that state. `--purge` additionally removes those packages, the
 config and data directories, the `hal0` system user and group, hal0's own
 runner images (those under `ghcr.io/hal0ai/`) and any other image, such as upstream llama.cpp, only when a hal0 container ran it (your own copy of

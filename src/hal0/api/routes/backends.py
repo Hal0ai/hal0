@@ -380,7 +380,6 @@ async def load_npu_model(request: Request, slot_manager: SlotManagerDep) -> dict
             "port": port,
             "device": "npu",
             "type": "llm",
-            "runtime": "container",
             "profile": "flm",
             # No ``enabled`` key (#1369): the model id IS the activation, and
             # the write boundary refuses the removed key.

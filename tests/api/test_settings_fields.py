@@ -59,17 +59,6 @@ def test_walk_recurses_into_nested_models_not_emit_them() -> None:
     assert "memory.embedding.rerank_model" in paths
 
 
-def test_tool_model_is_present_and_labelled() -> None:
-    """Regression pin for #2108: tool_model must appear as a row with a
-    real label and description, not silently skipped."""
-    rows = {row.path: row for row in walk_settings_schema()}
-    assert "brain_chat.tool_model" in rows
-    row = rows["brain_chat.tool_model"]
-    assert row.label == "Tool model"
-    assert "tool" in row.description.lower()
-    assert row.type == "string"
-
-
 @pytest.mark.parametrize(
     "path, expected_type, expected_enum",
     [
@@ -78,7 +67,6 @@ def test_tool_model_is_present_and_labelled() -> None:
         ("slots.max_slots", "number", None),
         ("slots.default_images", "map", None),
         ("models.roots", "string[]", None),
-        ("brain_chat.model", "string", None),
         ("activity.max_rows", "number", None),  # int | None must not fall through to "string"
         ("security.require_auth", "boolean", None),  # bool | None
     ],
@@ -96,7 +84,6 @@ def test_numeric_constraints_are_extracted() -> None:
     rows = {row.path: row for row in walk_settings_schema()}
     assert rows["slots.max_slots"].constraints == {"ge": 0}
     assert rows["dispatcher.direct_read_timeout_s"].constraints == {"ge": 30.0, "le": 600.0}
-    assert rows["brain_chat.max_rounds"].constraints == {"ge": 1, "le": 100}
 
 
 def test_default_factory_fields_resolve_to_a_concrete_default() -> None:
@@ -112,7 +99,6 @@ def test_default_factory_fields_resolve_to_a_concrete_default() -> None:
 
 def test_group_is_the_top_level_hal0_config_section() -> None:
     rows = {row.path: row for row in walk_settings_schema()}
-    assert rows["brain_chat.tool_model"].group == "brain_chat"
     assert rows["memory.embedding.rerank_model"].group == "memory.embedding"
     assert rows["memory.graph.enabled"].group == "memory.graph"
 

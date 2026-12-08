@@ -7,7 +7,7 @@ sidebar:
 
 `/api/memory/compat` speaks the memory engine's own REST protocol
 ([ADR-0058](/docs/adr/0058-memory-v3-one-surface-guarded-embedder), decision 4b). It exists for
-one client: the Hindsight coding-agents plugin that Claude Code, Codex and Pi use, which talks to
+one client: the Hindsight coding-agents plugin that Claude Code and Codex use, which talks to
 the engine directly and so bypasses everything hal0 does to a memory write. Pointed here instead,
 its writes go through the same write envelope as every other hal0 writer, and its reads are held
 to one project.
@@ -16,11 +16,9 @@ It is not a proxy. hal0 answers a fixed list of routes, parses each request, and
 the fields it names. Everything else is refused or ignored as described under
 [What is refused or ignored](#what-is-refused-or-ignored).
 
-Two hal0 commands point a client here, each in that harness's own section of
-`~/.hindsight/coding-agent.json` (`harnesses.<harness>.apiUrl` and `apiToken`, which the plugin
-lays over the file's flat keys): `hal0 agent install pi` and `sudo hal0 update component pi`, with
-the hal0-managed bridge client `pi-coder`, and `hal0 memory agents install <harness>
---bridge-key-file <path>` for the other harnesses ([CLI reference](/docs/reference/cli-operator/)).
+`hal0 memory agents install <harness> --bridge-key-file <path>` points a client here, in that
+harness's own section of `~/.hindsight/coding-agent.json` (`harnesses.<harness>.apiUrl` and
+`apiToken`, which the plugin lays over the file's flat keys) ([CLI reference](/docs/reference/cli-operator/)).
 
 ## Base URL and auth
 

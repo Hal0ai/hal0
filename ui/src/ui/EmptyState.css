@@ -1,0 +1,8 @@
+.u-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-7);
+  color: var(--fg-3);
+}

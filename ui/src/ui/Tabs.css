@@ -1,0 +1,24 @@
+.u-tabs {
+  display: flex;
+  gap: var(--space-5);
+  border-bottom: var(--border-w) solid var(--line);
+}
+.u-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  color: var(--fg-3);
+  border-bottom: var(--focus-w) solid transparent;
+}
+.u-tab[aria-selected='true'] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.u-tab[data-attention='true'] .u-tab-count {
+  color: var(--warn);
+}
+.u-tab-count {
+  font-size: var(--text-xs);
+  color: var(--fg-4);
+}
