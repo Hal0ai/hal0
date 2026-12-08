@@ -229,8 +229,10 @@
       "fields": [
         "agent",
         "continues",
+        "files",
         "plan_memory_id",
         "project",
+        "slot",
         "task",
         "writes"
       ],

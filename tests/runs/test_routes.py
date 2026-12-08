@@ -159,3 +159,22 @@ def test_an_agent_key_is_held_to_may_run_and_to_its_own_runs(client: TestClient)
     assert steer.status_code == 404
     assert client.post(f"/api/runs/{other['id']}/stop", headers=worker).status_code == 404
     assert client.get(f"/api/runs/{other['id']}", headers=OP).json()["state"] == "running"
+
+
+def test_start_takes_a_granted_slot_and_refuses_another(client: TestClient) -> None:
+    client.app.state.identity.create_agent(  # type: ignore[attr-defined]
+        "multi", "hermes-profile", Grants(default_slot="w", slots=("w", "x"))
+    )
+    ok = client.post("/api/runs", json={"agent": "multi", "task": "t", "slot": "x"}, headers=OP)
+    assert (ok.status_code, ok.json()["slot"]) == (201, "x")
+    bad = client.post("/api/runs", json={"agent": "multi", "task": "t", "slot": "z"}, headers=OP)
+    assert bad.status_code == 400
+    assert bad.json()["error"]["code"] == "run.slot_not_granted"
+
+
+def test_start_files_outside_the_project_are_refused(client: TestClient) -> None:
+    bad = client.post(
+        "/api/runs", json={"agent": "worker", "task": "t", "files": ["../x"]}, headers=OP
+    )
+    assert bad.status_code == 400
+    assert bad.json()["error"]["code"] == "run.files_project"

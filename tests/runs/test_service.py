@@ -267,3 +267,52 @@ async def test_continues_refusals_each_have_their_own_code(world) -> None:  # ty
         "agent": "run.continues_agent",
         "unknown": "run.continues_not_found",
     }
+
+
+def _slot_world(world):  # type: ignore[no-untyped-def]
+    svc, ids, launcher, project = world
+    ids.create_agent("multi", "hermes-profile", Grants(default_slot="w", slots=("w", "x")))
+    return svc, ids, launcher, project
+
+
+async def test_slot_not_granted_refused(world) -> None:  # type: ignore[no-untyped-def]
+    svc, _ids, launcher, _ = _slot_world(world)
+    with pytest.raises(BadRequest) as exc:
+        await svc.start(Caller(kind="operator"), "multi", "t", slot="other")
+    assert exc.value.code == "run.slot_not_granted"
+    assert launcher.started == []
+
+
+async def test_granted_slot_reaches_the_run(world) -> None:  # type: ignore[no-untyped-def]
+    svc, _ids, _launcher, _ = _slot_world(world)
+    run = await svc.start(Caller(kind="operator"), "multi", "t", slot="x")
+    assert run.slot == "x"
+    default = await svc.start(Caller(kind="operator"), "multi", "t")
+    assert default.slot == "w"
+
+
+async def test_files_are_listed_in_the_task(world) -> None:  # type: ignore[no-untyped-def]
+    svc, _ids, _launcher, project = world
+    (project.path / "a.txt").write_text("x")
+    run = await svc.start(
+        Caller(kind="operator"), "worker", "look", project=project.slug, files=["a.txt"]
+    )
+    assert run.task == "look\n\nFiles:\n- a.txt"
+
+
+@pytest.mark.parametrize("name", ["../x", "/etc/passwd", "a/../../x", "", "nope.txt", "l"])
+async def test_files_outside_the_folder_refused(world, name) -> None:  # type: ignore[no-untyped-def]
+    svc, _ids, launcher, project = world
+    outside = project.path.parent / "outside.txt"
+    outside.write_text("secret")
+    (project.path / "l").symlink_to(outside)
+    with pytest.raises(BadRequest):
+        await svc.start(Caller(kind="operator"), "worker", "t", project=project.slug, files=[name])
+    assert launcher.started == []
+
+
+async def test_files_need_a_project(world) -> None:  # type: ignore[no-untyped-def]
+    svc, *_ = world
+    with pytest.raises(BadRequest) as exc:
+        await svc.start(Caller(kind="operator"), "worker", "t", files=["a"])
+    assert exc.value.code == "run.files_project"

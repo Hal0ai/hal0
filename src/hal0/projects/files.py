@@ -60,3 +60,47 @@ def list_project_files(root: Path, *, limit: int = MAX_FILES) -> FileListing:
             break
     found.sort(key=lambda f: str(f["path"]))
     return FileListing(found, truncated)
+
+
+MAX_NAMED_FILES = 20
+MAX_NAME_LEN = 400
+
+
+def resolve_project_files(root: Path, names: list[str]) -> list[str]:
+    """Check project-relative ``names`` and return them as clean relative posix paths.
+
+    A name must be a plain relative path to an existing regular file that resolves under
+    ``root``. A symbolic link anywhere on the way, an absolute path, ``..``, a control
+    character or a name that is not a file refuses the whole list.
+    """
+    from hal0.errors import BadRequest
+
+    if len(names) > MAX_NAMED_FILES:
+        raise BadRequest(f"at most {MAX_NAMED_FILES} files", code="run.files_too_many")
+    base = root.resolve()
+    clean: list[str] = []
+    for raw in names:
+        parts = raw.replace("\\", "/").split("/")
+        if (
+            not raw
+            or len(raw) > MAX_NAME_LEN
+            or any(ord(c) < 32 for c in raw)
+            or raw.startswith("/")
+            or any(p in ("", ".", "..") for p in parts)
+        ):
+            raise BadRequest("a file must be a path inside the project", code="run.files_path")
+        here = base
+        for part in parts:
+            here = here / part
+            if here.is_symlink():
+                raise BadRequest("a file must be a path inside the project", code="run.files_path")
+        try:
+            resolved = here.resolve(strict=True)
+        except OSError:
+            raise BadRequest(
+                f"no such file in the project: {raw}", code="run.files_missing"
+            ) from None
+        if base not in resolved.parents or not resolved.is_file():
+            raise BadRequest("a file must be a path inside the project", code="run.files_path")
+        clean.append("/".join(parts))
+    return clean
