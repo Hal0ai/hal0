@@ -68,6 +68,7 @@ export const COPY: Copy = {
     hal0: 'hal0',
     // health
     checks: 'Checks',
+    logs: 'Logs and diagnostics',
     // backup
     backUp: 'Back up settings',
     keysInBackup: 'Include keys',
@@ -143,6 +144,7 @@ export const COPY: Copy = {
     scan: 'Scan again',
     run: 'Run checks',
     fix: 'Fix',
+    restart: 'Restart',
     add: 'Add',
     replace: 'Replace',
     remove: 'Remove',
@@ -216,6 +218,9 @@ export const COPY: Copy = {
   },
   text: {
     runChecks: 'Run all checks',
+    logsRow: 'Logs and bundle',
+    logsDesc: 'Open Activity to read logs and download a bundle for a bug report.',
+    logsGo: 'Open Activity',
     backupRow: 'Download a backup file',
     restoreRow: 'Restore from a backup file',
     resetRow: 'Reset this box to a fresh start',
