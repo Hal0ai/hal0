@@ -6704,6 +6704,17 @@ def converge_default_profile_agent_key_on_boot(
     return result
 
 
+def _hermes_profile_agent_names() -> set[str]:
+    """Names hal0's own identity store records as ``hermes-profile`` agents.
+
+    These profiles reach hal0 through the plugin bundle with their own key; the sweep
+    never gives them hal0's MCP pair. Raises when the store cannot be read.
+    """
+    from hal0.identity import IdentityStore
+
+    return {a.name for a in IdentityStore().list_agents() if a.kind == "hermes-profile"}
+
+
 def wire_named_profiles(
     home: Path,
     *,
@@ -6718,7 +6729,10 @@ def wire_named_profiles(
     (its own phase, its own identity) gets the hal0-admin + hal0-memory pair
     as ``hermes__<profile>`` (:func:`profile_agent_id`) and
     ``memory.provider: hal0-memory``, merged the way the brain profile is.
-    A profile opts out with ``hal0: {wire_mcp: false}``. Hermes re-reads a
+    A profile that hal0's identity store records as a ``hermes-profile`` agent is skipped:
+    that record, not anything in the profile's own files, decides it. When the store cannot
+    be read no profile can be classified, so none is wired and the report says why. A 1.x
+    profile opts out with ``hal0: {wire_mcp: false}``. Hermes re-reads a
     profile's ``mcp_servers`` on its own 60 s reconcile, so no restart follows.
 
     The walk is descriptor-anchored: ``profiles/`` is opened with
@@ -6733,6 +6747,13 @@ def wire_named_profiles(
         terminal_enabled = box_terminal_decision(home)
     report: dict[str, Any] = {"wired": [], "changed": [], "skipped": {}, "errors": {}}
     profiles = Path(home) / "profiles"
+    try:
+        own_key_agents = _hermes_profile_agent_names()
+    except Exception as exc:
+        report["errors"]["identity"] = (
+            f"identity store unreadable; no profile wired: {type(exc).__name__}"
+        )
+        return report
     try:
         root_fd = _open_profiles_root(Path(home))
     except FileNotFoundError:
@@ -6760,6 +6781,9 @@ def wire_named_profiles(
                     continue
                 if not HERMES_PROFILE_ID_RE.match(name):
                     report["skipped"][name] = "invalid profile name"
+                    continue
+                if name in own_key_agents:
+                    report["skipped"][name] = "hermes-profile agent (own key)"
                     continue
                 try:
                     dir_fd = os.open(name, _DIR_NOFOLLOW, dir_fd=root_fd)

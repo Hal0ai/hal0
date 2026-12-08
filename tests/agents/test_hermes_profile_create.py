@@ -407,7 +407,7 @@ def service_key(monkeypatch: pytest.MonkeyPatch) -> str:
 
 
 def test_no_admin_or_memory_mcp_entry_and_no_service_key(
-    box: dict[str, Any], service_key: str
+    box: dict[str, Any], service_key: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from hal0.agents import hermes_provision as hp
 
@@ -418,11 +418,10 @@ def test_no_admin_or_memory_mcp_entry_and_no_service_key(
     cfg = yaml.safe_load((profile / "config.yaml").read_text())
     assert "hal0-admin" not in str(cfg) and "hal0-memory" not in str(cfg)
     assert not cfg.get("mcp_servers")
-    assert cfg["hal0"]["wire_mcp"] is False  # the periodic sweep leaves it alone
     for f in (p for p in profile.rglob("*") if p.is_file()):
         assert service_key.encode() not in f.read_bytes(), f
     # the sweep that wires every other profile adds no MCP entry here
-    hp.wire_named_profiles(box["home"])
+    _sweep(box, monkeypatch)
     assert not yaml.safe_load((profile / "config.yaml").read_text()).get("mcp_servers")
 
 
@@ -527,3 +526,61 @@ def test_bundle_with_the_profiles_key_stays_in_its_own_bank(
     )
     got = json.loads(memory.recall({"query": "note"}))
     assert [i["text"] for i in got["items"]] == ["keeper note"]
+
+
+# -- round 4: the sweep decides from hal0's record, not the profile's files ---------------
+
+
+def _sweep(box: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    from hal0.agents import hermes_provision as hp
+    from hal0.identity import IdentityStore as Real
+
+    monkeypatch.setattr("hal0.identity.IdentityStore", lambda *a, **k: box["store"])
+    assert Real  # the sweep imports the class lazily, so the patch above is what it sees
+    return hp.wire_named_profiles(box["home"], terminal_enabled=False)
+
+
+def test_sweep_ignores_a_wire_mcp_marker_in_the_agents_own_config(
+    box: dict[str, Any], monkeypatch: pytest.MonkeyPatch, service_key: str
+) -> None:
+    _make(box, "marked")
+    profile = box["home"] / "profiles" / "marked"
+    cfg_path = profile / "config.yaml"
+    cfg = yaml.safe_load(cfg_path.read_text())
+    cfg["hal0"] = {**cfg.get("hal0", {}), "wire_mcp": True}
+    cfg_path.write_text(yaml.safe_dump(cfg))
+    report = _sweep(box, monkeypatch)
+    assert "marked" in report["skipped"] and "marked" not in report["wired"]
+    assert not yaml.safe_load(cfg_path.read_text()).get("mcp_servers")
+    for f in (p for p in profile.rglob("*") if p.is_file()):
+        assert service_key.encode() not in f.read_bytes(), f
+
+
+def test_sweep_still_wires_a_profile_with_no_hermes_profile_row(
+    box: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    default = box["home"] / "profiles" / "hermes"
+    default.mkdir()
+    (default / "config.yaml").write_text("model: {}\n")
+    report = _sweep(box, monkeypatch)
+    assert "hermes" in report["wired"]
+    assert set(yaml.safe_load((default / "config.yaml").read_text())["mcp_servers"]) >= {
+        "hal0-admin",
+        "hal0-memory",
+    }
+
+
+def test_sweep_wires_nothing_when_the_store_cannot_be_read(
+    box: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.agents import hermes_provision as hp
+
+    def broken(*_a: Any, **_k: Any) -> Any:
+        raise OSError("db locked")
+
+    monkeypatch.setattr("hal0.identity.IdentityStore", broken)
+    (box["home"] / "profiles" / "old").mkdir()
+    (box["home"] / "profiles" / "old" / "config.yaml").write_text("model: {}\n")
+    report = hp.wire_named_profiles(box["home"], terminal_enabled=False)
+    assert report["wired"] == [] and "identity" in report["errors"]
+    assert "mcp_servers" not in (box["home"] / "profiles" / "old" / "config.yaml").read_text()

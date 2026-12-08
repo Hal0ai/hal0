@@ -254,8 +254,6 @@ def create_profile(
                 _model_keys(root, slot),
                 {
                     "plugins": {"enabled": [PLUGIN_NAME]},
-                    # no hal0 MCP entries, now or from the periodic sweep
-                    "hal0": {hp.PROFILE_MCP_OPT_OUT_KEY: False},
                 },
             )
             wired = hp.wire_profile(root, name, extra=extra, hal0_mcp=False)
