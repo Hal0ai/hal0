@@ -172,12 +172,15 @@ def create_profile(
         if name.lower() in taken:
             raise ProfileCreateError("agent.exists", f"{name} already exists", conflict=True)
 
+        # Rollback removes only what this call made: a directory that was already there when
+        # the create call started belongs to someone else, whatever the CLI then does.
+        existed = agent_files.lexists(root / "profiles" / name)
         try:
             hermes_cli_runner.profile_create(
                 name, hermes_bin=HERMES_BIN_PATH, hermes_home=root, env=env, run=runner
             )
         except Exception as exc:
-            left = _rollback(name, root, run=runner)
+            left = None if existed else _rollback(name, root, run=runner)
             raise ProfileCreateError(
                 "agent.hermes_failed",
                 "hermes profile create failed" + (f"; {left}" if left else ""),

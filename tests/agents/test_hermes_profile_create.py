@@ -319,3 +319,26 @@ def test_route_status_codes(client: TestClient) -> None:
 
 def test_exposure_class_is_the_identity_rule() -> None:
     assert classify("POST", "/api/identity/agents/hermes-profile") is AuthClass.OPEN
+
+
+def test_foreign_directory_survives_a_failed_create(
+    box: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A directory made outside hal0 after the existence check is not ours to delete."""
+    foreign = box["home"] / "profiles" / "mine"
+    real_list = box["fake"].__call__
+
+    def fake(argv: list[str], **kw: Any) -> Any:
+        out = real_list(argv, **kw)
+        if argv[2] == "list":
+            foreign.mkdir()
+            (foreign / "keep.txt").write_text("not hal0's")
+        return out
+
+    monkeypatch.setattr(subprocess, "run", fake)
+    box["fake"].fail_create = True
+    # the fake's create would mkdir over the foreign one; failing first leaves it untouched
+    assert _refused(box, "mine").code == "agent.hermes_failed"
+    assert (foreign / "keep.txt").read_text() == "not hal0's"
+    assert all(c[2] != "delete" for c in box["fake"].calls)
+    assert box["store"].get_agent("mine") is None
