@@ -47,6 +47,7 @@ export const COPY: Copy = {
     toolMemory: 'Recall and save',
     toolAgents: 'Manage the agents',
     viaPlugin: 'Plugin',
+    thisBox: 'this box',
     viaSignin: 'Signed in',
     viaKey: 'Key',
   },

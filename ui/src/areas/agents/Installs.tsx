@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { useInstalls, useRevokeInstall, useRotateInstall, type KeyOnce } from '../../api/v2/agents'
+import { useInstalls, usePluginHealth, useRevokeInstall, useRotateInstall, type KeyOnce } from '../../api/v2/agents'
 import type { Agent, Install } from '../../api/v2/types'
-import { Button, Chip, ConfirmModal, EmptyState, Icon, ListGrid, Modal, StateMark, Unavailable, relTime, type Column } from '../../ui'
+import { Button, Chip, ConfirmModal, EmptyState, Icon, IconButton, ListGrid, Modal, StateMark, Unavailable, relTime, type Column } from '../../ui'
 import { AddInstallModal } from './AddInstallModal'
+import { degradedPiece } from './AgentCard'
 import { COPY, fill } from './copy'
 import { KeyShown, useDropKeyResults } from './KeyShown'
 import './agents.css'
@@ -29,6 +30,7 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
   const [adding, setAdding] = useState(false)
   const [memoryFor, setMemoryFor] = useState<Install | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const health = usePluginHealth(agent.name)
   const now = Date.now()
 
   if (installs.status === 'unavailable') return <Unavailable reason={installs.reason} retry={installs.retry} />
@@ -41,6 +43,9 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
       kind: 'mark',
       phone: 'line',
       cell: (i) => {
+        if (i.id === 'plugin') {
+          return piece ? <StateMark tone="warn" tip={fill(String(COPY.tip.degraded), { piece })} /> : <StateMark tone="ok" tip={COPY.state.active} />
+        }
         const t = tone(i, now)
         if (t === 'err') return <StateMark tone={t} tip={COPY.state.revoked} />
         if (t === 'warn') return <StateMark tone={t} tip={COPY.state.stale} />
@@ -53,7 +58,7 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
       kind: 'text',
       phone: 'line',
       cell: (i) => (
-        <span data-tip={fill(COPY.tip.installKey, { fp: i.fingerprint, id: i.id })} tabIndex={0}>
+        <span data-tip={i.id === 'plugin' ? COPY.tip.viaPlugin : fill(COPY.tip.installKey, { fp: i.fingerprint, id: i.id })} tabIndex={0}>
           {i.label}
         </span>
       ),
@@ -113,6 +118,7 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
       kind: 'actions',
       phone: 'line',
       cell: (i) => {
+        if (i.via === 'plugin') return null
         if (i.revoked_at) {
           return (
             <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>
@@ -127,28 +133,33 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
                 {COPY.action.turnOn}
               </Button>
             ) : null}
-            <Button
-              variant="ghost"
-              size="sm"
+            <IconButton
               icon="refresh"
+              label={fill(COPY.tip.rotateInstall, { label: i.label })}
               pending={rotate.pending}
               onClick={() => {
                 setError(null)
                 rotate.run({ id: i.id }).then((k) => { dropKeyResults(); setShown(k) }, (e: Error) => setError(e.message))
               }}
-            >
-              {COPY.action.rotate}
-            </Button>
-            <Button variant="danger" size="sm" icon="trash" onClick={() => setRevoking(i)}>
-              {COPY.action.revoke}
-            </Button>
+            />
+            <IconButton icon="trash" label={fill(COPY.tip.revokeInstall, { label: i.label })} onClick={() => setRevoking(i)} />
           </>
         )
       },
     },
   ]
 
-  const rows = installs.data
+  const real = installs.data
+  const piece = health.status === 'ok' ? degradedPiece(health.data) : null
+  // This box's own plugin is a read-only row built from the plugin health, unless the box already lists one.
+  const boxRow: Install | null =
+    agent.kind === 'hermes-profile' && health.status === 'ok' && !real.some((i) => i.via === 'plugin')
+      ? {
+          id: 'plugin', agent: agent.name, label: String(COPY.label.thisBox), created_at: '', last_seen: null, revoked_at: null,
+          memory_mode: 'hooks', via: 'plugin', has_model_key: false, fingerprint: '', headless: false,
+        }
+      : null
+  const rows = boxRow ? [boxRow, ...real] : real
   return (
     <section className="agents-installs">
       <header className="agents-installs-head">

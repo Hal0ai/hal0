@@ -128,7 +128,7 @@ describe('the installs rows', () => {
 describe('revoking', () => {
   test('test_revoke_confirms_and_names_the_install', async () => {
     const m = await open()
-    await click(button(row('laptop'), COPY.action.revoke))
+    await click(row('laptop').querySelector('button[aria-label="Revoke laptop"]'))
     expect(document.body.textContent).toContain('Revoke laptop')
     expect(calls.some((c) => c.url.endsWith('/revoke'))).toBe(false)
     m.unmount()
@@ -136,7 +136,7 @@ describe('revoking', () => {
 
   test('test_revoke_twice_sends_one_request', async () => {
     const m = await open()
-    await click(button(row('laptop'), COPY.action.revoke))
+    await click(row('laptop').querySelector('button[aria-label="Revoke laptop"]'))
     const modal = document.querySelector('.u-modal')!
     const confirm = button(modal, COPY.action.revoke)!
     await act(async () => {
@@ -152,11 +152,11 @@ describe('revoking', () => {
     stub(500)
     const m = mount(<Installs agent={AGENT} baseUrl="https://box" />)
     await settle()
-    await click(button(row('laptop'), COPY.action.revoke))
+    await click(row('laptop').querySelector('button[aria-label="Revoke laptop"]'))
     await click(button(document.querySelector('.u-modal')!, COPY.action.revoke))
     await settle()
     expect(row('laptop').querySelector('.u-mark')?.getAttribute('data-tip')).toBe(COPY.state.active)
-    expect(button(row('laptop'), COPY.action.revoke)).toBeTruthy()
+    expect(row('laptop').querySelector('button[aria-label="Revoke laptop"]')).toBeTruthy()
     m.unmount()
   })
 })
