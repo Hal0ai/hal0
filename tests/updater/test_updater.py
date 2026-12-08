@@ -294,7 +294,7 @@ def synthetic_preview_release(
     """
     artifacts = tmp_path / "preview-artifacts"
     artifacts.mkdir()
-    version = "99.0.0-alpha.1"
+    version = "1.99.0-alpha.1"
     tarball = _build_release_tarball(tmp=artifacts, version=version)
     manifest_path = artifacts / "preview-manifest.json"
     payload = _write_release_manifest(
@@ -1036,12 +1036,12 @@ def test_check_rejects_wrong_channel_manifest(
     """check() rejects a manifest that prepare() would reject for the channel."""
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
-    tarball = _build_release_tarball(tmp=artifacts, version="99.0.0")
+    tarball = _build_release_tarball(tmp=artifacts, version="1.99.0")
     manifest_path = artifacts / "latest.json"
     _write_release_manifest(
         manifest_path=manifest_path,
         tarball=tarball,
-        version="99.0.0",
+        version="1.99.0",
         overrides={"channel": "nightly", "release_kind": "nightly"},
     )
     monkeypatch.setenv("HAL0_RELEASES_URL", str(manifest_path))
@@ -1062,12 +1062,12 @@ def test_prepare_rejects_wrong_channel_before_download_or_cache_write(
     """prepare() validates channel coherence before creating staged state."""
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
-    tarball = _build_release_tarball(tmp=artifacts, version="99.0.0")
+    tarball = _build_release_tarball(tmp=artifacts, version="1.99.0")
     manifest_path = artifacts / "latest.json"
     _write_release_manifest(
         manifest_path=manifest_path,
         tarball=tarball,
-        version="99.0.0",
+        version="1.99.0",
         overrides={"channel": "nightly", "release_kind": "nightly"},
     )
     monkeypatch.setenv("HAL0_RELEASES_URL", str(manifest_path))
@@ -1083,7 +1083,7 @@ def test_prepare_rejects_wrong_channel_before_download_or_cache_write(
         asyncio.run(Updater(channel="stable").prepare())
 
     assert downloads == [f"{manifest_path}.bundle"]
-    assert not updater_module._cache_dir("99.0.0").exists()
+    assert not updater_module._cache_dir("1.99.0").exists()
 
 
 def test_validate_manifest_for_channel_is_public_export() -> None:
@@ -1104,7 +1104,7 @@ def test_check_does_not_recommend_revoked_latest(
     """A revoked latest manifest is NOT reported as an available update."""
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
-    version = "99.0.0"  # far ahead of __version__ so it WOULD update if not revoked
+    version = "1.99.0"  # far ahead of __version__ so it WOULD update if not revoked
     tarball = _build_release_tarball(tmp=artifacts, version=version)
     manifest_path = artifacts / "latest.json"
     _write_release_manifest(
@@ -1131,7 +1131,7 @@ def test_check_recommends_non_revoked_newer_latest(
     """A non-revoked newer manifest IS reported as an available update."""
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
-    version = "99.0.0"
+    version = "1.99.0"
     tarball = _build_release_tarball(tmp=artifacts, version=version)
     manifest_path = artifacts / "latest.json"
     _write_release_manifest(
@@ -1640,7 +1640,7 @@ def test_preview_commit_accepts_promoted_stable_manifest(
     monkeypatch: pytest.MonkeyPatch,
     cosign_skip: None,
 ) -> None:
-    version = "99.0.0"
+    version = "1.99.0"
     artifacts = tmp_path / "promoted-stable-artifacts"
     artifacts.mkdir()
     tarball = _build_release_tarball(tmp=artifacts, version=version)

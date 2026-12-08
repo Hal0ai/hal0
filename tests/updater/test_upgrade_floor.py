@@ -25,6 +25,7 @@ from hal0.updater.updater import (
     ReleaseManifest,
     Updater,
     UpdateUpgradePathUnsupported,
+    _enforce_same_major,
     _enforce_upgrade_floor,
     floor_comparable_version,
 )
@@ -159,3 +160,72 @@ def test_malformed_specifier_fails_open() -> None:
 
 def test_non_pep440_installed_version_fails_open() -> None:
     _enforce_upgrade_floor(_manifest(">=1.4.0"), current="not-a-version")
+
+
+# ── a release of a later major is never an update (#4461) ─────────────────────
+
+
+def _manifest_for(version: str, upgrade_from: str = "") -> ReleaseManifest:
+    data = _manifest(upgrade_from).model_dump(by_alias=True)
+    data["version"] = version
+    return ReleaseManifest.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    "installed",
+    ["1.0.0", "1.8.4", "1.9.0", "1.9.0-nightly.20261208010203", "1.9.0-rc.1"],
+)
+@pytest.mark.parametrize("target", ["2.0.0", "2.0.0-rc.1", "2.1.3", "3.0.0"])
+def test_a_later_major_is_refused_whatever_the_floor_says(installed: str, target: str) -> None:
+    """hal0 2.0 replaces a 1.x install; it does not update one. The refusal must
+    not depend on the manifest's own floor, which the publisher could get wrong."""
+    for floor in ("", ">=1.5.0", "this is not a specifier"):
+        with pytest.raises(UpdateUpgradePathUnsupported) as ei:
+            _enforce_same_major(_manifest_for(target, floor), current=installed)
+        assert ei.value.details["installed_version"] == installed
+        assert ei.value.details["target_version"] == target
+        assert "fresh install" in ei.value.details["hint"]
+
+
+def test_an_unreadable_installed_version_falls_back_to_the_package_major(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The floor fails open on a version it cannot parse. This check must not:
+    the running package always knows its own major."""
+    monkeypatch.setattr(updater_module.hal0, "__version__", "1.9.0")
+    with pytest.raises(UpdateUpgradePathUnsupported):
+        _enforce_same_major(_manifest_for("2.0.0"), current="not-a-version")
+
+
+@pytest.mark.parametrize(
+    ("installed", "target"),
+    [("1.8.4", "1.9.0"), ("1.9.0", "1.9.1"), ("1.9.0-nightly.20261208010203", "1.9.0")],
+)
+def test_the_same_major_passes(installed: str, target: str) -> None:
+    _enforce_same_major(_manifest_for(target), current=installed)
+
+
+def test_prepare_refuses_a_2_0_manifest_before_downloading(
+    tmp_hal0_home: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``hal0 update`` on a 1.x box offered a 2.0 build stops before any download,
+    even when that manifest declares no floor."""
+    manifest = _manifest_for("2.0.0")
+
+    async def fake_fetch(
+        channel: str, *, job_id: str | None = None
+    ) -> tuple[dict[str, Any], ReleaseManifest, str]:
+        return manifest.model_dump(by_alias=True), manifest, "https://example.test/stable.json"
+
+    async def unexpected_download(url: str, dest: Path) -> None:
+        raise AssertionError(f"download reached for a release of another major: {url}")
+
+    monkeypatch.setattr(updater_module, "_is_editable_install", lambda: False)
+    monkeypatch.setattr(updater_module, "_fetch_verified_release_manifest", fake_fetch)
+    monkeypatch.setattr(updater_module, "_download", unexpected_download)
+    monkeypatch.setattr(updater_module, "installed_version", lambda: "1.9.0")
+
+    with pytest.raises(UpdateUpgradePathUnsupported) as ei:
+        asyncio.run(Updater(channel="stable").prepare())
+    assert ei.value.details["target_version"] == "2.0.0"
