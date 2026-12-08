@@ -280,6 +280,16 @@ RULES: tuple[_Rule, ...] = (
     _Rule("mcp sign-in token", _exact("/oauth/token"), AuthClass.OPEN, _POST),
     # 2.0 memory routes: the same reasoning, each route requires an agent.
     _Rule("memory2 api", _prefix("/api/memory2"), AuthClass.OPEN),
+    # 2.0 plugin bundle reports: each route requires an agent and answers
+    # 401/403 itself. Both sit ahead of the /api/agents and /api/activity
+    # ADMIN prefixes, so they are exact templates, not prefixes.
+    _Rule(
+        "plugin health report",
+        _template("/api/agents/{name}/plugin-health"),
+        AuthClass.OPEN,
+        _POST,
+    ),
+    _Rule("plugin activity events", _exact("/api/activity/events"), AuthClass.OPEN, _POST),
     _Rule("login", _exact("/api/auth/login"), AuthClass.OPEN, _POST),
     _Rule("auth status", _exact("/api/auth/status"), AuthClass.OPEN, _GET),
     # Clearing your own HttpOnly session cookie is harmless and must work at
@@ -611,6 +621,9 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/memory2/recall"),
         ("GET", "/api/memory2/{memory_id}"),
         ("POST", "/api/memory2/session"),
+        # 2.0 plugin bundle reports: each route requires an agent.
+        ("POST", "/api/agents/{name}/plugin-health"),
+        ("POST", "/api/activity/events"),
         # OAuth passthrough callback — the provider's redirect target, has
         # no auth of ours to check (see the RULES entry above).
         ("GET", "/api/oauth/{provider_id}/callback"),

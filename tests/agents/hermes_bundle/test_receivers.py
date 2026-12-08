@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from hal0.activity import AuditStore
+from hal0.api import auth as auth_mod
+from hal0.api.middleware import error_codes
+from hal0.api.routes.plugin_telemetry import router
+from hal0.identity import Grants, IdentityStore
+from hal0.security.exposure import AuthClass, classify
+
+HEALTH = {"hermes_plugin_api": "0.23.3", "pieces": {"runs": "loaded"}, "degraded": []}
+EVENT = {"kind": "tool.completed", "tool": "read_file", "duration_ms": 7, "status": "success"}
+
+
+@pytest.fixture
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    monkeypatch.setenv("HAL0_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HAL0_REQUIRE_AUTH", "1")
+    monkeypatch.setattr(
+        auth_mod,
+        "resolve_principal",
+        lambda scope, **_: auth_mod.AuthPrincipal(tier="anon", source="t"),
+    )
+    db = tmp_path / "hal0.db"
+    app = FastAPI()
+    error_codes.install(app)
+    app.include_router(router)
+    ids = IdentityStore(db)
+    ids.create_agent("worker", "hermes-profile", Grants())
+    ids.create_agent("other", "hermes-profile", Grants())
+    app.state.identity = ids
+    app.state.audit = AuditStore(tmp_path / "audit.db")
+    app.state.audit.init_schema()
+    yield TestClient(app)
+
+
+def _key(client: TestClient, agent: str) -> dict[str, str]:
+    _, key = client.app.state.identity.add_install(agent, "box")  # type: ignore[attr-defined]
+    return {"Authorization": f"Bearer {key}"}
+
+
+def test_routes_are_open_to_the_gate_but_need_an_agent(client: TestClient) -> None:
+    assert classify("POST", "/api/agents/worker/plugin-health") is AuthClass.OPEN
+    assert classify("POST", "/api/activity/events") is AuthClass.OPEN
+    assert classify("GET", "/api/activity/events") is AuthClass.ADMIN
+    assert client.post("/api/agents/worker/plugin-health", json=HEALTH).status_code == 401
+    assert client.post("/api/activity/events", json=EVENT).status_code == 401
+
+
+def test_an_agent_reports_only_for_itself(client: TestClient) -> None:
+    headers = _key(client, "worker")
+    assert (
+        client.post("/api/agents/worker/plugin-health", json=HEALTH, headers=headers).status_code
+        == 200
+    )
+    assert (
+        client.post("/api/agents/other/plugin-health", json=HEALTH, headers=headers).status_code
+        == 403
+    )
+    assert client.app.state.plugin_health["worker"]["pieces"] == {"runs": "loaded"}  # type: ignore[attr-defined]
+
+
+def test_health_body_is_bounded(client: TestClient) -> None:
+    headers = _key(client, "worker")
+    big = {**HEALTH, "pieces": {f"p{i}": "x" for i in range(40)}}
+    assert (
+        client.post("/api/agents/worker/plugin-health", json=big, headers=headers).status_code
+        == 422
+    )
+
+
+def test_event_lands_in_the_activity_trail(client: TestClient) -> None:
+    resp = client.post("/api/activity/events", json=EVENT, headers=_key(client, "worker"))
+    assert resp.status_code == 202
+    rows = client.app.state.audit.query()  # type: ignore[attr-defined]
+    row = rows[0]
+    assert (
+        row["action"] == "tool.completed" and row["actor"] == "worker" and row["duration_ms"] == 7
+    )
+
+
+def test_event_body_is_bounded(client: TestClient) -> None:
+    headers = _key(client, "worker")
+    assert (
+        client.post(
+            "/api/activity/events", json={**EVENT, "tool": "x" * 500}, headers=headers
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/activity/events", json={**EVENT, "kind": "nope"}, headers=headers
+        ).status_code
+        == 422
+    )
