@@ -12,7 +12,7 @@ import { RunTree } from '../../features/runs/RunTree'
 import { useRunStream } from '../../features/runs/useRunStream'
 import { COPY as RUNS_COPY } from '../../features/runs/copy'
 import { stateTip, stateTone } from '../../features/runs/state'
-import { AgentMark, Card, Chip, EmptyState, IconButton, ListGrid, SlotPill, StateMark, Unavailable, duration, type Column } from '../../ui'
+import { AgentMark, Card, Chip, EmptyState, Icon, IconButton, ListGrid, StateMark, Unavailable, duration, type Column } from '../../ui'
 import { COPY } from './copy'
 
 const started = (r: Run): number => (r.started_at ? Date.parse(r.started_at) : 0)
@@ -63,6 +63,20 @@ function RunDetail({ root, projects, agents }: { root: Run; projects: Project[];
   )
 }
 
+/** What the gate decided for one finished run, as the prototype words it. */
+function MergePill({ run, mode }: { run: Run; mode: string | undefined }) {
+  const merge = useRunMerge(run.id, run.project)
+  if (!run.writes || merge.status !== 'ok') return null
+  const m = merge.data
+  if (m.state === 'merged') {
+    const how = m.mode === 'manual' ? COPY.label.mergedByHand : `${COPY.label.merged} (${m.mode})`
+    return <Chip tone="ok">{how}</Chip>
+  }
+  if (m.state === 'needs-operator') return <Chip tone="warn">{COPY.label.asks}</Chip>
+  void mode
+  return <Chip tone="err">{COPY.label.nothingMerged}</Chip>
+}
+
 export function RunsTab({ route }: { route: Route }) {
   const [, go] = useRoute()
   const [open, setOpen] = useState<string | null>(route.id ?? null)
@@ -75,26 +89,28 @@ export function RunsTab({ route }: { route: Route }) {
 
   const all = runs.data
   const roots = all.filter((r) => r.parent_id === null).sort((a, b) => started(b) - started(a))
-  const kids = (id: string) => all.filter((r) => r.root_id === id && r.parent_id !== null).length
   const current = roots.find((r) => r.id === open) ?? null
+  const modeOf = (r: Run) => (projects.status === 'ok' ? projects.data.find((p) => p.slug === r.project)?.merge_mode : undefined)
 
   const columns: Column<Run>[] = [
-    { key: 'state', header: '', kind: 'mark', cell: (r) => <StateMark tone={stateTone(r.state)} tip={stateTip(r.state)} />, phone: 'line' },
-    { key: 'agent', header: COPY.header.agent, kind: 'mark', cell: (r) => <AgentMark name={r.agent} />, phone: 'line' },
-    { key: 'slot', header: COPY.header.slot, kind: 'pill', cell: (r) => (r.slot ? <SlotPill slot={r.slot} kind="model" /> : null), phone: 'drop' },
-    { key: 'task', header: COPY.header.task, kind: 'text', cell: (r) => r.task, tip: (r) => r.task, phone: 'line' },
-    { key: 'children', header: COPY.header.children, kind: 'num', cell: (r) => String(kids(r.id)), phone: 'drop' },
-    { key: 'time', header: COPY.header.when, kind: 'num', cell: (r) => duration(seconds(r)), phone: 1 },
     {
-      key: 'merge',
-      header: COPY.header.merge,
-      kind: 'chips',
-      cell: (r) => {
-        const mode = projects.status === 'ok' ? projects.data.find((p) => p.slug === r.project)?.merge_mode : undefined
-        return r.writes ? <Chip>{mode && mode !== 'manual' ? mode : COPY.label.asks}</Chip> : null
-      },
-      phone: 'drop',
+      key: 'state',
+      header: '',
+      kind: 'mark',
+      cell: (r) => (
+        <span className="ac-runmark">
+          <span className={`ac-chev${open === r.id ? ' ac-chev-open' : ''}`}>
+            <Icon name="right" />
+          </span>
+          <StateMark tone={stateTone(r.state)} tip={stateTip(r.state)} />
+        </span>
+      ),
+      phone: 'line',
     },
+    { key: 'task', header: COPY.header.task, kind: 'text', cell: (r) => r.task, tip: (r) => r.task, phone: 'line' },
+    { key: 'agent', header: COPY.header.agent, kind: 'mark', cell: (r) => <AgentMark name={r.agent} />, phone: 'line' },
+    { key: 'time', header: COPY.header.when, kind: 'num', cell: (r) => duration(seconds(r)), phone: 1 },
+    { key: 'merge', header: COPY.header.merge, kind: 'chips', cell: (r) => <MergePill run={r} mode={modeOf(r)} />, phone: 'drop' },
     {
       key: 'actions',
       header: '',
@@ -104,25 +120,40 @@ export function RunsTab({ route }: { route: Route }) {
     },
   ]
 
+  // The open run's detail sits right under its row, as a group label between two groups of rows.
+  const at = current ? roots.indexOf(current) + 1 : 0
+  const groups = [
+    { key: 'runs-a', rows: roots.slice(0, at) },
+    ...(current
+      ? [
+          {
+            key: 'runs-detail',
+            label: (
+              <RunDetail root={current} projects={projects.status === 'ok' ? projects.data : []} agents={agents.status === 'ok' ? agents.data : []} />
+            ),
+            rows: [] as Run[],
+          },
+        ]
+      : []),
+    { key: 'runs-b', rows: roots.slice(at) },
+  ].filter((g) => g.rows.length > 0 || g.label)
+
   return (
     <div className="ac-pg">
-      <ListGrid
-        id="runs"
-        columns={columns}
-        groups={[{ key: 'runs', rows: roots }]}
-        rowKey={(r) => r.id}
-        onRowClick={(r) => setOpen((o) => (o === r.id ? null : r.id))}
-        empty={<EmptyState title={String(COPY.text.noRuns)} />}
-      />
-      {current ? (
-        <Card title={current.task}>
-          <RunDetail
-            root={current}
-            projects={projects.status === 'ok' ? projects.data : []}
-            agents={agents.status === 'ok' ? agents.data : []}
-          />
-        </Card>
-      ) : null}
+      <Card
+        title={COPY.label.runs}
+        tip={COPY.tip.runs}
+        actions={<span className="ac-note">{`${roots.length} ${roots.length === 1 ? COPY.label.runOne : COPY.label.runMany}, ${COPY.label.newestFirst}`}</span>}
+      >
+        <ListGrid
+          id="actruns"
+          columns={columns}
+          groups={groups}
+          rowKey={(r) => r.id}
+          onRowClick={(r) => setOpen((o) => (o === r.id ? null : r.id))}
+          empty={<EmptyState title={String(COPY.text.noRuns)} />}
+        />
+      </Card>
     </div>
   )
 }

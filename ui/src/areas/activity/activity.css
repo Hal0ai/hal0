@@ -90,3 +90,11 @@
 .ac-plugin { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: var(--border-w) solid var(--line); border-radius: var(--radius-md); background: var(--bg-1); flex-wrap: wrap; }
 .ac-plugin-line { color: var(--fg-3); font-size: var(--text-sm); flex: 1; min-width: 0; }
 .ac-reading { white-space: nowrap; }
+
+/* the runs list: a card, no column heads, the open run's detail inline */
+.ac-area { --cols-actruns: calc(var(--mark-size) * 2) minmax(0, 1fr) var(--mono-size) 6rem 9rem auto; --cols-actruns-phone: calc(var(--mark-size) * 2) minmax(0, 1fr) var(--mono-size) 5rem; }
+[data-list='actruns'].u-list-head { display: none; }
+.ac-runmark { display: inline-flex; align-items: center; gap: var(--space-2); }
+.ac-chev { display: inline-grid; place-items: center; color: var(--fg-4); transition: transform var(--dur-1, 0.12s); }
+.ac-chev-open { transform: rotate(90deg); }
+.ac-chev .u-icon { width: var(--space-4); height: var(--space-4); }
