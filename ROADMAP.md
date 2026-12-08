@@ -7,10 +7,11 @@ The operator set this direction on 2026-12-07. The decisions, in the
 operator's words, are on [#3391](https://github.com/Hal0ai/hal0/issues/3391).
 The scope and its log are in the
 [v2.0.0 milestone](https://github.com/Hal0ai/hal0/milestone/16). The issues
-are the plan; this file summarises them. One decision record, "what 2.0 is",
-will replace the 2.0 parts of [ADR-0068](docs/adr/0068-opt-in-extension-pods.md)
-and of this file. It is written after the operator approves the Chat and
-Agents prototype.
+are the plan; this file summarises them. The decision record is
+[ADR-0069, "What hal0 2.0 is"](docs/adr/0069-what-2-0-is.md), accepted on
+2026-12-08. It replaces the 2.0 parts of
+[ADR-0068](docs/adr/0068-opt-in-extension-pods.md) and of this file. Where
+the two differ, the record is right.
 
 ## What 2.0 is
 
@@ -74,11 +75,11 @@ build is published ([#4461](https://github.com/Hal0ai/hal0/issues/4461)).
 
 | Step | What happens |
 | --- | --- |
-| [v1.9.0](https://github.com/Hal0ai/hal0/issues/4041) | Ships as planned. It is the last 1.x feature release. |
+| [v1.9.0](https://github.com/Hal0ai/hal0/issues/4041) | Ships first, cut down to its security fixes, the update guard and its release gates. It is the last 1.x feature release. |
 | After the v1.9.0 tag | 1.x moves to a `release/1.x` branch, which takes security fixes until three months after 2.0 ships. Main becomes 2.0 with a pre-release version number. |
 | Deletion first | Main starts with deletion pull requests, one per removed subsystem, before new work. |
 | Installer | The v1.10.0 installer work lands in 2.0, without its upgrade-path parts. v1.10.0 never ships as a 1.x release. |
-| Chat and Agents | A clickable prototype ([#4458](https://github.com/Hal0ai/hal0/issues/4458)), then the operator's approval, then the decision record, then code. The new UI first ships as an opt-in preview, and becomes the default at 2.0. |
+| Chat and Agents | A clickable prototype ([#4458](https://github.com/Hal0ai/hal0/issues/4458)), then the operator's approval, then the decision record, then code. All six areas have approved prototypes. The new UI is first offered on the `next` channel in 2.0 builds. |
 | Testing | 2.0 builds use their own `next` update channel and one fresh test guest. |
 
 Each of these steps (the branch, its protection and release workflow, the
@@ -93,8 +94,9 @@ approval when its time comes.
 
 ## Owed checks
 
-- Whether Hermes exposes tool activity and session history on its API. Two
-  of the chat acceptance items depend on it.
+- Hermes's tool-activity events and session list, run against a real
+  Hermes. They were read from its source only. Two of the chat acceptance
+  items depend on them.
 - Whether memory in the light setting recalls well enough to be the default.
   It is measured before it becomes the default.
 - Which 1.x versions honour the update guard
