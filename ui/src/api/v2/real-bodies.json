@@ -1,0 +1,286 @@
+{
+  "rows": [
+    {
+      "method": "DELETE",
+      "path": "/api/chat/sessions/{session_id}",
+      "served": false
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/chat/sessions/{session_id}",
+      "served": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/identity/agents",
+      "served": true,
+      "model": "CreateAgentBody",
+      "fields": [
+        "grants",
+        "kind",
+        "name"
+      ],
+      "required": [
+        "kind",
+        "name"
+      ],
+      "forbid_extra": true
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/identity/agents/{name}/grants",
+      "served": true,
+      "model": "GrantsBody",
+      "fields": [
+        "default_slot",
+        "may_run",
+        "private_read",
+        "private_write",
+        "shared",
+        "slots",
+        "tools"
+      ],
+      "required": [],
+      "forbid_extra": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/identity/agents/{name}/installs",
+      "served": true,
+      "model": "CreateInstallBody",
+      "fields": [
+        "label",
+        "memory_mode"
+      ],
+      "required": [
+        "label"
+      ],
+      "forbid_extra": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/identity/installs/{install_id}/revoke",
+      "served": true,
+      "model": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/identity/installs/{install_id}/rotate",
+      "served": true,
+      "model": null
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/memory/banks/{bank_id}",
+      "served": true,
+      "model": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/memory/banks/{bank_id}/consolidate",
+      "served": true,
+      "model": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/memory/banks/{bank_id}/knowledge-base/pages",
+      "served": true,
+      "model": null
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/memory/banks/{bank_id}/memories",
+      "served": true,
+      "model": null
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/memory/banks/{bank_id}/memories/{memory_id}",
+      "served": true,
+      "model": null
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/memory/banks/{bank_id}/mental-models/{model_id}",
+      "served": true,
+      "model": null
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/memory/banks/{bank_id}/mental-models/{model_id}",
+      "served": true,
+      "model": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/memory/banks/{bank_id}/mental-models/{model_id}/refresh",
+      "served": true,
+      "model": null
+    },
+    {
+      "method": "PUT",
+      "path": "/api/memory/graph",
+      "served": true,
+      "model": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/memory2/recall",
+      "served": true,
+      "model": "RecallBody",
+      "fields": [
+        "limit",
+        "project",
+        "query"
+      ],
+      "required": [
+        "query"
+      ],
+      "forbid_extra": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/memory2/save",
+      "served": true,
+      "model": "SaveBody",
+      "fields": [
+        "kind",
+        "private",
+        "project",
+        "run_id",
+        "text"
+      ],
+      "required": [
+        "text"
+      ],
+      "forbid_extra": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects",
+      "served": true,
+      "model": "RegisterBody",
+      "fields": [
+        "path"
+      ],
+      "required": [
+        "path"
+      ],
+      "forbid_extra": true
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/projects/{slug}",
+      "served": false
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/projects/{slug}",
+      "served": true,
+      "model": "PolicyBody",
+      "fields": [
+        "judge_slot",
+        "merge_mode",
+        "network_lockdown",
+        "protected_paths",
+        "test_command"
+      ],
+      "required": [],
+      "forbid_extra": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects/{slug}/runs/{run_id}/decline",
+      "served": true,
+      "model": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects/{slug}/runs/{run_id}/merge",
+      "served": true,
+      "model": "OperatorMergeBody",
+      "fields": [
+        "target"
+      ],
+      "required": [
+        "target"
+      ],
+      "forbid_extra": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/projects/{slug}/undo",
+      "served": true,
+      "model": "UndoBody",
+      "fields": [
+        "undo_tag"
+      ],
+      "required": [
+        "undo_tag"
+      ],
+      "forbid_extra": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/runs",
+      "served": true,
+      "model": "StartBody",
+      "fields": [
+        "agent",
+        "continues",
+        "plan_memory_id",
+        "project",
+        "task",
+        "writes"
+      ],
+      "required": [
+        "agent",
+        "task"
+      ],
+      "forbid_extra": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/runs/approvals/{approval_id}",
+      "served": true,
+      "model": "DecideBody",
+      "fields": [
+        "choice"
+      ],
+      "required": [
+        "choice"
+      ],
+      "forbid_extra": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/runs/{run_id}/answer",
+      "served": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/runs/{run_id}/steer",
+      "served": true,
+      "model": "TextBody",
+      "fields": [
+        "text"
+      ],
+      "required": [
+        "text"
+      ],
+      "forbid_extra": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/runs/{run_id}/stop",
+      "served": true,
+      "model": null
+    },
+    {
+      "method": "POST",
+      "path": "/api/services/{service_id}/action",
+      "served": true,
+      "model": null
+    }
+  ]
+}

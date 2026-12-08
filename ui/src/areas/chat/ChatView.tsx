@@ -7,6 +7,7 @@ import { V2, useAreaMutation, useAreaQuery, type AreaQuery, type Agent, type Gra
 import { useStartRun, useStopRun } from '../../api/v2/runs'
 import type { Run, Session } from '../../api/v2/types'
 import { chatSlots, useDeleteSession, useRenameSession, useSession, useSessions } from '../../api/v2/chat'
+import { usePatchAgentGrants } from '../../api/v2/agents'
 import { toAgentGrants } from '../../app/links'
 import { toHash, type Route } from '../../app/route'
 import { AgentMark, Icon, IconButton, Menu, Unavailable } from '../../ui'
@@ -34,9 +35,7 @@ export function View({ route }: { route: Route }) {
   const projects = useProjects()
   const renameSession = useRenameSession()
   const deleteSession = useDeleteSession()
-  const patchGrants = useAreaMutation<{ name: string; grants: Grants }, Agent>('PATCH', (b) => V2.agentGrants(b.name), {
-    invalidate: [['chat', 'agents']],
-  })
+  const patchGrants = usePatchAgentGrants()
   const startRun = useStartRun()
   // The conversations of this page session, kept here because the chat sessions route is not on the box.
   // Each holds the messages sent, oldest first; the last one is the run being streamed, the earlier ones

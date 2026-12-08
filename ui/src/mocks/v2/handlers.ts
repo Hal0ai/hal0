@@ -1,6 +1,7 @@
 import { V2 } from '../../api/v2/endpoints'
 import type { Agent, ApprovalRequest, Bank, Install, MemoryItem, Project, Run, Session } from '../../api/v2/types'
 import { handlers as activity } from './activity'
+import { bodyProblems } from './bodies'
 import { handlers as agents } from './agents'
 import { handlers as chat } from './chat'
 import { handlers as memory } from './memory'
@@ -186,5 +187,7 @@ export function resolveMock(method: string, url: string, body: unknown, state: M
   }
   const m = method.toUpperCase()
   const h = ALL_HANDLERS.find((x) => x.method === m && x.path.test(u.pathname))
+  const problems = h ? bodyProblems(m, u.pathname, body) : []
+  if (problems.length) return { status: 422, body: { error: { code: 'validation_error', message: problems.join('; ') } } }
   return h ? h.reply({ url: u, body }, state) : null
 }

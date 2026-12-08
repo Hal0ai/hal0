@@ -75,13 +75,14 @@ export interface AreaMutation<TBody, TOut> {
 export function useAreaMutation<TBody, TOut = unknown>(
   method: 'POST' | 'PATCH' | 'PUT' | 'DELETE',
   path: (body: TBody) => string,
-  opts: { invalidate: QueryKey[] },
+  /** `body` picks what goes on the wire when the route takes less than the whole request (a path key stays out). */
+  opts: { invalidate: QueryKey[]; body?: (body: TBody) => unknown },
 ): AreaMutation<TBody, TOut> {
   const qc = useQueryClient()
   const inflight = useRef<Promise<TOut> | null>(null)
   const [error, setError] = useState<string | null>(null)
   const m = useMutation<TOut, Error, TBody>({
-    mutationFn: async (body) => (await api<TOut>(path(body), { method, body: body as Record<string, unknown> })) as TOut,
+    mutationFn: async (body) => (await api<TOut>(path(body), { method, body: (opts.body ? opts.body(body) : body) as Record<string, unknown> })) as TOut,
   })
   const { mutateAsync } = m
   const invalidate = opts.invalidate

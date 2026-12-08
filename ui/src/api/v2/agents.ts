@@ -54,6 +54,14 @@ export function usePatchGrants(name: string) {
   return useAreaMutation<Grants, Agent>('PATCH', () => V2.agentGrants(name), { invalidate: [['agents']] })
 }
 
+/** Grants of whichever agent the page names at call time (the chat page switches agent without remounting). */
+export function usePatchAgentGrants() {
+  return useAreaMutation<{ name: string; grants: Grants }, Agent>('PATCH', (b) => V2.agentGrants(b.name), {
+    invalidate: [['agents'], ['chat', 'agents']],
+    body: (b) => b.grants,
+  })
+}
+
 export function useInstalls(name: string): AreaQuery<Install[]> {
   const q = useAreaQuery<Install[]>(['installs', name], V2.installs(name))
   if (q.status !== 'ok') return q
