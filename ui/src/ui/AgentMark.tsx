@@ -12,12 +12,14 @@ export function monogram(name: string): string {
 export interface AgentMarkProps {
   name: string
   tip?: string
+  /** `tile` is a solid square with a lowercase letter; only the chat area uses it. */
+  variant?: 'tile'
 }
 
-export function AgentMark({ name, tip }: AgentMarkProps) {
+export function AgentMark({ name, tip, variant }: AgentMarkProps) {
   const text = tip ?? name
   return (
-    <span className="u-agent" data-lane={agentLane(name)} role="img" aria-label={text} data-tip={text} tabIndex={0}>
+    <span className="u-agent" data-lane={agentLane(name)} data-variant={variant} role="img" aria-label={text} data-tip={text} tabIndex={0}>
       {monogram(name)}
     </span>
   )

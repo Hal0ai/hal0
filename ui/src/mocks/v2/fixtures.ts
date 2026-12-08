@@ -15,9 +15,19 @@ const grants = (over: Partial<Agent['grants']> = {}): Agent['grants'] => ({
 })
 
 export const AGENTS: Agent[] = [
-  { name: 'hal0', kind: 'hermes-profile', created_at: T, grants: grants({ slots: ['agent', 'code', 'fast'], shared: 'write', tools: ['hal0-admin', 'hal0-memory', 'web'], may_run: ['builder', 'scout'] }) },
+  {
+    name: 'hal0',
+    kind: 'hermes-profile',
+    created_at: T,
+    grants: grants({
+      slots: ['agent', 'code', 'fast'],
+      shared: 'write',
+      tools: ['hal0-admin', 'hal0-memory', 'images', 'files', 'web'],
+      may_run: ['builder', 'scout', 'claude-code'],
+    }),
+  },
   { name: 'builder', kind: 'hermes-profile', created_at: T, grants: grants({ slots: ['code'], default_slot: 'code', tools: ['hal0-memory', 'files', 'terminal'] }) },
-  { name: 'scout', kind: 'hermes-profile', created_at: T, grants: grants({ slots: ['agent'], tools: ['hal0-memory', 'web'] }) },
+  { name: 'scout', kind: 'hermes-profile', created_at: T, grants: grants({ slots: ['fast'], default_slot: 'fast', tools: ['hal0-memory', 'web'] }) },
   { name: 'claude-code', kind: 'claude-code', created_at: T, grants: grants({ slots: ['code'], default_slot: 'code' }) },
 ]
 
@@ -31,6 +41,9 @@ export const UTILITY_SLOT_NAMES = ['stt', 'tts', 'embed', 'rerank'] as const
 
 export const PROJECTS: Project[] = [
   { slug: 'website', name: 'website', path: '/srv/work/website', default_agent: 'builder', instructions: '', merge_mode: 'smart', judge_slot: 'fast', protected_paths: ['deploy/'], test_command: 'npm test', network_lockdown: false },
+  { slug: 'launch', name: '2.0 launch', path: '/srv/work/launch', default_agent: 'hal0', instructions: '', merge_mode: 'smart', judge_slot: 'fast', protected_paths: [], test_command: null, network_lockdown: false },
+  { slug: 'upkeep', name: 'Box upkeep', path: '/srv/work/upkeep', default_agent: 'hal0', instructions: '', merge_mode: 'smart', judge_slot: 'fast', protected_paths: [], test_command: null, network_lockdown: false },
+  { slug: 'bench', name: 'Benchmarks', path: '/srv/work/bench', default_agent: 'builder', instructions: '', merge_mode: 'smart', judge_slot: 'fast', protected_paths: [], test_command: null, network_lockdown: false },
 ]
 
 const run = (id: string, parent: string | null, agent: string, state: Run['state'], task: string): Run => ({
@@ -61,4 +74,18 @@ export const MEMORIES: MemoryItem[] = [
 
 export const PLUGIN_HEALTH: PluginHealth = { agent: 'hal0', pieces: { provider: 'ok', memory: 'ok', map: 'ok', runs: 'ok', events: 'ok' } }
 
-export const SESSIONS: Session[] = [{ id: 'sess-1', title: 'Landing page', agent: 'hal0', project: 'website', updated_at: '2026-12-08T11:00:00Z' }]
+/** The conversations, dated from now so the groups (today, yesterday, earlier this week, older) always fill. */
+const ago = (days: number, hours = 0): string => new Date(Date.now() - days * 86_400_000 - hours * 3_600_000).toISOString()
+export const SESSIONS: Session[] = [
+  { id: 'sess-1', title: 'Pricing page with a monthly/yearly toggle', agent: 'hal0', project: 'website', updated_at: ago(0, 1) },
+  { id: 'sess-2', title: 'Banner for the 2.0 forum post', agent: 'hal0', project: 'launch', updated_at: ago(1) },
+  { id: 'sess-3', title: 'Quick: convert 180 W to amps at 230 V', agent: 'scout', project: null, updated_at: ago(1, 2) },
+  { id: 'sess-4', title: 'Why did the code slot reload?', agent: 'hal0', project: 'upkeep', updated_at: ago(2) },
+  { id: 'sess-5', title: 'Weekly memory tidy', agent: 'hal0', project: 'upkeep', updated_at: ago(3) },
+  { id: 'sess-6', title: 'Draft the 2.0 release notes', agent: 'hal0', project: 'launch', updated_at: ago(2, 3) },
+  { id: 'sess-7', title: 'Compare 8k and 64k context speed', agent: 'builder', project: 'bench', updated_at: ago(10) },
+  { id: 'sess-8', title: 'Plan the Saturday benchmark run', agent: 'builder', project: 'bench', updated_at: ago(7) },
+]
+
+/** What this browser has pinned in the conversation list (the box does not store pins yet, #4501). */
+export const SESSION_PREFS_SEED = { pinned: ['sess-1', 'sess-2'] }

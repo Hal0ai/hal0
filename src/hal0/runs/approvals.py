@@ -48,8 +48,17 @@ class Approvals:
         self._open: dict[str, ApprovalRequest] = {}
 
     @staticmethod
-    def view(item: ApprovalRequest, state: str = "pending") -> dict[str, Any]:
-        """The approval as the UI reads it (no Hermes request id or generation)."""
+    def view(
+        item: ApprovalRequest,
+        state: str = "pending",
+        decided_by: str | None = None,
+        decided_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        """The approval as the UI reads it (no Hermes request id or generation).
+
+        ``decided_by`` is ``operator`` (answered in hal0) or ``hermes`` (answered where the
+        agent runs); both it and ``decided_at`` stay ``None`` while the question is pending.
+        """
         return {
             "id": item.id,
             "run_id": item.run_id,
@@ -59,6 +68,8 @@ class Approvals:
             "tool": item.tool,
             "created_at": item.created_at.isoformat(),
             "state": state,
+            "decided_by": decided_by,
+            "decided_at": decided_at.isoformat() if decided_at else None,
         }
 
     def settle(self, run_id: str, request_id: str) -> ApprovalRequest | None:

@@ -11,8 +11,9 @@ from typing import Any, Protocol
 
 from hal0.errors import BadRequest, Forbidden, NotFound
 from hal0.identity.caller import Caller
-from hal0.identity.records import IdentityStore
+from hal0.identity.records import Agent, IdentityStore
 from hal0.projects import Project, ProjectStore
+from hal0.projects.files import resolve_project_files
 from hal0.projects.foldback import Clean, Conflict, FoldResult, fold_child
 from hal0.projects.registry import git
 from hal0.projects.worktrees import (
@@ -108,6 +109,8 @@ class RunService:
         writes: bool = False,
         plan_memory_id: str | None = None,
         continues: str | None = None,
+        slot: str | None = None,
+        files: list[str] | None = None,
     ) -> Run:
         before = self._continued(caller, agent, continues)
         # may_run and the depth cap bind every agent caller, run tokens included.
@@ -126,14 +129,20 @@ class RunService:
         target = self._identity.get_agent(agent)
         if target is None:
             raise NotFound(f"no such agent: {agent}", code="agent.not_found")
+        chosen = self._slot(target, slot)
         proj = self._project(project, parent, writes)
+        if files:
+            if proj is None:
+                raise BadRequest("files need a project", code="run.files_project")
+            names = resolve_project_files(proj.path, files)
+            task = task + "\n\nFiles:\n" + "\n".join(f"- {n}" for n in names)
         run, _token = self.runs.create(
             agent=agent,
             task=task,
             parent_id=parent.id if parent else None,
             install_id=caller.install.id if caller.install else None,
             project=proj.slug if proj else None,
-            slot=target.grants.default_slot or "",
+            slot=chosen,
             writes=writes,
             plan_memory_id=plan_memory_id or (parent.plan_memory_id if parent else None),
         )
@@ -147,6 +156,18 @@ class RunService:
             self.runs.set_state(run.id, "failed")
             raise
         return await self._admit_and_start(run, cwd)
+
+    @staticmethod
+    def _slot(target: Agent, slot: str | None) -> str:
+        """The slot a run uses: the agent's default, or one of the slots it is granted."""
+        default = target.grants.default_slot or ""
+        if slot is None or slot == default:
+            return default
+        if slot not in target.grants.slots:
+            raise BadRequest(
+                f"{target.name} is not granted slot {slot}", code="run.slot_not_granted"
+            )
+        return slot
 
     def _continued(self, caller: Caller, agent: str, run_id: str | None) -> Run | None:
         """The finished root run of the same agent that a follow-up message continues."""

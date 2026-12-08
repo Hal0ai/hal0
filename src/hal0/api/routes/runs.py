@@ -36,6 +36,10 @@ class StartBody(BaseModel):
     writes: bool = False
     plan_memory_id: str | None = None
     continues: str | None = None
+    #: One of the agent's granted slots to run on, instead of its default.
+    slot: str | None = None
+    #: Project-relative files the message points at; needs a project.
+    files: list[str] | None = None
 
 
 class TextBody(BaseModel):
@@ -113,6 +117,8 @@ async def start_run(
         writes=body.writes,
         plan_memory_id=body.plan_memory_id,
         continues=body.continues,
+        slot=body.slot,
+        files=body.files,
     )
     return JSONResponse(_json(run), status_code=201)
 

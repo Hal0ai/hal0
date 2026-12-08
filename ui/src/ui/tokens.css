@@ -87,6 +87,18 @@
   --chip-w-sm: 56px;
   --chip-w-md: 96px;
   --chip-w-lg: 160px;
+  /* the chat run tree grid: who, slot, state, time, mark, caret */
+  --rt-who: 124px;
+  --rt-slot: 84px;
+  --rt-state: 158px;
+  --rt-time: 70px;
+  --rt-mark: 80px;
+  --rt-car: 14px;
+  --rt-state-phone: 128px;
+  --rt-time-phone: 66px;
+  --rt-car-phone: 12px;
+  --rt-slot-phone: 84px;
+  --rt-jack-h: 26px;
 
   /* radius */
   --radius-sm: 4px;
@@ -107,6 +119,7 @@
 
   /* motion */
   --dur-fast: 120ms;
+  --rot-folded: -90deg;
   --dur-base: 200ms;
   --dur-blink: 800ms;
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -120,6 +133,7 @@
   --thread-w: 800px;
   --head-h: 58px;
   --title-max: 34ch;
+  --files-max: 15rem;
   --lede-max: 58ch;
   --text-hero: 30px;
   --text-brand: 18px;
@@ -131,6 +145,15 @@
   --radius-ctl: 9px;
   --board-glow: #15120a;
   --cord-w: 56px;
+  --ctrl-h-md: 32px;
+  --jack-h: 28px;
+  --radius-tile: 7px;
+  --sess-pad: 14px;
+  --sess-pad-end: 30px;
+  --thread-pad: 26px;
+  --thread-top: 22px;
+  --starter-gap: 10px;
+  --home-lede-gap: 22px;
   --input-min: 44px;
   --dot-size: 8px;
   --rail-h: 56px;

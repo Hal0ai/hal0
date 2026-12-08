@@ -115,3 +115,31 @@ def test_engine_routes_say_the_engine_is_missing_on_an_empty_box(client: TestCli
         "a memory route answered an empty box differently; the UI maps the recorded code to its "
         "engine-not-available text (ui/src/api/v2/memory.ts). " + HOW + "\n" + "\n".join(wrong)
     )
+
+
+def test_project_routes_answer_the_recorded_shape_for_a_registered_folder(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """Routes under a project need one to exist: register a small git folder called ``demo``."""
+    import subprocess
+
+    folder = tmp_path / "demo"
+    folder.mkdir()
+    (folder / "readme.md").write_text("hello\n")
+    subprocess.run(["git", "init", "-q", str(folder)], check=True)
+    assert client.post("/api/projects", json={"path": str(folder)}).status_code == 201
+    drift = []
+    doc = _recorded()
+    for entry in doc["with_project"]:
+        resp = client.request(entry["method"], entry["path"])
+        assert resp.status_code == 200, (
+            f"{entry['method']} {entry['path']} answered {resp.status_code}"
+        )
+        got = shape_of(resp.json())
+        if got != entry["shape"]:
+            drift.append(
+                f"{entry['path']}\n  recorded: {json.dumps(entry['shape'])}\n  real:     {json.dumps(got)}"
+            )
+    assert not drift, (
+        "the real answer differs from real-shapes.json; " + HOW + "\n" + "\n".join(drift)
+    )

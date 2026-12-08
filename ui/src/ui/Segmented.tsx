@@ -5,11 +5,13 @@ export interface SegmentedProps<T extends string> {
   value: T
   options: { value: T; label: string; tip?: string }[]
   onChange: (v: T) => void
+  /** `fill` stretches the options across the row; only the chat area uses it. */
+  variant?: 'fill'
 }
 
-export function Segmented<T extends string>({ label, value, options, onChange }: SegmentedProps<T>) {
+export function Segmented<T extends string>({ label, value, options, onChange, variant }: SegmentedProps<T>) {
   return (
-    <div className="u-seg" role="group" aria-label={label}>
+    <div className="u-seg" data-variant={variant} role="group" aria-label={label}>
       {options.map((o) => (
         <button
           key={o.value}

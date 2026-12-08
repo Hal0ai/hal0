@@ -10,7 +10,7 @@ import { handlers as settings } from './settings'
 import { handlers as slots } from './slots'
 import { AGENTS, BANKS, INSTALLS, MEMORIES, MERGE, PLUGIN_HEALTH, PROJECTS, RUNS, SESSIONS } from './fixtures'
 
-export type MockVariant = 'default' | 'long' | 'empty'
+export type MockVariant = 'default' | 'long' | 'empty' | 'ic-live' | 'ic-ask' | 'ic-swap' | 'ic-manual' | 'ic-smart' | 'ic-escalated'
 
 export interface MockState {
   variant: MockVariant
@@ -37,11 +37,14 @@ export interface MockHandler {
 
 export const mockState = (variant: MockVariant = 'default'): MockState => {
   const empty = variant === 'empty'
+  const projects = empty ? [] : structuredClone(PROJECTS)
+  // The manual state is the project that merges by hand.
+  if (variant === 'ic-manual') for (const p of projects) p.merge_mode = 'manual'
   return {
     variant,
     agents: empty ? [] : structuredClone(AGENTS),
     installs: empty ? [] : structuredClone(INSTALLS),
-    projects: empty ? [] : structuredClone(PROJECTS),
+    projects,
     runs: empty ? [] : structuredClone(RUNS),
     banks: empty ? [] : structuredClone(BANKS),
     memories: empty ? [] : structuredClone(MEMORIES),
@@ -108,9 +111,19 @@ add('PATCH', new RegExp(`^/api/memory/banks/${ID}$`), (m, r, s) => {
   b.consolidation = Boolean(asObj(r.body).consolidation)
   return ok(b)
 })
-add('GET', rx(V2.projects), (_m, _r, s) => ok({ projects: s.projects }))
+const PROJECT_FILES = [
+  { path: 'README.md', size: 1204 },
+  { path: 'docs/guide.md', size: 5310 },
+  { path: 'src/index.ts', size: 880 },
+]
+add('GET', rx(V2.projects), (_m, _r, s) => ok({ projects: s.projects.map(({ name: _n, default_agent: _a, instructions: _i, ...row }) => row) }))
 add('POST', rx(V2.projects), (_m, r, s) => {
-  const p = { ...PROJECTS[0], ...asObj(r.body) } as Project
+  // The box names the project after its folder, and refuses one it already has (registry.py `register`).
+  const path = String(asObj(r.body).path ?? '')
+  const slug = (path.replace(/\/+$/, '').split('/').pop() ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+  if (!slug) return { status: 400, body: { error: { code: 'bad_request', message: 'cannot derive a project slug' } } }
+  if (s.projects.some((x) => x.slug === slug)) return { status: 409, body: { error: { code: 'conflict', message: `project already registered: ${slug}` } } }
+  const p = { ...PROJECTS[0], slug, path } as Project
   s.projects.push(p)
   return ok(p)
 })
@@ -121,22 +134,36 @@ add('PATCH', new RegExp(`^/api/projects/${ID}$`), (m, r, s) => {
   return ok(p)
 })
 add('DELETE', new RegExp(`^/api/projects/${ID}$`), (m, _r, s) => {
-  s.projects = s.projects.filter((x) => x.slug !== seg(m))
-  return ok({ ok: true })
+  const slug = seg(m)
+  if (!s.projects.some((x) => x.slug === slug)) return missing()
+  s.projects = s.projects.filter((x) => x.slug !== slug)
+  return ok({ slug, unregistered: true })
 })
+add('GET', new RegExp(`^/api/projects/${ID}/files$`), (m, _r, s) =>
+  s.projects.some((x) => x.slug === seg(m))
+    ? ok({ files: PROJECT_FILES, truncated: false })
+    : missing(),
+)
 add('GET', new RegExp(`^/api/projects/${ID}/runs/${ID}/merge-request$`), () => ok(MERGE))
 add('POST', new RegExp(`^/api/projects/${ID}/runs/${ID}/merge$`), () => ok({ sha: 'abc1234', undo_tag: 'hal0/undo-1', mode: 'manual' }))
 add('POST', new RegExp(`^/api/projects/${ID}/runs/${ID}/decline$`), () => ok({ state: 'declined' }))
 add('POST', new RegExp(`^/api/projects/${ID}/undo$`), () => ok({ undone: 'hal0/undo-1' }))
 add('GET', rx(V2.runs), (_m, _r, s) => ok({ runs: s.runs }))
 // The start route refuses any field it does not take (runs.py StartBody), so the mock does too.
-const START_FIELDS = new Set(['agent', 'task', 'project', 'writes', 'plan_memory_id', 'continues'])
+const START_FIELDS = new Set(['agent', 'task', 'project', 'writes', 'plan_memory_id', 'continues', 'slot', 'files'])
 add('POST', rx(V2.runs), (_m, r, s) => {
   const body = asObj(r.body)
   if (Object.keys(body).some((k) => !START_FIELDS.has(k))) {
     return { status: 422, body: { error: { code: 'validation_error', message: 'Invalid request' } } }
   }
-  const run: Run = { ...RUNS[0], id: `run-${s.runs.length + 1}`, task: String(body.task ?? '') }
+  const agent = s.agents.find((a) => a.name === body.agent)
+  if (typeof body.slot === 'string' && agent && body.slot !== agent.grants.default_slot && !agent.grants.slots.includes(body.slot)) {
+    return { status: 400, body: { error: { code: 'run.slot_not_granted', message: `${agent.name} is not granted slot ${body.slot}` } } }
+  }
+  if (body.files !== undefined && !body.project) {
+    return { status: 400, body: { error: { code: 'run.files_project', message: 'files need a project' } } }
+  }
+  const run: Run = { ...RUNS[0], id: `run-${s.runs.length + 1}`, task: String(body.task ?? ''), ...(typeof body.slot === 'string' ? { slot: body.slot } : {}) }
   s.runs.push(run)
   return ok(run)
 })

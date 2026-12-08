@@ -2,6 +2,7 @@
 // run events the thread replays. Fictional names and documentation addresses only.
 import { V2 } from '../../api/v2/endpoints'
 import type { Turn } from '../../api/v2/chat'
+import { PRICING_SESSION, isPricingState, pricingSession, pricingTurns } from './pricing-turn'
 import type { RunEvent, Session } from '../../api/v2/types'
 import { MEMORIES } from './fixtures'
 import type { MockHandler, MockReply } from './handlers'
@@ -77,8 +78,17 @@ export const RUN_EVENTS: RunEvent[] = [
     tool_id: 'tool-1',
     name: 'hal0-memory.save',
     summary: 'plan for run-4f2a in the shared bank',
+    args: 'bank=shared, kind=plan',
   },
-  { seq: 4, type: 'tool.completed', run_id: 'run-4f2a', tool_id: 'tool-1', duration_ms: 600, ok: true },
+  {
+    seq: 4,
+    type: 'tool.completed',
+    run_id: 'run-4f2a',
+    tool_id: 'tool-1',
+    duration_ms: 600,
+    ok: true,
+    output: 'saved 1 memory to the shared bank',
+  },
   { seq: 5, type: 'memory.recalled', run_id: 'run-4f2a', items: MEMORIES.slice(0, 1) },
   { seq: 6, type: 'memory.saved', run_id: 'run-4f2a', items: MEMORIES.slice(0, 1) },
   { seq: 7, type: 'run.completed', run_id: 'run-4f2a', output: 'I saved the plan to the shared bank and split the work three ways on branch hal0/run-4f2a.' },
@@ -113,6 +123,7 @@ export const handlers: MockHandler[] = [
     path: new RegExp(`^/api/chat/sessions/${SESSION_ID}$`),
     reply: (req, s) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      if (isPricingState(s.variant) && id === PRICING_SESSION) return ok({ session: s.sessions.find((x) => x.id === id) ?? pricingSession(), turns: pricingTurns(s.variant) })
       const all = s.variant === 'long' ? [...s.sessions, ...LONG_SESSIONS] : s.sessions
       const session = all.find((x) => x.id === id)
       if (!session) return missing()

@@ -21,6 +21,7 @@ import functools
 import json
 import time
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any, Protocol
 
 import structlog
@@ -36,6 +37,8 @@ MAX_TEXT_BYTES = 2048
 TEXT_FLUSH_S = 0.25
 MAX_OPEN_TOOLS = 64
 MAX_PREVIEW = 400
+#: A tool's output kept on its step, in bytes; longer output is cut and marked.
+MAX_OUTPUT = 2048
 #: Failures in a row (no event between them) before the run is marked failed.
 MAX_FAILURES = 5
 BACKOFF_S = (1.0, 2.0, 4.0, 8.0, 16.0)
@@ -109,7 +112,11 @@ class RunFollower:
 
     def approval_decided(self, item: ApprovalRequest, state: str) -> None:
         """Operator answered an approval: say so in the run's history."""
-        self._emit(item.run_id, "approval.decided", {"approval": Approvals.view(item, state)})
+        self._emit(
+            item.run_id,
+            "approval.decided",
+            {"approval": Approvals.view(item, state, "operator", datetime.now(UTC))},
+        )
         self._emit_state(item.run_id)
 
     # -- the loop --------------------------------------------------------------
@@ -241,9 +248,11 @@ class RunFollower:
         tail.tools.append((name, tool_id))
         preview = event.get("preview")
         summary = (preview if isinstance(preview, str) else "")[:MAX_PREVIEW]
-        self._emit(
-            run_id, "tool.started", {"tool_id": tool_id, "name": name, "summary": summary}, hseq
-        )
+        data: dict[str, Any] = {"tool_id": tool_id, "name": name, "summary": summary}
+        args = _args_text(event.get("args", event.get("arguments")))
+        if args:
+            data["args"] = args
+        self._emit(run_id, "tool.started", data, hseq)
 
     def _tool_completed(self, run_id: str, tail: _Tail, event: dict[str, Any], hseq: int) -> None:
         name = str(event.get("tool") or "tool")
@@ -251,12 +260,13 @@ class RunFollower:
         tool_id = tail.tools.pop(at)[1] if at is not None else f"t{hseq}"
         seconds = event.get("duration")
         ms = int(seconds * 1000) if isinstance(seconds, (int, float)) else 0
-        self._emit(
-            run_id,
-            "tool.completed",
-            {"tool_id": tool_id, "duration_ms": ms, "ok": not event.get("error")},
-            hseq,
-        )
+        data: dict[str, Any] = {"tool_id": tool_id, "duration_ms": ms, "ok": not event.get("error")}
+        output = _output_text(event)
+        if output:
+            data["output"] = output
+        if event.get("skipped") is True or event.get("status") == "skipped":
+            data["skipped"] = True
+        self._emit(run_id, "tool.completed", data, hseq)
 
     def _approval_requested(self, run_id: str, event: dict[str, Any], hseq: int) -> None:
         item = self._approvals.record(run_id, event)
@@ -277,7 +287,12 @@ class RunFollower:
             return
         choice = str(event.get("choice") or "")
         state = "approved" if choice in ("approve", "once", "session", "always") else "denied"
-        self._emit(run_id, "approval.decided", {"approval": Approvals.view(item, state)}, hseq)
+        self._emit(
+            run_id,
+            "approval.decided",
+            {"approval": Approvals.view(item, state, "hermes", datetime.now(UTC))},
+            hseq,
+        )
         self._emit_state(run_id)
 
     # -- storing ---------------------------------------------------------------
@@ -343,6 +358,29 @@ class RunFollower:
                 "execution_generation": hermes.get("generation"),
             },
         )
+
+
+def _args_text(value: Any) -> str:
+    """The arguments of a tool call as one short line (an object becomes ``key=value`` pairs)."""
+    if isinstance(value, str):
+        return value[:MAX_PREVIEW]
+    if isinstance(value, dict):
+        text = ", ".join(
+            f"{k}={v}" for k, v in value.items() if isinstance(v, (str, int, float, bool))
+        )
+        return text[:MAX_PREVIEW]
+    return ""
+
+
+def _output_text(event: dict[str, Any]) -> str:
+    """What the tool printed, cut at ``MAX_OUTPUT`` bytes on a character boundary."""
+    value = event.get("output", event.get("result"))
+    if not isinstance(value, str) or not value:
+        return ""
+    raw = value.encode()
+    if len(raw) <= MAX_OUTPUT:
+        return value
+    return raw[:MAX_OUTPUT].decode(errors="ignore")
 
 
 class _Tail:

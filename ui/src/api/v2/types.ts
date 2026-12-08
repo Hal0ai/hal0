@@ -20,6 +20,8 @@ export interface Agent {
   kind: AgentKind
   grants: Grants
   created_at: string
+  /** The agent's own standing instructions, when the server gives them. */
+  instructions?: string
 }
 
 export interface Install {
@@ -57,7 +59,7 @@ export interface Run {
 }
 
 export interface RunTreeNode extends Run {
-  children: Run[]
+  children: (Run & { queue_reason?: string })[]
   queue_reason?: string
 }
 
@@ -70,6 +72,9 @@ export interface ApprovalRequest {
   tool: string
   created_at: string
   state: 'pending' | 'approved' | 'denied'
+  /** `operator` (answered in hal0) or `hermes` (answered where the agent runs); null while pending. */
+  decided_by?: string | null
+  decided_at?: string | null
 }
 
 export type MergeMode = 'manual' | 'smart' | 'auto'
@@ -121,6 +126,9 @@ export interface MemoryItem {
   run: string | null
   promoted_from: string | null
   created_at: string
+  /** Why it was recalled, and how well it matched (0 to 1); present on a recalled item only. */
+  why?: string
+  score?: number
 }
 
 export interface PluginHealth {
@@ -138,8 +146,8 @@ export interface Session {
 
 export type RunEvent =
   | { seq: number; type: 'text.delta'; run_id: string; text: string }
-  | { seq: number; type: 'tool.started'; run_id: string; tool_id: string; name: string; summary: string }
-  | { seq: number; type: 'tool.completed'; run_id: string; tool_id: string; duration_ms: number; ok: boolean }
+  | { seq: number; type: 'tool.started'; run_id: string; tool_id: string; name: string; summary: string; args?: string }
+  | { seq: number; type: 'tool.completed'; run_id: string; tool_id: string; duration_ms: number; ok: boolean; output?: string; skipped?: boolean }
   | { seq: number; type: 'memory.recalled' | 'memory.saved'; run_id: string; items: MemoryItem[] }
   | { seq: number; type: 'memory.save_blocked'; run_id: string; reason: string }
   | { seq: number; type: 'approval.request' | 'approval.decided'; run_id: string; approval: ApprovalRequest }
@@ -154,6 +162,11 @@ export interface Step {
   summary: string
   state: 'running' | 'ok' | 'failed'
   duration_ms: number | null
+  /** What the tool was called with, one short line. */
+  args?: string
+  /** What it printed, cut at 2 KB by hal0. */
+  output?: string
+  skipped?: boolean
 }
 
 export interface RichState {

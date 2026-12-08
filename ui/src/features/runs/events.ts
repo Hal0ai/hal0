@@ -55,6 +55,8 @@ function parseMemoryItem(v: unknown): MemoryItem | null {
     run: isStr(v.run) ? v.run : null,
     promoted_from: isStr(v.promoted_from) ? v.promoted_from : null,
     created_at: isStr(v.created_at) ? v.created_at : '',
+    ...(isStr(v.why) && v.why ? { why: v.why } : {}),
+    ...(isNum(v.score) ? { score: v.score } : {}),
   }
 }
 
@@ -69,6 +71,8 @@ function parseApproval(v: unknown): ApprovalRequest | null {
     tool: isStr(v.tool) ? v.tool : '',
     created_at: isStr(v.created_at) ? v.created_at : '',
     state: isStr(v.state) && (APPROVAL_STATES as readonly string[]).includes(v.state) ? (v.state as ApprovalRequest['state']) : 'pending',
+    decided_by: isStr(v.decided_by) ? v.decided_by : null,
+    decided_at: isStr(v.decided_at) ? v.decided_at : null,
   }
 }
 
@@ -117,11 +121,20 @@ export function parseRunEvent(raw: unknown): RunEvent | null {
       return isStr(raw.text) ? { seq, type, run_id, text: raw.text } : null
     case 'tool.started':
       return isStr(raw.tool_id) && isStr(raw.name) && isStr(raw.summary)
-        ? { seq, type, run_id, tool_id: raw.tool_id, name: raw.name, summary: raw.summary }
+        ? { seq, type, run_id, tool_id: raw.tool_id, name: raw.name, summary: raw.summary, ...(isStr(raw.args) && raw.args ? { args: raw.args } : {}) }
         : null
     case 'tool.completed':
       return isStr(raw.tool_id) && isNum(raw.duration_ms) && isBool(raw.ok)
-        ? { seq, type, run_id, tool_id: raw.tool_id, duration_ms: raw.duration_ms, ok: raw.ok }
+        ? {
+            seq,
+            type,
+            run_id,
+            tool_id: raw.tool_id,
+            duration_ms: raw.duration_ms,
+            ok: raw.ok,
+            ...(isStr(raw.output) && raw.output ? { output: raw.output } : {}),
+            ...(raw.skipped === true ? { skipped: true } : {}),
+          }
         : null
     case 'memory.recalled':
     case 'memory.saved': {
@@ -161,17 +174,25 @@ export function reduceText(text: string, ev: RunEvent): string {
 function withTool(steps: Step[], ev: Extract<RunEvent, { type: 'tool.started' | 'tool.completed' }>): Step[] {
   const at = steps.findIndex((s) => s.tool_id === ev.tool_id)
   if (ev.type === 'tool.started') {
-    const step: Step = { tool_id: ev.tool_id, name: ev.name, summary: ev.summary, state: 'running', duration_ms: null }
+    const step: Step = { tool_id: ev.tool_id, name: ev.name, summary: ev.summary, state: 'running', duration_ms: null, ...(ev.args ? { args: ev.args } : {}) }
     if (at < 0) return [...steps, step]
     const out = [...steps]
     // A late start never undoes a finished step.
     out[at] = { ...out[at], ...step, state: out[at].state === 'running' ? 'running' : out[at].state }
     return out
   }
-  const step: Step = { tool_id: ev.tool_id, name: '', summary: '', state: ev.ok ? 'ok' : 'failed', duration_ms: ev.duration_ms }
+  const step: Step = {
+    tool_id: ev.tool_id,
+    name: '',
+    summary: '',
+    state: ev.ok ? 'ok' : 'failed',
+    duration_ms: ev.duration_ms,
+    ...(ev.output ? { output: ev.output } : {}),
+    ...(ev.skipped ? { skipped: true } : {}),
+  }
   if (at < 0) return [...steps, step]
   const out = [...steps]
-  out[at] = { ...out[at], state: step.state, duration_ms: ev.duration_ms }
+  out[at] = { ...out[at], state: step.state, duration_ms: ev.duration_ms, ...(ev.output ? { output: ev.output } : {}), ...(ev.skipped ? { skipped: true } : {}) }
   return out
 }
 

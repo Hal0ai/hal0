@@ -1,6 +1,7 @@
 import { AgentMark, duration, Icon, IconButton, ListGrid, SlotPill, StateMark, type Column } from '../../ui'
 import type { Agent, ApprovalRequest, Install, Run, RunTreeNode, Step } from '../../api/v2/types'
 import { ApprovalCard } from './ApprovalCard'
+import { ChatTree } from './ChatTree'
 import { COPY, copyText } from './copy'
 import { stateTip, stateTone, stepTip, stepTone } from './state'
 import './runs.css'
@@ -22,6 +23,8 @@ export interface RunTreeProps {
   /** The agents and installs the caller knows. They name the monogram and mark an outside agent. */
   agents?: Agent[]
   installs?: Install[]
+  /** `chat` draws the tree the way the thread does; Activity keeps the table. */
+  variant?: 'table' | 'chat'
 }
 
 interface Row {
@@ -65,7 +68,24 @@ export function RunTree({
   agents,
   installs,
   queueReasons,
+  variant = 'table',
 }: RunTreeProps) {
+  if (variant === 'chat') {
+    return (
+      <ChatTree
+        root={root}
+        steps={steps}
+        approvals={approvals}
+        open={open}
+        onToggle={onToggle}
+        onDecide={onDecide}
+        onOpenInActivity={onOpenInActivity}
+        agents={agents}
+        installs={installs}
+        queueReasons={queueReasons}
+      />
+    )
+  }
   const children = [...(root.children ?? [])].sort(byStart)
   const kindOf = (name: string) => agents?.find((a) => a.name === name)?.kind ?? 'hermes-profile'
   const outside = (run: Run) => kindOf(run.agent) !== 'hermes-profile'
@@ -81,7 +101,7 @@ export function RunTree({
 
   const rows: Row[] = [
     { run: root, lead: true, queueReason: queueReasons?.[root.id] ?? root.queue_reason },
-    ...children.map((run) => ({ run, lead: false, queueReason: queueReasons?.[run.id] })),
+    ...children.map((run) => ({ run, lead: false, queueReason: queueReasons?.[run.id] ?? run.queue_reason })),
   ]
   const now = Date.now()
 

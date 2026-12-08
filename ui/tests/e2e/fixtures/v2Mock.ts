@@ -5,6 +5,7 @@
  */
 import { test as base, expect, type Page } from '@playwright/test'
 import { mockState, resolveMock, type MockState, type MockVariant } from '../../../src/mocks/v2/handlers'
+import { SESSION_PREFS_SEED } from '../../../src/mocks/v2/fixtures'
 import type { RunEvent } from '../../../src/api/v2/types'
 import { emitSseTyped, installSseHarness } from './sseHarness'
 
@@ -18,6 +19,10 @@ export async function installV2Mocks(page: Page, state: MockState, variant: Mock
   await page.addInitScript(() => {
     ;(globalThis as { __HAL0_ROUTED_MOCK__?: boolean }).__HAL0_ROUTED_MOCK__ = true
   })
+  // The conversation list keeps pins on the browser, so the sample pins go there before the page loads.
+  await page.addInitScript((seed) => {
+    if (!globalThis.localStorage.getItem('hal0.chat.sessionPrefs')) globalThis.localStorage.setItem('hal0.chat.sessionPrefs', JSON.stringify(seed))
+  }, SESSION_PREFS_SEED)
   await installSseHarness(page)
   await page.route((u) => u.pathname.startsWith('/api/'), async (route) => {
     const req = route.request()

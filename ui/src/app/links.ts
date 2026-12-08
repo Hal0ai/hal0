@@ -11,6 +11,9 @@ export const toAgentGrants = (name: string): Route => ({ area: 'agents', id: nam
 
 export const toRunInActivity = (runId: string): Route => ({ area: 'activity', tab: 'runs', id: runId, params: {} })
 
+/** The runs tab of Activity, with nothing opened. */
+export const toActivityRuns = (): Route => ({ area: 'activity', tab: 'runs', params: {} })
+
 export const toRunInChat = (sessionId: string, runId: string): Route => ({
   area: 'chat',
   params: { id: sessionId, run: runId },

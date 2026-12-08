@@ -19,6 +19,7 @@ from hal0.api.routes.runs import require_caller
 from hal0.errors import BadRequest, Conflict, Forbidden, NotFound
 from hal0.identity.caller import Caller, require_agent, require_operator
 from hal0.projects import Project, ProjectStore
+from hal0.projects.files import list_project_files
 from hal0.projects.merge_gate import (
     Denied,
     Merged,
@@ -174,6 +175,27 @@ async def update_policy(
         except ValueError as exc:
             raise BadRequest(str(exc), code="project.invalid") from exc
     return JSONResponse(_json(project))
+
+
+@router.delete("/{slug}")
+async def unregister_project(
+    slug: str, request: Request, _: Caller = Depends(require_operator)
+) -> JSONResponse:
+    """Forget a project. Only the registration goes: the folder and its files stay where they are."""
+    _known(request, slug)
+    async with record_action(request, category="project", action="project.unregister", target=slug):
+        _store(request).unregister(slug)
+    return JSONResponse({"slug": slug, "unregistered": True})
+
+
+@router.get("/{slug}/files")
+async def project_files(
+    slug: str, request: Request, _: Caller = Depends(require_operator)
+) -> JSONResponse:
+    """The files under the project's folder, names and sizes only, for @mentions in a chat."""
+    project = _known(request, slug)
+    listing = list_project_files(project.path)
+    return JSONResponse({"files": listing.files, "truncated": listing.truncated})
 
 
 @router.post("/{slug}/runs/{run_id}/merge-request")

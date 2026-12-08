@@ -65,7 +65,7 @@ describe('project modal', () => {
 })
 
 describe('project drawer', () => {
-  test('test_delete_needs_typed_name_and_separate_folder_choice', async () => {
+  test('test_delete_needs_typed_name_and_keeps_the_folder', async () => {
     const m = mount(
       <ProjectDrawer
         project={project}
@@ -75,7 +75,7 @@ describe('project drawer', () => {
         leadSlot="agent"
         open
         onClose={() => {}}
-        onEdit={async () => {}}
+        onEdit={() => {}}
         onDelete={async () => {}}
         onChange={async () => {}}
       />,
@@ -92,7 +92,11 @@ describe('project drawer', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
     expect(confirm.disabled).toBe(false)
-    expect(document.querySelectorAll('.u-modal [role="switch"]')).toHaveLength(2)
+    // Chats are kept or deleted; there is no option to delete the folder.
+    expect(document.querySelectorAll('.u-modal [role="switch"]')).toHaveLength(0)
+    const options = [...document.querySelectorAll('.u-modal .u-seg-opt')].map((b) => b.textContent)
+    expect(options).toEqual(['Keep the chats', 'Delete the chats'])
+    expect(document.querySelector('.u-modal')?.textContent).toContain('not touched')
     m.unmount()
   })
 
@@ -109,7 +113,7 @@ describe('project drawer', () => {
         leadSlot="agent"
         open
         onClose={() => {}}
-        onEdit={async () => {}}
+        onEdit={() => {}}
         onDelete={onDelete}
         onChange={async () => {}}
       />,

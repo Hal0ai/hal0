@@ -51,3 +51,24 @@ export async function expectAlignedList(page: Page, id: string): Promise<void> {
   expect(report.marks, `marks without a tip in "${id}"`).toBe(0)
   await expectNoSidewaysScroll(page)
 }
+
+/** The chat run tree: every child row puts its slot, state and time at the same x, and the tree holds all its rows. */
+export async function expectAlignedChatTree(page: Page): Promise<void> {
+  await page.locator('.rt[data-list="run-tree"] .rt-kh').first().waitFor({ timeout: 5000 })
+  const r = await page.evaluate(() => {
+    const root = document.querySelector<HTMLElement>('.rt[data-list="run-tree"]')
+    if (!root) return { missing: true as const }
+    const box = root.getBoundingClientRect()
+    const rows = [...root.querySelectorAll<HTMLElement>('.rt-kh')]
+    const xs = (sel: string) => rows.map((row) => row.querySelector<HTMLElement>(sel)?.getBoundingClientRect().left ?? Number.NaN).filter((x) => !Number.isNaN(x))
+    const spread = (v: number[]) => (v.length ? Math.max(...v) - Math.min(...v) : 0)
+    const outside = [...root.querySelectorAll<HTMLElement>('.rt-g *')].filter((e) => e.getBoundingClientRect().width > 0 && e.getBoundingClientRect().right > box.right + 1).length
+    return { missing: false as const, rows: rows.length, slot: spread(xs('.rt-jack')), chip: spread(xs('.rt-chip')), outside }
+  })
+  expect(r.missing, 'chat run tree missing').toBe(false)
+  if (r.missing) return
+  expect(r.rows).toBeGreaterThan(0)
+  expect(r.slot, 'slot column drifts').toBeLessThanOrEqual(1)
+  expect(r.chip, 'state column drifts').toBeLessThanOrEqual(1)
+  expect(r.outside, 'cells run past the tree').toBe(0)
+}

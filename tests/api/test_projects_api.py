@@ -292,3 +292,32 @@ def test_operator_merge_updates_the_stored_state(client: TestClient, repo: Path)
     done = client.post("/api/projects/site/runs/r1/merge", json={"target": "main"}, headers=OP)
     view = client.get("/api/projects/site/runs/r1/merge-request", headers=OP).json()
     assert view["state"] == "merged" and view["sha"] == done.json()["sha"]
+
+
+def test_unregister_forgets_the_project_and_leaves_the_folder(
+    client: TestClient, repo: Path, agent_headers: dict[str, str]
+) -> None:
+    client.post("/api/projects", json={"path": str(repo)}, headers=OP)
+    assert client.delete("/api/projects/site").status_code == 401
+    assert client.delete("/api/projects/site", headers=agent_headers).status_code == 403
+    assert client.app.state.projects.get("site") is not None  # type: ignore[attr-defined]
+    r = client.delete("/api/projects/site", headers=OP)
+    assert r.status_code == 200 and r.json() == {"slug": "site", "unregistered": True}
+    assert client.app.state.projects.get("site") is None  # type: ignore[attr-defined]
+    assert (repo / "a.txt").read_text() == "one\n"
+    assert (repo / ".git").is_dir()
+    assert client.delete("/api/projects/site", headers=OP).status_code == 404
+
+
+def test_files_listing_is_operator_only_and_names_files(
+    client: TestClient, repo: Path, agent_headers: dict[str, str]
+) -> None:
+    commit_file(repo, "docs/guide.md", "hello\n")
+    client.post("/api/projects", json={"path": str(repo)}, headers=OP)
+    assert client.get("/api/projects/site/files").status_code == 401
+    assert client.get("/api/projects/site/files", headers=agent_headers).status_code == 403
+    assert client.get("/api/projects/nope/files", headers=OP).status_code == 404
+    body = client.get("/api/projects/site/files", headers=OP).json()
+    assert body["truncated"] is False
+    assert [f["path"] for f in body["files"]] == ["a.txt", "docs/guide.md"]
+    assert body["files"][0]["size"] == 4
