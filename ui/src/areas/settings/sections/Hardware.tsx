@@ -5,6 +5,7 @@ import { Banner, Button, Card, EmptyState, ListGrid, StateMark, type Column } fr
 import { backendLabel, bytes } from '../../../ui'
 import { COPY, text } from '../copy'
 import { request } from '../request'
+import { useRoute, type Route } from '../../../app/route'
 import { Row } from '../Row'
 
 interface DeviceRow {
@@ -19,6 +20,7 @@ const GB = 1024 * 1024 * 1024
 
 /** Hardware: what this box can run models on, and a scan that looks again. */
 export function Hardware() {
+  const [, go] = useRoute()
   const hw = useHardware()
   const qc = useQueryClient()
   const [scanning, setScanning] = useState(false)
@@ -96,7 +98,12 @@ export function Hardware() {
       </Card>
 
       <Card>
-        <Row id="se-scan" label={COPY.label.scan} tip={COPY.tip.scan}>
+        <Row id="se-runs" label={text('runsRow')} desc={text('runsDesc')}>
+          <Button variant="ghost" size="sm" icon="right" onClick={() => go({ area: 'slots', params: {} } as Route)}>
+            {text('runsGo')}
+          </Button>
+        </Row>
+        <Row id="se-scan" label={COPY.label.scan} desc={COPY.tip.scan}>
           <Button variant="ghost" size="sm" icon="refresh" pending={scanning} disabled={scanning} onClick={() => void rescan()}>
             {COPY.action.scan}
           </Button>

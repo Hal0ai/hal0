@@ -76,7 +76,7 @@ export function Health() {
             empty={<EmptyState title={text('noChecks')} />}
           />
         </div>
-        <Row id="se-run" label={COPY.label.checks} tip={COPY.tip.checks}>
+        <Row id="se-run" label={text("runChecks")} desc={COPY.tip.checks}>
           <Button
             variant="ghost"
             size="sm"

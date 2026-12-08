@@ -70,7 +70,7 @@ describe('backup', () => {
     stubApi(routes)
     mount(<BackupReset />)
     await settle()
-    const tip = q('#se-bkkeys .se-row-label b')?.getAttribute('data-tip') ?? ''
+    const tip = q('#se-bkkeys .se-row-desc')?.textContent ?? ''
     expect(tip).toContain('sign in as you')
     expect(q('#se-bkkeys [role="switch"]')?.getAttribute('aria-checked')).toBe('false')
   })

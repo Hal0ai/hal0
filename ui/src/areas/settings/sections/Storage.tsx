@@ -1,9 +1,13 @@
 import { useState } from 'react'
-import { useModelStore, useModelStoreMigrate, useModelStoreSet, type MigrationPlan } from '../../../api/hooks/useSettings'
-import { Banner, Button, Card, EmptyState, ListGrid, Meter, Modal, StateMark, type Column } from '../../../ui'
+import { useSettings, useSettingsUpdate, useModelStore, useModelStoreMigrate, useModelStoreSet, type MigrationPlan } from '../../../api/hooks/useSettings'
+import { Banner, Button, Card, EmptyState, ListGrid, Meter, Modal, Select, StateMark, type Column } from '../../../ui'
 import { bytes } from '../../../ui'
 import { COPY, text } from '../copy'
+import { ApplyMark, useApplyClass } from '../apply-class'
+import { fill, useSetting } from '../pending'
 import { Row } from '../Row'
+
+const EVENT_DAYS = [30, 90, 180, 365]
 
 interface StoreRow {
   path: string
@@ -25,6 +29,16 @@ export function Storage() {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
+  const settings = useSettings()
+  const update = useSettingsUpdate()
+  const eventsClass = useApplyClass('activity.retention_days')
+  const saved = Number((settings.data?.activity as { retention_days?: number } | undefined)?.retention_days ?? 30)
+  const events = useSetting<number>(
+    { key: 'activity.retention_days', section: COPY.label.storage, label: COPY.label.events, saved, applyClass: eventsClass.applyClass, service: eventsClass.service },
+    async (v) => {
+      await update.mutateAsync({ activity: { retention_days: v } })
+    },
+  )
   const state = store.data
   const current = state?.current_state
   const rows: StoreRow[] = [
@@ -90,8 +104,7 @@ export function Storage() {
   return (
     <>
       <Card title={COPY.label.modelFolder}>
-        <Row id="se-folder" label={COPY.label.modelFolder} tip={COPY.tip.modelFolder}>
-          <span className="se-mono">{current?.path ?? ''}</span>
+        <Row id="se-folder" label={text('folderRow')} desc={current?.path ?? ''}>
           <Button variant="ghost" size="sm" icon="folder" onClick={() => setStep('pick')}>
             {COPY.action.move}
           </Button>
@@ -99,7 +112,7 @@ export function Storage() {
       </Card>
 
       <Card title={COPY.label.space} tip={COPY.tip.space}>
-        <Row id="se-space" label={COPY.label.space} tip={COPY.tip.space}>
+        <div id="se-space">
           <Meter
             parts={[
               { key: 'models', value: current?.size_bytes ?? 0, tone: 'ok', tip: COPY.label.models },
@@ -107,7 +120,11 @@ export function Storage() {
             ]}
             total={(current?.size_bytes ?? 0) + (current?.free_bytes ?? 0)}
           />
-        </Row>
+          <div className="se-legend">
+            <span>{COPY.label.models} {bytes(current?.size_bytes ?? 0)}</span>
+            <span>{COPY.label.freeSpace} {bytes(current?.free_bytes ?? 0)}</span>
+          </div>
+        </div>
         <ListGrid
           id="storage"
           columns={columns}
@@ -115,6 +132,17 @@ export function Storage() {
           rowKey={(r) => r.path}
           empty={<EmptyState title={text('noFolders')} />}
         />
+      </Card>
+
+      <Card title={COPY.label.retention} tip={COPY.tip.retention}>
+        <Row id="se-events" label={COPY.label.events} desc={COPY.tip.events} mark={<ApplyMark info={eventsClass} />}>
+          <Select
+            label={COPY.label.events}
+            value={String(events.value)}
+            options={EVENT_DAYS.map((d) => ({ value: String(d), label: fill(text('days'), { n: d }) }))}
+            onChange={(v) => void events.set(Number(v))}
+          />
+        </Row>
       </Card>
 
       <Modal

@@ -102,22 +102,26 @@ export function BackupReset() {
   return (
     <>
       <Card title={COPY.label.backUp}>
-        <Row id="se-backup" label={COPY.label.backUp} tip={COPY.tip.backUp}>
+        <Row id="se-backup" label={text('backupRow')} desc={COPY.tip.backUp}>
           <Button variant="primary" size="sm" pending={building} onClick={() => void makeBackup()}>
             {COPY.action.backUp}
           </Button>
         </Row>
-        <Row id="se-bkkeys" label={COPY.label.keysInBackup} tip={COPY.tip.backUpKeys}>
+        <Row id="se-bkkeys" label={COPY.label.keysInBackup} desc={COPY.tip.backUpKeys}>
           <Switch checked={withKeys} label={COPY.label.keysInBackup} onChange={setWithKeys} />
         </Row>
         {backupNote ? <Banner tone="ok" title={backupNote} /> : null}
         {error ? <Banner tone="err" title={error} /> : null}
-        <Row id="se-restore" label={COPY.label.restore} tip={COPY.tip.restore}>
+ </Card>
+      <Card title={COPY.label.restore}>
+        <Row id="se-restore" label={text('restoreRow')} desc={COPY.tip.restore}>
           <Button variant="ghost" size="sm" onClick={() => setStep(1)}>
             {COPY.action.restore}
           </Button>
         </Row>
-        <Row id="se-reset" label={COPY.label.reset} tip={COPY.tip.reset}>
+      </Card>
+      <Card title={COPY.label.reset}>
+        <Row id="se-reset" label={text('resetRow')} desc={COPY.tip.reset}>
           <span id="se-reset-btn">
             <Button variant="danger" size="sm" onClick={() => setStep(3)}>
               {COPY.action.reset}

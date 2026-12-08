@@ -26,23 +26,23 @@ export function About() {
     .join('\n')
 
   return (
-    <Card title={COPY.label.about}>
-      <Row id="se-version" label={COPY.label.version} tip={COPY.tip.version}>
+    <Card title={COPY.label.hal0}>
+      <Row id="se-version" label={COPY.label.version} desc={COPY.tip.version}>
         <span className="se-mono">{version}</span>
         {channel ? <span className="se-mono"> {channel}</span> : null}
       </Row>
-      <Row id="se-licence" label={COPY.label.licence} tip={COPY.tip.licence}>
+      <Row id="se-licence" label={COPY.label.licence} desc={COPY.tip.licence}>
         <span className="se-mono">{LICENCE}</span>
       </Row>
-      <Row id="se-telemetry" label={COPY.label.telemetry} tip={COPY.tip.telemetry}>
+      <Row id="se-telemetry" label={COPY.label.telemetry} desc={COPY.tip.telemetry}>
         <span>{COPY.label.off}</span>
       </Row>
-      <Row id="se-docs" label={COPY.label.docs} tip={COPY.tip.docs}>
+      <Row id="se-docs" label={COPY.label.docs} desc={COPY.tip.docs}>
         <a href={DOCS} target="_blank" rel="noreferrer">
           {COPY.label.docs}
         </a>
       </Row>
-      <Row id="se-report" label={COPY.label.report} tip={COPY.tip.report}>
+      <Row id="se-report" label={COPY.label.report} desc={COPY.tip.report}>
         <a href={`${DOCS.replace('#readme', '')}/issues/new`} target="_blank" rel="noreferrer">
           {COPY.label.report}
         </a>
