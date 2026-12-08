@@ -263,7 +263,15 @@ class ProfileCatalog:
                 code="profiles.not_found",
                 details={"profile": name, "available": sorted(cfg.profile)},
             )
-        return self._with_edit_marks(self._resolve_item(name, profile), cfg)
+        return self._resolve_item(name, profile)
+
+    def detail(self, name: str) -> ResolvedProfile:
+        """:meth:`resolve` plus the edited and default-updated marks, for display.
+
+        The launch path uses plain :meth:`resolve`: a launch needs the values a
+        profile carries, not whether the operator changed them.
+        """
+        return self._with_edit_marks(self.resolve(name), load_profiles_config(self._path))
 
     def create(self, name: str, profile: ProfileConfig) -> ResolvedProfile:
         profile = screen_profile(name, profile)

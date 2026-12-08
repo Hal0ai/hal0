@@ -566,7 +566,7 @@ def get_profile(name: str) -> dict[str, Any]:
     Raises:
         404 profiles.not_found: no such profile.
     """
-    return ProfileCatalog().resolve(name).to_dict()
+    return ProfileCatalog().detail(name).to_dict()
 
 
 @router.post("/{name}/export")
@@ -679,7 +679,7 @@ async def restore_profile(name: str, request: Request) -> dict[str, Any]:
         409 profiles.not_seed: the profile is not a built-in one.
     """
     catalog = ProfileCatalog()
-    before = catalog.resolve(name).to_dict()
+    before = catalog.detail(name).to_dict()
     async with record_action(
         request, category="profile", action="profile.restore", target=name, before=before
     ) as rec:

@@ -538,14 +538,33 @@ def test_canonical_seeds_resolve_without_adoption(tmp_path: Path) -> None:
     assert not p.exists()
 
 
-def test_seeds_are_immutable_and_undeletable(tmp_path: Path) -> None:
+def test_seeds_are_editable_in_place_and_undeletable(tmp_path: Path) -> None:
+    """A built-in keeps an edit, cannot be deleted, and restore brings back the shipped values."""
     catalog = ProfileCatalog(path=tmp_path / "profiles.toml")
-    with pytest.raises(Conflict) as exc:
-        catalog.update("coding", ProfilePatch(intent="mine now"))
-    assert exc.value.code == "profiles.seed_immutable"
+    shipped = catalog.resolve("coding")
+    new_ctx = (shipped.ctx_size or 0) + 1024
+
+    edited = catalog.update("coding", ProfilePatch(ctx_size=new_ctx))
+    assert edited.ctx_size == new_ctx
+    assert edited.edited is True
+    # The edit survives a reload from disk.
+    reloaded = ProfileCatalog(path=tmp_path / "profiles.toml").detail("coding")
+    assert reloaded.ctx_size == new_ctx
+    assert reloaded.edited is True
+    assert reloaded.default is not None
+    assert reloaded.default["ctx_size"] == shipped.ctx_size
+
     with pytest.raises(Conflict) as exc:
         catalog.delete("agent")
     assert exc.value.code == "profiles.seed_immutable"
+    with pytest.raises(Conflict) as exc:
+        catalog.delete("coding")
+    assert exc.value.code == "profiles.seed_immutable"
+
+    restored = catalog.restore("coding")
+    assert restored.ctx_size == shipped.ctx_size
+    assert restored.edited is False
+    assert catalog.detail("coding").edited is False
 
 
 def test_demoted_names_are_not_resurrected(tmp_path: Path) -> None:
