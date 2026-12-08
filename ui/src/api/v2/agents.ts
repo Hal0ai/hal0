@@ -39,7 +39,7 @@ function list<T>(data: T[] | Record<string, T[]>, key: string): T[] {
 }
 
 export function useAgents(): AreaQuery<Agent[]> {
-  const q = useAreaQuery<Agent[] | { agents: Agent[] }>(['agents'], V2.agents)
+  const q = useAreaQuery<Agent[]>(['agents'], V2.agents)
   if (q.status !== 'ok') return q
   return { status: 'ok', data: list(q.data, 'agents') }
 }
@@ -55,7 +55,7 @@ export function usePatchGrants(name: string) {
 }
 
 export function useInstalls(name: string): AreaQuery<Install[]> {
-  const q = useAreaQuery<Install[] | { installs: Install[] }>(['installs', name], V2.installs(name))
+  const q = useAreaQuery<Install[]>(['installs', name], V2.installs(name))
   if (q.status !== 'ok') return q
   return { status: 'ok', data: list(q.data, 'installs') }
 }

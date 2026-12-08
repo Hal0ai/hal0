@@ -22,7 +22,7 @@ const SLOTS = [
 
 const ROUTES = {
   '/api/slots': SLOTS,
-  '/api/identity/agents': AGENTS,
+  '/api/identity/agents': { agents: AGENTS },
   '/api/system-stats': {
     ts: '2026-12-08T09:00:00Z',
     fleet: { gpu_util: 38, vram_bytes: 1, gtt_bytes: 1, power_w: 96, temp_c: 61 },

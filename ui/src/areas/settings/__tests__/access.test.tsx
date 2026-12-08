@@ -57,9 +57,9 @@ function stubApi(routes: Record<string, Reply>) {
 }
 
 const baseRoutes = (): Record<string, Reply> => ({
-  'GET /api/identity/agents': { body: AGENTS },
-  'GET /api/identity/agents/hal0/installs': { body: [INSTALLS[0]] },
-  'GET /api/identity/agents/builder/installs': { body: [INSTALLS[1]] },
+  'GET /api/identity/agents': { body: { agents: AGENTS } },
+  'GET /api/identity/agents/hal0/installs': { body: { installs: [INSTALLS[0]] } },
+  'GET /api/identity/agents/builder/installs': { body: { installs: [INSTALLS[1]] } },
   'GET /api/settings/apply-plan': {
     body: { apply_classes: ['immediate'], registry: { 'security.require_auth': { apply_class: 'immediate', services: [] } } },
   },

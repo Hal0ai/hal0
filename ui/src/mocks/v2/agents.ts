@@ -86,7 +86,7 @@ const healthFor = (agent: string) => {
 }
 
 const base: MockHandler[] = [
-  { method: 'GET', path: AGENTS_PATH, reply: (_r, s) => ok(s.agents) },
+  { method: 'GET', path: AGENTS_PATH, reply: (_r, s) => ok({ agents: s.agents }) },
   {
     method: 'POST',
     path: AGENTS_PATH,
@@ -115,7 +115,7 @@ const base: MockHandler[] = [
   {
     method: 'GET',
     path: INSTALLS_PATH,
-    reply: (req, s) => ok(installsFor(s, nameOf(INSTALLS_PATH, req.url.pathname))),
+    reply: (req, s) => ok({ installs: installsFor(s, nameOf(INSTALLS_PATH, req.url.pathname)) }),
   },
   {
     method: 'POST',
@@ -170,12 +170,12 @@ const base: MockHandler[] = [
 
 /** The same routes with long values. The mock state picks them for the long variant. */
 export const long: MockHandler[] = [
-  { method: 'GET', path: AGENTS_PATH, reply: () => ok(LONG_AGENTS) },
+  { method: 'GET', path: AGENTS_PATH, reply: () => ok({ agents: LONG_AGENTS }) },
   { method: 'GET', path: SLOTS_PATH, reply: () => ok(LONG_SLOTS) },
   {
     method: 'GET',
     path: INSTALLS_PATH,
-    reply: (req) => ok(LONG_INSTALLS.filter((i) => i.agent === nameOf(INSTALLS_PATH, req.url.pathname))),
+    reply: (req) => ok({ installs: LONG_INSTALLS.filter((i) => i.agent === nameOf(INSTALLS_PATH, req.url.pathname)) }),
   },
 ]
 
