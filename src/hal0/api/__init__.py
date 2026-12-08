@@ -3664,6 +3664,11 @@ def create_app() -> FastAPI:
         tags=["plugins"],
     )
 
+    # 2.0 identity: agents, installs, ``GET /api/me`` (additive; own auth).
+    from hal0.api.routes.agents2 import router as identity_router
+
+    app.include_router(identity_router)
+
     # ── MCP servers ──────────────────────────────────────────────
     # Mounted BEFORE _mount_dashboard so the dashboard's SPA fallback
     # doesn't shadow /mcp/* paths. ApprovalQueue + the memory provider are

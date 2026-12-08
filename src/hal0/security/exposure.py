@@ -252,6 +252,12 @@ RULES: tuple[_Rule, ...] = (
         AuthClass.OPEN,
         _GET,
     ),
+    # 2.0 identity routes authenticate in their own dependencies
+    # (hal0.identity.caller): an install key is not a 1.x credential, so the
+    # 1.x gate cannot judge it. Each route there requires an operator or an
+    # agent and answers 401/403 itself.
+    _Rule("identity api", _prefix("/api/identity"), AuthClass.OPEN),
+    _Rule("identity me", _exact("/api/me"), AuthClass.OPEN, _GET),
     _Rule("login", _exact("/api/auth/login"), AuthClass.OPEN, _POST),
     _Rule("auth status", _exact("/api/auth/status"), AuthClass.OPEN, _GET),
     # Clearing your own HttpOnly session cookie is harmless and must work at
@@ -544,6 +550,15 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/auth/login"),
         ("GET", "/api/auth/status"),
         ("POST", "/api/auth/logout"),
+        # 2.0 identity: each route authenticates in its own dependency.
+        ("GET", "/api/me"),
+        ("GET", "/api/identity/agents"),
+        ("POST", "/api/identity/agents"),
+        ("PATCH", "/api/identity/agents/{name}/grants"),
+        ("GET", "/api/identity/agents/{name}/installs"),
+        ("POST", "/api/identity/agents/{name}/installs"),
+        ("POST", "/api/identity/installs/{install_id}/revoke"),
+        ("POST", "/api/identity/installs/{install_id}/rotate"),
         # OAuth passthrough callback — the provider's redirect target, has
         # no auth of ours to check (see the RULES entry above).
         ("GET", "/api/oauth/{provider_id}/callback"),
