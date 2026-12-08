@@ -50,7 +50,7 @@ def report_health() -> dict[str, Any]:
     name = _http.agent_name()
     if name:
         try:
-            _http.call("POST", f"/api/agents/{name}/plugin-health", report)
+            _http.call("POST", f"/api/agents/{_http.quote(name)}/plugin-health", report)
         except Exception as exc:
             log.debug("plugin-health post failed: %s", type(exc).__name__)
     return report

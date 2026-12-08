@@ -4,7 +4,8 @@ Standard library only. The key is read from the file named by
 ``HAL0_AGENT_KEY_FILE``, after checks on the opened file: a regular file,
 owned by the calling account, with no group or other permission bits. It is
 sent only to the configured hal0 address, only in the ``Authorization``
-header. Redirects are errors.
+header. A request path starts with ``/`` and the built address has the base's
+scheme, host and port. Redirects are errors.
 """
 
 from __future__ import annotations
@@ -13,11 +14,13 @@ import json
 import os
 import stat
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
 DEFAULT_BASE = "http://127.0.0.1:8080"
 MAX_BODY = 1_000_000
+MAX_KEY = 512
 
 
 class Hal0Error(Exception):
@@ -70,10 +73,42 @@ def agent_key() -> str | None:
             raise KeyFileError(
                 f"key file check failed (group or other permission bits set): {path}"
             )
-        with os.fdopen(fd, encoding="utf-8", closefd=False) as fh:
-            return fh.read().strip() or None
+        raw = os.read(fd, MAX_KEY + 1)
     finally:
         os.close(fd)
+    if len(raw) > MAX_KEY:
+        raise KeyFileError(f"key file check failed (longer than {MAX_KEY} bytes): {path}")
+    key = raw.strip(b" \t\r\n")
+    if not key:
+        return None
+    if any(b < 0x21 or b > 0x7E for b in key):
+        raise KeyFileError(
+            f"key file check failed (not one line of printable ASCII without spaces): {path}"
+        )
+    return key.decode("ascii")
+
+
+def quote(segment: str) -> str:
+    """One path segment, percent-encoded with no character left as is."""
+    return urllib.parse.quote(str(segment), safe="")
+
+
+def _address(path: str) -> str:
+    """The request address for ``path``; refuses one that is not on the base."""
+    if not path.startswith("/") or path.startswith("//"):
+        raise ValueError("request path must start with one '/'")
+    base = urllib.parse.urlsplit(base_url())
+    url = urllib.parse.urlsplit(base_url() + path)
+    if base.scheme not in ("http", "https") or not base.hostname:
+        raise ValueError("hal0 address must be http or https with a host")
+    if (url.scheme, url.hostname, url.port, url.username) != (
+        base.scheme,
+        base.hostname,
+        base.port,
+        None,
+    ):
+        raise ValueError("request address is not on the hal0 address")
+    return url.geturl()
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -107,7 +142,9 @@ def call(
 ) -> Any:
     """Send one request. Raises :class:`Hal0Error` for an HTTP error (a redirect
     included), :class:`KeyFileError` for a failed key check, ``OSError`` when
-    hal0 cannot be reached."""
+    hal0 cannot be reached, ``ValueError`` for a path or address that is refused
+    (checked before the key is read)."""
+    url = _address(path)
     key = agent_key()
     headers = {"Accept": "application/json"}
     data = None
@@ -116,12 +153,19 @@ def call(
         headers["Content-Type"] = "application/json"
     if key:
         headers["Authorization"] = f"Bearer {key}"
-    req = urllib.request.Request(base_url() + path, data=data, method=method, headers=headers)
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
         with _opener.open(req, timeout=timeout) as resp:
-            raw = resp.read(MAX_BODY)
+            raw = resp.read(MAX_BODY + 1)
     except urllib.error.HTTPError as exc:
         raise Hal0Error(exc.code, _reason(exc.read(MAX_BODY), exc.code, key)) from None
     except OSError as exc:
         raise OSError(f"hal0 unreachable ({type(exc).__name__})") from None
-    return json.loads(raw) if raw else None
+    if not raw:
+        return None
+    if len(raw) > MAX_BODY:
+        raise Hal0Error(502, "hal0 answer was too large")
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise Hal0Error(502, "hal0 answer was not JSON") from None

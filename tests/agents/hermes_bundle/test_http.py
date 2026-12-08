@@ -202,3 +202,83 @@ def test_a_redirect_is_an_error_and_the_key_is_not_resent(
         other.close()
     assert err.value.status == 302
     assert hits == []
+
+
+@pytest.mark.parametrize("path", ["v1/models", "@other.example/v1/models", "//other.example/x", ""])
+def test_a_path_that_does_not_start_with_one_slash_is_refused_before_the_key_is_read(
+    path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read: list[int] = []
+    monkeypatch.setattr(_http, "agent_key", lambda: read.append(1))
+    opened: list[object] = []
+    monkeypatch.setattr(_http._opener, "open", lambda *a, **k: opened.append(a))
+    with pytest.raises(ValueError):
+        _http.call("GET", path)
+    assert read == [] and opened == []
+
+
+@pytest.mark.parametrize(
+    "base", ["http://127.0.0.1:8080@other.example", "ftp://127.0.0.1", "http://"]
+)
+def test_an_address_off_the_base_is_refused(base: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HAL0_API_BASE", base)
+    opened: list[object] = []
+    monkeypatch.setattr(_http._opener, "open", lambda *a, **k: opened.append(a))
+    with pytest.raises(ValueError):
+        _http.call("GET", "/v1/models")
+    assert opened == []
+
+
+def test_the_address_keeps_the_bases_host_and_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HAL0_API_BASE", "http://127.0.0.1:8080/")
+    assert _http._address("/api/runs/a%2Fb/steer") == "http://127.0.0.1:8080/api/runs/a%2Fb/steer"
+    assert _http.quote("a/b@c?d") == "a%2Fb%40c%3Fd"
+
+
+@pytest.mark.parametrize("content", [KEY + "\nsecond-line", KEY + "\x01", "with space", "k\u00e9y"])
+def test_a_key_that_is_not_one_printable_line_is_refused_without_its_content(
+    content: str, key_file: Path
+) -> None:
+    key_file.write_text(content, encoding="utf-8")
+    with pytest.raises(_http.KeyFileError) as err:
+        _http.agent_key()
+    assert str(key_file) in str(err.value)
+    for piece in (KEY, "second-line", "with space"):
+        assert piece not in str(err.value)
+
+
+def test_an_over_long_key_file_is_refused(key_file: Path) -> None:
+    key_file.write_text("k" * (_http.MAX_KEY + 1), encoding="utf-8")
+    with pytest.raises(_http.KeyFileError, match="longer than"):
+        _http.agent_key()
+
+
+def _answering(body: bytes) -> type[BaseHTTPRequestHandler]:
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_: object) -> None:
+            return
+
+    return H
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [(b"<html>not json</html>", "not JSON"), (b"[" + b"1," * 600_000 + b"1]", "too large")],
+)
+def test_an_unreadable_answer_is_a_hal0_error_with_a_fixed_message(
+    body: bytes, message: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("HAL0_AGENT_KEY_FILE", raising=False)
+    server = _Server(_answering(body))
+    try:
+        monkeypatch.setenv("HAL0_API_BASE", server.url)
+        with pytest.raises(_http.Hal0Error, match=message):
+            _http.call("GET", "/v1/models")
+    finally:
+        server.close()

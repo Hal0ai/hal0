@@ -34,12 +34,16 @@ def _run(args: dict[str, Any]) -> Any:
 def _wait(args: dict[str, Any]) -> Any:
     timeout = float(args.get("timeout_s") or 30.0)
     return _http.call(
-        "GET", f"/api/runs/{args['run_id']}/wait?timeout_s={timeout}", timeout=timeout + 5.0
+        "GET",
+        f"/api/runs/{_http.quote(args['run_id'])}/wait?timeout_s={timeout}",
+        timeout=timeout + 5.0,
     )
 
 
 def _steer(args: dict[str, Any]) -> Any:
-    return _http.call("POST", f"/api/runs/{args['run_id']}/steer", {"text": args["text"]})
+    return _http.call(
+        "POST", f"/api/runs/{_http.quote(args['run_id'])}/steer", {"text": args["text"]}
+    )
 
 
 def _schema(
