@@ -354,3 +354,14 @@ def test_written_profile_disables_the_default_profiles_toolsets(box: dict[str, A
     default = hp._profile_wire_desired_for(hp.DEFAULT_PROFILE_AGENT_ID, terminal_enabled=False)({})
     assert disabled == set(default["agent"]["disabled_toolsets"])
     assert cfg["terminal"]["backend"] == default["terminal"]["backend"]
+
+
+def test_audit_row_holds_no_key(client: TestClient, box: dict[str, Any]) -> None:
+    assert client.post(URL, json={"name": "audited"}, headers=OP).status_code == 201
+    key = (box["home"] / "profiles" / "audited" / ".env").read_text().split("=", 1)[1].strip()
+    assert key
+    rows = client.app.state.audit.query(action="agent.create_hermes_profile")
+    assert len(rows) == 1
+    stored = repr(tuple(rows[0]))
+    assert "audited" in stored and key not in stored
+    assert all(key not in str(v) for v in (rows[0].keys() if hasattr(rows[0], "keys") else ()))
