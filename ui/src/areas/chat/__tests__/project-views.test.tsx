@@ -110,8 +110,36 @@ describe('the project form', () => {
   })
 })
 
+const RUNS_DONE = () => {
+  for (const r of state.runs) r.state = 'done'
+}
+
 describe('deleting a project', () => {
+  test('test_delete_refused_while_a_run_is_live_says_why_and_keeps_the_project', async () => {
+    setProjectMeta('website', { name: 'Website' })
+    const m = mount(<View route={route} />)
+    await waitForDom(() => byText('.u-seg-opt', 'Projects') !== null, 'the grouping control')
+    await click(byText('.u-seg-opt', 'Projects'))
+    await waitForDom(() => q('.chat-gtitle') !== null, 'the project group')
+    await click(q('.chat-gtitle'))
+    await waitForDom(() => q('.u-drawer') !== null, 'the project drawer')
+    await click(byText('.u-drawer .u-btn', 'Delete'))
+    await waitForDom(() => q('.u-modal') !== null, 'the delete dialog')
+    expect(q('.u-modal')?.textContent).toContain('stay on disk')
+    const input = q<HTMLInputElement>('.u-modal input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Website')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await click(q('.u-modal .u-btn-danger'))
+    await waitForDom(() => q('.u-modal')?.textContent?.includes('still going') === true, 'the refusal reason')
+    expect(state.projects.some((p) => p.slug === 'website')).toBe(true)
+    expect(q('.u-modal')).not.toBeNull()
+    m.unmount()
+  })
+
   test('test_delete_unregisters_and_never_offers_the_folder', async () => {
+    RUNS_DONE()
     setProjectMeta('website', { name: 'Website' })
     const m = mount(<View route={route} />)
     await waitForDom(() => byText('.u-seg-opt', 'Projects') !== null, 'the grouping control')
@@ -123,7 +151,7 @@ describe('deleting a project', () => {
     await click(byText('.u-drawer .u-btn', 'Delete'))
     await waitForDom(() => q('.u-modal') !== null, 'the delete dialog')
     expect(q('.u-modal')?.textContent?.toLowerCase()).not.toContain('delete the project folder')
-    expect(q('.u-modal')?.textContent).toContain('not touched')
+    expect(q('.u-modal')?.textContent).toContain('stay on disk')
     const input = q<HTMLInputElement>('.u-modal input')!
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Website')

@@ -96,7 +96,7 @@ describe('project drawer', () => {
     expect(document.querySelectorAll('.u-modal [role="switch"]')).toHaveLength(0)
     const options = [...document.querySelectorAll('.u-modal .u-seg-opt')].map((b) => b.textContent)
     expect(options).toEqual(['Keep the chats', 'Delete the chats'])
-    expect(document.querySelector('.u-modal')?.textContent).toContain('not touched')
+    expect(document.querySelector('.u-modal')?.textContent).toContain('stay on disk')
     m.unmount()
   })
 

@@ -14,6 +14,7 @@ import { toHash, type Route } from '../../app/route'
 import { AgentMark, Icon, IconButton, Menu } from '../../ui'
 import { AgentInfoContext, reachOf, slotLoaded } from './agentInfo'
 import { Composer, type ComposerMessage } from './Composer'
+import { Hal0Error } from '../../api/client'
 import { COPY, TEXT } from './copy'
 import { Home } from './Home'
 import { NoAgent } from './NoAgent'
@@ -296,7 +297,13 @@ export function View({ route }: { route: Route }) {
   }
   const removeProject = async ({ slug, keep_chats }: { slug: string; keep_chats: boolean }) => {
     const rows = rowsOf(slug)
-    await deleteProject.run({ slug })
+    try {
+      await deleteProject.run({ slug })
+    } catch (e) {
+      // The box refuses while a run in the project is unfinished; say why, under the dialog.
+      if (e instanceof Hal0Error && e.code === 'project.runs_live') throw new Error(String(COPY.text.projectRunsLive))
+      throw e
+    }
     // Chats are kept in this browser, so what happens to them is done here.
     for (const r of rows) {
       if (keep_chats) setSessionProject(r.id, '')

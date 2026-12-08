@@ -136,6 +136,10 @@ add('PATCH', new RegExp(`^/api/projects/${ID}$`), (m, r, s) => {
 add('DELETE', new RegExp(`^/api/projects/${ID}$`), (m, _r, s) => {
   const slug = seg(m)
   if (!s.projects.some((x) => x.slug === slug)) return missing()
+  // The box refuses while a run in the project is unfinished (projects2.py `unregister_project`).
+  if (s.runs.some((r) => r.project === slug && !['done', 'failed', 'cancelled'].includes(r.state))) {
+    return { status: 409, body: { error: { code: 'project.runs_live', message: 'a run in this project is still going' } } }
+  }
   s.projects = s.projects.filter((x) => x.slug !== slug)
   return ok({ slug, unregistered: true })
 })

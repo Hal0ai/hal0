@@ -260,7 +260,7 @@ export const COPY: Copy = {
     deleteProject: 'Type the name to delete the project.',
     keepChats: 'Chats of this project stay, without a project.',
     deleteChats: 'Chats of this project are deleted from this browser.',
-    folderStays: 'The folder and its files on disk are not touched.',
+    folderStays: 'The folder and its files stay on disk. Only the project is forgotten.',
     projectMeta: 'Name, agent and instructions are kept in this browser.',
     folderLocked: 'The folder cannot change after the project is made.',
     folderGit: 'A folder on this box that is a git repository.',
@@ -282,5 +282,6 @@ export const COPY: Copy = {
   },
   text: {
     ...TEXT,
+    projectRunsLive: 'A run in this project is still going. Stop it or wait for it to finish, then delete the project.',
   },
 }
