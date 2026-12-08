@@ -1,7 +1,9 @@
 import './activity.css'
 import { useState } from 'react'
 import { useRoute, type Route } from '../../app/route'
-import { IconButton, Tabs } from '../../ui'
+import { useSlots } from '../../api/hooks/useSlots'
+import { useStatsHardware } from '../../api/hooks/useStatsHardware'
+import { Button, Tabs } from '../../ui'
 import { COPY } from './copy'
 import { Diagnostics } from './Diagnostics'
 import { EventsTab } from './EventsTab'
@@ -9,7 +11,7 @@ import { LogsTab } from './LogsTab'
 import { NowTab } from './NowTab'
 import { RunsTab } from './RunsTab'
 import { UsageTab } from './UsageTab'
-import { useVerdictInput } from './rows'
+import { LOADED_SLOT_STATES, useVerdictInput } from './rows'
 import { VerdictStrip } from './VerdictStrip'
 import { verdict } from './verdict'
 
@@ -34,19 +36,30 @@ export function ActivityView({ route }: { route: Route }) {
   const [diagnostics, setDiagnostics] = useState(false)
   const tab = tabOf(route.tab)
   const problems = verdict(useVerdictInput())
+  const slots = useSlots().data ?? []
+  const free = useStatsHardware().data?.memory?.ram?.free_gb
+  const loaded = slots.filter((x) => LOADED_SLOT_STATES.has(String(x.state ?? '').toLowerCase()))
+  const summary = {
+    loaded: loaded.length,
+    total: slots.length,
+    serving: slots.filter((x) => String(x.state ?? '').toLowerCase() === 'serving').length,
+    free: typeof free === 'number' ? free : null,
+  }
 
   return (
     <div className="ac-area">
-      <VerdictStrip problems={problems} />
       <div className="ac-bar">
+        <Button variant="ghost" size="sm" icon="tool" onClick={() => setDiagnostics(true)}>
+          {COPY.action.diagnostics}
+        </Button>
         <Tabs
           label={COPY.label.sections}
           value={tab}
-          tabs={TAB_LIST}
+          tabs={TAB_LIST.map((t) => (t.value === 'now' && problems.length > 0 ? { ...t, count: problems.length, attention: true } : t))}
           onChange={(v) => go({ area: 'activity', tab: v, params: {} })}
         />
-        <IconButton icon="tool" label={COPY.action.diagnostics} onClick={() => setDiagnostics(true)} />
       </div>
+      {tab === 'now' ? <VerdictStrip problems={problems} summary={summary} /> : null}
       {tab === 'now' ? <NowTab route={route} /> : null}
       {tab === 'usage' ? <UsageTab route={route} /> : null}
       {tab === 'events' ? <EventsTab route={route} /> : null}

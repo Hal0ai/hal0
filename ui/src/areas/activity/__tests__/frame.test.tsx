@@ -38,7 +38,7 @@ describe('activity frame', () => {
     restore.push(stubEventSource().restore)
     const problems = verdict({ slots: [], health: [], engine: { state: 'unknown' }, disk: { freeBytes: 0 } })
     expect(problems).toEqual([])
-    const m = mount(<VerdictStrip problems={problems} />)
+    const m = mount(<VerdictStrip problems={problems} summary={{ loaded: 0, total: 0, serving: 0, free: null }} />)
     expect(m.all('.u-mark-ok').length).toBe(1)
     m.unmount()
   })
@@ -54,7 +54,7 @@ describe('activity frame', () => {
     expect(problems[0].slot).toBe('fast')
     expect(problems[0].href).toContain('logs')
     expect(problems[0].href).toContain('fast')
-    const m = mount(<VerdictStrip problems={problems} />)
+    const m = mount(<VerdictStrip problems={problems} summary={{ loaded: 0, total: 0, serving: 0, free: null }} />)
     expect(m.all('.ac-verdict-link').map((a) => a.getAttribute('href'))).toEqual([
       '#activity/logs?source=slot%3Afast',
       '#slots/slots/fast',
@@ -79,7 +79,7 @@ describe('activity frame', () => {
     restore.push(stubEventSource().restore)
     for (const tab of ['now', 'usage', 'events', 'logs', 'runs']) {
       const m = mount(<ActivityView route={route({ tab })} />)
-      expect(m.all('.u-iconbtn').length, `no diagnostics button on ${tab}`).toBeGreaterThan(0)
+      expect(m.all('.u-btn').length, `no diagnostics button on ${tab}`).toBeGreaterThan(0)
       m.unmount()
     }
   })
@@ -88,7 +88,7 @@ describe('activity frame', () => {
     restore.push(stubFetch({}))
     restore.push(stubEventSource().restore)
     const m = mount(<ActivityView route={route()} />)
-    await m.click('.u-iconbtn')
+    await m.click('.u-btn')
     const banner = document.querySelector('.u-modal .u-banner')
     expect(banner?.textContent).toContain('no web route')
     await clickEl(document.querySelector('.u-modal .u-btn'))
