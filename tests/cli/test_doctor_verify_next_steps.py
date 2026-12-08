@@ -136,31 +136,28 @@ def test_check_memory_disabled_and_reachable_have_no_steps() -> None:
     assert dv.check_memory({"engine": "hindsight", "reachable": True}).next_steps == ()
 
 
-# ── check_openwebui / check_hermes ──────────────────────────────────────────
+# ── check_hermes ──────────────────────────────────────────
 
 
 def test_service_checks_down_offer_matching_restart_unit() -> None:
     services = {
         "services": [
-            {"id": "openwebui", "up": False, "detail": "crashed"},
             {"id": "hermes", "up": False, "detail": "inactive"},
         ]
     }
-    owui = dv.check_openwebui(services)
     hermes = dv.check_hermes(services)
-    assert owui.next_steps[0].target == "systemctl restart hal0-openwebui"
     assert hermes.next_steps[0].target == "systemctl restart hal0-agent@hermes"
 
 
 def test_service_checks_not_reported_offer_restart_too() -> None:
-    c = dv.check_openwebui({"services": []})
+    c = dv.check_hermes({"services": []})
     assert c.status == "warn"
-    assert c.next_steps[0].target == "systemctl restart hal0-openwebui"
+    assert c.next_steps[0].target == "systemctl restart hal0-agent@hermes"
 
 
 def test_service_checks_up_have_no_steps() -> None:
-    services = {"services": [{"id": "openwebui", "up": True, "detail": "reachable"}]}
-    assert dv.check_openwebui(services).next_steps == ()
+    services = {"services": [{"id": "hermes", "up": True, "detail": "reachable"}]}
+    assert dv.check_hermes(services).next_steps == ()
 
 
 # ── every check offers ≥1 remediation somewhere in its state space ─────────
@@ -181,7 +178,6 @@ def test_every_check_family_has_at_least_one_actionable_branch(monkeypatch) -> N
     assert dv.check_runners(None).next_steps
     assert dv.check_capabilities(None).next_steps
     assert dv.check_memory(None).next_steps
-    assert dv.check_openwebui({"services": []}).next_steps
     assert dv.check_hermes({"services": []}).next_steps
 
 

@@ -384,7 +384,6 @@ _HAL0_REGISTRY: dict[str, ApplyPlanEntry] = {
     # The companion apps' addresses behind a reverse proxy (#4185): link
     # targets read live by services/public_url.declared_public_url(), cached
     # on the same file key, so the next request sees a save.
-    "network.openwebui_public_url": {"apply_class": "immediate", "services": []},
     "network.comfyui_public_url": {"apply_class": "immediate", "services": []},
     "network.hermes_public_url": {"apply_class": "immediate", "services": []},
     # comfyui_listen is baked into the img slot's rendered Exec= bind (the
@@ -400,9 +399,6 @@ _HAL0_REGISTRY: dict[str, ApplyPlanEntry] = {
     "bridge.max_concurrent_runs_per_client": {"apply_class": "immediate", "services": []},
     "bridge.run_retention_days": {"apply_class": "immediate", "services": []},
     "bridge.clarify_timeout_s": {"apply_class": "immediate", "services": []},
-    # [openwebui] — read per /v1 request off app.state.hal0_config, which the
-    # settings PUT refreshes in place.
-    "openwebui.hermes_session_from_chat_id": {"apply_class": "immediate", "services": []},
     # [slots] — network_mode is baked into each slot's rendered quadlet
     # unit the same way publish_host is; preload_evict_* are SlotManager
     # constructor args fixed at create_app time.

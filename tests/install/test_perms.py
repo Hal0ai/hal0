@@ -261,7 +261,6 @@ def test_flip_makes_etc_hal0_service_owned_and_setgid(tmp_hal0_home: str) -> Non
         etc / "capabilities.toml",
         etc / "upstreams.toml",
         paths.hardware_json(),
-        paths.openwebui_env(),
     ):
         assert rows[target].owner == "hal0", target
         assert rows[target].group == "hal0", target

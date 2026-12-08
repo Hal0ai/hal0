@@ -28,7 +28,6 @@ from hal0.cli._shared import (
     die,
 )
 from hal0.cli.agent_commands import app as agent_app
-from hal0.cli.app_commands import app as app_ext_app
 from hal0.cli.auth_commands import app as auth_app
 from hal0.cli.bench_commands import BENCH_CONTEXT_SETTINGS, BENCH_HELP
 from hal0.cli.bench_commands import bench as bench_command
@@ -84,9 +83,6 @@ app.add_typer(comfyui_app, name="comfyui")
 app.add_typer(agent_app, name="agent")
 # ADR-0043 — ``hal0 bridge {add,list,revoke,rotate,scopes}``: keys for remote coding agents.
 app.add_typer(bridge_app, name="bridge")
-# Issue #1102 — ``hal0 app install <name>`` (deferred install verb for apps
-# skipped via HAL0_SKIP_OPENWEBUI=1 at install time; Q9 skip/defer parity).
-app.add_typer(app_ext_app, name="app")
 # Issue #2106 — ``hal0 runner-images {ls,sync,pull}``: the CLI-absence gap
 # on the runner-image catalogue (API + dashboard existed, no CLI verb at
 # all). `rm` deliberately absent pending spec D2.
@@ -245,7 +241,7 @@ def status() -> None:
 # ---------------------------------------------------------------------------
 # hal0 update — real implementation lives in hal0.cli.update_commands.
 # A Typer group: the bare `hal0 update` runs the self-update (group callback,
-# invoke_without_command), and `hal0 update component openwebui` repins the OpenWebUI image.
+# invoke_without_command).
 # ---------------------------------------------------------------------------
 
 app.add_typer(update_app, name="update")

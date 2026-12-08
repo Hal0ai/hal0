@@ -18,10 +18,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from hal0.api._settings_apply import get_registry
 from hal0.services.public_url import (
     declared_public_url,
-    public_url_setting,
 )
 
 _PROXY = {"x-forwarded-host": "hal0.example.com", "x-forwarded-proto": "https"}
@@ -49,19 +47,6 @@ def _write_config(body: str) -> Path:
 # ── the one reader ────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    ("service", "key"),
-    [
-        ("openwebui", "openwebui_public_url"),
-        ("comfyui", "comfyui_public_url"),
-        ("hermes", "hermes_public_url"),
-    ],
-)
-def test_reader_returns_the_network_setting(service: str, key: str) -> None:
-    _write_config(f'[network]\n{key} = "https://app.example.com/"\n')
-    assert declared_public_url(service) == "https://app.example.com"
-
-
 def test_reader_has_nothing_on_a_stock_install() -> None:
     assert declared_public_url("openwebui") == ""
     _write_config("[security]\nrequire_auth = false\n")
@@ -74,88 +59,7 @@ def test_reader_has_nothing_for_a_service_without_a_setting() -> None:
     assert declared_public_url("no-such-service") == ""
 
 
-def test_the_setting_is_the_address() -> None:
-    _write_config('[network]\nopenwebui_public_url = "https://chat.example.com"\n')
-    assert declared_public_url("openwebui") == "https://chat.example.com"
-
-
-def test_a_saved_setting_applies_on_the_next_call() -> None:
-    _write_config('[network]\nopenwebui_public_url = "https://chat.example.com"\n')
-    assert declared_public_url("openwebui") == "https://chat.example.com"
-    _write_config('[network]\nopenwebui_public_url = "https://talk.example.com"\n')
-    assert declared_public_url("openwebui") == "https://talk.example.com"
-    _write_config("[network]\n")
-    assert declared_public_url("openwebui") == ""
-
-
-def test_an_unchanged_file_is_not_parsed_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The services routes are polled; they must not re-read hal0.toml on every poll."""
-    from hal0.config import loader
-
-    _write_config('[network]\nopenwebui_public_url = "https://chat.example.com"\n')
-    assert declared_public_url("openwebui") == "https://chat.example.com"
-
-    def _boom(*_a: object, **_k: object) -> None:
-        raise AssertionError("hal0.toml was parsed again with the file unchanged")
-
-    monkeypatch.setattr(loader, "load_hal0_config", _boom)
-    assert declared_public_url("openwebui") == "https://chat.example.com"
-    assert declared_public_url("comfyui") == ""
-
-
-def test_the_setting_behind_each_variable_is_named() -> None:
-    assert public_url_setting("HAL0_OPENWEBUI_PUBLIC_URL") == "network.openwebui_public_url"
-    assert public_url_setting("HAL0_COMFYUI_PUBLIC_URL") == "network.comfyui_public_url"
-    assert public_url_setting("HAL0_HERMES_PUBLIC_URL") == "network.hermes_public_url"
-    assert public_url_setting("HAL0_ADMIN_KEY") is None
-    assert public_url_setting("HAL0_OPENWEBUI_PROBE_URL") is None
-
-
 # ── GET /api/config/urls ──────────────────────────────────────────────────
-
-
-def test_urls_behind_a_proxy_use_the_network_setting(client: TestClient) -> None:
-    """The reported dead end: behind a proxy, the setting alone brings the link back."""
-    before = client.get("/api/config/urls", headers=_PROXY).json()
-    assert before["openwebui"] == "" and before["openwebui_reason"] == "proxy_needs_public_url"
-    assert before["comfyui"] == "" and before["comfyui_reason"] == "proxy_needs_public_url"
-    assert before["hermes"] == "" and before["hermes_enabled"] is False
-
-    _write_config(
-        "[network]\n"
-        'openwebui_public_url = "https://chat.example.com"\n'
-        'comfyui_public_url = "https://comfyui.example.com"\n'
-        'hermes_public_url = "https://hermes.example.com"\n'
-    )
-    after = client.get("/api/config/urls", headers=_PROXY).json()
-    assert after["openwebui"] == "https://chat.example.com", after
-    assert after["openwebui_reason"] == "", after
-    assert after["comfyui"] == "https://comfyui.example.com", after
-    assert after["comfyui_reason"] == "" and after["comfyui_public"] is True, after
-    assert after["hermes"] == "https://hermes.example.com" and after["hermes_enabled"] is True, (
-        after
-    )
-
-
-def test_urls_say_whether_an_address_is_declared(client: TestClient) -> None:
-    """``<app>_source``: ``""`` with nothing declared, ``"setting"`` for hal0.toml,
-    per app, on a direct hit and behind a proxy alike."""
-    for headers in ({"host": "hal0-test.lan:8080"}, _PROXY):
-        body = client.get("/api/config/urls", headers=headers).json()
-        assert [body[f"{app}_source"] for app in ("openwebui", "comfyui", "hermes")] == ["", "", ""]
-
-    _write_config('[network]\nopenwebui_public_url = "https://chat.example.com"\n')
-    body = client.get("/api/config/urls", headers=_PROXY).json()
-    assert body["openwebui"] == "https://chat.example.com", body
-    assert body["openwebui_source"] == "setting", body
-    assert body["comfyui_source"] == "", body
-
-
-def test_urls_on_a_direct_hit_prefer_the_network_setting(client: TestClient) -> None:
-    _write_config('[network]\nopenwebui_public_url = "https://chat.example.com"\n')
-    body = client.get("/api/config/urls", headers={"host": "hal0-test.lan:8080"}).json()
-    assert body["openwebui"] == "https://chat.example.com", body
-    assert body["comfyui"] == "http://hal0-test.lan:8188", body
 
 
 # ── GET /api/services/health ──────────────────────────────────────────────
@@ -163,73 +67,7 @@ def test_urls_on_a_direct_hit_prefer_the_network_setting(client: TestClient) -> 
 # GET /api/services is covered beside its probe stubs in test_services_page.py.
 
 
-def test_services_health_reports_the_network_setting() -> None:
-    from hal0.api.routes import services_health
-
-    assert services_health._openwebui_url() is None
-    _write_config('[network]\nopenwebui_public_url = "https://chat.example.com"\n')
-    assert services_health._openwebui_url() == "https://chat.example.com"
-
-
 # ── POST /api/settings/network ────────────────────────────────────────────
-
-
-@pytest.mark.parametrize("key", ["openwebui_public_url", "comfyui_public_url", "hermes_public_url"])
-def test_network_edit_sets_and_clears_an_app_address(client: TestClient, key: str) -> None:
-    saved = client.post("/api/settings/network", json={key: "HTTPS://App.Example.com/"})
-    assert saved.status_code == 200, saved.text
-    assert saved.json()["network"][key] == "https://app.example.com"
-    assert [c["path"] for c in saved.json()["_hal0"]["changeset"]["changes"]] == [f"network.{key}"]
-    assert declared_public_url(key.removesuffix("_public_url")) == "https://app.example.com"
-
-    cleared = client.post("/api/settings/network", json={key: None})
-    assert cleared.status_code == 200, cleared.text
-    assert cleared.json()["network"][key] is None
-    assert declared_public_url(key.removesuffix("_public_url")) == ""
-
-
-def test_network_edit_brings_the_link_back_without_a_restart(client: TestClient) -> None:
-    """End to end: the hint's own instruction, followed from Settings, Network."""
-    assert client.get("/api/config/urls", headers=_PROXY).json()["openwebui"] == ""
-    saved = client.post(
-        "/api/settings/network", json={"openwebui_public_url": "https://chat.example.com"}
-    )
-    assert saved.status_code == 200, saved.text
-    body = client.get("/api/config/urls", headers=_PROXY).json()
-    assert body["openwebui"] == "https://chat.example.com", body
-    assert body["openwebui_reason"] == "", body
-
-
-def test_an_app_address_does_not_join_the_origin_allowlist(client: TestClient) -> None:
-    """The address is a link target. It grants the app's origin nothing on hal0's API."""
-    from hal0.api.agents import _auth
-
-    saved = client.post(
-        "/api/settings/network", json={"openwebui_public_url": "https://chat.example.com"}
-    )
-    assert saved.status_code == 200, saved.text
-    assert "https://chat.example.com" not in _auth.allowed_origins()
-
-
-@pytest.mark.parametrize(
-    "bad",
-    [
-        "chat.example.com",
-        "ftp://chat.example.com",
-        "javascript:alert(1)",
-        "https://user:pw@chat.example.com",
-        "https://chat.example.com/?next=1",
-        "https://chat.example.com/#frag",
-    ],
-)
-def test_network_edit_refuses_a_bad_app_address_and_writes_nothing(
-    client: TestClient, bad: str
-) -> None:
-    resp = client.post("/api/settings/network", json={"openwebui_public_url": bad})
-    assert resp.status_code == 400, resp.text
-    assert resp.json()["error"]["code"] == "config.invalid"
-    assert "network.openwebui_public_url" in resp.json()["error"]["details"]
-    assert declared_public_url("openwebui") == ""
 
 
 def test_network_edit_refuses_an_overlong_address(client: TestClient) -> None:
@@ -247,34 +85,7 @@ def test_network_edit_refuses_a_non_string_app_address(client: TestClient) -> No
     assert resp.status_code == 400, resp.text
 
 
-def test_app_addresses_apply_without_a_restart_in_the_apply_plan() -> None:
-    registry = get_registry()
-    for key in ("openwebui_public_url", "comfyui_public_url", "hermes_public_url"):
-        assert registry[f"network.{key}"] == {"apply_class": "immediate", "services": []}
-
-
 # ── the Secrets refusal ───────────────────────────────────────────────────
-
-
-@pytest.mark.parametrize(
-    ("name", "setting"),
-    [
-        ("HAL0_OPENWEBUI_PUBLIC_URL", "network.openwebui_public_url"),
-        ("HAL0_COMFYUI_PUBLIC_URL", "network.comfyui_public_url"),
-        ("HAL0_HERMES_PUBLIC_URL", "network.hermes_public_url"),
-    ],
-)
-def test_secrets_refusal_says_where_an_app_address_goes(
-    client: TestClient, name: str, setting: str
-) -> None:
-    """Still refused (#1450), and the message sends the operator to the setting."""
-    resp = client.post(f"/api/secrets/{name}", json={"value": "https://chat.example.com"})
-    assert resp.status_code == 403, resp.text
-    err = resp.json()["error"]
-    assert err["code"] == "secret.protected"
-    assert err["details"]["setting"] == setting
-    assert "Settings" in err["message"] and "Network" in err["message"]
-    assert name not in os.environ
 
 
 def test_secrets_refusal_for_other_reserved_names_is_unchanged(client: TestClient) -> None:

@@ -51,11 +51,7 @@ _CLIENT_COLUMNS = "name, created_at, created_by, revoked_at, last_seen_at, note,
 #: neither the prefix nor a real owner on another name makes a client hal0's.
 #: ``tests/bridge/test_store_clients.py`` fails when a ``system:`` owner in
 #: ``src/hal0`` is not listed here.
-MANAGED_CLIENTS: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("openwebui", "system:openwebui"),  # hal0.components.openwebui_arm
-    }
-)
+MANAGED_CLIENTS: frozenset[tuple[str, str]] = frozenset()
 
 _AGENT_KEY_COLUMNS = "name, created_at, created_by, rotated_at, revoked_at, last_seen_at"
 

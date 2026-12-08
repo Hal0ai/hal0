@@ -281,19 +281,3 @@ def test_automatic_reloads_are_rate_limited_box_wide(monkeypatch: pytest.MonkeyP
 def test_audit_port_is_none_when_the_snapshot_is_unavailable() -> None:
     # The suite-wide stub (tests/conftest.py) makes the snapshot unavailable.
     assert port_dnat.audit_port(8081) is None
-
-
-def test_openwebui_converge_rechecks_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    from hal0.components import runner
-    from hal0.config.schema import Hal0Config
-
-    calls: list[str] = []
-    monkeypatch.setattr(port_dnat, "recheck_after_recreate", lambda trigger: calls.append(trigger))
-    cfg = Hal0Config()
-    monkeypatch.setattr("hal0.config.loader.load_hal0_config", lambda: cfg)
-    runner._recheck_port_dnat("component openwebui converged")
-    assert calls == ["component openwebui converged"]
-
-    cfg.slots.port_dnat_auto_repair = False
-    runner._recheck_port_dnat("again")
-    assert calls == ["component openwebui converged"]

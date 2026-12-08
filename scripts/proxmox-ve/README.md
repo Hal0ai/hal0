@@ -51,7 +51,6 @@ hal0's own settings:
 | --- | --- | --- |
 | `var_hal0_channel` | `stable` | Release channel: `stable`, `preview` or `nightly` |
 | `var_hal0_memory` | `yes` | Install the memory engine (Hindsight) |
-| `var_hal0_openwebui` | `yes` | Install Open WebUI, the chat on port 3001 |
 | `var_hal0_agents` | `yes` | Install the bundled agents |
 | `var_hal0_image_models` | `no` | Download the image model recommended for the box's memory (several GB) |
 | `var_gpu` | `yes` | Forward the host's GPU. `no` builds a CPU-only container |

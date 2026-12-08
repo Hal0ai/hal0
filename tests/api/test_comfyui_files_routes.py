@@ -38,17 +38,6 @@ def _reset_comfyui_module_state() -> Iterator[None]:
     comfyui_mod._reset_state()
 
 
-@pytest.fixture(autouse=True)
-def rewires(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Open WebUI reconciles run, in order; the real one would restart whatever unit the box has."""
-    calls: list[str] = []
-    monkeypatch.setattr(
-        "hal0.components.openwebui_arm.reconcile_openwebui_env_background",
-        lambda: calls.append("owui"),
-    )
-    return calls
-
-
 class _Orchestrator:
     """Just the ``get_state`` the route reads the ``img`` selection from."""
 
@@ -241,99 +230,10 @@ def test_delete_file_404(client: TestClient) -> None:
 # ── what follows a delete: Open WebUI names the img selection ───────────────
 
 
-def test_deleting_the_file_behind_the_img_selection_rewires_open_webui(
-    client: TestClient, rewires: list[str]
-) -> None:
-    _touch("checkpoints", "mine.safetensors")
-    _select(client, "ckpt/mine")
-
-    assert _delete(client, "checkpoints", "mine.safetensors").status_code == 200
-
-    assert rewires == ["owui"]
-
-
-def test_deleting_a_nested_selected_checkpoint_rewires_open_webui(
-    client: TestClient, rewires: list[str]
-) -> None:
-    _touch("checkpoints", "sub/mine.safetensors")
-    _select(client, "ckpt/sub/mine")
-
-    assert _delete(client, "checkpoints", "sub%2Fmine.safetensors").status_code == 200
-
-    assert rewires == ["owui"]
-
-
-@pytest.mark.parametrize(
-    ("subdir", "relpath", "selected", "enabled"),
-    [
-        ("checkpoints", "mine.safetensors", "ckpt/other", True),
-        ("checkpoints", "mine.safetensors", "sdxl-lightning", True),
-        ("checkpoints", "mine.safetensors", None, True),
-        ("checkpoints", "mine.safetensors", "ckpt/mine", False),
-        ("loras", "mine.safetensors", "ckpt/mine", True),
-    ],
-)
-def test_deleting_any_other_file_leaves_open_webui_alone(
-    client: TestClient,
-    rewires: list[str],
-    subdir: str,
-    relpath: str,
-    selected: str | None,
-    enabled: bool,
-) -> None:
-    _touch(subdir, relpath)
-    _select(client, selected, enabled=enabled)
-
-    assert _delete(client, subdir, relpath).status_code == 200
-
-    assert rewires == []
-
-
-def test_deleting_without_an_orchestrator_leaves_open_webui_alone(
-    client: TestClient, rewires: list[str]
-) -> None:
-    client.app.state.capability_orchestrator = None
-    _touch("checkpoints", "mine.safetensors")
-
-    assert _delete(client, "checkpoints", "mine.safetensors").status_code == 200
-
-    assert rewires == []
-
-
-def test_deleting_a_checkpoint_rewires_open_webui_when_the_selection_cannot_be_read(
-    client: TestClient, rewires: list[str]
-) -> None:
-    """An unreadable selection may be this file; the re-render is a no-op when nothing changed."""
-    _touch("checkpoints", "mine.safetensors")
-    _select(client, "ckpt/mine").broken = True
-
-    assert _delete(client, "checkpoints", "mine.safetensors").status_code == 200
-
-    assert rewires == ["owui"]
-
-
-def test_a_refused_delete_rewires_nothing(client: TestClient, rewires: list[str]) -> None:
+def test_a_refused_delete_preserves_file(client: TestClient) -> None:
     _touch("checkpoints", _SDXL_CHECKPOINT)
     _select(client, "ckpt/sd_xl_base_1.0")
 
     assert _delete(client, "checkpoints", _SDXL_CHECKPOINT).status_code == 409
     assert _delete(client, "checkpoints", "nope.safetensors").status_code == 404
     assert _delete(client, "checkpoints", "%2e%2e%2fx").status_code == 400
-
-    assert rewires == []
-
-
-def test_the_delete_succeeds_when_the_open_webui_rewire_breaks(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def broken() -> None:
-        raise RuntimeError("owui broke")
-
-    monkeypatch.setattr("hal0.components.openwebui_arm.reconcile_openwebui_env_background", broken)
-    mine = _touch("checkpoints", "mine.safetensors")
-    _select(client, "ckpt/mine")
-
-    resp = _delete(client, "checkpoints", "mine.safetensors")
-
-    assert resp.status_code == 200
-    assert not mine.exists()

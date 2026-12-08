@@ -16,14 +16,14 @@
 #        silently drops HAL0_FORCE/HAL0_PREFIX/HAL0_PATH_LINK)
 #
 # What the CONSERVATIVE default removes (system mode): the hal0-api /
-# hal0-openwebui / hal0-slot@ / hal0-agent@ / hermes-gateway /
+# hal0-slot@ / hal0-agent@ / hermes-gateway /
 # hindsight-api units (+ drop-in dirs), every hal0 podman CONTAINER
-# (openwebui, hal0-slot-*; ComfyUI runs as a slot), the FHS code tree + shared venv
+# (hal0-slot-*; ComfyUI runs as a slot), the FHS code tree + shared venv
 # (/usr/lib/hal0), the install PREFIX (/opt/hal0), the per-agent venvs
 # (/var/lib/hal0/venvs/*), the Hindsight engine venv, and the
 # /usr/local/bin/{hal0,hal0-agent,hermes} shims. It deliberately KEEPS
 # /etc/hal0 (config, including the agents' policy and override files under
-# /etc/hal0/agents) and /var/lib/hal0 (models, registry, OpenWebUI state,
+# /etc/hal0/agents) and /var/lib/hal0 (models, registry,
 # and the agents' identity secret and data directories under
 # /var/lib/hal0/agents) so a re-install reuses them. An agent's own upstream
 # packages stay installed with that state.
@@ -39,7 +39,7 @@
 #     keeps; with no record it changes nothing and says what it found.
 #
 # Both also stop everything that runs as the hal0 account BEFORE any unit file or
-# code is deleted (#3544): every hal0 unit is stopped (Open WebUI and the bench
+# code is deleted (#3544): every hal0 unit is stopped (the bench
 # first, then the API, then what the API can start again, and the slots last),
 # hal0's user manager and login sessions are
 # ended, then the script waits (up to about 30 seconds in all) for the account's
@@ -399,11 +399,10 @@ wait_hal0_gone() {
 # exclusive run ends, also when it is stopped. A slot stopped early therefore
 # comes back (Restart=always, its container running as hal0's uid) and then
 # userdel fails (#3544). The API can also start the agents, the gateway,
-# hal0-hs-decide, hindsight-api and Open WebUI again through hal0's systemctl
+# hal0-hs-decide, hindsight-api again through hal0's systemctl
 # wrapper, so it goes before them. So: timers (nothing new starts);
-# hal0-openwebui (it has Wants=hal0-api.service and Restart=always, so while it
-# is up a stopped API returns); the bench worker and bench; hal0-api; the
-# agents; the gateway; the honcho units; hal0-hs-decide; hindsight-api (the
+# the bench worker and bench; hal0-api; the agents; the gateway; the honcho
+# units; hal0-hs-decide; hindsight-api (the
 # agents and the memory engine are stopped before the slot list is made, so
 # they cannot start a slot after it); only THEN the slots, whose list is built at that
 # moment (the `list-units` output plus every instance a Quadlet file names,
@@ -416,9 +415,9 @@ stop_hal0_units() {
     local UNIT quadlet
     local -a SLOTS AGENTS
 
-    # Timers first, so nothing new starts; then Open WebUI and the bench, then
+    # Timers first, so nothing new starts; then the bench, then
     # the API.
-    stop_hal0_unit_list hal0-bench.timer hal0-honcho-sync.timer hal0-openwebui \
+    stop_hal0_unit_list hal0-bench.timer hal0-honcho-sync.timer \
         hal0-bench-worker hal0-bench hal0-api
 
     # What the API could start again through hal0's systemctl wrapper is
@@ -620,18 +619,17 @@ remove_hal0_account() {
 # one becomes <none>), and an untagged image has no repository name to match. A
 # container hal0 named is the only proof such an image is hal0's, so --purge
 # removes a dangling image only when it is on this list. It has to be recorded
-# before the stop: a slot container is removed when its unit stops and Open WebUI
-# runs with --rm, so afterwards there is nothing left to inspect.
+# before the stop: a slot container is removed when its unit stops and
+# runs with --rm, so there is no container left to inspect.
 HAL0_CONTAINER_IMAGE_IDS=()
 
 # is_hal0_container <name> — hal0's container naming:
-#   - hal0-openwebui                (OpenWebUI)
 #   - hal0-slot-<token>             (every slot, ComfyUI's included:
 #                                    slots/naming.py slot_container_name)
 # A container that only has "comfyui" in its name is somebody else's.
 is_hal0_container() {
     case "$1" in
-        hal0-openwebui|hal0-slot-*) return 0 ;;
+        hal0-slot-*) return 0 ;;
     esac
     return 1
 }
@@ -669,7 +667,7 @@ record_hal0_container_images() {
 }
 
 # remove_hal0_containers — stop + remove every hal0-created container. The unit
-# stops SHOULD have taken the slot/openwebui containers down (ExecStopPost=
+# stops SHOULD have taken the slot containers down (ExecStopPost=
 # podman rm -f), but a half-installed box can have orphaned containers whose
 # units never got the memo (names: see is_hal0_container). Check both podman
 # (current) and docker (docker-era installs) on one pass. `rm -f` stops-then-
@@ -710,7 +708,7 @@ is_recorded_hal0_image() {
 # when its repository is under ghcr.io/hal0ai/, which only hal0 publishes (the
 # hal0-runner-<key> images of manifest.json and the hal0-toolbox-<name> images
 # the providers pull), or when a hal0 container recorded in this run ran it.
-# Images hal0 pulls from other projects (Open WebUI, ggml-org's llama.cpp, the
+# Images hal0 pulls from other projects (ggml-org's llama.cpp, the
 # halogen server) go only in that second case: a person can have their own copy
 # of those, under the same name. Untagged <none>:<none> images are left to
 # remove_dangling_hal0_images. Never `rmi -f`: a forced remove would also delete
@@ -742,7 +740,7 @@ remove_hal0_images() {
 
 # remove_dangling_hal0_images <runtime> — remove the untagged (dangling) images
 # that a hal0 container recorded in this run ran, by id. No label marks hal0's
-# images reliably (ggml-org's llama.cpp and the Open WebUI project carry their
+# images reliably (ggml-org's llama.cpp carries its
 # own org.opencontainers.image.source), so a dangling image nobody can tie to a
 # hal0 container is another program's and stays. Never `rmi -f`: a forced remove
 # also deletes the containers that use the image, so an image a container of
@@ -836,9 +834,9 @@ Usage: uninstall.sh [--purge] [--force] [--dev]
   (default)      Conservative teardown: stop services, remove code/units/
                  venvs/binaries and every hal0 podman container, but KEEP
                  /etc/hal0 (config, agent policy) and /var/lib/hal0 (models,
-                 registry, OpenWebUI state, agent identity and data) so a
+                 registry, agent identity and data) so a
                  re-install reuses them. A bundled agent's own packages stay.
-                 First stops the hal0 units (Open WebUI and the bench, the
+                 First stops the hal0 units (the bench, the
                  API, the agents and the memory engine, and the slots last),
                  ends hal0's own login sessions and waits for the hal0 service account's processes to go
                  (TERM, then KILL, by uid only; an account named hal0 that
@@ -926,7 +924,7 @@ if [[ "${DEV_MODE}" -eq 0 ]]; then
     # default run does the same: it deletes the same code.
     #
     # First note the image of each hal0 container: stopping a slot's unit removes
-    # its container and Open WebUI runs with --rm, so afterwards there is nothing
+    # its container, so afterwards there is nothing
     # to ask (the untagged images --purge removes are identified this way).
     record_hal0_container_images
     stop_hal0_units
@@ -1013,7 +1011,6 @@ step "Removing systemd units"
 # writes them itself) are swept the same way: no-op if never installed.
 for UNIT_FILE in \
     "${UNIT_DIR}/hal0-api.service" \
-    "${UNIT_DIR}/hal0-openwebui.service" \
     "${UNIT_DIR}/hal0-podman-forward.service" \
     "${UNIT_DIR}/hal0-caddy.service" \
     "${UNIT_DIR}/hal0-lemonade.service" \
@@ -1173,7 +1170,7 @@ fi
 
 # Per-agent + Hindsight venvs live UNDER ${VAR_DIR}, but they are pure
 # executable code (toolchain-built), not user data. The conservative default
-# keeps ${VAR_DIR} for the models/registry/OpenWebUI state — so we MUST remove
+# keeps ${VAR_DIR} for the models/registry — so we MUST remove
 # the venvs explicitly here, otherwise a stale venv (wrong Python ABI after a
 # distro upgrade, half-provisioned hermes) collides with the next install's
 # `hal0 agent install hermes` / hindsight bootstrap. --purge wipes all of
@@ -1220,7 +1217,7 @@ if [[ "${PURGE}" -eq 0 ]]; then
     # Conservative default — keep config + state so a re-install reuses them.
     warn "Keeping data dirs (conservative default — pass --purge to wipe):"
     warn "  ${ETC_DIR}      — config, agent policy (${ETC_DIR}/agents)"
-    warn "  ${VAR_DIR}  — models, registry, openwebui state, memory banks, agent identity and data"
+    warn "  ${VAR_DIR}  — models, registry, memory banks, agent identity and data"
     warn "The bundled agents' own packages are left installed with them."
     warn "Re-run install.sh to restore services using this data."
 else
@@ -1233,7 +1230,7 @@ else
         # "Type DELETE" prompt; both use %b.
         printf '\n%b%bWARNING:%b --purge will delete:\n' "${RED}" "${BOLD}" "${RESET}"
         printf '  %s      (config + slot definitions)\n' "${ETC_DIR}"
-        printf '  %s  (models, registry, openwebui state, memory banks)\n\n' "${VAR_DIR}"
+        printf '  %s  (models, registry, memory banks)\n\n' "${VAR_DIR}"
         printf 'Type %bDELETE%b to confirm, or Ctrl-C to cancel: ' "${BOLD}" "${RESET}"
         read -r CONFIRM
         if [[ "${CONFIRM}" != "DELETE" ]]; then
@@ -1294,7 +1291,7 @@ fi
 
 # ── podman/docker images (--purge only) ───────────────────────────────────
 # install.sh + the providers pull a stack of toolbox/serving images
-# (open-webui, hal0-toolbox-{vulkan,rocm,flm,kokoro}, comfyui). These are
+# (hal0-toolbox-{vulkan,rocm,flm,kokoro}, comfyui). These are
 # large (multi-GB) and survive a code uninstall. The conservative default
 # LEAVES them (a re-install reuses the pulled layers — faster, no
 # re-download). --purge removes them for a true clean slate. Best-effort

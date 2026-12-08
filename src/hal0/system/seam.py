@@ -97,7 +97,6 @@ AGENT_UNIT_VERBS: dict[str, str] = {
 #: Mirrors the ``svc-start|...`` case arm in installer/wrappers/hal0-systemctl
 #: exactly — the wrapper is the boundary, this is the client-side spelling.
 COMPANION_SERVICE_UNITS: dict[str, str] = {
-    "hal0-openwebui.service": "openwebui",
     "hindsight-api.service": "hindsight",
     # The wrapper's svc-* map already carries this key (#1863); without the
     # client-side spelling the unprivileged API's restart fell through to bare

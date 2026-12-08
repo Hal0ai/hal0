@@ -33,7 +33,6 @@ _INSTALLER_UNITS = [
     "hal0-bench.service",
     "hal0-bench.timer",
     "hal0-bench-worker.service",
-    "hal0-openwebui.service",
     "hal0-podman-forward.service",
     "hal0-agent@hermes.service",
     "hal0-agent@hermes",

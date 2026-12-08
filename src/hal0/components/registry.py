@@ -28,28 +28,6 @@ class ComponentDef:
     converge: Callable[..., dict[str, Any]]
 
 
-def _openwebui_pinned() -> str:
-    from hal0.openwebui.image_pin import OPENWEBUI_IMAGE_PIN
-
-    return OPENWEBUI_IMAGE_PIN
-
-
-def _openwebui_installed() -> str | None:
-    from hal0.openwebui.image_pin import installed_unit_path, parse_pinned_digest
-
-    unit = installed_unit_path()
-    try:
-        return parse_pinned_digest(unit.read_text(encoding="utf-8"))
-    except OSError:
-        return None
-
-
-def _openwebui_converge(**kwargs: Any) -> dict[str, Any]:
-    from hal0.components.openwebui_arm import converge_openwebui
-
-    return converge_openwebui(**kwargs)
-
-
 def _runner_images_pinned() -> str:
     from hal0.runners import RUNNER_IMAGES
 
@@ -129,15 +107,6 @@ def _hindsight_converge(**kwargs: Any) -> dict[str, Any]:
 #: and the only one that stops a companion service mid-pass (see
 #: run_post_activation_migrations' ordering note for the same rule).
 COMPONENTS: tuple[ComponentDef, ...] = (
-    ComponentDef(
-        id="openwebui",
-        name="OpenWebUI",
-        kind="container-unit",
-        service_id="openwebui",
-        pinned=_openwebui_pinned,
-        installed=_openwebui_installed,
-        converge=_openwebui_converge,
-    ),
     ComponentDef(
         id="runner-images",
         name="Runner images",

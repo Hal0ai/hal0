@@ -33,8 +33,7 @@ You will meet four parts:
 - **The dashboard**, a web page you open from any device on your network.
 - **Models**, the AI files you download.
 - **Slots**, where a model is loaded and runs.
-- **Extras** built on top: agents, memory, image generation, voice, and a
-  chat app called Open WebUI.
+- **Extras** built on top: agents, memory, image generation and voice.
 
 Other programs reach hal0 through its **API**, an address they send
 requests to. It is "OpenAI-compatible": most apps that can talk to OpenAI
@@ -47,7 +46,7 @@ can be pointed at your hal0 box instead.
   are not supported.
 - **About 20 GB of free disk space**, plus room for models. A small chat
   model is 2 to 6 GB. Large ones are 20 GB and up.
-- **Ports 8080 and 3001 free.** A port is a numbered door on the machine
+- **Port 8080 free.** A port is a numbered door on the machine
   that one program listens on.
 - **Internet access**, to download hal0 and your models.
 - **A graphics processor (GPU) helps a lot but is not required.** hal0 is
@@ -123,7 +122,6 @@ Pressing Enter always takes the safe default.
 
    | Component | Default | What it is |
    |---|---|---|
-   | Open WebUI | on | A chat app in your browser |
    | ComfyUI | on | Image generation. Downloads nothing unless you pick a model |
    | Hermes agent | on | An agent that can use tools and act for you |
    | Hindsight memory | on | Long-term memory for agents |
@@ -257,9 +255,6 @@ hal0 slot load agent --model qwen3.5-9b
 
 ### Send a first chat
 
-**Dashboard.** Click **OpenWebUI** in the **Services** section of the
-sidebar. Pick `agent` in the chat app's model picker and send a message.
-
 **Command line.** Run `hal0 chat`. It talks to the `agent` slot.
 
 **From another program.** Point any OpenAI-compatible app at
@@ -356,8 +351,7 @@ things up, take actions and work through a task in steps. hal0 has two:
 
 Hermes needs a model in the `agent` slot, so do stage 3 first.
 
-**Dashboard.** Open **Agents** to see the Hermes card and its status. To
-talk to it, open Open WebUI and pick `hermes-agent` in the model picker.
+**Dashboard.** Open **Agents** to see the Hermes card and its status. You can send chat requests to `hermes-agent` through the OpenAI-compatible API.
 
 **Command line.** `hal0 agent list` shows what is installed. To add an
 agent you skipped at install time:
@@ -398,8 +392,7 @@ way for AI tools to connect to outside tools and data.
 
 ### How you know it worked
 
-The Hermes card shows **Serving** or **Ready**, `hermes-agent` answers in
-Open WebUI, and `hal0 bridge runs` lists delegated tasks.
+The Hermes card shows **Serving** or **Ready**, `hermes-agent` answers through the API, and `hal0 bridge runs` lists delegated tasks.
 
 ### Common stumble
 
@@ -503,14 +496,6 @@ choose a **Model** and save. `hal0 capabilities list` shows what is enabled.
 
 **Learn more.**
 [Speech to text and text to speech](/docs/guides/voice-stt-tts/).
-
-### Open WebUI
-
-A full chat app in your browser, installed and connected for you on port
-3001. Open it with **OpenWebUI** in the sidebar's **Services** section. If
-you skipped it at install time, run `hal0 app install openwebui`.
-
-**Learn more.** [Open WebUI](/docs/guides/open-webui/).
 
 ### Use a cloud model through a provider
 

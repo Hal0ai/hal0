@@ -7,7 +7,7 @@ Documentation=https://github.com/Hal0ai/hal0
 #   FORWARD policy to DROP and manages that chain. netavark adds no explicit
 #   NEW-connection ACCEPT for podman-published ports (it assumes FORWARD
 #   defaults to ACCEPT), so once Docker flips the policy, packets to a
-#   podman-published port (e.g. OpenWebUI's 0.0.0.0:3001) are DROPped for
+#   podman-published port are DROPped for
 #   every host except the box itself: reachable from localhost, dead from a
 #   reverse proxy or LAN client. Docker rewrites FORWARD on every start, so
 #   the fix must re-apply on every Docker start: After= plus

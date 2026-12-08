@@ -2,6 +2,8 @@
 
 ## Status
 
+**Ended for 2.0 by ADR-0069** (Open WebUI is not installed by hal0 2.0); in force on the 1.x line.
+
 **ACCEPTED (2026-11-10).** Amends the file/RAG path assumption of ADR-0049
 decision 4. Ships with the Open WebUI v0.13.3 image pin.
 

@@ -36,7 +36,6 @@ def test_linger_block_precedes_every_service_start() -> None:
         "    start_or_restart_api\n",
         "systemctl enable --now hal0.target",
         "systemctl enable --now hindsight-api",
-        "systemctl enable --now hal0-openwebui",
     ]
     for needle in starts:
         assert linger < TEXT.index(needle, branch), needle
@@ -103,6 +102,6 @@ def test_already_lingering_root_is_left_alone(tmp_path: Path) -> None:
 
 def test_names_containers_that_predate_linger(tmp_path: Path) -> None:
     out, _ = _run(
-        tmp_path, linger_file=False, mount_after=0, running="hal0-slot-brain\nhal0-openwebui\n"
+        tmp_path, linger_file=False, mount_after=0, running="hal0-slot-brain\nhal0-slot-chat\n"
     )
-    assert "must be restarted once: hal0-slot-brain hal0-openwebui" in out
+    assert "must be restarted once: hal0-slot-brain hal0-slot-chat" in out

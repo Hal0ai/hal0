@@ -96,8 +96,8 @@ hf_search            → free-text search of the HuggingFace Hub (q, type, limit
 
 ### Services & ComfyUI
 ```
-service_list         → companion services (ComfyUI, Hermes, Hindsight, OpenWebUI) with probe status
-service_health       → comfyui / hermes / openwebui health summary
+service_list         → companion services (ComfyUI, Hermes, Hindsight) with probe status
+service_health       → comfyui / hermes health summary
 service_action {service_id, action} → start|stop|restart|enable|disable, only what the row allows  [gated]
 comfyui_status       → engine + queue + arbiter mode
 comfyui_workflow_launch {name} → launch a workflow template  [gated]

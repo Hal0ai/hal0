@@ -494,7 +494,6 @@ async def reload_settings(request: Request) -> dict[str, Any]:
 #: hal0's own address behind a reverse proxy, then the companion apps' (#4185).
 _NETWORK_URL_KEYS = (
     "public_url",
-    "openwebui_public_url",
     "comfyui_public_url",
     "hermes_public_url",
 )
@@ -524,8 +523,8 @@ def _origin_list(body: dict[str, Any], key: str) -> list[str]:
 async def edit_network(request: Request) -> dict[str, Any]:
     """Edit ``[network]`` in place, atomically (#2382).
 
-    Body: any of ``{"public_url": str | null, "openwebui_public_url": str |
-    null, "comfyui_public_url": str | null, "hermes_public_url": str | null,
+    Body: any of ``{"public_url": str | null,
+    "comfyui_public_url": str | null, "hermes_public_url": str | null,
     "add_origins": [str], "remove_origins": [str]}``. A URL key is set whole,
     or cleared with ``null`` or ``""``. Every origin is validated before anything is
     written, so a bad entry changes nothing. The removals and additions are

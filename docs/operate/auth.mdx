@@ -27,10 +27,7 @@ enforcement off by default is a deliberate v1.0 decision: an earlier
 auto-on-when-non-loopback design locked operators out of a dashboard that
 shipped no login UI. hal0 still doesn't terminate TLS or manage a user
 directory — for that, put a reverse proxy in front (see the TLS still
-needs a proxy section below). And if you installed the OpenWebUI
-companion there is a **second** listener — a full chat UI on `:3001` that
-this auth model does not cover at all; see the second listener section
-below (OpenWebUI on `:3001`).
+needs a proxy section below).
 </Aside>
 
 ## Tiers and credential resolution
@@ -134,15 +131,11 @@ A fresh install has no admin key and enforcement off. To lock it down:
 
 <Aside type="note">
 On-box companions keep working with enforcement on. The installer mints a
-**client** key (`HAL0_CLIENT_KEY`) when `/etc/hal0/api.env` has none, and
-hal0 writes it into Open WebUI's env for every key that still points at
-hal0's `/v1` (chat, voice, document embeddings), so Open WebUI never sends a
-placeholder hal0 would refuse. The memory engine reads the same client key;
-agents (Hermes) read the box key from `/etc/hal0/api.env`. A client key
+**client** key (`HAL0_CLIENT_KEY`) when `/etc/hal0/api.env` has none. The memory engine reads the same client key.
+Agents (Hermes) read the box key from `/etc/hal0/api.env`. A client key
 does not turn enforcement on and does not count as an admin key for the
 LAN rule below. On a box installed before client keys existed, mint one with
-`hal0 auth rotate client`: hal0 re-renders Open WebUI's env and restarts it
-only if the rendered file changed and Open WebUI is running.
+`hal0 auth rotate client`.
 </Aside>
 
 To go back to open access: `hal0 auth require off`. On a box bound past
@@ -439,8 +432,7 @@ listed above. An unclassified path defaults to **admin** —
 deny-by-default, not allow-by-default. The full live table is served at `GET /api/auth/exposure`
 (admin-gated) and backs the dashboard's Settings → Security page.
 
-The open allowlist is intentionally small — model listing, health, metrics,
-the static Open WebUI Filter source (its importer cannot send a key) and the
+The open allowlist is intentionally small — model listing, health, metrics and
 login/logout/status routes themselves:
 
 ```
@@ -450,7 +442,6 @@ GET  /api/health
 GET  /api/health/system
 GET  /api/metrics/prometheus
 GET  /api/config/urls
-GET  /api/memory/openwebui-function/hal0_hindsight_rag.py
 POST /api/auth/login
 GET  /api/auth/status
 POST /api/auth/logout
@@ -512,9 +503,9 @@ installer manages it, and hal0 adds `hal0.toml`'s `[network].public_url`
 origin and `[network].extra_origins` on top of it rather than replacing it.
 See [Allow the public URL](/docs/operate/tls-and-listeners#allow-the-public-url).
 
-## TLS, the public URL, and OpenWebUI's listener
+## TLS and the public URL
 
-TLS termination, [Allow the public URL](/docs/operate/tls-and-listeners#allow-the-public-url) and OpenWebUI's second listener on `:3001` are on [TLS proxy and listeners](/docs/operate/tls-and-listeners).
+TLS termination and [allowing the public URL](/docs/operate/tls-and-listeners#allow-the-public-url) are on [TLS proxy and listeners](/docs/operate/tls-and-listeners).
 
 ## See also
 

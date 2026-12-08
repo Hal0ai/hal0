@@ -587,11 +587,6 @@ def hardware_json() -> Path:
     return etc() / "hardware.json"
 
 
-def openwebui_env() -> Path:
-    """Return the OpenWebUI env file path (/etc/hal0/openwebui.env)."""
-    return etc() / "openwebui.env"
-
-
 def hal0_toml() -> Path:
     """Return the top-level config file path (/etc/hal0/hal0.toml)."""
     return etc() / "hal0.toml"

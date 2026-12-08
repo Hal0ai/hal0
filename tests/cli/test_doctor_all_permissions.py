@@ -27,8 +27,6 @@ def _denied(*args: Any, **kwargs: Any) -> Any:
         (da.check_hermes_mcp_config_auth, {"auth": None}, "hermes_mcp_auth"),
         (da.check_hermes_command_approvals, {}, "hermes_command_approvals"),
         (da.check_hermes_anchor_window, {}, "hermes_anchor_window"),
-        (da.check_openwebui_mcp, {}, "openwebui_mcp"),
-        (da.check_openwebui_memory_filter, {}, "openwebui_memory_filter"),
         (da.check_hindsight_llm_auth, {"auth": None}, "hindsight_llm_auth"),
         (
             da.check_hal0_linger,
@@ -84,22 +82,6 @@ def test_read_errors_warn(
 def test_secret_stat_error_is_not_a_pass(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Path, "stat", _denied)
     row = da.check_secret_file_modes()
-    assert row.status == "warn"
-    assert "sudo hal0 doctor all" in row.detail
-
-
-def test_openwebui_client_existence_error_warns(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    unit = tmp_path / "unit.service"
-    unit.touch()
-    original = Path.exists
-
-    def exists(path: Path) -> bool:
-        return original(path) if path == unit else _denied()
-
-    monkeypatch.setattr(Path, "exists", exists)
-    row = da.check_openwebui_mcp(unit_path=unit, enabled=True, db_path=tmp_path / "bridge.db")
     assert row.status == "warn"
     assert "sudo hal0 doctor all" in row.detail
 

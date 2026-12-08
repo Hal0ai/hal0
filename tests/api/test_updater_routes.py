@@ -1477,7 +1477,6 @@ def test_components_returns_catalog_rows(isolated_client: TestClient) -> None:
     assert resp.status_code == 200
     body = resp.json()
     assert {r["id"] for r in body["components"]} == {
-        "openwebui",
         "runner-images",
         "hermes",
         "memory-decision",
@@ -1499,7 +1498,7 @@ def test_component_converge_returns_job_and_completes(isolated_client: TestClien
         "hal0.components.runner.converge_component",
         return_value={"status": "upgraded", "from": "a", "to": "b"},
     ):
-        resp = isolated_client.post("/api/updates/components/openwebui/converge")
+        resp = isolated_client.post("/api/updates/components/runner-images/converge")
         assert resp.status_code == 202
         job_id = resp.json()["id"]
         # in-process task: poll until terminal

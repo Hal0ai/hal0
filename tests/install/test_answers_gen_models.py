@@ -40,7 +40,7 @@ def _answers(tmp_path: Path, gen: str) -> str:
             model_store: { path: /var/lib/hal0/models }
             slots: []
             npu: { opt_in: false }
-            apps: { openwebui: { enabled: true }, hermes: { enabled: false } }
+            apps: { hermes: { enabled: false } }
             """
         )
         + f"gen: {gen}\n"
@@ -133,7 +133,7 @@ def _selections(**overrides: object) -> Selections:
     fields: dict[str, object] = {
         "storage_dir": "/var/lib/hal0/models",
         "slots": [],
-        "extensions": {"openwebui": True, "comfyui": True, "hermes": False},
+        "extensions": {"comfyui": True, "hermes": False},
         "npu_opt_in": False,
     }
     return Selections(**{**fields, **overrides})  # type: ignore[arg-type]
@@ -155,5 +155,5 @@ def test_write_answers_emits_gen_models_and_round_trips(tmp_path: Path) -> None:
 
 def test_dump_answers_gen_modes() -> None:
     assert dump_answers(_selections())["gen"] == {"mode": "scaffold_only", "models": []}
-    off = _selections(extensions={"openwebui": True, "comfyui": False})
+    off = _selections(extensions={"comfyui": False})
     assert dump_answers(off)["gen"] == {"mode": "off", "models": []}

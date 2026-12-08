@@ -24,7 +24,6 @@ var_mknod="${var_mknod:-1}"
 
 export var_hal0_channel="${var_hal0_channel:-}"
 export var_hal0_memory="${var_hal0_memory:-}"
-export var_hal0_openwebui="${var_hal0_openwebui:-}"
 export var_hal0_agents="${var_hal0_agents:-}"
 export var_hal0_image_models="${var_hal0_image_models:-}"
 
@@ -58,4 +57,3 @@ msg_ok "Completed Successfully!\n"
 echo -e "${CREATING}${GN}${APP} setup has been successfully initialized!${CL}"
 echo -e "${INFO}${YW}Access it using the following URL:${CL}"
 echo -e "${GATEWAY}${BGN}http://${IP}:8080${CL}"
-echo -e "${INFO}${YW}Chat (Open WebUI): http://${IP}:3001${CL}"

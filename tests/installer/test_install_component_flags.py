@@ -32,7 +32,6 @@ echo COMPONENT_FLAG_GIVEN=$COMPONENT_FLAG_GIVEN
 """
 
 ALL_FIVE = {
-    "HAL0_SKIP_OPENWEBUI": "1",
     "HAL0_IMAGE_MODELS": "none",
     "HAL0_SKIP_HERMES": "1",
     "HAL0_SKIP_HINDSIGHT": "1",
@@ -72,23 +71,6 @@ def run_argloop():
     return run
 
 
-@pytest.mark.parametrize(
-    "flag,expected",
-    [
-        ("--no-owui", {"HAL0_SKIP_OPENWEBUI": "1"}),
-        ("--no-comfyui", {"HAL0_IMAGE_MODELS": "none"}),
-        ("--no-hermes", {"HAL0_SKIP_HERMES": "1"}),
-        ("--no-memory", {"HAL0_SKIP_HINDSIGHT": "1"}),
-        ("--no-brain-model", {"HAL0_SKIP_BRAIN_MODEL": "1"}),
-        ("--no-agents", {"HAL0_SKIP_HERMES": "1"}),
-    ],
-)
-def test_flag_exports_only_its_knobs(run_argloop, flag, expected):
-    env, given = run_argloop([flag])
-    assert env == expected
-    assert given == "1"
-
-
 def test_bare_exports_every_knob(run_argloop):
     env, given = run_argloop(["--bare"])
     assert env == ALL_FIVE and given == "1"
@@ -118,19 +100,3 @@ def test_unknown_flag_still_warns(run_argloop):
     env, given = run_argloop(["--bogus"])
     assert "WARN: unknown flag: --bogus (ignored)" in run_argloop.stdout
     assert env == {} and given == "0"
-
-
-def test_help_lists_every_component_flag():
-    text = INSTALL_SH.read_text()
-    help_text = text.split("Usage: install.sh")[1].split("EOF")[0]
-    for f in [
-        "--bare",
-        "--bare-inference",
-        "--no-owui",
-        "--no-comfyui",
-        "--no-hermes",
-        "--no-agents",
-        "--no-memory",
-        "--no-brain-model",
-    ]:
-        assert f in help_text

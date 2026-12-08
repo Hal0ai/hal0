@@ -125,7 +125,7 @@ def test_no_perms_row_leaves_a_secret_bearing_file_world_readable() -> None:
     from hal0.install import perms
 
     for row in perms.ownership_table(service_user="hal0"):
-        if row.target.name in {"api.env", "openwebui.env"}:
+        if row.target.name == "api.env":
             assert not row.mode & (stat.S_IRWXG | stat.S_IRWXO), row.role
 
 

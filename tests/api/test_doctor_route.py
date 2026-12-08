@@ -29,7 +29,7 @@ def test_shape_and_zero_slots_is_critical(client: TestClient) -> None:
     assert body["verdict"] in ("ok", "warn", "critical")
     assert body["verdict"] == "critical"
     assert isinstance(body["diagnoses"], list)
-    assert len(body["diagnoses"]) == 7  # api, dns, runners, capabilities, memory, openwebui, hermes
+    assert len(body["diagnoses"]) == 6  # api, dns, runners, capabilities, memory, hermes
 
     ids = {d["id"] for d in body["diagnoses"]}
     assert ids <= DIAGNOSIS_IDS

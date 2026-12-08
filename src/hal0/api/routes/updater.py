@@ -1293,18 +1293,7 @@ async def converge_component_route(component_id: str, request: Request) -> dict[
         comp, job_id=None, apply=True, catalogue_sync=True, engine=True, hermes_install=True
     )
     arm_kwargs.pop("job_id", None)
-    if component_id == "openwebui" and isinstance(body, dict):
-        target = body.get("target")
-        if isinstance(target, str):
-            from hal0.openwebui.image_pin import normalize_digest
-
-            normalized = normalize_digest(target)
-            if normalized is None:
-                raise BadRequest("target must be a sha256 digest", details={"target": target})
-            arm_kwargs["target_digest"] = normalized
-        if body.get("clear_override") is True:
-            arm_kwargs["clear_override"] = True
-    elif component_id == "hermes" and isinstance(body, dict):
+    if component_id == "hermes" and isinstance(body, dict):
         target = body.get("target")
         if isinstance(target, str):
             from hal0.agents import hermes_release as rel

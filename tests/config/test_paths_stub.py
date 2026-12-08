@@ -23,7 +23,6 @@ def test_paths_module_exports_expected_functions() -> None:
         "models_dir",
         "openwebui_data_dir",
         "hardware_json",
-        "openwebui_env",
         "hal0_toml",
     )
     for name in expected:

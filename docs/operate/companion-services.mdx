@@ -1,6 +1,6 @@
 ---
 title: Companion services
-description: The four companion services the dashboard's Services page manages (OpenWebUI, ComfyUI, Hermes, Hindsight) — unit details, Hermes drop-in and linger, start/stop/restart, health checks, and the mDNS discovery toggle.
+description: The three companion services the dashboard's Services page manages (ComfyUI, Hermes, Hindsight) — unit details, Hermes drop-in and linger, start/stop/restart, health checks, and the mDNS discovery toggle.
 sidebar:
   order: 21
 ---
@@ -16,12 +16,10 @@ owning unit, its probe strategy, and which lifecycle verbs it permits:
 
 | Service | Purpose | Unit | Allowed actions |
 |---|---|---|---|
-| OpenWebUI | Chat UI companion (podman container, LAN `:3001`; behind a reverse proxy, set its address on Settings → Network, [`[network].openwebui_public_url`](/docs/reference/config-schema/#network) — Open WebUI emits root-absolute asset URLs, so it needs its own (sub)domain, not a path prefix) | `hal0-openwebui.service` | start, stop, restart, enable, disable |
 | ComfyUI | Image generation engine (runs as the seeded `img` slot container, LAN `:8188` by default; `[network].comfyui_listen = "loopback"` fences it to the box) | `hal0-slot@img.service` | start, restart (no stop) |
 | Hermes | Bundled agent + its own dashboard (loopback `:9119`) | `hal0-agent@hermes.service` | start, stop, restart, enable, disable |
 | Hindsight | Memory engine — the same unit documented on [Services](/docs/operate/services) | `hindsight-api.service` | start, stop, restart, enable, disable |
 
-The Open WebUI card also shows an Agents chip with the Hermes profiles wired into the picker, taken from `openwebui_wiring_status`.
 
 #### Hermes systemd drop-in
 
@@ -72,8 +70,7 @@ same verb allow-list and `hal0-systemctl` wrapper that [Services](/docs/operate/
 describes for `hal0-api.service` and `hindsight-api.service`.
 
 Stop carries a browser confirmation — "Stop `<name>`? Clients using it will
-lose access until it is started again." — because stopping OpenWebUI,
-Hermes, or Hindsight takes down something other browsers or agents may be
+lose access until it is started again." — because stopping Hermes or Hindsight takes down something other browsers or agents may be
 using right now. It's a client-side prompt only: it isn't enforced by the
 API, so a direct `POST` bypasses it. Restart shows no such prompt.
 
@@ -86,20 +83,13 @@ slots get drained before the iGPU is handed to ComfyUI. Stopping is
 arbiter-managed too, per its card hint: "stop is GPU-arbiter managed —
 switch back to inference in the Image-Gen pane".
 
-The registry also allows `enable`/`disable` for OpenWebUI, Hermes, and
+The registry also allows `enable`/`disable` for Hermes and
 Hindsight, but the Services page renders no buttons for those two verbs —
 only `POST /api/services/{id}/action` with `{"action": "enable"|"disable"}`
 reaches them.
 
-There's no `hal0 service` command group, and for OpenWebUI and Hermes
-specifically there's no CLI equivalent for start/stop/restart. `hal0 app
-list` and `hal0 agent list`/`hal0 agent status` show a service's systemd
-enabled/active state, but neither `hal0 app` nor `hal0 agent` has a
-start/stop/restart subcommand — for those two services, the dashboard
-buttons, or a direct `systemctl {start|stop|restart} <unit>` as root (same
-mechanism as the platform units on [Services](/docs/operate/services)), are the only ways to drive these
-verbs today. ComfyUI is the exception: its unit is `hal0-slot@img.service`,
-the same seeded `img` slot the Slots page manages, so `hal0 slot restart
+ComfyUI runs in `hal0-slot@img.service`,
+the seeded `img` slot the Slots page manages, so `hal0 slot restart
 img`, `hal0 slot load img`, and `hal0 slot unload img` reach it from the
 CLI.
 
@@ -115,20 +105,19 @@ Two endpoints report health, for different consumers:
   managed service, and a plain grey **—** for an unmanaged one
   (`ui/src/dash/services.jsx:67`).
 - `GET /api/services/health` — a stable summary over the same service
-  catalog (OpenWebUI, ComfyUI, Hermes, Hindsight) that feeds the Overview
+  catalog (ComfyUI, Hermes, Hindsight) that feeds the Overview
   page's Services widget. It collapses the same probes into
   `state: "up" | "stopped" | "down"`, splitting "not up" into a deliberate
   `stopped` (unit `inactive` — comes back on demand) from `down` (unit
   `failed`, or reachable-but-unhealthy).
 
-Each service is probed differently: OpenWebUI is a loopback
-`GET http://127.0.0.1:3001/health` (2xx = up); ComfyUI is its own
+ComfyUI reports health through its
 `/system_stats` + `/queue` (reachable = up, with a live "N running / M
 queued" job count); Hermes and Hindsight both fall back to systemd
 `active_state == "active"`. Every probe is fail-soft by design — a probe or
 systemd failure degrades to `up=false` with an honest detail, never a
 fabricated "up" and never a 500. A service with no wired probe would report
-`up: false, state: "down", detail: "unmonitored"`, though none of the four
+`up: false, state: "down", detail: "unmonitored"`, though none of the three
 registered services hits that path today. The summary's probes run
 concurrently, so one hung or raising probe reports its own row as `down`
 without dropping the rest.
@@ -140,7 +129,7 @@ The DISCOVERY (mDNS) card above the service grid
 `:214-219`) toggles `POST /api/services/mdns` with
 `{"advertise": true|false}`. Turning it on writes one avahi service-group
 file — `/etc/avahi/services/hal0-addon-<id>.service` — per service that is
-both mDNS-capable and LAN-published: OpenWebUI (`:3001`) and, by default,
+both mDNS-capable and LAN-published. That includes
 ComfyUI's editor (`:8188`), so other machines reach them at
 `http://<host>.local:<port>`. Hermes and Hindsight listen on the box's
 loopback, so they're never mdns-capable. ComfyUI's LAN publication is the

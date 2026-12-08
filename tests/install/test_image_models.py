@@ -337,17 +337,6 @@ def installs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return seen
 
 
-@pytest.fixture
-def owui(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    calls: list[str] = []
-    from hal0.components import openwebui_arm
-
-    monkeypatch.setattr(
-        openwebui_arm, "reconcile_openwebui_env", lambda **kw: calls.append("reconciled") or {}
-    )
-    return calls
-
-
 def _provision(ids: list[str], orchestrator: Any, lines: list[str] | None = None):
     import asyncio
 
@@ -361,9 +350,7 @@ def _provision(ids: list[str], orchestrator: Any, lines: list[str] | None = None
     )
 
 
-def test_provision_installs_in_order_and_returns_each_final_state(
-    installs: dict[str, Any], owui: list[str]
-) -> None:
+def test_provision_installs_in_order_and_returns_each_final_state(installs: dict[str, Any]) -> None:
     installs["outcomes"]["sdxl-turbo"] = "failed"
 
     results = _provision(
@@ -382,9 +369,7 @@ def test_provision_installs_in_order_and_returns_each_final_state(
     ]
 
 
-def test_provision_auto_selects_first_renderable_once(
-    installs: dict[str, Any], owui: list[str]
-) -> None:
+def test_provision_auto_selects_first_renderable_once(installs: dict[str, Any]) -> None:
     orchestrator = _FakeOrchestrator()
 
     # esrgan-4x lands first but the API never renders it; the next two are both renderable.
@@ -396,9 +381,7 @@ def test_provision_auto_selects_first_renderable_once(
     assert partial["enabled"] is True
 
 
-def test_provision_selects_the_first_renderable_that_completed(
-    installs: dict[str, Any], owui: list[str]
-) -> None:
+def test_provision_selects_the_first_renderable_that_completed(installs: dict[str, Any]) -> None:
     installs["outcomes"]["sdxl-lightning"] = "failed"
     orchestrator = _FakeOrchestrator()
 
@@ -407,9 +390,7 @@ def test_provision_selects_the_first_renderable_that_completed(
     assert [p["model"] for _, _, p in orchestrator.applied] == ["sdxl-turbo"]
 
 
-def test_provision_leaves_an_existing_selection_alone(
-    installs: dict[str, Any], owui: list[str]
-) -> None:
+def test_provision_leaves_an_existing_selection_alone(installs: dict[str, Any]) -> None:
     orchestrator = _FakeOrchestrator(selected="qwen-image")
 
     _provision(["sdxl-lightning"], orchestrator)
@@ -417,42 +398,16 @@ def test_provision_leaves_an_existing_selection_alone(
     assert orchestrator.applied == []
 
 
-def test_provision_selects_nothing_when_nothing_landed(
-    installs: dict[str, Any], owui: list[str]
-) -> None:
+def test_provision_selects_nothing_when_nothing_landed(installs: dict[str, Any]) -> None:
     installs["outcomes"] = {"sdxl-lightning": "failed", "esrgan-4x": "completed"}
     orchestrator = _FakeOrchestrator()
 
     _provision(["sdxl-lightning", "esrgan-4x"], orchestrator)
 
     assert orchestrator.applied == []
-    assert owui == []  # nothing the API can render landed: nothing for Open WebUI to learn
 
 
-def test_provision_rewires_open_webui_once_after_a_renderable_model_landed(
-    installs: dict[str, Any], owui: list[str]
-) -> None:
-    _provision(["sdxl-lightning", "sdxl-turbo"], _FakeOrchestrator())
-
-    assert owui == ["reconciled"]
-
-
-def test_a_failing_open_webui_reconcile_changes_nothing(
-    installs: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from hal0.components import openwebui_arm
-
-    def boom(**kw: Any) -> dict[str, Any]:
-        raise RuntimeError("systemctl is gone")
-
-    monkeypatch.setattr(openwebui_arm, "reconcile_openwebui_env", boom)
-
-    assert _provision(["sdxl-lightning"], _FakeOrchestrator()) == [("sdxl-lightning", "completed")]
-
-
-def test_a_refused_apply_does_not_fail_the_install(
-    installs: dict[str, Any], owui: list[str]
-) -> None:
+def test_a_refused_apply_does_not_fail_the_install(installs: dict[str, Any]) -> None:
     from hal0.errors import BadRequest
 
     class Refusing(_FakeOrchestrator):
@@ -462,9 +417,7 @@ def test_a_refused_apply_does_not_fail_the_install(
     assert _provision(["sdxl-lightning"], Refusing()) == [("sdxl-lightning", "completed")]
 
 
-def test_an_explicit_install_clears_the_operators_earlier_removal(
-    installs: dict[str, Any], owui: list[str]
-) -> None:
+def test_an_explicit_install_clears_the_operators_earlier_removal(installs: dict[str, Any]) -> None:
     comfyui_install.mark_removed("sdxl-lightning")
     assert comfyui_install.is_removed("sdxl-lightning")
 
@@ -473,9 +426,7 @@ def test_an_explicit_install_clears_the_operators_earlier_removal(
     assert not comfyui_install.is_removed("sdxl-lightning")
 
 
-def test_provision_reports_progress_through_on_line(
-    installs: dict[str, Any], owui: list[str]
-) -> None:
+def test_provision_reports_progress_through_on_line(installs: dict[str, Any]) -> None:
     lines: list[str] = []
 
     _provision(["sdxl-lightning"], _FakeOrchestrator(), lines)
@@ -483,17 +434,13 @@ def test_provision_reports_progress_through_on_line(
     assert any("sdxl-lightning" in line for line in lines)
 
 
-def test_provision_reports_an_unknown_id_as_failed_and_carries_on(
-    installs: dict[str, Any], owui: list[str]
-) -> None:
+def test_provision_reports_an_unknown_id_as_failed_and_carries_on(installs: dict[str, Any]) -> None:
     results = _provision(["not-a-model", "sdxl-lightning"], _FakeOrchestrator())
 
     assert results == [("not-a-model", "failed"), ("sdxl-lightning", "completed")]
 
 
-def test_provision_says_what_it_is_doing_and_what_came_of_it(
-    installs: dict[str, Any], owui: list[str]
-) -> None:
+def test_provision_says_what_it_is_doing_and_what_came_of_it(installs: dict[str, Any]) -> None:
     label = CATALOG["sdxl-lightning"].label
     lines: list[str] = []
 
@@ -507,9 +454,7 @@ def test_provision_says_what_it_is_doing_and_what_came_of_it(
     assert after == f"{label} is the default image model; the image engine is ready"
 
 
-def test_provision_does_not_claim_more_than_the_apply_reported(
-    installs: dict[str, Any], owui: list[str]
-) -> None:
+def test_provision_does_not_claim_more_than_the_apply_reported(installs: dict[str, Any]) -> None:
     class Warming(_FakeOrchestrator):
         async def apply(self, slot, child, partial, *, if_unselected=False):
             await super().apply(slot, child, partial)
@@ -529,9 +474,7 @@ def test_provision_does_not_claim_more_than_the_apply_reported(
     assert lines[-1].endswith("the image engine has been started")
 
 
-def test_provision_says_when_it_kept_the_operators_selection(
-    installs: dict[str, Any], owui: list[str]
-) -> None:
+def test_provision_says_when_it_kept_the_operators_selection(installs: dict[str, Any]) -> None:
     label = CATALOG["sdxl-lightning"].label
     lines: list[str] = []
 
@@ -543,9 +486,7 @@ def test_provision_says_when_it_kept_the_operators_selection(
     )
 
 
-def test_provision_prints_a_refusal_as_one_line_with_its_message(
-    installs: dict[str, Any], owui: list[str]
-) -> None:
+def test_provision_prints_a_refusal_as_one_line_with_its_message(installs: dict[str, Any]) -> None:
     from hal0.errors import BadRequest
 
     class Refusing(_FakeOrchestrator):
@@ -564,7 +505,7 @@ def test_provision_prints_a_refusal_as_one_line_with_its_message(
 
 
 def test_provision_points_at_slot_load_when_the_selection_was_saved_but_the_start_failed(
-    installs: dict[str, Any], owui: list[str]
+    installs: dict[str, Any],
 ) -> None:
     from hal0.errors import Hal0Error
 
@@ -583,11 +524,10 @@ def test_provision_points_at_slot_load_when_the_selection_was_saved_but_the_star
         f"could not make {label} the default image model (the unit did not come up); "
         "load it later with: hal0 slot load img"
     )
-    assert owui == ["reconciled"]
 
 
 def test_the_failure_line_is_there_whatever_the_selection_state_reads(
-    installs: dict[str, Any], owui: list[str]
+    installs: dict[str, Any],
 ) -> None:
     """An unreadable selection after a failure falls back to the dashboard hint."""
     from hal0.errors import Hal0Error
@@ -610,7 +550,7 @@ def test_the_failure_line_is_there_whatever_the_selection_state_reads(
 
 
 def test_provision_turns_an_unexpected_error_into_a_line_not_a_traceback(
-    installs: dict[str, Any], owui: list[str], caplog: pytest.LogCaptureFixture
+    installs: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
     class Broken(_FakeOrchestrator):
         async def get_state(self):
@@ -626,10 +566,9 @@ def test_provision_turns_an_unexpected_error_into_a_line_not_a_traceback(
     assert results == [("sdxl-lightning", "completed")]
     assert "RuntimeError: boom" in lines[-1]
     assert "Traceback" not in "\n".join(lines)
-    assert owui == ["reconciled"]  # the rewire still runs
 
 
-def test_provision_says_why_a_pick_was_skipped(installs: dict[str, Any], owui: list[str]) -> None:
+def test_provision_says_why_a_pick_was_skipped(installs: dict[str, Any]) -> None:
     lines: list[str] = []
 
     _provision(["sdxl-lightning"], None, lines)
@@ -638,7 +577,7 @@ def test_provision_says_why_a_pick_was_skipped(installs: dict[str, Any], owui: l
 
 
 def test_provision_prints_no_selection_lines_when_nothing_selectable_landed(
-    installs: dict[str, Any], owui: list[str]
+    installs: dict[str, Any],
 ) -> None:
     installs["outcomes"]["sdxl-lightning"] = "failed"
     lines: list[str] = []
@@ -649,7 +588,7 @@ def test_provision_prints_no_selection_lines_when_nothing_selectable_landed(
 
 
 def test_provision_offline_still_downloads_when_the_orchestrator_cannot_be_built(
-    installs: dict[str, Any], owui: list[str], monkeypatch: pytest.MonkeyPatch
+    installs: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def broken() -> Any:
         raise RuntimeError("slot manager would not build")

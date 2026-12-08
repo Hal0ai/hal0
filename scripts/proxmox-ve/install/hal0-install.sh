@@ -19,7 +19,6 @@ if [[ ! "$var_hal0_channel" =~ ^(stable|preview|nightly)$ ]]; then
   var_hal0_channel="stable"
 fi
 var_hal0_memory="${var_hal0_memory:-yes}"
-var_hal0_openwebui="${var_hal0_openwebui:-yes}"
 var_hal0_agents="${var_hal0_agents:-yes}"
 var_hal0_image_models="${var_hal0_image_models:-no}"
 
@@ -29,9 +28,6 @@ export HAL0_CHANNEL="$var_hal0_channel"
 export HAL0_NONINTERACTIVE=1
 if [[ "$var_hal0_memory" == "no" ]]; then
   export HAL0_SKIP_HINDSIGHT=1
-fi
-if [[ "$var_hal0_openwebui" == "no" ]]; then
-  export HAL0_SKIP_OPENWEBUI=1
 fi
 if [[ "$var_hal0_agents" == "no" ]]; then
   export HAL0_SKIP_HERMES=1

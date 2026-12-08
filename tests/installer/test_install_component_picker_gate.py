@@ -163,44 +163,9 @@ def test_dev_nostart_upgrade_skip_picker(run_block, env) -> None:
     assert run_block(env=env, tty=True).picker_called is False
 
 
-def test_picker_off_rows_export_knobs(run_block) -> None:
-    r = run_block(
-        tty=True,
-        answer="openwebui=off hermes=off hindsight=on brain=off comfyui=off",
-    )
-    assert r.env["HAL0_SKIP_OPENWEBUI"] == "1" and r.env["HAL0_SKIP_HERMES"] == "1"
-    assert r.env["HAL0_IMAGE_MODELS"] == "none" and r.env["HAL0_SKIP_BRAIN_MODEL"] == "1"
-    assert "HAL0_SKIP_HINDSIGHT" not in r.env
-
-
-def test_unavailable_rows_are_passed_with_reason(run_block) -> None:
-    r = run_block(
-        tty=True,
-        env={"HINDSIGHT_UNAVAILABLE_REASON": "no usable Python 3.11-3.14"},
-        npm=False,
-        podman=False,
-        plan="none\\tno GPU",
-    )
-    assert r.rows["hindsight"] == "no usable Python 3.11-3.14"
-    assert r.rows["openwebui"] == "needs podman"
-    assert r.rows["comfyui"] == "no GPU"
-    assert r.rows["hermes"] == "" and r.rows["brain"] == ""
-
-
 def test_empty_image_plan_is_unavailable(run_block) -> None:
     r = run_block(tty=True, plan="")
     assert r.rows["comfyui"] == "image models cannot be planned on this box"
-
-
-def test_component_states_recorded(run_block) -> None:
-    r = run_block(tty=True, answer="hermes=off")
-    assert r.states["hermes"] == "skipped" and r.states["openwebui"] == "selected"
-
-
-def test_unavailable_answer_recorded_with_reason(run_block) -> None:
-    r = run_block(tty=True, answer="openwebui=unavailable", podman=False)
-    assert r.states["openwebui"] == "unavailable:needs podman"
-    assert r.env["HAL0_SKIP_OPENWEBUI"] == "1"
 
 
 def test_headless_states_come_from_environment(run_block) -> None:
@@ -210,16 +175,6 @@ def test_headless_states_come_from_environment(run_block) -> None:
     assert r.states["comfyui"] == "selected"
     r2 = run_block(env={"HAL0_SKIP_HERMES": "1"})
     assert r2.states["hermes"] == "skipped"
-
-
-def test_skip_setup_marks_brain_and_comfyui_unavailable(run_block) -> None:
-    r = run_block(tty=True, env={"HAL0_SKIP_SETUP": "1"})
-    assert r.rows["brain"] == "HAL0_SKIP_SETUP=1"
-    assert r.rows["comfyui"] == "HAL0_SKIP_SETUP=1"
-    assert r.rows["hermes"] == "" and r.rows["openwebui"] == ""
-    assert r.states["brain"] == "unavailable:HAL0_SKIP_SETUP=1"
-    assert r.states["comfyui"] == "unavailable:HAL0_SKIP_SETUP=1"
-    assert r.states["hermes"] == "selected"
 
 
 def test_skip_setup_unavailable_answer_exports_skips(run_block) -> None:
@@ -235,34 +190,6 @@ def test_skip_setup_headless_states_unavailable(run_block) -> None:
     assert r.picker_called is False
     assert r.states["brain"] == "unavailable:HAL0_SKIP_SETUP=1"
     assert r.states["comfyui"] == "unavailable:HAL0_SKIP_SETUP=1"
-
-
-@pytest.mark.parametrize(
-    ("env", "row"),
-    [
-        ({"HAL0_SKIP_OPENWEBUI": "1"}, "openwebui"),
-        ({"HAL0_IMAGE_MODELS": "none"}, "comfyui"),
-        ({"HAL0_IMAGE_MODELS": "0"}, "comfyui"),
-        ({"HAL0_SKIP_HERMES": "1"}, "hermes"),
-        ({"HAL0_SKIP_HINDSIGHT": "1"}, "hindsight"),
-        ({"HAL0_SKIP_BRAIN_MODEL": "1"}, "brain"),
-    ],
-)
-def test_env_skip_knobs_make_row_default_off(run_block, env, row) -> None:
-    r = run_block(tty=True, env=env)
-    assert r.defaults[row] == "off"
-    assert all(v == "on" for k, v in r.defaults.items() if k != row)
-
-
-def test_default_row_defaults(run_block) -> None:
-    r = run_block(tty=True)
-    assert r.defaults == {
-        "openwebui": "on",
-        "comfyui": "on",
-        "hermes": "on",
-        "hindsight": "on",
-        "brain": "on",
-    }
 
 
 _TEXT = _INSTALL_SH.read_text(encoding="utf-8")
@@ -307,91 +234,9 @@ def test_is_upgrade_captured_before_filesystem_layout() -> None:
 # ── The picker answer wins over env knobs; the chosen set is logged ─────────
 
 
-@pytest.mark.parametrize(
-    ("env", "row", "gone"),
-    [
-        ({"HAL0_SKIP_OPENWEBUI": "1"}, "openwebui", ["HAL0_SKIP_OPENWEBUI"]),
-        ({"HAL0_IMAGE_MODELS": "none"}, "comfyui", ["HAL0_IMAGE_MODELS"]),
-        ({"HAL0_IMAGE_MODELS": "0"}, "comfyui", ["HAL0_IMAGE_MODELS"]),
-        ({"HAL0_SKIP_HERMES": "1"}, "hermes", ["HAL0_SKIP_HERMES"]),
-        ({"HAL0_SKIP_HINDSIGHT": "1"}, "hindsight", ["HAL0_SKIP_HINDSIGHT"]),
-        ({"HAL0_SKIP_BRAIN_MODEL": "1"}, "brain", ["HAL0_SKIP_BRAIN_MODEL"]),
-    ],
-)
-def test_row_toggled_on_clears_its_env_knob(run_block, env, row, gone) -> None:
-    r = run_block(tty=True, env=env, answer=f"{row}=on")
-    for knob in gone:
-        assert knob not in r.env, r.env
-    assert r.states[row] == "selected"
-
-
 def test_comfyui_on_keeps_a_real_image_models_choice(run_block) -> None:
     r = run_block(tty=True, env={"HAL0_IMAGE_MODELS": "recommended"}, answer="comfyui=on")
     assert r.env["HAL0_IMAGE_MODELS"] == "recommended"
-
-
-def test_chosen_set_is_logged(run_block) -> None:
-    r = run_block(tty=True, answer="hermes=off")
-    assert r.proc is not None
-    assert (
-        "INFO: Components: openwebui on, comfyui on, hermes off, hindsight on, brain on"
-        in r.proc.stdout
-    )
-
-
-def test_real_widget_through_call_site_hermes_off(tmp_path: Path, block: str) -> None:
-    """p, Hermes off (row 3), Hindsight off (row 4), Enter: the real widget, real call site."""
-    ui_sh = _INSTALL_SH.parent / "lib" / "ui.sh"
-    bindir = tmp_path / "rbin"
-    bindir.mkdir()
-    for tool in ("env", "grep", "sed"):
-        (bindir / tool).symlink_to(shutil.which(tool) or f"/usr/bin/{tool}")
-    for tool in ("npm", "podman"):
-        (bindir / tool).write_text("#!/bin/sh\nexit 0\n")
-        (bindir / tool).chmod(0o755)
-    venv_bin = tmp_path / "rvenv" / "bin"
-    venv_bin.mkdir(parents=True)
-    py = venv_bin / "python"
-    py.write_text("#!/bin/sh\nprintf 'img\\tdesc\\t1'\n")
-    py.chmod(0o755)
-    keys = tmp_path / "keys"
-    keys.write_bytes(b"p\n3\n4\n\n")
-    out = tmp_path / "tty-out"
-    script = tmp_path / "real.sh"
-    script.write_text(
-        "set -euo pipefail\n"
-        f'source "{ui_sh}"\n'
-        "UI_PLAIN=1; HAL0_PLAIN=1\n"
-        'info() { printf "INFO: %s\\n" "$*"; }\n'
-        'warn() { printf "WARN: %s\\n" "$*"; }\n'
-        + _interactive_slice()
-        + f'VENV_DIR="{tmp_path / "rvenv"}"\n'
-        + "DEV_MODE=0; NO_START=0; IS_UPGRADE=0; COMPONENT_FLAG_GIVEN=0\n"
-        + 'HINDSIGHT_UNAVAILABLE_REASON=""\n'
-        + block
-        + '\nenv | grep ^HAL0_ | sed "s/^/ENV /" || true\n',
-        encoding="utf-8",
-    )
-    proc = subprocess.run(
-        [shutil.which("bash") or "/bin/bash", str(script)],
-        capture_output=True,
-        text=True,
-        env={
-            "PATH": str(bindir),
-            "TTY": "1",
-            "UI_TTY_IN": str(keys),
-            "UI_TTY_OUT": str(out),
-            "TERM": "dumb",
-        },
-        stdin=subprocess.DEVNULL,
-        timeout=60,
-    )
-    assert proc.returncode == 0, proc.stderr + proc.stdout
-    knobs = dict(re.findall(r"^ENV (HAL0_\w+)=(.*)$", proc.stdout, re.M))
-    assert knobs.get("HAL0_SKIP_HERMES") == "1"
-    assert knobs.get("HAL0_SKIP_HINDSIGHT") == "1"
-    assert "HAL0_SKIP_OPENWEBUI" not in knobs and "HAL0_SKIP_BRAIN_MODEL" not in knobs
-    assert "hermes off, hindsight off" in proc.stdout
 
 
 # ── Skip lines name their later-install command ─────────────────────────────

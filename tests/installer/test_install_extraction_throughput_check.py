@@ -23,7 +23,7 @@ CHECK = '"${HAL0_BIN}" memory graph check'
 def _hindsight_block() -> str:
     text = INSTALL_SH.read_text(encoding="utf-8")
     start = text.index("# ── Memory engine (Hindsight)")
-    end = text.index("# Escape hatch: HAL0_SKIP_OPENWEBUI", start)
+    end = text.index("# podman<->Docker FORWARD reconciliation", start)
     return text[start:end]
 
 

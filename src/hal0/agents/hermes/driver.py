@@ -448,7 +448,7 @@ class HermesDriver(AgentDriver):
     def _env_file_path(self) -> Path:
         # Writes /etc/hal0/agents/hermes.env. Lives in
         # /etc so the user/admin can tweak it without disturbing
-        # /var/lib state, same posture as openwebui.env. The wrapper
+        # /var/lib state, same ownership posture as other agent state. The wrapper
         # sources this file on every hermes invocation.
         return _paths.etc() / "agents" / "hermes.env"
 

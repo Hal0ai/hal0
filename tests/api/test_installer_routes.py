@@ -49,7 +49,6 @@ def test_install_state_first_run_true_on_empty_models_dir(
     assert body["first_run"] is True
     assert body["has_models"] is False
     assert body["has_default_slot"] is False
-    assert "openwebui_running" in body
     assert body["sentinel_path"].endswith(".first_run_done")
 
 

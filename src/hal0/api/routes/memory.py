@@ -28,7 +28,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Request
 from pydantic import ValidationError
 
 from hal0.api._audit import record_action
@@ -1844,7 +1844,7 @@ async def memory_context(request: Request) -> dict[str, Any]:
     """Return citation-ready, shared Hindsight context for chat RAG.
 
     This surface deliberately exposes no dataset, bank, tags, private-mode,
-    or caller identity controls.  Automatic Open WebUI retrieval always uses
+    or caller identity controls. This endpoint always uses
     the public ``shared`` namespace as anonymous; explicit private/project
     memory operations continue to go through the scoped recall/MCP surfaces.
     """
@@ -1909,20 +1909,6 @@ async def memory_context(request: Request) -> dict[str, Any]:
         int((time.monotonic() - started) * 1000),
     )
     return result
-
-
-@router.get("/openwebui-function/hal0_hindsight_rag.py")
-async def openwebui_memory_function() -> Response:
-    """Serve the bundled Filter for manual Open WebUI import.
-
-    Automatic provisioning uses the admin API when
-    ``HAL0_OPENWEBUI_ADMIN_TOKEN`` is configured.  This read-only source
-    endpoint keeps trusted-header and manually administered deployments
-    installable without granting hal0 an admin credential.
-    """
-    from hal0.openwebui.function_sync import bundled_source
-
-    return Response(content=bundled_source(), media_type="text/x-python; charset=utf-8")
 
 
 @router.get("/list")

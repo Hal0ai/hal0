@@ -687,19 +687,6 @@ else
     add_row "updater" "fail" "$(since_ms "${start}")" "hal0 update --check failed — daemon down or /api/updates/check errored"
 fi
 
-# ── ROW: OpenWebUI ───────────────────────────────────────────────────────────
-log_step "Row: openwebui"
-start=$(date +%s%N)
-OWUI_URL="$(ssh_exec 'echo "${HAL0_OPENWEBUI_URL:-http://127.0.0.1:3001}"')"
-# 1. OpenWebUI itself is up
-# 2. hal0 /v1/models returns something with at least one entry
-if ssh_exec "curl -fsS -m 10 ${OWUI_URL}/health >/dev/null" \
-    && [[ "$(ssh_exec "curl -fsS -m 10 ${REMOTE_HAL0_API}/v1/models | python3 -c 'import sys,json; print(len(json.load(sys.stdin).get(\"data\",[])))'" || echo 0)" != "0" ]]; then
-    add_row "openwebui" "pass" "$(since_ms "${start}")" "OpenWebUI :3001 health OK and /v1/models populated"
-else
-    add_row "openwebui" "fail" "$(since_ms "${start}")" "OpenWebUI unreachable or /v1/models empty"
-fi
-
 # ── write report ─────────────────────────────────────────────────────────────
 log_step "Write report"
 

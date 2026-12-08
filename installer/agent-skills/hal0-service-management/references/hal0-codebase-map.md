@@ -30,7 +30,7 @@ and reaches root-only actions through sudo wrappers such as `hal0-systemctl` and
 | `agents/` | Bundled agents (hermes), agent manager, MCP client, personas. |
 | `mcp/` | MCP servers exposed by hal0: `admin.py` (hal0-admin), `memory.py` (hal0-memory) and `agents.py` (hal0-agents). |
 | `cli/` | `hal0` CLI (`cli/main.py`) — slot/model/config/agent/setup/update subcommands. |
-| `capabilities/`, `comfyui/`, `hardware/`, `install/`, `stacks/`, `bundles/`, `release/`, `updater/`, `journal/`, `events/`, `activity/`, `board/`, `dashboard/`, `openwebui/`, `model_meta/`, `templates/` | Supporting subsystems (image-gen, hardware probe, installer orchestration, stacks, release channel, self-updater, audit/events, kanban board, dashboard layout, chat templates). |
+| `capabilities/`, `comfyui/`, `hardware/`, `install/`, `stacks/`, `bundles/`, `release/`, `updater/`, `journal/`, `events/`, `activity/`, `board/`, `dashboard/`, `model_meta/`, `templates/` | Supporting subsystems (image-gen, hardware probe, installer orchestration, stacks, release channel, self-updater, audit/events, kanban board, dashboard layout, chat templates). |
 
 ## API layer (`api/`)
 

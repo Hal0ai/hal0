@@ -8,8 +8,8 @@ never dropped because ONE probe misbehaved: the whole pass runs through
 ``asyncio.gather(return_exceptions=True)``.
 
 Real probes: comfyui (in-process /system_stats+/queue), hermes + hindsight
-(systemd unit state), openwebui (loopback GET /health — SpikeB §5.4). A
-service the table carries but this module has no bespoke probe for reports
+(systemd unit state). A service the table carries but this module has no
+bespoke probe for reports
 up=false, detail="unmonitored" — the same honest-unwired posture the richer
 page's generic ``_probe()`` dispatcher already uses, so a future extension
 row (w2b) that lands in the table before this module learns to probe it
@@ -25,7 +25,6 @@ src/hal0/api/__init__.py — do NOT edit that file here.
 from __future__ import annotations
 
 import asyncio
-import os
 from typing import Any
 
 import httpx
@@ -40,32 +39,17 @@ from hal0.api.routes.comfyui import (
     _queue_counts,
     _systemd_active,
 )
-from hal0.services.public_url import declared_public_url
 from hal0.services.registry import SERVICES, ServiceDef
 
 log = structlog.get_logger(__name__)
 
 router = APIRouter()
 
-# OpenWebUI binds 0.0.0.0:3001 in hal0-openwebui.service (the port is fixed
-# in the unit — see config.py _OPENWEBUI_PORT). We probe it over loopback,
-# independent of the browser-facing public URL (_openwebui_url). The probe
-# host:port is overridable via env for tests / non-default deployments.
-# SpikeB §5.4 confirmed GET http://127.0.0.1:3001/health → 200 when up.
-_OPENWEBUI_PROBE_URL = (
-    os.environ.get("HAL0_OPENWEBUI_PROBE_URL", "").strip().rstrip("/")
-    or "http://127.0.0.1:3001/health"
-)
 # Tight timeout: this probe runs on the dashboard's /api/services/health
 # poll path and must never stall it. A down/refusing service returns fast.
 _PROBE_TIMEOUT = httpx.Timeout(connect=1.0, read=2.0, write=1.0, pool=1.0)
 
 # ── helpers ───────────────────────────────────────────────────────────────────
-
-
-def _openwebui_url() -> str | None:
-    """Configured public URL for OpenWebUI, or None when absent."""
-    return declared_public_url("openwebui") or None
 
 
 async def _unit_active_state(unit: str) -> str:
@@ -115,7 +99,6 @@ def _down_state(unit_state: str, fallback_detail: str) -> tuple[str, str]:
 
 
 _IMG_SLOT_UNIT = "hal0-slot@img.service"
-_OPENWEBUI_UNIT = "hal0-openwebui.service"
 _HINDSIGHT_UNIT = "hindsight-api.service"
 
 
@@ -198,23 +181,6 @@ async def _probe_hindsight() -> tuple[bool, str]:
     return False, "systemd unit inactive or absent"
 
 
-async def _probe_openwebui() -> tuple[bool, str]:
-    """Real reachability probe — GET <loopback>/health on OpenWebUI.
-
-    SpikeB §5.4 confirmed the running unit answers GET /health with 200.
-    up=True only on a 2xx response; any connect/timeout/non-2xx degrades
-    to up=False with an honest detail (never a fabricated "up").
-    """
-    try:
-        async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT) as client:
-            resp = await client.get(_OPENWEBUI_PROBE_URL)
-    except httpx.HTTPError as exc:
-        return False, f"unreachable ({type(exc).__name__})"
-    if 200 <= resp.status_code < 300:
-        return True, "reachable — /health ok"
-    return False, f"unhealthy (HTTP {resp.status_code})"
-
-
 # ── route ─────────────────────────────────────────────────────────────────────
 
 
@@ -294,33 +260,6 @@ async def _health_hindsight() -> dict[str, Any]:
     }
 
 
-async def _health_openwebui() -> dict[str, Any]:
-    try:
-        ow_up, ow_detail = await _probe_openwebui()
-    except Exception as exc:
-        log.warning("services_health.openwebui_probe_error", exc=repr(exc))
-        ow_up, ow_detail = False, type(exc).__name__
-
-    ow_state = "up"
-    if not ow_up:
-        # Same rule as comfyui: only reinterpret pure unreachability. A non-2xx
-        # /health answer means the service is up-but-unhealthy — stays red.
-        if ow_detail.startswith("unreachable"):
-            ow_state, ow_detail = _down_state(await _unit_active_state(_OPENWEBUI_UNIT), ow_detail)
-        else:
-            ow_state = "down"
-
-    return {
-        "id": "openwebui",
-        "name": "OpenWebUI",
-        "up": ow_up,
-        "state": ow_state,
-        "detail": ow_detail,
-        "url": _openwebui_url(),
-        "stat": None,
-    }
-
-
 async def _health_unmonitored(sdef: ServiceDef) -> dict[str, Any]:
     """Honest default for a table row this module has no bespoke probe for.
 
@@ -349,7 +288,6 @@ _HEALTH_FACTORIES: dict[str, Any] = {
     "comfyui": lambda request: _health_comfyui(request),
     "hermes": lambda request: _health_hermes(),
     "hindsight": lambda request: _health_hindsight(),
-    "openwebui": lambda request: _health_openwebui(),
 }
 
 

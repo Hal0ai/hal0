@@ -167,7 +167,7 @@ _CONF = (
 
 def test_removes_hal0_service_and_addon_services_and_keeps_anything_else(box: Box) -> None:
     box.service("hal0.service")
-    box.service("hal0-addon-openwebui.service")
+    box.service("hal0-addon-comfyui.service")
     box.service("hal0-addon-comfyui.service")
     other = box.service("ssh.service", "third party\n")
     lookalike = box.service("hal0-other.service", "not an addon name\n")

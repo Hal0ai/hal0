@@ -28,7 +28,6 @@ verb subset lives in ``hal0.services.registry`` (e.g. ComfyUI only exposes
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 from typing import Any
@@ -43,7 +42,6 @@ from hal0.api.routes.services_health import (
     _PROBE_TIMEOUT,
     _probe_comfyui,
     _probe_hermes,
-    _probe_openwebui,
 )
 from hal0.errors import BadRequest, NotFound
 from hal0.services import mdns
@@ -111,30 +109,6 @@ def _mdns_url(sdef: ServiceDef, hostname: str, advertised: list[str]) -> str | N
     return f"http://{hostname}:{sdef.port}"
 
 
-async def _openwebui_wired(request: Request) -> dict[str, Any] | None:
-    """OpenWebUI's wired-chip truth, from the SAME classifier that renders
-    its env file (:mod:`hal0.openwebui.wiring`) — never re-derived here.
-    Fail-soft: a broken resolver must not turn the whole Services page into
-    a 500 over one card's chips.
-
-    The classifier resolves the selected image model, which can walk the
-    ComfyUI models tree and read checkpoint headers (possibly on a network
-    share), so it runs in a worker thread, not on the event loop (#3041).
-    """
-    try:
-        from hal0.openwebui.wiring import openwebui_wiring_status
-
-        state = request.app.state
-        return await asyncio.to_thread(
-            openwebui_wiring_status,
-            upstreams=getattr(state, "upstreams", None),
-            model_cache=getattr(state, "upstream_models", None),
-        )
-    except Exception as exc:  # pragma: no cover — defensive
-        log.warning("services.owui_wiring_status_failed", exc=repr(exc))
-        return None
-
-
 # ── probes ────────────────────────────────────────────────────────────────────
 
 
@@ -164,10 +138,7 @@ async def _probe(
         up, detail, stat, _url = await _probe_comfyui()
         return up, detail, stat
     if sdef.probe == "http":
-        if sdef.id == "openwebui":
-            up, detail = await _probe_openwebui()
-        else:
-            up, detail = await _probe_http_env(sdef)
+        up, detail = await _probe_http_env(sdef)
         return up, detail, None
     if sdef.probe == "systemd":
         if sdef.id == "hermes":
@@ -224,7 +195,6 @@ async def list_services(request: Request) -> dict[str, Any]:
                 "actions": list(sdef.actions),
                 "mdns_capable": is_mdns_capable(sdef),
                 "hints": list(sdef.hints),
-                "wired": await _openwebui_wired(request) if sdef.id == "openwebui" else None,
             }
         )
     return {"services": services, "mdns": disco}

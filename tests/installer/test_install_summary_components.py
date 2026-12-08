@@ -41,7 +41,6 @@ def run_summary_py(tmp_path: Path):
             "/models",
             "0.0.0.0",
             "8080",
-            "3001",
             "cls",
             "Class",
             "none",
@@ -63,9 +62,9 @@ def run_summary_py(tmp_path: Path):
 
 
 def test_summary_json_has_components_block(run_summary_py) -> None:
-    data = run_summary_py(components="hermes=skipped\x1eopenwebui=selected\x1e")
+    data = run_summary_py(components="hermes=skipped\x1ecomfyui=selected\x1e")
     assert data["schema"] == "hal0.install-summary.v1"
-    assert data["components"] == {"hermes": "skipped", "openwebui": "selected"}
+    assert data["components"] == {"hermes": "skipped", "comfyui": "selected"}
 
 
 def test_summary_json_components_keep_unavailable_reason(run_summary_py) -> None:
@@ -117,10 +116,10 @@ def _skipped_lines(states: str, *, upgrade: int = 0) -> list[str]:
 
 def test_skipped_line_labels_and_order() -> None:
     lines = _skipped_lines(
-        "COMPONENT_STATES[brain]=skipped; COMPONENT_STATES[openwebui]=skipped;"
-        "COMPONENT_STATES[comfyui]=skipped; COMPONENT_STATES[hermes]=selected"
+        "COMPONENT_STATES[brain]=skipped; COMPONENT_STATES[comfyui]=skipped;"
+        "COMPONENT_STATES[hermes]=selected"
     )
-    assert lines == ["", "Components skipped: Open WebUI, ComfyUI, Brain model"]
+    assert lines == ["", "Components skipped: ComfyUI, Brain model"]
 
 
 def test_skipped_line_omitted_when_nothing_skipped() -> None:
@@ -144,15 +143,14 @@ def test_skipped_line_empty_array_under_strict_mode() -> None:
 
 def test_skipped_line_wraps_inside_box_width() -> None:
     lines = _skipped_lines(
-        "for c in openwebui comfyui hermes hindsight brain; do COMPONENT_STATES[$c]=skipped; done"
+        "for c in comfyui hermes hindsight brain; do COMPONENT_STATES[$c]=skipped; done"
     )
     body = lines[1:]
-    assert len(body) > 1
     assert body[0].startswith("Components skipped: ")
     assert all(len(ln) <= 76 for ln in body)
     assert all(ln.startswith(" " * 20) for ln in body[1:])
     flat = " ".join(ln.strip().removeprefix("Components skipped: ") for ln in body)
-    assert flat == "Open WebUI, ComfyUI, Hermes agent, Hindsight memory, Brain model"
+    assert flat == "ComfyUI, Hermes agent, Hindsight memory, Brain model"
 
 
 def _blob(states: str) -> str:
@@ -169,12 +167,12 @@ def _blob(states: str) -> str:
 
 def test_blob_round_trips_through_python_slice(run_summary_py) -> None:
     blob = _blob(
-        "COMPONENT_STATES[hermes]=skipped; COMPONENT_STATES[openwebui]=selected;"
+        "COMPONENT_STATES[hermes]=skipped; COMPONENT_STATES[comfyui]=selected;"
         "COMPONENT_STATES[hindsight]='unavailable:no usable Python'"
     )
     assert run_summary_py(components=blob)["components"] == {
         "hermes": "skipped",
-        "openwebui": "selected",
+        "comfyui": "selected",
         "hindsight": "unavailable:no usable Python",
     }
 

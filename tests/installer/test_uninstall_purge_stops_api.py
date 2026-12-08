@@ -397,7 +397,7 @@ def test_units_waiting_to_restart_get_a_stop_call_too(box: Box) -> None:
     box.write("listing", "hal0-slot@chat.service loaded activating auto-restart x\n")
     box.write(
         "unit_states",
-        "hal0-api activating\nhal0-openwebui activating\nhindsight-api activating\n"
+        "hal0-api activating\nhindsight-api activating\n"
         "hal0-agent@hermes activating\nhal0-bench-worker activating\n"
         "hal0-slot@chat activating\nhal0-podman-forward inactive\n",
     )
@@ -406,7 +406,6 @@ def test_units_waiting_to_restart_get_a_stop_call_too(box: Box) -> None:
     stops = _stop_calls(box)
     for unit in (
         "hal0-api",
-        "hal0-openwebui",
         "hindsight-api",
         "hal0-agent@hermes",
         "hal0-bench-worker",
@@ -421,10 +420,9 @@ def test_slots_stop_after_the_programs_that_start_them_again(box: Box) -> None:
     request, hindsight-api through the API, the bench worker when an exclusive
     run ends (also when it is stopped). Stopped early, a slot comes back
     (Restart=always, container as hal0's uid) and userdel then fails (#3544).
-    hal0-openwebui has Wants=hal0-api.service with Restart=always, so it goes
-    first; the API goes right after the bench, before everything it can start
+    The API goes right after the bench, before everything it can start
     again through hal0's systemctl wrapper (the agents, the gateway, the memory
-    engine, hal0-hs-decide, Open WebUI); the slots go last, once nothing is left
+    engine, hal0-hs-decide); the slots go last, once nothing is left
     that can start one."""
     box.write(
         "listing",
@@ -438,14 +436,10 @@ def test_slots_stop_after_the_programs_that_start_them_again(box: Box) -> None:
     stops = _stop_calls(box)
     pos = {unit: stops.index(unit) for unit in set(stops)}
     api = pos["hal0-api"]
-    # Open WebUI first among the services (after the timers).
-    assert pos["hal0-openwebui"] < min(
-        pos[u] for u in stops if not u.endswith(".timer") and u != "hal0-openwebui"
-    ), stops
-    for unit in ("hal0-bench.timer", "hal0-honcho-sync.timer", "hal0-openwebui"):
+    for unit in ("hal0-bench.timer", "hal0-honcho-sync.timer"):
         assert pos[unit] < api, (unit, stops)
     # The bench worker and the bench stop before the API.
-    assert pos["hal0-openwebui"] < pos["hal0-bench-worker"] < pos["hal0-bench"] < api, stops
+    assert pos["hal0-bench-worker"] < pos["hal0-bench"] < api, stops
     # The API stops before the agents, the gateway, honcho, hal0-hs-decide and the memory engine.
     for unit in (
         "hal0-agent@extra",
@@ -879,7 +873,7 @@ _OTHER_IMAGE = "b" * 64
 def test_dangling_image_of_a_hal0_container_goes_and_another_programs_stays(box: Box) -> None:
     box.write(
         "containers",
-        f"hal0-slot-chat {_HAL0_IMAGE[:12]}\nhal0-openwebui {'c' * 12}\nsomeone-elses-db {_OTHER_IMAGE[:12]}\n",
+        f"hal0-slot-chat {_HAL0_IMAGE[:12]}\nhal0-slot-secondary {'c' * 12}\nsomeone-elses-db {_OTHER_IMAGE[:12]}\n",
     )
     box.write("dangling", f"{_HAL0_IMAGE[:12]}\n{_OTHER_IMAGE[:12]}\n{'d' * 12}\n")
     res = box.run(
@@ -909,7 +903,7 @@ def test_full_sha256_ids_are_stripped_and_matched_against_short_ids(box: Box) ->
     assert box.count(f"podman rmi {full_hal0[:12]}") == 1  # short id, recorded full
     assert box.count("podman rmi") == 1, box.log()  # the other program's stays
     # And the reverse: recorded short, listed with the full sha256: form.
-    box.write("containers", f"hal0-openwebui {full_hal0[:12]}\n")
+    box.write("containers", f"hal0-slot-secondary {full_hal0[:12]}\n")
     box.write("dangling", f"sha256:{full_hal0}\n")
     res = box.run("record_hal0_container_images\nremove_dangling_hal0_images podman")
     assert box.count(f"podman rmi {full_hal0}") == 1, box.log()
@@ -997,11 +991,11 @@ def test_without_a_removed_container_no_dangling_image_is_touched(box: Box) -> N
 
 
 def test_the_image_is_recorded_before_the_units_stop_took_the_container_away(box: Box) -> None:
-    """Slot containers go when their unit stops and Open WebUI runs with --rm, so
+    """Slot containers go when their unit stops, so
     by the time remove_hal0_containers runs there is nothing left to inspect."""
     box.write(
         "containers",
-        f"hal0-slot-chat {_HAL0_IMAGE[:12]}\nhal0-openwebui {'c' * 12}\nsomeone-elses-db {_OTHER_IMAGE[:12]}\n",
+        f"hal0-slot-chat {_HAL0_IMAGE[:12]}\nhal0-slot-secondary {'c' * 12}\nsomeone-elses-db {_OTHER_IMAGE[:12]}\n",
     )
     box.write("dangling", f"{_HAL0_IMAGE[:12]}\n{_OTHER_IMAGE[:12]}\n{'c' * 12}\n")
     res = box.run(
@@ -1036,32 +1030,32 @@ def test_a_repo_none_line_of_a_hal0_image_is_removed_by_id_and_unforced(box: Box
     assert box.count("podman rmi -f") == 0, box.log()
 
 
-_OWUI_HAL0 = "1a" * 6
-_OWUI_MINE = "2b" * 6
+_IMAGE_SERVER_HAL0 = "1a" * 6
+_IMAGE_SERVER_MINE = "2b" * 6
 _LLAMA_HAL0 = "3c" * 6
 _LLAMA_MINE = "4d" * 6
 
 
 def test_other_projects_images_go_only_when_a_hal0_container_ran_them(box: Box) -> None:
-    """Open WebUI, upstream llama.cpp and the halogen server are other projects'
+    """Image servers and upstream llama.cpp are other projects'
     images: a person can have their own copy. Only the one a hal0 container ran
     (recorded in this run) goes; the person's stays, whatever its name."""
     box.write(
         "containers",
-        f"hal0-openwebui {_OWUI_HAL0}\nhal0-slot-cuda {_LLAMA_HAL0}\nmy-webui {_OWUI_MINE}\n",
+        f"hal0-slot-secondary {_IMAGE_SERVER_HAL0}\nhal0-slot-cuda {_LLAMA_HAL0}\nmy-image-server {_IMAGE_SERVER_MINE}\n",
     )
     box.write(
         "images",
-        f"ghcr.io/open-webui/open-webui:<none> {_OWUI_HAL0}\n"
-        f"ghcr.io/open-webui/open-webui:main {_OWUI_MINE}\n"
+        f"ghcr.io/example/image-server:<none> {_IMAGE_SERVER_HAL0}\n"
+        f"ghcr.io/example/image-server:main {_IMAGE_SERVER_MINE}\n"
         f"ghcr.io/ggml-org/llama.cpp:server-cuda {_LLAMA_HAL0}\n"
         f"ghcr.io/ggml-org/llama.cpp:server-cuda-b1 {_LLAMA_MINE}\n"
         f"ghcr.io/peonist-ai/halogen-flash-server:0.18.22 {'5e' * 6}\n"
-        f"localhost/my-openwebui-build:dev {'6f' * 6}\n",
+        f"localhost/my-image-server-build:dev {'6f' * 6}\n",
     )
     res = box.run("record_hal0_container_images\nremove_hal0_images podman")
     assert res.returncode == 0, res.stdout + res.stderr
-    assert box.count(f"podman rmi {_OWUI_HAL0}") == 1, box.log()  # digest pull: by id
+    assert box.count(f"podman rmi {_IMAGE_SERVER_HAL0}") == 1, box.log()  # digest pull: by id
     assert box.count("podman rmi ghcr.io/ggml-org/llama.cpp:server-cuda") == 1
     removed = [line for line in box.log() if line.startswith("podman rmi")]
     assert len(removed) == 2, removed
@@ -1072,7 +1066,7 @@ def test_without_a_record_only_hal0s_own_repository_is_removed(box: Box) -> None
     box.write(
         "images",
         f"ghcr.io/hal0ai/hal0-runner-standard:1.2.3 {'7a' * 6}\n"
-        f"ghcr.io/open-webui/open-webui:main {_OWUI_MINE}\n"
+        f"ghcr.io/example/image-server:main {_IMAGE_SERVER_MINE}\n"
         f"ghcr.io/ggml-org/llama.cpp:server-cuda {_LLAMA_MINE}\n"
         f"ghcr.io/hal0ai-fork/hal0-runner-standard:1 {'8b' * 6}\n"
         f"docker.io/someone/hal0-toolbox-vulkan:1 {'9c' * 6}\n",

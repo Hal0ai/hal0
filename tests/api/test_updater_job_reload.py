@@ -74,7 +74,7 @@ def _on_disk(job_id: str) -> dict[str, Any]:
     [
         ("converge:hermes", _BUILD_ERROR),
         # Only the Hermes release builder is atomic; the others converge in place.
-        ("converge:openwebui", _GENERIC_ERROR),
+        ("converge:runner-images", _GENERIC_ERROR),
         ("converge:hindsight", _GENERIC_ERROR),
         (None, _GENERIC_ERROR),  # the apply route sets no phase
         ("prepare", _GENERIC_ERROR),
@@ -139,7 +139,7 @@ def test_a_finished_job_reloads_unchanged(
     ("component", "result", "message"),
     [
         ("hermes", {"status": "build_failed", "error": "stub"}, _BUILD_ERROR),
-        ("openwebui", {"status": "upgraded", "from": "a", "to": "b"}, _GENERIC_ERROR),
+        ("runner-images", {"status": "upgraded", "from": "a", "to": "b"}, _GENERIC_ERROR),
     ],
 )
 def test_a_converge_is_accepted_after_a_dead_one_was_polled(
@@ -302,10 +302,10 @@ def test_component_job_reloads_applied(
 
     monkeypatch.setattr(creg, "component_by_id", lambda cid: object())
     monkeypatch.setattr(crun, "converge_component", lambda comp, **kw: {"status": "converged"})
-    jobs = {"5000000000aa": _job("5000000000aa", "queued", "converge:openwebui")}
+    jobs = {"5000000000aa": _job("5000000000aa", "queued", "converge:runner-images")}
     u_mod._persist_job(jobs["5000000000aa"])
 
-    asyncio.run(u_mod._run_component_job(jobs, "5000000000aa", "openwebui", {}))
+    asyncio.run(u_mod._run_component_job(jobs, "5000000000aa", "runner-images", {}))
     app.state.update_jobs = {}
 
     final = client.get("/api/updates/status/5000000000aa").json()

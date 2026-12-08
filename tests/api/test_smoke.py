@@ -59,11 +59,11 @@ def test_docs_page(client: TestClient) -> None:
 
 
 def test_config_urls(client: TestClient) -> None:
-    """GET /api/config/urls returns hal0 API URL and openwebui URL."""
+    """GET /api/config/urls returns hal0 API URL and ComfyUI URL."""
     response = client.get("/api/config/urls")
     assert response.status_code == 200, f"Expected 200, got {response.status_code}"
     body = response.json()
     assert "api" in body, f"Missing 'api' key in /api/config/urls response: {body}"
-    assert "openwebui" in body, f"Missing 'openwebui' key in /api/config/urls response: {body}"
+    assert "comfyui" in body, f"Missing 'comfyui' key in /api/config/urls response: {body}"
     assert body["api"], "api URL must be non-empty"
-    assert body["openwebui"], "openwebui URL must be non-empty"
+    assert body["comfyui"], "ComfyUI URL must be non-empty"

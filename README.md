@@ -95,7 +95,7 @@ curl -fsSL https://hal0.dev/install.sh | sudo bash
 |---|---|
 | **Ollama** — pull a model, run it, hit one local API. | A dedicated slot per capability (chat, embed, rerank, STT, TTS, image) — each its own podman container with its own hardware backend, typed lifecycle, and per-slot logs, instead of one shared runtime doing everything. |
 | **llama.cpp** / `llama-server` — the inference engine itself. | hal0 runs llama.cpp *inside* systemd-supervised slots, with a state machine (`starting → warming → ready → …`), a model registry, automatic hardware-backend selection (ROCm/Vulkan/CUDA/CPU/NPU), and a benchmarking pipeline (`hal0 bench`) on top of it. |
-| **Open WebUI** — the chat frontend. | hal0 prewires OpenWebUI as the chat surface *and* is the backend it talks to — hardware probing, slot/model management, and a separate operator dashboard sit underneath, not just the chat window. |
+| **Open WebUI** — an OpenAI-compatible chat client. | Connect it to hal0's OpenAI-compatible API. hal0 manages the hardware, models, and slots. |
 | **LocalAI** — an OpenAI-compatible gateway over multiple backends. | hal0 adds a live operator dashboard, a hardware probe that drives backend selection automatically, systemd-managed container lifecycle per slot, and a signed self-update path with rollback. |
 
 ## Screenshots
@@ -116,7 +116,7 @@ curl -fsSL https://hal0.dev/install.sh | sudo bash
 <td width="33%"><a href="https://hal0.dev/docs/guides/enable-memory/"><img src="https://hal0.dev/screenshots/memory-graph.png" alt="Memory graph" width="100%"></a><br><sub><b>Memory</b> — Hindsight facts and graph extraction.</sub></td>
 </tr>
 <tr>
-<td width="33%"><a href="https://hal0.dev/docs/concepts/architecture/"><img src="https://hal0.dev/screenshots/services-page.png" alt="Services page" width="100%"></a><br><sub><b>Services</b> — Open WebUI, ComfyUI, Hermes and Hindsight with mDNS.</sub></td>
+<td width="33%"><a href="https://hal0.dev/docs/concepts/architecture/"><img src="https://hal0.dev/screenshots/services-page.png" alt="Services page" width="100%"></a><br><sub><b>Services</b> — ComfyUI, Hermes and Hindsight with mDNS.</sub></td>
 <td width="33%"><a href="https://hal0.dev/docs/concepts/slots/"><img src="https://hal0.dev/screenshots/stacks-tab.png" alt="Stacks" width="100%"></a><br><sub><b>Stacks</b> — declarative slot + profile + model bundles, applied atomically.</sub></td>
 <td width="33%"><a href="https://hal0.dev/docs/guides/configure/"><img src="https://hal0.dev/screenshots/settings-page.png" alt="Settings" width="100%"></a><br><sub><b>Settings</b> — full <code>hal0.toml</code> parity with an Advanced section.</sub></td>
 </tr>
@@ -174,7 +174,7 @@ curl -fsSL https://hal0.dev/install.sh | sudo HAL0_CHANNEL=preview bash
    `img` model and starts the slot; ComfyUI creates its model tree under the
    model store.
 7. **Service start** — enables and starts `hal0-api` + `hal0.target`, the
-   Hindsight memory engine, OpenWebUI on `:3001`, and the bundled Hermes
+   Hindsight memory engine and the bundled Hermes
    agent, unless you skipped them (on a terminal a component checklist comes
    first; see the knobs below). Hermes builds its own immutable release under
    `/var/lib/hal0/hermes/releases/` on a uv-managed CPython 3.14, so that
@@ -198,7 +198,6 @@ Full step list and the complete env-var table:
 | `HAL0_PULL_AGENT_MODEL=1` / `=0` | Opt in to the big agent pull unattended / force-skip it on a TTY |
 | `HAL0_IMAGE_MODELS=recommended` / `=<id>,<id>` / `=none` | Download starter image models unattended / skip the image step on a TTY |
 | `HAL0_PY_AUTOINSTALL=1` | Let the installer install `python3.12` when the box has no Python in 3.12-3.14 |
-| `--no-owui` / `HAL0_SKIP_OPENWEBUI=1` | Skip Open WebUI |
 | `--no-comfyui` / `HAL0_IMAGE_MODELS=none` | Skip the starter image models (the `img` slot still exists, parked) |
 | `--no-hermes` / `HAL0_SKIP_HERMES=1` | Skip the Hermes agent |
 | `--no-memory` / `HAL0_SKIP_HINDSIGHT=1` | Skip the Hindsight memory service |
@@ -638,11 +637,9 @@ content-addressed, host-redacted archive you can attach anywhere, and
   filtered per request — a tool only appears in the prompt if its target
   slot is enabled and its model carries the required labels.
 - **Companion-service management** — `/api/services` is the declarative
-  source of truth for Open WebUI, Hermes, Hindsight and ComfyUI:
+  source of truth for Hermes, Hindsight and ComfyUI:
   audit-logged systemd lifecycle actions (start/stop/restart/enable/
   disable), mDNS `.local` advertisement, and a dedicated Services page.
-  OpenWebUI is prewired at `:3001` with zero config; its Services card shows an Agents chip once Hermes profiles
-  are wired in.
 - **Image generation, day one** — `POST /v1/images/generations` via ComfyUI
   in the `img` slot container (ROCm), from a catalog of image models you
   install from the dashboard, `hal0 comfyui models install` or the installer.
@@ -690,10 +687,10 @@ inference, tools and memory. `hal0 agent install hermes` installs it.
 - **Updates are vetted commits.** `hal0 update component hermes --target
   <40-hex sha>` accepts only a commit listed in `VETTED_HERMES_REFS`; version
   strings are refused. The override stays until `--clear-override`.
-- **Profiles show up in Open WebUI.** hal0 registers one pinned, read-only
+- **Profiles appear in the OpenAI-compatible API.** hal0 registers one pinned, read-only
   upstream per profile that has an API key: `hermes` for the default profile
   and `hermes.<profile>` for the rest. `/v1/models` lists `hermes-agent` plus
-  one model id per served profile, so Open WebUI, Cline or a curl call can
+  one model id per served profile, so OpenAI-compatible clients can
   pick one. The request body is forwarded untouched, streaming or not, and a
   Hermes model never falls back to a slot: if the upstream is down you get
   `dispatch.upstream_unavailable` (502).
@@ -714,10 +711,6 @@ inference, tools and memory. `hal0 agent install hermes` installs it.
 - **Doctor rows.** `hal0 doctor all` checks `hermes-api` (upstream
   registration), `hermes_profiles_mcp`, `hermes_generation`,
   `hermes_delegation_slot` and `hal0_linger`.
-
-Tip for Open WebUI: set its task model to a plain slot model so chat titles
-and tags do not spend agent turns. Setup details are in
-[docs/guides/open-webui.mdx](./docs/guides/open-webui.mdx).
 
 See [docs/concepts/agents.mdx](./docs/concepts/agents.mdx),
 [docs/reference/mcp-tools.mdx](./docs/reference/mcp-tools.mdx) and
@@ -906,7 +899,7 @@ so it composes: `hal0 doctor && hal0 status`.
 ```sh
 hal0 doctor                       # re-run installer pre-flight
 hal0 doctor --plain               # ASCII-only output (for logs / CI)
-hal0 doctor --ports "8080 3001"   # override the port-collision check list
+hal0 doctor --ports "8080 8188"   # override the port-collision check list
 ```
 
 `hal0 doctor all` is the one to reach for when something is wrong but you
@@ -960,9 +953,7 @@ with `lsof -i :8080`, then either stop it or move hal0:
 HAL0_PORT=9090 sudo bash installer/install.sh
 ```
 
-After changing the port, update `/etc/hal0/api.env` and
-`/etc/hal0/openwebui.env` to match, then
-`systemctl restart hal0-api hal0-openwebui`.
+After changing the port, update `/etc/hal0/api.env`, then restart `hal0-api`.
 
 **`✗ pre-flight failed: less than 20GB free in /var/lib`** — free space or
 redirect model pulls to a bigger disk:
@@ -1318,7 +1309,7 @@ tracking issues carry release scope and dates. The project site has a
   OpenAI, Google AI Studio, Ollama, custom) with reactive CRUD, a per-model
   catalog where only enabled models route, a probe, and an `enabled` kill
   switch across CLI, MCP and API (the dashboard adds, tests and lists them)
-- **Companion services, one surface** — Open WebUI, ComfyUI, Hermes and
+- **Companion services, one surface** — ComfyUI, Hermes and
   Hindsight from a dashboard Services page with mDNS discovery
 - **FLM trio NPU packing** — chat + ASR + embed coresident on one AMDXDNA
   hardware context, toggled from the slot TOML's `[npu]` table

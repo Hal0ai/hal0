@@ -188,7 +188,7 @@ def _memory_budget_gb(hw: HardwareInfo) -> float:
 
       * AMD UMA (Strix Halo): the model pool is host RAM shared via GTT, so a
         cgroup cap binds it. Half the pool — leave RAM for the OS + the rest of
-        the stack (OpenWebUI, FastAPI, ...).
+        the local stack.
       * discrete GPU: dedicated VRAM, which a host cgroup does not cap.
       * CPU-only / GPU with no usable VRAM: half of MemAvailable, itself capped
         by any cgroup limit.

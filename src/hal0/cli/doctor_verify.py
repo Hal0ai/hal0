@@ -14,7 +14,6 @@ running-hal0 API endpoint that already aggregates the underlying probe::
     Runners          GET /api/health/system     SlotManager.list() errored dots
     Capability slots GET /api/capabilities      CapabilityOrchestrator.get_state
     Hindsight/banks  GET /api/memory/engine     :9177 /version + /v1/.../banks
-    OpenWebUI        GET /api/services/health    loopback :3001 /health probe
     Hermes           GET /api/services/health   `systemctl is-active` hal0-agent
 
 The report is deliberately NON-BLOCKING: a warn never fails an install. Only two
@@ -52,7 +51,6 @@ from hal0.health_report import (
     check_dns,
     check_hermes,
     check_memory,
-    check_openwebui,
     check_runners,
     overall_status,
 )
@@ -125,8 +123,6 @@ def _render_urls(console: Console, urls: dict[str, Any] | None) -> None:
         if lan and host and lan != host:
             lan_url = api_url.replace(host, lan, 1)
             lines.append(Text.from_markup(f"  Dashboard IP [cyan]{lan_url}[/cyan]"))
-    if isinstance(urls, dict) and urls.get("openwebui_enabled") and urls.get("openwebui"):
-        lines.append(Text.from_markup(f"  Chat (OWUI)  [cyan]{urls['openwebui']}[/cyan]"))
     if isinstance(urls, dict) and urls.get("hermes_enabled") and urls.get("hermes"):
         lines.append(Text.from_markup(f"  Hermes       [cyan]{urls['hermes']}[/cyan]"))
     if isinstance(urls, dict) and urls.get("comfyui"):
@@ -233,7 +229,6 @@ __all__ = [
     "check_dns",
     "check_hermes",
     "check_memory",
-    "check_openwebui",
     "check_runners",
     "gather_payloads",
     "overall_status",
