@@ -30,6 +30,27 @@ applying. Add those subsections to a version's section to surface them; see
 
 ## [Unreleased]
 
+Work toward hal0 2.0 (ADR-0069). This branch is not a release: several parts below are built and
+tested on their own but not yet joined end to end, and each says so.
+
+### Breaking
+
+- **Open WebUI and app installing are removed.** The companion unit, its component, the `hal0 app` commands, its environment rendering, the updater's refresh and repin steps and the first-run installer wiring are gone, with the wrapper commands that served them. hal0 no longer mints a bridge client for it. Chat moves to the dashboard's own Chat area. (#4504)
+- **Pi is removed**: the installer, the coder client and its bridge client. (#4505)
+- **Brain is removed**: the built-in chat engine and its routes. (#4506)
+- **The sunset shims and compatibility aliases marked for removal are gone**, among them the slot key `runtime`, which a slot write now refuses as an unknown key. (#4039)
+- **The 1.x dashboard is replaced.** The new one has six areas: Chat, Agents, Slots and models, Memory, Activity and Settings. Pages and links of the old dashboard do not exist in it. (#4492 to #4500)
+
+### Added
+
+- **Agent identity records** under `/api/identity`, and `GET /api/me`, which says who the caller is. (#4474)
+- **Sign-in for an agent install by pairing**: an install asks, the operator approves in the dashboard, and the install receives its key once. Pending requests are held in memory and do not survive a restart. (#4475)
+- **Projects and a merge gate.** A run that writes works in its own worktree of a project; its result reaches the project's branch only through a merge request that the gate passes or the operator approves, and a merge can be undone. (#4476)
+- **Delegated runs**: an agent starts a run for another agent, steers it, stops it and waits for it; the operator and the owning caller read the list, one run, its tree and its event stream. Nothing records run events yet, so the stream is empty until the Hermes plugin reports them. (#4477)
+- **Memory routes for 2.0** under `/api/memory2` (save, recall, session, read one), which move to `/api/memory` when 1.x memory routes are retired. (#4478)
+- **The Hermes plugin bundle** (tools for runs and memory, and health and activity reports to two agent-only routes). Its HTTP helper reads the agent key only from a regular file owned by the running account with no group or other access, refuses redirects, and keeps the key out of error text. Nothing installs the bundle into an agent yet. (#4479)
+- **The 2.0 dashboard**: shared components and one token file, a run tree and merge view, and the six areas. Models, Profiles and Backends lists are built as proposed and are not yet approved. Backup and restore, the diagnostics bundle, answering a run's question and the memory bank list have no backend route yet and show as unavailable. (#4492 to #4500)
+
 ## [1.9.0] — 2026-12-08
 
 ### Highlights
