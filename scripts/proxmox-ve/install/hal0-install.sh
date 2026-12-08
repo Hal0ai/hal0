@@ -34,7 +34,7 @@ if [[ "$var_hal0_openwebui" == "no" ]]; then
   export HAL0_SKIP_OPENWEBUI=1
 fi
 if [[ "$var_hal0_agents" == "no" ]]; then
-  export HAL0_SKIP_HERMES=1 HAL0_SKIP_PI=1
+  export HAL0_SKIP_HERMES=1
 fi
 if [[ "$var_hal0_image_models" == "yes" ]]; then
   export HAL0_IMAGE_MODELS=recommended

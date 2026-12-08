@@ -69,8 +69,8 @@ def test_summary_json_has_components_block(run_summary_py) -> None:
 
 
 def test_summary_json_components_keep_unavailable_reason(run_summary_py) -> None:
-    data = run_summary_py(components="pi=unavailable:needs npm (Node.js)\x1e")
-    assert data["components"] == {"pi": "unavailable:needs npm (Node.js)"}
+    data = run_summary_py(components="hindsight=unavailable:no usable Python\x1e")
+    assert data["components"] == {"hindsight": "unavailable:no usable Python"}
 
 
 def test_summary_json_components_empty_when_blob_missing(run_summary_py) -> None:
@@ -118,9 +118,9 @@ def _skipped_lines(states: str, *, upgrade: int = 0) -> list[str]:
 def test_skipped_line_labels_and_order() -> None:
     lines = _skipped_lines(
         "COMPONENT_STATES[brain]=skipped; COMPONENT_STATES[openwebui]=skipped;"
-        "COMPONENT_STATES[pi]=skipped; COMPONENT_STATES[hermes]=selected"
+        "COMPONENT_STATES[comfyui]=skipped; COMPONENT_STATES[hermes]=selected"
     )
-    assert lines == ["", "Components skipped: Open WebUI, Pi agent, Brain model"]
+    assert lines == ["", "Components skipped: Open WebUI, ComfyUI, Brain model"]
 
 
 def test_skipped_line_omitted_when_nothing_skipped() -> None:
@@ -128,12 +128,12 @@ def test_skipped_line_omitted_when_nothing_skipped() -> None:
 
 
 def test_skipped_line_omitted_on_upgrade() -> None:
-    assert _skipped_lines("COMPONENT_STATES[pi]=skipped", upgrade=1) == []
+    assert _skipped_lines("COMPONENT_STATES[brain]=skipped", upgrade=1) == []
 
 
 def test_skipped_line_ignores_unavailable_rows() -> None:
     lines = _skipped_lines(
-        "COMPONENT_STATES[pi]='unavailable:needs npm (Node.js)'; COMPONENT_STATES[brain]=skipped"
+        "COMPONENT_STATES[hindsight]='unavailable:no usable Python'; COMPONENT_STATES[brain]=skipped"
     )
     assert lines == ["", "Components skipped: Brain model"]
 
@@ -144,7 +144,7 @@ def test_skipped_line_empty_array_under_strict_mode() -> None:
 
 def test_skipped_line_wraps_inside_box_width() -> None:
     lines = _skipped_lines(
-        "for c in openwebui comfyui hermes pi hindsight brain; do COMPONENT_STATES[$c]=skipped; done"
+        "for c in openwebui comfyui hermes hindsight brain; do COMPONENT_STATES[$c]=skipped; done"
     )
     body = lines[1:]
     assert len(body) > 1
@@ -152,7 +152,7 @@ def test_skipped_line_wraps_inside_box_width() -> None:
     assert all(len(ln) <= 76 for ln in body)
     assert all(ln.startswith(" " * 20) for ln in body[1:])
     flat = " ".join(ln.strip().removeprefix("Components skipped: ") for ln in body)
-    assert flat == "Open WebUI, ComfyUI, Hermes agent, Pi agent, Hindsight memory, Brain model"
+    assert flat == "Open WebUI, ComfyUI, Hermes agent, Hindsight memory, Brain model"
 
 
 def _blob(states: str) -> str:
@@ -170,12 +170,12 @@ def _blob(states: str) -> str:
 def test_blob_round_trips_through_python_slice(run_summary_py) -> None:
     blob = _blob(
         "COMPONENT_STATES[hermes]=skipped; COMPONENT_STATES[openwebui]=selected;"
-        "COMPONENT_STATES[pi]='unavailable:needs npm (Node.js)'"
+        "COMPONENT_STATES[hindsight]='unavailable:no usable Python'"
     )
     assert run_summary_py(components=blob)["components"] == {
         "hermes": "skipped",
         "openwebui": "selected",
-        "pi": "unavailable:needs npm (Node.js)",
+        "hindsight": "unavailable:no usable Python",
     }
 
 

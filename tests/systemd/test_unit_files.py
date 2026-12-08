@@ -122,7 +122,7 @@ class TestServiceRuntime:
 
     def test_template_parameterised_by_id(self, template_text: str) -> None:
         # `%i` (the lowercase instance specifier) is what makes
-        # `hal0-agent@piccoder.service` work without a template edit.
+        # `hal0-agent@<id>.service` work without a template edit.
         assert "%i" in template_text
 
 

@@ -25,8 +25,8 @@
 # /etc/hal0 (config, including the agents' policy and override files under
 # /etc/hal0/agents) and /var/lib/hal0 (models, registry, OpenWebUI state,
 # and the agents' identity secret and data directories under
-# /var/lib/hal0/agents) so a re-install reuses them. A bundled agent's own
-# upstream packages (Pi's npm packages) stay installed with that state.
+# /var/lib/hal0/agents) so a re-install reuses them. An agent's own upstream
+# packages stay installed with that state.
 #
 # Both a default run and --purge (system mode) also undo the two host-wide
 # changes the installer made, only where hal0 demonstrably made them:

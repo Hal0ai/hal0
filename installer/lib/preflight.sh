@@ -1884,10 +1884,10 @@ preflight_node() {
 
 # ── Node.js provisioning ────────────────────────────────────────────────────
 # Node/npm is a HARD dependency for the dashboard Vite build (see the
-# "Dashboard UI" step in install.sh) — the pi-coder + opencode bundled
-# agents used to need it too (installer/agents/*.sh both shelled out to
-# npm) but those speculative drivers were deleted; hal0 v0.3 only ever
-# ships hermes, which doesn't need Node. install.sh used to only WARN on a
+# "Dashboard UI" step in install.sh) — the coding agents that used to ship
+# needed it too (their installer scripts shelled out to npm) but those
+# speculative drivers were deleted; hal0 only ever ships hermes, which
+# doesn't need Node. install.sh used to only WARN on a
 # missing/old npm; this resolves — or, when asked, auto-installs — a
 # Node >= NODE_MIN_MAJOR via the detected package manager, mirroring
 # resolve_main_python's pattern. Best-effort and never fatal: a Node-less

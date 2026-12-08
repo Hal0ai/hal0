@@ -27,17 +27,17 @@ _UNINSTALL = Path(__file__).resolve().parents[2] / "installer" / "uninstall.sh"
 def _tree(prefix: Path, *, companion_exit: int = 0) -> dict[str, Path]:
     etc = prefix / "etc" / "hal0" / "agents"
     var = prefix / "var" / "lib" / "hal0" / "agents"
-    (var / "pi" / "workspace").mkdir(parents=True)
+    (var / "widget" / "workspace").mkdir(parents=True)
     (var / "hermes").mkdir()
     etc.mkdir(parents=True)
     files = {
         "policy": etc / "hermes.toml",
-        "pi_policy": etc / "pi.toml",
+        "widget_policy": etc / "widget.toml",
         "override": etc / "hermes.override.env",
         "terminal": etc / "hermes-terminal-tool",
         "identity": var / "identity.bin",
         "session": var / "secret.bin",
-        "workspace_file": var / "pi" / "workspace" / "notes.md",
+        "workspace_file": var / "widget" / "workspace" / "notes.md",
         "hermes_data": var / "hermes" / "state.json",
     }
     for f in files.values():
@@ -45,10 +45,10 @@ def _tree(prefix: Path, *, companion_exit: int = 0) -> dict[str, Path]:
     # The companion records what it could still see when it ran: the agent's
     # own data directory must not have been removed underneath it.
     seen = prefix / "companion-saw"
-    companion = var / "pi" / "uninstall.sh"
+    companion = var / "widget" / "uninstall.sh"
     companion.write_text(
         "#!/bin/sh\n"
-        f'[ -f "{files["workspace_file"]}" ] && [ -f "{files["pi_policy"]}" ] '
+        f'[ -f "{files["workspace_file"]}" ] && [ -f "{files["widget_policy"]}" ] '
         f'&& echo intact > "{seen}"\n'
         f"exit {companion_exit}\n"
     )
@@ -56,7 +56,7 @@ def _tree(prefix: Path, *, companion_exit: int = 0) -> dict[str, Path]:
     files["companion"] = companion
     files["seen"] = seen
     # Something the default run does remove, to prove the teardown really ran.
-    venvs = prefix / "var" / "lib" / "hal0" / "venvs" / "pi"
+    venvs = prefix / "var" / "lib" / "hal0" / "venvs" / "widget"
     venvs.mkdir(parents=True)
     files["venvs"] = venvs
     return files
@@ -75,7 +75,7 @@ def _run(prefix: Path, *args: str, stdin: str = "") -> subprocess.CompletedProce
     )
 
 
-_KEPT = ("policy", "pi_policy", "override", "terminal", "identity", "session")
+_KEPT = ("policy", "widget_policy", "override", "terminal", "identity", "session")
 _STATE = (*_KEPT, "workspace_file", "hermes_data")
 
 
@@ -105,7 +105,7 @@ def test_purge_runs_the_companion_with_its_directory_intact_then_removes_all(
     proc = _run(tmp_path, "--purge", "--force")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert files["seen"].read_text().strip() == "intact"
-    assert "Ran uninstall companion for pi" in proc.stdout
+    assert "Ran uninstall companion for widget" in proc.stdout
     assert "No uninstall companion for hermes" in proc.stdout
     for name in (*_STATE, "companion"):
         assert not files[name].exists(), name
@@ -114,7 +114,7 @@ def test_purge_runs_the_companion_with_its_directory_intact_then_removes_all(
 def test_purge_with_a_failing_companion_still_removes_everything(tmp_path: Path) -> None:
     files = _tree(tmp_path, companion_exit=3)
     proc = _run(tmp_path, "--purge", "--force")
-    assert "Companion uninstall for pi returned non-zero" in proc.stdout + proc.stderr
+    assert "Companion uninstall for widget returned non-zero" in proc.stdout + proc.stderr
     for name in _STATE:
         assert not files[name].exists(), name
 
