@@ -156,3 +156,17 @@ def test_engine_down_is_503_and_writes_nothing(app: FastAPI, engine: FakeEngine)
     assert "memory.unavailable" in r.text
     assert app.state.memory2.seen_turns("s2") == set()
     assert engine.banks == {}
+
+
+def test_imported_one_x_stamp_recalls_and_creates_no_agent(
+    app: FastAPI, engine: FakeEngine
+) -> None:
+    engine.banks["hal0:shared"] = [
+        {"document_id": "imp1", "content": "old lore", "tags": ["agent:pi", "scope:global"]}
+    ]
+    before = {a.name for a in app.state.identity.list_agents()}
+    got = TestClient(app).post(
+        "/api/memory2/recall", json={"query": "lore"}, headers=_h(app, "builder")
+    )
+    assert [i["text"] for i in got.json()["items"]] == ["old lore"]
+    assert {a.name for a in app.state.identity.list_agents()} == before
