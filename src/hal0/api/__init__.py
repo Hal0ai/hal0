@@ -1195,6 +1195,7 @@ class BootState:
     bridge_reattach_task: asyncio.Task[int] | None = None
     bridge_maintenance_task: asyncio.Task[None] | None = None
     stop_bridge: Any = None
+    stop_runs: Any = None
     omni_router_client: httpx.AsyncClient | None = None
     boot_report: BootReport = field(default_factory=BootReport)
 
@@ -1705,6 +1706,18 @@ async def _boot_bridge(app: FastAPI, ctx: BootState) -> None:
         await built.close()
 
     ctx.stop_bridge = _stop_bridge
+
+
+async def _boot_runs(app: FastAPI, ctx: BootState) -> None:
+    """Phase — follow again every 2.0 run Hermes was still running (non-fatal)."""
+    from hal0.api.routes.runs import build_runs
+
+    ctx.stop_runs = _nothing_to_stop
+    _svc, _approvals, follower = build_runs(app)
+    if follower is None:
+        return
+    ctx.stop_runs = follower.stop
+    log.info("api.boot.runs_reattached", runs=await follower.reattach())
 
 
 def _log_bridge_reattach(task: asyncio.Task[int]) -> None:
@@ -2645,6 +2658,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _run_boot_phase(report, "hermes_upstreams", lambda: _boot_hermes_upstreams(app, ctx))
     await _run_boot_phase(report, "bridge_store", lambda: _boot_bridge_store(app, ctx))
     await _run_boot_phase(report, "bridge", lambda: _boot_bridge(app, ctx))
+    await _run_boot_phase(report, "runs", lambda: _boot_runs(app, ctx))
     # ``slot_reconcile`` starts the READY model-cache refresher (#2442) before
     # the AsyncExitStack below exists; a later phase failing must not leave
     # it subscribed.
@@ -2670,6 +2684,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if ctx.stop_bridge is not None:
             with contextlib.suppress(Exception):
                 await ctx.stop_bridge()
+        if ctx.stop_runs is not None:
+            with contextlib.suppress(Exception):
+                await ctx.stop_runs()
         raise
 
     from contextlib import AsyncExitStack
@@ -2691,6 +2708,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 ("write_watch_task", ctx.stop_write_watch_task),
                 ("hermes_reconcile_task", ctx.stop_hermes_reconcile_task),
                 ("bridge", ctx.stop_bridge),
+                ("runs", ctx.stop_runs),
             ):
                 stack.push_async_callback(_bounded_shutdown_step(name, stop))
             # The root CLI's way to decide an approval (ADR-0048). Never fails

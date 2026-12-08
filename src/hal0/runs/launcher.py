@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
 from hal0.bridge.hermes_client import HermesGateway
 from hal0.runs.tree import Run
@@ -36,6 +38,13 @@ class HermesLauncher:
             idempotency_key=run.id,
         )
         return str(out["run_id"])
+
+    def events(self, run: Run, last_seq: int) -> AsyncIterator[dict[str, Any]]:
+        """Hermes's event stream for the run, after ``last_seq``."""
+        return self._gw.events(self._profile(run), run.hermes_run_id or "", last_seq=last_seq)
+
+    async def snapshot(self, run: Run) -> dict[str, Any]:
+        return await self._gw.get_run(self._profile(run), run.hermes_run_id or "")
 
     async def steer(self, run: Run, text: str) -> None:
         await self._gw.steer(self._profile(run), run.hermes_run_id or "", text)

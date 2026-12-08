@@ -16,11 +16,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from hal0.errors import Unauthorized
 from hal0.identity.caller import Caller, require_agent, require_operator, resolve_caller
-from hal0.runs import Run, RunStore, RunTokens
+from hal0.runs import RunStore, RunTokens
 from hal0.runs.approvals import Approvals
+from hal0.runs.follower import RunFollower
 from hal0.runs.launcher import HermesLauncher
 from hal0.runs.scheduler import Scheduler
 from hal0.runs.service import RunService
+from hal0.runs.tree import run_view
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 
@@ -55,28 +57,39 @@ def require_caller(request: Request) -> Caller:
     return caller
 
 
-def run_service(request: Request) -> RunService:
-    svc = getattr(request.app.state, "run_service", None)
+def build_runs(app: Any) -> tuple[RunService, Approvals, RunFollower | None]:
+    """The run service, its approvals and its follower; each built once per app."""
+    svc = getattr(app.state, "run_service", None)
     if svc is None:
         from hal0.identity import IdentityStore
         from hal0.projects import ProjectStore
         from hal0.runs.scheduler import AlwaysFits
 
-        residency = getattr(request.app.state, "residency", None) or AlwaysFits()
+        residency = getattr(app.state, "residency", None) or AlwaysFits()
         svc = RunService(
             RunStore(), IdentityStore(), ProjectStore(), Scheduler(residency), HermesLauncher()
         )
-        request.app.state.run_service = svc
-    return svc
+        app.state.run_service = svc
+    held = getattr(app.state, "run_approvals", None)
+    launcher = svc._launcher
+    if held is None:
+        held = Approvals(svc.runs, HermesLauncher().approval)
+        app.state.run_approvals = held
+    follower = getattr(app.state, "run_follower", None)
+    if follower is None and isinstance(launcher, HermesLauncher):
+        follower = RunFollower(svc, launcher, held)
+        held.on_decided = follower.approval_decided
+        svc.follower = follower
+        app.state.run_follower = follower
+    return svc, held, follower
+
+
+def run_service(request: Request) -> RunService:
+    return build_runs(request.app)[0]
 
 
 def approvals(request: Request) -> Approvals:
-    held = getattr(request.app.state, "run_approvals", None)
-    if held is None:
-        launcher = HermesLauncher()
-        held = Approvals(run_service(request).runs, launcher.approval)
-        request.app.state.run_approvals = held
-    return held
+    return build_runs(request.app)[1]
 
 
 def install_run_tokens(app: Any) -> None:
@@ -84,21 +97,7 @@ def install_run_tokens(app: Any) -> None:
     app.state.run_tokens = RunTokens()
 
 
-def _json(r: Run) -> dict[str, Any]:
-    return {
-        "id": r.id,
-        "parent_id": r.parent_id,
-        "root_id": r.root_id,
-        "agent": r.agent,
-        "project": r.project,
-        "slot": r.slot,
-        "task": r.task,
-        "writes": r.writes,
-        "state": r.state,
-        "started_at": r.started_at.isoformat(),
-        "ended_at": r.ended_at.isoformat() if r.ended_at else None,
-        "session_id": r.session_id,
-    }
+_json = run_view
 
 
 @router.post("", status_code=201)

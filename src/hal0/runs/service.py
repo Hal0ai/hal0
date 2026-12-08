@@ -54,6 +54,10 @@ def owns_run(caller: Caller, run: Run) -> bool:
     return caller.kind == "agent" and caller.agent is not None and caller.agent.name == run.agent
 
 
+class Follower(Protocol):
+    def follow(self, run: Run) -> None: ...
+
+
 class RunService:
     def __init__(
         self,
@@ -67,6 +71,8 @@ class RunService:
     ) -> None:
         self.runs, self._identity, self._projects = runs, identity, projects
         self._sched, self._launcher, self._fold = scheduler, launcher, fold
+        #: Set by whoever builds the service; it reads the started run's events back.
+        self.follower: Follower | None = None
 
     # -- who may touch a run -------------------------------------------------
 
@@ -187,7 +193,10 @@ class RunService:
             self.runs.set_state(run.id, "failed")
             raise
         self.runs.attach(run.id, hermes_run_id=hermes_id, session_id=self._launcher.session_id(run))
-        return self.runs.set_state(run.id, "running")
+        running = self.runs.set_state(run.id, "running")
+        if self.follower is not None:
+            self.follower.follow(running)
+        return running
 
     async def drain(self, slot: str) -> None:
         """A slot went idle: start whatever the queue now admits."""
