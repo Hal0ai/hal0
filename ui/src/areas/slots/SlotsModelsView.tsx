@@ -52,6 +52,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const restart = useAreaMutation('POST', (name: string) => ROUTES.restart(name), { invalidate: [['slots']] })
   const create = useAreaMutation('POST', () => ROUTES.slots, { invalidate: [['slots']] })
   const rename = useAreaMutation('POST', (body: { from: string; new_name: string }) => ROUTES.rename(body.from), { invalidate: [['slots']] })
+  const setProfile = useAreaMutation('PUT', (body: { name: string; profile: string }) => ROUTES.config(body.name), { invalidate: [['slots']] })
   const swap = useAreaMutation('POST', (body: { name: string; model_id: string }) => ROUTES.swap(body.name), { invalidate: [['slots']] })
   const remove = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.slot(body.name), { invalidate: [['slots']] })
   const pull = useAreaMutation('POST', (body: { id: string }) => ROUTES.modelPull(body.id), { invalidate: [['model-pulls'], ['models']] })
@@ -119,12 +120,14 @@ export function SlotsModelsView({ route }: { route: Route }) {
 
   const onModalConfirm = async (body: SlotModalBody) => {
     // The modal shows the plain sentence for the step that failed, not the transport's text.
-    const failure = body.kind === 'rename' ? 'renameFailed' : body.kind === 'swap' ? 'swapFailed' : body.kind === 'delete' ? 'deleteFailed' : null
+    const failure = body.kind === 'rename' ? 'renameFailed' : body.kind === 'swap' || body.kind === 'profile' ? 'swapFailed' : body.kind === 'delete' ? 'deleteFailed' : null
     try {
       if (body.kind === 'create') {
         await create.run({ name: body.name, type: SLOT_TYPE[body.job], model: body.model, profile: body.profile })
       } else if (body.kind === 'rename') {
         await rename.run({ from: body.row.name, new_name: body.name })
+      } else if (body.kind === 'profile') {
+        await setProfile.run({ name: body.row.name, profile: body.profile })
       } else if (body.kind === 'swap') {
         await swap.run({ name: body.row.name, model_id: body.model })
       } else {
@@ -235,7 +238,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
       ) : (
         <EmptyState title={say('comingSoon')} />
       )}
-      <SlotDrawer row={drawer} onClose={() => setDrawer(null)} onAction={onAction} />
+      <SlotDrawer row={drawer} profiles={profiles} backends={backends} onClose={() => setDrawer(null)} onAction={onAction} onChangeProfile={(row) => setModal({ kind: 'profile', row })} />
       <SlotModals
         modal={modal}
         models={models}

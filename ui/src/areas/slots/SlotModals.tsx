@@ -5,7 +5,7 @@ import { Banner, Button, bytes, ConfirmModal, Field, Meter, Modal, Select, SlotP
 import { COPY, say } from './copy'
 import { fits, isValidSlotName, type ModelRow, type ProfileRow, type SlotJob, type SlotRow } from './rows'
 
-export type SlotModalKind = 'create' | 'rename' | 'delete' | 'swap'
+export type SlotModalKind = 'create' | 'rename' | 'delete' | 'swap' | 'profile'
 
 export interface SlotModal {
   kind: SlotModalKind
@@ -19,6 +19,7 @@ export type SlotModalBody =
   | { kind: 'rename'; name: string; row: SlotRow }
   | { kind: 'delete'; name: string; row: SlotRow }
   | { kind: 'swap'; name: string; model: string; row: SlotRow }
+  | { kind: 'profile'; profile: string; row: SlotRow }
 
 export interface SlotModalsProps {
   modal: SlotModal | null
@@ -239,6 +240,32 @@ function SwapModal({ row, models, freeBytes, onClose, onConfirm }: { row: SlotRo
   )
 }
 
+function ProfileModal({ row, profiles, onClose, onConfirm }: { row: SlotRow } & Pick<SlotModalsProps, 'profiles' | 'onClose' | 'onConfirm'>) {
+  const [picked, setPicked] = useState(row.profile ?? '')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const submit = async () => {
+    setPending(true)
+    setError(null)
+    try {
+      await onConfirm({ kind: 'profile', profile: picked, row })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <Modal title={COPY.label.setProfile} open onClose={onClose} footer={<Button variant="primary" disabled={!picked || picked === row.profile} pending={pending} onClick={() => void submit()}>{COPY.action.save}</Button>}>
+      <Field label={COPY.label.profile}>
+        <Select label={COPY.label.profile} value={picked} onChange={setPicked} options={profiles.map((p) => ({ value: p.name, label: p.name }))} />
+      </Field>
+      <p className="slots-note">{COPY.tip.setProfileNote}</p>
+      {error ? <Banner tone="err" title={error} /> : null}
+    </Modal>
+  )
+}
+
 export function SlotModals({ modal, models, profiles, slots, freeBytes, onClose, onConfirm }: SlotModalsProps) {
   if (!modal) return null
   if (modal.kind === 'create') return <CreateModal group={modal.group} models={models} profiles={profiles} slots={slots} onClose={onClose} onConfirm={onConfirm} />
@@ -248,6 +275,7 @@ export function SlotModals({ modal, models, profiles, slots, freeBytes, onClose,
   if (modal.kind === 'delete' && modal.row) {
     return <DeleteModal row={modal.row} onClose={onClose} onConfirm={onConfirm} />
   }
+  if (modal.kind === 'profile' && modal.row) return <ProfileModal row={modal.row} profiles={profiles} onClose={onClose} onConfirm={onConfirm} />
   if (modal.kind === 'swap' && modal.row) {
     return <SwapModal row={modal.row} models={models} freeBytes={freeBytes} onClose={onClose} onConfirm={onConfirm} />
   }

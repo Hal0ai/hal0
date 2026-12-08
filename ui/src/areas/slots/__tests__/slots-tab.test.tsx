@@ -158,3 +158,19 @@ describe('slots tab', () => {
 afterEach(() => {
   vi.unstubAllGlobals()
 })
+
+describe('slot drawer', () => {
+  test('test_drawer_has_footer_actions_swap_and_profile_change', async () => {
+    const { SlotDrawer } = await import('../SlotDrawer')
+    const calls: string[] = []
+    const row = slotRows([wire()])[0]
+    const m = mount(<SlotDrawer row={row} profiles={[]} backends={[]} onClose={() => undefined} onAction={(a) => calls.push(a.kind)} onChangeProfile={() => calls.push('profile')} />)
+    const labels = Array.from(document.body.querySelectorAll('.u-drawer button')).map((b) => b.textContent)
+    for (const l of ['Swap', 'Change', 'Unload', 'Restart', 'Rename', 'Delete']) expect(labels).toContain(l)
+    const click = (t: string) => (Array.from(document.body.querySelectorAll('.u-drawer button')).find((b) => b.textContent === t) as HTMLElement).click()
+    click('Unload')
+    click('Change')
+    expect(calls).toEqual(['unload', 'profile'])
+    m.unmount()
+  })
+})

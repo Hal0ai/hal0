@@ -20,6 +20,7 @@ export const ROUTES = {
   load: (name: string) => `/api/slots/${encodeURIComponent(name)}/load`,
   unload: (name: string) => `/api/slots/${encodeURIComponent(name)}/unload`,
   restart: (name: string) => `/api/slots/${encodeURIComponent(name)}/restart`,
+  config: (name: string) => `/api/slots/${encodeURIComponent(name)}/config`,
   swap: (name: string) => `/api/slots/${encodeURIComponent(name)}/swap`,
   rename: (name: string) => `/api/slots/${encodeURIComponent(name)}/rename`,
   logs: (name: string) => `/api/slots/${encodeURIComponent(name)}/logs`,
