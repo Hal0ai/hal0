@@ -311,10 +311,23 @@ def resolve_extraction_slot(
     candidates = [candidate_from_slot_mapping({**row, "type": "llm"}) for row in bound]
     helper = resolve_helper_slot(helper_setting, candidates)
     if helper is not None and helper.name:
-        window = next((r.get("context_length") for r in bound if r["name"] == helper.name), 0)
-        if not window or int(window) >= min_context:
-            return ExtractionSlot(helper.name, helper.name, "helper slot")
-        return ExtractionSlot(
-            "memory", "agent", f"agent slot, helper slot {helper.name} window too small"
-        )
+        raw = next((r.get("context_length") for r in bound if r["name"] == helper.name), None)
+        window = _window_tokens(raw)
+        if window is None:
+            # Unknown window: keep the helper (the slot's own limits apply) but say so.
+            log.debug("role_slots.extraction_helper_window_unknown", slot=helper.name)
+        elif window < min_context:
+            return ExtractionSlot(
+                "memory", "agent", f"agent slot, helper slot {helper.name} window too small"
+            )
+        return ExtractionSlot(helper.name, helper.name, "helper slot")
     return ExtractionSlot("memory", "agent", "agent slot, no other model")
+
+
+def _window_tokens(raw: Any) -> int | None:
+    """A context window as a positive int, or ``None`` when absent, zero or not a number."""
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None

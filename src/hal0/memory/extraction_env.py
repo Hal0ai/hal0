@@ -1119,6 +1119,7 @@ def expected_engine_env(
     include_showcase: bool = True,
     slots_dir: Path = SLOTS_DIR,
     embedder: Embedder | None = None,
+    slot: str | None = None,
 ) -> dict[str, str]:
     """The ``HINDSIGHT_API_*`` values hal0's drop-ins render for ``memory``.
 
@@ -1131,7 +1132,7 @@ def expected_engine_env(
     the engine would see it with no other drop-in present.
     """
     graph = memory.graph
-    limits = effective_limits(graph, slots_dir=slots_dir)
+    limits = effective_limits(graph, slots_dir=slots_dir, slot=slot)
     out: dict[str, str] = {}
     if include_extraction:
         out.update(_env_from_body(render_drop_in(graph.llm_timeout_s, limits=limits)))
@@ -1159,6 +1160,7 @@ def engine_env_report(
     showcase_path: Path | None = None,
     legacy_path: Path | None = None,
     slots_dir: Path = SLOTS_DIR,
+    slot: str | None = None,
 ) -> dict[str, Any]:
     """Does hindsight-api's unit env carry what hal0 renders? (#3388 / #3520 / #3389).
 
@@ -1225,6 +1227,7 @@ def engine_env_report(
                 include_showcase=showcase_present,
                 slots_dir=slots_dir,
                 embedder=view.render,
+                slot=slot,
             ).items()
             if not k.endswith("_API_KEY")
         }
@@ -1369,14 +1372,17 @@ def extraction_slot_parallel(
         return None
 
 
-def effective_limits(graph: MemoryGraphConfig, *, slots_dir: Path = SLOTS_DIR) -> ExtractionLimits:
+def effective_limits(
+    graph: MemoryGraphConfig, *, slots_dir: Path = SLOTS_DIR, slot: str | None = None
+) -> ExtractionLimits:
     """The limits the drop-in is rendered from: ``[memory.graph]`` held to the slot (#3347).
 
     The one answer for the graph PUT, the update reconcile and the status
     route, so the file they write and compare against cannot disagree.
     """
     return clamp_to_parallel(
-        ExtractionLimits.from_config(graph), extraction_slot_parallel(graph, slots_dir=slots_dir)
+        ExtractionLimits.from_config(graph),
+        extraction_slot_parallel(graph, slots_dir=slots_dir, slot=slot),
     )
 
 

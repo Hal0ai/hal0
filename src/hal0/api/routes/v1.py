@@ -66,6 +66,7 @@ from hal0.upstreams.catalog import (
 from hal0.upstreams.filters import apply_filters
 
 if TYPE_CHECKING:
+    from hal0.agents.role_slots import ExtractionSlot
     from hal0.comfyui.resolve import ResolvedImageModel
 
 log = structlog.get_logger("hal0-v1")
@@ -445,6 +446,63 @@ async def _read_json_body(request: Request) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+async def _extraction_slot_rows(request: Request) -> list[dict[str, Any]]:
+    """Model-bound text slots as ``{name, model_id, context_length}``, in process.
+
+    Reads the slot manager's mtime-cached TOML configs
+    (``SlotManager.iter_configs``) and the registry-backed context resolver. No
+    HTTP, no slot probe, no FLM catalog lookup — this runs on the hot path of
+    every memory call.
+    """
+    from hal0.api import _slot_ctx_size, _slot_model_id
+
+    sm = getattr(request.app.state, "slot_manager", None)
+    if sm is None:
+        return []
+    registry = getattr(request.app.state, "model_registry", None)
+    rows: list[dict[str, Any]] = []
+    for cfg in await sm.iter_configs():
+        name = str(cfg.get("name") or "").strip()
+        model_id = _slot_model_id(cfg)
+        if not name or not model_id or (cfg.get("type") or "").lower() != "llm":
+            continue
+        rows.append(
+            {
+                "name": name,
+                "model_id": model_id,
+                "context_length": _slot_ctx_size(cfg, registry, model_id),
+            }
+        )
+    return rows
+
+
+async def _effective_extraction_slot(request: Request) -> ExtractionSlot | None:
+    """Which slot serves memory extraction now, or ``None`` when it is not the
+    ``memory`` slot case (upstream model, explicit slot) or cannot be read.
+
+    Never raises: the caller falls back to today's answer (#4535).
+    """
+    from hal0.agents.role_slots import resolve_extraction_slot
+    from hal0.config.schema import MemoryGraphConfig
+    from hal0.memory.extraction_env import EXTRACTION_MIN_CONTEXT_TOKENS
+
+    try:
+        cfg = getattr(request.app.state, "hal0_config", None)
+        graph = getattr(getattr(cfg, "memory", None), "graph", None) or MemoryGraphConfig()
+        if graph.extraction_model or graph.extraction_slot != "memory":
+            return None
+        return resolve_extraction_slot(
+            extraction_model=None,
+            extraction_slot=graph.extraction_slot,
+            helper_setting=getattr(getattr(cfg, "agents", None), "helper_slot", None),
+            slots=await _extraction_slot_rows(request),
+            min_context=EXTRACTION_MIN_CONTEXT_TOKENS,
+        )
+    except Exception as exc:
+        log.debug("v1.extraction_slot_unreadable", error=str(exc))
+        return None
+
+
 async def _memory_alias_target(request: Request) -> tuple[str, str]:
     """What ``hal0/memory`` resolves to right now (#2919, #4535).
 
@@ -453,34 +511,22 @@ async def _memory_alias_target(request: Request) -> tuple[str, str]:
     the engine's very next call, no restart. A bare app without the lifespan
     (router-only tests) behaves like the schema default. When the ``memory``
     slot has no model, ``[agents].helper_slot`` may name the slot that serves
-    extraction instead (:func:`hal0.agents.role_slots.resolve_extraction_slot`).
+    extraction instead (:func:`hal0.agents.role_slots.resolve_extraction_slot`);
+    any failure reading the slots leaves today's answer.
     """
-    from hal0.agents.role_slots import resolve_extraction_slot
     from hal0.config.schema import MemoryGraphConfig
-    from hal0.memory.extraction_env import (
-        EXTRACTION_MIN_CONTEXT_TOKENS,
-        extraction_model_name,
-        memory_engine_target,
-    )
+    from hal0.memory.extraction_env import extraction_model_name, memory_engine_target
 
     cfg = getattr(request.app.state, "hal0_config", None)
     graph = getattr(getattr(cfg, "memory", None), "graph", None)
     if graph is None:
         graph = MemoryGraphConfig()
     kind, target = memory_engine_target(graph)
-    if kind != "slot" or graph.extraction_slot != "memory":
+    if kind != "slot":
         return kind, target
-    views = await _normalize_slot_views(request)
-    pick = resolve_extraction_slot(
-        extraction_model=None,
-        extraction_slot=graph.extraction_slot,
-        helper_setting=getattr(getattr(cfg, "agents", None), "helper_slot", None),
-        slots=[
-            {"name": v.name, "model_id": v.model_id, "context_length": v.context_length}
-            for v in views
-        ],
-        min_context=EXTRACTION_MIN_CONTEXT_TOKENS,
-    )
+    pick = await _effective_extraction_slot(request)
+    if pick is None:
+        return kind, target
     return kind, extraction_model_name(pick.slot)
 
 

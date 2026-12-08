@@ -432,3 +432,131 @@ async def test_memory_alias_stays_on_memory_when_the_helper_is_off() -> None:
 
     slots = [s for s in _three_chat_slots() if s["name"] != "memory"]
     assert await _memory_alias_target(_req_with_helper(slots, "off")) == ("slot", "hal0/memory")
+
+
+# ── #4535: the hot path never raises, and does no network call ───────────────
+
+
+class _ExplodingSlotManager:
+    async def iter_configs(self) -> list[dict[str, Any]]:
+        raise RuntimeError("slot store unreadable")
+
+
+def _llm(name: str, model: str, **extra: Any) -> dict[str, Any]:
+    return {"name": name, "type": "llm", "port": 8001, "model": {"default": model}, **extra}
+
+
+@pytest.mark.asyncio
+async def test_memory_alias_falls_back_when_the_slot_views_raise() -> None:
+    from hal0.api.routes.v1 import _memory_alias_target
+    from hal0.config.schema import MemoryGraphConfig
+    from hal0.memory.extraction_env import memory_engine_target
+
+    req = _req_with_helper([], "utility")
+    req.app.state.slot_manager = _ExplodingSlotManager()
+    assert await _memory_alias_target(req) == memory_engine_target(MemoryGraphConfig())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [{}, {"name": None}, {"type": "llm"}, {"name": "x", "type": "llm", "model": None}],
+        [_llm("agent", "m"), _llm("utility", "u", context_length="lots")],
+        [_llm("agent", "m"), {"name": "utility", "type": "llm", "model": "not-a-dict"}],
+    ],
+)
+async def test_memory_alias_survives_odd_slot_rows(rows: list[dict[str, Any]]) -> None:
+    from hal0.api.routes.v1 import _memory_alias_target
+
+    kind, target = await _memory_alias_target(_req_with_helper(rows, "utility"))
+    assert kind == "slot" and target.startswith("hal0/")
+
+
+@pytest.mark.asyncio
+async def test_non_numeric_window_keeps_the_helper_and_logs() -> None:
+    """An unknown helper window is kept (the slot's own limits apply), not refused."""
+    from hal0.api.routes.v1 import _effective_extraction_slot
+
+    rows = [_llm("agent", "m"), _llm("utility", "u")]
+    pick = await _effective_extraction_slot(_req_with_helper(rows, "utility"))
+    assert pick is not None and (pick.slot, pick.reason) == ("utility", "helper slot")
+
+
+@pytest.mark.asyncio
+async def test_slot_rows_come_from_the_in_process_manager_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No HTTP: any httpx / socket use during the resolution fails the test."""
+    import socket
+
+    import httpx
+
+    from hal0.api.routes.v1 import _memory_alias_target
+
+    def _no_net(*a: Any, **k: Any) -> Any:
+        raise AssertionError("network call on the memory hot path")
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", _no_net)
+    monkeypatch.setattr(httpx.Client, "send", _no_net)
+    monkeypatch.setattr(socket.socket, "connect", _no_net)
+    rows = [_llm("agent", "m"), _llm("utility", "u")]
+    assert await _memory_alias_target(_req_with_helper(rows, "")) == ("slot", "hal0/utility")
+
+
+# ── #4535: the background gate follows the effective slot ────────────────────
+
+
+@pytest.mark.asyncio
+async def test_gate_reads_the_helper_slots_parallel(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hal0.api.routes import v1
+    from hal0.memory import extraction_env as ee
+
+    seen: list[str] = []
+
+    def _cfg(name: str, slots_dir: Any) -> dict[str, Any]:
+        seen.append(name)
+        return {"parallel": 1} if name == "utility" else {"parallel": 4}
+
+    monkeypatch.setattr(ee, "_extraction_slot_config", _cfg)
+    monkeypatch.setattr(
+        "hal0.providers.container.slot_parallel_sequences", lambda raw: raw["parallel"]
+    )
+    rows = [_llm("agent", "m"), _llm("utility", "u")]
+    assert await v1._gated_slot_parallel(_req_with_helper(rows, "")) == 1
+    assert seen == ["utility"]
+
+
+@pytest.mark.asyncio
+async def test_gate_stays_on_memory_when_it_is_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hal0.api.routes import v1
+    from hal0.memory import extraction_env as ee
+
+    seen: list[str] = []
+    monkeypatch.setattr(ee, "_extraction_slot_config", lambda n, d: seen.append(n) or {"p": 3})
+    monkeypatch.setattr("hal0.providers.container.slot_parallel_sequences", lambda raw: raw["p"])
+    rows = [_llm("agent", "m"), _llm("memory", "mm"), _llm("utility", "u")]
+    assert await v1._gated_slot_parallel(_req_with_helper(rows, "utility")) == 3
+    assert seen == ["memory"]
+
+
+# ── #4535: provisioning and /v1 give the same slot ──────────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("helper", ["", "off", "utility"])
+async def test_provisioning_and_v1_pick_the_same_slot(helper: str) -> None:
+    from hal0.agents.hermes_provision import _extraction_helper_model
+    from hal0.api.routes.v1 import _memory_alias_target
+
+    rows = [_llm("agent", "m"), _llm("utility", "u")]
+    _kind, v1_target = await _memory_alias_target(_req_with_helper(rows, helper))
+    listing = [
+        {"name": r["name"], "type": "llm", "model_default": r["model"]["default"]} for r in rows
+    ]
+    prov = _extraction_helper_model("hal0/memory", MemoryGraphConfigStub(), helper, (200, listing))
+    assert prov == v1_target if helper != "off" else prov == "hal0/memory"
+
+
+class MemoryGraphConfigStub:
+    extraction_slot = "memory"

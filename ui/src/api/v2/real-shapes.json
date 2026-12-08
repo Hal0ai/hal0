@@ -329,6 +329,8 @@
           "worker_slots": "number"
         },
         "extraction_model": "null",
+        "extraction_reason": "string",
+        "extraction_serving": "string",
         "extraction_slot": "string",
         "extraction_slot_parallel": "null",
         "in_flight": "number",

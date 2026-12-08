@@ -1229,3 +1229,52 @@ def test_graph_status_unresolved_when_nothing_is_bound(
     body = _status_for(stub_wrapper, [("memory", False), ("agent", False)])
     assert body["slot_resolves"] is False
     assert body["served_by"] is None
+
+
+@pytest.mark.parametrize(
+    ("slots", "helper", "serving", "reason"),
+    [
+        ({"agent": 65536}, "", "agent", "agent slot, no other model"),
+        ({"agent": 65536, "utility": 32768}, "", "utility", "helper slot"),
+        ({"agent": 65536, "memory": 32768, "utility": 32768}, "", "memory", "memory slot"),
+        ({"agent": 65536, "utility": 4096}, "", "agent", "window too small"),
+    ],
+)
+def test_graph_status_says_which_slot_serves_extraction_and_why(
+    stub_wrapper: StubWrapper,
+    hal0_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    slots: dict[str, int],
+    helper: str,
+    serving: str,
+    reason: str,
+) -> None:
+    from hal0.config.schema import AgentsConfig, Hal0Config, MemoryConfig, MemoryGraphConfig
+
+    app = _build_app(stub_wrapper)
+    mgr = MagicMock()
+    mgr.iter_configs = AsyncMock(
+        return_value=[
+            {
+                "name": n,
+                "type": "llm",
+                "enabled": True,
+                "model_id": f"model-{n}",
+                "context_length": ctx,
+            }
+            for n, ctx in slots.items()
+        ]
+    )
+    monkeypatch.setattr(
+        "hal0.providers.container.slot_effective_context",
+        lambda cfg, registry=None: (cfg.get("context_length"), "test"),
+    )
+    app.state.slot_manager = mgr
+    app.state.hal0_config = Hal0Config(
+        memory=MemoryConfig(graph=MemoryGraphConfig(extraction_slot="memory")),
+        agents=AgentsConfig(helper_slot=helper),
+    )
+    with TestClient(app) as c:
+        body = c.get("/api/memory/graph/status").json()
+    assert body["extraction_serving"] == serving
+    assert reason in body["extraction_reason"]
