@@ -8,6 +8,9 @@ export const COPY: Copy = {
     ownModel: 'Own model',
     worktree: 'Worktree',
     readOnly: 'Read only',
+    manual: 'Manual',
+    smart: 'Smart',
+    auto: 'Auto',
   },
   header: {
     agent: 'Agent',
