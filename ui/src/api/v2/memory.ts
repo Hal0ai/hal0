@@ -150,22 +150,28 @@ const tagValue = (tags: string[], name: string): string | null => {
   return hit ? hit.slice(name.length + 1) : null
 }
 
+const KIND_OF_FACT_TYPE: Record<string, MemoryItem['kind']> = { world: 'fact', experience: 'event', observation: 'learned' }
+
+/** A memory row as the engine sends it. The writer is the `agent:` tag, the time `mentioned_at`, wrong is `state: invalidated`. */
 export function toMemoryItem(raw: unknown, fallbackBank = ''): MemoryItem {
   const o = obj(raw)
   const tags = list(o.tags).filter((t): t is string => typeof t === 'string')
-  const kind = o.kind === 'decision' || o.kind === 'outcome' || o.kind === 'plan' ? o.kind : 'fact'
-  // The engine row has no agent or time field of its own: the writer rides in an `agent:` tag, the time in `mentioned_at`.
+  const kindTag = tagValue(tags, 'kind')
   return {
     id: str(o.id),
     text: str(o.text),
     bank: str(o.bank) || fallbackBank,
     tags,
-    kind,
-    agent: str(o.agent) || tagValue(tags, 'agent') || '',
-    install: tagValue(tags, 'install'),
-    run: tagValue(tags, 'run'),
-    promoted_from: tagValue(tags, 'promoted_from'),
-    created_at: str(o.created_at) || str(o.mentioned_at) || str(o.date),
+    kind: KIND_OF_FACT_TYPE[str(o.fact_type)] ?? 'fact',
+    agent: tagValue(tags, 'agent') || '',
+    source: str(obj(o.metadata).source),
+    durable: kindTag === 'durable' ? true : kindTag === 'ephemeral' ? false : null,
+    sources: list(o.source_memory_ids).filter((t): t is string => typeof t === 'string'),
+    state: o.state === 'invalidated' ? 'invalidated' : 'valid',
+    install: null,
+    run: null,
+    promoted_from: null,
+    created_at: str(o.mentioned_at) || str(o.date),
   }
 }
 
@@ -180,9 +186,9 @@ export function consolidationSummary(banks: Bank[]): { on: number; total: number
   return { on: banks.filter((b) => b.consolidation).length, total: banks.length }
 }
 
-/** A promoted memory was copied out of a private bank. */
+/** A memory consolidation wrote: a summary built from other memories. */
 export function isPromoted(m: MemoryItem): boolean {
-  return Boolean(m.promoted_from)
+  return m.kind === 'learned'
 }
 
 /** The project a memory belongs to, from its tags. */
@@ -195,7 +201,7 @@ export function projectTag(m: MemoryItem): string | null {
 export type MemoryHow = 'asked' | 'hook' | 'promoted'
 export function memoryHow(m: MemoryItem): MemoryHow {
   if (isPromoted(m)) return 'promoted'
-  return m.run || m.install ? 'hook' : 'asked'
+  return m.durable === false ? 'hook' : 'asked'
 }
 
 /** A slot that can run a model, so consolidation may run on it. */

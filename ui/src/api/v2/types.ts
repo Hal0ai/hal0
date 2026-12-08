@@ -110,13 +110,25 @@ export interface Bank {
   memories: number
 }
 
+/** One memory as the engine lists it (see engine-shapes.json). The kind is the engine's fact type. */
 export interface MemoryItem {
   id: string
   text: string
   bank: string
   tags: string[]
-  kind: 'fact' | 'decision' | 'outcome' | 'plan'
+  /** `fact` is the engine's `world`, `event` its `experience`, `learned` its `observation` (a summary consolidation wrote). */
+  kind: 'fact' | 'event' | 'learned'
+  /** Who wrote it: the `agent:` tag. */
   agent: string
+  /** Which hook or tool saved it (`metadata.source`), or an empty string. */
+  source?: string
+  /** `kind:durable` or `kind:ephemeral` tag; null when the writer set neither. */
+  durable?: boolean | null
+  /** Ids of the memories a `learned` summary was built from. */
+  sources?: string[]
+  /** The engine marks a wrong memory `invalidated`. */
+  state?: 'valid' | 'invalidated'
+  /** Ids the install and run links need; the engine row carries neither, so they stay null. */
   install: string | null
   run: string | null
   promoted_from: string | null

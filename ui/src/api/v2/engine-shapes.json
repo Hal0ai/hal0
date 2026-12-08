@@ -28,19 +28,31 @@
         "items": [
           {
             "chunk_id": "string",
+            "consolidated_at": "string",
+            "consolidation_failed_at": "null",
             "context": "string",
             "date": "string",
             "document_id": "string",
+            "edited_at": "null",
             "entities": "string",
             "fact_type": "string",
             "id": "string",
+            "invalidated_at": "null",
+            "invalidation_reason": "null",
             "mentioned_at": "string",
+            "metadata": {
+              "source": "string"
+            },
             "occurred_end": "null",
             "occurred_start": "null",
+            "proof_count": "number",
+            "source_memory_ids": [],
+            "state": "string",
             "tags": [
               "string"
             ],
-            "text": "string"
+            "text": "string",
+            "updated_at": "string"
           }
         ],
         "limit": "number",
@@ -56,8 +68,25 @@
         "failed_consolidation": "number",
         "failed_operations": "number",
         "last_consolidated_at": "string",
+        "last_memory_write_at": "string",
+        "links_by_link_type": {
+          "entity": "number",
+          "semantic": "number",
+          "temporal": "number"
+        },
+        "nodes_by_fact_type": {
+          "experience": "number",
+          "observation": "number",
+          "world": "number"
+        },
+        "operations_by_status": {
+          "completed": "number",
+          "processing": "number"
+        },
+        "paused_mental_models": "number",
         "pending_consolidation": "number",
         "pending_operations": "number",
+        "total_documents": "number",
         "total_links": "number",
         "total_nodes": "number",
         "total_observations": "number"

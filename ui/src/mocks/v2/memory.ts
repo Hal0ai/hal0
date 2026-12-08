@@ -41,14 +41,14 @@ const BANKS: BankRow[] = [
 ]
 
 const MEMORIES: MemoryItem[] = [
-  { id: 'mem-1', text: 'The site deploys from the main branch.', bank: 'hal0:shared', tags: ['project:website', 'plan:pricing'], kind: 'fact', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: T },
-  { id: 'mem-2', text: 'Prices come from lib/prices.ts; the yearly toggle only changes which column is shown.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', install: 'inst-1', run: 'run-4f2b', promoted_from: null, created_at: T },
-  { id: 'mem-3', text: 'The copy matched the plan. The yearly price is two months free.', bank: 'hal0:shared', tags: ['project:website', 'agent:scout'], kind: 'outcome', agent: 'scout', install: null, run: 'run-4f2c', promoted_from: null, created_at: T },
-  { id: 'mem-4', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', install: 'inst-1', run: 'run-4f2b', promoted_from: 'mem-5', created_at: T },
-  { id: 'mem-5', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:agent:builder', tags: ['project:website'], kind: 'fact', agent: 'builder', install: 'inst-1', run: 'run-4f2b', promoted_from: null, created_at: T },
-  { id: 'mem-6', text: 'Playwright runs headless here. The toggle test waits for the price text to change before it checks.', bank: 'hal0:agent:scout', tags: ['project:website'], kind: 'fact', agent: 'scout', install: 'inst-2', run: 'run-4f2c', promoted_from: null, created_at: T },
-  { id: 'mem-7', text: 'Morning summaries go in the website project chat, kept short.', bank: 'hal0:agent:hal0', tags: ['project:website'], kind: 'plan', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: T },
-  { id: 'mem-8', text: 'This repo uses npm, not pnpm.', bank: 'hal0:agent:hal0', tags: ['topic:repo'], kind: 'fact', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: T },
+  { id: 'mem-1', text: 'The site deploys from the main branch.', bank: 'hal0:shared', tags: ['project:website', 'plan:pricing'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', install: null, run: null, promoted_from: null, created_at: T },
+  { id: 'mem-2', text: 'Prices come from lib/prices.ts; the yearly toggle only changes which column is shown.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', source: 'hermes', durable: true, sources: [], state: 'valid', install: 'inst-1', run: 'run-4f2b', promoted_from: null, created_at: T },
+  { id: 'mem-3', text: 'The copy matched the plan. The yearly price is two months free.', bank: 'hal0:shared', tags: ['project:website', 'agent:scout'], kind: 'event', agent: 'scout', source: 'hermes', durable: true, sources: [], state: 'valid', install: null, run: 'run-4f2c', promoted_from: null, created_at: T },
+  { id: 'mem-4', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', source: 'hermes', durable: true, sources: [], state: 'valid', install: 'inst-1', run: 'run-4f2b', promoted_from: 'mem-5', created_at: T },
+  { id: 'mem-5', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:agent:builder', tags: ['project:website'], kind: 'fact', agent: 'builder', source: 'hermes', durable: true, sources: [], state: 'valid', install: 'inst-1', run: 'run-4f2b', promoted_from: null, created_at: T },
+  { id: 'mem-6', text: 'Playwright runs headless here. The toggle test waits for the price text to change before it checks.', bank: 'hal0:agent:scout', tags: ['project:website'], kind: 'fact', agent: 'scout', source: 'hermes', durable: true, sources: [], state: 'valid', install: 'inst-2', run: 'run-4f2c', promoted_from: null, created_at: T },
+  { id: 'mem-7', text: 'Morning summaries go in the website project chat, kept short.', bank: 'hal0:agent:hal0', tags: ['project:website'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', install: null, run: null, promoted_from: null, created_at: T },
+  { id: 'mem-8', text: 'This repo uses npm, not pnpm.', bank: 'hal0:agent:hal0', tags: ['topic:repo'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', install: null, run: null, promoted_from: null, created_at: T },
 ]
 
 const PAGES: KnowledgePageRow[] = [
@@ -88,7 +88,7 @@ const LONG_TEXT =
   'The pricing toggle is a client component, and its prices come from lib/prices.ts, which means the yearly toggle only changes which column is shown and never changes the value itself.'
 
 const LONG_MEMORIES: MemoryItem[] = [
-  { id: 'mem-long-1', text: LONG_TEXT, bank: 'hal0:shared', tags: ['project:a-very-long-project-name', 'agent:claude-code-with-a-very-long-name'], kind: 'fact', agent: 'claude-code-with-a-very-long-name', install: 'inst-long', run: 'run-long', promoted_from: null, created_at: T },
+  { id: 'mem-long-1', text: LONG_TEXT, bank: 'hal0:shared', tags: ['project:a-very-long-project-name', 'agent:claude-code-with-a-very-long-name'], kind: 'fact', agent: 'claude-code-with-a-very-long-name', source: 'hermes', durable: true, sources: [], state: 'valid', install: 'inst-long', run: 'run-long', promoted_from: null, created_at: T },
   ...Array.from({ length: 12 }, (_, i) => ({
     id: `mem-long-${i + 2}`,
     text: `Memory number ${i + 2} of the long variant, kept short enough for one line.`,
@@ -154,13 +154,14 @@ const engineBank = (b: BankRow) => ({
   last_write_at: T,
 })
 
-/** A memory as the engine lists it: no kind or agent field, the writer rides in a tag. */
+/** A memory as the engine lists it: the writer rides in an `agent:` tag, the fact type is world, experience or observation. */
+const FACT_TYPE: Record<MemoryItem['kind'], string> = { fact: 'world', event: 'experience', learned: 'observation' }
 const engineMemory = (m: MemoryItem) => ({
   id: m.id,
   text: m.text,
-  context: '',
+  context: m.agent,
   date: m.created_at,
-  fact_type: 'world',
+  fact_type: FACT_TYPE[m.kind],
   mentioned_at: m.created_at,
   occurred_start: null,
   occurred_end: null,
@@ -170,10 +171,19 @@ const engineMemory = (m: MemoryItem) => ({
   tags: [
     ...m.tags.filter((t) => !t.startsWith('agent:')),
     ...(m.agent ? [`agent:${m.agent}`] : []),
-    ...(m.install ? [`install:${m.install}`] : []),
-    ...(m.run ? [`run:${m.run}`] : []),
-    ...(m.promoted_from ? [`promoted_from:${m.promoted_from}`] : []),
+    ...(m.durable === null ? [] : [`kind:${m.durable ? 'durable' : 'ephemeral'}`]),
+    'visibility:private',
   ],
+  metadata: m.source ? { source: m.source } : {},
+  state: m.state,
+  proof_count: 1,
+  source_memory_ids: m.sources,
+  consolidated_at: m.kind === 'learned' ? null : m.created_at,
+  consolidation_failed_at: null,
+  edited_at: null,
+  invalidated_at: m.state === 'invalidated' ? m.created_at : null,
+  invalidation_reason: null,
+  updated_at: m.created_at,
 })
 
 const ok = (body: unknown) => ({ status: 200, body })

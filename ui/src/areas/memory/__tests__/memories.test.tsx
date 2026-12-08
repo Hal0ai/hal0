@@ -42,9 +42,9 @@ const BANKS: BankRow[] = [
 
 const ITEMS: MemoryItem[] = [
   { id: 'mem-1', text: 'The site deploys from the main branch.', bank: 'hal0:shared', tags: ['project:website', 'topic:deploy'], kind: 'fact', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: '2026-12-08T09:00:00Z' },
-  { id: 'mem-2', text: 'Prices come from lib/prices.ts.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'decision', agent: 'builder', install: 'inst-1', run: 'run-4f2b', promoted_from: null, created_at: '2026-12-08T09:00:00Z' },
+  { id: 'mem-2', text: 'Prices come from lib/prices.ts.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'event', agent: 'builder', install: 'inst-1', run: 'run-4f2b', promoted_from: null, created_at: '2026-12-08T09:00:00Z' },
   { id: 'mem-3', text: 'The pricing toggle is a client component.', bank: 'hal0:shared', tags: ['project:website'], kind: 'fact', agent: 'builder', install: 'inst-1', run: 'run-4f2b', promoted_from: 'mem-9', created_at: '2026-12-08T09:00:00Z' },
-  { id: 'mem-4', text: 'Only the hal0 bank sees this one.', bank: 'hal0:agent:hal0', tags: ['topic:private'], kind: 'plan', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: '2026-12-08T09:00:00Z' },
+  { id: 'mem-4', text: 'Only the hal0 bank sees this one.', bank: 'hal0:agent:hal0', tags: ['topic:private'], kind: 'fact', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: '2026-12-08T09:00:00Z' },
 ]
 
 function tab(over: Partial<ComponentProps<typeof MemoriesTab>> = {}) {

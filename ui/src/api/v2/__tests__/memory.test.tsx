@@ -71,12 +71,12 @@ describe('memory hooks', () => {
     expect(consolidationSummary([])).toEqual({ on: 0, total: 0 })
   })
 
-  test('test_is_promoted_reads_promoted_from', () => {
+  test('test_learned_memories_are_the_promoted_ones', () => {
     const base = { id: 'm', text: 't', bank: 'hal0:shared', tags: [], kind: 'fact', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: '' } as MemoryItem
-    expect(isPromoted({ ...base, promoted_from: null })).toBe(false)
-    expect(isPromoted({ ...base, promoted_from: 'mem-5' })).toBe(true)
-    expect(memoryHow({ ...base, promoted_from: 'mem-5' })).toBe('promoted')
-    expect(memoryHow({ ...base, run: 'run-1' })).toBe('hook')
+    expect(isPromoted(base)).toBe(false)
+    expect(isPromoted({ ...base, kind: 'learned' })).toBe(true)
+    expect(memoryHow({ ...base, kind: 'learned' })).toBe('promoted')
+    expect(memoryHow({ ...base, durable: false })).toBe('hook')
     expect(memoryHow(base)).toBe('asked')
   })
 
@@ -123,8 +123,11 @@ describe('engine rows', () => {
   })
 
   test('test_memory_row_reads_writer_and_time_from_the_engine_row', () => {
-    const m = toMemoryItem({ id: 'f', text: 't', mentioned_at: '2026-12-08T09:00:00Z', tags: ['agent:hermes', 'run:r1'] }, 'hal0:shared')
-    expect(m).toMatchObject({ agent: 'hermes', run: 'r1', created_at: '2026-12-08T09:00:00Z', bank: 'hal0:shared' })
+    const m = toMemoryItem(
+      { id: 'f', text: 't', fact_type: 'observation', state: 'invalidated', source_memory_ids: ['a'], metadata: { source: 'hermes' }, mentioned_at: '2026-12-08T09:00:00Z', tags: ['agent:hermes', 'kind:ephemeral', 'visibility:private'] },
+      'hal0:shared',
+    )
+    expect(m).toMatchObject({ agent: 'hermes', kind: 'learned', durable: false, state: 'invalidated', sources: ['a'], source: 'hermes', created_at: '2026-12-08T09:00:00Z', bank: 'hal0:shared' })
   })
 
   test('test_counters_and_switch_come_from_stats_and_config', () => {
