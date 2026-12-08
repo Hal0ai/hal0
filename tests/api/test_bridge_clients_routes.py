@@ -524,7 +524,7 @@ def test_a_bridge_key_cannot_reach_the_client_routes(admin_client: TestClient) -
     )
 
 
-def _managed_revoked(name: str = "pi-coder") -> str:
+def _managed_revoked(name: str = "openwebui") -> str:
     """A hal0-managed client (``system:`` owner), revoked; returns its dead key."""
     store = BridgeStore(paths.bridge_db())
     store.open()
@@ -539,26 +539,18 @@ def test_revive_lifts_a_managed_revocation_and_returns_no_key(
     """#3622: the same row comes back live, with no key in the answer; the old
     key stays dead, and the next step named in the answer issues a new one."""
     old = _managed_revoked()
-    r = admin_client.post("/api/bridge/clients/pi-coder/revive")
+    r = admin_client.post("/api/bridge/clients/openwebui/revive")
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["client"]["name"] == "pi-coder"
+    assert body["client"]["name"] == "openwebui"
     assert body["client"]["revoked_at"] is None
-    assert body["client"]["created_by"] == "system:pi-coder"
+    assert body["client"]["created_by"] == "system:openwebui"
     assert "key" not in body
     assert old not in r.text
-    assert body["next"] == "sudo hal0 agent install pi"
-    assert admin_client.get("/api/bridge/me", headers=bearer(old)).status_code == 401
-    rotated = admin_client.post("/api/bridge/clients/pi-coder/rotate").json()["key"]
-    assert admin_client.get("/api/bridge/me", headers=bearer(rotated)).status_code == 200
-
-
-def test_revive_names_rotate_as_the_next_step_for_other_managed_clients(
-    admin_client: TestClient,
-) -> None:
-    _managed_revoked("openwebui")
-    body = admin_client.post("/api/bridge/clients/openwebui/revive").json()
     assert body["next"] == "hal0 bridge rotate openwebui"
+    assert admin_client.get("/api/bridge/me", headers=bearer(old)).status_code == 401
+    rotated = admin_client.post("/api/bridge/clients/openwebui/rotate").json()["key"]
+    assert admin_client.get("/api/bridge/me", headers=bearer(rotated)).status_code == 200
 
 
 def test_revive_refuses_live_operator_made_and_unknown_clients(
@@ -581,8 +573,8 @@ def test_revive_refuses_live_operator_made_and_unknown_clients(
 def test_revive_refuses_a_live_managed_client(admin_client: TestClient) -> None:
     store = BridgeStore(paths.bridge_db())
     store.open()
-    _row, key = store.add_client("pi-coder", created_by="system:pi-coder")
-    r = admin_client.post("/api/bridge/clients/pi-coder/revive")
+    _row, key = store.add_client("openwebui", created_by="system:openwebui")
+    r = admin_client.post("/api/bridge/clients/openwebui/revive")
     assert r.status_code == 409
     assert r.json()["error"]["code"] == "bridge.client_not_revoked"
     assert admin_client.get("/api/bridge/me", headers=bearer(key)).status_code == 200
@@ -590,19 +582,19 @@ def test_revive_refuses_a_live_managed_client(admin_client: TestClient) -> None:
 
 def test_revive_is_recorded_in_the_activity_log_without_a_key(admin_client: TestClient) -> None:
     old = _managed_revoked()
-    admin_client.post("/api/bridge/clients/pi-coder/revive")
+    admin_client.post("/api/bridge/clients/openwebui/revive")
     records = admin_client.get("/api/activity", params={"action": "bridge.client.revive"}).json()[
         "records"
     ]
     assert len(records) == 1
     record = records[0]
     assert record["outcome"] == "ok"
-    assert record["target"] == "pi-coder"
+    assert record["target"] == "openwebui"
     assert record["actor"] == "dashboard"
     assert record["before"]["revoked_at"] is not None
     assert record["after"]["revoked_at"] is None
     assert old not in str(record)
-    assert "pi-coder_" not in str(record.get("after"))
+    assert "openwebui_" not in str(record.get("after"))
 
 
 def test_a_revival_the_activity_log_cannot_record_is_undone(
@@ -617,13 +609,13 @@ def test_a_revival_the_activity_log_cannot_record_is_undone(
         raise OSError("disk full")
 
     monkeypatch.setattr(audit, "record", broken)
-    r = admin_client.post("/api/bridge/clients/pi-coder/revive")
+    r = admin_client.post("/api/bridge/clients/openwebui/revive")
     assert r.status_code == 503, r.text
     assert r.json()["error"]["code"] == "bridge.revive_unrecorded"
-    row = BridgeStore(paths.bridge_db()).get_client("pi-coder")
+    row = BridgeStore(paths.bridge_db()).get_client("openwebui")
     assert row is not None and row.revoked_at is not None
     assert admin_client.get("/api/bridge/me", headers=bearer(old)).status_code == 401
-    assert admin_client.post("/api/bridge/clients/pi-coder/rotate").status_code == 409
+    assert admin_client.post("/api/bridge/clients/openwebui/rotate").status_code == 409
 
 
 def test_every_revival_is_written_to_the_journal(
@@ -634,11 +626,11 @@ def test_every_revival_is_written_to_the_journal(
     lines: list[tuple[str, dict[str, Any]]] = []
     monkeypatch.setattr(bridge_routes.log, "info", lambda event, **kw: lines.append((event, kw)))
     _managed_revoked()
-    admin_client.post("/api/bridge/clients/pi-coder/revive")
+    admin_client.post("/api/bridge/clients/openwebui/revive")
     revived = [kw for event, kw in lines if event == "bridge.client_revived"]
     assert len(revived) == 1
-    assert revived[0]["name"] == "pi-coder"
-    assert revived[0]["created_by"] == "system:pi-coder"
+    assert revived[0]["name"] == "openwebui"
+    assert revived[0]["created_by"] == "system:openwebui"
     assert revived[0]["revoked_at_before"] is not None
     assert revived[0]["actor"] == "dashboard"
 
@@ -652,7 +644,7 @@ def test_with_the_activity_log_off_the_journal_is_the_record(
     monkeypatch.setattr(bridge_routes.log, "info", lambda event, **kw: lines.append(event))
     monkeypatch.setattr(admin_client.app.state, "audit", None)  # type: ignore[attr-defined]
     _managed_revoked()
-    r = admin_client.post("/api/bridge/clients/pi-coder/revive")
+    r = admin_client.post("/api/bridge/clients/openwebui/revive")
     assert r.status_code == 200, r.text
     assert r.json()["client"]["revoked_at"] is None
     assert r.json()["recorded"] == "journal only (the activity log is off)"
@@ -663,9 +655,6 @@ def test_reviving_open_webui_says_its_key_waits_for_a_rotate(admin_client: TestC
     _managed_revoked("openwebui")
     body = admin_client.post("/api/bridge/clients/openwebui/revive").json()
     assert "hal0 bridge rotate openwebui" in body["note"]
-    pi = _managed_revoked()
-    assert pi
-    assert admin_client.post("/api/bridge/clients/pi-coder/revive").json()["note"] is None
 
 
 def test_a_bridge_key_cannot_revive(admin_client: TestClient) -> None:
@@ -674,14 +663,14 @@ def test_a_bridge_key_cannot_revive(admin_client: TestClient) -> None:
     old = _managed_revoked()
     other = admin_client.post("/api/bridge/clients", json={"name": "cc"}).json()["key"]
     assert (
-        admin_client.post("/api/bridge/clients/pi-coder/revive", headers=bearer(old)).status_code
+        admin_client.post("/api/bridge/clients/openwebui/revive", headers=bearer(old)).status_code
         == 401
     )
     assert (
-        admin_client.post("/api/bridge/clients/pi-coder/revive", headers=bearer(other)).status_code
+        admin_client.post("/api/bridge/clients/openwebui/revive", headers=bearer(other)).status_code
         == 403
     )
-    assert BridgeStore(paths.bridge_db()).get_client("pi-coder").revoked_at is not None  # type: ignore[union-attr]
+    assert BridgeStore(paths.bridge_db()).get_client("openwebui").revoked_at is not None  # type: ignore[union-attr]
 
 
 # ---------------------------------------------------------------------------

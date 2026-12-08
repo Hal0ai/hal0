@@ -53,7 +53,6 @@ _CLIENT_COLUMNS = "name, created_at, created_by, revoked_at, last_seen_at, note,
 #: ``src/hal0`` is not listed here.
 MANAGED_CLIENTS: frozenset[tuple[str, str]] = frozenset(
     {
-        ("pi-coder", "system:pi-coder"),  # hal0.agents.pi_coder.driver
         ("openwebui", "system:openwebui"),  # hal0.components.openwebui_arm
     }
 )
@@ -402,7 +401,7 @@ class BridgeStore:
         """Lift the revocation of a revoked hal0-managed client (#3622).
 
         Only a client hal0 itself made (a ``(name, created_by)`` pair in
-        :data:`MANAGED_CLIENTS`, such as ``pi-coder``) is revived; any other is
+        :data:`MANAGED_CLIENTS`, such as ``openwebui``) is revived; any other is
         refused with ``bridge.client_not_managed`` and a new client is added
         instead. A live
         client is refused with ``bridge.client_not_revoked``, so this is never
@@ -412,7 +411,7 @@ class BridgeStore:
         the same transaction its key hash is replaced by the hash of a fresh
         key whose plaintext is dropped here: the revoked key can never verify
         again, and no key verifies until the owner's next step issues one
-        (``hal0 bridge rotate`` or, for Pi, ``sudo hal0 agent install pi``).
+        (``hal0 bridge rotate``).
         """
         with connect(self.path) as conn, tx(conn):
             current = _require_client(conn, name)

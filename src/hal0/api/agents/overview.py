@@ -1,8 +1,8 @@
 """``GET /api/agents/{name}/overview``: everything an agent card renders, in one payload.
 
 The route owns the I/O: it probes systemd, the Hermes API server, the release
-tree, ``provision.json``, the doctor checks, the approvals state, the memory
-counters and the Pi npm tree, then hands the results to the pure builders in
+tree, ``provision.json``, the doctor checks, the approvals state and the memory
+counters, then hands the results to the pure builders in
 :mod:`hal0.agents.overview`. Each external call is a module attribute here so
 tests replace it without touching systemd, the network or the real Hermes tree.
 
@@ -43,7 +43,6 @@ import asyncio
 import json
 import os
 import pwd
-import shutil
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -55,17 +54,14 @@ import structlog
 from fastapi import APIRouter, Query, Request
 
 from hal0.agents import overview as builders
-from hal0.agents.manager import AgentManager, AgentRecord, agent_kind, installer_script_path
-from hal0.agents.pi_coder import PiDriver
+from hal0.agents.manager import AgentManager, AgentRecord, agent_kind
 from hal0.api.agents.memory_stats import get_agent_memory_stats, memory_reachable
 from hal0.api.agents.restart import unit_is_active
 from hal0.api.routes import agents as agents_routes
 from hal0.api.routes.approvals import _queue
 from hal0.api.routes.config import hermes_public_url
 from hal0.api.routes.updater import _update_jobs
-from hal0.components.pi_arm import UPDATE_COMMAND as PI_UPDATE_COMMAND
 from hal0.components.status import component_status_snapshot
-from hal0.memory.hindsight_client import DEFAULT_BASE_URL as HINDSIGHT_DEFAULT_BASE_URL
 from hal0.services.systemd import unit_state
 
 if TYPE_CHECKING:
@@ -176,17 +172,10 @@ _MEMORY_REACH_TIMEOUT_S: Final[float] = 2.0
 #: second in total, not one per profile.
 _PROBE_TIMEOUT_S: Final[float] = 1.0
 
-#: The memory engine (Hindsight) behind the endpoint a Pi profile points at
-#: (``/api/memory/compat``, which forwards ``/health`` to it but needs a key).
-_HINDSIGHT_HEALTH_URL: Final[str] = f"{HINDSIGHT_DEFAULT_BASE_URL}/health"
-
 #: ``updater`` registry phases that are a Hermes build, and the states that are
 #: not terminal.
 _HERMES_JOB_PHASES: Final[frozenset[str]] = frozenset({"converge:hermes", "repair:hermes"})
 _ACTIVE_JOB_STATES: Final[frozenset[str]] = frozenset({"queued", "running"})
-
-#: Pins reported to the profile checks when the installer script cannot be read.
-_UNKNOWN_PINS: Final[dict[str, str]] = {"pi": "unknown", "adapter": "unknown"}
 
 _NO_APPROVALS: Final[dict[str, Any]] = {"mode": None, "effective": None, "in_sync": None}
 _NO_MEMORY: Final[dict[str, Any]] = {"available": False, "writes": None, "last_write": None}
@@ -231,22 +220,6 @@ def provision_path() -> Path:
     from hal0.agents.hermes_provision import _STATE_FILE_NAME
 
     return AgentManager()._state_dir("hermes") / _STATE_FILE_NAME
-
-
-def pi_binary() -> Path | None:
-    """The ``pi`` executable on this process's PATH, if any."""
-    found = shutil.which("pi")
-    return Path(found) if found else None
-
-
-def pi_script() -> Path:
-    """The installer script that pins the Pi and adapter versions."""
-    return installer_script_path("pi")
-
-
-def pi_marker_path() -> Path:
-    """The profile marker the Pi driver stamps into its data dir."""
-    return PiDriver()._profile_marker_path()
 
 
 def _previous_release(layout: Layout) -> Release | None:
@@ -778,107 +751,6 @@ def _hermes_phase(
     return "unknown" if base.get("partial") and phase in ("ready", "degraded") else phase
 
 
-# ── Pi gathers ──────────────────────────────────────────────────────────────
-
-
-def _read_marker() -> dict[str, Any] | None:
-    """The Pi profile marker, or ``None`` when absent or not a JSON object."""
-    try:
-        data = json.loads(pi_marker_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def _pi_pins() -> dict[str, str] | None:
-    """The versions ``installer/agents/pi.sh`` pins, or ``None`` when unreadable."""
-    try:
-        return builders.pi_pins(pi_script())
-    except (OSError, ValueError) as exc:
-        log.warning("agents.overview.gather_failed", gather="pi_pins", error=str(exc))
-        return None
-
-
-def _pi_profile(
-    marker: dict[str, Any] | None,
-    versions: dict[str, str | None] | None,
-    pins: dict[str, str] | None,
-) -> dict[str, Any]:
-    raw_home = marker.get("home") if marker else None
-    home = Path(raw_home) if isinstance(raw_home, str) and raw_home else None
-    home_readable = home is not None and os.access(home, os.R_OK | os.X_OK)
-    return {
-        "home": str(home) if home is not None else None,
-        "profiled_at": marker.get("profiled_at") if marker else None,
-        "home_readable": home_readable,
-        "checks": builders.pi_profile_checks(
-            marker=marker,
-            versions=versions,
-            pins=pins or _UNKNOWN_PINS,
-            home_readable=home_readable,
-            home=home,
-        ),
-    }
-
-
-def _pi_installed_state() -> tuple[dict[str, str | None] | None, dict[str, str] | None]:
-    return builders.pi_installed_versions(pi_binary()), _pi_pins()
-
-
-async def _gather_pi() -> dict[str, Any]:
-    """The slow half of an installed Pi's overview. Never raises.
-
-    ``installed``, ``status`` and ``phase`` come per request from
-    :func:`_overlay_pi`.
-    """
-    no_state: tuple[dict[str, str | None] | None, dict[str, str] | None] = (None, None)
-    (versions, pins), marker, hindsight_status = await asyncio.gather(
-        _in_thread("pi_versions", no_state, _pi_installed_state),
-        _in_thread("pi_marker", None, _read_marker),
-        _in_thread(
-            "hindsight_probe", 0, probe_status, _HINDSIGHT_HEALTH_URL, timeout=_PROBE_TIMEOUT_S
-        ),
-    )
-    no_profile: dict[str, Any] = {
-        "home": None,
-        "profiled_at": None,
-        "home_readable": False,
-        "checks": [],
-    }
-    profile = await _in_thread("pi_profile", no_profile, _pi_profile, marker, versions, pins)
-    checks = {check["id"]: check["ok"] for check in profile["checks"]}
-    return {
-        "name": "pi",
-        "kind": agent_kind("pi"),
-        "version": {
-            "installed": versions,
-            "pin": pins,
-            "update_available": pins is not None
-            and _safe("pi_update", False, builders.pi_update_available, versions, pins),
-        },
-        "profile": profile,
-        "memory": {
-            "mcp_entry": checks.get("mcp_entry"),
-            "hindsight_config": checks.get("hindsight_config"),
-            "hindsight_api_reachable": hindsight_status == 200,
-        },
-        "commands": {
-            "install": "sudo hal0 agent install pi",
-            "upgrade": PI_UPDATE_COMMAND,
-            "uninstall": "sudo hal0 agent uninstall pi",
-        },
-    }
-
-
-def _overlay_pi(base: dict[str, Any], record: AgentRecord) -> dict[str, Any]:
-    return {
-        **base,
-        "installed": True,
-        "status": record.status,
-        "phase": _safe("phase", "unknown", builders.pi_phase, installed=True, status=record.status),
-    }
-
-
 # ── not installed ───────────────────────────────────────────────────────────
 
 
@@ -890,15 +762,7 @@ async def _not_installed(name: str) -> dict[str, Any]:
         "installed": False,
         "phase": "not_installed",
     }
-    if name == "hermes":
-        body["pin"] = {"ref": await asyncio.to_thread(_pin_ref), "describe": None}
-    else:
-        pins = await asyncio.to_thread(_pi_pins)
-        body["version"] = {
-            "installed": None,
-            "pin": pins,
-            "update_available": False,
-        }
+    body["pin"] = {"ref": await asyncio.to_thread(_pin_ref), "describe": None}
     body["commands"] = {"install": f"sudo hal0 agent install {name}"}
     return body
 
@@ -936,23 +800,6 @@ def _neutral_hermes() -> dict[str, Any]:
     }
 
 
-def _neutral_pi() -> dict[str, Any]:
-    """The slow half of a Pi overview with nothing probed (see :func:`_neutral_hermes`)."""
-    return {
-        "name": "pi",
-        "kind": agent_kind("pi"),
-        "version": {"installed": None, "pin": None, "update_available": False},
-        "profile": {"home": None, "profiled_at": None, "home_readable": False, "checks": []},
-        "memory": {"mcp_entry": None, "hindsight_config": None, "hindsight_api_reachable": False},
-        "commands": {
-            "install": "sudo hal0 agent install pi",
-            "upgrade": PI_UPDATE_COMMAND,
-            "uninstall": "sudo hal0 agent uninstall pi",
-        },
-        "partial": True,
-    }
-
-
 # ── cache ───────────────────────────────────────────────────────────────────
 
 
@@ -968,12 +815,11 @@ async def _build(name: str, request: Request, started: float, job: str | None) -
     when a later-started build already stored its result.
     """
     generated_at = _utc_iso()
-    gather = _gather_hermes(request) if name == "hermes" else _gather_pi()
     try:
-        gathered = await asyncio.wait_for(gather, _BUILD_TIMEOUT_S)
+        gathered = await asyncio.wait_for(_gather_hermes(request), _BUILD_TIMEOUT_S)
     except TimeoutError:
         log.warning("agents.overview.build_timeout", agent=name, timeout_s=_BUILD_TIMEOUT_S)
-        gathered = _neutral_hermes() if name == "hermes" else _neutral_pi()
+        gathered = _neutral_hermes()
     body = {**gathered, "generated_at": generated_at}
     held = _cache.get(name)
     if started >= _invalidated.get(name, float("-inf")) and (
@@ -1032,7 +878,7 @@ async def _slow_half(name: str, request: Request, refresh: bool, job: str | None
 
 @router.get("/{name}/overview")
 async def agent_overview(name: str, request: Request, refresh: int = Query(0)) -> dict[str, Any]:
-    """The state a Hermes or Pi card renders, built from live probes.
+    """The state the Hermes card renders, built from live probes.
 
     404 ``agent.unknown`` for a name that is not a bundled agent. A bundled
     agent that is not installed answers with just its pin and the install
@@ -1048,8 +894,6 @@ async def agent_overview(name: str, request: Request, refresh: int = Query(0)) -
         invalidate(name)
         return await _not_installed(name)
 
-    job = _active_job(request) if name == "hermes" else None
+    job = _active_job(request)
     base = await _slow_half(name, request, bool(refresh), job["id"] if job else None)
-    if name == "hermes":
-        return await _overlay_hermes(base, record, request, job)
-    return _overlay_pi(base, record)
+    return await _overlay_hermes(base, record, request, job)

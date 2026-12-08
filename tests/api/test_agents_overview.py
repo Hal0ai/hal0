@@ -1,11 +1,11 @@
-"""GET /api/agents/{name}/overview: one payload for the Hermes and Pi cards.
+"""GET /api/agents/{name}/overview: one payload for the Hermes card.
 
 The route gathers live inputs (systemd units, the Hermes API server, the
-release tree, provision.json, the doctor checks, approvals, memory, the Pi npm
-tree) and feeds the pure builders in :mod:`hal0.agents.overview`. Every
-external call is a module attribute of :mod:`hal0.api.agents.overview`, so the
-fixtures below replace each one and nothing here touches systemd, the network
-or the real Hermes tree.
+release tree, provision.json, the doctor checks, approvals and memory) and
+feeds the pure builders in :mod:`hal0.agents.overview`. Every external call is
+a module attribute of :mod:`hal0.api.agents.overview`, so the fixtures below
+replace each one and nothing here touches systemd, the network or the real
+Hermes tree.
 """
 
 from __future__ import annotations
@@ -54,25 +54,6 @@ def _record(name: str) -> AgentRecord:
         data_dir=f"/var/lib/hal0/agents/{name}",
         config_path=f"/etc/hal0/agents/{name}.toml",
     )
-
-
-def _fake_npm_tree(tmp_path: Path, pi_v: str = "0.84.4", adapter_v: str = "2.31.0") -> Path:
-    """An npm global tree with ``bin/pi`` symlinked into the Pi package."""
-    root = tmp_path / "lib" / "node_modules"
-    pkg = root / "@earendil-works" / "pi-coding-agent"
-    (pkg / "dist" / "bundle").mkdir(parents=True)
-    (pkg / "package.json").write_text(
-        json.dumps({"name": "@earendil-works/pi-coding-agent", "version": pi_v})
-    )
-    (pkg / "dist" / "bundle" / "cli.js").write_text("")
-    (root / "pi-mcp-adapter").mkdir()
-    (root / "pi-mcp-adapter" / "package.json").write_text(
-        json.dumps({"name": "pi-mcp-adapter", "version": adapter_v})
-    )
-    link = tmp_path / "bin" / "pi"
-    link.parent.mkdir()
-    link.symlink_to(pkg / "dist" / "bundle" / "cli.js")
-    return link
 
 
 def _build_client(
@@ -212,7 +193,6 @@ def client_empty(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, probe_calls: dict[str, int]
 ) -> Iterator[TestClient]:
     _patch_hermes_ready(monkeypatch, tmp_path, probe_calls)
-    monkeypatch.setattr(overview_route, "pi_script", lambda: tmp_path / "missing" / "pi.sh")
     yield from _build_client(monkeypatch, [])
 
 
@@ -237,39 +217,6 @@ def client_nosystemd(
     monkeypatch.setattr(overview_route, "unit_is_active", _none)
     monkeypatch.setattr(overview_route, "unit_state", _unknown)
     yield from _build_client(monkeypatch, [_record("hermes")])
-
-
-@pytest.fixture
-def client_pi(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[TestClient]:
-    link = _fake_npm_tree(tmp_path)
-    script = tmp_path / "pi.sh"
-    script.write_text(
-        'PI_PKG="@earendil-works/pi-coding-agent@1.6.1"\nADAPTER_PKG="pi-mcp-adapter@7.0.1"\n'
-    )
-    # A home that does not exist is unreadable even to root, which a literal
-    # ``/root`` is not.
-    marker = tmp_path / "profile.json"
-    marker.write_text(
-        json.dumps(
-            {"version": 1, "home": str(tmp_path / "no-such-home"), "profiled_at": "2026-10-22"}
-        )
-    )
-    monkeypatch.setattr(overview_route, "pi_binary", lambda: link)
-    monkeypatch.setattr(overview_route, "pi_script", lambda: script)
-    monkeypatch.setattr(overview_route, "pi_marker_path", lambda: marker)
-    monkeypatch.setattr(overview_route, "probe_status", lambda url, *, timeout=3.0: 0)
-    yield from _build_client(monkeypatch, [_record("pi")])
-
-
-@pytest.fixture
-def client_pi_empty(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[TestClient]:
-    """No agents installed; the Pi installer script still pins its versions."""
-    script = tmp_path / "pi.sh"
-    script.write_text(
-        'PI_PKG="@earendil-works/pi-coding-agent@1.6.1"\nADAPTER_PKG="pi-mcp-adapter@7.0.1"\n'
-    )
-    monkeypatch.setattr(overview_route, "pi_script", lambda: script)
-    yield from _build_client(monkeypatch, [])
 
 
 def test_overview_hermes_ready_shape(client_ready):
@@ -327,45 +274,10 @@ def test_overview_cached_until_refresh(client_ready, probe_calls):
     assert probe_calls["gateway_alive"] == 2
 
 
-def test_overview_pi_installed_behind_pin(client_pi):
-    body = client_pi.get("/api/agents/pi/overview").json()
-    assert body["kind"] == "cli" and body["phase"] == "installed"
-    assert body["version"] == {
-        "installed": {"pi": "0.84.4", "adapter": "2.31.0"},
-        "pin": {"pi": "1.6.1", "adapter": "7.0.1"},
-        "update_available": True,
-    }
-    assert body["commands"]["upgrade"] == "sudo hal0 update component pi"
-    assert (
-        body["profile"]["home_readable"] is False and body["profile"]["checks"][0]["id"] == "binary"
-    )
-    assert body["memory"] == {
-        "mcp_entry": None,
-        "hindsight_config": None,
-        "hindsight_api_reachable": False,
-    }
-
-
 def test_overview_desktop_link_from_env(client_ready, monkeypatch):
     monkeypatch.setenv("HAL0_HERMES_PUBLIC_URL", "https://h.example/")
     body = client_ready.get("/api/agents/hermes/overview?refresh=1").json()
     assert body["links"]["desktop"] == "https://h.example"
-
-
-def test_overview_pi_not_installed_returns_pin_only(client_pi_empty):
-    body = client_pi_empty.get("/api/agents/pi/overview").json()
-    assert body == {
-        "name": "pi",
-        "kind": "cli",
-        "installed": False,
-        "phase": "not_installed",
-        "version": {
-            "installed": None,
-            "pin": {"pi": "1.6.1", "adapter": "7.0.1"},
-            "update_available": False,
-        },
-        "commands": {"install": "sudo hal0 agent install pi"},
-    }
 
 
 def test_overview_survives_a_failing_probe(client_ready, monkeypatch):
@@ -1103,24 +1015,6 @@ def test_overview_waiters_share_the_timed_out_build(client_ready, monkeypatch):
 
     assert calls == ["gather"]
     assert bodies[0] == bodies[1] and bodies[0]["partial"] is True
-
-
-def test_overview_pi_build_timeout_answers_a_neutral_partial_overview(client_pi, monkeypatch):
-    async def _hang() -> dict[str, Any]:
-        await asyncio.sleep(60)
-        raise AssertionError("the build timeout did not cancel the gather")
-
-    monkeypatch.setattr(overview_route, "_gather_pi", _hang)
-    monkeypatch.setattr(overview_route, "_BUILD_TIMEOUT_S", 0.05)
-
-    body = client_pi.get("/api/agents/pi/overview").json()
-
-    assert body["partial"] is True and body["installed"] is True
-    assert body["phase"] == "installed" and body["status"] == "installed"
-    assert body["version"] == {"installed": None, "pin": None, "update_available": False}
-    assert body["profile"]["checks"] == []
-    assert body["commands"]["upgrade"] == "sudo hal0 update component pi"
-    assert body["generated_at"].endswith("Z")
 
 
 # ── the platform-names probe ─────────────────────────────────────────────────

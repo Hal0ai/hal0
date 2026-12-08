@@ -186,11 +186,11 @@ def _create_secret(path: Path) -> bytes | None:
     Only root or the service user creates it (:func:`_may_create`). The service
     user creates the directory too; root creates the file only inside an
     existing directory. Root hands the file to the ``hal0`` account whenever it
-    exists, and the directory too when it is root-owned: ``installer/agents/pi.sh``
-    runs ``mkdir -p`` there as root, so on a box that installs Pi before Hermes the
-    directory is root's, and a secret handed to the directory's owner would be one
-    hal0-api refuses (#3569 verification). Without a ``hal0`` account the file
-    goes to the directory's owner.
+    exists, and the directory too when it is root-owned: an installer script
+    running ``mkdir -p`` there as root leaves the directory root's, and a
+    secret handed to the directory's owner would be one hal0-api refuses
+    (#3569 verification). Without a ``hal0`` account the file goes to the
+    directory's owner.
     """
     if not _may_create():
         return None
