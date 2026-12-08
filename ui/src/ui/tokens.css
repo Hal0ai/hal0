@@ -73,6 +73,8 @@
   --icon-size-sm: 14px;
   --tip-max-w: 280px;
   --toast-w: 360px;
+  --caret-w: 7px;
+  --caret-h: 15px;
   --meter-h: 8px;
   --spark-h: 24px;
   --spark-w: 96px;
@@ -102,6 +104,7 @@
   /* motion */
   --dur-fast: 120ms;
   --dur-base: 200ms;
+  --dur-blink: 800ms;
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
 
   /* breakpoints (media queries repeat these two values) */

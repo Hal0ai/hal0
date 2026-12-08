@@ -3,9 +3,9 @@
 // marked seam once the runs kit has landed.
 import './chat.css'
 import { useEffect, useMemo, useState } from 'react'
-import { V2, useAreaMutation, useAreaQuery, type Agent, type Grants, type SlotLike } from '../../api/v2'
-import { useStartRun, useSteerRun, useStopRun } from '../../api/v2/runs'
-import type { Run } from '../../api/v2/types'
+import { V2, useAreaMutation, useAreaQuery, type AreaQuery, type Agent, type Grants, type SlotLike } from '../../api/v2'
+import { useStartRun, useStopRun } from '../../api/v2/runs'
+import type { Run, Session } from '../../api/v2/types'
 import { chatSlots, useDeleteSession, useRenameSession, useSession, useSessions } from '../../api/v2/chat'
 import { toAgentGrants } from '../../app/links'
 import { toHash, type Route } from '../../app/route'
@@ -19,6 +19,14 @@ import { EMPTY_RICH, useChatStream } from './stream'
 import { Sessions, type GroupBy } from './Sessions'
 import { Thread, type ThreadItem } from './Thread'
 
+/** A conversation of this page session: the messages sent in it and the run each one started. */
+interface Convo {
+  id: string
+  title: string
+  agent: string
+  sent: { run: Run; task: string }[]
+}
+
 export function View({ route }: { route: Route }) {
   const agents = useAreaQuery<Agent[]>(['chat', 'agents'], V2.agents)
   const slots = useAreaQuery<SlotLike[]>(['chat', 'slots'], '/api/slots')
@@ -30,13 +38,16 @@ export function View({ route }: { route: Route }) {
     invalidate: [['chat', 'agents']],
   })
   const startRun = useStartRun()
-  // The messages sent in this conversation, oldest first. The last one is the run being streamed;
-  // the earlier ones keep the text they ended with.
-  const [sent, setSent] = useState<{ run: Run; task: string }[]>([])
+  // The conversations of this page session, kept here because the chat sessions route is not on the box.
+  // Each holds the messages sent, oldest first; the last one is the run being streamed, the earlier ones
+  // keep the text they ended with.
+  const [convos, setConvos] = useState<Convo[]>([])
+  const [queued, setQueued] = useState<string | null>(null)
+  const [curId, setCurId] = useState<string | null>(null)
   const [ended, setEnded] = useState<Record<string, string>>({})
+  const sent = convos.find((c) => c.id === curId)?.sent ?? []
   const liveRun = sent.length > 0 ? sent[sent.length - 1].run : null
   const stream = useChatStream(liveRun?.id ?? null)
-  const steer = useSteerRun(liveRun?.id ?? '')
   const stopRun = useStopRun(liveRun?.id ?? '')
 
   const [groupBy, setGroupBy] = useState<GroupBy>('date')
@@ -47,8 +58,7 @@ export function View({ route }: { route: Route }) {
   const open = useSession(activeId)
   const startOver = () => {
     setActiveId(null)
-    setSent([])
-    setEnded({})
+    setCurId(null)
   }
 
   const agentList = agents.status === 'ok' ? agents.data : []
@@ -59,12 +69,27 @@ export function View({ route }: { route: Route }) {
   const session = open.status === 'ok' ? open.data.session : null
   const project = projectList.find((p) => p.slug === session?.project) ?? null
 
+  const localRows: Session[] = convos.map((c) => ({
+    id: c.id,
+    title: c.title,
+    agent: c.agent,
+    project: null,
+    updated_at: new Date().toISOString(),
+  }))
+  const listed: AreaQuery<Session[]> =
+    sessions.status === 'ok'
+      ? { status: 'ok', data: [...localRows, ...sessions.data] }
+      : sessions.status === 'unavailable'
+        ? { status: 'ok', data: localRows }
+        : sessions
+
   const history: ThreadItem[] =
     open.status === 'ok'
       ? open.data.turns.map((turn) => ({ turn, text: turn.text, rich: EMPTY_RICH, mode: 'rich', live: false, pendingApprovals: 0 }))
       : []
-  const running = stream.status === 'streaming'
+  // A run that was started is live until it ends, also before its first event: a message sent then waits for it.
   const over = stream.status === 'done' || stream.status === 'failed'
+  const running = liveRun !== null && !over
   const live: ThreadItem[] = sent
     .filter(({ run }) => !history.some((i) => i.turn.run_id === run.id))
     .flatMap(({ run, task }): ThreadItem[] => {
@@ -82,14 +107,16 @@ export function View({ route }: { route: Route }) {
         },
       ]
     })
-  const items = [...history, ...live]
+  const waiting: ThreadItem[] =
+    queued !== null
+      ? [{ turn: { id: 'ask-queued', role: 'user', text: queued }, text: queued, rich: EMPTY_RICH, mode: 'rich', live: false, pendingApprovals: 0 }]
+      : []
+  const items = [...history, ...live, ...waiting]
 
   // A finished run keeps its text, so the next message can stream into the same place.
   useEffect(() => {
     if (liveRun && over) setEnded((e) => (e[liveRun.id] === stream.text ? e : { ...e, [liveRun.id]: stream.text }))
   }, [liveRun, over, stream.text])
-
-  if (agents.status === 'unavailable') return <Unavailable reason={agents.reason} retry={agents.retry} />
 
   const send = async (m: ComposerMessage) => {
     if (!agent) return
@@ -99,8 +126,29 @@ export function View({ route }: { route: Route }) {
     const started = await startRun
       .run({ agent: agent.name, task: m.text, writes: false, project: project?.slug, continues })
       .catch(() => null)
-    if (started) setSent((all) => [...all, { run: started, task: m.text }])
+    if (!started) return
+    // The answer of the run before is kept as it stands, whatever the stream has done since.
+    if (liveRun) setEnded((e) => (e[liveRun.id] ? e : { ...e, [liveRun.id]: stream.text }))
+    const turn = { run: started, task: m.text }
+    if (curId) setConvos((all) => all.map((c) => (c.id === curId ? { ...c, sent: [...c.sent, turn] } : c)))
+    else {
+      const id = `local-${started.id}`
+      setConvos((all) => [...all, { id, title: m.text, agent: started.agent, sent: [turn] }])
+      setCurId(id)
+    }
   }
+  // A message sent while an answer is still coming waits for it, then continues the conversation.
+  useEffect(() => {
+    if (queued !== null && over && agent) {
+      const text = queued
+      setQueued(null)
+      void send({ text, files: [], slot: '' })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queued, over])
+
+  if (agents.status === 'unavailable') return <Unavailable reason={agents.reason} retry={agents.retry} />
+
   const reach = agent ? agent.grants.slots.length + agent.grants.tools.length + agent.grants.may_run.length : 0
   const title = session?.title ?? COPY.label.newChat
   const defaultSlot = agent ? chatSlots(slotList).find((s) => s.name === agent.grants.default_slot) ?? null : null
@@ -109,21 +157,35 @@ export function View({ route }: { route: Route }) {
     <section className="chat">
       <aside className="chat-side" data-open={sideOpen ? 'true' : undefined}>
         <Sessions
-          sessions={sessions}
+          sessions={listed}
+          note={sessions.status === 'unavailable' ? TEXT.sessionsLocal : undefined}
+          activeId={curId ?? activeId}
           groupBy={groupBy}
-          activeId={activeId}
           groupLabels={projectNames}
           onOpen={(id) => {
-            startOver()
-            setActiveId(id)
+            if (convos.some((c) => c.id === id)) {
+              setActiveId(null)
+              setCurId(id)
+            } else {
+              setCurId(null)
+              setActiveId(id)
+            }
             setSideOpen(false)
           }}
           onNew={() => {
             startOver()
             setSideOpen(false)
           }}
-          onRename={async (id, title) => void (await renameSession.run({ id, title }))}
+          onRename={async (id, title) => {
+            if (convos.some((c) => c.id === id)) setConvos((all) => all.map((c) => (c.id === id ? { ...c, title } : c)))
+            else await renameSession.run({ id, title })
+          }}
           onDelete={async (id) => {
+            if (convos.some((c) => c.id === id)) {
+              setConvos((all) => all.filter((c) => c.id !== id))
+              if (id === curId) setCurId(null)
+              return
+            }
             await deleteSession.run({ id })
             if (id === activeId) startOver()
           }}
@@ -209,7 +271,7 @@ export function View({ route }: { route: Route }) {
               project={project}
               running={running}
               onSend={send}
-              onSteer={async (text) => void (await steer.run({ text }))}
+              onSteer={async (text) => setQueued(text)}
               onStop={async () => stopRun.stop()}
               onSwitchAgent={setAgentName}
             />

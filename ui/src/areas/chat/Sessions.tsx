@@ -18,6 +18,8 @@ export interface SessionsProps {
   onRename(id: string, title: string): Promise<void>
   onDelete(id: string): Promise<void>
   onGroupBy(v: GroupBy): void
+  /** A quiet line under the list: why it holds less than expected. */
+  note?: string
   /** The name of a group, when the area knows it. */
   groupLabels?: Record<string, string>
   /** The clock the list measures the last use against. */
@@ -40,6 +42,7 @@ export function Sessions({
   onRename,
   onDelete,
   onGroupBy,
+  note,
   groupLabels = {},
   now = new Date(),
 }: SessionsProps) {
@@ -137,6 +140,7 @@ export function Sessions({
       />
       <div className="chat-slist">
         {sessions.status === 'unavailable' ? <Unavailable reason={sessions.reason} retry={sessions.retry} /> : null}
+        {note ? <p className="chat-snote">{note}</p> : null}
         {sessions.status === 'ok' && rows.length === 0 ? <EmptyState title={q ? TEXT.noMatch : TEXT.noSessions} /> : null}
         {groupSessions(rows, groupBy, now).map((g) => (
           <section key={g.key} className="chat-sgroup" data-list="sessions">

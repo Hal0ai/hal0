@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import type { RichState } from '../../api/v2/types'
 import type { Turn } from '../../api/v2/chat'
-import { Chip, Icon, StateMark, duration } from '../../ui'
+import { Chip, StateMark, duration } from '../../ui'
 import { COPY } from './copy'
 import { Markdown } from './Markdown'
 import { MergeSlot, RunTreeSlot } from './RunSlot'
@@ -116,8 +116,9 @@ export function RichTurn({ turn, text, rich, live, projectNames, onOpenGrants }:
         <Markdown text={text} />
       </div>
       {live ? (
-        <span className="chat-live" data-tip={COPY.state.running}>
-          <Icon name="bolt" />
+        <span className="chat-live" data-tip={COPY.state.running} role="status">
+          <span className="chat-caret" aria-hidden="true" />
+          <span className="chat-live-word">{COPY.label.working}</span>
         </span>
       ) : null}
       <MergeSlot runId={turn.run_id ?? null} known={rich.merge} />

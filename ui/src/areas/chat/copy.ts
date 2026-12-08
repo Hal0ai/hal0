@@ -6,6 +6,7 @@ import { emptyCopy, type Copy } from '../../ui/copy-type'
 export const TEXT = {
   emptyThread: 'No messages yet.',
   noSessions: 'No conversations yet.',
+  sessionsLocal: 'Past conversations are not stored on this box yet; this list is this page only.',
   noMatch: 'No conversation matches.',
   noAgent: 'No agent yet. Add one on the Agents page, then talk to it here.',
   noAgentSlot: 'No slot can answer. Load a model on the Slots page.',
@@ -36,6 +37,7 @@ export const COPY: Copy = {
   label: {
     chat: 'Chat',
     conversations: 'Conversations',
+    working: 'Working',
     newChat: 'New chat',
     agent: 'Agent',
     agents: 'Agents',
