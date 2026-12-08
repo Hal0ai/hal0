@@ -46,7 +46,7 @@ describe('slots tab', () => {
   test('test_tabs_follow_route_and_show_counts', async () => {
     const payloads: Record<string, unknown> = {
       '/api/slots': [wire(), wire({ name: 'code' })],
-      '/api/agents': [agent('hal0', ['agent'])],
+      '/api/identity/agents': [agent('hal0', ['agent'])],
       '/api/models': { models: [{ id: 'qwen3-8b-q4', name: 'Qwen3 8B', size_bytes: 1024, capabilities: ['chat'] }] },
       '/api/profiles': [{ name: 'agent', seed: true, runtime_family: 'llama-server', runner: 'standard' }],
       '/api/runner-images': { images: [], families: [] },
@@ -61,7 +61,7 @@ describe('slots tab', () => {
     )
     const seed: [string[], unknown][] = [
       [['slots'], payloads['/api/slots']],
-      [['agents'], payloads['/api/agents']],
+      [['agents'], payloads['/api/identity/agents']],
       [['models'], payloads['/api/models']],
       [['profiles'], payloads['/api/profiles']],
       [['runner-images'], payloads['/api/runner-images']],

@@ -40,14 +40,17 @@ Area data helpers: `useAreaQuery` and `useAreaMutation` in `src/api/v2/index.ts`
 
 | Constant | Route | Status |
 |---|---|---|
-| `agents`, `agentGrants` | `GET/POST /api/agents`, `PATCH /api/agents/{name}/grants` | exact |
-| `installs`, `installRevoke`, `installRotate` | `GET/POST /api/agents/{name}/installs`, `POST /api/installs/{id}/revoke`, `POST /api/installs/{id}/rotate` | exact; `via`, `has_model_key`, `fingerprint`, `headless` proposed |
+| `agents`, `agentGrants` | `GET/POST /api/identity/agents`, `PATCH /api/identity/agents/{name}/grants` | exact (`src/hal0/api/routes/agents2.py:112,117,130`); list answers `{ agents: [...] }` |
+| `installs`, `installRevoke`, `installRotate` | `GET/POST /api/identity/agents/{name}/installs`, `POST /api/identity/installs/{id}/revoke`, `POST /api/identity/installs/{id}/rotate` | exact (`agents2.py:148,157,177,193`); list answers `{ installs: [...] }`; `via`, `has_model_key`, `fingerprint`, `headless` not served |
 | `memorySave`, `memoryRecall`, `memory` | `POST /api/memory/save`, `POST /api/memory/recall`, `GET /api/memory/{id}` | exact |
 | `banks`, `bank` | `GET /api/memory/banks`, `PATCH /api/memory/banks/{id}` | proposed |
-| `projects`, `project` | `GET/POST /api/projects`, `PATCH/DELETE /api/projects/{slug}` | proposed |
-| `runMerge`, `runMergeDo`, `runMergeDecline`, `runMergeUndo` | `GET/POST /api/runs/{id}/merge`, `POST .../merge/decline`, `POST .../merge/undo` | proposed |
-| `runs`, `run`, `runTree`, `runEvents`, `runSteer`, `runAnswer`, `runStop` | `GET/POST /api/runs`, `GET /api/runs/{id}`, `.../tree`, `.../events`, `POST .../steer`, `.../answer`, `.../stop` | proposed |
-| `runApprovals`, `approvalDecide` | `GET /api/runs/{id}/approvals`, `POST /api/approvals/{id}/decide` | proposed |
+| `projects` | `GET/POST /api/projects` | exact path (`src/hal0/api/routes/projects2.py:145,150`); list answers `{ projects: [...] }`, the UI still expects an array |
+| `project` | `PATCH /api/projects/{slug}` | exact path (`projects2.py:164`); `DELETE` is not served |
+| `runMerge`, `runMergeDo`, `runMergeDecline`, `runMergeUndo` | `GET/POST /api/runs/{id}/merge`, `POST .../merge/decline`, `POST .../merge/undo` | differs: the backend serves `POST /api/projects/{slug}/runs/{run_id}/merge-request`, `POST .../merge` and `POST /api/projects/{slug}/undo` (`projects2.py:178,224,243`), no read and no decline; UI not moved yet |
+| `run`, `runSteer`, `runStop` | `GET /api/runs/{id}`, `POST .../steer`, `POST .../stop` | exact (`src/hal0/api/routes/runs.py:107,116,124`) |
+| `runs` | `GET/POST /api/runs` | `POST` exact (`runs.py:92`); `GET` list proposed, not served |
+| `runTree`, `runEvents`, `runAnswer` | `GET /api/runs/{id}/tree`, `.../events`, `POST .../answer` | proposed; no backend route yet |
+| `runApprovals`, `approvalDecide` | `GET /api/runs/{id}/approvals`, `POST /api/runs/approvals/{id}` | exact (`runs.py:139,154`); list answers `{ approvals: [{ id, run_id, agent, summary }] }`, decide takes `{ choice: approve or deny }` |
 | `pluginHealth` | `GET /api/agents/{name}/plugin-health` | proposed |
 | `sessions`, `session` | `GET /api/chat/sessions`, `GET/PATCH/DELETE /api/chat/sessions/{id}` | proposed; no slice-1 lane owns it |
 | consent form | `GET /oauth/authorize`, `POST /oauth/consent` | exact; server-rendered, not called by the UI |

@@ -3,11 +3,11 @@
 const enc = encodeURIComponent
 
 export const V2 = {
-  agents: '/api/agents', // GET, POST (A, exact)
-  agentGrants: (name: string) => `/api/agents/${enc(name)}/grants`, // PATCH (A, exact)
-  installs: (name: string) => `/api/agents/${enc(name)}/installs`, // GET, POST (A, exact)
-  installRevoke: (id: string) => `/api/installs/${enc(id)}/revoke`, // POST (A)
-  installRotate: (id: string) => `/api/installs/${enc(id)}/rotate`, // POST (A)
+  agents: '/api/identity/agents', // GET, POST (A, exact: src/hal0/api/routes/agents2.py:112,117)
+  agentGrants: (name: string) => `/api/identity/agents/${enc(name)}/grants`, // PATCH (A, exact: agents2.py:130)
+  installs: (name: string) => `/api/identity/agents/${enc(name)}/installs`, // GET, POST (A, exact: agents2.py:148,157)
+  installRevoke: (id: string) => `/api/identity/installs/${enc(id)}/revoke`, // POST (A, exact: agents2.py:177)
+  installRotate: (id: string) => `/api/identity/installs/${enc(id)}/rotate`, // POST (A, exact: agents2.py:193)
   memorySave: '/api/memory/save', // POST (E, exact)
   memoryRecall: '/api/memory/recall', // POST (E, exact)
   memory: (id: string) => `/api/memory/${enc(id)}`, // GET (E, exact)
@@ -19,15 +19,15 @@ export const V2 = {
   runMergeDo: (id: string) => `/api/runs/${enc(id)}/merge`, // POST (C, proposed)
   runMergeDecline: (id: string) => `/api/runs/${enc(id)}/merge/decline`, // POST
   runMergeUndo: (id: string) => `/api/runs/${enc(id)}/merge/undo`, // POST
-  runs: '/api/runs', // GET, POST (D, proposed)
-  run: (id: string) => `/api/runs/${enc(id)}`, // GET
+  runs: '/api/runs', // GET (proposed: the backend has no list), POST (exact: runs.py:92)
+  run: (id: string) => `/api/runs/${enc(id)}`, // GET (exact: runs.py:107)
   runTree: (id: string) => `/api/runs/${enc(id)}/tree`, // GET
   runEvents: (id: string) => `/api/runs/${enc(id)}/events`, // GET event stream
-  runSteer: (id: string) => `/api/runs/${enc(id)}/steer`, // POST
+  runSteer: (id: string) => `/api/runs/${enc(id)}/steer`, // POST (exact: runs.py:116)
   runAnswer: (id: string) => `/api/runs/${enc(id)}/answer`, // POST
-  runStop: (id: string) => `/api/runs/${enc(id)}/stop`, // POST
-  runApprovals: (rootId: string) => `/api/runs/${enc(rootId)}/approvals`, // GET (D, proposed)
-  approvalDecide: (id: string) => `/api/approvals/${enc(id)}/decide`, // POST { choice }
+  runStop: (id: string) => `/api/runs/${enc(id)}/stop`, // POST (exact: runs.py:124)
+  runApprovals: (rootId: string) => `/api/runs/${enc(rootId)}/approvals`, // GET (exact path, runs.py:139; answers { approvals: [{ id, run_id, agent, summary }] })
+  approvalDecide: (id: string) => `/api/runs/approvals/${enc(id)}`, // POST { choice: 'approve' | 'deny' } (exact: runs.py:154)
   pluginHealth: (name: string) => `/api/agents/${enc(name)}/plugin-health`, // GET (F, proposed)
   sessions: '/api/chat/sessions', // GET (no slice-1 lane owns it)
   session: (id: string) => `/api/chat/sessions/${enc(id)}`, // GET, PATCH, DELETE

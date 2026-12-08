@@ -13,12 +13,12 @@ const notFound = () => ({ status: 404, body: { error: { code: 'not_found', messa
 const seg = (m: RegExpMatchArray, i = 1) => decodeURIComponent(m[i])
 const asObj = (b: unknown) => (b && typeof b === 'object' ? (b as Record<string, unknown>) : {})
 
-const AGENTS_PATH = rx('/api/agents')
-const GRANTS_PATH = new RegExp(`^/api/agents/${ID}/grants$`)
-const INSTALLS_PATH = new RegExp(`^/api/agents/${ID}/installs$`)
+const AGENTS_PATH = rx('/api/identity/agents')
+const GRANTS_PATH = new RegExp(`^/api/identity/agents/${ID}/grants$`)
+const INSTALLS_PATH = new RegExp(`^/api/identity/agents/${ID}/installs$`)
 const HEALTH_PATH = new RegExp(`^/api/agents/${ID}/plugin-health$`)
-const REVOKE_PATH = new RegExp(`^/api/installs/${ID}/revoke$`)
-const ROTATE_PATH = new RegExp(`^/api/installs/${ID}/rotate$`)
+const REVOKE_PATH = new RegExp(`^/api/identity/installs/${ID}/revoke$`)
+const ROTATE_PATH = new RegExp(`^/api/identity/installs/${ID}/rotate$`)
 const SLOTS_PATH = rx('/api/slots')
 
 const nameOf = (path: RegExp, pathname: string) => seg(pathname.match(path) as RegExpMatchArray)
