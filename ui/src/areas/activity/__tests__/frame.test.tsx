@@ -1,0 +1,98 @@
+// @vitest-environment happy-dom
+import { act } from 'react'
+import { afterEach, describe, expect, test } from 'vitest'
+import { mount } from '../../../test/mount'
+import { ActivityView } from '../ActivityView'
+import { VerdictStrip } from '../VerdictStrip'
+import { verdict } from '../verdict'
+import { stubEventSource, stubFetch } from './helpers'
+
+const route = (over: { tab?: string; params?: Record<string, string> } = {}) => ({
+  area: 'activity' as const,
+  params: {},
+  ...over,
+})
+
+const restore: (() => void)[] = []
+afterEach(() => {
+  while (restore.length) restore.pop()?.()
+})
+
+const clickEl = async (el: Element | null) => {
+  await act(async () => {
+    el?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+  })
+}
+
+describe('activity frame', () => {
+  test('test_five_tabs_in_order', () => {
+    restore.push(stubFetch({}))
+    restore.push(stubEventSource().restore)
+    const m = mount(<ActivityView route={route()} />)
+    expect(m.all('.u-tab').map((t) => t.textContent)).toEqual(['Now', 'Usage', 'Events', 'Logs', 'Runs'])
+    m.unmount()
+  })
+
+  test('test_verdict_empty_shows_all_clear_mark', () => {
+    restore.push(stubFetch({}))
+    restore.push(stubEventSource().restore)
+    const problems = verdict({ slots: [], health: [], engine: { state: 'unknown' }, disk: { freeBytes: 0 } })
+    expect(problems).toEqual([])
+    const m = mount(<VerdictStrip problems={problems} />)
+    expect(m.all('.u-mark-ok').length).toBe(1)
+    m.unmount()
+  })
+
+  test('test_failed_slot_problem_links_to_its_log_and_slot', () => {
+    const problems = verdict({
+      slots: [{ name: 'fast', state: 'error' }],
+      health: [],
+      engine: { state: 'unknown' },
+      disk: { freeBytes: 0 },
+    })
+    expect(problems).toHaveLength(1)
+    expect(problems[0].slot).toBe('fast')
+    expect(problems[0].href).toContain('logs')
+    expect(problems[0].href).toContain('fast')
+    const m = mount(<VerdictStrip problems={problems} />)
+    expect(m.all('.ac-verdict-link').map((a) => a.getAttribute('href'))).toEqual([
+      '#activity/logs?source=slot%3Afast',
+      '#activity/now?slot=fast',
+    ])
+    m.unmount()
+  })
+
+  test('test_degraded_plugin_problem_names_the_piece', () => {
+    const problems = verdict({
+      slots: [],
+      health: [{ agent: 'hal0', pieces: { provider: 'ok', memory: 'ok', map: 'ok', runs: 'ok', events: 'degraded' } }],
+      engine: { state: 'unknown' },
+      disk: { freeBytes: 0 },
+    })
+    expect(problems).toHaveLength(1)
+    expect(problems[0].tip).toContain('events')
+    expect(problems[0].tip).toContain('plain text')
+  })
+
+  test('test_diagnostics_button_on_every_tab', () => {
+    restore.push(stubFetch({}))
+    restore.push(stubEventSource().restore)
+    for (const tab of ['now', 'usage', 'events', 'logs', 'runs']) {
+      const m = mount(<ActivityView route={route({ tab })} />)
+      expect(m.all('.u-iconbtn').length, `no diagnostics button on ${tab}`).toBeGreaterThan(0)
+      m.unmount()
+    }
+  })
+
+  test('test_bundle_build_failure_is_reported_and_retryable', async () => {
+    restore.push(stubFetch({}))
+    restore.push(stubEventSource().restore)
+    const m = mount(<ActivityView route={route()} />)
+    await m.click('.u-iconbtn')
+    const banner = document.querySelector('.u-modal .u-banner')
+    expect(banner?.textContent).toContain('no web route')
+    await clickEl(document.querySelector('.u-modal .u-btn'))
+    expect(document.querySelector('.u-modal .ac-note')?.textContent).toContain('Checked again')
+    m.unmount()
+  })
+})
