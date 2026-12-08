@@ -3198,6 +3198,10 @@ def create_app() -> FastAPI:
 
     app.include_router(memory2_router)
 
+    from hal0.api.routes.plugin_telemetry import router as plugin_telemetry_router
+
+    app.include_router(plugin_telemetry_router)
+
     # ── MCP servers ──────────────────────────────────────────────
     # Mounted BEFORE _mount_dashboard so the dashboard's SPA fallback
     # doesn't shadow /mcp/* paths. ApprovalQueue + the memory provider are

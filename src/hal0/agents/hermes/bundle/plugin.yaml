@@ -1,0 +1,15 @@
+# hal0 plugin bundle for Hermes: provider, memory, map, runs and events,
+# each loaded on its own so one failing piece never takes the others down.
+name: hal0
+kind: standalone
+version: 2.0.0
+description: hal0 bundle - slot provider, memory, map of the box, run tools and tool activity events.
+hermes_plugin_api: "0.23.3"
+hooks:
+  - on_session_start
+  - on_session_end
+  - post_llm_call
+  - pre_tool_call
+  - post_tool_call
+  - subagent_start
+  - subagent_stop
