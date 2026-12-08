@@ -1,0 +1,21 @@
+.u-meter {
+  display: flex;
+  gap: var(--space-1);
+  height: var(--meter-h);
+  background: var(--bg-3);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+.u-meter-part {
+  flex: var(--grow) 1 0;
+}
+.u-meter-ok { background: var(--ok); }
+.u-meter-warn { background: var(--warn); }
+.u-meter-err { background: var(--err); }
+.u-meter-live { background: var(--accent); }
+.u-meter-idle { background: var(--fg-5); }
+.u-spark {
+  width: var(--spark-w);
+  height: var(--spark-h);
+  color: var(--accent);
+}

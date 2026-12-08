@@ -1,0 +1,22 @@
+.u-kv {
+  margin: 0;
+  display: grid;
+  gap: var(--space-3);
+}
+.u-kv-row {
+  display: grid;
+  grid-template-columns: var(--chip-w-md) 1fr;
+  gap: var(--space-4);
+  align-items: center;
+}
+.u-kv dt {
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+}
+.u-kv dd {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
