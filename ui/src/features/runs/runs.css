@@ -1,0 +1,204 @@
+/* The runs kit: the run tree, the approval card and the merge card.
+   Colours, lengths and gaps come from the token file. */
+
+.runs-tree {
+  width: 100%;
+}
+
+.runs-agent {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.runs-headless {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fg-3);
+}
+
+.runs-task {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runs-task-child {
+  padding-inline-start: var(--space-5);
+}
+
+.runs-detail {
+  padding: var(--space-4) 0;
+  border-bottom: var(--border-w) solid var(--line-soft);
+}
+
+.runs-detail-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.runs-detail-task {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-2);
+}
+
+.runs-detail-flag {
+  flex: none;
+  color: var(--fg-3);
+  font-size: var(--text-xs);
+}
+
+.runs-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.runs-step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--row-h);
+}
+
+.runs-step-name {
+  flex: none;
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.runs-step-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+}
+
+.runs-step-time {
+  flex: none;
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.runs-approval {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: var(--space-3) 0;
+  padding: var(--space-4);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+}
+
+.runs-approval-settled {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+}
+
+.runs-approval-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.runs-approval-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runs-approval-tool {
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.runs-approval-tool-name {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.runs-approval-actions {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.runs-merge {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.runs-merge-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.runs-merge-target {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--fg-2);
+}
+
+.runs-merge-files {
+  border: var(--border-w) solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--space-3);
+}
+
+.runs-file {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.runs-file-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.runs-merge-actions {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.runs-merge-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.runs-merge-compact {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--row-h);
+}
+
+.runs-merge-note {
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+}
