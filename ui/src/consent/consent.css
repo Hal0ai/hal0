@@ -1,0 +1,65 @@
+/* The OAuth consent page. The server renders the markup (no script); this file is its only style.
+   It imports the tokens, the base and the shared component CSS, so a restyle reaches it with no second edit. */
+@import '../ui/tokens.css';
+@import '../ui/base.css';
+@import '../ui/Button.css';
+@import '../ui/Card.css';
+@import '../ui/Field.css';
+@import '../ui/Banner.css';
+
+.consent {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-5) var(--space-3);
+}
+.consent-body {
+  width: 100%;
+  max-width: var(--modal-w);
+}
+.consent-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.consent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+.consent-toggle {
+  inline-size: calc(var(--icon-size) * 2);
+  block-size: calc(var(--icon-size) + var(--space-2));
+  appearance: none;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--bg-4);
+  position: relative;
+  cursor: pointer;
+}
+.consent-toggle::after {
+  content: '';
+  position: absolute;
+  inset: var(--space-1) auto var(--space-1) var(--space-1);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--fg-2);
+}
+.consent-toggle:checked {
+  background: var(--accent);
+}
+.consent-toggle:checked::after {
+  inset-inline: auto var(--space-1);
+  background: var(--bg);
+}
+.consent-toggle:focus-visible {
+  outline: var(--space-1) solid var(--accent);
+  outline-offset: var(--space-1);
+}
+.consent-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+.consent-key {
+  word-break: break-all;
+}

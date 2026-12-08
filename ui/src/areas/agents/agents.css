@@ -1,0 +1,101 @@
+/* The agents area. Tokens only; no grid template, no shared class. */
+.agents {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+.agents-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.agents-title {
+  margin: 0;
+  font-size: var(--text-xl);
+}
+.agents-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.agents-group-label {
+  margin: 0;
+  color: var(--fg-3);
+  font-size: var(--text-xs);
+}
+.agents-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.agents-card {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+  text-align: left;
+}
+.agents-card:hover {
+  background: var(--bg-2);
+}
+.agents-card-name {
+  font-weight: var(--weight-medium);
+}
+.agents-card-count {
+  color: var(--fg-3);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.agents-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.agents-detail-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.agents-detail-name {
+  font-size: var(--text-lg);
+}
+.agents-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
+}
+.agents-section-title {
+  margin: 0;
+  color: var(--fg-2);
+  font-size: var(--text-md);
+}
+.agents-banks {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+@media (max-width: 760px) {
+  .agents-cards {
+    flex-direction: column;
+  }
+}
+.agents-installs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.agents-installs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.agents-error {
+  color: var(--err);
+  margin: 0;
+}

@@ -62,6 +62,17 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    rollupOptions: {
+      // The consent page is server markup with no script. Its stylesheet is a second entry and
+      // keeps a fixed name, so the server template can link it without reading a manifest.
+      input: {
+        main: fileURLToPath(new URL('./index.html', import.meta.url)),
+        consent: fileURLToPath(new URL('./src/consent/consent.css', import.meta.url)),
+      },
+      output: {
+        assetFileNames: (info) => (info.names?.some((n) => n === 'consent.css') ? 'consent.css' : 'assets/[name]-[hash][extname]'),
+      },
+    },
   },
   server: {
     host: '0.0.0.0',

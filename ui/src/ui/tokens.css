@@ -110,6 +110,12 @@
 
   /* area: chat */
   /* area: agents */
+  --cols-agent-reach: 24px minmax(0, 1fr) minmax(0, 1fr) 76px;
+  --cols-agent-reach-phone: 24px minmax(0, 1fr) 76px;
+  --cols-agent-delegates: 24px minmax(0, 1fr) minmax(0, 1fr) 76px;
+  --cols-agent-delegates-phone: 24px minmax(0, 1fr) 76px;
+  --cols-installs: 24px minmax(0, 1fr) 92px 64px 24px 72px minmax(0, 200px);
+  --cols-installs-phone: 24px minmax(0, 1fr) 72px minmax(0, 120px);
   /* area: slots */
   /* area: memory */
   /* area: activity */
