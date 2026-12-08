@@ -403,3 +403,7 @@
   align-items: center;
   gap: var(--space-3);
 }
+.chat-bar {
+  display: flex;
+  justify-content: flex-end;
+}
