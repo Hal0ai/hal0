@@ -10,7 +10,7 @@ import type { Agent } from '../../api/v2/types'
 import { toHash, type Route } from '../../app/route'
 import { Button, EmptyState, PageHeader, Tabs, toast, Unavailable } from '../../ui'
 import { COPY, say } from './copy'
-import { applyPulls, memorySlot, backendRows, catalogRows, modelRows, profileRows, providerRows, pullRows, ROUTES, slotRows, SLOT_TYPE, withParallel, type SlotRow } from './rows'
+import { applyPulls, memorySlot, backendRows, catalogRows, modelRows, profileRows, providerRows, pullRows, ROUTES, slotRows, fits, SLOT_TYPE, withParallel, type SlotRow } from './rows'
 import { ModelsTab, type ModelAction } from './ModelsTab'
 import { BackendsTab, type BackendAction } from './BackendsTab'
 import { ProfilesTab, type ProfileAction } from './ProfilesTab'
@@ -97,6 +97,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const memory = useBoxMemory()
   const totalBytes = memory ? memory.totalGb * GB : rows.reduce((n, r) => n + (r.memBytes ?? 0), 0)
   const otherBytes = memory ? memory.otherGb * GB : 0
+  const freeBytes = Math.max(0, totalBytes - otherBytes - rows.reduce((n, r) => n + (r.memBytes ?? 0), 0))
 
   const updatesN = models.filter((m) => m.update).length
   const downloadsN = pulls.filter((p) => p.state === 'running').length
@@ -117,7 +118,11 @@ export function SlotsModelsView({ route }: { route: Route }) {
 
   const onAction = (action: SlotAction) => {
     const { kind, row } = action
-    if (kind === 'load') void run(row.name, () => load.run(row.name), say('loadFailed'))
+    if (kind === 'load') {
+      const need = models.find((m) => m.id === row.model || m.name === row.model)?.bytes ?? 0
+      if (need > 0 && !fits({ bytes: need }, freeBytes, null).ok) setModal({ kind: 'load', row })
+      else void run(row.name, () => load.run(row.name), say('loadFailed'))
+    }
     else if (kind === 'unload') void run(row.name, () => unload.run(row.name), say('unloadFailed'))
     else if (kind === 'restart') void run(row.name, () => restart.run(row.name), say('restartFailed'))
     else if (kind === 'swap') setModal({ kind: 'swap', row })
@@ -130,15 +135,19 @@ export function SlotsModelsView({ route }: { route: Route }) {
 
   const onModalConfirm = async (body: SlotModalBody) => {
     // The modal shows the plain sentence for the step that failed, not the transport's text.
-    const failure = body.kind === 'rename' ? 'renameFailed' : body.kind === 'swap' || body.kind === 'profile' ? 'swapFailed' : body.kind === 'delete' ? 'deleteFailed' : null
+    const failure = body.kind === 'rename' ? 'renameFailed' : body.kind === 'swap' || body.kind === 'profile' || body.kind === 'load' ? 'swapFailed' : body.kind === 'delete' ? 'deleteFailed' : null
     try {
       if (body.kind === 'create') {
         await create.run({ name: body.name, type: SLOT_TYPE[body.job], model: body.model, profile: body.profile })
       } else if (body.kind === 'rename') {
         await rename.run({ from: body.row.name, new_name: body.name })
+      } else if (body.kind === 'load') {
+        for (const n of body.unload) await unload.run(n)
+        await load.run(body.row.name)
       } else if (body.kind === 'profile') {
         await setProfile.run({ name: body.row.name, profile: body.profile })
       } else if (body.kind === 'swap') {
+        for (const n of body.unload) await unload.run(n)
         await swap.run({ name: body.row.name, model_id: body.model })
       } else {
         await remove.run({ name: body.row.name })
@@ -247,7 +256,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
           catalog={catalog}
           pulls={pulls}
           providers={providers}
-          freeBytes={Math.max(0, totalBytes - rows.reduce((n, r) => n + (r.memBytes ?? 0), 0))}
+          freeBytes={freeBytes}
           pending={pendingSlot}
           onAction={onModelAction}
           onInspect={inspect}
@@ -271,7 +280,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
         models={models}
         profiles={profiles}
         slots={rows}
-        freeBytes={Math.max(0, totalBytes - rows.reduce((n, r) => n + (r.memBytes ?? 0), 0))}
+        freeBytes={freeBytes}
         onClose={() => setModal(null)}
         onConfirm={onModalConfirm}
       />

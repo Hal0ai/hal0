@@ -582,3 +582,17 @@
   font-family: var(--font-mono);
   color: var(--fg-4);
 }
+.slots-room {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.slots-room-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.slots-room-note {
+  font-size: var(--text-xs);
+  color: var(--warn);
+}

@@ -38,6 +38,14 @@ const button = (label: string): HTMLButtonElement => {
   return found as HTMLButtonElement
 }
 
+async function pickModel(name: string): Promise<void> {
+  const row = [...document.querySelectorAll<HTMLElement>('[role=radiogroup][aria-label=Model] [role=radio]')].find((r) => r.querySelector('b')?.textContent === name)
+  if (!row) throw new Error(`no model ${name}`)
+  await act(async () => {
+    row.click()
+  })
+}
+
 async function choose(select: HTMLSelectElement, value: string): Promise<void> {
   await act(async () => {
     const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
@@ -75,7 +83,7 @@ describe('slot actions', () => {
         onConfirm={async () => undefined}
       />,
     )
-    await choose(q('select[aria-label=Model]') as HTMLSelectElement, 'chat-model')
+    await pickModel('chat-model')
     expect(document.body.textContent).toContain('It fits.')
     expect(button('Swap').disabled).toBe(false)
     m.unmount()
@@ -94,7 +102,7 @@ describe('slot actions', () => {
         onConfirm={async () => undefined}
       />,
     )
-    await choose(q('select[aria-label=Model]') as HTMLSelectElement, 'big-model')
+    await pickModel('big-model')
     expect(document.body.textContent).toContain('Short by')
     expect(button('Swap').disabled).toBe(true)
     m.unmount()
@@ -214,6 +222,17 @@ describe('slot actions', () => {
     const icons = m.all('[data-col=actions] .u-iconbtn')
     expect(icons.length).toBeGreaterThan(0)
     for (const b of icons) expect(b.hasAttribute('disabled')).toBe(true)
+    m.unmount()
+  })
+})
+
+describe('making room', () => {
+  test('test_swap_that_does_not_fit_offers_to_unload_other_slots', async () => {
+    const rows = slotRows([wire(), wire({ name: 'code', memory_mb: 4096 })])
+    const m = mount(<SlotModals modal={{ kind: 'swap', row: rows[0] }} models={models} profiles={[]} slots={rows} freeBytes={1 * GB} onClose={() => undefined} onConfirm={async () => undefined} />)
+    await pickModel('big-model')
+    expect(document.body.textContent).toContain('Unload to make room')
+    expect(document.querySelectorAll('.slots-room-row input')).toHaveLength(1)
     m.unmount()
   })
 })
