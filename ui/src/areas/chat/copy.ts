@@ -122,6 +122,8 @@ export const COPY: Copy = {
     banks: 'Banks',
     tools: 'Tools',
     mayRun: 'May run',
+    openInAgents: 'Open in Agents',
+    agentsFailed: 'Agents could not be loaded.',
     folder: 'Folder',
     instructions: 'Instructions',
     name: 'Name',

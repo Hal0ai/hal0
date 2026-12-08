@@ -8,7 +8,7 @@ import { useStartRun, useSteerRun, useStopRun } from '../../api/v2/runs'
 import type { Run, Session } from '../../api/v2/types'
 import { chatSlots, useDeleteSession, useRenameSession, useSession, useSessions } from '../../api/v2/chat'
 import { usePatchAgentGrants } from '../../api/v2/agents'
-import { toAgentGrants } from '../../app/links'
+import { toActivityRuns, toAgentGrants } from '../../app/links'
 import { toHash, type Route } from '../../app/route'
 import { AgentMark, Icon, IconButton, Menu, Unavailable } from '../../ui'
 import { AgentInfoContext, reachOf, slotLoaded } from './agentInfo'
@@ -457,7 +457,9 @@ export function View({ route }: { route: Route }) {
                   onOpenGrants={(name) => {
                     window.location.hash = toHash(toAgentGrants(name))
                   }}
-                  onOpenRuns={() => {}}
+                  onOpenRuns={() => {
+                    window.location.hash = toHash(toActivityRuns())
+                  }}
                 />
               </AgentInfoContext.Provider>
             )}
@@ -519,9 +521,13 @@ export function View({ route }: { route: Route }) {
             />
             <ReachDrawer
               agent={agent}
+              agents={agentList}
               slots={chatSlots(slotList)}
               project={project}
               open={reachOpen}
+              onOpenAgents={(name) => {
+                window.location.hash = toHash(toAgentGrants(name))
+              }}
               onClose={() => setReachOpen(false)}
               onPatchGrants={async (grants) => void (await patchGrants.run({ name: agent.name, grants }))}
             />
