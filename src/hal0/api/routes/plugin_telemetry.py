@@ -6,6 +6,7 @@ report for itself. Bodies are bounded.
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -14,12 +15,38 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from hal0.api.routes.activity import ActivityUnavailable
-from hal0.errors import Forbidden
+from hal0.errors import Forbidden, TooManyRequests
 from hal0.identity.caller import Caller, require_agent
 
 router = APIRouter(tags=["plugin-telemetry"])
 
 _Short = Field(default="", max_length=200)
+
+#: Most agent names whose health is kept; a new name past this evicts the oldest.
+MAX_HEALTH_AGENTS = 256
+#: Activity events one agent may post: a burst, then a steady rate per second.
+EVENT_BURST = 60
+EVENT_RATE_PER_S = 20.0
+#: Most agents with a bucket; the oldest bucket is dropped past this.
+MAX_BUCKETS = 256
+
+
+def _take_event_token(request: Request, agent: str) -> float | None:
+    """Spend one token from the agent's bucket; return seconds to wait if none is left."""
+    buckets: dict[str, tuple[float, float]] | None = getattr(
+        request.app.state, "plugin_event_buckets", None
+    )
+    if buckets is None:
+        buckets = {}
+        request.app.state.plugin_event_buckets = buckets
+    now = time.monotonic()
+    tokens, last = buckets.pop(agent, (float(EVENT_BURST), now))
+    tokens = min(float(EVENT_BURST), tokens + (now - last) * EVENT_RATE_PER_S)
+    wait = None if tokens >= 1.0 else (1.0 - tokens) / EVENT_RATE_PER_S
+    buckets[agent] = (tokens - 1.0 if wait is None else tokens, now)
+    while len(buckets) > MAX_BUCKETS:
+        del buckets[next(iter(buckets))]
+    return wait
 
 
 class HealthBody(BaseModel):
@@ -52,8 +79,14 @@ async def post_plugin_health(
 ) -> JSONResponse:
     if caller.agent is None or caller.agent.name != name:
         raise Forbidden("an agent can report only its own plugin health")
-    reports: dict[str, Any] = request.app.state.__dict__.setdefault("plugin_health", {})
+    reports: dict[str, Any] | None = getattr(request.app.state, "plugin_health", None)
+    if reports is None:
+        reports = {}
+        request.app.state.plugin_health = reports
+    reports.pop(name, None)
     reports[name] = {**body.model_dump(), "at": datetime.now(UTC).isoformat()}
+    while len(reports) > MAX_HEALTH_AGENTS:
+        del reports[next(iter(reports))]
     return JSONResponse({"ok": True})
 
 
@@ -64,6 +97,14 @@ async def post_activity_event(
     audit = getattr(request.app.state, "audit", None)
     if audit is None:
         raise ActivityUnavailable("activity store unavailable")
+    if caller.agent is not None:
+        wait = _take_event_token(request, caller.agent.name)
+        if wait is not None:
+            raise TooManyRequests(
+                "too many activity events from this agent; slow down and retry",
+                code="activity.rate_limited",
+                details={"retry_after_s": round(wait, 2)},
+            )
     detail = body.model_dump(exclude={"kind", "duration_ms"}, exclude_defaults=True)
     # A run token names its own run; a claimed run id is only a claim.
     if caller.run_id:

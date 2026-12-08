@@ -99,3 +99,40 @@ def test_event_body_is_bounded(client: TestClient) -> None:
         ).status_code
         == 422
     )
+
+
+def test_events_are_rate_bounded_per_agent(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.api.routes import plugin_telemetry as pt
+
+    monkeypatch.setattr(pt.time, "monotonic", lambda: 1000.0)
+    headers = _key(client, "worker")
+    codes = [
+        client.post("/api/activity/events", json=EVENT, headers=headers).status_code
+        for _ in range(pt.EVENT_BURST + 5)
+    ]
+    assert codes[: pt.EVENT_BURST] == [202] * pt.EVENT_BURST
+    assert codes[-1] == 429
+    body = client.post("/api/activity/events", json=EVENT, headers=headers).json()
+    assert "slow down" in body["error"]["message"]
+    # another agent has its own bucket
+    assert (
+        client.post("/api/activity/events", json=EVENT, headers=_key(client, "other")).status_code
+        == 202
+    )
+
+
+def test_health_map_is_capped(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    from hal0.api.routes import plugin_telemetry as pt
+
+    monkeypatch.setattr(pt, "MAX_HEALTH_AGENTS", 1)
+    for name in ("worker", "other"):
+        headers = _key(client, name)
+        assert (
+            client.post(
+                f"/api/agents/{name}/plugin-health", json=HEALTH, headers=headers
+            ).status_code
+            == 200
+        )
+    assert list(client.app.state.plugin_health) == ["other"]  # type: ignore[attr-defined]
