@@ -231,10 +231,7 @@ def test_entries_carrying_header_values_skip_hermes_preflight(tmp_hal0_home: str
     assert "skip_preflight" not in entries["plain"]
 
 
-def test_skip_preflight_reaches_hermes_config_and_brain_profile(
-    tmp_hal0_home: str, monkeypatch
-) -> None:
-    import yaml
+def test_skip_preflight_reaches_hermes_config(tmp_hal0_home: str, monkeypatch) -> None:
 
     from hal0.agents import hermes_provision
 
@@ -245,20 +242,15 @@ def test_skip_preflight_reaches_hermes_config_and_brain_profile(
     monkeypatch.setattr(
         hermes_provision.subprocess, "run", lambda argv, **kw: calls.append(list(argv))
     )
-    brain_cfg = cfg_paths.var_lib() / ".hermes" / "profiles" / "hal0-brain" / "config.yaml"
-    brain_cfg.parent.mkdir(parents=True, exist_ok=True)
-    brain_cfg.write_text("mcp_servers: {}\n", encoding="utf-8")
     _install(
         "github",
-        exposure=installed.ExposureConfig(hermes=True, brain=True),
+        exposure=installed.ExposureConfig(hermes=True),
         secrets={"AUTHORIZATION": "GITHUB_MCP_TOKEN"},
     )
 
     hermes_join.sync_exposure()
 
     assert [str(hermes_bin), "config", "set", "mcp_servers.github.skip_preflight", "true"] in calls
-    brain = yaml.safe_load(brain_cfg.read_text(encoding="utf-8"))
-    assert brain["mcp_servers"]["github"]["skip_preflight"] is True
 
 
 def _write_quarantined_record(server_id: str) -> None:
@@ -296,7 +288,7 @@ def test_reconcile_stale_joins_evicts_quarantined_record(tmp_hal0_home: str) -> 
         ),
         encoding="utf-8",
     )
-    hermes_join._write_manifest({"hermes": ["github"], "brain": []})
+    hermes_join._write_manifest({"hermes": ["github"]})
     _write_quarantined_record("github")
     assert installed.list_installed() == []
 
@@ -314,7 +306,7 @@ def test_reconcile_stale_joins_is_a_noop_when_nothing_is_stale(
     tmp_hal0_home: str, monkeypatch
 ) -> None:
     _install("github", exposure=installed.ExposureConfig(hermes=True))
-    hermes_join._write_manifest({"hermes": ["github"], "brain": []})
+    hermes_join._write_manifest({"hermes": ["github"]})
 
     def _no_sync(**kwargs: object) -> dict:
         raise AssertionError("sync_exposure must not run when nothing is stale")
@@ -350,7 +342,7 @@ def test_failed_removal_keeps_ownership_so_the_next_run_retries(tmp_hal0_home: s
     hermes_cfg = cfg_paths.var_lib() / ".hermes" / "config.yaml"
     hermes_cfg.parent.mkdir(parents=True, exist_ok=True)
     hermes_cfg.write_text("mcp_servers: [unclosed\n", encoding="utf-8")  # malformed YAML
-    hermes_join._write_manifest({"hermes": ["github"], "brain": []})
+    hermes_join._write_manifest({"hermes": ["github"]})
     _write_quarantined_record("github")
     from structlog.testing import capture_logs
 
@@ -387,7 +379,7 @@ def test_reconcile_resyncs_existing_join_missing_skip_preflight(
         secrets={"AUTHORIZATION": "GITHUB_MCP_TOKEN"},
     )
     _write_hermes_config({"github": {"type": "http", "url": "https://github.example.com/mcp"}})
-    hermes_join._write_manifest({"hermes": ["github"], "brain": []})
+    hermes_join._write_manifest({"hermes": ["github"]})
 
     assert hermes_join.reconcile_stale_joins() == ["github"]
     assert [hermes_bin, "config", "set", "mcp_servers.github.skip_preflight", "true"] in calls
@@ -410,7 +402,7 @@ def test_reconcile_is_a_noop_when_persisted_entries_match(tmp_hal0_home: str, mo
             }
         }
     )
-    hermes_join._write_manifest({"hermes": ["github"], "brain": []})
+    hermes_join._write_manifest({"hermes": ["github"]})
 
     def _no_sync(**kwargs: object) -> dict:
         raise AssertionError("sync_exposure must not run on a converged box")
@@ -425,7 +417,7 @@ def test_reconcile_recreates_entries_when_main_config_was_deleted(
     """Hermes installed, manifest matches, but config.yaml is gone: re-sync."""
     hermes_bin, calls = _fake_hermes(monkeypatch)
     _install("github", exposure=installed.ExposureConfig(hermes=True))
-    hermes_join._write_manifest({"hermes": ["github"], "brain": []})
+    hermes_join._write_manifest({"hermes": ["github"]})
     assert not (cfg_paths.var_lib() / ".hermes" / "config.yaml").exists()
 
     assert hermes_join.reconcile_stale_joins() == ["github"]
@@ -458,7 +450,7 @@ def test_reconcile_writes_a_desired_header_key_missing_on_disk(
             }
         }
     )
-    hermes_join._write_manifest({"hermes": ["github"], "brain": []})
+    hermes_join._write_manifest({"hermes": ["github"]})
 
     assert hermes_join.reconcile_stale_joins() == ["github"]
     assert [
@@ -483,7 +475,7 @@ def test_malformed_main_config_is_logged_not_drift(tmp_hal0_home: str, monkeypat
         "mcp_servers:\n  github:\n    headers: {AUTHORIZATION: SUPERSECRET-VALUE\n",
         encoding="utf-8",
     )
-    hermes_join._write_manifest({"hermes": ["github"], "brain": []})
+    hermes_join._write_manifest({"hermes": ["github"]})
 
     def _no_sync(**kwargs: object) -> dict:
         raise AssertionError("an unreadable config must not count as drift")
@@ -501,28 +493,20 @@ def test_malformed_main_config_is_logged_not_drift(tmp_hal0_home: str, monkeypat
 
 
 def test_skip_preflight_cleared_when_header_values_removed(tmp_hal0_home: str, monkeypatch) -> None:
-    import yaml
 
     hermes_bin, calls = _fake_hermes(monkeypatch)
-    brain_cfg = cfg_paths.var_lib() / ".hermes" / "profiles" / "hal0-brain" / "config.yaml"
-    brain_cfg.parent.mkdir(parents=True, exist_ok=True)
-    brain_cfg.write_text("mcp_servers: {}\n", encoding="utf-8")
     _install(
         "github",
-        exposure=installed.ExposureConfig(hermes=True, brain=True),
+        exposure=installed.ExposureConfig(hermes=True),
         secrets={"AUTHORIZATION": "GITHUB_MCP_TOKEN"},
     )
     hermes_join.sync_exposure()
-    brain = yaml.safe_load(brain_cfg.read_text(encoding="utf-8"))
-    assert brain["mcp_servers"]["github"]["skip_preflight"] is True
 
     installed.patch_config("github", secrets={})
     calls.clear()
     hermes_join.sync_exposure()
 
     assert [hermes_bin, "config", "set", "mcp_servers.github.skip_preflight", "false"] in calls
-    brain = yaml.safe_load(brain_cfg.read_text(encoding="utf-8"))
-    assert brain["mcp_servers"]["github"].get("skip_preflight", False) is False
 
 
 def test_removed_header_key_is_pruned_from_hermes_config(tmp_hal0_home: str, monkeypatch) -> None:
@@ -588,7 +572,7 @@ def test_reconcile_resyncs_when_disk_has_stale_header_keys(tmp_hal0_home: str, m
             }
         }
     )
-    hermes_join._write_manifest({"hermes": ["github"], "brain": []})
+    hermes_join._write_manifest({"hermes": ["github"]})
     assert hermes_join.reconcile_stale_joins() == ["github"]
 
 
@@ -606,22 +590,14 @@ def test_desired_entries_carry_the_transport_key_hermes_reads(tmp_hal0_home: str
     assert entries["github"]["transport"] == "http"
 
 
-def test_sse_transport_reaches_hermes_config_and_brain_profile(
-    tmp_hal0_home: str, monkeypatch
-) -> None:
-    import yaml
+def test_sse_transport_reaches_hermes_config(tmp_hal0_home: str, monkeypatch) -> None:
 
     hermes_bin, calls = _fake_hermes(monkeypatch)
-    brain_cfg = cfg_paths.var_lib() / ".hermes" / "profiles" / "hal0-brain" / "config.yaml"
-    brain_cfg.parent.mkdir(parents=True, exist_ok=True)
-    brain_cfg.write_text("mcp_servers: {}\n", encoding="utf-8")
-    _install("feed", transport="sse", exposure=installed.ExposureConfig(hermes=True, brain=True))
+    _install("feed", transport="sse", exposure=installed.ExposureConfig(hermes=True))
 
     hermes_join.sync_exposure()
 
     assert [hermes_bin, "config", "set", "mcp_servers.feed.transport", "sse"] in calls
-    brain = yaml.safe_load(brain_cfg.read_text(encoding="utf-8"))
-    assert brain["mcp_servers"]["feed"]["transport"] == "sse"
 
 
 def test_reconcile_resyncs_an_sse_join_written_without_transport(
@@ -639,43 +615,10 @@ def test_reconcile_resyncs_an_sse_join_written_without_transport(
             }
         }
     )
-    hermes_join._write_manifest({"hermes": ["feed"], "brain": []})
+    hermes_join._write_manifest({"hermes": ["feed"]})
 
     assert hermes_join.reconcile_stale_joins() == ["feed"]
     assert [hermes_bin, "config", "set", "mcp_servers.feed.transport", "sse"] in calls
-
-
-def test_reconcile_resyncs_a_brain_sse_join_written_without_transport(
-    tmp_hal0_home: str, monkeypatch
-) -> None:
-    import yaml
-
-    _fake_hermes(monkeypatch)
-    brain_cfg = cfg_paths.var_lib() / ".hermes" / "profiles" / "hal0-brain" / "config.yaml"
-    brain_cfg.parent.mkdir(parents=True, exist_ok=True)
-    brain_cfg.write_text(
-        yaml.safe_dump(
-            {
-                "mcp_servers": {
-                    "feed": {
-                        "type": "sse",
-                        "url": "https://feed.example.com/mcp",
-                        "headers": {"X-hal0-Agent": "hermes"},
-                        "timeout": 60,
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    _install("feed", transport="sse", exposure=installed.ExposureConfig(brain=True))
-    hermes_join._write_manifest({"hermes": [], "brain": ["feed"]})
-
-    assert hermes_join.reconcile_stale_joins() == ["feed"]
-    brain = yaml.safe_load(brain_cfg.read_text(encoding="utf-8"))
-    assert brain["mcp_servers"]["feed"]["transport"] == "sse"
-    # Converged: the next boot does nothing.
-    assert hermes_join.reconcile_stale_joins() == []
 
 
 def test_reconcile_treats_a_missing_transport_as_http(tmp_hal0_home: str, monkeypatch) -> None:
@@ -691,7 +634,7 @@ def test_reconcile_treats_a_missing_transport_as_http(tmp_hal0_home: str, monkey
             }
         }
     )
-    hermes_join._write_manifest({"hermes": ["github"], "brain": []})
+    hermes_join._write_manifest({"hermes": ["github"]})
 
     def _no_sync(**kwargs: object) -> dict:
         raise AssertionError("sync_exposure must not run on a converged box")
@@ -713,7 +656,7 @@ def test_desired_entries_skip_every_user_installed_record_and_log_once(
 ) -> None:
     from structlog.testing import capture_logs
 
-    both = installed.ExposureConfig(hermes=True, brain=True)
+    both = installed.ExposureConfig(hermes=True)
     _install("empty", exposure=both)
     _install("allowonly", exposure=both, tool_policy=ToolPolicy(allow=["search"]))
     _install("gated", exposure=both, tool_policy=ToolPolicy(gated=["create_pr"]))
@@ -732,7 +675,7 @@ def test_desired_entries_skip_every_user_installed_record_and_log_once(
         "hermesonly",
     ]
     by_id = {e["server_id"]: e for e in skipped}
-    assert by_id["empty"]["targets"] == ["hermes", "brain"]
+    assert by_id["empty"]["targets"] == ["hermes"]
     assert by_id["hermesonly"]["targets"] == ["hermes"]
     assert by_id["empty"]["code"] == "mcp.exposure_policy_unenforced"
     assert "#2303" in by_id["empty"]["reason"]
@@ -758,22 +701,19 @@ def test_reconcile_removes_an_existing_join_and_keeps_the_builtins(
     tmp_hal0_home: str, monkeypatch
 ) -> None:
     """Upgrade path: an allow-only record joined before #2358 leaves Hermes's
-    config, the brain profile, the manifest and the seed mirror at boot. The
+    config, the manifest and the seed mirror at boot. The
     built-in servers, served through hal0's own /mcp mount, stay joined."""
     import tomllib
 
     import yaml
 
     _fake_hermes(monkeypatch)
-    both = installed.ExposureConfig(hermes=True, brain=True)
+    both = installed.ExposureConfig(hermes=True)
     _install("github", exposure=both, tool_policy=ToolPolicy(allow=["search"]))
     joined = {"github": {"url": "https://github.example.com/mcp"}}
     _write_hermes_config(
         {**_BUILTIN_ENTRIES, **joined, "operator-added": {"url": "https://op.example.com/mcp"}}
     )
-    brain_cfg = cfg_paths.var_lib() / ".hermes" / "profiles" / "hal0-brain" / "config.yaml"
-    brain_cfg.parent.mkdir(parents=True, exist_ok=True)
-    brain_cfg.write_text(yaml.safe_dump({"mcp_servers": {**_BUILTIN_ENTRIES, **joined}}))
     _write_seed_toml(
         {
             "hal0-admin": {"builtin": True, "enabled": True},
@@ -781,16 +721,14 @@ def test_reconcile_removes_an_existing_join_and_keeps_the_builtins(
             "github": {"builtin": False, "enabled": True, "tools": {"allow": ["search"]}},
         }
     )
-    hermes_join._write_manifest({"hermes": ["github"], "brain": ["github"]})
+    hermes_join._write_manifest({"hermes": ["github"]})
 
     assert hermes_join.reconcile_stale_joins() == ["github"]
 
-    assert hermes_join._load_manifest() == {"hermes": [], "brain": []}
+    assert hermes_join._load_manifest() == {"hermes": []}
     hermes_cfg = cfg_paths.var_lib() / ".hermes" / "config.yaml"
     servers = yaml.safe_load(hermes_cfg.read_text(encoding="utf-8"))["mcp_servers"]
     assert set(servers) == {"hal0-admin", "hal0-memory", "operator-added"}
-    brain = yaml.safe_load(brain_cfg.read_text(encoding="utf-8"))["mcp_servers"]
-    assert set(brain) == {"hal0-admin", "hal0-memory"}
     seed = tomllib.loads((cfg_paths.etc() / "agents" / "hermes.toml").read_text())
     assert set(seed["mcp"]["servers"]) == {"hal0-admin", "hal0-memory"}
     # Converged: the next boot does no work.
@@ -887,9 +825,9 @@ def test_driver_env_is_rewritten_only_when_the_loopback_hosts_change(
     assert hermes_join.sync_exposure()["driver_env"]["refreshed"] is False
     assert calls == []
 
-    _install("local2", url="http://[::1]:9001/mcp", exposure=installed.ExposureConfig(brain=True))
+    _install("local2", url="http://[::1]:9001/mcp", exposure=installed.ExposureConfig(hermes=True))
     _install(
-        "local3", url="http://127.0.0.3:9001/mcp", exposure=installed.ExposureConfig(brain=True)
+        "local3", url="http://127.0.0.3:9001/mcp", exposure=installed.ExposureConfig(hermes=True)
     )
     assert hermes_join.sync_exposure()["driver_env"] == {
         "no_proxy_hosts": ["127.0.0.2", "127.0.0.3", "::1"],
@@ -1039,7 +977,7 @@ def test_reconcile_adds_loopback_hosts_to_an_upgraded_boxs_driver_env(
     )
     manifest = cfg_paths.var_lib() / "mcp" / "hermes-managed.json"
     manifest.parent.mkdir(parents=True, exist_ok=True)
-    manifest.write_text('{"hermes": ["local"], "brain": []}')
+    manifest.write_text('{"hermes": ["local"]}')
 
     assert hermes_join.reconcile_stale_joins() == []  # joins already converged
 

@@ -115,7 +115,6 @@ _EXPECTED_EXTRA_POLICY: dict[str, str] = {
     "ToolPolicy": "forbid",
     "HermesAgentSettings": "forbid",
     "ActivityConfig": "forbid",
-    "BrainChatConfig": "forbid",
     # [realtime] — the WS /v1/realtime tunables (HP-realtime inc-1). Forbid: a
     # leaf table, a typo'd key must fail loudly at load.
     "RealtimeConfig": "forbid",

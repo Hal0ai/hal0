@@ -21,7 +21,7 @@ Endpoints
     PATCH  /api/mcp/{id}/config        — write env / enabled overrides (#305)
     POST   /api/mcp/{id}/test          — probe + classify advertised tools (ADR-0015)
     PATCH  /api/mcp/{id}/tools         — write the [tools] allow/gated/blocked policy (ADR-0015)
-    PATCH  /api/mcp/{id}/exposure      — write the [exposure] hermes/brain flags (ADR-0015)
+    PATCH  /api/mcp/{id}/exposure      — write the [exposure] hermes flags (ADR-0015)
     POST   /api/mcp/{id}/{action}      — start/stop/restart — stubs 501
                                           pending the stdio supervisor (ADR-0015).
 
@@ -83,7 +83,7 @@ class McpNotImplemented(Hal0Error):
 class McpExposureUnsupported(Hal0Error):
     """``PATCH /{id}/exposure`` rejects ``openwebui``/``opencode`` — no join yet.
 
-    ADR-0015 §Decision 1/3/4: only ``hermes`` and ``brain`` have a join
+    ADR-0015 §Decision 1/3/4: only ``hermes`` has a join
     mechanism. A distinct code (rather than reusing
     ``mcp.supervisor_unavailable``, which names a different gap — the
     stdio process supervisor) so a client can tell "this target has no
@@ -1016,7 +1016,7 @@ async def patch_server_config(server_id: str, body: dict[str, Any]) -> dict[str,
     updated = installed_registry.patch_config(server_id, env=env_block, enabled=enabled)
     result: dict[str, Any] = {"server": updated.model_dump(mode="python")}
     if enabled is not None:
-        # enabled gates membership in the Hermes/brain desired set
+        # enabled gates membership in the Hermes desired set
         # (hal0.mcp.installed.list_enabled_exposed) — env alone never does.
         result["hermes_sync"] = await _sync_hermes_join(server_id)
     return result
@@ -1056,7 +1056,7 @@ async def test_server(server_id: str) -> dict[str, Any]:
         "server_id": server_id,
         "probe": result,
         "verdicts": verdicts,
-        # #2358: why the hermes/brain toggle is unavailable (Remove with #2303).
+        # #2358: why the hermes toggle is unavailable (Remove with #2303).
         "agent_exposure": installed_registry.agent_exposure_status(),
         "warnings": _exposure_warnings(record),
     }
@@ -1122,7 +1122,7 @@ async def patch_server_tools(server_id: str, body: dict[str, Any]) -> dict[str, 
     ADR-0015 §Decision 1/4. Reuses :class:`hal0.config.schema.ToolPolicy`
     verbatim — the same disjointness validator a bundled agent's policy
     gets — so an overlapping edit 400s here instead of silently deciding
-    "which list wins" at dispatch time. Triggers the Hermes/brain seed-TOML
+    "which list wins" at dispatch time. Triggers the Hermes seed-TOML
     mirror re-sync (the policy axis, not membership, so config.yaml itself
     is untouched — only the classify() source changes).
     """
@@ -1149,16 +1149,16 @@ async def patch_server_tools(server_id: str, body: dict[str, Any]) -> dict[str, 
 
 @router.patch("/{server_id}/exposure")
 async def patch_server_exposure(server_id: str, body: dict[str, Any]) -> dict[str, Any]:
-    """Write the ``[exposure]`` hermes/brain/openwebui/opencode flags.
+    """Write the ``[exposure]`` hermes/openwebui/opencode flags.
 
     ADR-0015 §Decision 1/3/4. ``openwebui``/``opencode`` have no join
     mechanism — setting either ``true`` is rejected with
     ``501 mcp.exposure_unsupported`` (the field study's explicit
     recommendation: fail loudly rather than silently ignore an operator's
     intent). A ``stdio`` record has no supervisor to make it reachable, so
-    ``hermes``/``brain`` reject with ``409 mcp.exposure_needs_supervisor``
+    ``hermes`` rejects with ``409 mcp.exposure_needs_supervisor``
     instead of accepting a flag that would never actually join anything.
-    Asking for ``hermes``/``brain`` on any installed record rejects with
+    Asking for ``hermes`` on any installed record rejects with
     ``409 mcp.exposure_policy_unenforced`` until hal0 enforces the record's
     ``[tools]`` policy on the agent's call path (#2358, #2303) — including
     re-asserting a ``true`` an upgraded record still carries (#2440).
@@ -1181,16 +1181,16 @@ async def patch_server_exposure(server_id: str, body: dict[str, Any]) -> dict[st
             )
     record = installed_registry.get_installed(server_id)
     current = record.exposure.model_dump(mode="python")
-    current.update({k: v for k, v in body.items() if k in current})
+    current.update(body)
     try:
         exposure = ExposureConfig.model_validate(current)
     except Exception as exc:
         raise BadRequest(
             "invalid exposure flags", code="mcp.exposure_invalid", details={"reason": str(exc)}
         ) from exc
-    if record.transport == "stdio" and (exposure.hermes or exposure.brain):
+    if record.transport == "stdio" and exposure.hermes:
         raise Conflict(
-            "stdio servers have no supervisor yet — cannot expose to hermes/brain",
+            "stdio servers have no supervisor yet — cannot expose to hermes",
             code="mcp.exposure_needs_supervisor",
             details={"server_id": server_id},
         )
@@ -1200,18 +1200,14 @@ async def patch_server_exposure(server_id: str, body: dict[str, Any]) -> dict[st
     # Any agent target present in the body as true is refused, whatever the
     # record held before: an upgraded record can still carry ``true`` from
     # before the guard while nothing joins it, and a 200 there would claim an
-    # exposure that does not exist (#2440). That includes a ``true`` echoed
-    # alongside a withdrawal: the CLI sends only the flags the operator typed
-    # (``--hermes --no-brain`` is {"hermes": true, "brain": false}). Presence
-    # plus the validated value is used, so coerced values like ``1`` count.
-    # Withdrawing (false) and bodies without agent targets are unaffected.
-    agent_targets = ("hermes", "brain")
-    turning_on = [t for t in agent_targets if t in body and getattr(exposure, t)]
+    # exposure that does not exist (#2440). Check presence and the validated
+    # value, so a coerced value such as 1 counts.
+    turning_on = "hermes" in body and exposure.hermes
     if turning_on and not installed_registry.AGENT_CALL_PATH_ENFORCED:
         raise Conflict(
             installed_registry.AGENT_EXPOSURE_UNENFORCED_REASON,
             code=installed_registry.AGENT_EXPOSURE_UNENFORCED_CODE,
-            details={"server_id": server_id, "targets": turning_on, "until": "#2303"},
+            details={"server_id": server_id, "targets": ["hermes"], "until": "#2303"},
         )
     updated = installed_registry.patch_config(server_id, exposure=exposure)
     hermes_sync = await _sync_hermes_join(server_id)

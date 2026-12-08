@@ -444,10 +444,6 @@ RULES: tuple[_Rule, ...] = (
     _Rule("memory shared RAG context", _exact("/api/memory/context"), AuthClass.CLIENT, _POST),
     _Rule("memory", _prefix("/api/memory"), AuthClass.ADMIN, None),
     _Rule("board", _prefix("/api/board"), AuthClass.ADMIN, None),
-    # hal0-brain steward chat (R4 §G): the /api/brain/chat surface. Admin-only —
-    # it drives the full platform admin tool surface (slot mutations, model
-    # pulls, board writes).
-    _Rule("brain (hal0-brain steward chat)", _prefix("/api/brain"), AuthClass.ADMIN, None),
     _Rule("providers", _prefix("/api/providers"), AuthClass.ADMIN, None),
     _Rule("upstreams", _prefix("/api/upstreams"), AuthClass.ADMIN, None),
     # OAuth passthrough (agent-driven skill connect, study 3.3). The provider

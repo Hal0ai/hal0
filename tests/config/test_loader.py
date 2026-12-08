@@ -163,19 +163,6 @@ class TestHal0ConfigRoundTrip:
         loaded = load_hal0_config(path=custom)
         assert isinstance(loaded, Hal0Config)
 
-    def test_load_reads_a_stored_tool_model(self, tmp_hal0_home: str) -> None:
-        """`[brain_chat] tool_model` is a live, read field (#1453 briefly
-        called it dead; it's back for the tool-call reroute work) — a
-        hal0.toml carrying it must load with the value applied, not
-        stripped."""
-        paths.hal0_toml().parent.mkdir(parents=True, exist_ok=True)
-        paths.hal0_toml().write_text(
-            '[brain_chat]\nmodel = "hal0/npu"\ntool_model = "hal0/coder"\n'
-        )
-        loaded = load_hal0_config()
-        assert loaded.brain_chat.model == "hal0/npu"
-        assert loaded.brain_chat.tool_model == "hal0/coder"
-
 
 # ── slot config round-trip ───────────────────────────────────────────────────
 
