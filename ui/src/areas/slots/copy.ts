@@ -39,6 +39,7 @@ export const COPY: Copy = {
     addProvider: 'Add provider',
     newSlot: 'New slot',
     downloads: 'Downloads',
+    noModel: 'No model yet',
   },
   header: {
     slot: 'Slot',
@@ -93,6 +94,7 @@ export const COPY: Copy = {
     close: 'Close',
     connect: 'Test connection',
     apply: 'Apply',
+    more: 'More',
   },
   tip: {
     slotAddress: 'The name callers use, as hal0/<slot>. It stays the same when the model changes.',
@@ -115,7 +117,7 @@ export const COPY: Copy = {
     updateChip: 'A newer version of this file is on the model catalog.',
     visionChip: 'This model reads images.',
     inSlot: 'In slot',
-    usedBySlot: 'Used by slot',
+    usedBySlot: 'Slots use it',
     noEarlierBuild: 'No earlier build kept.',
     notInstalled: 'Not installed on this box.',
     modelOnBox: 'Already on this box.',
@@ -158,6 +160,7 @@ export const COPY: Copy = {
     installing: 'Installing',
   },
   text: {
+    comingSoon: 'This tab is not built yet.',
     noSlots: 'No slots yet.',
     noModels: 'No models on this box yet.',
     noCatalog: 'Nothing in the model catalog matches.',
@@ -181,4 +184,10 @@ export const COPY: Copy = {
     backendUpdated: 'Backend updated.',
     providerTested: 'Connection checked.',
   },
+}
+
+/** A sentence of the copy, as a plain string. */
+export function say(key: keyof Copy['text']): string {
+  const value = COPY.text[key]
+  return typeof value === 'string' ? value : value()
 }

@@ -111,6 +111,8 @@
   /* area: chat */
   /* area: agents */
   /* area: slots */
+  --cols-slots: 24px 132px minmax(160px, 1fr) 150px 76px 92px 76px 132px 104px;
+  --cols-slots-phone: auto auto 1fr;
   /* area: memory */
   /* area: activity */
   /* area: settings */

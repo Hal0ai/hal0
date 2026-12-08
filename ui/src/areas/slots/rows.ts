@@ -31,6 +31,7 @@ export const ROUTES = {
   profiles: '/api/profiles',
   profile: (name: string) => `/api/profiles/${encodeURIComponent(name)}`,
   runnerImages: '/api/runner-images',
+  hardware: '/api/hardware',
   backends: '/api/backends',
   backend: (id: string) => `/api/backends/${encodeURIComponent(id)}`,
   upstreams: '/api/upstreams',
@@ -344,6 +345,14 @@ export function slotGroups(rows: SlotRow[]): { key: 'model' | 'utility'; label: 
     { key: 'model', label: COPY.label.modelSlots, rows: rows.filter((r) => r.kind === 'model') },
     { key: 'utility', label: COPY.label.utilitySlots, rows: rows.filter((r) => r.kind === 'utility') },
   ]
+}
+
+/** The word of the state mark. The mark carries it; the row never spells it out. */
+export function stateTip(row: SlotRow): string {
+  const word = COPY.state[row.state]
+  if (row.state === 'failed' && row.reason) return `${word}. ${row.reason}`
+  if (row.state === 'unloaded' && !row.model) return COPY.state.empty
+  return word
 }
 
 /** Whether a model fits the free memory of the box; the replaced model is freed. */

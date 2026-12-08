@@ -1,0 +1,43 @@
+/* The Slots and models area. Tokens only: no colour, length or grid template here. */
+.slots-area {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.slots-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.slots-meter {
+  padding: var(--space-1) 0;
+}
+.slots-model {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.slots-model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slots-eye {
+  display: inline-flex;
+  color: var(--fg-3);
+}
+.slots-muted {
+  color: var(--fg-4);
+}
+.slots-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.slots-sp {
+  display: inline-block;
+  width: calc(var(--icon-size) + var(--space-3));
+  height: var(--icon-size);
+}
