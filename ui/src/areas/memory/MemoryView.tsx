@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button, ConfirmModal, Field, Modal, Tabs, TextInput, copyWithToast } from '../../ui'
+import { Button, ConfirmModal, Field, Modal, PageHeader, Tabs, TextInput, copyWithToast } from '../../ui'
 import { toRunInActivity } from '../../app/links'
 import { toHash, type Route } from '../../app/route'
 import { useSlots } from '../../api/hooks/useSlots'
@@ -141,21 +141,23 @@ export function MemoryView({ route }: { route: Route }) {
 
   return (
     <div className="mm-page">
-      <div className="mm-head">
-        <h1 className="mm-title">{COPY.label.area}</h1>
-        <span className="mm-spacer" />
-        <Tabs
-          label={COPY.label.area}
-          value={tab}
-          tabs={[
-            { value: 'overview', label: COPY.tab.overview, count: issues.length, attention: issues.length > 0 },
-            { value: 'memories', label: COPY.tab.memories, count: shown.length },
-            { value: 'knowledge', label: COPY.tab.knowledge },
-            { value: 'models', label: COPY.tab.models },
-          ]}
-          onChange={(v) => go({ tab: v, id: null })}
-        />
-      </div>
+      <PageHeader
+        title={COPY.label.area}
+        tip={String(COPY.text.pageTip)}
+        tabs={
+          <Tabs
+            label={COPY.label.area}
+            value={tab}
+            tabs={[
+              { value: 'overview', label: COPY.tab.overview, count: issues.length, attention: issues.length > 0 },
+              { value: 'memories', label: COPY.tab.memories, count: shown.length },
+              { value: 'knowledge', label: COPY.tab.knowledge },
+              { value: 'models', label: COPY.tab.models },
+            ]}
+            onChange={(v) => go({ tab: v, id: null })}
+          />
+        }
+      />
 
       {tab === 'overview' ? (
         <OverviewTab

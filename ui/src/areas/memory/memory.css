@@ -6,18 +6,7 @@
   gap: var(--space-5);
 }
 
-.mm-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  flex-wrap: wrap;
-}
 
-.mm-title {
-  font-size: var(--text-xl);
-  font-weight: var(--weight-bold);
-  color: var(--fg);
-}
 
 .mm-count {
   font-size: var(--text-sm);

@@ -4,6 +4,7 @@ import { emptyCopy, type Copy } from '../../ui/copy-type'
 export const COPY: Copy = {
   ...emptyCopy(),
   label: {
+    area: 'Activity',
     quiet: 'All quiet',
     slotsLoaded: 'slots loaded',
     servingNow: 'serving now',
@@ -185,6 +186,7 @@ export const COPY: Copy = {
     failed: 'Failed',
   },
   text: {
+    pageTip: 'What is running now, what it used, what happened and the raw logs.',
     quietSub: 'Every loaded slot answered normally.',
     lookSub: 'Fix or open each one below.',
     needLook: 'things need a look',

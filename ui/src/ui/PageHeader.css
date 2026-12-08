@@ -1,0 +1,26 @@
+.u-pagehead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  /* bleed to the edges of the page padding the shell sets */
+  margin: calc(-1 * var(--page-pad)) calc(-1 * var(--page-pad)) var(--space-5);
+  padding: var(--space-4) var(--head-pad);
+  min-height: var(--head-h);
+  border-bottom: var(--border-w) solid var(--line);
+}
+.u-pagehead-title {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
+  letter-spacing: var(--tracking-snug);
+  white-space: nowrap;
+}
+.u-pagehead-tip {
+  display: inline-grid;
+  place-items: center;
+  color: var(--fg-4);
+}
+.u-pagehead-sp {
+  flex: 1;
+}

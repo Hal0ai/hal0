@@ -6,7 +6,7 @@ import { api } from '../../api/client'
 import { V2, useAreaMutation, useAreaQuery } from '../../api/v2'
 import type { Agent } from '../../api/v2/types'
 import { toHash, type Route } from '../../app/route'
-import { Button, EmptyState, Tabs, toast, Unavailable } from '../../ui'
+import { Button, EmptyState, PageHeader, Tabs, toast, Unavailable } from '../../ui'
 import { COPY, say } from './copy'
 import { applyPulls, backendRows, catalogRows, modelRows, profileRows, providerRows, pullRows, ROUTES, slotRows, withParallel, type SlotRow } from './rows'
 import { ModelsTab, type ModelAction } from './ModelsTab'
@@ -201,23 +201,28 @@ export function SlotsModelsView({ route }: { route: Route }) {
 
   return (
     <div className="slots-area">
-      <div className="slots-bar">
-        <h1 className="slots-title">{COPY.label.title}</h1>
-        <Tabs
-          label={COPY.label.slots}
-          value={tab}
-          tabs={[
-            { value: 'slots', label: COPY.tab.slots, count: rows.length },
-            { value: 'models', label: COPY.tab.models, count: models.length },
-            { value: 'profiles', label: COPY.tab.profiles, count: profiles.length },
-            { value: 'backends', label: COPY.tab.backends, count: backends.length },
-          ]}
-          onChange={goTab}
-        />
-        <Button variant="primary" size="sm" icon="plus" onClick={() => setModal({ kind: 'create' })}>
-          {COPY.label.newSlot}
-        </Button>
-      </div>
+      <PageHeader
+        title={COPY.label.title}
+        tip={COPY.tip.pageTip}
+        tabs={
+          <Tabs
+            label={COPY.label.slots}
+            value={tab}
+            tabs={[
+              { value: 'slots', label: COPY.tab.slots, count: rows.length },
+              { value: 'models', label: COPY.tab.models, count: models.length },
+              { value: 'profiles', label: COPY.tab.profiles, count: profiles.length },
+              { value: 'backends', label: COPY.tab.backends, count: backends.length },
+            ]}
+            onChange={goTab}
+          />
+        }
+        actions={
+          <Button variant="primary" size="sm" icon="plus" onClick={() => setModal({ kind: 'create' })}>
+            {COPY.label.newSlot}
+          </Button>
+        }
+      />
       {tab === 'slots' ? (
         <SlotsTab rows={rows} totalBytes={totalBytes} pending={pendingSlot} onAction={onAction} onOpen={setDrawer} />
       ) : tab === 'models' ? (

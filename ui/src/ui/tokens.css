@@ -151,6 +151,11 @@
   --lane-img: #e58fd0;
   --lane-memory: #7fd6e0;
   --lane-fast: #ef8f6b;
+  --lane-scratch: #7fd69a;
+  --lane-stt: #ffc94d;
+  --lane-tts: #6fdcb6;
+  --lane-embed: #c9a4ff;
+  --lane-rerank: #ff9fb0;
   --lane-other: #8a8a8a;
   --cord-w: 34px;
   --where-w: 62px;

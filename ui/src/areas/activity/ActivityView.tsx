@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { useRoute, type Route } from '../../app/route'
 import { useSlots } from '../../api/hooks/useSlots'
 import { useStatsHardware } from '../../api/hooks/useStatsHardware'
-import { Button, Tabs } from '../../ui'
+import { Button, PageHeader, Tabs } from '../../ui'
 import { COPY } from './copy'
 import { Diagnostics } from './Diagnostics'
 import { EventsTab } from './EventsTab'
@@ -48,17 +48,23 @@ export function ActivityView({ route }: { route: Route }) {
 
   return (
     <div className="ac-area">
-      <div className="ac-bar">
-        <Button variant="ghost" size="sm" icon="tool" onClick={() => setDiagnostics(true)}>
-          {COPY.action.diagnostics}
-        </Button>
-        <Tabs
-          label={COPY.label.sections}
-          value={tab}
-          tabs={TAB_LIST.map((t) => (t.value === 'now' && problems.length > 0 ? { ...t, count: problems.length, attention: true } : t))}
-          onChange={(v) => go({ area: 'activity', tab: v, params: {} })}
-        />
-      </div>
+      <PageHeader
+        title={COPY.label.area}
+        tip={String(COPY.text.pageTip)}
+        tabs={
+          <Tabs
+            label={COPY.label.sections}
+            value={tab}
+            tabs={TAB_LIST.map((t) => (t.value === 'now' && problems.length > 0 ? { ...t, count: problems.length, attention: true } : t))}
+            onChange={(v) => go({ area: 'activity', tab: v, params: {} })}
+          />
+        }
+        actions={
+          <Button variant="ghost" size="sm" icon="tool" onClick={() => setDiagnostics(true)}>
+            {COPY.action.diagnostics}
+          </Button>
+        }
+      />
       {tab === 'now' ? <VerdictStrip problems={problems} summary={summary} /> : null}
       {tab === 'now' ? <NowTab route={route} /> : null}
       {tab === 'usage' ? <UsageTab route={route} /> : null}

@@ -156,6 +156,7 @@ export const COPY = {
   },
   state: STATE,
   text: {
+    pageTip: 'What your agents remember, and the models that keep it.',
     noIssues: 'Memory is working',
     noIssuesTip: 'Nothing needs a look. Memories are stored and recalled.',
     noBanks: 'No banks yet.',
