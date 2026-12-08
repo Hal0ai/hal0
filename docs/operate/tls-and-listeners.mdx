@@ -124,11 +124,16 @@ is.
 ## The second listener: OpenWebUI on :3001
 
 If `hal0-openwebui` is installed, it publishes a complete chat UI on port
-`3001` with `WEBUI_AUTH=False` — no login page. Anyone who can reach it can
-talk to your models and read every stored conversation
-(`/var/lib/hal0/openwebui`). It sits entirely outside hal0's own auth model:
-enabling enforcement and hardening `:8080`, then stopping there, leaves it
-open.
+`3001`. A fresh install turns Open WebUI's own sign-in on (`WEBUI_AUTH=True`),
+and the first account created there becomes its administrator, so open
+`http://<host>:3001` and create that account straight away: until you do,
+whoever reaches the page first owns it. An unattended install can leave
+sign-in off by setting `HAL0_OWUI_NO_SIGN_IN=1`; the installer logs that it did.
+A box installed before this change keeps `WEBUI_AUTH=False` (no login page):
+repair and `hal0 update` never switch sign-in on for it. With sign-in off,
+anyone who can reach the port can talk to your models and read every stored
+conversation (`/var/lib/hal0/openwebui`). Open WebUI sits entirely outside
+hal0's own auth model: enforcement on `:8080` does not cover it.
 
 Two knobs, both in `/etc/hal0/openwebui.env`. Hand edits to that file are
 preserved across install and upgrade runs, so editing it is a supported way

@@ -124,10 +124,11 @@ def test_bind_var_ignores_a_blank_bind_choice(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_trusted_email_header_is_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Unchanged default posture: no login page, auth is upstream's job."""
+    """No header unless named; a fresh install signs in with Open WebUI's own login (#4056)."""
     monkeypatch.delenv("HAL0_OWUI_TRUSTED_EMAIL_HEADER", raising=False)
+    monkeypatch.delenv("HAL0_OWUI_NO_SIGN_IN", raising=False)
     env = default_openwebui_env()
-    assert env["WEBUI_AUTH"] == "False"
+    assert env["WEBUI_AUTH"] == "True"
     assert "WEBUI_AUTH_TRUSTED_EMAIL_HEADER" not in env
 
 
@@ -144,7 +145,7 @@ def test_trusted_email_header_flips_auth_on(monkeypatch: pytest.MonkeyPatch) -> 
 def test_blank_trusted_email_header_is_not_an_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HAL0_OWUI_TRUSTED_EMAIL_HEADER", "  ")
     env = default_openwebui_env()
-    assert env["WEBUI_AUTH"] == "False"
+    assert env["WEBUI_AUTH"] == "True"  # the fresh-install default, not the header opt-in
     assert "WEBUI_AUTH_TRUSTED_EMAIL_HEADER" not in env
 
 
@@ -191,3 +192,18 @@ def test_auth_doc_names_the_bind_and_header_knobs() -> None:
     text = LISTENERS_DOC.read_text(encoding="utf-8")
     assert BIND_VAR in text
     assert "HAL0_OWUI_TRUSTED_EMAIL_HEADER" in text
+
+
+# ── 5. sign-in on at install: opt-out and closing note (#4056) ───────────────
+
+
+def test_installer_threads_the_sign_in_opt_out_and_logs_it() -> None:
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    assert 'HAL0_OWUI_NO_SIGN_IN="${HAL0_OWUI_NO_SIGN_IN:-}"' in text
+    assert "HAL0_OWUI_NO_SIGN_IN=1: installing Open WebUI with its own sign-in OFF" in text
+
+
+def test_installer_summary_tells_the_user_to_create_the_first_account() -> None:
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    assert "grep -qx 'WEBUI_AUTH=True'" in text
+    assert "create the first account: it becomes the Open WebUI administrator" in text

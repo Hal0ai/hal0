@@ -15,7 +15,7 @@ systemd also reads, comes first and must be a plain IP address or hostname.
 
 Prewired variables (PLAN.md §8):
     OPENAI_API_BASE_URLS=http://127.0.0.1:8080/v1
-    WEBUI_AUTH=False
+    WEBUI_AUTH=True                 (fresh install; an existing file keeps its line, #4056)
     HAL0_OWUI_BIND_HOST=0.0.0.0     (consumed by the systemd unit, not OWUI)
     WEBUI_NAME=hal0
     ENABLE_OPENAI_API=True
@@ -46,11 +46,12 @@ knob upstream reads for the global model defaults; hal0 pins
 ``capabilities.file_context`` to true so the recall path keeps working, and
 a per-model capability still wins upstream (ADR-0061).
 
-Exposure (#1515). OpenWebUI runs in its open-by-default posture — no login
-page; hal0's own optional key auth (KB-1) gates the hal0 API only and does
-not extend to this companion, so auth here is the perimeter's job — and
-`hal0-openwebui.service`
-publishes it on port 3001. Two knobs, both read from the environment here
+Exposure (#1515, #4056). A fresh install turns Open WebUI's own sign-in on
+and the first account created becomes its administrator; an install whose
+``openwebui.env`` already exists keeps the ``WEBUI_AUTH`` line it has.
+hal0's own optional key auth (KB-1) gates the hal0 API only and does not
+extend to this companion, and `hal0-openwebui.service`
+publishes it on port 3001. Three knobs, all read from the environment here
 and both threaded through `installer/install.sh`, so the posture is
 reachable without editing code:
 
@@ -63,6 +64,9 @@ reachable without editing code:
                                     proxy injects; setting it turns
                                     WEBUI_AUTH on and wires
                                     WEBUI_AUTH_TRUSTED_EMAIL_HEADER to it.
+    HAL0_OWUI_NO_SIGN_IN            ``1`` installs a fresh box with Open
+                                    WebUI's sign-in off. Explicit opt-out for
+                                    unattended installs; the installer logs it.
 
 Both also survive a re-run: since #1514 the installer path merges rather
 than replaces, so editing /etc/hal0/openwebui.env by hand is a supported
@@ -261,6 +265,10 @@ DEFAULT_BIND_HOST = "0.0.0.0"
 #: prewire turns OpenWebUI's auth on and points it at that header (#1515).
 TRUSTED_EMAIL_HEADER_ENV = "HAL0_OWUI_TRUSTED_EMAIL_HEADER"
 
+#: Set to ``1`` to install Open WebUI with its own sign-in off. Only a fresh
+#: install reads it; the installer logs that it was set (#4056).
+NO_SIGN_IN_ENV = "HAL0_OWUI_NO_SIGN_IN"
+
 #: Key the systemd unit expands into ``podman run -p <bind>:3001:8080``. It is
 #: written into openwebui.env (which holds no secrets) rather than read from
 #: api.env, so the unit never has to source the file carrying provider tokens.
@@ -335,28 +343,31 @@ def _trusted_email_header() -> str:
     return os.environ.get(TRUSTED_EMAIL_HEADER_ENV, "").strip()
 
 
-def default_openwebui_env() -> dict[str, str]:
+def default_openwebui_env(*, fresh: bool = True) -> dict[str, str]:
     """Return a fresh copy of the prewired defaults.
 
     Returns a new dict each call so callers can mutate freely without
     leaking state back into the module-level table.
 
-    Two entries are resolved from the environment rather than fixed (#1515):
+    Three entries are resolved from the environment rather than fixed:
 
     * ``HAL0_OWUI_BIND_HOST`` follows ``HAL0_BIND_HOST`` — see
-      :func:`_resolved_bind_host`.
-    * Setting ``HAL0_OWUI_TRUSTED_EMAIL_HEADER`` flips ``WEBUI_AUTH`` to
-      ``True`` and wires ``WEBUI_AUTH_TRUSTED_EMAIL_HEADER`` to it. Naming the
-      header IS the opt-in: auth on with no header is a login page with no
-      identity source behind it, and a header with auth off is ignored, so the
-      two are never settable independently.
-
-    Default posture is unchanged — ``WEBUI_AUTH=False`` and a wildcard bind —
-    because #1515 is "stop ignoring the operator's choice", not a silent flip
-    that would strand every existing LAN user on upgrade.
+      :func:`_resolved_bind_host` (#1515).
+    * ``WEBUI_AUTH`` is ``True`` on a *fresh* install, so Open WebUI asks for
+      sign-in and its first account becomes its administrator (#4056). It is
+      ``False`` when *fresh* is false (an ``openwebui.env`` already exists, so
+      the box keeps the posture it was installed with) or when
+      ``HAL0_OWUI_NO_SIGN_IN=1`` names an explicit opt-out.
+    * Setting ``HAL0_OWUI_TRUSTED_EMAIL_HEADER`` forces ``WEBUI_AUTH`` to
+      ``True`` and wires ``WEBUI_AUTH_TRUSTED_EMAIL_HEADER`` to it, on any
+      install. Auth on with no header is a login page with no identity source
+      behind it, and a header with auth off is ignored, so the two are never
+      settable independently.
     """
     env = dict(_DEFAULT_OPENWEBUI_ENV)
     env[BIND_HOST_KEY] = _resolved_bind_host()
+    opted_out = os.environ.get(NO_SIGN_IN_ENV, "").strip() == "1"
+    env["WEBUI_AUTH"] = "True" if fresh and not opted_out else "False"
     header = _trusted_email_header()
     if header:
         env["WEBUI_AUTH"] = "True"
@@ -726,7 +737,10 @@ def write_openwebui_env(
     """
     target: Path = Path(path) if path is not None else _default_path()
 
-    env_vars = default_openwebui_env()
+    # Fresh = no file yet. A file already on disk keeps its WEBUI_AUTH line (or,
+    # if it has none, gets the old default): sign-in is never switched on for a
+    # box that was installed without it (#4056).
+    env_vars = default_openwebui_env(fresh=not target.exists())
     existing: dict[str, str] = {}
     managed: set[str] = set()
     previous_fingerprint: str | None = None

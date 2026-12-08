@@ -2042,13 +2042,24 @@ fi
 #   HAL0_OWUI_TRUSTED_EMAIL_HEADER  pass-through from the installer's own env
 #                                   for operators fronting hal0 with a proxy
 #                                   that injects a trusted email header.
+#   HAL0_OWUI_NO_SIGN_IN=1          explicit opt-out (#4056): a fresh install
+#                                   gets Open WebUI's own sign-in ON; this
+#                                   leaves it off. Logged below. An existing
+#                                   openwebui.env keeps its WEBUI_AUTH line
+#                                   either way.
 #
 # This call is also no longer a clobber (#1514): main() merges, so an operator
 # who hand-edited openwebui.env keeps every value across repair and upgrade
 # runs while still receiving newly shipped defaults.
+OWUI_ENV_FRESH=0
+[[ -f "${ETC_DIR}/openwebui.env" ]] || OWUI_ENV_FRESH=1
+if [[ "${HAL0_OWUI_NO_SIGN_IN:-}" == "1" && "${OWUI_ENV_FRESH}" -eq 1 ]]; then
+    warn "HAL0_OWUI_NO_SIGN_IN=1: installing Open WebUI with its own sign-in OFF (anyone who can reach :3001 can use it)"
+fi
 if HAL0_HOME="${HAL0_HOME_FOR_OWUI}" \
     HAL0_BIND_HOST="${API_BIND_HOST}" \
     HAL0_OWUI_TRUSTED_EMAIL_HEADER="${HAL0_OWUI_TRUSTED_EMAIL_HEADER:-}" \
+    HAL0_OWUI_NO_SIGN_IN="${HAL0_OWUI_NO_SIGN_IN:-}" \
     "${VENV_DIR}/bin/python" -I -c \
     'from hal0.openwebui.env_writer import main; main()'; then
     info "wrote ${ETC_DIR}/openwebui.env (bind ${API_BIND_HOST}:3001)"
@@ -4903,6 +4914,13 @@ if [[ "${DEV_MODE}" -eq 0 && "${NO_START}" -eq 0 ]]; then
         "$(printf 'Auth        %sopen on the trusted LAN — front with a reverse proxy if exposed%s' "${DIM}" "${RST}")"
         "$(printf 'Logs        %sjournalctl -fu hal0-api%s' "${DIM}" "${RST}")"
     )
+    # Open WebUI's own sign-in is on (#4056): its first account becomes its
+    # administrator, so whoever reaches :3001 first would own it.
+    if grep -qx 'WEBUI_AUTH=True' "${ETC_DIR}/openwebui.env" 2>/dev/null; then
+        SUMMARY_LINES+=(
+            "$(printf 'Next        %sOpen Chat now and create the first account: it becomes the Open WebUI administrator%s' "${BOLD}" "${RST}")"
+        )
+    fi
 fi
 
 # Reachability list — only shown when we have entries beyond the

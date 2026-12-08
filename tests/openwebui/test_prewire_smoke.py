@@ -5,7 +5,7 @@ This test proves the v1 install bundle's *prewire* actually works:
     1. ``write_openwebui_env`` produces ``/etc/hal0/openwebui.env``
        with ``OPENAI_API_BASE_URLS`` pointing at the hal0 API.
     2. A real OpenWebUI container reads that env file, refuses to
-       launch its own login screen (``WEBUI_AUTH=False``), and queries
+       ask for sign-in (``WEBUI_AUTH=True``, the fresh-install default), and queries
        the hal0 API for its model catalogue.
     3. hal0 aggregates models from its configured upstreams and serves
        them on ``/v1/models`` in the OpenAI shape.
@@ -437,9 +437,8 @@ def openwebui_container(
 def _openwebui_bootstrap_token(base_url: str) -> str:
     """Sign up the first OpenWebUI user and return its Bearer token.
 
-    Even with ``WEBUI_AUTH=False`` the model-listing API endpoints still
-    require a Bearer token — OpenWebUI's "no auth" mode means *no login
-    page*, not "no token".  When the install is in the onboarding state
+    The model-listing API endpoints require a Bearer token.  When the
+    install is in the onboarding state
     (zero users, fresh DB), ``POST /api/v1/auths/signup`` accepts any
     payload and returns a JWT for the auto-promoted admin.  We do this
     once and use the token for the catalogue check.
@@ -491,12 +490,12 @@ def test_openwebui_reads_prewired_env_and_lists_hal0_models(
     base_url = f"http://{host}:{port}"
 
     # /api/config is the only unauthenticated catalogue surface and it
-    # gives us a quick proof-of-life that the WEBUI_AUTH=False prewire
-    # took effect — if this asserts, the env file never reached the
+    # gives us a quick proof-of-life that the WEBUI_AUTH=True prewire
+    # (the fresh-install default, #4056) took effect — if this asserts, the env file never reached the
     # container or got clobbered by an inline -e flag.
     cfg = httpx.get(f"{base_url}/api/config", timeout=5.0).json()
-    assert cfg.get("features", {}).get("auth") is False, (
-        f"expected WEBUI_AUTH=False to propagate to /api/config, got {cfg!r}"
+    assert cfg.get("features", {}).get("auth") is True, (
+        f"expected WEBUI_AUTH=True to propagate to /api/config, got {cfg!r}"
     )
 
     token = _openwebui_bootstrap_token(base_url)

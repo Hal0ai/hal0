@@ -42,7 +42,7 @@ def test_write_openwebui_env_writes_all_prewired_keys(tmp_path: Path) -> None:
     # OpenWebUI runs inside a Docker container — point it at the host
     # gateway, not the container's own loopback.
     assert env["OPENAI_API_BASE_URLS"] == "http://host.docker.internal:8080/v1"
-    assert env["WEBUI_AUTH"] == "False"
+    assert env["WEBUI_AUTH"] == "True"  # fresh install: sign-in on (#4056)
     assert env["WEBUI_NAME"] == "hal0"
     assert env["ENABLE_OPENAI_API"] == "True"
     assert env["ENABLE_OLLAMA_API"] == "False"
@@ -73,7 +73,7 @@ def test_overrides_replace_defaults(tmp_path: Path) -> None:
     assert env["OPENAI_API_BASE_URLS"] == "http://10.0.0.5:8090/v1"
     assert env["WEBUI_NAME"] == "halo-fork"
     # Untouched defaults remain.
-    assert env["WEBUI_AUTH"] == "False"
+    assert env["WEBUI_AUTH"] == "True"
 
 
 def test_override_none_deletes_default(tmp_path: Path) -> None:
@@ -114,18 +114,16 @@ def test_atomic_write_no_orphan_tmp(tmp_path: Path) -> None:
 # ── Auth-aware defaults (Team J / v0.2 auth POC) ─────────────────────────────
 
 
-def test_webui_auth_is_always_false_by_default(
+def test_webui_auth_is_on_for_a_fresh_install(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """OpenWebUI prewires with WEBUI_AUTH=False — no login screen, no
-    trusted-email header. Auth is upstream's job (see ADR-0012)."""
-    # Auth env vars no longer exist; ensure their absence doesn't matter.
-    monkeypatch.delenv("HAL0_AUTH_ENABLED", raising=False)
-    monkeypatch.delenv("HAL0_AUTH_DISABLED", raising=False)
+    """A fresh install prewires WEBUI_AUTH=True and no trusted-email header (#4056)."""
+    monkeypatch.delenv("HAL0_OWUI_NO_SIGN_IN", raising=False)
+    monkeypatch.delenv("HAL0_OWUI_TRUSTED_EMAIL_HEADER", raising=False)
     target = tmp_path / "openwebui.env"
     write_openwebui_env(target)
     env = _parse_env(target.read_text())
-    assert env["WEBUI_AUTH"] == "False"
+    assert env["WEBUI_AUTH"] == "True"
     assert "WEBUI_AUTH_TRUSTED_EMAIL_HEADER" not in env
 
 
