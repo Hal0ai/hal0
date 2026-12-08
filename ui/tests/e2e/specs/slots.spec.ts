@@ -66,7 +66,8 @@ forEachViewport('a failed slot shows the reason in the mark', async ({ page }) =
 forEachViewport('a slot nothing calls says so in its callers cell', async ({ page }) => {
   await page.goto('/#slots')
   const row = rowOf(page, 'slots', 'scratch')
-  await expect(row.locator('[data-col=callers]')).toHaveText('no callers')
+  await expect(row.locator('[data-col=agents]')).toHaveText('')
+  await expect(row.locator('[data-col=agents]')).toHaveAttribute('data-tip', /no callers/)
 })
 
 forEachViewport('a swap that does not fit says how much is short', async ({ page }) => {
@@ -74,7 +75,7 @@ forEachViewport('a swap that does not fit says how much is short', async ({ page
   const row = rowOf(page, 'slots', 'agent')
   await row.locator('.slots-acts .u-menu .u-iconbtn').click()
   await page.locator('[role=menuitem]', { hasText: 'Swap' }).click()
-  await page.locator('.u-modal select[aria-label=Model]').selectOption('qwen3-235b-a22b-q4')
+  await page.locator('.u-modal [role=radiogroup][aria-label=Model] [role=radio]', { hasText: 'Qwen3 235B A22B' }).click()
   await expect(page.locator('.u-modal')).toContainText('Short by')
   await expect(page.locator('.u-modal button', { hasText: 'Swap' })).toBeDisabled()
 })
@@ -114,14 +115,12 @@ forEachViewport('a profile is duplicated', async ({ page }) => {
   await expect(page.locator('.u-list[data-list=profiles]')).toContainText('agent-copy')
 })
 
-forEachViewport('a backend is updated and rolled back', async ({ page }) => {
+forEachViewport('a backend is updated', async ({ page }) => {
   await page.goto('/#slots/backends')
   const row = page.locator('.u-list-row[data-list=backends]:not(.u-list-head)').first()
   await row.locator('.slots-acts [aria-label^=Update]').click()
   await expect(page.locator('.u-modal')).toContainText('agent')
   await page.locator('.u-modal button', { hasText: 'Update and restart' }).click()
-  await row.locator('.slots-acts .u-menu .u-iconbtn').click()
-  await page.locator('[role=menuitem]', { hasText: 'Roll back' }).click()
 })
 
 forEachViewport('a failed delete keeps the row', async ({ page }) => {

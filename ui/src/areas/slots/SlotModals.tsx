@@ -128,7 +128,8 @@ function RenameModal({ row, slots, onClose, onConfirm }: { row: SlotRow; slots: 
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const duplicate = slots.some((s) => s.name === name && s.name !== row.name)
-  const ready = isValidSlotName(name) && !duplicate && name !== row.name
+  const live = row.state === 'loaded' || row.state === 'loading'
+  const ready = isValidSlotName(name) && !duplicate && name !== row.name && !live
 
   const submit = async () => {
     if (!ready || pending) return
@@ -163,6 +164,7 @@ function RenameModal({ row, slots, onClose, onConfirm }: { row: SlotRow; slots: 
         <TextInput value={name} onChange={setName} mono label={COPY.label.name} invalid={duplicate || !isValidSlotName(name)} />
       </Field>
       <p className="slots-note">{COPY.tip.renameNote}</p>
+      {live ? <Banner tone="warn" title={COPY.tip.renameOffline} /> : null}
       {error ? <Banner tone="err" title={error} /> : null}
     </Modal>
   )

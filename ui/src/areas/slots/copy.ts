@@ -90,7 +90,7 @@ export const COPY: Copy = {
     notEnoughMemory: 'Not enough memory',
     newUtilitySlot: 'New utility slot',
     pickModel: 'Pick a model',
-    loadingIntoMemory: 'Loading into memory',
+    loadingIntoMemory: 'Warming up',
   },
   header: {
     slot: 'Slot',
@@ -201,6 +201,7 @@ export const COPY: Copy = {
     modelOnBox: 'Already on this box.',
     tooBig: 'Needs more memory than this box has.',
     pullReason: 'The download stopped. Pull it again.',
+    renameOffline: 'Unload the slot first: a slot is renamed while it is not running.',
     renameNote: 'Callers keep working: they use the address, not the name.',
     deleteNote: 'The slot goes away for everyone.',
     deleteBlocked: 'Agents still call this slot.',

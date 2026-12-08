@@ -106,7 +106,7 @@ function modelCell(row: ModelRow) {
         </span>
       ) : null}
     </span>
-    {note ? <span className="slots-model-note">{note}</span> : null}
+    <span className="slots-model-note">{note || ' '}</span>
     </span>
   )
 }
