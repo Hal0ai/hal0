@@ -222,8 +222,8 @@
   /* area: memory */
   --cols-banks: var(--mark-size) minmax(0, 1fr) minmax(0, 148px) minmax(0, 148px) 56px 72px 72px 72px 40px;
   --cols-banks-phone: var(--mark-size) minmax(0, 1fr) 72px 40px;
-  --cols-memories: var(--mark-size) minmax(0, 1fr) 72px minmax(0, 180px) 56px 64px 40px;
-  --cols-memories-phone: var(--mark-size) minmax(0, 1fr) 64px 40px;
+  --cols-memories: var(--icon-size) minmax(0, 1fr) 72px minmax(0, 180px) 56px 64px 40px;
+  --cols-memories-phone: var(--icon-size) minmax(0, 1fr) 64px 40px;
   --cols-mental-models: var(--mark-size) minmax(0, 1fr) 88px 96px 40px;
   --cols-mental-models-phone: var(--mark-size) minmax(0, 1fr) 88px 40px;
   --cols-memory-models: var(--mark-size) minmax(0, 9rem) minmax(0, 1fr) minmax(0, 9rem) 6rem;

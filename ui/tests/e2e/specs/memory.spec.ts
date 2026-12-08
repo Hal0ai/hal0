@@ -61,17 +61,24 @@ for (const [name, viewport] of [['wide', WIDE], ['phone', PHONE]] as const) {
 test('turn consolidation on for one bank and see the count change', async ({ page }) => {
   await page.goto('/#memory')
   await expect(page.locator('.u-list[data-list=banks] .u-list-row:not(.u-list-head)')).toHaveCount(4)
-  const before = await page.locator('.u-mark-ok').count()
+  await expect(page.locator('.u-list[data-list=banks] [data-col=consol] .u-mark')).toHaveCount(4)
+  const marks = page.locator('.u-list[data-list=banks] [data-col=consol] .u-mark-ok')
+  await expect(marks).toHaveCount(2) // shared and builder start on
+  const before = 2
   await page.getByRole('button', { name: 'More hal0' }).click()
   await page.getByRole('menuitem', { name: 'Turn consolidation on' }).click()
-  await expect(page.locator('.u-mark-ok')).toHaveCount(before + 1)
+  await expect(marks).toHaveCount(before + 1)
 })
 
-test('open a promoted memory and follow it to its run', async ({ page }) => {
+test('a memory opens in its drawer with the actions the drawer offers', async ({ page }) => {
   await page.goto('/#memory/memories')
   await page.getByText('The pricing toggle is a client component').first().click()
-  await page.getByRole('button', { name: 'Open run' }).click()
-  await expect(page).toHaveURL(/#activity\/runs/)
+  const drawer = page.getByRole('dialog')
+  await expect(drawer).toContainText('The pricing toggle is a client component')
+  await expect(drawer.getByRole('button', { name: 'Edit' })).toBeVisible()
+  await expect(drawer.getByRole('button', { name: 'Open run' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
 test('add, edit, mark wrong and restore a memory', async ({ page }) => {
@@ -107,6 +114,8 @@ test('switch to the graph and open a node', async ({ page }) => {
   await page.goto('/#memory/memories')
   await page.getByRole('group', { name: 'View' }).getByRole('button', { name: 'Graph' }).click()
   await page.locator('.mm-graph-node').first().click()
+  await expect(page.locator('.mm-graph-node-picked')).toHaveCount(1)
+  await page.locator('.mm-graph-card').getByRole('button', { name: 'Open' }).click()
   await expect(page.getByRole('dialog')).toBeVisible()
 })
 
@@ -116,12 +125,12 @@ test('a missing banks route shows Unavailable for the card and the rest of the t
   await expect(page.getByRole('button', { name: 'Retry' }).first()).toBeVisible()
 })
 
-test('a knowledge page opens and a new page needs a title', async ({ page }) => {
+test('a mental model opens and a new model needs a name and a question', async ({ page }) => {
   await page.goto('/#memory/knowledge')
   await page.getByText('The 2.0 launch plan').click()
-  await expect(page.getByRole('dialog')).toContainText('what the memories in this bank say')
+  await expect(page.getByRole('dialog')).toContainText('What is the plan and the current state of the 2.0 launch?')
   await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: 'New page' }).click()
+  await page.getByRole('button', { name: 'New' }).first().click()
   await page.getByRole('button', { name: 'Create' }).click()
-  await expect(page.getByRole('alert')).toBeVisible()
+  await expect(page.getByRole('alert').first()).toBeVisible()
 })
