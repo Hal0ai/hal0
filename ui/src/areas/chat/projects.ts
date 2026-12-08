@@ -14,12 +14,20 @@ export function useProjects(): AreaQuery<Project[]> {
 export function useSaveProject() {
   return useAreaMutation<Partial<Project> & { slug: string }, Project>('PATCH', (p) => V2.project(p.slug), {
     invalidate: [['chat', 'projects']],
+    // The route takes the policy fields only (PolicyBody); the slug is in the path.
+    body: ({ merge_mode, judge_slot, protected_paths, test_command, network_lockdown }) => ({
+      merge_mode,
+      judge_slot,
+      protected_paths,
+      test_command,
+      network_lockdown,
+    }),
   })
 }
 
-/** Create a project. */
+/** Register a project by the folder it lives in; the box derives the rest. */
 export function useCreateProject() {
-  return useAreaMutation<Project, Project>('POST', () => V2.projects, {
+  return useAreaMutation<{ path: string }, Project>('POST', () => V2.projects, {
     invalidate: [['chat', 'projects']],
   })
 }
