@@ -109,6 +109,28 @@ describe('useRunStream', () => {
     m.unmount()
   })
 
+  test('test_stream_opened_after_the_run_ended_replays_to_the_full_answer', async () => {
+    const latest = { current: null as RunStream | null }
+    const m = mount(<Probe runId="run-1" latest={latest} />)
+    const run = { id: 'run-1', parent_id: null, root_id: 'run-1', agent: 'hermes', project: null, slot: 'agent', task: 'hi', writes: false, state: 'done', started_at: null, ended_at: null }
+    await act(async () => {
+      source().emit('text.delta', delta(0, 'Hi there'))
+      source().emit('run.completed', { seq: 1, type: 'run.completed', run_id: 'run-1', output: 'Hi there' })
+      source().emit('run.state', { seq: 2, type: 'run.state', run_id: 'run-1', run })
+    })
+    expect(latest.current?.text).toBe('Hi there')
+    expect(latest.current?.status).toBe('done')
+    // The server closes the connection after the last event: that is not a failure.
+    await act(async () => {
+      source().fail()
+    })
+    expect(latest.current?.status).toBe('done')
+    expect(latest.current?.mode).toBe('rich')
+    expect(latest.current?.text).toBe('Hi there')
+    expect(source().closed).toBe(true)
+    m.unmount()
+  })
+
   test('test_stream_error_falls_back_to_final_output', async () => {
     const calls: string[] = []
     vi.stubGlobal(

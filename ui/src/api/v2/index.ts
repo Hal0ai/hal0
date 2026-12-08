@@ -30,6 +30,7 @@ const ENVELOPES: { match: RegExp; key: string }[] = [
   { match: /^\/api\/identity\/agents\/[^/]+\/installs$/, key: 'installs' },
   { match: /^\/api\/projects$/, key: 'projects' },
   { match: /^\/api\/runs$/, key: 'runs' },
+  { match: /^\/api\/runs\/[^/]+\/approvals$/, key: 'approvals' },
 ]
 
 /** The list of a route that wraps it. A shape the route should not answer is an error, so only that part is unavailable. */

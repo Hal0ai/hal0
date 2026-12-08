@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { emitRunEvents, expect } from '../fixtures/v2Mock'
+import { emitRunEvents, expect, failRoute } from '../fixtures/v2Mock'
 import { emitSseTyped, waitForSse } from '../fixtures/sseHarness'
 import { expectAlignedList, expectNoSidewaysScroll } from '../helpers/lists'
 import { expectCleanText } from '../helpers/text'
@@ -59,4 +59,36 @@ forEachViewport('a stream the page cannot read turns the turn plain and keeps it
   await expect(page.locator('.chat-turn-agent').last()).toContainText('Plain text')
   await expect(page.locator('.chat-plain').last()).toContainText('I started on the header')
   await expectCleanText(page)
+})
+
+forEachViewport('a second message shows both asks and continues the first run', async ({ page }) => {
+  const bodies: Record<string, unknown>[] = []
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && /\/api\/runs$/.test(new URL(r.url()).pathname)) bodies.push(r.postDataJSON())
+  })
+  await page.goto('/#chat')
+  await page.locator('textarea').fill('Say hello')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.chat-turn-user').last()).toContainText('Say hello')
+  await waitForSse(page, '/events')
+  const runId = await page.evaluate(() => Object.keys((window as unknown as { __sseStreams: Record<string, unknown> }).__sseStreams).map((u) => u.match(/\/api\/runs\/([^/]+)\/events/)?.[1]).find(Boolean) as string)
+  await emitRunEvents(page, runId, [
+    { seq: 0, type: 'text.delta', run_id: runId, text: 'Hello there' },
+    { seq: 1, type: 'run.completed', run_id: runId, output: 'Hello there' },
+  ])
+  await expect(page.locator('.chat-text').last()).toContainText('Hello there')
+  await page.locator('textarea').fill('And again')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.chat-turn-user')).toHaveCount(2)
+  await expect(page.locator('.chat-text').first()).toContainText('Hello there')
+  expect(bodies[0]).not.toHaveProperty('continues')
+  expect(bodies[1]).toMatchObject({ continues: runId })
+})
+
+forEachViewport('a refused message shows the refusal under the thread', async ({ page }) => {
+  await failRoute(page, 'POST', /\/api\/runs$/, 422)
+  await page.goto('/#chat')
+  await page.locator('textarea').fill('Say hello')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.chat-error[role="alert"]')).toBeVisible()
 })
