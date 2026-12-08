@@ -92,3 +92,35 @@ forEachViewport('a refused message shows the refusal under the thread', async ({
   await page.keyboard.press('Enter')
   await expect(page.locator('.chat-error[role="alert"]')).toBeVisible()
 })
+
+forEachViewport('a message sent before the answer ends keeps both answers and lists the conversation', async ({ page }) => {
+  const bodies: Record<string, unknown>[] = []
+  page.on('request', (r) => {
+    if (r.method() === 'POST' && /\/api\/runs$/.test(new URL(r.url()).pathname)) bodies.push(r.postDataJSON())
+  })
+  await failRoute(page, 'GET', /\/api\/chat\/sessions$/, 404)
+  await page.goto('/#chat')
+  await page.locator('textarea').fill('Say hello')
+  await page.keyboard.press('Enter')
+  await waitForSse(page, '/events')
+  const runId = await page.evaluate(() => Object.keys((window as unknown as { __sseStreams: Record<string, unknown> }).__sseStreams).map((u) => u.match(/\/api\/runs\/([^/]+)\/events/)?.[1]).find(Boolean) as string)
+  await emitRunEvents(page, runId, [{ seq: 0, type: 'text.delta', run_id: runId, text: 'Hello there' }])
+  // The answer is not over, so a second message waits for it.
+  await expect(page.locator('.chat-live')).toContainText('Working')
+  await page.locator('textarea').fill('And again')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.chat-turn-user')).toHaveCount(2)
+  expect(bodies).toHaveLength(1)
+  await emitRunEvents(page, runId, [
+    { seq: 1, type: 'run.completed', run_id: runId, output: 'Hello there' },
+    { seq: 2, type: 'run.state', run_id: runId, run: { id: runId, parent_id: null, root_id: runId, agent: 'hermes', project: null, slot: 'agent', task: 'x', writes: false, state: 'done', started_at: null, ended_at: null } },
+  ])
+  await expect.poll(() => bodies.length).toBe(2)
+  expect(bodies[1]).toMatchObject({ continues: runId })
+  await expect(page.locator('.chat-text').first()).toContainText('Hello there')
+  const drawerButton = page.getByRole('button', { name: 'Conversations' })
+  if (await drawerButton.isVisible()) await drawerButton.click()
+  await expect(page.getByText('Past conversations are not stored on this box yet')).toBeVisible()
+  await expect(page.locator('[data-list="sessions"] .chat-srow')).toHaveCount(1)
+  await expect(page.getByText('This part is not built yet')).toHaveCount(0)
+})
