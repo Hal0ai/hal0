@@ -116,8 +116,8 @@
   --cols-agent-reach-phone: 24px minmax(0, 1fr) 76px;
   --cols-agent-delegates: 24px minmax(0, 1fr) minmax(0, 1fr) 76px;
   --cols-agent-delegates-phone: 24px minmax(0, 1fr) 76px;
-  --cols-installs: 24px minmax(0, 1fr) 92px 64px 24px 72px minmax(0, 200px);
-  --cols-installs-phone: 24px minmax(0, 1fr) 72px minmax(0, 120px);
+  --cols-installs: 24px minmax(0, 1fr) 92px 64px 24px 72px 280px;
+  --cols-installs-phone: 24px minmax(0, 1fr) auto;
   /* area: slots */
   --cols-slots: 24px 132px minmax(160px, 1fr) 150px 76px 92px 76px 132px 132px;
   --cols-slots-phone: auto auto 1fr;
@@ -143,8 +143,8 @@
   --cols-usage-phone: 1fr auto;
   --cols-events: 1.5rem 4rem 4rem 1fr 8rem 5rem;
   --cols-events-phone: 1.5rem 3rem 1fr;
-  --cols-runs: var(--mark-size) var(--mark-size) 6rem minmax(0, 1fr) 3rem 5rem 5rem auto;
-  --cols-runs-phone: var(--mark-size) var(--mark-size) minmax(0, 1fr) 5rem;
+  --cols-runs: var(--mark-size) var(--mono-size) 6rem minmax(0, 1fr) 3rem 5rem 5rem auto;
+  --cols-runs-phone: var(--mark-size) var(--mono-size) minmax(0, 1fr) 5rem;
   /* area: settings */
   --cols-keys: 34px 64px minmax(0, 1fr) 200px 96px 88px;
   --cols-keys-phone: 24px 56px minmax(0, 1fr) 76px;

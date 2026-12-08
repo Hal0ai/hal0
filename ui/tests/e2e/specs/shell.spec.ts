@@ -27,7 +27,7 @@ forEachViewport('no sideways scroll in any area', async ({ page }) => {
 })
 
 forEachViewport('a failed area route shows Unavailable and the rail still works', async ({ page }) => {
-  await failRoute(page, 'GET', /\/api\/agents$/, 500)
+  await failRoute(page, 'GET', /\/api\/identity\/agents$/, 500)
   await page.goto('/#agents')
   await expect(page.locator('.u-banner-warn')).toBeVisible()
   await page.locator('.app-rail-btn').nth(3).click()

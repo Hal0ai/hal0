@@ -12,6 +12,7 @@ export interface Issue {
 
 export interface OverviewTabProps {
   banks: BankRow[]
+  unavailable?: { reason: string; retry(): void }
   issues: Issue[]
   /** Promoted memories in the shared bank. */
   promoted: number
@@ -36,6 +37,7 @@ export interface OverviewTabProps {
 export function OverviewTab(props: OverviewTabProps) {
   const {
     banks,
+    unavailable,
     issues,
     promoted,
     engine,
@@ -128,6 +130,7 @@ export function OverviewTab(props: OverviewTabProps) {
 
       <BanksCard
         banks={banks}
+        unavailable={unavailable}
         allOn={banks.length > 0 && banks.every((b) => b.consolidation)}
         running={running}
         error={error}

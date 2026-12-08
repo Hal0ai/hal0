@@ -95,7 +95,8 @@ export default defineConfig({
     // — the dash/ files are intentionally side-effect imports that publish to
     // `window`.
     loader: 'tsx',
-    include: /src\/.*\.(jsx?|tsx?)$/,
+    // The e2e fixtures are TypeScript the dev server hands to the browser (runsHarness), so they strip types too.
+    include: /(src|tests\/e2e\/fixtures)\/.*\.(jsx?|tsx?)$/,
     exclude: [],
   },
 })

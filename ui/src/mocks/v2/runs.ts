@@ -171,7 +171,9 @@ export const handlers: MockHandler[] = [
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[3])
       const sample = sampleOf(state)
-      return id === sample.tree.id ? ok(sample.tree) : missing()
+      if (id === sample.tree.id) return ok(sample.tree)
+      const started = state.runs.find((r) => r.id === id)
+      return started ? ok({ ...started, children: [] }) : missing()
     },
   },
   {

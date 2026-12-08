@@ -47,7 +47,7 @@ forEachViewport('the events tab filters and opens a row', async ({ page }) => {
 
 forEachViewport('the logs tab shows the journal', async ({ page }) => {
   await page.goto('/#activity/logs')
-  await expect(page.locator('.ac-log-line')).toHaveCount(3)
+  await expect(page.locator('.ac-log-line')).toHaveCount(6)
   await expectCleanText(page)
 })
 

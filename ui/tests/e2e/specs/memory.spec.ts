@@ -58,6 +58,7 @@ for (const [name, viewport] of [['wide', WIDE], ['phone', PHONE]] as const) {
 
 test('turn consolidation on for one bank and see the count change', async ({ page }) => {
   await page.goto('/#memory')
+  await expect(page.locator('.u-list[data-list=banks] .u-list-row:not(.u-list-head)')).toHaveCount(4)
   const before = await page.locator('.u-mark-ok').count()
   await page.getByRole('button', { name: 'More hal0' }).click()
   await page.getByRole('menuitem', { name: 'Turn consolidation on' }).click()
@@ -66,7 +67,7 @@ test('turn consolidation on for one bank and see the count change', async ({ pag
 
 test('open a promoted memory and follow it to its run', async ({ page }) => {
   await page.goto('/#memory/memories')
-  await page.getByText('The pricing toggle is a client component.').click()
+  await page.getByText('The pricing toggle is a client component').first().click()
   await page.getByRole('button', { name: 'Open run' }).click()
   await expect(page).toHaveURL(/#activity\/runs/)
 })
@@ -75,7 +76,7 @@ test('add, edit, mark wrong and restore a memory', async ({ page }) => {
   await page.goto('/#memory/memories')
   await page.getByRole('button', { name: 'Add memory' }).click()
   await page.getByLabel('Memory text').fill('A memory written in the test.')
-  await page.getByRole('dialog').getByRole('button', { name: 'Add memory' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click()
   await expect(page.getByText('A memory written in the test.')).toBeVisible()
   await page.getByText('A memory written in the test.').click()
   await page.getByRole('button', { name: 'Edit' }).click()
@@ -97,7 +98,7 @@ test('empty a bank with the typed name', async ({ page }) => {
 test('the engine can be stopped', async ({ page }) => {
   await page.goto('/#memory')
   await page.getByRole('button', { name: 'Stop' }).click()
-  await expect(page.getByText('Memory engine stopped').first()).toBeAttached()
+  await expect(page.locator('[data-tip="Memory engine stopped"]').first()).toBeAttached()
 })
 
 test('switch to the graph and open a node', async ({ page }) => {
