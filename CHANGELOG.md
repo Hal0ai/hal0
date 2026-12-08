@@ -34,6 +34,10 @@ applying. Add those subsections to a version's section to surface them; see
 
 - **A new install's memory engine starts again.** The installer and the engine upgrade install the memory engine without a ceiling on the `openai` package, and the engine does not set one itself. Since `openai` 3 was published, a new engine environment got it, the engine stopped with `TypeError: Invalid timeout` each time it started, and memory was unavailable. Both now install `openai` below 3. A box whose engine environment was built with `openai` 3 is repaired by `hal0 update`, which reinstalls the engine inside the ceiling and restarts it. A box installed before `openai` 3 was published is not affected. (#4416)
 
+### Changed
+
+- **The nightly build follows `release/1.x`.** 2.0 lands on `main` in pieces, and installs on the nightly channel are 1.x installs, so the nightly is now cut from the head of `release/1.x` and CI runs on pushes to that branch. A 2.0 preview channel comes later. (#4541)
+
 ## [1.9.0] — 2026-12-08
 
 ### Highlights

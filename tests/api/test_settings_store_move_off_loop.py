@@ -232,10 +232,18 @@ async def test_a_dropped_request_still_ends_with_the_files_moved_and_the_store_s
                     await asyncio.sleep(0.05)
 
             await asyncio.wait_for(_switched(), _BOUND_S)
-            # Once the move is over, the store accepts changes again.
-            again = await asyncio.wait_for(
-                client.post(_STORE, json={"path": str(target)}), _BOUND_S
-            )
+
+            # Once the move is over, the store accepts changes again. The
+            # route writes the config before it clears its running marker, so
+            # a request in between is told to retry; do that (#4543).
+            async def _accepted() -> httpx.Response:
+                while True:
+                    response = await client.post(_STORE, json={"path": str(target)})
+                    if response.status_code != 409:
+                        return response
+                    await asyncio.sleep(0.05)
+
+            again = await asyncio.wait_for(_accepted(), _BOUND_S)
 
     assert (target / "Model" / "x.gguf").exists()
     assert not (old_store / "Model").exists()
