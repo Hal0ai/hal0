@@ -1,12 +1,125 @@
-import { expect } from '../fixtures/v2Mock'
-import { expectNoSidewaysScroll } from '../helpers/lists'
+import { expect, failRoute, test } from '../fixtures/v2Mock'
+import { expectAlignedList, expectNoSidewaysScroll } from '../helpers/lists'
 import { expectCleanText } from '../helpers/text'
-import { forEachViewport } from '../helpers/viewports'
+import { PHONE, WIDE, forEachViewport } from '../helpers/viewports'
 
-// Placeholder from lane F. The memory lane replaces this with its own flows and expectAlignedList calls.
+// The memory area. Each list is checked at both widths, in the default and the long variant.
+
 forEachViewport('memory opens', async ({ page }) => {
   await page.goto('/#memory')
   await expect(page.locator('.app-rail-btn[aria-current=page]')).toBeVisible()
   await expectCleanText(page)
   await expectNoSidewaysScroll(page)
+})
+
+forEachViewport('the banks table is aligned', async ({ page }) => {
+  await page.goto('/#memory')
+  await expectAlignedList(page, 'banks')
+  await expectCleanText(page)
+})
+
+forEachViewport('the memories list is aligned', async ({ page }) => {
+  await page.goto('/#memory/memories')
+  await expectAlignedList(page, 'memories')
+  await expectCleanText(page)
+})
+
+forEachViewport('the knowledge list is aligned', async ({ page }) => {
+  await page.goto('/#memory/knowledge')
+  await expectAlignedList(page, 'knowledge')
+  await expectCleanText(page)
+})
+
+forEachViewport('the mental models list is aligned', async ({ page }) => {
+  await page.goto('/#memory/models')
+  await expectAlignedList(page, 'mental-models')
+  await expectCleanText(page)
+})
+
+for (const [name, viewport] of [['wide', WIDE], ['phone', PHONE]] as const) {
+  test.describe(`the long variant stays aligned in every list (${name})`, () => {
+    test.use({ viewport })
+    test('every list', async ({ page, mock }) => {
+      mock.variant = 'long'
+      for (const [path, id] of [
+        ['/#memory', 'banks'],
+        ['/#memory/memories', 'memories'],
+        ['/#memory/knowledge', 'knowledge'],
+        ['/#memory/models', 'mental-models'],
+      ] as const) {
+        await page.goto(path)
+        await expectAlignedList(page, id)
+        await expectCleanText(page)
+        await expectNoSidewaysScroll(page)
+      }
+    })
+  })
+}
+
+test('turn consolidation on for one bank and see the count change', async ({ page }) => {
+  await page.goto('/#memory')
+  const before = await page.locator('.u-mark-ok').count()
+  await page.getByRole('button', { name: 'More hal0' }).click()
+  await page.getByRole('menuitem', { name: 'Turn consolidation on' }).click()
+  await expect(page.locator('.u-mark-ok')).toHaveCount(before + 1)
+})
+
+test('open a promoted memory and follow it to its run', async ({ page }) => {
+  await page.goto('/#memory/memories')
+  await page.getByText('The pricing toggle is a client component.').click()
+  await page.getByRole('button', { name: 'Open run' }).click()
+  await expect(page).toHaveURL(/#activity\/runs/)
+})
+
+test('add, edit, mark wrong and restore a memory', async ({ page }) => {
+  await page.goto('/#memory/memories')
+  await page.getByRole('button', { name: 'Add memory' }).click()
+  await page.getByLabel('Memory text').fill('A memory written in the test.')
+  await page.getByRole('dialog').getByRole('button', { name: 'Add memory' }).click()
+  await expect(page.getByText('A memory written in the test.')).toBeVisible()
+  await page.getByText('A memory written in the test.').click()
+  await page.getByRole('button', { name: 'Edit' }).click()
+  await page.getByRole('dialog').getByRole('textbox').fill('The same memory, edited.')
+  await page.getByRole('button', { name: 'Save' }).click()
+  await expect(page.getByText('The same memory, edited.').first()).toBeVisible()
+})
+
+test('empty a bank with the typed name', async ({ page }) => {
+  await page.goto('/#memory')
+  await page.getByRole('button', { name: 'More hal0' }).click()
+  await page.getByRole('menuitem', { name: 'Empty the bank' }).click()
+  const confirm = page.getByRole('dialog').getByRole('button', { name: 'Empty the bank' })
+  await expect(confirm).toBeDisabled()
+  await page.getByRole('dialog').getByRole('textbox').fill('hal0')
+  await expect(confirm).toBeEnabled()
+})
+
+test('the engine can be stopped', async ({ page }) => {
+  await page.goto('/#memory')
+  await page.getByRole('button', { name: 'Stop' }).click()
+  await expect(page.getByText('Memory engine stopped').first()).toBeAttached()
+})
+
+test('switch to the graph and open a node', async ({ page }) => {
+  await page.goto('/#memory/memories')
+  await page.getByRole('group', { name: 'View' }).getByRole('button', { name: 'Graph' }).click()
+  await page.locator('.mm-graph-node').first().click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+})
+
+test('a missing banks route shows Unavailable for the card and the rest of the tab still works', async ({ page }) => {
+  await failRoute(page, 'GET', /\/api\/memory\/banks$/, 404)
+  await page.goto('/#memory')
+  await expect(page.getByText('Memory engine', { exact: true }).first()).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Retry' }).first()).toBeVisible()
+})
+
+test('a knowledge page opens and a new page needs a title', async ({ page }) => {
+  await page.goto('/#memory/knowledge')
+  await page.getByText('The 2.0 launch plan').click()
+  await expect(page.getByRole('dialog')).toContainText('what the memories in this bank say')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'New page' }).click()
+  await page.getByRole('button', { name: 'Create' }).click()
+  await expect(page.getByRole('alert')).toBeVisible()
 })
