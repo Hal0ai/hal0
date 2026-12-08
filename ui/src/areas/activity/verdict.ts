@@ -25,7 +25,7 @@ export interface VerdictInput {
   slots: VerdictSlot[]
   health: PluginHealth[]
   engine: { state: string }
-  disk: { freeBytes: number }
+  disk: { freeBytes: number; totalBytes?: number }
   /** Optional: absent in a caller that does not read them. */
   /** Hottest chip, degrees C; null when no sensor answers. */
   tempC?: number | null
@@ -36,7 +36,9 @@ export interface VerdictInput {
 /** A slot in this state did not come up. */
 export const FAILED_SLOT_STATES = new Set(['error'])
 
-/** Below this the models disk cannot take a model pull. */
+/** Below this share free the models disk is nearly full. */
+export const DISK_LOW_SHARE = 0.1
+/** With no total known, below this the disk cannot take a model pull. */
 export const DISK_LOW_BYTES = 50 * 1024 * 1024 * 1024
 
 /** At or above this the box is running hot. */
@@ -88,7 +90,9 @@ export function verdict(input: VerdictInput): VerdictProblem[] {
     })
   }
 
-  if (input.disk.freeBytes > 0 && input.disk.freeBytes < DISK_LOW_BYTES) {
+  const total = input.disk.totalBytes ?? 0
+  const diskLow = total > 0 ? input.disk.freeBytes / total <= DISK_LOW_SHARE : input.disk.freeBytes > 0 && input.disk.freeBytes < DISK_LOW_BYTES
+  if (input.disk.freeBytes > 0 && diskLow) {
     out.push({
       tone: 'warn',
       label: 'Disk',

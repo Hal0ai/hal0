@@ -61,20 +61,12 @@ describe('activity now tab', () => {
     m.unmount()
   })
 
-  test('test_serving_row_per_loaded_slot_only', async () => {
+  test('test_serving_lists_only_answering_slots', async () => {
     const m = await mountNow()
     const rows = m.all('.u-list[data-list="serving"] .u-list-row:not(.u-list-head)')
-    expect(rows).toHaveLength(4)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].textContent).toContain('code')
     expect(m.text()).not.toContain('img')
-    m.unmount()
-  })
-
-  test('test_no_caller_gives_empty_agents_cell', async () => {
-    const m = await mountNow()
-    const embed = m.all('.u-list[data-list="serving"] .u-list-row:not(.u-list-head)').find((r) => r.textContent?.includes('embed'))
-    expect(embed).toBeDefined()
-    const cell = embed?.querySelector('[data-col="agents"]')
-    expect(cell?.textContent).toBe('')
     m.unmount()
   })
 

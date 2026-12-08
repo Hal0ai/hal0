@@ -25,7 +25,7 @@ forEachViewport('diagnostics lists the plugin health', async ({ page }) => {
 forEachViewport('the now tab lists hardware and serving', async ({ page }) => {
   await page.goto('/#activity')
   await expect(page.locator('.u-list[data-list="hardware"] .u-list-row')).toHaveCount(7)
-  await expect(page.locator('.u-list[data-list="serving"] .u-list-row')).toHaveCount(5)
+  await expect(page.locator('.u-list[data-list="serving"] .u-list-row')).toHaveCount(3)
   await expect(page.locator('.u-list[data-list="plugin"]')).toHaveCount(0)
   await expectAlignedList(page, 'hardware')
   await expectAlignedList(page, 'serving')
