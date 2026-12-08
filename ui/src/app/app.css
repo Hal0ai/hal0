@@ -93,6 +93,7 @@
   }
   .app-rail {
     grid-row: 2;
+    height: var(--rail-h);
     flex-direction: row;
     justify-content: space-around;
     padding: 0;
