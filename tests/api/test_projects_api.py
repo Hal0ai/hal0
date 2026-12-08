@@ -328,7 +328,9 @@ def test_unregister_is_refused_while_a_run_is_live_then_allowed(
 ) -> None:
     client.post("/api/projects", json={"path": str(repo)}, headers=OP)
     runs = client.app.state.runs  # type: ignore[attr-defined]
-    runs.create(run_id="r9", agent="claude-code", task="t", project="site", writes=False, base="main")
+    runs.create(
+        run_id="r9", agent="claude-code", task="t", project="site", writes=False, base="main"
+    )
     for state in ("queued", "queued-for-swap", "running", "waiting-approval"):
         runs.set_state("r9", state)
         r = client.delete("/api/projects/site", headers=OP)

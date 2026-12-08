@@ -282,6 +282,6 @@ export const COPY: Copy = {
   },
   text: {
     ...TEXT,
-    projectRunsLive: 'A run in this project is still going. Stop it or wait for it to finish, then delete the project.',
+    projectRunsLive: 'A run in this project is still going. Wait for it, then delete.',
   },
 }
