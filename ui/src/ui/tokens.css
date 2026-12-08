@@ -115,8 +115,8 @@
   /* area: activity */
   /* area: settings */
   /* area: runs */
-  --cols-run-tree: var(--mark-size) calc(var(--mono-size) + var(--icon-size) + var(--space-3)) var(--chip-w-md) minmax(0, 1fr) auto auto auto;
-  --cols-run-tree-phone: var(--mark-size) calc(var(--mono-size) + var(--icon-size) + var(--space-3)) minmax(0, 1fr) auto;
+  --cols-run-tree: var(--mark-size) calc(var(--mono-size) + var(--icon-size) + var(--space-4)) var(--chip-w-md) minmax(0, 1fr) auto auto auto;
+  --cols-run-tree-phone: var(--mark-size) calc(var(--mono-size) + var(--icon-size) + var(--space-4)) minmax(0, 1fr) auto;
   --cols-merge-files: minmax(0, 1fr) auto auto;
   --cols-merge-files-phone: minmax(0, 1fr) auto auto;
 }
