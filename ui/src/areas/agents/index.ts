@@ -1,4 +1,3 @@
-import { COPY as APP } from '../../app/copy'
-import { placeholderView } from '../../app/placeholder'
+import { AgentsView } from './AgentsView'
 
-export const View = placeholderView(APP.label.agents)
+export const View = AgentsView
