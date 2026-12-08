@@ -161,6 +161,9 @@ def test_nightly_gate_can_find_the_ci_run_of_a_release_1x_commit() -> None:
     nightly_text = Path(".github/workflows/nightly.yml").read_text()
     assert "--branch=main" not in nightly_text
     assert '(.headBranch == "main" or .headBranch == "release/1.x")' in nightly_text
+    # The branch's protection is read, not assumed, before anything is tagged.
+    assert 'branches/release%2F1.x' in nightly_text
+    assert nightly_text.index("refusing to cut a nightly") < nightly_text.index("git tag")
     assert '--event=push --commit="${HEAD_SHA}"' in nightly_text
     ci = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())
     assert ci[True]["push"]["branches"] == ["main", "release/1.x"]

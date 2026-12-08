@@ -58,6 +58,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # The build is cut from release/1.x and signed, so the branch must
+          # be protected like main (pull request, required checks, no force
+          # push). That lives in repository settings; read it here so a
+          # branch that lost its protection is never tagged (#4541).
+          PROTECTED="$(gh api "repos/${GITHUB_REPOSITORY}/branches/release%2F1.x" \
+            --jq '[.protected, ((.protection.required_status_checks.contexts // []) | length > 0)] | all')"
+          if [[ "${PROTECTED}" != "true" ]]; then
+            echo "::error::release/1.x is not a protected branch with required checks — refusing to cut a nightly from it"
+            exit 1
+          fi
           # Judge the commit we are about to tag, not "whatever run is newest":
           # take the newest non-cancelled push CI run for that commit, and
           # only one that ran for main or release/1.x, the two protected
