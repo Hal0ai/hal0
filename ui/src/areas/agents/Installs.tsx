@@ -153,9 +153,11 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
     <section className="agents-installs">
       <header className="agents-installs-head">
         <h2 className="agents-section-title">{COPY.header.installs}</h2>
-        <Button variant="ghost" size="sm" icon="plus" onClick={() => setAdding(true)}>
-          {COPY.action.add}
-        </Button>
+        {agent.kind === 'hermes-profile' ? null : (
+          <Button variant="ghost" size="sm" icon="plus" onClick={() => setAdding(true)}>
+            {COPY.action.add}
+          </Button>
+        )}
       </header>
       {error ? <p className="agents-error" role="alert">{error}</p> : null}
       <ListGrid<Install>

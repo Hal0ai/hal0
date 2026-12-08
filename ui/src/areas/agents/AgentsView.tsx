@@ -47,6 +47,8 @@ export function AgentsView({ route }: { route: Route }) {
 
   const list: Agent[] = agents.status === 'ok' ? agents.data : []
   const slotList: SlotLike[] = slots.status === 'ok' ? slots.data : []
+  // No box setting names the default agent yet: it is hal0 when present, else the first Hermes profile.
+  const defaultName = (list.find((a) => a.name === 'hal0') ?? list.find((a) => a.kind === 'hermes-profile'))?.name
   const slotOf = (name: string) => slotList.find((s) => s.name === name)
 
   // The first agent is open when none is picked, so the wide page is never empty.
@@ -79,7 +81,7 @@ export function AgentsView({ route }: { route: Route }) {
         <span className="agents-row-x">
           <b>
             {a.name}
-            {a.name === 'hal0' ? <Chip tip={String(COPY.tip.defaultAgent)}>{String(COPY.label.default)}</Chip> : null}
+            {a.name === defaultName ? <Chip tip={String(COPY.tip.defaultAgent)}>{String(COPY.label.default)}</Chip> : null}
           </b>
           {slot ? (
             <span className="agents-row-sub">

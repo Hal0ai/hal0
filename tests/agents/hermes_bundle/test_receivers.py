@@ -136,3 +136,28 @@ def test_health_map_is_capped(client: TestClient, monkeypatch: pytest.MonkeyPatc
             == 200
         )
     assert list(client.app.state.plugin_health) == ["other"]  # type: ignore[attr-defined]
+
+
+def test_operator_reads_what_the_plugin_reported(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert classify("GET", "/api/agents/worker/plugin-health") is AuthClass.ADMIN
+    monkeypatch.setattr(
+        auth_mod,
+        "resolve_principal",
+        lambda scope, **_: auth_mod.AuthPrincipal(tier="admin", source="t"),
+    )
+    assert client.get("/api/agents/worker/plugin-health").status_code == 404
+    client.app.state.plugin_health = {  # type: ignore[attr-defined]
+        "worker": {"pieces": {"runs": "loaded", "memory": "degraded: no key"}, "degraded": []}
+    }
+    r = client.get("/api/agents/worker/plugin-health")
+    assert r.status_code == 200
+    assert r.json() == {"agent": "worker", "pieces": {"runs": "ok", "memory": "degraded"}}
+
+
+def test_an_agent_key_cannot_read_plugin_health(client: TestClient) -> None:
+    assert (
+        client.get("/api/agents/worker/plugin-health", headers=_key(client, "worker")).status_code
+        == 403
+    )

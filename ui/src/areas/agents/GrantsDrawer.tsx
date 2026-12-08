@@ -135,7 +135,16 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
   const modelSlots = useMemo(() => slots.filter((s) => !isUtilitySlot(s)), [slots])
   const utilitySlots = useMemo(() => slots.filter(isUtilitySlot), [slots])
   const jobSlots = useMemo(
-    () => (hermes ? utilitySlots.filter(isVoiceSlot) : utilitySlots),
+    () => {
+      // One row per job (Listen, Speak, ...): the ready slot of that type, else the first.
+      const wanted = hermes ? utilitySlots.filter(isVoiceSlot) : utilitySlots
+      const byType = new Map<string, SlotLike>()
+      for (const s of wanted) {
+        const have = byType.get(s.type)
+        if (!have || (have.state !== 'ready' && s.state === 'ready')) byType.set(s.type, s)
+      }
+      return [...byType.values()]
+    },
     [hermes, utilitySlots],
   )
 

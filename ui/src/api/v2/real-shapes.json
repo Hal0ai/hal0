@@ -1323,6 +1323,12 @@
       "path": "/api/chat/sessions",
       "status": 404,
       "area": "chat: conversation list (#4501)"
+    },
+    {
+      "method": "GET",
+      "path": "/api/agents/hal0/plugin-health",
+      "status": 404,
+      "area": "agents: plugin health (answers 404 until the plugin reports; not on the test box yet)"
     }
   ],
   "needs_engine": [

@@ -6,7 +6,7 @@ import { COPY, fill } from './copy'
 /** The first plugin piece that is not ok, or null when every piece is ok. */
 export function degradedPiece(health: PluginHealth | null): string | null {
   if (!health) return null
-  const bad = Object.entries(health.pieces).find(([, v]) => v !== 'ok')
+  const bad = Object.entries(health.pieces ?? {}).find(([, v]) => v !== 'ok')
   return bad ? bad[0] : null
 }
 

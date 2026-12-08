@@ -181,3 +181,55 @@ describe('the grants drawer', () => {
     m.unmount()
   })
 })
+
+describe('agents page: wrong-data fixes', () => {
+  const HERMES_ONLY: Agent = { name: 'hermes', kind: 'hermes-profile', created_at: T, grants: grants() }
+
+  test('test_synthetic_agent_rows_are_not_offered_as_slots', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/installs')) return Promise.resolve(json({ installs: [] }))
+        if (url.includes('/api/slots')) {
+          return Promise.resolve(json([...SLOTS, { name: 'hermes', type: 'remote', model: 'x', state: 'ready', metrics: {}, _synthetic: true }]))
+        }
+        if (url.endsWith('/api/identity/agents')) return Promise.resolve(json({ agents: [HERMES_ONLY] }))
+        return Promise.resolve(json({}))
+      }),
+    )
+    const m = mount(<AgentsView route={{ area: 'agents', params: {} }} />)
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    expect(rowNames('agent-reach')).not.toContain('hermes')
+    m.unmount()
+  })
+
+  test('test_default_chip_marks_the_first_hermes_profile_when_no_hal0_agent', async () => {
+    stubAreaFetch([HERMES_ONLY, CLAUDE])
+    const m = mount(<AgentsView route={{ area: 'agents', params: {} }} />)
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    const rows = all('.agents-row')
+    expect(rows[0].textContent).toContain(String(COPY.label.default))
+    expect(rows[1].textContent).not.toContain(String(COPY.label.default))
+    m.unmount()
+  })
+
+  test('test_add_install_button_is_for_outside_agents_only', async () => {
+    stubAreaFetch([HERMES_ONLY, CLAUDE])
+    const m = mount(<AgentsView route={{ area: 'agents', params: {} }} />)
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    const addButtons = () => all('.agents-installs-head button').filter((b) => b.textContent?.includes(COPY.action.add))
+    expect(addButtons().length).toBe(0)
+    await click(all('.agents-row')[1])
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    expect(addButtons().length).toBe(1)
+    m.unmount()
+  })
+
+  test('test_two_speech_slots_give_one_speak_row', () => {
+    const slots = [...SLOTS, { name: 'tts2', type: 'tts', group: 'voice', device: 'cuda', model: 'qwen3-tts', state: 'stopped', metrics: {} } as SlotLike]
+    const m = mount(<GrantsDrawer inline agent={CLAUDE} agents={[CLAUDE]} slots={slots} onPatch={async () => {}} />)
+    const names = rowNames('agent-reach')
+    expect(names.filter((n) => n === String(COPY.label.speak)).length).toBe(1)
+    m.unmount()
+  })
+})

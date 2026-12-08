@@ -28,7 +28,7 @@ export const V2 = {
   runStop: (id: string) => `/api/runs/${enc(id)}/stop`, // POST (exact: runs.py:124)
   runApprovals: (rootId: string) => `/api/runs/${enc(rootId)}/approvals`, // GET (exact path, runs.py:139; answers { approvals: [{ id, run_id, agent, summary }] })
   approvalDecide: (id: string) => `/api/runs/approvals/${enc(id)}`, // POST { choice: 'approve' | 'deny' } (exact: runs.py:154)
-  pluginHealth: (name: string) => `/api/agents/${enc(name)}/plugin-health`, // GET (F, proposed)
+  pluginHealth: (name: string) => `/api/agents/${enc(name)}/plugin-health`, // GET (operator; 404 until the plugin reports)
   sessions: '/api/chat/sessions', // GET (no slice-1 lane owns it)
   session: (id: string) => `/api/chat/sessions/${enc(id)}`, // GET, PATCH, DELETE
 } as const
