@@ -10,10 +10,13 @@ export const COPY: Copy = {
     memory: 'Memory',
     activity: 'Activity',
     settings: 'Settings',
+    nav: 'Areas',
+    key: 'Admin key',
   },
-  action: { retry: 'Retry', close: 'Close' },
+  action: { retry: 'Retry', close: 'Close', signIn: 'Sign in' },
   text: {
     notBuilt: 'This part is not built yet.',
     areaFailed: 'This area failed to load.',
+    signInFailed: 'Sign in failed.',
   },
 }

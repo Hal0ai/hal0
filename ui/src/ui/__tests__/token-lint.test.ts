@@ -45,4 +45,12 @@ describe('token lint', () => {
     expect(checkTsx('<i style={{ "--w": pct }} />', 'src/ui/X.tsx')).toEqual([])
     expect(checkTsx('<i style={{ width: 4 }} />', 'src/ui/X.tsx')).toHaveLength(1)
   })
+
+  test('test_inner_html_only_in_the_icon_component', () => {
+    const offenders = walk(SRC, ['.tsx', '.ts'], legacy)
+      .filter((f) => !isTestPath(f) && !f.endsWith(join('ui', 'Icon.tsx')))
+      .filter((f) => readFileSync(f, 'utf8').includes('dangerouslySetInnerHTML'))
+      .map(rel)
+    expect(offenders).toEqual([])
+  })
 })
