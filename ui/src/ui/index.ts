@@ -1,3 +1,4 @@
+export { emptyCopy, type Copy } from './copy-type'
 export { AgentMark, AgentMarks } from './AgentMark'
 export { SlotPill } from './SlotPill'
 export { backendLabel, bytes, count, duration, relTime } from './format'

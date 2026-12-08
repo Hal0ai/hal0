@@ -121,3 +121,74 @@ export function rel(p: string): string {
 export function fmt(offs: Offender[]): string[] {
   return offs.map((o) => `${o.file}:${o.line}: ${o.value} (${o.rule})`)
 }
+
+// ---- copy rules (Task F7) ----
+import type { Copy } from '../copy-type'
+
+export const HEADER_EXCEPTIONS: Record<string, string> = {}
+export const STATE_WORDS = ['loaded', 'unloaded', 'loading', 'active', 'ok', 'revoked', 'running', 'queued', 'done', 'failed', 'stopped']
+
+const BANNED: [RegExp, string][] = [
+  [/\brecipes?\b/i, 'recipe'],
+  [/\brunners?\b/i, 'runner'],
+  [/\bHub\b/, 'Hub'],
+  [/\bpersonas?\b/i, 'persona'],
+  [/\bextensions?\b/i, 'extension'],
+  [/\bBrain\b/, 'Brain'],
+  [/Used by/, 'Used by'],
+  [/Called by/, 'Called by'],
+  [/\u2014/, 'em dash'],
+  [/\b[A-Z]{4,}\b/, 'word of 4 or more capitals'],
+  [/[a-z.]+:[a-z]+/, 'colon notation'],
+]
+
+export function bannedIn(value: string): string | null {
+  for (const [re, name] of BANNED) if (re.test(value)) return name
+  return null
+}
+
+const words = (s: string) => s.trim().split(/\s+/).filter(Boolean).length
+
+export function checkCopy(copy: Copy, file: string): Offender[] {
+  const out: Offender[] = []
+  const add = (group: string, key: string, value: string, rule: string) => out.push({ file, line: 0, value: `${group}.${key}="${value}"`, rule })
+  for (const group of ['label', 'header', 'tab', 'action'] as const) {
+    for (const [k, v] of Object.entries(copy[group])) {
+      if (words(v) > 3 || v.length > 24) add(group, k, v, 'short')
+      if (group === 'header' && words(v) > 1 && !(v in HEADER_EXCEPTIONS)) add(group, k, v, 'header-one-word')
+    }
+  }
+  for (const [k, v] of Object.entries(copy.tip)) if (v.length > 160) add('tip', k, v, 'tip-length')
+  for (const [k, v] of Object.entries(copy.text)) if (typeof v === 'string' && v.length > 90) add('text', k, v, 'text-length')
+  for (const group of ['label', 'header', 'tab', 'action', 'tip', 'text'] as const) {
+    for (const [k, v] of Object.entries(copy[group])) {
+      const s = typeof v === 'string' ? v : ''
+      const hit = bannedIn(s)
+      if (hit) add(group, k, s, `banned:${hit}`)
+    }
+  }
+  return out
+}
+
+/** Lines of .tsx with a JSX text node of 3+ letters, or a string-literal label-like prop. */
+export function checkJsxText(text: string, file: string): Offender[] {
+  const out: Offender[] = []
+  stripComments(text).split('\n').forEach((line, i) => {
+    const add = (value: string, rule: string) => out.push({ file, line: i + 1, value, rule })
+    for (const m of line.matchAll(/>([^<>{}=;&|()]*[A-Za-z]{3,}[^<>{}=;&|()]*)</g)) {
+      if (/^\s*$/.test(m[1])) continue
+      add(m[1].trim(), 'jsx-text')
+    }
+    for (const m of line.matchAll(/\b(label|title|placeholder|aria-label|tip)=(['"])([^'"]*[A-Za-z]{2,}[^'"]*)\2/g)) add(m[0], 'literal-prop')
+  })
+  return out
+}
+
+/** `COPY.state.x` may only appear in a `tip=` prop. */
+export function checkStateRefs(text: string, file: string): Offender[] {
+  const out: Offender[] = []
+  text.split('\n').forEach((line, i) => {
+    if (/COPY\.state\b/.test(line) && !/\btip=\{/.test(line)) out.push({ file, line: i + 1, value: line.trim(), rule: 'state-word' })
+  })
+  return out
+}
