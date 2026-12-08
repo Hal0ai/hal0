@@ -302,6 +302,28 @@ describe('the grants drawer', () => {
     m.unmount()
   })
 
+  test('test_memory_counts_read_the_engine_listing_and_the_one_legacy_private_bank', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) =>
+        Promise.resolve(
+          json(
+            url.includes('/api/memory/banks')
+              ? { banks: [{ bank_id: 'hal0:private', fact_count: 61 }, { bank_id: 'hal0:shared', fact_count: 3 }] }
+              : {},
+          ),
+        ),
+      ),
+    )
+    const m = open(HAL0, async () => {})
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40))
+    })
+    expect(one('.agents-bankrow[data-bank="private"]')?.textContent).toContain('61 memories')
+    expect(one('.agents-bankrow[data-bank="shared"]')?.textContent).toContain('3 memories')
+    m.unmount()
+  })
+
   test('test_delegate_rows_show_the_slot_pill_and_an_empty_agent_list_is_a_muted_line', () => {
     const m = open(HAL0, async () => {}, [HAL0, BUILDER])
     const row = all('.u-list[data-list="agent-delegates"] .u-list-row:not(.u-list-head)')[0]

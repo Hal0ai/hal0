@@ -97,16 +97,17 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 /** A bank record as the area reads it. A missing kind means the shared bank. */
 export function toBankRow(raw: unknown): BankRow {
   const o = obj(raw)
-  const kind: Bank['kind'] = o.kind === 'private' ? 'private' : 'shared'
+  // The engine's own listing names the bank `bank_id` and counts `fact_count`; the 2.0 shape says `id` and `memories`.
+  const id = str(o.id) || str(o.bank_id)
+  const kind: Bank['kind'] = o.kind === 'private' || id.endsWith(':private') || id.startsWith('hal0:agent:') ? 'private' : 'shared'
   const agent = typeof o.agent === 'string' && o.agent ? o.agent : null
-  const id = str(o.id)
   return {
     id,
     name: str(o.name) || (kind === 'shared' ? 'shared' : agent || id),
     kind,
     agent,
     consolidation: o.consolidation === true,
-    memories: num(o.memories),
+    memories: num(o.memories ?? o.fact_count),
     last_result: typeof o.last_result === 'string' ? o.last_result : null,
   }
 }
