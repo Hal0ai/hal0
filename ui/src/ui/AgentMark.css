@@ -7,34 +7,53 @@
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  width: var(--mono-size);
-  height: var(--mono-size);
-  border-radius: 50%;
-  background: var(--bg-3);
-  border: var(--border-w) solid var(--lane, var(--line-strong));
-  color: var(--lane, var(--fg-2));
+  width: var(--ag-size);
+  height: var(--ag-size);
+  border-radius: var(--radius-md);
+  background: var(--lane, var(--bg-4));
+  color: var(--bg);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-weight: var(--weight-bold);
+  text-transform: lowercase;
 }
 .u-agent-more {
-  --lane: var(--fg-3);
+  background: var(--bg-4);
+  color: var(--fg-2);
 }
 .u-slotpill {
   display: inline-flex;
   align-items: center;
-  padding: var(--space-1) var(--space-3);
-  border-radius: var(--radius-sm);
+  gap: var(--space-2);
+  box-sizing: border-box;
+  max-width: 100%;
+  width: 100%;
+  height: var(--space-6);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
   border: var(--border-w) solid var(--lane-line, var(--line-strong));
-  background: var(--bg-2);
+  background: var(--lane-soft, var(--bg-2));
   color: var(--lane, var(--fg));
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  max-width: 100%;
+  font-size: var(--text-sm);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.u-slotpill::before {
+  content: '';
+  flex: none;
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: 50%;
+  border: calc(var(--border-w) * 2) solid var(--lane, var(--fg-4));
+  background: var(--bg);
+}
 .u-slotpill-off {
-  opacity: 0.5;
+  color: var(--fg-3);
+  border-color: var(--line-strong);
+  background: var(--bg-2);
+}
+.u-slotpill-off::before {
+  border-color: var(--fg-4);
 }

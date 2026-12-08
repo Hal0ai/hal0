@@ -31,3 +31,25 @@
   height: var(--spark-h);
   color: var(--accent);
 }
+
+.u-meter-part[data-lane='sys'] {
+  color: var(--fg-3);
+}
+.u-meter-part[data-lane='free'] {
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--fg-4);
+  white-space: nowrap;
+}
+
+.u-meter-framed {
+  gap: 0;
+  border-radius: var(--radius-md);
+  border: var(--border-w) solid var(--line);
+}
+.u-meter-framed .u-meter-part {
+  border-right: var(--border-w) solid var(--bg);
+}

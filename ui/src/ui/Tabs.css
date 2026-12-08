@@ -52,3 +52,9 @@
     white-space: nowrap;
   }
 }
+
+.u-tab-sep {
+  margin-left: var(--space-3);
+  border-left: var(--border-w) solid var(--line);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}

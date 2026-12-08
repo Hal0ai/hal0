@@ -69,7 +69,7 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
           </button>
           <h3 className="slots-drawer-head">{COPY.label.model}</h3>
           <div className="slots-drawer-model">
-            <b>{row.model ?? COPY.label.noModel}</b>
+            <b>{row.modelName ?? row.model ?? COPY.label.noModel}</b>
             <Button variant="ghost" size="sm" icon="put" onClick={act('swap')}>{COPY.action.swap}</Button>
           </div>
           <div className="slots-tiles">

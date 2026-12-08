@@ -315,6 +315,7 @@
   gap: var(--space-2);
 }
 .slots-card {
+  --row-h: var(--row-h-tall);
   border: var(--border-w) solid var(--line);
   border-radius: var(--radius-md);
   background: var(--bg-1);
@@ -599,4 +600,54 @@
 .slots-room-note {
   font-size: var(--text-xs);
   color: var(--warn);
+}
+
+.slots-card .u-list-head {
+  --row-h: var(--space-6);
+  background: var(--bg-2);
+}
+.slots-card .u-list-row:not(.u-list-head) {
+  padding: var(--space-3) 0;
+}
+.slots-card [data-col='ctx'],
+.slots-card [data-col='memory'],
+.slots-card [data-col='speed'] {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--fg-2);
+}
+.slots-card .u-list-head [data-col='ctx'],
+.slots-card .u-list-head [data-col='memory'],
+.slots-card .u-list-head [data-col='speed'] {
+  font-family: inherit;
+  font-size: var(--text-xs);
+  color: var(--fg-3);
+}
+.slots-plug {
+  height: var(--plug-h);
+  width: 100%;
+  padding: 0 var(--space-3);
+}
+.slots-mmtop {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.slots-mm > span:not(.slots-mmtop) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.slots-mm .slots-mmtop {
+  font-size: var(--text-sm);
+  color: var(--fg);
+}
+.slots-plug-off .slots-mm .slots-mmtop,
+.slots-plug-empty .slots-mm .slots-mmtop {
+  color: var(--fg-3);
+}
+[data-col='slot'] .slots-pillbox {
+  display: block;
+  width: var(--pill-w);
 }

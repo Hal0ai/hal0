@@ -8,9 +8,9 @@ import { V2, useAreaMutation, useAreaQuery } from '../../api/v2'
 import { useBoxMemory } from '../../api/v2/boxMemory'
 import type { Agent } from '../../api/v2/types'
 import { toHash, type Route } from '../../app/route'
-import { Button, EmptyState, PageHeader, Tabs, toast, Unavailable } from '../../ui'
+import { Button, ConfirmModal, EmptyState, PageHeader, Tabs, toast, Unavailable } from '../../ui'
 import { COPY, say } from './copy'
-import { applyPulls, memorySlot, backendRows, catalogRows, modelRows, profileRows, providerRows, pullRows, ROUTES, slotRows, fits, SLOT_TYPE, withParallel, type SlotRow } from './rows'
+import { applyPulls, memorySlot, backendRows, catalogRows, modelRows, attachSlots, profileRows, providerRows, pullRows, ROUTES, slotRows, fits, SLOT_TYPE, withParallel, type ModelRow, type SlotRow } from './rows'
 import { ModelsTab, type ModelAction } from './ModelsTab'
 import { BackendsTab, type BackendAction } from './BackendsTab'
 import { ProfilesTab, type ProfileAction } from './ProfilesTab'
@@ -74,14 +74,17 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const restartAffected = useAreaMutation('POST', () => ROUTES.runnerImagesRestartAffected, { invalidate: [['runner-images']] })
   const qc = useQueryClient()
   const [addingModel, setAddingModel] = useState(false)
+  const [deleting, setDeleting] = useState<ModelRow | null>(null)
   const [drawer, setDrawer] = useState<SlotRow | null>(null)
   const [modal, setModal] = useState<SlotModal | null>(null)
 
-  const models = useMemo(() => (modelsQ.status === 'ok' ? modelRows(modelsQ.data.models ?? []) : []), [modelsQ])
+  const registry = useMemo(() => (modelsQ.status === 'ok' ? modelRows(modelsQ.data.models ?? []) : []), [modelsQ])
   const rows = useMemo(
-    () => slotRows(slotsQ.status === 'ok' ? slotsQ.data : [], agentsQ.status === 'ok' ? agentsQ.data : [], models),
-    [slotsQ, agentsQ, models],
+    () => slotRows(slotsQ.status === 'ok' ? slotsQ.data : [], agentsQ.status === 'ok' ? agentsQ.data : [], registry),
+    [slotsQ, agentsQ, registry],
   )
+  // A model row knows the slots that hold it only once the slot rows exist.
+  const models = useMemo(() => attachSlots(registry, rows), [registry, rows])
   const profiles = useMemo(() => (profilesQ.status === 'ok' ? profileRows(profilesQ.data, rows) : []), [profilesQ, rows])
   const backends = useMemo(
     () => (imagesQ.status === 'ok' ? backendRows(imagesQ.data.images ?? [], imagesQ.data.families ?? [], rows) : []),
@@ -162,7 +165,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const onModelAction = (action: ModelAction) => {
     if (action.kind === 'pull') void run(action.id ?? action.model?.id ?? '', () => pull.run({ id: action.id ?? action.model?.id ?? '' }), say('pullFailed'))
     else if (action.kind === 'cancel') void run(action.pull?.id ?? '', () => cancelPull.run({ id: action.pull?.id ?? '' }), say('cancelFailed'))
-    else if (action.kind === 'delete') void run(action.model?.id ?? '', () => deleteModel.run({ id: action.model?.id ?? '' }), say('modelDeleted'))
+    else if (action.kind === 'delete') setDeleting(action.model ?? null)
     else if (action.kind === 'update') void run(action.model?.id ?? '', () => updateModel.run({ id: action.model?.id ?? '' }), say('updateFailed'))
     else if (action.kind === 'update-all') {
       for (const m of models.filter((x) => x.update)) void run(m.id, () => updateModel.run({ id: m.id }), say('updateFailed'))
@@ -225,7 +228,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
             tabs={[
               { value: 'slots', label: COPY.tab.slots, count: rows.length },
               { value: 'models', label: COPY.tab.models, badge: modelBadge },
-              { value: 'profiles', label: COPY.tab.profiles, count: profiles.length },
+              { value: 'profiles', separate: true, label: COPY.tab.profiles, count: profiles.length },
               { value: 'backends', label: COPY.tab.backends, badge: backendBadge },
             ]}
             onChange={goTab}
@@ -275,6 +278,20 @@ export function SlotsModelsView({ route }: { route: Route }) {
         <EmptyState title={say('comingSoon')} />
       )}
       <SlotDrawer row={drawer} profiles={profiles} backends={backends} onClose={() => setDrawer(null)} onAction={onAction} onChangeProfile={(row) => setModal({ kind: 'profile', row })} />
+      <ConfirmModal
+        title={`${COPY.action.delete} ${deleting?.name ?? ''}`}
+        open={deleting !== null}
+        onClose={() => setDeleting(null)}
+        onConfirm={async () => {
+          const id = deleting?.id ?? ''
+          setDeleting(null)
+          await run(id, () => deleteModel.run({ id }), say('modelDeleteFailed'))
+        }}
+        confirmLabel={COPY.action.delete}
+        cancelLabel={COPY.action.cancel}
+      >
+        {COPY.tip.deleteModelBody}
+      </ConfirmModal>
       <SlotModals
         modal={modal}
         models={models}

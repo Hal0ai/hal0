@@ -1,9 +1,12 @@
 import { Fragment, type CSSProperties, type ReactNode } from 'react'
+import { Icon } from './Icon'
 import './ListGrid.css'
 
 export interface Column<R> {
   key: string
   header: string // one word; '' for mark and action columns
+  /** A short sentence behind an info mark next to the header word. */
+  info?: string
   kind: 'mark' | 'pill' | 'text' | 'num' | 'chips' | 'actions'
   cell: (row: R) => ReactNode
   tip?: (row: R) => string // full text for an ellipsised cell
@@ -36,6 +39,11 @@ export function ListGrid<R>({ id, columns, groups, rowKey, onRowClick, empty, he
         {columns.map((c) => (
           <div key={c.key} className="u-list-cell" role="columnheader" data-col={c.key} data-kind={c.kind} data-phone={String(c.phone)} data-tip={c.header || undefined}>
             {c.header}
+            {c.info && c.header ? (
+              <span className="u-list-info" data-tip={c.info} tabIndex={0} aria-label={c.info}>
+                <Icon name="info" />
+              </span>
+            ) : null}
           </div>
         ))}
       </div>

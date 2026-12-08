@@ -53,6 +53,8 @@ export type SlotJob = 'text' | 'image' | 'stt' | 'tts' | 'embed' | 'rerank'
 
 export interface SlotRow {
   name: string
+  /** What a person reads for the model; `model` stays the id. */
+  modelName?: string | null
   kind: 'model' | 'utility'
   job: SlotJob
   state: SlotState
@@ -71,6 +73,8 @@ export interface SlotRow {
 export interface ModelRow {
   id: string
   name: string
+  /** The registry name, as a slot may report it. */
+  rawName?: string
   source: 'box' | 'catalog' | 'upstream'
   bytes: number | null
   ctx: number | null
@@ -276,6 +280,22 @@ function modelCtx(o: Obj): number | null {
 }
 
 /** The models of the box, with the slots that use them. */
+/** The name a person reads: display_name, else the registry name; a file that is just `model.gguf` takes its folder's name. */
+export function modelDisplayName(o: Obj, id: string): string {
+  const named = str(o.display_name) ?? str(o.name) ?? id
+  if (named !== 'model') return named
+  const parts = (str(o.path) ?? '').split('/').filter(Boolean)
+  return parts.length >= 2 ? parts[parts.length - 2] : named
+}
+
+/** The models with the slots that hold them. A slot reports the model by id (or the alias `model`); both match. */
+export function attachSlots(models: ModelRow[], slots: SlotRow[]): ModelRow[] {
+  return models.map((m) => {
+    const mine = slots.filter((s) => s.model !== null && (s.model === m.id || s.model === m.rawName))
+    return { ...m, slots: mine.map((s) => s.name), loaded: mine.filter((s) => s.state === 'loaded').map((s) => s.name) }
+  })
+}
+
 export function modelRows(models: unknown[], slots: SlotRow[] = []): ModelRow[] {
   const used = new Map<string, string[]>()
   const serving = new Map<string, string[]>()
@@ -287,11 +307,12 @@ export function modelRows(models: unknown[], slots: SlotRow[] = []): ModelRow[] 
   return asList(models).filter((m) => str(asObj(m).origin) !== 'upstream').map((m) => {
     const o = asObj(m)
     const id = str(o.id) ?? ''
-    const name = str(o.name) ?? id
+    const name = modelDisplayName(o, id)
     const upstream = false
     return {
       id,
       name,
+      rawName: str(o.name) ?? id,
       source: upstream ? 'upstream' : 'box',
       bytes: num(o.size_bytes),
       ctx: modelCtx(o),
@@ -432,6 +453,7 @@ export function slotRows(slots: unknown[], agents: Agent[] = [], models: ModelRo
       state: slotState(str(o.status) ?? str(o.state)),
       reason: slotReason(o),
       model,
+      modelName: modelRow?.name ?? model,
       vision: modelRow?.vision ?? false,
       ctx: slotCtx(o) ?? modelRow?.ctx ?? null,
       memBytes: memMb === null ? null : Math.round(memMb * MB),

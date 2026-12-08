@@ -59,3 +59,16 @@
   opacity: 0.5;
   cursor: progress;
 }
+
+.u-iconbtn-framed {
+  width: var(--space-6);
+  height: var(--space-6);
+  padding: 0;
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-md);
+  color: var(--fg-2);
+}
+.u-iconbtn-ok {
+  color: var(--ok);
+  border-color: var(--ok-line);
+}
