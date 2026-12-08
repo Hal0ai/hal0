@@ -218,8 +218,8 @@ export const COPY: Copy = {
   },
   text: {
     runChecks: 'Run all checks',
-    logsRow: 'Logs and bundle',
-    logsDesc: 'Open Activity to read logs and download a bundle for a bug report.',
+    logsRow: 'Logs',
+    logsDesc: 'Open Activity to read what slots and services logged.',
     logsGo: 'Open Activity',
     backupRow: 'Download a backup file',
     restoreRow: 'Restore from a backup file',
