@@ -18,6 +18,8 @@ def _tool(fn: Callable[[dict[str, Any]], Any]) -> Callable[..., str]:
             return json.dumps(fn(args))
         except _http.Hal0Error as exc:
             return json.dumps({"error": exc.message, "status": exc.status})
+        except _http.KeyFileError as exc:
+            return json.dumps({"error": str(exc)})
 
     return handler
 

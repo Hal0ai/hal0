@@ -88,7 +88,7 @@ def on_session_end(*, session_id: str = "", **_: Any) -> None:
     try:
         _http.call("POST", "/api/memory2/session", body, timeout=10.0)
     except Exception:
-        # Hermes must never see this; the 503 body tells a later retry to save.
+        # The failure stays inside the bundle.
         return
 
 

@@ -3,13 +3,13 @@
 One plugin, five pieces (`provider`, `memory`, `map`, `runs`, `events`). Each loads
 on its own (`health.load_piece`); a piece that raises is reported as
 `degraded:<name>` to `POST /api/agents/{name}/plugin-health` and the rest keep
-working. The bundle talks to hal0 only through `_http.py`, with the profile's key
-read from `HAL0_AGENT_KEY_FILE` (or `HAL0_AGENT_KEY`).
+working. The bundle talks to hal0 only through `_http.py`.
 
-Environment: `HAL0_API_BASE`, `HAL0_AGENT_NAME`, `HAL0_AGENT_KEY_FILE`,
-`HAL0_PROJECT`, `HAL0_RUN_ID`. `HAL0_RUN_ID` is unconfirmed: nothing in this tree
-sets it yet, so events carry a run id only when the launcher exports one (hal0
-also fills it from a run token on the receiving side).
+The key is read from the file named by `HAL0_AGENT_KEY_FILE` (opened without
+following a symlink; a regular file owned by the calling account with no group
+or other permission bits, else nothing is sent and the call fails naming the check), and sent
+only to `HAL0_API_BASE`, only in the `Authorization` header. A redirect is an
+error. Other variables read: `HAL0_AGENT_NAME`, `HAL0_PROJECT`, `HAL0_RUN_ID`.
 
 ## Hermes contract (task F0)
 

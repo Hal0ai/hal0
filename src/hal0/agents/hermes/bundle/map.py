@@ -1,8 +1,7 @@
 """Map piece: the map of the box, injected when a session starts.
 
-SEAM. The map itself belongs to another lane; ``map_summary`` and
-``map_lookup`` are the stub entry points it will fill. Until then they answer
-empty and nothing is injected.
+``map_summary`` and ``map_lookup`` are the entry points; both answer empty, and
+nothing is injected while the summary is empty.
 """
 
 from __future__ import annotations
@@ -11,12 +10,12 @@ from typing import Any
 
 
 def map_summary() -> str:
-    """A short text map of this box. Stub: the map lane replaces this."""
+    """A short text map of this box. Answers empty."""
     return ""
 
 
 def map_lookup(query: str) -> str:
-    """One entry of the map. Stub: the map lane replaces this."""
+    """One entry of the map. Answers empty."""
     return ""
 
 
