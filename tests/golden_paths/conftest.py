@@ -145,7 +145,6 @@ SLOT_CREATE_BODY: dict[str, Any] = {
     "model": "qwen3-4b-q4_k_m",
     "device": "gpu-vulkan",
     "provider": "llama-server",
-    "runtime": "container",
     "profile": "vulkan-radv",
 }
 

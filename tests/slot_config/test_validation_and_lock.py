@@ -29,7 +29,6 @@ class TestUnknownKeys:
             "type": "llm",
             "device": "gpu-vulkan",
             "provider": "llama-server",
-            "runtime": "container",
             "default": True,
             "profile": "agent",
             "model": {"default": "m"},

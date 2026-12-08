@@ -250,14 +250,27 @@ def test_verify_restamps_after_a_clock_step_backwards(
 # ── reviving a revoked hal0-managed client (#3622) ─────────────────────────
 
 
+@pytest.fixture
+def fake_managed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """hal0 ships no revivable managed client in 2.0 (the Pi and Open WebUI arms are gone), so
+    the revive path is exercised with a clearly fake name added to the managed set."""
+    import hal0.bridge.store as bridge_store
+
+    monkeypatch.setattr(
+        bridge_store,
+        "MANAGED_CLIENTS",
+        bridge_store.MANAGED_CLIENTS | {("fake-managed", "system:fake-managed")},
+    )
+
+
 def test_revive_lifts_the_revocation_of_a_managed_client_on_the_same_row(
-    store: BridgeStore,
+    store: BridgeStore, fake_managed: None
 ) -> None:
-    row, old = store.add_client("pi-coder", created_by="system:pi-coder", scopes=["memory"])
-    store.revoke_client("pi-coder")
+    row, old = store.add_client("fake-managed", created_by="system:fake-managed", scopes=["memory"])
+    store.revoke_client("fake-managed")
     assert store.verify_key(old) is None
 
-    revived = store.revive_client("pi-coder")
+    revived = store.revive_client("fake-managed")
 
     assert revived.revoked_at is None
     # Same row: name, owner, scopes, note and creation time are kept.
@@ -267,17 +280,19 @@ def test_revive_lifts_the_revocation_of_a_managed_client_on_the_same_row(
     assert revived.created_at == row.created_at
     # No key verifies until the owner's next step issues one: a rotate works now.
     assert store.verify_key(old) is None
-    _rotated, new = store.rotate_client("pi-coder")
+    _rotated, new = store.rotate_client("fake-managed")
     assert new != old
     assert store.verify_key(new) is not None
 
 
-def test_the_old_key_never_verifies_after_a_revive(store: BridgeStore, tmp_path: Path) -> None:
+def test_the_old_key_never_verifies_after_a_revive(
+    store: BridgeStore, tmp_path: Path, fake_managed: None
+) -> None:
     from hal0.bridge import keys
 
-    _row, old = store.add_client("pi-coder", created_by="system:pi-coder")
-    store.revoke_client("pi-coder")
-    store.revive_client("pi-coder")
+    _row, old = store.add_client("fake-managed", created_by="system:fake-managed")
+    store.revoke_client("fake-managed")
+    store.revive_client("fake-managed")
     assert store.verify_key(old) is None
     # The old hash is gone from the file: no row of any name holds it.
     with contextlib.closing(sqlite3.connect(tmp_path / "bridge.db")) as conn:
@@ -286,17 +301,17 @@ def test_the_old_key_never_verifies_after_a_revive(store: BridgeStore, tmp_path:
     assert len(hashes) == 1
     # A key issued after the revive dies on the next revoke, and stays dead
     # across a second revive.
-    _rotated, new = store.rotate_client("pi-coder")
-    store.revoke_client("pi-coder")
-    store.revive_client("pi-coder")
+    _rotated, new = store.rotate_client("fake-managed")
+    store.revoke_client("fake-managed")
+    store.revive_client("fake-managed")
     assert store.verify_key(new) is None
     assert store.verify_key(old) is None
 
 
-def test_revive_refuses_a_live_client(store: BridgeStore) -> None:
-    _row, key = store.add_client("pi-coder", created_by="system:pi-coder")
+def test_revive_refuses_a_live_client(store: BridgeStore, fake_managed: None) -> None:
+    _row, key = store.add_client("fake-managed", created_by="system:fake-managed")
     with pytest.raises(BridgeStoreError) as exc:
-        store.revive_client("pi-coder")
+        store.revive_client("fake-managed")
     assert exc.value.code == "bridge.client_not_revoked"
     assert store.verify_key(key) is not None  # nothing changed: not a second way to rotate
 
@@ -320,7 +335,7 @@ def test_revive_refuses_an_unknown_name(store: BridgeStore) -> None:
 def test_revive_refuses_a_system_owner_hal0_does_not_list(store: BridgeStore) -> None:
     """Any process of the service account can mint a ``system:`` owner through
     the mint helper; only hal0's own (name, owner) pairs are revived."""
-    for name, owner in (("evil", "system:anything"), ("evil2", "system:pi-coder")):
+    for name, owner in (("evil", "system:anything"), ("evil2", "system:fake-other")):
         store.add_client(name, created_by=owner)
         store.revoke_client(name)
         with pytest.raises(BridgeStoreError) as exc:
