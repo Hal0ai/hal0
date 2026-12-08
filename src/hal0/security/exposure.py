@@ -278,6 +278,8 @@ RULES: tuple[_Rule, ...] = (
     _Rule("mcp sign-in authorize", _exact("/oauth/authorize"), AuthClass.OPEN, _GET),
     _Rule("mcp sign-in consent", _exact("/oauth/consent"), AuthClass.OPEN, _POST),
     _Rule("mcp sign-in token", _exact("/oauth/token"), AuthClass.OPEN, _POST),
+    # 2.0 memory routes: the same reasoning, each route requires an agent.
+    _Rule("memory2 api", _prefix("/api/memory2"), AuthClass.OPEN),
     _Rule("login", _exact("/api/auth/login"), AuthClass.OPEN, _POST),
     _Rule("auth status", _exact("/api/auth/status"), AuthClass.OPEN, _GET),
     # Clearing your own HttpOnly session cookie is harmless and must work at
@@ -604,6 +606,11 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/runs/{run_id}/wait"),
         ("GET", "/api/runs/{run_id}/approvals"),
         ("POST", "/api/runs/approvals/{approval_id}"),
+        # 2.0 memory: each route requires an agent (hal0.identity.caller).
+        ("POST", "/api/memory2/save"),
+        ("POST", "/api/memory2/recall"),
+        ("GET", "/api/memory2/{memory_id}"),
+        ("POST", "/api/memory2/session"),
         # OAuth passthrough callback — the provider's redirect target, has
         # no auth of ours to check (see the RULES entry above).
         ("GET", "/api/oauth/{provider_id}/callback"),

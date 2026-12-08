@@ -76,6 +76,18 @@ class MemoryEngineUnavailable(Hal0Error):
         )
 
 
+class MemoryUnavailable(Hal0Error):
+    """503 — the memory engine did not answer.
+
+    The 2.0 memory routes raise this when the engine is unreachable or did
+    not answer inside its budget: an automatic (hook) save must be able to
+    log an error and end, never to hang (the slice-1 review focus 5).
+    """
+
+    code = "memory.unavailable"
+    status = 503
+
+
 # ── Typed 4xx subclasses ─────────────────────────────────────────────────────
 #
 # These cover the everyday client-error statuses. They're deliberately thin —
@@ -284,6 +296,7 @@ __all__ = [
     "Forbidden",
     "Hal0Error",
     "MemoryEngineUnavailable",
+    "MemoryUnavailable",
     "MultiStatus",
     "NotFound",
     "TooManyRequests",
