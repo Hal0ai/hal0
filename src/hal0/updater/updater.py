@@ -370,6 +370,22 @@ class ReleaseManifest(BaseModel):
         default_factory=dict,
         description="Mirror of manifest.json's runners pin table.",
     )
+    next_major: dict[str, str] | None = Field(
+        default=None,
+        description=(
+            "Optional announcement that a later major is out: {'version': '2.0.0'}. "
+            "A malformed or non-later value is dropped to None, never raised (#4485)."
+        ),
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_bad_next_major(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "next_major" in data:
+            own = str(data.get("version") or "")
+            version = next_major_announced(data["next_major"], own)
+            data = {**data, "next_major": {"version": version} if version else None}
+        return data
 
     @field_validator("version")
     @classmethod
@@ -801,6 +817,61 @@ def _major_of(version: str) -> int | None:
     """The leading major number of a version string, or None when it has none."""
     m = _LEADING_MAJOR_RE.match(version or "")
     return int(m.group("major")) if m else None
+
+
+#: Where a 1.x user is sent to learn how to move to the next major (#4485).
+#: Fixed in code: the manifest supplies the version number and nothing else.
+NEXT_MAJOR_URL = "https://hal0.dev/docs/guides/moving-to-2-0/"
+#: The one sentence every surface shows. Fixed in code, never taken from the manifest.
+NEXT_MAJOR_MESSAGE = (
+    "hal0 {version} is out. It is a fresh install, not an update: settings and agents "
+    "are not carried over. Your model files are kept."
+)
+
+
+def next_major_announced(raw: Any, own_version: str) -> str | None:
+    """The version a manifest's ``next_major`` field announces, or ``None`` (#4485).
+
+    The field is ``{"version": "<release version>"}`` and nothing else. The
+    version must be a valid release version of a later major than the
+    manifest's own. Anything else is ignored and logged: a bad announcement
+    must never block a normal update.
+    """
+    if raw is None:
+        return None
+    reason = ""
+    if not isinstance(raw, dict) or set(raw) != {"version"}:
+        reason = "shape"
+    else:
+        value = raw["version"]
+        if not isinstance(value, str):
+            reason = "version_type"
+        else:
+            try:
+                version = validate_release_version(value)
+            except ValueError:
+                reason = "version_invalid"
+            else:
+                own, nxt = _major_of(own_version), _major_of(version)
+                if own is not None and nxt is not None and nxt > own:
+                    return version
+                reason = "not_later_major"
+    log.warning("updater.next_major_ignored", reason=reason)
+    return None
+
+
+def next_major_notice(manifest: Any, installed: str) -> dict[str, str] | None:
+    """The ``{"version", "url"}`` payload the API reports, or ``None`` (#4485).
+
+    ``manifest`` is the raw manifest dict. Reported only when the announced
+    major is also later than the one installed.
+    """
+    if not isinstance(manifest, dict) or "next_major" not in manifest:
+        return None
+    version = next_major_announced(manifest["next_major"], str(manifest.get("version") or ""))
+    if version is None or not _is_later_major(version, installed):
+        return None
+    return {"version": version, "url": NEXT_MAJOR_URL}
 
 
 def _is_later_major(target_version: str, installed: str) -> bool:

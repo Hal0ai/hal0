@@ -53,11 +53,29 @@ export function hal0Notify(raw) {
       body: d.body ? String(d.body) : '',
       kind: ['info', 'warn', 'error', 'update'].includes(d.kind) ? d.kind : 'info',
       link: typeof d.link === 'string' ? d.link : '',
+      linkLabel: typeof d.linkLabel === 'string' && d.linkLabel ? d.linkLabel : 'Open',
       ts: Date.now(),
     },
   ]
   _emit()
   return id
+}
+
+// Take a message back without marking it dismissed: its source no longer says it.
+export function retractNotifMessage(id) {
+  if (!_store.msgs.some((m) => m.id === id)) return
+  _store.msgs = _store.msgs.filter((m) => m.id !== id)
+  _emit()
+}
+
+// The one next-major announcement on show (#4485). Several components run useNotifications
+// at once, so the message belongs to the store, not to whichever of them mounted: a newer
+// announcement replaces it and an answer without one removes it, but an unmount does not.
+let _nextMajorId = null
+export function announceNextMajor(id, publish) {
+  if (_nextMajorId && _nextMajorId !== id) retractNotifMessage(_nextMajorId)
+  _nextMajorId = id
+  if (id) publish()
 }
 
 export function dismissNotifMessage(id) {
@@ -129,6 +147,24 @@ export function useNotifications() {
   const restartDrifted = useRestartDriftedSlots()
 
   const devMsgs = useDevMessages()
+
+  // #4485: a 1.x box told by its own manifest that a later major is out. The wording is fixed
+  // here; the API supplies only the version and the fixed link. It rides the dev-message store,
+  // so dismissal is remembered per announced version, and it never reads as an update.
+  const nextMajor = updates.data?.hal0?.next_major
+  const nextMajorVersion = nextMajor?.version
+  const nextMajorUrl = nextMajor?.url
+  useEN(() => {
+    if (!updates.data) return // not answered yet: keep what is shown
+    announceNextMajor(nextMajorVersion && nextMajorUrl ? `next-major:${nextMajorVersion}` : null, () => hal0Notify({
+      id: `next-major:${nextMajorVersion}`,
+      kind: 'info',
+      title: `hal0 ${nextMajorVersion} is out.`,
+      body: 'It is a fresh install, not an update: settings and agents are not carried over. Your model files are kept.',
+      link: nextMajorUrl,
+      linkLabel: 'How to move to 2.0',
+    }))
+  }, [!!updates.data, nextMajorVersion, nextMajorUrl])
 
   // Model updates (HF) — probed app-level so the bell fires without the
   // Models page ever being opened. Derives LIVE from /api/models
@@ -266,7 +302,7 @@ export function useNotifications() {
       const acts = []
       if (m.link) {
         acts.push({
-          label: 'Open',
+          label: m.linkLabel || 'Open',
           primary: true,
           onClick: () => {
             if (/^#/.test(m.link)) { window.location.hash = m.link }
