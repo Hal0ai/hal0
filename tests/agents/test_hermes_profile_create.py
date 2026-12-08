@@ -57,7 +57,13 @@ class FakeHermes:
             if self.fail_create:
                 raise subprocess.CalledProcessError(1, argv)
             target.mkdir(parents=True)
-            (target / "config.yaml").write_text("model: {}\n")
+            # What the real `create --no-alias --no-credentials` leaves (no config.yaml:
+            # the model seed is skipped, hermes_cli/profiles.py:1325).
+            (target / ".env").write_text("# Hermes profile secrets\n")
+            (target / ".env").chmod(0o600)
+            (target / "SOUL.md").write_text("")
+            for sub in ("skills", "sessions", "memories", "home", "workspace"):
+                (target / sub).mkdir()
             if self.on_create:
                 self.on_create()
             return subprocess.CompletedProcess(argv, 0, "", "")
@@ -150,7 +156,7 @@ def test_creates_a_wired_profile_with_least_grants(box: dict[str, Any]) -> None:
     assert cfg["plugins"]["enabled"] == ["hal0"]
     assert "terminal" in cfg["hal0"]["terminal_disabled_added"]
     env = (box["home"] / "profiles" / "writer" / ".env").read_text()
-    assert env.startswith("API_SERVER_KEY=")
+    assert "API_SERVER_KEY=" in env
     assert (box["home"] / "profiles" / "writer" / ".env").stat().st_mode & 0o077 == 0
 
 
@@ -186,8 +192,14 @@ def test_cli_timeout_is_cleaned_up(box: dict[str, Any]) -> None:
     _nothing_left(box, "slow")
 
 
-def test_wiring_failure_removes_profile(box: dict[str, Any]) -> None:
-    box["fake"].on_create = lambda: (box["home"] / "profiles" / "broken" / "config.yaml").unlink()
+def test_wiring_failure_removes_profile(
+    box: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.agents import hermes_provision as hp
+
+    monkeypatch.setattr(
+        hp, "wire_profile", lambda *_a, **_k: {"wired": False, "error": "config.yaml refused"}
+    )
     assert _refused(box, "broken").code == "agent.wire_failed"
     _nothing_left(box, "broken")
 
@@ -584,3 +596,40 @@ def test_sweep_wires_nothing_when_the_store_cannot_be_read(
     report = hp.wire_named_profiles(box["home"], terminal_enabled=False)
     assert report["wired"] == [] and "identity" in report["errors"]
     assert "mcp_servers" not in (box["home"] / "profiles" / "old" / "config.yaml").read_text()
+
+
+# -- round 5: the real CLI leaves no config.yaml ----------------------------------------
+
+
+def test_fake_cli_matches_the_real_one_for_no_credentials(box: dict[str, Any]) -> None:
+    """Hermes skips the model seed under --no-credentials (hermes_cli/profiles.py:1325)."""
+    subprocess.run(
+        ["hermes", "profile", "create", "--no-alias", "--no-credentials", "probe"],
+        check=True,
+        timeout=5,
+    )
+    assert not (box["home"] / "profiles" / "probe" / "config.yaml").exists()
+
+
+def test_profile_gets_a_config_written_only_from_hal0_keys(
+    box: dict[str, Any], service_key: str
+) -> None:
+    secret_provider = "PROVIDER-KEY-from-default-config-777"
+    env_secret = "ENV-PROVIDER-KEY-from-default-env-888"
+    (box["home"] / "config.yaml").write_text(
+        "model:\n  default: hal0/agent\n  provider: custom\n  base_url: http://x/v1\n"
+        f"  api_key: {secret_provider}\n"
+        "providers:\n  custom:\n    name: hal0\n    base_url: http://x/v1\n"
+        f"    api_key: {secret_provider}\n"
+        f"mcp_servers:\n  hal0-admin:\n    headers:\n      Authorization: Bearer {service_key}\n"
+    )
+    (box["home"] / ".env").write_text(f"OPENAI_API_KEY={env_secret}\nAPI_SERVER_KEY=boxkey-999\n")
+    _make(box, "bare")
+    profile = box["home"] / "profiles" / "bare"
+    assert (profile / "config.yaml").is_file()
+    cfg = yaml.safe_load((profile / "config.yaml").read_text())
+    assert set(cfg) <= {"model", "providers", "plugins", "agent", "terminal", "hal0"}
+    for f in (p for p in profile.rglob("*") if p.is_file()):
+        data = f.read_bytes()
+        for secret in (secret_provider, env_secret, service_key, "boxkey-999"):
+            assert secret.encode() not in data, (f, secret)
