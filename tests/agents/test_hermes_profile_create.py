@@ -715,3 +715,56 @@ def test_profile_deleted_after_mirroring_loses_only_its_own_entry(
     assert _hermes_upstreams(registry) == {"hermes.beta"}
     assert "HAL0_HERMES_API_KEY__ALPHA" not in environ
     assert environ["HAL0_HERMES_API_KEY__BETA"] == beta_key
+
+
+def test_busy_refusal_does_not_mirror(mirror_app: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 409 while another create holds the lock must not see that profile half made."""
+    from hal0.agents import hermes_upstreams
+
+    client, _registry, _environ = mirror_app
+    calls: list[str] = []
+
+    async def spy(*_a: Any, **_k: Any) -> dict[str, Any]:
+        calls.append("sync")
+        return {}
+
+    monkeypatch.setattr(hermes_upstreams, "sync_hermes_upstreams", spy)
+    assert hermes_profile_create._LOCK.acquire(blocking=False)
+    try:
+        resp = client.post(URL, json={"name": "second"}, headers=OP)
+    finally:
+        hermes_profile_create._LOCK.release()
+    assert resp.status_code == 409
+    assert calls == []
+
+
+def test_sync_passes_never_overlap(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import asyncio
+
+    from hal0.agents import hermes_api, hermes_upstreams
+    from hal0.upstreams.registry import UpstreamRegistry
+
+    monkeypatch.setattr(hermes_api, "ensure_profile_keys", lambda _h: [])
+    monkeypatch.setattr(hermes_api, "ensure_profile_mcp", lambda _h: {"changed": [], "errors": {}})
+    active = 0
+    peak = 0
+
+    async def reconcile(_reg: Any, **_kw: Any) -> dict[str, Any]:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return {}
+
+    monkeypatch.setattr(hermes_upstreams, "reconcile_hermes_upstreams", reconcile)
+
+    async def both() -> None:
+        registry = UpstreamRegistry()
+        await asyncio.gather(
+            *(hermes_upstreams.sync_hermes_upstreams(registry, home=tmp_path) for _ in range(3))
+        )
+
+    asyncio.run(both())
+    asyncio.run(both())  # a second loop gets its own lock
+    assert peak == 1

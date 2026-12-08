@@ -146,6 +146,7 @@ async def create_hermes_profile(
 ) -> dict[str, Any]:
     """Make a Hermes profile and its agent record. The key is never in the answer."""
     store = _store(request)
+    mirror = True
     try:
         async with record_action(
             request, category="identity", action="agent.create_hermes_profile", target=body.name
@@ -153,13 +154,17 @@ async def create_hermes_profile(
             try:
                 agent = await asyncio.to_thread(create_profile, store, body.name, body.slot)
             except ProfileCreateError as exc:
+                # Busy: another create holds the lock and its own finally mirrors (or drops)
+                # its profile. A pass from here could only see that profile half made.
+                mirror = exc.code != "agent.busy"
                 error = Conflict if exc.conflict else BadRequest
                 raise error(str(exc), code=exc.code) from exc
     finally:
         # Mirror the profile's API key into hal0-api's environment and registry now, so a run
         # started right after create works without a restart; after a rollback the same pass
         # drops anything a concurrent reconcile mirrored for the vanished profile.
-        await _mirror_hermes_profiles(request)
+        if mirror:
+            await _mirror_hermes_profiles(request)
     return _agent_json(agent)
 
 
