@@ -145,6 +145,21 @@ describe('network typing', () => {
     m.unmount()
   })
 
+  test('test_a_refused_save_says_why_under_the_field', async () => {
+    stubApi({
+      ...baseRoutes(),
+      'POST /api/settings/network': { status: 403, body: { error: { code: 'auth.origin_forbidden', message: 'origin not allowed', details: {} } } },
+    })
+    const m = mount(<Network />)
+    await settle()
+    await m.type('#se-origins input', 'https://one.example.invalid')
+    await enterIn('#se-origins input')
+    await settle()
+    expect(document.querySelector('#se-origins [role="alert"]')?.textContent).toContain('origin not allowed')
+    expect(document.querySelector<HTMLInputElement>('#se-origins input')?.value).toBe('https://one.example.invalid')
+    m.unmount()
+  })
+
   test('test_leaving_the_field_saves_it', async () => {
     stubApi({ ...baseRoutes(), 'POST /api/settings/network': { body: SETTINGS } })
     const m = mount(<Network />)

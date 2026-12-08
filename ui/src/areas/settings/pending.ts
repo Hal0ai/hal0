@@ -62,7 +62,8 @@ export interface Setting<T> {
   dirty: boolean
   busy: boolean
   error: string | null
-  set(v: T): Promise<void>
+  /** Resolves false when the box refused the write; `error` then says why. */
+  set(v: T): Promise<boolean>
 }
 
 /**
@@ -75,18 +76,19 @@ export function useSetting<T>(spec: SettingSpec<T>, apply: (v: T) => Promise<voi
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const set = async (v: T) => {
+  const set = async (v: T): Promise<boolean> => {
     if (spec.applyClass === 'now') {
       setBusy(true)
       setError(null)
       try {
         await apply(v)
+        return true
       } catch (e) {
         setError(e instanceof Error && e.message ? e.message : String(e))
+        return false
       } finally {
         setBusy(false)
       }
-      return
     }
     usePendingStore.getState().add({
       key: spec.key,
@@ -97,6 +99,7 @@ export function useSetting<T>(spec: SettingSpec<T>, apply: (v: T) => Promise<voi
       value: v,
       apply: (x) => apply(x as T),
     })
+    return true
   }
 
   return {

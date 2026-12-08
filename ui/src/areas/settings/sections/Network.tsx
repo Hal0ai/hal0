@@ -112,7 +112,7 @@ export function Network() {
           tip={COPY.tip.publicUrl}
           mark={<ApplyMark info={urlClass} />}
         >
-          <Field label={COPY.label.publicUrl} error={urlError ?? undefined}>
+          <Field label={COPY.label.publicUrl} error={urlError ?? url.error ?? undefined}>
             <TextInput
               value={urlDraft ?? url.value}
               mono
@@ -137,7 +137,7 @@ export function Network() {
                   setAskUrl(v)
                   return
                 }
-                void url.set(v).then(() => setUrlDraft(null))
+                void url.set(v).then((ok) => ok && setUrlDraft(null))
               }}
             />
           </Field>
@@ -151,21 +151,23 @@ export function Network() {
           tip={COPY.tip.origins}
           mark={<ApplyMark info={originsClass} />}
         >
-          <TextInput
-            value={originsDraft ?? origins.value}
-            mono
-            label={COPY.label.origins}
-            onChange={setOriginsDraft}
-            onCommit={() => {
-              if (originsDraft === null) return
-              const v = originsDraft
-              if (splitOrigins(v).join(', ') === splitOrigins(origins.value).join(', ')) {
-                setOriginsDraft(null)
-                return
-              }
-              void origins.set(v).then(() => setOriginsDraft(null))
-            }}
-          />
+          <Field label={COPY.label.origins} error={origins.error ?? undefined}>
+            <TextInput
+              value={originsDraft ?? origins.value}
+              mono
+              label={COPY.label.origins}
+              onChange={setOriginsDraft}
+              onCommit={() => {
+                if (originsDraft === null) return
+                const v = originsDraft
+                if (splitOrigins(v).join(', ') === splitOrigins(origins.value).join(', ')) {
+                  setOriginsDraft(null)
+                  return
+                }
+                void origins.set(v).then((ok) => ok && setOriginsDraft(null))
+              }}
+            />
+          </Field>
         </Row>
       </Card>
 
@@ -186,9 +188,9 @@ export function Network() {
         onClose={() => setAskUrl(null)}
         onConfirm={async () => {
           if (askUrl === null) return
-          await url.set(askUrl)
+          const ok = await url.set(askUrl)
           setAskUrl(null)
-          setUrlDraft(null)
+          if (ok) setUrlDraft(null)
         }}
         confirmLabel={COPY.action.save}
       >
