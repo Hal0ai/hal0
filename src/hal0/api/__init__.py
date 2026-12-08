@@ -3672,6 +3672,12 @@ def create_app() -> FastAPI:
     from hal0.api.routes.projects2 import router as projects_router
 
     app.include_router(projects_router)
+    # 2.0 delegated runs and their run-scoped tokens (additive; own auth).
+    from hal0.api.routes.runs import install_run_tokens
+    from hal0.api.routes.runs import router as runs_router
+
+    app.include_router(runs_router)
+    install_run_tokens(app)
 
     from hal0.mcp.auth_meta import router as mcp_sign_in_meta_router
 

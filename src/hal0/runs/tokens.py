@@ -13,8 +13,7 @@ class RunTokens:
     """The :class:`~hal0.identity.caller.RunTokenResolver` set at app start."""
 
     def __init__(self, runs: RunStore | None = None, identity: IdentityStore | None = None) -> None:
-        self._runs = runs or RunStore()
-        self._identity = identity or IdentityStore()
+        self._runs, self._identity = runs, identity
 
     @classmethod
     def at(cls, path: Path | str) -> RunTokens:
@@ -23,6 +22,9 @@ class RunTokens:
     def resolve(self, token: str) -> Caller | None:
         if not token.startswith(TOKEN_PREFIX):
             return None
+        # Opened on first use, so building the app touches no database.
+        self._runs = self._runs or RunStore()
+        self._identity = self._identity or IdentityStore()
         run = self._runs.by_token(token)
         if run is None or run.over:
             return None

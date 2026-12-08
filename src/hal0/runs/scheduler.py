@@ -74,3 +74,22 @@ class Scheduler:
                 ready.append(queue.popleft())
                 break
         return ready
+
+
+class AlwaysFits:
+    """Residency until the slot layer is wired in: every slot admits at once."""
+
+    def loaded(self) -> set[str]:
+        return set()
+
+    def fits(self, slot: str) -> bool:
+        return True
+
+    def in_flight(self, slot: str) -> int:
+        return 0
+
+    def last_used(self, slot: str) -> float:
+        return 0.0
+
+    async def swap_in(self, slot: str, evict: str | None) -> None:
+        return None

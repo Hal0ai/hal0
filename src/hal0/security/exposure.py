@@ -261,6 +261,8 @@ RULES: tuple[_Rule, ...] = (
     # 2.0 projects and merge gate: every route there requires an operator or an
     # agent in its own dependency and answers 401/403 itself.
     _Rule("projects api", _prefix("/api/projects"), AuthClass.OPEN),
+    # 2.0 delegated runs: each route authenticates in its own dependency.
+    _Rule("runs api", _prefix("/api/runs"), AuthClass.OPEN),
     _Rule(
         "mcp sign-in discovery",
         _prefix("/.well-known/oauth-protected-resource"),
@@ -598,6 +600,14 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/projects/{slug}/runs/{run_id}/merge-request"),
         ("POST", "/api/projects/{slug}/runs/{run_id}/merge"),
         ("POST", "/api/projects/{slug}/undo"),
+        # 2.0 delegated runs: each route authenticates in its own dependency.
+        ("POST", "/api/runs"),
+        ("GET", "/api/runs/{run_id}"),
+        ("POST", "/api/runs/{run_id}/steer"),
+        ("POST", "/api/runs/{run_id}/stop"),
+        ("GET", "/api/runs/{run_id}/wait"),
+        ("GET", "/api/runs/{run_id}/approvals"),
+        ("POST", "/api/runs/approvals/{approval_id}"),
         # OAuth passthrough callback — the provider's redirect target, has
         # no auth of ours to check (see the RULES entry above).
         ("GET", "/api/oauth/{provider_id}/callback"),

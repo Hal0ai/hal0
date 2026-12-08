@@ -36,6 +36,13 @@ class Launcher(Protocol):
     async def stop(self, run: Run) -> None: ...
 
 
+def owns_run(caller: Caller, run: Run) -> bool:
+    """The run's own agent or its own run token: no lead, no install that only started it."""
+    if caller.kind == "run":
+        return caller.run_id == run.id
+    return caller.kind == "agent" and caller.agent is not None and caller.agent.name == run.agent
+
+
 class RunService:
     def __init__(
         self,

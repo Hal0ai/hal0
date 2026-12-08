@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from hal0.api._audit import record_action
-from hal0.errors import BadRequest, Conflict, NotFound
+from hal0.errors import BadRequest, Conflict, Forbidden, NotFound
 from hal0.identity.caller import Caller, require_agent, require_operator
 from hal0.projects import Project, ProjectStore
 from hal0.projects.merge_gate import (
@@ -27,7 +27,8 @@ from hal0.projects.merge_gate import (
     store_sink,
     undo_merge,
 )
-from hal0.projects.worktrees import run_base
+from hal0.runs import RunStore
+from hal0.runs.service import owns_run
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -73,6 +74,24 @@ def _store(request: Request) -> ProjectStore:
         store = ProjectStore()
         request.app.state.projects = store
     return store
+
+
+def _runs(request: Request) -> RunStore:
+    store = getattr(request.app.state, "runs", None)
+    if store is None:
+        store = RunStore()
+        request.app.state.runs = store
+    return store
+
+
+async def _plan_text(request: Request, plan_memory_id: str | None) -> str | None:
+    reader = getattr(request.app.state, "plan_reader", None)
+    if reader is None or not plan_memory_id:
+        return None  # smart mode escalates a run whose plan it cannot read
+    try:
+        return await reader.read(plan_memory_id)
+    except Exception:
+        return None
 
 
 def _known(request: Request, slug: str) -> Project:
@@ -164,7 +183,17 @@ async def merge_request(
     caller: Caller = Depends(require_agent),
 ) -> JSONResponse:
     project = _known(request, slug)
-    if body.target != run_base(project, run_id):
+    run = _runs(request).get(run_id)
+    if run is None or run.project != slug:
+        raise NotFound(f"no such run: {run_id}", code="run.not_found")
+    # Only the run's own agent or its own run token asks for its merge.
+    if not owns_run(caller, run):
+        raise Forbidden("this run belongs to another caller", code="run.not_yours")
+    # The base comes from hal0's run table: the repository's git config is
+    # writable by the agent working in it.
+    if not run.writes or run.base is None:
+        raise BadRequest("this run has no branch to merge", code="run.not_writing")
+    if body.target != run.base:
         raise BadRequest(
             "target must be the branch the run was opened from", code="project.target_refused"
         )
@@ -174,6 +203,7 @@ async def merge_request(
         run_id,
         body.target,
         body.plan_memory_id,
+        plan_text=await _plan_text(request, body.plan_memory_id),
         chat=dispatcher_chat(request),
         requesting_slot=slot or None,
         audit=_sink(request),
