@@ -39,6 +39,7 @@ from hal0.updater import (
     Updater,
     UpdateRollbackUnavailable,
     UpdateSwapError,
+    UpdateUpgradePathUnsupported,
     UpdateVerifyError,
     releases_url,
     releases_url_override,
@@ -294,7 +295,7 @@ def synthetic_preview_release(
     """
     artifacts = tmp_path / "preview-artifacts"
     artifacts.mkdir()
-    version = "99.0.0-alpha.1"
+    version = "1.99.0-alpha.1"
     tarball = _build_release_tarball(tmp=artifacts, version=version)
     manifest_path = artifacts / "preview-manifest.json"
     payload = _write_release_manifest(
@@ -1036,12 +1037,12 @@ def test_check_rejects_wrong_channel_manifest(
     """check() rejects a manifest that prepare() would reject for the channel."""
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
-    tarball = _build_release_tarball(tmp=artifacts, version="99.0.0")
+    tarball = _build_release_tarball(tmp=artifacts, version="1.99.0")
     manifest_path = artifacts / "latest.json"
     _write_release_manifest(
         manifest_path=manifest_path,
         tarball=tarball,
-        version="99.0.0",
+        version="1.99.0",
         overrides={"channel": "nightly", "release_kind": "nightly"},
     )
     monkeypatch.setenv("HAL0_RELEASES_URL", str(manifest_path))
@@ -1062,12 +1063,12 @@ def test_prepare_rejects_wrong_channel_before_download_or_cache_write(
     """prepare() validates channel coherence before creating staged state."""
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
-    tarball = _build_release_tarball(tmp=artifacts, version="99.0.0")
+    tarball = _build_release_tarball(tmp=artifacts, version="1.99.0")
     manifest_path = artifacts / "latest.json"
     _write_release_manifest(
         manifest_path=manifest_path,
         tarball=tarball,
-        version="99.0.0",
+        version="1.99.0",
         overrides={"channel": "nightly", "release_kind": "nightly"},
     )
     monkeypatch.setenv("HAL0_RELEASES_URL", str(manifest_path))
@@ -1083,7 +1084,7 @@ def test_prepare_rejects_wrong_channel_before_download_or_cache_write(
         asyncio.run(Updater(channel="stable").prepare())
 
     assert downloads == [f"{manifest_path}.bundle"]
-    assert not updater_module._cache_dir("99.0.0").exists()
+    assert not updater_module._cache_dir("1.99.0").exists()
 
 
 def test_validate_manifest_for_channel_is_public_export() -> None:
@@ -1104,7 +1105,7 @@ def test_check_does_not_recommend_revoked_latest(
     """A revoked latest manifest is NOT reported as an available update."""
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
-    version = "99.0.0"  # far ahead of __version__ so it WOULD update if not revoked
+    version = "1.99.0"  # far ahead of __version__ so it WOULD update if not revoked
     tarball = _build_release_tarball(tmp=artifacts, version=version)
     manifest_path = artifacts / "latest.json"
     _write_release_manifest(
@@ -1131,7 +1132,7 @@ def test_check_recommends_non_revoked_newer_latest(
     """A non-revoked newer manifest IS reported as an available update."""
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
-    version = "99.0.0"
+    version = "1.99.0"
     tarball = _build_release_tarball(tmp=artifacts, version=version)
     manifest_path = artifacts / "latest.json"
     _write_release_manifest(
@@ -1606,6 +1607,51 @@ def test_commit_rejects_cached_manifest_for_different_version(
     assert not _current_symlink().exists()
 
 
+def test_check_does_not_offer_a_later_major(
+    tmp_hal0_home: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    cosign_skip: None,
+) -> None:
+    """A release of a later major is reported, but never as an update (#4461)."""
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    version = "2.0.0"
+    tarball = _build_release_tarball(tmp=artifacts, version=version)
+    manifest_path = artifacts / "latest.json"
+    _write_release_manifest(manifest_path=manifest_path, tarball=tarball, version=version)
+    monkeypatch.setenv("HAL0_RELEASES_URL", str(manifest_path))
+    monkeypatch.setattr(updater_module, "installed_version", lambda: "1.9.0")
+
+    info = asyncio.run(Updater().check())
+
+    assert info.latest == version
+    assert info.update_available is False
+
+
+def test_commit_refuses_a_staged_later_major(
+    tmp_hal0_home: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tree an older updater staged is refused at commit, before any swap (#4461)."""
+    target_version = "2.0.0"
+    install_dir = _versioned_install_dir(target_version)
+    install_dir.mkdir(parents=True)
+    manifest_path = updater_module._manifest_cache_path(target_version)
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(
+        json.dumps({**VALID_MANIFEST, "version": target_version}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(updater_module, "_is_editable_install", lambda: False)
+    monkeypatch.setattr(updater_module, "installed_version", lambda: "1.9.0")
+
+    with pytest.raises(UpdateUpgradePathUnsupported) as exc_info:
+        asyncio.run(Updater(channel="stable").commit(target_version))
+
+    assert exc_info.value.details["target_version"] == target_version
+    assert not _current_symlink().exists()
+
+
 def test_commit_revalidates_cached_manifest_channel_before_activation(
     synthetic_preview_release: dict[str, Any],
     cosign_skip: None,
@@ -1640,7 +1686,7 @@ def test_preview_commit_accepts_promoted_stable_manifest(
     monkeypatch: pytest.MonkeyPatch,
     cosign_skip: None,
 ) -> None:
-    version = "99.0.0"
+    version = "1.99.0"
     artifacts = tmp_path / "promoted-stable-artifacts"
     artifacts.mkdir()
     tarball = _build_release_tarball(tmp=artifacts, version=version)

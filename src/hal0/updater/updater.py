@@ -794,6 +794,74 @@ def _enforce_upgrade_floor(
     )
 
 
+_LEADING_MAJOR_RE = re.compile(r"\s*v?(?P<major>[0-9]+)\.")
+
+
+def _major_of(version: str) -> int | None:
+    """The leading major number of a version string, or None when it has none."""
+    m = _LEADING_MAJOR_RE.match(version or "")
+    return int(m.group("major")) if m else None
+
+
+def _is_later_major(target_version: str, installed: str) -> bool:
+    """True when ``target_version`` is of a later major than this box runs."""
+    have = _major_of(installed)
+    if have is None:
+        have = _major_of(hal0.__version__)
+    target = _major_of(target_version)
+    return have is not None and target is not None and target > have
+
+
+def _enforce_same_major(
+    manifest: ReleaseManifest,
+    *,
+    current: str | None = None,
+    job_id: str | None = None,
+) -> None:
+    """Refuse to stage a release whose major is later than this box's (#4461).
+
+    hal0 2.0 replaces a 1.x install and carries no upgrade code, so a 2.0
+    build offered to a 1.x box must never be applied as an update. The
+    ``upgrade_from`` floor cannot carry that alone: it is the publisher's
+    statement, and :func:`_enforce_upgrade_floor` fails open when it cannot
+    parse it. This check reads only the two version strings. When the
+    installed version has no readable major, the running package's own
+    version stands in for it; that one is always set, so the check passes
+    unread only if both were to carry no leading number at all.
+
+    Called when a release is staged and again when a staged release is
+    committed, so a tree staged by an older updater is refused too.
+
+    Raises:
+        UpdateUpgradePathUnsupported: the release is of a later major.
+    """
+    installed = current or installed_version()
+    if not _is_later_major(manifest.version, installed):
+        return
+    have = _major_of(installed)
+    if have is None:
+        have = _major_of(hal0.__version__)
+    target = _major_of(manifest.version)
+    log.warning(
+        "updater.other_major_refused",
+        job_id=job_id,
+        installed=installed,
+        target=manifest.version,
+    )
+    raise UpdateUpgradePathUnsupported(
+        f"hal0 {manifest.version} is not an update for hal0 {installed}: "
+        f"hal0 {target} replaces a hal0 {have} install",
+        details={
+            "installed_version": installed,
+            "target_version": manifest.version,
+            "hint": (
+                f"hal0 {target} is a fresh install, not an update. This box "
+                f"stays on hal0 {have}; nothing was installed or changed."
+            ),
+        },
+    )
+
+
 # ── Atomic helpers ─────────────────────────────────────────────────────────────
 
 
@@ -3600,6 +3668,7 @@ async def _stage_release_unlocked(
     # Step 2b: honour the manifest's declared upgrade floor. Cheap, and it
     # runs before the download so an unsupported box is not made to pull a
     # tarball it will never be allowed to activate.
+    _enforce_same_major(manifest, job_id=job_id)
     _enforce_upgrade_floor(manifest, job_id=job_id)
 
     # Concurrent prepares share cache/install paths; the caller holds the
@@ -5367,6 +5436,16 @@ class Updater:
         # explain why no update is offered. See docs/internal/release-manifest.md.
         current_version = installed_version()
         update_available = bool(latest) and not revoked and _is_newer(latest, current_version)
+        if update_available and _is_later_major(latest, current_version):
+            # A release of a later major replaces this install; it is not an
+            # update for it (#4461), so it is not offered as one.
+            log.warning(
+                "updater.other_major_not_offered",
+                version=latest,
+                channel=ch,
+                installed=current_version,
+            )
+            update_available = False
         if revoked and bool(latest):
             log.warning(
                 "updater.latest_revoked",
@@ -5475,6 +5554,7 @@ class Updater:
                     "manifest_version": manifest.version,
                 },
             )
+        _enforce_same_major(manifest)
         try:
             validate_manifest_for_channel(manifest, self.channel)
         except ValueError as exc:
