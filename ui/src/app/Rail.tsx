@@ -14,11 +14,13 @@ export interface RailProps {
 function SlotCount() {
   const slots = useAreaQuery<SlotLike[]>(['shell', 'slots'], '/api/slots')
   if (slots.status !== 'ok') return null
-  const loaded = slots.data.filter((s) => LIVE_STATES.includes(s.state)).length
+  // Same list as the Slots page and Activity: no synthetic upstream rows, not the memory slot.
+  const real = slots.data.filter((s) => !(s as { _synthetic?: boolean })._synthetic && s.name !== 'memory')
+  const loaded = real.filter((s) => LIVE_STATES.includes(s.state)).length
   return (
     <div className="app-rail-foot" data-tip={COPY.text.slotCount}>
       <span className="app-rail-dot" data-on={loaded > 0 ? 'true' : 'false'} />
-      <span>{`${loaded}/${slots.data.length} ${COPY.label.slotsShort.toLowerCase()}`}</span>
+      <span>{`${loaded}/${real.length} ${COPY.label.slotsShort.toLowerCase()}`}</span>
     </div>
   )
 }

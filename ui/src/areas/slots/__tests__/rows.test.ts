@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import type { Agent } from '../../../api/v2/types'
-import { fits, memoryParts, modelRows, slotGroups, slotRows, stateTone } from '../rows'
+import { boxMemory } from '../../../api/v2/boxMemory'
+import { fits, memoryParts, modelRows, SLOT_TYPE, slotGroups, slotRows, stateTone } from '../rows'
 
 const agent = (name: string, slots: string[]): Agent => ({
   name,
@@ -96,5 +97,35 @@ describe('slot row adapters', () => {
     expect(sum).toBeLessThanOrEqual(2 * 1024 * 1024 * 1024)
     const over = memoryParts(rows, 1024 * 1024)
     expect(over.reduce((n, p) => n + p.value, 0)).toBeLessThanOrEqual(1024 * 1024)
+  })
+})
+
+describe('what the Slots list counts and sends', () => {
+  test('test_synthetic_upstream_rows_and_memory_slot_are_not_listed', () => {
+    const rows = slotRows([
+      wireSlot({ name: 'agent' }),
+      wireSlot({ name: 'hermes', kind: 'remote', _synthetic: true }),
+      wireSlot({ name: 'hal0', kind: 'slot', _synthetic: true }),
+      wireSlot({ name: 'memory' }),
+    ])
+    expect(rows.map((r) => r.name)).toEqual(['agent'])
+  })
+  test('test_create_sends_the_backends_slot_type_names', () => {
+    expect(SLOT_TYPE).toEqual({ text: 'llm', image: 'image', stt: 'transcription', tts: 'tts', embed: 'embedding', rerank: 'reranking' })
+  })
+})
+
+describe('one memory budget', () => {
+  const budget = {
+    gpu: { total_gb: 84, used_gb: 8.1, free_gb: 75.9, other_guests_gb: 5.3, this_box: [{ slot: 'agent', gb: 2.8 }], image_engine_slot: null, image_engine_gb: 0 },
+    ram: { limit_gb: 16, used_gb: 6.1, free_gb: 9.9 },
+  } as never
+  test('test_memory_total_is_the_gpu_pool_never_gpu_plus_ram', () => {
+    const m = boxMemory(budget)
+    expect(m).toMatchObject({ pool: 'gpu', totalGb: 84, freeGb: 75.9, otherGb: 5.3 })
+    expect(m?.slotGb).toEqual({ agent: 2.8 })
+  })
+  test('test_memory_falls_back_to_ram_without_a_gpu_pool', () => {
+    expect(boxMemory({ ram: { limit_gb: 16, used_gb: 6.1, free_gb: 9.9 } } as never)).toMatchObject({ pool: 'ram', totalGb: 16, freeGb: 9.9 })
   })
 })

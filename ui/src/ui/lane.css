@@ -12,3 +12,4 @@
 [data-lane='hal0'] { --lane: var(--accent); --lane-line: var(--accent-line); }
 [data-lane='other'] { --lane: var(--lane-other); --lane-line: var(--lane-other-line); }
 [data-lane='free'] { --lane: transparent; }
+[data-lane='sys'] { --lane: var(--lane-other); --lane-line: var(--lane-other-line); }

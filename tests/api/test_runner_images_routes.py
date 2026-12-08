@@ -1267,6 +1267,11 @@ class TestFamiliesPayload:
         fam = self._fam(client.get("/api/runner-images").json())
         assert fam["source"] == "release"
         assert fam["effective_ref"] == f"{STD_REPO}:b2@{self.DIGEST_A}"
+        # The picker shows the tag, not a digest, and the runner's engine, device and lanes.
+        assert fam["build"] == "b2"
+        assert fam["engine"] == "llama-server"
+        assert fam["device"] == "gpu"
+        assert fam["lanes"] == ["rocm", "vulkan"]
 
     def test_families_release_source_no_row_no_update(self, client: TestClient) -> None:
         """No override/env and no catalogue row for the runner: newest_release

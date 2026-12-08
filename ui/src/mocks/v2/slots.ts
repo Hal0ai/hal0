@@ -290,10 +290,10 @@ const runnerImages = () => ({
     { id: 'kokoro', image: 'ghcr.invalid/hal0/kokoro', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:eeee' }], store_state: 'missing', downloaded: false, title: 'Kokoro speech', tier: 'default' },
   ],
   families: [
-    { family: 'standard', title: 'Standard', tier: 'default', effective_ref: 'ghcr.invalid/hal0/llamacpp-standard:2026.12.1', source: 'default', store_state: 'present', slots: ['agent', 'code'], pinned_slots: [], newest_release: { tag: '2026.12.4', digest: 'sha256:ffff' }, update_available: true },
-    { family: 'cpu', title: 'CPU', tier: 'default', effective_ref: 'ghcr.invalid/hal0/llamacpp-cpu:2026.12.1', source: 'default', store_state: 'present', slots: ['stt'], pinned_slots: [], newest_release: { tag: '2026.12.1', digest: 'sha256:cccc' }, update_available: false },
-    { family: 'flm', title: 'NPU (FastFlowLM)', tier: 'default', effective_ref: 'ghcr.invalid/hal0/flm-npu:2026.12.1', source: 'default', store_state: 'present', slots: ['embed'], pinned_slots: [], newest_release: { tag: '2026.12.1', digest: 'sha256:dddd' }, update_available: false },
-    { family: 'kokoro', title: 'Kokoro speech', tier: 'default', effective_ref: 'ghcr.invalid/hal0/kokoro:2026.12.1', source: 'default', store_state: 'missing', slots: [], pinned_slots: [], newest_release: { tag: '2026.12.1', digest: 'sha256:eeee' }, update_available: false },
+    { family: 'standard', build: '2026.12.1', engine: 'llama-server', device: 'gpu', lanes: ['rocm', 'vulkan'], title: 'Standard', tier: 'default', effective_ref: 'ghcr.invalid/hal0/llamacpp-standard:2026.12.1', source: 'default', store_state: 'present', slots: ['agent', 'code'], pinned_slots: [], newest_release: { tag: '2026.12.4', digest: 'sha256:ffff' }, update_available: true },
+    { family: 'cpu', build: '2026.12.1', engine: 'llama-server', device: 'cpu', lanes: ['cpu'], title: 'CPU', tier: 'default', effective_ref: 'ghcr.invalid/hal0/llamacpp-cpu:2026.12.1', source: 'default', store_state: 'present', slots: ['stt'], pinned_slots: [], newest_release: { tag: '2026.12.1', digest: 'sha256:cccc' }, update_available: false },
+    { family: 'flm', build: '2026.12.1', engine: 'flm', device: 'npu', lanes: ['npu'], title: 'NPU (FastFlowLM)', tier: 'default', effective_ref: 'ghcr.invalid/hal0/flm-npu:2026.12.1', source: 'default', store_state: 'present', slots: ['embed'], pinned_slots: [], newest_release: { tag: '2026.12.1', digest: 'sha256:dddd' }, update_available: false },
+    { family: 'kokoro', build: '2026.12.1', engine: 'kokoro', device: 'cpu', lanes: ['cpu'], title: 'Kokoro speech', tier: 'default', effective_ref: 'ghcr.invalid/hal0/kokoro:2026.12.1', source: 'default', store_state: 'missing', slots: [], pinned_slots: [], newest_release: { tag: '2026.12.1', digest: 'sha256:eeee' }, update_available: false },
   ],
 })
 
@@ -379,7 +379,8 @@ export const handlers: MockHandler[] = [
       else if (action === 'restart') slot.status = 'ready'
       else if (action === 'swap') {
         const body = (req.body ?? {}) as Record<string, unknown>
-        if (typeof body.model === 'string') slot.model = body.model
+        if (typeof body.model_id !== 'string') return { status: 400, body: { detail: 'swap.missing_model' } }
+        slot.model = body.model_id
         slot.status = 'ready'
       } else slot.status = 'ready'
       return ok(slot)

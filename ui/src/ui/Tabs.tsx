@@ -3,7 +3,7 @@ import './Tabs.css'
 export interface TabsProps<T extends string> {
   label: string
   value: T
-  tabs: { value: T; label: string; count?: number; attention?: boolean }[]
+  tabs: { value: T; label: string; count?: number; attention?: boolean; badge?: string }[]
   onChange: (v: T) => void
 }
 
@@ -22,6 +22,7 @@ export function Tabs<T extends string>({ label, value, tabs, onChange }: TabsPro
         >
           {t.label}
           {t.count !== undefined ? <span className="u-tab-count">{t.count}</span> : null}
+          {t.badge ? <span className="u-tab-badge">{t.badge}</span> : null}
         </button>
       ))}
     </div>

@@ -20,6 +20,7 @@ export const ROUTES = {
   load: (name: string) => `/api/slots/${encodeURIComponent(name)}/load`,
   unload: (name: string) => `/api/slots/${encodeURIComponent(name)}/unload`,
   restart: (name: string) => `/api/slots/${encodeURIComponent(name)}/restart`,
+  config: (name: string) => `/api/slots/${encodeURIComponent(name)}/config`,
   swap: (name: string) => `/api/slots/${encodeURIComponent(name)}/swap`,
   rename: (name: string) => `/api/slots/${encodeURIComponent(name)}/rename`,
   logs: (name: string) => `/api/slots/${encodeURIComponent(name)}/logs`,
@@ -81,6 +82,8 @@ export interface ModelRow {
   loaded: string[]
   update: boolean
   onBox: boolean
+  /** The Hugging Face repository the model came from. */
+  repo: string | null
   pull: { percent: number; state: 'running' | 'paused' | 'failed' } | null
 }
 
@@ -112,6 +115,8 @@ export interface ProfileRow {
 export interface BackendRow {
   id: string
   label: string
+  /** The device lanes the engine can serve, as a short line. */
+  kinds: string
   build: string
   image: string
   channel: 'stable' | 'nightly'
@@ -128,6 +133,8 @@ export interface ProviderRow {
   name: string
   description: string
   connected: boolean
+  /** Added by the system, not the operator: no Remove. */
+  pinned: boolean
   slots: string[]
   models: { id: string; name: string; bytes: number | null; ctx: number | null }[]
 }
@@ -277,11 +284,11 @@ export function modelRows(models: unknown[], slots: SlotRow[] = []): ModelRow[] 
     used.set(s.model, [...(used.get(s.model) ?? []), s.name])
     if (s.state === 'loaded') serving.set(s.model, [...(serving.get(s.model) ?? []), s.name])
   }
-  return asList(models).map((m) => {
+  return asList(models).filter((m) => str(asObj(m).origin) !== 'upstream').map((m) => {
     const o = asObj(m)
     const id = str(o.id) ?? ''
     const name = str(o.name) ?? id
-    const upstream = str(o.origin) === 'upstream'
+    const upstream = false
     return {
       id,
       name,
@@ -295,6 +302,7 @@ export function modelRows(models: unknown[], slots: SlotRow[] = []): ModelRow[] 
       update: o.update_available === true,
       onBox: !upstream,
       pull: null,
+      repo: str(o.hf_repo),
     }
   })
 }
@@ -321,6 +329,7 @@ export function catalogRows(catalogue: unknown, box: ModelRow[]): ModelRow[] {
       update: false,
       onBox: onBox.has(id),
       pull: null,
+      repo: null,
     }
   })
 }
@@ -370,11 +379,43 @@ export function catalogFit(row: ModelRow, freeBytes: number): { tone: Tone; tip:
   return { tone: 'err', tip: COPY.state.tooBig }
 }
 
+/** The pinned slot that holds the memory engine's own models; it has its own area. */
+export const MEMORY_SLOT = 'memory'
+
+/** The `type` names `POST /api/slots` accepts (`model_meta.SLOT_TYPES`), by the job the form picks. */
+export const SLOT_TYPE: Record<SlotJob, string> = {
+  text: 'llm',
+  image: 'image',
+  stt: 'transcription',
+  tts: 'tts',
+  embed: 'embedding',
+  rerank: 'reranking',
+}
+
+/** The memory engine's own slot: shown as one link row, not in the lists. */
+export interface MemorySlot {
+  state: SlotState
+  bytes: number | null
+}
+
+export function memorySlot(slots: unknown[]): MemorySlot | null {
+  const o = asList(slots).map(asObj).find((s) => str(s.name) === MEMORY_SLOT && s._synthetic !== true)
+  if (!o) return null
+  const [row] = slotRows([o], [], [], true)
+  return { state: row?.state ?? 'unloaded', bytes: row?.memBytes ?? null }
+}
+
+/** A row the list shows: a real lifecycle slot, not a synthetic upstream and not the memory slot. */
+function isModelHost(s: unknown): boolean {
+  const o = asObj(s)
+  return o._synthetic !== true && str(o.name) !== MEMORY_SLOT
+}
+
 /** The slot rows of one box. Agents give the callers column. */
-export function slotRows(slots: unknown[], agents: Agent[] = [], models: ModelRow[] = []): SlotRow[] {
+export function slotRows(slots: unknown[], agents: Agent[] = [], models: ModelRow[] = [], includeMemory = false): SlotRow[] {
   const byModel = new Map(models.map((m) => [m.id, m]))
   const byName = new Map(models.map((m) => [m.name, m]))
-  return asList(slots).map((s) => {
+  return asList(slots).filter((s) => isModelHost(s) || (includeMemory && asObj(s)._synthetic !== true)).map((s) => {
     const o = asObj(s)
     const name = str(o.name) ?? ''
     const job = slotJob(str(o.type), str(o.group))
@@ -504,15 +545,20 @@ export function backendRows(images: unknown[], families: unknown[], slots: SlotR
     const id = str(o.family) ?? str(o.id) ?? ''
     const image = byId.get(id)
     const ref = str(o.effective_ref) ?? str(image?.image) ?? ''
-    const build = ref.includes(':') ? ref.slice(ref.lastIndexOf(':') + 1) : ref
+    // The route names the tag it launches; a digest never reaches the screen.
+    const build = str(o.build) ?? (ref.includes('@') || !ref.includes(':') ? '–' : ref.slice(ref.lastIndexOf(':') + 1))
     const tags = asList(image?.tags).map((t) => str(asObj(t).tag)).filter((t): t is string => t !== null)
     const previous = tags.find((t) => t !== build) ?? null
-    const engine = FAMILY_ENGINE[id] ?? 'llama-server'
-    const device = FAMILY_DEVICE[id] ?? deviceKey(str(o.device))
+    const engine = FAMILY_ENGINE[id] ?? (str(o.engine) === 'llama-server' ? 'llama-server' : (str(o.engine) ?? 'llama-server'))
     const familySlots = strList(o.slots)
+    const lanes = strList(o.lanes)
+    // The device a running slot reports wins over the family's first lane.
+    const onSlot = slots.find((s) => familySlots.includes(s.name))
+    const device = onSlot ? deviceKey(onSlot.backend.split('·').pop()?.trim() ?? onSlot.backend) : FAMILY_DEVICE[id] ?? deviceKey(lanes[0] ?? str(o.device))
     return {
       id,
       label: backendLabel(engine, device),
+      kinds: lanes.map((l) => deviceKey(l).toUpperCase()).join(', '),
       build,
       image: ref,
       channel: 'stable',
@@ -528,15 +574,18 @@ export function backendRows(images: unknown[], families: unknown[], slots: SlotR
 
 /** The upstream providers a slot can point at. */
 export function providerRows(upstreams: unknown[], slots: SlotRow[] = []): ProviderRow[] {
-  return asList(upstreams).map((u) => {
+  // A slot-backed upstream points at a local slot: it is not a provider. An agent-managed one is read-only.
+  return asList(upstreams).filter((u) => str(asObj(u).kind) !== 'slot').map((u) => {
     const o = asObj(u)
     const name = str(o.name) ?? ''
     return {
       name,
+      pinned: o.pinned === true || str(o.managed_by) !== null,
       description: str(o.description) ?? str(o.url) ?? '',
       connected: o.enabled !== false && str(o.kind) !== 'disabled',
       slots: slots.filter((s) => s.backend === name).map((s) => s.name),
       models: asList(o.models).map((m) => {
+        if (typeof m === 'string') return { id: m, name: m, bytes: null, ctx: null }
         const mo = asObj(m)
         return {
           id: str(mo.id) ?? str(mo.model_id) ?? '',

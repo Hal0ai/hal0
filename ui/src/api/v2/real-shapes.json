@@ -135,8 +135,14 @@
       "shape": {
         "families": [
           {
+            "build": "string",
+            "device": "string",
             "effective_ref": "string",
+            "engine": "string",
             "family": "string",
+            "lanes": [
+              "string"
+            ],
             "newest_release": "null",
             "pinned_slots": [],
             "slots": [],

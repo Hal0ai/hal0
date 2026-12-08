@@ -2,7 +2,8 @@
 import { useState } from 'react'
 import { Banner, bytes, Button, Chip, EmptyState, Field, Icon, IconButton, ListGrid, Menu, Meter, Modal, Segmented, Select, SlotPill, StateMark, TextInput, type Column } from '../../ui'
 import { COPY, say } from './copy'
-import { catalogFit, ctxLabel, modelMark, type ModelRow, type ProviderRow, type PullRow } from './rows'
+import { JOB } from './SlotsTab'
+import { catalogFit, ctxLabel, modelMark, type ModelRow, type ProviderRow, type PullRow, type SlotRow } from './rows'
 
 export type ModelActionKind = 'pull' | 'cancel' | 'delete' | 'update' | 'put' | 'update-all' | 'add-repo' | 'add-file' | 'test' | 'remove'
 
@@ -24,6 +25,13 @@ export interface ModelsTabProps {
   freeBytes: number
   pending: string | null
   onAction(action: ModelAction): void
+  /** The slots a model can be put in, and the call that puts it there. */
+  slots: SlotRow[]
+  onPut(slot: string, modelId: string): Promise<void>
+  adding: boolean
+  onAddingChange(open: boolean): void
+  onCheckUpdates(): void
+  onAddProvider(body: { name: string; url: string }): Promise<void>
   /** The pullable files of a model repository. */
   onInspect(repo: string): Promise<{ id: string; name: string; bytes: number | null }[]>
 }
@@ -86,7 +94,9 @@ function PullActions({ pull, pending, onAction }: { pull: PullRow; pending: bool
 }
 
 function modelCell(row: ModelRow) {
+  const note = [row.jobs[0] ? JOB[row.jobs[0]] : null, row.repo].filter(Boolean).join(' · ')
   return (
+    <span className="slots-model-stack">
     <span className="slots-model">
       <span className="slots-model-name">{row.name}</span>
       {row.update ? <Chip tone="warn" tip={COPY.tip.updateChip}>{COPY.state.updateReady}</Chip> : null}
@@ -95,6 +105,8 @@ function modelCell(row: ModelRow) {
           <Icon name="eye" />
         </span>
       ) : null}
+    </span>
+    <span className="slots-model-note">{note || ' '}</span>
     </span>
   )
 }
@@ -182,7 +194,7 @@ function providerColumns(pending: string | null, onAction: (action: ModelAction)
       kind: 'actions',
       cell: (r) => (
         <span className="slots-acts" onClick={(e) => e.stopPropagation()}>
-          <IconButton icon="put" label={COPY.action.put} pending={pending === r.id} onClick={() => onAction({ kind: 'put' })} />
+          <IconButton icon="put" label={COPY.action.put} pending={pending === r.id} onClick={() => onAction({ kind: 'put', model: { id: r.id, name: r.name, source: 'upstream', bytes: r.bytes, ctx: r.ctx, vision: false, jobs: ['text'], slots: [], loaded: [], update: false, onBox: false, repo: null, pull: null } })} />
         </span>
       ),
       phone: 4,
@@ -190,13 +202,37 @@ function providerColumns(pending: string | null, onAction: (action: ModelAction)
   ]
 }
 
-export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, onAction, onInspect }: ModelsTabProps) {
+export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, onAction, onInspect, slots, onPut, adding, onAddingChange, onCheckUpdates, onAddProvider }: ModelsTabProps) {
   const [view, setView] = useState<View>('box')
-  const [adding, setAdding] = useState(false)
+  const [query, setQuery] = useState('')
+  const [putting, setPutting] = useState<ModelRow | null>(null)
+  const [addingProvider, setAddingProvider] = useState(false)
   const updates = box.filter((m) => m.update).length
+  const q = query.trim().toLowerCase()
+  const match = (m: ModelRow) => q === '' || `${m.name} ${m.repo ?? ''}`.toLowerCase().includes(q)
+  const act = (a: ModelAction) => (a.kind === 'put' && a.model ? setPutting(a.model) : onAction(a))
 
   return (
     <div className="slots-tab">
+      <div className="slots-bar slots-bar-end">
+        {view === 'box' ? (
+          <span className="slots-tools">
+            <Button variant="ghost" size="sm" onClick={onCheckUpdates}>
+              {COPY.action.checkUpdates}
+            </Button>
+            {updates > 0 ? (
+              <Button variant="ghost" size="sm" onClick={() => onAction({ kind: 'update-all' })}>
+                {COPY.label.updateAll} ({updates})
+              </Button>
+            ) : null}
+          </span>
+        ) : null}
+        {view === 'providers' ? (
+          <Button variant="ghost" size="sm" icon="plus" onClick={() => setAddingProvider(true)}>
+            {COPY.label.addProvider}
+          </Button>
+        ) : null}
+      </div>
       <div className="slots-bar">
         <Segmented<View>
           label={COPY.label.models}
@@ -208,23 +244,7 @@ export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, 
           ]}
           onChange={setView}
         />
-        {view === 'box' ? (
-          <span className="slots-tools">
-            {updates > 0 ? (
-              <Button variant="ghost" size="sm" icon="update" onClick={() => onAction({ kind: 'update-all' })}>
-                {COPY.label.updateAll} ({updates})
-              </Button>
-            ) : null}
-            <Button variant="ghost" size="sm" icon="plus" onClick={() => setAdding(true)}>
-              {COPY.label.addModel}
-            </Button>
-          </span>
-        ) : null}
-        {view === 'providers' ? (
-          <Button variant="ghost" size="sm" icon="plus" onClick={() => onAction({ kind: 'add-repo' })}>
-            {COPY.label.addProvider}
-          </Button>
-        ) : null}
+        {view !== 'providers' ? <TextInput value={query} onChange={setQuery} label={COPY.tip.searchModels} placeholder={COPY.tip.searchModels} /> : null}
       </div>
 
       {view === 'box' ? (
@@ -240,8 +260,8 @@ export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, 
           ) : null}
           <ListGrid<ModelRow>
             id="models"
-            columns={boxColumns(pending, onAction, freeBytes)}
-            groups={[{ key: 'box', rows: box }]}
+            columns={boxColumns(pending, act, freeBytes)}
+            groups={[{ key: 'box', rows: box.filter(match) }]}
             rowKey={(r) => r.id}
             empty={<EmptyState title={say('noModels')} />}
           />
@@ -251,8 +271,8 @@ export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, 
       {view === 'catalog' ? (
         <ListGrid<ModelRow>
           id="models"
-          columns={catalogColumns(pending, onAction, freeBytes)}
-          groups={[{ key: 'catalog', rows: catalog }]}
+          columns={catalogColumns(pending, act, freeBytes)}
+          groups={[{ key: 'catalog', rows: catalog.filter(match) }]}
           rowKey={(r) => r.id}
           empty={<EmptyState title={say('noCatalog')} />}
         />
@@ -262,7 +282,7 @@ export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, 
         <>
           <ListGrid<ProviderRow['models'][number]>
             id="providers"
-            columns={providerColumns(pending, onAction)}
+            columns={providerColumns(pending, act)}
             groups={providers.map((p) => ({
               key: p.name,
               label: (
@@ -281,8 +301,8 @@ export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, 
                         label: COPY.action.remove,
                         icon: 'trash',
                         danger: true,
-                        disabled: p.slots.length > 0,
-                        tip: p.slots.length > 0 ? `${COPY.tip.inSlot} ${p.slots.join(', ')}` : undefined,
+                        disabled: p.slots.length > 0 || p.pinned,
+                        tip: p.pinned ? COPY.tip.pinnedProvider : p.slots.length > 0 ? `${COPY.tip.inSlot} ${p.slots.join(', ')}` : undefined,
                         onSelect: () => onAction({ kind: 'remove', provider: p }),
                       },
                     ]}
@@ -298,7 +318,9 @@ export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, 
         </>
       ) : null}
 
-      {adding ? <AddModelModal onClose={() => setAdding(false)} onAction={onAction} onInspect={onInspect} /> : null}
+      {putting ? <PutModal model={putting} slots={slots} onClose={() => setPutting(null)} onPut={onPut} /> : null}
+      {addingProvider ? <AddProviderModal onClose={() => setAddingProvider(false)} onAdd={onAddProvider} /> : null}
+      {adding ? <AddModelModal onClose={() => onAddingChange(false)} onAction={onAction} onInspect={onInspect} /> : null}
     </div>
   )
 }
@@ -387,6 +409,105 @@ function AddModelModal({
           />
         </Field>
       ) : null}
+      {error ? <Banner tone="err" title={error} /> : null}
+    </Modal>
+  )
+}
+
+/** Put a model in a slot: the slots of its kind, and what each would stop running. */
+function PutModal({ model, slots, onClose, onPut }: { model: ModelRow; slots: SlotRow[]; onClose(): void; onPut(slot: string, modelId: string): Promise<void> }) {
+  const fitting = slots.filter((s) => model.jobs.length === 0 || model.jobs.includes(s.job))
+  const [picked, setPicked] = useState(fitting[0]?.name ?? '')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const submit = async () => {
+    setPending(true)
+    setError(null)
+    try {
+      await onPut(picked, model.id)
+      onClose()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <Modal
+      title={COPY.action.put}
+      open
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            {COPY.action.cancel}
+          </Button>
+          <Button variant="primary" pending={pending} disabled={picked === ''} onClick={() => void submit()}>
+            {COPY.action.put}
+          </Button>
+        </>
+      }
+    >
+      <p className="slots-note">{model.name}</p>
+      {fitting.length === 0 ? (
+        <p className="slots-note">{COPY.tip.noSlotForModel}</p>
+      ) : (
+        <div role="radiogroup" aria-label={COPY.label.slots} className="slots-pick">
+          {fitting.map((s) => (
+            <button key={s.name} type="button" role="radio" aria-checked={picked === s.name} className="slots-pick-row" onClick={() => setPicked(s.name)}>
+              <SlotPill slot={s.name} kind={s.kind} off={s.state !== 'loaded'} />
+              <span>{s.model ? `${COPY.label.replaces} ${s.model}` : COPY.label.noModel}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {error ? <Banner tone="err" title={error} /> : null}
+    </Modal>
+  )
+}
+
+/** Add a provider: a name and the address of its API. The key is written on the Settings page. */
+function AddProviderModal({ onClose, onAdd }: { onClose(): void; onAdd(body: { name: string; url: string }): Promise<void> }) {
+  const [name, setName] = useState('')
+  const [url, setUrl] = useState('')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const nameOk = /^[a-z0-9][a-z0-9_-]{0,63}$/.test(name)
+  const urlOk = /^https?:\/\/\S+$/.test(url.trim())
+  const submit = async () => {
+    setPending(true)
+    setError(null)
+    try {
+      await onAdd({ name, url: url.trim() })
+      onClose()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <Modal
+      title={COPY.label.addProvider}
+      open
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            {COPY.action.cancel}
+          </Button>
+          <Button variant="primary" pending={pending} disabled={!nameOk || !urlOk} onClick={() => void submit()}>
+            {COPY.action.add}
+          </Button>
+        </>
+      }
+    >
+      <Field label={COPY.label.name} error={name === '' || nameOk ? undefined : say('providerNameBad')}>
+        <TextInput value={name} onChange={setName} mono label={COPY.label.name} />
+      </Field>
+      <Field label={COPY.label.address} error={url === '' || urlOk ? undefined : say('providerUrlBad')}>
+        <TextInput value={url} onChange={setUrl} mono label={COPY.label.address} />
+      </Field>
       {error ? <Banner tone="err" title={error} /> : null}
     </Modal>
   )

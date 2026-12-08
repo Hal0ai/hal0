@@ -38,6 +38,14 @@ const button = (label: string): HTMLButtonElement => {
   return found as HTMLButtonElement
 }
 
+async function pickModel(name: string): Promise<void> {
+  const row = [...document.querySelectorAll<HTMLElement>('[role=radiogroup][aria-label=Model] [role=radio]')].find((r) => r.querySelector('b')?.textContent === name)
+  if (!row) throw new Error(`no model ${name}`)
+  await act(async () => {
+    row.click()
+  })
+}
+
 async function choose(select: HTMLSelectElement, value: string): Promise<void> {
   await act(async () => {
     const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
@@ -75,7 +83,7 @@ describe('slot actions', () => {
         onConfirm={async () => undefined}
       />,
     )
-    await choose(q('select[aria-label=Model]') as HTMLSelectElement, 'chat-model')
+    await pickModel('chat-model')
     expect(document.body.textContent).toContain('It fits.')
     expect(button('Swap').disabled).toBe(false)
     m.unmount()
@@ -94,7 +102,7 @@ describe('slot actions', () => {
         onConfirm={async () => undefined}
       />,
     )
-    await choose(q('select[aria-label=Model]') as HTMLSelectElement, 'big-model')
+    await pickModel('big-model')
     expect(document.body.textContent).toContain('Short by')
     expect(button('Swap').disabled).toBe(true)
     m.unmount()
@@ -137,10 +145,12 @@ describe('slot actions', () => {
         onConfirm={async () => undefined}
       />,
     )
-    const options = () => [...(q('select[aria-label=Model]') as HTMLSelectElement).options].map((o) => o.value)
-    expect(options()).toEqual(['', 'chat-model', 'big-model'])
-    await choose(q('select[aria-label=Kind]') as HTMLSelectElement, 'embed')
-    expect(options()).toEqual(['', 'embed-model'])
+    const options = () => [...document.querySelectorAll('[role=radiogroup][aria-label=Model] [role=radio] b')].map((o) => o.textContent)
+    expect(options()).toEqual(['chat-model', 'big-model'])
+    await act(async () => {
+      ;(document.querySelector('[aria-label=Kind] button:nth-child(5)') as HTMLElement).click()
+    })
+    expect(options()).toEqual(['embed-model'])
     m.unmount()
   })
 
@@ -208,10 +218,21 @@ describe('slot actions', () => {
 
   test('test_actions_disabled_while_one_is_pending_on_that_slot', () => {
     const rows = slotRows([wire()])
-    const m = mount(<SlotsTab rows={rows} totalBytes={8 * GB} pending="agent" onAction={() => undefined} onOpen={() => undefined} onCreate={() => undefined} />)
+    const m = mount(<SlotsTab rows={rows} pending="agent" onAction={() => undefined} onOpen={() => undefined} onCreate={() => undefined} memory={null} onOpenMemory={() => undefined} />)
     const icons = m.all('[data-col=actions] .u-iconbtn')
     expect(icons.length).toBeGreaterThan(0)
     for (const b of icons) expect(b.hasAttribute('disabled')).toBe(true)
+    m.unmount()
+  })
+})
+
+describe('making room', () => {
+  test('test_swap_that_does_not_fit_offers_to_unload_other_slots', async () => {
+    const rows = slotRows([wire(), wire({ name: 'code', memory_mb: 4096 })])
+    const m = mount(<SlotModals modal={{ kind: 'swap', row: rows[0] }} models={models} profiles={[]} slots={rows} freeBytes={1 * GB} onClose={() => undefined} onConfirm={async () => undefined} />)
+    await pickModel('big-model')
+    expect(document.body.textContent).toContain('Unload to make room')
+    expect(document.querySelectorAll('.slots-room-row input')).toHaveLength(1)
     m.unmount()
   })
 })

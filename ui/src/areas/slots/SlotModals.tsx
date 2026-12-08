@@ -1,22 +1,26 @@
 // The slot dialogs: create, rename, delete and swap. Every one of them asks first
 // and reports what the server said.
 import { useState } from 'react'
-import { Banner, Button, bytes, ConfirmModal, Field, Meter, Modal, Select, SlotPill, TextInput, type Tone } from '../../ui'
+import { Banner, Button, bytes, ConfirmModal, Field, Meter, Modal, Segmented, Select, SlotPill, StateMark, TextInput, type Tone } from '../../ui'
 import { COPY, say } from './copy'
-import { fits, isValidSlotName, type ModelRow, type ProfileRow, type SlotJob, type SlotRow } from './rows'
+import { ctxLabel, fits, isValidSlotName, type ModelRow, type ProfileRow, type SlotJob, type SlotRow } from './rows'
 
-export type SlotModalKind = 'create' | 'rename' | 'delete' | 'swap'
+export type SlotModalKind = 'create' | 'rename' | 'delete' | 'swap' | 'profile' | 'load'
 
 export interface SlotModal {
   kind: SlotModalKind
   row?: SlotRow
+  /** Which list the New slot row was in: it picks the first kind. */
+  group?: 'model' | 'utility'
 }
 
 export type SlotModalBody =
   | { kind: 'create'; name: string; job: SlotJob; model: string; profile: string }
   | { kind: 'rename'; name: string; row: SlotRow }
   | { kind: 'delete'; name: string; row: SlotRow }
-  | { kind: 'swap'; name: string; model: string; row: SlotRow }
+  | { kind: 'swap'; name: string; model: string; row: SlotRow; unload: string[] }
+  | { kind: 'load'; row: SlotRow; unload: string[] }
+  | { kind: 'profile'; profile: string; row: SlotRow }
 
 export interface SlotModalsProps {
   modal: SlotModal | null
@@ -37,9 +41,9 @@ const JOB_OPTIONS: { value: SlotJob; label: string }[] = [
   { value: 'rerank', label: COPY.label.reranking },
 ]
 
-function CreateModal({ models, profiles, slots, onClose, onConfirm }: Omit<SlotModalsProps, 'modal' | 'freeBytes'>) {
+function CreateModal({ group, models, profiles, slots, freeBytes, onClose, onConfirm }: Omit<SlotModalsProps, 'modal'> & { group?: 'model' | 'utility' }) {
   const [name, setName] = useState('')
-  const [job, setJob] = useState<SlotJob>('text')
+  const [job, setJob] = useState<SlotJob>(group === 'utility' ? 'stt' : 'text')
   const [model, setModel] = useState('')
   const [profile, setProfile] = useState('')
   const [pending, setPending] = useState(false)
@@ -81,27 +85,38 @@ function CreateModal({ models, profiles, slots, onClose, onConfirm }: Omit<SlotM
       }
     >
       <Field label={COPY.label.name} error={duplicate ? say('createRefused') : named || name === '' ? undefined : say('createBadName')}>
-        <TextInput value={name} onChange={setName} mono label={COPY.label.name} invalid={!named || duplicate} />
+        <span className="slots-prefixed">
+          <i>{COPY.label.addressPrefix}</i>
+          <TextInput value={name} onChange={setName} mono label={COPY.label.name} invalid={name !== '' && (!named || duplicate)} />
+        </span>
       </Field>
       <Field label={COPY.label.kind}>
-        <Select<SlotJob> label={COPY.label.kind} value={job} options={JOB_OPTIONS} onChange={setJob} />
+        <Segmented<SlotJob> label={COPY.label.kind} value={job} options={JOB_OPTIONS.filter((o) => (group === 'utility' ? o.value !== 'text' && o.value !== 'image' : group === 'model' ? o.value === 'text' || o.value === 'image' : true))} onChange={(v) => { setJob(v); setModel('') }} />
       </Field>
       <Field label={COPY.label.model}>
-        <Select
-          label={COPY.label.model}
-          value={chosen?.id ?? ''}
-          options={[{ value: '', label: COPY.label.noModel }, ...usable.map((m) => ({ value: m.id, label: m.name }))]}
-          onChange={setModel}
-        />
+        <div role="radiogroup" aria-label={COPY.label.model} className="slots-pick">
+          {usable.length === 0 ? <p className="slots-note">{COPY.tip.noModelOfKind}</p> : null}
+          {usable.map((m) => {
+            const fit = m.bytes === null ? null : fits({ bytes: m.bytes }, freeBytes, null)
+            return (
+              <button key={m.id} type="button" role="radio" aria-checked={chosen?.id === m.id} className="slots-pick-row" onClick={() => setModel(chosen?.id === m.id ? '' : m.id)}>
+                <b>{m.name}</b>
+                <span>{m.bytes === null ? '–' : bytes(m.bytes)}</span>
+                {fit ? <StateMark tone={fit.ok ? 'ok' : 'err'} tip={fit.ok ? COPY.state.fitsNow : COPY.state.tooBig} /> : null}
+              </button>
+            )
+          })}
+        </div>
       </Field>
       <Field label={COPY.label.profile}>
         <Select
           label={COPY.label.profile}
           value={profile}
-          options={[{ value: '', label: COPY.label.noModel }, ...profiles.map((p) => ({ value: p.name, label: p.name }))]}
+          options={[{ value: '', label: COPY.tip.noProfile }, ...profiles.map((p) => ({ value: p.name, label: [p.name, p.ctx ? ctxLabel(p.ctx) : null, p.parallel ? `${p.parallel}x` : null].filter(Boolean).join(' · ') }))]}
           onChange={setProfile}
         />
       </Field>
+      {profile && profiles.find((p) => p.name === profile) ? <p className="slots-note">{COPY.label.runsOn}: {profiles.find((p) => p.name === profile)?.backend}</p> : null}
       <p className="slots-note">{COPY.tip.createNote}</p>
       {error ? <Banner tone="err" title={error} /> : null}
     </Modal>
@@ -113,7 +128,8 @@ function RenameModal({ row, slots, onClose, onConfirm }: { row: SlotRow; slots: 
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const duplicate = slots.some((s) => s.name === name && s.name !== row.name)
-  const ready = isValidSlotName(name) && !duplicate && name !== row.name
+  const live = row.state === 'loaded' || row.state === 'loading'
+  const ready = isValidSlotName(name) && !duplicate && name !== row.name && !live
 
   const submit = async () => {
     if (!ready || pending) return
@@ -148,6 +164,7 @@ function RenameModal({ row, slots, onClose, onConfirm }: { row: SlotRow; slots: 
         <TextInput value={name} onChange={setName} mono label={COPY.label.name} invalid={duplicate || !isValidSlotName(name)} />
       </Field>
       <p className="slots-note">{COPY.tip.renameNote}</p>
+      {live ? <Banner tone="warn" title={COPY.tip.renameOffline} /> : null}
       {error ? <Banner tone="err" title={error} /> : null}
     </Modal>
   )
@@ -170,15 +187,35 @@ function DeleteModal({ row, onClose, onConfirm }: { row: SlotRow } & Omit<SlotMo
   )
 }
 
-function SwapModal({ row, models, freeBytes, onClose, onConfirm }: { row: SlotRow; freeBytes: number } & Omit<SlotModalsProps, 'modal' | 'profiles' | 'slots'>) {
+/** The slots that hold memory now: tick the ones to unload to make room. */
+function RoomList({ slots, skip, ticked, onTick }: { slots: SlotRow[]; skip: string; ticked: string[]; onTick(next: string[]): void }) {
+  const held = slots.filter((s) => s.name !== skip && (s.memBytes ?? 0) > 0)
+  return (
+    <div className="slots-room">
+      <b>{COPY.tip.unloadToMakeRoom}</b>
+      {held.map((s) => (
+        <label key={s.name} className="slots-room-row">
+          <input type="checkbox" checked={ticked.includes(s.name)} onChange={(e) => onTick(e.target.checked ? [...ticked, s.name] : ticked.filter((n) => n !== s.name))} />
+          <SlotPill slot={s.name} kind={s.kind} />
+          <span>{bytes(s.memBytes ?? 0)}</span>
+          {s.callers.length > 0 ? <span className="slots-room-note">{COPY.label.callersStop}</span> : null}
+        </label>
+      ))}
+    </div>
+  )
+}
+
+function SwapModal({ row, models, slots, freeBytes, onClose, onConfirm }: { row: SlotRow; freeBytes: number } & Omit<SlotModalsProps, 'modal' | 'profiles'>) {
   const [picked, setPicked] = useState('')
+  const [ticked, setTicked] = useState<string[]>([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const model = models.find((m) => m.id === picked) ?? null
-  const fit = model ? fits({ bytes: model.bytes ?? 0 }, freeBytes, row) : null
+  const freed = slots.filter((s) => ticked.includes(s.name)).reduce((n, s) => n + (s.memBytes ?? 0), 0)
+  const fit = model ? fits({ bytes: model.bytes ?? 0 }, freeBytes + freed, row) : null
   const parts: { key: string; value: number; tone: Tone; tip: string }[] = model
     ? [
-        { key: 'free', value: freeBytes, tone: 'idle', tip: `${COPY.label.free}: ${bytes(freeBytes)}` },
+        { key: 'free', value: freeBytes + freed, tone: 'idle', tip: `${COPY.label.free}: ${bytes(freeBytes + freed)}` },
         { key: 'need', value: model.bytes ?? 0, tone: fit?.ok ? 'ok' : 'err', tip: `${model.name}: ${bytes(model.bytes ?? 0)}` },
       ]
     : []
@@ -188,7 +225,7 @@ function SwapModal({ row, models, freeBytes, onClose, onConfirm }: { row: SlotRo
     setPending(true)
     setError(null)
     try {
-      await onConfirm({ kind: 'swap', name: row.name, model: model.id, row })
+      await onConfirm({ kind: 'swap', name: row.name, model: model.id, row, unload: ticked })
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -214,24 +251,106 @@ function SwapModal({ row, models, freeBytes, onClose, onConfirm }: { row: SlotRo
     >
       <div className="slots-swap-slot">
         <SlotPill slot={row.name} kind={row.kind} />
+        {row.callers.length > 0 ? <span className="slots-room-note">{COPY.tip.callersKeep}</span> : null}
       </div>
       <Field label={COPY.label.model}>
-        <Select
-          label={COPY.label.model}
-          value={picked}
-          options={[{ value: '', label: COPY.label.noModel }, ...models.map((m) => ({ value: m.id, label: m.name }))]}
-          onChange={setPicked}
-        />
+        <div role="radiogroup" aria-label={COPY.label.model} className="slots-pick">
+          {models.map((m) => {
+            const f = fits({ bytes: m.bytes ?? 0 }, freeBytes + freed, row)
+            const also = m.slots.filter((n) => n !== row.name)
+            return (
+              <button key={m.id} type="button" role="radio" aria-checked={picked === m.id} className="slots-pick-row" onClick={() => setPicked(m.id)}>
+                <b>{m.name}</b>
+                <span>{m.bytes === null ? '–' : bytes(m.bytes)}</span>
+                {also.length > 0 ? <span>{COPY.label.alsoIn} {also.join(', ')}</span> : null}
+                <StateMark tone={f.ok ? 'ok' : 'err'} tip={f.ok ? COPY.state.fitsNow : COPY.state.tooBig} />
+              </button>
+            )
+          })}
+        </div>
       </Field>
       {model && fit ? (
         <div className="slots-fit">
-          <Meter parts={parts} total={freeBytes + (model.bytes ?? 0)} />
+          <Meter parts={parts} total={freeBytes + freed + (model.bytes ?? 0)} />
           <span className={fit.ok ? 'slots-fit-ok' : 'slots-fit-bad'}>
             {fit.ok ? say('fitOk') : `${say('fitShort')} ${COPY.label.shortBy} ${bytes(fit.shortBytes)}.`}
           </span>
         </div>
       ) : null}
+      {model && fit && !fit.ok ? <RoomList slots={slots} skip={row.name} ticked={ticked} onTick={setTicked} /> : null}
       <p className="slots-note">{COPY.tip.swapNote}</p>
+      {error ? <Banner tone="err" title={error} /> : null}
+    </Modal>
+  )
+}
+
+/** Load a slot whose model does not fit: choose what to unload first. */
+function LoadModal({ row, models, slots, freeBytes, onClose, onConfirm }: { row: SlotRow; freeBytes: number } & Omit<SlotModalsProps, 'modal' | 'profiles'>) {
+  const [ticked, setTicked] = useState<string[]>([])
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const model = models.find((m) => m.id === row.model || m.name === row.model) ?? null
+  const freed = slots.filter((s) => ticked.includes(s.name)).reduce((n, s) => n + (s.memBytes ?? 0), 0)
+  const fit = fits({ bytes: model?.bytes ?? 0 }, freeBytes + freed, null)
+  const submit = async () => {
+    setPending(true)
+    setError(null)
+    try {
+      await onConfirm({ kind: 'load', row, unload: ticked })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <Modal
+      title={COPY.label.notEnoughMemory}
+      open
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            {COPY.action.cancel}
+          </Button>
+          <Button variant="primary" pending={pending} disabled={!fit.ok} onClick={() => void submit()}>
+            {COPY.action.load}
+          </Button>
+        </>
+      }
+    >
+      <div className="slots-swap-slot">
+        <SlotPill slot={row.name} kind={row.kind} />
+        <span>{row.model}</span>
+      </div>
+      <p className="slots-fit-bad">{`${say('fitShort')} ${COPY.label.shortBy} ${bytes(Math.max(0, (model?.bytes ?? 0) - freeBytes - freed))}.`}</p>
+      <RoomList slots={slots} skip={row.name} ticked={ticked} onTick={setTicked} />
+      {error ? <Banner tone="err" title={error} /> : null}
+    </Modal>
+  )
+}
+
+function ProfileModal({ row, profiles, onClose, onConfirm }: { row: SlotRow } & Pick<SlotModalsProps, 'profiles' | 'onClose' | 'onConfirm'>) {
+  const [picked, setPicked] = useState(row.profile ?? '')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const submit = async () => {
+    setPending(true)
+    setError(null)
+    try {
+      await onConfirm({ kind: 'profile', profile: picked, row })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <Modal title={COPY.label.setProfile} open onClose={onClose} footer={<Button variant="primary" disabled={!picked || picked === row.profile} pending={pending} onClick={() => void submit()}>{COPY.action.save}</Button>}>
+      <Field label={COPY.label.profile}>
+        <Select label={COPY.label.profile} value={picked} onChange={setPicked} options={profiles.map((p) => ({ value: p.name, label: p.name }))} />
+      </Field>
+      <p className="slots-note">{COPY.tip.setProfileNote}</p>
       {error ? <Banner tone="err" title={error} /> : null}
     </Modal>
   )
@@ -239,15 +358,17 @@ function SwapModal({ row, models, freeBytes, onClose, onConfirm }: { row: SlotRo
 
 export function SlotModals({ modal, models, profiles, slots, freeBytes, onClose, onConfirm }: SlotModalsProps) {
   if (!modal) return null
-  if (modal.kind === 'create') return <CreateModal models={models} profiles={profiles} slots={slots} onClose={onClose} onConfirm={onConfirm} />
+  if (modal.kind === 'create') return <CreateModal group={modal.group} freeBytes={freeBytes} models={models} profiles={profiles} slots={slots} onClose={onClose} onConfirm={onConfirm} />
   if (modal.kind === 'rename' && modal.row) {
     return <RenameModal row={modal.row} slots={slots} onClose={onClose} onConfirm={onConfirm} />
   }
   if (modal.kind === 'delete' && modal.row) {
     return <DeleteModal row={modal.row} onClose={onClose} onConfirm={onConfirm} />
   }
+  if (modal.kind === 'load' && modal.row) return <LoadModal row={modal.row} models={models} slots={slots} freeBytes={freeBytes} onClose={onClose} onConfirm={onConfirm} />
+  if (modal.kind === 'profile' && modal.row) return <ProfileModal row={modal.row} profiles={profiles} onClose={onClose} onConfirm={onConfirm} />
   if (modal.kind === 'swap' && modal.row) {
-    return <SwapModal row={modal.row} models={models} freeBytes={freeBytes} onClose={onClose} onConfirm={onConfirm} />
+    return <SwapModal row={modal.row} models={models} slots={slots} freeBytes={freeBytes} onClose={onClose} onConfirm={onConfirm} />
   }
   return null
 }

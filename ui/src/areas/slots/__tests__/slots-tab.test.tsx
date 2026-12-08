@@ -32,11 +32,11 @@ const agent = (name: string, slots: string[]): Agent => ({
 const GB = 1024 ** 3
 
 function tab(rows = slotRows([wire(), wire({ name: 'stt', type: 'transcription', group: 'speech' })])) {
-  return mount(<SlotsTab rows={rows} totalBytes={8 * GB} pending={null} onAction={() => undefined} onOpen={() => undefined} onCreate={() => undefined} />)
+  return mount(<SlotsTab rows={rows} pending={null} onAction={() => undefined} onOpen={() => undefined} onCreate={() => undefined} memory={null} onOpenMemory={() => undefined} />)
 }
 
-/** The buttons a row shows beside its state, without the row menu: only Load, on an unloaded slot with a model. */
-const rowIcons = (m: ReturnType<typeof tab>) => m.all('[data-col=state] button').map((b) => b.textContent ?? '')
+/** The buttons a row shows beside its state, without the row menu: Load on an unloaded slot with a model, Unload and Restart on a loaded one. */
+const rowIcons = (m: ReturnType<typeof tab>) => m.all('[data-col=actions] .u-iconbtn').map((b) => (b.getAttribute('aria-label') ?? '').split(' ')[0])
 
 describe('slots tab', () => {
   test('test_tabs_follow_route_and_show_counts', async () => {
@@ -68,8 +68,8 @@ describe('slots tab', () => {
       await new Promise((r) => setTimeout(r, 0))
     })
     const tabs = m.all('[role=tab]')
-    expect(tabs.map((t) => t.textContent)).toEqual(['Slots2', 'Models1', 'Profiles1', 'Backends0'])
-    expect(tabs.map((t) => t.querySelector('.u-tab-count')?.textContent)).toEqual(['2', '1', '1', '0'])
+    expect(tabs.map((t) => t.textContent)).toEqual(['Slots2', 'Models', 'Profiles1', 'Backends'])
+    expect(tabs.map((t) => t.querySelector('.u-tab-count')?.textContent)).toEqual(['2', undefined, '1', undefined])
     expect(tabs[0].getAttribute('aria-selected')).toBe('true')
     m.unmount()
 
@@ -106,19 +106,19 @@ describe('slots tab', () => {
 
   test('test_agents_cell_empty_when_no_caller', () => {
     const m = tab(slotRows([wire()], []))
-    expect(m.q('[role=cell][data-col=callers]').textContent).toBe('no callers')
-    expect(m.all('[data-col=callers] .u-agent')).toHaveLength(0)
+    expect(m.q('[role=cell][data-col=agents]').textContent).toBe('')
+    expect(m.q('[role=cell][data-col=agents]').getAttribute('data-tip')).toContain('no callers')
     const withCaller = tab(slotRows([wire()], [agent('hal0', ['agent'])]))
-    expect(withCaller.q('[role=cell][data-col=callers]').textContent).toBe('Hhal0')
-    expect(withCaller.q('[data-col=callers] [data-tip]').getAttribute('data-tip')).toBe('hal0')
+    expect(withCaller.q('[role=cell][data-col=agents]').textContent).toBe('H')
+    expect(withCaller.q('[data-col=agents] [data-tip]').getAttribute('data-tip')).toBe('hal0')
     m.unmount()
     withCaller.unmount()
   })
 
-  test('test_address_shown_under_the_slot_name', () => {
+  test('test_address_is_in_the_pill_tip_not_under_it', () => {
     const m = tab()
-    expect(m.q('[role=cell][data-col=slot] .slots-addr').textContent).toBe('hal0/agent')
-    expect(m.q('[role=cell][data-col=slot] .slots-jack').textContent).toBe('agent')
+    expect(m.q('[role=cell][data-col=slot] .u-slotpill').getAttribute('data-tip')).toBe('hal0/agent')
+    expect(m.q('[role=cell][data-col=slot]').textContent).toBe('agent')
     m.unmount()
   })
 
@@ -131,7 +131,7 @@ describe('slots tab', () => {
 
   test('test_menu_items_depend_on_state', async () => {
     const m = tab(slotRows([wire({ status: 'ready' })]))
-    await m.click('[data-col=actions] .u-menu .u-iconbtn')
+    await m.click('[data-col=more] .u-menu .u-iconbtn')
     const items = m.all('[role=menuitem]').map((b) => b.textContent)
     expect(items).toContain('Unload')
     expect(items).toContain('Restart')
@@ -142,7 +142,7 @@ describe('slots tab', () => {
   test('test_row_action_icons_follow_state', () => {
     const cases: { slot: Record<string, unknown>; expect: string[] }[] = [
       { slot: { status: 'offline' }, expect: ['Load'] },
-      { slot: { status: 'ready' }, expect: [] }, // Unload and Restart live in the menu
+      { slot: { status: 'ready' }, expect: ['Unload', 'Restart'] },
       { slot: { status: 'warming' }, expect: [] },
       { slot: { status: 'error' }, expect: [] },
       { slot: { status: 'offline', model: null }, expect: [] },
@@ -157,4 +157,20 @@ describe('slots tab', () => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+})
+
+describe('slot drawer', () => {
+  test('test_drawer_has_footer_actions_swap_and_profile_change', async () => {
+    const { SlotDrawer } = await import('../SlotDrawer')
+    const calls: string[] = []
+    const row = slotRows([wire()])[0]
+    const m = mount(<SlotDrawer row={row} profiles={[]} backends={[]} onClose={() => undefined} onAction={(a) => calls.push(a.kind)} onChangeProfile={() => calls.push('profile')} />)
+    const labels = Array.from(document.body.querySelectorAll('.u-drawer button')).map((b) => b.textContent)
+    for (const l of ['Swap', 'Change', 'Unload', 'Restart', 'Rename', 'Delete']) expect(labels).toContain(l)
+    const click = (t: string) => (Array.from(document.body.querySelectorAll('.u-drawer button')).find((b) => b.textContent === t) as HTMLElement).click()
+    click('Unload')
+    click('Change')
+    expect(calls).toEqual(['unload', 'profile'])
+    m.unmount()
+  })
 })
