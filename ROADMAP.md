@@ -75,7 +75,7 @@ build is published ([#4461](https://github.com/Hal0ai/hal0/issues/4461)).
 
 | Step | What happens |
 | --- | --- |
-| [v1.9.0](https://github.com/Hal0ai/hal0/issues/4041) | Ships as planned. It is the last 1.x feature release. |
+| [v1.9.0](https://github.com/Hal0ai/hal0/issues/4041) | Ships first, cut down to its security fixes, the update guard and its release gates. It is the last 1.x feature release. |
 | After the v1.9.0 tag | 1.x moves to a `release/1.x` branch, which takes security fixes until three months after 2.0 ships. Main becomes 2.0 with a pre-release version number. |
 | Deletion first | Main starts with deletion pull requests, one per removed subsystem, before new work. |
 | Installer | The v1.10.0 installer work lands in 2.0, without its upgrade-path parts. v1.10.0 never ships as a 1.x release. |
