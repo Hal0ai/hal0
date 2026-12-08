@@ -51,8 +51,8 @@ class Project:
 
 def git(path: Path | str, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     """Run git in ``path``; the one subprocess seam for this package."""
-    return subprocess.run(  # noqa: S603
-        ["git", "-C", str(path), *args],  # noqa: S607
+    return subprocess.run(
+        ["git", "-C", str(path), "-c", "tag.gpgSign=false", "-c", "commit.gpgSign=false", *args],
         capture_output=True,
         text=True,
         check=check,
