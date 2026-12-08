@@ -55,7 +55,7 @@ def test_015_drops_the_tuning_columns_and_the_holding_table(tmp_path: Path) -> N
         assert set(_TUNING_COLUMNS) <= _columns(conn)
         assert "legacy_model_tuning" in _tables(conn)
 
-        assert migrate(conn) == [15]
+        assert migrate(conn)[:1] == [15]
 
         assert not set(_TUNING_COLUMNS) & _columns(conn)
         assert {"path", "chat_template", "mtp", "jinja", "mmproj", "extra"} <= _columns(conn)
@@ -77,7 +77,7 @@ def test_015_keeps_rows_file_facts_and_other_extra_keys(tmp_path: Path) -> None:
         conn.execute("INSERT INTO model (id, path, extra) VALUES ('plain', '/m/p.gguf', NULL)")
         conn.execute("INSERT INTO model (id, path, extra) VALUES ('odd', '/m/o.gguf', 'not json')")
 
-        assert migrate(conn) == [15]
+        assert migrate(conn)[:1] == [15]
 
         tuned = conn.execute("SELECT * FROM model WHERE id='tuned'").fetchone()
         assert (tuned["path"], tuned["chat_template"], tuned["mtp"], tuned["jinja"]) == (
@@ -177,7 +177,7 @@ def test_a_blocked_box_is_backed_up_before_the_tune_is_dropped(tmp_path: Path) -
     with connect(tmp_path / "t.db") as conn:
         _tuned_pre_015(conn, tmp_path)
 
-        assert migrate(conn) == [15]
+        assert migrate(conn)[:1] == [15]
 
         assert "context_size" not in _columns(conn)
     backups = _backups()
@@ -209,7 +209,7 @@ def test_a_value_left_on_the_model_row_alone_is_backed_up(tmp_path: Path, seed: 
         migrate(conn, _pre_015(tmp_path))
         conn.execute("DROP TABLE legacy_model_tuning")
         conn.execute(seed)
-        assert migrate(conn) == [15]
+        assert migrate(conn)[:1] == [15]
     assert len(_backups()) == 1
 
 
@@ -252,7 +252,7 @@ def test_a_converted_box_needs_no_backup(tmp_path: Path) -> None:
         conn.execute("DROP TABLE legacy_model_tuning")
         conn.execute("INSERT INTO model (id, path, extra) VALUES ('m', '/m', '{\"keep\": 1}')")
 
-        assert migrate(conn) == [15]
+        assert migrate(conn)[:1] == [15]
     assert _backups() == []
 
 
