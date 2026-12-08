@@ -13,7 +13,7 @@ export const TOKEN_NAMES = [
   'weight-normal', 'weight-medium', 'weight-bold',
   'leading-tight', 'leading-normal',
   'space-1', 'space-2', 'space-3', 'space-4', 'space-5', 'space-6', 'space-7', 'space-8',
-  'rail-w', 'bar-h', 'drawer-w', 'modal-w', 'row-h', 'mark-size', 'mono-size',
+  'rail-w', 'bar-h', 'drawer-w', 'modal-w', 'row-h', 'row-h-tall', 'plug-h', 'pill-w', 'ag-size', 'mark-size', 'mono-size',
   'icon-size', 'icon-size-sm', 'tip-max-w', 'toast-w', 'caret-w', 'caret-h', 'meter-h', 'spark-h', 'spark-w',
   'focus-w', 'border-w', 'chip-w-sm', 'chip-w-md', 'chip-w-lg',
   'radius-sm', 'radius-md', 'radius-pill',
@@ -21,7 +21,7 @@ export const TOKEN_NAMES = [
   'z-rail', 'z-drawer', 'z-modal', 'z-menu', 'z-tip', 'z-toast',
   'dur-fast', 'dur-base', 'dur-blink', 'ease-out',
   'bp-phone', 'bp-narrow',
-  'lane-agent', 'lane-code', 'lane-img', 'lane-memory', 'lane-fast', 'lane-scratch', 'lane-stt', 'lane-tts', 'lane-embed', 'lane-rerank', 'lane-other', 'lane-agent-line', 'lane-code-line', 'lane-img-line', 'lane-memory-line', 'lane-fast-line', 'lane-scratch-line', 'lane-stt-line', 'lane-tts-line', 'lane-embed-line', 'lane-rerank-line', 'lane-other-line',
+  'lane-agent', 'lane-code', 'lane-img', 'lane-memory', 'lane-fast', 'lane-scratch', 'lane-stt', 'lane-tts', 'lane-embed', 'lane-rerank', 'lane-other', 'lane-agent-line', 'lane-code-line', 'lane-img-line', 'lane-memory-line', 'lane-fast-line', 'lane-scratch-line', 'lane-stt-line', 'lane-tts-line', 'lane-embed-line', 'lane-rerank-line', 'lane-other-line', 'lane-agent-soft', 'lane-code-soft', 'lane-img-soft', 'lane-memory-soft', 'lane-fast-soft', 'lane-scratch-soft', 'lane-stt-soft', 'lane-tts-soft', 'lane-embed-soft', 'lane-rerank-soft', 'lane-other-soft',
   'cord-w', 'where-w', 'num-w', 'state-w', 'membar-h',
 ] as const
 

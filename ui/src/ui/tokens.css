@@ -67,6 +67,10 @@
   --drawer-w: 440px;
   --modal-w: 520px;
   --row-h: 40px;
+  --row-h-tall: 62px;
+  --plug-h: 40px;
+  --pill-w: 112px;
+  --ag-size: 24px;
   --mark-size: 10px;
   --mono-size: 24px;
   --icon-size: 20px;
@@ -160,6 +164,17 @@
   --lane-embed: #c9a4ff;
   --lane-rerank: #ff9fb0;
   --lane-other: #8a8a8a;
+  --lane-agent-soft: color-mix(in srgb, var(--lane-agent) 10%, transparent);
+  --lane-code-soft: color-mix(in srgb, var(--lane-code) 10%, transparent);
+  --lane-img-soft: color-mix(in srgb, var(--lane-img) 10%, transparent);
+  --lane-memory-soft: color-mix(in srgb, var(--lane-memory) 10%, transparent);
+  --lane-fast-soft: color-mix(in srgb, var(--lane-fast) 10%, transparent);
+  --lane-scratch-soft: color-mix(in srgb, var(--lane-scratch) 10%, transparent);
+  --lane-stt-soft: color-mix(in srgb, var(--lane-stt) 10%, transparent);
+  --lane-tts-soft: color-mix(in srgb, var(--lane-tts) 10%, transparent);
+  --lane-embed-soft: color-mix(in srgb, var(--lane-embed) 10%, transparent);
+  --lane-rerank-soft: color-mix(in srgb, var(--lane-rerank) 10%, transparent);
+  --lane-other-soft: color-mix(in srgb, var(--lane-other) 10%, transparent);
   --lane-agent-line: color-mix(in srgb, var(--lane-agent) 45%, transparent);
   --lane-code-line: color-mix(in srgb, var(--lane-code) 45%, transparent);
   --lane-img-line: color-mix(in srgb, var(--lane-img) 45%, transparent);
@@ -176,7 +191,7 @@
   --num-w: 74px;
   --state-w: 130px;
   --membar-h: 26px;
-  --cols-slots: 16px 128px minmax(190px, 1fr) var(--where-w) 56px var(--num-w) 104px 112px 76px 32px;
+  --cols-slots: var(--mark-size) var(--pill-w) minmax(190px, 1fr) var(--where-w) 52px 78px 96px 126px 68px 32px;
   --cols-slots-phone: 16px auto minmax(0, 1fr) auto auto;
   --cols-models: 24px minmax(160px, 1fr) 96px 76px 132px 132px;
   --cols-models-phone: auto 1fr auto;

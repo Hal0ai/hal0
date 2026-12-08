@@ -3,7 +3,7 @@ import './Tabs.css'
 export interface TabsProps<T extends string> {
   label: string
   value: T
-  tabs: { value: T; label: string; count?: number; attention?: boolean; badge?: string }[]
+  tabs: { value: T; label: string; count?: number; attention?: boolean; badge?: string; separate?: boolean }[]
   onChange: (v: T) => void
 }
 
@@ -15,7 +15,7 @@ export function Tabs<T extends string>({ label, value, tabs, onChange }: TabsPro
           key={t.value}
           type="button"
           role="tab"
-          className="u-tab"
+          className={`u-tab${t.separate ? ' u-tab-sep' : ''}`}
           aria-selected={t.value === value}
           data-attention={t.attention ? 'true' : undefined}
           onClick={() => onChange(t.value)}

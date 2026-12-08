@@ -110,7 +110,7 @@ describe('slots tab', () => {
     expect(m.q('[role=cell][data-col=agents]').getAttribute('data-tip')).toContain('no callers')
     const withCaller = tab(slotRows([wire()], [agent('hal0', ['agent'])]))
     expect(withCaller.q('[role=cell][data-col=agents]').textContent).toBe('H')
-    expect(withCaller.q('[data-col=agents] [data-tip]').getAttribute('data-tip')).toBe('hal0')
+    expect(withCaller.q('[role=cell][data-col=agents] [data-tip]').getAttribute('data-tip')).toBe('hal0')
     m.unmount()
     withCaller.unmount()
   })

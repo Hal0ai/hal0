@@ -9,14 +9,16 @@ export interface IconButtonProps {
   pending?: boolean
   /** Why the button is disabled. The tip says it; the button stays disabled. */
   disabledReason?: string
+  /** A bordered square button; `ok` tints it green (a start button). */
+  framed?: boolean | 'ok'
 }
 
-export function IconButton({ icon, label, onClick, pending, disabledReason }: IconButtonProps) {
+export function IconButton({ icon, label, onClick, pending, disabledReason, framed }: IconButtonProps) {
   const off = pending || disabledReason !== undefined
   return (
     <button
       type="button"
-      className="u-iconbtn"
+      className={`u-iconbtn${framed ? ' u-iconbtn-framed' : ''}${framed === 'ok' ? ' u-iconbtn-ok' : ''}`}
       aria-label={label}
       data-tip={disabledReason ?? label}
       disabled={off}

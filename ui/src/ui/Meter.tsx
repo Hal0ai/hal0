@@ -6,12 +6,14 @@ export interface MeterProps {
   /** `lane` colours a part by its slot's lane (data-lane); `label` is written in it. */
   parts: { key: string; value: number; tone: Tone; tip: string; lane?: string; label?: string }[]
   total: number
+  /** A bordered bar with square joins, as the memory bar. */
+  framed?: boolean
 }
 
-export function Meter({ parts, total }: MeterProps) {
+export function Meter({ parts, total, framed }: MeterProps) {
   const safe = total > 0 ? total : 1
   return (
-    <div className="u-meter" role="group">
+    <div className={`u-meter${framed ? ' u-meter-framed' : ''}`} role="group">
       {parts.map((p) => (
         <span
           key={p.key}

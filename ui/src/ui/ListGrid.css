@@ -109,3 +109,10 @@
 .u-list-cell > .u-spark {
   width: 100%;
 }
+
+.u-list-info {
+  display: inline-flex;
+  margin-left: var(--space-2);
+  vertical-align: middle;
+  color: var(--fg-4);
+}

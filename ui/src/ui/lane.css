@@ -1,15 +1,15 @@
 /* One lane mechanism. `data-lane` sets --lane (the colour). */
-[data-lane='agent'] { --lane: var(--lane-agent); --lane-line: var(--lane-agent-line); }
-[data-lane='code'] { --lane: var(--lane-code); --lane-line: var(--lane-code-line); }
-[data-lane='img'] { --lane: var(--lane-img); --lane-line: var(--lane-img-line); }
-[data-lane='memory'] { --lane: var(--lane-memory); --lane-line: var(--lane-memory-line); }
-[data-lane='fast'] { --lane: var(--lane-fast); --lane-line: var(--lane-fast-line); }
-[data-lane='scratch'] { --lane: var(--lane-scratch); --lane-line: var(--lane-scratch-line); }
-[data-lane='stt'] { --lane: var(--lane-stt); --lane-line: var(--lane-stt-line); }
-[data-lane='tts'] { --lane: var(--lane-tts); --lane-line: var(--lane-tts-line); }
-[data-lane='embed'] { --lane: var(--lane-embed); --lane-line: var(--lane-embed-line); }
-[data-lane='rerank'] { --lane: var(--lane-rerank); --lane-line: var(--lane-rerank-line); }
+[data-lane='agent'] { --lane: var(--lane-agent); --lane-line: var(--lane-agent-line); --lane-soft: var(--lane-agent-soft); }
+[data-lane='code'] { --lane: var(--lane-code); --lane-line: var(--lane-code-line); --lane-soft: var(--lane-code-soft); }
+[data-lane='img'] { --lane: var(--lane-img); --lane-line: var(--lane-img-line); --lane-soft: var(--lane-img-soft); }
+[data-lane='memory'] { --lane: var(--lane-memory); --lane-line: var(--lane-memory-line); --lane-soft: var(--lane-memory-soft); }
+[data-lane='fast'] { --lane: var(--lane-fast); --lane-line: var(--lane-fast-line); --lane-soft: var(--lane-fast-soft); }
+[data-lane='scratch'] { --lane: var(--lane-scratch); --lane-line: var(--lane-scratch-line); --lane-soft: var(--lane-scratch-soft); }
+[data-lane='stt'] { --lane: var(--lane-stt); --lane-line: var(--lane-stt-line); --lane-soft: var(--lane-stt-soft); }
+[data-lane='tts'] { --lane: var(--lane-tts); --lane-line: var(--lane-tts-line); --lane-soft: var(--lane-tts-soft); }
+[data-lane='embed'] { --lane: var(--lane-embed); --lane-line: var(--lane-embed-line); --lane-soft: var(--lane-embed-soft); }
+[data-lane='rerank'] { --lane: var(--lane-rerank); --lane-line: var(--lane-rerank-line); --lane-soft: var(--lane-rerank-soft); }
 [data-lane='hal0'] { --lane: var(--accent); --lane-line: var(--accent-line); }
-[data-lane='other'] { --lane: var(--lane-other); --lane-line: var(--lane-other-line); }
+[data-lane='other'] { --lane: var(--lane-other); --lane-line: var(--lane-other-line); --lane-soft: var(--lane-other-soft); }
 [data-lane='free'] { --lane: transparent; }
-[data-lane='sys'] { --lane: var(--lane-other); --lane-line: var(--lane-other-line); }
+[data-lane='sys'] { --lane: var(--bg-4); --lane-line: var(--line); --lane-soft: transparent; }

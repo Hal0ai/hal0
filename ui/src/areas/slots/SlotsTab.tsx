@@ -68,11 +68,11 @@ function withUnit(text: string) {
 
 function slotColumns(pending: string | null, onAction: (a: SlotAction) => void): Column<SlotRow>[] {
   const icon = (r: SlotRow, a: { kind: SlotActionKind; icon: ActionIcon; label: string }) => (
-    <IconButton key={a.kind} icon={a.icon} label={`${a.label} ${r.name}`} pending={pending === r.name} onClick={() => onAction({ kind: a.kind, row: r })} />
+    <IconButton key={a.kind} framed={a.kind === 'load' ? 'ok' : true} icon={a.icon} label={`${a.label} ${r.name}`} pending={pending === r.name} onClick={() => onAction({ kind: a.kind, row: r })} />
   )
   return [
     { key: 'state', header: '', kind: 'mark', cell: (r) => <StateMark tone={stateTone(r.state)} tip={stateTip(r)} />, phone: 'line' },
-    { key: 'slot', header: COPY.header.slot, kind: 'pill', cell: (r) => <SlotPill slot={r.name} kind={r.kind} off={r.state !== 'loaded'} />, tip: (r) => r.address, phone: 'line' },
+    { key: 'slot', header: COPY.header.slot, info: COPY.tip.slotHead, kind: 'pill', cell: (r) => <SlotPill slot={r.name} kind={r.kind} off={r.state !== 'loaded'} />, tip: (r) => r.address, phone: 'line' },
     {
       key: 'model',
       header: COPY.header.model,
@@ -92,17 +92,21 @@ function slotColumns(pending: string | null, onAction: (a: SlotAction) => void):
         >
           <span className="slots-pin" />
           <span className="slots-mm">
-            <b>{r.model ?? COPY.label.noModel}</b>
-            <span>{r.state === 'failed' && r.reason ? r.reason : r.state === 'loading' ? COPY.label.loadingIntoMemory : r.model ? JOB[r.job] : COPY.label.pickModel}</span>
-            {r.state === 'loading' ? <span className="slots-prog" /> : null}
-          </span>
-          {r.vision ? (
-            <span className="slots-eye" data-tip={COPY.tip.vision}>
-              <Icon name="eye" />
+            <span className="slots-mmtop">
+              <b>{r.modelName ?? r.model ?? COPY.label.noModel}</b>
+              <span className="slots-sw">
+                <Icon name={r.model ? 'put' : 'plus'} />
+              </span>
             </span>
-          ) : null}
-          <span className="slots-sw">
-            <Icon name={r.model ? 'put' : 'plus'} />
+            <span>
+              {r.state === 'failed' && r.reason ? r.reason : r.state === 'loading' ? COPY.label.loadingIntoMemory : r.model ? JOB[r.job] : COPY.label.pickModel}
+              {r.vision ? (
+                <span className="slots-eye" data-tip={COPY.tip.vision}>
+                  <Icon name="eye" />
+                </span>
+              ) : null}
+            </span>
+            {r.state === 'loading' ? <span className="slots-prog" /> : null}
           </span>
         </button>
         <span className="slots-figs">
@@ -120,7 +124,7 @@ function slotColumns(pending: string | null, onAction: (a: SlotAction) => void):
     { key: 'ctx', header: COPY.header.ctx, kind: 'num', cell: (r) => (r.model && r.ctx ? ctxLabel(r.ctx) : ''), phone: 'drop' },
     { key: 'memory', header: COPY.label.memoryHead, kind: 'num', cell: (r) => (r.model && r.memBytes !== null ? withUnit(bytes(r.memBytes)) : '–'), phone: 'drop' },
     { key: 'speed', header: COPY.label.speed, kind: 'num', cell: (r) => (r.tokensPerS === null || !(r.tokensPerS > 0) ? '–' : <>{speedLabel(r.tokensPerS)} <i className="slots-unit">{COPY.label.tokPerS}</i></>), phone: 'drop' },
-    { key: 'agents', header: COPY.header.agents, kind: 'chips', cell: (r) => (r.callers.length > 0 ? <AgentMarks names={r.callers} /> : null), tip: (r) => (r.callers.length > 0 ? r.callers.join(', ') : `${COPY.label.noCallers}: ${r.address}`), phone: 'line' },
+    { key: 'agents', header: COPY.header.agents, info: COPY.tip.agentsHead, kind: 'chips', cell: (r) => (r.callers.length > 0 ? <AgentMarks names={r.callers} /> : null), tip: (r) => (r.callers.length > 0 ? r.callers.join(', ') : `${COPY.label.noCallers}: ${r.address}`), phone: 'line' },
     {
       key: 'actions',
       header: '',

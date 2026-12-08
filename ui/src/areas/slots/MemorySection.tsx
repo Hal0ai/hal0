@@ -25,10 +25,14 @@ export function MemorySection({ rows, totalBytes, otherBytes }: { rows: SlotRow[
   )
 }
 
+const GIB = 1024 ** 3
+const FREE_LABEL = 12 * GIB
+const gb = (n: number) => (n / GIB).toFixed(1)
+
 function MemBar({ rows, total, free, other }: { rows: SlotRow[]; total: number; free: number; other: number }) {
   const held = rows.filter((r) => (r.memBytes ?? 0) > 0)
-  const parts: ComponentProps<typeof Meter>['parts'] = held.map((r) => ({ key: r.name, value: r.memBytes ?? 0, tone: 'live', tip: `${r.name}: ${bytes(r.memBytes ?? 0)}`, lane: laneOf(r.name), label: r.name }))
-  if (other > 0) parts.unshift({ key: 'sys', value: other, tone: 'idle', tip: `${COPY.label.sys}: ${bytes(other)}`, lane: 'sys', label: COPY.label.sys })
-  parts.push({ key: 'free', value: free, tone: 'idle', tip: `${COPY.label.free}: ${bytes(free)}`, lane: 'free', label: '' })
-  return <Meter parts={parts} total={Math.max(total, other + held.reduce((n, r) => n + (r.memBytes ?? 0), 0))} />
+  const parts: ComponentProps<typeof Meter>['parts'] = held.map((r) => ({ key: r.name, value: r.memBytes ?? 0, tone: 'live', tip: `${r.name}: ${bytes(r.memBytes ?? 0)}`, lane: laneOf(r.name), label: `${r.name} ${gb(r.memBytes ?? 0)}` }))
+  if (other > 0) parts.unshift({ key: 'sys', value: other, tone: 'idle', tip: `${COPY.label.sys}: ${bytes(other)}`, lane: 'sys', label: COPY.label.sysShort })
+  parts.push({ key: 'free', value: free, tone: 'idle', tip: `${COPY.label.free}: ${bytes(free)}`, lane: 'free', label: free >= FREE_LABEL ? `${gb(free)} ${COPY.label.free.toLowerCase()}` : '' })
+  return <Meter framed parts={parts} total={Math.max(total, other + held.reduce((n, r) => n + (r.memBytes ?? 0), 0))} />
 }
