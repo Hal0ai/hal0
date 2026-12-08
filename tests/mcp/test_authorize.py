@@ -276,3 +276,50 @@ async def test_fetch_refuses_when_any_address_is_not_public(
 
     with pytest.raises(BadRequest):
         await authorize_mod.fetch_client_document(CLIENT, transport=httpx.MockTransport(never))
+
+
+# -- an install whose key was never delivered is retired --------------------
+
+
+def _install(store: IdentityStore):
+    (install,) = store.list_installs("claude-code")
+    return install
+
+
+def test_code_exchange_keeps_the_install_active(client: TestClient, store: IdentityStore) -> None:
+    assert _exchange(client, _code_of(_allow(client, _begin(client)))).status_code == 200
+    assert _install(store).revoked_at is None
+
+
+def test_unexchanged_code_revokes_its_install_when_it_expires(
+    client: TestClient, store: IdentityStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _code_of(_allow(client, _begin(client)))
+    assert _install(store).revoked_at is None
+    now = time.monotonic()
+    monkeypatch.setattr(authorize_mod.time, "monotonic", lambda: now + 601)
+    _begin(client)  # any later sign-in traffic sweeps
+    assert _install(store).revoked_at is not None
+
+
+def test_expire_timer_revokes_without_traffic(client: TestClient, store: IdentityStore) -> None:
+    code = _code_of(_allow(client, _begin(client)))
+    client.app.state.oauth_memory.expire(store, code)  # what the timer calls
+    assert _install(store).revoked_at is not None
+    assert _exchange(client, code).status_code == 400
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"code_verifier": "x" * 50},
+        {"client_id": "https://other.example/c"},
+        {"redirect_uri": "http://x/"},
+    ],
+)
+def test_failed_verification_revokes_the_install(
+    client: TestClient, store: IdentityStore, over: dict[str, str]
+) -> None:
+    code = _code_of(_allow(client, _begin(client)))
+    assert _exchange(client, code, **over).status_code == 400
+    assert _install(store).revoked_at is not None

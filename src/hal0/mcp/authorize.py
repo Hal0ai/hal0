@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import ipaddress
@@ -77,11 +78,24 @@ class _Memory:
         self.pending: dict[str, _Pending] = {}
         self.codes: dict[str, _Code] = {}
 
-    def sweep(self) -> None:
+    def sweep(self, store: IdentityStore) -> None:
+        """Drop what expired. A code nobody exchanged takes its install with it."""
         now = time.monotonic()
-        for table in (self.pending, self.codes):
-            for k in [k for k, v in table.items() if v.expires < now]:
-                del table[k]
+        for k in [k for k, v in self.pending.items() if v.expires < now]:
+            del self.pending[k]
+        for k in [k for k, v in self.codes.items() if v.expires < now]:
+            _revoke(store, self.codes.pop(k).install_id)
+
+    def expire(self, store: IdentityStore, code: str) -> None:
+        issued = self.codes.pop(code, None)
+        if issued is not None:
+            _revoke(store, issued.install_id)
+
+
+def _revoke(store: IdentityStore, install_id: str) -> None:
+    """Retire an install whose key was never delivered."""
+    with contextlib.suppress(KeyError, ValueError):
+        store.revoke_install(install_id)
 
 
 def _memory(request: Request) -> _Memory:
@@ -201,7 +215,7 @@ async def authorize(
     if redirect_uri not in (doc.get("redirect_uris") or []):
         raise BadRequest("redirect_uri is not listed by the client", code="oauth.bad_redirect")
     mem = _memory(request)
-    mem.sweep()
+    mem.sweep(_store(request))
     req = secrets.token_urlsafe(24)
     name = str(doc.get("client_name") or client_id)[:64]
     mem.pending[req] = _Pending(
@@ -234,7 +248,7 @@ async def consent(
     if caller is None or caller.kind != "operator":
         raise BadRequest("operator sign-in required", code="oauth.signin_required")
     mem = _memory(request)
-    mem.sweep()
+    mem.sweep(_store(request))
     pending = mem.pending.pop(req, None)
     if pending is None:
         raise BadRequest("this request expired; start again from the agent", code="oauth.expired")
@@ -262,6 +276,8 @@ async def consent(
         pending.challenge,
         time.monotonic() + CODE_TTL_S,
     )
+    # Without traffic nothing sweeps, so a timer retires the install too.
+    asyncio.get_running_loop().call_later(CODE_TTL_S + 1, mem.expire, store, code)
     target = _redirect(pending.redirect_uri, code=code, state=pending.state)
     if not use_models:
         return target
@@ -285,14 +301,19 @@ async def token(
 ) -> JSONResponse:
     if grant_type != "authorization_code":
         return _token_error("unsupported_grant_type")
+    store = _store(request)
     mem = _memory(request)
-    mem.sweep()
+    mem.sweep(store)
     issued = mem.codes.pop(code, None)  # single use, even when the checks below fail
     if issued is None:
         return _token_error("invalid_grant")
-    if client_id != issued.client_id or redirect_uri != issued.redirect_uri:
-        return _token_error("invalid_grant")
-    if not code_verifier or not hmac.compare_digest(_challenge_of(code_verifier), issued.challenge):
+    if (
+        client_id != issued.client_id
+        or redirect_uri != issued.redirect_uri
+        or not code_verifier
+        or not hmac.compare_digest(_challenge_of(code_verifier), issued.challenge)
+    ):
+        _revoke(store, issued.install_id)  # the key was never delivered
         return _token_error("invalid_grant")
     return JSONResponse(
         {"access_token": issued.key, "token_type": "Bearer"},
