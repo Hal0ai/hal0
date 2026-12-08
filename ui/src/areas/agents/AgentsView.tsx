@@ -7,6 +7,7 @@ import { GrantsDrawer } from './GrantsDrawer'
 import { AddInstallModal } from './AddInstallModal'
 import { COPY, KIND_LABEL, fill } from './copy'
 import { HealthMarkHost } from './AgentCard'
+import { HelperSlot } from './HelperSlot'
 import { Installs } from './Installs'
 import './agents.css'
 
@@ -200,6 +201,13 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
           <Banner tone="warn" title={fill(String(COPY.text.slotNotLoaded), { slot })} />
         ) : null}
       </section>
+
+      {hermes ? (
+        <section className="agents-section">
+          <h3 className="agents-section-title">{String(SECTION.helpers)}</h3>
+          <HelperSlot slots={slots} />
+        </section>
+      ) : null}
 
       <div className="agents-same">
         <Icon name="map" />

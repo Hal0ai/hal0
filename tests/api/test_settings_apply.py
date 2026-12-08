@@ -493,3 +493,18 @@ def test_the_note_rides_along_wherever_the_registry_row_does(isolated_client: Te
         "manual-restart",
         _EMBEDDER_ROW["note"],
     )
+
+
+def test_agents_helper_slot_is_listed_validated_and_immediate(
+    isolated_client: TestClient,
+) -> None:
+    """``agents.helper_slot`` (#4535) is a registered field; a name no text slot has is refused."""
+    fields = isolated_client.get("/api/settings/fields").json()["fields"]
+    assert "agents.helper_slot" in {f["path"] for f in fields}
+    ok = isolated_client.put("/api/settings", json={"agents": {"helper_slot": "off"}})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["_hal0"]["apply_plan"]["immediate"] == ["agents.helper_slot"]
+    bad = isolated_client.put("/api/settings", json={"agents": {"helper_slot": "no-such-slot"}})
+    assert bad.status_code == 400, bad.text
+    worse = isolated_client.put("/api/settings", json={"agents": {"helper_slot": "bad name!"}})
+    assert worse.status_code in (400, 422), worse.text

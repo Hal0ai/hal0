@@ -954,7 +954,7 @@ def test_profile_wire_phase_fails_when_an_off_box_cannot_gate_a_profile(
     monkeypatch.setattr(
         hp,
         "wire_named_profiles",
-        lambda home, terminal_enabled=None: {
+        lambda home, terminal_enabled=None, auxiliary=None: {
             "wired": [],
             "changed": [],
             "skipped": {},
@@ -1125,7 +1125,7 @@ def test_profile_wire_phase_fails_on_a_served_symlink_profile_when_off(
     monkeypatch.setattr(
         hp,
         "wire_named_profiles",
-        lambda home, terminal_enabled=None: {
+        lambda home, terminal_enabled=None, auxiliary=None: {
             "wired": ["coder"],
             "changed": [],
             "skipped": {"linked": "symlink", "quiet": "opted out"},
@@ -1475,7 +1475,7 @@ def test_profile_wire_phase_fails_when_an_opt_in_leaves_a_profile_gated(
     monkeypatch.setattr(
         hp,
         "wire_named_profiles",
-        lambda h, terminal_enabled=None: {
+        lambda h, terminal_enabled=None, auxiliary=None: {
             "wired": [],
             "changed": [],
             "skipped": {},

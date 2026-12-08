@@ -4397,6 +4397,37 @@ def normalise_origin(value: str) -> str:
     return f"{scheme}://{netloc}"
 
 
+class AgentsConfig(BaseModel):
+    """``[agents]`` — settings for how the box runs its agents (#4535)."""
+
+    model_config = {"extra": "forbid"}
+
+    helper_slot: str = Field(
+        default="",
+        description=(
+            "Which model slot an agent's helper calls use: session titles, "
+            "context compression and tool-server summaries. Empty picks a "
+            "second text slot automatically when the box has one, and with "
+            "only one text slot the agent's model-written titles are off "
+            "(they would queue behind your message). A slot name uses that "
+            "slot; 'off' never uses one. Takes effect when the agent is "
+            "next provisioned (hal0 agent reprovision hermes), not at save."
+        ),
+    )
+
+    @field_validator("helper_slot")
+    @classmethod
+    def _helper_slot_is_a_name(cls, v: str) -> str:
+        v = v.strip()
+        if v and v.lower() != "off":
+            from hal0.slots.naming import is_valid_slot_name
+
+            if not is_valid_slot_name(v):
+                raise ValueError(f"{v!r} is not a valid slot name")
+            return v
+        return v.lower()
+
+
 class BridgeConfig(BaseModel):
     """``[bridge]`` — the agent bridge for remote coding agents (ADR-0043).
 
@@ -4755,6 +4786,7 @@ class Hal0Config(BaseModel):
     security: SecurityConfig = Field(default_factory=SecurityConfig)
     network: NetworkConfig = Field(default_factory=NetworkConfig)
     bridge: BridgeConfig = Field(default_factory=BridgeConfig)
+    agents: AgentsConfig = Field(default_factory=AgentsConfig)
     realtime: RealtimeConfig = Field(default_factory=RealtimeConfig)
 
 

@@ -70,6 +70,7 @@ _EXPECTED_EXTRA_POLICY: dict[str, str] = {
     # loudly at load instead of riding along unread.
     "ModelConfig": "forbid",
     "ServerConfig": "forbid",
+    "AgentsConfig": "forbid",
     # Deliberate silent-drop of retired keys -> ignore
     "MemoryGraphConfig": "ignore",
     "MemoryEmbeddingConfig": "ignore",

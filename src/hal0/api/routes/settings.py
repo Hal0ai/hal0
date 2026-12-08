@@ -133,6 +133,29 @@ def _refuse_memory_graph_keys(body: dict[str, Any]) -> None:
         )
 
 
+async def _refuse_unknown_helper_slot(request: Request, body: dict[str, Any]) -> None:
+    """Refuse ``agents.helper_slot`` naming a slot that is not a model-bound text slot (#4535).
+
+    Empty (automatic) and ``off`` need no slot. The check reads the live slots,
+    the same ones the resolver reads at provisioning.
+    """
+    agents = body.get("agents")
+    name = agents.get("helper_slot") if isinstance(agents, dict) else None
+    if not isinstance(name, str) or not name.strip() or name.strip().lower() == "off":
+        return
+    slot_manager = getattr(request.app.state, "slot_manager", None)
+    known: list[str] = []
+    if slot_manager is not None:
+        from hal0.api import hal0_chat_slot_alias_map
+
+        known = sorted(await hal0_chat_slot_alias_map(slot_manager))
+    if name.strip() not in known:
+        raise ConfigInvalidError(
+            f"helper slot {name.strip()!r} is not a text slot with a model",
+            details={"agents.helper_slot": f"choose one of: {', '.join(known) or 'none yet'}"},
+        )
+
+
 def _validation_error_details(exc: ValidationError) -> dict[str, str]:
     """Render a pydantic ValidationError into ``{field_path: message}``."""
     out: dict[str, str] = {}
@@ -331,6 +354,7 @@ async def update_settings(request: Request) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise BadRequest("request body must be a JSON object", code="request.invalid_json")
     _refuse_memory_graph_keys(body)
+    await _refuse_unknown_helper_slot(request, body)
     if "models" in body:
         # A model store change switches [models].store when its move ends (#3987).
         refuse_during_store_change("change the models settings")

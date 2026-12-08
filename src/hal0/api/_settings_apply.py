@@ -164,6 +164,8 @@ EMBEDDER_KEYS_NOTE = "saved; takes effect only through an embedder switch"
 
 _HAL0_REGISTRY: dict[str, ApplyPlanEntry] = {
     # [telemetry]
+    # #4535: read when an agent is provisioned, not by a running daemon.
+    "agents.helper_slot": {"apply_class": "immediate", "services": []},
     "telemetry.enabled": {"apply_class": "immediate", "services": []},
     "telemetry.channel": {"apply_class": "immediate", "services": []},
     # [updates] — read once by the post-start image-drift pass (#2096).
