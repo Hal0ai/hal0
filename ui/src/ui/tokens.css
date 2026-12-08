@@ -228,7 +228,7 @@
   --cols-devices: 34px minmax(0, 1fr) 200px 120px;
   --cols-devices-phone: 24px minmax(0, 1fr) 150px;
   --cols-secrets: 34px minmax(0, 1fr) 160px 88px;
-  --cols-secrets-phone: 24px minmax(0, 1fr) 140px;
+  --cols-secrets-phone: 24px minmax(0, 1fr);
   --cols-health: 34px minmax(0, 1fr) minmax(0, 1fr) 64px;
   --cols-health-phone: 24px minmax(0, 1fr) 100px;
   /* area: runs */
