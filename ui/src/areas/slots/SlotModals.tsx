@@ -1,9 +1,9 @@
 // The slot dialogs: create, rename, delete and swap. Every one of them asks first
 // and reports what the server said.
 import { useState } from 'react'
-import { Banner, Button, bytes, ConfirmModal, Field, Meter, Modal, Select, SlotPill, TextInput, type Tone } from '../../ui'
+import { Banner, Button, bytes, ConfirmModal, Field, Meter, Modal, Segmented, Select, SlotPill, StateMark, TextInput, type Tone } from '../../ui'
 import { COPY, say } from './copy'
-import { fits, isValidSlotName, type ModelRow, type ProfileRow, type SlotJob, type SlotRow } from './rows'
+import { ctxLabel, fits, isValidSlotName, type ModelRow, type ProfileRow, type SlotJob, type SlotRow } from './rows'
 
 export type SlotModalKind = 'create' | 'rename' | 'delete' | 'swap' | 'profile'
 
@@ -40,7 +40,7 @@ const JOB_OPTIONS: { value: SlotJob; label: string }[] = [
   { value: 'rerank', label: COPY.label.reranking },
 ]
 
-function CreateModal({ group, models, profiles, slots, onClose, onConfirm }: Omit<SlotModalsProps, 'modal' | 'freeBytes'> & { group?: 'model' | 'utility' }) {
+function CreateModal({ group, models, profiles, slots, freeBytes, onClose, onConfirm }: Omit<SlotModalsProps, 'modal'> & { group?: 'model' | 'utility' }) {
   const [name, setName] = useState('')
   const [job, setJob] = useState<SlotJob>(group === 'utility' ? 'stt' : 'text')
   const [model, setModel] = useState('')
@@ -84,27 +84,38 @@ function CreateModal({ group, models, profiles, slots, onClose, onConfirm }: Omi
       }
     >
       <Field label={COPY.label.name} error={duplicate ? say('createRefused') : named || name === '' ? undefined : say('createBadName')}>
-        <TextInput value={name} onChange={setName} mono label={COPY.label.name} invalid={!named || duplicate} />
+        <span className="slots-prefixed">
+          <i>{COPY.label.addressPrefix}</i>
+          <TextInput value={name} onChange={setName} mono label={COPY.label.name} invalid={name !== '' && (!named || duplicate)} />
+        </span>
       </Field>
       <Field label={COPY.label.kind}>
-        <Select<SlotJob> label={COPY.label.kind} value={job} options={JOB_OPTIONS} onChange={setJob} />
+        <Segmented<SlotJob> label={COPY.label.kind} value={job} options={JOB_OPTIONS.filter((o) => (group === 'utility' ? o.value !== 'text' && o.value !== 'image' : group === 'model' ? o.value === 'text' || o.value === 'image' : true))} onChange={(v) => { setJob(v); setModel('') }} />
       </Field>
       <Field label={COPY.label.model}>
-        <Select
-          label={COPY.label.model}
-          value={chosen?.id ?? ''}
-          options={[{ value: '', label: COPY.label.noModel }, ...usable.map((m) => ({ value: m.id, label: m.name }))]}
-          onChange={setModel}
-        />
+        <div role="radiogroup" aria-label={COPY.label.model} className="slots-pick">
+          {usable.length === 0 ? <p className="slots-note">{COPY.tip.noModelOfKind}</p> : null}
+          {usable.map((m) => {
+            const fit = m.bytes === null ? null : fits({ bytes: m.bytes }, freeBytes, null)
+            return (
+              <button key={m.id} type="button" role="radio" aria-checked={chosen?.id === m.id} className="slots-pick-row" onClick={() => setModel(chosen?.id === m.id ? '' : m.id)}>
+                <b>{m.name}</b>
+                <span>{m.bytes === null ? '–' : bytes(m.bytes)}</span>
+                {fit ? <StateMark tone={fit.ok ? 'ok' : 'err'} tip={fit.ok ? COPY.state.fitsNow : COPY.state.tooBig} /> : null}
+              </button>
+            )
+          })}
+        </div>
       </Field>
       <Field label={COPY.label.profile}>
         <Select
           label={COPY.label.profile}
           value={profile}
-          options={[{ value: '', label: COPY.label.noModel }, ...profiles.map((p) => ({ value: p.name, label: p.name }))]}
+          options={[{ value: '', label: COPY.tip.noProfile }, ...profiles.map((p) => ({ value: p.name, label: [p.name, p.ctx ? ctxLabel(p.ctx) : null, p.parallel ? `${p.parallel}x` : null].filter(Boolean).join(' · ') }))]}
           onChange={setProfile}
         />
       </Field>
+      {profile && profiles.find((p) => p.name === profile) ? <p className="slots-note">{COPY.label.runsOn}: {profiles.find((p) => p.name === profile)?.backend}</p> : null}
       <p className="slots-note">{COPY.tip.createNote}</p>
       {error ? <Banner tone="err" title={error} /> : null}
     </Modal>
@@ -268,7 +279,7 @@ function ProfileModal({ row, profiles, onClose, onConfirm }: { row: SlotRow } & 
 
 export function SlotModals({ modal, models, profiles, slots, freeBytes, onClose, onConfirm }: SlotModalsProps) {
   if (!modal) return null
-  if (modal.kind === 'create') return <CreateModal group={modal.group} models={models} profiles={profiles} slots={slots} onClose={onClose} onConfirm={onConfirm} />
+  if (modal.kind === 'create') return <CreateModal group={modal.group} freeBytes={freeBytes} models={models} profiles={profiles} slots={slots} onClose={onClose} onConfirm={onConfirm} />
   if (modal.kind === 'rename' && modal.row) {
     return <RenameModal row={modal.row} slots={slots} onClose={onClose} onConfirm={onConfirm} />
   }

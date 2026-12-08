@@ -137,10 +137,12 @@ describe('slot actions', () => {
         onConfirm={async () => undefined}
       />,
     )
-    const options = () => [...(q('select[aria-label=Model]') as HTMLSelectElement).options].map((o) => o.value)
-    expect(options()).toEqual(['', 'chat-model', 'big-model'])
-    await choose(q('select[aria-label=Kind]') as HTMLSelectElement, 'embed')
-    expect(options()).toEqual(['', 'embed-model'])
+    const options = () => [...document.querySelectorAll('[role=radiogroup][aria-label=Model] [role=radio] b')].map((o) => o.textContent)
+    expect(options()).toEqual(['chat-model', 'big-model'])
+    await act(async () => {
+      ;(document.querySelector('[aria-label=Kind] button:nth-child(5)') as HTMLElement).click()
+    })
+    expect(options()).toEqual(['embed-model'])
     m.unmount()
   })
 
