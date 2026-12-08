@@ -629,6 +629,9 @@ def test_profile_gets_a_config_written_only_from_hal0_keys(
     assert (profile / "config.yaml").is_file()
     cfg = yaml.safe_load((profile / "config.yaml").read_text())
     assert set(cfg) <= {"model", "providers", "plugins", "agent", "terminal", "hal0"}
+    from hal0.agents import hermes_provision as hp
+
+    assert cfg["providers"]["custom"]["api_key"] == hp.DISCOVERY_API_KEY
     for f in (p for p in profile.rglob("*") if p.is_file()):
         data = f.read_bytes()
         for secret in (secret_provider, env_secret, service_key, "boxkey-999"):

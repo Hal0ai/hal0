@@ -122,6 +122,9 @@ def _model_keys(home: Path, slot: str) -> dict[str, Any]:
         out["providers"] = {
             "custom": {k: custom[k] for k in ("name", "base_url", "discover_models") if k in custom}
         }
+        # The discovery placeholder by name (hermes_provision.DISCOVERY_API_KEY), never read
+        # from the default profile: Hermes's model picker needs some key to run discovery.
+        out["providers"]["custom"]["api_key"] = hp.DISCOVERY_API_KEY
     return out
 
 
