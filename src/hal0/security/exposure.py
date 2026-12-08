@@ -258,6 +258,9 @@ RULES: tuple[_Rule, ...] = (
     # agent and answers 401/403 itself.
     _Rule("identity api", _prefix("/api/identity"), AuthClass.OPEN),
     _Rule("identity me", _exact("/api/me"), AuthClass.OPEN, _GET),
+    # 2.0 projects and merge gate: every route there requires an operator or an
+    # agent in its own dependency and answers 401/403 itself.
+    _Rule("projects api", _prefix("/api/projects"), AuthClass.OPEN),
     _Rule("login", _exact("/api/auth/login"), AuthClass.OPEN, _POST),
     _Rule("auth status", _exact("/api/auth/status"), AuthClass.OPEN, _GET),
     # Clearing your own HttpOnly session cookie is harmless and must work at
@@ -559,6 +562,13 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/identity/agents/{name}/installs"),
         ("POST", "/api/identity/installs/{install_id}/revoke"),
         ("POST", "/api/identity/installs/{install_id}/rotate"),
+        # 2.0 projects: each route authenticates in its own dependency.
+        ("GET", "/api/projects"),
+        ("POST", "/api/projects"),
+        ("PATCH", "/api/projects/{slug}"),
+        ("POST", "/api/projects/{slug}/runs/{run_id}/merge-request"),
+        ("POST", "/api/projects/{slug}/runs/{run_id}/merge"),
+        ("POST", "/api/projects/{slug}/undo"),
         # OAuth passthrough callback — the provider's redirect target, has
         # no auth of ours to check (see the RULES entry above).
         ("GET", "/api/oauth/{provider_id}/callback"),

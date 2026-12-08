@@ -3668,6 +3668,10 @@ def create_app() -> FastAPI:
     from hal0.api.routes.agents2 import router as identity_router
 
     app.include_router(identity_router)
+    # 2.0 projects and the merge gate (additive; own auth).
+    from hal0.api.routes.projects2 import router as projects_router
+
+    app.include_router(projects_router)
 
     # ── MCP servers ──────────────────────────────────────────────
     # Mounted BEFORE _mount_dashboard so the dashboard's SPA fallback
