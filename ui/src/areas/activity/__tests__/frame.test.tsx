@@ -84,15 +84,14 @@ describe('activity frame', () => {
     }
   })
 
-  test('test_bundle_build_failure_is_reported_and_retryable', async () => {
+  test('test_diagnostics_gives_the_command_and_says_there_is_no_web_route', async () => {
     restore.push(stubFetch({}))
     restore.push(stubEventSource().restore)
     const m = mount(<ActivityView route={route()} />)
     await m.click('.u-btn')
-    const banner = document.querySelector('.u-modal .u-banner')
-    expect(banner?.textContent).toContain('no web route')
-    await clickEl(document.querySelector('.u-modal .u-btn'))
-    expect(document.querySelector('.u-modal .ac-note')?.textContent).toContain('Checked again')
+    const modal = document.querySelector('.u-modal')
+    expect(modal?.querySelector('code')?.textContent).toBe('hal0 doctor bundle')
+    expect(modal?.textContent).toContain('no web route')
     m.unmount()
   })
 })

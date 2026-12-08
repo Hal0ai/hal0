@@ -253,6 +253,7 @@ export const COPY: Copy = {
     failed: 'Failed',
   },
   text: {
+    bundleWhat: 'A bundle holds the box facts, the config with secrets removed, the service states and recent logs. Run this on the box and send the folder it prints.',
     byAgentNote: 'Requests carry no caller, so the table cannot split by agent.',
     pageTip: 'What is running now, what it used, what happened and the raw logs.',
     quietSub: 'Every loaded slot answered normally.',
