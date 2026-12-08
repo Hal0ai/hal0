@@ -7,15 +7,15 @@ import {
   Chip,
   Drawer,
   EmptyState,
-  Field,
   Icon,
   laneOf,
   ListGrid,
-  Segmented,
+  SlotPill,
   StateMark,
   Switch,
   type Column,
 } from '../../ui'
+import { MemoryCard } from './MemoryCard'
 import { BUNDLED_TOOLS, COPY, KIND_LABEL, TOOL_DETAIL, UTILITY_DETAIL, UTILITY_JOB, fill } from './copy'
 import './agents.css'
 
@@ -40,7 +40,7 @@ interface ReachRow {
   mark?: ReactNode
   name: string
   nameTip: string
-  detail: string
+  detail: ReactNode
   detailTip: string
   control: ReactNode
 }
@@ -80,10 +80,18 @@ const REACH_COLUMNS: Column<ReachRow>[] = [
   { key: 'grant', header: '', kind: 'actions', cell: (r) => r.control, phone: 'line' },
 ]
 
+/** Slot rows: coloured pill (with the state mark), what the slot is, its model, then the switch or the talks-to chip. */
+const SLOT_COLUMNS: Column<ReachRow>[] = [
+  { key: 'lead', header: '', kind: 'mark', cell: (r) => r.lead, phone: 'line' },
+  { key: 'name', header: '', kind: 'text', cell: (r) => r.name, tip: (r) => r.nameTip, phone: 'line' },
+  { key: 'model', header: '', kind: 'text', cell: (r) => r.detail, tip: (r) => r.detailTip, phone: 'drop' },
+  { key: 'grant', header: '', kind: 'actions', cell: (r) => r.control, phone: 'line' },
+]
+
 const DELEGATE_COLUMNS: Column<ReachRow>[] = [
   { key: 'lead', header: '', kind: 'mark', cell: (r) => r.lead, phone: 'line' },
-  { key: 'name', header: COPY.header.name, kind: 'text', cell: (r) => r.name, tip: (r) => r.nameTip, phone: 'line' },
-  { key: 'detail', header: COPY.header.detail, kind: 'text', cell: (r) => r.detail, tip: (r) => r.detailTip, phone: 'drop' },
+  { key: 'name', header: '', kind: 'text', cell: (r) => r.name, tip: (r) => r.nameTip, phone: 'line' },
+  { key: 'detail', header: '', kind: 'text', cell: (r) => r.detail, tip: (r) => r.detailTip, phone: 'drop' },
   { key: 'grant', header: '', kind: 'actions', cell: (r) => r.control, phone: 'line' },
 ]
 
@@ -135,7 +143,16 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
   const modelSlots = useMemo(() => slots.filter((s) => !isUtilitySlot(s)), [slots])
   const utilitySlots = useMemo(() => slots.filter(isUtilitySlot), [slots])
   const jobSlots = useMemo(
-    () => (hermes ? utilitySlots.filter(isVoiceSlot) : utilitySlots),
+    () => {
+      // One row per job (Listen, Speak, ...): the ready slot of that type, else the first.
+      const wanted = hermes ? utilitySlots.filter(isVoiceSlot) : utilitySlots
+      const byType = new Map<string, SlotLike>()
+      for (const s of wanted) {
+        const have = byType.get(s.type)
+        if (!have || (have.state !== 'ready' && s.state === 'ready')) byType.set(s.type, s)
+      }
+      return [...byType.values()]
+    },
     [hermes, utilitySlots],
   )
 
@@ -143,19 +160,24 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
     const isDefault = s.name === current.default_slot
     const on = current.slots.includes(s.name)
     const ready = s.state === 'ready'
-    const slotTip = fill(COPY.tip.slotModel, { slot: s.name, model: s.model })
+    const how = [isDefault ? COPY.tip.slotChat : COPY.tip.slotCall, ...(ready ? [] : [COPY.text.notLoaded])].join('. ')
+    const what = s.profile ?? ''
     return {
       key: `slot-${s.name}`,
-      lead: <Icon name="slots" />,
+      lead: (
+        <span className="agents-slotlead">
+          <SlotPill slot={s.name} kind="model" off={!ready} />
+          <StateMark tone={ready ? 'ok' : 'idle'} tip={fill(ready ? COPY.tip.slotReady : COPY.tip.slotOff, { slot: s.name })} />
+        </span>
+      ),
       lane: laneOf(s.name),
-      mark: <StateMark tone={ready ? 'ok' : 'idle'} tip={fill(ready ? COPY.tip.slotReady : COPY.tip.slotOff, { slot: s.name })} />,
-      name: s.name,
-      nameTip: slotTip,
+      name: what,
+      nameTip: what ? `${what}. ${how}` : how,
       detail: s.model,
       detailTip: s.model,
       control: isDefault ? (
-        <Chip tone="accent" tip={COPY.tip.default}>
-          {COPY.label.default}
+        <Chip tone="accent" tip={fill(COPY.tip.talksTo, { agent: agent.name })}>
+          {COPY.label.talksTo}
         </Chip>
       ) : (
         <Switch
@@ -215,13 +237,37 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
     }
   })
 
+  // Listen and Speak: one row each, from the ready speech slot of that type.
+  const voiceRows: ReachRow[] = jobSlots.map((s) => {
+    const listen = s.type === 'transcription'
+    const job = listen ? String(COPY.label.listen) : String(COPY.label.speak)
+    const does = listen ? String(COPY.tip.listen) : String(COPY.tip.speakRow)
+    return {
+      key: `voice-${s.name}`,
+      lead: <Icon name={listen ? 'mic' : 'speaker'} />,
+      lane: laneOf(s.name),
+      name: job,
+      nameTip: fill(COPY.tip.listenRow, { does, slot: s.name, model: s.model }),
+      detail: does,
+      detailTip: fill(COPY.tip.listenRow, { does, slot: s.name, model: s.model }),
+      control: (
+        <Switch
+          checked={current.slots.includes(s.name)}
+          label={fill(COPY.tip.voiceGrant, { agent: agent.name, job: job.toLowerCase() })}
+          onChange={(v) => toggleSlot(s.name, v)}
+        />
+      ),
+    }
+  })
+  voiceRows.sort((a, b) => (a.name === String(COPY.label.listen) ? -1 : b.name === String(COPY.label.listen) ? 1 : 0))
+
   const others = agents.filter((a) => a.name !== agent.name)
   const delegateRows: ReachRow[] = others.map((a) => ({
     key: a.name,
     lead: <AgentMark name={a.name} />,
     name: a.name,
     nameTip: fill(COPY.tip.delegate, { name: a.name, kind: KIND_LABEL[a.kind] }),
-    detail: KIND_LABEL[a.kind],
+    detail: a.grants.default_slot ? <SlotPill slot={a.grants.default_slot} kind="model" /> : KIND_LABEL[a.kind],
     detailTip: KIND_LABEL[a.kind],
     control: (
       <Switch
@@ -232,11 +278,17 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
     ),
   }))
 
-  const reachGroups = [
-    { key: 'slots', label: COPY.header.slots, rows: slotRows },
-    { key: 'tools', label: COPY.header.tools, rows: toolRows },
-    { key: hermes ? 'voice' : 'utility', label: hermes ? COPY.header.voice : COPY.header.utility, rows: jobRows },
-  ].filter((g) => g.rows.length > 0)
+  const sec = (title: string, tip: string, content: ReactNode) => (
+    <section className="agents-section">
+      <h3 className="agents-section-title">
+        {title}
+        <span className="agents-group-tip" data-tip={tip} tabIndex={0}>
+          <Icon name="info" />
+        </span>
+      </h3>
+      {content}
+    </section>
+  )
 
   const body = (
     <>
@@ -245,56 +297,67 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
       <section className="agents-section">
         {inline ? null : <h3 className="agents-section-title">{COPY.header.grants}</h3>}
         <div className="agents-card">
-        <ListGrid
-          id="agent-reach"
-          columns={REACH_COLUMNS}
-          groups={reachGroups}
-          rowKey={(r) => r.key}
-          empty={<EmptyState title={String(COPY.text.noSlots)} />}
-        />
+          <ListGrid
+            id="agent-slots"
+            columns={SLOT_COLUMNS}
+            groups={[{ key: 'slots', label: COPY.header.slots, rows: slotRows }]}
+            rowKey={(r) => r.key}
+            empty={<EmptyState title={String(COPY.text.noSlots)} />}
+          />
         </div>
       </section>
 
-      <section className="agents-section">
-        <h3 className="agents-section-title">{COPY.header.memory}</h3>
-        <div className="agents-banks">
-          <Field label={COPY.label.shared} tip={COPY.tip.sharedBank}>
-            <Segmented
-              label={COPY.label.shared}
-              value={current.shared}
-              options={[
-                { value: 'none', label: COPY.label.none, tip: COPY.tip.none },
-                { value: 'read', label: COPY.label.read, tip: COPY.tip.read },
-                { value: 'write', label: COPY.label.write, tip: COPY.tip.write },
-              ]}
-              onChange={(v) => void apply({ ...current, shared: v })}
-            />
-          </Field>
-          <Field label={COPY.label.private} tip={COPY.tip.privateBank}>
-            <Switch
-              checked={current.private_read}
-              label={COPY.tip.privateRead}
-              onChange={(v) => void apply({ ...current, private_read: v })}
-            />
-            <Switch
-              checked={current.private_write}
-              label={COPY.tip.privateWrite}
-              onChange={(v) => void apply({ ...current, private_write: v })}
-            />
-          </Field>
-        </div>
-      </section>
+      {hermes && voiceRows.length > 0
+        ? sec(
+            COPY.header.voice,
+            fill(COPY.tip.voice, { agent: agent.name }),
+            <div className="agents-card">
+              <ListGrid id="agent-voice" columns={REACH_COLUMNS} groups={[{ key: 'voice', rows: voiceRows }]} rowKey={(r) => r.key} empty={null} />
+            </div>,
+          )
+        : null}
 
-      <section className="agents-section">
-        <h3 className="agents-section-title">{COPY.header.delegates}</h3>
-        <ListGrid
-          id="agent-delegates"
-          columns={DELEGATE_COLUMNS}
-          groups={[{ key: 'delegates', rows: delegateRows }]}
-          rowKey={(r) => r.key}
-          empty={<EmptyState title={String(COPY.text.noDelegates)} />}
-        />
-      </section>
+      {sec(
+        COPY.header.tools,
+        fill(COPY.tip.tools, { agent: agent.name }),
+        <div className="agents-card">
+          <ListGrid id="agent-tools" columns={REACH_COLUMNS} groups={[{ key: 'tools', rows: toolRows }]} rowKey={(r) => r.key} empty={null} />
+        </div>,
+      )}
+
+      {!hermes && jobRows.length > 0 ? (
+        <section className="agents-section">
+          <div className="agents-card">
+            <ListGrid
+              id="agent-reach"
+              columns={REACH_COLUMNS}
+              groups={[{ key: 'utility', label: COPY.header.utility, rows: jobRows }]}
+              rowKey={(r) => r.key}
+              empty={null}
+            />
+          </div>
+        </section>
+      ) : null}
+
+      {sec(
+        COPY.header.memory,
+        COPY.tip.memorySection,
+        <MemoryCard agent={agent.name} grants={current} onChange={(next) => void apply(next)} />,
+      )}
+
+      {sec(
+        COPY.header.delegates,
+        fill(COPY.tip.delegatesTo, { agent: agent.name }),
+        <div className="agents-card">
+          <ListGrid
+            id="agent-delegates"
+            columns={DELEGATE_COLUMNS}
+            groups={[{ key: 'delegates', rows: delegateRows }]}
+            rowKey={(r) => r.key}
+            empty={<p className="agents-muted-line">{String(COPY.text.noDelegates)}</p>}
+          />
+        </div>,
+      )}
 
       {children}
     </>

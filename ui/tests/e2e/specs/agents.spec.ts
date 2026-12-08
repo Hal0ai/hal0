@@ -14,8 +14,17 @@ forEachViewport('agents opens', async ({ page }) => {
 forEachViewport('the grants of an agent keep their lists aligned', async ({ page }) => {
   await page.goto('/#agents')
   await page.locator('.agents-row').first().click()
-  await expectAlignedList(page, 'agent-reach')
+  await expectAlignedList(page, 'agent-slots')
+  await expectAlignedList(page, 'agent-voice')
+  await expectAlignedList(page, 'agent-tools')
   await expectAlignedList(page, 'agent-delegates')
+  await expectCleanText(page)
+})
+
+forEachViewport('the helper calls of an outside agent keep their list aligned', async ({ page }) => {
+  await page.goto('/#agents')
+  await page.locator('.agents-row', { hasText: 'claude-code' }).click()
+  await expectAlignedList(page, 'agent-reach')
   await expectCleanText(page)
 })
 
@@ -34,7 +43,7 @@ test.describe('long values', () => {
     await page.goto('/#agents')
     await page.locator('.agents-row').first().click()
     await expectAlignedList(page, 'installs')
-      await expectAlignedList(page, 'agent-reach')
+    await expectAlignedList(page, 'agent-slots')
     await expectAlignedList(page, 'agent-delegates')
     await expectCleanText(page)
   })
@@ -78,7 +87,8 @@ test.describe('the add-install states', () => {
   test('ia-revoked: a revoked row offers sign in again only', async ({ page }) => {
     await page.goto('/#agents')
     await page.locator('.agents-row', { hasText: 'claude-code' }).click()
-    const row = page.locator('.u-list[data-list="installs"] .u-list-row:not(.u-list-head)').first()
+    const rows = page.locator('.u-list[data-list="installs"] .u-list-row:not(.u-list-head)')
+    const row = rows.nth(await rows.filter({ has: page.getByRole('button', { name: 'Revoke' }) }).first().evaluate((el) => [...(el.parentElement?.children ?? [])].filter((c) => !c.classList.contains('u-list-head')).indexOf(el)))
     await row.getByRole('button', { name: 'Revoke' }).click()
     await page.locator('.u-modal').getByRole('button', { name: 'Revoke' }).click()
     await expect(row.getByRole('button')).toHaveText(['Sign in again'])
@@ -88,8 +98,8 @@ test.describe('the add-install states', () => {
 test('edit grants and see the same reach on the page', async ({ page }) => {
   await page.goto('/#agents')
   await page.locator('.agents-row').first().click()
-  const before = await page.locator('.u-list[data-list="agent-reach"] .u-list-row:not(.u-list-head)').count()
+  const before = await page.locator('.u-list[data-list="agent-slots"] .u-list-row:not(.u-list-head)').count()
   expect(before).toBeGreaterThan(0)
   await page.keyboard.press('Escape')
-  expect(await page.locator('.u-list[data-list="agent-reach"] .u-list-row:not(.u-list-head)').count()).toBe(before)
+  expect(await page.locator('.u-list[data-list="agent-slots"] .u-list-row:not(.u-list-head)').count()).toBe(before)
 })

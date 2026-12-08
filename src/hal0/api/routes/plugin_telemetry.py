@@ -15,8 +15,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from hal0.api.routes.activity import ActivityUnavailable
-from hal0.errors import Forbidden, TooManyRequests
-from hal0.identity.caller import Caller, require_agent
+from hal0.errors import Forbidden, NotFound, TooManyRequests
+from hal0.identity.caller import Caller, require_agent, require_operator
 
 router = APIRouter(tags=["plugin-telemetry"])
 
@@ -88,6 +88,19 @@ async def post_plugin_health(
     while len(reports) > MAX_HEALTH_AGENTS:
         del reports[next(iter(reports))]
     return JSONResponse({"ok": True})
+
+
+@router.get("/api/agents/{name}/plugin-health")
+async def get_plugin_health(
+    name: str, request: Request, _: Caller = Depends(require_operator)
+) -> JSONResponse:
+    """What the agent's plugin last reported: each piece ok or degraded. 404 until it reports."""
+    reports: dict[str, Any] | None = getattr(request.app.state, "plugin_health", None)
+    report = (reports or {}).get(name)
+    if report is None:
+        raise NotFound(f"no plugin health reported by {name}")
+    pieces = {k: ("ok" if v == "loaded" else "degraded") for k, v in report["pieces"].items()}
+    return JSONResponse({"agent": name, "pieces": pieces})
 
 
 @router.post("/api/activity/events", status_code=202)

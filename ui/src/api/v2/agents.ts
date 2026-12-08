@@ -134,7 +134,8 @@ export function usePluginHealth(name: string): AreaQuery<PluginHealth> {
 export function useGrantSlots(): AreaQuery<SlotLike[]> {
   const q = useAreaQuery<SlotLike[] | { slots: SlotLike[] }>(['grant-slots'], ENDPOINTS.slots)
   if (q.status !== 'ok') return q
-  return { status: 'ok', data: list(q.data, 'slots') }
+  // The box lists its own agents as synthetic rows; they are not slots anyone can be granted.
+  return { status: 'ok', data: list(q.data, 'slots').filter((s) => !(s as { _synthetic?: boolean })._synthetic) }
 }
 
 const UTILITY_TYPES = new Set(['embedding', 'reranking', 'transcription', 'tts'])

@@ -128,7 +128,7 @@ describe('the installs rows', () => {
 describe('revoking', () => {
   test('test_revoke_confirms_and_names_the_install', async () => {
     const m = await open()
-    await click(button(row('laptop'), COPY.action.revoke))
+    await click(row('laptop').querySelector('button[aria-label="Revoke laptop"]'))
     expect(document.body.textContent).toContain('Revoke laptop')
     expect(calls.some((c) => c.url.endsWith('/revoke'))).toBe(false)
     m.unmount()
@@ -136,7 +136,7 @@ describe('revoking', () => {
 
   test('test_revoke_twice_sends_one_request', async () => {
     const m = await open()
-    await click(button(row('laptop'), COPY.action.revoke))
+    await click(row('laptop').querySelector('button[aria-label="Revoke laptop"]'))
     const modal = document.querySelector('.u-modal')!
     const confirm = button(modal, COPY.action.revoke)!
     await act(async () => {
@@ -152,11 +152,31 @@ describe('revoking', () => {
     stub(500)
     const m = mount(<Installs agent={AGENT} baseUrl="https://box" />)
     await settle()
-    await click(button(row('laptop'), COPY.action.revoke))
+    await click(row('laptop').querySelector('button[aria-label="Revoke laptop"]'))
     await click(button(document.querySelector('.u-modal')!, COPY.action.revoke))
     await settle()
     expect(row('laptop').querySelector('.u-mark')?.getAttribute('data-tip')).toBe(COPY.state.active)
-    expect(button(row('laptop'), COPY.action.revoke)).toBeTruthy()
+    expect(row('laptop').querySelector('button[aria-label="Revoke laptop"]')).toBeTruthy()
+    m.unmount()
+  })
+})
+
+describe('a Hermes profile installs', () => {
+  test('test_hermes_profile_shows_this_box_row_when_plugin_health_is_missing', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) =>
+        Promise.resolve(url.includes('/installs') ? json({ installs: [] }) : json({ error: { code: 'not_found' } }, 404)),
+      ),
+    )
+    const hermes: Agent = { ...AGENT, name: 'hermes', kind: 'hermes-profile' }
+    const m = mount(<Installs agent={hermes} baseUrl="https://box" />)
+    await settle()
+    const rows = all('.u-list[data-list="installs"] .u-list-row:not(.u-list-head)')
+    expect(rows.length).toBe(1)
+    expect(rows[0].textContent).toContain(String(COPY.label.thisBox))
+    expect(rows[0].querySelector('[data-tip]')?.getAttribute('data-tip')).toBe(String(COPY.state.noReport))
+    expect(button(document.body, String(COPY.action.add))).toBeUndefined()
     m.unmount()
   })
 })

@@ -30,6 +30,10 @@
   color: var(--lane, var(--fg));
   font-family: var(--font-mono);
   font-size: var(--text-xs);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .u-slotpill-off {
   opacity: 0.5;

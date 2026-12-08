@@ -25,6 +25,12 @@
   background: var(--bg-1);
   border-right: var(--border-w) solid var(--line);
 }
+.agents-group-tip {
+  display: inline-grid;
+  vertical-align: middle;
+  margin-left: var(--space-2);
+  color: var(--fg-4);
+}
 .agents-group-label {
   margin: 0;
   padding: var(--space-4) var(--space-3) var(--space-3);
@@ -285,6 +291,7 @@
 }
 .agents-reach-name {
   display: flex;
+  overflow: hidden;
   flex-direction: column;
   min-width: 0;
   padding: var(--space-3) 0;
@@ -307,3 +314,56 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.agents-slotlead {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  padding-left: var(--space-3);
+  align-items: center;
+  gap: var(--space-2);
+}
+.agents-bankrow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+.agents-bankrow + .agents-bankrow {
+  border-top: var(--border-w) solid var(--line);
+}
+.agents-bankrow .agents-reach-name {
+  flex: 1;
+  min-width: 0;
+}
+.agents-banklink {
+  color: var(--fg);
+  font-weight: var(--weight-bold);
+  text-decoration: none;
+}
+.agents-banklink:hover {
+  text-decoration: underline;
+}
+.agents-rw {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.agents-rw-part {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--fg-3);
+}
+.agents-muted-line {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--text-sm);
+  color: var(--fg-3);
+}
+.agents-section-title .agents-group-tip {
+  margin-left: var(--space-2);
+}
+

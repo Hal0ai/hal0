@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useAgents, useGrantSlots, usePatchGrants, isUtilitySlot } from '../../api/v2/agents'
+import { useAgents, useCreateAgent, useGrantSlots, usePatchGrants, usePluginHealth, isUtilitySlot } from '../../api/v2/agents'
+import { useSlotLoad } from '../../api/hooks/useSlots'
 import type { Agent, SlotLike } from '../../api/v2/types'
-import { agentLane, Banner, Button, Chip, EmptyState, Icon, laneOf, PageHeader, Unavailable } from '../../ui'
+import { agentLane, Banner, Button, Chip, EmptyState, Field, Icon, laneOf, Menu, Modal, PageHeader, SlotPill, StateMark, TextInput, Unavailable } from '../../ui'
 import { toHash, type Route } from '../../app/route'
 import { GrantsDrawer } from './GrantsDrawer'
 import { AddInstallModal } from './AddInstallModal'
 import { COPY, KIND_LABEL, fill } from './copy'
-import { HealthMarkHost } from './AgentCard'
+import { degradedPiece } from './AgentCard'
 import { HelperSlot } from './HelperSlot'
 import { Installs } from './Installs'
 import './agents.css'
@@ -26,8 +27,73 @@ function Glyph({ agent, large }: { agent: Agent; large?: boolean }) {
 
 const isLoaded = (s: SlotLike | undefined) => Boolean(s) && ['ready', 'serving', 'idle', 'loaded'].includes(String(s?.state))
 
+/** The state mark of a list row. A word never shows; the tip carries it. A degraded Hermes plugin outranks the slot. */
 function SlotDot({ slot }: { slot: string }) {
   return <span className="agents-dot" data-lane={laneOf(slot)} />
+}
+
+function SlotMark({ slot, state }: { slot: string; state: SlotLike | undefined }) {
+  if (!slot) return <StateMark tone="idle" tip={String(COPY.tip.noSlot)} />
+  return state?.state === 'ready' ? (
+    <StateMark tone="ok" tip={fill(String(COPY.tip.slotReady), { slot })} />
+  ) : (
+    <StateMark tone="idle" tip={fill(String(COPY.tip.slotNotReady), { slot })} />
+  )
+}
+
+function HermesMark({ name, slot, state }: { name: string; slot: string; state: SlotLike | undefined }) {
+  const health = usePluginHealth(name)
+  const piece = health.status === 'ok' ? degradedPiece(health.data) : null
+  if (piece) return <StateMark tone="warn" tip={fill(String(COPY.tip.degraded), { piece })} />
+  return <SlotMark slot={slot} state={state} />
+}
+
+function RowMark({ agent, slot, state }: { agent: Agent; slot: string; state: SlotLike | undefined }) {
+  return agent.kind === 'hermes-profile' ? <HermesMark name={agent.name} slot={slot} state={state} /> : <SlotMark slot={slot} state={state} />
+}
+
+/** The New agent control: a popover that offers a Hermes profile or an outside agent. */
+function NewHermesModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const create = useCreateAgent()
+  const [name, setName] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const valid = /^[a-z][a-z0-9-]{0,31}$/.test(name)
+  useEffect(() => {
+    if (open) {
+      setName('')
+      setError(null)
+    }
+  }, [open])
+  const submit = async () => {
+    if (!valid) return
+    try {
+      await create.run({ name, kind: 'hermes-profile' })
+      onClose()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(COPY.text.newHermesFailed))
+    }
+  }
+  return (
+    <Modal
+      title={String(COPY.text.newHermesTitle)}
+      open={open}
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            {COPY.action.cancel}
+          </Button>
+          <Button variant="primary" disabled={!valid} pending={create.pending} onClick={() => void submit()}>
+            {String(COPY.text.newAgent)}
+          </Button>
+        </>
+      }
+    >
+      <Field label={String(COPY.text.newHermesName)} error={error ?? undefined}>
+        <TextInput value={name} onChange={setName} mono label={String(COPY.text.newHermesName)} onCommit={() => void submit()} />
+      </Field>
+    </Modal>
+  )
 }
 
 /** The agents area: a list of agents beside the selected agent's page. */
@@ -37,6 +103,7 @@ export function AgentsView({ route }: { route: Route }) {
   const [selected, setSelected] = useState<string | null>(route.id ?? null)
   const [detail, setDetail] = useState<boolean>(Boolean(route.id))
   const [adding, setAdding] = useState(false)
+  const [addingHermes, setAddingHermes] = useState(false)
   const patch = usePatchGrants(selected ?? '')
 
   useEffect(() => {
@@ -48,6 +115,8 @@ export function AgentsView({ route }: { route: Route }) {
 
   const list: Agent[] = agents.status === 'ok' ? agents.data : []
   const slotList: SlotLike[] = slots.status === 'ok' ? slots.data : []
+  // No box setting names the default agent yet: it is hal0 when present, else the first Hermes profile.
+  const defaultName = (list.find((a) => a.name === 'hal0') ?? list.find((a) => a.kind === 'hermes-profile'))?.name
   const slotOf = (name: string) => slotList.find((s) => s.name === name)
 
   // The first agent is open when none is picked, so the wide page is never empty.
@@ -56,8 +125,8 @@ export function AgentsView({ route }: { route: Route }) {
   const groups = useMemo(
     () =>
       [
-        { key: 'hermes', label: SECTION.hermesGroup, agents: list.filter((a) => a.kind === 'hermes-profile') },
-        { key: 'outside', label: SECTION.externalGroup, agents: list.filter((a) => a.kind !== 'hermes-profile') },
+        { key: 'hermes', label: SECTION.hermesGroup, tip: String(COPY.tip.hermesGroup), agents: list.filter((a) => a.kind === 'hermes-profile') },
+        { key: 'outside', label: SECTION.externalGroup, tip: String(COPY.tip.outsideGroup), agents: list.filter((a) => a.kind !== 'hermes-profile') },
       ].filter((g) => g.agents.length > 0),
     [list],
   )
@@ -65,7 +134,6 @@ export function AgentsView({ route }: { route: Route }) {
   const row = (a: Agent) => {
     const slot = a.grants.default_slot
     const st = slotOf(slot)
-    const hermes = a.kind === 'hermes-profile'
     return (
       <button
         key={a.name}
@@ -80,17 +148,13 @@ export function AgentsView({ route }: { route: Route }) {
         <span className="agents-row-x">
           <b>
             {a.name}
-            {a.name === 'hal0' ? <Chip tip={String(COPY.tip.defaultAgent)}>{String(COPY.label.default)}</Chip> : null}
+            {a.name === defaultName ? <Chip tip={String(COPY.tip.defaultAgent)}>{String(COPY.label.default)}</Chip> : null}
           </b>
-          {slot ? (
-            <span className="agents-row-sub">
-              <SlotDot slot={slot} />
-              slot {slot}
-              {hermes && st && !isLoaded(st) ? <Chip tone="warn">{String(COPY.text.unloaded)}</Chip> : null}
-            </span>
-          ) : null}
+          <span className="agents-row-sub">
+            <RowMark agent={a} slot={slot} state={st} />
+            {slot ? <SlotPill slot={slot} kind="model" off={st?.state !== 'ready'} /> : null}
+          </span>
         </span>
-        <HealthMarkHost name={a.name} />
         <Icon name="right" />
       </button>
     )
@@ -104,9 +168,18 @@ export function AgentsView({ route }: { route: Route }) {
         title={String(COPY.header.agents)}
         tip={String(COPY.text.pageTip)}
         actions={
-          <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
-            {String(COPY.text.newAgent)}
-          </Button>
+          <Menu
+            label={String(COPY.text.newAgent)}
+            items={[
+              { key: 'hermes', label: String(COPY.label.hermesProfile), icon: 'plus', tip: String(COPY.tip.newHermes), onSelect: () => setAddingHermes(true) },
+              { key: 'outside', label: String(COPY.label.outsideAgent), icon: 'plus', tip: String(COPY.tip.newOutside), onSelect: () => setAdding(true) },
+            ]}
+            trigger={
+              <Button variant="primary" icon="plus">
+                {String(COPY.text.newAgent)}
+              </Button>
+            }
+          />
         }
       />
 
@@ -117,7 +190,12 @@ export function AgentsView({ route }: { route: Route }) {
           {agents.status === 'ok' && list.length === 0 ? <EmptyState title={String(COPY.text.noAgents)} /> : null}
           {groups.map((g) => (
             <section key={g.key}>
-              <h2 className="agents-group-label">{g.label}</h2>
+              <h2 className="agents-group-label">
+                {g.label}
+                <span className="agents-group-tip" data-tip={g.tip} tabIndex={0}>
+                  <Icon name="info" />
+                </span>
+              </h2>
               {g.agents.map(row)}
             </section>
           ))}
@@ -128,6 +206,7 @@ export function AgentsView({ route }: { route: Route }) {
         </div>
       </div>
 
+      <NewHermesModal open={addingHermes} onClose={() => setAddingHermes(false)} />
       <AddInstallModal agent={null} open={adding} onClose={() => setAdding(false)} baseUrl={window.location.origin} />
     </div>
   )
@@ -149,6 +228,7 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
   const slot = agent.grants.default_slot
   const st = slots.find((s) => s.name === slot)
   const chat: Route = { area: 'chat', params: { agent: agent.name } }
+  const load = useSlotLoad()
   const pick = async (name: string) => {
     const g = agent.grants
     const granted = g.slots.includes(name) ? g.slots : [...g.slots, name]
@@ -198,7 +278,15 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
           ))}
         </div>
         {hermes && slot && st && !isLoaded(st) ? (
-          <Banner tone="warn" title={fill(String(COPY.text.slotNotLoaded), { slot })} />
+          <Banner
+            tone="warn"
+            title={fill(String(COPY.text.slotNotLoaded), { slot })}
+            action={
+              <Button variant="ghost" size="sm" pending={load.isPending} onClick={() => load.mutate(slot)}>
+                {fill(String(COPY.text.loadSlot), { slot })}
+              </Button>
+            }
+          />
         ) : null}
       </section>
 
