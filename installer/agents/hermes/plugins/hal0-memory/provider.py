@@ -1062,12 +1062,6 @@ class Hal0MemoryProvider(MemoryProvider):  # type: ignore[misc]
                 **_project_kwargs(project),
             )
         except Hal0MemoryClientError as exc:
-            if exc.status_code in (404, 405):
-                # HAL0-SUNSET: v2.0.0 — a hal0-api from before the reflect
-                # route (older than the plugin); drop it with the 1.x line.
-                return self._reflect_fallback(
-                    query, max_tokens, "this hal0 has no reflect route (update hal0)", project
-                )
             logger.debug("hal0-memory reflect failure: %s", exc)
             return json.dumps({"status": "error", "error": f"reflect unavailable: {exc}"})
         if result.get("status") == "unsupported":

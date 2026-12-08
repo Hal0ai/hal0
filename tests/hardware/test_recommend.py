@@ -219,7 +219,6 @@ def test_seeded_slot_carries_container_runtime_and_profile(monkeypatch) -> None:
     monkeypatch.setattr("hal0.providers._gpu.kfd_present", lambda *a, **k: True)
     monkeypatch.setattr("hal0.providers._gpu.render_node_present", lambda *a, **k: True)
     rec = recommend_primary_slot(_amd_uma_host(96))
-    assert rec["runtime"] == "container"
     # Strix-Halo-class AMD UMA with ROCm reachable → ROCm device (#1888: never
     # gpu-vulkan — the runner image's Vulkan backend emits invalid tokens).
     assert rec["device"] == "gpu-rocm"
@@ -320,4 +319,3 @@ def test_seeded_slot_validates_as_slotconfig() -> None:
     rec.pop("_meta", None)
     slot = SlotConfig.model_validate(rec)
     assert slot.profile == "chat"
-    assert slot.runtime == "container"

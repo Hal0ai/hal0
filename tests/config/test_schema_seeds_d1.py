@@ -22,7 +22,6 @@ def test_comfyui_seed_profile() -> None:
 def test_seed_img_toml_validates() -> None:
     raw = tomllib.loads((_SEEDED_SLOTS_DIR / "img.toml").read_text(encoding="utf-8"))
     cfg = SlotConfig.model_validate(raw)
-    assert cfg.runtime == "container"
     assert cfg.profile == "comfyui"
     assert cfg.provider == "comfyui"
     assert cfg.port == 8188

@@ -63,7 +63,6 @@ def upgraded_tts_box(store: Path) -> Path:
                 "name": "tts",
                 "type": "tts",
                 "device": "cpu",
-                "runtime": "container",
                 "profile": "kokoro",
                 "port": 8085,
             }

@@ -209,7 +209,6 @@ def test_create_flat_body_valid_keys_201(slot_toml: Path, client: TestClient) ->
         json={
             "name": "extra",
             "type": "llm",
-            "runtime": "container",
             "device": "gpu-vulkan",
             "model": "qwen3-4b",
             "default": False,

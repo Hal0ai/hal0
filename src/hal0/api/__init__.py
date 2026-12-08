@@ -1190,8 +1190,8 @@ class BootState:
     stop_memory_reprobe_task: Any = None
     hermes_reconcile_task: asyncio.Task[None] | None = None
     stop_hermes_reconcile_task: Any = None
-    upstream_conversion_task: asyncio.Task[None] | None = None
-    stop_upstream_conversion_task: Any = None
+    upstream_sync_task: asyncio.Task[None] | None = None
+    stop_upstream_sync_task: Any = None
     refresh_policy_task: asyncio.Task[None] | None = None
     stop_refresh_policy_task: Any = None
     write_watch_task: asyncio.Task[None] | None = None
@@ -1374,75 +1374,54 @@ async def _boot_model_cache(app: FastAPI, ctx: BootState) -> None:
     ctx.fetch_and_cache = _fetch_and_cache
 
 
-async def _run_upstream_conversion(
+async def _sync_upstream_models(
     registry: UpstreamRegistry,
     model_cache: dict[str, list[str]],
     discovery: DiscoveryCache | None,
 ) -> None:
-    """Convert pre-catalog upstream rows once their providers answer; never raises.
+    """Keep every curated provider's stored rows current; never raises.
 
-    Unreachable providers are deferred (row untouched, retried next boot), so
-    this is safe to run on every boot. Afterwards each other curated provider's
-    listing is fetched once and newly offered models are stored as switched-off
-    rows (:func:`hal0.upstreams.convert.sync_new_models`). Cancellation is the one thing that passes
-    through, so shutdown can stop it.
+    Each curated provider's listing is fetched once and newly offered models
+    are stored as switched-off rows (:func:`hal0.upstreams.sync.sync_new_models`).
+    Cancellation is the one thing that passes through, so shutdown can stop it.
     """
-    from hal0.config import paths
-    from hal0.upstreams import convert
+    from hal0.upstreams import sync
 
+    names = [u.name for u in registry.list() if participates(u)]
     try:
-        result = await convert.convert_legacy_upstreams(
-            registry,
-            providers_toml=paths.etc() / "providers.toml",
-            model_cache=model_cache,
-            discovery=discovery,
+        await asyncio.gather(
+            *(
+                sync.sync_new_models(registry, name, model_cache=model_cache, discovery=discovery)
+                for name in names
+            )
         )
-    except Exception as exc:
-        log.warning("upstreams.convert.failed", error=type(exc).__name__)
-        return
-    if result.converted or result.deferred:
-        log.info(
-            "upstreams.convert.done",
-            converted=len(result.converted),
-            deferred=len(result.deferred),
-            folded_provider_rows=result.folded_provider_rows,
-        )
-    # Keep every other curated provider's rows current: models it has started
-    # offering become switched-off rows. A row converted just now came from the
-    # same listing, so it is skipped.
-    # sync_new_models logs and swallows its own failures.
-    names = [u.name for u in registry.list() if participates(u) and u.name not in result.converted]
-    await asyncio.gather(
-        *(
-            convert.sync_new_models(registry, name, model_cache=model_cache, discovery=discovery)
-            for name in names
-        )
-    )
+    except Exception as exc:  # a provider's failure must not take the boot down
+        log.warning("upstreams.sync.failed", error=type(exc).__name__)
 
 
-async def _boot_upstream_conversion(app: FastAPI, ctx: BootState) -> None:
-    """Phase - convert pre-catalog upstream rows to per-model rows, off the startup path.
+async def _boot_upstream_sync(app: FastAPI, ctx: BootState) -> None:
+    """Phase - keep curated upstream rows current, off the startup path.
 
     Scheduled, not awaited: boot never waits on a provider. Runs after the
-    model cache exists so a converted row's routing switches without a restart.
+    model cache exists so a new row's routing switches without a restart.
     """
     registry = ctx.upstreams
     if registry is not None:
-        ctx.upstream_conversion_task = asyncio.create_task(
-            _run_upstream_conversion(
+        ctx.upstream_sync_task = asyncio.create_task(
+            _sync_upstream_models(
                 registry, ctx.model_cache, getattr(app.state, "upstream_discovery", None)
             ),
-            name="upstream-conversion",
+            name="upstream-sync",
         )
 
-    async def _stop_upstream_conversion_task() -> None:
-        task = ctx.upstream_conversion_task
+    async def _stop_upstream_sync_task() -> None:
+        task = ctx.upstream_sync_task
         if task is not None:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
 
-    ctx.stop_upstream_conversion_task = _stop_upstream_conversion_task
+    ctx.stop_upstream_sync_task = _stop_upstream_sync_task
 
 
 async def _boot_audit_store(app: FastAPI, ctx: BootState) -> None:
@@ -3133,9 +3112,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _run_boot_phase(report, "local_attribution", lambda: _boot_local_attribution(app, ctx))
     await _run_boot_phase(report, "registries", lambda: _boot_registries(app, ctx))
     await _run_boot_phase(report, "model_cache", lambda: _boot_model_cache(app, ctx))
-    await _run_boot_phase(
-        report, "upstream_conversion", lambda: _boot_upstream_conversion(app, ctx)
-    )
+    await _run_boot_phase(report, "upstream_sync", lambda: _boot_upstream_sync(app, ctx))
     await _run_boot_phase(report, "audit_store", lambda: _boot_audit_store(app, ctx))
     await _run_boot_phase(report, "slot_manager", lambda: _boot_slot_manager(app, ctx))
     await _run_boot_phase(report, "dispatcher", lambda: _boot_dispatcher(app, ctx))
@@ -3166,9 +3143,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # booted process. See _boot_brain_lane's docstring.
         await _run_boot_phase(report, "brain_lane", lambda: _boot_brain_lane(app, ctx))
     except BaseException:
-        if ctx.stop_upstream_conversion_task is not None:
+        if ctx.stop_upstream_sync_task is not None:
             with contextlib.suppress(Exception):
-                await ctx.stop_upstream_conversion_task()
+                await ctx.stop_upstream_sync_task()
         if ctx.stop_refresh_task is not None:
             with contextlib.suppress(Exception):
                 await ctx.stop_refresh_task()
@@ -3186,7 +3163,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             # Each teardown callback is bounded (#2727): one that never
             # returns must not hold the unwind until systemd's SIGKILL.
             for name, stop in (
-                ("upstream_conversion_task", ctx.stop_upstream_conversion_task),
+                ("upstream_sync_task", ctx.stop_upstream_sync_task),
                 ("refresh_task", ctx.stop_refresh_task),
                 ("gpu_arbiter_idle_loop", ctx.stop_gpu_arbiter_idle_loop),
                 ("image_drift_task", ctx.stop_image_drift_task),

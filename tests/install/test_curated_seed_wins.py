@@ -36,8 +36,8 @@ _SEEDS_DIR = _REPO_ROOT / "installer" / "etc-hal0" / "slots"
 #: The two curated seeds the ordering bug destroyed, and the values that prove
 #: the curated file (not a derived scaffold) is what's on disk.
 _CURATED_EXPECTATIONS = {
-    "agent": {"profile": "agent", "runtime": "container", "port": 8081},
-    "brain": {"profile": "brain", "runtime": "container", "port": 8089},
+    "agent": {"profile": "agent", "port": 8081},
+    "brain": {"profile": "brain", "port": 8089},
 }
 
 

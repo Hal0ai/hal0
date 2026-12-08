@@ -21,7 +21,6 @@ from fastapi.testclient import TestClient
 from hal0.api._settings_apply import get_registry
 from hal0.services.public_url import (
     declared_public_url,
-    declared_public_url_and_source,
     public_url_setting,
 )
 
@@ -75,18 +74,8 @@ def test_reader_has_nothing_for_a_service_without_a_setting() -> None:
     assert declared_public_url("no-such-service") == ""
 
 
-def test_setting_wins_over_the_variable(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A box that set the variable and later fills in the setting gets the setting."""
-    monkeypatch.setenv("HAL0_OPENWEBUI_PUBLIC_URL", "https://old-chat.example.com")
+def test_the_setting_is_the_address() -> None:
     _write_config('[network]\nopenwebui_public_url = "https://chat.example.com"\n')
-    assert declared_public_url("openwebui") == "https://chat.example.com"
-
-
-def test_variable_still_answers_while_the_setting_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An update changes nothing for a box that declared the address in api.env."""
-    monkeypatch.setenv("HAL0_OPENWEBUI_PUBLIC_URL", " https://chat.example.com/ ")
-    assert declared_public_url("openwebui") == "https://chat.example.com"
-    _write_config('[network]\ncomfyui_public_url = "https://comfyui.example.com"\n')
     assert declared_public_url("openwebui") == "https://chat.example.com"
 
 
@@ -112,59 +101,6 @@ def test_an_unchanged_file_is_not_parsed_again(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(loader, "load_hal0_config", _boom)
     assert declared_public_url("openwebui") == "https://chat.example.com"
     assert declared_public_url("comfyui") == ""
-
-
-def test_an_unreadable_config_falls_back_to_the_variable(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A broken hal0.toml must not take the links away from a box that declared them in api.env."""
-    monkeypatch.setenv("HAL0_OPENWEBUI_PUBLIC_URL", "https://chat.example.com")
-    _write_config("[network\nthis is not toml")
-    assert declared_public_url("openwebui") == "https://chat.example.com"
-    assert declared_public_url("comfyui") == ""
-
-
-def test_the_reader_says_where_an_address_came_from(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Setting or variable: a page can then explain a link whose Settings field is empty."""
-    assert declared_public_url_and_source("openwebui") == ("", "")
-    monkeypatch.setenv("HAL0_OPENWEBUI_PUBLIC_URL", "https://old-chat.example.com")
-    assert declared_public_url_and_source("openwebui") == ("https://old-chat.example.com", "env")
-    _write_config('[network]\nopenwebui_public_url = "https://chat.example.com"\n')
-    assert declared_public_url_and_source("openwebui") == ("https://chat.example.com", "setting")
-    assert declared_public_url_and_source("comfyui") == ("", "")
-    assert declared_public_url_and_source("no-such-service") == ("", "")
-
-
-@pytest.mark.parametrize(
-    "bad",
-    [
-        "javascript:alert(1)",
-        "ftp://chat.example.com",
-        "chat.example.com",
-        "https://user:pw@chat.example.com",
-        "https://chat.example.com/?next=1",
-        "https://chat.example.com/" + "a" * 2000,
-    ],
-)
-def test_a_variable_the_setting_would_refuse_is_not_a_link(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, bad: str
-) -> None:
-    """The variable is held to the setting's rule, and a dropped value is logged once, not per poll."""
-    monkeypatch.setenv("HAL0_OPENWEBUI_PUBLIC_URL", bad)
-    with caplog.at_level("WARNING", logger="hal0.services.public_url"):
-        assert declared_public_url_and_source("openwebui") == ("", "")
-        assert declared_public_url("openwebui") == ""
-    ignored = [r for r in caplog.records if "public_url_variable_ignored" in r.getMessage()]
-    assert len(ignored) == 1
-    assert "HAL0_OPENWEBUI_PUBLIC_URL" in ignored[0].getMessage()
-    # The refused value never reaches the log: it may hold a user name and password.
-    assert bad not in ignored[0].getMessage()
-    assert "pw@" not in ignored[0].getMessage() and "alert" not in ignored[0].getMessage()
-
-
-def test_a_variable_is_normalised_like_the_setting(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HAL0_COMFYUI_PUBLIC_URL", " HTTPS://ComfyUI.Example.com:443/ ")
-    assert declared_public_url("comfyui") == "https://comfyui.example.com"
-    monkeypatch.setenv("HAL0_COMFYUI_PUBLIC_URL", "http://192.0.2.10:8188")
-    assert declared_public_url("comfyui") == "http://192.0.2.10:8188"
 
 
 def test_the_setting_behind_each_variable_is_named() -> None:
@@ -201,24 +137,12 @@ def test_urls_behind_a_proxy_use_the_network_setting(client: TestClient) -> None
     )
 
 
-def test_urls_say_whether_an_address_is_the_setting_or_the_variable(
-    monkeypatch: pytest.MonkeyPatch, client: TestClient
-) -> None:
-    """``<app>_source``: ``""`` with nothing declared, ``"env"`` for the variable, ``"setting"``
-    for hal0.toml, per app, on a direct hit and behind a proxy alike."""
+def test_urls_say_whether_an_address_is_declared(client: TestClient) -> None:
+    """``<app>_source``: ``""`` with nothing declared, ``"setting"`` for hal0.toml,
+    per app, on a direct hit and behind a proxy alike."""
     for headers in ({"host": "hal0-test.lan:8080"}, _PROXY):
         body = client.get("/api/config/urls", headers=headers).json()
         assert [body[f"{app}_source"] for app in ("openwebui", "comfyui", "hermes")] == ["", "", ""]
-
-    monkeypatch.setenv("HAL0_OPENWEBUI_PUBLIC_URL", "https://old-chat.example.com")
-    monkeypatch.setenv("HAL0_HERMES_PUBLIC_URL", "https://hermes.example.com")
-    _write_config('[network]\ncomfyui_public_url = "https://comfyui.example.com"\n')
-    for headers in ({"host": "hal0-test.lan:8080"}, _PROXY):
-        body = client.get("/api/config/urls", headers=headers).json()
-        assert body["openwebui"] == "https://old-chat.example.com", body
-        assert body["openwebui_source"] == "env", body
-        assert body["comfyui_source"] == "setting", body
-        assert body["hermes_source"] == "env", body
 
     _write_config('[network]\nopenwebui_public_url = "https://chat.example.com"\n')
     body = client.get("/api/config/urls", headers=_PROXY).json()

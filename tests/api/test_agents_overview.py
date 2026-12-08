@@ -346,12 +346,6 @@ def test_overview_pi_installed_behind_pin(client_pi):
     }
 
 
-def test_overview_desktop_link_from_env(client_ready, monkeypatch):
-    monkeypatch.setenv("HAL0_HERMES_PUBLIC_URL", "https://h.example/")
-    body = client_ready.get("/api/agents/hermes/overview?refresh=1").json()
-    assert body["links"]["desktop"] == "https://h.example"
-
-
 def test_overview_pi_not_installed_returns_pin_only(client_pi_empty):
     body = client_pi_empty.get("/api/agents/pi/overview").json()
     assert body == {

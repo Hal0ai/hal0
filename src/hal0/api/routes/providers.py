@@ -9,7 +9,7 @@ Endpoints:
   POST   /api/upstreams/{name}/test      — probe reachability + auth
   GET    /api/upstreams/{name}/models    — stored model rows merged with discovery
   PATCH  /api/upstreams/{name}/models/{id} — enable, retype or price one model
-  POST   /api/upstreams/{name}/refresh   — refetch discovery (converts an uncurated row)
+  POST   /api/upstreams/{name}/refresh   — refetch discovery (stores new models on a curated row)
   GET    /api/providers/catalog          — static integration catalog
   POST   /api/providers/probe            — check a URL + key and list models, saving nothing
   GET    /api/providers                  — configured providers (alias of upstreams)
@@ -285,7 +285,8 @@ class UpstreamCreateBody(BaseModel):
     afterwards via ``POST /api/providers/{name}/credentials`` so secrets never
     transit the CRUD surface. With ``models`` present (even empty) the row is
     curated and routes exactly its enabled entries; with ``models`` omitted it is
-    created uncurated, as before per-model rows, and converts later.
+    created uncurated: it stores no model rows and serves what the provider
+    advertises right now.
     """
 
     model_config = {"extra": "forbid"}
@@ -765,7 +766,7 @@ async def _listing(
 
     With ``store_new`` (the refresh route) a fresh discovery answer is also
     written back: each offered model with no stored row becomes a switched-off
-    row (:func:`hal0.upstreams.convert.sync_new_models`), so the listing shows
+    row (:func:`hal0.upstreams.sync.sync_new_models`), so the listing shows
     it from the stored rows.
     """
     if _is_protected(u):
@@ -779,7 +780,7 @@ async def _listing(
             "models": _live_rows(request, u),
         }
     if not u.curated:
-        # Awaiting conversion: nothing is stored, so show what is served today.
+        # No stored rows: the row serves what the provider advertises right now.
         return {
             "name": u.name,
             "curated": False,
@@ -791,9 +792,9 @@ async def _listing(
         }
     found, fetched_at, stale = await _discovered(request, u, force=force)
     if store_new and not stale:
-        from hal0.upstreams import convert
+        from hal0.upstreams import sync
 
-        await convert.sync_new_models(
+        await sync.sync_new_models(
             request.app.state.upstreams,
             u.name,
             model_cache=getattr(request.app.state, "upstream_models", None),
@@ -831,7 +832,7 @@ async def patch_upstream_model(
     _refuse_protected(u)
     if not u.curated:
         raise UpstreamNotCuratedHTTP(
-            f"upstream {name!r} is not converted yet; refresh when the provider is reachable",
+            f"upstream {name!r} stores no model rows; create it with models to curate them",
             details={"name": name},
         )
     sent = body.model_fields_set
@@ -896,26 +897,12 @@ async def patch_upstream_model(
     return next(r for r in _merged_rows(updated, discovered) if r["id"] == model_id)
 
 
-def _deferred_warning(u: Any, reason: str | None) -> str:
-    """Operator-facing text for a row the converter left alone; no key, URL or error text."""
-    if reason in ("backup_failed", "write_failed"):
-        return (
-            "the config file could not be written, so the row was not converted; check the hal0 log"
-        )
-    if reason == "no_valid_models":
-        return "the provider's model list had no usable ids, so the row was not converted"
-    if reason in ("unreachable", "no_models"):
-        return f"the provider returned no models; {_why_unreachable(u)}"
-    return "the row changed while it was being converted; refresh again"
-
-
-def _why_unreachable(u: Any) -> str:
-    """Class-wise hint for an empty provider answer; never carries a key or a URL."""
-    if not u.url:
-        return "no url is configured"
-    if u.auth_style != "none" and u.auth_value_env and not os.environ.get(u.auth_value_env):
-        return "no key is configured"
-    return "check the url and key, then refresh again"
+def _uncurated_warning() -> str:
+    """Why a refresh changed nothing: the row stores no model rows."""
+    return (
+        "this upstream stores no model rows — it serves what the provider "
+        "advertises right now; create it with models to curate them"
+    )
 
 
 @router.post("/upstreams/{name}/refresh")
@@ -923,35 +910,15 @@ async def refresh_upstream_models(name: str, request: Request) -> dict[str, Any]
     """Refetch a provider's model list and return the listing.
 
     On a curated row discovery is refetched and each model the provider newly
-    offers is stored as a switched-off row (``GET …/models`` never writes). On
-    an uncurated, plain remote
-    row the one-time conversion runs for that row first (same rules, backup and
-    warnings as the boot converter). A provider that cannot be reached leaves
-    the row untouched and answers ``stale: true``, not an error.
+    offers is stored as a switched-off row (``GET …/models`` never writes). An
+    uncurated row stores no model rows at all: its listing is read live and
+    nothing is written. A provider that cannot be reached leaves the row
+    untouched and answers ``stale: true``, not an error.
     """
     u = _lookup_upstream(request, name)
     _refuse_protected(u)
     if not u.curated:
-        from hal0.upstreams import convert
-
-        warning: str | None = None
-        reason: str | None = None
-        try:
-            result = await convert.convert_legacy_upstreams(
-                request.app.state.upstreams,
-                providers_toml=paths.etc() / "providers.toml",
-                model_cache=getattr(request.app.state, "upstream_models", None),
-                discovery=_discovery_cache(request),
-                only=name,
-            )
-            reason = result.deferred_reasons.get(name)
-        except Exception as exc:
-            _log.warning("upstream.refresh_convert_failed", name=name, error=type(exc).__name__)
-            warning = f"conversion failed ({type(exc).__name__}); the row was not changed"
-        u = _lookup_upstream(request, name)
-        if warning is None and not u.curated:
-            warning = _deferred_warning(u, reason)
-        return await _listing(request, u, warning=warning)
+        return await _listing(request, u, warning=_uncurated_warning())
     return await _listing(request, u, force=True, store_new=True)
 
 

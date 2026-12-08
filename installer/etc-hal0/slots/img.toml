@@ -21,7 +21,6 @@ provider = "comfyui"
 # Vulkan lane to derive. On a kfd-less box this seeds as an inactive tile and
 # first use refuses loudly, naming the absent /dev/kfd and how to forward it.
 device = "gpu-rocm"
-runtime = "container"
 profile = "comfyui"
 port = 8188
 n_gpu_layers = -1

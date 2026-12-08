@@ -553,16 +553,6 @@ class SlotConfig(BaseModel):
     # ``SlotManager.load()``'s empty-model guard, and every routability check
     # already required a model id. A file still carrying ``enabled`` is refused
     # (REMOVED_SLOT_KEYS).
-    # HAL0-SUNSET: v2.0.0 — runtime is Literal["container"] only; field is ceremony, drop it.
-    runtime: Literal["container"] = Field(
-        default="container",
-        description=(
-            "DEPRECATED (kept one release): slot runtime engine. 'container' "
-            "(podman, managed by ContainerProvider) is the only runtime; "
-            "legacy values are migrated on load. See the "
-            "container-runtime design doc §3."
-        ),
-    )
     profile: str | None = Field(
         default=None,
         description=(
@@ -3926,24 +3916,13 @@ class MemoryConfig(BaseModel):
             "store still on its pre-two-bank layout. Needs a hal0-api restart."
         ),
     )
-    # HAL0-SUNSET: v2.0.0 — 'cognee' engine literal retired here. It is no
-    # longer an accepted config value (was previously a back-compat alias
-    # that resolved to hindsight at runtime). provider_from_config's runtime
-    # resolution still treats any *unrecognized* engine as Hindsight as a
-    # defense-in-depth fallback for callers that bypass this validator
-    # (e.g. duck-typed namespaces), but a hal0.toml with engine = "cognee"
-    # now fails config validation outright — the Cognee store has been dark
-    # since v0.4.
     engine: str = Field(
         default="hindsight",
         description=(
             "Active memory engine. 'hindsight' (default) is the platform "
             "engine; 'pgvector' is the in-memory, non-durable fallback. "
             "'mem0' is accepted but not implemented: hal0 logs a warning and "
-            "runs Hindsight. The legacy "
-            "'cognee' value was retired in v1.0.0 (the Cognee store has been "
-            "dark since v0.4 and its wrapper was removed) — a hal0.toml "
-            "still carrying it must be updated to 'hindsight'."
+            "runs Hindsight. Any other value is refused."
         ),
     )
 

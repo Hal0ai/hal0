@@ -174,18 +174,6 @@ class TestLegacyRuntimeRejected:
     than a silent migration — a fail-loud signal for hand-edited TOMLs.
     """
 
-    def test_runtime_default_is_container(self) -> None:
-        s = SlotConfig(name="primary", port=8081)
-        assert s.runtime == "container"
-
-    def test_legacy_runtime_rejected(self) -> None:
-        with pytest.raises(ValidationError):
-            SlotConfig(name="primary", port=8081, runtime="lemonade")
-
-    def test_runtime_rejects_unknown_values(self) -> None:
-        with pytest.raises(ValidationError):
-            SlotConfig(name="primary", port=8081, runtime="bogus")
-
     def test_legacy_provider_rejected(self) -> None:
         with pytest.raises(ValidationError):
             SlotConfig(name="primary", port=8081, provider="lemonade")
@@ -198,8 +186,6 @@ class TestLegacyRuntimeRejected:
         s = SlotConfig(
             name="chat",
             port=8081,
-            runtime="container",
             profile="vulkan",
         )
-        assert s.runtime == "container"
         assert s.profile == "vulkan"

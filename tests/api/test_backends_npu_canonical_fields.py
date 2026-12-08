@@ -95,9 +95,6 @@ def test_npu_load_creates_slot_with_all_canonical_fields(
         f"expected device='npu', got {created_cfg.get('device')!r}"
     )
     assert created_cfg.get("type") == "llm", f"expected type='llm', got {created_cfg.get('type')!r}"
-    assert created_cfg.get("runtime") == "container", (
-        f"expected runtime='container', got {created_cfg.get('runtime')!r}"
-    )
     assert created_cfg.get("profile") == "flm", (
         f"expected profile='flm', got {created_cfg.get('profile')!r}"
     )
@@ -189,7 +186,6 @@ def test_install_slot_model_updates_model_default(
     # canonical fields untouched
     assert cfg["device"] == "npu"
     assert cfg["type"] == "llm"
-    assert cfg["runtime"] == "container"
     assert cfg["profile"] == "flm"
 
 
@@ -233,7 +229,6 @@ def test_install_slot_model_preserves_all_existing_top_level_fields(
     assert cfg["server"] == {"env": {"HSA_XNACK": "1"}}
     assert cfg["port"] == 8081
     assert cfg["device"] == "gpu-vulkan"
-    assert cfg["runtime"] == "container"
     assert cfg["profile"] == "chat"
     assert cfg["type"] == "llm"
     # #1369: no ``enabled`` key to preserve — activation IS ``[model].default``,
@@ -330,7 +325,6 @@ def test_seeded_npu_toml_fields_survive_model_update(
     assert cfg["name"] == "npu"
     assert cfg["port"] == 8088
     assert cfg["device"] == "npu"
-    assert cfg["runtime"] == "container"
     assert cfg["profile"] == "flm"
     assert cfg["type"] == "llm"
     assert cfg["role"] == "utility"

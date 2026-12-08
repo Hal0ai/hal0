@@ -10,7 +10,6 @@
 name = "tts"
 type = "tts"
 device = "cpu"
-runtime = "container"
 profile = "kokoro"
 port = 8085
 n_gpu_layers = 0

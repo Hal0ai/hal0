@@ -291,7 +291,6 @@ def recommend_primary_slot(hw: HardwareInfo) -> dict[str, Any]:
         "name": "chat",
         "port": 8081,
         "device": device,
-        "runtime": "container",
         "profile": profile,
         "provider": "llama-server",
         # ADR-0029: the window is a profile tune, not a slot key. The

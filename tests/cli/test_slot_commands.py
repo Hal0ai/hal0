@@ -522,7 +522,6 @@ def test_cli_slot_create_npu_matches_the_npu_tab_payload(post_capture: dict[str,
     assert post_capture["body"] == {
         "name": "npu-fast",
         "type": "llm",
-        "runtime": "container",
         "binary": "xdna",
         "device": "npu",
         "model": "qwen3.5-0.8b-so5",
@@ -565,7 +564,6 @@ def test_cli_slot_edit_hardware_npu_retargets_to_xdna(put_capture: dict[str, Any
     assert put_capture["path"] == "/api/slots/g/config"
     assert put_capture["body"] == {
         "device": "npu",
-        "runtime": "container",
         "binary": "xdna",
         "profile": "xdna",
     }
