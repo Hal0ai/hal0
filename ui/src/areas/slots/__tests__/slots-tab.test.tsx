@@ -35,12 +35,8 @@ function tab(rows = slotRows([wire(), wire({ name: 'stt', type: 'transcription',
   return mount(<SlotsTab rows={rows} totalBytes={8 * GB} pending={null} onAction={() => undefined} onOpen={() => undefined} />)
 }
 
-/** The icon buttons of a row, without the row menu. */
-const rowIcons = (m: ReturnType<typeof tab>) =>
-  m
-    .all('.slots-acts .u-iconbtn')
-    .map((b) => b.getAttribute('aria-label') ?? '')
-    .filter((l) => l !== 'More')
+/** The buttons a row shows beside its state, without the row menu: only Load, on an unloaded slot with a model. */
+const rowIcons = (m: ReturnType<typeof tab>) => m.all('[data-col=state] button').map((b) => b.textContent ?? '')
 
 describe('slots tab', () => {
   test('test_tabs_follow_route_and_show_counts', async () => {
@@ -87,16 +83,15 @@ describe('slots tab', () => {
 
   test('test_two_groups_share_one_grid', () => {
     const m = tab()
-    expect(m.all('.u-list')).toHaveLength(1)
-    expect(m.all('.u-list-group')).toHaveLength(2)
-    expect(m.all('.u-list-row[data-list=slots]')).toHaveLength(3)
+    expect(m.all('.u-list')).toHaveLength(2)
+    expect(m.all('.slots-grp')).toHaveLength(2)
+    expect(m.all('.u-list-row[data-list=slots]:not(.u-list-head)')).toHaveLength(2)
     m.unmount()
   })
 
-  test('test_state_first_and_no_state_word', () => {
+  test('test_state_mark_and_no_state_word', () => {
     const m = tab()
-    const first = m.q('.u-list-row[data-list=slots] [role=cell][data-col=state]')
-    expect(first.getAttribute('data-kind')).toBe('mark')
+    expect(m.q('.u-list-row[data-list=slots] [role=cell][data-col=state] .u-mark')).toBeTruthy()
     for (const row of m.all('.u-list-row[data-list=slots]')) {
       expect(row.textContent ?? '').not.toMatch(/\b(loaded|unloaded|loading|serving|offline|ready|error)\b/i)
     }
@@ -111,18 +106,19 @@ describe('slots tab', () => {
 
   test('test_agents_cell_empty_when_no_caller', () => {
     const m = tab(slotRows([wire()], []))
-    expect(m.q('[role=cell][data-col=agents]').textContent).toBe('')
+    expect(m.q('[role=cell][data-col=callers]').textContent).toBe('no callers')
+    expect(m.all('[data-col=callers] .u-agent')).toHaveLength(0)
     const withCaller = tab(slotRows([wire()], [agent('hal0', ['agent'])]))
-    expect(withCaller.q('[role=cell][data-col=agents]').textContent).toBe('H')
-    expect(withCaller.q('[data-col=agents] [data-tip]').getAttribute('data-tip')).toBe('hal0')
+    expect(withCaller.q('[role=cell][data-col=callers]').textContent).toBe('Hhal0')
+    expect(withCaller.q('[data-col=callers] [data-tip]').getAttribute('data-tip')).toBe('hal0')
     m.unmount()
     withCaller.unmount()
   })
 
-  test('test_address_only_in_pill_tip', () => {
+  test('test_address_shown_under_the_slot_name', () => {
     const m = tab()
-    expect(m.text()).not.toContain('hal0/agent')
-    expect(m.q('[role=cell][data-col=slot] .u-slotpill').getAttribute('data-tip')).toBe('hal0/agent')
+    expect(m.q('[role=cell][data-col=slot] .slots-addr').textContent).toBe('hal0/agent')
+    expect(m.q('[role=cell][data-col=slot] .slots-jack').textContent).toBe('agent')
     m.unmount()
   })
 
@@ -135,7 +131,7 @@ describe('slots tab', () => {
 
   test('test_menu_items_depend_on_state', async () => {
     const m = tab(slotRows([wire({ status: 'ready' })]))
-    await m.click('.slots-acts .u-menu .u-iconbtn')
+    await m.click('[data-col=actions] .u-menu .u-iconbtn')
     const items = m.all('[role=menuitem]').map((b) => b.textContent)
     expect(items).toContain('Unload')
     expect(items).toContain('Restart')
@@ -146,7 +142,7 @@ describe('slots tab', () => {
   test('test_row_action_icons_follow_state', () => {
     const cases: { slot: Record<string, unknown>; expect: string[] }[] = [
       { slot: { status: 'offline' }, expect: ['Load'] },
-      { slot: { status: 'ready' }, expect: ['Unload', 'Restart'] },
+      { slot: { status: 'ready' }, expect: [] }, // Unload and Restart live in the menu
       { slot: { status: 'warming' }, expect: [] },
       { slot: { status: 'error' }, expect: [] },
       { slot: { status: 'offline', model: null }, expect: [] },
@@ -154,10 +150,6 @@ describe('slots tab', () => {
     for (const c of cases) {
       const m = tab(slotRows([wire(c.slot)]))
       expect(rowIcons(m)).toEqual(c.expect)
-      for (const b of m.all('.slots-acts .u-iconbtn')) {
-        expect(b.getAttribute('data-tip')).toBeTruthy()
-        expect(b.textContent).toBe('')
-      }
       m.unmount()
     }
   })

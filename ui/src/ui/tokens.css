@@ -119,8 +119,19 @@
   --cols-installs: 24px minmax(0, 1fr) 92px 64px 24px 72px 280px;
   --cols-installs-phone: 24px minmax(0, 1fr) auto;
   /* area: slots */
-  --cols-slots: 24px 132px minmax(160px, 1fr) 150px 76px 92px 76px 132px 132px;
-  --cols-slots-phone: auto auto 1fr;
+  --lane-agent: #b68cff;
+  --lane-code: #7fb8ff;
+  --lane-img: #e58fd0;
+  --lane-memory: #7fd6e0;
+  --lane-fast: #ef8f6b;
+  --lane-other: #8a8a8a;
+  --cord-w: 34px;
+  --where-w: 62px;
+  --num-w: 74px;
+  --state-w: 130px;
+  --membar-h: 26px;
+  --cols-slots: minmax(150px, 190px) var(--cord-w) minmax(110px, 170px) var(--cord-w) minmax(190px, 1fr) var(--where-w) var(--num-w) var(--num-w) var(--state-w) 32px;
+  --cols-slots-phone: auto minmax(0, 1fr) auto;
   --cols-models: 24px minmax(160px, 1fr) 96px 76px 132px 132px;
   --cols-models-phone: auto 1fr auto;
   --cols-pulls: 24px minmax(160px, 1fr) 96px 76px 160px 104px;

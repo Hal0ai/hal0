@@ -3,7 +3,8 @@ import type { Tone } from './StateMark'
 import './Meter.css'
 
 export interface MeterProps {
-  parts: { key: string; value: number; tone: Tone; tip: string }[]
+  /** `lane` colours a part by its slot's lane (data-lane); `label` is written in it. */
+  parts: { key: string; value: number; tone: Tone; tip: string; lane?: string; label?: string }[]
   total: number
 }
 
@@ -16,9 +17,12 @@ export function Meter({ parts, total }: MeterProps) {
           key={p.key}
           className={`u-meter-part u-meter-${p.tone}`}
           data-tip={p.tip}
+          data-lane={p.lane}
           tabIndex={0}
           style={{ '--grow': Math.max(0, p.value) / safe } as CSSProperties}
-        />
+        >
+          {p.label}
+        </span>
       ))}
     </div>
   )

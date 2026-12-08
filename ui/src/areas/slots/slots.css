@@ -6,9 +6,19 @@
 }
 .slots-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
+}
+.slots-mem {
+  --meter-h: var(--membar-h);
+}
+.slots-title {
+  white-space: nowrap;
+  margin: 0 auto 0 0;
+  font-size: var(--text-xl);
+  font-weight: var(--weight-bold);
 }
 .slots-meter {
   padding: var(--space-1) 0;
@@ -122,6 +132,195 @@
   white-space: nowrap;
 }
 .slots-restarts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* ---- The Slots tab: memory pool, and the switchboard of callers, slots and models ---- */
+.slots-tab {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+.slots-mem {
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+  padding: var(--space-4);
+}
+.slots-mem-h {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  font-size: var(--text-sm);
+}
+.slots-info {
+  display: inline-flex;
+  color: var(--fg-4);
+}
+.slots-free {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  color: var(--fg-2);
+}
+.slots-free i {
+  font-style: normal;
+  color: var(--fg-4);
+}
+[data-lane='agent'] { --lane: var(--lane-agent); }
+[data-lane='code'] { --lane: var(--lane-code); }
+[data-lane='img'] { --lane: var(--lane-img); }
+[data-lane='memory'] { --lane: var(--lane-memory); }
+[data-lane='fast'] { --lane: var(--lane-fast); }
+[data-lane='other'] { --lane: var(--lane-other); }
+.u-meter-part[data-lane='free'] { --lane: transparent; }
+.slots-grp {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-md);
+  font-weight: var(--weight-bold);
+}
+.slots-grp span {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-normal);
+  color: var(--fg-4);
+}
+.slots-callers {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  justify-content: flex-end;
+  width: 100%;
+  min-width: 0;
+}
+.slots-caller-name {
+  font-size: var(--text-sm);
+  color: var(--fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slots-nobody {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--fg-4);
+  border: var(--border-w) dashed var(--line-strong);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--space-2);
+}
+/* A cord runs from a caller to a slot and from a slot to its model. Cut when nothing flows. */
+.slots-cord {
+  display: block;
+  width: 100%;
+  border-top: calc(var(--border-w) * 2) solid var(--lane, var(--lane-other));
+}
+.slots-cord-cut {
+  border-top-style: dashed;
+  opacity: 0.55;
+}
+.slots-slotcell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  align-items: flex-start;
+}
+.slots-jack {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-w) solid var(--lane, var(--lane-other));
+  border-radius: var(--radius-pill);
+  background: var(--bg-2);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.slots-jack-off {
+  color: var(--fg-3);
+  border-color: var(--line-strong);
+}
+.slots-sock {
+  width: var(--space-2);
+  height: var(--space-2);
+  border-radius: var(--radius-pill);
+  border: var(--border-w) solid currentColor;
+}
+.slots-addr {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--fg-4);
+}
+.slots-plug {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-w) solid var(--line-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
+  color: var(--fg);
+  cursor: pointer;
+}
+.slots-plug:hover {
+  border-color: var(--accent-line);
+}
+.slots-pin {
+  align-self: stretch;
+  width: var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--lane, var(--lane-other));
+}
+.slots-mm {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.slots-mm b {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slots-mm span {
+  font-size: var(--text-xs);
+  color: var(--fg-4);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slots-plug-off .slots-mm b,
+.slots-plug-empty .slots-mm b {
+  color: var(--fg-3);
+}
+.slots-plug-off .slots-pin {
+  background: var(--line-strong);
+}
+.slots-sw {
+  display: inline-flex;
+  color: var(--fg-4);
+}
+.slots-where {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--fg-2);
+  border: var(--border-w) solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--space-2);
+}
+.slots-statecell {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);

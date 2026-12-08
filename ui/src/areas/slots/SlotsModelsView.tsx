@@ -202,6 +202,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
   return (
     <div className="slots-area">
       <div className="slots-bar">
+        <h1 className="slots-title">{COPY.label.title}</h1>
         <Tabs
           label={COPY.label.slots}
           value={tab}
@@ -213,7 +214,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
           ]}
           onChange={goTab}
         />
-        <Button variant="ghost" size="sm" icon="plus" onClick={() => setModal({ kind: 'create' })}>
+        <Button variant="primary" size="sm" icon="plus" onClick={() => setModal({ kind: 'create' })}>
           {COPY.label.newSlot}
         </Button>
       </div>

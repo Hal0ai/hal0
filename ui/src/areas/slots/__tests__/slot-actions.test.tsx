@@ -209,7 +209,7 @@ describe('slot actions', () => {
   test('test_actions_disabled_while_one_is_pending_on_that_slot', () => {
     const rows = slotRows([wire()])
     const m = mount(<SlotsTab rows={rows} totalBytes={8 * GB} pending="agent" onAction={() => undefined} onOpen={() => undefined} />)
-    const icons = m.all('.slots-acts .u-iconbtn')
+    const icons = m.all('[data-col=actions] .u-iconbtn')
     expect(icons.length).toBeGreaterThan(0)
     for (const b of icons) expect(b.hasAttribute('disabled')).toBe(true)
     m.unmount()
