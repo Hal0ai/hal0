@@ -65,3 +65,22 @@ def test_a_refusal_is_false(tmp_path: Path) -> None:
 def test_this_module_never_restarts_a_gateway() -> None:
     src = Path(ctl.__file__).read_text()
     assert "systemctl" not in src and "subprocess" not in src
+
+
+def test_a_linked_socket_or_pointer_is_never_followed(tmp_path: Path) -> None:
+    """HERMES_HOME is the agent's to write: a link or a pointer file must not steer hal0."""
+    elsewhere = tmp_path / "e"
+    elsewhere.mkdir()
+    gw = FakeGateway(elsewhere, {"rescan-profiles": {}, "reload-plugins": {"reloaded": True}})
+    home = tmp_path / "h"
+    home.mkdir()
+    try:
+        (home / "gateway.sock").symlink_to(elsewhere / "gateway.sock")
+        assert ctl.query(home, "rescan-profiles") is None
+        (home / "gateway.sock").unlink()
+        (home / "gateway.sock.path").write_text(str(elsewhere / "gateway.sock"))
+        assert ctl.query(home, "rescan-profiles") is None
+        assert ctl.serve_new_profile(home, home / "profiles" / "x") is False
+    finally:
+        gw.close()
+    assert gw.verbs == []

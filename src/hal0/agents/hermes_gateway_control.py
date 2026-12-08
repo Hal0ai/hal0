@@ -16,7 +16,6 @@ gateway start. It never restarts the gateway.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import socket
 import time
@@ -25,24 +24,28 @@ from typing import Any
 
 import structlog
 
+from hal0.agents import agent_files
+
 log = structlog.get_logger(__name__)
 
 PROTOCOL = 1
 SOCKET_NAME = "gateway.sock"
-POINTER_NAME = "gateway.sock.path"
 MAX_RESPONSE = 512 * 1024
 
 
 def _socket_path(home: Path) -> Path | None:
+    """The gateway's socket directly in ``home``, or ``None``.
+
+    HERMES_HOME is writable by the agent, so nothing here follows a link: the
+    socket must be the entry itself (``agent_files.lexists`` and ``is_link``
+    walk the parents without following links). The pin's ``gateway.sock.path``
+    pointer (used only when the home path is too long for a unix socket) is
+    not honoured: its target would be a path the agent chose. Without a usable
+    socket the create still succeeds and the tools appear after a restart.
+    """
     direct = home / SOCKET_NAME
-    with contextlib.suppress(OSError):
-        if direct.exists():
-            return direct
-    with contextlib.suppress(OSError):
-        pointer = home / POINTER_NAME
-        target = pointer.read_text(encoding="utf-8-sig").strip() if pointer.is_file() else ""
-        if target and Path(target).exists():
-            return Path(target)
+    if agent_files.lexists(direct) and not agent_files.is_link(direct):
+        return direct
     return None
 
 
