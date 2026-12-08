@@ -457,14 +457,13 @@ def test_bundle_with_the_profiles_key_stays_in_its_own_bank(
     box: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import io
+    import os
     import urllib.error
     from types import SimpleNamespace
 
     from hal0.agents.hermes.bundle import _http, memory
     from hal0.memory.store2 import Memory2Store
     from tests.api.test_memory2 import FakeEngine
-
-    import os
 
     monkeypatch.setattr(os, "geteuid", os.getuid)  # the key file check reads the real owner
     _make(box, "keeper")

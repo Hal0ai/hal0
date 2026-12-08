@@ -129,7 +129,7 @@ KEY_FILE = "hal0-agent.key"
 
 def _install_bundle(profile_dir: Path) -> None:
     """Copy the plugin bundle into ``<profile>/plugins/hal0`` (no links, files 0644)."""
-    files = sorted(_BUNDLE_DIR.glob("*.py")) + [_BUNDLE_DIR / "plugin.yaml"]
+    files = [*sorted(_BUNDLE_DIR.glob("*.py")), _BUNDLE_DIR / "plugin.yaml"]
     for src in files:
         nofollow.write_file(
             profile_dir / "plugins" / PLUGIN_NAME / src.name,
