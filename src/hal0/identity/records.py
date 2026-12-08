@@ -135,7 +135,6 @@ class IdentityStore:
         with connect(self._path) as conn:
             migrate(conn)
 
-
     # -- agents ---------------------------------------------------------
 
     def create_agent(self, name: str, kind: AgentKind, grants: Grants) -> Agent:
@@ -204,7 +203,9 @@ class IdentityStore:
                 )
             except sqlite3.IntegrityError as exc:
                 raise ValueError(f"install label already in use for {agent}: {label}") from exc
-        install = Install(install_id, agent, label, hash_key(raw), None, created, None, None, memory_mode)
+        install = Install(
+            install_id, agent, label, hash_key(raw), None, created, None, None, memory_mode
+        )
         return install, raw
 
     def get_install(self, install_id: str) -> Install | None:

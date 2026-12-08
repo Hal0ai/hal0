@@ -51,7 +51,7 @@ def client(store: IdentityStore, monkeypatch: pytest.MonkeyPatch) -> Iterator[Te
     yield TestClient(app)
 
 
-def _fake_principal(scope, *, verify_bridge=True):  # noqa: ANN001, ANN202
+def _fake_principal(scope, *, verify_bridge=True):
     from hal0.api.auth import AuthPrincipal
 
     headers = {k.decode(): v.decode() for k, v in scope["headers"]}

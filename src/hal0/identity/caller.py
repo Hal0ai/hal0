@@ -24,7 +24,6 @@ from typing import TYPE_CHECKING, Literal, Protocol
 from fastapi import Depends, Request
 
 from hal0.errors import Forbidden, Unauthorized
-
 from hal0.identity.records import KEY_PREFIX, Agent, IdentityStore, Install
 
 if TYPE_CHECKING:
