@@ -458,7 +458,10 @@ export function View({ route }: { route: Route }) {
                 value={{
                   agents: agentList,
                   slots: slotList,
-                  onReach: () => setReachOpen(true),
+                  onReach: (name) => {
+                    setAgentName(name)
+                    setReachOpen(true)
+                  },
                   onEdit: (name) => {
                     window.location.hash = toHash(toAgentGrants(name))
                   },

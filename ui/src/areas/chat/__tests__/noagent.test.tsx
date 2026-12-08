@@ -70,3 +70,20 @@ describe('chat with no agent', () => {
     m.unmount()
   })
 })
+
+describe('reach from the page', () => {
+  test('test_header_reach_button_opens_the_drawer_with_switch_rows_for_tools_and_agents', async () => {
+    state = mockState()
+    const m = mount(<View route={route} />)
+    await settle()
+    const btn = document.querySelector('.chat-reachbtn') as HTMLButtonElement
+    await act(async () => {
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    const drawer = document.querySelector('.u-drawer') as HTMLElement
+    expect(drawer.querySelectorAll('[data-tool] button[role="switch"]').length).toBeGreaterThan(0)
+    expect(drawer.querySelectorAll('.chat-reach-sec').length).toBe(5)
+    m.unmount()
+  })
+})
