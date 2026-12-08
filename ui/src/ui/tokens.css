@@ -108,6 +108,28 @@
   --bp-phone: 760px;
   --bp-narrow: 1100px;
 
+  /* shell and chat, prototype sizes */
+  --sessions-w: 272px;
+  --thread-w: 800px;
+  --head-h: 58px;
+  --title-max: 34ch;
+  --lede-max: 58ch;
+  --text-hero: 30px;
+  --text-brand: 18px;
+  --text-base: 13px;
+  --ctrl-h: 34px;
+  --ctrl-h-sm: 26px;
+  --radius-board: 14px;
+  --radius-card: 10px;
+  --radius-ctl: 9px;
+  --board-glow: #15120a;
+  --cord-w: 56px;
+  --input-min: 44px;
+  --dot-size: 8px;
+  --rail-h: 56px;
+  --starter-w: 260px;
+  --home-top: 5vh;
+  --tracking-tight: -0.02em;
   /* area: chat */
   --cols-sessions: 28px minmax(0, 1fr) 64px 32px;
   --cols-sessions-phone: 28px minmax(0, 1fr) 56px 32px;

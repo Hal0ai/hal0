@@ -6,6 +6,10 @@ import { emptyCopy, type Copy } from '../../ui/copy-type'
 export const TEXT = {
   emptyThread: 'No messages yet.',
   noSessions: 'No conversations yet.',
+  noMatch: 'No conversation matches.',
+  noAgent: 'No agent yet. Add one on the Agents page, then talk to it here.',
+  noAgentSlot: 'No slot can answer. Load a model on the Slots page.',
+  lede: 'Answer plainly. Ask before you load, unload or change anything.',
   noSlots: 'No slot is free for this agent.',
   noFiles: 'The project folder has no files yet.',
   deleteFailed: 'The conversation is still here.',
@@ -18,6 +22,14 @@ export const TEXT = {
   imageRefused: 'This slot runs a model that cannot see images. Pick a vision slot on the Slots page.',
   fileRefused: 'Only images can be attached to a message.',
 } as const
+
+/** First messages offered on an empty chat. Each is sent as typed. */
+export const STARTERS: readonly { ask: string; note: string }[] = [
+  { ask: "What's loaded right now?", note: 'Slots · memory' },
+  { ask: 'Which slots could take a second model?', note: 'Asks first' },
+  { ask: 'What do you remember about this box?', note: 'Shared + private bank' },
+  { ask: 'Summarise what ran today.', note: 'Activity' },
+]
 
 export const COPY: Copy = {
   ...emptyCopy(),
@@ -48,6 +60,11 @@ export const COPY: Copy = {
     steer: 'Steer',
     switchAgent: 'Switch agent',
     canReach: 'Can reach',
+    searchChats: 'Search conversations',
+    starters: 'Ways to start',
+    to: 'to',
+    slotWord: 'slot',
+    manageAgents: 'Manage agents',
     mergeMode: 'Merge mode',
     judgeSlot: 'Judge slot',
     testCommand: 'Test command',
@@ -115,6 +132,7 @@ export const COPY: Copy = {
     undo: 'Undo',
   },
   tip: {
+    reachCount: 'Slots, tools and runs this agent can reach',
     plain: 'This reply arrived as text only. The rich view needs tool and memory events from Hermes.',
     route: 'The model and the speed of this reply.',
     recalled: 'What the agent recalled from memory before it answered.',

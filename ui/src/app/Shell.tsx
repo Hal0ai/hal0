@@ -30,7 +30,7 @@ export function Shell() {
   return (
     <div className="app-shell">
       <Rail active={area.id} onGo={(id) => go({ area: id, params: {} })} />
-      <main className="app-main">
+      <main className="app-main" data-area={area.id}>
         <AreaBoundary key={area.id}>
           <area.View route={route} />
         </AreaBoundary>

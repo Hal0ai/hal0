@@ -15,6 +15,7 @@ export const COPY: Copy = {
   },
   action: { retry: 'Retry', close: 'Close', signIn: 'Sign in' },
   text: {
+    slotCount: 'Slots holding a model, out of all slots',
     notBuilt: 'This part is not built yet.',
     noMemoryEngine: 'The memory engine is not available on this box.',
     areaFailed: 'This area failed to load.',

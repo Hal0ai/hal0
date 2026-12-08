@@ -88,11 +88,11 @@ describe('composer', () => {
   test('test_send_disabled_when_empty_and_while_sending', async () => {
     const onSend = vi.fn(() => new Promise<void>(() => {}))
     const m = mount(<Composer agent={agent('hal0', ['agent'], 'agent')} agents={[agent('hal0', ['agent'], 'agent')]} slots={SLOTS} project={null} running={false} onSend={onSend} onSteer={noop} onStop={noop} onSwitchAgent={() => {}} />)
-    const send = () => m.q('.u-btn-primary') as HTMLButtonElement
+    const send = () => m.q('.chat-send') as HTMLButtonElement
     expect(send().disabled).toBe(true)
     await m.type('.chat-input', 'hello')
     expect(send().disabled).toBe(false)
-    await m.click('.u-btn-primary')
+    await m.click('.chat-send')
     expect(send().disabled).toBe(true)
     expect(onSend).toHaveBeenCalledTimes(1)
     m.unmount()
@@ -114,7 +114,7 @@ describe('composer', () => {
   test('test_running_shows_stop_and_steer', () => {
     const m = mount(<Composer agent={agent('hal0', ['agent'], 'agent')} agents={[agent('hal0', ['agent'], 'agent')]} slots={SLOTS} project={null} running onSend={noop} onSteer={noop} onStop={noop} onSwitchAgent={() => {}} />)
     expect(m.text()).toContain('Stop')
-    expect(m.text()).toContain('Steer')
+    expect(m.q('.chat-send').getAttribute('aria-label')).toBe('Steer')
     m.unmount()
   })
 
@@ -122,13 +122,13 @@ describe('composer', () => {
     const hal0 = agent('hal0', ['agent', 'code'], 'agent')
     const builder = agent('builder', ['code'], 'code')
     const m = mount(<Harness agents={[hal0, builder]} />)
-    expect(m.q('.chat-pick-slot').textContent).toBe('agent')
+    expect(m.q('.chat-pick-slot').textContent).toBe('slot agent')
     await m.click('.chat-pick-agent')
     const items = m.all('.u-menu-item')
     await act(async () => {
       items[1].dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
-    expect(m.q('.chat-pick-slot').textContent).toBe('code')
+    expect(m.q('.chat-pick-slot').textContent).toBe('slot code')
     m.unmount()
   })
 
