@@ -89,7 +89,8 @@ async def _plan_text(request: Request, plan_memory_id: str | None) -> str | None
     if reader is None or not plan_memory_id:
         return None  # smart mode escalates a run whose plan it cannot read
     try:
-        return await reader.read(plan_memory_id)
+        text: str | None = await reader.read(plan_memory_id)
+        return text
     except Exception:
         return None
 
