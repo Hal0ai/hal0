@@ -4311,11 +4311,11 @@ else
     # even when the python side is broken.
     HINDSIGHT_PIN="1.2.3"
     # Space-separated pip requirements installed beside the pin; must match
-    # hal0.memory.engine_upgrade.ENGINE_DEP_CONSTRAINTS. Empty at 1.2.3: the
-    # engine handles dateparser 1.5 itself and requires it, so the
-    # "dateparser<1.5" that 1.2.0 needed (#3533) would make the install
-    # unsatisfiable.
-    HINDSIGHT_DEP_CONSTRAINTS=""
+    # hal0.memory.engine_upgrade.ENGINE_DEP_CONSTRAINTS. "openai<3" (#4416):
+    # the engine does not cap openai, and openai 3.x refuses the httpx.Timeout
+    # the engine passes, so the engine would never start. The "dateparser<1.5"
+    # that 1.2.0 needed (#3533) is gone: 1.2.3 requires dateparser 1.5.
+    HINDSIGHT_DEP_CONSTRAINTS="openai<3"
     HS_DIR="${VAR_DIR}/memory/hindsight"
     HINDSIGHT_UNIT_SRC="${REPO_ROOT}/installer/systemd/hindsight-api.service"
     if [[ "${HAL0_SKIP_HINDSIGHT:-0}" -ne 1 && -f "${HINDSIGHT_UNIT_SRC}" ]]; then
