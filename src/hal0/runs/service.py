@@ -1,0 +1,238 @@
+"""Delegated runs: start, steer, wait, stop, fold back."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Protocol
+
+from hal0.errors import BadRequest, Forbidden, NotFound
+from hal0.identity.caller import Caller
+from hal0.identity.records import IdentityStore
+from hal0.projects import Project, ProjectStore
+from hal0.projects.foldback import Clean, Conflict, FoldResult, fold_child
+from hal0.projects.registry import git
+from hal0.projects.worktrees import (
+    add_child_worktree,
+    open_run_branch,
+    remove_child_worktree,
+    run_branch,
+)
+from hal0.runs.scheduler import Now, Queued, QueuedForSwap, Scheduler
+from hal0.runs.tree import TERMINAL, Run, RunState, RunStore
+
+#: Root lead plus its children: a child may not delegate further.
+MAX_DEPTH = 1
+CODER = "coder"
+
+
+class Launcher(Protocol):
+    """The agent runtime a run executes in (Hermes). Returns its own run id."""
+
+    async def start(self, run: Run, cwd: Path | None) -> str: ...
+    async def steer(self, run: Run, text: str) -> None: ...
+    async def stop(self, run: Run) -> None: ...
+
+
+class RunService:
+    def __init__(
+        self,
+        runs: RunStore,
+        identity: IdentityStore,
+        projects: ProjectStore,
+        scheduler: Scheduler,
+        launcher: Launcher,
+        *,
+        fold: Callable[[Project, str, str], FoldResult] = fold_child,
+    ) -> None:
+        self.runs, self._identity, self._projects = runs, identity, projects
+        self._sched, self._launcher, self._fold = scheduler, launcher, fold
+
+    # -- who may touch a run -------------------------------------------------
+
+    def owns(self, caller: Caller, run: Run, *, children: bool = True) -> bool:
+        """The run's own agent, install or run token (and, optionally, its lead)."""
+        if caller.kind == "operator":
+            return True
+        if caller.kind == "run":
+            if caller.run_id == run.id:
+                return True
+            return children and caller.run_id is not None and run.root_id == caller.run_id
+        agent, install = caller.agent, caller.install
+        return bool(
+            (agent and run.agent == agent.name) or (install and run.install_id == install.id)
+        )
+
+    def get_owned(self, caller: Caller, run_id: str) -> Run:
+        run = self.runs.get(run_id)
+        if run is None or not self.owns(caller, run):
+            raise NotFound(f"no such run: {run_id}", code="run.not_found")
+        return run
+
+    # -- start ---------------------------------------------------------------
+
+    async def start(
+        self,
+        caller: Caller,
+        agent: str,
+        task: str,
+        *,
+        project: str | None = None,
+        writes: bool = False,
+        plan_memory_id: str | None = None,
+    ) -> Run:
+        # may_run and the depth cap bind every caller, run tokens included.
+        if caller.agent is None or agent not in caller.agent.grants.may_run:
+            raise Forbidden(f"not allowed to run {agent}", {"agent": agent}, code="grant.may_run")
+        parent: Run | None = None
+        if caller.kind == "run":
+            parent = self.runs.get(caller.run_id or "")
+            if parent is None or parent.over:
+                raise Forbidden("this run is over", code="auth.forbidden")
+            if self.runs.depth(parent.id) >= MAX_DEPTH:
+                raise Forbidden("a child run cannot start runs", code="run.depth")
+        target = self._identity.get_agent(agent)
+        if target is None:
+            raise NotFound(f"no such agent: {agent}", code="agent.not_found")
+        proj = self._project(project, parent, writes)
+        run, _token = self.runs.create(
+            agent=agent,
+            task=task,
+            parent_id=parent.id if parent else None,
+            install_id=caller.install.id if caller.install else None,
+            project=proj.slug if proj else None,
+            slot=target.grants.default_slot or "",
+            writes=writes,
+            plan_memory_id=plan_memory_id or (parent.plan_memory_id if parent else None),
+        )
+        try:
+            cwd = self._prepare_worktree(run, proj, parent)
+        except Exception:
+            self.runs.set_state(run.id, "failed")
+            raise
+        return await self._admit_and_start(run, cwd)
+
+    def _project(self, slug: str | None, parent: Run | None, writes: bool) -> Project | None:
+        if parent is not None and writes:
+            if not parent.writes or parent.project is None:
+                raise BadRequest("a writing child needs a writing parent", code="run.no_worktree")
+            if slug not in (None, parent.project):
+                raise BadRequest("a child works in its parent's project", code="run.project")
+            slug = parent.project
+        if slug is None:
+            if writes:
+                raise BadRequest("a writing run names a project", code="run.project_required")
+            return None
+        project = self._projects.get(slug)
+        if project is None:
+            raise NotFound(f"no such project: {slug}", code="project.not_found")
+        return project
+
+    def _prepare_worktree(
+        self, run: Run, project: Project | None, parent: Run | None
+    ) -> Path | None:
+        if not run.writes or project is None:
+            return project.path if project else None
+        if parent is None:
+            head = git(project.path, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
+            base = head.stdout.strip()
+            if not base:
+                raise BadRequest("the project has no checked-out branch", code="run.no_base")
+            open_run_branch(project, run.id, base)
+            self.runs.attach(run.id, base=base)
+            return project.path
+        path = add_child_worktree(project, parent.id, run.id)
+        self.runs.attach(run.id, worktree=path, base=run_branch(parent.id))
+        return path
+
+    async def _admit_and_start(self, run: Run, cwd: Path | None) -> Run:
+        admission = self._sched.admit(run.slot)
+        if isinstance(admission, Now):
+            return await self._launch(run, cwd)
+        if isinstance(admission, QueuedForSwap):
+            self.runs.set_state(run.id, "queued-for-swap")
+            return await self._launch(run, cwd)
+        assert isinstance(admission, Queued)
+        self._sched.enqueue(run.slot, run.id)
+        self.runs.set_state(run.id, "queued")
+        return self.runs.get(run.id) or run
+
+    async def _launch(self, run: Run, cwd: Path | None) -> Run:
+        try:
+            hermes_id = await self._launcher.start(run, cwd)
+        except Exception:
+            self.runs.set_state(run.id, "failed")
+            raise
+        self.runs.attach(run.id, hermes_run_id=hermes_id)
+        return self.runs.set_state(run.id, "running")
+
+    async def drain(self, slot: str) -> None:
+        """A slot went idle: start whatever the queue now admits."""
+        for run_id in self._sched.on_slot_idle(slot):
+            run = self.runs.get(run_id)
+            if run is not None and not run.over:
+                await self._launch(run, run.worktree)
+
+    # -- steer, wait, stop ---------------------------------------------------
+
+    async def steer(self, caller: Caller, run_id: str, text: str) -> None:
+        run = self.get_owned(caller, run_id)
+        if run.state != "running":
+            raise BadRequest("only a running run takes guidance", code="run.not_running")
+        await self._launcher.steer(run, text)
+
+    async def stop(self, caller: Caller, run_id: str) -> Run:
+        run = self.get_owned(caller, run_id)
+        if not run.over:
+            await self._launcher.stop(run)
+        return self.runs.set_state(run.id, "cancelled")
+
+    async def wait(self, caller: Caller, run_id: str, timeout_s: float = 30.0) -> Run:
+        run = self.get_owned(caller, run_id)
+        deadline = time.monotonic() + timeout_s
+        while run.state not in TERMINAL and run.state != "waiting-approval":
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.25)
+            run = self.runs.get(run_id) or run
+        return run
+
+    # -- finish and fold back ------------------------------------------------
+
+    async def finish(self, run_id: str, state: RunState) -> FoldResult | None:
+        """Record the end of a run; a writing child that is done folds into its lead."""
+        run = self.runs.set_state(run_id, state)
+        if not (state == "done" and run.writes and run.parent_id and run.project):
+            return None
+        project, parent = self._projects.get(run.project), self.runs.get(run.parent_id)
+        if project is None or parent is None:
+            return None
+        result = self._fold(project, parent.id, run.id)
+        if isinstance(result, Clean):
+            remove_child_worktree(project, run.id)
+            return result
+        await self._start_coder(parent, project, run, result)
+        return result
+
+    async def _start_coder(
+        self, parent: Run, project: Project, run: Run, conflict: Conflict
+    ) -> None:
+        lead = self._identity.get_agent(parent.agent)
+        if lead is None or CODER not in lead.grants.may_run:
+            return
+        task = (
+            f"Fold conflict: merge {conflict.theirs} into {conflict.ours} in project "
+            f"{project.slug}. Conflicting files: {', '.join(conflict.files)}."
+        )
+        coder = self._identity.get_agent(CODER)
+        if coder is None:
+            return
+        child, _ = self.runs.create(
+            agent=CODER, task=task, parent_id=parent.id, project=project.slug,
+            slot=coder.grants.default_slot or "", writes=True,
+            plan_memory_id=parent.plan_memory_id,
+        )  # fmt: skip
+        cwd = self._prepare_worktree(child, project, parent)
+        await self._admit_and_start(child, cwd)

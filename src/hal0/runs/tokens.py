@@ -12,9 +12,7 @@ from hal0.runs.tree import TOKEN_PREFIX, RunStore
 class RunTokens:
     """The :class:`~hal0.identity.caller.RunTokenResolver` set at app start."""
 
-    def __init__(
-        self, runs: RunStore | None = None, identity: IdentityStore | None = None
-    ) -> None:
+    def __init__(self, runs: RunStore | None = None, identity: IdentityStore | None = None) -> None:
         self._runs = runs or RunStore()
         self._identity = identity or IdentityStore()
 

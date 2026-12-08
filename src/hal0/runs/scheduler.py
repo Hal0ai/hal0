@@ -53,9 +53,7 @@ class Scheduler:
             return Now()
         # A lead waiting on a child has no request in flight, so its slot is a
         # normal eviction candidate: it holds no pin.
-        idle = sorted(
-            (s for s in loaded if self._res.in_flight(s) == 0), key=self._res.last_used
-        )
+        idle = sorted((s for s in loaded if self._res.in_flight(s) == 0), key=self._res.last_used)
         if idle:
             return QueuedForSwap(evict=idle[0])
         busy = next(iter(sorted(loaded)), "a slot")

@@ -1,0 +1,202 @@
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+
+import pytest
+
+from hal0.errors import Forbidden
+from hal0.identity import Grants, IdentityStore
+from hal0.identity.caller import Caller
+from hal0.projects import Project, ProjectStore
+from hal0.projects.foldback import Clean, Conflict
+from hal0.projects.worktrees import child_branch, run_branch
+from hal0.runs import RunStore
+from hal0.runs.approvals import Approvals
+from hal0.runs.scheduler import Scheduler
+from hal0.runs.service import RunService
+from tests.projects.conftest import commit_file, run_git
+from tests.runs.test_scheduler import FakeResidency
+
+
+class FakeLauncher:
+    def __init__(self) -> None:
+        self.started: list[tuple[str, Path | None]] = []
+        self.stopped: list[str] = []
+        self.steered: list[tuple[str, str]] = []
+
+    async def start(self, run, cwd):  # type: ignore[no-untyped-def]
+        self.started.append((run.id, cwd))
+        return f"h-{run.id}"
+
+    async def steer(self, run, text):  # type: ignore[no-untyped-def]
+        self.steered.append((run.id, text))
+
+    async def stop(self, run):  # type: ignore[no-untyped-def]
+        self.stopped.append(run.id)
+
+
+@pytest.fixture
+def world(tmp_path: Path, project: Project):  # type: ignore[no-untyped-def]
+    db = tmp_path / "hal0.db"
+    ids = IdentityStore(db)
+    ids.create_agent("lead", "hermes-profile", Grants(may_run=("worker", "coder", "boss")))
+    ids.create_agent("boss", "hermes-profile", Grants(may_run=("worker", "coder")))
+    ids.create_agent("nolead", "hermes-profile", Grants())
+    ids.create_agent("worker", "hermes-profile", Grants(default_slot="w", may_run=("worker",)))
+    ids.create_agent("coder", "hermes-profile", Grants(default_slot="w"))
+    launcher = FakeLauncher()
+    sched = Scheduler(FakeResidency({"w": 1.0}, fits=set()))
+    svc = RunService(RunStore(db), ids, ProjectStore(db), sched, launcher)
+    return svc, ids, launcher, project
+
+
+def _agent(ids: IdentityStore, name: str) -> Caller:
+    install, _key = ids.add_install(name, uuid.uuid4().hex[:8])
+    return Caller(kind="agent", agent=ids.get_agent(name), install=install)
+
+
+def _run_caller(svc: RunService, ids: IdentityStore, run_id: str) -> Caller:
+    run = svc.runs.get(run_id)
+    return Caller(
+        kind="run", agent=ids.get_agent(run.agent), run_id=run.id, parent_run_id=run.parent_id
+    )
+
+
+async def test_may_run_enforced(world) -> None:  # type: ignore[no-untyped-def]
+    svc, ids, launcher, _ = world
+    with pytest.raises(Forbidden) as exc:
+        await svc.start(_agent(ids, "nolead"), "worker", "t")
+    assert exc.value.code == "grant.may_run"
+    with pytest.raises(Forbidden):
+        await svc.start(_agent(ids, "lead"), "nolead", "t")
+    assert launcher.started == []
+
+
+async def test_outside_caller_obeys_may_run(world) -> None:  # type: ignore[no-untyped-def]
+    svc, ids, launcher, _ = world
+    run = await svc.start(_agent(ids, "lead"), "worker", "t")
+    assert run.state == "running" and launcher.started == [(run.id, None)]
+    assert run.install_id is not None
+
+
+async def test_depth_cap_blocks_grandchild(world) -> None:  # type: ignore[no-untyped-def]
+    svc, ids, _, _ = world
+    root = await svc.start(_agent(ids, "lead"), "worker", "t")
+    child = await svc.start(_run_caller(svc, ids, root.id), "worker", "c")
+    assert child.parent_id == root.id
+    with pytest.raises(Forbidden) as exc:
+        await svc.start(_run_caller(svc, ids, child.id), "worker", "g")
+    assert exc.value.code == "run.depth"
+
+
+async def test_run_token_still_needs_may_run(world) -> None:  # type: ignore[no-untyped-def]
+    svc, ids, _, _ = world
+    root = await svc.start(_agent(ids, "lead"), "worker", "t")
+    child = await svc.start(_run_caller(svc, ids, root.id), "worker", "c")
+    with pytest.raises(Forbidden) as exc:
+        await svc.start(_run_caller(svc, ids, child.id), "nolead", "x")
+    assert exc.value.code == "grant.may_run"
+
+
+async def test_writing_child_gets_worktree(world) -> None:  # type: ignore[no-untyped-def]
+    svc, ids, _launcher, project = world
+    root = await svc.start(_agent(ids, "lead"), "boss", "t", project=project.slug, writes=True)
+    assert root.base == "main" and svc.runs.get(root.id).base == "main"  # type: ignore[union-attr]
+    a = await svc.start(
+        _run_caller(svc, ids, root.id), "worker", "a", project=project.slug, writes=True
+    )
+    b = await svc.start(
+        _run_caller(svc, ids, root.id), "worker", "b", project=project.slug, writes=True
+    )
+    wa, wb = svc.runs.get(a.id).worktree, svc.runs.get(b.id).worktree  # type: ignore[union-attr]
+    assert wa and wb and wa != wb and wa.is_dir() and wb.is_dir()
+    commit_file(wa, "only-a.txt", "a\n")
+    assert not (wb / "only-a.txt").exists()
+    assert run_git(project.path, "rev-parse", "--verify", child_branch(root.id, a.id))
+
+
+async def test_clean_child_folds_into_run_branch(world) -> None:  # type: ignore[no-untyped-def]
+    svc, ids, _, project = world
+    root = await svc.start(_agent(ids, "lead"), "boss", "t", project=project.slug, writes=True)
+    a = await svc.start(
+        _run_caller(svc, ids, root.id), "worker", "a", project=project.slug, writes=True
+    )
+    commit_file(svc.runs.get(a.id).worktree, "a.txt", "one\ntwo\nthree\nA\n")  # type: ignore[union-attr,arg-type]
+    result = await svc.finish(a.id, "done")
+    assert isinstance(result, Clean)
+    assert run_git(project.path, "show", f"{run_branch(root.id)}:a.txt").endswith("A")
+
+
+async def test_conflict_starts_coder_run(world) -> None:  # type: ignore[no-untyped-def]
+    svc, ids, _launcher, project = world
+    root = await svc.start(_agent(ids, "lead"), "boss", "t", project=project.slug, writes=True)
+    caller = _run_caller(svc, ids, root.id)
+    a = await svc.start(caller, "worker", "a", project=project.slug, writes=True)
+    b = await svc.start(caller, "worker", "b", project=project.slug, writes=True)
+    commit_file(svc.runs.get(a.id).worktree, "a.txt", "A\ntwo\nthree\n")  # type: ignore[union-attr,arg-type]
+    commit_file(svc.runs.get(b.id).worktree, "a.txt", "B\ntwo\nthree\n")  # type: ignore[union-attr,arg-type]
+    assert isinstance(await svc.finish(a.id, "done"), Clean)
+    result = await svc.finish(b.id, "done")
+    assert isinstance(result, Conflict) and result.files == ["a.txt"]
+    coders = [r for r in svc.runs.children(root.id) if r.agent == "coder"]
+    assert len(coders) == 1 and "a.txt" in coders[0].task and coders[0].state == "running"
+
+
+async def test_conflict_without_coder_grant_starts_nothing(world) -> None:  # type: ignore[no-untyped-def]
+    svc, ids, _, project = world
+    ids.update_grants("boss", Grants(may_run=("worker",)))
+    root = await svc.start(_agent(ids, "lead"), "boss", "t", project=project.slug, writes=True)
+    caller = _run_caller(svc, ids, root.id)
+    a = await svc.start(caller, "worker", "a", project=project.slug, writes=True)
+    b = await svc.start(caller, "worker", "b", project=project.slug, writes=True)
+    commit_file(svc.runs.get(a.id).worktree, "a.txt", "A\ntwo\nthree\n")  # type: ignore[union-attr,arg-type]
+    commit_file(svc.runs.get(b.id).worktree, "a.txt", "B\ntwo\nthree\n")  # type: ignore[union-attr,arg-type]
+    await svc.finish(a.id, "done")
+    await svc.finish(b.id, "done")
+    assert [r for r in svc.runs.children(root.id) if r.agent == "coder"] == []
+
+
+async def test_stop_steer_and_ownership(world) -> None:  # type: ignore[no-untyped-def]
+    svc, ids, launcher, _ = world
+    lead = _agent(ids, "lead")
+    run = await svc.start(lead, "worker", "t")
+    await svc.steer(lead, run.id, "go left")
+    assert launcher.steered == [(run.id, "go left")]
+    with pytest.raises(Exception) as exc:
+        await svc.stop(_agent(ids, "coder"), run.id)
+    assert getattr(exc.value, "code", "") == "run.not_found"
+    assert (await svc.stop(lead, run.id)).state == "cancelled"
+    assert launcher.stopped == [run.id]
+
+
+async def test_busy_slot_queues_then_drains(world) -> None:  # type: ignore[no-untyped-def]
+    svc, ids, launcher, _ = world
+    res = FakeResidency({"x": 1.0}, fits=set(), busy={"x"})
+    svc._sched = Scheduler(res)
+    run = await svc.start(_agent(ids, "lead"), "worker", "t")
+    assert run.state == "queued" and launcher.started == []
+    res._busy.clear()
+    await svc.drain("x")
+    assert svc.runs.get(run.id).state == "running"  # type: ignore[union-attr]
+
+
+async def test_approvals_bubble_to_root_and_only_operator_decides(world) -> None:  # type: ignore[no-untyped-def]
+    svc, ids, _, _ = world
+    forwarded: list[tuple[str, str, int, str]] = []
+
+    async def forward(run, request_id, gen, choice):  # type: ignore[no-untyped-def]
+        forwarded.append((run.id, request_id, gen, choice))
+
+    approvals = Approvals(svc.runs, forward)
+    root = await svc.start(_agent(ids, "lead"), "worker", "t")
+    child = await svc.start(_run_caller(svc, ids, root.id), "worker", "c")
+    item = approvals.record(child.id, {"request_id": "q1", "execution_generation": 3})
+    assert [a.id for a in approvals.pending(root.id)] == [item.id]
+    for caller in (_run_caller(svc, ids, child.id), _agent(ids, "lead")):
+        with pytest.raises(Forbidden):
+            await approvals.decide(caller, item.id, "approve")
+    assert forwarded == []
+    await approvals.decide(Caller(kind="operator"), item.id, "approve")
+    assert forwarded == [(child.id, "q1", 3, "approve")]
+    assert approvals.pending(root.id) == []
