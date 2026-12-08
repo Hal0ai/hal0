@@ -160,6 +160,7 @@
         "cpu_name": "string",
         "cpu_threads": "number",
         "disk_free_mb": "number",
+        "disk_total_mb": "number",
         "distro": "string",
         "extra": {
           "kernel": "string"
@@ -454,6 +455,7 @@
         "cpu_threads": "number",
         "cpu_util": "number",
         "disk_free_mb": "number",
+        "disk_total_mb": "number",
         "distro": "string",
         "extra": {
           "kernel": "string"
