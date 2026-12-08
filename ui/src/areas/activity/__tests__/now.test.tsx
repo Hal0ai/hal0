@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { act } from 'react'
 import { afterEach, describe, expect, test } from 'vitest'
 import { waitForDom } from '../../../test/settle-queries'
 import { mount } from '../../../test/mount'
@@ -108,6 +109,29 @@ describe('activity now tab', () => {
     const m = mount(<PluginCard health={[]} missing />)
     expect(m.all('.u-banner-warn').length).toBe(1)
     expect(m.all('.u-list').length).toBe(0)
+    m.unmount()
+  })
+})
+
+describe('now row drawers', () => {
+  test('test_serving_row_opens_a_drawer_with_the_slot_link', async () => {
+    const m = await mountNow()
+    const row = m.all('.u-list[data-list="serving"] .u-list-row:not(.u-list-head)')[0]
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    const drawer = document.querySelector('.u-drawer')
+    expect(drawer?.textContent).toContain('Speed')
+    expect(drawer?.querySelector('a')?.getAttribute('href')).toContain('slots')
+    m.unmount()
+  })
+  test('test_hardware_row_opens_a_drawer_with_what_the_reading_is', async () => {
+    const m = await mountNow()
+    const row = m.all('.u-list[data-list="hardware"] .u-list-row:not(.u-list-head)')[0]
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    expect(document.querySelector('.u-drawer')?.textContent).toContain('What it is')
     m.unmount()
   })
 })

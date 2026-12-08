@@ -8,7 +8,8 @@ import { useSlotActivity } from '../../api/hooks/useSlotActivity'
 import { useBoxMemory } from '../../api/v2/boxMemory'
 import type { Route } from '../../app/route'
 import { toHash } from '../../app/route'
-import { AgentMark, Card, Meter, EmptyState, Icon, laneOf, ListGrid, Spark, StateMark, type Column } from '../../ui'
+import { AgentMark, Button, Card, Drawer, Meter, EmptyState, Icon, KeyValue, laneOf, ListGrid, Spark, StateMark, type Column } from '../../ui'
+import { toSlot } from '../../app/links'
 import { COPY } from './copy'
 import { PluginStrip } from './PluginStrip'
 import { callersBySlot, hardwareRows, servingRows, servingTip, servingTone, useAreaAgents } from './rows'
@@ -64,6 +65,7 @@ function reading(value: string) {
 }
 
 export function NowTab({ route }: NowTabProps) {
+  const [openRow, setOpenRow] = useState<{ kind: 'hw' | 'serve'; key: string } | null>(null)
   const slotQuery = useSlots()
   const systemStats = useSystemStats()
   const agentQuery = useAreaAgents()
@@ -173,6 +175,8 @@ export function NowTab({ route }: NowTabProps) {
     { key: 'inflight', header: COPY.header.inflight, kind: 'num', cell: (r) => (r.queue === null ? '' : String(r.queue)), tip: (r) => (r.queue === null ? '' : `${r.queue}`), phone: 'drop' },
   ]
 
+  const drawerHw = openRow?.kind === 'hw' ? (hwRows.find((r) => r.key === openRow.key) ?? null) : null
+  const drawerServe = openRow?.kind === 'serve' ? (serving.find((r) => r.slot === openRow.key) ?? null) : null
   const limit = box?.totalGb ?? 0
   const free = box?.freeGb ?? 0
   const slotParts = Object.entries(box?.slotGb ?? {}).map(([name, gb]) => ({ name, gb }))
@@ -214,6 +218,7 @@ export function NowTab({ route }: NowTabProps) {
             columns={hwColumns}
             groups={[{ key: 'hardware', rows: hwRows }]}
             rowKey={(r) => r.key}
+            onRowClick={(r) => setOpenRow({ kind: 'hw', key: r.key })}
             empty={<EmptyState title={String(COPY.text.nothingRunning)} />}
           />
         </Card>
@@ -223,12 +228,39 @@ export function NowTab({ route }: NowTabProps) {
             columns={servingColumns}
             groups={[{ key: 'serving', rows: shown }]}
             rowKey={(r) => r.slot}
+            onRowClick={(r) => setOpenRow({ kind: 'serve', key: r.slot })}
             empty={<EmptyState title={String(COPY.text.nothingRunning)} />}
           />
           <p className="ac-note ac-card-foot">{String(COPY.text.queueNote)}</p>
         </Card>
       </div>
       <PluginStrip />
+      <Drawer title={drawerHw ? drawerHw.metric : (drawerServe?.slot ?? '')} open={drawerHw !== null || drawerServe !== null} onClose={() => setOpenRow(null)}>
+        {drawerHw ? (
+          <KeyValue
+            rows={[
+              { label: COPY.label.reading, value: drawerHw.value },
+              { label: COPY.label.whatItIs, value: drawerHw.tip },
+              ...(drawerHw.sub ? [{ label: COPY.label.disk, value: drawerHw.sub }] : []),
+            ]}
+          />
+        ) : null}
+        {drawerServe ? (
+          <>
+            <KeyValue
+              rows={[
+                { label: COPY.header.slot, value: drawerServe.slot },
+                { label: COPY.header.forAgent, value: drawerServe.agents.join(', ') },
+                { label: COPY.header.speed, value: drawerServe.speed === null ? '' : `${drawerServe.speed.toFixed(1)} ${COPY.label.tokS}` },
+                { label: COPY.header.inflight, value: drawerServe.queue === null ? '' : String(drawerServe.queue) },
+              ]}
+            />
+            <a href={toHash(toSlot(drawerServe.slot))}>
+              <Button variant="ghost" size="sm">{COPY.action.slot}</Button>
+            </a>
+          </>
+        ) : null}
+      </Drawer>
     </div>
   )
 }

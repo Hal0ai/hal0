@@ -38,6 +38,8 @@ export const COPY: Copy = {
     serving: 'Serving now',
     plugin: 'Plugin',
     hermesPlugin: 'Hermes plugin',
+    reading: 'Reading',
+    whatItIs: 'What it is',
     allLevels: 'All levels',
     search: 'Search',
     lines: 'lines',
