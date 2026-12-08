@@ -147,13 +147,20 @@ add('POST', new RegExp(`^/api/projects/${ID}/runs/${ID}/decline$`), () => ok({ s
 add('POST', new RegExp(`^/api/projects/${ID}/undo$`), () => ok({ undone: 'hal0/undo-1' }))
 add('GET', rx(V2.runs), (_m, _r, s) => ok({ runs: s.runs }))
 // The start route refuses any field it does not take (runs.py StartBody), so the mock does too.
-const START_FIELDS = new Set(['agent', 'task', 'project', 'writes', 'plan_memory_id', 'continues'])
+const START_FIELDS = new Set(['agent', 'task', 'project', 'writes', 'plan_memory_id', 'continues', 'slot', 'files'])
 add('POST', rx(V2.runs), (_m, r, s) => {
   const body = asObj(r.body)
   if (Object.keys(body).some((k) => !START_FIELDS.has(k))) {
     return { status: 422, body: { error: { code: 'validation_error', message: 'Invalid request' } } }
   }
-  const run: Run = { ...RUNS[0], id: `run-${s.runs.length + 1}`, task: String(body.task ?? '') }
+  const agent = s.agents.find((a) => a.name === body.agent)
+  if (typeof body.slot === 'string' && agent && body.slot !== agent.grants.default_slot && !agent.grants.slots.includes(body.slot)) {
+    return { status: 400, body: { error: { code: 'run.slot_not_granted', message: `${agent.name} is not granted slot ${body.slot}` } } }
+  }
+  if (body.files !== undefined && !body.project) {
+    return { status: 400, body: { error: { code: 'run.files_project', message: 'files need a project' } } }
+  }
+  const run: Run = { ...RUNS[0], id: `run-${s.runs.length + 1}`, task: String(body.task ?? ''), ...(typeof body.slot === 'string' ? { slot: body.slot } : {}) }
   s.runs.push(run)
   return ok(run)
 })

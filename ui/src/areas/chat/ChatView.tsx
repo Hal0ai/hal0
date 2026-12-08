@@ -4,13 +4,14 @@
 import './chat.css'
 import { useEffect, useMemo, useState } from 'react'
 import { V2, useAreaMutation, useAreaQuery, type AreaQuery, type Agent, type Grants, type SlotLike } from '../../api/v2'
-import { useStartRun, useStopRun } from '../../api/v2/runs'
+import { useStartRun, useSteerRun, useStopRun } from '../../api/v2/runs'
 import type { Run, Session } from '../../api/v2/types'
 import { chatSlots, useDeleteSession, useRenameSession, useSession, useSessions } from '../../api/v2/chat'
 import { usePatchAgentGrants } from '../../api/v2/agents'
 import { toAgentGrants } from '../../app/links'
 import { toHash, type Route } from '../../app/route'
 import { AgentMark, Icon, IconButton, Menu, Unavailable } from '../../ui'
+import { AgentInfoContext, reachOf, slotLoaded } from './agentInfo'
 import { Composer, type ComposerMessage } from './Composer'
 import { COPY, TEXT } from './copy'
 import { Home } from './Home'
@@ -35,7 +36,11 @@ interface Convo {
 }
 
 /** The conversations of this page session, kept across a visit to another area (the box stores none yet, #4501). */
-let kept: { convos: Convo[]; curId: string | null; ended: Record<string, string> } = { convos: [], curId: null, ended: {} }
+let kept: {
+  convos: Convo[]
+  curId: string | null
+  ended: Record<string, string>
+} = { convos: [], curId: null, ended: {} }
 
 /** Forget the kept conversations (tests start from none). */
 export function resetKeptChats(): void {
@@ -70,6 +75,12 @@ export function View({ route }: { route: Route }) {
   const liveRun = sent.length > 0 ? sent[sent.length - 1].run : null
   const stream = useChatStream(liveRun?.id ?? null)
   const stopRun = useStopRun(liveRun?.id ?? '')
+  const steerRun = useSteerRun(liveRun?.id ?? '')
+  const unloadSlot = useAreaMutation('POST', (name: string) => `/api/slots/${encodeURIComponent(name)}/unload`, {
+    invalidate: [['chat', 'slots']],
+  })
+  // The notes sent to a run that was still working, shown under the answer as "You steered".
+  const [steered, setSteered] = useState<{ runId: string; text: string }[]>([])
 
   const [groupBy, setGroupBy] = useState<GroupBy>('date')
   const [activeId, setActiveId] = useState<string | null>(route.params.id ?? null)
@@ -83,7 +94,10 @@ export function View({ route }: { route: Route }) {
   const [drawerSlug, setDrawerSlug] = useState<string | null>(null)
   const [formFor, setFormFor] = useState<'new' | string | null>(null)
   // The composer shows "Ask about <file>" text a new `n` at a time.
-  const [prefill, setPrefill] = useState<{ text: string; n: number }>({ text: '', n: 0 })
+  const [prefill, setPrefill] = useState<{ text: string; n: number }>({
+    text: '',
+    n: 0,
+  })
   const startOver = () => {
     setActiveId(null)
     setCurId(null)
@@ -109,6 +123,7 @@ export function View({ route }: { route: Route }) {
   const project = projectList.find((p) => p.slug === projectSlug) ?? null
   const projectFiles = useProjectFiles(project?.slug)
   const drawerFiles = useProjectFiles(drawerSlug)
+  const fileInfos = projectFiles.status === 'ok' ? projectFiles.data.files : []
   const fileNames = projectFiles.status === 'ok' ? projectFiles.data.files.map((f) => f.path) : []
 
   const localRows: Session[] = convos.map((c) => ({
@@ -127,7 +142,14 @@ export function View({ route }: { route: Route }) {
 
   const history: ThreadItem[] =
     open.status === 'ok'
-      ? open.data.turns.map((turn) => ({ turn, text: turn.text, rich: EMPTY_RICH, mode: 'rich', live: false, pendingApprovals: 0 }))
+      ? open.data.turns.map((turn) => ({
+          turn,
+          text: turn.text,
+          rich: EMPTY_RICH,
+          mode: 'rich',
+          live: false,
+          pendingApprovals: 0,
+        }))
       : []
   // A run that was started is live until it ends, also before its first event: a message sent then waits for it.
   const over = stream.status === 'done' || stream.status === 'failed'
@@ -136,11 +158,25 @@ export function View({ route }: { route: Route }) {
     .filter(({ run }) => !history.some((i) => i.turn.run_id === run.id))
     .flatMap(({ run, task }): ThreadItem[] => {
       const current = run.id === liveRun?.id
-      const text = current ? stream.text : ended[run.id] ?? ''
+      const text = current ? stream.text : (ended[run.id] ?? '')
       return [
-        { turn: { id: `ask-${run.id}`, role: 'user', text: task }, text: task, rich: EMPTY_RICH, mode: 'rich', live: false, pendingApprovals: 0 },
         {
-          turn: { id: `live-${run.id}`, role: 'agent', text, agent: run.agent, slot: run.slot, run_id: run.id },
+          turn: { id: `ask-${run.id}`, role: 'user', text: task },
+          text: task,
+          rich: EMPTY_RICH,
+          mode: 'rich',
+          live: false,
+          pendingApprovals: 0,
+        },
+        {
+          turn: {
+            id: `live-${run.id}`,
+            role: 'agent',
+            text,
+            agent: run.agent,
+            slot: run.slot,
+            run_id: run.id,
+          },
           text,
           rich: current ? stream.rich : EMPTY_RICH,
           mode: current ? stream.mode : 'rich',
@@ -151,7 +187,16 @@ export function View({ route }: { route: Route }) {
     })
   const waiting: ThreadItem[] =
     queued !== null
-      ? [{ turn: { id: 'ask-queued', role: 'user', text: queued }, text: queued, rich: EMPTY_RICH, mode: 'rich', live: false, pendingApprovals: 0 }]
+      ? [
+          {
+            turn: { id: 'ask-queued', role: 'user', text: queued },
+            text: queued,
+            rich: EMPTY_RICH,
+            mode: 'rich',
+            live: false,
+            pendingApprovals: 0,
+          },
+        ]
       : []
   const items = [...history, ...live, ...waiting]
 
@@ -166,7 +211,16 @@ export function View({ route }: { route: Route }) {
     const continues = liveRun && over && liveRun.agent === agent.name ? liveRun.id : undefined
     // A refusal is shown under the thread (startRun.error), not thrown at the composer.
     const started = await startRun
-      .run({ agent: agent.name, task: m.text, writes: false, project: project?.slug, continues })
+      .run({
+        agent: agent.name,
+        task: m.text,
+        writes: false,
+        project: project?.slug,
+        continues,
+        // The slot is sent only when it is not the agent's own: the route checks the grant.
+        slot: m.slot && m.slot !== agent.grants.default_slot ? m.slot : undefined,
+        files: m.files.length > 0 && project ? m.files : undefined,
+      })
       .catch(() => null)
     if (!started) return
     // The answer of the run before is kept as it stands, whatever the stream has done since.
@@ -175,7 +229,16 @@ export function View({ route }: { route: Route }) {
     if (curId) setConvos((all) => all.map((c) => (c.id === curId ? { ...c, sent: [...c.sent, turn] } : c)))
     else {
       const id = `local-${started.id}`
-      setConvos((all) => [...all, { id, title: m.text, agent: started.agent, project: project?.slug ?? null, sent: [turn] }])
+      setConvos((all) => [
+        ...all,
+        {
+          id,
+          title: m.text,
+          agent: started.agent,
+          project: project?.slug ?? null,
+          sent: [turn],
+        },
+      ])
       setCurId(id)
     }
   }
@@ -207,9 +270,14 @@ export function View({ route }: { route: Route }) {
     if (pa && agentList.some((a) => a.name === pa)) setAgentName(pa)
     setSideOpen(false)
   }
-  const rowsOf = (slug: string) => listed.status === 'ok' ? listed.data.filter((s) => (s.id in prefs.project ? prefs.project[s.id] : (s.project ?? '')) === slug) : []
+  const rowsOf = (slug: string) =>
+    listed.status === 'ok' ? listed.data.filter((s) => (s.id in prefs.project ? prefs.project[s.id] : (s.project ?? '')) === slug) : []
   const submitProject = async (form: ProjectForm) => {
-    const meta = { name: form.name, default_agent: form.default_agent, instructions: form.instructions }
+    const meta = {
+      name: form.name,
+      default_agent: form.default_agent,
+      instructions: form.instructions,
+    }
     if (formFor === 'new') {
       const made = await createProject.run({ path: form.path })
       setProjectMeta(made.slug, meta)
@@ -244,9 +312,9 @@ export function View({ route }: { route: Route }) {
 
   if (agents.status === 'unavailable') return <Unavailable reason={agents.reason} retry={agents.retry} />
 
-  const reach = agent ? agent.grants.slots.length + agent.grants.tools.length + agent.grants.may_run.length : 0
+  const reach = agent ? reachOf(agent) : 0
   const title = session?.title ?? COPY.label.newChat
-  const defaultSlot = agent ? chatSlots(slotList).find((s) => s.name === agent.grants.default_slot) ?? null : null
+  const defaultSlot = agent ? (chatSlots(slotList).find((s) => s.name === agent.grants.default_slot) ?? null) : null
 
   return (
     <section className="chat">
@@ -308,7 +376,13 @@ export function View({ route }: { route: Route }) {
                   <Icon name="down" />
                 </button>
               }
-              items={agentList.map((a) => ({ key: a.name, label: a.name, onSelect: () => setAgentName(a.name) }))}
+              items={agentList.map((a, i) => ({
+                key: a.name,
+                label: `${a.name} · ${COPY.label.slotWord} ${a.grants.default_slot}${slotLoaded(slotList.find((s) => s.name === a.grants.default_slot)) ? '' : ` · ${TEXT.notLoaded}`}`,
+                checked: a.name === agent.name,
+                heading: i === 0 ? TEXT.talkTo : undefined,
+                onSelect: () => setAgentName(a.name),
+              }))}
             />
           ) : null}
           {project ? (
@@ -344,7 +418,13 @@ export function View({ route }: { route: Route }) {
                 onOpenAgent={(name) => {
                   window.location.hash = toHash(toAgentGrants(name))
                 }}
-                onAsk={(text) => send({ text, files: [], slot: defaultSlot?.name ?? agent?.grants.default_slot ?? '' })}
+                onAsk={(text) =>
+                  send({
+                    text,
+                    files: [],
+                    slot: defaultSlot?.name ?? agent?.grants.default_slot ?? '',
+                  })
+                }
                 project={project}
                 files={fileNames}
                 recent={project ? rowsOf(project.slug).slice(0, 2) : []}
@@ -361,15 +441,46 @@ export function View({ route }: { route: Route }) {
                 }}
               />
             ) : (
-              <Thread
-                items={items}
-                projectNames={projectNames}
-                onOpenGrants={(name) => {
-                  window.location.hash = toHash(toAgentGrants(name))
+              <AgentInfoContext.Provider
+                value={{
+                  agents: agentList,
+                  slots: slotList,
+                  onReach: () => setReachOpen(true),
+                  onEdit: (name) => {
+                    window.location.hash = toHash(toAgentGrants(name))
+                  },
                 }}
-                onOpenRuns={() => {}}
-              />
+              >
+                <Thread
+                  items={items}
+                  projectNames={projectNames}
+                  onOpenGrants={(name) => {
+                    window.location.hash = toHash(toAgentGrants(name))
+                  }}
+                  onOpenRuns={() => {}}
+                />
+              </AgentInfoContext.Provider>
             )}
+            {queued !== null ? (
+              <div className="chat-steered">
+                <div className="chat-steered-row">
+                  <b>{TEXT.queued}</b>
+                  <span>{queued}</span>
+                </div>
+              </div>
+            ) : null}
+            {liveRun && steered.some((x) => x.runId === liveRun.id) ? (
+              <div className="chat-steered">
+                {steered
+                  .filter((x) => x.runId === liveRun.id)
+                  .map((x, i) => (
+                    <div className="chat-steered-row" key={`${x.runId}-${i}`}>
+                      <b>{TEXT.steered}</b>
+                      <span>{x.text}</span>
+                    </div>
+                  ))}
+              </div>
+            ) : null}
             {startRun.error ? (
               <p className="chat-error" role="alert">
                 {startRun.error}
@@ -388,11 +499,21 @@ export function View({ route }: { route: Route }) {
               inChat={openId !== null}
               onPickProject={moveChat}
               onNewProject={() => setFormFor('new')}
-              files={fileNames}
+              files={fileInfos}
               prefill={prefill}
               running={running}
               onSend={send}
-              onSteer={async (text) => setQueued(text)}
+              onSteer={async (text) => {
+                // A run that is still working takes the note now; a finished one gets it as the next message.
+                if (liveRun && running) {
+                  const done = await steerRun.run({ text }).then(
+                    () => true,
+                    () => false,
+                  )
+                  if (done) setSteered((all) => [...all, { runId: liveRun.id, text }])
+                } else setQueued(text)
+              }}
+              onUnloadSlot={async (name) => void (await unloadSlot.run(name))}
               onStop={async () => stopRun.stop()}
               onSwitchAgent={setAgentName}
             />

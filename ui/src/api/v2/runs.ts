@@ -13,6 +13,10 @@ export interface StartRunBody {
   writes: boolean
   /** The finished run of the same agent whose conversation this message continues. */
   continues?: string
+  /** One of the agent's granted slots to run on, instead of its default. */
+  slot?: string
+  /** Project-relative files the message names; needs a project. */
+  files?: string[]
 }
 
 export const runTreeKey = (rootId: string) => ['run-tree', rootId] as const
