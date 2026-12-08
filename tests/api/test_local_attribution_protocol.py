@@ -397,8 +397,15 @@ def test_a_hung_name_service_never_takes_a_lookup_slot(monkeypatch: pytest.Monke
         gate.set()
         # The name thread outlives the test and writes its answer into whatever
         # ``la._names`` is when the stuck call returns. Wait for that write here,
-        # or it lands in the next test's table.
-        assert _wait_for(lambda: 1234 not in la._name_pending)
+        # or it lands in the next test's table. The thread clears the pending
+        # mark and writes the answer under one hold of the lock, so the check
+        # takes the lock too and cannot see the mark gone with the write to come.
+
+        def answered() -> bool:
+            with la._lock:
+                return 1234 not in la._name_pending
+
+        assert _wait_for(answered)
 
 
 def test_the_name_replaces_the_uid_once_it_resolves(monkeypatch: pytest.MonkeyPatch) -> None:
