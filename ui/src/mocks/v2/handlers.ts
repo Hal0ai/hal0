@@ -108,7 +108,7 @@ add('PATCH', new RegExp(`^/api/memory/banks/${ID}$`), (m, r, s) => {
   b.consolidation = Boolean(asObj(r.body).consolidation)
   return ok(b)
 })
-add('GET', rx(V2.projects), (_m, _r, s) => ok({ projects: s.projects }))
+add('GET', rx(V2.projects), (_m, _r, s) => ok({ projects: s.projects.map(({ name: _n, default_agent: _a, instructions: _i, ...row }) => row) }))
 add('POST', rx(V2.projects), (_m, r, s) => {
   const p = { ...PROJECTS[0], ...asObj(r.body) } as Project
   s.projects.push(p)

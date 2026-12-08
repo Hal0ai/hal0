@@ -28,6 +28,14 @@ interface Convo {
   sent: { run: Run; task: string }[]
 }
 
+/** The conversations of this page session, kept across a visit to another area (the box stores none yet, #4501). */
+let kept: { convos: Convo[]; curId: string | null; ended: Record<string, string> } = { convos: [], curId: null, ended: {} }
+
+/** Forget the kept conversations (tests start from none). */
+export function resetKeptChats(): void {
+  kept = { convos: [], curId: null, ended: {} }
+}
+
 export function View({ route }: { route: Route }) {
   const agents = useAreaQuery<Agent[]>(['chat', 'agents'], V2.agents)
   const slots = useAreaQuery<SlotLike[]>(['chat', 'slots'], '/api/slots')
@@ -40,10 +48,14 @@ export function View({ route }: { route: Route }) {
   // The conversations of this page session, kept here because the chat sessions route is not on the box.
   // Each holds the messages sent, oldest first; the last one is the run being streamed, the earlier ones
   // keep the text they ended with.
-  const [convos, setConvos] = useState<Convo[]>([])
+  const [convos, setConvos] = useState<Convo[]>(kept.convos)
   const [queued, setQueued] = useState<string | null>(null)
-  const [curId, setCurId] = useState<string | null>(null)
-  const [ended, setEnded] = useState<Record<string, string>>({})
+  const [curId, setCurId] = useState<string | null>(kept.curId)
+  const [ended, setEnded] = useState<Record<string, string>>(kept.ended)
+  // Leaving the area unmounts this view; what was said stays here, so coming back finds the conversation.
+  useEffect(() => {
+    kept = { convos, curId, ended }
+  }, [convos, curId, ended])
   const sent = convos.find((c) => c.id === curId)?.sent ?? []
   const liveRun = sent.length > 0 ? sent[sent.length - 1].run : null
   const stream = useChatStream(liveRun?.id ?? null)

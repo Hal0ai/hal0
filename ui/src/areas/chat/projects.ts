@@ -3,11 +3,27 @@
 // Lane R owns ui/src/api/v2/projects.ts for the merge hooks and adds the project hooks to that
 // file when it merges; until then they live here, so the two lanes never touch one file.
 import { V2 } from '../../api/v2/endpoints'
-import { useAreaMutation, useAreaQuery, type AreaQuery } from '../../api/v2'
+import { unwrapRoute, useAreaMutation, useAreaQuery, type AreaQuery } from '../../api/v2'
 import type { Project } from '../../api/v2/types'
 
+/** What GET /api/projects returns for one project (projects2.py `_json`): no name, agent or instructions yet. */
+export type ProjectRow = Omit<Project, 'name' | 'default_agent' | 'instructions'> &
+  Partial<Pick<Project, 'name' | 'default_agent' | 'instructions'>>
+
+/** The folder name of a project path, the name shown until the box stores one. */
+export function folderName(path: string): string {
+  return path.replace(/\/+$/, '').split('/').pop() || path
+}
+
+/** A project as the page uses it: the fields the box does not store yet are filled in. */
+export function projectFromRow(row: ProjectRow): Project {
+  return { ...row, name: row.name || folderName(row.path), default_agent: row.default_agent ?? '', instructions: row.instructions ?? '' }
+}
+
 export function useProjects(): AreaQuery<Project[]> {
-  return useAreaQuery<Project[]>(['chat', 'projects'], V2.projects)
+  return useAreaQuery<Project[]>(['chat', 'projects'], V2.projects, {
+    select: (raw) => ((unwrapRoute(V2.projects, raw) as ProjectRow[]) ?? []).map(projectFromRow),
+  })
 }
 
 /** Save the changes of a project that already exists. */
