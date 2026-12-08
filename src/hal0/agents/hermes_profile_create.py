@@ -186,6 +186,17 @@ def create_profile(
                 "hermes profile create failed" + (f"; {left}" if left else ""),
             ) from exc
 
+        # The identity row comes first: the profile is wired with this agent's own key, so a
+        # later failure must remove the row as well as what this call made on disk.
+        grants = Grants(slots=(slot,), default_slot=slot)
+        try:
+            agent = store.create_agent(name, "hermes-profile", grants)
+        except ValueError as exc:
+            if not existed:
+                _rollback(name, root, run=runner)
+            raise ProfileCreateError(
+                "agent.exists", f"{name} already exists", conflict=True
+            ) from exc
         try:
             if not hermes_api.ensure_profile_key(name, root) and (
                 hermes_api.api_key_for(name, root) is None
@@ -194,17 +205,15 @@ def create_profile(
             wired = hp.wire_profile(root, name, extra=_model_keys(root, slot))
             if not wired.get("wired") or wired.get("error"):
                 raise OSError(str(wired.get("error") or wired.get("reason") or "not wired"))
-            grants = Grants(slots=(slot,), default_slot=slot)
-            return store.create_agent(name, "hermes-profile", grants)
+            return agent
         except Exception as exc:
+            store.delete_agent(name)
             left = _rollback(name, root, run=runner)
-            code = "agent.exists" if isinstance(exc, ValueError) else "agent.wire_failed"
             raise ProfileCreateError(
-                code,
+                "agent.wire_failed",
                 "the profile was created but not wired; it was removed again"
                 if left is None
                 else f"the profile was not wired; {left}",
-                conflict=code == "agent.exists",
             ) from exc
     finally:
         _LOCK.release()

@@ -164,6 +164,13 @@ class IdentityStore:
             rows = conn.execute("SELECT * FROM identity_agent ORDER BY name").fetchall()
         return [_agent(r) for r in rows]
 
+    def delete_agent(self, name: str) -> bool:
+        """Remove an agent and its installs. ``False`` when there was no such agent."""
+        with connect(self._path) as conn, tx(conn):
+            conn.execute("DELETE FROM identity_install WHERE agent = ?", (name,))
+            cur = conn.execute("DELETE FROM identity_agent WHERE name = ?", (name,))
+        return cur.rowcount > 0
+
     def update_grants(self, name: str, grants: Grants) -> Agent:
         with connect(self._path) as conn, tx(conn):
             cur = conn.execute(

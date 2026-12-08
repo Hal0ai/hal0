@@ -365,3 +365,20 @@ def test_audit_row_holds_no_key(client: TestClient, box: dict[str, Any]) -> None
     stored = repr(tuple(rows[0]))
     assert "audited" in stored and key not in stored
     assert all(key not in str(v) for v in (rows[0].keys() if hasattr(rows[0], "keys") else ()))
+
+
+def test_identity_row_exists_when_wiring_runs_and_is_deleted_on_failure(
+    box: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.agents import hermes_provision as hp
+
+    seen: list[bool] = []
+
+    def failing(*_a: Any, **_k: Any) -> dict[str, Any]:
+        seen.append(box["store"].get_agent("early") is not None)
+        return {"wired": False, "error": "boom"}
+
+    monkeypatch.setattr(hp, "wire_profile", failing)
+    assert _refused(box, "early").code == "agent.wire_failed"
+    assert seen == [True]
+    _nothing_left(box, "early")
