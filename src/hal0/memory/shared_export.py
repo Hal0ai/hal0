@@ -1,0 +1,299 @@
+"""``hal0 memory export-shared`` — the shared bank in one archive, for the move to 2.0 (#4489).
+
+A 1.x box writes its shared memory bank to one zip, with the engine's own
+per-bank export (:meth:`EngineMaintenance._export_bank`), so that hal0 2.0 has
+only an import to do. The archive lands in ``<state>/carry-over/`` with a small
+record beside it (:data:`RECORD_NAME`).
+
+This is the one maintenance command that changes nothing in the store. An
+export is a read: the engine keeps running at its normal address, memory
+writes stay open, the layout record is not touched. What the run takes it
+gives back on every exit, Ctrl-C included:
+
+* the run lock (an ``flock``, dropped by the kernel with the process), and
+* a staging directory inside ``carry-over/``, removed in a ``finally``.
+
+The archive is checked with :func:`hal0.memory.fold_in.shared_archive_problems`
+before it is kept. Anything private in it means no archive is left, and the
+message says how many of what kind: counts only, never the memory text.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import uuid
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from hal0 import __version__
+from hal0.config.paths import var_lib
+from hal0.install import perms
+from hal0.memory import bank_layout, write_gate
+from hal0.memory import embedder_switch as embedder_switch_mod
+from hal0.memory import engine_maintenance as em
+from hal0.memory import fold_in as fold_in_mod
+from hal0.security import nofollow
+
+#: What the command is called, on disk and in what it says. The export only
+#: uses the lock; the rest names what the shared base class asks for.
+NAMES = em.MaintenanceNames(
+    command="hal0 memory export-shared",
+    actor="the export",
+    journal="memory-shared-export.json",
+    lock="memory-shared-export.lock",
+    archive_prefix="memory-shared-export-",
+    drop_in="zzzz-hal0-shared-export.conf",
+    mirror="shared-export-journal.json",
+    gate_reason="shared_export",
+    log_event="hal0.memory.shared_export",
+)
+
+#: ``<state>/carry-over/``: where the 2.0 installer looks for the archive.
+CARRY_OVER_DIR = "carry-over"
+ARCHIVE_NAME = "shared-memory.zip"
+RECORD_NAME = "shared-memory.json"
+RECORD_SCHEMA = "hal0.shared-memory-export/1"
+
+_FOLD_IN = "hal0 memory migrate fold-in"
+_PROBLEM_KINDS = (
+    ("mental model", "mental models"),
+    ("observation", "observations"),
+    ("document", "documents"),
+    ("fact", "facts"),
+)
+
+
+class SharedExportError(em.MaintenanceError):
+    """The export failed; the message says why and what to do."""
+
+
+class SharedExportRefused(SharedExportError):
+    """The export did not start, or was refused, with nothing left on disk."""
+
+
+def carry_over_dir() -> Path:
+    """``/var/lib/hal0/state/carry-over`` (sandboxed under ``HAL0_HOME``)."""
+    return var_lib() / "state" / CARRY_OVER_DIR
+
+
+@dataclass
+class _Run:
+    """What :meth:`EngineMaintenance._export_bank` reads of a journal."""
+
+    archive_dir: str
+    run_id: str = "export"
+
+
+@dataclass
+class _Entry:
+    """What it reads of a bank entry."""
+
+    bank: str
+    archive: str | None = None
+
+
+def problem_counts(problems: list[str]) -> dict[str, int]:
+    """``shared_archive_problems`` lines as counts by kind. No line is kept: they name ids."""
+    counts: Counter[str] = Counter()
+    for line in problems:
+        for prefix, label in _PROBLEM_KINDS:
+            if line.startswith(prefix):
+                counts[label] += 1
+                break
+        else:
+            counts["other items"] += 1
+    return dict(counts)
+
+
+def _say_counts(counts: Mapping[str, int]) -> str:
+    return ", ".join(f"{n} {label}" for label, n in sorted(counts.items()))
+
+
+class SharedExport(em.EngineMaintenance):
+    """One export of the shared bank. ``run()`` returns the result dict."""
+
+    _error_type = SharedExportError
+
+    def __init__(
+        self,
+        client: Any,
+        *,
+        memory_config: Any = None,
+        layout: Any = None,
+        **kwargs: Any,
+    ) -> None:
+        def no_restart(_embedder: Any) -> dict[str, Any]:
+            raise SharedExportError("an export never restarts the engine")
+
+        kwargs.setdefault("apply_dropin", no_restart)
+        super().__init__(client, names=NAMES, **kwargs)
+        self._memory_config = memory_config
+        self._layout = layout
+
+    def _refusal(self, message: str) -> em.MaintenanceError:
+        return SharedExportRefused(message)
+
+    # ── before anything is touched ────────────────────────────────────────
+
+    def _shared_bank(self) -> str:
+        cfg = self._memory_config() if self._memory_config else _default_memory_config()
+        try:
+            layout = self._layout() if self._layout else bank_layout.current_layout(cfg)
+        except bank_layout.LayoutUndecided as exc:
+            raise SharedExportRefused(
+                f"the memory bank layout is not settled: {exc}. See the memory_layout row of "
+                "`hal0 doctor`."
+            ) from exc
+        if not layout.two_bank:
+            raise SharedExportRefused(
+                "this box is still on the old bank layout, which has no shared bank to export. "
+                f"Run `{_FOLD_IN}` first, then run `{NAMES.command}` again."
+            )
+        return str(layout.provider_kwargs(cfg)["bank"])
+
+    def _refuse_if_busy(self) -> None:
+        for other in (fold_in_mod.NAMES, embedder_switch_mod.NAMES):
+            if em.lock_held(other):
+                raise SharedExportRefused(
+                    f"`{other.command}` is running on this box; wait for it to finish, "
+                    f"then run `{NAMES.command}` again"
+                )
+        gate = write_gate.read_gate()
+        if gate is not None:
+            raise SharedExportRefused(
+                f"memory writes are paused (reason {gate.get('reason')!r}) by a maintenance run "
+                f"that has not finished; finish or clear it, then run `{NAMES.command}` again"
+            )
+
+    async def _engine_ready(self) -> None:
+        if not await self._healthy():
+            raise SharedExportRefused(
+                "the memory engine is not answering. Start it (`systemctl start hindsight-api`), "
+                f"then run `{NAMES.command}` again"
+            )
+        try:
+            version = await self._client.request_json("GET", "/version", timeout_s=10.0)
+        except (httpx.HTTPError, ValueError) as exc:
+            raise SharedExportRefused(
+                f"the engine answers /health but not /version ({type(exc).__name__}), so it is "
+                "not confirmed to be the memory engine"
+            ) from exc
+        version = version if isinstance(version, dict) else {}
+        features = version.get("features") if isinstance(version.get("features"), dict) else {}
+        if not features.get("document_export_api"):
+            raise SharedExportRefused(
+                "the engine has no export API (features on /version); update hal0 first"
+            )
+        self._api_version = str(version.get("api_version") or "") or None
+
+    # ── the run ───────────────────────────────────────────────────────────
+
+    async def run(self) -> dict[str, Any]:
+        bank = self._shared_bank()
+        with self._lock():
+            self._refuse_if_busy()
+            await self._engine_ready()
+            return await self._export(bank)
+
+    async def _export(self, bank: str) -> dict[str, Any]:
+        dest = carry_over_dir()
+        owner = perms.state_root_owner()
+        staging = dest / f".export-{uuid.uuid4().hex[:12]}"
+        try:
+            try:
+                nofollow.ensure_dir(dest, mode=0o700, owner=owner, create=True)
+                nofollow.ensure_dir(staging, mode=0o700, owner=owner, create=True)
+            except OSError as exc:
+                raise SharedExportRefused(
+                    f"cannot write to {dest} ({type(exc).__name__}: {exc.strerror or exc}); "
+                    "make it writable by the account running this command, then run "
+                    f"`{NAMES.command}` again"
+                ) from exc
+            self._say(f"exporting bank {bank}")
+            entry = _Entry(bank=bank)
+            counts = await self._export_bank(_Run(archive_dir=str(staging)), entry, 0)
+            staged = staging / str(entry.archive)
+            self._refuse_if_private(staged)
+            return self._keep(dest, staged, bank, counts, owner)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+    def _refuse_if_private(self, staged: Path) -> None:
+        try:
+            data = staged.read_bytes()
+            problems = fold_in_mod.shared_archive_problems(data)
+        except (OSError, ValueError, KeyError) as exc:
+            raise SharedExportError(
+                f"the exported archive could not be read back ({type(exc).__name__})"
+            ) from exc
+        if problems:
+            counts = problem_counts(problems)
+            raise SharedExportRefused(
+                f"the shared bank holds {sum(counts.values())} private item(s) "
+                f"({_say_counts(counts)}), so no archive was kept. Private memory must not "
+                "travel in a shared archive; run the fold-in's private split "
+                f"(`{_FOLD_IN}`) or remove those items, then run `{NAMES.command}` again",
+                details={"private_items": counts},
+            )
+
+    def _keep(
+        self,
+        dest: Path,
+        staged: Path,
+        bank: str,
+        counts: dict[str, int],
+        owner: tuple[int, int] | None,
+    ) -> dict[str, Any]:
+        record = {
+            "schema": RECORD_SCHEMA,
+            "hal0_version": __version__,
+            "engine_version": self._api_version,
+            "bank": bank,
+            "exported_at": self._now().isoformat(),
+            "archive": ARCHIVE_NAME,
+            "counts": counts,
+        }
+        final = dest / ARCHIVE_NAME
+        record_path = dest / RECORD_NAME
+        # The old record goes first, so a run that stops between the steps leaves an
+        # archive with no record, never a record that describes another archive.
+        try:
+            record_path.unlink(missing_ok=True)
+            os.replace(staged, final)
+            nofollow.write_file(
+                record_path,
+                json.dumps(record, indent=2, sort_keys=True) + "\n",
+                mode=0o600,
+                owner=owner,
+            )
+        except OSError as exc:
+            raise SharedExportError(
+                f"keeping the archive in {dest} failed ({type(exc).__name__}: {exc.strerror or exc})"
+            ) from exc
+        return {"status": "exported", "path": str(final), "record": str(record_path), **record}
+
+
+def _default_memory_config() -> Any:
+    from hal0.config.loader import load_hal0_config
+
+    return load_hal0_config().memory
+
+
+__all__ = [
+    "ARCHIVE_NAME",
+    "NAMES",
+    "RECORD_NAME",
+    "RECORD_SCHEMA",
+    "SharedExport",
+    "SharedExportError",
+    "SharedExportRefused",
+    "carry_over_dir",
+    "problem_counts",
+]

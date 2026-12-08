@@ -48,6 +48,7 @@ from hal0.cli.memory_bank_commands import app as bank_app
 from hal0.cli.memory_decision_commands import app as decision_app
 from hal0.cli.memory_directive_commands import app as directive_app
 from hal0.cli.memory_embedder_commands import app as embedder_app
+from hal0.cli.memory_export_shared_commands import export_shared_cmd
 from hal0.cli.memory_kb_commands import app as kb_app
 from hal0.cli.memory_knowledge_commands import app as knowledge_app
 from hal0.cli.memory_migrate_commands import app as migrate_app
@@ -89,6 +90,8 @@ app.add_typer(agents_app, name="agents")
 # ``refresh-policy apply`` (ADR-0060): on the box, straight to the engine.
 app.add_typer(refresh_policy_app, name="refresh-policy")
 app.command("recall")(recall_cmd)
+# ``export-shared`` (#4489): the shared bank in one archive, for the move to 2.0.
+app.command("export-shared")(export_shared_cmd)
 
 #: ``PUT /api/memory/graph`` can restart hindsight-api (daemon-reload + restart,
 #: each bounded at 60 s server-side) and then run the extraction throughput probe
