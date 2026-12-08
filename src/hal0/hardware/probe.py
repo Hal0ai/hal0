@@ -863,6 +863,11 @@ def _disk_usage_mb(path: Path) -> tuple[int, int]:
         return 0, 0
 
 
+def disk_usage_mb(path: Path) -> tuple[int, int]:
+    """Public read of (free, total) MB for ``path``, for live route reads."""
+    return _disk_usage_mb(path)
+
+
 def _disk_free_mb(path: Path) -> int:
     """Return free MiB on the filesystem hosting `path`. 0 if unavailable."""
     return _disk_usage_mb(path)[0]

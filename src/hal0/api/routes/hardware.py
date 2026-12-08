@@ -24,6 +24,7 @@ from hal0.api import memory_source
 from hal0.config import paths
 from hal0.config.loader import load_hardware_info
 from hal0.hardware import gpu_view
+from hal0.hardware import probe as hardware_probe
 from hal0.hardware.gpu_name import gpu_display_name
 from hal0.hardware.gpu_view import GPUMemorySample
 from hal0.hardware.npu_residency import NpuResidencyMeter
@@ -204,6 +205,23 @@ def _with_live_uptime(flat: dict[str, Any]) -> dict[str, Any]:
     return flat
 
 
+def _with_live_disk(flat: dict[str, Any]) -> dict[str, Any]:
+    """Read the models disk live: free and total.
+
+    A stored probe written before ``disk_total_mb`` existed answers 0 for it,
+    and its free figure is as old as the last probe. One statvfs call is cheap.
+    A failed read keeps the stored figures.
+    """
+    try:
+        free, total = hardware_probe.disk_usage_mb(paths.var_lib())
+    except Exception:
+        return flat
+    if total > 0:
+        flat["disk_free_mb"] = free
+        flat["disk_total_mb"] = total
+    return flat
+
+
 @router.get("/hardware")
 async def get_hardware(request: Request) -> dict[str, Any]:
     """Return cached /etc/hal0/hardware.json, falling back to a fresh probe.
@@ -217,13 +235,13 @@ async def get_hardware(request: Request) -> dict[str, Any]:
     if target.exists():
         try:
             info = load_hardware_info().model_dump(mode="python")
-            return _with_live_uptime(_flatten_for_ui(info, gpu))
+            return _with_live_disk(_with_live_uptime(_flatten_for_ui(info, gpu)))
         except Exception:
             pass
     # Cache miss → probe now.
     probe = request.app.state.hardware_probe
     info = (await probe.probe_async()).model_dump(mode="python")
-    return _with_live_uptime(_flatten_for_ui(info, gpu))
+    return _with_live_disk(_with_live_uptime(_flatten_for_ui(info, gpu)))
 
 
 @router.post("/hardware/probe")
