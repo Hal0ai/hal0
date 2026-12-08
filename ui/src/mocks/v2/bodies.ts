@@ -1,6 +1,6 @@
 // The mocks refuse a body the real route refuses. real-bodies.json is written by
 // tests/ui_contracts/test_v2_bodies.py from the real route models.
-import bodies from '../../api/v2/real-bodies.json'
+import bodies from '../../api/v2/real-bodies.json' with { type: 'json' }
 
 type Row = { method: string; path: string; served: boolean; model?: string | null; fields?: string[]; required?: string[]; forbid_extra?: boolean }
 
