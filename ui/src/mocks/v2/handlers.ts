@@ -115,7 +115,12 @@ const PROJECT_FILES = [
 ]
 add('GET', rx(V2.projects), (_m, _r, s) => ok({ projects: s.projects.map(({ name: _n, default_agent: _a, instructions: _i, ...row }) => row) }))
 add('POST', rx(V2.projects), (_m, r, s) => {
-  const p = { ...PROJECTS[0], ...asObj(r.body) } as Project
+  // The box names the project after its folder, and refuses one it already has (registry.py `register`).
+  const path = String(asObj(r.body).path ?? '')
+  const slug = (path.replace(/\/+$/, '').split('/').pop() ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+  if (!slug) return { status: 400, body: { error: { code: 'bad_request', message: 'cannot derive a project slug' } } }
+  if (s.projects.some((x) => x.slug === slug)) return { status: 409, body: { error: { code: 'conflict', message: `project already registered: ${slug}` } } }
+  const p = { ...PROJECTS[0], slug, path } as Project
   s.projects.push(p)
   return ok(p)
 })

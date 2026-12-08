@@ -1,20 +1,30 @@
-// A project: its name, the agent that works in it, where its folder is and what it tells that
-// agent. The name is required; the slug and the memory tag follow from it.
+// A project: the folder it works in, its name, the agent that starts its chats and what it tells
+// that agent. The box registers the folder (an existing git repository); the name, agent and
+// instructions are kept in this browser until the box stores them (projectMeta.ts).
 import { useState } from 'react'
 import type { Agent, Project } from '../../api/v2/types'
-import { Banner, Button, Field, Modal, Segmented, Select, TextInput } from '../../ui'
+import { Banner, Button, Field, Modal, Select, TextInput } from '../../ui'
 import { COPY, TEXT } from './copy'
+import { folderName } from './projects'
 import { TagChip } from './TagChip'
 import { TextArea } from './TextArea'
+
+/** What the form hands over. The slug is the box's to name for a new project. */
+export interface ProjectForm {
+  path: string
+  name: string
+  default_agent: string
+  instructions: string
+}
 
 export interface ProjectModalProps {
   project: Project | null
   agents: Agent[]
-  onSave(p: Project): Promise<void>
+  onSave(form: ProjectForm): Promise<void>
   onClose(): void
 }
 
-/** The slug of a project name: lower case, dashes, at most forty characters. */
+/** The slug of a folder name: lower case, dashes (the box spells it the same way from the folder). */
 export function slugify(name: string): string {
   return (
     name
@@ -27,33 +37,28 @@ export function slugify(name: string): string {
 
 export function ProjectModal({ project, agents, onSave, onClose }: ProjectModalProps) {
   const [name, setName] = useState(project?.name ?? '')
-  const [agent, setAgent] = useState(project?.default_agent ?? agents[0]?.name ?? '')
+  const [named, setNamed] = useState(Boolean(project))
+  const [agent, setAgent] = useState(project?.default_agent || agents[0]?.name || '')
   const [folder, setFolder] = useState(project?.path ?? '')
-  const [mode, setMode] = useState<'new' | 'existing'>(project ? 'existing' : 'new')
   const [instructions, setInstructions] = useState(project?.instructions ?? '')
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
 
-  const slug = project?.slug ?? slugify(name)
-  const ready = name.trim().length > 0
+  const slug = project?.slug ?? slugify(folderName(folder))
+  const ready = name.trim().length > 0 && folder.trim().length > 0
+
+  // Until the name is typed, it follows the folder.
+  const setFolderPath = (v: string) => {
+    setFolder(v)
+    if (!named) setName(v.trim() ? folderName(v.trim()) : '')
+  }
 
   const save = async () => {
     if (!ready || pending) return
     setPending(true)
     setError(null)
     try {
-      await onSave({
-        slug,
-        name: name.trim(),
-        path: folder,
-        default_agent: agent,
-        instructions,
-        merge_mode: project?.merge_mode ?? 'smart',
-        judge_slot: project?.judge_slot ?? null,
-        protected_paths: project?.protected_paths ?? [],
-        test_command: project?.test_command ?? null,
-        network_lockdown: project?.network_lockdown ?? false,
-      })
+      await onSave({ path: folder.trim(), name: name.trim(), default_agent: agent, instructions })
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -63,7 +68,7 @@ export function ProjectModal({ project, agents, onSave, onClose }: ProjectModalP
 
   return (
     <Modal
-      title={project ? COPY.action.save : COPY.label.newProject}
+      title={project ? COPY.action.editProject : COPY.label.newProject}
       open
       onClose={onClose}
       footer={
@@ -77,8 +82,23 @@ export function ProjectModal({ project, agents, onSave, onClose }: ProjectModalP
         </>
       }
     >
+      <Field label={COPY.label.folder} tip={project ? COPY.tip.folderLocked : COPY.tip.folderGit}>
+        {project ? (
+          <span className="chat-path">{folder}</span>
+        ) : (
+          <TextInput value={folder} onChange={setFolderPath} mono label={COPY.label.folder} placeholder={TEXT.gitFolder} />
+        )}
+      </Field>
       <Field label={COPY.label.name} tip={COPY.tip.projectName}>
-        <TextInput value={name} onChange={setName} label={COPY.label.name} placeholder={COPY.label.name} />
+        <TextInput
+          value={name}
+          onChange={(v) => {
+            setName(v)
+            setNamed(true)
+          }}
+          label={COPY.label.name}
+          placeholder={COPY.label.name}
+        />
       </Field>
       <div className="chat-tag-preview">
         <TagChip tag={`project:${slug}`} names={{ [slug]: name.trim() || slug }} />
@@ -91,21 +111,10 @@ export function ProjectModal({ project, agents, onSave, onClose }: ProjectModalP
           options={agents.map((a) => ({ value: a.name, label: a.name }))}
         />
       </Field>
-      <Field label={COPY.label.folder} tip={COPY.tip.projectFolder}>
-        <Segmented
-          label={COPY.label.folder}
-          value={mode}
-          onChange={(v) => setMode(v)}
-          options={[
-            { value: 'new', label: COPY.label.newFolder },
-            { value: 'existing', label: COPY.label.existingFolder },
-          ]}
-        />
-        <TextInput value={folder} onChange={setFolder} mono label={COPY.label.folder} placeholder={COPY.label.folder} />
-      </Field>
       <Field label={COPY.label.instructions} tip={COPY.tip.projectInstructions}>
         <TextArea value={instructions} onChange={setInstructions} label={COPY.label.instructions} />
       </Field>
+      <p className="chat-confirm">{COPY.tip.projectMeta}</p>
       {error ? <Banner tone="err" title={error} /> : null}
     </Modal>
   )

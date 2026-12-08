@@ -2,8 +2,8 @@
 // with it.
 import { useState } from 'react'
 import type { Agent, Project, Session, SlotLike } from '../../api/v2/types'
-import { Button, ConfirmModal, Drawer, Switch } from '../../ui'
-import { COPY } from './copy'
+import { Button, ConfirmModal, Drawer, Segmented, bytes } from '../../ui'
+import { COPY, TEXT } from './copy'
 import { MergingSettings } from './MergingSettings'
 import { ProjectHome } from './ProjectHome'
 
@@ -16,8 +16,12 @@ export interface ProjectDrawerProps {
   leadSlot: string
   open: boolean
   onClose(): void
-  onEdit(p: Project): Promise<void>
-  onDelete(body: { slug: string; keep_chats: boolean; delete_folder: boolean }): Promise<void>
+  /** The files of the folder, names and sizes; empty while they load or when the folder has none. */
+  files?: { path: string; size: number }[]
+  /** True when the box stopped the listing at its cap. */
+  filesTruncated?: boolean
+  onEdit(p: Project): void
+  onDelete(body: { slug: string; keep_chats: boolean }): Promise<void>
   onChange(patch: Partial<Project>): Promise<void>
 }
 
@@ -28,13 +32,14 @@ export function ProjectDrawer({
   slots,
   leadSlot,
   open,
+  files = [],
+  filesTruncated = false,
   onClose,
   onEdit,
   onDelete,
   onChange,
 }: ProjectDrawerProps) {
   const [confirming, setConfirming] = useState(false)
-  const [deleteFolder, setDeleteFolder] = useState(false)
   const [keepChats, setKeepChats] = useState(true)
 
   return (
@@ -48,13 +53,31 @@ export function ProjectDrawer({
             {COPY.action.delete}
           </Button>
           <span className="chat-spacer" />
-          <Button variant="ghost" size="sm" onClick={() => void onEdit(project)}>
-            {COPY.action.save}
+          <Button variant="ghost" size="sm" onClick={() => onEdit(project)}>
+            {COPY.action.edit}
           </Button>
         </>
       }
     >
       <ProjectHome project={project} agents={agents} sessions={sessions} />
+      <section className="chat-files" aria-label={TEXT.folderFiles}>
+        <h3 className="chat-files-title">
+          {COPY.label.filesCount}
+          <span className="chat-files-n">{filesTruncated ? `${files.length}+` : files.length}</span>
+        </h3>
+        {files.length === 0 ? (
+          <p className="chat-confirm">{TEXT.noFiles}</p>
+        ) : (
+          <ul className="chat-files-list">
+            {files.map((f) => (
+              <li key={f.path} className="chat-file" data-tip={f.path}>
+                <span className="chat-file-name">{f.path}</span>
+                <span className="chat-file-size">{bytes(f.size)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
       <MergingSettings project={project} slots={slots} leadSlot={leadSlot} onChange={onChange} />
       {confirming ? (
         <ConfirmModal
@@ -62,21 +85,24 @@ export function ProjectDrawer({
           open
           onClose={() => setConfirming(false)}
           onConfirm={async () => {
-            await onDelete({ slug: project.slug, keep_chats: keepChats, delete_folder: deleteFolder })
+            await onDelete({ slug: project.slug, keep_chats: keepChats })
           }}
           confirmLabel={COPY.action.delete}
           typeToConfirm={project.name}
         >
           <div className="chat-delete">
             <p className="chat-confirm">{project.name}</p>
-            <div className="chat-delete-row">
-              <Switch checked={keepChats} label={COPY.tip.keepChats} onChange={setKeepChats} />
-              <span className="chat-reach-label">{COPY.tip.keepChats}</span>
-            </div>
-            <div className="chat-delete-row">
-              <Switch checked={deleteFolder} label={COPY.tip.deleteFolder} onChange={setDeleteFolder} />
-              <span className="chat-reach-label">{COPY.tip.deleteFolder}</span>
-            </div>
+            <Segmented
+              label={COPY.tip.deleteProject}
+              value={keepChats ? 'keep' : 'delete'}
+              onChange={(v) => setKeepChats(v === 'keep')}
+              options={[
+                { value: 'keep', label: COPY.label.keepChatsOpt, tip: COPY.tip.keepChats },
+                { value: 'delete', label: COPY.label.deleteChatsOpt, tip: COPY.tip.deleteChats },
+              ]}
+            />
+            <p className="chat-confirm">{keepChats ? COPY.tip.keepChats : COPY.tip.deleteChats}</p>
+            <p className="chat-confirm">{COPY.tip.folderStays}</p>
           </div>
         </ConfirmModal>
       ) : null}

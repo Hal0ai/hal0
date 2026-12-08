@@ -14,7 +14,12 @@ import { AgentMark, Icon, IconButton, Menu, Unavailable } from '../../ui'
 import { Composer, type ComposerMessage } from './Composer'
 import { COPY, TEXT } from './copy'
 import { Home } from './Home'
-import { useProjects } from './projects'
+import { ProjectCrumb } from './ProjectCrumb'
+import { ProjectDrawer } from './ProjectDrawer'
+import { ProjectModal, type ProjectForm } from './ProjectModal'
+import { dropProjectMeta, setProjectMeta } from './projectMeta'
+import { useCreateProject, useDeleteProject, useProjectFiles, useProjects, useSaveProject } from './projects'
+import { setProject as setSessionProject, usePrefs } from './sessionPrefs'
 import { ReachDrawer } from './ReachDrawer'
 import { EMPTY_RICH, useChatStream } from './stream'
 import { Sessions, type GroupBy } from './Sessions'
@@ -42,6 +47,10 @@ export function View({ route }: { route: Route }) {
   const slots = useAreaQuery<SlotLike[]>(['chat', 'slots'], '/api/slots')
   const sessions = useSessions()
   const projects = useProjects()
+  const prefs = usePrefs()
+  const createProject = useCreateProject()
+  const saveProject = useSaveProject()
+  const deleteProject = useDeleteProject()
   const renameSession = useRenameSession()
   const deleteSession = useDeleteSession()
   const patchGrants = usePatchAgentGrants()
@@ -70,6 +79,11 @@ export function View({ route }: { route: Route }) {
   const open = useSession(activeId)
   // The project a new conversation starts in, when it was begun from a project group.
   const [newProject, setNewProject] = useState<string | null>(null)
+  // The project panel (a slug), and the project form: null is closed, 'new' makes one, a slug edits it.
+  const [drawerSlug, setDrawerSlug] = useState<string | null>(null)
+  const [formFor, setFormFor] = useState<'new' | string | null>(null)
+  // The composer shows "Ask about <file>" text a new `n` at a time.
+  const [prefill, setPrefill] = useState<{ text: string; n: number }>({ text: '', n: 0 })
   const startOver = () => {
     setActiveId(null)
     setCurId(null)
@@ -82,7 +96,20 @@ export function View({ route }: { route: Route }) {
   const projectList = projects.status === 'ok' ? projects.data : []
   const projectNames = useMemo(() => Object.fromEntries(projectList.map((p) => [p.slug, p.name])), [projectList])
   const session = open.status === 'ok' ? open.data.session : null
-  const project = projectList.find((p) => p.slug === (session?.project ?? newProject)) ?? null
+  const openId = curId ?? activeId
+  const curConvo = convos.find((c) => c.id === curId)
+  // A chat moved to another project (or out of one) in this browser wins over what it was begun with.
+  const projectSlug = openId
+    ? openId in prefs.project
+      ? prefs.project[openId] || null
+      : curConvo
+        ? curConvo.project
+        : (session?.project ?? null)
+    : newProject
+  const project = projectList.find((p) => p.slug === projectSlug) ?? null
+  const projectFiles = useProjectFiles(project?.slug)
+  const drawerFiles = useProjectFiles(drawerSlug)
+  const fileNames = projectFiles.status === 'ok' ? projectFiles.data.files.map((f) => f.path) : []
 
   const localRows: Session[] = convos.map((c) => ({
     id: c.id,
@@ -162,6 +189,59 @@ export function View({ route }: { route: Route }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queued, over])
 
+  // A chat is moved to a project (or out of one) from the composer or the crumb.
+  const moveChat = (slug: string | null) => {
+    if (openId) {
+      setSessionProject(openId, slug ?? '')
+      if (curConvo) setConvos((all) => all.map((c) => (c.id === openId ? { ...c, project: slug } : c)))
+    } else {
+      setNewProject(slug)
+      const pa = projectList.find((p) => p.slug === slug)?.default_agent
+      if (pa && agentList.some((a) => a.name === pa)) setAgentName(pa)
+    }
+  }
+  const newChatIn = (slug: string) => {
+    startOver()
+    setNewProject(slug)
+    const pa = projectList.find((p) => p.slug === slug)?.default_agent
+    if (pa && agentList.some((a) => a.name === pa)) setAgentName(pa)
+    setSideOpen(false)
+  }
+  const rowsOf = (slug: string) => listed.status === 'ok' ? listed.data.filter((s) => (s.id in prefs.project ? prefs.project[s.id] : (s.project ?? '')) === slug) : []
+  const submitProject = async (form: ProjectForm) => {
+    const meta = { name: form.name, default_agent: form.default_agent, instructions: form.instructions }
+    if (formFor === 'new') {
+      const made = await createProject.run({ path: form.path })
+      setProjectMeta(made.slug, meta)
+      setFormFor(null)
+      if (made.slug) {
+        setDrawerSlug(null)
+        moveChat(made.slug)
+      }
+    } else if (formFor) {
+      setProjectMeta(formFor, meta)
+      setFormFor(null)
+    }
+  }
+  const removeProject = async ({ slug, keep_chats }: { slug: string; keep_chats: boolean }) => {
+    const rows = rowsOf(slug)
+    await deleteProject.run({ slug })
+    // Chats are kept in this browser, so what happens to them is done here.
+    for (const r of rows) {
+      if (keep_chats) setSessionProject(r.id, '')
+      else if (convos.some((c) => c.id === r.id)) {
+        setConvos((all) => all.filter((c) => c.id !== r.id))
+        if (r.id === curId) setCurId(null)
+      } else await deleteSession.run({ id: r.id }).catch(() => undefined)
+    }
+    if (keep_chats) setConvos((all) => all.map((c) => (c.project === slug ? { ...c, project: null } : c)))
+    dropProjectMeta(slug)
+    if (newProject === slug) setNewProject(null)
+    setDrawerSlug(null)
+  }
+  const drawerProject = projectList.find((p) => p.slug === drawerSlug) ?? null
+  const formProject = formFor && formFor !== 'new' ? (projectList.find((p) => p.slug === formFor) ?? null) : null
+
   if (agents.status === 'unavailable') return <Unavailable reason={agents.reason} retry={agents.retry} />
 
   const reach = agent ? agent.grants.slots.length + agent.grants.tools.length + agent.grants.may_run.length : 0
@@ -175,13 +255,11 @@ export function View({ route }: { route: Route }) {
           sessions={listed}
           projects={projectList}
           onClose={() => setSideOpen(false)}
-          onNewChatIn={(slug) => {
-            startOver()
-            setNewProject(slug)
-            const pa = projectList.find((p) => p.slug === slug)?.default_agent
-            if (pa && agentList.some((a) => a.name === pa)) setAgentName(pa)
-            setSideOpen(false)
-          }}
+          onNewChatIn={newChatIn}
+          onOpenProject={(slug) => setDrawerSlug(slug)}
+          onEditProject={(slug) => setFormFor(slug)}
+          onNewProject={() => setFormFor('new')}
+          onDeleteProject={(slug) => setDrawerSlug(slug)}
           activeId={curId ?? activeId}
           groupBy={groupBy}
           groupLabels={projectNames}
@@ -234,15 +312,15 @@ export function View({ route }: { route: Route }) {
             />
           ) : null}
           {project ? (
-            <>
-              <span className="chat-projtop" data-tip={project.name}>
-                <Icon name="folder" />
-                {project.name}
-              </span>
-              <span className="chat-slash" aria-hidden="true">
-                /
-              </span>
-            </>
+            <ProjectCrumb
+              project={project}
+              inChat={openId !== null}
+              onNewChat={() => newChatIn(project.slug)}
+              onEdit={() => setFormFor(project.slug)}
+              onDetails={() => setDrawerSlug(project.slug)}
+              onReach={() => setReachOpen(true)}
+              onRemoveChat={() => moveChat(null)}
+            />
           ) : null}
           <span className="chat-title">{title}</span>
           <span className="chat-spacer" />
@@ -267,6 +345,20 @@ export function View({ route }: { route: Route }) {
                   window.location.hash = toHash(toAgentGrants(name))
                 }}
                 onAsk={(text) => send({ text, files: [], slot: defaultSlot?.name ?? agent?.grants.default_slot ?? '' })}
+                project={project}
+                files={fileNames}
+                recent={project ? rowsOf(project.slug).slice(0, 2) : []}
+                onOpenProject={(slug) => setDrawerSlug(slug)}
+                onMention={(f) => setPrefill((p) => ({ text: `@${f} `, n: p.n + 1 }))}
+                onOpenSession={(id) => {
+                  if (convos.some((c) => c.id === id)) {
+                    setActiveId(null)
+                    setCurId(id)
+                  } else {
+                    setCurId(null)
+                    setActiveId(id)
+                  }
+                }}
               />
             ) : (
               <Thread
@@ -292,6 +384,12 @@ export function View({ route }: { route: Route }) {
               agents={agentList}
               slots={chatSlots(slotList)}
               project={project}
+              projects={projectList}
+              inChat={openId !== null}
+              onPickProject={moveChat}
+              onNewProject={() => setFormFor('new')}
+              files={fileNames}
+              prefill={prefill}
               running={running}
               onSend={send}
               onSteer={async (text) => setQueued(text)}
@@ -309,6 +407,25 @@ export function View({ route }: { route: Route }) {
           </>
         ) : null}
       </div>
+      {drawerProject && agent ? (
+        <ProjectDrawer
+          project={drawerProject}
+          agents={agentList}
+          sessions={rowsOf(drawerProject.slug)}
+          slots={slotList}
+          leadSlot={agent.grants.default_slot}
+          open
+          files={drawerFiles.status === 'ok' ? drawerFiles.data.files : []}
+          filesTruncated={drawerFiles.status === 'ok' ? drawerFiles.data.truncated : false}
+          onClose={() => setDrawerSlug(null)}
+          onEdit={(p) => setFormFor(p.slug)}
+          onDelete={removeProject}
+          onChange={async (patch) => void (await saveProject.run({ ...drawerProject, ...patch }))}
+        />
+      ) : null}
+      {formFor && (formFor === 'new' || formProject) ? (
+        <ProjectModal project={formProject} agents={agentList} onSave={submitProject} onClose={() => setFormFor(null)} />
+      ) : null}
     </section>
   )
 }

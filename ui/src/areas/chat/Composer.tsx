@@ -12,6 +12,7 @@ import {
 import { canSee, chatSlots } from '../../api/v2/chat'
 import type { Agent, Project, SlotLike } from '../../api/v2/types'
 import { Button, Icon, IconButton, Menu } from '../../ui'
+import { ProjectPicker } from './ProjectPicker'
 import { COPY, TEXT } from './copy'
 
 export interface ComposerMessage {
@@ -33,7 +34,14 @@ export interface ComposerProps {
   onSteer(text: string): Promise<void>
   onStop(): Promise<void>
   onSwitchAgent(name: string): void
-  onOpenProject?(slug: string | null): void
+  /** The projects to pick from; the picker is drawn only with `onPickProject`. */
+  projects?: Project[]
+  /** True when a conversation is open, so the picker moves it. */
+  inChat?: boolean
+  onPickProject?(slug: string | null): void
+  onNewProject?(): void
+  /** Put this text in the box and focus it; a new `n` puts it again. */
+  prefill?: { text: string; n: number }
 }
 
 const MENTION = /@([\w./-]*)$/
@@ -49,7 +57,11 @@ export function Composer({
   onSteer,
   onStop,
   onSwitchAgent,
-  onOpenProject,
+  projects = [],
+  inChat = false,
+  onPickProject,
+  onNewProject,
+  prefill,
 }: ComposerProps) {
   const [text, setText] = useState('')
   const [slot, setSlot] = useState(agent.grants.default_slot)
@@ -61,6 +73,16 @@ export function Composer({
   const [preview, setPreview] = useState<string | null>(null)
   const area = useRef<HTMLTextAreaElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
+
+  // "Ask about <file>" on the project home puts the mention in the box.
+  const prefillN = prefill?.n
+  useEffect(() => {
+    if (!prefill || prefill.n === 0) return
+    setText(prefill.text)
+    setFilesMentioned((m) => (m.includes(prefill.text.trim().slice(1)) ? m : [...m, prefill.text.trim().slice(1)]))
+    area.current?.focus()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefillN])
 
   // The slots this agent may use: the chat slots its grants name.
   const allowed = useMemo(
@@ -240,17 +262,14 @@ export function Composer({
             onSelect: () => setSlot(s.name),
           }))}
         />
-        {project ? (
-          <button type="button" className="chat-pchip" data-on="true" onClick={() => onOpenProject?.(project.slug)}>
+        {onPickProject ? (
+          <ProjectPicker project={project} projects={projects} inChat={inChat} onPick={onPickProject} onNewProject={() => onNewProject?.()} />
+        ) : project ? (
+          <span className="chat-pchip" data-on="true">
             <Icon name="folder" />
             {project.name}
-          </button>
-        ) : (
-          <span className="chat-pchip">
-            <Icon name="folder" />
-            {COPY.label.noProject}
           </span>
-        )}
+        ) : null}
         <span className="chat-spacer" />
         {running ? (
           <>

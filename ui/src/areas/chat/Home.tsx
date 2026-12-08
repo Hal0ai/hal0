@@ -1,6 +1,7 @@
 // The empty chat: who you are talking to, the slot behind them, and a few ways to begin.
 import { Icon, IconButton, SlotPill } from '../../ui'
 import type { Agent, SlotLike } from '../../api/v2'
+import type { Project, Session } from '../../api/v2/types'
 import { AgentMark } from '../../ui'
 import { toHash } from '../../app/route'
 import { COPY, STARTERS, TEXT } from './copy'
@@ -15,9 +16,19 @@ export interface HomeProps {
   onOpenReach(): void
   onOpenAgent(name: string): void
   onAsk(text: string): void | Promise<void>
+  /** The project this new chat starts in: the page then greets the project, not the box. */
+  project?: Project | null
+  /** The files of the project folder (names). */
+  files?: string[]
+  /** Past chats of the project, newest first. */
+  recent?: Session[]
+  onOpenProject?(slug: string): void
+  /** Put `@file ` in the composer. */
+  onMention?(file: string): void
+  onOpenSession?(id: string): void
 }
 
-export function Home({ agent, slot, reach, onOpenReach, onOpenAgent, onAsk }: HomeProps) {
+export function Home({ agent, slot, reach, onOpenReach, onOpenAgent, onAsk, project = null, files = [], recent = [], onOpenProject, onMention, onOpenSession }: HomeProps) {
   if (!agent) {
     return (
       <div className="chat-home">
@@ -32,8 +43,16 @@ export function Home({ agent, slot, reach, onOpenReach, onOpenAgent, onAsk }: Ho
   const off = !slot || !LIVE_STATES.includes(slot.state)
   return (
     <div className="chat-home">
-      <h1 className="chat-hero">{`What should ${agent.name} do?`}</h1>
-      <p className="chat-lede">{TEXT.lede}</p>
+      {project ? (
+        <div className="chat-pcrumb">
+          <Icon name="folder" />
+          {project.name}
+        </div>
+      ) : null}
+      <h1 className="chat-hero">{project ? `${COPY.label.newChatIn} ${project.name}` : `What should ${agent.name} do?`}</h1>
+      <p className="chat-lede" title={project?.instructions || undefined}>
+        {project?.instructions || TEXT.lede}
+      </p>
       <div className="chat-board">
         <div className="chat-board-row">
           <span className="chat-jack">
@@ -55,6 +74,18 @@ export function Home({ agent, slot, reach, onOpenReach, onOpenAgent, onAsk }: Ho
         </div>
         {slot?.model ? <div className="chat-board-model">{slot.model}</div> : null}
         <div className="chat-board-actions">
+          {project ? (
+            <>
+              <button type="button" className="chat-reachbtn" data-tip={COPY.tip.folderChip} onClick={() => onOpenProject?.(project.slug)}>
+                <Icon name="folder" />
+                <span className="chat-path">{project.path}</span>
+              </button>
+              <span className="chat-reachbtn" data-tip={COPY.tip.filesCount}>
+                <Icon name="file" />
+                <span className="chat-reachbtn-n">{files.length}</span>
+              </span>
+            </>
+          ) : null}
           <button type="button" className="chat-reachbtn" data-tip={COPY.tip.reachCount} onClick={onOpenReach}>
             <Icon name="link" />
             <span className="chat-reachbtn-n">{reach}</span>
@@ -63,7 +94,23 @@ export function Home({ agent, slot, reach, onOpenReach, onOpenAgent, onAsk }: Ho
         </div>
       </div>
       <div className="chat-starters" role="group" aria-label={COPY.label.starters}>
-        {STARTERS.map((s) => (
+        {project
+          ? [
+              ...files.slice(0, 2).map((f) => (
+                <button key={`f-${f}`} type="button" className="chat-starter" disabled={off} onClick={() => onMention?.(f)}>
+                  <span className="chat-starter-q">{`${COPY.action.askAbout} ${f}`}</span>
+                  <span className="chat-starter-s">{`@${f}`}</span>
+                </button>
+              )),
+              ...recent.slice(0, 2).map((r) => (
+                <button key={`r-${r.id}`} type="button" className="chat-starter" onClick={() => onOpenSession?.(r.id)}>
+                  <span className="chat-starter-q">{`${COPY.action.continueChat}: ${r.title}`}</span>
+                  <span className="chat-starter-s">{r.agent}</span>
+                </button>
+              )),
+            ]
+          : null}
+        {project && (files.length > 0 || recent.length > 0) ? null : STARTERS.map((s) => (
           <button key={s.ask} type="button" className="chat-starter" disabled={off} onClick={() => void onAsk(s.ask)}>
             <span className="chat-starter-q">{s.ask}</span>
             <span className="chat-starter-s">{s.note}</span>

@@ -866,3 +866,71 @@
     display: inline-flex;
   }
 }
+
+/* The project crumb (a button), and the project files list */
+.chat-projtop-name {
+  max-width: var(--title-max);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-files-title {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  font-size: var(--text-sm);
+  color: var(--fg-3);
+  margin: var(--space-4) 0 var(--space-2);
+}
+.chat-files-n {
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+}
+.chat-files-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: var(--files-max);
+  overflow: auto;
+}
+.chat-file {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-1) 0;
+  font-size: var(--text-xs);
+}
+.chat-file-name {
+  font-family: var(--font-mono);
+  color: var(--fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-file-size {
+  color: var(--fg-4);
+  flex: none;
+}
+@media (max-width: 760px) {
+  .chat-projtop-name {
+    display: none;
+  }
+  .chat-slash {
+    display: none;
+  }
+  .chat-projtop {
+    padding: 0 var(--space-2);
+  }
+}
+
+.chat-projtop {
+  cursor: pointer;
+}
+.chat-pcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--accent);
+  font-size: var(--text-sm);
+  margin-bottom: var(--space-2);
+}
