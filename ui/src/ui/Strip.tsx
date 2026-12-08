@@ -10,7 +10,7 @@ export function Strip({ items, empty }: StripProps) {
   if (items.length === 0) return <div className="u-strip u-strip-empty">{empty}</div>
   return (
     <div className="u-strip">
-      {items.map((it) => {
+      {items.map((it, i) => {
         const body = (
           <>
             <StateMark tone={it.tone} tip={it.tip} />
@@ -18,11 +18,11 @@ export function Strip({ items, empty }: StripProps) {
           </>
         )
         return it.href ? (
-          <a key={it.label} className="u-strip-item" href={it.href}>
+          <a key={`${i}-${it.label}`} className="u-strip-item" href={it.href}>
             {body}
           </a>
         ) : (
-          <span key={it.label} className="u-strip-item">
+          <span key={`${i}-${it.label}`} className="u-strip-item">
             {body}
           </span>
         )
