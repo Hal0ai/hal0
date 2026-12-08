@@ -78,6 +78,11 @@ def _config(home: Path) -> dict[str, Any]:
     return hp._parse_yaml_config(text) or {}
 
 
+def read_config(home: Path) -> dict[str, Any]:
+    """``home/config.yaml`` parsed, or ``{}`` when it is absent or unreadable."""
+    return _config(home)
+
+
 def _api_server_block(home: Path) -> dict[str, Any]:
     node: Any = _config(home)
     for part in ("gateway", "platforms", "api_server"):

@@ -158,7 +158,7 @@ describe('the agent list', () => {
     m.unmount()
   })
 
-  test('test_new_hermes_profile_posts_a_hermes_profile', async () => {
+  test('test_new_hermes_profile_posts_the_name_and_slot_to_the_profile_route', async () => {
     stubAreaFetch([HAL0])
     const m = mount(<AgentsView route={{ area: 'agents', params: {} }} />)
     await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
@@ -173,7 +173,8 @@ describe('the agent list', () => {
     await click(all('.u-modal button').find((b) => b.textContent === 'New agent'))
     await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
     const post = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'POST')
-    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toMatchObject({ name: 'scout', kind: 'hermes-profile' })
+    expect(String(post?.[0])).toBe('/api/identity/agents/hermes-profile')
+    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toEqual({ name: 'scout', slot: 'agent' })
     m.unmount()
   })
 

@@ -586,6 +586,7 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("DELETE", "/mcp"),
         ("GET", "/api/identity/agents"),
         ("POST", "/api/identity/agents"),
+        ("POST", "/api/identity/agents/hermes-profile"),
         ("PATCH", "/api/identity/agents/{name}/grants"),
         ("GET", "/api/identity/agents/{name}/installs"),
         ("POST", "/api/identity/agents/{name}/installs"),

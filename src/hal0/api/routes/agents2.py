@@ -8,11 +8,13 @@ this prefix is OPEN and the dependencies do the work.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from hal0.agents.hermes_profile_create import DEFAULT_SLOT, ProfileCreateError, create_profile
 from hal0.api._audit import record_action
 from hal0.errors import BadRequest, Conflict, NotFound
 from hal0.identity import Agent, AgentKind, Grants, IdentityStore, Install
@@ -44,6 +46,15 @@ class CreateAgentBody(BaseModel):
     name: str
     kind: AgentKind
     grants: GrantsBody = Field(default_factory=GrantsBody)
+
+
+class CreateHermesProfileBody(BaseModel):
+    """The name and the slot the profile talks to. Nothing else is accepted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    slot: str = DEFAULT_SLOT
 
 
 class CreateInstallBody(BaseModel):
@@ -124,6 +135,23 @@ async def create_agent(
             agent = store.create_agent(body.name, body.kind, body.grants.to_grants())
         except ValueError as exc:
             raise BadRequest(str(exc), code="agent.invalid") from exc
+    return _agent_json(agent)
+
+
+@router.post("/api/identity/agents/hermes-profile", status_code=201)
+async def create_hermes_profile(
+    body: CreateHermesProfileBody, request: Request, _: Caller = Depends(require_operator)
+) -> dict[str, Any]:
+    """Make a Hermes profile and its agent record. The key is never in the answer."""
+    store = _store(request)
+    async with record_action(
+        request, category="identity", action="agent.create_hermes_profile", target=body.name
+    ):
+        try:
+            agent = await asyncio.to_thread(create_profile, store, body.name, body.slot)
+        except ProfileCreateError as exc:
+            error = Conflict if exc.conflict else BadRequest
+            raise error(str(exc), code=exc.code) from exc
     return _agent_json(agent)
 
 

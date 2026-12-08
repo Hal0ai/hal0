@@ -1,0 +1,207 @@
+"""Create a Hermes profile and its hal0 agent record as one step that leaves no half state.
+
+``POST /api/identity/agents/hermes-profile`` is the only caller. The steps, in order:
+
+1. validate the name (one allow-list, :func:`validate_name`) and refuse a name any of hal0's
+   records, the profiles directory or ``hermes profile list`` already holds;
+2. ``hermes profile create`` (no wrapper script, no copied keys or logins);
+3. write the profile's API server key with :func:`hal0.agents.hermes_api.ensure_profile_key`;
+4. wire the profile with :func:`hal0.agents.hermes_provision.wire_profile`: hal0's MCP pair,
+   the memory provider, the identity key, the terminal gate and the model it talks to;
+5. insert the identity row.
+
+A failure, a timeout or a lost race after step 2 deletes the profile again
+(``hermes profile delete``), so there is never a profile without a row or a row without a
+profile. One process-wide lock covers the whole sequence; a second create while it is held is
+refused rather than queued.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import threading
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import structlog
+
+from hal0.agents import agent_files, hermes_api, hermes_cli_runner
+from hal0.agents import hermes_provision as hp
+from hal0.agents.hermes_layout import HERMES_BIN_PATH
+from hal0.identity import Grants
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
+
+    from hal0.identity import Agent, IdentityStore
+
+log = structlog.get_logger(__name__)
+
+#: Lowercase letters, digits and hyphen; a letter first; 32 characters at most. Matched with
+#: ``fullmatch`` so a trailing newline cannot slip past a ``$``.
+_NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
+#: A slot name, the same shape.
+_SLOT_RE = _NAME_RE
+DEFAULT_SLOT = "agent"
+_RESERVED = frozenset({"default", "hermes", "hal0-brain", "anonymous"})
+
+_LOCK = threading.Lock()
+
+
+class ProfileCreateError(Exception):
+    """A refusal or failure, with the API error ``code`` and a message safe to show."""
+
+    def __init__(self, code: str, message: str, *, conflict: bool = False) -> None:
+        super().__init__(message)
+        self.code = code
+        self.conflict = conflict
+
+
+def validate_name(name: object) -> str:
+    """The name when it is one hal0 creates a profile for, else :class:`ProfileCreateError`."""
+    if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
+        raise ProfileCreateError(
+            "agent.invalid",
+            "name: 1 to 32 lowercase letters, digits or hyphens, starting with a letter",
+        )
+    from hal0.bridge.keys import is_reserved_name
+
+    if name in _RESERVED or is_reserved_name(name):
+        raise ProfileCreateError("agent.reserved", f"{name!r} is a reserved name")
+    return name
+
+
+def validate_slot(slot: object) -> str:
+    if not isinstance(slot, str) or not _SLOT_RE.fullmatch(slot):
+        raise ProfileCreateError("agent.invalid", "slot: a slot name")
+    return slot
+
+
+def _cli_env(home: Path) -> dict[str, str]:
+    env = {"HERMES_HOME": str(home), "LANG": "C.UTF-8"}
+    for key in ("PATH", "HOME"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    return env
+
+
+def _listed_names(text: str) -> set[str]:
+    """The profile names in ``hermes profile list`` output (first column), lowercased."""
+    names: set[str] = set()
+    for line in text.splitlines()[1:]:
+        cells = line.replace("◆", " ").split()
+        if cells:
+            names.add(cells[0].lower())
+    return names
+
+
+def _model_keys(home: Path, slot: str) -> dict[str, Any]:
+    """The model block: the default profile's provider and endpoint, the slot's model id."""
+    base = hermes_api.read_config(home)
+    model = base.get("model") if isinstance(base.get("model"), dict) else {}
+    out: dict[str, Any] = {
+        "model": {
+            "default": f"hal0/{slot}",
+            "provider": model.get("provider", "custom"),
+        }
+    }
+    if "base_url" in model:
+        out["model"]["base_url"] = model["base_url"]
+    providers = base.get("providers")
+    if isinstance(providers, dict) and isinstance(providers.get("custom"), dict):
+        out["providers"] = {"custom": providers["custom"]}
+    return out
+
+
+def _rollback(
+    name: str,
+    home: Path,
+    *,
+    run: Callable[..., Any],
+) -> str | None:
+    """Delete the profile again. ``None`` when it is gone, else why it is not."""
+    target = home / "profiles" / name
+    try:
+        if agent_files.lexists(target):
+            hermes_cli_runner.profile_delete(
+                name,
+                hermes_bin=HERMES_BIN_PATH,
+                hermes_home=home,
+                env=_cli_env(home),
+                run=run,
+            )
+    except Exception as exc:
+        log.warning("hermes_profile.rollback_failed", profile=name, error=type(exc).__name__)
+    if agent_files.lexists(target):
+        return "the new profile could not be removed again; remove it with `hermes profile delete`"
+    return None
+
+
+def create_profile(
+    store: IdentityStore,
+    name: str,
+    slot: str = DEFAULT_SLOT,
+    *,
+    home: Path | None = None,
+    run: Callable[..., Any] | None = None,
+) -> Agent:
+    """Create the profile and its agent record; raise :class:`ProfileCreateError` on a refusal."""
+    import subprocess
+
+    name = validate_name(name)
+    slot = validate_slot(slot)
+    root = Path(home) if home is not None else hermes_api.hermes_home()
+    runner: Callable[..., Any] = run or subprocess.run
+    env: Mapping[str, str] = _cli_env(root)
+
+    if not _LOCK.acquire(blocking=False):
+        raise ProfileCreateError(
+            "agent.busy", "another profile is being created; try again", conflict=True
+        )
+    try:
+        taken = {a.name.lower() for a in store.list_agents()}
+        taken |= {n.lower() for n in hermes_api.profile_dirs(root)}
+        try:
+            listing = hermes_cli_runner.profile_list(
+                hermes_bin=HERMES_BIN_PATH, hermes_home=root, env=env, run=runner
+            )
+            taken |= _listed_names(str(listing.stdout or ""))
+        except Exception as exc:
+            raise ProfileCreateError("agent.hermes_failed", "hermes profile list failed") from exc
+        if name.lower() in taken:
+            raise ProfileCreateError("agent.exists", f"{name} already exists", conflict=True)
+
+        try:
+            hermes_cli_runner.profile_create(
+                name, hermes_bin=HERMES_BIN_PATH, hermes_home=root, env=env, run=runner
+            )
+        except Exception as exc:
+            left = _rollback(name, root, run=runner)
+            raise ProfileCreateError(
+                "agent.hermes_failed",
+                "hermes profile create failed" + (f"; {left}" if left else ""),
+            ) from exc
+
+        try:
+            if not hermes_api.ensure_profile_key(name, root) and (
+                hermes_api.api_key_for(name, root) is None
+            ):
+                raise OSError("no API server key was written")
+            wired = hp.wire_profile(root, name, extra=_model_keys(root, slot))
+            if not wired.get("wired") or wired.get("error"):
+                raise OSError(str(wired.get("error") or wired.get("reason") or "not wired"))
+            grants = Grants(slots=(slot,), default_slot=slot)
+            return store.create_agent(name, "hermes-profile", grants)
+        except Exception as exc:
+            left = _rollback(name, root, run=runner)
+            code = "agent.exists" if isinstance(exc, ValueError) else "agent.wire_failed"
+            raise ProfileCreateError(
+                code,
+                "the profile was created but not wired; it was removed again"
+                if left is None
+                else f"the profile was not wired; {left}",
+                conflict=code == "agent.exists",
+            ) from exc
+    finally:
+        _LOCK.release()

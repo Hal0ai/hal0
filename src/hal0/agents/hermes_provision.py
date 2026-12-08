@@ -6798,6 +6798,54 @@ def wire_named_profiles(
     return report
 
 
+def wire_profile(
+    home: Path,
+    name: str,
+    *,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Wire one named profile the way :func:`wire_named_profiles` wires each of them.
+
+    The same descriptor-anchored open and the same merge (hal0's MCP pair,
+    memory provider, identity key, terminal gate), for the one profile a
+    creation route has just made. ``extra`` is merged under hal0's own keys
+    (the model the profile talks to). Returns the merge result; ``error`` is
+    set when the profile could not be written.
+    """
+    if not HERMES_PROFILE_ID_RE.match(name) or name == _BRAIN_PROFILE_NAME:
+        return {"wired": False, "error": "not a profile hal0 wires"}
+    terminal_enabled = box_terminal_decision(home)
+    try:
+        root_fd = _open_profiles_root(Path(home))
+    except OSError as exc:
+        return {"wired": False, "error": str(exc)}
+    try:
+        try:
+            dir_fd = os.open(name, _DIR_NOFOLLOW, dir_fd=root_fd)
+        except OSError as exc:
+            return {"wired": False, "error": _nofollow_error(exc, Path(home) / "profiles" / name)}
+        try:
+            wanted = _profile_wire_desired_for(
+                profile_agent_id(name), terminal_enabled=terminal_enabled
+            )
+
+            def desired(base: dict[str, Any]) -> dict[str, Any]:
+                fixed = wanted(base)
+                return _deep_merge(extra, fixed) if extra else fixed
+
+            return _merge_profile_config_at(
+                dir_fd,
+                Path(home) / "profiles" / name / "config.yaml",
+                desired,
+                still_named=lambda: _same_inode(root_fd, name, dir_fd),
+                identity_agent=profile_agent_id(name),
+            )
+        finally:
+            os.close(dir_fd)
+    finally:
+        os.close(root_fd)
+
+
 def _phase_profile_mcp_wire(ctx: _StepCtx) -> PhaseResult:
     """Wire hal0's MCP servers into every named profile (:func:`wire_named_profiles`).
 

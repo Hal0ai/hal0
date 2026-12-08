@@ -194,6 +194,7 @@ export const COPY: Copy = {
     newAgent: 'New agent',
     newHermesTitle: 'New Hermes profile',
     newHermesName: 'Name',
+    newHermesSlot: 'Slot',
     newHermesFailed: 'The profile was not created.',
     pickAgent: 'Pick an agent to see what it reaches.',
     noSlotPick: 'No slot on this box can host an agent yet.',

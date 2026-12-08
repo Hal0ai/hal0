@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useAgents, useCreateAgent, useGrantSlots, usePatchGrants, usePluginHealth, isUtilitySlot } from '../../api/v2/agents'
+import { useAgents, useCreateHermesProfile, useGrantSlots, usePatchGrants, usePluginHealth, isUtilitySlot } from '../../api/v2/agents'
 import { useSlotLoad } from '../../api/hooks/useSlots'
 import type { Agent, SlotLike } from '../../api/v2/types'
-import { agentLane, Banner, Button, Chip, EmptyState, Field, Icon, laneOf, Menu, Modal, PageHeader, SlotPill, StateMark, TextInput, Unavailable } from '../../ui'
+import { agentLane, Banner, Button, Chip, EmptyState, Field, Icon, laneOf, Menu, Modal, PageHeader, Select, SlotPill, StateMark, TextInput, Unavailable } from '../../ui'
 import { toHash, type Route } from '../../app/route'
 import { GrantsDrawer } from './GrantsDrawer'
 import { AddInstallModal } from './AddInstallModal'
@@ -53,21 +53,25 @@ function RowMark({ agent, slot, state }: { agent: Agent; slot: string; state: Sl
 }
 
 /** The New agent control: a popover that offers a Hermes profile or an outside agent. */
-function NewHermesModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const create = useCreateAgent()
+function NewHermesModal({ open, onClose, slots, onCreated }: { open: boolean; onClose: () => void; slots: SlotLike[]; onCreated: (name: string) => void }) {
+  const create = useCreateHermesProfile()
   const [name, setName] = useState('')
+  const [slot, setSlot] = useState('')
   const [error, setError] = useState<string | null>(null)
   const valid = /^[a-z][a-z0-9-]{0,31}$/.test(name)
+  const chosen = slots.some((s) => s.name === slot) ? slot : (slots.find((s) => s.name === 'agent') ?? slots[0])?.name ?? ''
   useEffect(() => {
     if (open) {
       setName('')
+      setSlot('')
       setError(null)
     }
   }, [open])
   const submit = async () => {
-    if (!valid) return
+    if (!valid || !chosen) return
     try {
-      await create.run({ name, kind: 'hermes-profile' })
+      const made = await create.run({ name, slot: chosen })
+      onCreated(made.name)
       onClose()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(COPY.text.newHermesFailed))
@@ -83,7 +87,7 @@ function NewHermesModal({ open, onClose }: { open: boolean; onClose: () => void 
           <Button variant="ghost" onClick={onClose}>
             {COPY.action.cancel}
           </Button>
-          <Button variant="primary" disabled={!valid} pending={create.pending} onClick={() => void submit()}>
+          <Button variant="primary" disabled={!valid || !chosen} pending={create.pending} onClick={() => void submit()}>
             {String(COPY.text.newAgent)}
           </Button>
         </>
@@ -91,6 +95,9 @@ function NewHermesModal({ open, onClose }: { open: boolean; onClose: () => void 
     >
       <Field label={String(COPY.text.newHermesName)} error={error ?? undefined}>
         <TextInput value={name} onChange={setName} mono label={String(COPY.text.newHermesName)} onCommit={() => void submit()} />
+      </Field>
+      <Field label={String(COPY.text.newHermesSlot)}>
+        <Select label={String(COPY.text.newHermesSlot)} value={chosen} options={slots.map((s) => ({ value: s.name, label: s.name }))} onChange={setSlot} />
       </Field>
     </Modal>
   )
@@ -206,7 +213,15 @@ export function AgentsView({ route }: { route: Route }) {
         </div>
       </div>
 
-      <NewHermesModal open={addingHermes} onClose={() => setAddingHermes(false)} />
+      <NewHermesModal
+        open={addingHermes}
+        onClose={() => setAddingHermes(false)}
+        slots={pickable}
+        onCreated={(made) => {
+          setSelected(made)
+          setDetail(true)
+        }}
+      />
       <AddInstallModal agent={null} open={adding} onClose={() => setAdding(false)} baseUrl={window.location.origin} />
     </div>
   )
