@@ -13,6 +13,8 @@ export interface RunTreeProps {
   approvals: ApprovalRequest[]
   /** Which runs show their steps, by run id. */
   open: Record<string, boolean>
+  /** Why a run waits, by run id. A run queued for a swap says why in its tip. */
+  queueReasons?: Record<string, string>
   onToggle(runId: string): void
   onDecide(approvalId: string, choice: 'approve' | 'deny'): Promise<void>
   onOpenInActivity?(runId: string): void
@@ -62,6 +64,7 @@ export function RunTree({
   onOpenInChat,
   agents,
   installs,
+  queueReasons,
 }: RunTreeProps) {
   const children = [...(root.children ?? [])].sort(byStart)
   const kindOf = (name: string) => agents?.find((a) => a.name === name)?.kind ?? 'hermes-profile'
@@ -77,8 +80,8 @@ export function RunTree({
   }
 
   const rows: Row[] = [
-    { run: root, lead: true, queueReason: root.queue_reason },
-    ...children.map((run) => ({ run, lead: false })),
+    { run: root, lead: true, queueReason: queueReasons?.[root.id] ?? root.queue_reason },
+    ...children.map((run) => ({ run, lead: false, queueReason: queueReasons?.[run.id] })),
   ]
   const now = Date.now()
 
