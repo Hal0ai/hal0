@@ -5,10 +5,13 @@ Every route authenticates in its own dependency, like ``projects2``.
 
 from __future__ import annotations
 
+import asyncio
+import json
+from collections.abc import AsyncIterator
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, Header, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from hal0.errors import Unauthorized
@@ -42,6 +45,14 @@ class DecideBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     choice: Literal["approve", "deny"]
+
+
+def require_caller(request: Request) -> Caller:
+    """Any valid credential: the operator, an install key or a run token."""
+    caller = resolve_caller(request)
+    if caller is None:
+        raise Unauthorized("credentials required", code="auth.required")
+    return caller
 
 
 def run_service(request: Request) -> RunService:
@@ -86,6 +97,7 @@ def _json(r: Run) -> dict[str, Any]:
         "state": r.state,
         "started_at": r.started_at.isoformat(),
         "ended_at": r.ended_at.isoformat() if r.ended_at else None,
+        "session_id": r.session_id,
     }
 
 
@@ -104,6 +116,27 @@ async def start_run(
     return JSONResponse(_json(run), status_code=201)
 
 
+@router.get("")
+async def list_runs(
+    request: Request,
+    state: str | None = None,
+    agent: str | None = None,
+    project: str | None = None,
+    limit: int = 100,
+    caller: Caller = Depends(require_caller),
+) -> JSONResponse:
+    """Newest first. The operator sees every run; any other caller sees what it owns."""
+    runs = run_service(request).visible(caller, limit=500)
+    keep = [
+        r
+        for r in runs
+        if (state is None or r.state == state)
+        and (agent is None or r.agent == agent)
+        and (project is None or r.project == project)
+    ]
+    return JSONResponse({"runs": [_json(r) for r in keep[: min(max(limit, 1), 500)]]})
+
+
 @router.get("/{run_id}")
 async def get_run(
     run_id: str, request: Request, caller: Caller = Depends(require_agent)
@@ -111,6 +144,64 @@ async def get_run(
     svc = run_service(request)
     run = svc.get_owned(caller, run_id)
     return JSONResponse({**_json(run), "children": [_json(c) for c in svc.runs.children(run.id)]})
+
+
+@router.get("/{run_id}/tree")
+async def run_tree(
+    run_id: str, request: Request, caller: Caller = Depends(require_caller)
+) -> JSONResponse:
+    """The run and every run under it; ``children`` lists them shallowest first."""
+    run, below = run_service(request).tree(caller, run_id)
+    return JSONResponse({**_json(run), "children": [_json(c) for c in below]})
+
+
+def _frame(seq: int, type_: str, run_id: str, data: str) -> str:
+    body = {**json.loads(data), "seq": seq, "type": type_, "run_id": run_id}
+    return f"id: {seq}\nevent: {type_}\ndata: {json.dumps(body)}\n\n"
+
+
+async def _events(request: Request, svc: RunService, run_id: str, last: int) -> AsyncIterator[str]:
+    """Replay what is stored after ``last``, then follow until the run is over and drained."""
+    idle = 0
+    while not await request.is_disconnected():
+        rows = svc.runs.events_after(run_id, last)
+        for seq, type_, data in rows:
+            last = seq
+            yield _frame(seq, type_, run_id, data)
+        if rows:
+            idle = 0
+            continue
+        run = svc.runs.get(run_id)
+        if run is None or run.over:
+            return
+        idle += 1
+        if idle % 30 == 0:
+            yield ": keep-alive\n\n"
+        await asyncio.sleep(0.5)
+
+
+@router.get("/{run_id}/events")
+async def run_events(
+    run_id: str,
+    request: Request,
+    since: int = -1,
+    last_event_id: str | None = Header(default=None),
+    caller: Caller = Depends(require_caller),
+) -> StreamingResponse:
+    """Server-sent events of one run: stored history after ``since``, then live.
+
+    A reconnecting reader passes the last ``seq`` it saw as ``since`` (a browser's
+    ``Last-Event-ID`` header does the same); each event carries its ``seq``.
+    """
+    svc = run_service(request)
+    svc.get_owned(caller, run_id)
+    if last_event_id is not None and last_event_id.lstrip("-").isdigit():
+        since = max(since, int(last_event_id))
+    return StreamingResponse(
+        _events(request, svc, run_id, since),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/{run_id}/steer")

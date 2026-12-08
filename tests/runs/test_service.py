@@ -32,6 +32,9 @@ class FakeLauncher:
     async def steer(self, run, text):  # type: ignore[no-untyped-def]
         self.steered.append((run.id, text))
 
+    def session_id(self, run):  # type: ignore[no-untyped-def]
+        return f"s-{run.id}"
+
     async def stop(self, run):  # type: ignore[no-untyped-def]
         self.stopped.append(run.id)
 

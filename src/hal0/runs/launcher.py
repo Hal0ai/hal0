@@ -20,6 +20,11 @@ class HermesLauncher:
             "hermes" if run.agent == "hermes" else f"hermes/{run.agent}"
         )
 
+    @staticmethod
+    def session_id(run: Run) -> str:
+        """The Hermes conversation key every run is started under."""
+        return f"hal0-run-{run.id}"
+
     async def start(self, run: Run, cwd: Path | None) -> str:
         where = f"\n\nWork only in {cwd}." if cwd is not None and run.writes else ""
         out = await self._gw.start_run(
@@ -27,7 +32,7 @@ class HermesLauncher:
             input=run.task + where,
             instructions=None,
             reasoning_effort=None,
-            session_key=f"hal0-run-{run.id}",
+            session_key=self.session_id(run),
             idempotency_key=run.id,
         )
         return str(out["run_id"])

@@ -249,3 +249,46 @@ def test_plan_text_reaches_the_gate_and_missing_reader_escalates(
         headers=agent_headers,
     )
     assert r.status_code == 200 and seen == ["m1"]
+
+
+def test_merge_state_is_readable_by_its_owner_and_operator_only(
+    client: TestClient, repo: Path, agent_headers: dict[str, str]
+) -> None:
+    _with_run(client, repo)
+    path = "/api/projects/site/runs/r1/merge-request"
+    assert client.get(path).status_code == 401
+    assert client.get(path, headers=OP).status_code == 404  # nothing requested yet
+    client.patch("/api/projects/site", json={"merge_mode": "manual"}, headers=OP)
+    client.post(path, json={"target": "main"}, headers=agent_headers)
+    seen = client.get(path, headers=agent_headers)
+    assert seen.status_code == 200 and seen.json()["state"] == "needs-operator"
+    assert client.get(path, headers=OP).json()["reason"] == "manual mode"
+    store = client.app.state.identity  # type: ignore[attr-defined]
+    store.create_agent("other", "claude-code", Grants())
+    _, key = store.add_install("other", "o")
+    assert client.get(path, headers={"Authorization": f"Bearer {key}"}).status_code == 403
+
+
+def test_only_the_operator_declines_and_only_a_waiting_merge(
+    client: TestClient, repo: Path, agent_headers: dict[str, str]
+) -> None:
+    _with_run(client, repo)
+    path = "/api/projects/site/runs/r1/merge-request"
+    decline = "/api/projects/site/runs/r1/decline"
+    assert client.post(decline).status_code == 401
+    assert client.post(decline, headers=OP).status_code == 409  # nothing waits
+    client.patch("/api/projects/site", json={"merge_mode": "manual"}, headers=OP)
+    client.post(path, json={"target": "main"}, headers=agent_headers)
+    assert client.post(decline, headers=agent_headers).status_code == 403
+    before = run_git(repo, "rev-parse", "main")
+    assert client.post(decline, headers=OP).json() == {"state": "declined"}
+    assert client.get(path, headers=OP).json() == {"state": "declined"}
+    assert run_git(repo, "rev-parse", "main") == before
+    assert client.post(decline, headers=OP).status_code == 409  # already settled
+
+
+def test_operator_merge_updates_the_stored_state(client: TestClient, repo: Path) -> None:
+    _with_run(client, repo)
+    done = client.post("/api/projects/site/runs/r1/merge", json={"target": "main"}, headers=OP)
+    view = client.get("/api/projects/site/runs/r1/merge-request", headers=OP).json()
+    assert view["state"] == "merged" and view["sha"] == done.json()["sha"]

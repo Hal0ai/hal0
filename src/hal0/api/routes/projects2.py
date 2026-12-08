@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from hal0.api._audit import record_action
+from hal0.api.routes.runs import require_caller
 from hal0.errors import BadRequest, Conflict, Forbidden, NotFound
 from hal0.identity.caller import Caller, require_agent, require_operator
 from hal0.projects import Project, ProjectStore
@@ -211,14 +212,66 @@ async def merge_request(
     )
     match decision:
         case Merged(sha=sha, undo_tag=tag, mode=mode):
+            _runs(request).set_merge(
+                run_id, {"state": "merged", "sha": sha, "undo_tag": tag, "mode": mode}
+            )
             return JSONResponse({"decision": "merged", "sha": sha, "undo_tag": tag, "mode": mode})
         case NeedsOperator(reason=reason, diff_stat=stat, tests=tests):
+            _runs(request).set_merge(
+                run_id,
+                {
+                    "state": "needs-operator",
+                    "reason": reason,
+                    "diff_stat": stat,
+                    "tests": tests,
+                    "files": [],
+                },
+            )
             return JSONResponse(
                 {"decision": "needs_operator", "reason": reason, "diff_stat": stat, "tests": tests}
             )
         case Denied(reason=reason):
+            _runs(request).set_merge(run_id, {"state": "denied", "reason": reason})
             return JSONResponse({"decision": "denied", "reason": reason})
     raise AssertionError("unreachable")
+
+
+@router.get("/{slug}/runs/{run_id}/merge-request")
+async def merge_state(
+    slug: str, run_id: str, request: Request, caller: Caller = Depends(require_caller)
+) -> JSONResponse:
+    """The latest merge state of a run's branch: its own agent or run token, or the operator."""
+    _known(request, slug)
+    runs = _runs(request)
+    run = runs.get(run_id)
+    if run is None or run.project != slug:
+        raise NotFound(f"no such run: {run_id}", code="run.not_found")
+    if caller.kind != "operator" and not owns_run(caller, run):
+        raise Forbidden("this run belongs to another caller", code="run.not_yours")
+    view = runs.get_merge(run_id)
+    if view is None:
+        raise NotFound("no merge was requested for this run", code="run.no_merge")
+    return JSONResponse(view)
+
+
+@router.post("/{slug}/runs/{run_id}/decline")
+async def decline_merge(
+    slug: str, run_id: str, request: Request, _: Caller = Depends(require_operator)
+) -> JSONResponse:
+    """The operator turns down a merge that waits on them; the branch stays as it is."""
+    _known(request, slug)
+    runs = _runs(request)
+    run = runs.get(run_id)
+    if run is None or run.project != slug:
+        raise NotFound(f"no such run: {run_id}", code="run.not_found")
+    view = runs.get_merge(run_id)
+    if view is None or view["state"] != "needs-operator":
+        raise Conflict("no merge waits on the operator", code="project.nothing_to_decline")
+    async with record_action(
+        request, category="project", action="project.merge_decline", target=f"{slug}:{run_id}"
+    ):
+        runs.set_merge(run_id, {"state": "declined"})
+    return JSONResponse({"state": "declined"})
 
 
 @router.post("/{slug}/runs/{run_id}/merge")
@@ -237,6 +290,10 @@ async def merge_by_operator(
             merged = await operator_merge(project, run_id, body.target, audit=_sink(request))
         except ValueError as exc:
             raise Conflict(str(exc), code="project.merge_conflict") from exc
+    _runs(request).set_merge(
+        run_id,
+        {"state": "merged", "sha": merged.sha, "undo_tag": merged.undo_tag, "mode": merged.mode},
+    )
     return JSONResponse({"sha": merged.sha, "undo_tag": merged.undo_tag, "mode": merged.mode})
 
 

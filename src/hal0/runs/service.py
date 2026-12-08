@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
+import json
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from hal0.errors import BadRequest, Forbidden, NotFound
 from hal0.identity.caller import Caller
@@ -26,6 +28,15 @@ from hal0.runs.tree import TERMINAL, Run, RunState, RunStore
 #: Root lead plus its children: a child may not delegate further.
 MAX_DEPTH = 1
 CODER = "coder"
+#: The event types the UI reducer reads; anything else is refused at the door.
+EVENT_TYPES = frozenset(
+    {
+        "text.delta", "tool.started", "tool.completed", "memory.recalled", "memory.saved",
+        "memory.save_blocked", "approval.request", "approval.decided", "run.state",
+        "image.generated", "merge.changed", "run.completed",
+    }
+)  # fmt: skip
+MAX_EVENT_BYTES = 16 * 1024
 
 
 class Launcher(Protocol):
@@ -34,6 +45,7 @@ class Launcher(Protocol):
     async def start(self, run: Run, cwd: Path | None) -> str: ...
     async def steer(self, run: Run, text: str) -> None: ...
     async def stop(self, run: Run) -> None: ...
+    def session_id(self, run: Run) -> str | None: ...
 
 
 def owns_run(caller: Caller, run: Run) -> bool:
@@ -172,7 +184,7 @@ class RunService:
         except Exception:
             self.runs.set_state(run.id, "failed")
             raise
-        self.runs.attach(run.id, hermes_run_id=hermes_id)
+        self.runs.attach(run.id, hermes_run_id=hermes_id, session_id=self._launcher.session_id(run))
         return self.runs.set_state(run.id, "running")
 
     async def drain(self, slot: str) -> None:
@@ -181,6 +193,29 @@ class RunService:
             run = self.runs.get(run_id)
             if run is not None and not run.over:
                 await self._launch(run, run.worktree)
+
+    # -- reads -----------------------------------------------------------------
+
+    def visible(self, caller: Caller, *, limit: int = 100) -> list[Run]:
+        """Newest first: every run for the operator, else what the caller owns."""
+        mine = (r for r in self.runs.list_all() if self.owns(caller, r))
+        return list(itertools.islice(mine, limit))
+
+    def tree(self, caller: Caller, run_id: str) -> tuple[Run, list[Run]]:
+        """A run the caller owns and everything under it, shallowest first."""
+        run = self.get_owned(caller, run_id)
+        return run, self.runs.descendants(run.id)
+
+    def record_event(self, run_id: str, type_: str, data: dict[str, Any]) -> int:
+        """Store one event a run produced; returns its ``seq`` (counted from 0 per run)."""
+        if type_ not in EVENT_TYPES:
+            raise BadRequest(f"unknown event type: {type_}", code="run.event_type")
+        if self.runs.get(run_id) is None:
+            raise NotFound(f"no such run: {run_id}", code="run.not_found")
+        body = json.dumps(data, separators=(",", ":"))
+        if len(body.encode()) > MAX_EVENT_BYTES:
+            raise BadRequest("event too large", code="run.event_too_large")
+        return self.runs.add_event(run_id, type_, body)
 
     # -- steer, wait, stop ---------------------------------------------------
 
