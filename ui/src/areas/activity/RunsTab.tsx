@@ -66,7 +66,7 @@ function RunDetail({ root, projects, agents }: { root: Run; projects: Project[];
 export function RunsTab({ route }: { route: Route }) {
   const [, go] = useRoute()
   const [open, setOpen] = useState<string | null>(route.id ?? null)
-  const runs = useAreaQuery<Run[]>(runsKey, V2.runs, { refetchMs: 5000, select: (raw) => ((raw as { runs?: Run[] }).runs ?? []) })
+  const runs = useAreaQuery<Run[]>(runsKey, V2.runs, { refetchMs: 5000 })
   const projects = useAreaQuery<Project[]>(['projects'], V2.projects)
   const agents = useAreaQuery<Agent[]>(['agents', 'v2'], V2.agents)
 

@@ -68,7 +68,7 @@ const stubAreaFetch = (agents: Agent[]) => {
       }
       if (url.includes('/installs')) return Promise.resolve(json({ installs: [] }))
       if (url.includes('/api/slots')) return Promise.resolve(json(SLOTS))
-      if (url.endsWith('/api/identity/agents')) return Promise.resolve(json(agents))
+      if (url.endsWith('/api/identity/agents')) return Promise.resolve(json({ agents }))
       return Promise.resolve(json({}))
     }),
   )

@@ -1,0 +1,1352 @@
+{
+  "served": [
+    {
+      "method": "GET",
+      "path": "/api/identity/agents",
+      "shape": {
+        "agents": []
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/projects",
+      "shape": {
+        "projects": []
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/runs",
+      "shape": {
+        "runs": []
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/slots",
+      "shape": [
+        {
+          "_synthetic": "boolean",
+          "_synthetic_reason": "string",
+          "advertised_models": "number",
+          "backend": "string",
+          "kind": "string",
+          "last_used_model": "null",
+          "metrics": {
+            "ctx": "number",
+            "kv": "null",
+            "mem": "number",
+            "toks": "number",
+            "ttft": "null"
+          },
+          "model": "string",
+          "name": "string",
+          "provider": "string",
+          "status": "string",
+          "url": "string"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/models",
+      "shape": {
+        "count": "number",
+        "filtered_aliases": "number",
+        "models": []
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/catalogue",
+      "shape": {
+        "counts": {
+          "pullable": "number",
+          "total": "number"
+        },
+        "pullable": [
+          {
+            "architecture": "null",
+            "backend": "string",
+            "bundle_only": "boolean",
+            "capability": "string",
+            "chat_template": "string",
+            "context_length": "number",
+            "description": "string",
+            "display_name": "string",
+            "draft_file": "string",
+            "draft_repo": "string",
+            "extra_files": [],
+            "family": "string",
+            "hf_file": "string",
+            "hf_repo": "string",
+            "id": "string",
+            "license": "string",
+            "license_url": "string",
+            "mmproj_file": "string",
+            "notes": "string",
+            "recommended_slot": "string",
+            "size_gb": "number",
+            "tags": [
+              "string"
+            ],
+            "tool_calling": "null",
+            "vram_gb_min": "number"
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/models/pulls",
+      "shape": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/profiles",
+      "shape": [
+        {
+          "cloned_from": "null",
+          "ctx_size": "null",
+          "enable_thinking": "null",
+          "flags": "string",
+          "intent": "string",
+          "name": "string",
+          "reasoning_budget": "number",
+          "reasoning_effort": "string",
+          "resolved_flags": "string",
+          "rtf": "null",
+          "runner": "null",
+          "runtime_family": "string",
+          "seed": "boolean",
+          "speculation": "string",
+          "supported_slot_types": [
+            "string"
+          ],
+          "tps": "number",
+          "used_by": [],
+          "vision": "string"
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/runner-images",
+      "shape": {
+        "families": [
+          {
+            "effective_ref": "string",
+            "family": "string",
+            "newest_release": "null",
+            "pinned_slots": [],
+            "slots": [],
+            "source": "string",
+            "store_state": "string",
+            "tier": "string",
+            "title": "string",
+            "update_available": "boolean"
+          }
+        ],
+        "images": []
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/hardware",
+      "shape": {
+        "cgroup_max_mb": "null",
+        "cpu_cores": "number",
+        "cpu_model": "string",
+        "cpu_name": "string",
+        "cpu_threads": "number",
+        "disk_free_mb": "number",
+        "distro": "string",
+        "extra": {
+          "kernel": "string"
+        },
+        "gpu_display_name": "string",
+        "gpu_group_gids": {
+          "render": "number",
+          "video": "number"
+        },
+        "gpu_name": "string",
+        "gpu_vendor": "string",
+        "gpus": [
+          {
+            "compute_capable": "boolean",
+            "driver": "string",
+            "drm_path": "string",
+            "index": "number",
+            "name": "string",
+            "pci_id": "string",
+            "vendor": "string",
+            "vram_mb": "number",
+            "vulkan_capable": "boolean"
+          }
+        ],
+        "gtt_free_mb": "number",
+        "gtt_total_mb": "number",
+        "gtt_used_mb": "number",
+        "hostname": "string",
+        "is_uma": "boolean",
+        "kernel": "string",
+        "kfd_present": "boolean",
+        "memory_kind": "string",
+        "npu": {
+          "accel_path": "string",
+          "aie_columns": "number",
+          "driver": "string",
+          "name": "string",
+          "present": "boolean",
+          "render_path": "string",
+          "validated": "null",
+          "vendor": "string"
+        },
+        "npu_name": "string",
+        "npu_present": "boolean",
+        "platform": "string",
+        "platform_label": "string",
+        "probed_at": "string",
+        "ram_available_mb": "number",
+        "ram_mb": "number",
+        "ram_total_mb": "number",
+        "swap_mb": "number",
+        "unified_memory_mb": "number",
+        "uptime_s": "number",
+        "vram_total_mb": "number"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/upstreams",
+      "shape": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/status",
+      "shape": {
+        "build_sha": "string",
+        "hardware": "null",
+        "memory_degraded": "boolean",
+        "memory_enabled": "boolean",
+        "memory_write_degraded": "null",
+        "memory_write_health": "null",
+        "name": "string",
+        "release": "string",
+        "slots": [
+          {
+            "_synthetic": "boolean",
+            "_synthetic_reason": "string",
+            "advertised_models": "number",
+            "backend": "string",
+            "kind": "string",
+            "last_used_model": "null",
+            "model": "string",
+            "name": "string",
+            "provider": "string",
+            "status": "string",
+            "url": "string"
+          }
+        ],
+        "status": "string",
+        "upstreams": [],
+        "version": "string"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/system-stats",
+      "shape": {
+        "fleet": {
+          "gpu_util": "number",
+          "gtt_bytes": "number",
+          "power_w": "number",
+          "temp_c": "number",
+          "vram_bytes": "number"
+        },
+        "slots": [],
+        "ts": "string"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/engine",
+      "shape": {
+        "banks_total": "null",
+        "enabled": "boolean",
+        "engine": "null",
+        "features": "null",
+        "reachable": "boolean",
+        "version": "null"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/graph/status",
+      "shape": {
+        "available_models": [],
+        "available_slots": [],
+        "builds_ok": "number",
+        "chunk_check": "null",
+        "concurrency_warning": "null",
+        "effective_extraction_limits": {
+          "consolidation_reserved_slots": "number",
+          "llm_retries": "number",
+          "max_concurrent": "number",
+          "max_tokens": "number",
+          "refresh_reserved_slots": "number",
+          "retain_reserved_slots": "number",
+          "retry_backoff_s": "number",
+          "task_retries": "number",
+          "worker_slots": "number"
+        },
+        "enabled": "boolean",
+        "engine_env": {
+          "checked": "boolean",
+          "drift": [],
+          "legacy_drop_in": "null",
+          "warning": "null"
+        },
+        "engine_llm": {
+          "base_url": "null",
+          "model": "null",
+          "overridden": "boolean",
+          "override_file": "null",
+          "override_keys": [],
+          "provider": "null",
+          "source": "string"
+        },
+        "errors": "number",
+        "extraction_limits": {
+          "consolidation_reserved_slots": "number",
+          "llm_retries": "number",
+          "max_concurrent": "number",
+          "max_tokens": "number",
+          "refresh_reserved_slots": "number",
+          "retain_reserved_slots": "number",
+          "retry_backoff_s": "number",
+          "task_retries": "number",
+          "worker_slots": "number"
+        },
+        "extraction_model": "null",
+        "extraction_slot": "string",
+        "extraction_slot_parallel": "null",
+        "in_flight": "number",
+        "last_built_at": "null",
+        "last_error": "null",
+        "llm_timeout_s": "number",
+        "mode": "string",
+        "served_by": "null",
+        "slot_resolves": "boolean",
+        "target": {
+          "alias": "string",
+          "kind": "string",
+          "model": "string"
+        },
+        "throughput": "null"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/journal",
+      "shape": {
+        "entries": [
+          {
+            "data": {
+              "source": "string",
+              "type": "string",
+              "version": "string"
+            },
+            "id": "number",
+            "level": "string",
+            "msg": "string",
+            "slot": "null",
+            "source": "string",
+            "ts": "string"
+          }
+        ],
+        "next_since": "number"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/activity",
+      "shape": {
+        "epoch": "string",
+        "next_since": "number",
+        "records": [
+          {
+            "action": "string",
+            "actor": "string",
+            "after": {
+              "version": "string"
+            },
+            "before": "null",
+            "category": "string",
+            "duration_ms": "null",
+            "error": "null",
+            "id": "number",
+            "kind": "string",
+            "message": "string",
+            "outcome": "null",
+            "request_id": "null",
+            "severity": "string",
+            "target": "string",
+            "ts": "string"
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/stats?window=1h",
+      "shape": {
+        "bench_baseline": {},
+        "buckets": [
+          {
+            "requests": "number",
+            "tokens_completed": "number",
+            "ts": "string"
+          }
+        ],
+        "by_model": [],
+        "totals": {
+          "errors": "number",
+          "ok": "number",
+          "requests": "number",
+          "tokens_completed": "number"
+        },
+        "window": {
+          "bucket": "string",
+          "from": "string",
+          "to": "string"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/stats/activity?window=1h",
+      "shape": {
+        "bucket_s": "number",
+        "buckets": "number",
+        "end": "string",
+        "fleet": {
+          "gpu_util": [
+            "null"
+          ],
+          "npu_util": [
+            "null"
+          ]
+        },
+        "slots": {},
+        "window": "string",
+        "window_s": "number"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/stats/hardware",
+      "shape": {
+        "cgroup_max_mb": "null",
+        "cpu_cores": "number",
+        "cpu_model": "string",
+        "cpu_name": "string",
+        "cpu_threads": "number",
+        "cpu_util": "number",
+        "disk_free_mb": "number",
+        "distro": "string",
+        "extra": {
+          "kernel": "string"
+        },
+        "gpu_clock_mhz": "number",
+        "gpu_display_name": "string",
+        "gpu_group_gids": {
+          "render": "number",
+          "video": "number"
+        },
+        "gpu_name": "string",
+        "gpu_temp_c": "number",
+        "gpu_util": "number",
+        "gpu_vendor": "string",
+        "gpu_vram_total_mb": "number",
+        "gpu_vram_used_mb": "number",
+        "gpus": [
+          {
+            "compute_capable": "boolean",
+            "driver": "string",
+            "drm_path": "string",
+            "index": "number",
+            "name": "string",
+            "pci_id": "string",
+            "vendor": "string",
+            "vram_mb": "number",
+            "vulkan_capable": "boolean"
+          }
+        ],
+        "gtt_free_mb": "number",
+        "gtt_total_mb": "number",
+        "gtt_used_mb": "number",
+        "host": {
+          "configured": "boolean",
+          "detected": "boolean",
+          "detection": "string",
+          "hint": "string"
+        },
+        "hostname": "string",
+        "is_uma": "boolean",
+        "kernel": "string",
+        "kfd_present": "boolean",
+        "memory": {
+          "gpu": "null",
+          "ram": {
+            "free_gb": "number",
+            "limit_gb": "number",
+            "source": "string",
+            "used_gb": "number"
+          },
+          "render_free_gb": "null",
+          "render_ram_free_gb": "number"
+        },
+        "memory_kind": "string",
+        "npu": {
+          "accel_path": "string",
+          "aie_columns": "number",
+          "driver": "string",
+          "name": "string",
+          "present": "boolean",
+          "render_path": "string",
+          "validated": "null",
+          "vendor": "string"
+        },
+        "npu_fclk": "number",
+        "npu_name": "string",
+        "npu_present": "boolean",
+        "per_slot": {},
+        "per_upstream": {},
+        "platform": "string",
+        "platform_label": "string",
+        "probed_at": "string",
+        "ram_available_gb": "number",
+        "ram_available_mb": "number",
+        "ram_mb": "number",
+        "ram_total_mb": "number",
+        "ram_used_gb": "number",
+        "ram_used_mb": "number",
+        "swap_mb": "number",
+        "unified_memory_mb": "number",
+        "upstream_names": [],
+        "uptime_s": "number",
+        "util_is_forced_high": "boolean",
+        "vram_total_mb": "number",
+        "vram_used_mb": "number"
+      },
+      "optional": [
+        "npu_util"
+      ],
+      "optional_why": "only when an NPU is present (hardware.py:545)"
+    },
+    {
+      "method": "GET",
+      "path": "/api/stats/power",
+      "shape": {
+        "cpu_temp_c": "number",
+        "gpu_power_w": "number",
+        "gpu_sclk_mhz": "number",
+        "gpu_temp_c": "number"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/stats/throughput/history?buckets=20&window_s=100",
+      "shape": {
+        "bucket_s": "number",
+        "pending_tokens": "number",
+        "per_slot": {},
+        "samples": [],
+        "window_s": "number"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/services/health",
+      "shape": {
+        "services": [
+          {
+            "detail": "string",
+            "id": "string",
+            "name": "string",
+            "stat": "null",
+            "state": "string",
+            "up": "boolean",
+            "url": "null"
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/settings/apply-plan",
+      "shape": {
+        "apply_classes": [
+          "string"
+        ],
+        "registry": {
+          "activity.enabled": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "activity.max_rows": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "activity.retention_days": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "bridge.clarify_timeout_s": {
+            "apply_class": "string",
+            "services": []
+          },
+          "bridge.enabled": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "bridge.max_concurrent_runs_per_client": {
+            "apply_class": "string",
+            "services": []
+          },
+          "bridge.run_retention_days": {
+            "apply_class": "string",
+            "services": []
+          },
+          "dispatcher.admission_wait_timeout_s": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "dispatcher.direct_read_timeout_s": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "dispatcher.prefetch_parallel_cap": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "dispatcher.prefetch_timeout_s": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "dispatcher.stream_idle_timeout_s": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "dispatcher.stream_total_timeout_s": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "dispatcher.unknown_model": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.bank": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "memory.compat.gitlog_min_interval_s": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.compat.max_concurrent_recalls": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.compat.max_concurrent_reflects": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.compat.max_item_bytes": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.compat.max_outstanding_bytes": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.compat.max_outstanding_operations": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.compat.shared_document_prefixes": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.console.bind": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.console.enabled": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.console.port": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.decision.base_url": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.decision.enabled": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.decision.max_concurrent": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.decision.max_request_tokens": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.decision.model": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.decision.port": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.decision.provider": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.decision.threads": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.decision.timeout_s": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.embedding.rerank_connect_timeout_s": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "memory.embedding.rerank_fallback": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "memory.embedding.rerank_gateway_url": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "memory.embedding.rerank_model": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "memory.embedding.rerank_read_timeout_s": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "memory.enabled": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "memory.engine": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "memory.graph.consolidation_reserved_slots": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.graph.enabled": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.graph.extraction_llm_retries": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.graph.extraction_max_concurrent": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.graph.extraction_max_tokens": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.graph.extraction_model": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.graph.extraction_retry_backoff_s": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.graph.extraction_slot": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.graph.extraction_task_retries": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.graph.extraction_worker_slots": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.graph.llm_timeout_s": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.graph.refresh_reserved_slots": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.graph.retain_reserved_slots": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.consolidation.batch_size": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.consolidation.max_completion_tokens": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.consolidation.max_concurrent": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.consolidation.reasoning_effort": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.consolidation.strict_schema": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.consolidation.timeout_s": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.consolidation.virtual_model": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.llm_max_concurrent": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.mental_model_refresh.max_completion_tokens": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.mental_model_refresh.max_concurrent": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.mental_model_refresh.reasoning_effort": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.mental_model_refresh.strict_schema": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.mental_model_refresh.timeout_s": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.mental_model_refresh.virtual_model": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.reasoning_effort": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.reflect.max_completion_tokens": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.reflect.max_concurrent": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.reflect.reasoning_effort": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.reflect.strict_schema": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.reflect.timeout_s": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.reflect.virtual_model": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.reflect.wall_timeout_s": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.retain.max_completion_tokens": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.retain.max_concurrent": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.retain.reasoning_effort": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.retain.strict_schema": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.retain.timeout_s": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.retain.virtual_model": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.lanes.strict_schema": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.models.embeddings_model": {
+            "apply_class": "string",
+            "note": "string",
+            "services": []
+          },
+          "memory.models.embeddings_provider": {
+            "apply_class": "string",
+            "note": "string",
+            "services": []
+          },
+          "memory.models.reranker_api_model": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.models.reranker_base_url": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.models.reranker_bucket_batching": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.models.reranker_local_batch_size": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.models.reranker_local_max_concurrent": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.models.reranker_local_timeout_s": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.models.reranker_max_candidates": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.models.reranker_max_candidates_high": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.models.reranker_max_candidates_low": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.models.reranker_max_candidates_mid": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.models.reranker_model": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.models.reranker_provider": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.models.reranker_timeout_s": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.priority.enabled": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.priority.max_defer_s": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.priority.quiet_gap_s": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.private_bank": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "memory.projects.aliases": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "memory.projects.deny": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "memory.projects.registered": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "memory.public_url": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.refresh.consolidation": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.refresh.consolidation_schedule": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.refresh.min_interval_s": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.refresh.pages": {
+            "apply_class": "string",
+            "services": []
+          },
+          "memory.refresh.schedule": {
+            "apply_class": "string",
+            "services": []
+          },
+          "meta.schema_version": {
+            "apply_class": "string",
+            "services": []
+          },
+          "models.auto_scan_on_start": {
+            "apply_class": "string",
+            "services": []
+          },
+          "models.file_extensions": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "models.flm_store": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "models.pull_root": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "models.roots": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "models.store": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "network.comfyui_listen": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "network.comfyui_public_url": {
+            "apply_class": "string",
+            "services": []
+          },
+          "network.extra_origins": {
+            "apply_class": "string",
+            "services": []
+          },
+          "network.hermes_public_url": {
+            "apply_class": "string",
+            "services": []
+          },
+          "network.public_url": {
+            "apply_class": "string",
+            "services": []
+          },
+          "realtime.approval_wait_s": {
+            "apply_class": "string",
+            "services": []
+          },
+          "realtime.default_model": {
+            "apply_class": "string",
+            "services": []
+          },
+          "realtime.enabled": {
+            "apply_class": "string",
+            "services": []
+          },
+          "realtime.frame_ms": {
+            "apply_class": "string",
+            "services": []
+          },
+          "realtime.max_buffer_seconds": {
+            "apply_class": "string",
+            "services": []
+          },
+          "realtime.sample_rate": {
+            "apply_class": "string",
+            "services": []
+          },
+          "realtime.stt_model": {
+            "apply_class": "string",
+            "services": []
+          },
+          "realtime.tts_model": {
+            "apply_class": "string",
+            "services": []
+          },
+          "realtime.tts_voice": {
+            "apply_class": "string",
+            "services": []
+          },
+          "realtime.vad_energy_threshold": {
+            "apply_class": "string",
+            "services": []
+          },
+          "realtime.vad_min_speech_ms": {
+            "apply_class": "string",
+            "services": []
+          },
+          "realtime.vad_silence_ms": {
+            "apply_class": "string",
+            "services": []
+          },
+          "realtime.vad_window_ms": {
+            "apply_class": "string",
+            "services": []
+          },
+          "security.require_auth": {
+            "apply_class": "string",
+            "services": []
+          },
+          "security.trust_forwarded_for": {
+            "apply_class": "string",
+            "services": []
+          },
+          "slots.default_images": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "slots.evict_pressure_mb": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "slots.fabric_clock_guard": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "slots.idle_timeout_s": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "slots.max_slots": {
+            "apply_class": "string",
+            "services": []
+          },
+          "slots.network_mode": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "slots.port_dnat_auto_repair": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "slots.port_range_end": {
+            "apply_class": "string",
+            "services": []
+          },
+          "slots.port_range_start": {
+            "apply_class": "string",
+            "services": []
+          },
+          "slots.preload_evict_enabled": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "slots.preload_evict_headroom_mb": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "slots.publish_host": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          },
+          "telemetry.channel": {
+            "apply_class": "string",
+            "services": []
+          },
+          "telemetry.enabled": {
+            "apply_class": "string",
+            "services": []
+          },
+          "updates.auto_restart_image_drift": {
+            "apply_class": "string",
+            "services": [
+              "string"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/auth/status",
+      "shape": {
+        "admin_gated": "boolean",
+        "admin_sign_in_required": "boolean",
+        "auth_required": "boolean",
+        "has_admin_key": "boolean",
+        "lan_exposed": "boolean",
+        "tier": "string"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/backends",
+      "shape": [
+        {
+          "driver": "string",
+          "hardware": "string",
+          "id": "string",
+          "label": "string",
+          "loaded": [],
+          "memTotalMb": "number",
+          "memUsedMb": "number",
+          "multiplex": "boolean",
+          "provider": "string",
+          "short": "string",
+          "state": "string",
+          "totalReqPerSec": "number"
+        }
+      ]
+    }
+  ],
+  "unserved": [
+    {
+      "method": "GET",
+      "path": "/api/chat/sessions",
+      "status": 404,
+      "area": "chat: conversation list (#4501)"
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks",
+      "status": 501,
+      "area": "memory"
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks/hal0%3Ashared/memories",
+      "status": 501,
+      "area": "memory"
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks/hal0%3Ashared/knowledge-base/tree",
+      "status": 501,
+      "area": "memory"
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks/hal0%3Ashared/mental-models",
+      "status": 501,
+      "area": "memory"
+    }
+  ]
+}

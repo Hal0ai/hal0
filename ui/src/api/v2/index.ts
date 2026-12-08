@@ -20,13 +20,31 @@ function reasonFor(e: unknown): string {
   return e instanceof Error && e.message ? e.message : NOT_BUILT
 }
 
+/** The routes that answer a list inside an object. One entry per route: the key the list sits under. */
+const ENVELOPES: { match: RegExp; key: string }[] = [
+  { match: /^\/api\/identity\/agents$/, key: 'agents' },
+  { match: /^\/api\/identity\/agents\/[^/]+\/installs$/, key: 'installs' },
+  { match: /^\/api\/projects$/, key: 'projects' },
+  { match: /^\/api\/runs$/, key: 'runs' },
+]
+
+/** The list of a route that wraps it. A shape the route should not answer is an error, so only that part is unavailable. */
+export function unwrapRoute(path: string, raw: unknown): unknown {
+  const hit = ENVELOPES.find((e) => e.match.test(path.split('?')[0]))
+  if (!hit) return raw
+  const inner = (raw as Record<string, unknown> | null)?.[hit.key]
+  if (!Array.isArray(inner)) throw new Error(String(COPY.text.notBuilt))
+  return inner
+}
+
 export function useAreaQuery<T>(key: QueryKey, path: string, opts: { refetchMs?: number; enabled?: boolean; select?: (raw: unknown) => T } = {}): AreaQuery<T> {
   const q = useQuery<T, Error>({
     queryKey: key,
     queryFn: async () => {
       try {
         const raw = await api<unknown>(path)
-        return (opts.select ? opts.select(raw) : raw) as T
+        const body = opts.select ? raw : unwrapRoute(path, raw)
+        return (opts.select ? opts.select(raw) : body) as T
       } catch (e) {
         // A refused read opens the sign-in surface; the area itself shows Unavailable.
         if (isSignedOut(e)) useAuthChallengeStore.getState().prompt()

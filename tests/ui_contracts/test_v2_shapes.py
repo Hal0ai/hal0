@@ -1,0 +1,82 @@
+"""The shape of every read the 2.0 UI makes, against the real API on an empty box.
+
+``ui/src/api/v2/real-shapes.json`` records, per route, the key names and value kinds of the answer.
+The UI mocks are checked against the same file by ``ui/src/mocks/v2/__tests__/real-shapes.test.ts``,
+so a mock cannot answer in a shape the backend does not use.
+
+Update after a deliberate backend change:
+    HAL0_UPDATE_SHAPES=1 .venv/bin/python -m pytest tests/ui_contracts/test_v2_shapes.py
+then read the diff of the JSON file and the mocks it affects.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from hal0.api import create_app
+
+SHAPES = Path(__file__).resolve().parents[2] / "ui" / "src" / "api" / "v2" / "real-shapes.json"
+HOW = "run `HAL0_UPDATE_SHAPES=1 .venv/bin/python -m pytest tests/ui_contracts/test_v2_shapes.py`, review the diff of ui/src/api/v2/real-shapes.json, and fix the mocks in ui/src/mocks/v2 to match"
+
+
+def shape_of(value: Any) -> Any:
+    """Key names and value kinds; a list is recorded by its first element, or as empty."""
+    if isinstance(value, dict):
+        return {k: shape_of(v) for k, v in sorted(value.items())}
+    if isinstance(value, list):
+        return [shape_of(value[0])] if value else []
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    return "string"
+
+
+@pytest.fixture
+def client(tmp_hal0_home: str) -> Iterator[TestClient]:
+    app: FastAPI = create_app()
+    with TestClient(app) as c:
+        yield c
+
+
+def _recorded() -> dict[str, Any]:
+    return json.loads(SHAPES.read_text())
+
+
+def test_served_routes_answer_the_recorded_shape(client: TestClient) -> None:
+    doc = _recorded()
+    drift: list[str] = []
+    for entry in doc["served"]:
+        resp = client.request(entry["method"], entry["path"])
+        assert resp.status_code == 200, f"{entry['method']} {entry['path']} answered {resp.status_code}; it is listed as served"
+        got = shape_of(resp.json())
+        if os.environ.get("HAL0_UPDATE_SHAPES") == "1":
+            entry["shape"] = got
+        elif got != entry["shape"]:
+            drift.append(f"{entry['method']} {entry['path']}\n  recorded: {json.dumps(entry['shape'])}\n  real:     {json.dumps(got)}")
+    if os.environ.get("HAL0_UPDATE_SHAPES") == "1":
+        SHAPES.write_text(json.dumps(doc, indent=2) + "\n")
+        return
+    assert not drift, "the real answer differs from real-shapes.json; " + HOW + "\n" + "\n".join(drift)
+
+
+def test_unserved_routes_still_answer_the_recorded_status(client: TestClient) -> None:
+    wrong = []
+    for entry in _recorded()["unserved"]:
+        got = client.request(entry["method"], entry["path"]).status_code
+        if got != entry["status"]:
+            wrong.append(f"{entry['method']} {entry['path']}: recorded {entry['status']}, answers {got}")
+    assert not wrong, (
+        "a route the UI waits for changed; when it lands, move it from `unserved` to `served` in "
+        "ui/src/api/v2/real-shapes.json and make the mock answer its shape. " + HOW + "\n" + "\n".join(wrong)
+    )

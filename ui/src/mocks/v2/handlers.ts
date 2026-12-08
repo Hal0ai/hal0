@@ -62,7 +62,7 @@ const add = (method: string, path: RegExp, fn: (m: RegExpMatchArray, req: { url:
 }
 const ID = '([^/]+)'
 
-add('GET', rx(V2.agents), (_m, _r, s) => ok(s.agents))
+add('GET', rx(V2.agents), (_m, _r, s) => ok({ agents: s.agents }))
 add('POST', rx(V2.agents), (_m, r, s) => {
   const a = { name: String(asObj(r.body).name ?? 'new'), kind: 'generic-mcp', created_at: new Date(0).toISOString(), grants: structuredClone(AGENTS[0].grants) } as Agent
   s.agents.push(a)
@@ -74,7 +74,7 @@ add('PATCH', new RegExp(`^/api/identity/agents/${ID}/grants$`), (m, r, s) => {
   a.grants = { ...a.grants, ...asObj(r.body) } as Agent['grants']
   return ok(a)
 })
-add('GET', new RegExp(`^/api/identity/agents/${ID}/installs$`), (m, _r, s) => ok(s.installs.filter((i) => i.agent === seg(m))))
+add('GET', new RegExp(`^/api/identity/agents/${ID}/installs$`), (m, _r, s) => ok({ installs: s.installs.filter((i) => i.agent === seg(m)) }))
 add('POST', new RegExp(`^/api/identity/agents/${ID}/installs$`), (m, _r, s) => {
   const i: Install = { ...INSTALLS[0], id: `inst-${s.installs.length + 1}`, agent: seg(m) }
   s.installs.push(i)
@@ -107,7 +107,7 @@ add('PATCH', new RegExp(`^/api/memory/banks/${ID}$`), (m, r, s) => {
   b.consolidation = Boolean(asObj(r.body).consolidation)
   return ok(b)
 })
-add('GET', rx(V2.projects), (_m, _r, s) => ok(s.projects))
+add('GET', rx(V2.projects), (_m, _r, s) => ok({ projects: s.projects }))
 add('POST', rx(V2.projects), (_m, r, s) => {
   const p = { ...PROJECTS[0], ...asObj(r.body) } as Project
   s.projects.push(p)
