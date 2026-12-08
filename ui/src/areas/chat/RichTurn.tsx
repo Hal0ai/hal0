@@ -6,6 +6,7 @@ import type { Turn } from '../../api/v2/chat'
 import { Chip, Icon, StateMark, duration } from '../../ui'
 import { COPY } from './copy'
 import { Markdown } from './Markdown'
+import { MergeSlot, RunTreeSlot } from './RunSlot'
 import { RouteLine } from './RouteLine'
 import { TagChip } from './TagChip'
 
@@ -54,14 +55,6 @@ function MemoryRow({ item, names }: { item: RichState['recalled'][number]; names
       ) : null}
     </li>
   )
-}
-
-/**
- * The seam where lane R mounts the run tree and the merge card of a turn. Task C6 replaces this
- * with the components from ui/src/features/runs; no other chat file names them before then.
- */
-export function RunTreeSlot({ runId }: { runId: string | null }) {
-  return null
 }
 
 export function RichTurn({ turn, text, rich, live, projectNames, onOpenGrants }: RichTurnProps) {
@@ -127,6 +120,7 @@ export function RichTurn({ turn, text, rich, live, projectNames, onOpenGrants }:
           <Icon name="bolt" />
         </span>
       ) : null}
+      <MergeSlot runId={turn.run_id ?? null} known={rich.merge} />
     </article>
   )
 }

@@ -1,0 +1,87 @@
+// What a delegated run adds to a turn: the run tree when the lead handed work out, the lead's own
+// question inline when it has no children, and the merge card at the end.
+import { useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import { api } from '../../api/client'
+import { V2 } from '../../api/v2/endpoints'
+import { useMergeActions, useRunMerge } from '../../api/v2/projects'
+import { runApprovalsKey, useRunApprovals, useRunTree } from '../../api/v2/runs'
+import type { Agent, MergeMode, MergeView } from '../../api/v2/types'
+import { useAreaQuery } from '../../api/v2'
+import { ApprovalCard } from '../../features/runs/ApprovalCard'
+import { MergeCard } from '../../features/runs/MergeCard'
+import { RunTree } from '../../features/runs/RunTree'
+import { useProjects } from './projects'
+
+export function useRunSlot(runId: string | null) {
+  const id = runId ?? ''
+  const tree = useRunTree(id)
+  const approvals = useRunApprovals(id)
+  const merge = useRunMerge(id)
+  return {
+    tree: runId && tree.status === 'ok' ? tree.data : null,
+    approvals: runId && approvals.status === 'ok' ? approvals.data : [],
+    merge: runId && merge.status === 'ok' ? merge.data : null,
+  }
+}
+
+/** The tree, or the lead's own question when it has no children. */
+export function RunTreeSlot({ runId }: { runId: string | null }) {
+  const { tree, approvals } = useRunSlot(runId)
+  const agents = useAreaQuery<Agent[]>(['chat', 'agents'], V2.agents)
+  const qc = useQueryClient()
+  const [open, setOpen] = useState<Record<string, boolean>>({})
+  if (!runId || !tree) return null
+  const list = agents.status === 'ok' ? agents.data : []
+  const decide = async (id: string, choice: 'approve' | 'deny') => {
+    await api(V2.approvalDecide(id), { method: 'POST', body: { choice } })
+    await qc.invalidateQueries({ queryKey: runApprovalsKey(runId) })
+  }
+  if (tree.children.length > 0) {
+    return (
+      <RunTree
+        root={tree}
+        steps={{}}
+        approvals={approvals}
+        open={open}
+        queueReasons={tree.queue_reason ? { [tree.id]: tree.queue_reason } : undefined}
+        onToggle={(id) => setOpen((o) => ({ ...o, [id]: !o[id] }))}
+        onDecide={decide}
+        agents={list}
+      />
+    )
+  }
+  return (
+    <>
+      {approvals
+        .filter((a) => a.state === 'pending' && a.run_id === tree.id)
+        .map((a) => (
+          <ApprovalCard
+            key={a.id}
+            approval={a}
+            agentKind={list.find((x) => x.name === a.agent)?.kind ?? 'generic-mcp'}
+            onDecide={(choice) => decide(a.id, choice)}
+          />
+        ))}
+    </>
+  )
+}
+
+/** The merge gate of the run, after the tree. `known` is the merge a live stream already holds. */
+export function MergeSlot({ runId, known }: { runId: string | null; known: MergeView | null }) {
+  const { tree, merge } = useRunSlot(runId)
+  const projects = useProjects()
+  const actions = useMergeActions(runId ?? '')
+  const view = known ?? merge
+  if (!runId || !view) return null
+  const project = projects.status === 'ok' ? projects.data.find((p) => p.slug === tree?.project) : undefined
+  return (
+    <MergeCard
+      runId={runId}
+      merge={view}
+      mode={(project?.merge_mode ?? 'manual') as MergeMode}
+      target={project?.name ?? tree?.project ?? ''}
+      actions={actions}
+    />
+  )
+}
