@@ -113,6 +113,12 @@
   /* area: slots */
   --cols-slots: 24px 132px minmax(160px, 1fr) 150px 76px 92px 76px 132px 104px;
   --cols-slots-phone: auto auto 1fr;
+  --cols-models: 24px minmax(160px, 1fr) 96px 76px 132px 104px;
+  --cols-models-phone: auto 1fr auto;
+  --cols-pulls: 24px minmax(160px, 1fr) 96px 76px 160px 104px;
+  --cols-pulls-phone: auto 1fr auto;
+  --cols-providers: 24px minmax(160px, 1fr) 96px 76px 132px 104px;
+  --cols-providers-phone: auto 1fr auto;
   /* area: memory */
   /* area: activity */
   /* area: settings */

@@ -28,6 +28,10 @@ export const ROUTES = {
   pulls: '/api/models/pulls',
   model: (id: string) => `/api/models/${encodeURIComponent(id)}`,
   modelPull: (id: string) => `/api/models/${encodeURIComponent(id)}/pull`,
+  modelPullCancel: (id: string) => `/api/models/${encodeURIComponent(id)}/pull/cancel`,
+  modelUpdate: (id: string) => `/api/models/${encodeURIComponent(id)}/update`,
+  modelInspect: '/api/models/inspect',
+  modelAddFromPath: '/api/models/add-from-path',
   profiles: '/api/profiles',
   profile: (name: string) => `/api/profiles/${encodeURIComponent(name)}`,
   runnerImages: '/api/runner-images',
@@ -69,6 +73,8 @@ export interface ModelRow {
   /** The jobs the model can serve, from its capabilities. */
   jobs: SlotJob[]
   slots: string[]
+  /** The slots that serve the model right now. */
+  loaded: string[]
   update: boolean
   onBox: boolean
   pull: { percent: number; state: 'running' | 'paused' | 'failed' } | null
@@ -255,9 +261,11 @@ function modelCtx(o: Obj): number | null {
 /** The models of the box, with the slots that use them. */
 export function modelRows(models: unknown[], slots: SlotRow[] = []): ModelRow[] {
   const used = new Map<string, string[]>()
+  const serving = new Map<string, string[]>()
   for (const s of slots) {
     if (!s.model) continue
     used.set(s.model, [...(used.get(s.model) ?? []), s.name])
+    if (s.state === 'loaded') serving.set(s.model, [...(serving.get(s.model) ?? []), s.name])
   }
   return asList(models).map((m) => {
     const o = asObj(m)
@@ -273,6 +281,7 @@ export function modelRows(models: unknown[], slots: SlotRow[] = []): ModelRow[] 
       vision: modelVision(o),
       jobs: modelJobs(strList(o.capabilities)),
       slots: used.get(id) ?? used.get(name) ?? [],
+      loaded: serving.get(id) ?? serving.get(name) ?? [],
       update: o.update_available === true,
       onBox: !upstream,
       pull: null,
@@ -281,7 +290,7 @@ export function modelRows(models: unknown[], slots: SlotRow[] = []): ModelRow[] 
 }
 
 /** The catalog of models that can be pulled. */
-export function catalogRows(catalogue: unknown[], box: ModelRow[]): ModelRow[] {
+export function catalogRows(catalogue: unknown, box: ModelRow[]): ModelRow[] {
   const payload = asObj(catalogue)
   const entries = asList(payload.pullable).length ? asList(payload.pullable) : asList(catalogue)
   const onBox = new Set(box.map((m) => m.id))
@@ -298,6 +307,7 @@ export function catalogRows(catalogue: unknown[], box: ModelRow[]): ModelRow[] {
       vision: Boolean(str(o.mmproj_file)),
       jobs: modelJobs(strList(o.capabilities)),
       slots: [],
+      loaded: [],
       update: false,
       onBox: onBox.has(id),
       pull: null,
@@ -327,6 +337,27 @@ export function pullRows(pulls: unknown[]): PullRow[] {
       }
     })
     .filter((p) => p.id !== '' && !p.terminal)
+}
+
+/** The mark of a model row: where it runs, or whether it fits. */
+export function modelMark(row: ModelRow, freeBytes: number): { tone: Tone; tip: string } {
+  if (row.source === 'catalog') {
+    if (row.pull) return { tone: 'live', tip: COPY.state.downloading }
+    if (row.onBox) return { tone: 'ok', tip: COPY.state.onBox }
+    const fit = catalogFit(row, freeBytes)
+    return { tone: fit.tone, tip: fit.tip }
+  }
+  if (row.loaded.length > 0) return { tone: 'ok', tip: `${COPY.state.loadedIn} ${row.loaded.join(', ')}` }
+  if (row.slots.length > 0) return { tone: 'idle', tip: COPY.state.inSlotIdle }
+  return { tone: 'idle', tip: COPY.state.noSlot }
+}
+
+/** Whether a catalog model fits the free memory of the box. */
+export function catalogFit(row: ModelRow, freeBytes: number): { tone: Tone; tip: string } {
+  const need = row.bytes ?? 0
+  if (need <= freeBytes) return { tone: 'ok', tip: COPY.state.fits }
+  if (need <= freeBytes * 1.2) return { tone: 'warn', tip: COPY.state.tight }
+  return { tone: 'err', tip: COPY.state.tooBig }
 }
 
 /** The slot rows of one box. Agents give the callers column. */
@@ -397,6 +428,15 @@ export function memoryParts(rows: SlotRow[], totalBytes: number): { key: string;
   }
   const scale = total / used
   return held.map((r) => ({ key: r.name, value: Math.round((r.memBytes ?? 0) * scale), tone: 'live' as Tone, tip: `${r.name}: ${bytes(r.memBytes ?? 0)}` }))
+}
+
+/** The download state of the catalog rows. */
+export function applyPulls(catalog: ModelRow[], pulls: PullRow[]): ModelRow[] {
+  const byId = new Map(pulls.map((p) => [p.id, p]))
+  return catalog.map((row) => {
+    const pull = byId.get(row.id)
+    return pull ? { ...row, pull: { percent: pull.percent, state: pull.state } } : row
+  })
 }
 
 /** The profiles of the box. */

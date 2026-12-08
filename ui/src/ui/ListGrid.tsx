@@ -13,7 +13,8 @@ export interface Column<R> {
 export interface ListGridProps<R> {
   id: string
   columns: Column<R>[]
-  groups: { key: string; label?: string; rows: R[] }[]
+  /** A group label may be plain text or a block of markup (a provider header). */
+  groups: { key: string; label?: ReactNode; rows: R[] }[]
   rowKey: (r: R) => string
   onRowClick?: (r: R) => void
   empty: ReactNode

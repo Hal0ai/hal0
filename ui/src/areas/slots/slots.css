@@ -74,3 +74,29 @@
   font-size: var(--text-sm);
   color: var(--err);
 }
+.slots-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.slots-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+}
+.slots-pct {
+  font-variant-numeric: tabular-nums;
+}
+.slots-provider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.slots-provider-name {
+  font-weight: var(--weight-medium);
+}
+.slots-provider-desc {
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+}

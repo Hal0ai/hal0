@@ -1,12 +1,14 @@
 // The Slots and models area: four tabs over the kept slot, model, profile and
 // backend routes. The route picks the tab; the hash keeps the place.
 import { useMemo, useState } from 'react'
+import { api } from '../../api/client'
 import { V2, useAreaMutation, useAreaQuery } from '../../api/v2'
 import type { Agent } from '../../api/v2/types'
 import { toHash, type Route } from '../../app/route'
 import { Button, EmptyState, Tabs, toast, Unavailable } from '../../ui'
 import { COPY, say } from './copy'
-import { backendRows, modelRows, profileRows, ROUTES, slotRows, type SlotRow } from './rows'
+import { applyPulls, backendRows, catalogRows, modelRows, profileRows, providerRows, pullRows, ROUTES, slotRows, type SlotRow } from './rows'
+import { ModelsTab, type ModelAction } from './ModelsTab'
 import { SlotDrawer } from './SlotDrawer'
 import { SlotModals, type SlotModal, type SlotModalBody } from './SlotModals'
 import { SlotsTab, type SlotAction } from './SlotsTab'
@@ -44,6 +46,9 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const profilesQ = useAreaQuery<unknown[]>(['profiles'], ROUTES.profiles)
   const imagesQ = useAreaQuery<RunnerImages>(['runner-images'], ROUTES.runnerImages)
   const hardwareQ = useAreaQuery<Hardware>(['hardware'], ROUTES.hardware)
+  const catalogueQ = useAreaQuery<{ pullable?: unknown[] }>(['model-catalog'], ROUTES.catalogue)
+  const pullsQ = useAreaQuery<unknown[]>(['model-pulls'], ROUTES.pulls)
+  const upstreamsQ = useAreaQuery<unknown[]>(['upstreams'], ROUTES.upstreams)
 
   const load = useAreaMutation('POST', (name: string) => ROUTES.load(name), { invalidate: [['slots']] })
   const unload = useAreaMutation('POST', (name: string) => ROUTES.unload(name), { invalidate: [['slots']] })
@@ -52,6 +57,13 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const rename = useAreaMutation('POST', (body: { from: string; to: string }) => ROUTES.rename(body.from), { invalidate: [['slots']] })
   const swap = useAreaMutation('POST', (body: { name: string; model: string }) => ROUTES.swap(body.name), { invalidate: [['slots']] })
   const remove = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.slot(body.name), { invalidate: [['slots']] })
+  const pull = useAreaMutation('POST', (body: { id: string }) => ROUTES.modelPull(body.id), { invalidate: [['model-pulls'], ['models']] })
+  const cancelPull = useAreaMutation('POST', (body: { id: string }) => ROUTES.modelPullCancel(body.id), { invalidate: [['model-pulls']] })
+  const deleteModel = useAreaMutation('DELETE', (body: { id: string }) => ROUTES.model(body.id), { invalidate: [['models']] })
+  const updateModel = useAreaMutation('POST', (body: { id: string }) => ROUTES.modelUpdate(body.id), { invalidate: [['models'], ['model-pulls']] })
+  const addFromPath = useAreaMutation('POST', () => ROUTES.modelAddFromPath, { invalidate: [['models']] })
+  const testProvider = useAreaMutation('POST', (body: { name: string }) => ROUTES.upstreamTest(body.name), { invalidate: [['upstreams']] })
+  const removeProvider = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.upstream(body.name), { invalidate: [['upstreams']] })
   const [drawer, setDrawer] = useState<SlotRow | null>(null)
   const [modal, setModal] = useState<SlotModal | null>(null)
 
@@ -65,6 +77,12 @@ export function SlotsModelsView({ route }: { route: Route }) {
     () => (imagesQ.status === 'ok' ? backendRows(imagesQ.data.images ?? [], imagesQ.data.families ?? [], rows) : []),
     [imagesQ, rows],
   )
+  const pulls = useMemo(() => (pullsQ.status === 'ok' ? pullRows(pullsQ.data) : []), [pullsQ])
+  const catalog = useMemo(
+    () => (catalogueQ.status === 'ok' ? applyPulls(catalogRows(catalogueQ.data, models), pulls) : []),
+    [catalogueQ, models, pulls],
+  )
+  const providers = useMemo(() => (upstreamsQ.status === 'ok' ? providerRows(upstreamsQ.data, rows) : []), [upstreamsQ, rows])
   const totalBytes = useMemo(() => {
     if (hardwareQ.status !== 'ok') return rows.reduce((n, r) => n + (r.memBytes ?? 0), 0)
     const h = hardwareQ.data
@@ -109,6 +127,26 @@ export function SlotsModelsView({ route }: { route: Route }) {
     setModal(null)
   }
 
+  const onModelAction = (action: ModelAction) => {
+    if (action.kind === 'pull') void run(action.id ?? action.model?.id ?? '', () => pull.run({ id: action.id ?? action.model?.id ?? '' }), say('pullFailed'))
+    else if (action.kind === 'cancel') void run(action.pull?.id ?? '', () => cancelPull.run({ id: action.pull?.id ?? '' }), say('cancelFailed'))
+    else if (action.kind === 'delete') void run(action.model?.id ?? '', () => deleteModel.run({ id: action.model?.id ?? '' }), say('modelDeleted'))
+    else if (action.kind === 'update') void run(action.model?.id ?? '', () => updateModel.run({ id: action.model?.id ?? '' }), say('updateFailed'))
+    else if (action.kind === 'update-all') {
+      for (const m of models.filter((x) => x.update)) void run(m.id, () => updateModel.run({ id: m.id }), say('updateFailed'))
+    } else if (action.kind === 'add-file') void run(action.path ?? '', () => addFromPath.run({ path: action.path ?? '' }), say('addFailed'))
+    else if (action.kind === 'test') void run(action.provider?.name ?? '', () => testProvider.run({ name: action.provider?.name ?? '' }), say('testFailed'))
+    else if (action.kind === 'remove') void run(action.provider?.name ?? '', () => removeProvider.run({ name: action.provider?.name ?? '' }), say('removeFailed'))
+  }
+
+  const inspect = async (repo: string): Promise<{ id: string; name: string; bytes: number | null }[]> => {
+    const res = await api<{ variants?: { id: string; size_bytes?: number; info?: string }[] }>(ROUTES.modelInspect, {
+      method: 'POST',
+      body: { hf_repo: repo },
+    })
+    return (res.variants ?? []).map((v) => ({ id: v.id, name: v.info || v.id, bytes: v.size_bytes ?? null }))
+  }
+
   const goTab = (next: string) => {
     window.location.hash = toHash({ area: 'slots', tab: next, params: {} })
   }
@@ -137,6 +175,17 @@ export function SlotsModelsView({ route }: { route: Route }) {
       </div>
       {tab === 'slots' ? (
         <SlotsTab rows={rows} totalBytes={totalBytes} pending={pendingSlot} onAction={onAction} onOpen={setDrawer} />
+      ) : tab === 'models' ? (
+        <ModelsTab
+          box={models}
+          catalog={catalog}
+          pulls={pulls}
+          providers={providers}
+          freeBytes={Math.max(0, totalBytes - rows.reduce((n, r) => n + (r.memBytes ?? 0), 0))}
+          pending={pendingSlot}
+          onAction={onModelAction}
+          onInspect={inspect}
+        />
       ) : (
         <EmptyState title={say('comingSoon')} />
       )}
