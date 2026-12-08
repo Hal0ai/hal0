@@ -142,3 +142,52 @@ async def test_stop_cancels_followers(world) -> None:  # type: ignore[no-untyped
     assert fol._tasks == {}
     fol.follow(_with_hermes(svc, run))
     assert fol._tasks == {}
+
+
+async def test_tool_events_carry_args_and_cut_output(world) -> None:  # type: ignore[no-untyped-def]
+    long = "é" * 2000  # 4000 bytes
+    script = [
+        ev(
+            0,
+            "tool.started",
+            tool="terminal",
+            preview="ls",
+            args={"cmd": "ls -la", "deep": {"x": 1}},
+        ),
+        ev(1, "tool.completed", tool="terminal", duration=0.5, error=False, output=long),
+        ev(2, "tool.started", tool="read", preview="a"),
+        ev(
+            3,
+            "tool.completed",
+            tool="read",
+            duration=0.1,
+            error=False,
+            output="short",
+            status="skipped",
+        ),
+        ev(4, "run.completed", output="done"),
+    ]
+    svc, run, _src, _a, fol, _s = await _setup(world, script)
+    await _drain(fol, _with_hermes(svc, run))
+    got = [(t, d) for t, d in _stored(svc, run.id) if t.startswith("tool.")]
+    assert got[0][1]["args"] == "cmd=ls -la"  # nested values are left out
+    out = got[1][1]["output"]
+    assert len(out.encode()) <= 2048 and out == long[: len(out)]
+    assert "skipped" not in got[1][1]
+    assert "args" not in got[2][1]
+    assert got[3][1]["output"] == "short" and got[3][1]["skipped"] is True
+
+
+async def test_decided_approval_says_who_and_when(world) -> None:  # type: ignore[no-untyped-def]
+    script = [
+        ev(0, "approval.request", request_id="r1", execution_generation=2, tool="rm"),
+        ev(1, "approval.settled", request_id="r1", choice="deny"),
+        ev(2, "run.completed", output=""),
+    ]
+    svc, run, _src, _a, fol, _s = await _setup(world, script)
+    await _drain(fol, _with_hermes(svc, run))
+    stored = dict(_stored(svc, run.id))
+    asked, decided = stored["approval.request"]["approval"], stored["approval.decided"]["approval"]
+    assert asked["decided_by"] is None and asked["decided_at"] is None
+    assert decided["state"] == "denied" and decided["decided_by"] == "hermes"
+    assert decided["decided_at"]
