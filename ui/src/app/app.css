@@ -31,6 +31,38 @@
   border-left-color: var(--accent);
   background: var(--accent-soft);
 }
+.app-brand {
+  padding: 0 0 var(--space-4);
+  text-align: center;
+  font: var(--weight-bold) var(--text-brand) var(--font-mono);
+  color: var(--fg);
+}
+.app-brand b {
+  color: var(--accent);
+  font-weight: inherit;
+}
+.app-rail-foot {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  font: var(--text-xs) var(--font-mono);
+  color: var(--fg-4);
+}
+.app-rail-dot {
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border-radius: 50%;
+  background: var(--fg-4);
+}
+.app-rail-dot[data-on='true'] {
+  background: var(--ok);
+}
+.app-main[data-area='chat'] {
+  padding: 0;
+  overflow: hidden;
+}
 .app-main {
   min-width: 0;
   overflow: auto;
@@ -71,6 +103,10 @@
   .app-rail-btn[aria-current='page'] {
     border-left-color: transparent;
     border-top-color: var(--accent);
+  }
+  .app-brand,
+  .app-rail-foot {
+    display: none;
   }
   .app-main {
     grid-row: 1;

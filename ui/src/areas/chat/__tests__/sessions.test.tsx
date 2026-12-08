@@ -47,7 +47,7 @@ describe('conversation list', () => {
         now={NOW}
       />,
     )
-    expect(m.all('.u-list-group').map((g) => g.textContent)).toEqual(['Today', 'Yesterday'])
+    expect(m.all('.chat-sgroup-title > span:first-child').map((g) => g.textContent)).toEqual(['Today', 'Yesterday'])
     m.unmount()
 
     const m2 = mount(
@@ -64,7 +64,7 @@ describe('conversation list', () => {
         now={NOW}
       />,
     )
-    expect(m2.all('.u-list-group').map((g) => g.textContent)).toEqual(['Website', 'No project'])
+    expect(m2.all('.chat-sgroup-title > span:first-child').map((g) => g.textContent)).toEqual(['Website', 'No project'])
     m.unmount()
 
     const m3 = mount(
@@ -81,7 +81,7 @@ describe('conversation list', () => {
         now={NOW}
       />,
     )
-    expect(m3.all('.u-list-group').map((g) => g.textContent)).toEqual(['hal0', 'builder'])
+    expect(m3.all('.chat-sgroup-title > span:first-child').map((g) => g.textContent)).toEqual(['hal0', 'builder'])
     m.unmount()
   })
 
@@ -100,7 +100,7 @@ describe('conversation list', () => {
         now={NOW}
       />,
     )
-    await m.click('.u-list-row:not(.u-list-head)')
+    await m.click('.chat-sess')
     expect(onOpen).toHaveBeenCalledWith('a')
     m.unmount()
   })
@@ -204,7 +204,7 @@ describe('conversation list', () => {
         now={NOW}
       />,
     )
-    const cell = m.q('.u-list-row:not(.u-list-head) [data-col="title"]')
+    const cell = m.q('.chat-sess')
     expect(cell.getAttribute('data-tip')).toBe(title)
     m.unmount()
   })

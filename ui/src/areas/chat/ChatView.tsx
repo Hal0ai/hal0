@@ -9,9 +9,10 @@ import type { Run } from '../../api/v2/types'
 import { chatSlots, useDeleteSession, useRenameSession, useSession, useSessions } from '../../api/v2/chat'
 import { toAgentGrants } from '../../app/links'
 import { toHash, type Route } from '../../app/route'
-import { Button, EmptyState, Unavailable } from '../../ui'
+import { AgentMark, Icon, IconButton, Menu, Unavailable } from '../../ui'
 import { Composer, type ComposerMessage } from './Composer'
 import { COPY, TEXT } from './copy'
+import { Home } from './Home'
 import { useProjects } from './projects'
 import { ReachDrawer } from './ReachDrawer'
 import { EMPTY_RICH, useChatStream } from './stream'
@@ -38,6 +39,7 @@ export function View({ route }: { route: Route }) {
   const [activeId, setActiveId] = useState<string | null>(route.params.id ?? null)
   const [agentName, setAgentName] = useState<string | null>(null)
   const [reachOpen, setReachOpen] = useState(false)
+  const [sideOpen, setSideOpen] = useState(false)
   const open = useSession(activeId)
 
   const agentList = agents.status === 'ok' ? agents.data : []
@@ -70,72 +72,135 @@ export function View({ route }: { route: Route }) {
 
   if (agents.status === 'unavailable') return <Unavailable reason={agents.reason} retry={agents.retry} />
 
+  const send = async (m: ComposerMessage) => {
+    if (!agent) return
+    const started = await startRun.run({
+      agent: agent.name,
+      task: m.text,
+      writes: false,
+      slot: m.slot,
+      project: project?.slug,
+      session_id: activeId ?? undefined,
+    })
+    if (started) setLiveRun(started)
+  }
+  const reach = agent ? agent.grants.slots.length + agent.grants.tools.length + agent.grants.may_run.length : 0
+  const title = session?.title ?? COPY.label.newChat
+  const defaultSlot = agent ? chatSlots(slotList).find((s) => s.name === agent.grants.default_slot) ?? null : null
+
   return (
     <section className="chat">
-      <Sessions
-        sessions={sessions}
-        groupBy={groupBy}
-        activeId={activeId}
-        groupLabels={projectNames}
-        onOpen={setActiveId}
-        onNew={() => setActiveId(null)}
-        onRename={async (id, title) => void (await renameSession.run({ id, title }))}
-        onDelete={async (id) => {
-          await deleteSession.run({ id })
-          if (id === activeId) setActiveId(null)
-        }}
-        onGroupBy={setGroupBy}
-      />
-      {items.length === 0 ? (
-        <EmptyState title={TEXT.emptyThread} />
-      ) : (
-        <Thread
-          items={items}
-          projectNames={projectNames}
-          onOpenGrants={(name) => {
-            window.location.hash = toHash(toAgentGrants(name))
+      <aside className="chat-side" data-open={sideOpen ? 'true' : undefined}>
+        <Sessions
+          sessions={sessions}
+          groupBy={groupBy}
+          activeId={activeId}
+          groupLabels={projectNames}
+          onOpen={(id) => {
+            setActiveId(id)
+            setSideOpen(false)
           }}
-          onOpenRuns={() => {}}
+          onNew={() => {
+            setActiveId(null)
+            setSideOpen(false)
+          }}
+          onRename={async (id, title) => void (await renameSession.run({ id, title }))}
+          onDelete={async (id) => {
+            await deleteSession.run({ id })
+            if (id === activeId) setActiveId(null)
+          }}
+          onGroupBy={setGroupBy}
         />
-      )}
-      {agent ? (
-        <>
-          <div className="chat-bar">
-            <Button variant="ghost" size="sm" onClick={() => setReachOpen(true)}>
+      </aside>
+      <div className="chat-main">
+        <header className="chat-head">
+          <span className="chat-menu">
+            <IconButton icon="menu" label={COPY.label.conversations} onClick={() => setSideOpen((o) => !o)} />
+          </span>
+          {agent ? (
+            <Menu
+              label={COPY.label.switchAgent}
+              trigger={
+                <button type="button" className="chat-agsw">
+                  <AgentMark name={agent.name} />
+                  <span className="chat-agsw-name">{agent.name}</span>
+                  <Icon name="down" />
+                </button>
+              }
+              items={agentList.map((a) => ({ key: a.name, label: a.name, onSelect: () => setAgentName(a.name) }))}
+            />
+          ) : null}
+          {project ? (
+            <>
+              <span className="chat-projtop" data-tip={project.name}>
+                <Icon name="folder" />
+                {project.name}
+              </span>
+              <span className="chat-slash" aria-hidden="true">
+                /
+              </span>
+            </>
+          ) : null}
+          <span className="chat-title">{title}</span>
+          <span className="chat-spacer" />
+          {agent ? (
+            <button type="button" className="chat-reachbtn" data-tip={COPY.tip.reachCount} onClick={() => setReachOpen(true)}>
+              <Icon name="link" />
               {COPY.label.canReach}
-            </Button>
+              <span className="chat-reachbtn-n">{reach}</span>
+            </button>
+          ) : null}
+          <IconButton icon="plus" label={COPY.label.newChat} onClick={() => setActiveId(null)} />
+        </header>
+        <div className="chat-scroll">
+          <div className="chat-col">
+            {items.length === 0 ? (
+              <Home
+                agent={agent}
+                slot={defaultSlot}
+                reach={reach}
+                onOpenReach={() => setReachOpen(true)}
+                onOpenAgent={(name) => {
+                  window.location.hash = toHash(toAgentGrants(name))
+                }}
+                onAsk={(text) => send({ text, files: [], slot: defaultSlot?.name ?? agent?.grants.default_slot ?? '' })}
+              />
+            ) : (
+              <Thread
+                items={items}
+                projectNames={projectNames}
+                onOpenGrants={(name) => {
+                  window.location.hash = toHash(toAgentGrants(name))
+                }}
+                onOpenRuns={() => {}}
+              />
+            )}
           </div>
-          <Composer
-            agent={agent}
-            agents={agentList}
-            slots={chatSlots(slotList)}
-            project={project}
-            running={running}
-            onSend={async (m: ComposerMessage) => {
-              const started = await startRun.run({
-                agent: agent.name,
-                task: m.text,
-                writes: false,
-                slot: m.slot,
-                project: project?.slug,
-                session_id: activeId ?? undefined,
-              })
-              if (started) setLiveRun(started)
-            }}
-            onSteer={async (text) => void (await steer.run({ text }))}
-            onStop={async () => stopRun.stop()}
-            onSwitchAgent={setAgentName}
-          />
-          <ReachDrawer
-            agent={agent}
-            slots={chatSlots(slotList)}
-            project={project}
-            open={reachOpen}
-            onClose={() => setReachOpen(false)}
-            onPatchGrants={async (grants) => void (await patchGrants.run({ name: agent.name, grants }))}
-          />
-        </>
-      ) : null}
+        </div>
+        {agent ? (
+          <>
+            <Composer
+              agent={agent}
+              agents={agentList}
+              slots={chatSlots(slotList)}
+              project={project}
+              running={running}
+              onSend={send}
+              onSteer={async (text) => void (await steer.run({ text }))}
+              onStop={async () => stopRun.stop()}
+              onSwitchAgent={setAgentName}
+            />
+            <ReachDrawer
+              agent={agent}
+              slots={chatSlots(slotList)}
+              project={project}
+              open={reachOpen}
+              onClose={() => setReachOpen(false)}
+              onPatchGrants={async (grants) => void (await patchGrants.run({ name: agent.name, grants }))}
+            />
+          </>
+        ) : null}
+      </div>
     </section>
   )
 }

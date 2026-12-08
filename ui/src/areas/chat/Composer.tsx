@@ -11,7 +11,7 @@ import {
 } from 'react'
 import { canSee, chatSlots } from '../../api/v2/chat'
 import type { Agent, Project, SlotLike } from '../../api/v2/types'
-import { Button, IconButton, Menu } from '../../ui'
+import { Button, Icon, IconButton, Menu } from '../../ui'
 import { COPY, TEXT } from './copy'
 
 export interface ComposerMessage {
@@ -193,7 +193,7 @@ export function Composer({
         ref={area}
         className="chat-input"
         value={text}
-        rows={3}
+        rows={1}
         aria-label={COPY.label.message}
         placeholder={`${COPY.label.message} ${agent.name}`}
         onChange={onChange}
@@ -218,7 +218,7 @@ export function Composer({
           label={COPY.label.switchAgent}
           trigger={
             <button type="button" className="chat-pick chat-pick-agent">
-              {agent.name}
+              {`${COPY.label.to} ${agent.name}`}
             </button>
           }
           items={agents.map((a) => ({
@@ -231,7 +231,7 @@ export function Composer({
           label={COPY.label.slot}
           trigger={
             <button type="button" className="chat-pick chat-pick-slot">
-              {chosen?.name ?? COPY.label.nothing}
+              {`${COPY.label.slotWord} ${chosen?.name ?? COPY.label.nothing}`}
             </button>
           }
           items={allowed.map((s) => ({
@@ -241,24 +241,30 @@ export function Composer({
           }))}
         />
         {project ? (
-          <button type="button" className="chat-pick" onClick={() => onOpenProject?.(project.slug)}>
+          <button type="button" className="chat-pchip" data-on="true" onClick={() => onOpenProject?.(project.slug)}>
+            <Icon name="folder" />
             {project.name}
           </button>
-        ) : null}
+        ) : (
+          <span className="chat-pchip">
+            <Icon name="folder" />
+            {COPY.label.noProject}
+          </span>
+        )}
         <span className="chat-spacer" />
         {running ? (
           <>
             <Button variant="ghost" size="sm" icon="stop" onClick={() => void onStop()}>
               {COPY.action.stop}
             </Button>
-            <Button variant="primary" size="sm" icon="send" disabled={!text.trim()} onClick={() => void steer()}>
-              {COPY.action.steer}
-            </Button>
+            <button type="button" className="chat-send" aria-label={COPY.action.steer} disabled={!text.trim()} onClick={() => void steer()}>
+              <Icon name="send" />
+            </button>
           </>
         ) : (
-          <Button variant="primary" size="sm" icon="send" pending={sending} disabled={!text.trim()} onClick={() => void send()}>
-            {COPY.action.send}
-          </Button>
+          <button type="button" className="chat-send" aria-label={COPY.action.send} aria-busy={sending || undefined} disabled={sending || !text.trim()} onClick={() => void send()}>
+            <Icon name="send" />
+          </button>
         )}
       </div>
     </div>

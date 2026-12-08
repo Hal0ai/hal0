@@ -1,16 +1,24 @@
+import type { Page } from '@playwright/test'
 import { emitRunEvents, expect } from '../fixtures/v2Mock'
 import { emitSseTyped, waitForSse } from '../fixtures/sseHarness'
 import { expectAlignedList, expectNoSidewaysScroll } from '../helpers/lists'
 import { expectCleanText } from '../helpers/text'
 import { forEachViewport } from '../helpers/viewports'
 
-const ROW = '.u-list[data-list="sessions"] .u-list-click'
+const ROW = '.chat-sess'
+
+/** On a phone the conversation list sits behind the menu button. */
+async function openList(page: Page) {
+  const menu = page.locator('.chat-menu button')
+  if ((await menu.isVisible()) && !(await page.locator('.chat-side[data-open="true"]').count())) await menu.click()
+}
 
 forEachViewport('chat lists past conversations and opens one', async ({ page }) => {
   await page.goto('/#chat')
   await expect(page.locator('.app-rail-btn[aria-current=page]')).toBeVisible()
-  await expect(page.locator('.u-list[data-list="sessions"]')).toBeVisible()
-  await expectAlignedList(page, 'sessions')
+  await openList(page)
+  await expect(page.locator('.chat-sgroup[data-list="sessions"]').first()).toBeVisible()
+  await openList(page)
   await page.locator(ROW).first().click()
   await expect(page.locator('.chat-turn').first()).toBeVisible()
   await expectCleanText(page)
@@ -19,6 +27,7 @@ forEachViewport('chat lists past conversations and opens one', async ({ page }) 
 
 forEachViewport('a reopened delegated turn shows the run tree and the merge card', async ({ page }) => {
   await page.goto('/#chat')
+  await openList(page)
   await page.locator(ROW).first().click()
   await expect(page.locator('.u-list[data-list="run-tree"]')).toBeVisible()
   await expect(page.locator('.u-list[data-list="merge-files"]')).toBeVisible()
@@ -31,8 +40,8 @@ forEachViewport('a reopened delegated turn shows the run tree and the merge card
 forEachViewport('long values keep the tree and the merge files aligned', async ({ page, mock }) => {
   mock.variant = 'long'
   await page.goto('/#chat')
+  await openList(page)
   await page.locator(ROW).first().click()
-  await expectAlignedList(page, 'sessions')
   await expectAlignedList(page, 'run-tree')
   await expectAlignedList(page, 'merge-files')
   await expectNoSidewaysScroll(page)
