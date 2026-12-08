@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useInstalls, usePluginHealth, useRevokeInstall, useRotateInstall, type KeyOnce } from '../../api/v2/agents'
 import type { Agent, Install } from '../../api/v2/types'
-import { Button, Chip, ConfirmModal, EmptyState, Icon, IconButton, ListGrid, Modal, StateMark, Unavailable, relTime, type Column } from '../../ui'
+import { Button, Chip, ConfirmModal, EmptyState, Icon, ListGrid, Modal, StateMark, Unavailable, relTime, type Column } from '../../ui'
 import { AddInstallModal } from './AddInstallModal'
 import { degradedPiece } from './AgentCard'
 import { COPY, fill } from './copy'
@@ -134,16 +134,20 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
                 {COPY.action.turnOn}
               </Button>
             ) : null}
-            <IconButton
-              icon="refresh"
-              label={fill(COPY.tip.rotateInstall, { label: i.label })}
+            <Button
+              variant="ghost"
+              size="sm"
               pending={rotate.pending}
               onClick={() => {
                 setError(null)
                 rotate.run({ id: i.id }).then((k) => { dropKeyResults(); setShown(k) }, (e: Error) => setError(e.message))
               }}
-            />
-            <IconButton icon="trash" label={fill(COPY.tip.revokeInstall, { label: i.label })} onClick={() => setRevoking(i)} />
+            >
+              {COPY.action.rotate}
+            </Button>
+            <Button variant="danger" size="sm" onClick={() => setRevoking(i)}>
+              {COPY.action.revoke}
+            </Button>
           </>
         )
       },

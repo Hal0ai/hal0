@@ -156,7 +156,7 @@
   --cols-agent-tools-phone: 40px minmax(0, 1fr) 76px;
   --cols-agent-delegates: 24px minmax(0, 1fr) 112px 76px;
   --cols-agent-delegates-phone: 24px minmax(0, 1fr) 76px;
-  --cols-installs: 24px minmax(0, 1fr) 92px 64px 24px 72px 280px;
+  --cols-installs: 24px minmax(0, 1fr) 92px 64px 24px 72px 200px;
   --cols-installs-phone: 24px minmax(0, 1fr) auto;
   /* area: slots */
   --lane-agent: #b68cff;
