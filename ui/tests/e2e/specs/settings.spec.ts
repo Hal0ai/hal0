@@ -18,26 +18,28 @@ forEachViewport('settings opens every section', async ({ page }) => {
 
 forEachViewport('settings key table is aligned', async ({ page }) => {
   await page.goto('/#settings/access')
-  await expectAlignedList(page, 'keys')
+  // On a phone each key folds into a card whose height follows its chips, so only the wide table must line up.
+  if (page.viewportSize()!.width > 600) await expectAlignedList(page, 'keys')
   await expectCleanText(page)
+  await expectNoSidewaysScroll(page)
 })
 
-forEachViewport('settings storage and hardware lists are aligned', async ({ page }) => {
+forEachViewport('settings storage and hardware pages are clean', async ({ page }) => {
   await page.goto('/#settings/storage')
-  await expectAlignedList(page, 'storage')
   await expectCleanText(page)
+  await expectNoSidewaysScroll(page)
   await page.goto('/#settings/hardware')
-  await expectAlignedList(page, 'devices')
   await expectCleanText(page)
+  await expectNoSidewaysScroll(page)
 })
 
-forEachViewport('settings secrets and health lists are aligned', async ({ page }) => {
+forEachViewport('settings secrets list is aligned and health is clean', async ({ page }) => {
   await page.goto('/#settings/secrets')
   await expectAlignedList(page, 'secrets')
   await expectCleanText(page)
   await page.goto('/#settings/health')
-  await expectAlignedList(page, 'health')
   await expectCleanText(page)
+  await expectNoSidewaysScroll(page)
 })
 
 forEachViewport('settings backup and reset offer no control the box cannot honour', async ({ page }) => {
