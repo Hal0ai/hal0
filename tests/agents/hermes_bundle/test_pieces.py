@@ -1,0 +1,89 @@
+from __future__ import annotations
+
+import json
+
+from hal0.agents.hermes.bundle import _http, memory, provider, runs
+from hal0.agents.hermes.bundle import map as map_piece
+
+from .conftest import Calls, FakeCtx
+
+
+def test_model_ids_are_slot_names() -> None:
+    payload = {"data": [{"id": "agent"}, {"id": "chat"}, {"id": ""}, {"nope": 1}]}
+    assert provider.slot_names(payload) == ["agent", "chat"]
+    assert provider.slot_names(None) == []
+
+
+def test_provider_fetch_models_degrades_to_none(calls: Calls) -> None:
+    calls.error = OSError("down")
+    assert provider.Hal0Provider().fetch_models() is None
+    calls.error = None
+    calls.answers[("GET", "/v1/models")] = {"data": [{"id": "agent"}]}
+    assert provider.Hal0Provider().fetch_models() == ["agent"]
+
+
+def test_session_end_posts_the_transcript_to_the_session_route(calls: Calls, ctx: FakeCtx) -> None:
+    memory.register(ctx)
+    history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+    ctx.hooks["post_llm_call"](session_id="s1", conversation_history=history)
+    ctx.hooks["on_session_end"](session_id="s1", completed=True)
+    method, path, body = calls.log[-1]
+    assert (method, path) == ("POST", "/api/memory2/session")
+    assert body is not None and body["session_id"] == "s1" and len(body["transcript"]) == 2
+    ctx.hooks["on_session_end"](session_id="s1")  # sent once, nothing left
+    assert len(calls.log) == 1
+
+
+def test_session_end_failure_stays_inside_the_bundle(calls: Calls, ctx: FakeCtx) -> None:
+    memory.register(ctx)
+    ctx.hooks["post_llm_call"](
+        session_id="s2", conversation_history=[{"role": "user", "content": "x"}]
+    )
+    calls.error = _http.Hal0Error(503, "memory.unavailable")
+    ctx.hooks["on_session_end"](session_id="s2")
+
+
+def test_recall_uses_the_profiles_project(calls: Calls, ctx: FakeCtx, monkeypatch) -> None:
+    monkeypatch.setenv("HAL0_PROJECT", "hal0")
+    memory.register(ctx)
+    ctx.tools["hal0_recall"]({"query": "why"})
+    assert calls.log[-1] == (
+        "POST",
+        "/api/memory2/recall",
+        {"query": "why", "limit": 10, "project": "hal0"},
+    )
+
+
+def test_session_start_injects_the_map_summary(ctx: FakeCtx, monkeypatch) -> None:
+    map_piece.register(ctx)
+    ctx.hooks["on_session_start"](session_id="s1")
+    assert ctx.injected == []  # the stub map is empty
+    monkeypatch.setattr(map_piece, "map_summary", lambda: "box: 1 gpu")
+    ctx.hooks["on_session_start"](session_id="s1")
+    assert ctx.injected == [("box: 1 gpu", "user", "s1")]
+
+
+def test_run_tools_call_the_run_routes(calls: Calls, ctx: FakeCtx) -> None:
+    runs.register(ctx)
+    ctx.tools["hal0_run"]({"agent": "worker", "task": "t", "writes": True})
+    ctx.tools["hal0_wait"]({"run_id": "r1", "timeout_s": 10})
+    ctx.tools["hal0_steer"]({"run_id": "r1", "text": "go"})
+    ctx.tools["hal0_answer"]({"run_id": "r1", "text": "yes"})
+    assert [c[:2] for c in calls.log] == [
+        ("POST", "/api/runs"),
+        ("GET", "/api/runs/r1/wait?timeout_s=10.0"),
+        ("POST", "/api/runs/r1/steer"),
+        ("POST", "/api/runs/r1/steer"),
+    ]
+
+
+def test_a_403_reason_reaches_the_model_verbatim(calls: Calls, ctx: FakeCtx) -> None:
+    runs.register(ctx)
+    calls.error = _http.Hal0Error(403, "agent 'lead' may not run 'worker'")
+    out = json.loads(ctx.tools["hal0_run"]({"agent": "worker", "task": "t"}))
+    assert out == {"error": "agent 'lead' may not run 'worker'", "status": 403}
+
+
+def test_provider_registers_through_the_context(ctx: FakeCtx) -> None:
+    provider.register(ctx)
+    assert ctx.providers and ctx.providers[0].name == "hal0"
