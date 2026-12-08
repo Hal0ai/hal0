@@ -89,6 +89,7 @@ export function Network() {
     },
   )
 
+  const mdnsOff = services.mdns ? !services.mdns.available : false
   const advertise = services.mdns?.base_advertised ?? false
   const localName = useSetting<boolean>(
     {
@@ -108,8 +109,8 @@ export function Network() {
       <Card title={COPY.label.publicUrl}>
         <Row
           id="se-public_url"
-          label={COPY.label.publicUrl}
-          tip={COPY.tip.publicUrl}
+          label={text('pubRow')}
+          desc={COPY.tip.publicUrl}
           mark={<ApplyMark info={urlClass} />}
         >
           <Field label={COPY.label.publicUrl} error={urlError ?? url.error ?? undefined}>
@@ -144,11 +145,23 @@ export function Network() {
         </Row>
       </Card>
 
+      <Card title={COPY.label.localName}>
+        <Row id="se-local_name" label={text('nameRow')} desc={mdnsOff ? text('nameUnavailable') : COPY.tip.localName}>
+          <Switch
+            checked={localName.value}
+            label={text('nameRow')}
+            disabled={mdnsOff}
+            pending={localName.busy}
+            onChange={(next) => void localName.set(next)}
+          />
+        </Row>
+      </Card>
+
       <Card title={COPY.label.origins}>
         <Row
           id="se-origins"
-          label={COPY.label.origins}
-          tip={COPY.tip.origins}
+          label={text('originsRow')}
+          desc={COPY.tip.origins}
           mark={<ApplyMark info={originsClass} />}
         >
           <Field label={COPY.label.origins} error={origins.error ?? undefined}>
@@ -168,17 +181,6 @@ export function Network() {
               }}
             />
           </Field>
-        </Row>
-      </Card>
-
-      <Card title={COPY.label.localName}>
-        <Row id="se-local_name" label={COPY.label.localName} tip={COPY.tip.localName}>
-          <Switch
-            checked={localName.value}
-            label={COPY.label.localName}
-            pending={localName.busy}
-            onChange={(next) => void localName.set(next)}
-          />
         </Row>
       </Card>
 
