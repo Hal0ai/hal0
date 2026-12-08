@@ -26,12 +26,16 @@ export function ProjectCrumb({ project, inChat, onNewChat, onEdit, onDetails, on
             <Icon name="down" />
           </button>
         }
+        className="chat-mpop"
+        start
+        title={project.name}
+        titleAside={project.path}
         items={[
           { key: 'new', label: COPY.action.newChat, icon: 'plus', onSelect: onNewChat },
           { key: 'edit', label: COPY.action.edit, icon: 'edit', onSelect: onEdit },
           { key: 'details', label: COPY.action.detailsFiles, icon: 'folder', onSelect: onDetails },
           { key: 'reach', label: COPY.label.canReach, icon: 'map', onSelect: onReach },
-          ...(inChat ? [{ key: 'remove', label: TEXT.removeFromProject, icon: 'close' as const, heading: COPY.label.chat, onSelect: onRemoveChat }] : []),
+          ...(inChat ? [{ key: 'remove', label: TEXT.removeFromProject, icon: 'close' as const, rule: true, onSelect: onRemoveChat }] : []),
         ]}
       />
       <span className="chat-slash" aria-hidden="true">

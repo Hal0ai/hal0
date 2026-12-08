@@ -2,9 +2,14 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 import { chatSlots } from '../../api/v2/chat'
 import type { Agent, Project, SlotLike } from '../../api/v2/types'
-import { Button, Icon, IconButton, Menu, bytes } from '../../ui'
+import { toSlot } from '../../app/links'
+import { toHash } from '../../app/route'
+import { Button, Icon, IconButton, Menu, SlotPill, bytes } from '../../ui'
 import { slotLoaded } from './agentInfo'
+import { agentMenuItems } from './agentMenu'
 import { ComposerPopover } from './ComposerPopover'
+import { PTEXT } from './popoverCopy'
+import './popovers.css'
 import { ProjectPicker } from './ProjectPicker'
 import { COPY, TEXT } from './copy'
 
@@ -254,7 +259,9 @@ export function Composer({
                         close()
                       }}
                     >
-                      <Icon name="file" />
+                      <span className="chat-pop-tile">
+                        <Icon name="file" />
+                      </span>
                       <span className="chat-pop-opt-t">
                         <b>{f.path}</b>
                         <span>{bytes(f.size)}</span>
@@ -269,26 +276,34 @@ export function Composer({
         ) : (
           <IconButton icon="clip" label={COPY.label.attach} disabledReason={TEXT.attachNeedsProject} />
         )}
+        {onPickProject ? (
+          <ProjectPicker
+            project={project}
+            projects={projects}
+            inChat={inChat}
+            onPick={onPickProject}
+            onNewProject={() => onNewProject?.()}
+          />
+        ) : project ? (
+          <span className="chat-pchip" data-on="true">
+            <Icon name="folder" />
+            {project.name}
+          </span>
+        ) : null}
         <span className="chat-to">
           <span className="chat-to-word">{COPY.label.to}</span>
           <Menu
             label={COPY.label.switchAgent}
+            className="chat-mpop"
+            up
+            title={TEXT.talkTo}
             trigger={
               <button type="button" className="chat-pick chat-pick-agent" data-tip={TEXT.switchAgentTip}>
                 {agent.name}
                 <Icon name="down" />
               </button>
             }
-            items={agents.map((a) => {
-              const s = slotOf(a)
-              return {
-                key: a.name,
-                label: `${a.name} · ${COPY.label.slotWord} ${a.grants.default_slot}${s && !slotLoaded(s) ? ` · ${TEXT.notLoaded}` : ''}`,
-                checked: a.name === agent.name,
-                heading: a === agents[0] ? TEXT.talkTo : undefined,
-                onSelect: () => onSwitchAgent(a.name),
-              }
-            })}
+            items={agentMenuItems(agents, slots, agent.name, onSwitchAgent)}
           />
           <span className="chat-to-dot">·</span>
           <ComposerPopover
@@ -303,16 +318,40 @@ export function Composer({
             {(close) => (
               <>
                 {chosen ? (
-                  <div className="chat-kv">
-                    <div className="chat-kv-row">
-                      <span>{TEXT.state}</span>
+                  <>
+                    <div className="chat-pop-slotinfo-head">
+                      <SlotPill slot={chosen.name} kind="model" />
                       <span>{slotLoaded(chosen) ? TEXT.loaded : String(chosen.state)}</span>
                     </div>
-                    <div className="chat-kv-row">
-                      <span>{TEXT.model}</span>
-                      <span>{chosen.model || COPY.label.nothing}</span>
+                    <div className="chat-kv">
+                      <div className="chat-kv-row">
+                        <span>{TEXT.model}</span>
+                        <span>{chosen.model || COPY.label.nothing}</span>
+                      </div>
+                      {chosen.mem_mb ? (
+                        <div className="chat-kv-row">
+                          <span>{PTEXT.slotMemory}</span>
+                          <span>{`${(chosen.mem_mb / 1024).toFixed(1)} GB`}</span>
+                        </div>
+                      ) : null}
+                      {chosen.metrics?.ctx ? (
+                        <div className="chat-kv-row">
+                          <span>{PTEXT.slotContext}</span>
+                          <span>{`${Math.round(chosen.metrics.ctx / 1024)}k`}</span>
+                        </div>
+                      ) : null}
+                      {chosen.metrics?.tokens_per_sec || chosen.metrics?.toks ? (
+                        <div className="chat-kv-row">
+                          <span>{PTEXT.slotSpeed}</span>
+                          <span>{`${Math.round(chosen.metrics.tokens_per_sec ?? chosen.metrics.toks ?? 0)} tok/s`}</span>
+                        </div>
+                      ) : null}
+                      <div className="chat-kv-row">
+                        <span>{PTEXT.slotAgents}</span>
+                        <span>{agents.filter((a) => a.grants.default_slot === chosen.name).map((a) => a.name).join(', ') || COPY.label.nothing}</span>
+                      </div>
                     </div>
-                  </div>
+                  </>
                 ) : (
                   <div className="chat-pop-note">{TEXT.noSlot}</div>
                 )}
@@ -355,24 +394,28 @@ export function Composer({
                     </span>
                   </button>
                 ) : null}
+                {chosen ? (
+                  <>
+                    <div className="chat-pop-rule" />
+                    <button
+                      type="button"
+                      className="chat-pop-opt chat-slot-open"
+                      onClick={() => {
+                        close()
+                        window.location.hash = toHash(toSlot(chosen.name))
+                      }}
+                    >
+                      <span className="chat-pop-opt-t">
+                        <b>{PTEXT.openSlots}</b>
+                      </span>
+                      <Icon name="right" />
+                    </button>
+                  </>
+                ) : null}
               </>
             )}
           </ComposerPopover>
         </span>
-        {onPickProject ? (
-          <ProjectPicker
-            project={project}
-            projects={projects}
-            inChat={inChat}
-            onPick={onPickProject}
-            onNewProject={() => onNewProject?.()}
-          />
-        ) : project ? (
-          <span className="chat-pchip" data-on="true">
-            <Icon name="folder" />
-            {project.name}
-          </span>
-        ) : null}
         <span className="chat-spacer" />
         {running ? (
           <>

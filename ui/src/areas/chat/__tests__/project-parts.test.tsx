@@ -62,7 +62,8 @@ describe('the project picker', () => {
     const m = mount(<ProjectPicker project={null} projects={[project, other]} inChat={false} onPick={onPick} onNewProject={() => {}} />)
     click(m.q('.chat-pchip'))
     expect(document.body.textContent).toContain('Start this chat in')
-    expect(items()).toEqual(['Website', 'Docs', 'No project', 'New project…'])
+    // Each project is its name over its path.
+    expect(items()).toEqual([`Website${project.path}`, `Docs${other.path}`, 'No project', 'New project…'])
     click([...document.querySelectorAll('.u-menu-item')][1])
     expect(onPick).toHaveBeenCalledWith('docs')
     m.unmount()

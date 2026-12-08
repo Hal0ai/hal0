@@ -70,7 +70,8 @@ describe('can reach', () => {
     const listed = [...drawer.querySelectorAll('[data-slot]')].map((r) => r.getAttribute('data-slot'))
     expect(listed).toEqual(['agent', 'code'])
     expect(drawer.textContent).not.toContain('embed')
-    expect(drawer.textContent).not.toContain('stt')
+    // A speech slot is a Voice row, not a slot row.
+    expect([...drawer.querySelectorAll('[data-voice-slot]')].map((r) => r.getAttribute('data-voice-slot'))).toEqual(['stt'])
     m.unmount()
   })
 

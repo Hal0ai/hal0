@@ -16,6 +16,7 @@ import { Composer, type ComposerMessage } from './Composer'
 import { COPY, TEXT } from './copy'
 import { Home } from './Home'
 import { NoAgent } from './NoAgent'
+import { agentMenuItems } from './agentMenu'
 import { ProjectCrumb } from './ProjectCrumb'
 import { ProjectDrawer } from './ProjectDrawer'
 import { ProjectModal, type ProjectForm } from './ProjectModal'
@@ -389,13 +390,10 @@ export function View({ route }: { route: Route }) {
                   <Icon name="down" />
                 </button>
               }
-              items={agentList.map((a, i) => ({
-                key: a.name,
-                label: `${a.name} · ${COPY.label.slotWord} ${a.grants.default_slot}${slotLoaded(slotList.find((s) => s.name === a.grants.default_slot)) ? '' : ` · ${TEXT.notLoaded}`}`,
-                checked: a.name === agent.name,
-                heading: i === 0 ? TEXT.talkTo : undefined,
-                onSelect: () => setAgentName(a.name),
-              }))}
+              className="chat-mpop"
+              start
+              title={TEXT.talkTo}
+              items={agentMenuItems(agentList, slotList, agent.name, setAgentName)}
             />
           ) : null}
           {project ? (

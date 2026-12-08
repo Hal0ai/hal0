@@ -45,3 +45,39 @@
 .u-menu-item[aria-checked='true'] svg:last-child {
   margin-left: auto;
 }
+
+.u-menu-up {
+  top: auto;
+  bottom: 100%;
+  margin: 0 0 var(--space-2);
+}
+.u-menu-start {
+  right: auto;
+  left: 0;
+}
+.u-menu-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4) var(--space-2);
+  color: var(--fg-4);
+  font-size: var(--text-xs);
+}
+.u-menu-aside {
+  margin-left: auto;
+  font-family: var(--font-mono);
+}
+.u-menu-rule {
+  margin: var(--space-2) 0;
+  border-top: var(--border-w) solid var(--line);
+}
+.u-menu-x {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.u-menu-sub {
+  color: var(--fg-4);
+  font: var(--text-xs) var(--font-mono);
+}

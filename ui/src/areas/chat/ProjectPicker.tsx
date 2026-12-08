@@ -24,24 +24,30 @@ export function ProjectPicker({ project, projects, inChat, onPick, onNewProject 
           {project ? project.name : COPY.label.noProject}
         </button>
       }
+      className="chat-mpop"
+      up
+      title={inChat ? TEXT.moveTo : TEXT.startIn}
       items={[
-        ...projects.map((p, i) => ({
+        ...projects.map((p) => ({
           key: p.slug,
           label: p.name,
-          icon: 'folder' as const,
+          sub: p.path,
+          lead: (
+            <span className="chat-mpop-folder">
+              <Icon name="folder" />
+            </span>
+          ),
           checked: project?.slug === p.slug,
-          tip: p.path,
-          heading: i === 0 ? (inChat ? TEXT.moveTo : TEXT.startIn) : undefined,
           onSelect: () => onPick(p.slug),
         })),
         {
           key: '',
           label: COPY.label.noProject,
+          lead: <span className="chat-mpop-blank" />,
           checked: project === null,
-          heading: projects.length === 0 ? (inChat ? TEXT.moveTo : TEXT.startIn) : undefined,
           onSelect: () => onPick(null),
         },
-        { key: '+new', label: COPY.label.newProjectMore, icon: 'plus' as const, heading: COPY.label.projects, onSelect: onNewProject },
+        { key: '+new', label: COPY.label.newProjectMore, rule: true, onSelect: onNewProject },
       ]}
     />
   )

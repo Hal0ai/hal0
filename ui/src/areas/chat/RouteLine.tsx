@@ -3,7 +3,9 @@
 import { AgentMark, SlotPill } from '../../ui'
 import { reachOf, useAgentInfo } from './agentInfo'
 import { ComposerPopover } from './ComposerPopover'
-import { TEXT } from './copy'
+import { COPY, TEXT } from './copy'
+import { PTEXT } from './popoverCopy'
+import './popovers.css'
 
 export interface RouteLineProps {
   agent?: string
@@ -31,10 +33,15 @@ export function RouteLine({ agent, slot, model, speed }: RouteLineProps) {
         >
           {(close) => (
             <>
-              <div className="chat-pop-head">
-                <b>{record.name}</b>
-                {` · ${record.kind === 'hermes-profile' ? TEXT.hermes : record.kind} · ${record.grants.default_slot}`}
+              <div className="chat-pop-who">
+                <AgentMark name={record.name} />
+                <span className="chat-pop-who-t">
+                  <b>{record.name}</b>
+                  <span>{`${record.kind === 'hermes-profile' ? TEXT.hermes : record.kind} · ${COPY.label.slotWord} ${record.grants.default_slot}`}</span>
+                </span>
               </div>
+              {record.instructions ? <p className="chat-pop-blurb">{record.instructions}</p> : null}
+              <div className="chat-pop-rule" />
               <button
                 type="button"
                 className="chat-pop-opt"
@@ -44,7 +51,8 @@ export function RouteLine({ agent, slot, model, speed }: RouteLineProps) {
                 }}
               >
                 <span className="chat-pop-opt-t">
-                  <b>{`${reachOf(record)} ${TEXT.reachThings}`}</b>
+                  <b>{`${PTEXT.whatWord} ${record.name} ${PTEXT.canReachWord}`}</b>
+                  <span>{`${reachOf(record)} ${reachOf(record) === 1 ? PTEXT.thingsOne : PTEXT.thingsMany}`}</span>
                 </span>
               </button>
               <button
@@ -56,7 +64,8 @@ export function RouteLine({ agent, slot, model, speed }: RouteLineProps) {
                 }}
               >
                 <span className="chat-pop-opt-t">
-                  <b>{TEXT.editAgent}</b>
+                  <b>{`${COPY.action.edit} ${record.name}`}</b>
+                  <span>{PTEXT.editSub}</span>
                 </span>
               </button>
             </>
