@@ -24,6 +24,8 @@ interface KnowledgePageRow {
 }
 
 interface MentalModelRow {
+  /** The engine's `is_stale`: memories newer than the last refresh. */
+  is_stale?: boolean
   id: string
   name: string
   bank: string
@@ -59,7 +61,7 @@ const PAGES: KnowledgePageRow[] = [
 
 const MODELS: MentalModelRow[] = [
   { id: 'mm-1', name: 'How the operator likes to work', bank: 'hal0:shared', on: true, refreshed_at: T },
-  { id: 'mm-2', name: 'The 2.0 launch plan', bank: 'hal0:shared', on: false, refreshed_at: '2026-12-04T09:00:00Z' },
+  { id: 'mm-2', name: 'The 2.0 launch plan', bank: 'hal0:shared', on: false, refreshed_at: '2026-12-04T09:00:00Z', is_stale: true },
 ]
 
 /** The long variant: long names, long text, many rows. */

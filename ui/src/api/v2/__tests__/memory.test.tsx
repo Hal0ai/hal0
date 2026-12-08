@@ -131,7 +131,7 @@ describe('engine rows', () => {
   })
 
   test('test_counters_and_switch_come_from_stats_and_config', () => {
-    expect(toBankCounts({ pending_operations: 1, pending_consolidation: 2, failed_operations: 3, failed_consolidation: 4 })).toEqual({ waiting: 3, failed: 7 })
+    expect(toBankCounts({ pending_operations: 1, pending_consolidation: 2, failed_operations: 3, failed_consolidation: 4 })).toMatchObject({ waiting: 3, failed: 7, waiting_consolidation: 2, failed_consolidation: 4, failed_operations: 3, last_consolidated_at: null })
     expect(observationsOn({ config: { enable_observations: true } })).toBe(true)
     expect(observationsOn({})).toBe(false)
   })

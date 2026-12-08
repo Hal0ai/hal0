@@ -54,6 +54,8 @@ afterEach(() => vi.unstubAllGlobals())
 function cardProps(over: Partial<ComponentProps<typeof BanksCard>> = {}) {
   return {
     banks: BANKS,
+    agents: [],
+    onOpenAgents: vi.fn(),
     allOn: false,
     running: null,
     error: null,
@@ -96,7 +98,7 @@ describe('banks card', () => {
 
   test('test_private_bank_with_consolidation_off_shows_not_promoted_notice', () => {
     const m = mount(<BanksCard {...cardProps()} />)
-    const marks = m.all('[data-col="state"] .u-mark')
+    const marks = m.all('[data-col="consol"] .u-mark')
     expect(marks[0].getAttribute('data-tip')).toContain(COPY.state.on)
     expect(marks[1].getAttribute('data-tip')).toContain(COPY.tip.notPromoted)
     m.unmount()
@@ -106,7 +108,7 @@ describe('banks card', () => {
     const m = mount(<BanksCard {...cardProps()} />)
     expect(m.q('.u-list').textContent).not.toContain('hal0:shared')
     const bank = m.all('.u-list-row:not(.u-list-head) [data-col="bank"]')[0]
-    expect(bank.getAttribute('data-tip')).toBe('hal0:shared')
+    expect(bank.getAttribute('data-tip')).toContain('hal0:shared')
     m.unmount()
   })
 
@@ -151,7 +153,7 @@ describe('banks card', () => {
     await click(item)
     await settle()
     expect(m.text()).toContain('bank is locked')
-    expect(m.q('[data-col="state"] .u-mark').getAttribute('data-tip')).toContain(COPY.state.on)
+    expect(m.q('[data-col="consol"] .u-mark').getAttribute('data-tip')).toContain(COPY.state.on)
     m.unmount()
   })
 })
@@ -159,6 +161,9 @@ describe('banks card', () => {
 describe('overview tab', () => {
   const overview = (over: Partial<ComponentProps<typeof OverviewTab>> = {}) => ({
     banks: BANKS,
+    agents: [],
+    onOpenAgents: vi.fn(),
+    onOpenModels: vi.fn(),
     issues: [] as Issue[],
     promoted: 0,
     engine: { enabled: true, reachable: true, version: '1.2.0' },
@@ -205,7 +210,7 @@ describe('overview tab', () => {
     await settle()
     const start = m.all('button').find((b) => b.textContent === COPY.action.start)
     expect(start).toBeTruthy()
-    expect(m.q('.mm-vd').textContent).toContain(COPY.label.engine)
+    expect(m.q('.mm-vd').textContent).toContain(COPY.text.engineStopped)
     m.unmount()
   })
 })
@@ -214,8 +219,8 @@ describe('banks card counters', () => {
   test('test_banks_card_shows_what_is_waiting_and_what_failed', () => {
     const banks: BankRow[] = [{ ...BANKS[0], waiting: 4, failed: 2 }]
     const m = mount(<BanksCard {...cardProps({ banks })} />)
-    expect(m.all('[data-col="waiting"]')[1].textContent).toBe('4')
-    expect(m.all('[data-col="failed"]')[1].textContent).toBe('2')
+    expect(m.all('[data-col="waiting"]')[1].textContent).toContain('4')
+    expect(m.all('[data-col="failed"]')[1].textContent).toContain('2')
     m.unmount()
   })
 })

@@ -9,7 +9,7 @@ import { Hal0Error, api, isSignedOut } from '../client'
 import { useAuthChallengeStore } from '../../stores/useAuthChallengeStore'
 import { V2 } from './endpoints'
 import { reasonFor, useAreaQuery, type AreaQuery } from './index'
-import type { Bank, MemoryItem, SlotLike } from './types'
+import type { Agent, Bank, MemoryItem, SlotLike } from './types'
 
 const enc = encodeURIComponent
 
@@ -69,6 +69,14 @@ export interface BankRow extends Bank {
   waiting: number
   /** Writes and consolidation runs that failed. */
   failed: number
+  /** Consolidation runs the engine has queued but not finished (`pending_consolidation`). */
+  waiting_consolidation?: number
+  /** Consolidation runs that failed (`failed_consolidation`). */
+  failed_consolidation?: number
+  /** Writes that failed (`failed_operations`). */
+  failed_operations?: number
+  /** When the last consolidation finished (`last_consolidated_at`), or null when none has. */
+  last_consolidated_at?: string | null
 }
 
 /** A knowledge page of a bank. */
@@ -89,6 +97,10 @@ export interface MentalModel {
   bank: string
   on: boolean
   refreshed_at: string | null
+  /** The engine reports newer memories than the model was built from (`is_stale`). */
+  stale?: boolean
+  /** The last refresh failed (`last_refresh_failed_at` is set). */
+  refresh_failed?: boolean
 }
 
 /** The engine card. */
@@ -128,12 +140,23 @@ export function observationsOn(raw: unknown): boolean {
   return obj(obj(raw).config).enable_observations === true
 }
 
-/** The counters of one bank that are waiting or failed, from `/banks/{id}/stats`. */
-export function toBankCounts(raw: unknown): { waiting: number; failed: number } {
+/** The counters of one bank that are waiting or failed, and when it last consolidated, from `/banks/{id}/stats`. */
+export function toBankCounts(raw: unknown): {
+  waiting: number
+  failed: number
+  waiting_consolidation: number
+  failed_consolidation: number
+  failed_operations: number
+  last_consolidated_at: string | null
+} {
   const o = obj(raw)
   return {
     waiting: num(o.pending_operations) + num(o.pending_consolidation),
     failed: num(o.failed_operations) + num(o.failed_consolidation),
+    waiting_consolidation: num(o.pending_consolidation),
+    failed_consolidation: num(o.failed_consolidation),
+    failed_operations: num(o.failed_operations),
+    last_consolidated_at: typeof o.last_consolidated_at === 'string' ? o.last_consolidated_at : null,
   }
 }
 
@@ -250,6 +273,26 @@ function useMemoryMutation<TBody, TOut>(
     [mutateAsync, invalidate, qc],
   )
   return { run, pending: m.isPending, error }
+}
+
+/**
+ * Who reads and who writes one bank, from the agents' grants (GET /api/identity/agents; Grants in
+ * src/hal0/identity/records.py:38). The shared bank is read by agents whose `shared` is read or write
+ * and written by those whose `shared` is write; a private bank belongs to one agent, whose
+ * `private_read` and `private_write` say whether it may use it. The 1.x private bank has no owner.
+ */
+export function bankWho(agents: Agent[], bank: Pick<BankRow, 'kind' | 'agent'>): { read: string[]; write: string[] } {
+  if (bank.kind === 'shared') {
+    return {
+      read: agents.filter((a) => a.grants.shared === 'read' || a.grants.shared === 'write').map((a) => a.name),
+      write: agents.filter((a) => a.grants.shared === 'write').map((a) => a.name),
+    }
+  }
+  const owner = agents.find((a) => a.name === bank.agent)
+  return {
+    read: owner && owner.grants.private_read ? [owner.name] : [],
+    write: owner && owner.grants.private_write ? [owner.name] : [],
+  }
 }
 
 /** Every bank, with its consolidation state. */
@@ -421,24 +464,40 @@ export function useNewKnowledgePage(): MemoryMutation<NewPage, void> {
   )
 }
 
+/** One mental model as the engine lists it: `is_stale` and `last_refreshed_at` are the engine's own fields. */
+export function toMentalModel(raw: unknown, bank: string): MentalModel {
+  const o = obj(raw)
+  const refreshed = typeof o.last_refreshed_at === 'string' ? o.last_refreshed_at : typeof o.refreshed_at === 'string' ? o.refreshed_at : null
+  return {
+    id: str(o.id),
+    name: str(o.name),
+    bank: str(o.bank) || bank,
+    on: o.on !== false,
+    refreshed_at: refreshed,
+    stale: o.is_stale === true,
+    refresh_failed: Boolean(o.last_refresh_failed_at),
+  }
+}
+
+const modelRows = (raw: unknown): unknown[] => (Array.isArray(raw) ? raw : list(obj(raw).items))
+
 /** The mental models of one bank. */
 export function useMentalModels(bank: string): AreaQuery<MentalModel[]> {
   const q = useAreaQuery<unknown>(['memory', 'models', bank], MEM.mentalModels(bank))
   if (q.status !== 'ok') return q
-  const rows = Array.isArray(q.data) ? q.data : list(obj(q.data).items)
-  return {
-    status: 'ok',
-    data: rows.map((r) => {
-      const o = obj(r)
-      return {
-        id: str(o.id),
-        name: str(o.name),
-        bank: str(o.bank) || bank,
-        on: o.on !== false,
-        refreshed_at: typeof o.refreshed_at === 'string' ? o.refreshed_at : null,
-      }
-    }),
-  }
+  return { status: 'ok', data: modelRows(q.data).map((r) => toMentalModel(r, bank)) }
+}
+
+/** The mental models of every bank given, for the overview's stale-model issue. A bank whose list cannot be read adds none. */
+export function useAllMentalModels(banks: BankRow[]): MentalModel[] {
+  const results = useQueries({
+    queries: banks.map((b) => ({
+      queryKey: ['memory', 'models', b.id, 'overview'],
+      queryFn: () => api<unknown>(MEM.mentalModels(b.id)),
+      retry: false,
+    })),
+  })
+  return results.flatMap((r, i) => (r.data === undefined ? [] : modelRows(r.data).map((m) => toMentalModel(m, banks[i].id))))
 }
 
 export interface ModelToggle {
@@ -552,12 +611,28 @@ export function useEngineAction(): MemoryMutation<EngineAction, void> {
 }
 
 /** Wipe every memory of one bank. */
+/** The route of one bank's operations; `retry` runs a failed one again. src/hal0/api/routes/memory_admin.py:1166,1187 */
+const operations = (bank: string) => `/api/memory/banks/${enc(bank)}/operations`
+
+/** Run every failed write of one bank again. Returns how many were sent. */
+export function useRetryFailedOperations(): MemoryMutation<{ bank: string }, number> {
+  return useMemoryMutation<{ bank: string }, number>(
+    async (t) => {
+      const raw = await api<unknown>(`${operations(t.bank)}?status=failed&limit=100`)
+      const ids = list(obj(raw).operations).map((o) => str(obj(o).id) || str(obj(o).operation_id)).filter(Boolean)
+      for (const id of ids) await api(`${operations(t.bank)}/${enc(id)}/retry`, { method: 'POST', body: {} })
+      return ids.length
+    },
+    [BANKS_KEY],
+  )
+}
+
 export function useEmptyBank(): MemoryMutation<{ bank: string }, void> {
   return useMemoryMutation<{ bank: string }, void>(
     async (b) => {
       await api(MEM.emptyBank(b.bank), { method: 'DELETE' })
     },
-    [['memory', 'memories'], [BANKS_KEY]],
+    [['memory', 'memories'], BANKS_KEY],
   )
 }
 

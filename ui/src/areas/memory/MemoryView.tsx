@@ -2,11 +2,13 @@ import { useState } from 'react'
 import { Button, ConfirmModal, Field, Modal, PageHeader, Tabs, TextInput, copyWithToast } from '../../ui'
 import { toRunInActivity } from '../../app/links'
 import { toHash, type Route } from '../../app/route'
+import { useAgents } from '../../api/v2/agents'
 import { useSlots } from '../../api/hooks/useSlots'
 import {
   SHARED_BANK,
   isPromoted,
   useAddMemory,
+  useAllMentalModels,
   useBanks,
   useDeleteMemory,
   useEditMemory,
@@ -17,6 +19,8 @@ import {
   useMemoryEngine,
   useMemoryItem,
   useMemoryItems,
+  useRefreshMentalModel,
+  useRetryFailedOperations,
   useRunConsolidation,
   useSetAllConsolidation,
   useSetBankConsolidation,
@@ -27,7 +31,8 @@ import { MemoryDrawer } from './MemoryDrawer'
 import { MemoriesTab, type MemoryFilters } from './MemoriesTab'
 import { KnowledgeTab } from './KnowledgeTab'
 import { ModelsTab } from './ModelsTab'
-import { OverviewTab, type Issue } from './OverviewTab'
+import { OverviewTab } from './OverviewTab'
+import { buildIssues } from './issues'
 import { COPY } from './copy'
 import './memory.css'
 
@@ -45,6 +50,7 @@ export function MemoryView({ route }: { route: Route }) {
   }
 
   const banksQ = useBanks()
+  const agentsQ = useAgents()
   const engineQ = useMemoryEngine()
   const sharedQ = useMemoryItems(SHARED_BANK)
   const itemsQ = useMemoryItems(bank)
@@ -54,6 +60,8 @@ export function MemoryView({ route }: { route: Route }) {
   const toggle = useSetBankConsolidation()
   const toggleAll = useSetAllConsolidation()
   const runNow = useRunConsolidation()
+  const retryFailed = useRetryFailedOperations()
+  const refreshModel = useRefreshMentalModel()
   const engineAction = useEngineAction()
   const setSlot = useSetEngineSlot()
   const emptyBank = useEmptyBank()
@@ -79,10 +87,8 @@ export function MemoryView({ route }: { route: Route }) {
   })
   const selected = items.find((m) => m.id === route.id) ?? (oneQ.status === 'ok' ? oneQ.data : null)
 
-  const issues: Issue[] = []
-  if (engine && !(engine.enabled && engine.reachable)) {
-    issues.push({ tone: 'err', label: COPY.label.engine, tip: COPY.text.engineStoppedTip() })
-  }
+  const agents = agentsQ.status === 'ok' ? agentsQ.data : []
+  const allModels = useAllMentalModels(banks)
 
   /** The area's own route: the tab, the filters and the open memory live in the hash. */
   const go = (next: { tab?: string; id?: string | null; params?: Record<string, string | null> }) => {
@@ -137,7 +143,29 @@ export function MemoryView({ route }: { route: Route }) {
     }
   }
 
-  const error = toggle.error ?? toggleAll.error ?? runNow.error ?? engineAction.error ?? setSlot.error
+  const error = toggle.error ?? toggleAll.error ?? runNow.error ?? engineAction.error ?? setSlot.error ?? retryFailed.error ?? refreshModel.error
+
+  const issues = buildIssues({
+    engine,
+    banks,
+    models: allModels,
+    running,
+    retrying: retryFailed.pending,
+    refreshing: refreshModel.pending,
+    startEngine: () => onEngine('start'),
+    restartEngine: () => onEngine('restart'),
+    retryFailed: (rows) => {
+      void (async () => {
+        for (const b of rows) await retryFailed.run({ bank: b.id }).catch(() => undefined)
+      })()
+    },
+    runBank: (id) => void onRunNow(id),
+    refreshModels: (rows) => {
+      void (async () => {
+        for (const m of rows) await refreshModel.run({ bank: m.bank, id: m.id }).catch(() => undefined)
+      })()
+    },
+  })
 
   return (
     <div className="mm-page">
@@ -162,6 +190,7 @@ export function MemoryView({ route }: { route: Route }) {
       {tab === 'overview' ? (
         <OverviewTab
           banks={banks}
+          agents={agents}
           unavailable={banksQ.status === 'unavailable' ? { reason: banksQ.reason, retry: banksQ.retry } : undefined}
           issues={issues}
           promoted={promoted}
@@ -179,6 +208,10 @@ export function MemoryView({ route }: { route: Route }) {
           onPickSlot={onPickSlot}
           onSeeBanks={onSeeBanks}
           onSeePromoted={onSeePromoted}
+          onOpenAgents={() => {
+            window.location.hash = toHash({ area: 'agents', params: {} })
+          }}
+          onOpenModels={() => go({ tab: 'models', id: null })}
         />
       ) : null}
 
