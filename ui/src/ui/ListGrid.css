@@ -109,3 +109,7 @@
 .u-list-cell > .u-spark {
   width: 100%;
 }
+
+.u-list-headless {
+  display: none;
+}

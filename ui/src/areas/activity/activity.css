@@ -87,10 +87,8 @@
 /* hardware rows: dot, name, info icon | value | line across the rest */
 .ac-hwname { display: inline-flex; align-items: center; gap: var(--space-3); }
 .ac-info { display: inline-grid; place-items: center; color: var(--fg-4); }
-.ac-info .u-icon { width: var(--space-4); height: var(--space-4); }
 .ac-hwval { display: inline-flex; flex-direction: column; align-items: flex-end; }
 .ac-hwsub { font-style: normal; font-size: var(--text-xs); color: var(--fg-4); }
-[data-list='hardware'] [data-col='spark'] .u-spark { width: 100%; height: var(--space-6); color: var(--warn); }
 
 /* the plugin line on Now */
 .ac-plugin { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: var(--border-w) solid var(--line); border-radius: var(--radius-md); background: var(--bg-1); flex-wrap: wrap; }
@@ -98,12 +96,8 @@
 .ac-reading { white-space: nowrap; }
 
 /* the runs list: a card, no column heads, the open run's detail inline */
-.ac-area { --cols-actruns: calc(var(--mark-size) * 2) minmax(0, 1fr) var(--mono-size) 6rem 9rem auto; --cols-actruns-phone: calc(var(--mark-size) * 2) minmax(0, 1fr) var(--mono-size) 5rem; }
-[data-list='actruns'].u-list-head { display: none; }
 .ac-runmark { display: inline-flex; align-items: center; gap: var(--space-2); }
-.ac-chev { display: inline-grid; place-items: center; color: var(--fg-4); transition: transform var(--dur-1, 0.12s); }
-.ac-chev-open { transform: rotate(90deg); }
-.ac-chev .u-icon { width: var(--space-4); height: var(--space-4); }
+.ac-chev { display: inline-grid; place-items: center; color: var(--fg-4); }
 
 .ac-kpis-6 > * { flex: 1 1 calc(var(--space-8) * 2); }
 .ac-kpi small { display: block; color: var(--fg-4); font-size: var(--text-xs); }

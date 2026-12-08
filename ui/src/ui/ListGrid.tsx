@@ -18,10 +18,12 @@ export interface ListGridProps<R> {
   rowKey: (r: R) => string
   onRowClick?: (r: R) => void
   empty: ReactNode
+  /** False hides the column heads (a list whose rows say what each cell is). */
+  head?: boolean
 }
 
 /** The one list. Column widths are the tokens `--cols-<id>` and `--cols-<id>-phone`; rows share them by subgrid. */
-export function ListGrid<R>({ id, columns, groups, rowKey, onRowClick, empty }: ListGridProps<R>) {
+export function ListGrid<R>({ id, columns, groups, rowKey, onRowClick, empty, head = true }: ListGridProps<R>) {
   if (import.meta.env?.DEV) {
     const at = columns.findIndex((c) => c.kind === 'mark')
     if (at > 0) throw new Error(`ListGrid "${id}": the mark column must be first (found at ${at})`)
@@ -30,7 +32,7 @@ export function ListGrid<R>({ id, columns, groups, rowKey, onRowClick, empty }: 
   if (total === 0) return <div className="u-list-empty">{empty}</div>
   return (
     <div className="u-list" role="table" data-list={id} style={{ '--list-cols': `var(--cols-${id})`, '--list-cols-phone': `var(--cols-${id}-phone)` } as CSSProperties}>
-      <div className="u-list-row u-list-head" role="row" data-list={id}>
+      <div className={`u-list-row u-list-head${head ? '' : ' u-list-headless'}`} role="row" data-list={id}>
         {columns.map((c) => (
           <div key={c.key} className="u-list-cell" role="columnheader" data-col={c.key} data-kind={c.kind} data-phone={String(c.phone)} data-tip={c.header || undefined}>
             {c.header}

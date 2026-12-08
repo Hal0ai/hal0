@@ -20,7 +20,7 @@ forEachViewport('memory origin opens the run in Activity Runs', async ({ page })
 
 forEachViewport('a run id in the hash opens that run in Activity', async ({ page }) => {
   await page.goto('/#activity/runs')
-  const first = page.locator('.u-list-row').first()
+  const first = page.locator('.u-list-row:not(.u-list-head)').first()
   await expect(first).toBeVisible()
   await expectCleanText(page)
 })

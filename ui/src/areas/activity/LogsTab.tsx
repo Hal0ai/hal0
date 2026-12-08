@@ -138,6 +138,7 @@ export function LogsTab({ route, onDiagnostics }: LogsTabProps) {
         <div className="ac-logfoot">
           <span className="ac-note">{`${COPY.label.showing} ${lines.length} ${COPY.label.lines}`}</span>
           <span className="ac-logfoot-r">
+            <span className="ac-note">{String(COPY.text.toSupport)}</span>
             <span className="ac-follow">
               <StateMark tone={follow ? 'ok' : 'idle'} tip={follow ? COPY.label.followingLive : COPY.label.paused} />
               {follow ? COPY.label.followingLive : COPY.label.paused}

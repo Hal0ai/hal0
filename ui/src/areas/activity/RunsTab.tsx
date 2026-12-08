@@ -99,12 +99,13 @@ export function RunsTab({ route }: { route: Route }) {
       kind: 'mark',
       cell: (r) => (
         <span className="ac-runmark">
-          <span className={`ac-chev${open === r.id ? ' ac-chev-open' : ''}`}>
-            <Icon name="right" />
+          <span className="ac-chev">
+            <Icon name={open === r.id ? 'down' : 'right'} />
           </span>
           <StateMark tone={stateTone(r.state)} tip={stateTip(r.state)} />
         </span>
       ),
+      tip: (r) => stateTip(r.state),
       phone: 'line',
     },
     { key: 'task', header: COPY.header.task, kind: 'text', cell: (r) => r.task, tip: (r) => r.task, phone: 'line' },
@@ -147,6 +148,7 @@ export function RunsTab({ route }: { route: Route }) {
       >
         <ListGrid
           id="actruns"
+          head={false}
           columns={columns}
           groups={groups}
           rowKey={(r) => r.id}

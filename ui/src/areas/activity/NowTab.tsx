@@ -106,6 +106,7 @@ export function NowTab({ route }: NowTabProps) {
           </span>
         </span>
       ),
+      tip: (r) => r.metric,
       phone: 'line',
     },
     {
@@ -119,7 +120,7 @@ export function NowTab({ route }: NowTabProps) {
         </span>
       ),
       tip: (r) => r.value,
-      phone: 1,
+      phone: 'line',
     },
     {
       key: 'spark',

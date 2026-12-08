@@ -9,7 +9,8 @@ forEachViewport('activity opens on Now with five tabs', async ({ page }) => {
   await page.goto('/#activity')
   await expect(page.locator('.u-tab')).toHaveCount(5)
   await expect(page.locator('.u-tab').nth(0)).toHaveText('Now')
-  await expect(page.locator('.u-tab').nth(4)).toHaveText('Runs')
+  await expect(page.locator('.u-tab').nth(1)).toHaveText('Runs')
+  await expect(page.locator('.u-tab').nth(4)).toHaveText('Logs')
   await expect(page.locator('.app-rail-btn[aria-current=page]')).toBeVisible()
   await expectCleanText(page)
 })
@@ -23,7 +24,7 @@ forEachViewport('diagnostics lists the plugin health', async ({ page }) => {
 
 forEachViewport('the now tab lists hardware and serving', async ({ page }) => {
   await page.goto('/#activity')
-  await expect(page.locator('.u-list[data-list="hardware"] .u-list-row')).toHaveCount(9)
+  await expect(page.locator('.u-list[data-list="hardware"] .u-list-row')).toHaveCount(7)
   await expect(page.locator('.u-list[data-list="serving"] .u-list-row')).toHaveCount(5)
   await expect(page.locator('.u-list[data-list="plugin"]')).toHaveCount(0)
   await expectAlignedList(page, 'hardware')
@@ -33,9 +34,9 @@ forEachViewport('the now tab lists hardware and serving', async ({ page }) => {
 
 forEachViewport('the usage tab lists by slot and by model', async ({ page }) => {
   await page.goto('/#activity/usage')
-  await expect(page.locator('.u-list[data-list="usage"] .u-list-row')).toHaveCount(4)
+  await expect(page.locator('.u-list[data-list="usage"] .u-list-row')).toHaveCount(3)
   await expectAlignedList(page, 'usage')
-  await page.locator('.u-seg-opt', { hasText: 'Model' }).click()
+  await page.locator('.u-seg-opt', { hasText: 'By model' }).click()
   await expect(page.locator('.u-list[data-list="usage"] .u-list-row')).toHaveCount(3)
   await expectAlignedList(page, 'usage')
   await expectCleanText(page)
@@ -60,7 +61,7 @@ forEachViewport('the logs tab shows the journal', async ({ page }) => {
 forEachViewport('the runs tab lists roots and opens a run with its tree and merge', async ({ page }) => {
   await page.goto('/#activity/runs')
   await expect(page.locator('.u-list[data-list="actruns"] .u-list-row:not(.u-list-head)').first()).toBeVisible()
-  await expectAlignedList(page, 'runs')
+  await expectAlignedList(page, 'actruns')
   await page.locator('.u-list[data-list="actruns"] .u-list-row:not(.u-list-head)').first().click()
   await expect(page.locator('.u-list[data-list="run-tree"]')).toBeVisible()
   await expect(page.locator('.runs-merge-compact')).toBeVisible()
@@ -79,7 +80,7 @@ forEachViewport('the runs tab holds long values', async ({ page, mock }) => {
   mock.variant = 'long'
   await page.goto('/#activity/runs/run-4f2a')
   await expect(page.locator('.u-list[data-list="actruns"]')).toBeVisible()
-  await expectAlignedList(page, 'runs')
+  await expectAlignedList(page, 'actruns')
   await expectAlignedList(page, 'run-tree')
   await expectCleanText(page)
 })

@@ -76,9 +76,10 @@ export function UsageTab({ route }: UsageTabProps) {
   const bars = usageBars(usage.data, slots)
 
   const who = (r: UsageRow) => (by === 'slot' ? <SlotPill slot={r.key} kind={kinds.get(r.key) ?? 'model'} /> : <span className="ac-cut">{r.key}</span>)
-  const num = (key: string, header: string, cell: (r: UsageRow) => string, phone: Column<UsageRow>['phone'] = 'drop'): Column<UsageRow> => ({
-    key, header, kind: 'num', cell, tip: cell, phone,
-  })
+  type Phone = Column<UsageRow>['phone']
+  function num(key: string, header: string, cell: (r: UsageRow) => string, phone: Phone = 'drop'): Column<UsageRow> {
+    return { key, header, kind: 'num', cell, tip: cell, phone }
+  }
   const columns: Column<UsageRow>[] = [
     { key: 'who', header: by === 'slot' ? COPY.label.slot : COPY.label.model, kind: 'text', cell: who, tip: (r) => r.key, phone: 'line' },
     num('requests', COPY.header.requests, (r) => count(r.requests), 'drop'),
@@ -115,7 +116,7 @@ export function UsageTab({ route }: UsageTabProps) {
         {tile(totals ? count(totals.requests) : '', '', COPY.header.requests, '', String(COPY.tip.usageRequests))}
         {tile(totals ? count(totals.errors) : '', '', COPY.header.errors, totals ? `${errorShare(totals.errors, totals.requests)} ${COPY.label.ofRequests}`.trim() : '', String(COPY.tip.usageErrors))}
         {tile(totals?.tps_avg == null ? '' : String(Math.round(totals.tps_avg)), totals?.tps_avg == null ? '' : COPY.label.tokS, COPY.label.avgSpeed, COPY.label.answerSpeed)}
-        {tile(sec(totals?.ttft_ms.p50 ?? null), totals?.ttft_ms.p50 == null ? '' : 's', COPY.header.firstTokenLong, totals?.ttft_ms.p95 == null ? '' : `${COPY.label.median} · ${sec(totals.ttft_ms.p95)} s ${COPY.header.p95}`)}
+        {tile(sec(totals?.ttft_ms.p50 ?? null), totals?.ttft_ms.p50 == null ? '' : 's', COPY.label.firstTokenLong, totals?.ttft_ms.p95 == null ? '' : `${COPY.label.median} · ${sec(totals.ttft_ms.p95)} s ${COPY.header.p95}`)}
         {tile(sec(totals?.queue_ms.p50 ?? null), totals?.queue_ms.p50 == null ? '' : 's', COPY.label.queueWait, totals?.queue_ms.p95 == null ? '' : `${COPY.label.median} · ${sec(totals.queue_ms.p95)} s ${COPY.header.p95}`)}
       </div>
 
