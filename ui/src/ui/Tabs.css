@@ -36,3 +36,19 @@
   font-size: var(--text-xs);
   color: var(--warn);
 }
+
+.u-tab-badge,
+.u-tab-count {
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .u-tabs {
+    overflow-x: auto;
+    max-width: 100%;
+    scrollbar-width: none;
+  }
+  .u-tab {
+    flex: none;
+    white-space: nowrap;
+  }
+}
