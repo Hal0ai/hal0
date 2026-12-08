@@ -291,6 +291,7 @@ export const handlers: MockHandler[] = [
     },
   },
   { method: 'GET', path: rx('/api/hardware'), reply: (_r, s) => ok(hardware(s)) },
+  { method: 'GET', path: rx('/api/services'), reply: () => ok({ services: [], mdns: { available: true, hostname: 'hal0.local', base_advertised: false, advertised: [] } }) },
   { method: 'GET', path: rx('/api/services/health'), reply: (_r, s) => ok(serviceHealth(s)) },
   { method: 'GET', path: rx('/api/profiles'), reply: (_r, s) => ok(profiles(s)) },
   {

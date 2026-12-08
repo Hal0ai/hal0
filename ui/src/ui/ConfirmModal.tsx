@@ -19,7 +19,8 @@ export function ConfirmModal({ title, open, onClose, onConfirm, confirmLabel, ty
   const [typed, setTyped] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const matches = typeToConfirm === undefined || typed === typeToConfirm
+  // A name that is not known yet (empty) can never be typed, so the action stays locked.
+  const matches = typeToConfirm === undefined || (typeToConfirm !== '' && typed === typeToConfirm)
 
   const run = async () => {
     if (pending || !matches) return

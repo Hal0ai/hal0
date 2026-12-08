@@ -77,6 +77,13 @@ describe('overlays', () => {
     m.unmount()
   })
 
+  test('test_confirm_stays_locked_while_the_name_is_unknown', () => {
+    const m = mount(<ConfirmModal title="Delete" open onClose={() => {}} onConfirm={vi.fn()} confirmLabel="Delete" typeToConfirm="">x</ConfirmModal>)
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>('footer button')].find((b) => b.textContent === 'Delete')!
+    expect(confirm.disabled).toBe(true)
+    m.unmount()
+  })
+
   test('test_confirm_needs_exact_name', async () => {
     const onConfirm = vi.fn().mockResolvedValue(undefined)
     const m = mount(<ConfirmModal title="Delete" open onClose={() => {}} onConfirm={onConfirm} confirmLabel="Delete" typeToConfirm="Alpha">x</ConfirmModal>)
