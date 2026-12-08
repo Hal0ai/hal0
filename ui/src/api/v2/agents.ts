@@ -138,6 +138,13 @@ export function useGrantSlots(): AreaQuery<SlotLike[]> {
   return { status: 'ok', data: list(q.data, 'slots').filter((s) => !(s as { _synthetic?: boolean })._synthetic) }
 }
 
+/** The model a slot holds: `model` when loaded, else the model the profile binds (`model_id`, first of `models`). */
+export function slotModel(slot: SlotLike): string {
+  const o = slot as SlotLike & { models?: unknown[] }
+  const named = (v: unknown) => (typeof v === 'string' && v ? v : '')
+  return named(o.model) || named(o.model_id) || named(o.models?.[0])
+}
+
 const UTILITY_TYPES = new Set(['embedding', 'reranking', 'transcription', 'tts'])
 const UTILITY_GROUPS = new Set(['embed', 'voice'])
 

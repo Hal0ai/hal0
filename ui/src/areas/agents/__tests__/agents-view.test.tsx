@@ -324,6 +324,23 @@ describe('the grants drawer', () => {
     m.unmount()
   })
 
+  test('test_slot_rows_and_tiles_show_the_bound_model_when_the_slot_holds_none', async () => {
+    const slots = [{ name: 'code', type: 'llm', state: 'offline', model: null, model_id: 'qwen3-coder', models: ['qwen3-coder'], metrics: {} }]
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) =>
+        Promise.resolve(url.includes('/api/slots') ? json(slots) : url.endsWith('/api/identity/agents') ? json({ agents: [HAL0] }) : json({})),
+      ),
+    )
+    const m = mount(<AgentsView route={{ area: 'agents', params: {} }} />)
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 60))
+    })
+    expect(one('.agents-slotpick button')?.textContent).toContain('qwen3-coder')
+    expect(one('.u-list[data-list="agent-slots"]')?.textContent).toContain('qwen3-coder')
+    m.unmount()
+  })
+
   test('test_delegate_rows_show_the_slot_pill_and_an_empty_agent_list_is_a_muted_line', () => {
     const m = open(HAL0, async () => {}, [HAL0, BUILDER])
     const row = all('.u-list[data-list="agent-delegates"] .u-list-row:not(.u-list-head)')[0]

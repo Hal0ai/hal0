@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { isUtilitySlot } from '../../api/v2/agents'
+import { isUtilitySlot, slotModel } from '../../api/v2/agents'
 import type { Agent, Grants, SlotLike } from '../../api/v2/types'
 import {
   AgentMark,
@@ -172,8 +172,8 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
       lane: laneOf(s.name),
       name: what,
       nameTip: what ? `${what}. ${how}` : how,
-      detail: s.model,
-      detailTip: s.model,
+      detail: slotModel(s),
+      detailTip: slotModel(s),
       control: isDefault ? (
         <Chip tone="accent" tip={fill(COPY.tip.talksTo, { agent: agent.name })}>
           {COPY.label.talksTo}
@@ -224,8 +224,8 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
       ),
       name: job,
       nameTip: fill(COPY.tip.job, { job, does }),
-      detail: s.model,
-      detailTip: s.model,
+      detail: slotModel(s),
+      detailTip: slotModel(s),
       control: (
         <Switch
           checked={on}
@@ -246,9 +246,9 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
       lead: <Icon name={listen ? 'mic' : 'speaker'} />,
       lane: laneOf(s.name),
       name: job,
-      nameTip: fill(COPY.tip.listenRow, { does, slot: s.name, model: s.model }),
+      nameTip: fill(COPY.tip.listenRow, { does, slot: s.name, model: slotModel(s) }),
       detail: does,
-      detailTip: fill(COPY.tip.listenRow, { does, slot: s.name, model: s.model }),
+      detailTip: fill(COPY.tip.listenRow, { does, slot: s.name, model: slotModel(s) }),
       control: (
         <Switch
           checked={current.slots.includes(s.name)}

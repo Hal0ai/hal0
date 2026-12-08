@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useAgents, useCreateAgent, useGrantSlots, usePatchGrants, usePluginHealth, isUtilitySlot } from '../../api/v2/agents'
+import { useAgents, useCreateAgent, useGrantSlots, usePatchGrants, usePluginHealth, isUtilitySlot, slotModel } from '../../api/v2/agents'
 import { useSlotLoad } from '../../api/hooks/useSlots'
 import type { Agent, SlotLike } from '../../api/v2/types'
 import { agentLane, Banner, Button, Chip, EmptyState, Field, Icon, laneOf, Menu, Modal, PageHeader, SlotPill, StateMark, TextInput, Unavailable } from '../../ui'
@@ -285,7 +285,7 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
                 <SlotDot slot={s.name} />
                 {s.name}
               </b>
-              <span>{s.model}</span>
+              <span>{slotModel(s)}</span>
               <span>{isLoaded(s) ? String(COPY.text.loaded) : String(COPY.text.notLoaded)}</span>
             </button>
           ))}
