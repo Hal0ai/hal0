@@ -1,5 +1,283 @@
-import type { MockHandler } from './handlers'
+import type { MockHandler, MockState } from './handlers'
+import type { Bank, MemoryItem } from '../../api/v2/types'
 
-/** Handlers for the memory area; each lane fills this file and its own long variant. */
-export const handlers: MockHandler[] = []
-export const long: MockHandler[] = []
+/**
+ * Handlers for the memory area. Each lane fills this file and its own long variant.
+ *
+ * The banks carry the 2.0 bank ids (hal0:shared, hal0:agent:<name>); the shared
+ * fixture file still holds the 1.x ids, so this file owns the memory data.
+ */
+
+interface BankRow extends Bank {
+  last_result: string | null
+}
+
+interface KnowledgePageRow {
+  id: string
+  title: string
+  bank: string
+  state: 'fresh' | 'stale'
+  updated_at: string
+}
+
+interface MentalModelRow {
+  id: string
+  name: string
+  bank: string
+  on: boolean
+  refreshed_at: string | null
+}
+
+const T = '2026-12-08T09:00:00Z'
+
+const BANKS: BankRow[] = [
+  { id: 'hal0:shared', name: 'shared', kind: 'shared', agent: null, consolidation: true, memories: 128, last_result: '7 written' },
+  { id: 'hal0:agent:hal0', name: 'hal0', kind: 'private', agent: 'hal0', consolidation: false, memories: 34, last_result: null },
+  { id: 'hal0:agent:builder', name: 'builder', kind: 'private', agent: 'builder', consolidation: true, memories: 12, last_result: '3 promoted' },
+  { id: 'hal0:agent:scout', name: 'scout', kind: 'private', agent: 'scout', consolidation: false, memories: 5, last_result: null },
+]
+
+const MEMORIES: MemoryItem[] = [
+  { id: 'mem-1', text: 'The site deploys from the main branch.', bank: 'hal0:shared', tags: ['project:website', 'plan'], kind: 'fact', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: T },
+  { id: 'mem-2', text: 'Prices come from lib/prices.ts; the yearly toggle only changes which column is shown.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', install: 'inst-1', run: 'run-4f2b', promoted_from: null, created_at: T },
+  { id: 'mem-3', text: 'The copy matched the plan. The yearly price is two months free.', bank: 'hal0:shared', tags: ['project:website', 'agent:scout'], kind: 'outcome', agent: 'scout', install: null, run: 'run-4f2c', promoted_from: null, created_at: T },
+  { id: 'mem-4', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', install: 'inst-1', run: 'run-4f2b', promoted_from: 'mem-5', created_at: T },
+  { id: 'mem-5', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:agent:builder', tags: ['project:website'], kind: 'fact', agent: 'builder', install: 'inst-1', run: 'run-4f2b', promoted_from: null, created_at: T },
+  { id: 'mem-6', text: 'Playwright runs headless here. The toggle test waits for the price text to change before it checks.', bank: 'hal0:agent:scout', tags: ['project:website'], kind: 'fact', agent: 'scout', install: 'inst-2', run: 'run-4f2c', promoted_from: null, created_at: T },
+  { id: 'mem-7', text: 'Morning summaries go in the website project chat, kept short.', bank: 'hal0:agent:hal0', tags: ['project:website'], kind: 'plan', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: T },
+  { id: 'mem-8', text: 'This repo uses npm, not pnpm.', bank: 'hal0:agent:hal0', tags: ['topic:repo'], kind: 'fact', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: T },
+]
+
+const PAGES: KnowledgePageRow[] = [
+  { id: 'page-1', title: 'How the operator likes to work', bank: 'hal0:shared', state: 'fresh', updated_at: T },
+  { id: 'page-2', title: 'The 2.0 launch plan', bank: 'hal0:shared', state: 'stale', updated_at: '2026-12-04T09:00:00Z' },
+  { id: 'page-3', title: 'This box and its slots', bank: 'hal0:shared', state: 'fresh', updated_at: T },
+]
+
+const MODELS: MentalModelRow[] = [
+  { id: 'mm-1', name: 'How the operator likes to work', bank: 'hal0:shared', on: true, refreshed_at: T },
+  { id: 'mm-2', name: 'The 2.0 launch plan', bank: 'hal0:shared', on: false, refreshed_at: '2026-12-04T09:00:00Z' },
+]
+
+/** The long variant: long names, long text, many rows. */
+const LONG_BANKS: BankRow[] = [
+  {
+    id: 'hal0:shared',
+    name: 'shared',
+    kind: 'shared',
+    agent: null,
+    consolidation: true,
+    memories: 1284,
+    last_result: '1284 observations written',
+  },
+  {
+    id: 'hal0:agent:claude-code-with-a-very-long-name',
+    name: 'claude-code-with-a-very-long-name',
+    kind: 'private',
+    agent: 'claude-code-with-a-very-long-name',
+    consolidation: false,
+    memories: 1,
+    last_result: null,
+  },
+]
+
+const LONG_TEXT =
+  'The pricing toggle is a client component, and its prices come from lib/prices.ts, which means the yearly toggle only changes which column is shown and never changes the value itself.'
+
+const LONG_MEMORIES: MemoryItem[] = [
+  { id: 'mem-long-1', text: LONG_TEXT, bank: 'hal0:shared', tags: ['project:a-very-long-project-name', 'agent:claude-code-with-a-very-long-name'], kind: 'fact', agent: 'claude-code-with-a-very-long-name', install: 'inst-long', run: 'run-long', promoted_from: null, created_at: T },
+  ...Array.from({ length: 12 }, (_, i) => ({
+    id: `mem-long-${i + 2}`,
+    text: `Memory number ${i + 2} of the long variant, kept short enough for one line.`,
+    bank: 'hal0:shared',
+    tags: ['project:website'],
+    kind: 'fact' as const,
+    agent: 'hal0',
+    install: null,
+    run: null,
+    promoted_from: null,
+    created_at: T,
+  })),
+]
+
+const SLOTS = [
+  { name: 'agent', type: 'llm', group: 'chat', device: 'vulkan', state: 'ready', model: 'qwen3-8b', metrics: {} },
+  { name: 'code', type: 'llm', group: 'chat', device: 'cuda', state: 'ready', model: 'qwen3-coder-30b', metrics: {} },
+  { name: 'fast', type: 'llm', group: 'chat', device: 'vulkan', state: 'ready', model: 'qwen3-4b', metrics: {} },
+  { name: 'img', type: 'image', group: 'img', device: 'vulkan', state: 'idle', model: 'flux-dev', metrics: {} },
+  { name: 'stt', type: 'transcription', group: 'voice', device: 'cpu', state: 'idle', model: 'whisper-base', metrics: {} },
+  { name: 'tts', type: 'tts', group: 'voice', device: 'cpu', state: 'idle', model: 'kokoro-82m', metrics: {} },
+  { name: 'embed', type: 'embedding', group: 'embed', device: 'cpu', state: 'idle', model: 'bge-m3', metrics: {} },
+  { name: 'rerank', type: 'reranking', group: 'embed', device: 'cpu', state: 'idle', model: 'bge-reranker', metrics: {} },
+]
+
+interface Store {
+  banks: BankRow[]
+  memories: MemoryItem[]
+  pages: KnowledgePageRow[]
+  models: MentalModelRow[]
+}
+
+/** Each mock state gets its own copy, so one test never sees another's writes. */
+const stores = new WeakMap<MockState, Store>()
+
+function store(state: MockState): Store {
+  let s = stores.get(state)
+  if (!s) {
+    const long = state.variant === 'long'
+    const empty = state.variant === 'empty'
+    s = {
+      banks: empty ? [] : structuredClone(long ? LONG_BANKS : BANKS),
+      memories: empty ? [] : structuredClone(long ? LONG_MEMORIES : MEMORIES),
+      pages: empty ? [] : structuredClone(PAGES),
+      models: empty ? [] : structuredClone(MODELS),
+    }
+    stores.set(state, s)
+  }
+  return s
+}
+
+const ok = (body: unknown) => ({ status: 200, body })
+const missing = () => ({ status: 404, body: { error: { code: 'not_found', message: 'Not found' } } })
+const ID = '([^/]+)'
+const BANK = '([^/]+)'
+
+export const handlers: MockHandler[] = [
+  {
+    method: 'GET',
+    path: new RegExp('^/api/memory/banks$'),
+    reply: (_req, state) => ok(store(state).banks),
+  },
+  {
+    method: 'PATCH',
+    path: new RegExp(`^/api/memory/banks/${ID}$`),
+    reply: (req, state) => {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const bank = store(state).banks.find((x) => x.id === id)
+      if (!bank) return missing()
+      if (typeof body.consolidation === 'boolean') bank.consolidation = body.consolidation
+      return ok(bank)
+    },
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/memory/banks/${BANK}/consolidate$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[3] ?? '')
+      const bank = store(state).banks.find((x) => x.id === id)
+      if (!bank) return missing()
+      const promoted = bank.consolidation ? 3 : 0
+      const written = bank.consolidation ? 7 : 0
+      bank.last_result = promoted ? `${promoted} promoted` : `${written} written`
+      return ok({ promoted, written })
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/memories$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[3] ?? '')
+      return ok(store(state).memories.filter((m) => m.bank === id))
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/memories/${ID}$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const m = store(state).memories.find((x) => x.id === id)
+      return m ? ok(m) : missing()
+    },
+  },
+  {
+    method: 'PATCH',
+    path: new RegExp(`^/api/memory/banks/${BANK}/memories/${ID}$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const m = store(state).memories.find((x) => x.id === id)
+      if (!m) return missing()
+      const body = (req.body ?? {}) as Record<string, unknown>
+      if (typeof body.text === 'string') m.text = body.text
+      return ok(m)
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/${ID}$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const m = store(state).memories.find((x) => x.id === id)
+      return m ? ok(m) : missing()
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/mental-models$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[3] ?? '')
+      return ok(store(state).models.filter((m) => m.bank === id))
+    },
+  },
+  {
+    method: 'PATCH',
+    path: new RegExp(`^/api/memory/banks/${BANK}/mental-models/${ID}$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const m = store(state).models.find((x) => x.id === id)
+      if (!m) return missing()
+      const body = (req.body ?? {}) as Record<string, unknown>
+      if (typeof body.on === 'boolean') m.on = body.on
+      return ok(m)
+    },
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/memory/banks/${BANK}/mental-models/${ID}/refresh$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const m = store(state).models.find((x) => x.id === id)
+      if (!m) return missing()
+      m.refreshed_at = '2026-12-08T12:00:00Z'
+      return ok(m)
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/knowledge-base/tree$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[3] ?? '')
+      return ok({ pages: store(state).pages.filter((p) => p.bank === id) })
+    },
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/memory/banks/${BANK}/knowledge-base/pages$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[3] ?? '')
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const page: KnowledgePageRow = {
+        id: `page-${store(state).pages.length + 1}`,
+        title: typeof body.title === 'string' ? body.title : '',
+        bank: id,
+        state: 'stale',
+        updated_at: '2026-12-08T12:00:00Z',
+      }
+      store(state).pages.push(page)
+      return ok(page)
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp('^/api/memory/engine$'),
+    reply: () => ok({ enabled: true, reachable: true, engine: 'hindsight', version: '1.2.0', banks_total: 4 }),
+  },
+  {
+    method: 'GET',
+    path: new RegExp('^/api/slots$'),
+    reply: () => ok(SLOTS),
+  },
+]
+
+/** The long variant serves the same routes; the rows are longer and there are more of them. */
+export const long: MockHandler[] = handlers
