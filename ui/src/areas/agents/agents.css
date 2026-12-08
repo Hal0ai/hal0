@@ -291,6 +291,7 @@
 }
 .agents-reach-name {
   display: flex;
+  overflow: hidden;
   flex-direction: column;
   min-width: 0;
   padding: var(--space-3) 0;
@@ -316,6 +317,8 @@
 
 .agents-slotlead {
   display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
   align-items: center;
   gap: var(--space-2);
 }
@@ -360,4 +363,11 @@
 }
 .agents-section-title .agents-group-tip {
   margin-left: var(--space-2);
+}
+
+.agents-slotlead .u-slotpill {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
