@@ -59,6 +59,23 @@ describe('rich turn', () => {
     m.unmount()
   })
 
+  test('test_no_chip_shows_raw_kind_text', async () => {
+    const tagged = { ...memory('mem-1', 'shared'), tags: ['project:website', 'topic:slots', 'plan:pricing', 'agent:hal0', 'slot:agent'] }
+    const state = rich({ recalled: [tagged] })
+    const m = mount(<RichTurn turn={turn} text="The reply." rich={state} live={false} projectNames={{ website: 'Website' }} />)
+    await m.click('.chat-chip-btn')
+    const text = m.text()
+    expect(text).not.toMatch(/[a-z]+:[a-z]+/)
+    expect(text).toContain('Website')
+    expect(text).toContain('slots')
+    expect(text).toContain('pricing')
+    expect(text).toContain('hal0')
+    expect(m.all('.u-chip-accent')).toHaveLength(1)
+    const tips = m.all('.u-chip').map((c) => c.getAttribute('data-tip') ?? '')
+    expect(tips.some((t) => t.includes('project:website'))).toBe(true)
+    m.unmount()
+  })
+
   test('test_blocked_save_chip_links_to_agent_grants', async () => {
     const onOpenGrants = vi.fn()
     const state = rich({ saveBlocked: 'the shared bank is read only' })
@@ -68,8 +85,7 @@ describe('rich turn', () => {
     m.unmount()
   })
 
-  test('test_generated_image_has_alt_text', () => {
-    const state = rich({ images: [{ url: 'https://box.example/banner.png', alt: 'A dark sky with an amber halo' }] })
+  test('test_generated_image_has_alt_text', () => {    const state = rich({ images: [{ url: 'https://box.example/banner.png', alt: 'A dark sky with an amber halo' }] })
     const m = mount(<RichTurn turn={turn} text="The reply." rich={state} live={false} />)
     const img = m.q('.chat-image img') as HTMLImageElement
     expect(img.getAttribute('alt')).toBe('A dark sky with an amber halo')

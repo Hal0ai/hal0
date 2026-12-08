@@ -73,6 +73,12 @@ export const COPY: Copy = {
     private: 'private bank',
     nothing: 'Nothing yet',
     approvals: 'Approvals',
+    message: 'Message',
+    projectKind: 'Project',
+    agentKind: 'Agent',
+    slotKind: 'Slot',
+    planKind: 'Plan',
+    topicKind: 'Topic',
   },
   header: {
     agent: 'Agent',

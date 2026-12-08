@@ -7,12 +7,15 @@ import { Chip, Icon, StateMark, duration } from '../../ui'
 import { COPY } from './copy'
 import { Markdown } from './Markdown'
 import { RouteLine } from './RouteLine'
+import { TagChip } from './TagChip'
 
 export interface RichTurnProps {
   turn: Turn
   text: string
   rich: RichState
   live: boolean
+  /** The name of a project, when the area knows it, for the project tag. */
+  projectNames?: Record<string, string>
   onOpenGrants?(agent: string): void
 }
 
@@ -37,7 +40,7 @@ function Steps({ steps }: { steps: RichState['steps'] }) {
 }
 
 /** One memory: the bank it lives in, its text and its tags. */
-function MemoryRow({ item }: { item: RichState['recalled'][number] }) {
+function MemoryRow({ item, names }: { item: RichState['recalled'][number]; names?: Record<string, string> }) {
   return (
     <li className="chat-memrow">
       <span className="chat-mem-bank">{item.bank === 'shared' ? COPY.label.shared : COPY.label.private}</span>
@@ -45,9 +48,7 @@ function MemoryRow({ item }: { item: RichState['recalled'][number] }) {
       {item.tags.length > 0 ? (
         <span className="chat-mem-tags">
           {item.tags.map((t) => (
-            <Chip key={t} tone="mem">
-              {t}
-            </Chip>
+            <TagChip key={t} tag={t} names={names} />
           ))}
         </span>
       ) : null}
@@ -63,7 +64,7 @@ export function RunTreeSlot({ runId }: { runId: string | null }) {
   return null
 }
 
-export function RichTurn({ turn, text, rich, live, onOpenGrants }: RichTurnProps) {
+export function RichTurn({ turn, text, rich, live, projectNames, onOpenGrants }: RichTurnProps) {
   const [openRecalled, setOpenRecalled] = useState(false)
   const [openSaved, setOpenSaved] = useState(false)
   return (
@@ -102,14 +103,14 @@ export function RichTurn({ turn, text, rich, live, onOpenGrants }: RichTurnProps
       {openRecalled ? (
         <ul className="chat-memrows">
           {rich.recalled.map((m) => (
-            <MemoryRow key={m.id} item={m} />
+            <MemoryRow key={m.id} item={m} names={projectNames} />
           ))}
         </ul>
       ) : null}
       {openSaved ? (
         <ul className="chat-memrows">
           {rich.saved.map((m) => (
-            <MemoryRow key={m.id} item={m} />
+            <MemoryRow key={m.id} item={m} names={projectNames} />
           ))}
         </ul>
       ) : null}

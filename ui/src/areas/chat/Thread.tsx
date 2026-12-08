@@ -19,6 +19,8 @@ export interface ThreadItem {
 
 export interface ThreadProps {
   items: ThreadItem[]
+  /** The name of a project, when the area knows it, for the project tag. */
+  projectNames?: Record<string, string>
   onOpenGrants(agent: string): void
   onOpenRuns(): void
 }
@@ -44,19 +46,31 @@ function UserTurn({ turn }: { turn: Turn }) {
   )
 }
 
-function AgentTurn({ item, onOpenGrants, onOpenRuns }: { item: ThreadItem } & Pick<ThreadProps, 'onOpenGrants' | 'onOpenRuns'>) {
+function AgentTurn({
+  item,
+  projectNames,
+  onOpenGrants,
+  onOpenRuns,
+}: { item: ThreadItem } & Pick<ThreadProps, 'projectNames' | 'onOpenGrants' | 'onOpenRuns'>) {
   const plain = (
     <PlainTurn turn={item.turn} text={item.text} pendingApprovals={item.pendingApprovals} onOpenRuns={onOpenRuns} />
   )
   if (item.mode === 'plain') return plain
   return (
     <TurnBoundary text={item.text} fallback={() => plain}>
-      <RichTurn turn={item.turn} text={item.text} rich={item.rich} live={item.live} onOpenGrants={onOpenGrants} />
+      <RichTurn
+        turn={item.turn}
+        text={item.text}
+        rich={item.rich}
+        live={item.live}
+        projectNames={projectNames}
+        onOpenGrants={onOpenGrants}
+      />
     </TurnBoundary>
   )
 }
 
-export function Thread({ items, onOpenGrants, onOpenRuns }: ThreadProps) {
+export function Thread({ items, projectNames, onOpenGrants, onOpenRuns }: ThreadProps) {
   if (items.length === 0) return <EmptyState title={TEXT.emptyThread} />
   return (
     <div className="chat-thread">
@@ -64,7 +78,13 @@ export function Thread({ items, onOpenGrants, onOpenRuns }: ThreadProps) {
         item.turn.role === 'user' ? (
           <UserTurn key={item.turn.id} turn={item.turn} />
         ) : (
-          <AgentTurn key={item.turn.id} item={item} onOpenGrants={onOpenGrants} onOpenRuns={onOpenRuns} />
+          <AgentTurn
+            key={item.turn.id}
+            item={item}
+            projectNames={projectNames}
+            onOpenGrants={onOpenGrants}
+            onOpenRuns={onOpenRuns}
+          />
         ),
       )}
     </div>
