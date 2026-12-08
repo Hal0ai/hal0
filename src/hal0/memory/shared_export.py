@@ -22,10 +22,12 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import io
 import json
 import os
 import shutil
 import uuid
+import zipfile
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -115,25 +117,42 @@ def problem_counts(problems: list[str]) -> dict[str, int]:
     return dict(counts)
 
 
-def _other_private_counts(data: bytes) -> dict[str, int]:
-    """Private directives and knowledge pages in an archive, as counts by kind.
+#: Archive members ``shared_archive_problems`` has already read.
+_CHECKED_MEMBERS = ("documents/", "observations.json", "mental_models.json")
 
-    ``shared_archive_problems`` reads what a merge-import takes. A whole-bank
-    archive also carries directives and knowledge pages with their tags, so
-    they are checked here before the archive is kept.
+
+def _has_private_tag(value: Any) -> bool:
+    """True when ``value``, or anything nested in it, carries a private tag."""
+    if isinstance(value, dict):
+        if any(fold_in_mod._is_private_tag(t) for t in value.get("tags") or ()):
+            return True
+        return any(_has_private_tag(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_private_tag(v) for v in value)
+    return False
+
+
+def _other_private_counts(data: bytes) -> dict[str, int]:
+    """Private rows in the rest of an archive, as counts by member kind.
+
+    ``shared_archive_problems`` reads what a merge-import takes. This command
+    keeps the whole archive, which also carries directives, knowledge pages,
+    invalidated facts and model history, so every other JSON member is read
+    here and any row with a private tag counts.
     """
-    archive = fold_in_mod._read_archive(data)
-    counts: dict[str, int] = {}
-    for key, label in (("directives", "directives"), ("knowledge_pages", "knowledge pages")):
-        n = sum(
-            1
-            for row in archive[key]
-            if isinstance(row, dict)
-            and any(fold_in_mod._is_private_tag(t) for t in row.get("tags") or ())
-        )
-        if n:
-            counts[label] = n
-    return counts
+    counts: Counter[str] = Counter()
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        for name in zf.namelist():
+            if not name.endswith(".json") or name == "manifest.json":
+                continue
+            if name.startswith(_CHECKED_MEMBERS):
+                continue
+            rows = json.loads(zf.read(name))
+            label = Path(name).stem.replace("_", " ")
+            for row in rows if isinstance(rows, list) else [rows]:
+                if _has_private_tag(row):
+                    counts[label] += 1
+    return dict(counts)
 
 
 def _say_counts(counts: Mapping[str, int]) -> str:
@@ -208,6 +227,12 @@ class SharedExport(em.EngineMaintenance):
                         f"`{other.command}` is running on this box; wait for it to finish, "
                         f"then run `{NAMES.command}` again"
                     ) from None
+                # As the run lock does: a file this run created as root must
+                # stay usable by the service account's next run.
+                owner = em.perms.state_root_owner()
+                if owner is not None:
+                    with contextlib.suppress(OSError):
+                        os.fchown(fd, *owner)
             yield
 
     def _refuse_if_busy(self) -> None:

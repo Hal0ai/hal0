@@ -32,6 +32,7 @@ def _archive(
     docs: dict[str, dict[str, Any]],
     obs: list[dict[str, Any]],
     directives: list[dict[str, Any]] | None = None,
+    invalidated: list[dict[str, Any]] | None = None,
 ) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
@@ -51,6 +52,7 @@ def _archive(
             zf.writestr(f"documents/{doc_id.replace(':', '_')}.json", json.dumps(doc))
         zf.writestr("observations.json", json.dumps(obs))
         zf.writestr("directives.json", json.dumps(directives or []))
+        zf.writestr("data/invalidated_memory_units.json", json.dumps(invalidated or []))
     return buf.getvalue()
 
 
@@ -72,6 +74,7 @@ class Engine:
         self.docs: dict[str, dict[str, Any]] = {"n1": _doc("n1"), "n2": _doc("n2", facts=2)}
         self.obs: list[dict[str, Any]] = [{"text": SECRET, "tags": []}]
         self.directives: list[dict[str, Any]] = [{"content": SECRET, "tags": []}]
+        self.invalidated: list[dict[str, Any]] = [{"text": SECRET, "tags": []}]
         self.download_status = 200
         self.requests: list[tuple[str, str]] = []
         self.files: dict[str, bytes] = {}
@@ -101,7 +104,7 @@ class Engine:
         if rest == "/transfer/export" and method == "POST":
             key = f"exp{len(self.files)}"
             self.files[key] = _archive(
-                bank.replace("%3A", ":"), self.docs, self.obs, self.directives
+                bank.replace("%3A", ":"), self.docs, self.obs, self.directives, self.invalidated
             )
             return httpx.Response(202, json={"operation_id": key})
         if rest.startswith("/operations/"):
@@ -224,6 +227,15 @@ async def test_a_private_directive_means_no_archive(box: Box) -> None:
     with pytest.raises(se.SharedExportRefused) as info:
         await box.export().run()
     assert info.value.details["private_items"] == {"directives": 1}
+    assert SECRET not in info.value.message
+    assert list(box.dest().iterdir()) == []
+
+
+async def test_a_private_invalidated_fact_means_no_archive(box: Box) -> None:
+    box.engine.invalidated.append({"text": SECRET, "tags": ["visibility:private"]})
+    with pytest.raises(se.SharedExportRefused) as info:
+        await box.export().run()
+    assert info.value.details["private_items"] == {"invalidated memory units": 1}
     assert SECRET not in info.value.message
     assert list(box.dest().iterdir()) == []
 
