@@ -342,3 +342,15 @@ def test_foreign_directory_survives_a_failed_create(
     assert (foreign / "keep.txt").read_text() == "not hal0's"
     assert all(c[2] != "delete" for c in box["fake"].calls)
     assert box["store"].get_agent("mine") is None
+
+
+def test_written_profile_disables_the_default_profiles_toolsets(box: dict[str, Any]) -> None:
+    from hal0.agents import hermes_provision as hp
+
+    _make(box, "scout")
+    cfg = yaml.safe_load((box["home"] / "profiles" / "scout" / "config.yaml").read_text())
+    disabled = set(cfg["agent"]["disabled_toolsets"])
+    assert {"terminal", "code_execution", "delegation"} <= disabled
+    default = hp._profile_wire_desired_for(hp.DEFAULT_PROFILE_AGENT_ID, terminal_enabled=False)({})
+    assert disabled == set(default["agent"]["disabled_toolsets"])
+    assert cfg["terminal"]["backend"] == default["terminal"]["backend"]
