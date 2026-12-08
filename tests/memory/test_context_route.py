@@ -252,16 +252,6 @@ async def test_context_never_returns_a_private_chunk():
     assert {fact["text"] for fact in body["facts"]} == {"public", "project fact"}
 
 
-def test_bundled_openwebui_function_is_available_for_manual_import():
-    response = _client(ContextProvider()).get(
-        "/api/memory/openwebui-function/hal0_hindsight_rag.py"
-    )
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/x-python")
-    assert "class Filter:" in response.text
-    assert "hal0_managed: true" in response.text
-
-
 def test_context_and_function_source_have_narrow_auth_classes():
     assert classify("POST", "/api/memory/context") is AuthClass.CLIENT
     assert classify("GET", "/api/memory/openwebui-function/hal0_hindsight_rag.py") is AuthClass.OPEN

@@ -23,7 +23,6 @@ def _patch_arms(calls):
         return arm
 
     return (
-        patch("hal0.components.registry._openwebui_converge", side_effect=make("openwebui")),
         patch(
             "hal0.components.registry._runner_images_converge", side_effect=make("runner-images")
         ),
@@ -34,18 +33,17 @@ def _patch_arms(calls):
 
 def test_order_and_flags_update_path() -> None:
     calls: list = []
-    p1, p2, p3, p4 = _patch_arms(calls)
-    with p1, p2, p3, p4:
+    p1, p2, p3 = _patch_arms(calls)
+    with p1, p2, p3:
         results = runner.converge_components(job_id="j1")
-    assert [c[0] for c in calls] == ["openwebui", "runner-images", "hermes", "hindsight"]
-    assert calls[3][1] == {"job_id": "j1", "upgrade": True}  # hindsight kwarg spelling
+    assert [c[0] for c in calls] == ["runner-images", "hermes", "hindsight"]
+    assert calls[2][1] == {"job_id": "j1", "upgrade": True}  # hindsight kwarg spelling
     assert calls[0][1] == {"job_id": "j1", "apply": True}
     # pi is unpatched: its real arm reports without changing anything.
     assert results["pi"]["status"] == "skipped"
     # memory-decision is unpatched too: not installed, so its opt-in arm skips.
     assert results["memory-decision"]["status"] == "skipped"
     assert set(results) == {
-        "openwebui",
         "runner-images",
         "hermes",
         "pi",
@@ -56,28 +54,27 @@ def test_order_and_flags_update_path() -> None:
 
 def test_boot_path_is_diagnose_only() -> None:
     calls: list = []
-    p1, p2, p3, p4 = _patch_arms(calls)
-    with p1, p2, p3, p4:
+    p1, p2, p3 = _patch_arms(calls)
+    with p1, p2, p3:
         runner.converge_components(apply=False)
     assert all(kw.get("apply") is False or kw.get("upgrade") is False for _, kw in calls)
 
 
 def test_one_arm_crashing_never_blocks_the_next() -> None:
     calls: list = []
-    p1, p2, p3, p4 = _patch_arms(calls)
-    with p1 as owui, p2, p3, p4:
-        owui.side_effect = RuntimeError("bug")
+    p1, p2, p3 = _patch_arms(calls)
+    with p1 as images, p2, p3:
+        images.side_effect = RuntimeError("bug")
         results = runner.converge_components()
-    assert results["openwebui"]["status"] == "build_failed"
-    assert [c[0] for c in calls] == ["runner-images", "hermes", "hindsight"]
+    assert results["runner-images"]["status"] == "build_failed"
+    assert [c[0] for c in calls] == ["hermes", "hindsight"]
 
 
 def test_results_recorded_to_state_store() -> None:
-    p1, p2, p3, p4 = _patch_arms([])
-    with p1, p2, p3, p4:
+    p1, p2, p3 = _patch_arms([])
+    with p1, p2, p3:
         runner.converge_components()
     assert set(state.load_component_state()) == {
-        "openwebui",
         "runner-images",
         "hermes",
         "pi",
@@ -93,20 +90,20 @@ def test_boot_diagnose_does_not_clobber_a_recorded_failure() -> None:
     # Seed a real failure (as a prior apply=True converge would have
     # recorded) — the error/remedy the dashboard Retry button reads.
     state.record_component_result(
-        "openwebui",
+        "runner-images",
         {"status": "build_failed", "error": "pull failed", "remedy": "check registry creds"},
     )
     calls: list = []
-    p1, p2, p3, p4 = _patch_arms(calls)
-    with p1, p2, p3, p4:
+    p1, p2, p3 = _patch_arms(calls)
+    with p1, p2, p3:
         results = runner.converge_components(apply=False)
     # The arm still ran (diagnose is a real probe) and its own return value
     # is handed back to the caller...
-    assert results["openwebui"]["status"] == "converged"
+    assert results["runner-images"]["status"] == "converged"
     # ...but components.json keeps the prior failure breadcrumb rather than
     # being overwritten with the diagnose-only result that has no
     # error/remedy of its own.
-    stored = state.load_component_state()["openwebui"]
+    stored = state.load_component_state()["runner-images"]
     assert stored["status"] == "build_failed"
     assert stored["error"] == "pull failed"
     assert stored["remedy"] == "check registry creds"
@@ -115,21 +112,23 @@ def test_boot_diagnose_does_not_clobber_a_recorded_failure() -> None:
 def test_boot_diagnose_still_records_when_no_prior_failure() -> None:
     # No pre-existing entry at all — the common case (fresh box / first
     # boot) — must still get recorded so the dashboard has something to show.
-    p1, p2, p3, p4 = _patch_arms([])
-    with p1, p2, p3, p4:
+    p1, p2, p3 = _patch_arms([])
+    with p1, p2, p3:
         runner.converge_components(apply=False)
     stored = state.load_component_state()
-    assert stored["openwebui"]["status"] == "converged"
+    assert stored["runner-images"]["status"] == "converged"
 
 
 def test_apply_true_converge_overwrites_a_prior_failure() -> None:
     # A retry / `hal0 update` pass (apply=True) is the freshest truth and
     # must always overwrite, whether curing the failure or reconfirming it.
-    state.record_component_result("openwebui", {"status": "build_failed", "error": "pull failed"})
-    p1, p2, p3, p4 = _patch_arms([])
-    with p1, p2, p3, p4:
+    state.record_component_result(
+        "runner-images", {"status": "build_failed", "error": "pull failed"}
+    )
+    p1, p2, p3 = _patch_arms([])
+    with p1, p2, p3:
         runner.converge_components(apply=True)
-    stored = state.load_component_state()["openwebui"]
+    stored = state.load_component_state()["runner-images"]
     assert stored["status"] == "converged"
     assert "error" not in stored
 
@@ -139,17 +138,17 @@ def test_converge_component_diagnose_only_flag_gates_recording_directly() -> Non
     # since the retry route calls it directly.
     from hal0.components.registry import COMPONENTS
 
-    comp = next(c for c in COMPONENTS if c.id == "openwebui")
+    comp = next(c for c in COMPONENTS if c.id == "runner-images")
     state.record_component_result(
-        "openwebui", {"status": "snapshot_failed", "error": "boom", "remedy": "retry"}
+        "runner-images", {"status": "snapshot_failed", "error": "boom", "remedy": "retry"}
     )
     with patch(
-        "hal0.components.registry._openwebui_converge",
+        "hal0.components.registry._runner_images_converge",
         side_effect=lambda **kw: {"status": "stale"},
     ):
         result = runner.converge_component(comp, diagnose_only=True, job_id=None, apply=False)
     assert result["status"] == "stale"
-    stored = state.load_component_state()["openwebui"]
+    stored = state.load_component_state()["runner-images"]
     assert stored["status"] == "snapshot_failed"  # untouched
 
 

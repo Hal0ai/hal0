@@ -225,7 +225,7 @@ def test_unset_public_url_not_written(tmp_path: Path) -> None:
 
 # ── app addresses behind a reverse proxy (#4185) ──────────────────────────
 
-_APP_URL_KEYS = ("openwebui_public_url", "comfyui_public_url", "hermes_public_url")
+_APP_URL_KEYS = ("comfyui_public_url", "hermes_public_url")
 
 
 @pytest.mark.parametrize("key", _APP_URL_KEYS)
@@ -279,14 +279,14 @@ def test_app_public_urls_default_to_unset_and_round_trip(tmp_path: Path) -> None
     assert all(getattr(NetworkConfig(), key) is None for key in _APP_URL_KEYS)
     target = tmp_path / "hal0.toml"
     cfg = Hal0Config()
-    cfg.network.openwebui_public_url = "https://chat.example.com"
+    cfg.network.hermes_public_url = "https://chat.example.com"
     save_hal0_config(cfg, target)
     raw = tomllib.loads(target.read_text(encoding="utf-8"))
-    assert raw["network"]["openwebui_public_url"] == "https://chat.example.com"
+    assert raw["network"]["hermes_public_url"] == "https://chat.example.com"
     assert "comfyui_public_url" not in raw["network"]
     reloaded = load_hal0_config(target).network
-    assert reloaded.openwebui_public_url == "https://chat.example.com"
-    assert reloaded.comfyui_public_url is None and reloaded.hermes_public_url is None
+    assert reloaded.hermes_public_url == "https://chat.example.com"
+    assert reloaded.comfyui_public_url is None
 
 
 # ── comfyui_listen (ADR-0041) ─────────────────────────────────────────────

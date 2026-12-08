@@ -6,13 +6,13 @@ from __future__ import annotations
 def test_services_reports_units(isolated_client, monkeypatch):
     import hal0.api.routes.installer as inst
 
-    monkeypatch.setattr(inst, "_unit_active", lambda u: u == "hal0-openwebui.service")
+    monkeypatch.setattr(inst, "_unit_active", lambda u: u == "hal0-agent@hermes.service")
     r = isolated_client.get("/api/install/services")
     assert r.status_code == 200, r.text
     body = r.json()
     names = {s["unit"]: s for s in body["services"]}
-    assert names["hal0-openwebui.service"]["active"] is True
-    assert "hermes" in names or any("hermes" in k for k in names)
+    assert names["hal0-agent@hermes.service"]["active"] is True
+    assert "comfyui" in names
 
 
 def test_services_counts_hermes_reachable_when_its_address_is_a_network_setting(
@@ -51,7 +51,7 @@ def test_repair_known_unit_restarts(isolated_client, monkeypatch):
     restarted = []
     monkeypatch.setattr(inst, "_seam_restart", lambda unit: restarted.append(unit))
     monkeypatch.setattr(inst, "_unit_active", lambda u: True)
-    r = isolated_client.post("/api/install/services/hal0-openwebui.service/repair")
+    r = isolated_client.post("/api/install/services/hindsight-api.service/repair")
     assert r.status_code == 200, r.text
     assert r.json()["active"] is True
-    assert restarted == ["hal0-openwebui.service"]
+    assert restarted == ["hindsight-api.service"]

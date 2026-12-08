@@ -134,11 +134,9 @@ def test_check_memory_enabled_but_degraded_is_not_a_pass() -> None:
 def test_service_checks_up_and_down() -> None:
     services = {
         "services": [
-            {"id": "openwebui", "up": True, "detail": "reachable — /health ok"},
             {"id": "hermes", "up": False, "detail": "systemd unit inactive or absent"},
         ]
     }
-    assert dv.check_openwebui(services).status == "pass"
     hermes = dv.check_hermes(services)
     assert hermes.status == "warn" and not hermes.critical  # optional → never critical
 
@@ -163,7 +161,7 @@ def test_overall_status_precedence() -> None:
         system={"checks": {"slot_manager": {"slots": 1, "errored": []}}},
         capabilities={"selections": {}},  # warn
         memory={"engine": None},
-        services={"services": [{"id": "openwebui", "up": True}, {"id": "hermes", "up": True}]},
+        services={"services": [{"id": "hermes", "up": True}]},
     )
     assert dv.overall_status(warn) == "warn"
 
@@ -173,7 +171,7 @@ def test_overall_status_precedence() -> None:
         system={"checks": {"slot_manager": {"slots": 2, "errored": []}}},
         capabilities={"selections": {"embed": {"default": {"enabled": True}}}},
         memory={"engine": None},
-        services={"services": [{"id": "openwebui", "up": True}, {"id": "hermes", "up": True}]},
+        services={"services": [{"id": "hermes", "up": True}]},
     )
     assert dv.overall_status(ok) == "ok"
 
@@ -193,24 +191,19 @@ def test_render_report_includes_urls_and_links() -> None:
         health={"version": "0.9.1"},
         urls={
             "api": "http://hal0.local:8080",
-            "openwebui_enabled": True,
-            "openwebui": "http://hal0.local:3001",
         },
         system={"checks": {"slot_manager": {"slots": 1, "errored": []}}},
         capabilities={"selections": {"embed": {"default": {"enabled": True}}}},
         memory={"engine": None},
-        services={"services": [{"id": "openwebui", "up": True}, {"id": "hermes", "up": True}]},
+        services={"services": [{"id": "hermes", "up": True}]},
     )
     out = _render_to_str(
         checks,
         {
             "api": "http://hal0.local:8080",
-            "openwebui_enabled": True,
-            "openwebui": "http://hal0.local:3001",
         },
     )
     assert "http://hal0.local:8080" in out
-    assert "http://hal0.local:3001" in out
     assert dv.FIRST_RUN_GUIDE_URL in out
     assert dv.DISCORD_URL in out
     assert "PASS" in out
@@ -246,9 +239,7 @@ def test_run_verify_returns_0_when_ok(monkeypatch: pytest.MonkeyPatch) -> None:
             "system": {"checks": {"slot_manager": {"slots": 2, "errored": []}}},
             "capabilities": {"selections": {"embed": {"x": 1}}},
             "memory": {"engine": None},
-            "services": {
-                "services": [{"id": "openwebui", "up": True}, {"id": "hermes", "up": True}]
-            },
+            "services": {"services": [{"id": "hermes", "up": True}]},
         },
     )
     rc = dv.run_verify(console=Console(file=io.StringIO(), force_terminal=False, width=100))

@@ -296,7 +296,7 @@ def _unit_guard_region() -> str:
     """The memory-engine install block, from the unit-source assignment to the
     next section's comment."""
     start = _TEXT.index('HINDSIGHT_UNIT_SRC="${REPO_ROOT}/installer/systemd/hindsight-api.service"')
-    end = _TEXT.index("    # Escape hatch: HAL0_SKIP_OPENWEBUI=1", start)
+    end = _TEXT.index("    # podman<->Docker FORWARD reconciliation", start)
     return _TEXT[start:end]
 
 

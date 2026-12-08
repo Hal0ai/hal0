@@ -31,8 +31,7 @@ env | grep '^HAL0_' | sed 's/^/ENV:/'
 echo COMPONENT_FLAG_GIVEN=$COMPONENT_FLAG_GIVEN
 """
 
-ALL_SIX = {
-    "HAL0_SKIP_OPENWEBUI": "1",
+ALL_COMPONENTS = {
     "HAL0_IMAGE_MODELS": "none",
     "HAL0_SKIP_HERMES": "1",
     "HAL0_SKIP_PI": "1",
@@ -76,7 +75,6 @@ def run_argloop():
 @pytest.mark.parametrize(
     "flag,expected",
     [
-        ("--no-owui", {"HAL0_SKIP_OPENWEBUI": "1"}),
         ("--no-comfyui", {"HAL0_IMAGE_MODELS": "none"}),
         ("--no-hermes", {"HAL0_SKIP_HERMES": "1"}),
         ("--no-pi", {"HAL0_SKIP_PI": "1"}),
@@ -93,12 +91,12 @@ def test_flag_exports_only_its_knobs(run_argloop, flag, expected):
 
 def test_bare_exports_every_knob(run_argloop):
     env, given = run_argloop(["--bare"])
-    assert env == ALL_SIX and given == "1"
+    assert env == ALL_COMPONENTS and given == "1"
 
 
 def test_bare_inference_is_a_synonym(run_argloop):
     env, given = run_argloop(["--bare-inference"])
-    assert env == ALL_SIX and given == "1"
+    assert env == ALL_COMPONENTS and given == "1"
 
 
 def test_flag_overrides_env(run_argloop):
@@ -113,7 +111,7 @@ def test_no_flag_sets_nothing(run_argloop):
 
 def test_bare_with_no_start_still_exports(run_argloop):
     env, _ = run_argloop(["--bare", "--no-start"])
-    assert env == ALL_SIX
+    assert env == ALL_COMPONENTS
 
 
 def test_unknown_flag_still_warns(run_argloop):
@@ -128,7 +126,6 @@ def test_help_lists_every_component_flag():
     for f in [
         "--bare",
         "--bare-inference",
-        "--no-owui",
         "--no-comfyui",
         "--no-hermes",
         "--no-pi",

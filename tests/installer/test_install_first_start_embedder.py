@@ -218,7 +218,7 @@ def test_seeding_runs_the_cli_with_the_installers_paths() -> None:
     assert _TEXT.count('"${HAL0_BIN}" memory bank seed') == 1
     line_start = _TEXT.rindex("\n", 0, _TEXT.index('"${HAL0_BIN}" memory bank seed'))
     block = _TEXT[line_start : line_start + 400]
-    assert 'HAL0_HOME="${HAL0_HOME_FOR_OWUI}"' in block
+    assert 'HAL0_HOME=""' in block
     assert '--config "${HAL0_TOML}" --state-dir "${VAR_DIR}/state"' in block
 
 

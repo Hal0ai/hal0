@@ -43,7 +43,7 @@ def _manual_selections() -> Selections:
             ),
             SlotSelection("coder", "coder", 8082, None),  # pick-free empty scaffold
         ],
-        extensions={"openwebui": True, "comfyui": True, "hermes": True},
+        extensions={"comfyui": True, "hermes": True},
         npu_opt_in=True,
         image_models=("qwen-image-lightning", "qwen-image-edit-lightning"),
     )
@@ -131,8 +131,8 @@ def test_write_answers_creates_parent_dirs_and_header(tmp_path):
 
 def test_apps_omits_comfyui_key():
     doc = dump_answers(_manual_selections())
-    assert set(doc["apps"].keys()) == {"openwebui", "hermes"}
-    assert doc["apps"]["openwebui"] == {"enabled": True}
+    assert set(doc["apps"].keys()) == {"hermes"}
+    assert doc["apps"]["hermes"] == {"enabled": True}
 
 
 def test_gen_mode_derived_from_comfyui_extension():
@@ -145,7 +145,7 @@ def test_gen_mode_derived_from_comfyui_extension():
     scaffold_sel = Selections(
         storage_dir="/var/lib/hal0/models",
         slots=[],
-        extensions={"openwebui": True, "comfyui": True, "hermes": False},
+        extensions={"comfyui": True, "hermes": False},
         npu_opt_in=False,
     )
     assert dump_answers(scaffold_sel)["gen"] == {"mode": "scaffold_only", "models": []}
@@ -153,7 +153,7 @@ def test_gen_mode_derived_from_comfyui_extension():
     off_sel = Selections(
         storage_dir="/var/lib/hal0/models",
         slots=[],
-        extensions={"openwebui": True, "comfyui": False, "hermes": False},
+        extensions={"comfyui": False, "hermes": False},
         npu_opt_in=False,
     )
     off_doc = dump_answers(off_sel)
@@ -237,7 +237,7 @@ def test_cli_emit_answers_from_answers_file(tmp_path, _forbid_apply):
               - { capability: chat, name: chat, port: 8081, model_id: auto }
             npu: { opt_in: false }
             gen: { mode: "off" }
-            apps: { openwebui: { enabled: true }, hermes: { enabled: false } }
+            apps: { hermes: { enabled: false } }
             """
         )
     )

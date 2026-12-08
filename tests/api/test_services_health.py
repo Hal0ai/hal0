@@ -7,11 +7,9 @@ so the endpoint is reachable without touching the real app factory.
 
 Covers:
   1. Endpoint returns 200 with all 4 registry service ids present
-     (comfyui, hermes, hindsight, openwebui — #2028).
+     (comfyui, hermes, hindsight — #2028).
   2. With comfyui probe mocked reachable -> up=true, stat populated.
   3. comfyui probe raising -> comfyui up=false, endpoint still 200.
-  4. openwebui /health 2xx -> up=true (SpikeB §5.4 real probe).
-  5. openwebui unreachable / non-2xx -> up=false, honest detail.
   6. hindsight up/down via systemd unit state (#2028 — it used to be
      entirely absent from this endpoint).
   7. A registry row with no bespoke probe (a stand-in for a future
@@ -24,7 +22,6 @@ from __future__ import annotations
 import contextlib
 from unittest.mock import AsyncMock, patch
 
-import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -33,7 +30,7 @@ from hal0.api.routes.services_health import router as services_router
 from hal0.services.registry import ServiceDef
 
 _BASE = "hal0.api.routes.services_health"
-_EXPECTED_IDS = {"comfyui", "hermes", "hindsight", "openwebui"}
+_EXPECTED_IDS = {"comfyui", "hermes", "hindsight"}
 
 
 @pytest.fixture
@@ -49,7 +46,7 @@ def _services_by_id(body: dict) -> dict:
 
 
 def _stub_other_probes() -> list:
-    """Patch comfyui/hermes/hindsight/openwebui to neutral down states so a
+    """Patch comfyui/hermes/hindsight to neutral down states so a
     test can isolate ONE service without real network/systemd calls. Returns
     a list of started patchers the caller closes via an ExitStack, OR use as
     a context-manager group. Default: everything down/unmonitored.
@@ -70,15 +67,10 @@ def _stub_other_probes() -> list:
             new_callable=AsyncMock,
             return_value=(False, "systemd unit inactive or absent"),
         ),
-        patch(
-            f"{_BASE}._probe_openwebui",
-            new_callable=AsyncMock,
-            return_value=(False, "unreachable (ConnectError)"),
-        ),
     ]
 
 
-# ── 1. shape: 200 + all 4 ids ─────────────────────────────────────────────────
+# ── 1. shape: 200 + all 3 ids ─────────────────────────────────────────────────
 
 
 def test_services_health_200_all_ids(svc_client: TestClient) -> None:
@@ -90,7 +82,7 @@ def test_services_health_200_all_ids(svc_client: TestClient) -> None:
     assert r.status_code == 200, r.text
     body = r.json()
     assert "services" in body
-    assert len(body["services"]) == 4
+    assert len(body["services"]) == 3
     ids = {s["id"] for s in body["services"]}
     assert ids == _EXPECTED_IDS
 
@@ -110,11 +102,6 @@ def test_comfyui_reachable_up_true_stat_populated(svc_client: TestClient) -> Non
             f"{_BASE}._probe_hermes",
             new_callable=AsyncMock,
             return_value=(False, "systemd unit inactive or absent"),
-        ),
-        patch(
-            f"{_BASE}._probe_openwebui",
-            new_callable=AsyncMock,
-            return_value=(False, "unreachable (ConnectError)"),
         ),
     ):
         r = svc_client.get("/api/services/health")
@@ -143,11 +130,6 @@ def test_comfyui_probe_raises_degrades_gracefully(svc_client: TestClient) -> Non
             new_callable=AsyncMock,
             return_value=(False, "systemd unit inactive or absent"),
         ),
-        patch(
-            f"{_BASE}._probe_openwebui",
-            new_callable=AsyncMock,
-            return_value=(False, "unreachable (ConnectError)"),
-        ),
     ):
         r = svc_client.get("/api/services/health")
 
@@ -157,87 +139,6 @@ def test_comfyui_probe_raises_degrades_gracefully(svc_client: TestClient) -> Non
     assert cu["up"] is False
     assert cu["detail"] == "RuntimeError"
     assert cu["stat"] is None
-
-
-# ── 5/6. openwebui real /health probe (SpikeB §5.4) ───────────────────────────
-# Exercise the REAL _probe_openwebui by mocking httpx.AsyncClient.get at the
-# transport boundary, so the status-code branching + exception handling run.
-
-
-def test_openwebui_health_2xx_up_true(svc_client: TestClient) -> None:
-    ok_resp = httpx.Response(200, request=httpx.Request("GET", "http://x/health"))
-    with (
-        patch(
-            f"{_BASE}._probe_comfyui",
-            new_callable=AsyncMock,
-            return_value=(False, "unreachable", None, None),
-        ),
-        patch(
-            f"{_BASE}._probe_hermes",
-            new_callable=AsyncMock,
-            return_value=(False, "systemd unit inactive or absent"),
-        ),
-        patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=ok_resp),
-    ):
-        r = svc_client.get("/api/services/health")
-
-    assert r.status_code == 200
-    ow = _services_by_id(r.json())["openwebui"]
-    assert ow["up"] is True
-    assert "ok" in ow["detail"]
-
-
-def test_openwebui_unreachable_up_false(svc_client: TestClient) -> None:
-    conn_err = httpx.ConnectError("conn refused", request=httpx.Request("GET", "http://x/health"))
-    with (
-        patch(
-            f"{_BASE}._probe_comfyui",
-            new_callable=AsyncMock,
-            return_value=(False, "unreachable", None, None),
-        ),
-        patch(
-            f"{_BASE}._probe_hermes",
-            new_callable=AsyncMock,
-            return_value=(False, "systemd unit inactive or absent"),
-        ),
-        # Unit state deliberately "unknown" — an unprovable stop keeps the
-        # honest probe detail and stays down (never fabricated "stopped").
-        patch(f"{_BASE}._unit_active_state", new_callable=AsyncMock, return_value="unknown"),
-        patch("httpx.AsyncClient.get", new_callable=AsyncMock, side_effect=conn_err),
-    ):
-        r = svc_client.get("/api/services/health")
-
-    assert r.status_code == 200
-    ow = _services_by_id(r.json())["openwebui"]
-    assert ow["up"] is False
-    assert ow["state"] == "down"
-    assert "unreachable" in ow["detail"]
-
-
-def test_openwebui_non_2xx_up_false(svc_client: TestClient) -> None:
-    bad_resp = httpx.Response(503, request=httpx.Request("GET", "http://x/health"))
-    with (
-        patch(
-            f"{_BASE}._probe_comfyui",
-            new_callable=AsyncMock,
-            return_value=(False, "unreachable", None, None),
-        ),
-        patch(
-            f"{_BASE}._probe_hermes",
-            new_callable=AsyncMock,
-            return_value=(False, "systemd unit inactive or absent"),
-        ),
-        patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=bad_resp),
-    ):
-        r = svc_client.get("/api/services/health")
-
-    assert r.status_code == 200
-    ow = _services_by_id(r.json())["openwebui"]
-    assert ow["up"] is False
-    # HTTP-level failure = something IS listening — never softened to
-    # "stopped", the honest status-code detail survives.
-    assert ow["state"] == "down"
-    assert "503" in ow["detail"]
 
 
 # ── stopped-vs-crashed split (state field) ────────────────────────────────────
@@ -258,20 +159,14 @@ def _patch_probes_all_down():
             new_callable=AsyncMock,
             return_value=(False, "systemd unit inactive or absent"),
         ),
-        patch(
-            f"{_BASE}._probe_openwebui",
-            new_callable=AsyncMock,
-            return_value=(False, "unreachable (ConnectError)"),
-        ),
     )
 
 
 def test_inactive_units_report_stopped(svc_client: TestClient) -> None:
-    p1, p2, p3 = _patch_probes_all_down()
+    p1, p2 = _patch_probes_all_down()
     with (
         p1,
         p2,
-        p3,
         patch(f"{_BASE}._unit_active_state", new_callable=AsyncMock, return_value="inactive"),
     ):
         r = svc_client.get("/api/services/health")
@@ -284,11 +179,10 @@ def test_inactive_units_report_stopped(svc_client: TestClient) -> None:
 
 
 def test_failed_units_report_down_crashed(svc_client: TestClient) -> None:
-    p1, p2, p3 = _patch_probes_all_down()
+    p1, p2 = _patch_probes_all_down()
     with (
         p1,
         p2,
-        p3,
         patch(f"{_BASE}._unit_active_state", new_callable=AsyncMock, return_value="failed"),
     ):
         r = svc_client.get("/api/services/health")
@@ -321,11 +215,6 @@ def test_up_services_report_state_up(svc_client: TestClient) -> None:
             f"{_BASE}._probe_hindsight",
             new_callable=AsyncMock,
             return_value=(True, "systemd unit active"),
-        ),
-        patch(
-            f"{_BASE}._probe_openwebui",
-            new_callable=AsyncMock,
-            return_value=(True, "reachable — /health ok"),
         ),
     ):
         r = svc_client.get("/api/services/health")

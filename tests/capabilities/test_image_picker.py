@@ -390,9 +390,6 @@ async def test_provision_image_models_loads_the_slot_it_selects(
         return [(model_id, "completed") for model_id in ids]
 
     monkeypatch.setattr("hal0.comfyui.install.install_each", installed)
-    monkeypatch.setattr(
-        "hal0.components.openwebui_arm.reconcile_openwebui_env", lambda: {"status": "skipped"}
-    )
     lines: list[str] = []
 
     results = await provision_image_models(

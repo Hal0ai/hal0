@@ -142,10 +142,6 @@ def follow_ups(monkeypatch: pytest.MonkeyPatch) -> _FollowUps:
         rec.step("auto_select", ("auto_select", model.id, orchestrator))
 
     monkeypatch.setattr(f"{_BASE}.auto_select_first_image_model", auto_select)
-    monkeypatch.setattr(
-        "hal0.components.openwebui_arm.reconcile_openwebui_env_background",
-        lambda: rec.step("owui"),
-    )
     return rec
 
 
@@ -1655,7 +1651,7 @@ def _complete_install(client: TestClient, installs: _Installs, model_id: str) ->
     )
 
 
-def test_install_on_complete_provisions_selects_then_rewires_open_webui(
+def test_install_on_complete_provisions_and_selects(
     client: TestClient,
     installs: _Installs,
     follow_ups: _FollowUps,
@@ -1669,20 +1665,7 @@ def test_install_on_complete_provisions_selects_then_rewires_open_webui(
 
     _complete_install(client, installs, _SDXL)
 
-    assert follow_ups.events == ["workflows", ("auto_select", _SDXL, orchestrator), "owui"]
-
-
-def test_install_on_complete_leaves_open_webui_alone_for_a_model_the_api_cannot_render(
-    client: TestClient, installs: _Installs, follow_ups: _FollowUps
-) -> None:
-    video = next(m.id for m in CATALOG.values() if not m.api_renderable)
-
-    _complete_install(client, installs, video)
-
-    assert "owui" not in follow_ups.events
-    assert [e for e in follow_ups.events if isinstance(e, tuple)] == [
-        ("auto_select", video, client.app.state.capability_orchestrator)
-    ]  # auto-select decides for itself that a video model is not a pick
+    assert follow_ups.events == ["workflows", ("auto_select", _SDXL, orchestrator)]
 
 
 def test_install_on_complete_provisions_hand_installed_models_too(
@@ -1697,7 +1680,7 @@ def test_install_on_complete_provisions_hand_installed_models_too(
     assert (paths.workflows_dir() / by_hand.workflow_filename).is_file()
 
 
-@pytest.mark.parametrize("broken", ["workflows", "auto_select", "owui"])
+@pytest.mark.parametrize("broken", ["workflows", "auto_select"])
 def test_install_on_complete_steps_are_independent(
     client: TestClient,
     installs: _Installs,
@@ -1716,9 +1699,9 @@ def test_install_on_complete_steps_are_independent(
         _complete_install(client, installs, _SDXL)
 
     ran = [e[0] if isinstance(e, tuple) else e for e in follow_ups.events]
-    assert ran == ["workflows", "auto_select", "owui"]
+    assert ran == ["workflows", "auto_select"]
     assert _job_state(client, _SDXL) == "completed"
-    step = {"workflows": "ensure_workflows", "auto_select": "auto_select", "owui": "open_webui"}
+    step = {"workflows": "ensure_workflows", "auto_select": "auto_select"}
     assert any(
         r.getMessage() == "comfyui.follow_up_failed" and r.step == step[broken]
         for r in caplog.records
@@ -1758,20 +1741,16 @@ def test_install_without_a_capability_orchestrator_still_runs_the_other_steps(
 
     _complete_install(client, installs, _SDXL)
 
-    assert follow_ups.events == [("auto_select", _SDXL, None), "owui"]
+    assert follow_ups.events == [("auto_select", _SDXL, None)]
 
 
-def test_remove_route_rewires_open_webui_after_a_removal(
-    client: TestClient, follow_ups: _FollowUps
-) -> None:
+def test_remove_route_returns_removed_files(client: TestClient, follow_ups: _FollowUps) -> None:
     _land(CATALOG[_SDXL])
 
     assert client.delete(f"/api/comfyui/models/{_SDXL}").status_code == 200
 
-    assert follow_ups.events == ["owui"]
 
-
-def test_remove_route_rewires_open_webui_after_a_removal_that_stopped_partway(
+def test_remove_route_returns_removed_files_that_stopped_partway(
     client: TestClient, follow_ups: _FollowUps, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Files may already be gone when a delete fails, so what Open WebUI is wired to may be too."""
@@ -1785,10 +1764,9 @@ def test_remove_route_rewires_open_webui_after_a_removal_that_stopped_partway(
 
     assert resp.status_code == 409
     assert resp.json()["error"]["code"] == "comfyui.remove_failed"
-    assert follow_ups.events == ["owui"]
 
 
-def test_remove_route_409_install_running_changes_nothing_so_rewires_nothing(
+def test_remove_route_409_install_running_changes_nothing_(
     client: TestClient, installs: _Installs, follow_ups: _FollowUps
 ) -> None:
     assert _post_install(client).status_code == 202
@@ -1799,18 +1777,6 @@ def test_remove_route_409_install_running_changes_nothing_so_rewires_nothing(
     assert resp.status_code == 409
     assert resp.json()["error"]["code"] == "comfyui.install_running"
     assert follow_ups.events == []
-
-
-def test_remove_route_succeeds_when_the_open_webui_rewire_breaks(
-    client: TestClient, follow_ups: _FollowUps
-) -> None:
-    follow_ups.fail = {"owui"}
-    _land(CATALOG[_SDXL])
-
-    resp = client.delete(f"/api/comfyui/models/{_SDXL}")
-
-    assert resp.status_code == 200
-    assert install_state(CATALOG[_SDXL]).state == "none"
 
 
 # ── startup ─────────────────────────────────────────────────────────────────

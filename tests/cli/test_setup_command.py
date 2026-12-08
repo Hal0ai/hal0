@@ -57,7 +57,7 @@ def test_auto_selections_scaffolds_capability_slots_empty():
     assert {"agent", "brain", "embed", "rerank", "stt", "tts"} <= names
     assert "vision" not in names
     assert all(s.model_id is None for s in sel.slots)  # every slot empty
-    assert sel.extensions["openwebui"] is True
+    assert sel.extensions["comfyui"] is True
     assert sel.extensions["hermes"] is True
     # an agent extension is enabled by default → coder slot is scaffolded too
     assert "coder" in names
@@ -170,7 +170,7 @@ def _answers_file(tmp_path: Path, gen: str) -> str:
             slots: []
             npu: {{ opt_in: false }}
             gen: {gen}
-            apps: {{ openwebui: {{ enabled: false }}, hermes: {{ enabled: false }} }}
+            apps: {{ hermes: {{ enabled: false }} }}
             """
         )
     )
@@ -273,9 +273,6 @@ def test_setup_headless_installs_selects_and_starts_the_slot_once(monkeypatch, t
     monkeypatch.setattr("hal0.capabilities.catalog.comfyui_backends", lambda: ["gpu-vulkan"])
     monkeypatch.setattr("hal0.comfyui.install.install_each", installed)
     monkeypatch.setattr("hal0.install.image_models._build_offline_orchestrator", build_orchestrator)
-    monkeypatch.setattr(
-        "hal0.components.openwebui_arm.reconcile_openwebui_env", lambda: events.append("owui") or {}
-    )
     monkeypatch.setattr("hal0.install.extensions.install_extension", install_extension)
     answers = _answers_file(tmp_path, "{ mode: scaffold_and_download, models: [sdxl-lightning] }")
 
@@ -286,7 +283,6 @@ def test_setup_headless_installs_selects_and_starts_the_slot_once(monkeypatch, t
         "apply_setup",
         "install sdxl-lightning",
         "apply img/img sdxl-lightning",
-        "owui",
     ]
     assert "could not enable" not in result.output
     lines = result.output.splitlines()
@@ -323,7 +319,6 @@ def test_setup_headless_with_a_selection_in_place_starts_nothing(monkeypatch, tm
     monkeypatch.setattr("hal0.capabilities.catalog.comfyui_backends", lambda: ["gpu-vulkan"])
     monkeypatch.setattr("hal0.comfyui.install.install_each", installed)
     monkeypatch.setattr("hal0.install.image_models._build_offline_orchestrator", build_orchestrator)
-    monkeypatch.setattr("hal0.components.openwebui_arm.reconcile_openwebui_env", lambda: {})
     monkeypatch.setattr(
         "hal0.install.extensions.install_extension",
         lambda ext_id: events.append(f"extension {ext_id}") or ExtensionOutcome(ext_id=ext_id),

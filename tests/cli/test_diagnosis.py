@@ -138,7 +138,7 @@ def test_to_diagnosis_maps_warn_and_pass() -> None:
 
 def test_to_diagnosis_covers_every_check_key() -> None:
     """Every key doctor_verify.build_checks() can emit has an id mapping."""
-    for key in ("api", "dns", "runners", "capabilities", "memory", "openwebui", "hermes"):
+    for key in ("api", "dns", "runners", "capabilities", "memory", "hermes"):
         c = Check(key, key, "pass", "")
         d = to_diagnosis(c)
         assert d.id.startswith("HAL0-")

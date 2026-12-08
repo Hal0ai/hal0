@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from hal0.agents import hermes_provision, hermes_release
-from hal0.components import hermes_arm, openwebui_arm
+from hal0.components import hermes_arm
 from hal0.config.paths import var_lib
 from hal0.install import perms
 from hal0.security import nofollow
@@ -62,14 +62,6 @@ def test_hermes_override_first_write_adopts_owner(as_root: list[tuple[str, int, 
     _adopted(as_root, "hermes.pin-override")
 
 
-def test_openwebui_override_first_write_adopts_owner(
-    as_root: list[tuple[str, int, int]],
-) -> None:
-    openwebui_arm._write_override("sha256:" + "a" * 64)
-    assert openwebui_arm.override_path().read_text().startswith("sha256:")
-    _adopted(as_root, "openwebui.pin-override")
-
-
 def test_venv_pin_stamp_first_write_adopts_owner(as_root: list[tuple[str, int, int]]) -> None:
     stamp = var_lib() / "state" / "agents" / "hermes" / "venv.pin"
 
@@ -97,8 +89,8 @@ def test_unprivileged_writes_never_chown(monkeypatch: pytest.MonkeyPatch) -> Non
         pytest.fail("an unprivileged writer must not chown")
 
     monkeypatch.setattr(os, "fchown", unexpected)
-    openwebui_arm._write_override("sha256:" + "b" * 64)
-    assert openwebui_arm.override_path().exists()
+    hermes_arm._settle_override({}, "abc123", False, job_id=None)
+    assert hermes_arm.override_path().exists()
 
 
 def test_memory_embedder_record_first_write_adopts_owner(

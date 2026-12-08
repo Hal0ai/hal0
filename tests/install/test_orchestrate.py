@@ -19,7 +19,7 @@ def test_selections_roundtrip():
     sel = Selections(
         storage_dir="/var/lib/hal0/models",
         slots=[SlotSelection(capability="chat", slot_name="chat", port=8081, model_id="qwen3-4b")],
-        extensions={"openwebui": True, "hermes": True, "pi": False},
+        extensions={"comfyui": True, "hermes": True, "pi": False},
         npu_opt_in=False,
     )
     assert sel.slots[0].model_id == "qwen3-4b"
@@ -446,8 +446,8 @@ def test_install_extensions_dispatches(monkeypatch):
             calls.append(ext_id) or orchestrate.ExtensionOutcome(ext_id=ext_id, installed=True)
         ),
     )
-    outs = orchestrate._install_extensions({"openwebui": True, "pi": False, "hermes": True})
-    assert set(calls) == {"openwebui", "hermes"}  # only enabled
+    outs = orchestrate._install_extensions({"comfyui": True, "pi": False, "hermes": True})
+    assert set(calls) == {"comfyui", "hermes"}  # only enabled
     assert all(o.installed for o in outs)
 
 

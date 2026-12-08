@@ -20,51 +20,6 @@ from rich.console import Console
 from hal0.cli import doctor_all as da
 from hal0.cli.doctor_verify import Check
 
-
-def test_openwebui_task_model_warns_for_removed_slot(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    env = tmp_path / "openwebui.env"
-    env.write_text("TASK_MODEL_EXTERNAL=utility\n", encoding="utf-8")
-    monkeypatch.setattr(da.paths, "openwebui_env", lambda: env)
-    slots = [{"name": "agent"}, {"name": "memory"}]
-    row = da.check_openwebui_task_model(slots)
-    assert row.status == "warn"
-    assert "utility" in row.detail
-    env.write_text("TASK_MODEL_EXTERNAL=hal0/agent\n", encoding="utf-8")
-    assert da.check_openwebui_task_model(slots).status == "pass"
-
-
-def test_openwebui_task_model_ignores_an_upstream_model_id(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # TASK_MODEL_EXTERNAL may legitimately hold an upstream model id, not a
-    # slot name. The row only warns about a slot reference.
-    env = tmp_path / "openwebui.env"
-    monkeypatch.setattr(da.paths, "openwebui_env", lambda: env)
-    slots = [{"name": "agent"}, {"name": "memory"}]
-
-    env.write_text("TASK_MODEL_EXTERNAL=qwen3:30b-a3b\n", encoding="utf-8")
-    row = da.check_openwebui_task_model(slots)
-    assert row.status == "pass"
-
-    env.write_text("TASK_MODEL_EXTERNAL=bge-base-en-v1.5-q4_k_m\n", encoding="utf-8")
-    assert da.check_openwebui_task_model(slots).status == "pass"
-
-
-def test_openwebui_task_model_warns_for_a_missing_hal0_lane(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    env = tmp_path / "openwebui.env"
-    monkeypatch.setattr(da.paths, "openwebui_env", lambda: env)
-    slots = [{"name": "agent"}, {"name": "memory"}]
-
-    env.write_text("TASK_MODEL_EXTERNAL=hal0/utility\n", encoding="utf-8")
-    row = da.check_openwebui_task_model(slots)
-    assert row.status == "warn"
-    assert "hal0/utility" in row.detail
-
-
 # ── check_auth_posture ────────────────────────────────────────────────────────
 
 
@@ -1506,18 +1461,6 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
     )
     monkeypatch.setattr(
         da,
-        "check_openwebui_mcp",
-        lambda **_kw: Check("openwebui_mcp", "Open WebUI MCP tools", "pass", "stubbed"),
-    )
-    monkeypatch.setattr(
-        da,
-        "check_openwebui_memory_filter",
-        lambda **_kw: Check(
-            "openwebui_memory_filter", "Open WebUI memory filter", "pass", "stubbed"
-        ),
-    )
-    monkeypatch.setattr(
-        da,
         "check_hermes_generation_extras",
         lambda **_kw: Check("hermes_generation", "Hermes pm generation", "pass", "stubbed"),
     )
@@ -1740,7 +1683,7 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
     assert set(projects_kwargs) == {"memory", "base"}
     assert set(owners_kwargs) == {"memory", "base"}
     # Verify rows plus the extra evidence rows (gtt-leak, api-unit).
-    assert keys[-65:] == [
+    assert keys[-62:] == [
         "auth",
         "local-attribution",
         "loopback-keyless",
@@ -1779,9 +1722,6 @@ def test_build_all_checks_includes_hermes_api(monkeypatch: pytest.MonkeyPatch) -
         "agent-identity-secret",
         "bridge-store",
         "agent-bridge",
-        "openwebui_mcp",
-        "openwebui_memory_filter",
-        "openwebui-task-model",
         "hermes_generation",
         "hermes_command_approvals",
         "hermes_delegation_slot",

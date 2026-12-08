@@ -35,7 +35,7 @@ def test_install_extension_comfyui_starts_nothing(monkeypatch):
         called.append(cmd)
 
     monkeypatch.setattr(exts, "_run", _fake_run)
-    monkeypatch.setattr(exts, "_run_ok", lambda cmd: called.append(cmd) or True)
+    monkeypatch.setattr(exts, "_run", lambda cmd: called.append(cmd))
 
     result = exts.install_extension("comfyui")
     assert result.installed is True

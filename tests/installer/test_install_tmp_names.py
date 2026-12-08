@@ -328,10 +328,3 @@ echo "model=[${{_summary_brain_model}}]"
 """
     proc = _run(script)
     assert "model=[qwen3-30b]" in proc.stdout, proc.stdout + proc.stderr
-
-
-def test_background_pull_drops_the_install_log_fd() -> None:
-    src = INSTALL_SH.read_text()
-    start = src.index("hal0_pull_with_retry podman")
-    block = src[src.rindex("(\n", 0, start) : src.index("&\n", start)]
-    assert "exec {HAL0_INSTALL_LOG_FD}>&-" in block

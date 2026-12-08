@@ -173,7 +173,7 @@ def test_hermes_profiles_relay_end_to_end(
     assert received["messages"] == sent["messages"]
 
 
-def test_services_page_reports_wired_agents(hermes_client: TestClient) -> None:
+def test_services_page_reports_hermes_wired_agents(hermes_client: TestClient) -> None:
     down = {"active_state": "inactive", "sub_state": "dead", "unit_file_state": "disabled"}
     with contextlib.ExitStack() as stack:
         stack.enter_context(
@@ -183,7 +183,6 @@ def test_services_page_reports_wired_agents(hermes_client: TestClient) -> None:
             )
         )
         stack.enter_context(patch(f"{_ROUTE}._probe_hermes", return_value=(False, "down")))
-        stack.enter_context(patch(f"{_ROUTE}._probe_openwebui", return_value=(False, "down")))
         stack.enter_context(patch(f"{_ROUTE}.svc_systemd.unit_state", return_value=dict(down)))
         stack.enter_context(patch(f"{_ROUTE}.svc_systemd.unit_is_active", return_value=False))
         stack.enter_context(
@@ -200,7 +199,8 @@ def test_services_page_reports_wired_agents(hermes_client: TestClient) -> None:
         r = hermes_client.get("/api/services")
     assert r.status_code == 200, r.text
     by_id = {s["id"]: s for s in r.json()["services"]}
-    assert by_id["openwebui"]["wired"]["agents"] == ["coder", "hermes-agent"]
+    assert "openwebui" not in by_id
+    assert by_id["hermes"]["id"] == "hermes"
 
 
 def test_hermes_down_at_boot_fails_fast_then_routes_after_reconcile(
@@ -247,7 +247,7 @@ def test_hermes_down_at_boot_fails_fast_then_routes_after_reconcile(
             _stop(server, thread)
 
 
-# ── Open WebUI chat → Hermes session; no client tools on Hermes models (R4/R5) ──
+# ── the relay is verbatim: the client's headers and body reach Hermes as sent ──
 
 _TOOLS = [{"type": "function", "function": {"name": "t", "parameters": {"type": "object"}}}]
 
@@ -261,83 +261,21 @@ def _chat(model: str, **extra: Any) -> dict[str, Any]:
     }
 
 
-def test_owui_chat_id_becomes_hermes_session(
+def test_client_session_header_is_forwarded(
     hermes_client: TestClient, fake_hermes: FakeHermes
 ) -> None:
     r = hermes_client.post(
         "/v1/chat/completions",
         json=_chat("coder"),
-        headers={
-            "X-OpenWebUI-Chat-Id": "abc-123",
-            "X-OpenWebUI-User-Name": "Alexander",
-            "X-OpenWebUI-User-Email": "alexander@example.com",
-            "X-OpenWebUI-User-Id": "u-1",
-            "X-OpenWebUI-User-Role": "admin",
-        },
-    )
-    assert r.status_code == 200, r.text
-    sent = fake_hermes.received_headers[-1]
-    assert sent["x-hermes-session-id"] == "owui-abc-123"
-    # No Open WebUI header reaches Hermes (none is on the forwardable list): the
-    # user's name, email, id and role stay with hal0.
-    assert not [h for h in sent if h.startswith("x-openwebui-")]
-
-
-def test_client_session_header_wins(hermes_client: TestClient, fake_hermes: FakeHermes) -> None:
-    r = hermes_client.post(
-        "/v1/chat/completions",
-        json=_chat("coder"),
-        headers={"X-OpenWebUI-Chat-Id": "abc", "X-Hermes-Session-Id": "mine"},
+        headers={"X-Hermes-Session-Id": "mine"},
     )
     assert r.status_code == 200, r.text
     assert fake_hermes.received_headers[-1]["x-hermes-session-id"] == "mine"
 
 
-@pytest.mark.parametrize("chat_id", ["has space", "a" * 65, "semi;colon", "dot.dot"])
-def test_malformed_chat_id_adds_no_session_header(
-    hermes_client: TestClient, fake_hermes: FakeHermes, chat_id: str
-) -> None:
-    r = hermes_client.post(
-        "/v1/chat/completions",
-        json=_chat("coder", tools=_TOOLS),
-        headers={"X-OpenWebUI-Chat-Id": chat_id},
-    )
-    assert r.status_code == 200, r.text
-    assert "x-hermes-session-id" not in fake_hermes.received_headers[-1]
-    # The header is still the Open WebUI marker: client tools never reach Hermes.
-    assert "tools" not in fake_hermes.received[-1]
-
-
-def test_tools_stripped_for_hermes_from_owui(
-    hermes_client: TestClient, fake_hermes: FakeHermes
-) -> None:
-    r = hermes_client.post(
-        "/v1/chat/completions",
-        json=_chat("coder", tools=_TOOLS, tool_choice="auto", temperature=0.2),
-        headers={"X-OpenWebUI-Chat-Id": "abc"},
-    )
-    assert r.status_code == 200, r.text
-    body = fake_hermes.received[-1]
-    assert "tools" not in body and "tool_choice" not in body
-    assert body["temperature"] == 0.2 and body["model"] == "coder"
-
-
-def test_request_without_owui_header_is_relayed_verbatim(
-    hermes_client: TestClient, fake_hermes: FakeHermes
-) -> None:
+def test_request_is_relayed_verbatim(hermes_client: TestClient, fake_hermes: FakeHermes) -> None:
     sent = _chat("coder", tools=_TOOLS, tool_choice="auto")
     r = hermes_client.post("/v1/chat/completions", json=sent)
-    assert r.status_code == 200, r.text
-    assert fake_hermes.received[-1] == sent
-    assert "x-hermes-session-id" not in fake_hermes.received_headers[-1]
-
-
-def test_flag_off_relays_verbatim(hermes_client: TestClient, fake_hermes: FakeHermes) -> None:
-    hermes_client.app.state.hal0_config.openwebui.hermes_session_from_chat_id = False
-    sent = _chat("coder", tools=_TOOLS, tool_choice="auto")
-    r = hermes_client.post(
-        "/v1/chat/completions", json=sent, headers={"X-OpenWebUI-Chat-Id": "abc"}
-    )
     assert r.status_code == 200, r.text
     assert fake_hermes.received[-1] == sent
     assert "x-hermes-session-id" not in fake_hermes.received_headers[-1]

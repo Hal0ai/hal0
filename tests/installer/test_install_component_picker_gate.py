@@ -171,9 +171,9 @@ def test_dev_nostart_upgrade_skip_picker(run_block, env) -> None:
 def test_picker_off_rows_export_knobs(run_block) -> None:
     r = run_block(
         tty=True,
-        answer="openwebui=off hermes=off pi=off hindsight=on brain=off comfyui=off",
+        answer="hermes=off pi=off hindsight=on brain=off comfyui=off",
     )
-    assert r.env["HAL0_SKIP_OPENWEBUI"] == "1" and r.env["HAL0_SKIP_HERMES"] == "1"
+    assert r.env["HAL0_SKIP_HERMES"] == "1"
     assert r.env["HAL0_IMAGE_MODELS"] == "none" and r.env["HAL0_SKIP_BRAIN_MODEL"] == "1"
     assert "HAL0_SKIP_HINDSIGHT" not in r.env
 
@@ -193,7 +193,6 @@ def test_unavailable_rows_are_passed_with_reason(run_block) -> None:
     )
     assert r.rows["hindsight"] == "no usable Python 3.11-3.14"
     assert r.rows["pi"] == "needs npm (Node.js)"
-    assert r.rows["openwebui"] == "needs podman"
     assert r.rows["comfyui"] == "no GPU"
     assert r.rows["hermes"] == "" and r.rows["brain"] == ""
 
@@ -205,14 +204,8 @@ def test_empty_image_plan_is_unavailable(run_block) -> None:
 
 def test_component_states_recorded(run_block) -> None:
     r = run_block(tty=True, answer="hermes=off")
-    assert r.states["hermes"] == "skipped" and r.states["openwebui"] == "selected"
+    assert r.states["hermes"] == "skipped" and r.states["comfyui"] == "selected"
     assert r.states["pi"] == "skipped"
-
-
-def test_unavailable_answer_recorded_with_reason(run_block) -> None:
-    r = run_block(tty=True, answer="openwebui=unavailable", podman=False)
-    assert r.states["openwebui"] == "unavailable:needs podman"
-    assert r.env["HAL0_SKIP_OPENWEBUI"] == "1"
 
 
 def test_headless_states_come_from_environment(run_block) -> None:
@@ -230,7 +223,7 @@ def test_skip_setup_marks_brain_and_comfyui_unavailable(run_block) -> None:
     r = run_block(tty=True, env={"HAL0_SKIP_SETUP": "1"})
     assert r.rows["brain"] == "HAL0_SKIP_SETUP=1"
     assert r.rows["comfyui"] == "HAL0_SKIP_SETUP=1"
-    assert r.rows["hermes"] == "" and r.rows["openwebui"] == ""
+    assert r.rows["hermes"] == ""
     assert r.states["brain"] == "unavailable:HAL0_SKIP_SETUP=1"
     assert r.states["comfyui"] == "unavailable:HAL0_SKIP_SETUP=1"
     assert r.states["hermes"] == "selected"
@@ -254,7 +247,6 @@ def test_skip_setup_headless_states_unavailable(run_block) -> None:
 @pytest.mark.parametrize(
     ("env", "row"),
     [
-        ({"HAL0_SKIP_OPENWEBUI": "1"}, "openwebui"),
         ({"HAL0_IMAGE_MODELS": "none"}, "comfyui"),
         ({"HAL0_IMAGE_MODELS": "0"}, "comfyui"),
         ({"HAL0_SKIP_HERMES": "1"}, "hermes"),
@@ -278,7 +270,6 @@ def test_env_install_pi_defaults_pi_on_and_survives(run_block) -> None:
 def test_default_row_defaults(run_block) -> None:
     r = run_block(tty=True)
     assert r.defaults == {
-        "openwebui": "on",
         "comfyui": "on",
         "hermes": "on",
         "pi": "off",
@@ -495,7 +486,6 @@ def test_pi_non_numeric_install_knob_does_not_abort(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("env", "row", "gone"),
     [
-        ({"HAL0_SKIP_OPENWEBUI": "1"}, "openwebui", ["HAL0_SKIP_OPENWEBUI"]),
         ({"HAL0_IMAGE_MODELS": "none"}, "comfyui", ["HAL0_IMAGE_MODELS"]),
         ({"HAL0_IMAGE_MODELS": "0"}, "comfyui", ["HAL0_IMAGE_MODELS"]),
         ({"HAL0_SKIP_HERMES": "1"}, "hermes", ["HAL0_SKIP_HERMES"]),
@@ -522,13 +512,12 @@ def test_chosen_set_is_logged(run_block) -> None:
     r = run_block(tty=True, answer="hermes=off pi=on")
     assert r.proc is not None
     assert (
-        "INFO: Components: openwebui on, comfyui on, hermes off, pi on, hindsight on, brain on"
-        in r.proc.stdout
+        "INFO: Components: comfyui on, hermes off, pi on, hindsight on, brain on" in r.proc.stdout
     )
 
 
 def test_real_widget_through_call_site_hermes_off_pi_on(tmp_path: Path, block: str) -> None:
-    """p, Hermes off (row 3), Pi on (row 4), Enter: the real widget, real call site."""
+    """p, Hermes off (row 2), Pi on (row 3), Enter: the real widget, real call site."""
     ui_sh = _INSTALL_SH.parent / "lib" / "ui.sh"
     bindir = tmp_path / "rbin"
     bindir.mkdir()
@@ -543,7 +532,7 @@ def test_real_widget_through_call_site_hermes_off_pi_on(tmp_path: Path, block: s
     py.write_text("#!/bin/sh\nprintf 'img\\tdesc\\t1'\n")
     py.chmod(0o755)
     keys = tmp_path / "keys"
-    keys.write_bytes(b"p\n3\n4\n\n")
+    keys.write_bytes(b"p\n2\n3\n\n")
     out = tmp_path / "tty-out"
     script = tmp_path / "real.sh"
     script.write_text(
@@ -578,7 +567,7 @@ def test_real_widget_through_call_site_hermes_off_pi_on(tmp_path: Path, block: s
     knobs = dict(re.findall(r"^ENV (HAL0_\w+)=(.*)$", proc.stdout, re.M))
     assert knobs.get("HAL0_SKIP_HERMES") == "1"
     assert knobs.get("HAL0_INSTALL_PI") == "1" and "HAL0_SKIP_PI" not in knobs
-    assert "HAL0_SKIP_OPENWEBUI" not in knobs and "HAL0_SKIP_BRAIN_MODEL" not in knobs
+    assert "HAL0_SKIP_BRAIN_MODEL" not in knobs
     assert "hermes off, pi on" in proc.stdout
 
 

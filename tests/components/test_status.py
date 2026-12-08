@@ -275,7 +275,7 @@ def test_an_installed_component_never_asks_systemd() -> None:
         patch("hal0.components.registry._hindsight_installed", return_value="0.9.2"),
         patch("hal0.components.registry._hindsight_pinned", return_value="0.9.2"),
         patch("hal0.components.registry._hermes_installed", return_value="abc"),
-        patch("hal0.components.registry._openwebui_installed", return_value="sha256:aa"),
+        patch("hal0.components.registry._runner_images_installed", return_value="sha256:aa"),
         patch("subprocess.run", _is_enabled_says("enabled", calls)),
     ):
         status.component_status_snapshot()
