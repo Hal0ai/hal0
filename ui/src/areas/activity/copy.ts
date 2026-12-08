@@ -4,6 +4,7 @@ import { emptyCopy, type Copy } from '../../ui/copy-type'
 export const COPY: Copy = {
   ...emptyCopy(),
   label: {
+    asks: 'asks',
     sections: 'Sections',
     now: 'Now',
     usage: 'Usage',
@@ -77,6 +78,9 @@ export const COPY: Copy = {
     piece: 'Piece',
     agent: 'Agent',
     pieces: 'Pieces',
+    task: 'Task',
+    children: 'Kids',
+    merge: 'Merge',
   },
   action: {
     diagnostics: 'Diagnostics',
@@ -166,7 +170,7 @@ export const COPY: Copy = {
     noEvents: 'No event matches the filters.',
     noLogs: 'No line matches the filters.',
     noUsage: 'No request in this window.',
-    runsSoon: 'The runs tab is not built yet.',
+    noRuns: 'No run yet.',
     byAgentMissing: 'The backend does not count requests by agent yet.',
     slotWindowMissing: 'The per-slot rollup covers the last hour only.',
     noBundle: 'The bundle is built on the box. There is no web route for it.',

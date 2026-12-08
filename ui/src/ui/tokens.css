@@ -143,6 +143,8 @@
   --cols-usage-phone: 1fr auto;
   --cols-events: 1.5rem 4rem 4rem 1fr 8rem 5rem;
   --cols-events-phone: 1.5rem 3rem 1fr;
+  --cols-runs: var(--mark-size) var(--mark-size) 6rem minmax(0, 1fr) 3rem 5rem 5rem auto;
+  --cols-runs-phone: var(--mark-size) var(--mark-size) minmax(0, 1fr) 5rem;
   /* area: settings */
   --cols-keys: 34px 64px minmax(0, 1fr) 200px 96px 88px;
   --cols-keys-phone: 24px 56px minmax(0, 1fr) 76px;
