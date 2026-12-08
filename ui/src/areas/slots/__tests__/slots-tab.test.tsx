@@ -32,7 +32,7 @@ const agent = (name: string, slots: string[]): Agent => ({
 const GB = 1024 ** 3
 
 function tab(rows = slotRows([wire(), wire({ name: 'stt', type: 'transcription', group: 'speech' })])) {
-  return mount(<SlotsTab rows={rows} totalBytes={8 * GB} pending={null} onAction={() => undefined} onOpen={() => undefined} />)
+  return mount(<SlotsTab rows={rows} totalBytes={8 * GB} pending={null} onAction={() => undefined} onOpen={() => undefined} onCreate={() => undefined} />)
 }
 
 /** The buttons a row shows beside its state, without the row menu: only Load, on an unloaded slot with a model. */

@@ -157,6 +157,17 @@
   --lane-embed: #c9a4ff;
   --lane-rerank: #ff9fb0;
   --lane-other: #8a8a8a;
+  --lane-agent-line: color-mix(in srgb, var(--lane-agent) 45%, transparent);
+  --lane-code-line: color-mix(in srgb, var(--lane-code) 45%, transparent);
+  --lane-img-line: color-mix(in srgb, var(--lane-img) 45%, transparent);
+  --lane-memory-line: color-mix(in srgb, var(--lane-memory) 45%, transparent);
+  --lane-fast-line: color-mix(in srgb, var(--lane-fast) 45%, transparent);
+  --lane-scratch-line: color-mix(in srgb, var(--lane-scratch) 45%, transparent);
+  --lane-stt-line: color-mix(in srgb, var(--lane-stt) 45%, transparent);
+  --lane-tts-line: color-mix(in srgb, var(--lane-tts) 45%, transparent);
+  --lane-embed-line: color-mix(in srgb, var(--lane-embed) 45%, transparent);
+  --lane-rerank-line: color-mix(in srgb, var(--lane-rerank) 45%, transparent);
+  --lane-other-line: color-mix(in srgb, var(--lane-other) 45%, transparent);
   --cord-w: 34px;
   --where-w: 62px;
   --num-w: 74px;

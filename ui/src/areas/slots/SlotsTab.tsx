@@ -21,6 +21,7 @@ export interface SlotsTabProps {
   pending: string | null
   onAction(action: SlotAction): void
   onOpen(row: SlotRow): void
+  onCreate(): void
 }
 
 type ActionIcon = 'play' | 'stop' | 'refresh'
@@ -55,6 +56,13 @@ const JOB: Record<SlotRow['job'], string> = {
   tts: COPY.label.textToSpeech,
   embed: COPY.label.embeddings,
   rerank: COPY.label.reranking,
+}
+
+/** "6.0 GB" becomes the number plus a small dim unit. */
+function withUnit(text: string) {
+  const at = text.lastIndexOf(' ')
+  if (at < 0) return text
+  return <>{text.slice(0, at)} <i className="slots-unit">{text.slice(at + 1)}</i></>
 }
 
 function slotColumns(calledBy: string, pending: string | null, onAction: (a: SlotAction) => void): Column<SlotRow>[] {
@@ -120,15 +128,16 @@ function slotColumns(calledBy: string, pending: string | null, onAction: (a: Slo
       phone: 'line',
     },
     { key: 'device', header: COPY.label.runsOn, kind: 'text', cell: (r) => <span className="slots-where">{deviceKey(r.backend.split('·').pop()?.trim() ?? r.backend).toUpperCase()}</span>, tip: (r) => r.backend, phone: 2 },
-    { key: 'memory', header: COPY.label.memoryHead, kind: 'num', cell: (r) => (r.memBytes === null ? '–' : bytes(r.memBytes)), phone: 3 },
-    { key: 'speed', header: COPY.label.speed, kind: 'num', cell: (r) => speedLabel(r.tokensPerS), phone: 'drop' },
+    { key: 'memory', header: COPY.label.memoryHead, kind: 'num', cell: (r) => (r.memBytes === null ? '–' : withUnit(bytes(r.memBytes))), phone: 3 },
+    { key: 'speed', header: COPY.label.speed, kind: 'num', cell: (r) => (r.tokensPerS === null || !(r.tokensPerS > 0) ? '–' : <>{speedLabel(r.tokensPerS)} <i className="slots-unit">{COPY.label.tokPerS}</i></>), phone: 'drop' },
     {
       key: 'state',
-      header: '',
+      header: COPY.label.stateHead,
       kind: 'actions',
       cell: (r) => (
         <span className="slots-statecell" onClick={(e) => e.stopPropagation()}>
           <StateMark tone={stateTone(r.state)} tip={stateTip(r)} />
+          <span className="slots-state-word">{COPY.state[r.state]}</span>
           {r.state === 'unloaded' && r.model ? (
             <Button variant="ghost" size="sm" disabled={pending === r.name} onClick={() => onAction({ kind: 'load', row: r })}>
               {COPY.action.load}
@@ -152,7 +161,7 @@ function slotColumns(calledBy: string, pending: string | null, onAction: (a: Slo
   ]
 }
 
-export function SlotsTab({ rows, totalBytes, pending, onAction, onOpen }: SlotsTabProps) {
+export function SlotsTab({ rows, totalBytes, pending, onAction, onOpen, onCreate }: SlotsTabProps) {
   const used = rows.reduce((n, r) => n + (r.memBytes ?? 0), 0)
   const free = Math.max(0, totalBytes - used)
   return (
@@ -172,20 +181,28 @@ export function SlotsTab({ rows, totalBytes, pending, onAction, onOpen }: SlotsT
         <MemBar rows={rows} total={totalBytes} free={free} />
       </section>
       {rows.length === 0 ? <EmptyState title={say('noSlots')} /> : null}
-      {slotGroups(rows).map((g) => (
+      {slotGroups(rows).map((g, gi) => (
         <section key={g.key}>
           <h2 className="slots-grp">
             {g.label}
             <span>{g.key === 'model' ? COPY.tip.modelSlotsNote : COPY.tip.utilitySlotsNote}</span>
           </h2>
+          <div className="slots-card">
           <ListGrid<SlotRow>
             id="slots"
-            columns={slotColumns(COPY.label.agents, pending, onAction)}
+            columns={slotColumns(g.key === 'model' ? COPY.label.calledBy : COPY.label.usedBy, pending, onAction)}
             groups={[{ key: g.key, rows: g.rows }]}
             rowKey={(r) => r.name}
             onRowClick={onOpen}
             empty={<span />}
           />
+          {gi === 0 ? (
+            <button type="button" className="slots-new" onClick={onCreate}>
+              <Icon name="plus" />
+              {COPY.label.newSlot}
+            </button>
+          ) : null}
+          </div>
         </section>
       ))}
     </div>

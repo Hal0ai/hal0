@@ -21,7 +21,7 @@ export const TOKEN_NAMES = [
   'z-rail', 'z-drawer', 'z-modal', 'z-menu', 'z-tip', 'z-toast',
   'dur-fast', 'dur-base', 'ease-out',
   'bp-phone', 'bp-narrow',
-  'lane-agent', 'lane-code', 'lane-img', 'lane-memory', 'lane-fast', 'lane-scratch', 'lane-stt', 'lane-tts', 'lane-embed', 'lane-rerank', 'lane-other',
+  'lane-agent', 'lane-code', 'lane-img', 'lane-memory', 'lane-fast', 'lane-scratch', 'lane-stt', 'lane-tts', 'lane-embed', 'lane-rerank', 'lane-other', 'lane-agent-line', 'lane-code-line', 'lane-img-line', 'lane-memory-line', 'lane-fast-line', 'lane-scratch-line', 'lane-stt-line', 'lane-tts-line', 'lane-embed-line', 'lane-rerank-line', 'lane-other-line',
   'cord-w', 'where-w', 'num-w', 'state-w', 'membar-h',
 ] as const
 
