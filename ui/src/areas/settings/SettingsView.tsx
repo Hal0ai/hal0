@@ -15,6 +15,26 @@ import { Secrets } from './sections/Secrets'
 import { Storage } from './sections/Storage'
 import { Updates } from './sections/Updates'
 
+const NAV: Record<SectionId, { icon: 'lock' | 'link' | 'update' | 'bank' | 'tool' | 'key' | 'bolt' | 'save' | 'info'; sub: string }> = {
+  access: { icon: 'lock', sub: 'subAccess' },
+  network: { icon: 'link', sub: 'subNetwork' },
+  updates: { icon: 'update', sub: 'subUpdates' },
+  storage: { icon: 'bank', sub: 'subStorage' },
+  hardware: { icon: 'tool', sub: 'subHardware' },
+  secrets: { icon: 'key', sub: 'subSecrets' },
+  health: { icon: 'bolt', sub: 'subHealth' },
+  backup: { icon: 'save', sub: 'subBackup' },
+  about: { icon: 'info', sub: 'subAbout' },
+}
+
+/** Settings that live on another area's own page. */
+const ELSEWHERE = [
+  { area: 'slots', title: 'elsewhereSlots', sub: 'elsewhereSlotsSub' },
+  { area: 'memory', title: 'elsewhereMemory', sub: 'elsewhereMemorySub' },
+  { area: 'agents', title: 'elsewhereAgents', sub: 'elsewhereAgentsSub' },
+  { area: 'activity', title: 'elsewhereActivity', sub: 'elsewhereActivitySub' },
+] as const
+
 /** The body of each section. A task adds its section here as it lands. */
 const BODIES: Partial<Record<SectionId, ComponentType>> = {
   access: Access,
@@ -67,6 +87,9 @@ export function SettingsView({ route }: SettingsViewProps) {
 
   return (
     <div className="se-frame">
+      <header className="se-page">
+        <h1>{COPY.label.pageTitle}</h1>
+      </header>
       <div className="se-cols">
         <aside className="se-nav" aria-label={COPY.label.sections}>
         <div className="se-search">
@@ -106,11 +129,33 @@ export function SettingsView({ route }: SettingsViewProps) {
                 aria-current={s.id === section}
                 onClick={() => open(s.id)}
               >
-                <b>{s.label}</b>
-                <Icon name="right" />
+                <Icon name={NAV[s.id].icon} />
+                <span className="se-sec-x">
+                  <b>{s.label}</b>
+                  <span>{COPY.label[NAV[s.id].sub]}</span>
+                </span>
               </button>
             ))}
           </nav>
+        )}
+        {query.trim() ? null : (
+          <div className="se-else">
+            <h3>{COPY.label.elsewhere}</h3>
+            {ELSEWHERE.map((e) => (
+              <button
+                key={e.area}
+                type="button"
+                className="se-sec"
+                onClick={() => go({ area: e.area, tab: undefined, params: {} } as Route)}
+              >
+                <span className="se-sec-x">
+                  <b>{COPY.label[e.title]}</b>
+                  <span>{COPY.label[e.sub]}</span>
+                </span>
+                <Icon name="right" />
+              </button>
+            ))}
+          </div>
         )}
       </aside>
         <section className="se-main" aria-label={sectionLabel(section)} data-focus={focusId ? `se-${focusId}` : undefined}>
