@@ -222,6 +222,7 @@ export const handlers: MockHandler[] = [
     path: rx('/api/settings/models/store/migrate'),
     reply: (_r, s) => ok({ status: 'ok', config: fixture(s).config, state: modelStore(s), migration: { source: '/srv/hal0/models', target: '/srv/hal0/models', moved: [], failed: [] } }),
   },
+  { method: 'GET', path: rx('/api/updates/slot-drift'), reply: () => ok({ count: 0, slots: [] }) },
   {
     method: 'GET',
     path: rx('/api/updates/state'),

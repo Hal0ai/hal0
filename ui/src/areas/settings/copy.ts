@@ -43,7 +43,7 @@ export const COPY: Copy = {
     // network
     publicUrl: 'Public address',
     origins: 'Trusted origins',
-    localName: 'Name on the network',
+    localName: 'Network name',
     // updates
     version: 'Installed version',
     channel: 'Channel',
