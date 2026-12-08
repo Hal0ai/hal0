@@ -46,15 +46,15 @@ def isolated_client(
         tmp_path / "latest.json",
         {
             "_schema": "hal0.releases.v1",
-            "version": "9.9.9",
+            "version": "1.99.9",
             "channel": "stable",
             "release_kind": "stable",
-            "url": "https://example.test/hal0-9.9.9.tar.gz",
-            "bundle_url": "https://example.test/hal0-9.9.9.tar.gz.bundle",
+            "url": "https://example.test/hal0-1.99.9.tar.gz",
+            "bundle_url": "https://example.test/hal0-1.99.9.tar.gz.bundle",
             "digest_sha256": "0" * 64,
             "signer_identity": (
                 r"^https://github\.com/(Hal0ai|hal0ai)/hal0/"
-                r"\.github/workflows/release\.yml@refs/tags/v9\.9\.9$"
+                r"\.github/workflows/release\.yml@refs/tags/v1\.99\.9$"
             ),
         },
     )
@@ -78,7 +78,7 @@ def test_check_returns_well_formed_envelope_with_update_available(
     assert r.status_code == 200, r.text
     body = r.json()
     assert "current" in body
-    assert "latest" in body and body["latest"] == "9.9.9"
+    assert "latest" in body and body["latest"] == "1.99.9"
     assert body["channel"] == "stable"
     assert body["update_available"] is True
     assert body["manifest_url"].endswith("latest.json")
@@ -123,7 +123,7 @@ def test_state_returns_shape_expected_by_dashboard(
     # Top-level keys mirror UpdateState in ui/src/api/hooks/useUpdates.ts.
     assert set(body.keys()) == {"hal0", "flm", "autoCheck"}
     assert body["hal0"]["current"]  # __version__ is non-empty
-    assert body["hal0"]["available"] == "9.9.9"
+    assert body["hal0"]["available"] == "1.99.9"
     assert body["hal0"]["channel"] == "stable"
     # flm.current comes from the image tag; source is "toolbox-image".
     assert body["flm"]["current"] == "0.9.44"
@@ -200,6 +200,19 @@ def _offer_stable_to_installed(
     manifest = _write_manifest(tmp_path / "cross.json", {"version": "1.8.0"})
     monkeypatch.setenv("HAL0_RELEASES_URL", str(manifest))
     monkeypatch.setattr("hal0.api.routes.updater.installed_version", lambda: installed)
+
+
+def test_check_and_state_do_not_offer_a_later_major(
+    isolated_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4461: a 2.0 release is reported as latest, never as an update for 1.x."""
+    manifest = _write_manifest(tmp_path / "next-major.json", {"version": "2.0.0"})
+    monkeypatch.setenv("HAL0_RELEASES_URL", str(manifest))
+    monkeypatch.setattr("hal0.api.routes.updater.installed_version", lambda: "1.9.0")
+    body = isolated_client.get("/api/updates/check").json()
+    assert body["latest"] == "2.0.0"
+    assert body["update_available"] is False
+    assert isolated_client.get("/api/updates/state").json()["hal0"]["available"] is None
 
 
 def test_check_and_state_flag_a_channel_switch(

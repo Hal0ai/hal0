@@ -58,6 +58,7 @@ from hal0.updater import (
     validate_release_version,
 )
 from hal0.updater.updater import (
+    _is_later_major,
     _is_newer,
     installed_version,
     is_channel_switch,
@@ -663,7 +664,14 @@ async def update_state(request: Request) -> dict[str, Any]:
             if hal0_revoked and latest:
                 hal0_revoked_version = latest
             # A revoked latest is not offered (but its reason is surfaced).
-            if latest and not hal0_revoked and _is_newer(latest, installed):
+            # Nor is a release of a later major: it replaces this install and
+            # is not an update for it (#4461).
+            if (
+                latest
+                and not hal0_revoked
+                and _is_newer(latest, installed)
+                and not _is_later_major(latest, installed)
+            ):
                 hal0_available = latest
                 hal0_channel_switch = is_channel_switch(latest, installed)
     except (OSError, ValueError):
@@ -768,7 +776,14 @@ async def check_updates(request: Request, channel: str | None = None) -> dict[st
         revoked_reason = str(manifest.get("revoked_reason") or "")
 
     # A revoked (yanked) latest is never offered as an available update.
-    update_available = bool(latest) and not revoked and _is_newer(latest, installed)
+    # Nor is a release of a later major: it replaces this install and is not an
+    # update for it (#4461). ``latest`` still reports it.
+    update_available = (
+        bool(latest)
+        and not revoked
+        and _is_newer(latest, installed)
+        and not _is_later_major(latest, installed)
+    )
 
     def _components_pending() -> int:
         try:
