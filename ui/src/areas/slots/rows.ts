@@ -1,0 +1,457 @@
+// Row adapters for the Slots and models area. One place reads the wire shapes; the
+// tabs render rows, never raw payloads.
+//
+// Field names are read from the backend routes this area reads:
+//   GET  /api/slots          src/hal0/api/routes/slots.py:490
+//   GET  /api/models         src/hal0/api/routes/models.py:187 (payload src/hal0/services/models_service.py:1745)
+//   GET  /api/models/catalogue src/hal0/api/routes/models.py:229 (rows src/hal0/registry/curated.py:43)
+//   GET  /api/models/pulls   src/hal0/api/routes/models.py:604 (rows src/hal0/services/models_service.py:298)
+//   GET  /api/profiles       src/hal0/api/routes/profiles.py:250
+//   GET  /api/runner-images  src/hal0/api/routes/runner_images.py:472 (families src/hal0/api/routes/runner_images.py:239)
+//   GET  /api/upstreams      src/hal0/api/routes/providers.py:254
+import type { Agent } from '../../api/v2/types'
+import { backendLabel, bytes, type Tone } from '../../ui'
+import { COPY } from './copy'
+
+/** The kept routes this area reads and writes. The paths live in src/hal0/api/routes/. */
+export const ROUTES = {
+  slots: '/api/slots',
+  slot: (name: string) => `/api/slots/${encodeURIComponent(name)}`,
+  load: (name: string) => `/api/slots/${encodeURIComponent(name)}/load`,
+  unload: (name: string) => `/api/slots/${encodeURIComponent(name)}/unload`,
+  restart: (name: string) => `/api/slots/${encodeURIComponent(name)}/restart`,
+  swap: (name: string) => `/api/slots/${encodeURIComponent(name)}/swap`,
+  rename: (name: string) => `/api/slots/${encodeURIComponent(name)}/rename`,
+  logs: (name: string) => `/api/slots/${encodeURIComponent(name)}/logs`,
+  models: '/api/models',
+  catalogue: '/api/models/catalogue',
+  pulls: '/api/models/pulls',
+  model: (id: string) => `/api/models/${encodeURIComponent(id)}`,
+  modelPull: (id: string) => `/api/models/${encodeURIComponent(id)}/pull`,
+  profiles: '/api/profiles',
+  profile: (name: string) => `/api/profiles/${encodeURIComponent(name)}`,
+  runnerImages: '/api/runner-images',
+  backends: '/api/backends',
+  backend: (id: string) => `/api/backends/${encodeURIComponent(id)}`,
+  upstreams: '/api/upstreams',
+  upstream: (name: string) => `/api/upstreams/${encodeURIComponent(name)}`,
+  upstreamTest: (name: string) => `/api/upstreams/${encodeURIComponent(name)}/test`,
+} as const
+
+export type SlotState = 'loaded' | 'loading' | 'unloaded' | 'failed'
+export type SlotJob = 'text' | 'image' | 'stt' | 'tts' | 'embed' | 'rerank'
+
+export interface SlotRow {
+  name: string
+  kind: 'model' | 'utility'
+  job: SlotJob
+  state: SlotState
+  reason: string | null
+  model: string | null
+  vision: boolean
+  ctx: number | null
+  memBytes: number | null
+  tokensPerS: number | null
+  backend: string
+  profile: string | null
+  callers: string[]
+  address: string
+}
+
+export interface ModelRow {
+  id: string
+  name: string
+  source: 'box' | 'catalog' | 'upstream'
+  bytes: number | null
+  ctx: number | null
+  vision: boolean
+  slots: string[]
+  update: boolean
+  onBox: boolean
+  pull: { percent: number; state: 'running' | 'paused' | 'failed' } | null
+}
+
+export interface PullRow {
+  id: string
+  name: string
+  percent: number
+  state: 'running' | 'paused' | 'failed'
+  bytes: number | null
+  ctx: number | null
+  reason: string | null
+  terminal?: boolean
+}
+
+export interface ProfileRow {
+  name: string
+  builtIn: boolean
+  description: string
+  backend: string
+  ctx: number | null
+  parallel: number | null
+  slots: string[]
+}
+
+export interface BackendRow {
+  id: string
+  label: string
+  build: string
+  image: string
+  channel: 'stable' | 'nightly'
+  slots: string[]
+  installed: boolean
+  update: boolean
+  previous: string | null
+  busy: boolean
+}
+
+export interface ProviderRow {
+  name: string
+  description: string
+  connected: boolean
+  slots: string[]
+  models: { id: string; name: string; bytes: number | null; ctx: number | null }[]
+}
+
+// ── wire helpers ───────────────────────────────────────────────────────────
+
+type Obj = Record<string, unknown>
+
+const asObj = (v: unknown): Obj => (v && typeof v === 'object' ? (v as Obj) : {})
+const asList = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null)
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+const strList = (v: unknown): string[] => asList(v).map(str).filter((x): x is string => x !== null)
+
+/** The slot lifecycle states the backend reports (src/hal0/slots/state.py:52). */
+const LOADED = new Set(['ready', 'serving', 'idle', 'loaded'])
+const LOADING = new Set(['pulling', 'starting', 'warming', 'loading', 'booting'])
+const FAILED = new Set(['error', 'failed', 'crashed'])
+
+export function slotState(status: string | null): SlotState {
+  const s = (status ?? '').toLowerCase()
+  if (LOADED.has(s)) return 'loaded'
+  if (LOADING.has(s)) return 'loading'
+  if (FAILED.has(s)) return 'failed'
+  return 'unloaded'
+}
+
+export function stateTone(state: SlotState): Tone {
+  if (state === 'loaded') return 'ok'
+  if (state === 'loading') return 'live'
+  if (state === 'failed') return 'err'
+  return 'idle'
+}
+
+/** The job a slot does. Utility jobs are features, never chat slots (global rule 13). */
+export function slotJob(type: string | null, group: string | null): SlotJob {
+  const t = `${type ?? ''} ${group ?? ''}`.toLowerCase()
+  if (t.includes('embed')) return 'embed'
+  if (t.includes('rerank')) return 'rerank'
+  if (t.includes('transcri') || t.includes('asr') || t.includes('stt')) return 'stt'
+  if (t.includes('tts') || t.includes('synth')) return 'tts'
+  if (t.includes('image') || t.includes('img') || t.includes('comfy')) return 'image'
+  return 'text'
+}
+
+export const isUtilityJob = (job: SlotJob): boolean => job === 'stt' || job === 'tts' || job === 'embed' || job === 'rerank'
+
+/** The engine of each runner family, from src/hal0/runners/__init__.py:129. */
+const FAMILY_ENGINE: Record<string, string> = {
+  standard: 'llama-server',
+  cpu: 'llama-server',
+  flm: 'flm',
+  kokoro: 'kokoro',
+  moonshine: 'moonshine',
+  comfyui: 'comfyui',
+  qwen3tts: 'qwen3tts',
+  xdna: 'llama-server',
+  cuda: 'llama-server',
+  halogen: 'halogen',
+}
+
+/** The device of each runner family, from src/hal0/runners/__init__.py:129. */
+const FAMILY_DEVICE: Record<string, string> = {
+  standard: 'rocm',
+  cpu: 'cpu',
+  flm: 'npu',
+  kokoro: 'cpu',
+  moonshine: 'cpu',
+  comfyui: 'rocm',
+  qwen3tts: 'rocm',
+  xdna: 'npu',
+  cuda: 'cuda',
+  halogen: 'rocm',
+}
+
+/** "gpu-vulkan" and "vulkan" name the same device. */
+export function deviceKey(device: string | null): string {
+  const d = (device ?? '').toLowerCase()
+  if (d.startsWith('gpu-')) return d.slice(4)
+  if (d.startsWith('device-')) return d.slice(7)
+  return d
+}
+
+const MB = 1024 * 1024
+
+/** The model behind a slot, whichever field carries it. */
+function slotModel(o: Obj): string | null {
+  return str(o.model) ?? str(o.model_id) ?? str(asList(o.models)[0]) ?? null
+}
+
+/** Why a slot failed, wherever the payload keeps it. */
+function slotReason(o: Obj): string | null {
+  const meta = asObj(o.metadata)
+  return (
+    str(o.error) ??
+    str(o.last_error) ??
+    str(o.failure_reason) ??
+    str(meta.error) ??
+    str(meta.failure_reason) ??
+    str(meta.message) ??
+    null
+  )
+}
+
+/** The context window the slot launches with. */
+function slotCtx(o: Obj): number | null {
+  const tune = asObj(o.tune_effective)
+  return num(tune.ctx_size) ?? num(asObj(o.metrics).ctx) ?? num(o.ctx_size) ?? null
+}
+
+/** Vision is a property of the model, never of the slot kind. */
+function modelVision(o: Obj): boolean {
+  const caps = strList(o.capabilities).map((c) => c.toLowerCase())
+  if (caps.includes('vision') || caps.includes('multimodal')) return true
+  return Boolean(str(o.mmproj_file))
+}
+
+function modelCtx(o: Obj): number | null {
+  return num(asObj(o.metadata).context_length) ?? num(asObj(o.capability_flags).context_length) ?? null
+}
+
+/** The models of the box, with the slots that use them. */
+export function modelRows(models: unknown[], slots: SlotRow[] = []): ModelRow[] {
+  const used = new Map<string, string[]>()
+  for (const s of slots) {
+    if (!s.model) continue
+    used.set(s.model, [...(used.get(s.model) ?? []), s.name])
+  }
+  return asList(models).map((m) => {
+    const o = asObj(m)
+    const id = str(o.id) ?? ''
+    const name = str(o.name) ?? id
+    const upstream = str(o.origin) === 'upstream'
+    return {
+      id,
+      name,
+      source: upstream ? 'upstream' : 'box',
+      bytes: num(o.size_bytes),
+      ctx: modelCtx(o),
+      vision: modelVision(o),
+      slots: used.get(id) ?? used.get(name) ?? [],
+      update: o.update_available === true,
+      onBox: !upstream,
+      pull: null,
+    }
+  })
+}
+
+/** The catalog of models that can be pulled. */
+export function catalogRows(catalogue: unknown[], box: ModelRow[]): ModelRow[] {
+  const payload = asObj(catalogue)
+  const entries = asList(payload.pullable).length ? asList(payload.pullable) : asList(catalogue)
+  const onBox = new Set(box.map((m) => m.id))
+  return entries.map((e) => {
+    const o = asObj(e)
+    const id = str(o.id) ?? ''
+    const sizeGb = num(o.size_gb)
+    return {
+      id,
+      name: str(o.display_name) ?? str(o.name) ?? id,
+      source: 'catalog',
+      bytes: sizeGb === null ? null : Math.round(sizeGb * 1024 ** 3),
+      ctx: num(o.context_length) ?? null,
+      vision: Boolean(str(o.mmproj_file)),
+      slots: [],
+      update: false,
+      onBox: onBox.has(id),
+      pull: null,
+    }
+  })
+}
+
+/** The downloads running now. Terminal jobs are not listed. */
+export function pullRows(pulls: unknown[]): PullRow[] {
+  const TERMINAL = ['done', 'completed', 'cancelled', 'canceled', 'failed_download']
+  return asList(pulls)
+    .map((p) => {
+      const o = asObj(p)
+      const total = num(o.bytes_total) ?? 0
+      const done = num(o.bytes_downloaded) ?? 0
+      const raw = (str(o.state) ?? '').toLowerCase()
+      const state: PullRow['state'] = raw === 'paused' ? 'paused' : raw === 'failed' || raw === 'error' ? 'failed' : 'running'
+      return {
+        id: str(o.model_id) ?? str(o.job_id) ?? '',
+        name: str(o.model_id) ?? str(o.hf_repo) ?? '',
+        percent: total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0,
+        state,
+        bytes: total > 0 ? total : null,
+        ctx: null,
+        reason: str(o.error),
+        terminal: TERMINAL.includes(raw),
+      }
+    })
+    .filter((p) => p.id !== '' && !p.terminal)
+}
+
+/** The slot rows of one box. Agents give the callers column. */
+export function slotRows(slots: unknown[], agents: Agent[] = [], models: ModelRow[] = []): SlotRow[] {
+  const byModel = new Map(models.map((m) => [m.id, m]))
+  const byName = new Map(models.map((m) => [m.name, m]))
+  return asList(slots).map((s) => {
+    const o = asObj(s)
+    const name = str(o.name) ?? ''
+    const job = slotJob(str(o.type), str(o.group))
+    const model = slotModel(o)
+    const modelRow = model === null ? null : byModel.get(model) ?? byName.get(model) ?? null
+    const callers = agents.filter((a) => (a.grants?.slots ?? []).includes(name)).map((a) => a.name)
+    const engine = str(o.provider) ?? str(o.runtime_family) ?? 'llama-server'
+    const device = deviceKey(str(o.backend) ?? str(o.device))
+    const memMb = num(o.mem_mb)
+    return {
+      name,
+      kind: isUtilityJob(job) ? 'utility' : 'model',
+      job,
+      state: slotState(str(o.status) ?? str(o.state)),
+      reason: slotReason(o),
+      model,
+      vision: modelRow?.vision ?? false,
+      ctx: slotCtx(o) ?? modelRow?.ctx ?? null,
+      memBytes: memMb === null ? null : Math.round(memMb * MB),
+      tokensPerS: num(asObj(o.metrics).tokens_per_sec) ?? num(asObj(o.metrics).toks) ?? null,
+      backend: backendLabel(engine, device),
+      profile: str(o.profile),
+      callers,
+      address: `hal0/${name}`,
+    }
+  })
+}
+
+/** The two slot groups, one template. */
+export function slotGroups(rows: SlotRow[]): { key: 'model' | 'utility'; label: string; rows: SlotRow[] }[] {
+  return [
+    { key: 'model', label: COPY.label.modelSlots, rows: rows.filter((r) => r.kind === 'model') },
+    { key: 'utility', label: COPY.label.utilitySlots, rows: rows.filter((r) => r.kind === 'utility') },
+  ]
+}
+
+/** Whether a model fits the free memory of the box; the replaced model is freed. */
+export function fits(model: { bytes: number }, freeBytes: number, replacing: SlotRow | null): { ok: boolean; shortBytes: number } {
+  const need = Math.max(0, model.bytes)
+  const room = Math.max(0, freeBytes) + Math.max(0, replacing?.memBytes ?? 0)
+  return { ok: need <= room, shortBytes: Math.max(0, need - room) }
+}
+
+/** The memory meter parts. They never add up to more than the box has. */
+export function memoryParts(rows: SlotRow[], totalBytes: number): { key: string; value: number; tone: Tone; tip: string }[] {
+  const total = Math.max(0, totalBytes)
+  const held = rows.filter((r) => (r.memBytes ?? 0) > 0)
+  const used = held.reduce((n, r) => n + (r.memBytes ?? 0), 0)
+  if (used <= total) {
+    const parts = held.map((r) => ({ key: r.name, value: r.memBytes ?? 0, tone: 'live' as Tone, tip: `${r.name}: ${bytes(r.memBytes ?? 0)}` }))
+    parts.push({ key: 'free', value: total - used, tone: 'idle' as Tone, tip: `${COPY.label.free}: ${bytes(total - used)}` })
+    return parts
+  }
+  const scale = total / used
+  return held.map((r) => ({ key: r.name, value: Math.round((r.memBytes ?? 0) * scale), tone: 'live' as Tone, tip: `${r.name}: ${bytes(r.memBytes ?? 0)}` }))
+}
+
+/** The profiles of the box. */
+export function profileRows(profiles: unknown[], slots: SlotRow[] = []): ProfileRow[] {
+  return asList(profiles).map((p) => {
+    const o = asObj(p)
+    const name = str(o.name) ?? ''
+    const engine = str(o.runtime_family) ?? 'llama-server'
+    const runner = str(o.runner)
+    const device = runner ? (FAMILY_DEVICE[runner] ?? deviceKey(runner)) : deviceKey(str(o.device))
+    const flags = str(o.flags) ?? ''
+    const parallel = /-np\s+(\d+)/.exec(flags)?.[1]
+    return {
+      name,
+      builtIn: o.seed === true,
+      description: str(o.intent) ?? '',
+      backend: backendLabel(engine, device),
+      ctx: num(o.ctx_size),
+      parallel: parallel === undefined ? null : Number(parallel),
+      slots: slots.filter((s) => s.profile === name).map((s) => s.name),
+    }
+  })
+}
+
+/** The backends of the box: one row per runner family. */
+export function backendRows(images: unknown[], families: unknown[], slots: SlotRow[] = []): BackendRow[] {
+  const imageRows = asList(images).map(asObj)
+  const byId = new Map(imageRows.map((i) => [str(i.id) ?? '', i]))
+  return asList(families).map((f) => {
+    const o = asObj(f)
+    const id = str(o.family) ?? str(o.id) ?? ''
+    const image = byId.get(id)
+    const ref = str(o.effective_ref) ?? str(image?.image) ?? ''
+    const build = ref.includes(':') ? ref.slice(ref.lastIndexOf(':') + 1) : ref
+    const tags = asList(image?.tags).map((t) => str(asObj(t).tag)).filter((t): t is string => t !== null)
+    const previous = tags.find((t) => t !== build) ?? null
+    const engine = FAMILY_ENGINE[id] ?? 'llama-server'
+    const device = FAMILY_DEVICE[id] ?? deviceKey(str(o.device))
+    const familySlots = strList(o.slots)
+    return {
+      id,
+      label: backendLabel(engine, device),
+      build,
+      image: ref,
+      channel: 'stable',
+      slots: familySlots.length ? familySlots : slots.filter((s) => s.backend === backendLabel(engine, device)).map((s) => s.name),
+      installed: str(o.store_state) === 'present',
+      update: o.update_available === true,
+      previous,
+      busy: false,
+    }
+  })
+}
+
+/** The upstream providers a slot can point at. */
+export function providerRows(upstreams: unknown[], slots: SlotRow[] = []): ProviderRow[] {
+  return asList(upstreams).map((u) => {
+    const o = asObj(u)
+    const name = str(o.name) ?? ''
+    return {
+      name,
+      description: str(o.description) ?? str(o.url) ?? '',
+      connected: o.enabled !== false && str(o.kind) !== 'disabled',
+      slots: slots.filter((s) => s.backend === name).map((s) => s.name),
+      models: asList(o.models).map((m) => {
+        const mo = asObj(m)
+        return {
+          id: str(mo.id) ?? str(mo.model_id) ?? '',
+          name: str(mo.name) ?? str(mo.id) ?? '',
+          bytes: num(mo.size_bytes),
+          ctx: num(asObj(mo.metadata).context_length),
+        }
+      }),
+    }
+  })
+}
+
+/** A context window as a short number: 32768 becomes 32k. */
+export function ctxLabel(ctx: number | null): string {
+  if (ctx === null || !Number.isFinite(ctx) || ctx <= 0) return '–'
+  if (ctx >= 1_000_000) return `${Math.round(ctx / 100_000) / 10}M`
+  if (ctx >= 1000) return `${Math.round(ctx / 1000)}k`
+  return String(ctx)
+}
+
+/** Tokens per second as a short number. */
+export function speedLabel(tps: number | null): string {
+  if (tps === null || !Number.isFinite(tps) || tps <= 0) return '–'
+  return `${Math.round(tps * 10) / 10}`
+}
