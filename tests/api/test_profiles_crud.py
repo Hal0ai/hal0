@@ -548,13 +548,58 @@ def test_update_missing_404(client: TestClient) -> None:
     assert r.json()["error"]["code"] == "profiles.not_found"
 
 
-def test_seed_immutable_put_409(client: TestClient) -> None:
-    seed_name = next(iter(SEED_PROFILES))
-    r = client.put("/api/profiles/" + seed_name, json={"flags": "-fa off"})
+def _seed_row(client: TestClient, name: str) -> dict:
+    return next(p for p in client.get("/api/profiles").json() if p["name"] == name)
+
+
+def test_seed_is_edited_in_place_and_marked(client: TestClient) -> None:
+    """A built-in takes an edit, says it was edited, and keeps the shipped values to restore to."""
+    seed_name = next(n for n, v in SEED_PROFILES.items() if v.get("ctx_size"))
+    shipped = SEED_PROFILES[seed_name]["ctx_size"]
+    assert _seed_row(client, seed_name)["edited"] is False
+    r = client.put("/api/profiles/" + seed_name, json={"ctx_size": shipped // 2})
+    assert r.status_code == 200, r.text
+    row = _seed_row(client, seed_name)
+    assert row["ctx_size"] == shipped // 2
+    assert row["edited"] is True
+    assert row["default_updated"] is False
+    assert row["default"]["ctx_size"] == shipped
+
+
+def test_restore_default_drops_the_edit(client: TestClient) -> None:
+    seed_name = next(n for n, v in SEED_PROFILES.items() if v.get("ctx_size"))
+    shipped = SEED_PROFILES[seed_name]["ctx_size"]
+    client.put("/api/profiles/" + seed_name, json={"ctx_size": shipped // 2})
+    r = client.post(f"/api/profiles/{seed_name}/restore")
+    assert r.status_code == 200, r.text
+    row = _seed_row(client, seed_name)
+    assert row["ctx_size"] == shipped
+    assert row["edited"] is False
+
+
+def test_restore_refuses_a_custom_profile(client: TestClient) -> None:
+    client.post("/api/profiles", json={"name": "mine"})
+    r = client.post("/api/profiles/mine/restore")
     assert r.status_code == 409
-    err = r.json()["error"]
-    assert err["code"] == "profiles.seed_immutable"
-    assert "clone" in err["message"]
+    assert r.json()["error"]["code"] == "profiles.not_seed"
+
+
+def test_a_changed_shipped_default_is_flagged_not_applied(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a release moves a default, the edit is kept and the row says a newer default exists."""
+    seed_name = next(n for n, v in SEED_PROFILES.items() if v.get("ctx_size"))
+    shipped = SEED_PROFILES[seed_name]["ctx_size"]
+    client.put("/api/profiles/" + seed_name, json={"ctx_size": shipped // 2})
+    monkeypatch.setitem(SEED_PROFILES, seed_name, {**SEED_PROFILES[seed_name], "ctx_size": shipped * 2})
+    row = _seed_row(client, seed_name)
+    assert row["ctx_size"] == shipped // 2
+    assert row["default_updated"] is True
+    assert row["default"]["ctx_size"] == shipped * 2
+
+
+def test_seed_cannot_be_deleted(client: TestClient) -> None:
+    r = client.delete("/api/profiles/" + next(iter(SEED_PROFILES)))
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "profiles.seed_immutable"
 
 
 # ── DELETE /api/profiles/{name} ────────────────────────────────────────────────

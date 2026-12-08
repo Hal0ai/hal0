@@ -1102,9 +1102,18 @@ class ProfilesConfig(BaseModel):
     #: Unknown top-level keys, kept verbatim and written back unchanged.
     _unknown: dict[str, Any] = PrivateAttr(default_factory=dict)
 
+    #: Seed profiles the operator has edited in place: name -> stamp of the shipped
+    #: seed at the time of the edit. The stamp is how a later release's changed
+    #: default is told apart from the operator's own edit.
+    _edited: dict[str, str] = PrivateAttr(default_factory=dict)
+
     @property
     def quarantined(self) -> dict[str, dict[str, Any]]:
         return self._quarantined
+
+    @property
+    def edited(self) -> dict[str, str]:
+        return self._edited
 
 
 # ── Stacks ────────────────────────────────────────────────────────────────────

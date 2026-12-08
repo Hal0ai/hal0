@@ -20,7 +20,7 @@ import logging
 import re
 import shlex
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -32,6 +32,7 @@ from hal0.config.loader import (
     load_slot_config,
     read_slot_profile_ref,
     save_profiles_config,
+    seed_stamp,
 )
 from hal0.config.schema import (
     PROFILE_BENCH,
@@ -77,6 +78,10 @@ class ResolvedProfile:
     #: Card display facts. The bench metrics are static for seeds and ``None``
     #: for custom; ``used_by`` is the set of slots that reference this profile.
     intent: str = ""
+    #: A built-in the operator changed, a newer shipped default since, and the shipped values.
+    edited: bool = False
+    default_updated: bool = False
+    default: dict[str, object] | None = None
     tps: float | None = None
     rtf: float | None = None
     used_by: tuple[str, ...] = ()
@@ -102,6 +107,9 @@ class ResolvedProfile:
             "runtime_family": self.runtime_family,
             "supported_slot_types": list(self.supported_slot_types),
             "cloned_from": self.cloned_from,
+            "edited": self.edited,
+            "default_updated": self.default_updated,
+            "default": self.default,
             "intent": self.intent,
             "tps": self.tps,
             "rtf": self.rtf,
@@ -224,7 +232,9 @@ class ProfileCatalog:
         cfg = load_profiles_config(self._path)
         used_by = self._used_by_index()
         items: list[Any] = [
-            self._resolve_item(name, profile, used_by=tuple(used_by.get(name, ())))
+            self._with_edit_marks(
+                self._resolve_item(name, profile, used_by=tuple(used_by.get(name, ()))), cfg
+            )
             for name, profile in cfg.profile.items()
         ]
         if include_quarantined:
@@ -253,7 +263,7 @@ class ProfileCatalog:
                 code="profiles.not_found",
                 details={"profile": name, "available": sorted(cfg.profile)},
             )
-        return self._resolve_item(name, profile)
+        return self._with_edit_marks(self._resolve_item(name, profile), cfg)
 
     def create(self, name: str, profile: ProfileConfig) -> ResolvedProfile:
         profile = screen_profile(name, profile)
@@ -270,7 +280,6 @@ class ProfileCatalog:
         return self._resolve_item(name, profile)
 
     def update(self, name: str, patch: ProfilePatch) -> ResolvedProfile:
-        self._guard_custom(name)
         with self._lock:
             catalog = load_profiles_config(self._path)
             existing = catalog.profile.get(name)
@@ -329,9 +338,50 @@ class ProfileCatalog:
             # patch that moves either one is screened against the merged pair.
             if patch.ctx_size is not UNSET or patch.flags is not None or family_moved:
                 screen_profile_context(name, updated.ctx_size, updated.flags, runtime_family=family)
+            if name in SEED_PROFILES:
+                # A built-in is edited in place: the edit is kept beside the shipped
+                # seed with its stamp. An edit back to the shipped values is no edit.
+                if updated == ProfileConfig.model_validate(SEED_PROFILES[name]):
+                    catalog.edited.pop(name, None)
+                else:
+                    catalog.edited[name] = seed_stamp(name)
             catalog.profile[name] = updated
             save_profiles_config(catalog, self._path)
-        return self._resolve_item(name, updated)
+            return self._with_edit_marks(self._resolve_item(name, updated), catalog)
+
+    def restore(self, name: str) -> ResolvedProfile:
+        """Put a built-in profile back to the values hal0 ships, dropping the edit."""
+        if name not in SEED_PROFILES:
+            raise Conflict(
+                f"profile {name!r} is not a built-in profile, so it has no default to restore",
+                code="profiles.not_seed",
+                details={"profile": name},
+            )
+        with self._lock:
+            catalog = load_profiles_config(self._path)
+            catalog.edited.pop(name, None)
+            seed = ProfileConfig.model_validate(SEED_PROFILES[name])
+            catalog.profile[name] = seed
+            save_profiles_config(catalog, self._path)
+            return self._with_edit_marks(self._resolve_item(name, seed), catalog)
+
+    @staticmethod
+    def _with_edit_marks(item: ResolvedProfile, catalog: Any) -> ResolvedProfile:
+        """Add the edited and default-updated marks, and the shipped values to restore to."""
+        stamp = catalog.edited.get(item.name)
+        if stamp is None:
+            return item
+        shipped = ProfileConfig.model_validate(SEED_PROFILES[item.name])
+        return replace(
+            item,
+            edited=True,
+            default_updated=stamp != seed_stamp(item.name),
+            default={
+                "flags": shipped.flags,
+                "ctx_size": shipped.ctx_size,
+                "enable_thinking": shipped.enable_thinking,
+            },
+        )
 
     def delete(self, name: str) -> None:
         self._guard_custom(name)
