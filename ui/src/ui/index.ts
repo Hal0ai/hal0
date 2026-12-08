@@ -1,5 +1,11 @@
 export { Banner } from './Banner'
 export { Button } from './Button'
+export { ConfirmModal } from './ConfirmModal'
+export { Drawer } from './Drawer'
+export { Menu } from './Menu'
+export { Modal } from './Modal'
+export { Tip } from './Tip'
+export { ToastHost, toast } from './Toast'
 export { Card } from './Card'
 export { Chip } from './Chip'
 export { CopyButton, copyWithToast } from './CopyButton'
@@ -19,5 +25,5 @@ export type { IconName } from './icons'
 /** Class names owned by the shared set; areas must not restyle them (list-lint). */
 export const SHARED_CLASSES: readonly string[] = [
   'u-btn', 'u-iconbtn', 'u-chip', 'u-switch', 'u-seg', 'u-tabs', 'u-tab', 'u-card', 'u-kv', 'u-banner',
-  'u-strip', 'u-field', 'u-input', 'u-meter', 'u-spark', 'u-empty', 'u-icon', 'u-mark',
+  'u-strip', 'u-menu', 'u-drawer', 'u-modal', 'u-scrim', 'u-toast', 'u-field', 'u-input', 'u-meter', 'u-spark', 'u-empty', 'u-icon', 'u-mark',
 ]
