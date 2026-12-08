@@ -334,7 +334,8 @@ export const handlers: MockHandler[] = [
   {
     method: 'GET',
     path: /^\/api\/slots$/,
-    reply: (_req, state) => ok(storeFor(state).slots),
+    // The real list carries both: `state` from the snapshot and `status` added by the serialiser.
+    reply: (_req, state) => ok(storeFor(state).slots.map((s) => ({ ...s, state: (s as { state?: string }).state ?? s.status }))),
   },
   {
     method: 'POST',
