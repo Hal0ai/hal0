@@ -379,7 +379,8 @@ export const handlers: MockHandler[] = [
       else if (action === 'restart') slot.status = 'ready'
       else if (action === 'swap') {
         const body = (req.body ?? {}) as Record<string, unknown>
-        if (typeof body.model === 'string') slot.model = body.model
+        if (typeof body.model_id !== 'string') return { status: 400, body: { detail: 'swap.missing_model' } }
+        slot.model = body.model_id
         slot.status = 'ready'
       } else slot.status = 'ready'
       return ok(slot)

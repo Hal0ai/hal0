@@ -17,6 +17,8 @@ export interface SlotAction {
 export interface SlotsTabProps {
   rows: SlotRow[]
   totalBytes: number
+  /** Held by other guests of the pool: the `sys` part of the bar. */
+  otherBytes?: number
   /** The slot with a request in flight; its actions wait. */
   pending: string | null
   onAction(action: SlotAction): void
@@ -160,9 +162,9 @@ function slotColumns(calledBy: string, pending: string | null, onAction: (a: Slo
   ]
 }
 
-export function SlotsTab({ rows, totalBytes, pending, onAction, onOpen, onCreate }: SlotsTabProps) {
+export function SlotsTab({ rows, totalBytes, otherBytes = 0, pending, onAction, onOpen, onCreate }: SlotsTabProps) {
   const used = rows.reduce((n, r) => n + (r.memBytes ?? 0), 0)
-  const free = Math.max(0, totalBytes - used)
+  const free = Math.max(0, totalBytes - used - otherBytes)
   return (
     <div className="slots-tab">
       <section className="slots-mem" aria-label={COPY.label.memoryHead}>
@@ -177,7 +179,7 @@ export function SlotsTab({ rows, totalBytes, pending, onAction, onOpen, onCreate
             {bytes(free)} <i>{COPY.label.freeOf} {bytes(totalBytes)}</i>
           </span>
         </div>
-        <MemBar rows={rows} total={totalBytes} free={free} />
+        <MemBar rows={rows} total={totalBytes} free={free} other={otherBytes} />
       </section>
       {rows.length === 0 ? <EmptyState title={say('noSlots')} /> : null}
       {slotGroups(rows).map((g, gi) => (
@@ -208,9 +210,10 @@ export function SlotsTab({ rows, totalBytes, pending, onAction, onOpen, onCreate
   )
 }
 
-function MemBar({ rows, total, free }: { rows: SlotRow[]; total: number; free: number }) {
+function MemBar({ rows, total, free, other }: { rows: SlotRow[]; total: number; free: number; other: number }) {
   const held = rows.filter((r) => (r.memBytes ?? 0) > 0)
   const parts: ComponentProps<typeof Meter>['parts'] = held.map((r) => ({ key: r.name, value: r.memBytes ?? 0, tone: 'live', tip: `${r.name}: ${bytes(r.memBytes ?? 0)}`, lane: laneOf(r.name), label: r.name }))
+  if (other > 0) parts.unshift({ key: 'sys', value: other, tone: 'idle', tip: `${COPY.label.sys}: ${bytes(other)}`, lane: 'sys', label: COPY.label.sys })
   parts.push({ key: 'free', value: free, tone: 'idle', tip: `${COPY.label.free}: ${bytes(free)}`, lane: 'free', label: '' })
-  return <Meter parts={parts} total={Math.max(total, held.reduce((n, r) => n + (r.memBytes ?? 0), 0))} />
+  return <Meter parts={parts} total={Math.max(total, other + held.reduce((n, r) => n + (r.memBytes ?? 0), 0))} />
 }

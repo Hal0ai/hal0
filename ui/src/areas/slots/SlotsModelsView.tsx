@@ -4,11 +4,12 @@ import './slots.css'
 import { useMemo, useState } from 'react'
 import { api } from '../../api/client'
 import { V2, useAreaMutation, useAreaQuery } from '../../api/v2'
+import { useBoxMemory } from '../../api/v2/boxMemory'
 import type { Agent } from '../../api/v2/types'
 import { toHash, type Route } from '../../app/route'
 import { Button, EmptyState, PageHeader, Tabs, toast, Unavailable } from '../../ui'
 import { COPY, say } from './copy'
-import { applyPulls, backendRows, catalogRows, modelRows, profileRows, providerRows, pullRows, ROUTES, slotRows, withParallel, type SlotRow } from './rows'
+import { applyPulls, backendRows, catalogRows, modelRows, profileRows, providerRows, pullRows, ROUTES, slotRows, SLOT_TYPE, withParallel, type SlotRow } from './rows'
 import { ModelsTab, type ModelAction } from './ModelsTab'
 import { BackendsTab, type BackendAction } from './BackendsTab'
 import { ProfilesTab, type ProfileAction } from './ProfilesTab'
@@ -20,18 +21,12 @@ export type TabId = 'slots' | 'models' | 'profiles' | 'backends'
 
 const TAB_IDS: readonly TabId[] = ['slots', 'models', 'profiles', 'backends']
 
-interface Hardware {
-  vram_total_mb?: number
-  gtt_total_mb?: number
-  ram_total_mb?: number
-}
-
 interface RunnerImages {
   images?: unknown[]
   families?: unknown[]
 }
 
-const MB = 1024 * 1024
+const GB = 1024 ** 3
 
 type Pending = Promise<unknown>
 
@@ -48,7 +43,6 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const modelsQ = useAreaQuery<{ models?: unknown[] }>(['models'], ROUTES.models)
   const profilesQ = useAreaQuery<unknown[]>(['profiles'], ROUTES.profiles)
   const imagesQ = useAreaQuery<RunnerImages>(['runner-images'], ROUTES.runnerImages)
-  const hardwareQ = useAreaQuery<Hardware>(['hardware'], ROUTES.hardware)
   const catalogueQ = useAreaQuery<{ pullable?: unknown[] }>(['model-catalog'], ROUTES.catalogue)
   const pullsQ = useAreaQuery<unknown[]>(['model-pulls'], ROUTES.pulls)
   const upstreamsQ = useAreaQuery<unknown[]>(['upstreams'], ROUTES.upstreams)
@@ -58,7 +52,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const restart = useAreaMutation('POST', (name: string) => ROUTES.restart(name), { invalidate: [['slots']] })
   const create = useAreaMutation('POST', () => ROUTES.slots, { invalidate: [['slots']] })
   const rename = useAreaMutation('POST', (body: { from: string; new_name: string }) => ROUTES.rename(body.from), { invalidate: [['slots']] })
-  const swap = useAreaMutation('POST', (body: { name: string; model: string }) => ROUTES.swap(body.name), { invalidate: [['slots']] })
+  const swap = useAreaMutation('POST', (body: { name: string; model_id: string }) => ROUTES.swap(body.name), { invalidate: [['slots']] })
   const remove = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.slot(body.name), { invalidate: [['slots']] })
   const pull = useAreaMutation('POST', (body: { id: string }) => ROUTES.modelPull(body.id), { invalidate: [['model-pulls'], ['models']] })
   const cancelPull = useAreaMutation('POST', (body: { id: string }) => ROUTES.modelPullCancel(body.id), { invalidate: [['model-pulls']] })
@@ -94,12 +88,10 @@ export function SlotsModelsView({ route }: { route: Route }) {
     [catalogueQ, models, pulls],
   )
   const providers = useMemo(() => (upstreamsQ.status === 'ok' ? providerRows(upstreamsQ.data, rows) : []), [upstreamsQ, rows])
-  const totalBytes = useMemo(() => {
-    if (hardwareQ.status !== 'ok') return rows.reduce((n, r) => n + (r.memBytes ?? 0), 0)
-    const h = hardwareQ.data
-    const mb = (h.vram_total_mb ?? 0) + (h.gtt_total_mb ?? 0) + (h.ram_total_mb ?? 0)
-    return mb > 0 ? mb * MB : rows.reduce((n, r) => n + (r.memBytes ?? 0), 0)
-  }, [hardwareQ, rows])
+  // One budget feeds this page and Activity (ADR-0039); the GPU pool and the RAM are never summed.
+  const memory = useBoxMemory()
+  const totalBytes = memory ? memory.totalGb * GB : rows.reduce((n, r) => n + (r.memBytes ?? 0), 0)
+  const otherBytes = memory ? memory.otherGb * GB : 0
 
   const run = async (name: string, call: () => Pending, failure: string) => {
     setPendingSlot(name)
@@ -130,11 +122,11 @@ export function SlotsModelsView({ route }: { route: Route }) {
     const failure = body.kind === 'rename' ? 'renameFailed' : body.kind === 'swap' ? 'swapFailed' : body.kind === 'delete' ? 'deleteFailed' : null
     try {
       if (body.kind === 'create') {
-        await create.run({ name: body.name, type: body.job, model: body.model, profile: body.profile })
+        await create.run({ name: body.name, type: SLOT_TYPE[body.job], model: body.model, profile: body.profile })
       } else if (body.kind === 'rename') {
         await rename.run({ from: body.row.name, new_name: body.name })
       } else if (body.kind === 'swap') {
-        await swap.run({ name: body.row.name, model: body.model })
+        await swap.run({ name: body.row.name, model_id: body.model })
       } else {
         await remove.run({ name: body.row.name })
       }
@@ -224,7 +216,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
         }
       />
       {tab === 'slots' ? (
-        <SlotsTab rows={rows} totalBytes={totalBytes} pending={pendingSlot} onAction={onAction} onOpen={setDrawer} onCreate={() => setModal({ kind: 'create' })} />
+        <SlotsTab rows={rows} totalBytes={totalBytes} otherBytes={otherBytes} pending={pendingSlot} onAction={onAction} onOpen={setDrawer} onCreate={() => setModal({ kind: 'create' })} />
       ) : tab === 'models' ? (
         <ModelsTab
           box={models}

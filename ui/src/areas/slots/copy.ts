@@ -59,6 +59,7 @@ export const COPY: Copy = {
     addModel: 'Add a model',
     file: 'File',
     free: 'Free',
+    sys: 'System',
     addProvider: 'Add provider',
     newSlot: 'New slot',
     tokPerS: 'tok/s',

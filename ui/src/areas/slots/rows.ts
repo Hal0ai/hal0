@@ -370,11 +370,30 @@ export function catalogFit(row: ModelRow, freeBytes: number): { tone: Tone; tip:
   return { tone: 'err', tip: COPY.state.tooBig }
 }
 
+/** The pinned slot that holds the memory engine's own models; it has its own area. */
+export const MEMORY_SLOT = 'memory'
+
+/** The `type` names `POST /api/slots` accepts (`model_meta.SLOT_TYPES`), by the job the form picks. */
+export const SLOT_TYPE: Record<SlotJob, string> = {
+  text: 'llm',
+  image: 'image',
+  stt: 'transcription',
+  tts: 'tts',
+  embed: 'embedding',
+  rerank: 'reranking',
+}
+
+/** A row the list shows: a real lifecycle slot, not a synthetic upstream and not the memory slot. */
+function isModelHost(s: unknown): boolean {
+  const o = asObj(s)
+  return o._synthetic !== true && str(o.name) !== MEMORY_SLOT
+}
+
 /** The slot rows of one box. Agents give the callers column. */
 export function slotRows(slots: unknown[], agents: Agent[] = [], models: ModelRow[] = []): SlotRow[] {
   const byModel = new Map(models.map((m) => [m.id, m]))
   const byName = new Map(models.map((m) => [m.name, m]))
-  return asList(slots).map((s) => {
+  return asList(slots).filter(isModelHost).map((s) => {
     const o = asObj(s)
     const name = str(o.name) ?? ''
     const job = slotJob(str(o.type), str(o.group))
