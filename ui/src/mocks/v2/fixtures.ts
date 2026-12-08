@@ -69,7 +69,7 @@ export const BANKS: Bank[] = [
 ]
 
 export const MEMORIES: MemoryItem[] = [
-  { id: 'mem-1', text: 'The site deploys from the main branch.', bank: 'shared', tags: ['plan'], kind: 'fact', agent: 'hal0', install: null, run: 'run-4f2a', promoted_from: null, created_at: T },
+  { id: 'mem-1', text: 'The site deploys from the main branch.', bank: 'shared', tags: ['plan'], kind: 'fact', agent: 'hal0', created_at: T },
 ]
 
 export const PLUGIN_HEALTH: PluginHealth = { agent: 'hal0', pieces: { provider: 'ok', memory: 'ok', map: 'ok', runs: 'ok', events: 'ok' } }

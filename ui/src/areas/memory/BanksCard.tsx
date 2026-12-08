@@ -1,9 +1,13 @@
-import { AgentMark, Banner, Card, EmptyState, Icon, ListGrid, Menu, StateMark, Switch, Unavailable, count, type Column } from '../../ui'
-import type { BankRow } from '../../api/v2/memory'
+import type { ReactNode } from 'react'
+import { AgentMarks, Banner, Button, Card, EmptyState, Icon, ListGrid, Menu, StateMark, Switch, Unavailable, count, relTime, type Column } from '../../ui'
+import { bankWho, type BankRow } from '../../api/v2/memory'
+import type { Agent } from '../../api/v2/types'
 import { COPY, text } from './copy'
 
 export interface BanksCardProps {
   banks: BankRow[]
+  /** The agents with their grants: who reads and who writes each bank. Empty when the list could not be read. */
+  agents: Agent[]
   /** Set when the banks list could not be read: the card shows why, with a retry, instead of an empty table. */
   unavailable?: { reason: string; retry(): void }
   /** True when every bank has consolidation on. */
@@ -16,18 +20,43 @@ export interface BanksCardProps {
   onRunNow: (id: string) => void
   onOpenMemories: (bank: BankRow) => void
   onEmptyBank: (bank: BankRow) => void
+  onOpenAgents: () => void
 }
 
-/** The consolidation mark of one bank: on, off, or running now. */
-function BankMark({ bank, running }: { bank: BankRow; running: string | null }) {
+/** A cell that folds under the bank name on a phone: its column name shows there, since the header row does not. */
+function Folded({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <span className="mm-fold">
+      <span className="mm-fold-k">{label}</span>
+      {children}
+    </span>
+  )
+}
+
+/** What the engine says about the last consolidation of one bank, in words. */
+function lastResult(bank: BankRow): string | null {
+  if (bank.last_result) return bank.last_result
+  return bank.last_consolidated_at ? text.lastMerge(relTime(bank.last_consolidated_at, new Date())) : null
+}
+
+/** The consolidation mark of one bank: on, off, failed, or running now. */
+function ConsolMark({ bank, running }: { bank: BankRow; running: string | null }) {
   if (running === bank.id) return <StateMark tone="live" tip={COPY.state.running} />
-  if (bank.consolidation) return <StateMark tone="ok" tip={COPY.text.bankOnTip(bank.last_result)} />
+  if ((bank.failed_consolidation ?? 0) > 0) return <StateMark tone="err" tip={text.consolidationFailedTip(bank.failed_consolidation ?? 0)} />
+  if (bank.consolidation) return <StateMark tone="ok" tip={COPY.text.bankOnTip(lastResult(bank))} />
   return <StateMark tone="idle" tip={COPY.text.bankOffTip(bank.kind === 'private')} />
+}
+
+/** The health mark of one bank: failed writes, writes waiting, or nothing wrong. */
+function HealthMark({ bank }: { bank: BankRow }) {
+  if (bank.failed > 0) return <StateMark tone="err" tip={text.failedStores(bank.failed)} />
+  if (bank.waiting > 0) return <StateMark tone="warn" tip={text.waitingStores(bank.waiting)} />
+  return <StateMark tone="ok" tip={COPY.text.bankHealthy} />
 }
 
 /** The banks table. One grid, one template, every row the same. */
 export function BanksCard(props: BanksCardProps) {
-  const { banks, unavailable, allOn, running, error, onToggle, onToggleAll, onRunNow, onOpenMemories, onEmptyBank } = props
+  const { banks, agents, unavailable, allOn, running, error, onToggle, onToggleAll, onRunNow, onOpenMemories, onEmptyBank, onOpenAgents } = props
   const on = banks.filter((b) => b.consolidation).length
 
   const columns: Column<BankRow>[] = [
@@ -36,15 +65,49 @@ export function BanksCard(props: BanksCardProps) {
       header: '',
       kind: 'mark',
       phone: 'line',
-      cell: (b) => <BankMark bank={b} running={running} />,
+      cell: (b) => <HealthMark bank={b} />,
     },
     {
       key: 'bank',
       header: COPY.header.bank,
       kind: 'text',
       phone: 'line',
-      tip: (b) => b.id,
-      cell: (b) => b.name,
+      tip: (b) => `${b.name}. ${b.id}`,
+      cell: (b) => (
+        <span className="mm-bank-name">
+          {b.kind === 'private' ? (
+            <span className="mm-bank-lock" data-tip={COPY.tip.bankPrivate}>
+              <Icon name="lock" />
+            </span>
+          ) : null}
+          <span>{b.name}</span>
+        </span>
+      ),
+    },
+    {
+      key: 'read',
+      header: COPY.header.read,
+      kind: 'pill',
+      phone: 1,
+      cell: (b) => <Folded label={COPY.header.read}><AgentMarks names={bankWho(agents, b).read} /></Folded>,
+    },
+    {
+      key: 'write',
+      header: COPY.header.write,
+      kind: 'pill',
+      phone: 2,
+      cell: (b) => <Folded label={COPY.header.write}><AgentMarks names={bankWho(agents, b).write} /></Folded>,
+    },
+    {
+      key: 'consol',
+      header: COPY.header.consol,
+      kind: 'pill',
+      phone: 3,
+      cell: (b) => (
+        <Folded label={COPY.header.consol}>
+          <ConsolMark bank={b} running={running} />
+        </Folded>
+      ),
     },
     {
       key: 'memories',
@@ -54,19 +117,18 @@ export function BanksCard(props: BanksCardProps) {
       cell: (b) => count(b.memories),
     },
     {
-      key: 'agent',
-      header: COPY.header.agent,
-      kind: 'pill',
-      phone: 'drop',
-      cell: (b) => (b.agent ? <AgentMark name={b.agent} /> : null),
+      key: 'waiting',
+      header: COPY.header.waiting,
+      kind: 'num',
+      phone: 4,
+      cell: (b) => <Folded label={COPY.header.waiting}>{count(b.waiting)}</Folded>,
     },
     {
-      key: 'result',
-      header: COPY.header.result,
-      kind: 'text',
-      phone: 'drop',
-      tip: (b) => b.last_result ?? '',
-      cell: (b) => b.last_result ?? '',
+      key: 'failed',
+      header: COPY.header.failed,
+      kind: 'num',
+      phone: 5,
+      cell: (b) => <Folded label={COPY.header.failed}>{count(b.failed)}</Folded>,
     },
     {
       key: 'actions',
@@ -121,6 +183,14 @@ export function BanksCard(props: BanksCardProps) {
         empty={<EmptyState title={COPY.text.noBanks} />}
       />
       )}
+      <div className="mm-bank-foot">
+        <span>{COPY.text.banksFoot}</span>
+        <span className="mm-spacer" />
+        <Button variant="ghost" size="sm" onClick={onOpenAgents}>
+          {COPY.action.openAgents}
+          <Icon name="right" />
+        </Button>
+      </div>
     </Card>
   )
 }

@@ -1,98 +1,156 @@
-import { AgentMark, Chip, EmptyState, Icon, ListGrid, Segmented, Select, Switch, count, relTime, type Column } from '../../ui'
-import { bankLabel, memoryHow, type BankRow } from '../../api/v2/memory'
+import { useEffect, useState } from 'react'
+import { AgentMark, Chip, EmptyState, Icon, ListGrid, Menu, Segmented, count, type Column, type IconName } from '../../ui'
+import { TextInput } from '../../ui'
+import { bankLabel, memoryHow, readableTags, type BankRow, type MemoryHow } from '../../api/v2/memory'
 import type { MemoryItem } from '../../api/v2/types'
+import { KINDS, shortDate, type MemoryFilters } from './filter'
 import { GraphView } from './GraphView'
+import { BankPicker } from './BankPicker'
 import { TagChip } from './TagChip'
 import { COPY, text } from './copy'
 
-export interface MemoryFilters {
-  tag: string
-  kind: string
-  promoted: boolean
-}
-
 export interface MemoriesTabProps {
+  /** The memories after every filter, best match first when a search is on. */
   items: MemoryItem[]
+  /** How many the bank holds before the filters. */
+  total: number
+  /** The loaded page of the bank, for the tag and kind counts. */
+  page: MemoryItem[]
   banks: BankRow[]
-  /** The picture: the list or the graph. */
-  view: 'list' | 'graph'
-  /** The bank whose memories are listed. */
   bank: string
   filters: MemoryFilters
-  onBank: (bank: string) => void
-  onFilter: (next: { tag?: string; kind?: string; promoted?: boolean }) => void
-  onOpen: (item: MemoryItem) => void
-  onView: (view: 'list' | 'graph') => void
+  view: 'list' | 'graph'
+  searching: boolean
+  /** The engine could not search, so the words matched the loaded page only. */
+  searchFellBack: boolean
+  onBank: (id: string) => void
+  onFilter: (next: Partial<MemoryFilters>) => void
+  onOpen: (m: MemoryItem) => void
+  onOpenId: (id: string) => void
+  onView: (v: 'list' | 'graph') => void
   onAdd: () => void
   onExport: () => void
 }
 
-/** The mark says how the memory was saved: asked for, caught by a hook, or promoted. */
+const HOW_ICON: Record<MemoryHow, IconName> = { asked: 'hand', hook: 'bolt', consolidated: 'refresh' }
+const KIND_TIP: Record<(typeof KINDS)[number], string> = {
+  fact: COPY.tip.kindFact,
+  event: COPY.tip.kindEvent,
+  learned: COPY.tip.kindLearned,
+}
+const KIND_TONE: Record<(typeof KINDS)[number], 'info' | 'warn' | 'ok'> = { fact: 'info', event: 'warn', learned: 'ok' }
+
+/** How the memory got here: asked for, caught by a hook, or written by consolidation. */
 function HowMark({ item }: { item: MemoryItem }) {
   const how = memoryHow(item)
-  if (how === 'promoted') return <span className="u-mark u-mark-ok" role="img" aria-label={COPY.state.promoted} data-tip={COPY.tip.howPromoted} tabIndex={0} />
-  if (how === 'hook') return <span className="u-mark u-mark-live" role="img" aria-label={COPY.state.hook} data-tip={COPY.tip.howHook} tabIndex={0} />
-  return <span className="u-mark u-mark-idle" role="img" aria-label={COPY.state.asked} data-tip={COPY.tip.howAsked} tabIndex={0} />
+  return (
+    <span className="mm-how" data-how={how} role="img" aria-label={text.howLabel(how)} data-tip={text.howLabel(how)} tabIndex={0}>
+      <Icon name={HOW_ICON[how]} />
+    </span>
+  )
+}
+
+/** The search box. It sends the words on after a short pause, and on Enter. */
+function SearchBox({ value, onSearch }: { value: string; onSearch: (q: string) => void }) {
+  const [draft, setDraft] = useState(value)
+  useEffect(() => setDraft(value), [value])
+  useEffect(() => {
+    if (draft === value) return
+    const t = setTimeout(() => onSearch(draft), 300)
+    return () => clearTimeout(t)
+  }, [draft, value, onSearch])
+  return (
+    <span className="mm-search">
+      <Icon name="search" />
+      <TextInput value={draft} onChange={setDraft} placeholder={COPY.label.search} label={COPY.label.search} onCommit={() => onSearch(draft)} />
+      {draft ? (
+        <button
+          type="button"
+          className="u-iconbtn"
+          aria-label={COPY.action.clear}
+          onClick={() => {
+            setDraft('')
+            onSearch('')
+          }}
+        >
+          <Icon name="close" />
+        </button>
+      ) : null}
+    </span>
+  )
 }
 
 /** The memories of one bank. One grid, one template, every row the same. */
 export function MemoriesTab(props: MemoriesTabProps) {
-  const { items, banks, bank, filters, view, onBank, onFilter, onOpen, onView, onAdd, onExport } = props
-  const tags = [...new Set(items.flatMap((m) => m.tags))].sort()
-  const bankNames = new Map(banks.map((b) => [b.id, bankLabel(b)]))
+  const { items, total, page, banks, bank, filters, view, searching, searchFellBack, onBank, onFilter, onOpen, onOpenId, onView, onAdd, onExport } = props
+  const current = banks.find((b) => b.id === bank)
+  const kinds = { fact: 0, event: 0, learned: 0 }
+  for (const m of page) kinds[m.kind] += 1
+  const tagCount = new Map<string, number>()
+  for (const m of page) for (const t of m.tags) if (!t.startsWith('visibility:')) tagCount.set(t, (tagCount.get(t) ?? 0) + 1)
+  const tags = [...tagCount].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  const wrongCount = page.filter((m) => m.state === 'invalidated').length
+  const narrowed = Boolean(filters.q || filters.kind || filters.tag)
 
   const columns: Column<MemoryItem>[] = [
-    {
-      key: 'how',
-      header: '',
-      kind: 'mark',
-      phone: 'line',
-      cell: (m) => <HowMark item={m} />,
-    },
+    { key: 'how', header: '', kind: 'mark', phone: 'line', cell: (m) => <HowMark item={m} /> },
     {
       key: 'text',
       header: COPY.header.memories,
       kind: 'text',
       phone: 'line',
       tip: (m) => m.text,
-      cell: (m) => m.text,
+      cell: (m) => (
+        <span className="mm-text">
+          <span className="mm-text-line">{m.text}</span>
+          {m.state === 'invalidated' ? (
+            <span className="mm-wrong" data-tip={COPY.tip.wrongStrip}>
+              <Icon name="x" />
+              {COPY.label.markedWrong}
+            </span>
+          ) : null}
+        </span>
+      ),
     },
     {
-      key: 'when',
-      header: COPY.header.when,
-      kind: 'num',
-      phone: 'line',
-      cell: (m) => relTime(m.created_at, new Date()),
-    },
-    {
-      key: 'bank',
-      header: COPY.header.bank,
+      key: 'kind',
+      header: COPY.header.kind,
       kind: 'pill',
       phone: 'drop',
-      cell: (m) => <Chip tone="mem">{bankNames.get(m.bank) ?? m.bank}</Chip>,
-    },
-    {
-      key: 'agent',
-      header: COPY.header.agent,
-      kind: 'pill',
-      phone: 'drop',
-      tip: (m) => [m.agent, m.install, m.run].filter(Boolean).join(' · '),
-      cell: (m) => (m.agent ? <AgentMark name={m.agent} /> : null),
+      cell: (m) => (
+        <span className="mm-kind" data-kind={KIND_TONE[m.kind]} data-tip={KIND_TIP[m.kind]} tabIndex={0}>
+          {text.kindLabel(m.kind)}
+        </span>
+      ),
     },
     {
       key: 'tags',
       header: COPY.header.tags,
       kind: 'chips',
       phone: 'drop',
-      tip: (m) => m.tags.join(', '),
+      tip: (m) => readableTags(m).join(', '),
       cell: (m) => (
         <span className="mm-chips">
-          <Chip>{text.kindLabel(m.kind)}</Chip>
-          {m.tags.map((t) => (
+          {readableTags(m).map((t) => (
             <TagChip key={t} tag={t} />
           ))}
         </span>
       ),
+    },
+    {
+      key: 'agent',
+      header: COPY.header.agent,
+      kind: 'pill',
+      phone: 'drop',
+      cell: (m) => (m.agent ? <AgentMark name={m.agent} /> : null),
+    },
+    {
+      key: 'when',
+      header: COPY.header.when,
+      kind: 'num',
+      phone: 'line',
+      tip: (m) => m.created_at,
+      cell: (m) => shortDate(m.created_at),
     },
     {
       key: 'actions',
@@ -107,34 +165,72 @@ export function MemoriesTab(props: MemoriesTabProps) {
     },
   ]
 
+  const empty =
+    total === 0 && !narrowed ? (
+      <EmptyState
+        title={`${text.bankEmpty(current?.name ?? bank)}. ${current?.agent ? text.emptyPrivate(current.agent) : COPY.text.emptyShared}`}
+        action={
+          <button type="button" className="u-btn u-btn-ghost u-btn-sm" onClick={onAdd}>
+            {COPY.action.addMemory}
+          </button>
+        }
+      />
+    ) : (
+      <EmptyState
+        title={`${COPY.text.noMatches} ${COPY.text.tryFewer}`}
+        action={
+          <button type="button" className="u-btn u-btn-ghost u-btn-sm" onClick={() => onFilter({ q: '', kind: '', tag: '' })}>
+            {COPY.action.clearFilters}
+          </button>
+        }
+      />
+    )
+
   return (
     <>
       <div className="mm-filters">
-        <Select
-          label={COPY.label.bank}
-          value={bank}
-          options={banks.map((b) => ({ value: b.id, label: bankLabel(b) }))}
-          onChange={onBank}
-        />
-        <Select
-          label={COPY.label.kind}
-          value={filters.kind}
-          options={[
-            { value: '', label: COPY.label.anyKind },
-            { value: 'fact', label: text.kindLabel('fact') },
-            { value: 'decision', label: text.kindLabel('decision') },
-            { value: 'outcome', label: text.kindLabel('outcome') },
-            { value: 'plan', label: text.kindLabel('plan') },
-          ]}
-          onChange={(v) => onFilter({ kind: v })}
-        />
-        <Select
-          label={COPY.label.tag}
-          value={filters.tag}
-          options={[{ value: '', label: COPY.label.anyTag }, ...tags.map((t) => ({ value: t, label: t }))]}
-          onChange={(v) => onFilter({ tag: v })}
-        />
-        <Switch label={COPY.label.promotedOnly} checked={filters.promoted} onChange={(v) => onFilter({ promoted: v })} />
+        <BankPicker banks={banks} bank={bank} onBank={onBank} fallbackCount={total} />
+        <SearchBox value={filters.q} onSearch={(q) => onFilter({ q })} />
+        <span className="mm-kinds" role="group" aria-label={COPY.label.kind}>
+          {KINDS.map((k) => (
+            <button
+              key={k}
+              type="button"
+              className="mm-kind-btn"
+              data-kind={KIND_TONE[k]}
+              aria-pressed={filters.kind === k}
+              data-tip={KIND_TIP[k]}
+              onClick={() => onFilter({ kind: filters.kind === k ? '' : k })}
+            >
+              <i className="mm-dot" />
+              {text.kindLabel(k)}
+              <span className="mm-count">{kinds[k]}</span>
+            </button>
+          ))}
+        </span>
+        {tags.length > 0 ? (
+          <Menu
+            label={COPY.label.tag}
+            trigger={
+              <button type="button" className="u-btn u-btn-ghost u-btn-sm" aria-label={COPY.label.tag} data-tip={COPY.tip.anyTag}>
+                <Icon name="hash" />
+                <span>{filters.tag || COPY.label.anyTag}</span>
+                <Icon name="caret" />
+              </button>
+            }
+            items={[
+              ...(filters.tag ? [{ key: '', label: COPY.label.anyTag, onSelect: () => onFilter({ tag: '' }) }] : []),
+              ...tags.slice(0, 40).map(([t, n]) => ({ key: t, label: `${t} · ${n}`, onSelect: () => onFilter({ tag: t }) })),
+            ]}
+          />
+        ) : null}
+        {wrongCount > 0 ? (
+          <button type="button" className="mm-kind-btn mm-wrong-btn" aria-pressed={filters.wrong} data-tip={COPY.tip.markedWrong} onClick={() => onFilter({ wrong: !filters.wrong })}>
+            <Icon name="x" />
+            {COPY.label.markedWrong}
+            <span className="mm-count">{wrongCount}</span>
+          </button>
+        ) : null}
         <span className="mm-spacer" />
         <Segmented
           label={COPY.label.view}
@@ -145,7 +241,9 @@ export function MemoriesTab(props: MemoriesTabProps) {
           ]}
           onChange={onView}
         />
-        <span className="mm-count">{count(items.length)}</span>
+        <span className="mm-count" aria-live="polite">
+          {searching ? COPY.text.searching : filters.q ? text.results(items.length) : narrowed ? text.shown(items.length, total) : count(total)}
+        </span>
         <button type="button" className="u-btn u-btn-ghost u-btn-sm" onClick={onExport}>
           {COPY.action.export}
         </button>
@@ -153,8 +251,9 @@ export function MemoriesTab(props: MemoriesTabProps) {
           {COPY.action.add}
         </button>
       </div>
+      {searchFellBack ? <p className="mm-note">{COPY.tip.searchFailed}</p> : null}
       {view === 'graph' ? (
-        <GraphView items={items} onOpen={(id) => onOpen(items.find((m) => m.id === id) ?? items[0])} />
+        <GraphView bank={bank} onOpen={onOpenId} />
       ) : (
         <ListGrid
           id="memories"
@@ -162,7 +261,7 @@ export function MemoriesTab(props: MemoriesTabProps) {
           groups={[{ key: 'memories', rows: items }]}
           rowKey={(m) => m.id}
           onRowClick={onOpen}
-          empty={<EmptyState title={COPY.text.noMemories} />}
+          empty={empty}
         />
       )}
     </>

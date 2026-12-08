@@ -1,138 +1,174 @@
-import { useState } from 'react'
-import { Banner, Button, Chip, ConfirmModal, EmptyState, Field, Icon, ListGrid, Menu, Modal, Select, StateMark, TextInput, Unavailable, relTime, type Column } from '../../ui'
-import { bankLabel, useDeleteMentalModel, useEditMentalModel, useMentalModels, useRefreshMentalModel, useToggleMentalModel, type BankRow, type MentalModel } from '../../api/v2/memory'
-import { COPY } from './copy'
+import { Banner, Button, Card, ListGrid, Menu, StateMark, Unavailable, type Column, type Tone } from '../../ui'
+import { useMemoryModels, type BankRow, type EngineSlot, type EngineState, type MemoryModels } from '../../api/v2/memory'
+import type { SlotLike } from '../../api/v2/types'
+import { COPY, text } from './copy'
 
 export interface ModelsTabProps {
   banks: BankRow[]
-  bank: string
-  onBank: (id: string) => void
+  engine: EngineState | null
+  slots: SlotLike[]
+  /** What the consolidation model runs on; null while it has not been read. */
+  consolidation: EngineSlot | null
+  error: string | null
+  busy: boolean
+  onMode: (on: boolean) => void
+  onEngine: (action: 'start' | 'stop' | 'restart') => void
+  onPickSlot: (slot: string) => void
 }
 
-/** The mental models of one bank. */
-export function ModelsTab({ banks, bank, onBank }: ModelsTabProps) {
-  const modelsQ = useMentalModels(bank)
-  const toggle = useToggleMentalModel()
-  const edit = useEditMentalModel()
-  const refresh = useRefreshMentalModel()
-  const del = useDeleteMentalModel()
-  const [renaming, setRenaming] = useState<MentalModel | null>(null)
-  const [name, setName] = useState('')
-  const [deleting, setDeleting] = useState<MentalModel | null>(null)
-  const names = new Map(banks.map((b) => [b.id, b.name]))
-  const report = (p: Promise<unknown>) => void p.catch(() => undefined)
+interface OwnRow {
+  key: string
+  job: string
+  model: string
+  where: string
+  tone: Tone
+  tip: string
+  action: 'slot' | null
+}
 
-  const columns: Column<MentalModel>[] = [
+const providerWord = (provider: string) => (!provider || provider === 'local' ? COPY.label.inEngine : provider)
+
+function ownRows(models: MemoryModels | null, consolidation: EngineSlot | null, slots: SlotLike[], consolOn: boolean): OwnRow[] {
+  const served = consolidation?.served_by ?? null
+  const slot = slots.find((s) => s.name === (served ?? consolidation?.extraction_slot))
+  const embeddingTone: Tone = models?.embedding.needsSwitch ? 'warn' : 'ok'
+  const decision = models?.decision
+  return [
     {
-      key: 'state',
-      header: '',
-      kind: 'mark',
-      phone: 'line',
-      cell: (m) => <StateMark tone={m.on ? 'ok' : 'idle'} tip={m.on ? COPY.tip.modelOn : COPY.tip.modelOff} />,
-    },
-    { key: 'name', header: COPY.label.modelName, kind: 'text', phone: 'line', tip: (m) => m.name, cell: (m) => m.name },
-    {
-      key: 'bank',
-      header: COPY.header.bank,
-      kind: 'pill',
-      phone: 'drop',
-      cell: (m) => <Chip tone="mem">{names.get(m.bank) ?? m.bank}</Chip>,
+      key: 'embedding',
+      job: COPY.label.embedding,
+      model: models?.embedding.model ?? '',
+      where: providerWord(models?.embedding.provider ?? ''),
+      tone: models ? embeddingTone : 'idle',
+      tip: models?.embedding.needsSwitch ? COPY.text.needsSwitch : COPY.tip.embeddingFixed,
+      action: null,
     },
     {
-      key: 'refreshed',
-      header: COPY.label.refreshed,
-      kind: 'num',
-      phone: 'drop',
-      cell: (m) => (m.refreshed_at ? relTime(m.refreshed_at, new Date()) : ''),
+      key: 'reranking',
+      job: COPY.label.reranking,
+      model: models?.reranker.model ?? '',
+      where: providerWord(models?.reranker.provider ?? ''),
+      tone: models ? 'ok' : 'idle',
+      tip: COPY.tip.ownModels,
+      action: null,
     },
+    {
+      key: 'consolidation',
+      job: COPY.label.consolidation,
+      model: consolOn ? (slot?.model ?? '') : COPY.label.off,
+      where: consolidation?.extraction_slot ?? '',
+      tone: !consolOn ? 'idle' : served ? 'ok' : 'err',
+      tip: !consolOn ? COPY.text.consolOffText : served ? COPY.tip.runsOn : COPY.text.noConsolModel,
+      action: 'slot',
+    },
+    {
+      key: 'decision',
+      job: COPY.label.decision,
+      model: decision?.enabled ? decision.model : COPY.label.off,
+      where: decision?.enabled ? providerWord(decision.provider) : decision && !decision.installed ? COPY.text.notInstalled : '',
+      tone: !decision?.enabled ? 'idle' : decision.reachable ? 'ok' : 'err',
+      tip: COPY.tip.decisionOff,
+      action: null,
+    },
+  ]
+}
+
+/** Memory's own models, the two settings, and the engine they run in. */
+export function ModelsTab(props: ModelsTabProps) {
+  const { banks, engine, slots, consolidation, error, busy, onMode, onEngine, onPickSlot } = props
+  const modelsQ = useMemoryModels()
+  const models = modelsQ.status === 'ok' ? modelsQ.data : null
+  const consolOn = banks.filter((b) => b.consolidation).length
+  const allOn = banks.length > 0 && consolOn === banks.length
+  const allOff = consolOn === 0
+  const engineOn = engine !== null && engine.enabled && engine.reachable
+  const rows = ownRows(models, consolidation, slots, consolOn > 0)
+  const modelSlots = slots.filter((s) => (s.type === 'llm' || s.type === 'text') && Boolean(s.model))
+  const current = consolidation?.extraction_slot ?? ''
+
+  const columns: Column<OwnRow>[] = [
+    { key: 'state', header: '', kind: 'mark', phone: 'line', cell: (r) => <StateMark tone={r.tone} tip={r.tip} /> },
+    { key: 'job', header: COPY.header.job, kind: 'text', phone: 'line', cell: (r) => r.job },
+    {
+      key: 'model',
+      header: COPY.header.model,
+      kind: 'text',
+      phone: 1,
+      tip: (r) => r.model,
+      cell: (r) => <span className="mm-model-name">{r.model}</span>,
+    },
+    { key: 'where', header: COPY.header.where, kind: 'text', phone: 2, tip: (r) => r.where, cell: (r) => r.where },
     {
       key: 'actions',
       header: '',
       kind: 'actions',
       phone: 'line',
-      cell: (m) => (
-        <Menu
-          label={`${COPY.action.more} ${m.name}`}
-          trigger={
-            <button type="button" className="u-iconbtn" aria-label={`${COPY.action.more} ${m.name}`}>
-              <Icon name="dots" />
-            </button>
-          }
-          items={[
-            { key: 'toggle', label: m.on ? COPY.action.turnModelOff : COPY.action.turnModelOn, onSelect: () => report(toggle.run({ bank: m.bank, id: m.id, on: !m.on })) },
-            {
-              key: 'rename',
-              label: COPY.action.rename,
-              onSelect: () => {
-                setName(m.name)
-                setRenaming(m)
-              },
-            },
-            { key: 'refresh', label: COPY.action.refresh, onSelect: () => report(refresh.run({ bank: m.bank, id: m.id })) },
-            { key: 'delete', label: COPY.action.delete, danger: true, onSelect: () => setDeleting(m) },
-          ]}
-        />
-      ),
+      cell: (r) =>
+        r.action === 'slot' ? (
+          <Menu
+            label={COPY.label.runsOn}
+            trigger={
+              <Button variant="ghost" size="sm">
+                {COPY.action.change}
+              </Button>
+            }
+            items={[...(current ? [current] : []), ...modelSlots.map((s) => s.name).filter((n) => n !== current)].map((name) => ({
+              key: name,
+              label: name,
+              icon: name === current ? ('ok' as const) : undefined,
+              onSelect: () => onPickSlot(name),
+            }))}
+          />
+        ) : null,
     },
   ]
 
-  const error = toggle.error ?? edit.error ?? refresh.error ?? del.error
-  const closeRename = () => setRenaming(null)
+  const mode = (on: boolean, checked: boolean, title: string, body: string) => (
+    <button type="button" role="radio" aria-checked={checked} className="mm-mode" disabled={busy || banks.length === 0} onClick={() => onMode(on)}>
+      <span className="mm-mode-head">
+        <span className="mm-mode-dot" aria-hidden="true" />
+        {title}
+      </span>
+      <span>{body}</span>
+    </button>
+  )
 
   return (
     <>
-      <div className="mm-filters">
-        <Select label={COPY.label.bank} value={bank} options={banks.map((b) => ({ value: b.id, label: bankLabel(b) }))} onChange={onBank} />
-        <span className="mm-spacer" />
-      </div>
       {error ? <Banner tone="err" title={error} /> : null}
-      {modelsQ.status === 'unavailable' ? (
-        <Unavailable reason={modelsQ.reason} retry={modelsQ.retry} />
-      ) : (
-        <ListGrid
-          id="mental-models"
-          columns={columns}
-          groups={[{ key: 'models', rows: modelsQ.status === 'ok' ? modelsQ.data : [] }]}
-          rowKey={(m) => m.id}
-          empty={<EmptyState title={COPY.text.noModels} />}
-        />
-      )}
-      <Modal
-        title={COPY.action.rename}
-        open={renaming !== null}
-        onClose={closeRename}
-        footer={
-          <>
-            <Button variant="ghost" onClick={closeRename}>
-              {COPY.action.cancel}
+      <div className="mm-modes" role="radiogroup" aria-label={COPY.tab.models}>
+        {mode(false, allOff, COPY.label.light, COPY.text.lightText)}
+        {mode(true, allOn, COPY.label.consolOnMode, COPY.text.consolText)}
+      </div>
+      {banks.length === 0 ? <span className="mm-note">{COPY.text.noBanksYet}</span> : null}
+      {!allOn && !allOff ? <span className="mm-note">{text.modeMixed(consolOn, banks.length)}</span> : null}
+      <Card title={COPY.label.ownModels} tip={COPY.tip.ownModels}>
+        {modelsQ.status === 'unavailable' ? <Unavailable reason={COPY.text.modelsUnavailable} retry={modelsQ.retry} /> : null}
+        {models?.embedding.needsSwitch ? <Banner tone="warn" title={COPY.text.needsSwitch} /> : null}
+        <ListGrid id="memory-models" columns={columns} groups={[{ key: 'all', rows }]} rowKey={(r) => r.key} empty={null} />
+      </Card>
+      <Card title={COPY.label.engine} tip={COPY.tip.engine}>
+        <div className="mm-engine">
+          <StateMark tone={engineOn ? 'ok' : 'err'} tip={engineOn ? COPY.state.engineOn : COPY.state.engineOff} />
+          <span className="mm-engine-text">{engineOn ? COPY.text.engineRunning : COPY.text.engineStopped}</span>
+          {engine?.version ? <span className="mm-note">{text.engineVersion(engine.version)}</span> : null}
+          <span className="mm-spacer" />
+          {engineOn ? (
+            <>
+              <Button variant="ghost" size="sm" icon="refresh" onClick={() => onEngine('restart')}>
+                {COPY.action.restart}
+              </Button>
+              <Button variant="ghost" size="sm" onClick={() => onEngine('stop')}>
+                {COPY.action.stop}
+              </Button>
+            </>
+          ) : (
+            <Button variant="primary" size="sm" onClick={() => onEngine('start')}>
+              {COPY.action.startMemory}
             </Button>
-            <Button
-              variant="primary"
-              onClick={() => {
-                if (!renaming || !name.trim()) return
-                void edit.run({ bank: renaming.bank, id: renaming.id, name: name.trim() }).then(closeRename, () => undefined)
-              }}
-            >
-              {COPY.action.save}
-            </Button>
-          </>
-        }
-      >
-        <Field label={COPY.label.modelName}>
-          <TextInput value={name} onChange={setName} label={COPY.label.modelName} />
-        </Field>
-      </Modal>
-      <ConfirmModal
-        title={COPY.action.delete}
-        open={deleting !== null}
-        onClose={() => setDeleting(null)}
-        onConfirm={async () => {
-          if (deleting) await del.run({ bank: deleting.bank, id: deleting.id })
-        }}
-        confirmLabel={COPY.action.delete}
-      >
-        <p>{COPY.tip.deleteModel}</p>
-      </ConfirmModal>
+          )}
+        </div>
+      </Card>
     </>
   )
 }

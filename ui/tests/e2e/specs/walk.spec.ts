@@ -9,15 +9,6 @@ const AREAS = ['chat', 'agents', 'slots', 'memory', 'activity', 'settings'] as c
 
 const current = (page: import('@playwright/test').Page) => page.locator('.app-rail-btn[aria-current=page]')
 
-forEachViewport('memory origin opens the run in Activity Runs', async ({ page }) => {
-  await page.goto('/#memory/memories')
-  await page.getByText('The pricing toggle is a client component, and its prices come from lib/prices.ts.').first().click()
-  await page.getByRole('button', { name: 'Open run' }).click()
-  await expect(page).toHaveURL(/#activity\/runs\/./)
-  await expect(page.locator('.u-tab[aria-selected=true]')).toHaveText('Runs')
-  await expectCleanText(page)
-})
-
 forEachViewport('a run id in the hash opens that run in Activity', async ({ page }) => {
   await page.goto('/#activity/runs')
   const first = page.locator('.u-list-row:not(.u-list-head)').first()

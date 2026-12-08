@@ -4,12 +4,12 @@
 // bank. The other routes this area reads are declared here, each cited to the
 // backend file that serves it, so the shared table stays one file per lane.
 import { useCallback, useRef, useState } from 'react'
-import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { Hal0Error, api, isSignedOut } from '../client'
 import { useAuthChallengeStore } from '../../stores/useAuthChallengeStore'
 import { V2 } from './endpoints'
 import { reasonFor, useAreaQuery, type AreaQuery } from './index'
-import type { Bank, MemoryItem, SlotLike } from './types'
+import type { Agent, Bank, MemoryItem, SlotLike } from './types'
 
 const enc = encodeURIComponent
 
@@ -17,7 +17,8 @@ const enc = encodeURIComponent
 export const SHARED_BANK = 'hal0:shared'
 
 /** One private bank per agent (backend plan lane E: src/hal0/memory/layout2.py). */
-export const privateBank = (agent: string): string => `hal0:agent:${agent}`
+const AGENT_BANK_PREFIX = 'hal0:agent:'
+export const privateBank = (agent: string): string => `${AGENT_BANK_PREFIX}${agent}`
 
 /** Routes this area reads that the shared 2.0 route table does not name. */
 export const MEM = {
@@ -25,6 +26,16 @@ export const MEM = {
   bankMemories: (bank: string) => `/api/memory/banks/${enc(bank)}/memories`,
   /** One memory of one bank; PATCH edits its text. src/hal0/api/routes/memory_admin.py:1082 */
   bankMemory: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/memories/${enc(id)}`,
+  /** The settings of one bank; `config.enable_observations` is its consolidation switch. src/hal0/api/routes/memory_admin.py:1014 */
+  bankConfig: (bank: string) => `/api/memory/banks/${enc(bank)}/config`,
+  /** Find memories in one bank by meaning: POST `{query, max_tokens}`, answer `{results}`. src/hal0/api/routes/memory_admin.py:1087 */
+  bankRecall: (bank: string) => `/api/memory/banks/${enc(bank)}/recall`,
+  /** The edit history of one observation (a consolidation summary). src/hal0/api/routes/memory_admin.py:1037 */
+  bankMemoryHistory: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/memories/${enc(id)}/history`,
+  /** The memories of one bank as a graph slice: `{nodes, edges, total_units, truncated}`. src/hal0/api/routes/memory_admin.py:412 */
+  bankSubgraph: (bank: string) => `/api/memory/banks/${enc(bank)}/graph/subgraph`,
+  /** Counters of one bank. src/hal0/api/routes/memory_admin.py:281 */
+  bankStats: (bank: string) => `/api/memory/banks/${enc(bank)}/stats`,
   /** Run consolidation for one bank now. src/hal0/api/routes/memory_admin.py:1195 */
   consolidate: (bank: string) => `/api/memory/banks/${enc(bank)}/consolidate`,
   /** Mental models of one bank. src/hal0/api/routes/memory_admin.py:1095 */
@@ -33,16 +44,18 @@ export const MEM = {
   mentalModel: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/mental-models/${enc(id)}`,
   /** Refresh one mental model. src/hal0/api/routes/memory_admin.py:1114 */
   mentalModelRefresh: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/mental-models/${enc(id)}/refresh`,
-  /** The knowledge base tree of one bank. src/hal0/api/routes/memory_admin.py:1128 */
-  knowledgeTree: (bank: string) => `/api/memory/banks/${enc(bank)}/knowledge-base/tree`,
-  /** One knowledge page, read-only (a 1.x engine serves no edit, refresh or delete of a page). src/hal0/api/routes/memory_admin.py:1152 */
-  knowledgePage: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/knowledge-base/pages/${enc(id)}`,
-  /** Create one knowledge page. src/hal0/api/routes/memory_admin.py:1134 */
-  knowledgePages: (bank: string) => `/api/memory/banks/${enc(bank)}/knowledge-base/pages`,
+  /** Directives of one bank: GET answers `{items}`. src/hal0/api/routes/memory_admin.py:1153 */
+  directives: (bank: string) => `/api/memory/banks/${enc(bank)}/directives`,
+  /** One directive: PATCH and DELETE. src/hal0/api/routes/memory_admin.py:1155 */
+  directive: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/directives/${enc(id)}`,
+  /** What hal0-api last did to keep mental models fresh (ADR-0060). src/hal0/api/routes/memory_admin.py:1374 */
+  refreshPolicy: '/api/memory/refresh-policy',
   /** The engine card. src/hal0/api/routes/memory_admin.py:199 */
   engine: '/api/memory/engine',
   /** The slot the engine runs on, and the slots it may use. src/hal0/api/routes/memory.py:510 */
   graphStatus: '/api/memory/graph/status',
+  /** Memory's own models: embeddings, reranker, decision model. src/hal0/api/routes/memory_lanes.py:391 */
+  models: '/api/memory/models',
   /** Set the slot the engine runs on. src/hal0/api/routes/memory.py:1045 */
   graph: '/api/memory/graph',
   /** The memory engine's lifecycle: start, stop, restart. src/hal0/api/routes/services.py:257 */
@@ -60,26 +73,59 @@ export const ENGINE_SERVICE = 'hindsight'
 export interface BankRow extends Bank {
   /** What the last consolidation run reported, in one line. Null when there was none. */
   last_result: string | null
+  /** Writes and consolidation runs the engine has not finished. */
+  waiting: number
+  /** Writes and consolidation runs that failed. */
+  failed: number
+  /** Consolidation runs the engine has queued but not finished (`pending_consolidation`). */
+  waiting_consolidation?: number
+  /** Consolidation runs that failed (`failed_consolidation`). */
+  failed_consolidation?: number
+  /** Writes that failed (`failed_operations`). */
+  failed_operations?: number
+  /** When the last consolidation finished (`last_consolidated_at`), or null when none has. */
+  last_consolidated_at?: string | null
 }
 
-/** A knowledge page of a bank. */
-export interface KnowledgePage {
-  id: string
-  title: string
-  bank: string
-  state: 'fresh' | 'stale'
-  updated_at: string
-  /** The mental model the page is generated from; refreshing the page refreshes that model. */
-  model_id: string | null
-}
+/** How fresh a mental model is: written from the bank's memories, behind them, or its last refresh failed. */
+export type ModelState = 'fresh' | 'stale' | 'failed'
 
-/** A mental model: a standing answer agents read instead of searching. */
+/** A mental model: a standing answer to a question, written from the memories of one bank. src/hal0/memory/hindsight_client.py:553 */
 export interface MentalModel {
   id: string
   name: string
   bank: string
-  on: boolean
+  /** The question it answers (`source_query`). */
+  question: string
+  /** The answer agents read (`content`); empty before the first refresh. */
+  content: string
+  tags: string[]
+  /** When it was last written (`last_refreshed_at`). The engine sets it to the creation time, so it says nothing until `content` is not empty. */
   refreshed_at: string | null
+  /** The engine reports newer memories than the model was built from (`is_stale`). */
+  stale: boolean
+  /** The last refresh failed (`last_refresh_failed_at` is set). */
+  refresh_failed: boolean
+  /** How many memories the last refresh drew on (`reflect_response.based_on`), when the engine sent it. */
+  written_from: number | null
+}
+
+export const modelState = (m: Pick<MentalModel, 'stale' | 'refresh_failed'>): ModelState => (m.refresh_failed ? 'failed' : m.stale ? 'stale' : 'fresh')
+
+/** Directive priority: the engine stores an integer, hal0 offers three steps. */
+export type DirectivePriority = 'high' | 'normal' | 'low'
+export const PRIORITY_VALUE: Record<DirectivePriority, number> = { high: 10, normal: 0, low: -10 }
+export const priorityOf = (n: number): DirectivePriority => (n > 0 ? 'high' : n < 0 ? 'low' : 'normal')
+
+/** A directive: a rule every agent using the bank follows when it stores or recalls. */
+export interface Directive {
+  id: string
+  /** The rule (`content`). */
+  rule: string
+  priority: DirectivePriority
+  /** `is_active`. */
+  active: boolean
+  bank: string
 }
 
 /** The engine card. */
@@ -94,21 +140,48 @@ const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v)
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {})
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 
-/** A bank record as the area reads it. A missing kind means the shared bank. */
+/** A bank record as the engine lists it (`bank_id`, `fact_count`; see engine-shapes.json). */
 export function toBankRow(raw: unknown): BankRow {
   const o = obj(raw)
-  // The engine's own listing names the bank `bank_id` and counts `fact_count`; the 2.0 shape says `id` and `memories`.
-  const id = str(o.id) || str(o.bank_id)
-  const kind: Bank['kind'] = o.kind === 'private' || id.endsWith(':private') || id.startsWith('hal0:agent:') ? 'private' : 'shared'
-  const agent = typeof o.agent === 'string' && o.agent ? o.agent : null
+  const id = str(o.bank_id) || str(o.id)
+  const agent = id.startsWith(AGENT_BANK_PREFIX) ? id.slice(AGENT_BANK_PREFIX.length) : null
+  // The 1.x private bank has no agent in its id; it is still not the shared one.
+  const kind: Bank['kind'] = id === SHARED_BANK || id === '' ? 'shared' : 'private'
   return {
     id,
     name: str(o.name) || (kind === 'shared' ? 'shared' : agent || id),
     kind,
     agent,
     consolidation: o.consolidation === true,
-    memories: num(o.memories ?? o.fact_count),
+    memories: 'fact_count' in o ? num(o.fact_count) : num(o.memories),
     last_result: typeof o.last_result === 'string' ? o.last_result : null,
+    waiting: 0,
+    failed: 0,
+  }
+}
+
+/** Whether the engine consolidates a bank: `GET /banks/{id}/config` answers `{ config: { enable_observations } }`. */
+export function observationsOn(raw: unknown): boolean {
+  return obj(obj(raw).config).enable_observations === true
+}
+
+/** The counters of one bank that are waiting or failed, and when it last consolidated, from `/banks/{id}/stats`. */
+export function toBankCounts(raw: unknown): {
+  waiting: number
+  failed: number
+  waiting_consolidation: number
+  failed_consolidation: number
+  failed_operations: number
+  last_consolidated_at: string | null
+} {
+  const o = obj(raw)
+  return {
+    waiting: num(o.pending_operations) + num(o.pending_consolidation),
+    failed: num(o.failed_operations) + num(o.failed_consolidation),
+    waiting_consolidation: num(o.pending_consolidation),
+    failed_consolidation: num(o.failed_consolidation),
+    failed_operations: num(o.failed_operations),
+    last_consolidated_at: typeof o.last_consolidated_at === 'string' ? o.last_consolidated_at : null,
   }
 }
 
@@ -119,20 +192,35 @@ export function toBankRows(raw: unknown): BankRow[] {
 }
 
 /** A memory record as the area reads it. */
+/** The value of a `name:value` tag. The engine row has no field for where a memory came from; hal0 writes it as tags. */
+const tagValue = (tags: string[], name: string): string | null => {
+  const hit = tags.find((t) => t.startsWith(`${name}:`))
+  return hit ? hit.slice(name.length + 1) : null
+}
+
+const KIND_OF_FACT_TYPE: Record<string, MemoryItem['kind']> = { world: 'fact', experience: 'event', observation: 'learned' }
+
+/** A memory row as the engine sends it. The writer is the `agent:` tag, the time `mentioned_at`, wrong is `state: invalidated`. */
 export function toMemoryItem(raw: unknown, fallbackBank = ''): MemoryItem {
   const o = obj(raw)
-  const kind = o.kind === 'decision' || o.kind === 'outcome' || o.kind === 'plan' ? o.kind : 'fact'
+  const tags = list(o.tags).filter((t): t is string => typeof t === 'string')
+  const kindTag = tagValue(tags, 'kind')
   return {
     id: str(o.id),
     text: str(o.text),
     bank: str(o.bank) || fallbackBank,
-    tags: list(o.tags).filter((t): t is string => typeof t === 'string'),
-    kind,
-    agent: str(o.agent),
-    install: typeof o.install === 'string' ? o.install : null,
-    run: typeof o.run === 'string' ? o.run : null,
-    promoted_from: typeof o.promoted_from === 'string' ? o.promoted_from : null,
-    created_at: str(o.created_at),
+    tags,
+    kind: KIND_OF_FACT_TYPE[str(o.fact_type) || str(o.type)] ?? 'fact',
+    agent: tagValue(tags, 'agent') || '',
+    source: str(obj(o.metadata).source),
+    durable: kindTag === 'durable' ? true : kindTag === 'ephemeral' ? false : null,
+    sources: list(o.source_memory_ids ?? o.source_fact_ids).filter((t): t is string => typeof t === 'string'),
+    state: o.state === 'invalidated' ? 'invalidated' : 'valid',
+    // The list route sends the names as one comma string, recall as a list.
+    entities: (Array.isArray(o.entities) ? o.entities.map(str) : str(o.entities).split(','))
+      .map((e) => e.trim())
+      .filter((e) => e && e !== 'None'),
+    created_at: str(o.mentioned_at) || str(o.date),
   }
 }
 
@@ -147,9 +235,9 @@ export function consolidationSummary(banks: Bank[]): { on: number; total: number
   return { on: banks.filter((b) => b.consolidation).length, total: banks.length }
 }
 
-/** A promoted memory was copied out of a private bank. */
+/** A memory consolidation wrote: a summary built from other memories. */
 export function isPromoted(m: MemoryItem): boolean {
-  return Boolean(m.promoted_from)
+  return m.kind === 'learned'
 }
 
 /** The project a memory belongs to, from its tags. */
@@ -158,11 +246,21 @@ export function projectTag(m: MemoryItem): string | null {
   return tag ? tag.slice('project:'.length) : null
 }
 
-/** How a memory was saved: asked for, caught by a hook, or promoted. */
-export type MemoryHow = 'asked' | 'hook' | 'promoted'
+/** How a memory was saved: asked for, caught by a hook, or written by consolidation. */
+export type MemoryHow = 'asked' | 'hook' | 'consolidated'
 export function memoryHow(m: MemoryItem): MemoryHow {
-  if (isPromoted(m)) return 'promoted'
-  return m.run || m.install ? 'hook' : 'asked'
+  if (isPromoted(m)) return 'consolidated'
+  return m.durable === false ? 'hook' : 'asked'
+}
+
+/** Tags that route the engine, not tags a person reads: `visibility:*` and the `kind:` durability marker. */
+export function isPlumbingTag(tag: string): boolean {
+  return tag.startsWith('visibility:') || tag.startsWith('kind:')
+}
+
+/** The tags a person reads on a memory: the writer's `agent:` tag is shown as a monogram, so it stays out too. */
+export function readableTags(m: Pick<MemoryItem, 'tags'>): string[] {
+  return m.tags.filter((t) => !isPlumbingTag(t) && !t.startsWith('agent:'))
 }
 
 /** A slot that can run a model, so consolidation may run on it. */
@@ -213,11 +311,48 @@ function useMemoryMutation<TBody, TOut>(
   return { run, pending: m.isPending, error }
 }
 
+/**
+ * Who reads and who writes one bank, from the agents' grants (GET /api/identity/agents; Grants in
+ * src/hal0/identity/records.py:38). The shared bank is read by agents whose `shared` is read or write
+ * and written by those whose `shared` is write; a private bank belongs to one agent, whose
+ * `private_read` and `private_write` say whether it may use it. The 1.x private bank has no owner.
+ */
+export function bankWho(agents: Agent[], bank: Pick<BankRow, 'kind' | 'agent'>): { read: string[]; write: string[] } {
+  if (bank.kind === 'shared') {
+    return {
+      read: agents.filter((a) => a.grants.shared === 'read' || a.grants.shared === 'write').map((a) => a.name),
+      write: agents.filter((a) => a.grants.shared === 'write').map((a) => a.name),
+    }
+  }
+  const owner = agents.find((a) => a.name === bank.agent)
+  return {
+    read: owner && owner.grants.private_read ? [owner.name] : [],
+    write: owner && owner.grants.private_write ? [owner.name] : [],
+  }
+}
+
 /** Every bank, with its consolidation state. */
 export function useBanks(): AreaQuery<BankRow[]> {
   const q = useAreaQuery<unknown>(BANKS_KEY, V2.banks)
+  const rows = q.status === 'ok' ? toBankRows(q.data) : []
+  // The counters and the consolidation switch are not in the list: one read each per bank. A bank whose
+  // reads fail shows none and off; it does not blank the list.
+  const stats = useQueries({
+    queries: rows.map((b) => ({ queryKey: [...BANKS_KEY, 'stats', b.id], queryFn: () => api<unknown>(MEM.bankStats(b.id)), retry: false })),
+  })
+  const configs = useQueries({
+    queries: rows.map((b) => ({ queryKey: [...BANKS_KEY, 'config', b.id], queryFn: () => api<unknown>(MEM.bankConfig(b.id)), retry: false })),
+  })
   if (q.status !== 'ok') return q
-  return { status: 'ok', data: toBankRows(q.data) }
+  return {
+    status: 'ok',
+    data: rows.map((b, i) => ({ ...b, ...toBankCounts(stats[i]?.data), consolidation: observationsOn(configs[i]?.data) })),
+  }
+}
+
+/** Consolidation is the engine's `enable_observations` bank setting; the config update is partial. */
+async function setObservations(bank: string, on: boolean): Promise<void> {
+  await api(MEM.bankConfig(bank), { method: 'PATCH', body: { updates: { enable_observations: on } } })
 }
 
 export interface BankToggle {
@@ -226,11 +361,10 @@ export interface BankToggle {
 }
 
 /** Turn consolidation on or off for one bank. */
-export function useSetBankConsolidation(): MemoryMutation<BankToggle, BankRow> {
-  return useMemoryMutation<BankToggle, BankRow>(
+export function useSetBankConsolidation(): MemoryMutation<BankToggle, void> {
+  return useMemoryMutation<BankToggle, void>(
     async (b) => {
-      const raw = await api<unknown>(V2.bank(b.id), { method: 'PATCH', body: { consolidation: b.consolidation } })
-      return toBankRow(raw)
+      await setObservations(b.id, b.consolidation)
     },
     [BANKS_KEY],
   )
@@ -246,7 +380,7 @@ export function useSetAllConsolidation(): MemoryMutation<AllBanksToggle, void> {
   return useMemoryMutation<AllBanksToggle, void>(
     async (b) => {
       for (const id of b.ids) {
-        await api(V2.bank(id), { method: 'PATCH', body: { consolidation: b.consolidation } })
+        await setObservations(id, b.consolidation)
       }
     },
     [BANKS_KEY],
@@ -309,133 +443,174 @@ export interface MemoryEdit {
   wrong?: boolean
 }
 
-/** Edit a memory, mark it wrong, or restore it. */
+/** Edit a memory, mark it wrong, or restore it. The engine takes `state` as `invalidated` or `valid`. src/hal0/api/routes/memory_admin.py:1260 */
 export function useEditMemory(): MemoryMutation<MemoryEdit, void> {
   return useMemoryMutation<MemoryEdit, void>(
     async (e) => {
       const body: Record<string, unknown> = {}
       if (e.text !== undefined) body.text = e.text
-      if (e.wrong !== undefined) body.state = e.wrong ? 'invalidated' : 'active'
+      if (e.wrong !== undefined) body.state = e.wrong ? 'invalidated' : 'valid'
       await api(MEM.bankMemory(e.bank, e.id), { method: 'PATCH', body })
     },
     [['memory', 'memories']],
   )
 }
 
-/** The knowledge pages of one bank. */
-export function useKnowledgePages(bank: string): AreaQuery<KnowledgePage[]> {
-  const q = useAreaQuery<unknown>(['memory', 'knowledge', bank], MEM.knowledgeTree(bank))
-  if (q.status !== 'ok') return q
-  const rows = Array.isArray(q.data) ? q.data : list(obj(q.data).pages)
+/** Pages of the engine's knowledge base are not shown: a page is a mental model the engine generated, and the prototype lists none. `exclude_pages` keeps them out of the list. */
+const MODELS_QUERY = '?detail=content&exclude_pages=true'
+
+const countBasedOn = (raw: unknown): number | null => {
+  const b = obj(obj(raw).based_on)
+  const lists = Object.values(b).filter(Array.isArray)
+  return lists.length ? lists.reduce((n, l) => n + (l as unknown[]).length, 0) : null
+}
+
+/** One mental model as the engine sends it (MentalModelResponse): `source_query`, `content`, `is_stale`, `last_refreshed_at`, `last_refresh_failed_at`, `reflect_response.based_on`. */
+export function toMentalModel(raw: unknown, bank: string): MentalModel {
+  const o = obj(raw)
   return {
-    status: 'ok',
-    data: rows.map((r) => {
-      const o = obj(r)
-      return {
-        id: str(o.id),
-        title: str(o.title) || str(o.name),
-        bank: str(o.bank) || bank,
-        state: o.state === 'stale' ? 'stale' : 'fresh',
-        updated_at: str(o.updated_at),
-        model_id: str(o.mental_model_id) || null,
-      }
-    }),
+    id: str(o.id),
+    name: str(o.name),
+    bank: str(o.bank_id) || bank,
+    question: str(o.source_query),
+    content: str(o.content),
+    tags: list(o.tags).filter((t): t is string => typeof t === 'string'),
+    refreshed_at: str(o.last_refreshed_at) || null,
+    stale: o.is_stale === true,
+    refresh_failed: Boolean(o.last_refresh_failed_at),
+    written_from: countBasedOn(o.reflect_response),
   }
 }
 
-/** One knowledge page with its text. */
-export function useKnowledgePage(bank: string, id: string): AreaQuery<{ title: string; content: string }> {
-  const q = useAreaQuery<unknown>(['memory', 'knowledge-page', bank, id], MEM.knowledgePage(bank, id))
-  if (q.status !== 'ok') return q
-  const o = obj(q.data)
-  return { status: 'ok', data: { title: str(o.title) || str(o.name), content: str(o.content) || str(o.text) } }
-}
-
-export interface NewPage {
-  bank: string
-  title: string
-}
-
-/** Create one knowledge page. */
-export function useNewKnowledgePage(): MemoryMutation<NewPage, void> {
-  return useMemoryMutation<NewPage, void>(
-    async (p) => {
-      await api(MEM.knowledgePages(p.bank), { method: 'POST', body: { title: p.title } })
-    },
-    [['memory', 'knowledge']],
-  )
-}
+const modelRows = (raw: unknown): unknown[] => (Array.isArray(raw) ? raw : list(obj(raw).items))
 
 /** The mental models of one bank. */
 export function useMentalModels(bank: string): AreaQuery<MentalModel[]> {
-  const q = useAreaQuery<unknown>(['memory', 'models', bank], MEM.mentalModels(bank))
+  const q = useAreaQuery<unknown>(['memory', 'models', bank], `${MEM.mentalModels(bank)}${MODELS_QUERY}`)
   if (q.status !== 'ok') return q
-  const rows = Array.isArray(q.data) ? q.data : list(obj(q.data).items)
-  return {
-    status: 'ok',
-    data: rows.map((r) => {
-      const o = obj(r)
-      return {
-        id: str(o.id),
-        name: str(o.name),
-        bank: str(o.bank) || bank,
-        on: o.on !== false,
-        refreshed_at: typeof o.refreshed_at === 'string' ? o.refreshed_at : null,
-      }
-    }),
-  }
+  return { status: 'ok', data: modelRows(q.data).map((r) => toMentalModel(r, bank)) }
 }
 
-export interface ModelToggle {
+/** One mental model with everything the engine keeps for it (the drawer reads this). */
+export function useMentalModel(bank: string, id: string): AreaQuery<MentalModel> {
+  const q = useAreaQuery<unknown>(['memory', 'model', bank, id], MEM.mentalModel(bank, id))
+  if (q.status !== 'ok') return q
+  return { status: 'ok', data: toMentalModel(q.data, bank) }
+}
+
+/** The mental models of every bank given, for the overview's stale-model issue. A bank whose list cannot be read adds none. */
+export function useAllMentalModels(banks: BankRow[]): MentalModel[] {
+  const results = useQueries({
+    queries: banks.map((b) => ({
+      queryKey: ['memory', 'models', b.id, 'overview'],
+      queryFn: () => api<unknown>(`${MEM.mentalModels(b.id)}${MODELS_QUERY}`),
+      retry: false,
+    })),
+  })
+  return results.flatMap((r, i) => (r.data === undefined ? [] : modelRows(r.data).map((m) => toMentalModel(m, banks[i].id))))
+}
+
+const MODEL_KEYS: QueryKey[] = [['memory', 'models'], ['memory', 'model']]
+
+export interface ModelDraft {
   bank: string
-  id: string
-  on: boolean
-}
-
-/** Turn one mental model on or off. */
-export function useToggleMentalModel(): MemoryMutation<ModelToggle, void> {
-  return useMemoryMutation<ModelToggle, void>(
-    async (t) => {
-      await api(MEM.mentalModel(t.bank, t.id), { method: 'PATCH', body: { on: t.on } })
-    },
-    [['memory', 'models']],
-  )
-}
-
-export interface ModelEdit {
-  bank: string
-  id: string
+  /** Set to edit that model; left out to create one. */
+  id?: string
   name: string
+  question: string
+  /** The question is not the one the model was written from, so the answer is written again. */
+  questionChanged?: boolean
 }
 
-/** Rename one mental model. */
-export function useEditMentalModel(): MemoryMutation<ModelEdit, void> {
-  return useMemoryMutation<ModelEdit, void>(
-    async (t) => {
-      await api(MEM.mentalModel(t.bank, t.id), { method: 'PATCH', body: { name: t.name } })
-    },
-    [['memory', 'models']],
-  )
+/** Create a mental model, or change its name and question. The engine writes the answer when it is created; a changed question asks for a refresh. */
+export function useSaveMentalModel(): MemoryMutation<ModelDraft, void> {
+  return useMemoryMutation<ModelDraft, void>(async (d) => {
+    if (d.id) {
+      await api(MEM.mentalModel(d.bank, d.id), { method: 'PATCH', body: { name: d.name, source_query: d.question } })
+      if (d.questionChanged) await api(MEM.mentalModelRefresh(d.bank, d.id), { method: 'POST', body: {} })
+    } else await api(MEM.mentalModels(d.bank), { method: 'POST', body: { name: d.name, source_query: d.question } })
+  }, MODEL_KEYS)
 }
 
 /** Delete one mental model. */
 export function useDeleteMentalModel(): MemoryMutation<{ bank: string; id: string }, void> {
-  return useMemoryMutation<{ bank: string; id: string }, void>(
-    async (t) => {
-      await api(MEM.mentalModel(t.bank, t.id), { method: 'DELETE' })
-    },
-    [['memory', 'models'], ['memory', 'knowledge']],
-  )
+  return useMemoryMutation<{ bank: string; id: string }, void>(async (t) => {
+    await api(MEM.mentalModel(t.bank, t.id), { method: 'DELETE' })
+  }, MODEL_KEYS)
 }
 
-/** Refresh one mental model now. */
+/** Refresh one mental model now. The engine queues the rewrite. */
 export function useRefreshMentalModel(): MemoryMutation<{ bank: string; id: string }, void> {
-  return useMemoryMutation<{ bank: string; id: string }, void>(
-    async (t) => {
-      await api(MEM.mentalModelRefresh(t.bank, t.id), { method: 'POST', body: {} })
-    },
-    [['memory', 'models']],
-  )
+  return useMemoryMutation<{ bank: string; id: string }, void>(async (t) => {
+    await api(MEM.mentalModelRefresh(t.bank, t.id), { method: 'POST', body: {} })
+  }, MODEL_KEYS)
+}
+
+/** One directive as the engine sends it (DirectiveResponse): `content`, `priority` (an integer), `is_active`. */
+export function toDirective(raw: unknown, bank: string): Directive {
+  const o = obj(raw)
+  return {
+    id: str(o.id),
+    rule: str(o.content),
+    priority: priorityOf(typeof o.priority === 'number' ? o.priority : 0),
+    active: o.is_active !== false,
+    bank: str(o.bank_id) || bank,
+  }
+}
+
+/** The directives of one bank, the highest priority first. */
+export function useDirectives(bank: string): AreaQuery<Directive[]> {
+  const q = useAreaQuery<unknown>(['memory', 'directives', bank], MEM.directives(bank))
+  if (q.status !== 'ok') return q
+  const rows = (Array.isArray(q.data) ? q.data : list(obj(q.data).items)).map((r) => ({ d: toDirective(r, bank), n: typeof obj(r).priority === 'number' ? (obj(r).priority as number) : 0 }))
+  return { status: 'ok', data: rows.sort((a, b) => b.n - a.n).map((r) => r.d) }
+}
+
+export interface DirectiveDraft {
+  bank: string
+  id?: string
+  rule: string
+  /** Left out to keep the priority the engine has. */
+  priority?: DirectivePriority
+}
+
+/** The engine wants a name; the rule's first words make one. */
+const directiveName = (rule: string): string => (rule.length > 60 ? `${rule.slice(0, 57).trimEnd()}...` : rule)
+
+const DIRECTIVE_KEYS: QueryKey[] = [['memory', 'directives']]
+
+/** Create a directive, or change its rule and priority. */
+export function useSaveDirective(): MemoryMutation<DirectiveDraft, void> {
+  return useMemoryMutation<DirectiveDraft, void>(async (d) => {
+    const body = { name: directiveName(d.rule), content: d.rule, ...(d.priority ? { priority: PRIORITY_VALUE[d.priority] } : {}) }
+    if (d.id) await api(MEM.directive(d.bank, d.id), { method: 'PATCH', body })
+    else await api(MEM.directives(d.bank), { method: 'POST', body: { ...body, priority: body.priority ?? 0, is_active: true } })
+  }, DIRECTIVE_KEYS)
+}
+
+/** Turn one directive on or off. */
+export function useToggleDirective(): MemoryMutation<{ bank: string; id: string; active: boolean }, void> {
+  return useMemoryMutation<{ bank: string; id: string; active: boolean }, void>(async (t) => {
+    await api(MEM.directive(t.bank, t.id), { method: 'PATCH', body: { is_active: t.active } })
+  }, DIRECTIVE_KEYS)
+}
+
+/** Delete one directive. */
+export function useDeleteDirective(): MemoryMutation<{ bank: string; id: string }, void> {
+  return useMemoryMutation<{ bank: string; id: string }, void>(async (t) => {
+    await api(MEM.directive(t.bank, t.id), { method: 'DELETE' })
+  }, DIRECTIVE_KEYS)
+}
+
+/** When mental models refresh by themselves (`[memory.refresh] pages`, last applied by hal0-api). null when hal0-api has not applied it yet. */
+export type RefreshWhen = 'scheduled' | 'after_consolidation' | 'manual'
+
+/** GET /api/memory/refresh-policy: `last_report.policy.pages`. src/hal0/api/routes/memory_admin.py:1374 */
+export function useRefreshWhen(): AreaQuery<RefreshWhen | null> {
+  const q = useAreaQuery<unknown>(['memory', 'refresh-policy'], MEM.refreshPolicy)
+  if (q.status !== 'ok') return q
+  const pages = obj(obj(obj(q.data).last_report).policy).pages
+  return { status: 'ok', data: pages === 'scheduled' || pages === 'after_consolidation' || pages === 'manual' ? pages : null }
 }
 
 /** The memory engine card. */
@@ -461,6 +636,8 @@ export interface EngineAction {
 export interface EngineSlot {
   extraction_slot: string
   available_slots: string[]
+  /** The slot that really serves the consolidation model, or null when none does (`served_by`). */
+  served_by: string | null
 }
 
 export function useEngineSlot(): AreaQuery<EngineSlot> {
@@ -472,8 +649,66 @@ export function useEngineSlot(): AreaQuery<EngineSlot> {
     data: {
       extraction_slot: str(o.extraction_slot),
       available_slots: list(o.available_slots).filter((s): s is string => typeof s === 'string'),
+      served_by: typeof o.served_by === 'string' && o.served_by ? o.served_by : null,
     },
   }
+}
+
+/** One of memory's own models as `GET /api/memory/models` names it. */
+export interface OwnModel {
+  provider: string
+  model: string
+}
+
+/** The embedding model: what the config asks for, and what the store was built with. */
+export interface EmbeddingModel extends OwnModel {
+  /** The store holds vectors from another model than the configured one, or from a mix: every memory needs embedding again. */
+  needsSwitch: boolean
+  recorded: string
+  recordedProvider: string
+}
+
+/** The opt-in decision model. */
+export interface DecisionModel extends OwnModel {
+  enabled: boolean
+  reachable: boolean
+  installed: boolean
+}
+
+export interface MemoryModels {
+  embedding: EmbeddingModel
+  reranker: OwnModel
+  decision: DecisionModel
+}
+
+export function toMemoryModels(raw: unknown): MemoryModels {
+  const o = obj(raw)
+  const e = obj(o.embeddings)
+  const r = obj(o.reranker)
+  const d = obj(o.decision)
+  return {
+    embedding: {
+      provider: str(e.provider),
+      model: str(e.model),
+      needsSwitch: e.needs_switch === true,
+      recorded: str(e.recorded),
+      recordedProvider: str(e.recorded_provider),
+    },
+    reranker: { provider: str(r.provider), model: str(r.model) },
+    decision: {
+      provider: str(d.provider),
+      model: str(d.model),
+      enabled: d.enabled === true,
+      reachable: d.reachable === true,
+      installed: d.installed === true,
+    },
+  }
+}
+
+export function useMemoryModels(): AreaQuery<MemoryModels> {
+  const q = useAreaQuery<unknown>(['memory', 'own-models'], MEM.models)
+  if (q.status !== 'ok') return q
+  return { status: 'ok', data: toMemoryModels(q.data) }
 }
 
 /** Set the slot the memory engine runs on. */
@@ -497,12 +732,28 @@ export function useEngineAction(): MemoryMutation<EngineAction, void> {
 }
 
 /** Wipe every memory of one bank. */
+/** The route of one bank's operations; `retry` runs a failed one again. src/hal0/api/routes/memory_admin.py:1166,1187 */
+const operations = (bank: string) => `/api/memory/banks/${enc(bank)}/operations`
+
+/** Run every failed write of one bank again. Returns how many were sent. */
+export function useRetryFailedOperations(): MemoryMutation<{ bank: string }, number> {
+  return useMemoryMutation<{ bank: string }, number>(
+    async (t) => {
+      const raw = await api<unknown>(`${operations(t.bank)}?status=failed&limit=100`)
+      const ids = list(obj(raw).operations).map((o) => str(obj(o).id) || str(obj(o).operation_id)).filter(Boolean)
+      for (const id of ids) await api(`${operations(t.bank)}/${enc(id)}/retry`, { method: 'POST', body: {} })
+      return ids.length
+    },
+    [BANKS_KEY],
+  )
+}
+
 export function useEmptyBank(): MemoryMutation<{ bank: string }, void> {
   return useMemoryMutation<{ bank: string }, void>(
     async (b) => {
       await api(MEM.emptyBank(b.bank), { method: 'DELETE' })
     },
-    [['memory', 'memories'], [BANKS_KEY]],
+    [['memory', 'memories'], BANKS_KEY],
   )
 }
 
@@ -535,4 +786,110 @@ export function useExportBank(): MemoryMutation<{ bank: string }, string> {
     },
     [],
   )
+}
+
+
+/** Memories of one bank found by meaning, best first. Nothing is sent for an empty query. */
+export function useMemorySearch(bank: string, query: string): AreaQuery<MemoryItem[]> {
+  const q = query.trim()
+  const res = useQuery<MemoryItem[], Error>({
+    queryKey: ['memory', 'search', bank, q],
+    enabled: q.length > 0,
+    retry: false,
+    queryFn: async () => {
+      try {
+        const raw = obj(await api<unknown>(MEM.bankRecall(bank), { method: 'POST', body: { query: q, max_tokens: 2048 } }))
+        return list(raw.results).map((r) => toMemoryItem(r, bank))
+      } catch (e) {
+        if (isSignedOut(e)) useAuthChallengeStore.getState().prompt()
+        throw e
+      }
+    },
+  })
+  if (res.isError) return { status: 'unavailable', reason: reasonFor(res.error), retry: () => void res.refetch() }
+  if (res.data === undefined) return { status: 'loading' }
+  return { status: 'ok', data: res.data }
+}
+
+/** One change to a consolidation summary: `previous_text` is what it said before, `new_source_memory_ids` what the change added. */
+export interface HistoryEntry {
+  when: string
+  /** What the summary said before this change; empty on its first write. */
+  before: string
+  /** The memories this change added to it. */
+  added: number
+}
+
+/** The edit history of a `learned` memory. A fact or event has none: the engine answers an empty list. */
+export function useMemoryHistory(bank: string, id: string, enabled: boolean): AreaQuery<HistoryEntry[]> {
+  return useAreaQuery<HistoryEntry[]>(['memory', 'history', bank, id], MEM.bankMemoryHistory(bank, id), {
+    enabled,
+    select: (raw): HistoryEntry[] =>
+      (Array.isArray(raw) ? raw : []).map((e) => {
+        const o = obj(e)
+        return {
+          when: str(o.changed_at),
+          before: str(o.previous_text),
+          added: list(o.new_source_memory_ids).length,
+        }
+      }),
+  })
+}
+
+export type LinkType = 'entity' | 'semantic' | 'temporal' | 'caused_by'
+export const LINK_TYPES: readonly LinkType[] = ['entity', 'semantic', 'temporal', 'caused_by']
+
+export interface GraphNodeData {
+  id: string
+  text: string
+  date: string
+}
+
+export interface GraphEdgeData {
+  a: string
+  b: string
+  type: LinkType
+  /** The shared name behind an `entity` link. */
+  entity: string
+}
+
+export interface BankGraph {
+  nodes: GraphNodeData[]
+  edges: GraphEdgeData[]
+  /** Memories in the bank that the slice leaves out. */
+  more: number
+}
+
+/** The engine names a cause link `causes`, `caused_by` or `causal`; the picture has one word for it. */
+function linkType(raw: string): LinkType | null {
+  if (raw === 'entity' || raw === 'semantic' || raw === 'temporal') return raw
+  if (raw === 'caused_by' || raw === 'causes' || raw === 'causal') return 'caused_by'
+  return null
+}
+
+/** The slice of one bank's graph the Graph view draws. `data` wraps each node and edge as the engine sends them. */
+export function toBankGraph(raw: unknown): BankGraph {
+  const o = obj(raw)
+  const nodes = list(o.nodes).map((n) => {
+    const d = obj(obj(n).data ?? n)
+    return { id: str(d.id), text: str(d.text) || str(d.label), date: str(d.date) }
+  })
+  const ids = new Set(nodes.map((n) => n.id))
+  const edges: GraphEdgeData[] = []
+  for (const e of list(o.edges)) {
+    const d = obj(obj(e).data ?? e)
+    const type = linkType(str(d.linkType) || str(d.type))
+    const a = str(d.source)
+    const b = str(d.target)
+    if (type && a !== b && ids.has(a) && ids.has(b)) edges.push({ a, b, type, entity: str(d.entityName) })
+  }
+  return { nodes, edges, more: Math.max(0, num(o.total_units) - nodes.length) }
+}
+
+/** The graph of one bank, newest memories first. Off until the Graph view opens. */
+export function useBankGraph(bank: string, enabled: boolean): AreaQuery<BankGraph> {
+  return useAreaQuery<BankGraph>(['memory', 'graph', bank], `${MEM.bankSubgraph(bank)}?kind=memories&mode=top&top_k=80&limit=80`, {
+    enabled,
+    select: toBankGraph,
+  })
 }

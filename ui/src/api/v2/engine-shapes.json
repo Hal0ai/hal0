@@ -1,0 +1,352 @@
+{
+  "engine": [
+    {
+      "method": "GET",
+      "path": "/api/memory/banks/hal0%3Aagent%3Ahermes/mental-models",
+      "shape": {
+        "items": [
+          {
+            "bank_id": "string",
+            "content": "string",
+            "created_at": "string",
+            "id": "string",
+            "is_page": "boolean",
+            "is_stale": "boolean",
+            "last_full_refreshed_at": "string",
+            "last_memory_seen_at": "string",
+            "last_refresh_failed_at": "null",
+            "last_refreshed_at": "string",
+            "max_tokens": "number",
+            "name": "string",
+            "source_query": "string",
+            "tags": [],
+            "trigger": {
+              "refresh_after_consolidation": "boolean"
+            }
+          }
+        ],
+        "limit": "number",
+        "offset": "number",
+        "total": "number"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks/hal0%3Aagent%3Ahermes/mental-models/mm-1",
+      "shape": {
+        "bank_id": "string",
+        "content": "string",
+        "created_at": "string",
+        "id": "string",
+        "is_page": "boolean",
+        "is_stale": "boolean",
+        "last_full_refreshed_at": "string",
+        "last_memory_seen_at": "string",
+        "last_refresh_failed_at": "null",
+        "last_refreshed_at": "string",
+        "max_tokens": "number",
+        "name": "string",
+        "reflect_response": {
+          "based_on": {
+            "world": [
+              {
+                "id": "string"
+              }
+            ]
+          },
+          "text": "string"
+        },
+        "source_query": "string",
+        "tags": [],
+        "trigger": {
+          "refresh_after_consolidation": "boolean"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks/hal0%3Aagent%3Ahermes/directives",
+      "shape": {
+        "items": [
+          {
+            "bank_id": "string",
+            "content": "string",
+            "created_at": "string",
+            "id": "string",
+            "is_active": "boolean",
+            "name": "string",
+            "priority": "number",
+            "tags": [],
+            "updated_at": "string"
+          }
+        ],
+        "limit": "number",
+        "offset": "number",
+        "total": "number"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/refresh-policy",
+      "shape": {
+        "consolidation": "null",
+        "last_report": {
+          "banks": [],
+          "deferred": "null",
+          "dry_run": "boolean",
+          "finished_at": "null",
+          "ok": "boolean",
+          "policy": {
+            "consolidation": "string",
+            "consolidation_schedule": "string",
+            "min_interval_s": "number",
+            "pages": "string",
+            "schedule": "string"
+          },
+          "started_at": "number",
+          "trigger": {
+            "refresh_after_consolidation": "boolean"
+          }
+        },
+        "notes": [],
+        "running": "boolean"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/models",
+      "shape": {
+        "decision": {
+          "enabled": "boolean",
+          "install_state": "string",
+          "installed": "boolean",
+          "model": "string",
+          "provider": "string",
+          "reachable": "boolean",
+          "unit_active": "null"
+        },
+        "embeddings": {
+          "configured": "string",
+          "configured_provider": "string",
+          "conflict": "null",
+          "effective": "null",
+          "mixed": "boolean",
+          "model": "string",
+          "needs_switch": "boolean",
+          "provider": "string",
+          "record_error": "null",
+          "recorded": "string",
+          "recorded_at": "null",
+          "recorded_provider": "string",
+          "source": "string",
+          "store_unavailable": "null"
+        },
+        "reranker": {
+          "api_model": "null",
+          "base_url": "null",
+          "local_batch_size": "null",
+          "local_max_concurrent": "null",
+          "local_timeout_s": "null",
+          "max_candidates": "number",
+          "max_candidates_high": "null",
+          "max_candidates_low": "null",
+          "max_candidates_mid": "null",
+          "model": "string",
+          "provider": "string",
+          "timeout_s": "null"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks",
+      "shape": {
+        "banks": [
+          {
+            "bank_id": "string",
+            "disposition": {
+              "empathy": "number",
+              "literalism": "number",
+              "skepticism": "number"
+            },
+            "fact_count": "number",
+            "last_write_at": "string",
+            "mission": "string",
+            "name": "string"
+          }
+        ],
+        "total": "number"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks/hal0%3Aagent%3Ahermes/memories",
+      "shape": {
+        "items": [
+          {
+            "chunk_id": "string",
+            "consolidated_at": "string",
+            "consolidation_failed_at": "null",
+            "context": "string",
+            "date": "string",
+            "document_id": "string",
+            "edited_at": "null",
+            "entities": "string",
+            "fact_type": "string",
+            "id": "string",
+            "invalidated_at": "null",
+            "invalidation_reason": "null",
+            "mentioned_at": "string",
+            "metadata": {
+              "source": "string"
+            },
+            "occurred_end": "null",
+            "occurred_start": "null",
+            "proof_count": "number",
+            "source_memory_ids": [],
+            "state": "string",
+            "tags": [
+              "string"
+            ],
+            "text": "string",
+            "updated_at": "string"
+          }
+        ],
+        "limit": "number",
+        "offset": "number",
+        "total": "number"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks/hal0%3Aagent%3Ahermes/stats",
+      "shape": {
+        "bank_id": "string",
+        "failed_consolidation": "number",
+        "failed_operations": "number",
+        "last_consolidated_at": "string",
+        "last_memory_write_at": "string",
+        "links_by_link_type": {
+          "entity": "number",
+          "semantic": "number",
+          "temporal": "number"
+        },
+        "nodes_by_fact_type": {
+          "experience": "number",
+          "observation": "number",
+          "world": "number"
+        },
+        "operations_by_status": {
+          "completed": "number",
+          "processing": "number"
+        },
+        "paused_mental_models": "number",
+        "pending_consolidation": "number",
+        "pending_operations": "number",
+        "total_documents": "number",
+        "total_links": "number",
+        "total_nodes": "number",
+        "total_observations": "number"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks/hal0%3Aagent%3Ahermes/config",
+      "shape": {
+        "bank_id": "string",
+        "config": {
+          "enable_observations": "boolean",
+          "retain_chunk_size": "number"
+        },
+        "overrides": {}
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks/hal0%3Aagent%3Ahermes/memories/mem-9/history",
+      "shape": [
+        {
+          "changed_at": "string",
+          "new_source_memory_ids": [
+            "string"
+          ],
+          "previous_mentioned_at": "string",
+          "previous_occurred_end": "null",
+          "previous_occurred_start": "null",
+          "previous_tags": [
+            "string"
+          ],
+          "previous_text": "string",
+          "source_facts": []
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks/hal0%3Aagent%3Ahermes/graph/subgraph",
+      "shape": {
+        "center": "null",
+        "edges": [
+          {
+            "data": {
+              "entityName": "string",
+              "id": "string",
+              "linkType": "string",
+              "source": "string",
+              "target": "string",
+              "weight": "number"
+            }
+          }
+        ],
+        "mode": "string",
+        "nodes": [
+          {
+            "data": {
+              "color": "string",
+              "context": "string",
+              "date": "string",
+              "entities": "string",
+              "id": "string",
+              "label": "string",
+              "text": "string"
+            }
+          }
+        ],
+        "returned_edges": "number",
+        "returned_nodes": "number",
+        "total_edges": "number",
+        "total_units": "number",
+        "truncated": "boolean"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/memory/banks/hal0%3Aagent%3Ahermes/recall",
+      "shape": {
+        "results": [
+          {
+            "chunk_id": "string",
+            "context": "string",
+            "document_id": "string",
+            "entities": [
+              "string"
+            ],
+            "id": "string",
+            "mentioned_at": "string",
+            "metadata": {
+              "source": "string"
+            },
+            "occurred_end": "null",
+            "occurred_start": "null",
+            "source_fact_ids": "null",
+            "tags": [
+              "string"
+            ],
+            "text": "string",
+            "type": "string"
+          }
+        ]
+      }
+    }
+  ]
+}

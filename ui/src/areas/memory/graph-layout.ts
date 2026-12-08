@@ -9,7 +9,6 @@ import {
 
 export interface GraphNode {
   id: string
-  tags: string[]
 }
 
 export interface GraphLink {
@@ -53,10 +52,10 @@ export function layout(nodes: GraphNode[], links: GraphLink[], size: { w: number
       'link',
       forceLink<SimNode, SimulationLinkDatum<SimNode>>(simLinks)
         .id((d) => d.id)
-        .distance(70)
-        .strength(0.4),
+        .distance(130)
+        .strength(0.15),
     )
-    .force('charge', forceManyBody().strength(-160))
+    .force('charge', forceManyBody().strength(-520))
     .force('center', forceCenter(size.w / 2, size.h / 2))
     .stop()
   sim.tick(Math.max(0, Math.floor(ticks)))
@@ -65,18 +64,4 @@ export function layout(nodes: GraphNode[], links: GraphLink[], size: { w: number
     x: Math.min(size.w - PAD, Math.max(PAD, n.x ?? size.w / 2)),
     y: Math.min(size.h - PAD, Math.max(PAD, n.y ?? size.h / 2)),
   }))
-}
-
-/** Two memories that share a tag are linked. */
-export function linksFromTags(items: { id: string; tags: string[] }[]): GraphLink[] {
-  const first = new Map<string, string>()
-  const links: GraphLink[] = []
-  for (const m of items) {
-    for (const t of m.tags) {
-      const other = first.get(t)
-      if (other === undefined) first.set(t, m.id)
-      else if (other !== m.id) links.push({ a: other, b: m.id })
-    }
-  }
-  return links
 }

@@ -10,23 +10,42 @@ import type { Bank, MemoryItem } from '../../api/v2/types'
 
 interface BankRow extends Bank {
   last_result: string | null
+  waiting?: number
+  failed?: number
 }
 
-interface KnowledgePageRow {
-  id: string
-  title: string
-  bank: string
-  state: 'fresh' | 'stale'
-  updated_at: string
-  mental_model_id?: string
-}
-
+/** A mental model as the engine answers it (MentalModelResponse): see engine-shapes.json. */
 interface MentalModelRow {
   id: string
+  bank_id: string
   name: string
-  bank: string
-  on: boolean
-  refreshed_at: string | null
+  source_query: string
+  content: string
+  tags: string[]
+  max_tokens: number
+  trigger: { refresh_after_consolidation: boolean }
+  is_stale: boolean
+  is_page: boolean
+  created_at: string
+  last_refreshed_at: string
+  last_memory_seen_at: string
+  last_refresh_failed_at: string | null
+  last_full_refreshed_at: string
+  /** Only on the one-model read (detail=full). */
+  reflect_response?: { text: string; based_on: { world: { id: string }[] } }
+}
+
+/** A directive as the engine answers it (DirectiveResponse). */
+interface DirectiveRow {
+  id: string
+  bank_id: string
+  name: string
+  content: string
+  priority: number
+  is_active: boolean
+  tags: string[]
+  created_at: string
+  updated_at: string
 }
 
 const T = '2026-12-08T09:00:00Z'
@@ -39,25 +58,52 @@ const BANKS: BankRow[] = [
 ]
 
 const MEMORIES: MemoryItem[] = [
-  { id: 'mem-1', text: 'The site deploys from the main branch.', bank: 'hal0:shared', tags: ['project:website', 'plan:pricing'], kind: 'fact', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: T },
-  { id: 'mem-2', text: 'Prices come from lib/prices.ts; the yearly toggle only changes which column is shown.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', install: 'inst-1', run: 'run-4f2b', promoted_from: null, created_at: T },
-  { id: 'mem-3', text: 'The copy matched the plan. The yearly price is two months free.', bank: 'hal0:shared', tags: ['project:website', 'agent:scout'], kind: 'outcome', agent: 'scout', install: null, run: 'run-4f2c', promoted_from: null, created_at: T },
-  { id: 'mem-4', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', install: 'inst-1', run: 'run-4f2b', promoted_from: 'mem-5', created_at: T },
-  { id: 'mem-5', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:agent:builder', tags: ['project:website'], kind: 'fact', agent: 'builder', install: 'inst-1', run: 'run-4f2b', promoted_from: null, created_at: T },
-  { id: 'mem-6', text: 'Playwright runs headless here. The toggle test waits for the price text to change before it checks.', bank: 'hal0:agent:scout', tags: ['project:website'], kind: 'fact', agent: 'scout', install: 'inst-2', run: 'run-4f2c', promoted_from: null, created_at: T },
-  { id: 'mem-7', text: 'Morning summaries go in the website project chat, kept short.', bank: 'hal0:agent:hal0', tags: ['project:website'], kind: 'plan', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: T },
-  { id: 'mem-8', text: 'This repo uses npm, not pnpm.', bank: 'hal0:agent:hal0', tags: ['topic:repo'], kind: 'fact', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: T },
+  { id: 'mem-1', text: 'The site deploys from the main branch.', bank: 'hal0:shared', tags: ['project:website', 'plan:pricing'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
+  { id: 'mem-2', text: 'Prices come from lib/prices.ts; the yearly toggle only changes which column is shown.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', source: 'hermes', durable: true, sources: [], state: 'valid', entities: ['lib/prices.ts'], created_at: T },
+  { id: 'mem-3', text: 'The copy matched the plan. The yearly price is two months free.', bank: 'hal0:shared', tags: ['project:website', 'agent:scout'], kind: 'event', agent: 'scout', source: 'hermes', durable: false, sources: [], state: 'valid', entities: ['yearly price'], created_at: '2026-12-07T15:20:00Z' },
+  { id: 'mem-4', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
+  { id: 'mem-5', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:agent:builder', tags: ['project:website'], kind: 'fact', agent: 'builder', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
+  { id: 'mem-6', text: 'Playwright runs headless here. The toggle test waits for the price text to change before it checks.', bank: 'hal0:agent:scout', tags: ['project:website'], kind: 'fact', agent: 'scout', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
+  { id: 'mem-7', text: 'Morning summaries go in the website project chat, kept short.', bank: 'hal0:agent:hal0', tags: ['project:website'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
+  { id: 'mem-8', text: 'This repo uses npm, not pnpm.', bank: 'hal0:agent:hal0', tags: ['topic:repo'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
+  { id: 'mem-9', text: 'Pricing work on the website keeps coming back to lib/prices.ts: the toggle reads from it and the copy quotes it.', bank: 'hal0:shared', tags: ['project:website'], kind: 'learned', agent: '', source: '', durable: null, sources: ['mem-2', 'mem-4'], state: 'valid', entities: ['lib/prices.ts', 'pricing toggle'], created_at: '2026-12-08T10:00:00Z' },
+  { id: 'mem-10', text: 'The yearly price is three months free.', bank: 'hal0:shared', tags: ['project:website', 'agent:scout'], kind: 'fact', agent: 'scout', source: 'hermes', durable: true, sources: [], state: 'invalidated', created_at: '2026-12-06T09:00:00Z' },
 ]
 
-const PAGES: KnowledgePageRow[] = [
-  { id: 'page-1', mental_model_id: 'mm-1', title: 'How the operator likes to work', bank: 'hal0:shared', state: 'fresh', updated_at: T },
-  { id: 'page-2', mental_model_id: 'mm-2', title: 'The 2.0 launch plan', bank: 'hal0:shared', state: 'stale', updated_at: '2026-12-04T09:00:00Z' },
-  { id: 'page-3', title: 'This box and its slots', bank: 'hal0:shared', state: 'fresh', updated_at: T },
-]
+/** The fields every model row carries that the screens do not read. */
+const MODEL_REST = { max_tokens: 2048, trigger: { refresh_after_consolidation: true }, is_page: false, created_at: '2026-12-01T09:00:00Z', last_memory_seen_at: T, last_full_refreshed_at: T }
+
+const basedOn = (n: number) => ({ world: Array.from({ length: n }, (_, i) => ({ id: `f${i}` })) })
 
 const MODELS: MentalModelRow[] = [
-  { id: 'mm-1', name: 'How the operator likes to work', bank: 'hal0:shared', on: true, refreshed_at: T },
-  { id: 'mm-2', name: 'The 2.0 launch plan', bank: 'hal0:shared', on: false, refreshed_at: '2026-12-04T09:00:00Z' },
+  {
+    id: 'mm-1', bank_id: 'hal0:shared', name: 'How the operator likes to work', source_query: 'How does the operator like to work and be answered?',
+    content: 'Short replies. Icons with a hover tip instead of long labels.\nA clickable prototype is reviewed before any product code is written, and related prototypes are approved together.\nNames of things follow the operator\'s own wording: slot, model, agent, shared bank, private bank.',
+    tags: [], ...MODEL_REST, is_stale: false, last_refreshed_at: T, last_refresh_failed_at: null, reflect_response: { text: '', based_on: basedOn(23) },
+  },
+  {
+    id: 'mm-2', bank_id: 'hal0:shared', name: 'The 2.0 launch plan', source_query: 'What is the plan and the current state of the 2.0 launch?',
+    content: 'The launch is tracked in launch.md. Release notes are written for people new to hal0.\nThe banner is ready. Prototypes for Chat, Agents, and Slots and models are approved.',
+    tags: [], ...MODEL_REST, is_stale: true, last_refreshed_at: '2026-12-04T09:00:00Z', last_refresh_failed_at: null, reflect_response: { text: '', based_on: basedOn(41) },
+  },
+  {
+    id: 'mm-3', bank_id: 'hal0:shared', name: 'This box and its slots', source_query: 'What hardware is in this box and what does each slot run?',
+    content: 'One integrated GPU with unified memory.\nSlot agent answers chats, slot code serves builder, slot fast serves scout, slot img makes images, and stt and tts handle voice.',
+    tags: [], ...MODEL_REST, is_stale: false, last_refreshed_at: '2026-12-07T09:00:00Z', last_refresh_failed_at: null, reflect_response: { text: '', based_on: basedOn(17) },
+  },
+  {
+    id: 'mm-4', bank_id: 'hal0:agent:builder', name: 'How I check my work', source_query: 'What do I check before I report a prototype as done?',
+    content: 'Run the check script at desktop and phone widths. No console errors, no network requests, nothing wider than the screen.',
+    tags: [], ...MODEL_REST, is_stale: false, last_refreshed_at: '2026-12-06T09:00:00Z', last_refresh_failed_at: null, reflect_response: { text: '', based_on: basedOn(9) },
+  },
+]
+
+const DIRECTIVES: DirectiveRow[] = [
+  { id: 'dr-1', bank_id: 'hal0:shared', name: 'Never store secrets', content: 'Never store keys, passwords or tokens.', priority: 10, is_active: true, tags: [], created_at: T, updated_at: T },
+  { id: 'dr-2', bank_id: 'hal0:shared', name: 'Tag by project', content: 'Tag every memory from a project chat with its project.', priority: 10, is_active: true, tags: [], created_at: T, updated_at: T },
+  { id: 'dr-3', bank_id: 'hal0:shared', name: 'Full dates', content: 'Write dates in full. Never store "yesterday" or "last week".', priority: 0, is_active: true, tags: [], created_at: T, updated_at: T },
+  { id: 'dr-4', bank_id: 'hal0:shared', name: 'Operator wording', content: "Use the operator's wording for the names of things.", priority: 0, is_active: false, tags: [], created_at: T, updated_at: T },
+  { id: 'dr-5', bank_id: 'hal0:agent:builder', name: 'Record the reason', content: 'Record the reason with every design choice.', priority: 0, is_active: true, tags: [], created_at: T, updated_at: T },
 ]
 
 /** The long variant: long names, long text, many rows. */
@@ -86,7 +132,7 @@ const LONG_TEXT =
   'The pricing toggle is a client component, and its prices come from lib/prices.ts, which means the yearly toggle only changes which column is shown and never changes the value itself.'
 
 const LONG_MEMORIES: MemoryItem[] = [
-  { id: 'mem-long-1', text: LONG_TEXT, bank: 'hal0:shared', tags: ['project:a-very-long-project-name', 'agent:claude-code-with-a-very-long-name'], kind: 'fact', agent: 'claude-code-with-a-very-long-name', install: 'inst-long', run: 'run-long', promoted_from: null, created_at: T },
+  { id: 'mem-long-1', text: LONG_TEXT, bank: 'hal0:shared', tags: ['project:a-very-long-project-name', 'agent:claude-code-with-a-very-long-name'], kind: 'fact', agent: 'claude-code-with-a-very-long-name', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
   ...Array.from({ length: 12 }, (_, i) => ({
     id: `mem-long-${i + 2}`,
     text: `Memory number ${i + 2} of the long variant, kept short enough for one line.`,
@@ -94,9 +140,6 @@ const LONG_MEMORIES: MemoryItem[] = [
     tags: ['project:website'],
     kind: 'fact' as const,
     agent: 'hal0',
-    install: null,
-    run: null,
-    promoted_from: null,
     created_at: T,
   })),
 ]
@@ -115,8 +158,8 @@ const SLOTS = [
 interface Store {
   banks: BankRow[]
   memories: MemoryItem[]
-  pages: KnowledgePageRow[]
   models: MentalModelRow[]
+  directives: DirectiveRow[]
   engine: { enabled: boolean; reachable: boolean; version: string }
   slot: string
 }
@@ -132,8 +175,8 @@ function store(state: MockState): Store {
     s = {
       banks: empty ? [] : structuredClone(long ? LONG_BANKS : BANKS),
       memories: empty ? [] : structuredClone(long ? LONG_MEMORIES : MEMORIES),
-      pages: empty ? [] : structuredClone(PAGES),
       models: empty ? [] : structuredClone(MODELS),
+      directives: empty ? [] : structuredClone(DIRECTIVES),
       engine: { enabled: true, reachable: true, version: '1.2.0' },
       slot: 'agent',
     }
@@ -141,6 +184,49 @@ function store(state: MockState): Store {
   }
   return s
 }
+
+/** A bank as the engine lists it (see engine-shapes.json). */
+const engineBank = (b: BankRow) => ({
+  bank_id: b.id,
+  name: b.name,
+  disposition: { skepticism: 3, literalism: 3, empathy: 3 },
+  mission: '',
+  fact_count: b.memories,
+  last_write_at: T,
+})
+
+/** A memory as the engine lists it: the writer rides in an `agent:` tag, the fact type is world, experience or observation. */
+const FACT_TYPE: Record<MemoryItem['kind'], string> = { fact: 'world', event: 'experience', learned: 'observation' }
+const engineMemory = (m: MemoryItem) => ({
+  id: m.id,
+  text: m.text,
+  context: m.agent,
+  date: m.created_at,
+  fact_type: FACT_TYPE[m.kind],
+  mentioned_at: m.created_at,
+  occurred_start: null,
+  occurred_end: null,
+  entities: m.entities?.join(', ') ?? '',
+  document_id: m.id,
+  chunk_id: `${m.id}_0`,
+  tags: [
+    ...m.tags.filter((t) => !t.startsWith('agent:')),
+    ...(m.agent ? [`agent:${m.agent}`] : []),
+    ...(m.durable === null ? [] : [`kind:${m.durable ? 'durable' : 'ephemeral'}`]),
+    'visibility:private',
+  ],
+  metadata: m.source ? { source: m.source } : {},
+  state: m.state,
+  proof_count: 1,
+  source_memory_ids: m.sources,
+  consolidated_at: m.kind === 'learned' ? null : m.created_at,
+
+  consolidation_failed_at: null,
+  edited_at: null,
+  invalidated_at: m.state === 'invalidated' ? m.created_at : null,
+  invalidation_reason: null,
+  updated_at: m.created_at,
+})
 
 const ok = (body: unknown) => ({ status: 200, body })
 const missing = () => ({ status: 404, body: { error: { code: 'not_found', message: 'Not found' } } })
@@ -151,18 +237,28 @@ export const handlers: MockHandler[] = [
   {
     method: 'GET',
     path: new RegExp('^/api/memory/banks$'),
-    reply: (_req, state) => ok(store(state).banks),
+    reply: (_req, state) => ok({ banks: store(state).banks.map(engineBank), total: store(state).banks.length }),
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/config$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const bank = store(state).banks.find((x) => x.id === id)
+      if (!bank) return missing()
+      return ok({ bank_id: id, config: { enable_observations: bank.consolidation }, overrides: {} })
+    },
   },
   {
     method: 'PATCH',
-    path: new RegExp(`^/api/memory/banks/${ID}$`),
+    path: new RegExp(`^/api/memory/banks/${BANK}/config$`),
     reply: (req, state) => {
-      const body = (req.body ?? {}) as Record<string, unknown>
-      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
       const bank = store(state).banks.find((x) => x.id === id)
       if (!bank) return missing()
-      if (typeof body.consolidation === 'boolean') bank.consolidation = body.consolidation
-      return ok(bank)
+      const updates = ((req.body ?? {}) as { updates?: Record<string, unknown> }).updates ?? {}
+      if (typeof updates.enable_observations === 'boolean') bank.consolidation = updates.enable_observations
+      return ok({ bank_id: id, config: { enable_observations: bank.consolidation }, overrides: {} })
     },
   },
   {
@@ -183,7 +279,29 @@ export const handlers: MockHandler[] = [
     path: new RegExp(`^/api/memory/banks/${BANK}/memories$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
-      return ok(store(state).memories.filter((m) => m.bank === id))
+      const items = store(state).memories.filter((m) => m.bank === id).map(engineMemory)
+      return ok({ items, total: items.length, limit: 100, offset: 0 })
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/stats$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const bank = store(state).banks.find((x) => x.id === id)
+      if (!bank) return missing()
+      return ok({
+        bank_id: id,
+        total_nodes: bank.memories,
+        total_links: 0,
+        links_by_link_type: { entity: 0, semantic: 0, temporal: 0 },
+        total_observations: 0,
+        pending_operations: bank.waiting ?? 0,
+        failed_operations: 0,
+        pending_consolidation: 0,
+        failed_consolidation: bank.failed ?? 0,
+        last_consolidated_at: T,
+      })
     },
   },
   {
@@ -220,9 +338,6 @@ export const handlers: MockHandler[] = [
         tags: [],
         kind: 'fact',
         agent: 'hal0',
-        install: null,
-        run: null,
-        promoted_from: null,
         created_at: '2026-12-08T12:00:00Z',
       }
       s.memories = [item, ...s.memories]
@@ -247,7 +362,101 @@ export const handlers: MockHandler[] = [
       if (!m) return missing()
       const body = (req.body ?? {}) as Record<string, unknown>
       if (typeof body.text === 'string') m.text = body.text
+      // The engine takes `valid` or `invalidated`; anything else is refused.
+      if (body.state !== undefined) {
+        if (body.state !== 'valid' && body.state !== 'invalidated') {
+          return { status: 400, body: { error: { code: 'bad_request', message: "state must be 'valid' or 'invalidated'." } } }
+        }
+        m.state = body.state
+      }
       return ok(m)
+    },
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/memory/banks/${BANK}/recall$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const q = String(((req.body ?? {}) as Record<string, unknown>).query ?? '').toLowerCase()
+      const words = q.split(/\s+/).filter(Boolean)
+      // The engine ranks by meaning; the mock ranks by how many of the words a memory holds.
+      const scored = store(state)
+        .memories.filter((m) => m.bank === id && m.state !== 'invalidated')
+        .map((m) => ({ m, n: words.filter((w) => `${m.text} ${m.entities?.join(' ') ?? ''}`.toLowerCase().includes(w)).length }))
+        .filter((x) => x.n > 0)
+        .sort((a, b) => b.n - a.n)
+      return ok({
+        results: scored.map(({ m }) => ({
+          id: m.id,
+          text: m.text,
+          type: FACT_TYPE[m.kind],
+          entities: m.entities ?? [],
+          context: m.agent,
+          mentioned_at: m.created_at,
+          tags: engineMemory(m).tags,
+          metadata: m.source ? { source: m.source } : {},
+        })),
+      })
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/memories/${ID}/history$`),
+    reply: (req, state) => {
+      const parts = req.url.pathname.split('/')
+      const m = store(state).memories.find((x) => x.id === decodeURIComponent(parts[6] ?? ''))
+      if (!m) return missing()
+      // The engine keeps a history for observations only; a fact or event answers an empty list.
+      if (m.kind !== 'learned') return ok([])
+      return ok([
+        {
+          previous_text: 'Pricing work keeps coming back to lib/prices.ts.',
+          previous_tags: ['project:website'],
+          previous_occurred_start: null,
+          previous_occurred_end: null,
+          previous_mentioned_at: '2026-12-07T10:00:00Z',
+          changed_at: m.created_at,
+          new_source_memory_ids: m.sources ?? [],
+          source_facts: [],
+        },
+      ])
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/graph/subgraph$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const rows = store(state).memories.filter((m) => m.bank === id)
+      const node = (m: MemoryItem) => ({ data: { id: m.id, label: m.text.slice(0, 30), text: m.text, date: m.created_at, context: m.agent, entities: m.entities?.join(', ') || 'None', color: ['#', '90caf9'].join('') } })
+      const edge = (a: MemoryItem, b: MemoryItem, linkType: string, entityName = '') => ({
+        data: { id: `${a.id}-${b.id}-${linkType}`, source: a.id, target: b.id, linkType, weight: 1, entityName },
+      })
+      const edges: ReturnType<typeof edge>[] = []
+      rows.forEach((a, i) => {
+        const next = rows[i + 1]
+        if (next) edges.push(edge(a, next, 'temporal'))
+        rows.slice(i + 1).forEach((b) => {
+          const shared = (a.entities ?? []).find((e) => (b.entities ?? []).includes(e))
+          if (shared) edges.push(edge(a, b, 'entity', shared))
+          else if (a.tags.includes('project:website') && b.tags.includes('project:website') && a.kind === b.kind) edges.push(edge(a, b, 'semantic'))
+        })
+        for (const s of a.sources ?? []) {
+          const src = rows.find((r) => r.id === s)
+          if (src) edges.push(edge(src, a, 'caused_by'))
+        }
+      })
+      return ok({
+        nodes: rows.map(node),
+        edges,
+        total_edges: edges.length,
+        total_units: rows.length,
+        returned_nodes: rows.length,
+        returned_edges: edges.length,
+        truncated: false,
+        mode: 'top',
+        center: null,
+      })
     },
   },
   {
@@ -264,7 +473,33 @@ export const handlers: MockHandler[] = [
     path: new RegExp(`^/api/memory/banks/${BANK}/mental-models$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
-      return ok(store(state).models.filter((m) => m.bank === id))
+      // The list leaves `reflect_response` out unless detail=full, as the engine does.
+      const items = store(state).models.filter((m) => m.bank_id === id).map(({ reflect_response: _r, ...m }) => m)
+      return ok({ items })
+    },
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/memory/banks/${BANK}/mental-models$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const st = store(state)
+      const m: MentalModelRow = {
+        id: `mm-${st.models.length + 10}`, bank_id: id, name: String(body.name ?? ''), source_query: String(body.source_query ?? ''),
+        content: '', tags: [], ...MODEL_REST, is_stale: false, last_refreshed_at: '2026-12-08T12:00:00Z', last_refresh_failed_at: null,
+      }
+      st.models.push(m)
+      return ok({ operation_id: `op-${m.id}`, mental_model_id: m.id })
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/mental-models/${ID}$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const m = store(state).models.find((x) => x.id === id)
+      return m ? ok(m) : missing()
     },
   },
   {
@@ -275,8 +510,8 @@ export const handlers: MockHandler[] = [
       const m = store(state).models.find((x) => x.id === id)
       if (!m) return missing()
       const body = (req.body ?? {}) as Record<string, unknown>
-      if (typeof body.on === 'boolean') m.on = body.on
       if (typeof body.name === 'string') m.name = body.name
+      if (typeof body.source_query === 'string') m.source_query = body.source_query
       return ok(m)
     },
   },
@@ -291,49 +526,77 @@ export const handlers: MockHandler[] = [
     },
   },
   {
-    method: 'GET',
-    path: new RegExp(`^/api/memory/banks/${BANK}/knowledge-base/pages/${ID}$`),
-    reply: (req, state) => {
-      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
-      const p = store(state).pages.find((x) => x.id === id)
-      return p ? ok({ ...p, content: `${p.title}: what the memories in this bank say.` }) : missing()
-    },
-  },
-  {
     method: 'POST',
     path: new RegExp(`^/api/memory/banks/${BANK}/mental-models/${ID}/refresh$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[6] ?? '')
       const m = store(state).models.find((x) => x.id === id)
       if (!m) return missing()
-      m.refreshed_at = '2026-12-08T12:00:00Z'
-      return ok(m)
+      m.last_refreshed_at = '2026-12-08T12:00:00Z'
+      m.is_stale = false
+      m.last_refresh_failed_at = null
+      return ok({ operation_id: `op-refresh-${m.id}`, status: 'queued' })
     },
   },
   {
     method: 'GET',
-    path: new RegExp(`^/api/memory/banks/${BANK}/knowledge-base/tree$`),
+    path: new RegExp(`^/api/memory/banks/${BANK}/directives$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
-      return ok({ pages: store(state).pages.filter((p) => p.bank === id) })
+      const items = store(state).directives.filter((d) => d.bank_id === id)
+      return ok({ items, total: items.length })
     },
   },
   {
     method: 'POST',
-    path: new RegExp(`^/api/memory/banks/${BANK}/knowledge-base/pages$`),
+    path: new RegExp(`^/api/memory/banks/${BANK}/directives$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
       const body = (req.body ?? {}) as Record<string, unknown>
-      const page: KnowledgePageRow = {
-        id: `page-${store(state).pages.length + 1}`,
-        title: typeof body.title === 'string' ? body.title : '',
-        bank: id,
-        state: 'stale',
-        updated_at: '2026-12-08T12:00:00Z',
+      const st = store(state)
+      const d: DirectiveRow = {
+        id: `dr-${st.directives.length + 10}`, bank_id: id, name: String(body.name ?? ''), content: String(body.content ?? ''),
+        priority: typeof body.priority === 'number' ? body.priority : 0, is_active: body.is_active !== false, tags: [], created_at: T, updated_at: T,
       }
-      store(state).pages.push(page)
-      return ok(page)
+      st.directives.push(d)
+      return ok(d)
     },
+  },
+  {
+    method: 'PATCH',
+    path: new RegExp(`^/api/memory/banks/${BANK}/directives/${ID}$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const d = store(state).directives.find((x) => x.id === id)
+      if (!d) return missing()
+      const body = (req.body ?? {}) as Record<string, unknown>
+      if (typeof body.name === 'string') d.name = body.name
+      if (typeof body.content === 'string') d.content = body.content
+      if (typeof body.priority === 'number') d.priority = body.priority
+      if (typeof body.is_active === 'boolean') d.is_active = body.is_active
+      return ok(d)
+    },
+  },
+  {
+    method: 'DELETE',
+    path: new RegExp(`^/api/memory/banks/${BANK}/directives/${ID}$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const st = store(state)
+      st.directives = st.directives.filter((x) => x.id !== id)
+      return ok({})
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp('^/api/memory/refresh-policy$'),
+    reply: () =>
+      ok({
+        running: true,
+        last_report: { deferred: null, dry_run: false, finished_at: null, ok: true, started_at: 1796720000, trigger: { refresh_after_consolidation: true }, policy: { pages: 'after_consolidation', schedule: '0 4 * * *', min_interval_s: 3600, consolidation: 'on', consolidation_schedule: '0 3 * * *' }, banks: [] },
+        consolidation: null,
+        notes: [],
+      }),
   },
   {
     method: 'GET',
@@ -343,7 +606,46 @@ export const handlers: MockHandler[] = [
   {
     method: 'GET',
     path: new RegExp('^/api/memory/graph/status$'),
-    reply: (_req, state) => ok({ extraction_slot: store(state).slot, available_slots: ['agent', 'code', 'fast'] }),
+    reply: (_req, state) => ok({ extraction_slot: store(state).slot, available_slots: ['agent', 'code', 'fast'], served_by: store(state).slot }),
+  },
+  {
+    // The shape of get_models in memory_lanes.py, as recorded in engine-shapes.json. Decision model off and not installed, as on a new box.
+    method: 'GET',
+    path: new RegExp('^/api/memory/models$'),
+    reply: () =>
+      ok({
+        embeddings: {
+          provider: 'local',
+          model: 'hindsight-ai/hs-embed-1',
+          recorded: 'hindsight-ai/hs-embed-1',
+          recorded_provider: 'local',
+          configured: 'hindsight-ai/hs-embed-1',
+          configured_provider: 'local',
+          mixed: false,
+          needs_switch: false,
+          source: 'record',
+          recorded_at: null,
+          effective: null,
+          conflict: null,
+          record_error: null,
+          store_unavailable: null,
+        },
+        reranker: {
+          provider: 'local',
+          model: 'hindsight-ai/hs-rerank-1',
+          max_candidates: 60,
+          max_candidates_low: null,
+          max_candidates_mid: null,
+          max_candidates_high: null,
+          local_max_concurrent: null,
+          local_batch_size: null,
+          local_timeout_s: null,
+          base_url: null,
+          api_model: null,
+          timeout_s: null,
+        },
+        decision: { enabled: false, provider: 'local', model: 'hs-decision-1', reachable: false, installed: false, install_state: 'not-installed', unit_active: null },
+      }),
   },
   {
     method: 'PUT',

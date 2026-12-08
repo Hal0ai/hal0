@@ -12,7 +12,6 @@ export const V2 = {
   memoryRecall: '/api/memory2/recall', // POST { query, project?, limit } answers { items } (exact: memory2.py:224)
   memory: (id: string) => `/api/memory2/${enc(id)}`, // GET (exact: memory2.py:250)
   banks: '/api/memory/banks', // GET (E, proposed)
-  bank: (id: string) => `/api/memory/banks/${enc(id)}`, // PATCH { consolidation } (E, proposed)
   projects: '/api/projects', // GET, POST (C, proposed)
   project: (slug: string) => `/api/projects/${enc(slug)}`, // PATCH, DELETE (exact: projects2.py; DELETE only unregisters, the folder stays)
   projectFiles: (slug: string) => `/api/projects/${enc(slug)}/files`, // GET { files: [{path,size}], truncated } (exact: projects2.py)
@@ -47,7 +46,6 @@ export const V2_METHODS: Record<V2Key, readonly string[]> = {
   memoryRecall: ['POST'],
   memory: ['GET'],
   banks: ['GET'],
-  bank: ['PATCH'],
   projects: ['GET', 'POST'],
   project: ['PATCH', 'DELETE'],
   projectFiles: ['GET'],

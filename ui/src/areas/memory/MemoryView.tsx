@@ -2,11 +2,13 @@ import { useState } from 'react'
 import { Button, ConfirmModal, Field, Modal, PageHeader, Tabs, TextInput, copyWithToast } from '../../ui'
 import { toRunInActivity } from '../../app/links'
 import { toHash, type Route } from '../../app/route'
+import { useAgents } from '../../api/v2/agents'
 import { useSlots } from '../../api/hooks/useSlots'
 import {
   SHARED_BANK,
   isPromoted,
   useAddMemory,
+  useAllMentalModels,
   useBanks,
   useDeleteMemory,
   useEditMemory,
@@ -17,6 +19,9 @@ import {
   useMemoryEngine,
   useMemoryItem,
   useMemoryItems,
+  useMemorySearch,
+  useRefreshMentalModel,
+  useRetryFailedOperations,
   useRunConsolidation,
   useSetAllConsolidation,
   useSetBankConsolidation,
@@ -24,10 +29,12 @@ import {
   type BankRow,
 } from '../../api/v2/memory'
 import { MemoryDrawer } from './MemoryDrawer'
-import { MemoriesTab, type MemoryFilters } from './MemoriesTab'
+import { MemoriesTab } from './MemoriesTab'
+import { applyFilters, matchWords, type MemoryFilters } from './filter'
 import { KnowledgeTab } from './KnowledgeTab'
 import { ModelsTab } from './ModelsTab'
-import { OverviewTab, type Issue } from './OverviewTab'
+import { OverviewTab } from './OverviewTab'
+import { buildIssues } from './issues'
 import { COPY } from './copy'
 import './memory.css'
 
@@ -36,24 +43,32 @@ type MemoryTab = 'overview' | 'memories' | 'knowledge' | 'models'
 /** The memory area: the overview, the memories, the knowledge and the mental models. */
 export function MemoryView({ route }: { route: Route }) {
   const tab = (route.tab ?? 'overview') as MemoryTab
-  const bank = route.params.bank ?? SHARED_BANK
   const view = route.params.view === 'graph' ? 'graph' : 'list'
   const filters: MemoryFilters = {
+    q: route.params.q ?? '',
     tag: route.params.tag ?? '',
     kind: route.params.kind ?? '',
-    promoted: route.params.promoted === '1',
+    wrong: route.params.wrong === '1',
   }
 
   const banksQ = useBanks()
+  // With no bank in the route: the shared bank, or the first bank that holds anything (a 1.x box keeps its memories in one private bank).
+  const listed = banksQ.status === 'ok' ? banksQ.data : []
+  const firstFilled = listed.find((b) => b.memories > 0)
+  const bank = route.params.bank ?? (listed.find((b) => b.id === SHARED_BANK)?.memories ? SHARED_BANK : (firstFilled?.id ?? SHARED_BANK))
+  const agentsQ = useAgents()
   const engineQ = useMemoryEngine()
   const sharedQ = useMemoryItems(SHARED_BANK)
   const itemsQ = useMemoryItems(bank)
+  const searchQ = useMemorySearch(bank, tab === 'memories' ? filters.q : '')
   const oneQ = useMemoryItem(route.id ?? null)
   const slotsQ = useSlots()
   const slotQ = useEngineSlot()
   const toggle = useSetBankConsolidation()
   const toggleAll = useSetAllConsolidation()
   const runNow = useRunConsolidation()
+  const retryFailed = useRetryFailedOperations()
+  const refreshModel = useRefreshMentalModel()
   const engineAction = useEngineAction()
   const setSlot = useSetEngineSlot()
   const emptyBank = useEmptyBank()
@@ -71,18 +86,14 @@ export function MemoryView({ route }: { route: Route }) {
   const engine = engineQ.status === 'ok' ? engineQ.data : null
   const promoted = sharedQ.status === 'ok' ? sharedQ.data.filter(isPromoted).length : 0
   const items = itemsQ.status === 'ok' ? itemsQ.data : []
-  const shown = items.filter((m) => {
-    if (filters.kind && m.kind !== filters.kind) return false
-    if (filters.tag && !m.tags.includes(filters.tag)) return false
-    if (filters.promoted && !isPromoted(m)) return false
-    return true
-  })
+  const searching = filters.q.trim() !== '' && searchQ.status === 'loading'
+  const searchFellBack = filters.q.trim() !== '' && searchQ.status === 'unavailable'
+  const found = filters.q.trim() === '' ? items : searchQ.status === 'ok' ? searchQ.data : searchFellBack ? matchWords(items, filters.q) : []
+  const shown = applyFilters(found, filters)
   const selected = items.find((m) => m.id === route.id) ?? (oneQ.status === 'ok' ? oneQ.data : null)
 
-  const issues: Issue[] = []
-  if (engine && !(engine.enabled && engine.reachable)) {
-    issues.push({ tone: 'err', label: COPY.label.engine, tip: COPY.text.engineStoppedTip() })
-  }
+  const agents = agentsQ.status === 'ok' ? agentsQ.data : []
+  const allModels = useAllMentalModels(banks)
 
   /** The area's own route: the tab, the filters and the open memory live in the hash. */
   const go = (next: { tab?: string; id?: string | null; params?: Record<string, string | null> }) => {
@@ -126,7 +137,7 @@ export function MemoryView({ route }: { route: Route }) {
     go({ tab: 'memories', params: first ? { bank: first.id } : {} })
   }
   const onSeePromoted = () => {
-    go({ tab: 'memories', params: { bank: SHARED_BANK, promoted: '1' } })
+    go({ tab: 'memories', params: { bank: SHARED_BANK, kind: 'learned' } })
   }
   const onExport = async (bankId: string) => {
     try {
@@ -137,7 +148,29 @@ export function MemoryView({ route }: { route: Route }) {
     }
   }
 
-  const error = toggle.error ?? toggleAll.error ?? runNow.error ?? engineAction.error ?? setSlot.error
+  const error = toggle.error ?? toggleAll.error ?? runNow.error ?? engineAction.error ?? setSlot.error ?? retryFailed.error ?? refreshModel.error
+
+  const issues = buildIssues({
+    engine,
+    banks,
+    models: allModels,
+    running,
+    retrying: retryFailed.pending,
+    refreshing: refreshModel.pending,
+    startEngine: () => onEngine('start'),
+    restartEngine: () => onEngine('restart'),
+    retryFailed: (rows) => {
+      void (async () => {
+        for (const b of rows) await retryFailed.run({ bank: b.id }).catch(() => undefined)
+      })()
+    },
+    runBank: (id) => void onRunNow(id),
+    refreshModels: (rows) => {
+      void (async () => {
+        for (const m of rows) await refreshModel.run({ bank: m.bank, id: m.id }).catch(() => undefined)
+      })()
+    },
+  })
 
   return (
     <div className="mm-page">
@@ -162,12 +195,11 @@ export function MemoryView({ route }: { route: Route }) {
       {tab === 'overview' ? (
         <OverviewTab
           banks={banks}
+          agents={agents}
           unavailable={banksQ.status === 'unavailable' ? { reason: banksQ.reason, retry: banksQ.retry } : undefined}
           issues={issues}
           promoted={promoted}
           engine={engine}
-          slots={slotsQ.data ?? []}
-          consolidationSlot={slotQ.status === 'ok' ? slotQ.data.extraction_slot : ''}
           running={running}
           error={error}
           onToggle={onToggle}
@@ -175,16 +207,22 @@ export function MemoryView({ route }: { route: Route }) {
           onRunNow={(id) => void onRunNow(id)}
           onOpenMemories={(b) => go({ tab: 'memories', id: null, params: { bank: b.id } })}
           onEmptyBank={(b) => setEmptyTarget(b)}
-          onEngine={onEngine}
-          onPickSlot={onPickSlot}
           onSeeBanks={onSeeBanks}
           onSeePromoted={onSeePromoted}
+          onOpenAgents={() => {
+            window.location.hash = toHash({ area: 'agents', params: {} })
+          }}
+          onOpenModels={() => go({ tab: 'models', id: null })}
         />
       ) : null}
 
       {tab === 'memories' ? (
         <MemoriesTab
           items={shown}
+          total={items.length}
+          page={items}
+          searching={searching}
+          searchFellBack={searchFellBack}
           banks={banks}
           bank={bank}
           filters={filters}
@@ -192,13 +230,15 @@ export function MemoryView({ route }: { route: Route }) {
           onFilter={(next) =>
             go({
               params: {
+                q: next.q ?? filters.q,
                 tag: next.tag ?? filters.tag,
                 kind: next.kind ?? filters.kind,
-                promoted: next.promoted === undefined ? filters.promoted ? '1' : '' : next.promoted ? '1' : '',
+                wrong: (next.wrong ?? filters.wrong) ? '1' : '',
               },
             })
           }
           onOpen={(m) => go({ id: m.id })}
+          onOpenId={(id) => go({ id })}
           view={view}
           onView={(v) => go({ params: { view: v === 'graph' ? 'graph' : '' } })}
           onAdd={() => {
@@ -209,12 +249,25 @@ export function MemoryView({ route }: { route: Route }) {
         />
       ) : null}
 
-      {tab === 'knowledge' ? <KnowledgeTab banks={banks} bank={bank} onBank={(b) => go({ params: { bank: b } })} /> : null}
-      {tab === 'models' ? <ModelsTab banks={banks} bank={bank} onBank={(b) => go({ params: { bank: b } })} /> : null}
+      {tab === 'knowledge' ? <KnowledgeTab banks={banks} bank={bank} onBank={(b) => go({ params: { bank: b } })} engineOn={engine?.reachable ?? true} /> : null}
+      {tab === 'models' ? (
+        <ModelsTab
+          banks={banks}
+          engine={engine}
+          slots={slotsQ.data ?? []}
+          consolidation={slotQ.status === 'ok' ? slotQ.data : null}
+          error={error}
+          busy={toggleAll.pending}
+          onMode={onToggleAll}
+          onEngine={onEngine}
+          onPickSlot={onPickSlot}
+        />
+      ) : null}
 
       {selected ? (
         <MemoryDrawer
           item={selected}
+          page={items}
           onClose={() => go({ id: null })}
           onEdit={(text) => {
             void edit.run({ bank: selected.bank, id: selected.id, text }).catch(() => undefined)
@@ -231,15 +284,7 @@ export function MemoryView({ route }: { route: Route }) {
           onRestore={() => {
             void edit.run({ bank: selected.bank, id: selected.id, wrong: false }).catch(() => undefined)
           }}
-          onOpenRun={(runId) => {
-            window.location.hash = toHash(toRunInActivity(runId))
-          }}
-          onOpenSource={(id) => go({ id })}
-          onExport={() => void onExport(selected.bank)}
-          onEmptyBank={() => {
-            const b = banks.find((x) => x.id === selected.bank)
-            if (b) setEmptyTarget(b)
-          }}
+          onOpenMemory={(id) => go({ id })}
         />
       ) : null}
 
