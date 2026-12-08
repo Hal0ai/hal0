@@ -167,6 +167,9 @@ def config_migrate(
             [str(hermes_bin), "config", "migrate"],
             check=True,
             env=env,
+            # Never the caller's stdin: the tool waits on it when it has a
+            # question, and provisioning from a pipe then never returns.
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
         )  # nosec B603 — argv from local config

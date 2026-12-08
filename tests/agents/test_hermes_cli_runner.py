@@ -113,7 +113,14 @@ def test_direct_migrate_is_todays_argv_and_env(as_account) -> None:
     runner.config_migrate(hermes_bin=_BIN, hermes_home=_HOME, env=env, run=rec)
     argv, kw = rec.calls[0]
     assert argv == [str(_BIN), "config", "migrate"]
-    assert kw == {"check": True, "env": env, "capture_output": True, "text": True}
+    # stdin is closed: a question from the tool must not hang provisioning.
+    assert kw == {
+        "check": True,
+        "env": env,
+        "stdin": subprocess.DEVNULL,
+        "capture_output": True,
+        "text": True,
+    }
 
 
 # ── seam ────────────────────────────────────────────────────────────────────
