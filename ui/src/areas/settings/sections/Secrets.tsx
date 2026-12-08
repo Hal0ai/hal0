@@ -95,7 +95,15 @@ export function Secrets() {
 
   return (
     <>
-      <Card title={COPY.label.stored} tip={COPY.tip.stored}>
+      <Card
+        title={COPY.label.stored}
+        tip={COPY.tip.stored}
+        actions={
+          <Button variant="primary" size="sm" icon="plus" onClick={() => setAdding(true)}>
+            {COPY.action.add}
+          </Button>
+        }
+      >
         <div id="se-stored" tabIndex={-1}>
           <ListGrid
             id="secrets"
@@ -105,9 +113,6 @@ export function Secrets() {
             empty={<EmptyState title={text('noSecrets')} />}
           />
         </div>
-        <Button variant="primary" size="sm" icon="plus" onClick={() => setAdding(true)}>
-          {COPY.action.add}
-        </Button>
       </Card>
 
       <Modal
