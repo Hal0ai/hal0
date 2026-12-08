@@ -33,7 +33,17 @@ def open_run_branch(project: Project, run_id: str, base: str) -> str:
     """Create ``hal0/run-<run_id>`` from ``base`` and return its name."""
     name = run_branch(run_id)
     git(project.path, "branch", name, base)
+    git(project.path, "config", "--local", f"branch.{name}.hal0base", base)
     return name
+
+
+def run_base(project: Project, run_id: str) -> str | None:
+    """The branch the run was opened from, or ``None`` when unknown."""
+    got = git(
+        project.path, "config", "--local", "--get", f"branch.{run_branch(run_id)}.hal0base",
+        check=False,
+    )  # fmt: skip
+    return got.stdout.strip() or None
 
 
 def add_child_worktree(project: Project, run_id: str, child_run_id: str) -> Path:

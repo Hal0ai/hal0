@@ -27,6 +27,7 @@ from hal0.projects.merge_gate import (
     store_sink,
     undo_merge,
 )
+from hal0.projects.worktrees import run_base
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
@@ -163,6 +164,10 @@ async def merge_request(
     caller: Caller = Depends(require_agent),
 ) -> JSONResponse:
     project = _known(request, slug)
+    if body.target != run_base(project, run_id):
+        raise BadRequest(
+            "target must be the branch the run was opened from", code="project.target_refused"
+        )
     slot = caller.agent.grants.default_slot if caller.agent else None
     decision = await request_merge(
         project,

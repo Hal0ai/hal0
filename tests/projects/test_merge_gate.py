@@ -165,3 +165,45 @@ async def test_dirty_target_checkout_is_not_clobbered(project: Project) -> None:
     assert isinstance(d, NeedsOperator) and "uncommitted" in d.reason
     assert (project.path / "a.txt").read_text() == "local edit\n"
     assert run_git(project.path, "tag", "-l", "hal0/pre-merge/*") == ""
+
+
+async def test_run_branch_moving_after_check_escalates(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.projects import merge_gate
+
+    _run_with_change(project)
+    reviewed = run_git(project.path, "rev-parse", "hal0/run-r1")
+
+    def moving_tests(p: Project, branch: str, run_id: str) -> str:
+        assert branch == reviewed  # tests run on the sha, not the moving name
+        wt = add_child_worktree(p, "r1", "c2")
+        commit_file(wt, "sneaky.txt", "unreviewed\n")
+        run_git(p.path, "branch", "-f", "hal0/run-r1", "hal0/child-r1-c2")
+        return "green"
+
+    monkeypatch.setattr(merge_gate, "_run_tests", moving_tests)
+    before = _main(project)
+    d = await request_merge(
+        _with(project, merge_mode="auto", test_command=GREEN), "r1", "main", None
+    )
+    assert isinstance(d, NeedsOperator) and "moved" in d.reason
+    assert _main(project) == before
+
+
+async def test_undo_refuses_when_target_has_later_commits(project: Project) -> None:
+    _run_with_change(project)
+    m = await operator_merge(_with(project, merge_mode="manual"), "r1", "main")
+    later = commit_file(project.path, "mine.txt", "operator work\n", "operator commit")
+    with pytest.raises(ValueError, match="operator commit"):
+        await undo_merge(project, m.undo_tag)
+    assert _main(project) == later
+    assert (project.path / "mine.txt").exists()
+
+
+async def test_protected_path_with_space_is_matched(project: Project) -> None:
+    _run_with_change(project, "private docs/plan.txt")
+    p = _with(project, merge_mode="auto", test_command=GREEN, protected_paths=("private docs/**",))
+    d = await request_merge(p, "r1", "main", None)
+    assert isinstance(d, NeedsOperator)
+    assert d.reason == "protected path: private docs/plan.txt"

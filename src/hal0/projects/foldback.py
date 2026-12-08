@@ -10,6 +10,7 @@ import shutil
 from dataclasses import dataclass
 
 from hal0.projects.registry import Project, git
+from hal0.projects.registry import names as _names
 from hal0.projects.worktrees import child_branch, run_branch, worktree_path
 
 
@@ -40,7 +41,7 @@ def fold_child(project: Project, run_id: str, child_run_id: str) -> FoldResult:
             check=False,
         )  # fmt: skip
         if merged.returncode != 0:
-            files = git(scratch, "diff", "--name-only", "--diff-filter=U").stdout.split()
+            files = _names(git(scratch, "diff", "--name-only", "-z", "--diff-filter=U").stdout)
             git(scratch, "merge", "--abort", check=False)
             if not files:
                 raise RuntimeError(f"fold failed: {merged.stderr.strip() or merged.stdout.strip()}")

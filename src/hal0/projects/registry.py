@@ -60,6 +60,11 @@ def git(path: Path | str, *args: str, check: bool = True) -> subprocess.Complete
     )
 
 
+def names(z_output: str) -> list[str]:
+    """File names from ``git ... -z`` output (NUL-separated, never quoted)."""
+    return [n for n in z_output.split("\0") if n]
+
+
 def _slug_for(path: Path) -> str:
     remote = git(path, "remote", "get-url", "origin", check=False)
     if remote.returncode == 0:

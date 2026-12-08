@@ -152,3 +152,20 @@ def test_operator_merges_then_undoes(client: TestClient, repo: Path) -> None:
     u = client.post("/api/projects/site/undo", json={"undo_tag": r.json()["undo_tag"]}, headers=OP)
     assert u.status_code == 200
     assert run_git(repo, "rev-parse", "main") == before
+
+
+def test_agent_cannot_aim_merge_at_another_branch(
+    client: TestClient, repo: Path, agent_headers: dict[str, str]
+) -> None:
+    _with_run(client, repo)
+    run_git(repo, "branch", "release", "main")
+    client.patch("/api/projects/site", json={"merge_mode": "auto"}, headers=OP)
+    before = run_git(repo, "rev-parse", "release")
+    r = client.post(
+        "/api/projects/site/runs/r1/merge-request",
+        json={"target": "release"},
+        headers=agent_headers,
+    )
+    assert r.status_code == 400
+    assert "project.target_refused" in r.text
+    assert run_git(repo, "rev-parse", "release") == before

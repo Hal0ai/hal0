@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from hal0.projects.judge import Chat, judge
-from hal0.projects.registry import Project, git
+from hal0.projects.registry import Project, git, names
 from hal0.projects.worktrees import run_branch, worktree_path
 
 TestStatus = Literal["green", "red", "none"]
@@ -122,7 +122,7 @@ def _advance(project: Project, branch: str, new: str, old: str, *, hard: bool = 
         git(project.path, "update-ref", f"refs/heads/{branch}", new, old)
 
 
-def _tag_pre_merge(project: Project, run_id: str, target: str, old: str) -> str:
+def _tag_pre_merge(project: Project, run_id: str, target: str, old: str, merged: str) -> str:
     tag, n = f"{PRE_MERGE_PREFIX}{run_id}", 1
     while (
         git(
@@ -132,27 +132,42 @@ def _tag_pre_merge(project: Project, run_id: str, target: str, old: str) -> str:
     ):
         n += 1
         tag = f"{PRE_MERGE_PREFIX}{run_id}-{n}"
-    git(project.path, "tag", "-a", "-m", f"target {target}", tag, old)
+    git(project.path, "tag", "-a", "-m", f"target {target} merged {merged}", tag, old)
     return tag
 
 
 async def _merge(
-    project: Project, run_id: str, target: str, mode: str, audit: AuditSink | None
+    project: Project,
+    run_id: str,
+    target: str,
+    mode: str,
+    audit: AuditSink | None,
+    *,
+    tip: str | None = None,
+    old: str | None = None,
 ) -> Merged:
+    """Fast-forward ``target`` to the run branch. ``tip``/``old`` pin the reviewed shas."""
     branch = run_branch(run_id)
-    old = git(project.path, "rev-parse", f"refs/heads/{target}").stdout.strip()
-    new = git(project.path, "rev-parse", f"refs/heads/{branch}").stdout.strip()
-    if git(project.path, "merge-base", "--is-ancestor", old, new, check=False).returncode != 0:
+    now_old = git(project.path, "rev-parse", f"refs/heads/{target}").stdout.strip()
+    now_tip = git(project.path, "rev-parse", f"refs/heads/{branch}^{{commit}}").stdout.strip()
+    if tip is not None and now_tip != tip:
+        raise ValueError("run branch moved since it was checked")
+    if old is not None and now_old != old:
+        raise ValueError("target branch moved since it was checked")
+    if (
+        git(project.path, "merge-base", "--is-ancestor", now_old, now_tip, check=False).returncode
+        != 0
+    ):
         raise ValueError("conflict")
-    tag = _tag_pre_merge(project, run_id, target, old)
+    tag = _tag_pre_merge(project, run_id, target, now_old, now_tip)
     try:
-        _advance(project, target, new, old)
+        _advance(project, target, now_tip, now_old)
     except Exception:
         git(project.path, "tag", "-d", tag, check=False)
         raise
     if audit:
         await audit(f"merge.{mode}", f"{project.slug}:{run_id}", f"{branch} -> {target} ({tag})")
-    return Merged(sha=new, undo_tag=tag, mode=mode)
+    return Merged(sha=now_tip, undo_tag=tag, mode=mode)
 
 
 async def request_merge(
@@ -172,21 +187,24 @@ async def request_merge(
     ``plan_memory_id``); ``requesting_slot`` is the slot the requesting agent
     runs on, which may never judge its own work.
     """
-    branch = run_branch(run_id)
-    stat = git(project.path, "diff", "--stat", f"{target}...{branch}").stdout.strip()
+    # Resolve both ends once; check, test, judge and merge exactly these shas.
+    tip = git(
+        project.path, "rev-parse", f"refs/heads/{run_branch(run_id)}^{{commit}}"
+    ).stdout.strip()
+    old = git(project.path, "rev-parse", f"refs/heads/{target}").stdout.strip()
+    stat = git(project.path, "diff", "--stat", f"{old}...{tip}").stdout.strip()
 
     def escalate(reason: str, tests: TestStatus = "none") -> NeedsOperator:
         return NeedsOperator(reason, stat, tests)
 
-    changed = git(project.path, "diff", "--name-only", f"{target}...{branch}").stdout.split()
+    changed = names(git(project.path, "diff", "--name-only", "-z", f"{old}...{tip}").stdout)
     if (hit := protected_hit(changed, project.protected_paths)) is not None:
         return escalate(f"protected path: {hit}")
-    old = git(project.path, "rev-parse", f"refs/heads/{target}").stdout.strip()
-    if git(project.path, "merge-base", "--is-ancestor", old, branch, check=False).returncode != 0:
+    if git(project.path, "merge-base", "--is-ancestor", old, tip, check=False).returncode != 0:
         return escalate("conflict")
     if project.merge_mode == "manual":
         return escalate("manual mode")
-    tests = _run_tests(project, branch, run_id)
+    tests = _run_tests(project, tip, run_id)
     if tests == "red":
         return escalate("tests red", tests)
     if tests == "none":
@@ -196,14 +214,14 @@ async def request_merge(
         slot = project.judge_slot
         if not slot or slot == requesting_slot or chat is None:
             return escalate("no judge slot", tests)
-        diff = git(project.path, "diff", f"{target}...{branch}").stdout
+        diff = git(project.path, "diff", f"{old}...{tip}").stdout
         verdict = await judge(chat, slot, diff=diff, diff_stat=stat, plan=plan_text)
         if verdict == "DENY":
             return Denied("judge denied the merge")
         if verdict != "APPROVE":
             return escalate("judge escalated" if verdict else "judge reply unparseable", tests)
     try:
-        return await _merge(project, run_id, target, mode, audit)
+        return await _merge(project, run_id, target, mode, audit, tip=tip, old=old)
     except ValueError as exc:
         return escalate(str(exc), tests)
 
@@ -223,13 +241,19 @@ async def undo_merge(project: Project, undo_tag: str, *, audit: AuditSink | None
     message = git(
         project.path, "tag", "-l", "--format=%(contents:subject)", undo_tag
     ).stdout.strip()
-    if not message.startswith("target "):
+    match = re.fullmatch(r"target (\S.*) merged ([0-9a-f]{40,64})", message)
+    if match is None:
         raise ValueError("unknown undo tag")
-    target = message.removeprefix("target ").strip()
+    target, merged = match.group(1), match.group(2)
     pre = git(project.path, "rev-parse", f"{tag}^{{commit}}").stdout.strip()
     current = git(project.path, "rev-parse", f"refs/heads/{target}").stdout.strip()
-    if git(project.path, "merge-base", "--is-ancestor", pre, current, check=False).returncode != 0:
-        raise ValueError("target no longer descends from the tag")
+    if current != merged:
+        extra = git(
+            project.path, "log", "--oneline", f"{merged}..{current}", check=False
+        ).stdout.strip()
+        raise ValueError(
+            f"{target} no longer points at the merge; undoing would discard: {extra or '(diverged)'}"
+        )
     _advance(project, target, pre, current, hard=True)
     if audit:
         await audit("merge.undo", f"{project.slug}:{undo_tag}", f"{target} reset to {undo_tag}")
