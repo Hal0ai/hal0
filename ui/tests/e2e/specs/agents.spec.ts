@@ -6,15 +6,14 @@ import { forEachViewport } from '../helpers/viewports'
 forEachViewport('agents opens', async ({ page }) => {
   await page.goto('/#agents')
   await expect(page.locator('.app-rail-btn[aria-current=page]')).toBeVisible()
-  await expect(page.locator('.agents-card').first()).toBeVisible()
+  await expect(page.locator('.agents-row').first()).toBeVisible()
   await expectCleanText(page)
   await expectNoSidewaysScroll(page)
 })
 
 forEachViewport('the grants of an agent keep their lists aligned', async ({ page }) => {
   await page.goto('/#agents')
-  await page.locator('.agents-card').first().click()
-  await page.getByRole('button', { name: 'Grants' }).click()
+  await page.locator('.agents-row').first().click()
   await expectAlignedList(page, 'agent-reach')
   await expectAlignedList(page, 'agent-delegates')
   await expectCleanText(page)
@@ -22,7 +21,7 @@ forEachViewport('the grants of an agent keep their lists aligned', async ({ page
 
 forEachViewport('the installs of an agent keep their list aligned', async ({ page }) => {
   await page.goto('/#agents')
-  await page.locator('.agents-card', { hasText: 'claude-code' }).click()
+  await page.locator('.agents-row', { hasText: 'claude-code' }).click()
   await expect(page.locator('.u-list[data-list="installs"]')).toBeVisible()
   await expectAlignedList(page, 'installs')
   await expectCleanText(page)
@@ -33,10 +32,9 @@ test.describe('long values', () => {
   test('the lists stay aligned with long names and labels', async ({ page, mock }) => {
     mock.variant = 'long'
     await page.goto('/#agents')
-    await page.locator('.agents-card').first().click()
+    await page.locator('.agents-row').first().click()
     await expectAlignedList(page, 'installs')
-    await page.getByRole('button', { name: 'Grants' }).click()
-    await expectAlignedList(page, 'agent-reach')
+      await expectAlignedList(page, 'agent-reach')
     await expectAlignedList(page, 'agent-delegates')
     await expectCleanText(page)
   })
@@ -46,7 +44,7 @@ test.describe('the add-install states', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
   const openAdd = async (page: import('@playwright/test').Page) => {
     await page.goto('/#agents')
-    await page.locator('.agents-card', { hasText: 'claude-code' }).click()
+    await page.locator('.agents-row', { hasText: 'claude-code' }).click()
     await page.getByRole('button', { name: 'Add install' }).click()
   }
 
@@ -79,7 +77,7 @@ test.describe('the add-install states', () => {
 
   test('ia-revoked: a revoked row offers sign in again only', async ({ page }) => {
     await page.goto('/#agents')
-    await page.locator('.agents-card', { hasText: 'claude-code' }).click()
+    await page.locator('.agents-row', { hasText: 'claude-code' }).click()
     const row = page.locator('.u-list[data-list="installs"] .u-list-row:not(.u-list-head)').first()
     await row.getByRole('button', { name: 'Revoke' }).click()
     await page.locator('.u-modal').getByRole('button', { name: 'Revoke' }).click()
@@ -89,11 +87,9 @@ test.describe('the add-install states', () => {
 
 test('edit grants and see the same reach on the page', async ({ page }) => {
   await page.goto('/#agents')
-  await page.locator('.agents-card').first().click()
-  await page.getByRole('button', { name: 'Grants' }).click()
+  await page.locator('.agents-row').first().click()
   const before = await page.locator('.u-list[data-list="agent-reach"] .u-list-row:not(.u-list-head)').count()
   expect(before).toBeGreaterThan(0)
   await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: 'Grants' }).click()
   expect(await page.locator('.u-list[data-list="agent-reach"] .u-list-row:not(.u-list-head)').count()).toBe(before)
 })

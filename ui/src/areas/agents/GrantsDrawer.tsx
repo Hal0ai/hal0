@@ -22,8 +22,10 @@ export interface GrantsDrawerProps {
   agent: Agent
   agents: Agent[]
   slots: SlotLike[]
-  open: boolean
-  onClose(): void
+  open?: boolean
+  onClose?(): void
+  /** Render the reach in the page instead of in a drawer. */
+  inline?: boolean
   onPatch(next: Grants): Promise<void>
   children?: ReactNode
 }
@@ -69,7 +71,7 @@ const DELEGATE_COLUMNS: Column<ReachRow>[] = [
 const isVoiceSlot = (s: SlotLike) => s.type === 'transcription' || s.type === 'tts'
 
 /** What this agent reaches: slots, tool servers, voice or utility slots, and the other agents. */
-export function GrantsDrawer({ agent, agents, slots, open, onClose, onPatch, children }: GrantsDrawerProps) {
+export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () => {}, inline, onPatch, children }: GrantsDrawerProps) {
   const [draft, setDraft] = useState<Grants | null>(null)
   const [error, setError] = useState<string | null>(null)
   const confirmed = agent.grants
@@ -213,12 +215,12 @@ export function GrantsDrawer({ agent, agents, slots, open, onClose, onPatch, chi
     { key: hermes ? 'voice' : 'utility', label: hermes ? COPY.header.voice : COPY.header.utility, rows: jobRows },
   ].filter((g) => g.rows.length > 0)
 
-  return (
-    <Drawer title={agent.name} open={open} onClose={onClose}>
+  const body = (
+    <>
       {error ? <Banner tone="err" title={error} /> : null}
 
       <section className="agents-section">
-        <h3 className="agents-section-title">{COPY.header.grants}</h3>
+        {inline ? null : <h3 className="agents-section-title">{COPY.header.grants}</h3>}
         <ListGrid
           id="agent-reach"
           columns={REACH_COLUMNS}
@@ -270,6 +272,7 @@ export function GrantsDrawer({ agent, agents, slots, open, onClose, onPatch, chi
       </section>
 
       {children}
-    </Drawer>
+    </>
   )
+  return inline ? <div className="agents-reach">{body}</div> : <Drawer title={agent.name} open={open} onClose={onClose}>{body}</Drawer>
 }

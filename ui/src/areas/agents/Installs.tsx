@@ -152,7 +152,7 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
   return (
     <section className="agents-installs">
       <header className="agents-installs-head">
-        <h2 className="agents-group-label">{COPY.header.installs}</h2>
+        <h2 className="agents-section-title">{COPY.header.installs}</h2>
         <Button variant="ghost" size="sm" icon="plus" onClick={() => setAdding(true)}>
           {COPY.action.add}
         </Button>
