@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import logging
 import re
@@ -544,7 +545,21 @@ async def graph_status(request: Request) -> dict[str, Any]:
     status["extraction_limits"] = ExtractionLimits.from_config(graph_cfg).as_dict()
     # #3347: the extraction slot's --parallel and the limits actually rendered
     # into the drop-in (max_concurrent held to it), so a clamp is visible.
-    slot_parallel = await asyncio.to_thread(_ee.extraction_slot_parallel, graph_cfg)
+    from hal0.api.routes.v1 import _effective_extraction_slot, _memory_alias_target
+
+    kind, target_model = await _memory_alias_target(request)
+    serving_slot = target_model.removeprefix("hal0/")
+    slot_parallel = await asyncio.to_thread(
+        functools.partial(_ee.extraction_slot_parallel, graph_cfg, slot=serving_slot)
+    )
+    # #4535: which slot is in effect, and why (additive).
+    pick = await _effective_extraction_slot(request)
+    if pick is not None:
+        status["extraction_serving"], status["extraction_reason"] = pick.serving, pick.reason
+    elif kind == "upstream":
+        status["extraction_serving"], status["extraction_reason"] = target_model, "upstream model"
+    else:
+        status["extraction_serving"], status["extraction_reason"] = serving_slot, "explicit slot"
     status["extraction_slot_parallel"] = slot_parallel
     status["effective_extraction_limits"] = _ee.clamp_to_parallel(
         ExtractionLimits.from_config(graph_cfg), slot_parallel
@@ -553,7 +568,6 @@ async def graph_status(request: Request) -> dict[str, Any]:
     status["throughput"] = _cached_throughput(request, status.get("extraction_slot"), graph_cfg)
     # #2919: what hal0/memory resolves to, and what else it could — the picker.
     status["extraction_model"] = graph_cfg.extraction_model
-    kind, target_model = memory_engine_target(graph_cfg)
     status["target"] = {"kind": kind, "model": target_model, "alias": MEMORY_ALIAS}
     status["available_models"] = await _available_upstream_models(request)
     # #2918: the LLM the engine really loads — a hindsight-llm.env override of
@@ -561,7 +575,9 @@ async def graph_status(request: Request) -> dict[str, Any]:
     status["engine_llm"] = await asyncio.to_thread(_ee.effective_engine_llm)
     # #3388/#3389: whether the unit env carries what hal0 renders now — a
     # later-sorting drop-in, or a stale --parallel clamp, shows up as drift.
-    env_report = await asyncio.to_thread(_ee.engine_env_report, load_hal0_config().memory)
+    env_report = await asyncio.to_thread(
+        _ee.engine_env_report, load_hal0_config().memory, slot=serving_slot
+    )
     status["engine_env"] = {
         "checked": env_report.get("checked", False),
         "drift": env_report.get("drift") or [],

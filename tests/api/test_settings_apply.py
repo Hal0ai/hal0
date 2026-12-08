@@ -508,3 +508,19 @@ def test_agents_helper_slot_is_listed_validated_and_immediate(
     assert bad.status_code == 400, bad.text
     worse = isolated_client.put("/api/settings", json={"agents": {"helper_slot": "bad name!"}})
     assert worse.status_code in (400, 422), worse.text
+
+
+def test_saving_helper_slot_restarts_nothing(
+    isolated_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4535: memory follows the helper slot on its next call; no restart, no drop-in rewrite."""
+    from hal0.memory import extraction_env as ee
+
+    def _boom(*a: object, **k: object) -> object:
+        raise AssertionError("helper_slot save must not touch the engine unit")
+
+    monkeypatch.setattr(ee, "apply_extraction_slot", _boom)
+    monkeypatch.setattr(ee, "reconcile_extraction_drop_in", _boom, raising=False)
+    r = isolated_client.put("/api/settings", json={"agents": {"helper_slot": "off"}})
+    assert r.status_code == 200, r.text
+    assert r.json()["_hal0"]["apply_plan"]["immediate"] == ["agents.helper_slot"]

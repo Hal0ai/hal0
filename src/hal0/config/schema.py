@@ -4415,8 +4415,9 @@ class AgentsConfig(BaseModel):
             "second text slot automatically when the box has one, and with "
             "only one text slot the agent's model-written titles are off "
             "(they would queue behind your message). A slot name uses that "
-            "slot; 'off' never uses one. Takes effect when the agent is "
-            "next provisioned (hal0 agent reprovision hermes), not at save."
+            "slot; 'off' never uses one. The agent picks the change up when "
+            "it is next provisioned (hal0 agent reprovision hermes); memory "
+            "extraction follows it at once, with no restart."
         ),
     )
 

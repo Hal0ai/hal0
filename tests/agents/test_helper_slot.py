@@ -134,3 +134,66 @@ def test_reprovision_changes_only_hals_helper_entries(home: Path) -> None:
     assert third["auxiliary"]["compression"]["model"] == ""
     assert third["auxiliary"]["title_generation"]["model_upgrade_enabled"] is False
     assert third["agent"]["disabled_toolsets"] == toolsets
+
+
+# ── resolve_extraction_slot: memory extraction falls back to the helper slot (#4535) ──
+
+
+def _rows(*pairs: tuple[str, int]) -> list[dict[str, Any]]:
+    return [{"name": n, "model_id": f"m-{n}", "context_length": c} for n, c in pairs]
+
+
+def _extraction(slots: list[dict[str, Any]], helper: str | None = "", **kw: Any):
+    from hal0.agents.role_slots import resolve_extraction_slot
+
+    args: dict[str, Any] = {
+        "extraction_model": None,
+        "extraction_slot": "memory",
+        "helper_setting": helper,
+        "slots": slots,
+        "min_context": 8192,
+    }
+    args.update(kw)
+    return resolve_extraction_slot(**args)
+
+
+def test_extraction_prefers_the_memory_slot_when_it_has_a_model() -> None:
+    pick = _extraction(_rows(("agent", 65536), ("memory", 32768), ("utility", 32768)))
+    assert (pick.slot, pick.reason) == ("memory", "memory slot")
+
+
+def test_extraction_uses_the_helper_slot_when_memory_has_no_model() -> None:
+    pick = _extraction(_rows(("agent", 65536), ("utility", 32768)))
+    assert (pick.slot, pick.reason) == ("utility", "helper slot")
+
+
+def test_extraction_uses_the_named_helper_slot() -> None:
+    pick = _extraction(_rows(("agent", 65536), ("small", 16384), ("utility", 32768)), "small")
+    assert pick.slot == "small"
+
+
+def test_extraction_falls_to_the_agent_on_a_one_slot_box() -> None:
+    pick = _extraction(_rows(("agent", 65536)))
+    assert (pick.slot, pick.serving, pick.reason) == (
+        "memory",
+        "agent",
+        "agent slot, no other model",
+    )
+
+
+def test_extraction_ignores_a_helper_that_is_off() -> None:
+    pick = _extraction(_rows(("agent", 65536), ("utility", 32768)), "off")
+    assert (pick.slot, pick.serving) == ("memory", "agent")
+
+
+def test_extraction_skips_a_helper_whose_window_is_too_small() -> None:
+    pick = _extraction(_rows(("agent", 65536), ("utility", 4096)))
+    assert (pick.slot, pick.serving) == ("memory", "agent")
+    assert "window too small" in pick.reason
+
+
+def test_extraction_explicit_slot_and_upstream_win_over_the_helper() -> None:
+    rows = _rows(("agent", 65536), ("utility", 32768), ("other", 32768))
+    assert _extraction(rows, extraction_slot="other").slot == "other"
+    up = _extraction(rows, extraction_model="MiniMax-M2.5")
+    assert (up.upstream, up.reason) == ("MiniMax-M2.5", "upstream model")

@@ -649,8 +649,12 @@ async def _read_extraction(request: Request, graph_cfg: Any, out: dict[str, Any]
     # The slot is in play only when the engine calls hal0/memory and that
     # resolves to a slot: not for an upstream model, and not when the engine's
     # env file points its LLM somewhere else.
-    kind, _target = _ee.memory_engine_target(graph_cfg)
+    from hal0.api.routes.v1 import _memory_alias_target
+
+    kind, target = await _memory_alias_target(request)
     slot_in_play = kind == "slot" and llm.get("overridden") is not True
+    if slot_in_play and slot == "memory":
+        slot = target.removeprefix("hal0/")  # the helper-slot fallback (#4535)
     out["slot_resolves"] = (
         await _memory._extraction_slot_resolves(request, slot) if slot_in_play else None
     )

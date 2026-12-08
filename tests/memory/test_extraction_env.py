@@ -2542,3 +2542,20 @@ def test_partial_lane_tables_keep_the_default_cap():
     env = _showcase_env_map(lanes)
     assert env["HINDSIGHT_API_CONSOLIDATION_MAX_COMPLETION_TOKENS"] == "8192"
     assert env["HINDSIGHT_API_REFLECT_MAX_COMPLETION_TOKENS"] == "8192"
+
+
+def test_a_changed_helper_clamp_is_reported_as_drift_without_a_restart(monkeypatch, tmp_path: Path):
+    """#4535: the report compares against the serving slot's --parallel."""
+    from hal0.config.schema import MemoryConfig, MemoryGraphConfig
+    from hal0.memory import extraction_env as ee
+
+    paths = _report_paths(tmp_path)
+    mem = MemoryConfig(graph=MemoryGraphConfig(extraction_max_concurrent=4))
+    paths["drop_in_path"].write_text("x")
+    monkeypatch.setattr(
+        ee, "_extraction_slot_config", lambda n, d: {"p": 1 if n == "utility" else 4}
+    )
+    monkeypatch.setattr("hal0.providers.container.slot_parallel_sequences", lambda raw: raw["p"])
+    before = ee.expected_engine_env(mem, include_showcase=False, slots_dir=tmp_path)
+    report = ee.engine_env_report(mem, unit_env=before, slots_dir=tmp_path, slot="utility", **paths)
+    assert any(d["key"] == "HINDSIGHT_API_LLM_MAX_CONCURRENT" for d in report["drift"])

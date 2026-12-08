@@ -66,6 +66,7 @@ from hal0.upstreams.catalog import (
 from hal0.upstreams.filters import apply_filters
 
 if TYPE_CHECKING:
+    from hal0.agents.role_slots import ExtractionSlot
     from hal0.comfyui.resolve import ResolvedImageModel
 
 log = structlog.get_logger("hal0-v1")
@@ -445,22 +446,88 @@ async def _read_json_body(request: Request) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _memory_alias_target(request: Request) -> tuple[str, str]:
-    """What ``hal0/memory`` resolves to right now (#2919).
+async def _extraction_slot_rows(request: Request) -> list[dict[str, Any]]:
+    """Model-bound text slots as ``{name, model_id, context_length}``, in process.
+
+    Reads the slot manager's mtime-cached TOML configs
+    (``SlotManager.iter_configs``) and the registry-backed context resolver. No
+    HTTP, no slot probe, no FLM catalog lookup — this runs on the hot path of
+    every memory call.
+    """
+    from hal0.api import _slot_ctx_size, _slot_model_id
+
+    sm = getattr(request.app.state, "slot_manager", None)
+    if sm is None:
+        return []
+    registry = getattr(request.app.state, "model_registry", None)
+    rows: list[dict[str, Any]] = []
+    for cfg in await sm.iter_configs():
+        name = str(cfg.get("name") or "").strip()
+        model_id = _slot_model_id(cfg)
+        if not name or not model_id or (cfg.get("type") or "").lower() != "llm":
+            continue
+        rows.append(
+            {
+                "name": name,
+                "model_id": model_id,
+                "context_length": _slot_ctx_size(cfg, registry, model_id),
+            }
+        )
+    return rows
+
+
+async def _effective_extraction_slot(request: Request) -> ExtractionSlot | None:
+    """Which slot serves memory extraction now, or ``None`` when it is not the
+    ``memory`` slot case (upstream model, explicit slot) or cannot be read.
+
+    Never raises: the caller falls back to today's answer (#4535).
+    """
+    from hal0.agents.role_slots import resolve_extraction_slot
+    from hal0.config.schema import MemoryGraphConfig
+    from hal0.memory.extraction_env import EXTRACTION_MIN_CONTEXT_TOKENS
+
+    try:
+        cfg = getattr(request.app.state, "hal0_config", None)
+        graph = getattr(getattr(cfg, "memory", None), "graph", None) or MemoryGraphConfig()
+        if graph.extraction_model or graph.extraction_slot != "memory":
+            return None
+        return resolve_extraction_slot(
+            extraction_model=None,
+            extraction_slot=graph.extraction_slot,
+            helper_setting=getattr(getattr(cfg, "agents", None), "helper_slot", None),
+            slots=await _extraction_slot_rows(request),
+            min_context=EXTRACTION_MIN_CONTEXT_TOKENS,
+        )
+    except Exception as exc:
+        log.debug("v1.extraction_slot_unreadable", error=str(exc))
+        return None
+
+
+async def _memory_alias_target(request: Request) -> tuple[str, str]:
+    """What ``hal0/memory`` resolves to right now (#2919, #4535).
 
     Reads ``[memory.graph]`` off ``app.state.hal0_config`` — the cache every
     ``hal0_config_txn.save`` refreshes — so a PUT on the graph route applies on
     the engine's very next call, no restart. A bare app without the lifespan
-    (router-only tests) behaves like the schema default.
+    (router-only tests) behaves like the schema default. When the ``memory``
+    slot has no model, ``[agents].helper_slot`` may name the slot that serves
+    extraction instead (:func:`hal0.agents.role_slots.resolve_extraction_slot`);
+    any failure reading the slots leaves today's answer.
     """
     from hal0.config.schema import MemoryGraphConfig
-    from hal0.memory.extraction_env import memory_engine_target
+    from hal0.memory.extraction_env import extraction_model_name, memory_engine_target
 
     cfg = getattr(request.app.state, "hal0_config", None)
     graph = getattr(getattr(cfg, "memory", None), "graph", None)
     if graph is None:
         graph = MemoryGraphConfig()
-    return memory_engine_target(graph)
+    kind, target = memory_engine_target(graph)
+    if kind != "slot":
+        return kind, target
+    pick = await _effective_extraction_slot(request)
+    if pick is None:
+        return kind, target
+    return kind, extraction_model_name(pick.slot)
 
 
 def _memory_alias_timeout_s(request: Request) -> float:
@@ -779,7 +846,7 @@ async def _normalize_chat_body(request: Request, body: dict[str, Any]) -> dict[s
         # request is marked upstream-only so the dispatcher routes it to its
         # upstream or fails with dispatch.upstream_unavailable, never the
         # agent anchor (not even on a cold or offline catalog).
-        kind, target = _memory_alias_target(request)
+        kind, target = await _memory_alias_target(request)
         # #3347: Hindsight sends this call non-streaming with its own budget
         # (llm_timeout_s); the dispatcher must not cut it earlier than that.
         set_read_timeout(
@@ -1805,7 +1872,7 @@ async def _resolve_virtual_model_entry(
         # #2919: answer with the engine target's row. An upstream target is a
         # catalog id already — pick its row; a slot target resolves below as
         # ``hal0/<extraction_slot>``. Either way the alias round-trips as the id.
-        kind, target = _memory_alias_target(request)
+        kind, target = await _memory_alias_target(request)
         if kind == "upstream":
             for entry in data:
                 if isinstance(entry, dict) and entry.get("id") == target:
@@ -1960,7 +2027,7 @@ async def _background_gate_context(request: Request, body: dict[str, Any]):
     is_background = bool(getattr(request.state, MEMORY_REQUEST_ATTR, False))
     if not is_background:
         return gate.foreground(slot_key)
-    parallel = _gated_slot_parallel(request)
+    parallel = await _gated_slot_parallel(request)
     if parallel is None or parallel > 1:
         # Unknown or multi-sequence slot: nothing is being starved, pass
         # through (safe default — #3333 point 3).
@@ -1976,7 +2043,7 @@ async def _background_gate_context(request: Request, body: dict[str, Any]):
     return contextlib.nullcontext()
 
 
-def _gated_slot_parallel(request: Request) -> int | None:
+async def _gated_slot_parallel(request: Request) -> int | None:
     """``--parallel`` of the current ``hal0/memory`` target slot, or ``None``.
 
     Thin wrapper over :func:`hal0.memory.extraction_env.extraction_slot_parallel`
@@ -1991,7 +2058,8 @@ def _gated_slot_parallel(request: Request) -> int | None:
     graph = getattr(getattr(cfg, "memory", None), "graph", None)
     if graph is None:
         graph = MemoryGraphConfig()
-    return extraction_slot_parallel(graph)
+    _kind, target = await _memory_alias_target(request)
+    return extraction_slot_parallel(graph, slot=target.removeprefix("hal0/"))
 
 
 # Pre-canon NPU-trio slot names, kept as routable model aliases after the
