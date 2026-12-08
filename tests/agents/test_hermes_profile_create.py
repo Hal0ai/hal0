@@ -628,7 +628,7 @@ def test_profile_gets_a_config_written_only_from_hal0_keys(
     profile = box["home"] / "profiles" / "bare"
     assert (profile / "config.yaml").is_file()
     cfg = yaml.safe_load((profile / "config.yaml").read_text())
-    assert set(cfg) <= {"model", "providers", "plugins", "agent", "terminal", "hal0"}
+    assert set(cfg) <= {"model", "providers", "plugins", "agent", "terminal", "hal0", "tools"}
     from hal0.agents import hermes_provision as hp
 
     assert cfg["providers"]["custom"]["api_key"] == hp.DISCOVERY_API_KEY
@@ -636,3 +636,82 @@ def test_profile_gets_a_config_written_only_from_hal0_keys(
         data = f.read_bytes()
         for secret in (secret_provider, env_secret, service_key, "boxkey-999"):
             assert secret.encode() not in data, (f, secret)
+
+
+# -- round 6: key mirror and tool visibility -------------------------------------------
+
+
+def test_written_config_keeps_the_bundle_tools_out_of_tool_search(box: dict[str, Any]) -> None:
+    """Hermes defers plugin tools behind tool_search unless this is off (tools/tool_search.py)."""
+    _make(box, "tools")
+    cfg = yaml.safe_load((box["home"] / "profiles" / "tools" / "config.yaml").read_text())
+    assert cfg["tools"]["tool_search"]["enabled"] == "off"
+    assert cfg["plugins"]["enabled"] == ["hal0"]
+
+
+@pytest.fixture
+def mirror_app(
+    box: dict[str, Any], client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[TestClient, Any, dict[str, str]]]:
+    from hal0.agents import hermes_upstreams
+    from hal0.upstreams.registry import UpstreamRegistry
+
+    environ: dict[str, str] = {}
+    monkeypatch.setattr("hal0.identity.IdentityStore", lambda *a, **k: box["store"])
+    registry = UpstreamRegistry()
+    client.app.state.upstreams = registry
+    real = hermes_upstreams.reconcile_hermes_upstreams
+
+    async def reconcile(reg: Any, **kw: Any) -> Any:
+        return await real(reg, environ=environ, **kw)
+
+    monkeypatch.setattr(hermes_upstreams, "reconcile_hermes_upstreams", reconcile)
+    yield client, registry, environ
+
+
+def _hermes_upstreams(registry: Any) -> set[str]:
+    from hal0.agents import hermes_upstreams
+
+    return {u.name for u in registry.list() if u.managed_by == hermes_upstreams.MANAGED_BY}
+
+
+def test_create_mirrors_the_profile_key_at_once(mirror_app: Any) -> None:
+    client, registry, environ = mirror_app
+    assert client.post(URL, json={"name": "first"}, headers=OP).status_code == 201
+    assert _hermes_upstreams(registry) == {"hermes.first"}
+    assert environ["HAL0_HERMES_API_KEY__FIRST"]
+
+
+def test_rollback_leaves_no_mirrored_key_and_other_profiles_alone(
+    mirror_app: Any, box: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.agents import hermes_provision as hp
+
+    client, registry, environ = mirror_app
+    client.post(URL, json={"name": "keeper"}, headers=OP)
+    before = (_hermes_upstreams(registry), dict(environ))
+    monkeypatch.setattr(hp, "wire_profile", lambda *_a, **_k: {"wired": False, "error": "x"})
+    assert client.post(URL, json={"name": "doomed"}, headers=OP).status_code == 400
+    assert not (box["home"] / "profiles" / "doomed").exists()
+    assert (_hermes_upstreams(registry), dict(environ)) == before
+    assert "HAL0_HERMES_API_KEY__DOOMED" not in environ
+
+
+def test_profile_deleted_after_mirroring_loses_only_its_own_entry(
+    mirror_app: Any, box: dict[str, Any]
+) -> None:
+    import asyncio
+    import shutil
+
+    from hal0.agents.hermes_upstreams import sync_hermes_upstreams
+
+    client, registry, environ = mirror_app
+    client.post(URL, json={"name": "alpha"}, headers=OP)
+    client.post(URL, json={"name": "beta"}, headers=OP)
+    assert _hermes_upstreams(registry) == {"hermes.alpha", "hermes.beta"}
+    beta_key = environ["HAL0_HERMES_API_KEY__BETA"]
+    shutil.rmtree(box["home"] / "profiles" / "alpha")
+    asyncio.run(sync_hermes_upstreams(registry, model_cache=None))
+    assert _hermes_upstreams(registry) == {"hermes.beta"}
+    assert "HAL0_HERMES_API_KEY__ALPHA" not in environ
+    assert environ["HAL0_HERMES_API_KEY__BETA"] == beta_key

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Literal
 
+import structlog
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -20,6 +21,7 @@ from hal0.errors import BadRequest, Conflict, NotFound
 from hal0.identity import Agent, AgentKind, Grants, IdentityStore, Install
 from hal0.identity.caller import Caller, require_agent, require_operator
 
+log = structlog.get_logger(__name__)
 router = APIRouter(tags=["identity"])
 
 KEY_SHOWN_WARNING = "shown once; less safe than sign-in"
@@ -144,15 +146,36 @@ async def create_hermes_profile(
 ) -> dict[str, Any]:
     """Make a Hermes profile and its agent record. The key is never in the answer."""
     store = _store(request)
-    async with record_action(
-        request, category="identity", action="agent.create_hermes_profile", target=body.name
-    ):
-        try:
-            agent = await asyncio.to_thread(create_profile, store, body.name, body.slot)
-        except ProfileCreateError as exc:
-            error = Conflict if exc.conflict else BadRequest
-            raise error(str(exc), code=exc.code) from exc
+    try:
+        async with record_action(
+            request, category="identity", action="agent.create_hermes_profile", target=body.name
+        ):
+            try:
+                agent = await asyncio.to_thread(create_profile, store, body.name, body.slot)
+            except ProfileCreateError as exc:
+                error = Conflict if exc.conflict else BadRequest
+                raise error(str(exc), code=exc.code) from exc
+    finally:
+        # Mirror the profile's API key into hal0-api's environment and registry now, so a run
+        # started right after create works without a restart; after a rollback the same pass
+        # drops anything a concurrent reconcile mirrored for the vanished profile.
+        await _mirror_hermes_profiles(request)
     return _agent_json(agent)
+
+
+async def _mirror_hermes_profiles(request: Request) -> None:
+    """Run the Hermes upstream reconcile in-process. Best effort: the periodic pass retries."""
+    from hal0.agents.hermes_upstreams import sync_hermes_upstreams
+
+    registry = getattr(request.app.state, "upstreams", None)
+    if registry is None:
+        return
+    try:
+        await sync_hermes_upstreams(
+            registry, model_cache=getattr(request.app.state, "upstream_models", None)
+        )
+    except Exception as exc:
+        log.warning("agents.hermes_upstreams_sync_failed", error=type(exc).__name__)
 
 
 @router.patch("/api/identity/agents/{name}/grants")

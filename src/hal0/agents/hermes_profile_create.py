@@ -278,6 +278,11 @@ def create_profile(
                 _model_keys(root, slot),
                 {
                     "plugins": {"enabled": [PLUGIN_NAME]},
+                    # Hermes defers every plugin tool behind tool_search/tool_call
+                    # (tools/tool_search.py:is_deferrable_tool_name: a plugin toolset is not a
+                    # direct-surface toolset), so the model never sees hal0_remember by name.
+                    # Off for this profile keeps the bundle's tools in the model's tool list.
+                    "tools": {"tool_search": {"enabled": "off"}},
                 },
             )
             wired = hp.wire_profile(root, name, extra=extra, hal0_mcp=False)
