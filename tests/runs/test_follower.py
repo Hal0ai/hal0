@@ -1,0 +1,144 @@
+"""The follower turns Hermes events into the run's own stored events and ends the run."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from hal0.bridge.errors import BridgeError
+from hal0.identity.caller import Caller
+from hal0.runs.approvals import Approvals
+from hal0.runs.follower import MAX_FAILURES, MAX_TEXT_BYTES, RunFollower
+
+
+class FakeSource:
+    """Scripted Hermes: each ``events`` call plays the next script (events, or an error)."""
+
+    def __init__(self, *scripts: list[Any], snapshot: dict[str, Any] | None = None) -> None:
+        self.scripts = list(scripts)
+        self.snap = snapshot or {"status": "running"}
+        self.resumed: list[int] = []
+
+    async def events(self, run, last_seq):  # type: ignore[no-untyped-def]
+        self.resumed.append(last_seq)
+        script = self.scripts.pop(0) if self.scripts else []
+        for item in script:
+            if isinstance(item, Exception):
+                raise item
+            yield item
+
+    async def snapshot(self, run):  # type: ignore[no-untyped-def]
+        if isinstance(self.snap, Exception):
+            raise self.snap
+        return self.snap
+
+
+def ev(seq: int, name: str, **fields: Any) -> dict[str, Any]:
+    return {"event": name, "seq": seq, **fields}
+
+
+async def _setup(world, *scripts, snapshot=None):  # type: ignore[no-untyped-def]
+    svc, _ids, _launcher, _p = world
+    run = await svc.start(Caller(kind="operator"), "worker", "t")
+    src = FakeSource(*scripts, snapshot=snapshot)
+    approvals = Approvals(svc.runs, lambda *a: None)
+    sleeps: list[float] = []
+
+    async def nap(s: float) -> None:
+        sleeps.append(s)
+
+    fol = RunFollower(svc, src, approvals, sleep=nap)
+    approvals.on_decided = fol.approval_decided
+    return svc, run, src, approvals, fol, sleeps
+
+
+def _stored(svc, run_id):  # type: ignore[no-untyped-def]
+    return [(t, json.loads(d)) for _s, t, d in svc.runs.events_after(run_id, -1)]
+
+
+async def _drain(fol: RunFollower, run) -> None:  # type: ignore[no-untyped-def]
+    import asyncio
+
+    fol.follow(run)
+    await asyncio.wait_for(asyncio.gather(*list(fol._tasks.values())), 5)
+
+
+def _with_hermes(svc, run):  # type: ignore[no-untyped-def]
+    return svc.runs.get(run.id)
+
+
+async def test_text_tools_and_completion(world) -> None:  # type: ignore[no-untyped-def]
+    script = [
+        ev(0, "message.delta", delta="po"),
+        ev(1, "tool.started", tool="terminal", preview="ls"),
+        ev(2, "message.delta", delta="ng"),
+        ev(3, "tool.completed", tool="terminal", duration=1.5, error=False),
+        ev(4, "run.completed", output="pong"),
+    ]
+    svc, run, _src, _a, fol, _s = await _setup(world, script)
+    await _drain(fol, _with_hermes(svc, run))
+    got = _stored(svc, run.id)
+    assert [t for t, _ in got if t != "run.state"] == [
+        "text.delta", "tool.started", "text.delta", "tool.completed", "run.completed",
+    ]  # fmt: skip
+    started, done = got[1][1], got[3][1]
+    assert started["name"] == "terminal" and started["summary"] == "ls"
+    assert done["tool_id"] == started["tool_id"] and done["duration_ms"] == 1500 and done["ok"]
+    assert svc.runs.get(run.id).state == "done"
+    assert got[-1][0] == "run.state" and got[-1][1]["run"]["state"] == "done"
+
+
+async def test_failed_and_cancelled(world) -> None:  # type: ignore[no-untyped-def]
+    svc, run, *_rest, fol, _s = await _setup(world, [ev(0, "run.failed", error="boom")])
+    await _drain(fol, _with_hermes(svc, run))
+    assert svc.runs.get(run.id).state == "failed"
+    assert _stored(svc, run.id)[-1][1]["reason"] == "boom"
+    svc2, run2, *_r, fol2, _ = await _setup(world, [ev(0, "run.cancelled")])
+    await _drain(fol2, _with_hermes(svc2, run2))
+    assert svc2.runs.get(run2.id).state == "cancelled"
+
+
+async def test_text_is_bounded(world) -> None:  # type: ignore[no-untyped-def]
+    big = [ev(i, "message.delta", delta="x" * 100) for i in range(100)]
+    svc, run, *_r, fol, _s = await _setup(world, [*big, ev(100, "run.completed", output="")])
+    await _drain(fol, _with_hermes(svc, run))
+    texts = [d["text"] for t, d in _stored(svc, run.id) if t == "text.delta"]
+    assert "".join(texts) == "x" * 10000
+    assert max(len(t) for t in texts) <= MAX_TEXT_BYTES
+
+
+async def test_approval_roundtrip(world) -> None:  # type: ignore[no-untyped-def]
+    script = [
+        ev(0, "approval.request", request_id="r1", execution_generation=2, tool="rm"),
+        ev(1, "approval.settled", request_id="r1"),
+        ev(2, "run.completed", output="ok"),
+    ]
+    svc, run, _src, approvals, fol, _s = await _setup(world, script)
+    await _drain(fol, _with_hermes(svc, run))
+    types = [t for t, _ in _stored(svc, run.id)]
+    assert "approval.request" in types and "approval.decided" in types
+    assert approvals.pending(run.id) == []
+    assert svc.runs.get(run.id).state == "done"
+
+
+async def test_unreadable_stream_fails_run_after_retries(world) -> None:  # type: ignore[no-untyped-def]
+    boom = BridgeError("bridge.agent_unavailable", "down")
+    svc, run, _src, _a, fol, sleeps = await _setup(world, *[[boom]] * (MAX_FAILURES + 2))
+    await _drain(fol, _with_hermes(svc, run))
+    assert svc.runs.get(run.id).state == "failed"
+    assert len(sleeps) == MAX_FAILURES - 1
+
+
+async def test_stream_end_then_terminal_snapshot(world) -> None:  # type: ignore[no-untyped-def]
+    svc, run, *_r, fol, _s = await _setup(world, [], snapshot={"status": "completed"})
+    await _drain(fol, _with_hermes(svc, run))
+    assert svc.runs.get(run.id).state == "done"
+
+
+async def test_stop_cancels_followers(world) -> None:  # type: ignore[no-untyped-def]
+    svc, run, *_r, fol, _s = await _setup(world, [])
+    fol.follow(_with_hermes(svc, run))
+    await fol.stop()
+    assert fol._tasks == {}
+    fol.follow(_with_hermes(svc, run))
+    assert fol._tasks == {}

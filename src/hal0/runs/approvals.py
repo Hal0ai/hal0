@@ -29,15 +29,56 @@ class ApprovalRequest:
     agent: str
     summary: str
     created_at: datetime
+    tool: str = ""
     request_id: str = field(repr=False, default="")
     generation: int = field(repr=False, default=0)
 
 
 class Approvals:
-    def __init__(self, runs: RunStore, forward: Forward) -> None:
+    def __init__(
+        self,
+        runs: RunStore,
+        forward: Forward,
+        on_decided: Callable[[ApprovalRequest, str], None] | None = None,
+    ) -> None:
         self._runs = runs
         self._forward = forward
+        #: Told ``(item, "approved" | "denied")`` after the operator's choice reached Hermes.
+        self.on_decided = on_decided
         self._open: dict[str, ApprovalRequest] = {}
+
+    @staticmethod
+    def view(item: ApprovalRequest, state: str = "pending") -> dict[str, Any]:
+        """The approval as the UI reads it (no Hermes request id or generation)."""
+        return {
+            "id": item.id,
+            "run_id": item.run_id,
+            "root_run_id": item.root_run_id,
+            "agent": item.agent,
+            "summary": item.summary,
+            "tool": item.tool,
+            "created_at": item.created_at.isoformat(),
+            "state": state,
+        }
+
+    def settle(self, run_id: str, request_id: str) -> ApprovalRequest | None:
+        """Drop the open approval Hermes settled on its own; None when none matches."""
+        for key, item in self._open.items():
+            if item.run_id == run_id and item.request_id == request_id:
+                del self._open[key]
+                run = self._runs.get(run_id)
+                if run is not None and not run.over:
+                    self._runs.set_state(run_id, "running")
+                return item
+        return None
+
+    def drop_run(self, run_id: str) -> None:
+        """A run is over: nothing of it can still be decided."""
+        for key in [k for k, v in self._open.items() if v.run_id == run_id]:
+            del self._open[key]
+
+    def holds(self, run_id: str) -> bool:
+        return any(i.run_id == run_id for i in self._open.values())
 
     def record(self, run_id: str, event: dict[str, Any]) -> ApprovalRequest:
         """File a Hermes ``approval.request`` event under the run's root."""
@@ -51,6 +92,7 @@ class Approvals:
             agent=run.agent,
             summary=str(event.get("summary") or event.get("command") or "approval requested"),
             created_at=datetime.now(UTC),
+            tool=str(event.get("tool") or ""),
             request_id=str(event.get("request_id", "")),
             generation=int(event.get("execution_generation") or 0),
         )
@@ -75,3 +117,5 @@ class Approvals:
         del self._open[approval_id]
         if not run.over:
             self._runs.set_state(run.id, "running")
+        if self.on_decided is not None:
+            self.on_decided(item, "approved" if choice == "approve" else "denied")

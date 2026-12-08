@@ -231,6 +231,24 @@ class RunStore:
             ).fetchall()
         return [(r["seq"], r["type"], r["data"]) for r in rows]
 
+    def last_event(self, run_id: str) -> tuple[int, str, str] | None:
+        """``(seq, type, data)`` of the newest stored event, or None."""
+        with connect(self._path) as conn:
+            row = conn.execute(
+                "SELECT seq, type, data FROM run_event WHERE run_id=? ORDER BY seq DESC LIMIT 1",
+                (run_id,),
+            ).fetchone()
+        return (row["seq"], row["type"], row["data"]) if row else None
+
+    def live(self) -> list[Run]:
+        """Runs that are not over and that Hermes has been given."""
+        with connect(self._path) as conn:
+            rows = conn.execute(
+                "SELECT * FROM run WHERE hermes_run_id IS NOT NULL"
+                " AND state NOT IN ('done','failed','cancelled')"
+            ).fetchall()
+        return [_run(r) for r in rows]
+
     # -- merge state -----------------------------------------------------------
 
     def set_merge(self, run_id: str, view: dict[str, Any]) -> None:
@@ -277,3 +295,21 @@ class RunStore:
                 " session_id=COALESCE(?, session_id) WHERE id=?",
                 (hermes_run_id, str(worktree) if worktree else None, base, session_id, run_id),
             )
+
+
+def run_view(r: Run) -> dict[str, Any]:
+    """The JSON a run has on the wire: in the routes and in ``run.state`` events."""
+    return {
+        "id": r.id,
+        "parent_id": r.parent_id,
+        "root_id": r.root_id,
+        "agent": r.agent,
+        "project": r.project,
+        "slot": r.slot,
+        "task": r.task,
+        "writes": r.writes,
+        "state": r.state,
+        "started_at": r.started_at.isoformat(),
+        "ended_at": r.ended_at.isoformat() if r.ended_at else None,
+        "session_id": r.session_id,
+    }
