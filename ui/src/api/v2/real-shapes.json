@@ -108,6 +108,9 @@
         {
           "cloned_from": "null",
           "ctx_size": "null",
+          "default": "null",
+          "default_updated": "boolean",
+          "edited": "boolean",
           "enable_thinking": "null",
           "flags": "string",
           "intent": "string",

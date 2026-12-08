@@ -8,10 +8,12 @@ Mounted under /api/profiles:
     POST   "/import"       — import a profile from a portable envelope
     GET    "/{name}"       — resolve a single profile
     POST   "/{name}/export"— export a profile to a portable envelope
-    PUT    "/{name}"       — update a custom profile (200)
+    PUT    "/{name}"       — update a profile; a built-in is edited in place (200)
+    POST   "/{name}/restore" — put a built-in profile back to its shipped values
     DELETE "/{name}"       — delete a custom profile (204)
 
-Seed profiles (defined in SEED_PROFILES) are immutable via the API.
+Seed profiles (defined in SEED_PROFILES) can be edited in place but not deleted;
+the edit is stored beside the shipped values and Restore default drops it.
 
 Write flow delegates to :class:`hal0.profiles.ProfileCatalog`, which owns
 seed immutability, duplicate checks, in-use scans, and full-catalog
@@ -665,6 +667,23 @@ async def update_profile(name: str, body: ProfileUpdateBody, request: Request) -
                 intent=body.intent,
             ),
         )
+        rec.after = profile.to_dict()
+    return profile.to_dict()
+
+
+@router.post("/{name}/restore")
+async def restore_profile(name: str, request: Request) -> dict[str, Any]:
+    """Put a built-in profile back to the values hal0 ships, dropping the edit.
+
+    Raises:
+        409 profiles.not_seed: the profile is not a built-in one.
+    """
+    catalog = ProfileCatalog()
+    before = catalog.resolve(name).to_dict()
+    async with record_action(
+        request, category="profile", action="profile.restore", target=name, before=before
+    ) as rec:
+        profile = catalog.restore(name)
         rec.after = profile.to_dict()
     return profile.to_dict()
 

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import logging
 import os
 import tempfile
@@ -854,14 +856,29 @@ def load_profiles_config(path: Path | None = None) -> ProfilesConfig:
                     "profiles.entry_quarantined name=%s path=%s reason=%s", name, target, reason
                 )
             cfg.quarantined[str(name)] = {"entry": entry, "reason": reason}
-    unknown = {k: v for k, v in raw.items() if k != "profile"}
+    stamps = raw.get("seed_stamp", {})
+    unknown = {k: v for k, v in raw.items() if k not in ("profile", "seed_stamp")}
     if unknown:
         log.warning("profiles.unknown_keys_kept keys=%s path=%s", sorted(unknown), target)
         cfg._unknown = unknown
     for key, seed_raw in SEED_PROFILES.items():
-        cfg.profile[key] = ProfileConfig.model_validate(seed_raw)
+        seed = ProfileConfig.model_validate(seed_raw)
+        held = cfg.profile.get(key)
+        stamp = stamps.get(key) if isinstance(stamps, dict) else None
+        # A seed entry on disk counts as an operator edit only with a stamp. An
+        # older file that froze a stale copy of a seed has none, and the seed wins.
+        if held is not None and isinstance(stamp, str) and held != seed:
+            cfg._edited[key] = stamp
+        else:
+            cfg.profile[key] = seed
         cfg.quarantined.pop(key, None)
     return cfg
+
+
+def seed_stamp(name: str) -> str:
+    """A short hash of the shipped seed *name*, to tell a changed default from an edit."""
+    body = json.dumps(SEED_PROFILES[name], sort_keys=True, default=str)
+    return hashlib.sha256(body.encode()).hexdigest()[:16]
 
 
 def save_profiles_config(cfg: ProfilesConfig, path: Path | None = None) -> None:
@@ -891,7 +908,13 @@ def save_profiles_config(cfg: ProfilesConfig, path: Path | None = None) -> None:
     # Drop virtual seed profiles — they always overlay from code at load time,
     # so writing them would freeze a stale copy on disk (the #PS-2 bug).
     profiles = data.get("profile") or {}
-    data["profile"] = {name: entry for name, entry in profiles.items() if name not in SEED_PROFILES}
+    data["profile"] = {
+        name: entry
+        for name, entry in profiles.items()
+        if name not in SEED_PROFILES or name in cfg.edited
+    }
+    if cfg.edited:
+        data["seed_stamp"] = dict(cfg.edited)
     for entry in data["profile"].values():
         sparse_profile_body(entry)
     # A quarantined entry (invalid as stored) is written back exactly as it
