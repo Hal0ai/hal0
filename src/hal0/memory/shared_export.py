@@ -35,6 +35,7 @@ from typing import Any
 import httpx
 
 from hal0 import __version__
+from hal0.config.loader import ConfigError
 from hal0.config.paths import var_lib
 from hal0.install import perms
 from hal0.memory import bank_layout, write_gate
@@ -114,6 +115,27 @@ def problem_counts(problems: list[str]) -> dict[str, int]:
     return dict(counts)
 
 
+def _other_private_counts(data: bytes) -> dict[str, int]:
+    """Private directives and knowledge pages in an archive, as counts by kind.
+
+    ``shared_archive_problems`` reads what a merge-import takes. A whole-bank
+    archive also carries directives and knowledge pages with their tags, so
+    they are checked here before the archive is kept.
+    """
+    archive = fold_in_mod._read_archive(data)
+    counts: dict[str, int] = {}
+    for key, label in (("directives", "directives"), ("knowledge_pages", "knowledge pages")):
+        n = sum(
+            1
+            for row in archive[key]
+            if isinstance(row, dict)
+            and any(fold_in_mod._is_private_tag(t) for t in row.get("tags") or ())
+        )
+        if n:
+            counts[label] = n
+    return counts
+
+
 def _say_counts(counts: Mapping[str, int]) -> str:
     return ", ".join(f"{n} {label}" for label, n in sorted(counts.items()))
 
@@ -145,7 +167,13 @@ class SharedExport(em.EngineMaintenance):
     # ── before anything is touched ────────────────────────────────────────
 
     def _shared_bank(self) -> str:
-        cfg = self._memory_config() if self._memory_config else _default_memory_config()
+        try:
+            cfg = self._memory_config() if self._memory_config else _default_memory_config()
+        except ConfigError as exc:
+            raise SharedExportRefused(
+                f"hal0's configuration could not be read ({exc.message}); fix it, then run "
+                f"`{NAMES.command}` again"
+            ) from exc
         try:
             layout = self._layout() if self._layout else bank_layout.current_layout(cfg)
         except bank_layout.LayoutUndecided as exc:
@@ -256,15 +284,16 @@ class SharedExport(em.EngineMaintenance):
         try:
             data = staged.read_bytes()
             problems = fold_in_mod.shared_archive_problems(data)
+            others = _other_private_counts(data)
         except (OSError, ValueError, KeyError) as exc:
             raise SharedExportError(
                 f"the exported archive could not be read back ({type(exc).__name__})"
             ) from exc
-        if problems:
-            counts = problem_counts(problems)
+        if problems or others:
+            counts = {**problem_counts(problems), **others}
             raise SharedExportRefused(
                 f"the shared bank holds {sum(counts.values())} private item(s) "
-                f"({_say_counts(counts)}), so no archive was kept. Private memory must not "
+                f"({_say_counts(counts)}), so this run kept no archive. Private memory must not "
                 "travel in a shared archive; remove those items or move them to private "
                 f"memory, then run `{NAMES.command}` again",
                 details={"private_items": counts},

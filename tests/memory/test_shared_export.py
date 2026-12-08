@@ -27,7 +27,12 @@ SECRET = "the-wifi-password-is-hunter2"
 SHARED = "hal0:shared"
 
 
-def _archive(bank: str, docs: dict[str, dict[str, Any]], obs: list[dict[str, Any]]) -> bytes:
+def _archive(
+    bank: str,
+    docs: dict[str, dict[str, Any]],
+    obs: list[dict[str, Any]],
+    directives: list[dict[str, Any]] | None = None,
+) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr(
@@ -45,6 +50,7 @@ def _archive(bank: str, docs: dict[str, dict[str, Any]], obs: list[dict[str, Any
         for doc_id, doc in docs.items():
             zf.writestr(f"documents/{doc_id.replace(':', '_')}.json", json.dumps(doc))
         zf.writestr("observations.json", json.dumps(obs))
+        zf.writestr("directives.json", json.dumps(directives or []))
     return buf.getvalue()
 
 
@@ -65,6 +71,7 @@ class Engine:
         self.up = True
         self.docs: dict[str, dict[str, Any]] = {"n1": _doc("n1"), "n2": _doc("n2", facts=2)}
         self.obs: list[dict[str, Any]] = [{"text": SECRET, "tags": []}]
+        self.directives: list[dict[str, Any]] = [{"content": SECRET, "tags": []}]
         self.download_status = 200
         self.requests: list[tuple[str, str]] = []
         self.files: dict[str, bytes] = {}
@@ -93,7 +100,9 @@ class Engine:
         bank, rest = m.group(1), m.group(2) or ""
         if rest == "/transfer/export" and method == "POST":
             key = f"exp{len(self.files)}"
-            self.files[key] = _archive(bank.replace("%3A", ":"), self.docs, self.obs)
+            self.files[key] = _archive(
+                bank.replace("%3A", ":"), self.docs, self.obs, self.directives
+            )
             return httpx.Response(202, json={"operation_id": key})
         if rest.startswith("/operations/"):
             key = rest.rsplit("/", 1)[-1]
@@ -208,6 +217,27 @@ async def test_a_private_item_means_no_archive_and_counts_only(box: Box) -> None
     assert SECRET not in message and "hermes" not in message
     assert info.value.details["private_items"]["observations"] == 1
     assert list(box.dest().iterdir()) == []
+
+
+async def test_a_private_directive_means_no_archive(box: Box) -> None:
+    box.engine.directives.append({"content": SECRET, "tags": ["visibility:private"]})
+    with pytest.raises(se.SharedExportRefused) as info:
+        await box.export().run()
+    assert info.value.details["private_items"] == {"directives": 1}
+    assert SECRET not in info.value.message
+    assert list(box.dest().iterdir()) == []
+
+
+async def test_a_config_that_cannot_be_read_is_refused(box: Box) -> None:
+    from hal0.config.loader import ConfigParseError
+
+    def broken() -> Any:
+        raise ConfigParseError("hal0.toml is not valid TOML")
+
+    run = box.export()
+    run._memory_config = broken
+    with pytest.raises(se.SharedExportRefused, match="configuration could not be read"):
+        await run.run()
 
 
 async def test_a_private_item_leaves_an_earlier_archive_alone(box: Box) -> None:
