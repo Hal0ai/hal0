@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Button, ConfirmModal, Field, Modal, Tabs, TextInput, copyWithToast } from '../../ui'
+import { toRunInActivity } from '../../app/links'
 import { toHash, type Route } from '../../app/route'
 import { useSlots } from '../../api/hooks/useSlots'
 import {
@@ -228,7 +229,7 @@ export function MemoryView({ route }: { route: Route }) {
             void edit.run({ bank: selected.bank, id: selected.id, wrong: false }).catch(() => undefined)
           }}
           onOpenRun={(runId) => {
-            window.location.hash = toHash({ area: 'activity', tab: 'runs', id: runId, params: {} })
+            window.location.hash = toHash(toRunInActivity(runId))
           }}
           onOpenSource={(id) => go({ id })}
           onExport={() => void onExport(selected.bank)}

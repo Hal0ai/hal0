@@ -6,7 +6,8 @@ import { V2, useAreaMutation, useAreaQuery, type Agent, type Grants, type SlotLi
 import { useStartRun, useSteerRun, useStopRun } from '../../api/v2/runs'
 import type { Run } from '../../api/v2/types'
 import { chatSlots, useDeleteSession, useRenameSession, useSession, useSessions } from '../../api/v2/chat'
-import type { Route } from '../../app/route'
+import { toAgentGrants } from '../../app/links'
+import { toHash, type Route } from '../../app/route'
 import { Button, EmptyState, Unavailable } from '../../ui'
 import { Composer, type ComposerMessage } from './Composer'
 import { COPY, TEXT } from './copy'
@@ -91,8 +92,7 @@ export function View({ route }: { route: Route }) {
           items={items}
           projectNames={projectNames}
           onOpenGrants={(name) => {
-            setAgentName(name)
-            setReachOpen(true)
+            window.location.hash = toHash(toAgentGrants(name))
           }}
           onOpenRuns={() => {}}
         />

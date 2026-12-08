@@ -57,7 +57,7 @@ describe('activity frame', () => {
     const m = mount(<VerdictStrip problems={problems} />)
     expect(m.all('.ac-verdict-link').map((a) => a.getAttribute('href'))).toEqual([
       '#activity/logs?source=slot%3Afast',
-      '#activity/now?slot=fast',
+      '#slots/slots/fast',
     ])
     m.unmount()
   })
