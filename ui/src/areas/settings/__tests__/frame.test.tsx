@@ -42,7 +42,7 @@ describe('settings frame', () => {
       'access', 'network', 'updates', 'storage', 'hardware', 'secrets', 'health', 'backup', 'about',
     ])
     const m = mount(<SettingsView route={route} />)
-    const shown = m.all('.se-sec b').map((b) => b.textContent)
+    const shown = m.all('.se-list .se-sec b').map((b) => b.textContent)
     expect(shown).toEqual(['Access', 'Network', 'Updates', 'Storage', 'Hardware', 'Secrets', 'Health', 'Backup and reset', 'About'])
     m.unmount()
   })

@@ -27,7 +27,7 @@ export function Access() {
         <Row
           id="se-signin"
           label={COPY.label.signIn}
-          tip={on ? COPY.tip.signIn : COPY.tip.signInOff}
+          desc={on ? COPY.tip.signIn : COPY.tip.signInOff}
           mark={<ApplyMark info={signInClass} />}
         >
           <Switch
