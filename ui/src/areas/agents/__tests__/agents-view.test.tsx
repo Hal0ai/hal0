@@ -89,7 +89,82 @@ describe('the agent list', () => {
     const rows = all('.agents-row')
     expect(rows.length).toBe(3)
     expect(all('.agents-list .agents-group-label').map((g) => g.textContent)).toEqual([String(SECTION.hermesGroup), String(SECTION.externalGroup)])
-    expect(rows[0].textContent).toContain(`slot ${HAL0.grants.default_slot}`)
+    expect(rows[0].querySelector('.u-slotpill')?.textContent).toBe(HAL0.grants.default_slot)
+    expect(rows[0].textContent).not.toMatch(/ready|slot code|unloaded/)
+    m.unmount()
+  })
+
+  test('test_row_state_is_a_mark_from_the_slot_with_a_lane_coloured_pill', async () => {
+    const SLEEPY: Agent = { name: 'sleepy', kind: 'hermes-profile', created_at: T, grants: grants({ slots: ['img'], default_slot: 'img' }) }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/plugin-health')) return Promise.resolve(json({ agent: 'x', pieces: { provider: 'ok' } }))
+        if (url.includes('/installs')) return Promise.resolve(json({ installs: [] }))
+        if (url.includes('/api/slots')) return Promise.resolve(json(SLOTS))
+        if (url.endsWith('/api/identity/agents')) return Promise.resolve(json({ agents: [HAL0, SLEEPY, CLAUDE] }))
+        return Promise.resolve(json({}))
+      }),
+    )
+    const m = mount(<AgentsView route={{ area: 'agents', params: {} }} />)
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    const rows = all('.agents-row')
+    const mark = (i: number) => rows[i].querySelector('.agents-row-sub .u-mark')
+    expect(mark(0)?.className).toContain('u-mark-ok')
+    expect(mark(0)?.getAttribute('data-tip')).toContain('ready')
+    expect(mark(1)?.className).toContain('u-mark-idle')
+    expect(mark(2)?.className).toContain('u-mark-ok')
+    expect(rows[0].querySelector('.u-slotpill')?.getAttribute('data-lane')).toBeTruthy()
+    m.unmount()
+  })
+
+  test('test_degraded_plugin_outranks_a_ready_slot_in_the_row_mark', async () => {
+    stubAreaFetch([HAL0, CLAUDE])
+    const m = mount(<AgentsView route={{ area: 'agents', params: {} }} />)
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    const rows = all('.agents-row')
+    expect(rows[0].querySelector('.agents-row-sub .u-mark')?.className).toContain('u-mark-warn')
+    expect(rows[1].querySelector('.agents-row-sub .u-mark')?.className).toContain('u-mark-ok')
+    m.unmount()
+  })
+
+  test('test_group_headings_carry_info_tips', async () => {
+    stubAreaFetch([HAL0, CLAUDE])
+    const m = mount(<AgentsView route={{ area: 'agents', params: {} }} />)
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    const heads = all('.agents-group-label')
+    expect(heads.map((h) => h.textContent)).toEqual(['Hermes profiles', 'Outside agents'])
+    heads.forEach((h) => expect(h.querySelector('[data-tip]')?.getAttribute('data-tip')).toBeTruthy())
+    m.unmount()
+  })
+
+  test('test_new_agent_popover_offers_hermes_profile_and_outside_agent', async () => {
+    stubAreaFetch([HAL0, CLAUDE])
+    const m = mount(<AgentsView route={{ area: 'agents', params: {} }} />)
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    await click(all('.u-pagehead button').find((b) => b.textContent?.includes('New agent')))
+    expect(all('[role=menuitem]').map((b) => b.textContent)).toEqual(['Hermes profile', 'Outside agent'])
+    await click(all('[role=menuitem]')[1])
+    expect(document.body.textContent).toContain(String(COPY.label.kind))
+    m.unmount()
+  })
+
+  test('test_new_hermes_profile_posts_a_hermes_profile', async () => {
+    stubAreaFetch([HAL0])
+    const m = mount(<AgentsView route={{ area: 'agents', params: {} }} />)
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    await click(all('.u-pagehead button').find((b) => b.textContent?.includes('New agent')))
+    await click(all('[role=menuitem]')[0])
+    const input = document.querySelector<HTMLInputElement>('.u-modal input')!
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      set.call(input, 'scout')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await click(all('.u-modal button').find((b) => b.textContent === 'New agent'))
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    const post = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'POST')
+    expect(JSON.parse(String((post?.[1] as RequestInit).body))).toMatchObject({ name: 'scout', kind: 'hermes-profile' })
     m.unmount()
   })
 

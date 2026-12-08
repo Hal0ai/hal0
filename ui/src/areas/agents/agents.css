@@ -25,6 +25,12 @@
   background: var(--bg-1);
   border-right: var(--border-w) solid var(--line);
 }
+.agents-group-tip {
+  display: inline-grid;
+  vertical-align: middle;
+  margin-left: var(--space-2);
+  color: var(--fg-4);
+}
 .agents-group-label {
   margin: 0;
   padding: var(--space-4) var(--space-3) var(--space-3);
