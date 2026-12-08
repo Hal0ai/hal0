@@ -70,11 +70,11 @@ describe('activity now tab', () => {
     m.unmount()
   })
 
-  test('test_missing_sensor_shows_empty_cell_not_nan', async () => {
+  test('test_npu_shows_a_dash_not_a_load', async () => {
     const m = await mountNow()
     const npu = m.all('.u-list[data-list="hardware"] .u-list-row:not(.u-list-head)').find((r) => r.textContent?.includes('NPU'))
     const cell = npu?.querySelector('[data-col="value"]')
-    expect(cell?.textContent).toBe('')
+    expect(cell?.textContent).toBe('-')
     expect(m.text()).not.toContain('NaN')
     expect(m.text()).not.toContain('undefined')
     m.unmount()
