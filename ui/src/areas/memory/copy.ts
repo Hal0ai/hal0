@@ -146,7 +146,7 @@ export const COPY = {
     write: 'Write',
     consol: 'Consol.',
     waiting: 'Waiting',
-    failed: 'Not stored',
+    failed: 'Errors',
     page: 'Page',
     updated: 'Updated',
     name: 'Name',

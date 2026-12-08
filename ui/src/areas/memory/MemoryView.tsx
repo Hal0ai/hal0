@@ -43,7 +43,6 @@ type MemoryTab = 'overview' | 'memories' | 'knowledge' | 'models'
 /** The memory area: the overview, the memories, the knowledge and the mental models. */
 export function MemoryView({ route }: { route: Route }) {
   const tab = (route.tab ?? 'overview') as MemoryTab
-  const bank = route.params.bank ?? SHARED_BANK
   const view = route.params.view === 'graph' ? 'graph' : 'list'
   const filters: MemoryFilters = {
     q: route.params.q ?? '',
@@ -53,6 +52,10 @@ export function MemoryView({ route }: { route: Route }) {
   }
 
   const banksQ = useBanks()
+  // With no bank in the route: the shared bank, or the first bank that holds anything (a 1.x box keeps its memories in one private bank).
+  const listed = banksQ.status === 'ok' ? banksQ.data : []
+  const firstFilled = listed.find((b) => b.memories > 0)
+  const bank = route.params.bank ?? (listed.find((b) => b.id === SHARED_BANK)?.memories ? SHARED_BANK : (firstFilled?.id ?? SHARED_BANK))
   const agentsQ = useAgents()
   const engineQ = useMemoryEngine()
   const sharedQ = useMemoryItems(SHARED_BANK)

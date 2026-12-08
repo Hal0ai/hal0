@@ -38,6 +38,15 @@
   flex: 1;
 }
 
+.mm-setline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--text-sm);
+  color: var(--fg-2);
+}
+
 .mm-chips {
   /* The tag icons in a chip are small; the shared icon size is the default. */
   --icon-size: var(--icon-size-sm);
