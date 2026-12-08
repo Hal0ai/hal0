@@ -4,7 +4,6 @@
 // from '@/api/hooks'`. MCP + Agent hooks are deliberately omitted —
 // those views stay on HAL0_DATA mock for B1 (see issues #TBD).
 
-export * from './useRuntime'
 export * from './useSlots'
 export * from './useModels'
 export * from './useModelsFeasibility'

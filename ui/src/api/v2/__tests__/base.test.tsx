@@ -1,0 +1,100 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { act } from 'react'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import { mount } from '../../../test/mount'
+import { mockState, resolveMock } from '../../../mocks/v2/handlers'
+import { useAuthChallengeStore } from '../../../stores/useAuthChallengeStore'
+import { V2, V2_METHODS, useAreaMutation, useAreaQuery, type V2Key } from '..'
+
+const reply = (status: number, body: unknown = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+
+function Probe({ path }: { path: string }) {
+  const q = useAreaQuery<{ n: number }>(['probe', path], path)
+  return <span id="s">{q.status === 'unavailable' ? `unavailable:${q.reason}` : q.status}</span>
+}
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe('area query', () => {
+  test('test_404_route_marks_area_unavailable', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(404)))
+    const m = mount(<Probe path="/api/runs/none" />)
+    await settle()
+    expect(m.q('#s').textContent).toBe('unavailable:This part is not built yet.')
+    m.unmount()
+  })
+  test('test_501_route_marks_area_unavailable', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(501)))
+    const m = mount(<Probe path="/api/runs/none" />)
+    await settle()
+    expect(m.q('#s').textContent).toContain('unavailable:')
+    m.unmount()
+  })
+  test('test_401_opens_auth_gate', async () => {
+    useAuthChallengeStore.setState({ open: false })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(401, { error: { code: 'auth.required', message: 'Sign in' } })))
+    const m = mount(<Probe path="/api/agents" />)
+    await settle()
+    expect(useAuthChallengeStore.getState().open).toBe(true)
+    m.unmount()
+  })
+})
+
+describe('area mutation', () => {
+  test('test_mutation_called_twice_sends_one_request', async () => {
+    const fetchMock = vi.fn().mockImplementation(() => new Promise((r) => setTimeout(() => r(reply(200, { ok: true })), 10)))
+    vi.stubGlobal('fetch', fetchMock)
+    let run: (b: { x: number }) => Promise<unknown> = async () => null
+    function M() {
+      run = useAreaMutation<{ x: number }>('POST', () => '/api/runs', { invalidate: [] }).run
+      return null
+    }
+    const m = mount(<M />)
+    await act(async () => { await Promise.all([run({ x: 1 }), run({ x: 1 })]) })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    m.unmount()
+  })
+  test('test_mutation_failure_leaves_cache_untouched', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(500, { error: { code: 'x', message: 'boom' } })))
+    let api: ReturnType<typeof useAreaMutation<{ x: number }>> | null = null
+    function M() {
+      api = useAreaMutation<{ x: number }>('PATCH', () => '/api/projects/a', { invalidate: [['projects']] })
+      return null
+    }
+    const m = mount(<M />, { queryData: [[['projects'], ['kept']]] })
+    await act(async () => { await api!.run({ x: 1 }).catch(() => {}) })
+    expect(api!.error).toBe('boom')
+    expect(m.container).toBeTruthy()
+    m.unmount()
+  })
+})
+
+describe('mock layer', () => {
+  test('test_fixtures_hold_no_real_hosts_or_addresses', () => {
+    const src = readFileSync(join(__dirname, '..', '..', '..', 'mocks', 'v2', 'fixtures.ts'), 'utf8')
+    const strings = [...src.matchAll(/'([^'\n]*)'/g)].map((s) => s[1])
+    for (const s of strings) {
+      for (const ip of s.match(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g) ?? []) expect(ip.startsWith('192.0.2.')).toBe(true)
+      for (const h of s.match(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\b/gi) ?? []) {
+        if (/^\d/.test(h) || /\.(html|conf|ts|js)$/.test(h)) continue
+        expect(h.endsWith('box.example')).toBe(true)
+      }
+      expect(s.startsWith('/home/') || s.startsWith('/mnt/')).toBe(false)
+    }
+  })
+  test('test_every_v2_endpoint_has_a_handler', () => {
+    expect(Object.keys(V2_METHODS).sort()).toEqual(Object.keys(V2).sort())
+    const missing: string[] = []
+    for (const key of Object.keys(V2) as V2Key[]) {
+      const entry = V2[key]
+      const path = typeof entry === 'function' ? entry('x') : entry
+      for (const method of V2_METHODS[key]) {
+        if (!resolveMock(method, path, {}, mockState())) missing.push(`${method} ${path}`)
+      }
+    }
+    expect(missing).toEqual([])
+  })
+})

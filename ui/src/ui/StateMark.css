@@ -1,0 +1,13 @@
+.u-mark {
+  display: inline-block;
+  flex: none;
+  width: var(--mark-size);
+  height: var(--mark-size);
+  border-radius: 50%;
+  border: var(--border-w) solid transparent;
+}
+.u-mark-ok { background: var(--ok); }
+.u-mark-warn { background: var(--warn); }
+.u-mark-err { background: var(--err); }
+.u-mark-live { background: var(--accent); }
+.u-mark-idle { background: transparent; border-color: var(--fg-4); }

@@ -1,0 +1,70 @@
+// @vitest-environment happy-dom
+import { act, type ComponentType } from 'react'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { mount } from '../../test/mount'
+import { useAuthChallengeStore } from '../../stores/useAuthChallengeStore'
+import { AuthGate } from '../AuthGate'
+import { AREAS } from '../areas'
+import { Shell } from '../Shell'
+import { COPY } from '../copy'
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response('[]', { status: 200 })))
+})
+
+afterEach(() => {
+  window.location.hash = ''
+  vi.unstubAllGlobals()
+  useAuthChallengeStore.setState({ open: false })
+})
+
+describe('shell', () => {
+  test('test_rail_has_six_areas_in_order', () => {
+    const m = mount(<Shell />)
+    expect(m.all('.app-rail-btn').map((b) => b.textContent)).toEqual(['Chat', 'Agents', 'Slots', 'Memory', 'Activity', 'Settings'])
+    expect(AREAS.map((a) => a.id)).toEqual(['chat', 'agents', 'slots', 'memory', 'activity', 'settings'])
+    m.unmount()
+  })
+  test('test_chat_is_home', () => {
+    const m = mount(<Shell />)
+    expect(m.q('[aria-current=page]').textContent).toBe('Chat')
+    m.unmount()
+  })
+  test('test_click_sets_hash_and_aria_current', async () => {
+    const m = mount(<Shell />)
+    await act(async () => {
+      m.all('.app-rail-btn')[3].click()
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(window.location.hash).toBe('#memory')
+    expect(m.q('[aria-current=page]').textContent).toBe('Memory')
+    m.unmount()
+  })
+  test('test_area_error_shows_unavailable_and_rail_still_works', async () => {
+    const original = AREAS[0].View
+    const Boom: ComponentType = () => {
+      throw new Error('boom')
+    }
+    ;(AREAS as unknown as { View: unknown }[])[0] = { ...AREAS[0], View: Boom }
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const m = mount(<Shell />)
+    expect(m.text()).toContain(String(COPY.text.areaFailed))
+    await act(async () => {
+      m.all('.app-rail-btn')[1].click()
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(m.q('[aria-current=page]').textContent).toBe('Agents')
+    expect(m.text()).not.toContain(String(COPY.text.areaFailed))
+    spy.mockRestore()
+    ;(AREAS as unknown as { View: unknown }[])[0] = { ...AREAS[0], View: original }
+    m.unmount()
+  })
+  test('test_signed_out_shows_gate_not_shell', () => {
+    const status = { auth_required: true, has_admin_key: true, lan_exposed: false, admin_gated: true, admin_sign_in_required: true, tier: 'open' }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(status), { status: 200 })))
+    const m = mount(<AuthGate><Shell /></AuthGate>, { queryData: [[['auth-status'], status]] })
+    expect(m.all('[data-testid=sign-in]')).toHaveLength(1)
+    expect(m.all('.app-rail')).toHaveLength(0)
+    m.unmount()
+  })
+})

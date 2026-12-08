@@ -1,0 +1,19 @@
+.u-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: var(--chip-w-lg);
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--bg-2);
+  color: var(--fg-2);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.u-chip-ok { color: var(--ok); background: var(--ok-soft); border-color: var(--ok-line); }
+.u-chip-warn { color: var(--warn); background: var(--warn-soft); border-color: var(--warn-line); }
+.u-chip-err { color: var(--err); background: var(--err-soft); border-color: var(--err-line); }
+.u-chip-accent { color: var(--accent); background: var(--accent-soft); border-color: var(--accent-line); }
+.u-chip-mem { color: var(--mem); background: var(--mem-soft); border-color: var(--mem-line); }

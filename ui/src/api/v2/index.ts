@@ -1,0 +1,86 @@
+import { useCallback, useRef, useState } from 'react'
+import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
+import { COPY } from '../../app/copy'
+import { useAuthChallengeStore } from '../../stores/useAuthChallengeStore'
+import { Hal0Error, api, isSignedOut } from '../client'
+
+export * from './endpoints'
+export type * from './types'
+
+export type AreaQuery<T> =
+  | { status: 'loading' }
+  | { status: 'ok'; data: T }
+  | { status: 'unavailable'; reason: string; retry(): void }
+
+const NOT_BUILT = String(COPY.text.notBuilt)
+
+/** A route the backend has not landed yet answers 404 or 501; the area shows Unavailable, never a blank. */
+function reasonFor(e: unknown): string {
+  if (e instanceof Hal0Error && (e.status === 404 || e.status === 501)) return NOT_BUILT
+  return e instanceof Error && e.message ? e.message : NOT_BUILT
+}
+
+export function useAreaQuery<T>(key: QueryKey, path: string, opts: { refetchMs?: number } = {}): AreaQuery<T> {
+  const q = useQuery<T, Error>({
+    queryKey: key,
+    queryFn: async () => {
+      try {
+        return (await api<T>(path)) as T
+      } catch (e) {
+        // A refused read opens the sign-in surface; the area itself shows Unavailable.
+        if (isSignedOut(e)) useAuthChallengeStore.getState().prompt()
+        throw e
+      }
+    },
+    refetchInterval: opts.refetchMs,
+    retry: false,
+  })
+  if (q.isError) return { status: 'unavailable', reason: reasonFor(q.error), retry: () => void q.refetch() }
+  if (q.data === undefined) return { status: 'loading' }
+  return { status: 'ok', data: q.data }
+}
+
+export interface AreaMutation<TBody, TOut> {
+  run(body: TBody): Promise<TOut>
+  pending: boolean
+  error: string | null
+}
+
+/** One request at a time: `run` while pending returns the in-flight promise. No optimistic cache write. */
+export function useAreaMutation<TBody, TOut = unknown>(
+  method: 'POST' | 'PATCH' | 'PUT' | 'DELETE',
+  path: (body: TBody) => string,
+  opts: { invalidate: QueryKey[] },
+): AreaMutation<TBody, TOut> {
+  const qc = useQueryClient()
+  const inflight = useRef<Promise<TOut> | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const m = useMutation<TOut, Error, TBody>({
+    mutationFn: async (body) => (await api<TOut>(path(body), { method, body: body as Record<string, unknown> })) as TOut,
+  })
+  const { mutateAsync } = m
+  const invalidate = opts.invalidate
+  const run = useCallback(
+    (body: TBody): Promise<TOut> => {
+      if (inflight.current) return inflight.current
+      setError(null)
+      const p = mutateAsync(body)
+        .then(async (out) => {
+          await Promise.all(invalidate.map((k) => qc.invalidateQueries({ queryKey: k })))
+          return out
+        })
+        .catch((e: unknown) => {
+          if (isSignedOut(e)) useAuthChallengeStore.getState().prompt()
+          setError(e instanceof Error ? e.message : String(e))
+          throw e
+        })
+        .finally(() => {
+          inflight.current = null
+        })
+      inflight.current = p
+      return p
+    },
+    [mutateAsync, invalidate, qc],
+  )
+  return { run, pending: m.isPending, error }
+}

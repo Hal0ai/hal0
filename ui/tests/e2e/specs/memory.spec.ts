@@ -1,0 +1,12 @@
+import { expect } from '../fixtures/v2Mock'
+import { expectNoSidewaysScroll } from '../helpers/lists'
+import { expectCleanText } from '../helpers/text'
+import { forEachViewport } from '../helpers/viewports'
+
+// Placeholder from lane F. The memory lane replaces this with its own flows and expectAlignedList calls.
+forEachViewport('memory opens', async ({ page }) => {
+  await page.goto('/#memory')
+  await expect(page.locator('.app-rail-btn[aria-current=page]')).toBeVisible()
+  await expectCleanText(page)
+  await expectNoSidewaysScroll(page)
+})

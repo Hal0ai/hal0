@@ -1,0 +1,18 @@
+.u-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-5);
+}
+.u-strip-empty {
+  color: var(--fg-3);
+}
+.u-strip-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--fg-2);
+  text-decoration: none;
+}
+.u-strip-label {
+  font-size: var(--text-sm);
+}
