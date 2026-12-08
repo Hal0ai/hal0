@@ -38,7 +38,7 @@ const BANKS: BankRow[] = [
 ]
 
 const MEMORIES: MemoryItem[] = [
-  { id: 'mem-1', text: 'The site deploys from the main branch.', bank: 'hal0:shared', tags: ['project:website', 'plan'], kind: 'fact', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: T },
+  { id: 'mem-1', text: 'The site deploys from the main branch.', bank: 'hal0:shared', tags: ['project:website', 'plan:pricing'], kind: 'fact', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: T },
   { id: 'mem-2', text: 'Prices come from lib/prices.ts; the yearly toggle only changes which column is shown.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', install: 'inst-1', run: 'run-4f2b', promoted_from: null, created_at: T },
   { id: 'mem-3', text: 'The copy matched the plan. The yearly price is two months free.', bank: 'hal0:shared', tags: ['project:website', 'agent:scout'], kind: 'outcome', agent: 'scout', install: null, run: 'run-4f2c', promoted_from: null, created_at: T },
   { id: 'mem-4', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', install: 'inst-1', run: 'run-4f2b', promoted_from: 'mem-5', created_at: T },
@@ -168,7 +168,7 @@ export const handlers: MockHandler[] = [
     method: 'POST',
     path: new RegExp(`^/api/memory/banks/${BANK}/consolidate$`),
     reply: (req, state) => {
-      const id = decodeURIComponent(req.url.pathname.split('/')[3] ?? '')
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
       const bank = store(state).banks.find((x) => x.id === id)
       if (!bank) return missing()
       const promoted = bank.consolidation ? 3 : 0
@@ -181,7 +181,7 @@ export const handlers: MockHandler[] = [
     method: 'GET',
     path: new RegExp(`^/api/memory/banks/${BANK}/memories$`),
     reply: (req, state) => {
-      const id = decodeURIComponent(req.url.pathname.split('/')[3] ?? '')
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
       return ok(store(state).memories.filter((m) => m.bank === id))
     },
   },
@@ -192,6 +192,49 @@ export const handlers: MockHandler[] = [
       const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
       const m = store(state).memories.find((x) => x.id === id)
       return m ? ok(m) : missing()
+    },
+  },
+  {
+    method: 'DELETE',
+    path: new RegExp(`^/api/memory/banks/${BANK}/memories/${ID}$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const s = store(state)
+      const m = s.memories.find((x) => x.id === id)
+      if (!m) return missing()
+      s.memories = s.memories.filter((x) => x.id !== id)
+      return ok({ ok: true })
+    },
+  },
+  {
+    method: 'POST',
+    path: new RegExp('^/api/memory/save$'),
+    reply: (req, state) => {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const s = store(state)
+      const item: MemoryItem = {
+        id: `mem-${s.memories.length + 1}`,
+        text: String(body.text ?? ''),
+        bank: String(body.bank ?? 'hal0:shared'),
+        tags: [],
+        kind: 'fact',
+        agent: 'hal0',
+        install: null,
+        run: null,
+        promoted_from: null,
+        created_at: '2026-12-08T12:00:00Z',
+      }
+      s.memories = [item, ...s.memories]
+      return ok(item)
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/export$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const rows = store(state).memories.filter((m) => m.bank === id)
+      return ok(JSON.stringify({ bank: id, memories: rows }, null, 2))
     },
   },
   {
@@ -219,7 +262,7 @@ export const handlers: MockHandler[] = [
     method: 'GET',
     path: new RegExp(`^/api/memory/banks/${BANK}/mental-models$`),
     reply: (req, state) => {
-      const id = decodeURIComponent(req.url.pathname.split('/')[3] ?? '')
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
       return ok(store(state).models.filter((m) => m.bank === id))
     },
   },
@@ -239,7 +282,7 @@ export const handlers: MockHandler[] = [
     method: 'POST',
     path: new RegExp(`^/api/memory/banks/${BANK}/mental-models/${ID}/refresh$`),
     reply: (req, state) => {
-      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const id = decodeURIComponent(req.url.pathname.split('/')[6] ?? '')
       const m = store(state).models.find((x) => x.id === id)
       if (!m) return missing()
       m.refreshed_at = '2026-12-08T12:00:00Z'
@@ -250,7 +293,7 @@ export const handlers: MockHandler[] = [
     method: 'GET',
     path: new RegExp(`^/api/memory/banks/${BANK}/knowledge-base/tree$`),
     reply: (req, state) => {
-      const id = decodeURIComponent(req.url.pathname.split('/')[3] ?? '')
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
       return ok({ pages: store(state).pages.filter((p) => p.bank === id) })
     },
   },
@@ -258,7 +301,7 @@ export const handlers: MockHandler[] = [
     method: 'POST',
     path: new RegExp(`^/api/memory/banks/${BANK}/knowledge-base/pages$`),
     reply: (req, state) => {
-      const id = decodeURIComponent(req.url.pathname.split('/')[3] ?? '')
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
       const body = (req.body ?? {}) as Record<string, unknown>
       const page: KnowledgePageRow = {
         id: `page-${store(state).pages.length + 1}`,
@@ -312,7 +355,7 @@ export const handlers: MockHandler[] = [
     method: 'DELETE',
     path: new RegExp(`^/api/memory/banks/${BANK}/memories$`),
     reply: (req, state) => {
-      const id = decodeURIComponent(req.url.pathname.split('/')[3] ?? '')
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
       const s = store(state)
       s.memories = s.memories.filter((m) => m.bank !== id)
       const bank = s.banks.find((x) => x.id === id)

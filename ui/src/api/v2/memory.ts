@@ -47,6 +47,8 @@ export const MEM = {
   serviceAction: (id: string) => `/api/services/${enc(id)}/action`,
   /** Wipe one bank; the gate wants the bank id echoed back. src/hal0/api/routes/memory_admin.py:739 */
   emptyBank: (bank: string) => `/api/memory/banks/${enc(bank)}/memories?confirm=${enc(bank)}`,
+  /** The export of one bank. src/hal0/api/routes/memory_admin.py:1207 */
+  exportBank: (bank: string) => `/api/memory/banks/${enc(bank)}/export`,
 } as const
 
 /** The service id of the memory engine. src/hal0/services/registry.py:162 */
@@ -467,5 +469,36 @@ export function useEmptyBank(): MemoryMutation<{ bank: string }, void> {
       await api(MEM.emptyBank(b.bank), { method: 'DELETE' })
     },
     [['memory', 'memories'], [BANKS_KEY]],
+  )
+}
+
+/** Save one memory the operator wrote. */
+export function useAddMemory(): MemoryMutation<{ bank: string; text: string }, void> {
+  return useMemoryMutation<{ bank: string; text: string }, void>(
+    async (m) => {
+      await api(V2.memorySave, { method: 'POST', body: { text: m.text, bank: m.bank } })
+    },
+    [['memory', 'memories']],
+  )
+}
+
+/** Delete one memory. */
+export function useDeleteMemory(): MemoryMutation<{ bank: string; id: string }, void> {
+  return useMemoryMutation<{ bank: string; id: string }, void>(
+    async (m) => {
+      await api(MEM.bankMemory(m.bank, m.id), { method: 'DELETE' })
+    },
+    [['memory', 'memories']],
+  )
+}
+
+/** The export of one bank, as text. */
+export function useExportBank(): MemoryMutation<{ bank: string }, string> {
+  return useMemoryMutation<{ bank: string }, string>(
+    async (b) => {
+      const raw = await api<unknown>(MEM.exportBank(b.bank))
+      return typeof raw === 'string' ? raw : JSON.stringify(raw)
+    },
+    [],
   )
 }

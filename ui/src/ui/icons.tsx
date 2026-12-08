@@ -39,6 +39,7 @@ export type IconName =
   | 'copy'
   | 'trash'
   | 'refresh'
+  | 'hash'
 
 export const ICON_PATHS: Record<IconName, string> = {
   'chat': '<path d="M4 5h16v11H9l-5 4z"/>',
@@ -80,4 +81,5 @@ export const ICON_PATHS: Record<IconName, string> = {
   'copy': '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>',
   'trash': '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
   'refresh': '<path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/>',
+  'hash': '<path d="M9 4 7 20M17 4l-2 16M4 9h17M3 15h17"/>',
 }

@@ -63,6 +63,8 @@
 }
 
 .mm-chips {
+  /* The tag icons in a chip are small; the shared icon size is the default. */
+  --icon-size: var(--icon-size-sm);
   display: flex;
   align-items: center;
   gap: var(--space-2);

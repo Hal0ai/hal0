@@ -17,3 +17,9 @@ forEachViewport('the banks table is aligned', async ({ page }) => {
   await expectAlignedList(page, 'banks')
   await expectCleanText(page)
 })
+
+forEachViewport('the memories list is aligned', async ({ page }) => {
+  await page.goto('/#memory/memories')
+  await expectAlignedList(page, 'memories')
+  await expectCleanText(page)
+})

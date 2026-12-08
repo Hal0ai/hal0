@@ -6,6 +6,10 @@ export const text = {
   promoted: (n: number) => `${n} ${n === 1 ? 'memory' : 'memories'} promoted to the shared bank.`,
   count: (on: number, total: number) => `${on} of ${total}`,
   engineVersion: (v: string) => `Engine ${v}`,
+  kindLabel: (kind: string) =>
+    ({ fact: 'Fact', decision: 'Decision', outcome: 'Outcome', plan: 'Plan' })[kind] ?? 'Fact',
+  howLabel: (how: string) =>
+    ({ asked: 'Asked for', hook: 'Saved by a hook', promoted: 'Promoted' })[how] ?? 'Asked for',
 }
 
 const base = emptyCopy()
@@ -20,6 +24,9 @@ const STATE = {
   engineOff: 'Memory engine stopped',
   fresh: 'Fresh',
   stale: 'Out of date',
+  asked: 'Asked for',
+  hook: 'Saved by a hook',
+  promoted: 'Promoted',
 }
 
 const NOT_PROMOTED = 'Automatic saves here are not promoted.'
@@ -40,6 +47,19 @@ export const COPY = {
     list: 'List',
     view: 'View',
     how: 'How',
+    kind: 'Kind',
+    anyKind: 'Any kind',
+    anyTag: 'Any tag',
+    tag: 'Tag',
+    promotedOnly: 'Promoted only',
+    memory: 'Memory',
+    memoryText: 'Memory text',
+    origin: 'Origin',
+    tagAgent: 'Agent',
+    tagSlot: 'Slot',
+    tagPlan: 'Plan',
+    tagTopic: 'Topic',
+    tagProject: 'Project',
   },
   header: {
     bank: 'Bank',
@@ -51,6 +71,8 @@ export const COPY = {
     name: 'Name',
     refreshed: 'Refreshed',
     when: 'When',
+    tags: 'Tags',
+    kind: 'Kind',
   },
   tab: {
     overview: 'Overview',
@@ -72,6 +94,15 @@ export const COPY = {
     seeThem: 'See them',
     open: 'Open',
     cancel: 'Cancel',
+    add: 'Add memory',
+    export: 'Export',
+    edit: 'Edit',
+    delete: 'Delete',
+    markWrong: 'Mark wrong',
+    restore: 'Restore',
+    save: 'Save',
+    openRun: 'Open run',
+    openSource: 'Open original',
   },
   tip: {
     banks: 'A bank is a separate store of memories. The shared bank is read by agents with a shared grant. A private bank belongs to one agent.',
@@ -91,6 +122,13 @@ export const COPY = {
     more: 'More actions for this bank.',
     emptyBank: 'Deletes every memory in this bank. Mental models and directives stay.',
     notPromoted: NOT_PROMOTED,
+    howAsked: 'Saved when you asked for it.',
+    howHook: 'Saved by a hook at the end of an agent session or run.',
+    howPromoted: 'Copied to the shared bank by extraction, because consolidation is on.',
+    projectTag: 'The project this memory belongs to.',
+    tag: 'The tag.',
+    origin: 'Who wrote it, and where it came from.',
+    addMemory: 'A memory you write goes into the bank this tab shows.',
   },
   state: STATE,
   text: {
@@ -105,5 +143,7 @@ export const COPY = {
     bankOffTip: (isPrivate: boolean) => (isPrivate ? `${STATE.off}. ${NOT_PROMOTED}` : `${STATE.off}.`),
     crossAgentOff: text.crossAgentOff,
     promoted: text.promoted,
+    kindLabel: text.kindLabel,
+    howLabel: text.howLabel,
   },
 } satisfies Copy

@@ -1,16 +1,21 @@
 import { useState } from 'react'
-import { ConfirmModal, EmptyState, Tabs } from '../../ui'
+import { Button, ConfirmModal, EmptyState, Field, Modal, Tabs, TextInput, copyWithToast } from '../../ui'
 import { toHash, type Route } from '../../app/route'
 import { COPY as APP } from '../../app/copy'
 import { useSlots } from '../../api/hooks/useSlots'
 import {
   SHARED_BANK,
   isPromoted,
+  useAddMemory,
   useBanks,
+  useDeleteMemory,
+  useEditMemory,
   useEmptyBank,
   useEngineAction,
   useEngineSlot,
+  useExportBank,
   useMemoryEngine,
+  useMemoryItem,
   useMemoryItems,
   useRunConsolidation,
   useSetAllConsolidation,
@@ -18,6 +23,8 @@ import {
   useSetEngineSlot,
   type BankRow,
 } from '../../api/v2/memory'
+import { MemoryDrawer } from './MemoryDrawer'
+import { MemoriesTab, type MemoryFilters } from './MemoriesTab'
 import { OverviewTab, type Issue } from './OverviewTab'
 import { COPY } from './copy'
 import './memory.css'
@@ -27,9 +34,18 @@ type MemoryTab = 'overview' | 'memories' | 'knowledge' | 'models'
 /** The memory area: the overview, the memories, the knowledge and the mental models. */
 export function MemoryView({ route }: { route: Route }) {
   const tab = (route.tab ?? 'overview') as MemoryTab
+  const bank = route.params.bank ?? SHARED_BANK
+  const filters: MemoryFilters = {
+    tag: route.params.tag ?? '',
+    kind: route.params.kind ?? '',
+    promoted: route.params.promoted === '1',
+  }
+
   const banksQ = useBanks()
   const engineQ = useMemoryEngine()
   const sharedQ = useMemoryItems(SHARED_BANK)
+  const itemsQ = useMemoryItems(bank)
+  const oneQ = useMemoryItem(route.id ?? null)
   const slotsQ = useSlots()
   const slotQ = useEngineSlot()
   const toggle = useSetBankConsolidation()
@@ -38,25 +54,45 @@ export function MemoryView({ route }: { route: Route }) {
   const engineAction = useEngineAction()
   const setSlot = useSetEngineSlot()
   const emptyBank = useEmptyBank()
+  const edit = useEditMemory()
+  const add = useAddMemory()
+  const del = useDeleteMemory()
+  const exportBank = useExportBank()
 
   const [running, setRunning] = useState<string | null>(null)
   const [emptyTarget, setEmptyTarget] = useState<BankRow | null>(null)
+  const [adding, setAdding] = useState(false)
+  const [draft, setDraft] = useState('')
 
   const banks = banksQ.status === 'ok' ? banksQ.data : []
   const engine = engineQ.status === 'ok' ? engineQ.data : null
   const promoted = sharedQ.status === 'ok' ? sharedQ.data.filter(isPromoted).length : 0
+  const items = itemsQ.status === 'ok' ? itemsQ.data : []
+  const shown = items.filter((m) => {
+    if (filters.kind && m.kind !== filters.kind) return false
+    if (filters.tag && !m.tags.includes(filters.tag)) return false
+    if (filters.promoted && !isPromoted(m)) return false
+    return true
+  })
+  const selected = items.find((m) => m.id === route.id) ?? (oneQ.status === 'ok' ? oneQ.data : null)
 
   const issues: Issue[] = []
   if (engine && !(engine.enabled && engine.reachable)) {
     issues.push({ tone: 'err', label: COPY.label.engine, tip: COPY.text.engineStoppedTip() })
   }
 
-  /** The area's own route: the tab and the filters live in the hash. */
-  const go = (next: { tab?: string; params?: Record<string, string> }) => {
+  /** The area's own route: the tab, the filters and the open memory live in the hash. */
+  const go = (next: { tab?: string; id?: string | null; params?: Record<string, string | null> }) => {
+    const params = { ...route.params }
+    for (const [k, v] of Object.entries(next.params ?? {})) {
+      if (v === null || v === '') delete params[k]
+      else params[k] = v
+    }
     window.location.hash = toHash({
       area: 'memory',
       tab: next.tab ?? tab,
-      params: { ...route.params, ...next.params },
+      id: next.id === null ? undefined : next.id ?? route.id,
+      params,
     })
   }
 
@@ -89,6 +125,14 @@ export function MemoryView({ route }: { route: Route }) {
   const onSeePromoted = () => {
     go({ tab: 'memories', params: { bank: SHARED_BANK, promoted: '1' } })
   }
+  const onExport = async (bankId: string) => {
+    try {
+      const text = await exportBank.run({ bank: bankId })
+      await copyWithToast(text)
+    } catch {
+      // The mutation keeps the reason; the toast reports the copy failure.
+    }
+  }
 
   const error = toggle.error ?? toggleAll.error ?? runNow.error ?? engineAction.error ?? setSlot.error
 
@@ -102,11 +146,11 @@ export function MemoryView({ route }: { route: Route }) {
           value={tab}
           tabs={[
             { value: 'overview', label: COPY.tab.overview, count: issues.length, attention: issues.length > 0 },
-            { value: 'memories', label: COPY.tab.memories },
+            { value: 'memories', label: COPY.tab.memories, count: shown.length },
             { value: 'knowledge', label: COPY.tab.knowledge },
             { value: 'models', label: COPY.tab.models },
           ]}
-          onChange={(v) => go({ tab: v })}
+          onChange={(v) => go({ tab: v, id: null })}
         />
       </div>
 
@@ -123,16 +167,102 @@ export function MemoryView({ route }: { route: Route }) {
           onToggle={onToggle}
           onToggleAll={onToggleAll}
           onRunNow={(id) => void onRunNow(id)}
-          onOpenMemories={(b) => go({ tab: 'memories', params: { bank: b.id } })}
+          onOpenMemories={(b) => go({ tab: 'memories', id: null, params: { bank: b.id } })}
           onEmptyBank={(b) => setEmptyTarget(b)}
           onEngine={onEngine}
           onPickSlot={onPickSlot}
           onSeeBanks={onSeeBanks}
           onSeePromoted={onSeePromoted}
         />
-      ) : (
-        <EmptyState title={String(APP.text.notBuilt)} />
-      )}
+      ) : null}
+
+      {tab === 'memories' ? (
+        <MemoriesTab
+          items={shown}
+          banks={banks}
+          bank={bank}
+          filters={filters}
+          onBank={(b) => go({ params: { bank: b } })}
+          onFilter={(next) =>
+            go({
+              params: {
+                tag: next.tag ?? filters.tag,
+                kind: next.kind ?? filters.kind,
+                promoted: next.promoted === undefined ? filters.promoted ? '1' : '' : next.promoted ? '1' : '',
+              },
+            })
+          }
+          onOpen={(m) => go({ id: m.id })}
+          onAdd={() => {
+            setDraft('')
+            setAdding(true)
+          }}
+          onExport={() => void onExport(bank)}
+        />
+      ) : null}
+
+      {tab === 'knowledge' || tab === 'models' ? <EmptyState title={String(APP.text.notBuilt)} /> : null}
+
+      {selected ? (
+        <MemoryDrawer
+          item={selected}
+          onClose={() => go({ id: null })}
+          onEdit={(text) => {
+            void edit.run({ bank: selected.bank, id: selected.id, text }).catch(() => undefined)
+          }}
+          onDelete={() => {
+            void del
+              .run({ bank: selected.bank, id: selected.id })
+              .then(() => go({ id: null }))
+              .catch(() => undefined)
+          }}
+          onMarkWrong={() => {
+            void edit.run({ bank: selected.bank, id: selected.id, wrong: true }).catch(() => undefined)
+          }}
+          onRestore={() => {
+            void edit.run({ bank: selected.bank, id: selected.id, wrong: false }).catch(() => undefined)
+          }}
+          onOpenRun={(runId) => {
+            window.location.hash = toHash({ area: 'activity', tab: 'runs', id: runId, params: {} })
+          }}
+          onOpenSource={(id) => go({ id })}
+          onExport={() => void onExport(selected.bank)}
+          onEmptyBank={() => {
+            const b = banks.find((x) => x.id === selected.bank)
+            if (b) setEmptyTarget(b)
+          }}
+        />
+      ) : null}
+
+      <Modal
+        title={COPY.action.add}
+        open={adding}
+        onClose={() => setAdding(false)}
+        footer={
+          <>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!draft.trim()}
+              onClick={() => {
+                void add
+                  .run({ bank, text: draft.trim() })
+                  .then(() => setAdding(false))
+                  .catch(() => undefined)
+              }}
+            >
+              {COPY.action.save}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => setAdding(false)}>
+              {COPY.action.cancel}
+            </Button>
+          </>
+        }
+      >
+        <Field label={COPY.label.memoryText} tip={COPY.tip.addMemory}>
+          <TextInput value={draft} onChange={setDraft} label={COPY.label.memoryText} />
+        </Field>
+      </Modal>
 
       <ConfirmModal
         title={COPY.action.emptyBank}
