@@ -155,7 +155,7 @@ const statsActivity = (v: Variant) => ({
   bucket_s: 60,
   buckets: 60,
   end: T,
-  fleet: { gpu_util: Array.from({ length: 60 }, (_, i) => (i % 4 === 0 ? null : 30 + (i % 9))), npu_util: [] },
+  fleet: { gpu_util: Array.from({ length: 60 }, (_, i) => (i % 4 === 0 ? null : (30 + (i % 9)) / 100)), npu_util: [] },
   slots: {
     agent: { tps: Array.from({ length: 60 }, (_, i) => 20 + (i % 7)), peak_tps: 41, tokens: 412_000, requests: 412, errors: 3, ttft_p50_ms: 420 },
     code: { tps: Array.from({ length: 60 }, (_, i) => 10 + (i % 5)), peak_tps: 31, tokens: 238_000, requests: 238, errors: 9, ttft_p50_ms: 610 },
@@ -172,6 +172,7 @@ const hardware = (v: Variant) => ({
   ram_total_mb: 65_536,
   ram_available_mb: 26_112,
   disk_free_mb: v === LONG ? 148_000 : 612_000,
+  disk_total_mb: 1_800_000,
   gpu_name: 'AMD Radeon Graphics',
   memory_kind: 'unified',
   unified_memory_mb: 65_536,

@@ -99,8 +99,9 @@ const series = (xs: Array<number | null> | undefined) => (xs ?? []).map((v) => (
 export function hardwareRows(input: HardwareInput): HardwareRow[] {
   const stats = input.stats
   const power = input.power
-  const diskMb = num(input.hardware?.diskFreeMb)
   const diskTotal = num(input.hardware?.diskTotalMb)
+  // Nothing read yet looks like 0 free of 0: that is no reading, not an empty disk.
+  const diskMb = diskTotal === 0 && !input.hardware?.diskFreeMb ? null : num(input.hardware?.diskFreeMb)
   // The route returns utilisation as a 0..1 fraction (hardware.py gpu_util, cpu_util).
   const frac = (v: unknown) => {
     const n = num(v)
