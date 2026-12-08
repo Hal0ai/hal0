@@ -14,9 +14,13 @@ export type AreaQuery<T> =
 
 const NOT_BUILT = String(COPY.text.notBuilt)
 
-/** A route the backend has not landed yet answers 404 or 501; the area shows Unavailable, never a blank. */
-function reasonFor(e: unknown): string {
-  if (e instanceof Hal0Error && (e.status === 404 || e.status === 501)) return NOT_BUILT
+/** The codes a memory route answers when the engine behind it is not on the box (memory_admin.py, memory2.py). */
+const NO_ENGINE = new Set(['memory.engine_unsupported', 'memory.unavailable'])
+
+/** Why a read is unavailable: no memory engine on the box, a route that has not landed (404), or the error's own text. */
+export function reasonFor(e: unknown): string {
+  if (e instanceof Hal0Error && NO_ENGINE.has(e.code)) return String(COPY.text.noMemoryEngine)
+  if (e instanceof Hal0Error && e.status === 404) return NOT_BUILT
   return e instanceof Error && e.message ? e.message : NOT_BUILT
 }
 

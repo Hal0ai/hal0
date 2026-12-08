@@ -43,7 +43,7 @@ describe('mocks keep the real answer shapes', () => {
 
   test('test_unserved_routes_are_not_mocked_as_served', () => {
     // A mock may answer an unserved route (the area is built against it), but it must be listed here with the status the box gives.
-    for (const e of unserved) expect([404, 501], `${e.path}`).toContain(e.status)
+    for (const e of unserved) expect(e.status, `${e.path}: a route that exists but needs the engine belongs under needs_engine`).toBe(404)
   })
 
   test('test_diff_catches_a_wrapped_list_given_bare', () => {

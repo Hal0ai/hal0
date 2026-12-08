@@ -16,6 +16,7 @@ export const COPY: Copy = {
   action: { retry: 'Retry', close: 'Close', signIn: 'Sign in' },
   text: {
     notBuilt: 'This part is not built yet.',
+    noMemoryEngine: 'The memory engine is not available on this box.',
     areaFailed: 'This area failed to load.',
     signInFailed: 'Sign in failed.',
   },

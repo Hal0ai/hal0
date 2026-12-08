@@ -8,7 +8,7 @@ import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/
 import { Hal0Error, api, isSignedOut } from '../client'
 import { useAuthChallengeStore } from '../../stores/useAuthChallengeStore'
 import { V2 } from './endpoints'
-import { useAreaQuery, type AreaQuery } from './index'
+import { reasonFor, useAreaQuery, type AreaQuery } from './index'
 import type { Bank, MemoryItem, SlotLike } from './types'
 
 const enc = encodeURIComponent
@@ -210,12 +210,6 @@ function useMemoryMutation<TBody, TOut>(
     [mutateAsync, invalidate, qc],
   )
   return { run, pending: m.isPending, error }
-}
-
-/** A route the backend has not landed yet answers 404 or 501; the area shows Unavailable. */
-function reasonFor(e: unknown): string {
-  if (e instanceof Hal0Error && (e.status === 404 || e.status === 501)) return 'This part is not built yet.'
-  return e instanceof Error && e.message ? e.message : 'This part is not built yet.'
 }
 
 /** Every bank, with its consolidation state. */

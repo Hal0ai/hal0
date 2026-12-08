@@ -33,6 +33,15 @@ describe('area query', () => {
     expect(m.q('#s').textContent).toContain('unavailable:')
     m.unmount()
   })
+  test('test_no_memory_engine_is_not_called_unbuilt', async () => {
+    for (const [status, code] of [[501, 'memory.engine_unsupported'], [503, 'memory.unavailable']] as const) {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(status, { error: { code, message: 'the memory admin surface requires the hindsight engine' } })))
+      const m = mount(<Probe path={`/api/memory/banks?${status}`} />)
+      await settle()
+      expect(m.q('#s').textContent).toBe('unavailable:The memory engine is not available on this box.')
+      m.unmount()
+    }
+  })
   test('test_401_opens_auth_gate', async () => {
     useAuthChallengeStore.setState({ open: false })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(401, { error: { code: 'auth.required', message: 'Sign in' } })))

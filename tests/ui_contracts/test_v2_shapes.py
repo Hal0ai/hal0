@@ -91,3 +91,21 @@ def test_unserved_routes_still_answer_the_recorded_status(client: TestClient) ->
         + "\n"
         + "\n".join(wrong)
     )
+
+
+def test_engine_routes_say_the_engine_is_missing_on_an_empty_box(client: TestClient) -> None:
+    """These routes exist. On a box without the memory engine they refuse with a named code, which the
+    UI turns into "the memory engine is not available", so the code is part of the contract."""
+    wrong = []
+    for entry in _recorded()["needs_engine"]:
+        resp = client.request(entry["method"], entry["path"])
+        code = resp.json().get("error", {}).get("code") if resp.status_code != 200 else None
+        if (resp.status_code, code) != (entry["status"], entry["code"]):
+            wrong.append(
+                f"{entry['method']} {entry['path']}: recorded {entry['status']} {entry['code']}, "
+                f"answers {resp.status_code} {code}"
+            )
+    assert not wrong, (
+        "a memory route answered an empty box differently; the UI maps the recorded code to its "
+        "engine-not-available text (ui/src/api/v2/memory.ts). " + HOW + "\n" + "\n".join(wrong)
+    )

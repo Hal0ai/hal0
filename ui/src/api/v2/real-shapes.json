@@ -1323,30 +1323,36 @@
       "path": "/api/chat/sessions",
       "status": 404,
       "area": "chat: conversation list (#4501)"
-    },
+    }
+  ],
+  "needs_engine": [
     {
       "method": "GET",
       "path": "/api/memory/banks",
       "status": 501,
-      "area": "memory"
+      "area": "memory (the route exists; it needs the memory engine)",
+      "code": "memory.engine_unsupported"
     },
     {
       "method": "GET",
       "path": "/api/memory/banks/hal0%3Ashared/memories",
       "status": 501,
-      "area": "memory"
+      "area": "memory (the route exists; it needs the memory engine)",
+      "code": "memory.engine_unsupported"
     },
     {
       "method": "GET",
       "path": "/api/memory/banks/hal0%3Ashared/knowledge-base/tree",
       "status": 501,
-      "area": "memory"
+      "area": "memory (the route exists; it needs the memory engine)",
+      "code": "memory.engine_unsupported"
     },
     {
       "method": "GET",
       "path": "/api/memory/banks/hal0%3Ashared/mental-models",
       "status": 501,
-      "area": "memory"
+      "area": "memory (the route exists; it needs the memory engine)",
+      "code": "memory.engine_unsupported"
     }
   ]
 }
