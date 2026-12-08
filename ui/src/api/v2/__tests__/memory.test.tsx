@@ -72,16 +72,16 @@ describe('memory hooks', () => {
   })
 
   test('test_learned_memories_are_the_promoted_ones', () => {
-    const base = { id: 'm', text: 't', bank: 'hal0:shared', tags: [], kind: 'fact', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: '' } as MemoryItem
+    const base = { id: 'm', text: 't', bank: 'hal0:shared', tags: [], kind: 'fact', agent: 'hal0', created_at: '' } as MemoryItem
     expect(isPromoted(base)).toBe(false)
     expect(isPromoted({ ...base, kind: 'learned' })).toBe(true)
-    expect(memoryHow({ ...base, kind: 'learned' })).toBe('promoted')
+    expect(memoryHow({ ...base, kind: 'learned' })).toBe('consolidated')
     expect(memoryHow({ ...base, durable: false })).toBe('hook')
     expect(memoryHow(base)).toBe('asked')
   })
 
   test('test_project_tag_from_tags', () => {
-    const base = { id: 'm', text: 't', bank: 'hal0:shared', kind: 'fact', agent: 'hal0', install: null, run: null, promoted_from: null, created_at: '' } as MemoryItem
+    const base = { id: 'm', text: 't', bank: 'hal0:shared', kind: 'fact', agent: 'hal0', created_at: '' } as MemoryItem
     expect(projectTag({ ...base, tags: ['topic:repo'] })).toBeNull()
     expect(projectTag({ ...base, tags: ['topic:repo', 'project:website'] })).toBe('website')
   })

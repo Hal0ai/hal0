@@ -128,10 +128,9 @@ export interface MemoryItem {
   sources?: string[]
   /** The engine marks a wrong memory `invalidated`. */
   state?: 'valid' | 'invalidated'
-  /** Ids the install and run links need; the engine row carries neither, so they stay null. */
-  install: string | null
-  run: string | null
-  promoted_from: string | null
+  /** The names the engine found in the text (`entities`, a comma list on the row). */
+  entities?: string[]
+  /** When it was said (`mentioned_at`). */
   created_at: string
 }
 

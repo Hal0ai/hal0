@@ -79,6 +79,75 @@ _ANSWERS: dict[str, Any] = {
         "limit": 100,
         "offset": 0,
     },
+    f"/v1/default/banks/{BANK}/memories/recall": {
+        "results": [
+            {
+                "id": "f-1",
+                "text": "the release is cut from main",
+                "type": "world",
+                "entities": ["release"],
+                "context": "conversation turn",
+                "occurred_start": None,
+                "occurred_end": None,
+                "mentioned_at": "2026-12-08T09:00:00Z",
+                "document_id": "d-1",
+                "metadata": {"source": "hermes"},
+                "chunk_id": "d-1_0",
+                "tags": ["agent:hermes", "kind:durable", "visibility:private"],
+                "source_fact_ids": None,
+            }
+        ],
+    },
+    f"/v1/default/banks/{BANK}/memories/mem-9/history": [
+        {
+            "previous_text": "the release is cut from main",
+            "previous_tags": ["agent:hermes"],
+            "previous_occurred_start": None,
+            "previous_occurred_end": None,
+            "previous_mentioned_at": "2026-12-07T09:00:00Z",
+            "changed_at": "2026-12-08T09:30:00Z",
+            "new_source_memory_ids": ["f-1"],
+            "source_facts": [],
+        }
+    ],
+    f"/v1/default/banks/{BANK}/graph": {
+        "nodes": [
+            {
+                "data": {
+                    "id": "f-1",
+                    "label": "the release is cut",
+                    "text": "the release is cut from main",
+                    "date": "2026-12-08T09:00:00Z",
+                    "context": "conversation turn",
+                    "entities": "release",
+                    "color": "x",
+                }
+            },
+            {
+                "data": {
+                    "id": "f-2",
+                    "label": "releases go out",
+                    "text": "releases go out on Tuesday",
+                    "date": "2026-12-08T10:00:00Z",
+                    "context": "conversation turn",
+                    "entities": "release",
+                    "color": "x",
+                }
+            },
+        ],
+        "edges": [
+            {
+                "data": {
+                    "id": "f-1-f-2-entity",
+                    "source": "f-1",
+                    "target": "f-2",
+                    "linkType": "entity",
+                    "weight": 1.0,
+                    "entityName": "release",
+                }
+            }
+        ],
+    },
     f"/v1/default/banks/{BANK}/config": {
         "bank_id": BANK,
         "config": {"enable_observations": True, "retain_chunk_size": 3000},
@@ -111,6 +180,22 @@ _ROUTES = [
     ),
     (f"/api/memory/banks/{quote(BANK, safe='')}/stats", f"/v1/default/banks/{BANK}/stats"),
     (f"/api/memory/banks/{quote(BANK, safe='')}/config", f"/v1/default/banks/{BANK}/config"),
+    (
+        f"/api/memory/banks/{quote(BANK, safe='')}/memories/mem-9/history",
+        f"/v1/default/banks/{BANK}/memories/mem-9/history",
+    ),
+    (
+        f"/api/memory/banks/{quote(BANK, safe='')}/graph/subgraph",
+        f"/v1/default/banks/{BANK}/graph",
+    ),
+]
+
+#: Routes the UI reads with a POST, with the body it sends.
+_POSTS = [
+    (
+        f"/api/memory/banks/{quote(BANK, safe='')}/recall",
+        {"query": "release", "max_tokens": 2048},
+    ),
 ]
 
 
@@ -142,6 +227,10 @@ def test_engine_answers_keep_the_recorded_shape(client: TestClient) -> None:
         resp = client.get(path)
         assert resp.status_code == 200, f"{path} answered {resp.status_code}"
         got.append({"method": "GET", "path": path, "shape": shape_of(resp.json())})
+    for path, body in _POSTS:
+        resp = client.post(path, json=body)
+        assert resp.status_code == 200, f"{path} answered {resp.status_code}"
+        got.append({"method": "POST", "path": path, "shape": shape_of(resp.json())})
     if os.environ.get("HAL0_UPDATE_SHAPES") == "1":
         SHAPES.write_text(json.dumps({"engine": got}, indent=2) + "\n")
         return

@@ -28,6 +28,12 @@ export const MEM = {
   bankMemory: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/memories/${enc(id)}`,
   /** The settings of one bank; `config.enable_observations` is its consolidation switch. src/hal0/api/routes/memory_admin.py:1014 */
   bankConfig: (bank: string) => `/api/memory/banks/${enc(bank)}/config`,
+  /** Find memories in one bank by meaning: POST `{query, max_tokens}`, answer `{results}`. src/hal0/api/routes/memory_admin.py:1087 */
+  bankRecall: (bank: string) => `/api/memory/banks/${enc(bank)}/recall`,
+  /** The edit history of one observation (a consolidation summary). src/hal0/api/routes/memory_admin.py:1037 */
+  bankMemoryHistory: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/memories/${enc(id)}/history`,
+  /** The memories of one bank as a graph slice: `{nodes, edges, total_units, truncated}`. src/hal0/api/routes/memory_admin.py:412 */
+  bankSubgraph: (bank: string) => `/api/memory/banks/${enc(bank)}/graph/subgraph`,
   /** Counters of one bank. src/hal0/api/routes/memory_admin.py:281 */
   bankStats: (bank: string) => `/api/memory/banks/${enc(bank)}/stats`,
   /** Run consolidation for one bank now. src/hal0/api/routes/memory_admin.py:1195 */
@@ -185,15 +191,16 @@ export function toMemoryItem(raw: unknown, fallbackBank = ''): MemoryItem {
     text: str(o.text),
     bank: str(o.bank) || fallbackBank,
     tags,
-    kind: KIND_OF_FACT_TYPE[str(o.fact_type)] ?? 'fact',
+    kind: KIND_OF_FACT_TYPE[str(o.fact_type) || str(o.type)] ?? 'fact',
     agent: tagValue(tags, 'agent') || '',
     source: str(obj(o.metadata).source),
     durable: kindTag === 'durable' ? true : kindTag === 'ephemeral' ? false : null,
-    sources: list(o.source_memory_ids).filter((t): t is string => typeof t === 'string'),
+    sources: list(o.source_memory_ids ?? o.source_fact_ids).filter((t): t is string => typeof t === 'string'),
     state: o.state === 'invalidated' ? 'invalidated' : 'valid',
-    install: null,
-    run: null,
-    promoted_from: null,
+    // The list route sends the names as one comma string, recall as a list.
+    entities: (Array.isArray(o.entities) ? o.entities.map(str) : str(o.entities).split(','))
+      .map((e) => e.trim())
+      .filter((e) => e && e !== 'None'),
     created_at: str(o.mentioned_at) || str(o.date),
   }
 }
@@ -220,11 +227,21 @@ export function projectTag(m: MemoryItem): string | null {
   return tag ? tag.slice('project:'.length) : null
 }
 
-/** How a memory was saved: asked for, caught by a hook, or promoted. */
-export type MemoryHow = 'asked' | 'hook' | 'promoted'
+/** How a memory was saved: asked for, caught by a hook, or written by consolidation. */
+export type MemoryHow = 'asked' | 'hook' | 'consolidated'
 export function memoryHow(m: MemoryItem): MemoryHow {
-  if (isPromoted(m)) return 'promoted'
+  if (isPromoted(m)) return 'consolidated'
   return m.durable === false ? 'hook' : 'asked'
+}
+
+/** Tags that route the engine, not tags a person reads: `visibility:*` and the `kind:` durability marker. */
+export function isPlumbingTag(tag: string): boolean {
+  return tag.startsWith('visibility:') || tag.startsWith('kind:')
+}
+
+/** The tags a person reads on a memory: the writer's `agent:` tag is shown as a monogram, so it stays out too. */
+export function readableTags(m: Pick<MemoryItem, 'tags'>): string[] {
+  return m.tags.filter((t) => !isPlumbingTag(t) && !t.startsWith('agent:'))
 }
 
 /** A slot that can run a model, so consolidation may run on it. */
@@ -407,13 +424,13 @@ export interface MemoryEdit {
   wrong?: boolean
 }
 
-/** Edit a memory, mark it wrong, or restore it. */
+/** Edit a memory, mark it wrong, or restore it. The engine takes `state` as `invalidated` or `valid`. src/hal0/api/routes/memory_admin.py:1260 */
 export function useEditMemory(): MemoryMutation<MemoryEdit, void> {
   return useMemoryMutation<MemoryEdit, void>(
     async (e) => {
       const body: Record<string, unknown> = {}
       if (e.text !== undefined) body.text = e.text
-      if (e.wrong !== undefined) body.state = e.wrong ? 'invalidated' : 'active'
+      if (e.wrong !== undefined) body.state = e.wrong ? 'invalidated' : 'valid'
       await api(MEM.bankMemory(e.bank, e.id), { method: 'PATCH', body })
     },
     [['memory', 'memories']],
@@ -665,4 +682,110 @@ export function useExportBank(): MemoryMutation<{ bank: string }, string> {
     },
     [],
   )
+}
+
+
+/** Memories of one bank found by meaning, best first. Nothing is sent for an empty query. */
+export function useMemorySearch(bank: string, query: string): AreaQuery<MemoryItem[]> {
+  const q = query.trim()
+  const res = useQuery<MemoryItem[], Error>({
+    queryKey: ['memory', 'search', bank, q],
+    enabled: q.length > 0,
+    retry: false,
+    queryFn: async () => {
+      try {
+        const raw = obj(await api<unknown>(MEM.bankRecall(bank), { method: 'POST', body: { query: q, max_tokens: 2048 } }))
+        return list(raw.results).map((r) => toMemoryItem(r, bank))
+      } catch (e) {
+        if (isSignedOut(e)) useAuthChallengeStore.getState().prompt()
+        throw e
+      }
+    },
+  })
+  if (res.isError) return { status: 'unavailable', reason: reasonFor(res.error), retry: () => void res.refetch() }
+  if (res.data === undefined) return { status: 'loading' }
+  return { status: 'ok', data: res.data }
+}
+
+/** One change to a consolidation summary: `previous_text` is what it said before, `new_source_memory_ids` what the change added. */
+export interface HistoryEntry {
+  when: string
+  /** What the summary said before this change; empty on its first write. */
+  before: string
+  /** The memories this change added to it. */
+  added: number
+}
+
+/** The edit history of a `learned` memory. A fact or event has none: the engine answers an empty list. */
+export function useMemoryHistory(bank: string, id: string, enabled: boolean): AreaQuery<HistoryEntry[]> {
+  return useAreaQuery<HistoryEntry[]>(['memory', 'history', bank, id], MEM.bankMemoryHistory(bank, id), {
+    enabled,
+    select: (raw): HistoryEntry[] =>
+      (Array.isArray(raw) ? raw : []).map((e) => {
+        const o = obj(e)
+        return {
+          when: str(o.changed_at),
+          before: str(o.previous_text),
+          added: list(o.new_source_memory_ids).length,
+        }
+      }),
+  })
+}
+
+export type LinkType = 'entity' | 'semantic' | 'temporal' | 'caused_by'
+export const LINK_TYPES: readonly LinkType[] = ['entity', 'semantic', 'temporal', 'caused_by']
+
+export interface GraphNodeData {
+  id: string
+  text: string
+  date: string
+}
+
+export interface GraphEdgeData {
+  a: string
+  b: string
+  type: LinkType
+  /** The shared name behind an `entity` link. */
+  entity: string
+}
+
+export interface BankGraph {
+  nodes: GraphNodeData[]
+  edges: GraphEdgeData[]
+  /** Memories in the bank that the slice leaves out. */
+  more: number
+}
+
+/** The engine names a cause link `causes`, `caused_by` or `causal`; the picture has one word for it. */
+function linkType(raw: string): LinkType | null {
+  if (raw === 'entity' || raw === 'semantic' || raw === 'temporal') return raw
+  if (raw === 'caused_by' || raw === 'causes' || raw === 'causal') return 'caused_by'
+  return null
+}
+
+/** The slice of one bank's graph the Graph view draws. `data` wraps each node and edge as the engine sends them. */
+export function toBankGraph(raw: unknown): BankGraph {
+  const o = obj(raw)
+  const nodes = list(o.nodes).map((n) => {
+    const d = obj(obj(n).data ?? n)
+    return { id: str(d.id), text: str(d.text) || str(d.label), date: str(d.date) }
+  })
+  const ids = new Set(nodes.map((n) => n.id))
+  const edges: GraphEdgeData[] = []
+  for (const e of list(o.edges)) {
+    const d = obj(obj(e).data ?? e)
+    const type = linkType(str(d.linkType) || str(d.type))
+    const a = str(d.source)
+    const b = str(d.target)
+    if (type && a !== b && ids.has(a) && ids.has(b)) edges.push({ a, b, type, entity: str(d.entityName) })
+  }
+  return { nodes, edges, more: Math.max(0, num(o.total_units) - nodes.length) }
+}
+
+/** The graph of one bank, newest memories first. Off until the Graph view opens. */
+export function useBankGraph(bank: string, enabled: boolean): AreaQuery<BankGraph> {
+  return useAreaQuery<BankGraph>(['memory', 'graph', bank], `${MEM.bankSubgraph(bank)}?kind=memories&mode=top&top_k=80&limit=80`, {
+    enabled,
+    select: toBankGraph,
+  })
 }

@@ -43,14 +43,16 @@ const BANKS: BankRow[] = [
 ]
 
 const MEMORIES: MemoryItem[] = [
-  { id: 'mem-1', text: 'The site deploys from the main branch.', bank: 'hal0:shared', tags: ['project:website', 'plan:pricing'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', install: null, run: null, promoted_from: null, created_at: T },
-  { id: 'mem-2', text: 'Prices come from lib/prices.ts; the yearly toggle only changes which column is shown.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', source: 'hermes', durable: true, sources: [], state: 'valid', install: 'inst-1', run: 'run-4f2b', promoted_from: null, created_at: T },
-  { id: 'mem-3', text: 'The copy matched the plan. The yearly price is two months free.', bank: 'hal0:shared', tags: ['project:website', 'agent:scout'], kind: 'event', agent: 'scout', source: 'hermes', durable: true, sources: [], state: 'valid', install: null, run: 'run-4f2c', promoted_from: null, created_at: T },
-  { id: 'mem-4', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', source: 'hermes', durable: true, sources: [], state: 'valid', install: 'inst-1', run: 'run-4f2b', promoted_from: 'mem-5', created_at: T },
-  { id: 'mem-5', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:agent:builder', tags: ['project:website'], kind: 'fact', agent: 'builder', source: 'hermes', durable: true, sources: [], state: 'valid', install: 'inst-1', run: 'run-4f2b', promoted_from: null, created_at: T },
-  { id: 'mem-6', text: 'Playwright runs headless here. The toggle test waits for the price text to change before it checks.', bank: 'hal0:agent:scout', tags: ['project:website'], kind: 'fact', agent: 'scout', source: 'hermes', durable: true, sources: [], state: 'valid', install: 'inst-2', run: 'run-4f2c', promoted_from: null, created_at: T },
-  { id: 'mem-7', text: 'Morning summaries go in the website project chat, kept short.', bank: 'hal0:agent:hal0', tags: ['project:website'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', install: null, run: null, promoted_from: null, created_at: T },
-  { id: 'mem-8', text: 'This repo uses npm, not pnpm.', bank: 'hal0:agent:hal0', tags: ['topic:repo'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', install: null, run: null, promoted_from: null, created_at: T },
+  { id: 'mem-1', text: 'The site deploys from the main branch.', bank: 'hal0:shared', tags: ['project:website', 'plan:pricing'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
+  { id: 'mem-2', text: 'Prices come from lib/prices.ts; the yearly toggle only changes which column is shown.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', source: 'hermes', durable: true, sources: [], state: 'valid', entities: ['lib/prices.ts'], created_at: T },
+  { id: 'mem-3', text: 'The copy matched the plan. The yearly price is two months free.', bank: 'hal0:shared', tags: ['project:website', 'agent:scout'], kind: 'event', agent: 'scout', source: 'hermes', durable: false, sources: [], state: 'valid', entities: ['yearly price'], created_at: '2026-12-07T15:20:00Z' },
+  { id: 'mem-4', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
+  { id: 'mem-5', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:agent:builder', tags: ['project:website'], kind: 'fact', agent: 'builder', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
+  { id: 'mem-6', text: 'Playwright runs headless here. The toggle test waits for the price text to change before it checks.', bank: 'hal0:agent:scout', tags: ['project:website'], kind: 'fact', agent: 'scout', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
+  { id: 'mem-7', text: 'Morning summaries go in the website project chat, kept short.', bank: 'hal0:agent:hal0', tags: ['project:website'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
+  { id: 'mem-8', text: 'This repo uses npm, not pnpm.', bank: 'hal0:agent:hal0', tags: ['topic:repo'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
+  { id: 'mem-9', text: 'Pricing work on the website keeps coming back to lib/prices.ts: the toggle reads from it and the copy quotes it.', bank: 'hal0:shared', tags: ['project:website'], kind: 'learned', agent: '', source: '', durable: null, sources: ['mem-2', 'mem-4'], state: 'valid', entities: ['lib/prices.ts', 'pricing toggle'], created_at: '2026-12-08T10:00:00Z' },
+  { id: 'mem-10', text: 'The yearly price is three months free.', bank: 'hal0:shared', tags: ['project:website', 'agent:scout'], kind: 'fact', agent: 'scout', source: 'hermes', durable: true, sources: [], state: 'invalidated', created_at: '2026-12-06T09:00:00Z' },
 ]
 
 const PAGES: KnowledgePageRow[] = [
@@ -90,7 +92,7 @@ const LONG_TEXT =
   'The pricing toggle is a client component, and its prices come from lib/prices.ts, which means the yearly toggle only changes which column is shown and never changes the value itself.'
 
 const LONG_MEMORIES: MemoryItem[] = [
-  { id: 'mem-long-1', text: LONG_TEXT, bank: 'hal0:shared', tags: ['project:a-very-long-project-name', 'agent:claude-code-with-a-very-long-name'], kind: 'fact', agent: 'claude-code-with-a-very-long-name', source: 'hermes', durable: true, sources: [], state: 'valid', install: 'inst-long', run: 'run-long', promoted_from: null, created_at: T },
+  { id: 'mem-long-1', text: LONG_TEXT, bank: 'hal0:shared', tags: ['project:a-very-long-project-name', 'agent:claude-code-with-a-very-long-name'], kind: 'fact', agent: 'claude-code-with-a-very-long-name', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
   ...Array.from({ length: 12 }, (_, i) => ({
     id: `mem-long-${i + 2}`,
     text: `Memory number ${i + 2} of the long variant, kept short enough for one line.`,
@@ -98,9 +100,6 @@ const LONG_MEMORIES: MemoryItem[] = [
     tags: ['project:website'],
     kind: 'fact' as const,
     agent: 'hal0',
-    install: null,
-    run: null,
-    promoted_from: null,
     created_at: T,
   })),
 ]
@@ -167,7 +166,7 @@ const engineMemory = (m: MemoryItem) => ({
   mentioned_at: m.created_at,
   occurred_start: null,
   occurred_end: null,
-  entities: '',
+  entities: m.entities?.join(', ') ?? '',
   document_id: m.id,
   chunk_id: `${m.id}_0`,
   tags: [
@@ -181,6 +180,7 @@ const engineMemory = (m: MemoryItem) => ({
   proof_count: 1,
   source_memory_ids: m.sources,
   consolidated_at: m.kind === 'learned' ? null : m.created_at,
+
   consolidation_failed_at: null,
   edited_at: null,
   invalidated_at: m.state === 'invalidated' ? m.created_at : null,
@@ -254,6 +254,7 @@ export const handlers: MockHandler[] = [
         bank_id: id,
         total_nodes: bank.memories,
         total_links: 0,
+        links_by_link_type: { entity: 0, semantic: 0, temporal: 0 },
         total_observations: 0,
         pending_operations: bank.waiting ?? 0,
         failed_operations: 0,
@@ -297,9 +298,6 @@ export const handlers: MockHandler[] = [
         tags: [],
         kind: 'fact',
         agent: 'hal0',
-        install: null,
-        run: null,
-        promoted_from: null,
         created_at: '2026-12-08T12:00:00Z',
       }
       s.memories = [item, ...s.memories]
@@ -324,7 +322,101 @@ export const handlers: MockHandler[] = [
       if (!m) return missing()
       const body = (req.body ?? {}) as Record<string, unknown>
       if (typeof body.text === 'string') m.text = body.text
+      // The engine takes `valid` or `invalidated`; anything else is refused.
+      if (body.state !== undefined) {
+        if (body.state !== 'valid' && body.state !== 'invalidated') {
+          return { status: 400, body: { error: { code: 'bad_request', message: "state must be 'valid' or 'invalidated'." } } }
+        }
+        m.state = body.state
+      }
       return ok(m)
+    },
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/memory/banks/${BANK}/recall$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const q = String(((req.body ?? {}) as Record<string, unknown>).query ?? '').toLowerCase()
+      const words = q.split(/\s+/).filter(Boolean)
+      // The engine ranks by meaning; the mock ranks by how many of the words a memory holds.
+      const scored = store(state)
+        .memories.filter((m) => m.bank === id && m.state !== 'invalidated')
+        .map((m) => ({ m, n: words.filter((w) => `${m.text} ${m.entities?.join(' ') ?? ''}`.toLowerCase().includes(w)).length }))
+        .filter((x) => x.n > 0)
+        .sort((a, b) => b.n - a.n)
+      return ok({
+        results: scored.map(({ m }) => ({
+          id: m.id,
+          text: m.text,
+          type: FACT_TYPE[m.kind],
+          entities: m.entities ?? [],
+          context: m.agent,
+          mentioned_at: m.created_at,
+          tags: engineMemory(m).tags,
+          metadata: m.source ? { source: m.source } : {},
+        })),
+      })
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/memories/${ID}/history$`),
+    reply: (req, state) => {
+      const parts = req.url.pathname.split('/')
+      const m = store(state).memories.find((x) => x.id === decodeURIComponent(parts[6] ?? ''))
+      if (!m) return missing()
+      // The engine keeps a history for observations only; a fact or event answers an empty list.
+      if (m.kind !== 'learned') return ok([])
+      return ok([
+        {
+          previous_text: 'Pricing work keeps coming back to lib/prices.ts.',
+          previous_tags: ['project:website'],
+          previous_occurred_start: null,
+          previous_occurred_end: null,
+          previous_mentioned_at: '2026-12-07T10:00:00Z',
+          changed_at: m.created_at,
+          new_source_memory_ids: m.sources ?? [],
+          source_facts: [],
+        },
+      ])
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/graph/subgraph$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const rows = store(state).memories.filter((m) => m.bank === id)
+      const node = (m: MemoryItem) => ({ data: { id: m.id, label: m.text.slice(0, 30), text: m.text, date: m.created_at, context: m.agent, entities: m.entities?.join(', ') || 'None', color: ['#', '90caf9'].join('') } })
+      const edge = (a: MemoryItem, b: MemoryItem, linkType: string, entityName = '') => ({
+        data: { id: `${a.id}-${b.id}-${linkType}`, source: a.id, target: b.id, linkType, weight: 1, entityName },
+      })
+      const edges: ReturnType<typeof edge>[] = []
+      rows.forEach((a, i) => {
+        const next = rows[i + 1]
+        if (next) edges.push(edge(a, next, 'temporal'))
+        rows.slice(i + 1).forEach((b) => {
+          const shared = (a.entities ?? []).find((e) => (b.entities ?? []).includes(e))
+          if (shared) edges.push(edge(a, b, 'entity', shared))
+          else if (a.tags.includes('project:website') && b.tags.includes('project:website') && a.kind === b.kind) edges.push(edge(a, b, 'semantic'))
+        })
+        for (const s of a.sources ?? []) {
+          const src = rows.find((r) => r.id === s)
+          if (src) edges.push(edge(src, a, 'caused_by'))
+        }
+      })
+      return ok({
+        nodes: rows.map(node),
+        edges,
+        total_edges: edges.length,
+        total_units: rows.length,
+        returned_nodes: rows.length,
+        returned_edges: edges.length,
+        truncated: false,
+        mode: 'top',
+        center: null,
+      })
     },
   },
   {

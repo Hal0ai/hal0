@@ -17,9 +17,6 @@ const memory = (id: string, bank: string): MemoryItem => ({
   tags: ['project:website'],
   kind: 'fact',
   agent: 'hal0',
-  install: null,
-  run: 'run-4f2a',
-  promoted_from: null,
   created_at: '2026-12-08T09:00:00Z',
 })
 

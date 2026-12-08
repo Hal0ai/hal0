@@ -103,6 +103,93 @@
         },
         "overrides": {}
       }
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks/hal0%3Aagent%3Ahermes/memories/mem-9/history",
+      "shape": [
+        {
+          "changed_at": "string",
+          "new_source_memory_ids": [
+            "string"
+          ],
+          "previous_mentioned_at": "string",
+          "previous_occurred_end": "null",
+          "previous_occurred_start": "null",
+          "previous_tags": [
+            "string"
+          ],
+          "previous_text": "string",
+          "source_facts": []
+        }
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks/hal0%3Aagent%3Ahermes/graph/subgraph",
+      "shape": {
+        "center": "null",
+        "edges": [
+          {
+            "data": {
+              "entityName": "string",
+              "id": "string",
+              "linkType": "string",
+              "source": "string",
+              "target": "string",
+              "weight": "number"
+            }
+          }
+        ],
+        "mode": "string",
+        "nodes": [
+          {
+            "data": {
+              "color": "string",
+              "context": "string",
+              "date": "string",
+              "entities": "string",
+              "id": "string",
+              "label": "string",
+              "text": "string"
+            }
+          }
+        ],
+        "returned_edges": "number",
+        "returned_nodes": "number",
+        "total_edges": "number",
+        "total_units": "number",
+        "truncated": "boolean"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/memory/banks/hal0%3Aagent%3Ahermes/recall",
+      "shape": {
+        "results": [
+          {
+            "chunk_id": "string",
+            "context": "string",
+            "document_id": "string",
+            "entities": [
+              "string"
+            ],
+            "id": "string",
+            "mentioned_at": "string",
+            "metadata": {
+              "source": "string"
+            },
+            "occurred_end": "null",
+            "occurred_start": "null",
+            "source_fact_ids": "null",
+            "tags": [
+              "string"
+            ],
+            "text": "string",
+            "type": "string"
+          }
+        ]
+      }
     }
   ]
 }

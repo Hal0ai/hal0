@@ -19,6 +19,7 @@ import {
   useMemoryEngine,
   useMemoryItem,
   useMemoryItems,
+  useMemorySearch,
   useRefreshMentalModel,
   useRetryFailedOperations,
   useRunConsolidation,
@@ -28,7 +29,8 @@ import {
   type BankRow,
 } from '../../api/v2/memory'
 import { MemoryDrawer } from './MemoryDrawer'
-import { MemoriesTab, type MemoryFilters } from './MemoriesTab'
+import { MemoriesTab } from './MemoriesTab'
+import { applyFilters, matchWords, type MemoryFilters } from './filter'
 import { KnowledgeTab } from './KnowledgeTab'
 import { ModelsTab } from './ModelsTab'
 import { OverviewTab } from './OverviewTab'
@@ -44,9 +46,10 @@ export function MemoryView({ route }: { route: Route }) {
   const bank = route.params.bank ?? SHARED_BANK
   const view = route.params.view === 'graph' ? 'graph' : 'list'
   const filters: MemoryFilters = {
+    q: route.params.q ?? '',
     tag: route.params.tag ?? '',
     kind: route.params.kind ?? '',
-    promoted: route.params.promoted === '1',
+    wrong: route.params.wrong === '1',
   }
 
   const banksQ = useBanks()
@@ -54,6 +57,7 @@ export function MemoryView({ route }: { route: Route }) {
   const engineQ = useMemoryEngine()
   const sharedQ = useMemoryItems(SHARED_BANK)
   const itemsQ = useMemoryItems(bank)
+  const searchQ = useMemorySearch(bank, tab === 'memories' ? filters.q : '')
   const oneQ = useMemoryItem(route.id ?? null)
   const slotsQ = useSlots()
   const slotQ = useEngineSlot()
@@ -79,12 +83,10 @@ export function MemoryView({ route }: { route: Route }) {
   const engine = engineQ.status === 'ok' ? engineQ.data : null
   const promoted = sharedQ.status === 'ok' ? sharedQ.data.filter(isPromoted).length : 0
   const items = itemsQ.status === 'ok' ? itemsQ.data : []
-  const shown = items.filter((m) => {
-    if (filters.kind && m.kind !== filters.kind) return false
-    if (filters.tag && !m.tags.includes(filters.tag)) return false
-    if (filters.promoted && !isPromoted(m)) return false
-    return true
-  })
+  const searching = filters.q.trim() !== '' && searchQ.status === 'loading'
+  const searchFellBack = filters.q.trim() !== '' && searchQ.status === 'unavailable'
+  const found = filters.q.trim() === '' ? items : searchQ.status === 'ok' ? searchQ.data : searchFellBack ? matchWords(items, filters.q) : []
+  const shown = applyFilters(found, filters)
   const selected = items.find((m) => m.id === route.id) ?? (oneQ.status === 'ok' ? oneQ.data : null)
 
   const agents = agentsQ.status === 'ok' ? agentsQ.data : []
@@ -132,7 +134,7 @@ export function MemoryView({ route }: { route: Route }) {
     go({ tab: 'memories', params: first ? { bank: first.id } : {} })
   }
   const onSeePromoted = () => {
-    go({ tab: 'memories', params: { bank: SHARED_BANK, promoted: '1' } })
+    go({ tab: 'memories', params: { bank: SHARED_BANK, kind: 'learned' } })
   }
   const onExport = async (bankId: string) => {
     try {
@@ -218,6 +220,10 @@ export function MemoryView({ route }: { route: Route }) {
       {tab === 'memories' ? (
         <MemoriesTab
           items={shown}
+          total={items.length}
+          page={items}
+          searching={searching}
+          searchFellBack={searchFellBack}
           banks={banks}
           bank={bank}
           filters={filters}
@@ -225,13 +231,15 @@ export function MemoryView({ route }: { route: Route }) {
           onFilter={(next) =>
             go({
               params: {
+                q: next.q ?? filters.q,
                 tag: next.tag ?? filters.tag,
                 kind: next.kind ?? filters.kind,
-                promoted: next.promoted === undefined ? filters.promoted ? '1' : '' : next.promoted ? '1' : '',
+                wrong: (next.wrong ?? filters.wrong) ? '1' : '',
               },
             })
           }
           onOpen={(m) => go({ id: m.id })}
+          onOpenId={(id) => go({ id })}
           view={view}
           onView={(v) => go({ params: { view: v === 'graph' ? 'graph' : '' } })}
           onAdd={() => {
@@ -248,6 +256,7 @@ export function MemoryView({ route }: { route: Route }) {
       {selected ? (
         <MemoryDrawer
           item={selected}
+          page={items}
           onClose={() => go({ id: null })}
           onEdit={(text) => {
             void edit.run({ bank: selected.bank, id: selected.id, text }).catch(() => undefined)
@@ -264,15 +273,7 @@ export function MemoryView({ route }: { route: Route }) {
           onRestore={() => {
             void edit.run({ bank: selected.bank, id: selected.id, wrong: false }).catch(() => undefined)
           }}
-          onOpenRun={(runId) => {
-            window.location.hash = toHash(toRunInActivity(runId))
-          }}
-          onOpenSource={(id) => go({ id })}
-          onExport={() => void onExport(selected.bank)}
-          onEmptyBank={() => {
-            const b = banks.find((x) => x.id === selected.bank)
-            if (b) setEmptyTarget(b)
-          }}
+          onOpenMemory={(id) => go({ id })}
         />
       ) : null}
 
