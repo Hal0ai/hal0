@@ -1,0 +1,99 @@
+"""Memory piece: recall and automatic session save on hal0's 2.0 memory routes.
+
+Hermes's ``on_session_end`` hook carries no transcript, so the last
+``conversation_history`` seen by ``post_llm_call`` is kept per session and sent
+when the session ends.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from typing import Any
+
+from . import _http
+
+_lock = threading.Lock()
+_history: dict[str, list[dict[str, Any]]] = {}
+MAX_TURNS = 400
+
+RECALL_SCHEMA = {
+    "name": "hal0_recall",
+    "description": "Search hal0 memory for facts, decisions and outcomes.",
+    "parameters": {
+        "type": "object",
+        "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
+        "required": ["query"],
+    },
+}
+SAVE_SCHEMA = {
+    "name": "hal0_remember",
+    "description": "Save a fact, decision, outcome or plan to hal0 memory.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string"},
+            "kind": {"type": "string", "enum": ["fact", "decision", "outcome", "plan"]},
+            "private": {"type": "boolean"},
+        },
+        "required": ["text"],
+    },
+}
+
+
+def _project(args: dict[str, Any]) -> str | None:
+    return args.get("project") or _http.project()
+
+
+def recall(args: dict[str, Any], **_: Any) -> str:
+    body: dict[str, Any] = {"query": args["query"], "limit": int(args.get("limit") or 10)}
+    if (project := _project(args)) is not None:
+        body["project"] = project
+    return json.dumps(_http.call("POST", "/api/memory2/recall", body))
+
+
+def remember(args: dict[str, Any], **_: Any) -> str:
+    body: dict[str, Any] = {
+        "text": args["text"],
+        "kind": args.get("kind", "fact"),
+        "private": bool(args.get("private", False)),
+    }
+    if (project := _project(args)) is not None:
+        body["project"] = project
+    if (rid := _http.run_id()) is not None:
+        body["run_id"] = rid
+    return json.dumps(_http.call("POST", "/api/memory2/save", body))
+
+
+def on_post_llm_call(*, session_id: str = "", conversation_history: Any = None, **_: Any) -> None:
+    if not session_id or not isinstance(conversation_history, list):
+        return
+    turns = [
+        {"role": str(m.get("role", "")), "content": str(m.get("content") or "")}
+        for m in conversation_history[-MAX_TURNS:]
+        if isinstance(m, dict) and m.get("content")
+    ]
+    with _lock:
+        _history[session_id] = turns
+
+
+def on_session_end(*, session_id: str = "", **_: Any) -> None:
+    with _lock:
+        turns = _history.pop(session_id, [])
+    if not session_id or not turns:
+        return
+    body: dict[str, Any] = {"transcript": turns, "session_id": session_id}
+    if (project := _http.project()) is not None:
+        body["project"] = project
+    try:
+        _http.call("POST", "/api/memory2/session", body, timeout=10.0)
+    except Exception:
+        # Hermes must never see this; the 503 body tells a later retry to save.
+        return
+
+
+def register(ctx: Any) -> None:
+    ctx.register_tool("hal0_recall", "hal0", RECALL_SCHEMA, recall)
+    ctx.register_tool("hal0_remember", "hal0", SAVE_SCHEMA, remember)
+    ctx.register_hook("post_llm_call", on_post_llm_call)
+    ctx.register_hook("on_session_end", on_session_end)
