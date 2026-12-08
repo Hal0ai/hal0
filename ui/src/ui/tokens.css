@@ -198,8 +198,8 @@
   --cols-plugin-phone: 4rem 1fr;
   --cols-usage: minmax(0, 1.3fr) 5rem 5rem 5rem 6rem 5rem 7rem;
   --cols-usage-phone: 1fr auto;
-  --cols-events: 1.5rem 6rem 9rem minmax(0, 1fr) minmax(0, 10rem) 5rem;
-  --cols-events-phone: 1.5rem 1fr 6rem;
+  --cols-events: 1.5rem minmax(0, 1fr) 3rem minmax(0, 8rem) 6rem 5rem;
+  --cols-events-phone: 1.5rem 1fr 3rem;
   --cols-runs: var(--mark-size) var(--mono-size) 6rem minmax(0, 1fr) 3rem 5rem 5rem auto;
   --cols-runs-phone: var(--mark-size) var(--mono-size) minmax(0, 1fr) 5rem;
   /* area: settings */

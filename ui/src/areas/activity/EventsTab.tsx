@@ -2,9 +2,10 @@ import { useState } from 'react'
 import { useActivityHistorical, useActivityStream } from '../../api/hooks/useActivity'
 import { toRunInActivity } from '../../app/links'
 import { toHash, useRoute, type Route } from '../../app/route'
-import { AgentMark, Button, Card, Chip, Drawer, EmptyState, KeyValue, ListGrid, Select, StateMark, TextInput, relTime, type Column } from '../../ui'
+import { AgentMark, Button, Card, Chip, Drawer, EmptyState, Icon, KeyValue, ListGrid, Menu, Select, SlotPill, StateMark, TextInput, relTime, type Column } from '../../ui'
+import { useSlots } from '../../api/hooks/useSlots'
 import { COPY } from './copy'
-import { buildExport, distinct, eventRows, formatValue, mergeEvents, outcomeTip, outcomeTone, severityOf, whoTip, type EventRow } from './events'
+import { buildExport, distinct, inRange, EVENT_RANGES, eventRange, eventRows, formatValue, mergeEvents, outcomeTip, outcomeTone, severityOf, whoTip, type EventRow } from './events'
 import { withParam } from './params'
 
 export interface EventsTabProps {
@@ -31,7 +32,11 @@ export function EventsTab({ route }: { route: Route }) {
   const historical = useActivityHistorical(filters)
   const stream = useActivityStream(filters)
   const records = mergeEvents(historical.data?.records ?? [], stream.records)
-  const rows = eventRows(records, now)
+  const range = eventRange(route.params.range)
+  const merges = route.params.merges === '1'
+  const slotNames = new Set((useSlots().data ?? []).map((x) => x.name))
+  const all = eventRows(records, now)
+  const rows = all.filter((r) => inRange(r.record.ts, range, now) && (!merges || r.merge !== null))
 
   const columns: Column<EventRow>[] = [
     {
@@ -41,17 +46,31 @@ export function EventsTab({ route }: { route: Route }) {
       cell: (r) => <StateMark tone={outcomeTone(r.record.outcome)} tip={outcomeTip(r.record.outcome)} />,
       phone: 'line',
     },
-    { key: 'when', header: COPY.header.when, kind: 'num', cell: (r) => relTime(r.record.ts, now), tip: (r) => r.record.ts, phone: 'drop' },
+    {
+      key: 'action',
+      header: COPY.header.what,
+      kind: 'text',
+      cell: (r) => <span className="ac-cut">{r.record.message ?? r.record.action ?? ''}</span>,
+      tip: (r) => r.record.action ?? '',
+      phone: 1,
+    },
     {
       key: 'who',
       header: COPY.header.who,
-      kind: 'text',
+      kind: 'mark',
       cell: (r) => (r.actor ? <AgentMark name={r.actor} tip={whoTip(r)} /> : null),
       tip: (r) => whoTip(r),
       phone: 'line',
     },
-    { key: 'action', header: COPY.header.action, kind: 'text', cell: (r) => <span className="ac-cut">{r.record.message ?? r.record.action ?? ''}</span>, tip: (r) => r.record.action ?? '', phone: 1 },
-    { key: 'target', header: COPY.header.target, kind: 'text', cell: (r) => r.record.target ?? '', tip: (r) => r.record.target ?? '', phone: 'drop' },
+    {
+      key: 'target',
+      header: COPY.header.slot,
+      kind: 'pill',
+      cell: (r) => (r.record.target && slotNames.has(r.record.target) ? <SlotPill slot={r.record.target} kind="model" /> : null),
+      tip: (r) => r.record.target ?? '',
+      phone: 'drop',
+    },
+    { key: 'when', header: COPY.header.when, kind: 'num', cell: (r) => relTime(r.record.ts, now), tip: (r) => r.record.ts, phone: 'drop' },
     {
       key: 'actions',
       header: '',
@@ -61,7 +80,11 @@ export function EventsTab({ route }: { route: Route }) {
           <a href={toHash(toRunInActivity(r.record.target ?? ''))} data-tip={COPY.tip.mergeRun}>
             <Chip tone="accent">{MODE_LABEL[r.merge]}</Chip>
           </a>
-        ) : null,
+        ) : (
+          <span className="ac-chev">
+            <Icon name="right" />
+          </span>
+        ),
       phone: 'drop',
     },
   ]
@@ -86,54 +109,57 @@ export function EventsTab({ route }: { route: Route }) {
         <Select
           label={COPY.tip.filterCategory}
           value={route.params.category ?? ''}
-          options={[{ value: '', label: COPY.label.all }, ...categories.map((c) => ({ value: c, label: c }))]}
+          options={[{ value: '', label: COPY.label.allKinds }, ...categories.map((c) => ({ value: c, label: c }))]}
           onChange={(v) => go(withParam(route, 'category', v || null))}
         />
         <Select
-          label={COPY.tip.filterSeverity}
-          value={route.params.severity ?? ''}
-          options={[
-            { value: '', label: COPY.label.all },
-            { value: 'info', label: COPY.label.info },
-            { value: 'warn', label: COPY.label.warn },
-            { value: 'error', label: COPY.label.error },
-            { value: 'ok', label: COPY.label.ok },
-          ]}
-          onChange={(v) => go(withParam(route, 'severity', v || null))}
+          label={COPY.tip.filterActor}
+          value={route.params.actor ?? ''}
+          options={[{ value: '', label: COPY.label.anyone }, ...actors.map((a) => ({ value: a, label: a }))]}
+          onChange={(v) => go(withParam(route, 'actor', v || null))}
         />
         <Select
           label={COPY.tip.filterOutcome}
           value={route.params.outcome ?? ''}
           options={[
-            { value: '', label: COPY.label.all },
+            { value: '', label: COPY.label.anyOutcome },
             { value: 'ok', label: COPY.label.done },
             { value: 'error', label: COPY.label.failed },
             { value: 'pending', label: COPY.label.pending },
           ]}
           onChange={(v) => go(withParam(route, 'outcome', v || null))}
         />
-        <Select
-          label={COPY.tip.filterActor}
-          value={route.params.actor ?? ''}
-          options={[{ value: '', label: COPY.label.all }, ...actors.map((a) => ({ value: a, label: a }))]}
-          onChange={(v) => go(withParam(route, 'actor', v || null))}
-        />
         <TextInput
           label={COPY.tip.filterSearch}
           value={route.params.q ?? ''}
-          placeholder={COPY.tip.filterSearch}
+          placeholder={COPY.label.searchEvents}
           onChange={(v) => go(withParam(route, 'q', v || null))}
         />
+        <Select
+          label={COPY.tip.filterRange}
+          value={range}
+          options={EVENT_RANGES.map((r) => ({ value: r, label: COPY.label[`range${r}`] }))}
+          onChange={(v) => go(withParam(route, 'range', v === 'all' ? null : v))}
+        />
         <div className="ac-spacer" />
-        <Button variant="ghost" size="sm" icon="down" onClick={() => download('csv')}>
-          {COPY.action.csv}
+        <Button variant={merges ? 'primary' : 'ghost'} size="sm" onClick={() => go(withParam(route, 'merges', merges ? null : '1'))}>
+          {COPY.label.merges}
         </Button>
-        <Button variant="ghost" size="sm" icon="down" onClick={() => download('json')}>
-          {COPY.action.json}
-        </Button>
+        <Menu
+          label={COPY.action.export}
+          trigger={
+            <Button variant="ghost" size="sm" icon="down">
+              {COPY.action.export}
+            </Button>
+          }
+          items={[
+            { key: 'csv', label: COPY.action.csv, onSelect: () => download('csv') },
+            { key: 'json', label: COPY.action.json, onSelect: () => download('json') },
+          ]}
+        />
       </div>
 
-      <Card title={COPY.label.events}>
+      <Card title={COPY.label.whatChanged} actions={<span className="ac-note">{`${rows.length} ${COPY.label.eventsWord}`}</span>}>
         <ListGrid
           id="events"
           columns={columns}
