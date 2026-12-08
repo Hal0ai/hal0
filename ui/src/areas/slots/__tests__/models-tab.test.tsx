@@ -79,6 +79,12 @@ function tab(over: Partial<Parameters<typeof ModelsTab>[0]> = {}) {
       pending={null}
       onAction={() => undefined}
       onInspect={async () => []}
+      slots={slotRows([wire()])}
+      onPut={async () => undefined}
+      adding={false}
+      onAddingChange={() => undefined}
+      onCheckUpdates={() => undefined}
+      onAddProvider={async () => undefined}
       {...over}
     />,
   )
@@ -113,8 +119,7 @@ describe('models tab', () => {
   })
 
   test('test_add_by_repo_validates_owner_slash_name', async () => {
-    const m = tab()
-    await clickText(m, 'Add a model')
+    const m = tab({ adding: true })
     expect(button('Pull').disabled).toBe(true)
     await type(q('.u-modal input') as HTMLInputElement, 'no-slash')
     expect(button('Pull').disabled).toBe(true)
@@ -124,8 +129,7 @@ describe('models tab', () => {
   })
 
   test('test_add_from_file_rejects_empty_path', async () => {
-    const m = tab()
-    await clickText(m, 'Add a model')
+    const m = tab({ adding: true })
     const fileTab = q('.u-modal .u-seg-opt:nth-child(2)')
     await act(async () => {
       fileTab.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
@@ -179,5 +183,31 @@ describe('models tab', () => {
     expect(m.text().toLowerCase()).not.toContain('hub')
     expect(document.body.textContent?.toLowerCase() ?? '').not.toContain('hub')
     m.unmount()
+  })
+})
+
+describe('put in a slot and providers', () => {
+  test('test_put_in_a_slot_calls_swap_with_the_chosen_slot', async () => {
+    const put: [string, string][] = []
+    const m = tab({ box: inUse, onPut: async (s, id) => void put.push([s, id]) })
+    await m.click('[aria-label^="Put"]')
+    await act(async () => {
+      button('Put').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    expect(put).toEqual([['agent', 'qwen3-8b-q4']])
+    m.unmount()
+  })
+  test('test_providers_listing_reads_model_strings_and_hides_slot_backed_ones', () => {
+    const rows = providerRows([
+      { name: 'cloud', url: 'https://x.example', models: ['gpt-a', 'gpt-b'], kind: 'remote' },
+      { name: 'agent', kind: 'slot', slot_name: 'agent', models: [] },
+      { name: 'hermes', kind: 'remote', managed_by: 'agent:hermes', pinned: true, models: [] },
+    ])
+    expect(rows.map((r) => r.name)).toEqual(['cloud', 'hermes'])
+    expect(rows[0].models.map((x) => x.id)).toEqual(['gpt-a', 'gpt-b'])
+    expect(rows[1].pinned).toBe(true)
+  })
+  test('test_upstream_models_are_not_listed_on_this_box', () => {
+    expect(modelRows([{ id: 'hermes-agent', origin: 'upstream' }, { id: 'a', name: 'a' }]).map((r) => r.id)).toEqual(['a'])
   })
 })

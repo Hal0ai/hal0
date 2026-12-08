@@ -1,9 +1,8 @@
-import type { ComponentProps } from 'react'
 // The Slots tab: the memory the box holds and the slots that hold it.
 //
 // One list, one template: the state mark, the slot, the model, the device, the
 // context, the memory, the speed, the agents and the row actions.
-import { AgentMarks, bytes, EmptyState, Icon, IconButton, laneOf, ListGrid, Menu, Meter, SlotPill, StateMark, Tip, type Column } from '../../ui'
+import { AgentMarks, bytes, EmptyState, Icon, IconButton, laneOf, ListGrid, Menu, SlotPill, StateMark, Tip, type Column } from '../../ui'
 import { COPY, say } from './copy'
 import { ctxLabel, type MemorySlot, deviceKey, slotGroups, stateTone, stateTip, speedLabel, type SlotRow } from './rows'
 
@@ -16,9 +15,6 @@ export interface SlotAction {
 
 export interface SlotsTabProps {
   rows: SlotRow[]
-  totalBytes: number
-  /** Held by other guests of the pool: the `sys` part of the bar. */
-  otherBytes?: number
   /** The slot with a request in flight; its actions wait. */
   pending: string | null
   onAction(action: SlotAction): void
@@ -54,7 +50,7 @@ function rowMenu(row: SlotRow): { key: SlotActionKind; label: string; icon?: Act
   return items
 }
 
-const JOB: Record<SlotRow['job'], string> = {
+export const JOB: Record<SlotRow['job'], string> = {
   text: 'Text',
   image: 'Image',
   stt: COPY.label.speechToText,
@@ -146,25 +142,9 @@ function slotColumns(pending: string | null, onAction: (a: SlotAction) => void):
   ]
 }
 
-export function SlotsTab({ rows, totalBytes, otherBytes = 0, pending, onAction, onOpen, onCreate, memory, onOpenMemory }: SlotsTabProps) {
-  const used = rows.reduce((n, r) => n + (r.memBytes ?? 0), 0)
-  const free = Math.max(0, totalBytes - used - otherBytes)
+export function SlotsTab({ rows, pending, onAction, onOpen, onCreate, memory, onOpenMemory }: SlotsTabProps) {
   return (
     <div className="slots-tab">
-      <section className="slots-mem" aria-label={COPY.label.memoryHead}>
-        <div className="slots-mem-h">
-          <b>{COPY.label.memoryHead}</b>
-          <Tip text={COPY.tip.memoryPool}>
-            <span className="slots-info">
-              <Icon name="info" />
-            </span>
-          </Tip>
-          <span className="slots-free">
-            {bytes(free)} <i>{COPY.label.freeOf} {bytes(totalBytes)}</i>
-          </span>
-        </div>
-        <MemBar rows={rows} total={totalBytes} free={free} other={otherBytes} />
-      </section>
       {rows.length === 0 ? <EmptyState title={say('noSlots')} /> : null}
       {slotGroups(rows).map((g) => (
         <section key={g.key}>
@@ -205,12 +185,4 @@ export function SlotsTab({ rows, totalBytes, otherBytes = 0, pending, onAction, 
       ) : null}
     </div>
   )
-}
-
-function MemBar({ rows, total, free, other }: { rows: SlotRow[]; total: number; free: number; other: number }) {
-  const held = rows.filter((r) => (r.memBytes ?? 0) > 0)
-  const parts: ComponentProps<typeof Meter>['parts'] = held.map((r) => ({ key: r.name, value: r.memBytes ?? 0, tone: 'live', tip: `${r.name}: ${bytes(r.memBytes ?? 0)}`, lane: laneOf(r.name), label: r.name }))
-  if (other > 0) parts.unshift({ key: 'sys', value: other, tone: 'idle', tip: `${COPY.label.sys}: ${bytes(other)}`, lane: 'sys', label: COPY.label.sys })
-  parts.push({ key: 'free', value: free, tone: 'idle', tip: `${COPY.label.free}: ${bytes(free)}`, lane: 'free', label: '' })
-  return <Meter parts={parts} total={Math.max(total, other + held.reduce((n, r) => n + (r.memBytes ?? 0), 0))} />
 }

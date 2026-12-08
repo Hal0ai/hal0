@@ -32,7 +32,7 @@ const agent = (name: string, slots: string[]): Agent => ({
 const GB = 1024 ** 3
 
 function tab(rows = slotRows([wire(), wire({ name: 'stt', type: 'transcription', group: 'speech' })])) {
-  return mount(<SlotsTab rows={rows} totalBytes={8 * GB} pending={null} onAction={() => undefined} onOpen={() => undefined} onCreate={() => undefined} memory={null} onOpenMemory={() => undefined} />)
+  return mount(<SlotsTab rows={rows} pending={null} onAction={() => undefined} onOpen={() => undefined} onCreate={() => undefined} memory={null} onOpenMemory={() => undefined} />)
 }
 
 /** The buttons a row shows beside its state, without the row menu: Load on an unloaded slot with a model, Unload and Restart on a loaded one. */
@@ -68,8 +68,8 @@ describe('slots tab', () => {
       await new Promise((r) => setTimeout(r, 0))
     })
     const tabs = m.all('[role=tab]')
-    expect(tabs.map((t) => t.textContent)).toEqual(['Slots2', 'Models1', 'Profiles1', 'Backends0'])
-    expect(tabs.map((t) => t.querySelector('.u-tab-count')?.textContent)).toEqual(['2', '1', '1', '0'])
+    expect(tabs.map((t) => t.textContent)).toEqual(['Slots2', 'Models', 'Profiles1', 'Backends'])
+    expect(tabs.map((t) => t.querySelector('.u-tab-count')?.textContent)).toEqual(['2', undefined, '1', undefined])
     expect(tabs[0].getAttribute('aria-selected')).toBe('true')
     m.unmount()
 

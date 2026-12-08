@@ -29,3 +29,10 @@
   font-size: var(--text-xs);
   color: var(--fg-4);
 }
+
+.u-tab-badge {
+  margin-left: var(--space-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--warn);
+}

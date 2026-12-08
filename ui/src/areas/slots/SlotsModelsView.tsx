@@ -2,7 +2,8 @@
 // backend routes. The route picks the tab; the hash keeps the place.
 import './slots.css'
 import { useMemo, useState } from 'react'
-import { api } from '../../api/client'
+import { useQueryClient } from '@tanstack/react-query'
+import { api, apiGet } from '../../api/client'
 import { V2, useAreaMutation, useAreaQuery } from '../../api/v2'
 import { useBoxMemory } from '../../api/v2/boxMemory'
 import type { Agent } from '../../api/v2/types'
@@ -15,6 +16,7 @@ import { BackendsTab, type BackendAction } from './BackendsTab'
 import { ProfilesTab, type ProfileAction } from './ProfilesTab'
 import { SlotDrawer } from './SlotDrawer'
 import { SlotModals, type SlotModal, type SlotModalBody } from './SlotModals'
+import { MemorySection } from './MemorySection'
 import { SlotsTab, type SlotAction } from './SlotsTab'
 
 export type TabId = 'slots' | 'models' | 'profiles' | 'backends'
@@ -53,6 +55,8 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const create = useAreaMutation('POST', () => ROUTES.slots, { invalidate: [['slots']] })
   const rename = useAreaMutation('POST', (body: { from: string; new_name: string }) => ROUTES.rename(body.from), { invalidate: [['slots']] })
   const setProfile = useAreaMutation('PUT', (body: { name: string; profile: string }) => ROUTES.config(body.name), { invalidate: [['slots']] })
+  const checkUpdates = { run: async () => { await apiGet('/api/models/updates/check?refresh=1'); await qc.invalidateQueries({ queryKey: ['models'] }) } }
+  const addProvider = useAreaMutation('POST', () => '/api/upstreams', { invalidate: [['upstreams']] })
   const swap = useAreaMutation('POST', (body: { name: string; model_id: string }) => ROUTES.swap(body.name), { invalidate: [['slots']] })
   const remove = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.slot(body.name), { invalidate: [['slots']] })
   const pull = useAreaMutation('POST', (body: { id: string }) => ROUTES.modelPull(body.id), { invalidate: [['model-pulls'], ['models']] })
@@ -70,6 +74,8 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const restartAffected = useAreaMutation('POST', () => ROUTES.runnerImagesRestartAffected, { invalidate: [['runner-images']] })
   const deleteImageTag = useAreaMutation('DELETE', (body: { id: string; tag: string }) => ROUTES.runnerImageTag(body.id, body.tag), { invalidate: [['runner-images']] })
   const removeBackend = useAreaMutation('DELETE', (body: { id: string }) => ROUTES.backend(body.id), { invalidate: [['runner-images']] })
+  const qc = useQueryClient()
+  const [addingModel, setAddingModel] = useState(false)
   const [drawer, setDrawer] = useState<SlotRow | null>(null)
   const [modal, setModal] = useState<SlotModal | null>(null)
 
@@ -93,6 +99,12 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const memory = useBoxMemory()
   const totalBytes = memory ? memory.totalGb * GB : rows.reduce((n, r) => n + (r.memBytes ?? 0), 0)
   const otherBytes = memory ? memory.otherGb * GB : 0
+
+  const updatesN = models.filter((m) => m.update).length
+  const downloadsN = pulls.filter((p) => p.state === 'running').length
+  const modelBadge = updatesN > 0 ? `${updatesN} ${updatesN === 1 ? COPY.label.updateOne : COPY.label.updateMany}` : downloadsN > 0 ? `${downloadsN} ${COPY.label.downloadingWord}` : undefined
+  const backendUpdatesN = backends.filter((b) => b.update).length
+  const backendBadge = backendUpdatesN > 0 ? `${backendUpdatesN} ${backendUpdatesN === 1 ? COPY.label.updateOne : COPY.label.updateMany}` : undefined
 
   const run = async (name: string, call: () => Pending, failure: string) => {
     setPendingSlot(name)
@@ -205,21 +217,32 @@ export function SlotsModelsView({ route }: { route: Route }) {
             value={tab}
             tabs={[
               { value: 'slots', label: COPY.tab.slots, count: rows.length },
-              { value: 'models', label: COPY.tab.models, count: models.length },
+              { value: 'models', label: COPY.tab.models, badge: modelBadge },
               { value: 'profiles', label: COPY.tab.profiles, count: profiles.length },
-              { value: 'backends', label: COPY.tab.backends, count: backends.length },
+              { value: 'backends', label: COPY.tab.backends, badge: backendBadge },
             ]}
             onChange={goTab}
           />
         }
         actions={
-          <Button variant="primary" size="sm" icon="plus" onClick={() => setModal({ kind: 'create' })}>
-            {COPY.label.newSlot}
-          </Button>
+          tab === 'slots' ? (
+            <Button variant="primary" size="sm" icon="plus" onClick={() => setModal({ kind: 'create' })}>
+              {COPY.label.newSlot}
+            </Button>
+          ) : tab === 'models' ? (
+            <Button variant="primary" size="sm" icon="plus" onClick={() => setAddingModel(true)}>
+              {COPY.label.addModel}
+            </Button>
+          ) : tab === 'backends' ? (
+            <Button variant="ghost" size="sm" icon="update" onClick={() => void run('sync', () => syncImages.run({}), say('checkFailed'))}>
+              {COPY.action.checkUpdates}
+            </Button>
+          ) : null
         }
       />
+      {tab === 'slots' || tab === 'models' ? <MemorySection rows={rows} totalBytes={totalBytes} otherBytes={otherBytes} /> : null}
       {tab === 'slots' ? (
-        <SlotsTab rows={rows} totalBytes={totalBytes} otherBytes={otherBytes} pending={pendingSlot} onAction={onAction} onOpen={setDrawer} onCreate={(kind) => setModal({ kind: 'create', group: kind })} memory={memorySlot(slotsQ.status === 'ok' ? slotsQ.data : [])} onOpenMemory={() => { window.location.hash = toHash({ area: 'memory', params: {} }) }} />
+        <SlotsTab rows={rows} pending={pendingSlot} onAction={onAction} onOpen={setDrawer} onCreate={(kind) => setModal({ kind: 'create', group: kind })} memory={memorySlot(slotsQ.status === 'ok' ? slotsQ.data : [])} onOpenMemory={() => { window.location.hash = toHash({ area: 'memory', params: {} }) }} />
       ) : tab === 'models' ? (
         <ModelsTab
           box={models}
@@ -230,6 +253,12 @@ export function SlotsModelsView({ route }: { route: Route }) {
           pending={pendingSlot}
           onAction={onModelAction}
           onInspect={inspect}
+          slots={rows}
+          onPut={async (slot, modelId) => { await swap.run({ name: slot, model_id: modelId }) }}
+          onAddProvider={async (body) => { await addProvider.run(body) }}
+          adding={addingModel}
+          onAddingChange={setAddingModel}
+          onCheckUpdates={() => void run('check', () => checkUpdates.run(), say('checkFailed'))}
         />
       ) : tab === 'profiles' ? (
         <ProfilesTab profiles={profiles} pending={pendingSlot} onAction={onProfileAction} />

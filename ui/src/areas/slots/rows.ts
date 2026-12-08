@@ -82,6 +82,8 @@ export interface ModelRow {
   loaded: string[]
   update: boolean
   onBox: boolean
+  /** The Hugging Face repository the model came from. */
+  repo: string | null
   pull: { percent: number; state: 'running' | 'paused' | 'failed' } | null
 }
 
@@ -129,6 +131,8 @@ export interface ProviderRow {
   name: string
   description: string
   connected: boolean
+  /** Added by the system, not the operator: no Remove. */
+  pinned: boolean
   slots: string[]
   models: { id: string; name: string; bytes: number | null; ctx: number | null }[]
 }
@@ -278,11 +282,11 @@ export function modelRows(models: unknown[], slots: SlotRow[] = []): ModelRow[] 
     used.set(s.model, [...(used.get(s.model) ?? []), s.name])
     if (s.state === 'loaded') serving.set(s.model, [...(serving.get(s.model) ?? []), s.name])
   }
-  return asList(models).map((m) => {
+  return asList(models).filter((m) => str(asObj(m).origin) !== 'upstream').map((m) => {
     const o = asObj(m)
     const id = str(o.id) ?? ''
     const name = str(o.name) ?? id
-    const upstream = str(o.origin) === 'upstream'
+    const upstream = false
     return {
       id,
       name,
@@ -296,6 +300,7 @@ export function modelRows(models: unknown[], slots: SlotRow[] = []): ModelRow[] 
       update: o.update_available === true,
       onBox: !upstream,
       pull: null,
+      repo: str(o.hf_repo),
     }
   })
 }
@@ -322,6 +327,7 @@ export function catalogRows(catalogue: unknown, box: ModelRow[]): ModelRow[] {
       update: false,
       onBox: onBox.has(id),
       pull: null,
+      repo: null,
     }
   })
 }
@@ -561,15 +567,18 @@ export function backendRows(images: unknown[], families: unknown[], slots: SlotR
 
 /** The upstream providers a slot can point at. */
 export function providerRows(upstreams: unknown[], slots: SlotRow[] = []): ProviderRow[] {
-  return asList(upstreams).map((u) => {
+  // A slot-backed upstream points at a local slot: it is not a provider. An agent-managed one is read-only.
+  return asList(upstreams).filter((u) => str(asObj(u).kind) !== 'slot').map((u) => {
     const o = asObj(u)
     const name = str(o.name) ?? ''
     return {
       name,
+      pinned: o.pinned === true || str(o.managed_by) !== null,
       description: str(o.description) ?? str(o.url) ?? '',
       connected: o.enabled !== false && str(o.kind) !== 'disabled',
       slots: slots.filter((s) => s.backend === name).map((s) => s.name),
       models: asList(o.models).map((m) => {
+        if (typeof m === 'string') return { id: m, name: m, bytes: null, ctx: null }
         const mo = asObj(m)
         return {
           id: str(mo.id) ?? str(mo.model_id) ?? '',
