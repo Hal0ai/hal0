@@ -238,8 +238,8 @@ class SharedExport(em.EngineMaintenance):
             raise SharedExportRefused(
                 f"the shared bank holds {sum(counts.values())} private item(s) "
                 f"({_say_counts(counts)}), so no archive was kept. Private memory must not "
-                "travel in a shared archive; run the fold-in's private split "
-                f"(`{_FOLD_IN}`) or remove those items, then run `{NAMES.command}` again",
+                "travel in a shared archive; remove those items or move them to private "
+                f"memory, then run `{NAMES.command}` again",
                 details={"private_items": counts},
             )
 
