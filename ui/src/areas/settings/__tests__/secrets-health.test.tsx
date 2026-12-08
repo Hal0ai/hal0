@@ -108,7 +108,15 @@ describe('secrets', () => {
     expect((document.querySelector('.u-modal input[type="password"]') as HTMLInputElement).value).toBe('')
   })
 
-  test('test_remove_secret_in_use_names_what_reads_it_and_asks', async () => {
+  test('test_protected_secret_has_no_replace_button_and_no_invented_readers', async () => {
+    stubApi({ 'GET /api/secrets': { body: { secrets: [SECRETS.secrets[1]] } } })
+    const m = mount(<Secrets />)
+    await settle()
+    expect(m.all('[aria-label="Replace"]').length).toBe(0)
+    expect(document.body.textContent).not.toContain('Readers')
+  })
+
+  test('test_remove_secret_asks_before_deleting', async () => {
     stubApi({
       'GET /api/secrets': { body: SECRETS },
       'DELETE /api/secrets/HF_TOKEN': { status: 204 },
@@ -117,7 +125,6 @@ describe('secrets', () => {
     await settle()
     await m.click('[aria-label="Remove"]')
     await settle()
-    expect(document.querySelector('.u-modal')?.textContent).toContain('hal0')
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
     await clickIn('.u-modal .u-btn-danger')
     await settle()
@@ -133,6 +140,19 @@ describe('secrets', () => {
 })
 
 describe('health', () => {
+  test('test_service_stopped_on_demand_is_idle_not_failed', async () => {
+    stubApi({
+      'GET /api/services/health': {
+        body: { services: [{ id: 'comfyui', name: 'ComfyUI', up: false, state: 'stopped', detail: '', url: null, stat: null }] },
+      },
+      'GET /api/services': { body: SERVICES },
+    })
+    const m = mount(<Health />)
+    await settle()
+    expect(m.all('.u-mark-err').length).toBe(0)
+    expect(m.all('.u-mark-idle').length).toBeGreaterThan(0)
+  })
+
   test('test_health_run_updates_marks', async () => {
     let up = false
     stubApi({

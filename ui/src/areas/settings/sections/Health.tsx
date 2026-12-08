@@ -8,6 +8,10 @@ import { COPY, text } from '../copy'
 import { request } from '../request'
 import { Row } from '../Row'
 
+/** A service stopped on purpose (on demand) is idle, not failed. */
+export const toneOf = (s: ServiceEntry): 'ok' | 'idle' | 'err' =>
+  s.up ? 'ok' : s.state === 'stopped' ? 'idle' : 'err'
+
 /** Health: the checks the box answers for itself, and a way to fix what is down. */
 export function Health() {
   const health = useServicesHealth()
@@ -41,7 +45,7 @@ export function Health() {
       header: '',
       kind: 'mark',
       cell: (s) => (
-        <StateMark tone={s.up ? 'ok' : 'err'} tip={s.up ? COPY.state.ok : COPY.state.err} />
+        <StateMark tone={toneOf(s)} tip={toneOf(s) === 'ok' ? COPY.state.ok : toneOf(s) === 'idle' ? COPY.state.stopped : COPY.state.err} />
       ),
       phone: 'line',
     },
@@ -52,7 +56,7 @@ export function Health() {
       header: '',
       kind: 'actions',
       cell: (s) =>
-        s.up || !unitFor(s.id) ? null : (
+        s.up || s.state === 'stopped' || !unitFor(s.id) ? null : (
           <IconButton icon="refresh" label={COPY.action.fix} pending={fixing === s.id} onClick={() => void fix(s)} />
         ),
       tip: (s) => s.name,

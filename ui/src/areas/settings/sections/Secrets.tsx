@@ -17,7 +17,6 @@ function SecretValue({ value, onChange, label }: { value: string; onChange: (v: 
 }
 
 /** Who reads a secret the box stores: hal0, and nothing else. */
-const readersOf = (_s: SecretEntry): string[] => [COPY.label.hal0]
 
 /** Secrets: what the box stores, and nothing of what it stores. */
 export function Secrets() {
@@ -51,20 +50,14 @@ export function Secrets() {
       phone: 'line',
     },
     {
-      key: 'readers',
-      header: COPY.header.readers,
-      kind: 'text',
-      cell: (s) => readersOf(s).join(', '),
-      tip: (s) => readersOf(s).join(', '),
-      phone: 1,
-    },
-    {
       key: 'actions',
       header: '',
       kind: 'actions',
       cell: (s) => (
         <>
-          <IconButton icon="edit" label={COPY.action.replace} onClick={() => { setReplacing(s); setValue('') }} />
+          {s.protected ? null : (
+            <IconButton icon="edit" label={COPY.action.replace} onClick={() => { setReplacing(s); setValue('') }} />
+          )}
           {s.protected ? null : (
             <IconButton icon="trash" label={COPY.action.remove} onClick={() => setRemoving(s)} />
           )}
@@ -179,9 +172,6 @@ export function Secrets() {
         confirmLabel={COPY.action.remove}
       >
         <p>{text('removeSecretAsk')}</p>
-        {removing && readersOf(removing).length > 0 ? (
-          <p>{text('secretReaders').replace('{reader}', readersOf(removing).join(', '))}</p>
-        ) : null}
       </ConfirmModal>
     </>
   )

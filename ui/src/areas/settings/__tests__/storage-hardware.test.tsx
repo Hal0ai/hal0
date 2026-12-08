@@ -154,6 +154,15 @@ describe('storage', () => {
 })
 
 describe('hardware', () => {
+  test('test_gpu_memory_is_the_gtt_pool_not_system_ram', async () => {
+    stubApi({ ...baseRoutes(), 'GET /api/hardware': { body: { ...HARDWARE, ram_total_mb: 16_384, gtt_total_mb: 88_064 } } })
+    const m = mount(<Hardware />)
+    await settle()
+    const gpu = m.all('.u-list-row[data-list=devices]:not(.u-list-head)')[0]
+    expect(gpu.querySelector('[data-col=memory]')?.textContent).toContain('86 GB')
+    m.unmount()
+  })
+
   test('test_devices_backend_column_is_engine_dot_device', async () => {
     stubApi(baseRoutes())
     const m = mount(<Hardware />)

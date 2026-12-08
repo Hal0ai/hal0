@@ -154,6 +154,15 @@ describe('access', () => {
     m.unmount()
   })
 
+  test('test_revoked_key_has_no_restore_button', async () => {
+    const revoked = { ...INSTALLS[1], revoked_at: '2026-12-01T00:00:00Z' }
+    stubApi({ ...baseRoutes(), 'GET /api/identity/agents/builder/installs': { body: { installs: [revoked] } } })
+    const m = mount(<KeysTable now={NOW} />)
+    await settle()
+    expect(m.all('[aria-label="Restore"]').length).toBe(0)
+    m.unmount()
+  })
+
   test('test_revoke_from_here_updates_the_agents_area_cache', async () => {
     stubApi({
       ...baseRoutes(),

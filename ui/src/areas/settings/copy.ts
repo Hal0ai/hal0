@@ -187,6 +187,7 @@ export const COPY: Copy = {
     warn: 'Needs a look',
     err: 'Failed',
     idle: 'Not set',
+    stopped: 'Stopped until needed',
     live: 'Live',
     unused: 'Unused for 90 days',
     neverUsed: 'Never used',

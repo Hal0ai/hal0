@@ -38,6 +38,8 @@ export function Hardware() {
   }
 
   const rows: DeviceRow[] = []
+  // The pool models load into: GTT on a shared-memory part, else the unified figure.
+  const gpuPoolMb = hw.data?.gttTotalMb || hw.data?.unifiedMb || 0
   const gpuName = hw.data?.gpuDisplayName || hw.data?.gpu || ''
   if (gpuName) {
     const usable = Boolean(hw.data?.vulkanCapable || hw.data?.computeCapable)
@@ -45,7 +47,7 @@ export function Hardware() {
       id: 'gpu',
       device: gpuName,
       backend: hw.data?.computeCapable ? backendLabel('llama-server', 'rocm') : backendLabel('llama-server', 'vulkan'),
-      memory: hw.data?.unifiedMb ? bytes(hw.data.unifiedMb * 1024 * 1024) : '–',
+      memory: gpuPoolMb ? bytes(gpuPoolMb * 1024 * 1024) : '–',
       tone: usable ? 'ok' : 'warn',
     })
   }
@@ -93,7 +95,7 @@ export function Hardware() {
         </div>
       </Card>
 
-      <Card title={COPY.label.scan}>
+      <Card>
         <Row id="se-scan" label={COPY.label.scan} tip={COPY.tip.scan}>
           <Button variant="ghost" size="sm" icon="refresh" pending={scanning} disabled={scanning} onClick={() => void rescan()}>
             {COPY.action.scan}

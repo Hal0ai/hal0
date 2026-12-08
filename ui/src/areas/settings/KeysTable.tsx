@@ -144,9 +144,7 @@ export function KeysTable({ now = new Date() }: KeysTableProps) {
       header: '',
       kind: 'actions',
       cell: (r) =>
-        r.install.revoked_at ? (
-          <IconButton icon="ok" label={COPY.action.restore} onClick={() => void runRotate(r)} />
-        ) : (
+        r.install.revoked_at ? null : (
           <>
             <IconButton icon="key" label={COPY.action.rotate} onClick={() => void runRotate(r)} />
             <IconButton icon="trash" label={COPY.action.revoke} onClick={() => setRevoking(r)} />
