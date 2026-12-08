@@ -7,6 +7,8 @@ import { SECTIONS, searchSettings, sectionLabel, type SectionId } from './index-
 import { usePending, usePendingStore } from './pending'
 import { Access } from './sections/Access'
 import { Hardware } from './sections/Hardware'
+import { About } from './sections/About'
+import { BackupReset } from './sections/BackupReset'
 import { Health } from './sections/Health'
 import { Network } from './sections/Network'
 import { Secrets } from './sections/Secrets'
@@ -22,6 +24,8 @@ const BODIES: Partial<Record<SectionId, ComponentType>> = {
   hardware: Hardware,
   secrets: Secrets,
   health: Health,
+  backup: BackupReset,
+  about: About,
 }
 
 export interface SettingsViewProps {

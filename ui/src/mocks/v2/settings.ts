@@ -320,6 +320,13 @@ export const handlers: MockHandler[] = [
       return ok({ require_auth: f.requireAuth, tier: 'admin' })
     },
   },
+  { method: 'POST', path: rx('/api/backup'), reply: () => ok({ settings: {}, agents: [], profiles: [] }) },
+  {
+    method: 'POST',
+    path: rx('/api/backup/restore'),
+    reply: () => ok({ changes: [{ key: 'network.public_url', from: 'http://hal0.local', to: 'https://hal0.example' }, { key: 'telemetry.channel', from: 'stable', to: 'nightly' }] }),
+  },
+  { method: 'POST', path: rx('/api/settings/reset'), reply: () => ok({}) },
 ]
 
 /**

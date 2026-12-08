@@ -54,11 +54,13 @@ export const COPY: Copy = {
     checks: 'Checks',
     // backup
     backUp: 'Back up settings',
+    keysInBackup: 'Include keys',
     restore: 'Restore',
     reset: 'Reset',
     // about
     licence: 'Licence',
     telemetry: 'Telemetry',
+    off: 'Off',
     docs: 'Documentation',
     report: 'Report a problem',
     bar: 'Changes waiting',
@@ -172,6 +174,7 @@ export const COPY: Copy = {
     set: 'Set',
   },
   text: {
+    pickFile: 'Choose file',
     noMatch: 'No setting matches that.',
     noHits: 'Nothing found.',
     noKeys: 'No installs yet.',
