@@ -35,6 +35,7 @@ class StartBody(BaseModel):
     project: str | None = None
     writes: bool = False
     plan_memory_id: str | None = None
+    continues: str | None = None
 
 
 class TextBody(BaseModel):
@@ -73,7 +74,7 @@ def build_runs(app: Any) -> tuple[RunService, Approvals, RunFollower | None]:
     held = getattr(app.state, "run_approvals", None)
     launcher = svc._launcher
     if held is None:
-        held = Approvals(svc.runs, HermesLauncher().approval)
+        held = Approvals(svc.runs, launcher.approval)
         app.state.run_approvals = held
     follower = getattr(app.state, "run_follower", None)
     if follower is None and isinstance(launcher, HermesLauncher):
@@ -111,6 +112,7 @@ async def start_run(
         project=body.project,
         writes=body.writes,
         plan_memory_id=body.plan_memory_id,
+        continues=body.continues,
     )
     return JSONResponse(_json(run), status_code=201)
 

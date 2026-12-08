@@ -21,7 +21,7 @@ const APPROVAL = { id: 'ap-1', run_id: 'run-kid', root_run_id: 'run-new', agent:
 const ROUTES = {
   '/api/runs': { runs: [OLD, NEW, CHILD] },
   '/api/runs/run-new/tree': TREE,
-  '/api/runs/run-new/approvals': [APPROVAL],
+  '/api/runs/run-new/approvals': { approvals: [APPROVAL] },
   '/api/projects/website/runs/run-new/merge-request': MERGE,
   '/api/projects': PROJECTS,
   '/api/identity/agents': [],

@@ -128,8 +128,14 @@ add('POST', new RegExp(`^/api/projects/${ID}/runs/${ID}/merge$`), () => ok({ sha
 add('POST', new RegExp(`^/api/projects/${ID}/runs/${ID}/decline$`), () => ok({ state: 'declined' }))
 add('POST', new RegExp(`^/api/projects/${ID}/undo$`), () => ok({ undone: 'hal0/undo-1' }))
 add('GET', rx(V2.runs), (_m, _r, s) => ok({ runs: s.runs }))
+// The start route refuses any field it does not take (runs.py StartBody), so the mock does too.
+const START_FIELDS = new Set(['agent', 'task', 'project', 'writes', 'plan_memory_id', 'continues'])
 add('POST', rx(V2.runs), (_m, r, s) => {
-  const run: Run = { ...RUNS[0], id: `run-${s.runs.length + 1}`, task: String(asObj(r.body).task ?? '') }
+  const body = asObj(r.body)
+  if (Object.keys(body).some((k) => !START_FIELDS.has(k))) {
+    return { status: 422, body: { error: { code: 'validation_error', message: 'Invalid request' } } }
+  }
+  const run: Run = { ...RUNS[0], id: `run-${s.runs.length + 1}`, task: String(body.task ?? '') }
   s.runs.push(run)
   return ok(run)
 })
@@ -149,7 +155,7 @@ add('POST', new RegExp(`^/api/runs/${ID}/stop$`), (m, _r, s) => {
   if (r) r.state = 'cancelled'
   return ok({ ok: true })
 })
-add('GET', new RegExp(`^/api/runs/${ID}/approvals$`), (_m, _r, s) => ok(s.approvals))
+add('GET', new RegExp(`^/api/runs/${ID}/approvals$`), (_m, _r, s) => ok({ approvals: s.approvals }))
 add('POST', new RegExp(`^/api/runs/approvals/${ID}$`), () => ok({ ok: true }))
 add('GET', new RegExp(`^/api/agents/${ID}/plugin-health$`), (m) => ok({ ...PLUGIN_HEALTH, agent: seg(m) }))
 add('GET', rx(V2.sessions), (_m, _r, s) => ok(s.sessions))

@@ -180,7 +180,7 @@ export const handlers: MockHandler[] = [
   {
     method: 'GET',
     path: new RegExp(`^/api/runs/${ID}/approvals$`),
-    reply: (_req, state) => ok(owned(state).approvals),
+    reply: (_req, state) => ok({ approvals: owned(state).approvals }),
   },
   {
     method: 'POST',

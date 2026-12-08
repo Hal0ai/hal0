@@ -11,6 +11,8 @@ export interface StartRunBody {
   task: string
   project?: string
   writes: boolean
+  /** The finished run of the same agent whose conversation this message continues. */
+  continues?: string
 }
 
 export const runTreeKey = (rootId: string) => ['run-tree', rootId] as const

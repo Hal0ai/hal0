@@ -45,6 +45,7 @@ class Launcher(Protocol):
     async def steer(self, run: Run, text: str) -> None: ...
     async def stop(self, run: Run) -> None: ...
     def session_id(self, run: Run) -> str | None: ...
+    async def approval(self, run: Run, request_id: str, generation: int, choice: str) -> None: ...
 
 
 def owns_run(caller: Caller, run: Run) -> bool:
@@ -106,7 +107,9 @@ class RunService:
         project: str | None = None,
         writes: bool = False,
         plan_memory_id: str | None = None,
+        continues: str | None = None,
     ) -> Run:
+        before = self._continued(caller, agent, continues)
         # may_run and the depth cap bind every agent caller, run tokens included.
         # The operator starts any agent: the dashboard's chat is the operator's run.
         if caller.kind != "operator" and (
@@ -134,12 +137,33 @@ class RunService:
             writes=writes,
             plan_memory_id=plan_memory_id or (parent.plan_memory_id if parent else None),
         )
+        if before is not None and before.session_id:
+            # The same Hermes conversation: the new run is started under the earlier run's key.
+            self.runs.attach(run.id, session_id=before.session_id)
+            run = self.runs.get(run.id) or run
         try:
             cwd = self._prepare_worktree(run, proj, parent)
         except Exception:
             self.runs.set_state(run.id, "failed")
             raise
         return await self._admit_and_start(run, cwd)
+
+    def _continued(self, caller: Caller, agent: str, run_id: str | None) -> Run | None:
+        """The finished root run of the same agent that a follow-up message continues."""
+        if run_id is None:
+            return None
+        if caller.kind != "operator":
+            raise Forbidden("only the operator continues a run", code="run.continues_forbidden")
+        before = self.runs.get(run_id)
+        if before is None:
+            raise NotFound(f"no such run: {run_id}", code="run.continues_not_found")
+        if before.parent_id is not None:
+            raise BadRequest("a child run cannot be continued", code="run.continues_child")
+        if not before.over:
+            raise BadRequest("that run is not over yet", code="run.continues_live")
+        if before.agent != agent:
+            raise BadRequest("that run belongs to another agent", code="run.continues_agent")
+        return before
 
     def _project(self, slug: str | None, parent: Run | None, writes: bool) -> Project | None:
         if parent is not None and writes:

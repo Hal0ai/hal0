@@ -6,6 +6,7 @@ import { V2 } from '../../api/v2/endpoints'
 import type { Run, RunStream } from '../../api/v2/types'
 import { EMPTY_RICH, RUN_EVENT_TYPES, parseRunEvent, reduceRich, reduceText } from './events'
 
+const ENDED = new Set(['done', 'failed', 'cancelled'])
 const IDLE: RunStream = { text: '', rich: EMPTY_RICH, mode: 'rich', run: null, status: 'idle' }
 
 /** Three events this build cannot read turn the turn into plain text. */
@@ -31,6 +32,7 @@ export function useRunStream(runId: string | null): RunStream {
 
     let closed = false
     let fetched = false
+    let finished = false
 
     const publish = (next: RunStream) => {
       current.current = next
@@ -91,20 +93,37 @@ export function useRunStream(runId: string | null): RunStream {
         /* the text stays as it was */
       }
       if (parsed.type === 'run.state' && parsed.run.rich === false) plain.current = true
+      // A run that is over ends its stream: the server closes the connection, and that is no failure.
+      const ended = parsed.type === 'run.completed' || (parsed.type === 'run.state' && ENDED.has(parsed.run.state))
+      const status = ended
+        ? parsed.type === 'run.state' && parsed.run.state !== 'done' && state.status !== 'done'
+          ? 'failed'
+          : 'done'
+        : state.status === 'idle'
+          ? 'streaming'
+          : state.status
       publish({
         ...state,
         text,
         rich,
         mode: plain.current ? 'plain' : state.mode,
         run: parsed.type === 'run.state' ? parsed.run : state.run,
-        status: parsed.type === 'run.completed' ? 'done' : state.status === 'idle' ? 'streaming' : state.status,
+        status: state.status === 'done' ? 'done' : status,
       })
+      if (ended && parsed.type === 'run.state') finish()
     }
 
     const source = new EventSource(V2.runEvents(runId))
+    const finish = () => {
+      finished = true
+      source.close()
+    }
     for (const type of RUN_EVENT_TYPES) source.addEventListener(type, onEvent as EventListener)
     source.onerror = () => {
-      if (closed) return
+      if (closed || finished || current.current.status === 'done') {
+        source.close()
+        return
+      }
       plain.current = true
       publish({ ...current.current, mode: 'plain', status: 'failed' })
       recover()

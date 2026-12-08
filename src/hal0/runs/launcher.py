@@ -24,8 +24,8 @@ class HermesLauncher:
 
     @staticmethod
     def session_id(run: Run) -> str:
-        """The Hermes conversation key every run is started under."""
-        return f"hal0-run-{run.id}"
+        """The Hermes conversation key a run is started under: its own, or the one it continues."""
+        return run.session_id or f"hal0-run-{run.id}"
 
     async def start(self, run: Run, cwd: Path | None) -> str:
         where = f"\n\nWork only in {cwd}." if cwd is not None and run.writes else ""
