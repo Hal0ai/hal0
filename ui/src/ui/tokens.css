@@ -113,6 +113,16 @@
   /* area: slots */
   /* area: memory */
   /* area: activity */
+  --cols-hardware: 10rem 6rem 6rem;
+  --cols-hardware-phone: 1fr auto;
+  --cols-serving: 1.5rem 6rem 6rem 5rem 5rem 5rem 5rem;
+  --cols-serving-phone: 1.5rem 1fr 4rem;
+  --cols-plugin: 6rem 1fr;
+  --cols-plugin-phone: 4rem 1fr;
+  --cols-usage: 8rem 5rem 5rem 5rem 4rem 4rem;
+  --cols-usage-phone: 1fr auto;
+  --cols-events: 1.5rem 4rem 4rem 1fr 8rem 5rem;
+  --cols-events-phone: 1.5rem 3rem 1fr;
   /* area: settings */
   /* area: runs */
   --cols-run-tree: var(--mark-size) calc(var(--mono-size) + var(--icon-size) + var(--space-4)) var(--chip-w-md) minmax(0, 1fr) auto auto auto;
