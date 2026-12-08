@@ -130,6 +130,11 @@
   --starter-w: 260px;
   --home-top: 5vh;
   --tracking-tight: -0.02em;
+  --tracking-snug: -0.01em;
+  --list-w: 300px;
+  --list-w-narrow: 250px;
+  --page-max: 860px;
+  --pick-min: 132px;
   /* area: chat */
   --cols-sessions: 28px minmax(0, 1fr) 64px 32px;
   --cols-sessions-phone: 28px minmax(0, 1fr) 56px 32px;

@@ -158,10 +158,12 @@ export function checkCopy(copy: Copy, file: string): Offender[] {
       if (group === 'header' && words(v) > 1 && !(v in HEADER_EXCEPTIONS)) add(group, k, v, 'header-one-word')
     }
   }
+  for (const [k, v] of Object.entries(copy.sub ?? {})) if (words(v) > 10 || v.length > 60) add('sub', k, v, 'sub-length')
+  for (const [k, v] of Object.entries(copy.section ?? {})) if (words(v) > 3 || v.length > 24) add('section', k, v, 'short')
   for (const [k, v] of Object.entries(copy.tip)) if (v.length > 160) add('tip', k, v, 'tip-length')
   for (const [k, v] of Object.entries(copy.text)) if (typeof v === 'string' && v.length > 90) add('text', k, v, 'text-length')
-  for (const group of ['label', 'header', 'tab', 'action', 'tip', 'text'] as const) {
-    for (const [k, v] of Object.entries(copy[group])) {
+  for (const group of ['label', 'header', 'tab', 'action', 'tip', 'text', 'sub', 'section'] as const) {
+    for (const [k, v] of Object.entries(copy[group] ?? {})) {
       const s = typeof v === 'string' ? v : ''
       const hit = bannedIn(s)
       if (hit) add(group, k, s, `banned:${hit}`)

@@ -15,24 +15,26 @@ import { Secrets } from './sections/Secrets'
 import { Storage } from './sections/Storage'
 import { Updates } from './sections/Updates'
 
+const SUB = COPY.sub ?? {}
+
 const NAV: Record<SectionId, { icon: 'lock' | 'link' | 'update' | 'bank' | 'tool' | 'key' | 'bolt' | 'save' | 'info'; sub: string }> = {
-  access: { icon: 'lock', sub: 'subAccess' },
-  network: { icon: 'link', sub: 'subNetwork' },
-  updates: { icon: 'update', sub: 'subUpdates' },
-  storage: { icon: 'bank', sub: 'subStorage' },
-  hardware: { icon: 'tool', sub: 'subHardware' },
-  secrets: { icon: 'key', sub: 'subSecrets' },
-  health: { icon: 'bolt', sub: 'subHealth' },
-  backup: { icon: 'save', sub: 'subBackup' },
-  about: { icon: 'info', sub: 'subAbout' },
+  access: { icon: 'lock', sub: 'access' },
+  network: { icon: 'link', sub: 'network' },
+  updates: { icon: 'update', sub: 'updates' },
+  storage: { icon: 'bank', sub: 'storage' },
+  hardware: { icon: 'tool', sub: 'hardware' },
+  secrets: { icon: 'key', sub: 'secrets' },
+  health: { icon: 'bolt', sub: 'health' },
+  backup: { icon: 'save', sub: 'backup' },
+  about: { icon: 'info', sub: 'about' },
 }
 
 /** Settings that live on another area's own page. */
 const ELSEWHERE = [
-  { area: 'slots', title: 'elsewhereSlots', sub: 'elsewhereSlotsSub' },
-  { area: 'memory', title: 'elsewhereMemory', sub: 'elsewhereMemorySub' },
-  { area: 'agents', title: 'elsewhereAgents', sub: 'elsewhereAgentsSub' },
-  { area: 'activity', title: 'elsewhereActivity', sub: 'elsewhereActivitySub' },
+  { area: 'slots', title: 'elsewhereSlots', sub: 'elsewhereSlots' },
+  { area: 'memory', title: 'elsewhereMemory', sub: 'elsewhereMemory' },
+  { area: 'agents', title: 'elsewhereAgents', sub: 'elsewhereAgents' },
+  { area: 'activity', title: 'elsewhereActivity', sub: 'elsewhereActivity' },
 ] as const
 
 /** The body of each section. A task adds its section here as it lands. */
@@ -132,7 +134,7 @@ export function SettingsView({ route }: SettingsViewProps) {
                 <Icon name={NAV[s.id].icon} />
                 <span className="se-sec-x">
                   <b>{s.label}</b>
-                  <span>{COPY.label[NAV[s.id].sub]}</span>
+                  <span>{SUB[NAV[s.id].sub]}</span>
                 </span>
               </button>
             ))}
@@ -150,7 +152,7 @@ export function SettingsView({ route }: SettingsViewProps) {
               >
                 <span className="se-sec-x">
                   <b>{COPY.label[e.title]}</b>
-                  <span>{COPY.label[e.sub]}</span>
+                  <span>{SUB[e.sub]}</span>
                 </span>
                 <Icon name="right" />
               </button>

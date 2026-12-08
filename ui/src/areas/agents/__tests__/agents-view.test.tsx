@@ -79,6 +79,8 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
+const SECTION = COPY.section ?? {}
+
 describe('the agent list', () => {
   test('test_one_row_per_agent_in_its_group_with_the_slot_it_talks_to', async () => {
     stubAreaFetch([HAL0, BUILDER, CLAUDE])
@@ -86,7 +88,7 @@ describe('the agent list', () => {
     await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
     const rows = all('.agents-row')
     expect(rows.length).toBe(3)
-    expect(all('.agents-list .agents-group-label').map((g) => g.textContent)).toEqual([String(COPY.header.hermesGroup), String(COPY.header.externalGroup)])
+    expect(all('.agents-list .agents-group-label').map((g) => g.textContent)).toEqual([String(SECTION.hermesGroup), String(SECTION.externalGroup)])
     expect(rows[0].textContent).toContain(`slot ${HAL0.grants.default_slot}`)
     m.unmount()
   })

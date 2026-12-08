@@ -11,14 +11,16 @@ import { Installs } from './Installs'
 import './agents.css'
 
 const LANES = ['info', 'mem', 'ok', 'warn', 'err'] as const
+const SECTION = COPY.section ?? {}
+
 const FIXED_LANE: Record<string, (typeof LANES)[number]> = { agent: 'mem', code: 'info', fast: 'warn', scratch: 'ok', img: 'err' }
 
-/** One lane colour per slot name, the same every time. */
+/** One lane tone name per slot name, the same every time; agents.css maps it to a colour (data-tone). */
 export function laneTone(slot: string): string {
-  if (FIXED_LANE[slot]) return `var(--${FIXED_LANE[slot]})`
+  if (FIXED_LANE[slot]) return FIXED_LANE[slot]
   let h = 0
   for (const c of slot) h = (h * 31 + c.charCodeAt(0)) % LANES.length
-  return `var(--${LANES[h]})`
+  return LANES[h]
 }
 
 const GLYPH_TONES = ['info', 'warn', 'mem', 'ok'] as const
@@ -29,9 +31,9 @@ function Glyph({ agent, large }: { agent: Agent; large?: boolean }) {
   const letters = hermes ? agent.name.slice(0, 1) : agent.name.split('-').map((p) => p[0]).join('').slice(0, 2)
   let h = 0
   for (const c of agent.name) h = (h * 31 + c.charCodeAt(0)) % GLYPH_TONES.length
-  const bg = agent.name === 'hal0' ? 'var(--accent)' : hermes ? `var(--${GLYPH_TONES[h]})` : 'var(--bg-3)'
+  const tone = agent.name === 'hal0' ? 'accent' : hermes ? GLYPH_TONES[h] : undefined
   return (
-    <span className={`agents-glyph${large ? ' lg' : ''}${hermes ? '' : ' ext'}`} style={{ background: bg }} aria-hidden="true">
+    <span className={`agents-glyph${large ? ' lg' : ''}${hermes ? '' : ' ext'}`} data-tone={tone} aria-hidden="true">
       {letters}
     </span>
   )
@@ -40,7 +42,7 @@ function Glyph({ agent, large }: { agent: Agent; large?: boolean }) {
 const isLoaded = (s: SlotLike | undefined) => Boolean(s) && ['ready', 'serving', 'idle', 'loaded'].includes(String(s?.state))
 
 function SlotDot({ slot }: { slot: string }) {
-  return <span className="agents-dot" style={{ background: laneTone(slot) }} />
+  return <span className="agents-dot" data-tone={laneTone(slot)} />
 }
 
 /** The agents area: a list of agents beside the selected agent's page. */
@@ -69,8 +71,8 @@ export function AgentsView({ route }: { route: Route }) {
   const groups = useMemo(
     () =>
       [
-        { key: 'hermes', label: COPY.header.hermesGroup, agents: list.filter((a) => a.kind === 'hermes-profile') },
-        { key: 'outside', label: COPY.header.externalGroup, agents: list.filter((a) => a.kind !== 'hermes-profile') },
+        { key: 'hermes', label: SECTION.hermesGroup, agents: list.filter((a) => a.kind === 'hermes-profile') },
+        { key: 'outside', label: SECTION.externalGroup, agents: list.filter((a) => a.kind !== 'hermes-profile') },
       ].filter((g) => g.agents.length > 0),
     [list],
   )
@@ -147,12 +149,14 @@ export function AgentsView({ route }: { route: Route }) {
   )
 }
 
+type PatchResult = Promise<unknown>
+
 interface PageProps {
   agent: Agent
   list: Agent[]
   slots: SlotLike[]
   pickable: SlotLike[]
-  patch: (next: Agent['grants']) => Promise<unknown>
+  patch: (next: Agent['grants']) => PatchResult
   onBack(): void
 }
 
@@ -169,7 +173,7 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
   return (
     <div className="agents-page-in">
       <div className="agents-hero">
-        <button type="button" className="agents-back" aria-label="Back to agents" onClick={onBack}>
+        <button type="button" className="agents-back" aria-label={String(COPY.label.backToAgents)} onClick={onBack}>
           <Icon name="left" />
         </button>
         <Glyph agent={agent} large />
@@ -187,7 +191,7 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
       </div>
 
       <section className="agents-section">
-        <h3 className="agents-section-title">{String(COPY.header.talksTo)}</h3>
+        <h3 className="agents-section-title">{String(SECTION.talksTo)}</h3>
         <div className="agents-slotpick" role="radiogroup" aria-label={String(COPY.label.slot)}>
           {pickable.length === 0 ? <p className="agents-note">{String(COPY.text.noSlotPick)}</p> : null}
           {pickable.map((s) => (
@@ -197,7 +201,7 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
               role="radio"
               aria-checked={s.name === slot}
               className={s.name === slot ? 'on' : ''}
-              style={{ ['--l' as string]: laneTone(s.name) }}
+              data-tone={laneTone(s.name)}
               onClick={() => void pick(s.name)}
             >
               <b>
@@ -216,7 +220,7 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
 
       <div className="agents-same">
         <Icon name="map" />
-        <span>{String(COPY.header.canReach)}</span>
+        <span>{String(SECTION.canReach)}</span>
         <span className="agents-tip" data-tip={fill(String(COPY.text.reachTip), { name: agent.name })} tabIndex={0}>
           <Icon name="info" />
         </span>

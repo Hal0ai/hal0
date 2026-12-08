@@ -21,13 +21,13 @@ const offs = (pick: (c: (typeof APP)) => Parameters<typeof checkCopy>[0]) =>
 
 describe('copy lint', () => {
   test('test_labels_are_short', () => {
-    expect(fmt(offs((c) => ({ ...c, header: {}, tip: {}, text: {} })).filter((o) => o.rule === 'short'))).toEqual([])
+    expect(fmt(offs((c) => ({ ...c, header: {}, tip: {}, text: {}, sub: {} })).filter((o) => o.rule === 'short'))).toEqual([])
   })
   test('test_headers_one_word', () => {
     expect(fmt(offs((c) => c).filter((o) => o.rule === 'header-one-word'))).toEqual([])
   })
   test('test_tips_within_limit', () => {
-    expect(fmt(offs((c) => c).filter((o) => o.rule === 'tip-length' || o.rule === 'text-length'))).toEqual([])
+    expect(fmt(offs((c) => c).filter((o) => o.rule === 'tip-length' || o.rule === 'sub-length' || o.rule === 'text-length'))).toEqual([])
   })
   test('test_no_banned_words', () => {
     expect(fmt(offs((c) => c).filter((o) => o.rule.startsWith('banned')))).toEqual([])

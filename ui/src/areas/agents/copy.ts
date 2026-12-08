@@ -8,6 +8,7 @@ export const fill = (tpl: string, values: Record<string, string | number>): stri
 export const COPY: Copy = {
   ...emptyCopy(),
   label: {
+    backToAgents: 'Back to agents',
     agents: 'Agents',
     hermes: 'Hermes profiles',
     outside: 'Outside agents',
@@ -45,10 +46,6 @@ export const COPY: Copy = {
     agents: 'Agents',
     installs: 'Installs',
     grants: 'Grants',
-    talksTo: 'Talks to slot',
-    canReach: 'Can reach',
-    hermesGroup: 'Hermes profiles',
-    externalGroup: 'External agents',
     slots: 'Slots',
     tools: 'Tools',
     memory: 'Memory',
@@ -61,6 +58,12 @@ export const COPY: Copy = {
     seen: 'Seen',
     name: 'Name',
     detail: 'Detail',
+  },
+  section: {
+    talksTo: 'Talks to slot',
+    canReach: 'Can reach',
+    hermesGroup: 'Hermes profiles',
+    externalGroup: 'External agents',
   },
   tab: {},
   action: {
@@ -146,8 +149,8 @@ export const COPY: Copy = {
   },
   text: {
     loading: 'Loading the agents.',
-    pageTip: 'Each agent is a Hermes profile with its own slot, reach, memory and key. Outside agents, like a coding agent, sit in the same list.',
-    reachTip: 'The map {name} sees at the start of each session. The chat\'s Can reach drawer edits the same list.',
+    pageTip: 'A Hermes profile with its own slot, reach, memory and key. Outside agents share the list.',
+    reachTip: 'The map {name} sees at each session start. The chat drawer edits it too.',
     slotNotLoaded: 'Slot {slot} not loaded',
     unloaded: 'unloaded',
     chatWith: 'Chat with {name}',
