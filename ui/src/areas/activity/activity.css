@@ -1,0 +1,97 @@
+/* The Activity area. Layout only; every value is a token. */
+.ac-area {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.ac-bar,
+.ac-filters {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.ac-spacer {
+  flex: 1;
+}
+.ac-cols {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.ac-verdict {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.ac-verdict-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.ac-verdict-label {
+  color: var(--fg-2);
+}
+.ac-verdict-link {
+  color: var(--accent);
+  font-size: var(--text-sm);
+}
+.ac-pieces {
+  display: inline-flex;
+  gap: var(--space-4);
+}
+.ac-cut {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ac-chart {
+  width: 100%;
+  height: calc(var(--space-8) * 3);
+  margin-top: var(--space-3);
+}
+.ac-log {
+  max-height: calc(var(--space-8) * 6);
+  overflow: auto;
+  padding: var(--space-3);
+  background: var(--bg-1);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-md);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.ac-log-line {
+  white-space: pre;
+}
+.ac-log-wrap .ac-log-line {
+  white-space: pre-wrap;
+}
+.ac-log-ts {
+  color: var(--fg-4);
+  margin-right: var(--space-3);
+}
+.ac-pre {
+  margin: 0;
+  padding: var(--space-3);
+  background: var(--bg-1);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-md);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-x: auto;
+}
+.ac-sub {
+  margin: var(--space-4) 0 var(--space-2);
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.ac-note {
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+}
