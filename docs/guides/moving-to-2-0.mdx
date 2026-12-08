@@ -15,5 +15,21 @@ When 2.0 is out, moving to it will be a fresh install, not an update:
   applies it.
 - Settings and agents are not carried over.
 - Your model files are kept.
+- Shared memory can be carried over, if you export it first. Private memory is
+  not carried over.
+
+## Export shared memory before you move
+
+On the 1.x box, run:
+
+```bash
+hal0 memory export-shared
+```
+
+It writes the shared memory bank to one archive that the 2.0 installer keeps,
+and 2.0 will offer to import it. It changes nothing on the 1.x box, and you can
+run it again to replace the archive. See
+[hal0 CLI reference: memory embedder and migrations](/docs/reference/cli-memory-migrate)
+for what it refuses and why.
 
 Nothing about your 1.x install changes until you choose to move.
