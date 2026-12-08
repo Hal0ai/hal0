@@ -4,6 +4,10 @@ import { emptyCopy, type Copy } from '../../ui/copy-type'
 export const COPY: Copy = {
   ...emptyCopy(),
   label: {
+    approvedResult: 'Approved',
+    deniedResult: 'Denied',
+    byYou: ' by you',
+    inAgent: ' in the agent',
     outsideAgent: 'Outside agent',
     ownModel: 'Own model',
     worktree: 'Worktree',

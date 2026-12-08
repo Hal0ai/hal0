@@ -13,6 +13,8 @@ import { useAreaQuery } from '../../api/v2'
 import { ApprovalCard } from '../../features/runs/ApprovalCard'
 import { MergeCard } from '../../features/runs/MergeCard'
 import { RunTree } from '../../features/runs/RunTree'
+import { useChildSteps } from '../../features/runs/useChildSteps'
+import { COPY } from './copy'
 import { useProjects } from './projects'
 
 export function useRunSlot(runId: string | null) {
@@ -33,6 +35,9 @@ export function RunTreeSlot({ runId }: { runId: string | null }) {
   const agents = useAreaQuery<Agent[]>(['chat', 'agents'], V2.agents)
   const qc = useQueryClient()
   const [open, setOpen] = useState<Record<string, boolean>>({})
+  // Only a child that is open reads its own stream; the rest stay quiet.
+  const openIds = tree ? [tree, ...tree.children].map((r) => r.id).filter((id) => open[id]) : []
+  const steps = useChildSteps(openIds)
   if (!runId || !tree) return null
   const list = agents.status === 'ok' ? agents.data : []
   const openInActivity = (id: string) => {
@@ -46,7 +51,7 @@ export function RunTreeSlot({ runId }: { runId: string | null }) {
     return (
       <RunTree
         root={tree}
-        steps={{}}
+        steps={steps}
         approvals={approvals}
         open={open}
         queueReasons={tree.queue_reason ? { [tree.id]: tree.queue_reason } : undefined}
@@ -90,4 +95,11 @@ export function MergeSlot({ runId, known }: { runId: string | null; known: Merge
       actions={actions}
     />
   )
+}
+
+/** The footer of a turn whose run the operator stopped. */
+export function StoppedSlot({ runId }: { runId: string | null }) {
+  const { tree } = useRunSlot(runId)
+  if (!tree || tree.state !== 'cancelled') return null
+  return <p className="chat-stopped">{COPY.label.stopped}</p>
 }

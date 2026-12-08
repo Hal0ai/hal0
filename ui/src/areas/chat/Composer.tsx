@@ -88,6 +88,9 @@ export function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefillN])
 
+  // An outside agent chats from its own terminal, so there is nothing to type to here.
+  const outside = agent.kind !== 'hermes-profile'
+
   // The slots this agent may use: the chat slots its grants name.
   const allowed = useMemo(() => chatSlots(slots).filter((s) => agent.grants.slots.includes(s.name)), [slots, agent.grants.slots])
   const chosen = allowed.find((s) => s.name === slot) ?? allowed[0]
@@ -220,7 +223,8 @@ export function Composer({
         value={text}
         rows={1}
         aria-label={COPY.label.message}
-        placeholder={running ? `${TEXT.steerHint} ${agent.name} ${TEXT.works}` : `${COPY.label.message} ${agent.name}`}
+        disabled={outside}
+        placeholder={outside ? TEXT.outsideComposer : running ? `${TEXT.steerHint} ${agent.name} ${TEXT.works}` : `${COPY.label.message} ${agent.name}`}
         onChange={onChange}
         onKeyDown={onKeyDown}
       />
@@ -391,7 +395,7 @@ export function Composer({
             className="chat-send"
             aria-label={COPY.action.send}
             aria-busy={sending || undefined}
-            disabled={sending || !text.trim()}
+            disabled={outside || sending || !text.trim()}
             onClick={() => void send()}
           >
             <Icon name="send" />

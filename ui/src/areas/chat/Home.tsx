@@ -40,7 +40,9 @@ export function Home({ agent, slot, reach, onOpenReach, onOpenAgent, onAsk, proj
       </div>
     )
   }
-  const off = !slot || !LIVE_STATES.includes(slot.state)
+  // An outside agent chats from its own terminal: its mark shows, its slot and starters do not.
+  const outside = agent.kind !== 'hermes-profile'
+  const off = outside || !slot || !LIVE_STATES.includes(slot.state)
   return (
     <div className="chat-home">
       {project ? (
@@ -50,8 +52,8 @@ export function Home({ agent, slot, reach, onOpenReach, onOpenAgent, onAsk, proj
         </div>
       ) : null}
       <h1 className="chat-hero">{project ? `${COPY.label.newChatIn} ${project.name}` : `What should ${agent.name} do?`}</h1>
-      <p className="chat-lede" title={project?.instructions || undefined}>
-        {project?.instructions || TEXT.lede}
+      <p className="chat-lede" title={outside ? undefined : project?.instructions || agent.instructions || undefined}>
+        {outside ? TEXT.outsideHome : project?.instructions || agent.instructions || TEXT.lede}
       </p>
       <div className="chat-board">
         <div className="chat-board-row">
@@ -60,7 +62,9 @@ export function Home({ agent, slot, reach, onOpenReach, onOpenAgent, onAsk, proj
             <span>{agent.name}</span>
           </span>
           <span className="chat-cord" aria-hidden="true" />
-          {slot ? (
+          {outside ? (
+            <span className="chat-later">{COPY.label.later}</span>
+          ) : slot ? (
             <span className="chat-sjack" data-off={off ? 'true' : undefined}>
               <span className="chat-sock" />
               <SlotPill slot={slot.name} kind="model" off={off} />
@@ -72,7 +76,7 @@ export function Home({ agent, slot, reach, onOpenReach, onOpenAgent, onAsk, proj
             </span>
           )}
         </div>
-        {slot?.model ? <div className="chat-board-model">{slot.model}</div> : null}
+        {!outside && slot?.model ? <div className="chat-board-model">{slot.model}</div> : null}
         <div className="chat-board-actions">
           {project ? (
             <>
@@ -93,7 +97,7 @@ export function Home({ agent, slot, reach, onOpenReach, onOpenAgent, onAsk, proj
           <IconButton icon="edit" label={COPY.label.manageAgents} onClick={() => onOpenAgent(agent.name)} />
         </div>
       </div>
-      <div className="chat-starters" role="group" aria-label={COPY.label.starters}>
+      <div className="chat-starters" role="group" aria-label={COPY.label.starters} hidden={outside}>
         {project
           ? [
               ...files.slice(0, 2).map((f) => (

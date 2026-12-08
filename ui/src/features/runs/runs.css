@@ -202,3 +202,9 @@
   color: var(--fg-3);
   font-size: var(--text-sm);
 }
+
+.runs-approval-result {
+  margin-left: auto;
+  color: var(--fg-3);
+  font-size: var(--text-xs);
+}

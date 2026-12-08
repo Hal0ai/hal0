@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { AgentMark, Banner, Button, Chip, StateMark, type Tone } from '../../ui'
+import { AgentMark, Banner, Button, Chip, StateMark, relTime, type Tone } from '../../ui'
 import type { AgentKind, ApprovalRequest } from '../../api/v2/types'
 import { COPY, copyText } from './copy'
 import './runs.css'
@@ -8,6 +8,14 @@ export interface ApprovalCardProps {
   approval: ApprovalRequest
   agentKind: AgentKind
   onDecide(choice: 'approve' | 'deny'): Promise<void>
+}
+
+/** "Denied by you · 2m ago". The by-part and the time are left out when the server gave none. */
+function decidedLine(a: ApprovalRequest): string {
+  const word = a.state === 'approved' ? COPY.label.approvedResult : COPY.label.deniedResult
+  const who = a.decided_by === 'operator' ? COPY.label.byYou : a.decided_by === 'hermes' ? COPY.label.inAgent : ''
+  const when = a.decided_at ? ` · ${relTime(a.decided_at, new Date())}` : ''
+  return `${word}${who}${when}`
 }
 
 /**
@@ -37,6 +45,7 @@ export function ApprovalCard({ approval, agentKind, onDecide }: ApprovalCardProp
       <div className="runs-approval runs-approval-settled" data-approval={approval.id}>
         <StateMark tone={tone} tip={approval.state === 'approved' ? COPY.state.approved : COPY.state.denied} />
         <span className="runs-approval-tool">{approval.tool}</span>
+        <span className="runs-approval-result">{decidedLine(approval)}</span>
       </div>
     )
   }
