@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import type { Page } from '@playwright/test'
-import { expect, installV2Mocks, test } from '../fixtures/v2Mock'
+import { expect, failRoute, installV2Mocks, test } from '../fixtures/v2Mock'
 
 const OUT = '/mnt/mintdev/scratch/next-2.0/fidelity/pass3/chat/final'
 const SIZES = { desktop: { width: 1440, height: 900 }, phone: { width: 390, height: 844 } } as const
@@ -13,7 +13,8 @@ async function shot(page: Page, size: string, name: string) {
 const tryDo = async (fn: () => Promise<unknown>) => { try { await fn() } catch (e) { console.log('SKIP', String(e).split('\n')[0]) } }
 
 for (const [size, vp] of Object.entries(SIZES)) {
-  test(`chat views ${size}`, async ({ page }) => {
+  test(`chat views ${size}`, async ({ page, mock }) => {
+    mock.variant = 'ic-smart'
     await page.setViewportSize(vp)
     await page.goto('/#chat')
     await page.evaluate(() => document.fonts?.ready)
@@ -33,7 +34,7 @@ for (const [size, vp] of Object.entries(SIZES)) {
     await tryDo(async () => { await page.getByRole('button', { name: /attach/i }).first().click(); await shot(page, size, '09-attach'); await page.keyboard.press('Escape') })
     await tryDo(async () => { await page.locator('.chat-crumb, .chat-projtop').first().click(); await shot(page, size, '10-projectmenu'); await page.keyboard.press('Escape') })
     await tryDo(async () => { await page.locator('.chat-route-btn').first().click(); await shot(page, size, '12-routeagent'); await page.keyboard.press('Escape') })
-    await tryDo(async () => { await page.locator('.chat-step').first().click(); await shot(page, size, '11-step-open') })
+    await tryDo(async () => { await page.locator('button.chat-step-head').first().click(); await shot(page, size, '11-step-open') })
     await expect(page.locator('.chat-col, .chat').first()).toBeVisible()
   })
 }
@@ -43,6 +44,8 @@ for (const [size, vp] of Object.entries(SIZES)) {
   for (const v of IC) {
     test(`delegation ${v} ${size}`, async ({ page, mock }) => {
       await installV2Mocks(page, mock, v)
+      // No merge yet is a real 404 of the gate; say so, so the console guard expects the browser's line.
+      if (v === 'ic-live' || v === 'ic-ask' || v === 'ic-swap') await failRoute(page, 'GET', /\/merge-request$/, 404)
       await page.setViewportSize(vp)
       await page.goto('/#chat')
       await page.evaluate(() => document.fonts?.ready)

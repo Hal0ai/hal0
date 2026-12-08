@@ -5,12 +5,13 @@ import type { RichState } from '../../api/v2/types'
 import type { Turn } from '../../api/v2/chat'
 import { useDeleteMemory } from '../../api/v2/memory'
 import { ApprovalCard } from '../../features/runs/ApprovalCard'
-import { Chip, StateMark, duration } from '../../ui'
+import { Chip, Icon, StateMark, duration } from '../../ui'
 import { COPY } from './copy'
 import { Markdown } from './Markdown'
 import { MergeSlot, RunTreeSlot, StoppedSlot } from './RunSlot'
 import { RouteLine } from './RouteLine'
 import { TagChip } from './TagChip'
+import './thread.css'
 
 export interface RichTurnProps {
   turn: Turn
@@ -162,12 +163,8 @@ export function RichTurn({ turn, text, rich, live, projectNames, onOpenGrants }:
         ) : null}
         {rich.recalled.length > 0 ? (
           <Chip tone="mem" tip={COPY.tip.recalled}>
-            <button
-              type="button"
-              className="chat-chip-btn"
-              aria-expanded={openRecalled}
-              onClick={() => setOpenRecalled((v) => !v)}
-            >
+            <button type="button" className="chat-chip-btn" aria-expanded={openRecalled} onClick={() => setOpenRecalled((v) => !v)}>
+              <Icon name="recall" />
               {`${COPY.label.recalled} ${rich.recalled.length}`}
             </button>
           </Chip>
@@ -175,6 +172,7 @@ export function RichTurn({ turn, text, rich, live, projectNames, onOpenGrants }:
         {rich.saveBlocked ? (
           <Chip tone="warn" tip={rich.saveBlocked}>
             <button type="button" className="chat-chip-btn" onClick={() => onOpenGrants?.(turn.agent ?? '')}>
+              <Icon name="warn" />
               {COPY.label.notSaved}
             </button>
           </Chip>
@@ -182,6 +180,7 @@ export function RichTurn({ turn, text, rich, live, projectNames, onOpenGrants }:
         {rich.saved.length > 0 ? (
           <Chip tone="mem" tip={COPY.tip.saved}>
             <button type="button" className="chat-chip-btn" aria-expanded={openSaved} onClick={() => setOpenSaved((v) => !v)}>
+              <Icon name="save" />
               {`${COPY.label.saved} ${rich.saved.length}`}
             </button>
           </Chip>

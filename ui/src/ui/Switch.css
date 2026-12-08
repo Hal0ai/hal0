@@ -40,3 +40,21 @@
   color: var(--accent);
   background: var(--accent-soft);
 }
+
+.u-seg[data-variant='fill'] {
+  display: flex;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border-color: var(--line);
+  background: var(--bg);
+}
+.u-seg[data-variant='fill'] .u-seg-opt {
+  flex: 1;
+  height: var(--ctrl-h-sm);
+  padding: 0;
+  border-radius: var(--radius-md);
+}
+.u-seg[data-variant='fill'] .u-seg-opt[aria-pressed='true'] {
+  color: var(--fg);
+  background: var(--bg-3);
+}

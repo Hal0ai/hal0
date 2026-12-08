@@ -78,6 +78,7 @@ export function RouteLine({ agent, slot, model, speed }: RouteLineProps) {
       {model ? (
         <span className="chat-route-meta" data-tip={tip} tabIndex={0}>
           {model}
+          {speed ? ` · ${speed} tok/s` : ''}
         </span>
       ) : null}
     </div>

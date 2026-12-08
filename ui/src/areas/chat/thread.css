@@ -1,0 +1,91 @@
+/* The agent's turn in the thread: header line, memory chips and rows, tool step cards, notes. */
+.chat-route {
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.chat-route-meta {
+  color: var(--fg-3);
+}
+
+.chat-steps {
+  gap: var(--space-3);
+}
+.chat-step {
+  flex-wrap: wrap;
+  background: var(--bg-1);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-card);
+}
+.chat-step-head {
+  min-height: var(--ctrl-h);
+  padding: var(--space-2) var(--space-4);
+}
+.chat-step-name {
+  color: var(--fg);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.chat-step-summary {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-4);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.chat-step-time {
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+.chat-step-bar {
+  flex: 1 1 100%;
+  margin: 0 var(--space-4) var(--space-3) var(--space-6);
+}
+.chat-step-body {
+  flex: 1 1 100%;
+  padding: 0 var(--space-4) var(--space-3) var(--space-6);
+  color: var(--fg-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+/* memory chips and rows */
+.chat-mems {
+  gap: var(--space-3);
+}
+.chat-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.chat-memrows {
+  padding: 0;
+  gap: 0;
+  background: var(--bg-1);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+}
+.chat-memrow {
+  padding: var(--space-3) var(--space-4);
+  border-top: var(--border-w) solid var(--line-soft);
+}
+.chat-memrow:first-child {
+  border-top: 0;
+}
+
+/* notes under the answer */
+.chat-stopped {
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+}
+.chat-steered-row {
+  background: var(--bg-1);
+  border: var(--border-w) dashed var(--line);
+  border-left-width: var(--border-w);
+  border-radius: var(--radius-card);
+}
+.chat-steered-row b {
+  color: var(--fg-2);
+  font-weight: var(--weight-medium);
+}

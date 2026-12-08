@@ -2,6 +2,7 @@
 // other. History is shown as plain text; lane C6 mounts the run tree and the merge card at the
 // marked seam once the runs kit has landed.
 import './chat.css'
+import './sessions.css'
 import { useEffect, useMemo, useState } from 'react'
 import { V2, useAreaMutation, useAreaQuery, type AreaQuery, type Agent, type Grants, type SlotLike } from '../../api/v2'
 import { useStartRun, useSteerRun, useStopRun } from '../../api/v2/runs'
@@ -385,7 +386,7 @@ export function View({ route }: { route: Route }) {
               label={COPY.label.switchAgent}
               trigger={
                 <button type="button" className="chat-agsw">
-                  <AgentMark name={agent.name} />
+                  <AgentMark name={agent.name} variant="tile" />
                   <span className="chat-agsw-name">{agent.name}</span>
                   <Icon name="down" />
                 </button>
@@ -411,8 +412,8 @@ export function View({ route }: { route: Route }) {
           <span className="chat-spacer" />
           {agent ? (
             <button type="button" className="chat-reachbtn" data-tip={COPY.tip.reachCount} onClick={() => setReachOpen(true)}>
-              <Icon name="link" />
-              {COPY.label.canReach}
+              <Icon name="map" />
+              <span className="chat-reachbtn-label">{COPY.label.canReach}</span>
               <span className="chat-reachbtn-n">{reach}</span>
             </button>
           ) : null}

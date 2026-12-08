@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { emitRunEvents, expect, failRoute } from '../fixtures/v2Mock'
 import { emitSseTyped, waitForSse } from '../fixtures/sseHarness'
-import { expectAlignedList, expectNoSidewaysScroll } from '../helpers/lists'
+import { expectAlignedChatTree, expectNoSidewaysScroll } from '../helpers/lists'
 import { expectCleanText } from '../helpers/text'
 import { forEachViewport } from '../helpers/viewports'
 
@@ -29,21 +29,19 @@ forEachViewport('a reopened delegated turn shows the run tree and the merge card
   await page.goto('/#chat')
   await openList(page)
   await page.locator(ROW).first().click()
-  await expect(page.locator('.u-list[data-list="run-tree"]')).toBeVisible()
-  await expect(page.locator('.u-list[data-list="merge-files"]')).toBeVisible()
-  await expectAlignedList(page, 'run-tree')
-  await expectAlignedList(page, 'merge-files')
+  await expect(page.locator('.rt[data-list="run-tree"]')).toBeVisible()
+  await expect(page.locator('.rt-mg, .rt-mline').first()).toBeVisible()
+  await expectAlignedChatTree(page)
   await expectCleanText(page)
   await expectNoSidewaysScroll(page)
 })
 
-forEachViewport('long values keep the tree and the merge files aligned', async ({ page, mock }) => {
+forEachViewport('long values keep the tree aligned', async ({ page, mock }) => {
   mock.variant = 'long'
   await page.goto('/#chat')
   await openList(page)
   await page.locator(ROW).first().click()
-  await expectAlignedList(page, 'run-tree')
-  await expectAlignedList(page, 'merge-files')
+  await expectAlignedChatTree(page)
   await expectNoSidewaysScroll(page)
 })
 
