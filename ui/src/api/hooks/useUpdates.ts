@@ -28,6 +28,8 @@ export interface UpdateChannel {
   revoked?: boolean
   revoked_reason?: string
   revoked_version?: string | null
+  // #4485: a later major is out. Version and link only; the wording lives in the dashboard.
+  next_major?: { version: string; url: string } | null
 }
 
 export interface UpdateState {

@@ -1897,3 +1897,58 @@ def test_rollback_refreshes_the_cached_config_after_a_restore(
     assert r.json()["channel"] == "stable"
     assert app.state.hal0_config.telemetry.channel == "stable"
     assert client.get("/api/updates/channel").json() == {"channel": "stable"}
+
+
+# ── the next-major announcement (#4485) ───────────────────────────────────────
+
+
+def _announce(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: object, *, installed: str):
+    extra = {} if value is _ABSENT else {"next_major": value}
+    manifest = _write_manifest(tmp_path / "announce.json", {"version": "1.9.0", **extra})
+    monkeypatch.setenv("HAL0_RELEASES_URL", str(manifest))
+    monkeypatch.setattr("hal0.api.routes.updater.installed_version", lambda: installed)
+
+
+_ABSENT = object()
+
+
+def test_check_and_state_report_a_next_major(
+    isolated_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _announce(tmp_path, monkeypatch, {"version": "2.0.0"}, installed="1.8.0")
+    want = {"version": "2.0.0", "url": "https://hal0.dev/docs/guides/moving-to-2-0/"}
+    check = isolated_client.get("/api/updates/check").json()
+    assert check["next_major"] == want
+    # Ordinary update offer is untouched by the announcement.
+    assert check["update_available"] is True
+    assert isolated_client.get("/api/updates/state").json()["hal0"]["next_major"] == want
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        _ABSENT,
+        {"version": "1.9.5"},
+        {"version": "2.0.0", "url": "https://example.invalid"},
+        {"version": 2},
+        "2.0.0",
+    ],
+)
+def test_check_and_state_report_nothing_for_an_absent_or_bad_next_major(
+    isolated_client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    value: object,
+) -> None:
+    _announce(tmp_path, monkeypatch, value, installed="1.8.0")
+    check = isolated_client.get("/api/updates/check").json()
+    assert check["next_major"] is None
+    assert check["update_available"] is True
+    assert isolated_client.get("/api/updates/state").json()["hal0"]["next_major"] is None
+
+
+def test_next_major_not_reported_once_installed_is_that_major(
+    isolated_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _announce(tmp_path, monkeypatch, {"version": "2.0.0"}, installed="2.0.0")
+    assert isolated_client.get("/api/updates/check").json()["next_major"] is None

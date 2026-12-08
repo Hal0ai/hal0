@@ -62,6 +62,7 @@ from hal0.updater.updater import (
     _is_newer,
     installed_version,
     is_channel_switch,
+    next_major_notice,
     remember_config_before_channel_switch,
 )
 
@@ -654,6 +655,7 @@ async def update_state(request: Request) -> dict[str, Any]:
     hal0_revoked = False
     hal0_revoked_reason = ""
     hal0_revoked_version: str | None = None
+    hal0_next_major: dict[str, str] | None = None
     try:
         manifest = await fetch_release_manifest(channel)
         if isinstance(manifest, dict):
@@ -661,6 +663,7 @@ async def update_state(request: Request) -> dict[str, Any]:
             latest = str(latest_raw)
             hal0_revoked = bool(manifest.get("revoked", False))
             hal0_revoked_reason = str(manifest.get("revoked_reason") or "")
+            hal0_next_major = next_major_notice(manifest, installed)
             if hal0_revoked and latest:
                 hal0_revoked_version = latest
             # A revoked latest is not offered (but its reason is surfaced).
@@ -695,6 +698,8 @@ async def update_state(request: Request) -> dict[str, Any]:
             "releases_url_override": releases_url_override(),
             "revoked": hal0_revoked,
             "revoked_reason": hal0_revoked_reason,
+            # #4485: a later major is out; the version only, wording is fixed in code.
+            "next_major": hal0_next_major,
             "revoked_version": hal0_revoked_version,
         },
         "flm": {
@@ -769,6 +774,7 @@ async def check_updates(request: Request, channel: str | None = None) -> dict[st
     latest = ""
     revoked = False
     revoked_reason = ""
+    next_major = next_major_notice(manifest, installed)
     if isinstance(manifest, dict):
         latest_raw = manifest.get("version") or manifest.get("latest_version") or ""
         latest = str(latest_raw)
@@ -806,6 +812,7 @@ async def check_updates(request: Request, channel: str | None = None) -> dict[st
         "channel_switch": update_available and is_channel_switch(latest, installed),
         "revoked": revoked,
         "revoked_reason": revoked_reason,
+        "next_major": next_major,
         "manifest_url": url,
         # #2128: when HAL0_RELEASES_URL is set, `channel` above was NOT
         # consulted — this field lets every surface disclose the bypass.

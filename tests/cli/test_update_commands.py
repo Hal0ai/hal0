@@ -2308,3 +2308,37 @@ def test_a_check_of_the_channel_the_box_follows_says_so(monkeypatch: pytest.Monk
     assert "stable is the channel this box already follows" in out
     assert "preview of the" not in out
     assert "channel set" not in out
+
+
+# ── _print_check next-major announcement (#4485) ──────────────────────────────
+
+
+def test_print_check_says_a_next_major_is_out(capsys: pytest.CaptureFixture) -> None:
+    uc._print_check(
+        {
+            "current": "1.9.0",
+            "latest": "1.9.0",
+            "channel": "stable",
+            "update_available": False,
+            "next_major": {"version": "2.0.0", "url": "https://elsewhere.invalid/"},
+        }
+    )
+    out = " ".join(capsys.readouterr().out.split())
+    assert (
+        "hal0 2.0.0 is out. It is a fresh install, not an update: settings and agents "
+        "are not carried over. Your model files are kept."
+    ) in out
+    # The link is the constant in code, not whatever the payload carried.
+    assert "https://hal0.dev/docs/guides/moving-to-2-0/" in out
+    assert "elsewhere.invalid" not in out
+
+
+@pytest.mark.parametrize("value", [None, "2.0.0", {}, {"url": "x"}])
+def test_print_check_is_silent_without_a_next_major(
+    capsys: pytest.CaptureFixture, value: object
+) -> None:
+    body = {"current": "1.9.0", "latest": "1.9.0", "channel": "stable", "update_available": False}
+    if value is not None:
+        body["next_major"] = value
+    uc._print_check(body)
+    assert "is out" not in capsys.readouterr().out
