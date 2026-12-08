@@ -157,9 +157,10 @@ def test_nightly_caller_invokes_release_workflow_and_tags_release_1x() -> None:
 
 
 def test_nightly_gate_can_find_the_ci_run_of_a_release_1x_commit() -> None:
-    """The gate reads the push CI run of the commit it tags, on either branch."""
+    """The gate reads the push CI run of the commit it tags, on a protected branch only."""
     nightly_text = Path(".github/workflows/nightly.yml").read_text()
     assert "--branch=main" not in nightly_text
+    assert '(.headBranch == "main" or .headBranch == "release/1.x")' in nightly_text
     assert '--event=push --commit="${HEAD_SHA}"' in nightly_text
     ci = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())
     assert ci[True]["push"]["branches"] == ["main", "release/1.x"]

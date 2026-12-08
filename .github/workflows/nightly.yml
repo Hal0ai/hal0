@@ -59,16 +59,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Judge the commit we are about to tag, not "whatever run is newest":
-          # take the newest non-cancelled push CI run for that commit. No
-          # branch filter: the commit release/1.x was cut at has its run on
-          # main, later ones on release/1.x (ci.yml runs on both). A run that
+          # take the newest non-cancelled push CI run for that commit, and
+          # only one that ran for main or release/1.x, the two protected
+          # branches: the commit release/1.x was cut at has its run on main,
+          # later ones on release/1.x (ci.yml runs on both). A run that
           # is still pending/in progress has no conclusion, so it skips (the
           # next nightly picks the commit up) rather than tagging untested code.
           HEAD_SHA="$(git rev-parse HEAD)"
           CONCLUSION="$(gh run list --workflow=ci.yml \
             --event=push --commit="${HEAD_SHA}" --limit=20 \
-            --json conclusion,status \
-            --jq '[.[] | select(.conclusion != "cancelled")][0] | if . == null then "none" elif .status != "completed" then .status else .conclusion end')"
+            --json conclusion,status,headBranch \
+            --jq '[.[] | select(.conclusion != "cancelled" and (.headBranch == "main" or .headBranch == "release/1.x"))][0] | if . == null then "none" elif .status != "completed" then .status else .conclusion end')"
           echo "release/1.x HEAD ${HEAD_SHA} CI conclusion: ${CONCLUSION}"
           if [[ "${CONCLUSION}" != "success" ]]; then
             echo "::notice::CI for ${HEAD_SHA} is '${CONCLUSION}', not success — skipping nightly."
