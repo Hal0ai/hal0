@@ -50,6 +50,7 @@ export function RunTreeSlot({ runId }: { runId: string | null }) {
   if (tree.children.length > 0) {
     return (
       <RunTree
+        variant="chat"
         root={tree}
         steps={steps}
         approvals={approvals}
@@ -68,6 +69,7 @@ export function RunTreeSlot({ runId }: { runId: string | null }) {
         .filter((a) => a.state === 'pending' && a.run_id === tree.id)
         .map((a) => (
           <ApprovalCard
+            variant="chat"
             key={a.id}
             approval={a}
             agentKind={list.find((x) => x.name === a.agent)?.kind ?? 'generic-mcp'}
@@ -88,10 +90,11 @@ export function MergeSlot({ runId, known }: { runId: string | null; known: Merge
   const project = projects.status === 'ok' ? projects.data.find((p) => p.slug === tree?.project) : undefined
   return (
     <MergeCard
+      variant="chat"
       runId={runId}
       merge={view}
       mode={(project?.merge_mode ?? 'manual') as MergeMode}
-      target={project?.name ?? tree?.project ?? ''}
+      target={tree?.base ?? 'main'}
       actions={actions}
     />
   )

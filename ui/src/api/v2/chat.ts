@@ -21,6 +21,8 @@ export interface Turn {
   run_id?: string
   files?: string[]
   image?: { url: string; name: string }
+  /** What the turn did besides talk, when the route keeps it: tool steps and the memory it read and wrote. */
+  rich?: Partial<Pick<RichState, 'steps' | 'recalled' | 'saved'>>
 }
 
 /** A conversation with the turns it holds. */

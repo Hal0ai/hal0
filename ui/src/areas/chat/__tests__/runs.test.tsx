@@ -22,28 +22,28 @@ const data = (tree: RunTreeNode, approvals: ApprovalRequest[], merge = true): [r
 describe('runs in a turn', () => {
   test('test_turn_with_children_renders_tree', () => {
     const m = mount(<RichTurn turn={turn} text="Done." rich={EMPTY_RICH} live={false} />, { queryData: data(RUNS_SAMPLE.tree, [], false) as never })
-    expect(document.querySelectorAll('.u-list[data-list="run-tree"]').length).toBe(1)
+    expect(document.querySelectorAll('.rt[data-list="run-tree"]').length).toBe(1)
     expect(m.text()).toContain('Rewrite the header')
     m.unmount()
   })
 
   test('test_turn_without_children_has_no_tree', () => {
     const m = mount(<RichTurn turn={turn} text="Done." rich={EMPTY_RICH} live={false} />, { queryData: data(lone, [], false) as never })
-    expect(document.querySelector('.u-list[data-list="run-tree"]')).toBeNull()
+    expect(document.querySelector('.rt[data-list="run-tree"]')).toBeNull()
     m.unmount()
   })
 
   test('test_lead_approval_inline', () => {
     const m = mount(<RichTurn turn={turn} text="Done." rich={EMPTY_RICH} live={false} />, { queryData: data(lone, [leadAsk], false) as never })
     expect(m.text()).toContain(leadAsk.summary)
-    expect(document.querySelector('.u-list[data-list="run-tree"]')).toBeNull()
+    expect(document.querySelector('.rt[data-list="run-tree"]')).toBeNull()
     m.unmount()
   })
 
   test('test_merge_card_follows_tree', () => {
     const m = mount(<RichTurn turn={turn} text="Done." rich={EMPTY_RICH} live={false} />, { queryData: data(RUNS_SAMPLE.tree, []) as never })
-    const tree = document.querySelector('.u-list[data-list="run-tree"]') as HTMLElement
-    const files = document.querySelector('.u-list[data-list="merge-files"]') as HTMLElement
+    const tree = document.querySelector('.rt[data-list="run-tree"]') as HTMLElement
+    const files = document.querySelector('.rt-mg') as HTMLElement
     expect(tree).not.toBeNull()
     expect(files).not.toBeNull()
     expect(tree.compareDocumentPosition(files) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()

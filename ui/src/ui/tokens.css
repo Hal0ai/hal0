@@ -83,6 +83,18 @@
   --chip-w-sm: 56px;
   --chip-w-md: 96px;
   --chip-w-lg: 160px;
+  /* the chat run tree grid: who, slot, state, time, mark, caret */
+  --rt-who: 124px;
+  --rt-slot: 84px;
+  --rt-state: 158px;
+  --rt-time: 70px;
+  --rt-mark: 80px;
+  --rt-car: 14px;
+  --rt-state-phone: 128px;
+  --rt-time-phone: 66px;
+  --rt-car-phone: 12px;
+  --rt-slot-phone: 84px;
+  --rt-jack-h: 26px;
 
   /* radius */
   --radius-sm: 4px;

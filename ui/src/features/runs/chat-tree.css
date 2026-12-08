@@ -1,0 +1,491 @@
+/* The run tree, the approval and the merge as the chat thread draws them. Lengths come from the token file. */
+.rt {
+  margin: var(--space-4) 0;
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--bg-1);
+  overflow: hidden;
+  max-width: 100%;
+}
+.rt-la {
+  grid-area: la;
+  justify-self: end;
+}
+.rt-kid + .rt-kid,
+.rt-kids > .rt-kid {
+  border-top: var(--border-w) solid var(--line-soft);
+}
+.rt-kids > .rt-kid:first-child {
+  border-top: 0;
+}
+button.rt-kh {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-base);
+}
+button.rt-kh:hover {
+  background: var(--bg-2);
+}
+.rt-who {
+  grid-area: who;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.rt-who b {
+  font-weight: var(--weight-bold);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rt-leads {
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+  border-bottom: var(--border-w) dotted var(--fg-4);
+  cursor: help;
+}
+.rt-sl {
+  grid-area: sl;
+  min-width: 0;
+}
+.rt-nt {
+  grid-area: nt;
+  min-width: 0;
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  white-space: nowrap;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--fg-3);
+}
+.rt-tx {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: var(--tracking-snug);
+}
+.rt-tx code,
+.rt-aph code,
+.rt-wt code {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--fg-3);
+}
+.rt-task {
+  grid-area: task;
+  min-width: 0;
+  color: var(--fg-2);
+  padding-left: calc(var(--mono-size) + var(--space-3));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rt-st {
+  grid-area: st;
+  min-width: 0;
+}
+.rt-time {
+  grid-area: time;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--fg-3);
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.rt-wm {
+  grid-area: wm;
+  min-width: 0;
+}
+.rt-car {
+  grid-area: car;
+  display: inline-grid;
+  color: var(--fg-3);
+}
+.rt-wr {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.rt-wr svg {
+  width: var(--text-sm);
+  height: var(--text-sm);
+}
+
+/* The slot jack and the state chip. */
+.rt-jack {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--rt-jack-h);
+  padding: 0 var(--space-3);
+  border: var(--border-w) solid var(--lane-line, var(--line-strong));
+  border-radius: var(--radius-md);
+  background: var(--bg-2);
+  color: var(--lane, var(--fg));
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.rt-jack-off {
+  color: var(--fg-4);
+  border-color: var(--line-strong);
+}
+.rt-sock {
+  width: var(--dot-size);
+  height: var(--dot-size);
+  box-sizing: border-box;
+  border: var(--border-w) solid currentColor;
+  border-radius: 50%;
+  flex: none;
+}
+.rt-noslot {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--rt-jack-h);
+  padding: 0 var(--space-3);
+  border: var(--border-w) dashed var(--line-strong);
+  border-radius: var(--radius-md);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--fg-4);
+}
+.rt-headless,
+.rt-later {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--fg-3);
+}
+.rt-headless {
+  width: var(--rt-jack-h);
+  height: var(--rt-jack-h);
+  justify-content: center;
+  border-radius: var(--radius-md);
+  background: var(--bg-3);
+}
+.rt-later {
+  padding: 0 var(--space-3);
+  border: var(--border-w) dashed var(--line-strong);
+  border-radius: var(--radius-pill);
+  font-size: var(--text-xs);
+  color: var(--fg-3);
+}
+.rt-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-w) solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--bg-2);
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rt-chip-ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border-color: var(--ok-line);
+}
+.rt-chip-amber {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-line);
+}
+.rt-chip-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-color: var(--warn-line);
+}
+.rt-chip-err {
+  background: var(--err-soft);
+  color: var(--err);
+  border-color: var(--err-line);
+}
+
+/* A note under a child that waits, and the open child. */
+.rt-note {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  margin: 0 var(--space-4) var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-w) dashed var(--line-strong);
+  border-radius: var(--radius-md);
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+}
+.rt-note svg {
+  flex: none;
+  margin-top: var(--space-1);
+}
+.rt-kb {
+  margin: 0 var(--space-4) var(--space-3);
+  display: grid;
+  gap: var(--space-3);
+}
+.rt-steps {
+  display: grid;
+  gap: var(--space-2);
+}
+.rt-s {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.rt-dim {
+  color: var(--fg-3);
+}
+.rt-mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.rt-dot {
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border-radius: 50%;
+  background: var(--ok);
+  flex: none;
+}
+.rt-dot-running {
+  background: var(--accent);
+}
+.rt-dot-failed {
+  background: var(--err);
+}
+.rt-tn {
+  color: var(--fg);
+}
+.rt-ta {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-4);
+}
+.rt-ts {
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.rt-ts-run {
+  color: var(--accent);
+}
+.rt-wt {
+  display: flex;
+  gap: var(--space-3);
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+}
+
+/* The question of a child, as a card after the tree. */
+.rt-ap {
+  margin: var(--space-4) 0;
+  padding: var(--space-4) var(--space-5);
+  border: var(--border-w) solid var(--accent-line);
+  border-radius: var(--radius-card);
+  background: var(--accent-bg);
+  display: grid;
+  gap: var(--space-3);
+}
+.rt-ap-done {
+  background: var(--bg-1);
+  border-color: var(--line);
+}
+.rt-ap-denied {
+  border-color: var(--err-line);
+}
+.rt-aph {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  flex-wrap: wrap;
+}
+.rt-ah {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  font-size: var(--text-base);
+}
+.rt-ad {
+  padding-left: calc(var(--text-lg) + var(--space-3));
+  color: var(--fg-2);
+  line-height: var(--leading-normal);
+}
+.rt-ad code {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.rt-acts {
+  display: flex;
+  gap: var(--space-3);
+  padding-left: calc(var(--text-lg) + var(--space-3));
+}
+.rt-res {
+  padding-left: calc(var(--text-lg) + var(--space-3));
+  font-size: var(--text-sm);
+}
+.rt-res-err {
+  color: var(--err);
+}
+
+/* The merge: one quiet line when it merged by itself, a card when it asks. */
+.rt-mg {
+  margin: var(--space-4) 0;
+  padding: var(--space-4) var(--space-5);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--bg-1);
+  display: grid;
+  gap: var(--space-4);
+}
+.rt-mh {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  font-size: var(--text-base);
+}
+.rt-mh b {
+  font-weight: var(--weight-bold);
+}
+.rt-sp {
+  flex: 1;
+}
+.rt-ok {
+  color: var(--ok);
+  display: inline-grid;
+}
+.rt-mline {
+  margin: var(--space-4) 0;
+  padding: var(--space-3) var(--space-5);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--bg-1);
+  display: grid;
+  gap: var(--space-3);
+}
+.rt-ticks {
+  display: grid;
+  gap: var(--space-2);
+  padding-left: var(--text-lg);
+}
+.rt-tick {
+  display: inline-flex;
+  gap: var(--space-3);
+  align-items: center;
+  font-size: var(--text-sm);
+  color: var(--fg-3);
+}
+.rt-branch {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.rt-branch code,
+.rt-ref {
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.rt-stat {
+  display: flex;
+  gap: var(--space-4);
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: var(--text-base);
+}
+.rt-add {
+  color: var(--ok);
+}
+.rt-del {
+  color: var(--err);
+}
+.rt-tests code {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--fg-3);
+  overflow-wrap: anywhere;
+}
+.rt-warnbar {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-w) solid var(--warn-line);
+  border-radius: var(--radius-md);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: var(--text-base);
+}
+.rt-files {
+  display: grid;
+}
+.rt-fr {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  padding: var(--space-3) var(--space-4);
+  border-top: var(--border-w) solid var(--line-soft);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.rt-fr .rt-sp {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 760px) {
+  .rt-la {
+    justify-self: start;
+  }
+  .rt-sl {
+    max-width: var(--rt-slot-phone);
+  }
+  .rt-task {
+    padding-left: 0;
+    white-space: normal;
+  }
+  .rt-chip {
+    font-size: var(--text-xs);
+    padding-left: var(--space-2);
+    padding-right: var(--space-2);
+  }
+  .rt-ad,
+  .rt-acts,
+  .rt-res {
+    padding-left: 0;
+  }
+}

@@ -1,0 +1,45 @@
+/* The grid of the chat run tree: lead and child rows share one column set. */
+.rt-g {
+  display: grid;
+  grid-template-columns: var(--rt-who) var(--rt-slot) minmax(0, 1fr) var(--rt-state) var(--rt-time) var(--rt-mark) var(--rt-car);
+  grid-template-areas:
+    'who sl nt st time wm car'
+    'task task task task task task task';
+  gap: var(--space-2) var(--space-3);
+  align-items: center;
+  width: 100%;
+  min-height: var(--ctrl-h-md);
+  padding: var(--space-3) var(--space-4);
+  box-sizing: border-box;
+  text-align: left;
+  font-size: var(--text-base);
+  color: var(--fg);
+}
+.rt-lead {
+  grid-template-areas: 'who sl nt st time la la';
+  background: var(--bg-2);
+  border-bottom: var(--border-w) solid var(--line-soft);
+}
+.rt-tile[data-ext='true'] .u-agent {
+  outline: var(--border-w) dashed var(--line-strong);
+  outline-offset: var(--space-1);
+}
+
+@media (max-width: 760px) {
+  .rt-g {
+    grid-template-columns: minmax(0, 1fr) var(--rt-state-phone) var(--rt-time-phone) var(--rt-car-phone);
+    grid-template-areas:
+      'who st time car'
+      'sl nt nt nt'
+      'task task task task'
+      'wm wm wm wm';
+    gap: var(--space-3);
+    padding: var(--space-4);
+  }
+  .rt-lead {
+    grid-template-areas:
+      'who st time time'
+      'sl nt nt nt'
+      'la la la la';
+  }
+}

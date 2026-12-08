@@ -3,6 +3,7 @@
 import { V2 } from '../../api/v2/endpoints'
 import type { ApprovalRequest, MergeView, Run, RunTreeNode, Step } from '../../api/v2/types'
 import type { MockHandler, MockState } from './handlers'
+import { PRICING_DELEGATION, isPricingState } from './pricing-turn'
 
 const at = (minutes: number): string => new Date(Date.parse('2026-12-08T09:00:00Z') + minutes * 60_000).toISOString()
 
@@ -202,7 +203,7 @@ const ok = (body: unknown) => ({ status: 200, body })
 const invalid = () => ({ status: 422, body: { error: { code: 'validation_error', message: 'Invalid request' } } })
 const missing = () => ({ status: 404, body: { error: { code: 'not_found', message: 'Not found' } } })
 const sampleOf = (state: MockState): RunsSample =>
-  state.variant === 'long' ? RUNS_LONG : state.variant in DELEGATION ? DELEGATION[state.variant as DelegationState] : RUNS_SAMPLE
+  state.variant === 'long' ? RUNS_LONG : isPricingState(state.variant) ? PRICING_DELEGATION[state.variant] : RUNS_SAMPLE
 
 export const handlers: MockHandler[] = [
   {

@@ -29,9 +29,9 @@ const tips = () => [...document.querySelectorAll('[data-tip]')].map((e) => e.get
 describe('delegation states', () => {
   test('test_ic_live_shows_running_children_and_no_merge', () => {
     const m = show('ic-live')
-    expect(document.querySelectorAll('.u-list[data-list="run-tree"]').length).toBe(1)
+    expect(document.querySelectorAll('.rt[data-list="run-tree"]').length).toBe(1)
     expect(m.text()).toContain('Rewrite the header')
-    expect(document.querySelector('.runs-merge, .runs-merge-line')).toBeNull()
+    expect(document.querySelector('.rt-mg, .rt-mline')).toBeNull()
     m.unmount()
   })
 
@@ -56,17 +56,17 @@ describe('delegation states', () => {
 
   test('test_ic_smart_is_one_quiet_line_with_undo', () => {
     const m = show('ic-smart')
-    const line = document.querySelector('.runs-merge-line[data-mode="smart"]') as HTMLElement
-    expect(line.textContent).toContain('Merged into')
+    const line = document.querySelector('.rt-mline[data-mode="smart"]') as HTMLElement
+    expect(line.textContent).toContain('Merged automatically (smart)')
     expect(line.textContent).toContain('Undo')
-    expect(document.querySelector('.u-list[data-list="merge-files"]')).toBeNull()
+    expect(document.querySelector('.rt-mg')).toBeNull()
     m.unmount()
   })
 
   test('test_ic_escalated_asks_even_in_smart_mode', () => {
     const m = show('ic-escalated', 'smart')
     expect(m.text()).toContain('Protected path changed')
-    expect(document.querySelector('.u-list[data-list="merge-files"]')).not.toBeNull()
+    expect(document.querySelector('.rt-mg')).not.toBeNull()
     m.unmount()
   })
 

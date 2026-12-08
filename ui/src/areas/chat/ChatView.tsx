@@ -147,7 +147,7 @@ export function View({ route }: { route: Route }) {
       ? open.data.turns.map((turn) => ({
           turn,
           text: turn.text,
-          rich: EMPTY_RICH,
+          rich: turn.rich ? { ...EMPTY_RICH, ...turn.rich } : EMPTY_RICH,
           mode: 'rich',
           live: false,
           pendingApprovals: 0,

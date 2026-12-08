@@ -16,6 +16,7 @@ export const TOKEN_NAMES = [
   'rail-w', 'bar-h', 'drawer-w', 'modal-w', 'row-h', 'mark-size', 'mono-size',
   'icon-size', 'icon-size-sm', 'tip-max-w', 'toast-w', 'caret-w', 'caret-h', 'meter-h', 'spark-h', 'spark-w',
   'focus-w', 'border-w', 'chip-w-sm', 'chip-w-md', 'chip-w-lg',
+  'rt-who', 'rt-slot', 'rt-state', 'rt-time', 'rt-mark', 'rt-car', 'rt-state-phone', 'rt-time-phone', 'rt-car-phone', 'rt-slot-phone', 'rt-jack-h',
   'radius-sm', 'radius-md', 'radius-pill',
   'shadow-pop', 'shadow-drawer',
   'z-rail', 'z-drawer', 'z-modal', 'z-menu', 'z-tip', 'z-toast',

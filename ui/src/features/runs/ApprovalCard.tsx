@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { AgentMark, Banner, Button, Chip, StateMark, relTime, type Tone } from '../../ui'
+import { AgentMark, Banner, Button, Chip, Icon, StateMark, relTime, type Tone } from '../../ui'
 import type { AgentKind, ApprovalRequest } from '../../api/v2/types'
+import { AgentTile } from './ChatBits'
 import { COPY, copyText } from './copy'
 import './runs.css'
 
@@ -8,6 +9,13 @@ export interface ApprovalCardProps {
   approval: ApprovalRequest
   agentKind: AgentKind
   onDecide(choice: 'approve' | 'deny'): Promise<void>
+  /** `chat` draws the card the way the thread does: who asks, the question, the action, then the buttons. */
+  variant?: 'table' | 'chat'
+}
+
+/** Text with `code` between backticks. */
+export function inlineCode(text: string) {
+  return text.split('`').map((part, i) => (i % 2 === 1 ? <code key={i}>{part}</code> : part))
 }
 
 /** "Denied by you · 2m ago". The by-part and the time are left out when the server gave none. */
@@ -22,7 +30,7 @@ function decidedLine(a: ApprovalRequest): string {
  * One question a run asked. Both buttons wait for the server: while the answer is in
  * flight neither can be pressed again, and a failure puts them back and says so.
  */
-export function ApprovalCard({ approval, agentKind, onDecide }: ApprovalCardProps) {
+export function ApprovalCard({ approval, agentKind, onDecide, variant = 'table' }: ApprovalCardProps) {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -37,6 +45,57 @@ export function ApprovalCard({ approval, agentKind, onDecide }: ApprovalCardProp
     } finally {
       setPending(false)
     }
+  }
+
+  if (variant === 'chat') {
+    const done = approval.state !== 'pending'
+    const word = approval.state === 'approved' ? COPY.label.approvedResult : approval.state === 'denied' ? COPY.label.deniedResult : COPY.label.approveQ
+    const ext = agentKind !== 'hermes-profile'
+    return (
+      <div
+        className={`rt-ap${done ? ' rt-ap-done' : ''}${approval.state === 'denied' ? ' rt-ap-denied' : ''}`}
+        data-approval={approval.id}
+        role="group"
+        aria-label={`${COPY.label.approveQ} ${approval.agent}`}
+      >
+        <div className="rt-aph">
+          <AgentTile name={approval.agent} outside={ext} />
+          <b>{`${approval.agent} ${COPY.label.asks}`}</b>
+          <code className="rt-dim">{approval.run_id}</code>
+          {ext ? (
+            <>
+              <Chip tip={COPY.tip.outsideAgent}>{COPY.label.outsideAgent.toLowerCase()}</Chip>
+              <span className="rt-headless" data-tip={COPY.tip.headless}>
+                <Icon name="tool" />
+              </span>
+              <span className="rt-later" data-tip={COPY.tip.later}>
+                {COPY.label.later}
+              </span>
+            </>
+          ) : null}
+        </div>
+        <div className="rt-ah">
+          <Icon name="hand" />
+          <span>
+            <b>{word}</b> <span className="rt-dim rt-mono">{approval.tool}</span>
+          </span>
+        </div>
+        <div className="rt-ad">{inlineCode(approval.summary)}</div>
+        {error ? <Banner tone="err" title={copyText('approvalFailed')} tip={error} /> : null}
+        {done ? (
+          <div className={`rt-res${approval.state === 'denied' ? ' rt-res-err' : ' rt-dim'}`}>{decidedLine(approval)}</div>
+        ) : (
+          <div className="rt-acts">
+            <Button variant="primary" size="sm" pending={pending} onClick={() => void decide('approve')}>
+              {COPY.action.approve}
+            </Button>
+            <Button variant="ghost" size="sm" pending={pending} onClick={() => void decide('deny')}>
+              {COPY.action.deny}
+            </Button>
+          </div>
+        )}
+      </div>
+    )
   }
 
   if (approval.state !== 'pending') {

@@ -2,6 +2,7 @@
 // run events the thread replays. Fictional names and documentation addresses only.
 import { V2 } from '../../api/v2/endpoints'
 import type { Turn } from '../../api/v2/chat'
+import { PRICING_SESSION, isPricingState, pricingSession, pricingTurns } from './pricing-turn'
 import type { RunEvent, Session } from '../../api/v2/types'
 import { MEMORIES } from './fixtures'
 import type { MockHandler, MockReply } from './handlers'
@@ -122,6 +123,7 @@ export const handlers: MockHandler[] = [
     path: new RegExp(`^/api/chat/sessions/${SESSION_ID}$`),
     reply: (req, s) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      if (isPricingState(s.variant) && id === PRICING_SESSION) return ok({ session: s.sessions.find((x) => x.id === id) ?? pricingSession(), turns: pricingTurns(s.variant) })
       const all = s.variant === 'long' ? [...s.sessions, ...LONG_SESSIONS] : s.sessions
       const session = all.find((x) => x.id === id)
       if (!session) return missing()
