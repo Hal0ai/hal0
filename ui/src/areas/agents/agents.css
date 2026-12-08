@@ -1,28 +1,9 @@
 /* The agents area. Tokens only; no grid template, no shared class. */
-[data-tone='accent'] { --tone: var(--accent); }
-[data-tone='info'] { --tone: var(--info); --tone-soft: var(--info-soft); --tone-line: var(--info-line); }
-[data-tone='mem'] { --tone: var(--mem); --tone-soft: var(--mem-soft); --tone-line: var(--mem-line); }
-[data-tone='ok'] { --tone: var(--ok); --tone-soft: var(--ok-soft); --tone-line: var(--ok-line); }
-[data-tone='warn'] { --tone: var(--warn); --tone-soft: var(--warn-soft); --tone-line: var(--warn-line); }
-[data-tone='err'] { --tone: var(--err); --tone-soft: var(--err-soft); --tone-line: var(--err-line); }
 .agents {
   display: flex;
   flex-direction: column;
   min-height: 0;
   flex: 1;
-}
-.agents-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  padding: var(--space-5) var(--space-6);
-  border-bottom: var(--border-w) solid var(--line);
-}
-.agents-title {
-  margin: 0;
-  font-size: var(--text-xl);
-  font-weight: var(--weight-bold);
-  letter-spacing: var(--tracking-snug);
 }
 .agents-sp {
   flex: 1;
@@ -99,7 +80,7 @@
   height: var(--mark-size);
   border-radius: 50%;
   flex: none;
-  background: var(--tone);
+  background: var(--lane);
 }
 .agents-page {
   flex: 1;
@@ -180,8 +161,8 @@
   border-color: var(--line-strong);
 }
 .agents-slotpick button.on {
-  border-color: var(--tone-line);
-  background: var(--tone-soft);
+  border-color: var(--lane);
+  background: var(--bg-3);
 }
 .agents-slotpick b {
   display: flex;
@@ -189,7 +170,7 @@
   gap: var(--space-2);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  color: var(--tone);
+  color: var(--lane);
 }
 .agents-slotpick span {
   font-family: var(--font-mono);
@@ -245,9 +226,6 @@
   }
 }
 @media (max-width: 760px) {
-  .agents-head {
-    padding: var(--space-4);
-  }
   .agents-list {
     flex: 1 1 auto;
     border-right: 0;
@@ -264,7 +242,7 @@
   }
 }
 .agents-glyph {
-  background: var(--tone);
+  background: var(--lane);
   display: grid;
   place-items: center;
   flex: none;

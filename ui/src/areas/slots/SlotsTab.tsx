@@ -3,7 +3,7 @@ import type { ComponentProps } from 'react'
 //
 // One list, one template: the state mark, the slot, the model, the device, the
 // context, the memory, the speed, the agents and the row actions.
-import { AgentMarks, bytes, Button, EmptyState, Icon, IconButton, ListGrid, Menu, Meter, StateMark, Tip, type Column } from '../../ui'
+import { AgentMarks, bytes, Button, EmptyState, Icon, IconButton, laneOf, ListGrid, Menu, Meter, StateMark, Tip, type Column } from '../../ui'
 import { COPY, say } from './copy'
 import { ctxLabel, deviceKey, slotGroups, stateTone, stateTip, speedLabel, type SlotRow } from './rows'
 
@@ -57,13 +57,6 @@ const JOB: Record<SlotRow['job'], string> = {
   rerank: COPY.label.reranking,
 }
 
-const LANES = ['agent', 'code', 'img', 'memory', 'fast']
-
-/** The lane colour is the slot name's, never the model's. Names without a lane share one grey. */
-function lane(name: string): string {
-  return LANES.includes(name) ? name : 'other'
-}
-
 function slotColumns(calledBy: string, pending: string | null, onAction: (a: SlotAction) => void): Column<SlotRow>[] {
   return [
     {
@@ -84,13 +77,13 @@ function slotColumns(calledBy: string, pending: string | null, onAction: (a: Slo
       tip: (r) => (r.callers.length > 0 ? r.callers.join(', ') : r.address),
       phone: 1,
     },
-    { key: 'in', header: '', kind: 'text', cell: (r) => <span className={`slots-cord${r.callers.length === 0 || r.state !== 'loaded' ? ' slots-cord-cut' : ''}`} data-lane={lane(r.name)} />, phone: 'drop' },
+    { key: 'in', header: '', kind: 'text', cell: (r) => <span className={`slots-cord${r.callers.length === 0 || r.state !== 'loaded' ? ' slots-cord-cut' : ''}`} data-lane={laneOf(r.name)} />, phone: 'drop' },
     {
       key: 'slot',
       header: COPY.label.slotHead,
       kind: 'text',
       cell: (r) => (
-        <span className="slots-slotcell" data-lane={lane(r.name)}>
+        <span className="slots-slotcell" data-lane={laneOf(r.name)}>
           <span className={`slots-jack${r.state === 'loaded' ? '' : ' slots-jack-off'}`}>
             <span className="slots-sock" />
             {r.name}
@@ -101,13 +94,13 @@ function slotColumns(calledBy: string, pending: string | null, onAction: (a: Slo
       tip: (r) => r.address,
       phone: 'line',
     },
-    { key: 'out', header: '', kind: 'text', cell: (r) => <span className={`slots-cord${r.state === 'loaded' ? '' : ' slots-cord-cut'}`} data-lane={lane(r.name)} />, phone: 'drop' },
+    { key: 'out', header: '', kind: 'text', cell: (r) => <span className={`slots-cord${r.state === 'loaded' ? '' : ' slots-cord-cut'}`} data-lane={laneOf(r.name)} />, phone: 'drop' },
     {
       key: 'model',
       header: COPY.label.modelInIt,
       kind: 'text',
       cell: (r) => (
-        <button type="button" className={`slots-plug${r.state === 'loaded' ? '' : ' slots-plug-off'}${r.model ? '' : ' slots-plug-empty'}`} data-lane={lane(r.name)} data-tip={COPY.label.swapModel} aria-label={`${r.model ?? COPY.label.noModel}. ${COPY.label.swapModel}`} onClick={(e) => { e.stopPropagation(); onAction({ kind: 'swap', row: r }) }}>
+        <button type="button" className={`slots-plug${r.state === 'loaded' ? '' : ' slots-plug-off'}${r.model ? '' : ' slots-plug-empty'}`} data-lane={laneOf(r.name)} data-tip={COPY.label.swapModel} aria-label={`${r.model ?? COPY.label.noModel}. ${COPY.label.swapModel}`} onClick={(e) => { e.stopPropagation(); onAction({ kind: 'swap', row: r }) }}>
           <span className="slots-pin" />
           <span className="slots-mm">
             <b>{r.model ?? COPY.label.noModel}</b>
@@ -201,7 +194,7 @@ export function SlotsTab({ rows, totalBytes, pending, onAction, onOpen }: SlotsT
 
 function MemBar({ rows, total, free }: { rows: SlotRow[]; total: number; free: number }) {
   const held = rows.filter((r) => (r.memBytes ?? 0) > 0)
-  const parts: ComponentProps<typeof Meter>['parts'] = held.map((r) => ({ key: r.name, value: r.memBytes ?? 0, tone: 'live', tip: `${r.name}: ${bytes(r.memBytes ?? 0)}`, lane: lane(r.name), label: r.name }))
+  const parts: ComponentProps<typeof Meter>['parts'] = held.map((r) => ({ key: r.name, value: r.memBytes ?? 0, tone: 'live', tip: `${r.name}: ${bytes(r.memBytes ?? 0)}`, lane: laneOf(r.name), label: r.name }))
   parts.push({ key: 'free', value: free, tone: 'idle', tip: `${COPY.label.free}: ${bytes(free)}`, lane: 'free', label: '' })
   return <Meter parts={parts} total={Math.max(total, held.reduce((n, r) => n + (r.memBytes ?? 0), 0))} />
 }

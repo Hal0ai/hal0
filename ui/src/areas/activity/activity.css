@@ -1,8 +1,6 @@
 /* The Activity area. Layout only; every value is a token. */
 .ac-area { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 .ac-pg { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
-.ac-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
-.ac-bar > :first-child { order: 2; }
 .ac-cols { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-start; }
 .ac-cols > * { flex: 1 1 calc(var(--space-8) * 8); min-width: 0; }
 .ac-spacer { flex: 1; }

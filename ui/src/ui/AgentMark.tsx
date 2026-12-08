@@ -1,3 +1,4 @@
+import { agentLane } from './lane'
 import './AgentMark.css'
 
 /** First letter of the name plus the first letter after a dash: claude-code gives CC, hal0 gives H. */
@@ -16,7 +17,7 @@ export interface AgentMarkProps {
 export function AgentMark({ name, tip }: AgentMarkProps) {
   const text = tip ?? name
   return (
-    <span className="u-agent" role="img" aria-label={text} data-tip={text} tabIndex={0}>
+    <span className="u-agent" data-lane={agentLane(name)} role="img" aria-label={text} data-tip={text} tabIndex={0}>
       {monogram(name)}
     </span>
   )

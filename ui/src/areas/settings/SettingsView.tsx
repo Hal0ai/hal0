@@ -1,6 +1,6 @@
 import { useEffect, useState, type ComponentType } from 'react'
 import { useRoute, type Route } from '../../app/route'
-import { Icon } from '../../ui'
+import { Icon, PageHeader } from '../../ui'
 import { ApplyBar } from './ApplyBar'
 import { COPY, text } from './copy'
 import { SECTIONS, searchSettings, sectionLabel, type SectionId } from './index-entries'
@@ -89,9 +89,7 @@ export function SettingsView({ route }: SettingsViewProps) {
 
   return (
     <div className="se-frame">
-      <header className="se-page">
-        <h1>{COPY.label.pageTitle}</h1>
-      </header>
+      <PageHeader title={COPY.label.pageTitle} tip={text('pageTip')} />
       <div className="se-cols">
         <aside className="se-nav" aria-label={COPY.label.sections}>
         <div className="se-search">

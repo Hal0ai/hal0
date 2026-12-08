@@ -14,12 +14,6 @@
 .slots-mem {
   --meter-h: var(--membar-h);
 }
-.slots-title {
-  white-space: nowrap;
-  margin: 0 auto 0 0;
-  font-size: var(--text-xl);
-  font-weight: var(--weight-bold);
-}
 .slots-meter {
   padding: var(--space-1) 0;
 }
@@ -169,13 +163,6 @@
   font-style: normal;
   color: var(--fg-4);
 }
-[data-lane='agent'] { --lane: var(--lane-agent); }
-[data-lane='code'] { --lane: var(--lane-code); }
-[data-lane='img'] { --lane: var(--lane-img); }
-[data-lane='memory'] { --lane: var(--lane-memory); }
-[data-lane='fast'] { --lane: var(--lane-fast); }
-[data-lane='other'] { --lane: var(--lane-other); }
-.u-meter-part[data-lane='free'] { --lane: transparent; }
 .slots-grp {
   display: flex;
   align-items: baseline;

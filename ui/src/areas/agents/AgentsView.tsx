@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useAgents, useGrantSlots, usePatchGrants, isUtilitySlot } from '../../api/v2/agents'
 import type { Agent, SlotLike } from '../../api/v2/types'
-import { Banner, Button, Chip, EmptyState, Icon, Unavailable } from '../../ui'
+import { agentLane, Banner, Button, Chip, EmptyState, Icon, laneOf, PageHeader, Unavailable } from '../../ui'
 import { toHash, type Route } from '../../app/route'
 import { GrantsDrawer } from './GrantsDrawer'
 import { AddInstallModal } from './AddInstallModal'
@@ -10,30 +10,14 @@ import { HealthMarkHost } from './AgentCard'
 import { Installs } from './Installs'
 import './agents.css'
 
-const LANES = ['info', 'mem', 'ok', 'warn', 'err'] as const
 const SECTION = COPY.section ?? {}
-
-const FIXED_LANE: Record<string, (typeof LANES)[number]> = { agent: 'mem', code: 'info', fast: 'warn', scratch: 'ok', img: 'err' }
-
-/** One lane tone name per slot name, the same every time; agents.css maps it to a colour (data-tone). */
-export function laneTone(slot: string): string {
-  if (FIXED_LANE[slot]) return FIXED_LANE[slot]
-  let h = 0
-  for (const c of slot) h = (h * 31 + c.charCodeAt(0)) % LANES.length
-  return LANES[h]
-}
-
-const GLYPH_TONES = ['info', 'warn', 'mem', 'ok'] as const
 
 /** The square mark of an agent: the first letter, or two for an outside agent. */
 function Glyph({ agent, large }: { agent: Agent; large?: boolean }) {
   const hermes = agent.kind === 'hermes-profile'
   const letters = hermes ? agent.name.slice(0, 1) : agent.name.split('-').map((p) => p[0]).join('').slice(0, 2)
-  let h = 0
-  for (const c of agent.name) h = (h * 31 + c.charCodeAt(0)) % GLYPH_TONES.length
-  const tone = agent.name === 'hal0' ? 'accent' : hermes ? GLYPH_TONES[h] : undefined
   return (
-    <span className={`agents-glyph${large ? ' lg' : ''}${hermes ? '' : ' ext'}`} data-tone={tone} aria-hidden="true">
+    <span className={`agents-glyph${large ? ' lg' : ''}${hermes ? '' : ' ext'}`} data-lane={agentLane(agent.name)} aria-hidden="true">
       {letters}
     </span>
   )
@@ -42,7 +26,7 @@ function Glyph({ agent, large }: { agent: Agent; large?: boolean }) {
 const isLoaded = (s: SlotLike | undefined) => Boolean(s) && ['ready', 'serving', 'idle', 'loaded'].includes(String(s?.state))
 
 function SlotDot({ slot }: { slot: string }) {
-  return <span className="agents-dot" data-tone={laneTone(slot)} />
+  return <span className="agents-dot" data-lane={laneOf(slot)} />
 }
 
 /** The agents area: a list of agents beside the selected agent's page. */
@@ -115,16 +99,15 @@ export function AgentsView({ route }: { route: Route }) {
 
   return (
     <div className="agents">
-      <header className="agents-head">
-        <h1 className="agents-title">{String(COPY.header.agents)}</h1>
-        <span className="agents-tip" data-tip={String(COPY.text.pageTip)} tabIndex={0}>
-          <Icon name="info" />
-        </span>
-        <span className="agents-sp" />
-        <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
-          {String(COPY.text.newAgent)}
-        </Button>
-      </header>
+      <PageHeader
+        title={String(COPY.header.agents)}
+        tip={String(COPY.text.pageTip)}
+        actions={
+          <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
+            {String(COPY.text.newAgent)}
+          </Button>
+        }
+      />
 
       <div className={`agents-split${detail ? ' detail' : ''}`}>
         <nav className="agents-list" aria-label={String(COPY.header.agents)}>
@@ -201,7 +184,7 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
               role="radio"
               aria-checked={s.name === slot}
               className={s.name === slot ? 'on' : ''}
-              data-tone={laneTone(s.name)}
+              data-lane={laneOf(s.name)}
               onClick={() => void pick(s.name)}
             >
               <b>

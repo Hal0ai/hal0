@@ -1,0 +1,14 @@
+/* One lane mechanism. `data-lane` sets --lane (the colour). */
+[data-lane='agent'] { --lane: var(--lane-agent); }
+[data-lane='code'] { --lane: var(--lane-code); }
+[data-lane='img'] { --lane: var(--lane-img); }
+[data-lane='memory'] { --lane: var(--lane-memory); }
+[data-lane='fast'] { --lane: var(--lane-fast); }
+[data-lane='scratch'] { --lane: var(--lane-scratch); }
+[data-lane='stt'] { --lane: var(--lane-stt); }
+[data-lane='tts'] { --lane: var(--lane-tts); }
+[data-lane='embed'] { --lane: var(--lane-embed); }
+[data-lane='rerank'] { --lane: var(--lane-rerank); }
+[data-lane='hal0'] { --lane: var(--accent); }
+[data-lane='other'] { --lane: var(--lane-other); }
+[data-lane='free'] { --lane: transparent; }

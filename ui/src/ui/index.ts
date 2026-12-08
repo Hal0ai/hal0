@@ -1,12 +1,14 @@
 export { emptyCopy, type Copy } from './copy-type'
 export { AgentMark, AgentMarks } from './AgentMark'
 export { SlotPill } from './SlotPill'
+export { agentLane, laneOf } from './lane'
 export { backendLabel, bytes, count, duration, relTime } from './format'
 export { Banner } from './Banner'
 export { Button } from './Button'
 export { ConfirmModal } from './ConfirmModal'
 export { Drawer } from './Drawer'
 export { Menu } from './Menu'
+export { PageHeader } from './PageHeader'
 export { Modal } from './Modal'
 export { Tip } from './Tip'
 export { ToastHost, toast } from './Toast'
@@ -29,6 +31,6 @@ export type { IconName } from './icons'
 
 /** Class names owned by the shared set; areas must not restyle them (list-lint). */
 export const SHARED_CLASSES: readonly string[] = [
-  'u-btn', 'u-iconbtn', 'u-chip', 'u-switch', 'u-seg', 'u-tabs', 'u-tab', 'u-card', 'u-kv', 'u-banner',
+  'u-btn', 'u-iconbtn', 'u-chip', 'u-switch', 'u-seg', 'u-tabs', 'u-tab', 'u-pagehead', 'u-card', 'u-kv', 'u-banner',
   'u-strip', 'u-list', 'u-agent', 'u-agents', 'u-slotpill', 'u-menu', 'u-drawer', 'u-modal', 'u-scrim', 'u-toast', 'u-field', 'u-input', 'u-meter', 'u-spark', 'u-empty', 'u-icon', 'u-mark',
 ]

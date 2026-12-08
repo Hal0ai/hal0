@@ -59,14 +59,18 @@
 .app-rail-dot[data-on='true'] {
   background: var(--ok);
 }
-.app-main[data-area='chat'] {
+.app-main[data-area='chat'],
+.app-main[data-area='agents'] {
+  --page-pad: 0;
   padding: 0;
   overflow: hidden;
 }
 .app-main {
+  --page-pad: var(--space-6);
+  --head-pad: var(--space-6);
   min-width: 0;
   overflow: auto;
-  padding: var(--space-5);
+  padding: var(--page-pad);
 }
 .app-gate {
   display: grid;
@@ -109,7 +113,8 @@
     display: none;
   }
   .app-main {
+    --page-pad: var(--space-4);
+    --head-pad: var(--space-4);
     grid-row: 1;
-    padding: var(--space-4);
   }
 }

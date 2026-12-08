@@ -184,11 +184,6 @@
   }
 }
 
-.se-page h1 {
-  margin: 0;
-  font-size: var(--text-xl);
-  font-weight: var(--weight-bold);
-}
 .se-sec > svg {
   flex: 0 0 auto;
   color: var(--fg-3);

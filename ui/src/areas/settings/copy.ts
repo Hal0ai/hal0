@@ -197,6 +197,7 @@ export const COPY: Copy = {
     set: 'Set',
   },
   text: {
+    pageTip: 'How this box is reached, stored, updated and kept healthy. Changes wait for Apply.',
     pickFile: 'Choose file',
     noMatch: 'No setting matches that.',
     noHits: 'Nothing found.',

@@ -11,28 +11,25 @@
   height: var(--mono-size);
   border-radius: 50%;
   background: var(--bg-3);
-  border: var(--border-w) solid var(--line-strong);
-  color: var(--fg-2);
+  border: var(--border-w) solid var(--lane, var(--line-strong));
+  color: var(--lane, var(--fg-2));
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-weight: var(--weight-bold);
 }
 .u-agent-more {
-  color: var(--fg-3);
+  --lane: var(--fg-3);
 }
 .u-slotpill {
   display: inline-flex;
   align-items: center;
   padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-sm);
-  border: var(--border-w) solid var(--line-strong);
+  border: var(--border-w) solid var(--lane, var(--line-strong));
   background: var(--bg-2);
+  color: var(--lane, var(--fg));
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-}
-.u-slotpill-utility {
-  color: var(--mem);
-  border-color: var(--mem-line);
 }
 .u-slotpill-off {
   opacity: 0.5;
