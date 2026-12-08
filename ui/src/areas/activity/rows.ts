@@ -2,6 +2,8 @@ import { useQueries } from '@tanstack/react-query'
 import { apiGet } from '../../api/client'
 import { useHardware, type Hardware } from '../../api/hooks/useHardware'
 import { useServicesHealth } from '../../api/hooks/useServicesHealth'
+import { GPU_PINNED_LONG, GPU_PINNED_SHORT, gpuUtilReading } from '../../lib/gpuUtil'
+import { useSlotActivity } from '../../api/hooks/useSlotActivity'
 import { useSlots, type Slot } from '../../api/hooks/useSlots'
 import { useStatsHardware, type StatsHardware } from '../../api/hooks/useStatsHardware'
 import { useStatsPower, type StatsPower } from '../../api/hooks/useStatsPower'
@@ -11,6 +13,7 @@ import { V2, useAreaQuery } from '../../api/v2'
 import type { Agent, PluginHealth } from '../../api/v2/types'
 import type { Tone } from '../../ui'
 import { COPY } from './copy'
+import { DISK_LOW_SHARE, HOT_C, type VerdictInput } from './verdict'
 
 /** The states in which a slot holds a model and can answer (src/hal0/slots/state.py, DISPATCHABLE_STATES). */
 export const LOADED_SLOT_STATES = new Set(['ready', 'serving', 'idle'])
@@ -63,16 +66,24 @@ export interface HardwareRow {
   key: string
   metric: string
   value: string
+  /** A second line under the value (the disk's share that is free); empty when there is none. */
+  sub: string
   /** The reading as a number, for the trail; null when the sensor is absent. */
   raw: number | null
+  /** History from the box, oldest first; empty when only the live trail is known. */
   points: number[]
+  /** ok, or warn when the reading is high enough to look at. */
+  tone: 'ok' | 'warn'
+  /** What the reading is, said once, for the info icon. */
+  tip: string
 }
 
 export interface HardwareInput {
   stats: StatsHardware | undefined
   power: StatsPower | null
-  throughput: ThroughputHistory | null
   hardware: Hardware | undefined
+  /** The fleet duty series of /api/stats/activity, oldest first. */
+  fleet?: { gpu_util: Array<number | null>; npu_util: Array<number | null> }
 }
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
@@ -82,34 +93,55 @@ const celsius = (v: number | null) => (v === null ? '' : `${Math.round(v)} C`)
 const watts = (v: number | null) => (v === null ? '' : `${Math.round(v)} W`)
 const gb = (v: number | null) => (v === null ? '' : `${v.toFixed(1)} GB`)
 
+
+const series = (xs: Array<number | null> | undefined) => (xs ?? []).map((v) => (v === null ? 0 : v * 100))
+
 export function hardwareRows(input: HardwareInput): HardwareRow[] {
   const stats = input.stats
   const power = input.power
-  const samples = input.throughput?.samples ?? []
-  const speed = samples.length > 0 ? (num(samples[samples.length - 1]?.total_tps) ?? null) : null
-  const points = samples.map((s) => num(s.total_tps) ?? 0)
-  const memory = stats?.memory
-  const diskMb = num(input.hardware?.diskFreeMb)
-  const gpu = num(stats?.gpu_util)
-  const cpu = num(stats?.cpu_util)
-  const npu = num(stats?.npu_util)
-  const free = num(memory?.ram.free_gb)
+  const diskTotal = num(input.hardware?.diskTotalMb)
+  // Nothing read yet looks like 0 free of 0: that is no reading, not an empty disk.
+  const diskMb = diskTotal === 0 && !input.hardware?.diskFreeMb ? null : num(input.hardware?.diskFreeMb)
+  // The route returns utilisation as a 0..1 fraction (hardware.py gpu_util, cpu_util).
+  const frac = (v: unknown) => {
+    const n = num(v)
+    return n === null ? null : n * 100
+  }
+  const gpu = frac(stats?.gpu_util)
+  const pinned = gpuUtilReading(stats).pinned
+  const cpu = frac(stats?.cpu_util)
+  const npu = frac(stats?.npu_util)
   const temp = num(power?.gpu_temp_c) ?? num(power?.cpu_temp_c)
   const watt = num(power?.gpu_power_w)
   const disk = diskMb === null ? null : diskMb / 1024
+  const share = diskMb !== null && diskTotal !== null && diskTotal > 0 ? diskMb / diskTotal : null
+  const row = (
+    key: string,
+    metric: string,
+    value: string,
+    raw: number | null,
+    tip: string,
+    extra: Partial<HardwareRow> = {},
+  ): HardwareRow => ({ key, metric, value, sub: '', raw, points: [], tone: 'ok', tip, ...extra })
   return [
-    { key: 'gpu', metric: COPY.label.gpu, value: pct(gpu), raw: gpu, points: [] },
-    { key: 'cpu', metric: COPY.label.cpu, value: pct(cpu), raw: cpu, points: [] },
-    { key: 'npu', metric: COPY.label.npu, value: pct(npu), raw: npu, points: [] },
-    { key: 'memory', metric: COPY.label.memoryFree, value: gb(free), raw: free, points: [] },
-    { key: 'temp', metric: COPY.label.temperature, value: celsius(temp), raw: temp, points: [] },
-    { key: 'power', metric: COPY.label.power, value: watts(watt), raw: watt, points: [] },
-    { key: 'disk', metric: COPY.label.disk, value: gb(disk), raw: disk, points: [] },
-    { key: 'speed', metric: COPY.label.speed, value: speed === null ? '' : `${speed.toFixed(0)} tok/s`, raw: speed, points },
+    row('gpu', COPY.label.gpu, pinned ? GPU_PINNED_SHORT : pct(gpu), gpu, pinned ? GPU_PINNED_LONG : String(COPY.tip.hwGpu), {
+      // A pinned counter is not a load: no line for it.
+      points: pinned ? [] : series(input.fleet?.gpu_util),
+    }),
+    row('npu', COPY.label.npu, pct(npu), npu, String(COPY.tip.hwNpu), { points: series(input.fleet?.npu_util) }),
+    row('cpu', COPY.label.cpu, pct(cpu), cpu, String(COPY.tip.hwCpu)),
+    row('temp', COPY.label.temperature, celsius(temp), temp, String(COPY.tip.hwTemp), {
+      tone: temp !== null && temp >= HOT_C ? 'warn' : 'ok',
+    }),
+    row('power', COPY.label.power, watts(watt), watt, String(COPY.tip.hwPower)),
+    row('disk', COPY.label.disk, gb(disk), disk, String(COPY.tip.hwDisk), {
+      sub: share === null ? '' : `${Math.round(share * 100)}% ${COPY.label.free}`,
+      tone: share !== null && share <= DISK_LOW_SHARE ? 'warn' : 'ok',
+    }),
   ]
 }
 
-/** One slot that is answering. */
+/** One slot that is answering: serving a request, or holding one in flight. */
 export interface ServingRow {
   slot: string
   kind: 'model' | 'utility'
@@ -133,7 +165,7 @@ export function servingRows(input: ServingInput): ServingRow[] {
   const inflight = new Map<string, number | null>()
   for (const s of input.stats?.slots ?? []) inflight.set(s.slot_id, num(s.inflight))
   return input.slots
-    .filter((s) => LOADED_SLOT_STATES.has(String(s.state ?? '').toLowerCase()))
+    .filter((s) => String(s.state ?? '').toLowerCase() === 'serving' || (inflight.get(s.name) ?? 0) > 0)
     .map((s) => ({
       slot: s.name,
       kind: slotKind(s),
@@ -192,9 +224,14 @@ export function useVerdictInput(): {
   slots: { name: string; state: string }[]
   health: PluginHealth[]
   engine: { state: string }
-  disk: { freeBytes: number }
+  disk: { freeBytes: number; totalBytes: number }
+  tempC: number | null
+  errors: NonNullable<VerdictInput['errors']>
 } {
   const slots = useSlots()
+  const power = useStatsPower()
+  const hour = useSlotActivity('1h')
+  const week = useSlotActivity('7d')
   const hardware = useHardware()
   const services = useServicesHealth()
   const agents = useAreaAgents()
@@ -206,6 +243,14 @@ export function useVerdictInput(): {
     slots: (slots.data ?? []).map((s) => ({ name: s.name, state: String(s.state ?? '') })),
     health: plugin.health,
     engine: { state: engineState },
-    disk: { freeBytes: (hardware.data?.diskFreeMb ?? 0) * 1024 * 1024 },
+    disk: { freeBytes: (hardware.data?.diskFreeMb ?? 0) * 1024 * 1024, totalBytes: (hardware.data?.diskTotalMb ?? 0) * 1024 * 1024 },
+    tempC: num(power.data?.gpu_temp_c) ?? num(power.data?.cpu_temp_c),
+    errors: Object.entries(hour.data?.slots ?? {}).map(([slot, h]) => ({
+      slot,
+      hourRequests: h.requests,
+      hourErrors: h.errors,
+      weekRequests: week.data?.slots[slot]?.requests ?? 0,
+      weekErrors: week.data?.slots[slot]?.errors ?? 0,
+    })),
   }
 }

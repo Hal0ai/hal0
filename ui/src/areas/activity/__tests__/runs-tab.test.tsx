@@ -37,10 +37,10 @@ const mountRuns = async (id?: string, routes: Record<string, unknown> = ROUTES) 
   restore.push(stubFetch(routes))
   restore.push(stubEventSource().restore)
   const m = mount(<RunsTab route={{ area: 'activity', tab: 'runs', id, params: {} }} />)
-  await waitFor(() => m.all('.u-list[data-list=runs] .u-list-row').length > 1 || m.all('.u-banner').length > 0)
+  await waitFor(() => m.all('.u-list[data-list=actruns] .u-list-row').length > 1 || m.all('.u-banner').length > 0)
   return m
 }
-const body = (m: ReturnType<typeof mount>) => m.all('.u-list[data-list=runs] .u-list-row').filter((r) => !r.classList.contains('u-list-head'))
+const body = (m: ReturnType<typeof mount>) => m.all('.u-list[data-list=actruns] .u-list-row').filter((r) => !r.classList.contains('u-list-head'))
 
 describe('activity runs tab', () => {
   test('test_root_runs_listed_newest_first', async () => {
@@ -80,7 +80,7 @@ describe('activity runs tab', () => {
   test('test_runs_route_missing_shows_unavailable_and_other_tabs_work', async () => {
     const m = await mountRuns(undefined, { '/api/identity/agents': [] })
     expect(m.all('.u-banner').length).toBeGreaterThan(0)
-    expect(m.all('.u-list[data-list=runs]')).toHaveLength(0)
+    expect(m.all('.u-list[data-list=actruns]')).toHaveLength(0)
     m.unmount()
   })
 })

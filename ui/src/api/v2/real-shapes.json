@@ -166,6 +166,7 @@
         "cpu_name": "string",
         "cpu_threads": "number",
         "disk_free_mb": "number",
+        "disk_total_mb": "number",
         "distro": "string",
         "extra": {
           "kernel": "string"
@@ -451,6 +452,39 @@
     },
     {
       "method": "GET",
+      "path": "/api/stats/usage?window=24h",
+      "shape": {
+        "bucket_s": "number",
+        "buckets": [
+          {
+            "tokens": {},
+            "ts": "string"
+          }
+        ],
+        "by_model": [],
+        "by_slot": [],
+        "from": "string",
+        "to": "string",
+        "totals": {
+          "errors": "number",
+          "queue_ms": {
+            "p50": "null",
+            "p95": "null"
+          },
+          "requests": "number",
+          "tokens_in": "number",
+          "tokens_out": "number",
+          "tps_avg": "null",
+          "ttft_ms": {
+            "p50": "null",
+            "p95": "null"
+          }
+        },
+        "window": "string"
+      }
+    },
+    {
+      "method": "GET",
       "path": "/api/stats/hardware",
       "shape": {
         "cgroup_max_mb": "null",
@@ -460,6 +494,7 @@
         "cpu_threads": "number",
         "cpu_util": "number",
         "disk_free_mb": "number",
+        "disk_total_mb": "number",
         "distro": "string",
         "extra": {
           "kernel": "string"

@@ -153,3 +153,20 @@ export function outcomeTip(outcome: string | null | undefined): string {
   if (outcome === 'pending') return COPY.state.pending
   return COPY.state.unknown
 }
+
+export const EVENT_RANGES = ['1d', '7d', '30d', 'all'] as const
+export type EventRange = (typeof EVENT_RANGES)[number]
+
+/** The window the Events list covers; the default is the last 7 days. */
+export function eventRange(value: string | undefined): EventRange {
+  return (EVENT_RANGES as readonly string[]).includes(value ?? '') ? (value as EventRange) : '7d'
+}
+
+const RANGE_MS: Record<Exclude<EventRange, 'all'>, number> = { '1d': 86_400_000, '7d': 7 * 86_400_000, '30d': 30 * 86_400_000 }
+
+/** True when the time falls in the range; a time that does not parse stays in. */
+export function inRange(ts: string | null | undefined, range: EventRange, now: Date): boolean {
+  if (range === 'all') return true
+  const t = Date.parse(ts ?? '')
+  return !Number.isFinite(t) || now.getTime() - t <= RANGE_MS[range]
+}

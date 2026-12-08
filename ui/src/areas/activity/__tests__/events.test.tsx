@@ -3,7 +3,7 @@ import { act } from 'react'
 import { afterEach, describe, expect, test } from 'vitest'
 import { mount } from '../../../test/mount'
 import { waitForDom } from '../../../test/settle-queries'
-import { buildExport, mergeEvents, eventRows, type EventRow } from '../events'
+import { buildExport, eventRange, inRange, mergeEvents, eventRows, type EventRow } from '../events'
 import type { ActivityRecord } from '../../../api/hooks/useActivity'
 import { EventsTab } from '../EventsTab'
 import { withParam } from '../params'
@@ -60,7 +60,7 @@ describe('activity events tab', () => {
 
   test('test_drawer_shows_before_and_after_as_text', async () => {
     const { m } = await mountEvents()
-    const row = m.all('.u-list[data-list="events"] .u-list-row:not(.u-list-head)').find((r) => r.textContent?.includes('src/header.html'))
+    const row = m.all('.u-list[data-list="events"] .u-list-row:not(.u-list-head)').find((r) => r.textContent?.includes('Slot fast unloaded'))
     await act(async () => {
       row?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
     })
@@ -95,5 +95,17 @@ describe('activity events tab', () => {
       expect(row.textContent ?? '').not.toMatch(/\b(ok|error|pending|done|failed)\b/i)
     }
     m.unmount()
+  })
+})
+
+describe('events range and merges', () => {
+  test('test_range_keeps_recent_and_drops_old', () => {
+    const now = new Date('2026-12-08T12:00:00Z')
+    expect(inRange('2026-12-08T08:00:00Z', '1d', now)).toBe(true)
+    expect(inRange('2026-12-01T08:00:00Z', '1d', now)).toBe(false)
+    expect(inRange('2026-12-01T08:00:00Z', '30d', now)).toBe(true)
+    expect(inRange('2025-01-01T00:00:00Z', 'all', now)).toBe(true)
+    expect(eventRange(undefined)).toBe('7d')
+    expect(eventRange('nonsense')).toBe('7d')
   })
 })

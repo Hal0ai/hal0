@@ -1,90 +1,76 @@
-import type { SlotActivity } from '../../api/hooks/useSlotActivity'
-import type { StatsSummary } from '../../api/hooks/useStatsSummary'
+import type { StatsUsage, UsageRowRaw, UsageWindow } from '../../api/hooks/useStatsUsage'
 
-export type UsageWindow = '1h' | '24h' | '7d'
-export type UsageBy = 'slot' | 'agent' | 'model'
+export type { UsageWindow }
+export type UsageBy = 'slot' | 'model'
 
-export const USAGE_WINDOWS: readonly UsageWindow[] = ['1h', '24h', '7d']
-export const USAGE_BY: readonly UsageBy[] = ['slot', 'agent', 'model']
+export const USAGE_WINDOWS: readonly UsageWindow[] = ['1h', '24h', '7d', '30d', '90d']
+export const USAGE_BY: readonly UsageBy[] = ['slot', 'model']
 
 export interface UsageRow {
   key: string
-  /** Null when the backend does not count tokens for this row. */
-  tokens: number | null
   requests: number
   errors: number
-  /** Milliseconds. Null when the backend has no latency for this row. */
-  p50: number | null
-  p95: number | null
-}
-
-export interface UsageStats {
-  totals: { requests: number; errors: number; tokens: number | null }
-  bySlot: UsageRow[]
-  byModel: UsageRow[]
-  /** Null when the backend has no caller field, so usage by agent cannot be counted. */
-  byAgent: UsageRow[] | null
+  tokensIn: number
+  tokensOut: number
+  /** Tokens per second, null when the rows carry no speed. */
+  speed: number | null
+  /** Milliseconds to the first token, median; null when none was measured. */
+  ttft: number | null
 }
 
 export function usageWindow(value: string | undefined): UsageWindow {
-  return (USAGE_WINDOWS as readonly string[]).includes(value ?? '') ? (value as UsageWindow) : '1h'
+  return (USAGE_WINDOWS as readonly string[]).includes(value ?? '') ? (value as UsageWindow) : '24h'
 }
 
 export function usageBy(value: string | undefined): UsageBy {
   return (USAGE_BY as readonly string[]).includes(value ?? '') ? (value as UsageBy) : 'slot'
 }
 
-/** The rows of one view, busiest first. A row without a token count sorts last. */
-export function usageRows(stats: UsageStats | null, by: UsageBy): UsageRow[] {
-  if (!stats) return []
-  const rows = by === 'slot' ? stats.bySlot : by === 'model' ? stats.byModel : (stats.byAgent ?? [])
-  return [...rows].sort((a, b) => (b.tokens ?? -1) - (a.tokens ?? -1))
+const toRow = (r: UsageRowRaw): UsageRow => ({
+  key: r.key,
+  requests: r.requests,
+  errors: r.errors,
+  tokensIn: r.tokens_in,
+  tokensOut: r.tokens_out,
+  speed: r.tps_avg,
+  ttft: r.ttft_p50_ms,
+})
+
+/** The rows of the table, most tokens first (the route already sorts them). */
+export function usageRows(stats: StatsUsage | undefined, by: UsageBy): UsageRow[] {
+  return ((by === 'slot' ? stats?.by_slot : stats?.by_model) ?? []).map(toRow)
 }
 
-/** True when the backend cannot answer this view. */
-export function usageUnavailable(stats: UsageStats | null, by: UsageBy): boolean {
-  if (!stats) return false
-  return by === 'agent' && stats.byAgent === null
+/** A share of the errors, as the tile's sub-line words it. */
+export function errorShare(errors: number, requests: number): string {
+  return requests > 0 ? `${((errors / requests) * 100).toFixed(1)}%` : ''
 }
 
-const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+/** One bar of the chart: its start, and each slot's tokens in it. */
+export interface UsageBar {
+  ts: string
+  total: number
+  parts: { slot: string; tokens: number }[]
+}
 
-/**
- * The two kept rollups in one shape. The per-slot rollup (`/api/stats/activity`)
- * carries tokens and requests per slot; the summary (`/api/stats`) carries the
- * window totals and the per-model rows. Neither carries a caller, so usage by
- * agent is not available.
- */
-export function statsToUsage(summary: StatsSummary | undefined, slots: SlotActivity | undefined): UsageStats {
-  const byModel: UsageRow[] = (summary?.by_model ?? []).map((m) => ({
-    key: m.model_id,
-    tokens: null,
-    requests: (m.ok ?? 0) + (m.errors ?? 0),
-    errors: m.errors ?? 0,
-    p50: num(m.ttft_ms?.p50),
-    p95: num(m.ttft_ms?.p95),
+export function usageBars(stats: StatsUsage | undefined, slots: string[]): UsageBar[] {
+  return (stats?.buckets ?? []).map((b) => ({
+    ts: b.ts,
+    total: slots.reduce((a, s) => a + (b.tokens[s] ?? 0), 0),
+    parts: slots.map((s) => ({ slot: s, tokens: b.tokens[s] ?? 0 })),
   }))
-  const bySlot: UsageRow[] = Object.entries(slots?.slots ?? {}).map(([name, lane]) => ({
-    key: name,
-    tokens: num(lane.tokens),
-    requests: lane.requests ?? 0,
-    errors: lane.errors ?? 0,
-    p50: num(lane.ttft_p50_ms),
-    p95: null,
-  }))
-  return {
-    totals: {
-      requests: summary?.totals?.requests ?? 0,
-      errors: summary?.totals?.errors ?? 0,
-      tokens: num(summary?.totals?.tokens_completed),
-    },
-    bySlot,
-    byModel,
-    byAgent: null,
-  }
 }
 
-/** The tokens of each bucket of the window, oldest first. */
-export function usageBuckets(summary: StatsSummary | undefined): { ts: string; tokens: number }[] {
-  return (summary?.buckets ?? []).map((b) => ({ ts: b.ts, tokens: b.tokens_completed ?? 0 }))
+/** The slots that have any tokens in the window, biggest first, so the legend is short. */
+export function chartSlots(stats: StatsUsage | undefined): string[] {
+  const sum = new Map<string, number>()
+  for (const b of stats?.buckets ?? []) for (const [k, v] of Object.entries(b.tokens)) sum.set(k, (sum.get(k) ?? 0) + v)
+  return [...sum.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).map(([k]) => k)
+}
+
+/** "30 min", "2 h", "1 d": the width of a bar. */
+export function barWidth(seconds: number): string {
+  if (seconds >= 86400) return `${Math.round(seconds / 86400)} d`
+  if (seconds >= 3600) return `${Math.round(seconds / 3600)} h`
+  return `${Math.max(1, Math.round(seconds / 60))} min`
 }

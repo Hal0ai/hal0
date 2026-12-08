@@ -196,16 +196,18 @@
   --cols-backends-phone: auto 1fr auto;
   /* area: memory */
   /* area: activity */
-  --cols-hardware: minmax(6rem, 9rem) 6rem minmax(0, 1fr);
-  --cols-hardware-phone: minmax(5rem, 8rem) 5rem minmax(0, 1fr);
+  --cols-hardware: minmax(9rem, 11rem) 6rem minmax(0, 1fr);
+  --cols-hardware-phone: minmax(7.5rem, 9rem) 4.5rem minmax(0, 1fr);
   --cols-serving: minmax(0, 1.4fr) minmax(0, 1fr) 6rem 4.5rem 4rem;
   --cols-serving-phone: 1fr 5rem;
   --cols-plugin: 9rem 1fr;
   --cols-plugin-phone: 4rem 1fr;
-  --cols-usage: minmax(0, 1.3fr) 6rem 6rem 5rem 5rem 5rem;
+  --cols-usage: minmax(0, 1.3fr) 5rem 5rem 5rem 6rem 5rem 7rem;
   --cols-usage-phone: 1fr auto;
-  --cols-events: 1.5rem 6rem 9rem minmax(0, 1fr) minmax(0, 10rem) 5rem;
-  --cols-events-phone: 1.5rem 1fr 6rem;
+  --cols-actruns: calc(var(--mark-size) * 3) minmax(0, 1fr) var(--mono-size) 6rem 9rem 3rem;
+  --cols-actruns-phone: calc(var(--mark-size) * 3) minmax(0, 1fr) var(--mono-size) 5rem;
+  --cols-events: 1.5rem minmax(0, 1fr) 3rem minmax(0, 8rem) 6rem 5rem;
+  --cols-events-phone: 1.5rem 1fr 3rem;
   --cols-runs: var(--mark-size) var(--mono-size) 6rem minmax(0, 1fr) 3rem 5rem 5rem auto;
   --cols-runs-phone: var(--mark-size) var(--mono-size) minmax(0, 1fr) 5rem;
   /* area: settings */

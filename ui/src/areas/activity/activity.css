@@ -37,8 +37,14 @@
 .ac-kpi { border: var(--border-w) solid var(--line); border-radius: var(--radius-md); background: var(--bg-1); padding: var(--space-3); min-width: 0; }
 .ac-kpi b { display: block; font-family: var(--font-mono); font-size: var(--text-lg); font-weight: var(--weight-bold); white-space: nowrap; }
 .ac-kpi span { display: block; color: var(--fg-4); font-size: var(--text-xs); }
-.ac-chart { width: 100%; height: calc(var(--space-8) * 4); display: block; padding: var(--space-3) var(--space-4); box-sizing: border-box; color: var(--accent); }
-.ac-chart rect { fill: currentColor; }
+.ac-chart { padding: var(--space-3) var(--space-4); }
+.ac-chart-svg { width: 100%; height: auto; display: block; overflow: visible; }
+.ac-chart-svg rect { fill: var(--lane); }
+.ac-gl { stroke: var(--line-soft); stroke-width: 1; }
+.ac-tick { font-family: var(--font-mono); font-size: var(--text-xs); fill: var(--fg-4); }
+.ac-bar:hover rect, .ac-bar:focus rect { filter: brightness(1.25); }
+.ac-legend { display: flex; flex-wrap: wrap; gap: var(--space-4); margin: var(--space-3) 0 0; padding: 0; list-style: none; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--fg-3); }
+.ac-legend li[data-lane]::before { content: ''; display: inline-block; width: var(--space-2); height: var(--space-2); margin-right: var(--space-2); background: var(--lane); }
 
 /* logs */
 .ac-logbox { background: var(--bg); border-top: var(--border-w) solid var(--line); height: calc(var(--space-8) * 11); overflow: auto; font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.55; color: var(--fg-2); }
@@ -77,3 +83,33 @@
 [data-list='hardware'] [data-col='spark'] { padding-right: var(--space-4); }
 .ac-mem { --meter-h: var(--membar-h); }
 .ac-mem .ac-note { margin: 0; }
+
+/* hardware rows: dot, name, info icon | value | line across the rest */
+.ac-hwname { display: inline-flex; align-items: center; gap: var(--space-3); }
+.ac-info { display: inline-grid; place-items: center; color: var(--fg-4); }
+.ac-hwval { display: inline-flex; flex-direction: column; align-items: flex-end; }
+.ac-hwsub { font-style: normal; font-size: var(--text-xs); color: var(--fg-4); }
+
+/* the plugin line on Now */
+.ac-plugin { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: var(--border-w) solid var(--line); border-radius: var(--radius-md); background: var(--bg-1); flex-wrap: wrap; }
+.ac-plugin-line { color: var(--fg-3); font-size: var(--text-sm); flex: 1; min-width: 0; }
+.ac-reading { white-space: nowrap; }
+
+/* the runs list: a card, no column heads, the open run's detail inline */
+.ac-runmark { display: inline-flex; align-items: center; gap: var(--space-2); }
+.ac-chev { display: inline-grid; place-items: center; color: var(--fg-4); }
+
+.ac-kpis-6 > * { flex: 1 1 calc(var(--space-8) * 2); }
+.ac-kpi small { display: block; color: var(--fg-4); font-size: var(--text-xs); }
+.ac-kpi .ac-unit { font-style: normal; font-size: var(--text-sm); color: var(--fg-3); font-weight: var(--weight-normal, 400); }
+
+/* the log: one card, controls on top, lines, a footer */
+.ac-logbar { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; padding: var(--space-3) var(--space-4); }
+.ac-log { border: 0; border-radius: 0; border-top: var(--border-w) solid var(--line); border-bottom: var(--border-w) solid var(--line); max-height: calc(var(--space-8) * 14); }
+.ac-log-lv { display: inline-block; width: var(--space-8); color: var(--fg-4); font-size: var(--text-xs); }
+.ac-log-line[data-level='warn'] .ac-log-lv, .ac-log-line[data-level='error'] .ac-log-lv { color: inherit; }
+.ac-logfoot { display: flex; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; padding: var(--space-3) var(--space-4); font-family: var(--font-mono); font-size: var(--text-xs); }
+.ac-logfoot-r { display: inline-flex; gap: var(--space-4); align-items: center; }
+.ac-follow { display: inline-flex; gap: var(--space-2); align-items: center; color: var(--fg-3); }
+button.ac-link { background: none; border: 0; padding: 0; cursor: pointer; font: inherit; }
+.ac-cmd { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border: var(--border-w) solid var(--line); border-radius: var(--radius-md); background: var(--bg); font-family: var(--font-mono); }

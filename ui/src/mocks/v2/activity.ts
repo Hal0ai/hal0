@@ -68,8 +68,8 @@ const systemStats = (v: Variant) => ({
 })
 
 const statsHardware = (v: Variant) => ({
-  gpu_util: 38,
-  cpu_util: 22,
+  gpu_util: 0.38,
+  cpu_util: 0.22,
   npu_util: null,
   gpu_temp_c: 61,
   memory: {
@@ -100,6 +100,22 @@ const throughput = () => ({
   samples: Array.from({ length: 20 }, (_, i) => ({ ts: 1765179600 + i * 5, total_tps: 20 + (i % 5) * 6, serving_slots: i % 3 })),
   per_slot: {},
 })
+
+const USAGE_COUNT: Record<string, [number, number]> = { '1h': [60, 60], '24h': [48, 1800], '7d': [56, 10800], '30d': [60, 43200], '90d': [90, 86400] }
+const statsUsage = (v: Variant, window: string) => {
+  const [n, bucket_s] = USAGE_COUNT[window] ?? USAGE_COUNT['24h']
+  const row = (key: string, k: number) => ({ key, requests: 400 * k, errors: 3 * k, tokens_in: 640_000 * k, tokens_out: 760_000 * k, tps_avg: 31, ttft_p50_ms: 420 })
+  return {
+    window,
+    from: T,
+    to: T,
+    bucket_s,
+    buckets: Array.from({ length: n }, (_, i) => ({ ts: new Date(Date.parse(T) - (n - i) * bucket_s * 1000).toISOString(), tokens: { agent: 20_000 + (i % 7) * 3000, code: 12_000 + (i % 5) * 2000, ...(v === LONG ? { scratch: 4000 } : {}) } })),
+    totals: { requests: 898, errors: 6, tokens_in: 1_330_000, tokens_out: 1_300_000, tps_avg: 33, ttft_ms: { p50: 400, p95: 2600 }, queue_ms: { p50: 210, p95: 1130 } },
+    by_slot: [row('agent', 1), row('code', 0.6)],
+    by_model: [row(v.longModel, 1), row('embed-large-v2', 0.2)],
+  }
+}
 
 const statsSummary = (v: Variant, window: string) => ({
   window: { from: T, to: T, bucket: window },
@@ -139,7 +155,7 @@ const statsActivity = (v: Variant) => ({
   bucket_s: 60,
   buckets: 60,
   end: T,
-  fleet: { gpu_util: Array.from({ length: 60 }, (_, i) => (i % 4 === 0 ? null : 30 + (i % 9))), npu_util: [] },
+  fleet: { gpu_util: Array.from({ length: 60 }, (_, i) => (i % 4 === 0 ? null : (30 + (i % 9)) / 100)), npu_util: [] },
   slots: {
     agent: { tps: Array.from({ length: 60 }, (_, i) => 20 + (i % 7)), peak_tps: 41, tokens: 412_000, requests: 412, errors: 3, ttft_p50_ms: 420 },
     code: { tps: Array.from({ length: 60 }, (_, i) => 10 + (i % 5)), peak_tps: 31, tokens: 238_000, requests: 238, errors: 9, ttft_p50_ms: 610 },
@@ -156,6 +172,7 @@ const hardware = (v: Variant) => ({
   ram_total_mb: 65_536,
   ram_available_mb: 26_112,
   disk_free_mb: v === LONG ? 148_000 : 612_000,
+  disk_total_mb: 1_800_000,
   gpu_name: 'AMD Radeon Graphics',
   memory_kind: 'unified',
   unified_memory_mb: 65_536,
@@ -233,14 +250,17 @@ const activityRecords = (v: Variant): ActivityRecord[] => [
   },
 ]
 
+/** A time `min` minutes before now, so a range filter keeps the sample lines. */
+const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString()
+
 const journalEntries = () => ({
   entries: [
-    { id: 1, ts: '2026-12-08T08:59:10Z', source: 'hal0', level: 'info', msg: 'Slot fast unloaded after the idle timeout' },
-    { id: 2, ts: '2026-12-08T08:59:00Z', source: 'slot:code', level: 'warn', msg: 'The NPU runtime did not start, exit 1' },
-    { id: 3, ts: '2026-12-08T08:58:40Z', source: 'hal0', level: 'error', msg: 'Request cancelled by the caller' },
-    { id: 4, ts: '2026-12-08T08:58:00Z', source: 'memory', level: 'info', msg: 'Consolidation finished, 214 memories waited' },
-    { id: 5, ts: '2026-12-08T08:57:30Z', source: 'hal0', level: 'info', msg: 'The plugin bundle is loaded' },
-    { id: 6, ts: '2026-12-08T08:56:00Z', source: 'slot:fast', level: 'warn', msg: 'Model file is incomplete, the pull stopped at 47%' },
+    { id: 1, ts: ago(1), source: 'hal0', level: 'info', msg: 'Slot fast unloaded after the idle timeout' },
+    { id: 2, ts: ago(2), source: 'slot:code', level: 'warn', msg: 'The NPU runtime did not start, exit 1' },
+    { id: 3, ts: ago(3), source: 'hal0', level: 'error', msg: 'Request cancelled by the caller' },
+    { id: 4, ts: ago(4), source: 'memory', level: 'info', msg: 'Consolidation finished, 214 memories waited' },
+    { id: 5, ts: ago(5), source: 'hal0', level: 'info', msg: 'The plugin bundle is loaded' },
+    { id: 6, ts: ago(6), source: 'slot:fast', level: 'warn', msg: 'Model file is incomplete, the pull stopped at 47%' },
   ],
   next_since: 6,
 })
@@ -259,6 +279,7 @@ export const handlers: MockHandler[] = [
   GET(/^\/api\/stats\/power$/, () => ok(statsPower())),
   GET(/^\/api\/stats\/throughput\/history$/, () => ok(throughput())),
   GET(/^\/api\/stats$/, (r, s) => ok(statsSummary(variant(s), r.url.searchParams.get('window') ?? '1h'))),
+  GET(/^\/api\/stats\/usage$/, (r, s) => ok(statsUsage(variant(s), r.url.searchParams.get('window') ?? '24h'))),
   GET(/^\/api\/stats\/activity$/, (_r, s) => ok(statsActivity(variant(s)))),
   GET(/^\/api\/hardware$/, (_r, s) => ok(hardware(variant(s)))),
   GET(/^\/api\/services\/health$/, () => ok(servicesHealth())),

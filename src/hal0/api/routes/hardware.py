@@ -123,6 +123,7 @@ def _flatten_for_ui(info: dict[str, Any], gpu: GPUMemorySample | None = None) ->
         "unified_memory_mb": unified_mb,
         "is_uma": is_uma,
         "disk_free_mb": info.get("disk_free_mb", 0),
+        "disk_total_mb": info.get("disk_total_mb", 0),
         "cpu_name": info.get("cpu_model", ""),
         "cpu_cores": info.get("cpu_cores", 0),
         "cpu_threads": info.get("cpu_threads", 0),
@@ -785,6 +786,19 @@ async def stats_requests_endpoint(request: Request, window_s: int = 60) -> Reque
         payload["dedupe"] = bool(single_flight.in_flight_keys())
 
     return RequestsRollup(**payload)
+
+
+@router.get("/stats/usage")
+async def stats_usage_endpoint(request: Request, window: str = "24h") -> dict[str, Any]:
+    """``GET /api/stats/usage`` -- tokens, speed, latency and errors over ``window``
+    (``1h``|``24h``|``7d``|``30d``|``90d``, default ``24h``), per slot and per model,
+    with the tokens of each bucket per slot. See :func:`hal0.metrics.read.usage_rollup`.
+    """
+    from hal0.metrics import read as metrics_read
+
+    service = getattr(request.app.state, "metrics_service", None)
+    path = service.writer.db_path if service is not None else None
+    return await asyncio.to_thread(metrics_read.usage_rollup, path, window=window)
 
 
 @router.get("/stats/activity")

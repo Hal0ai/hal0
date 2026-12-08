@@ -1749,6 +1749,11 @@ class HardwareInfo(BaseModel):
         ge=0,
         description="Free space on /var/lib/hal0 in MiB.",
     )
+    disk_total_mb: int = Field(
+        default=0,
+        ge=0,
+        description="Size of the filesystem holding /var/lib/hal0 in MiB.",
+    )
     cgroup_max_mb: int | None = Field(
         default=None,
         ge=0,

@@ -29,7 +29,7 @@ describe('activity frame', () => {
     restore.push(stubFetch({}))
     restore.push(stubEventSource().restore)
     const m = mount(<ActivityView route={route()} />)
-    expect(m.all('.u-tab').map((t) => t.textContent)).toEqual(['Now', 'Usage', 'Events', 'Logs', 'Runs'])
+    expect(m.all('.u-tab').map((t) => t.textContent)).toEqual(['Now', 'Runs', 'Usage', 'Events', 'Logs'])
     m.unmount()
   })
 
@@ -84,15 +84,36 @@ describe('activity frame', () => {
     }
   })
 
-  test('test_bundle_build_failure_is_reported_and_retryable', async () => {
+  test('test_diagnostics_gives_the_command_and_says_there_is_no_web_route', async () => {
     restore.push(stubFetch({}))
     restore.push(stubEventSource().restore)
     const m = mount(<ActivityView route={route()} />)
     await m.click('.u-btn')
-    const banner = document.querySelector('.u-modal .u-banner')
-    expect(banner?.textContent).toContain('no web route')
-    await clickEl(document.querySelector('.u-modal .u-btn'))
-    expect(document.querySelector('.u-modal .ac-note')?.textContent).toContain('Checked again')
+    const modal = document.querySelector('.u-modal')
+    expect(modal?.querySelector('code')?.textContent).toBe('hal0 doctor bundle')
+    expect(modal?.textContent).toContain('no web route')
     m.unmount()
+  })
+})
+
+describe('verdict: failing more often and running hot', () => {
+  const base = { slots: [], health: [], engine: { state: 'unknown' }, disk: { freeBytes: 0 } }
+  test('test_slot_failing_more_often_than_its_week', () => {
+    const out = verdict({ ...base, errors: [{ slot: 'code', hourRequests: 100, hourErrors: 5, weekRequests: 1000, weekErrors: 7 }] })
+    expect(out.map((p) => p.label)).toEqual(['code'])
+  })
+  test('test_steady_error_rate_or_thin_data_is_quiet', () => {
+    const out = verdict({
+      ...base,
+      errors: [
+        { slot: 'a', hourRequests: 100, hourErrors: 5, weekRequests: 1000, weekErrors: 50 },
+        { slot: 'b', hourRequests: 5, hourErrors: 5, weekRequests: 5, weekErrors: 0 },
+      ],
+    })
+    expect(out).toEqual([])
+  })
+  test('test_hot_box_is_a_problem', () => {
+    expect(verdict({ ...base, tempC: 84 }).map((p) => p.label)).toEqual(['Temperature'])
+    expect(verdict({ ...base, tempC: 61 })).toEqual([])
   })
 })

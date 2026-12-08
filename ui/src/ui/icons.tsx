@@ -26,6 +26,7 @@ export type IconName =
   | 'map'
   | 'bolt'
   | 'tool'
+  | 'box'
   | 'bank'
   | 'lock'
   | 'key'
@@ -75,6 +76,7 @@ export const ICON_PATHS: Record<IconName, string> = {
   'menu': '<path d="M4 7h16M4 12h16M4 17h10"/>',
   'map': '<circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><circle cx="12" cy="10" r="2.4"/><path d="M6.7 7l3.4 2M17.3 7l-3.4 2M12 12.4V16"/>',
   'bolt': '<path d="M13 3 5 13h6l-1 8 8-10h-6z"/>',
+  'box': '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
   'tool': '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.2L3 17.8V21h3.2l6.3-6.3a4 4 0 0 0 5.2-5.4l-2.6 2.6-2.6-.5-.5-2.6z"/>',
   'bank': '<ellipse cx="12" cy="6" rx="7" ry="2.6"/><path d="M5 6v12c0 1.4 3.1 2.6 7 2.6s7-1.2 7-2.6V6"/>',
   'lock': '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',

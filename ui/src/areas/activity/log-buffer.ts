@@ -40,3 +40,26 @@ export function createLogBuffer(max: number): LogBuffer {
 export function buildLogExport(lines: LogLine[]): string {
   return lines.map((l) => `${l.ts} ${l.level} ${l.source} ${l.text}`).join('\n')
 }
+
+export const LOG_RANGES = ['5m', '1h', '6h', '24h'] as const
+export type LogRange = (typeof LOG_RANGES)[number]
+
+/** How far back the pane shows; the default is the last hour. */
+export function logRange(value: string | undefined): LogRange {
+  return (LOG_RANGES as readonly string[]).includes(value ?? '') ? (value as LogRange) : '1h'
+}
+
+const LOG_RANGE_MS: Record<LogRange, number> = { '5m': 300_000, '1h': 3_600_000, '6h': 21_600_000, '24h': 86_400_000 }
+
+/** True when the line falls in the range; a time that does not parse stays in. */
+export function lineInRange(ts: string, range: LogRange, now: Date): boolean {
+  const t = Date.parse(ts)
+  return !Number.isFinite(t) || now.getTime() - t <= LOG_RANGE_MS[range]
+}
+
+/** HH:MM:SS of a line, or the raw text when it is not a time. */
+export function shortTime(ts: string): string {
+  const t = Date.parse(ts)
+  if (!Number.isFinite(t)) return ts
+  return new Date(t).toLocaleTimeString([], { hour12: false })
+}

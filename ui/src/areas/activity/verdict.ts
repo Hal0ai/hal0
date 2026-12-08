@@ -25,16 +25,32 @@ export interface VerdictInput {
   slots: VerdictSlot[]
   health: PluginHealth[]
   engine: { state: string }
-  disk: { freeBytes: number }
+  disk: { freeBytes: number; totalBytes?: number }
+  /** Optional: absent in a caller that does not read them. */
+  /** Hottest chip, degrees C; null when no sensor answers. */
+  tempC?: number | null
+  /** Error counts per slot over the last hour and the last 7 days. */
+  errors?: { slot: string; hourRequests: number; hourErrors: number; weekRequests: number; weekErrors: number }[]
 }
 
 /** A slot in this state did not come up. */
 export const FAILED_SLOT_STATES = new Set(['error'])
 
-/** Below this the models disk cannot take a model pull. */
+/** Below this share free the models disk is nearly full. */
+export const DISK_LOW_SHARE = 0.1
+/** With no total known, below this the disk cannot take a model pull. */
 export const DISK_LOW_BYTES = 50 * 1024 * 1024 * 1024
 
-/** What a degraded plugin piece costs, per piece. */
+/** At or above this the box is running hot. */
+export const HOT_C = 80
+/** A slot fails more often when its last hour is at least this share and this many times its week. */
+export const FAIL_MIN_RATE = 0.03
+export const FAIL_MIN_FACTOR = 2
+/** Too few requests to say anything about a rate. */
+export const FAIL_MIN_REQUESTS = 20
+
+const pctOf = (n: number) => `${(n * 100).toFixed(1)}%`
+
 const logHref = (source: string) => toHash({ area: 'activity', tab: 'logs', params: { source } })
 const nowHref = toHash({ area: 'activity', tab: 'now', params: {} })
 
@@ -74,11 +90,36 @@ export function verdict(input: VerdictInput): VerdictProblem[] {
     })
   }
 
-  if (input.disk.freeBytes > 0 && input.disk.freeBytes < DISK_LOW_BYTES) {
+  const total = input.disk.totalBytes ?? 0
+  const diskLow = total > 0 ? input.disk.freeBytes / total <= DISK_LOW_SHARE : input.disk.freeBytes > 0 && input.disk.freeBytes < DISK_LOW_BYTES
+  if (input.disk.freeBytes > 0 && diskLow) {
     out.push({
       tone: 'warn',
       label: 'Disk',
       tip: `The models disk has ${bytes(input.disk.freeBytes)} free. A model pull may fail.`,
+      href: nowHref,
+    })
+  }
+
+  for (const e of input.errors ?? []) {
+    if (e.hourRequests < FAIL_MIN_REQUESTS) continue
+    const hour = e.hourErrors / e.hourRequests
+    const week = e.weekRequests > 0 ? e.weekErrors / e.weekRequests : 0
+    if (hour < FAIL_MIN_RATE || hour < week * FAIL_MIN_FACTOR) continue
+    out.push({
+      tone: 'warn',
+      label: e.slot,
+      tip: `${pctOf(hour)} of its requests failed in the last hour, up from ${pctOf(week)} over the week.`,
+      href: toHash({ area: 'activity', tab: 'events', params: {} }),
+      slot: e.slot,
+    })
+  }
+
+  if (input.tempC != null && input.tempC >= HOT_C) {
+    out.push({
+      tone: 'warn',
+      label: 'Temperature',
+      tip: `The box is at ${Math.round(input.tempC)} C. Sustained heat slows every slot.`,
       href: nowHref,
     })
   }

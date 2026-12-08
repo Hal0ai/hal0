@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { act } from 'react'
 import { afterEach, describe, expect, test } from 'vitest'
 import { waitForDom } from '../../../test/settle-queries'
 import { mount } from '../../../test/mount'
@@ -28,7 +29,7 @@ const ROUTES = {
     fleet: { gpu_util: 38, vram_bytes: 1, gtt_bytes: 1, power_w: 96, temp_c: 61 },
     slots: [{ slot_id: 'agent', state: 'ready', vram_bytes: 1, inflight: 0, kv_used: 0.2, ts: '2026-12-08T09:00:00Z' }],
   },
-  '/api/stats/hardware': { gpu_util: 38, cpu_util: 22, npu_util: null, gpu_temp_c: 61, memory: { ram: { limit_gb: 64, used_gb: 38, free_gb: 25, source: 'system' } } },
+  '/api/stats/hardware': { gpu_util: 0.38, cpu_util: 0.22, npu_util: null, gpu_temp_c: 61, memory: { ram: { limit_gb: 64, used_gb: 38, free_gb: 25, source: 'system' } } },
   '/api/stats/power': { gpu_power_w: 96, gpu_temp_c: 61, gpu_sclk_mhz: 1180, cpu_temp_c: 58 },
   '/api/stats/throughput/history': { window_s: 100, bucket_s: 5, samples: [{ ts: 1, total_tps: 31, serving_slots: 1 }] },
   '/api/hardware': { hostname: 'box.example', ram_total_mb: 65536, ram_available_mb: 26112, disk_free_mb: 612000 },
@@ -60,20 +61,12 @@ describe('activity now tab', () => {
     m.unmount()
   })
 
-  test('test_serving_row_per_loaded_slot_only', async () => {
+  test('test_serving_lists_only_answering_slots', async () => {
     const m = await mountNow()
     const rows = m.all('.u-list[data-list="serving"] .u-list-row:not(.u-list-head)')
-    expect(rows).toHaveLength(4)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].textContent).toContain('code')
     expect(m.text()).not.toContain('img')
-    m.unmount()
-  })
-
-  test('test_no_caller_gives_empty_agents_cell', async () => {
-    const m = await mountNow()
-    const embed = m.all('.u-list[data-list="serving"] .u-list-row:not(.u-list-head)').find((r) => r.textContent?.includes('embed'))
-    expect(embed).toBeDefined()
-    const cell = embed?.querySelector('[data-col="agents"]')
-    expect(cell?.textContent).toBe('')
     m.unmount()
   })
 
@@ -108,6 +101,29 @@ describe('activity now tab', () => {
     const m = mount(<PluginCard health={[]} missing />)
     expect(m.all('.u-banner-warn').length).toBe(1)
     expect(m.all('.u-list').length).toBe(0)
+    m.unmount()
+  })
+})
+
+describe('now row drawers', () => {
+  test('test_serving_row_opens_a_drawer_with_the_slot_link', async () => {
+    const m = await mountNow()
+    const row = m.all('.u-list[data-list="serving"] .u-list-row:not(.u-list-head)')[0]
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    const drawer = document.querySelector('.u-drawer')
+    expect(drawer?.textContent).toContain('Speed')
+    expect(drawer?.querySelector('a')?.getAttribute('href')).toContain('slots')
+    m.unmount()
+  })
+  test('test_hardware_row_opens_a_drawer_with_what_the_reading_is', async () => {
+    const m = await mountNow()
+    const row = m.all('.u-list[data-list="hardware"] .u-list-row:not(.u-list-head)')[0]
+    await act(async () => {
+      row.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    expect(document.querySelector('.u-drawer')?.textContent).toContain('What it is')
     m.unmount()
   })
 })

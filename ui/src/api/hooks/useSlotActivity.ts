@@ -7,8 +7,8 @@ import { useQuery } from '@tanstack/react-query'
 import { apiGet } from '../client'
 import { ENDPOINTS } from '../endpoints'
 
-export type ActivityWindow = '5m' | '15m' | '1h'
-export const ACTIVITY_WINDOWS: readonly ActivityWindow[] = ['5m', '15m', '1h']
+export type ActivityWindow = '5m' | '15m' | '1h' | '24h' | '7d'
+export const ACTIVITY_WINDOWS: readonly ActivityWindow[] = ['5m', '15m', '1h', '24h', '7d']
 
 export interface SlotActivityLane {
   /** Token rate per bucket, oldest → newest. */
