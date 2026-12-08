@@ -136,3 +136,12 @@
   .se-back { display: inline-flex; }
 }
 .se-holder { display: flex; align-items: center; gap: var(--space-4); min-width: 0; }
+/* The keys list on a phone: one compact block per key, no header, no stretched fold rows. */
+@media (max-width: 760px) {
+  [data-list='keys'] .u-list-head { display: none; }
+  [data-list='keys'] .u-list-cell[data-phone='1'],
+  [data-list='keys'] .u-list-cell[data-phone='2'],
+  [data-list='keys'] .u-list-cell[data-phone='3'] { min-height: 0; padding-block: var(--space-2) 0; }
+  [data-list='keys'] .u-list-cell[data-col='used'] { justify-content: flex-start; }
+  [data-list='keys'] .u-list-cell[data-col='actions'] { padding-block: var(--space-2) var(--space-3); }
+}

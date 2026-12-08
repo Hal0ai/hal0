@@ -117,7 +117,7 @@ export function KeysTable({ now = new Date() }: KeysTableProps) {
         </span>
       ),
       tip: (r) => (r.install.fingerprint ? `${COPY.tip.installFingerprint} ${r.install.fingerprint}` : r.install.id),
-      phone: 1,
+      phone: 'line',
     },
     {
       key: 'reach',
@@ -125,14 +125,14 @@ export function KeysTable({ now = new Date() }: KeysTableProps) {
       kind: 'chips',
       cell: (r) => reach(r).map((c) => <Chip key={c.key}>{c.label}</Chip>),
       tip: (r) => reach(r).map((c) => c.label).join(', '),
-      phone: 'drop',
+      phone: 1,
     },
     {
       key: 'used',
       header: COPY.header.used,
       kind: 'num',
       cell: (r) => relTime(r.install.last_seen ?? '', now),
-      phone: 3,
+      phone: 2,
     },
     {
       key: 'actions',
@@ -146,7 +146,7 @@ export function KeysTable({ now = new Date() }: KeysTableProps) {
           </>
         ),
       tip: (r) => r.install.label || r.install.id,
-      phone: 'drop',
+      phone: 3,
     },
   ]
 
