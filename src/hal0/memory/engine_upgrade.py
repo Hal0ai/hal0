@@ -92,16 +92,17 @@ HINDSIGHT_API_PIN = "1.2.3"
 
 #: Extra pip requirements installed alongside the engine pin, each one a
 #: ceiling the pinned engine needs on a dependency it does not cap itself.
-#: Empty at 1.2.3. hindsight-api 1.2.0 needed ``dateparser<1.5`` here (#3533:
-#: it unpacked each dateparser hit as ``(text, date)`` and dateparser 1.5.0
-#: returns three-tuples, so date-bounded recall silently stopped filtering).
-#: 1.2.3 narrows the hits itself (``engine/query_analyzer.py`` ``_find_dates``)
-#: and requires ``dateparser>=1.5.0``, so the old ceiling would make the
-#: install unsatisfiable. Single source of truth: install.sh's
+#: ``openai<3`` (#4416): hindsight-api 1.2.3 asks for ``openai>=1.66.0`` with
+#: no upper bound and hands the client an ``httpx.Timeout``; openai 3.x moved
+#: to ``httpx2`` and refuses it with a ``TypeError`` when the client is built,
+#: so an engine venv resolved after openai 3 was published never starts.
+#: hindsight-api 1.2.0 needed ``dateparser<1.5`` here (#3533); 1.2.3 narrows
+#: the hits itself and requires ``dateparser>=1.5.0``, so that ceiling is
+#: gone. Single source of truth: install.sh's
 #: ``HINDSIGHT_DEP_CONSTRAINTS`` shell variable must match
 #: (tests/installer/test_hindsight_pin_lockstep.py enforces it). Drop an entry
 #: once the pinned engine handles the newer release.
-ENGINE_DEP_CONSTRAINTS: tuple[str, ...] = ()
+ENGINE_DEP_CONSTRAINTS: tuple[str, ...] = ("openai<3",)
 
 #: Full unit name — must key into ``COMPANION_SERVICE_UNITS`` so the seam
 #: routes to the wrapper's ``svc-stop/svc-start hindsight`` arms (a bare
