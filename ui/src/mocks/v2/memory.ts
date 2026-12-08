@@ -18,6 +18,7 @@ interface KnowledgePageRow {
   bank: string
   state: 'fresh' | 'stale'
   updated_at: string
+  mental_model_id?: string
 }
 
 interface MentalModelRow {
@@ -49,8 +50,8 @@ const MEMORIES: MemoryItem[] = [
 ]
 
 const PAGES: KnowledgePageRow[] = [
-  { id: 'page-1', title: 'How the operator likes to work', bank: 'hal0:shared', state: 'fresh', updated_at: T },
-  { id: 'page-2', title: 'The 2.0 launch plan', bank: 'hal0:shared', state: 'stale', updated_at: '2026-12-04T09:00:00Z' },
+  { id: 'page-1', mental_model_id: 'mm-1', title: 'How the operator likes to work', bank: 'hal0:shared', state: 'fresh', updated_at: T },
+  { id: 'page-2', mental_model_id: 'mm-2', title: 'The 2.0 launch plan', bank: 'hal0:shared', state: 'stale', updated_at: '2026-12-04T09:00:00Z' },
   { id: 'page-3', title: 'This box and its slots', bank: 'hal0:shared', state: 'fresh', updated_at: T },
 ]
 
@@ -275,7 +276,27 @@ export const handlers: MockHandler[] = [
       if (!m) return missing()
       const body = (req.body ?? {}) as Record<string, unknown>
       if (typeof body.on === 'boolean') m.on = body.on
+      if (typeof body.name === 'string') m.name = body.name
       return ok(m)
+    },
+  },
+  {
+    method: 'DELETE',
+    path: new RegExp(`^/api/memory/banks/${BANK}/mental-models/${ID}$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const st = store(state)
+      st.models = st.models.filter((x) => x.id !== id)
+      return ok({})
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/knowledge-base/pages/${ID}$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const p = store(state).pages.find((x) => x.id === id)
+      return p ? ok({ ...p, content: `${p.title}: what the memories in this bank say.` }) : missing()
     },
   },
   {

@@ -35,6 +35,8 @@ export const MEM = {
   mentalModelRefresh: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/mental-models/${enc(id)}/refresh`,
   /** The knowledge base tree of one bank. src/hal0/api/routes/memory_admin.py:1128 */
   knowledgeTree: (bank: string) => `/api/memory/banks/${enc(bank)}/knowledge-base/tree`,
+  /** One knowledge page, read-only (a 1.x engine serves no edit, refresh or delete of a page). src/hal0/api/routes/memory_admin.py:1152 */
+  knowledgePage: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/knowledge-base/pages/${enc(id)}`,
   /** Create one knowledge page. src/hal0/api/routes/memory_admin.py:1134 */
   knowledgePages: (bank: string) => `/api/memory/banks/${enc(bank)}/knowledge-base/pages`,
   /** The engine card. src/hal0/api/routes/memory_admin.py:199 */
@@ -67,6 +69,8 @@ export interface KnowledgePage {
   bank: string
   state: 'fresh' | 'stale'
   updated_at: string
+  /** The mental model the page is generated from; refreshing the page refreshes that model. */
+  model_id: string | null
 }
 
 /** A mental model: a standing answer agents read instead of searching. */
@@ -338,9 +342,18 @@ export function useKnowledgePages(bank: string): AreaQuery<KnowledgePage[]> {
         bank: str(o.bank) || bank,
         state: o.state === 'stale' ? 'stale' : 'fresh',
         updated_at: str(o.updated_at),
+        model_id: str(o.mental_model_id) || null,
       }
     }),
   }
+}
+
+/** One knowledge page with its text. */
+export function useKnowledgePage(bank: string, id: string): AreaQuery<{ title: string; content: string }> {
+  const q = useAreaQuery<unknown>(['memory', 'knowledge-page', bank, id], MEM.knowledgePage(bank, id))
+  if (q.status !== 'ok') return q
+  const o = obj(q.data)
+  return { status: 'ok', data: { title: str(o.title) || str(o.name), content: str(o.content) || str(o.text) } }
 }
 
 export interface NewPage {
@@ -391,6 +404,32 @@ export function useToggleMentalModel(): MemoryMutation<ModelToggle, void> {
       await api(MEM.mentalModel(t.bank, t.id), { method: 'PATCH', body: { on: t.on } })
     },
     [['memory', 'models']],
+  )
+}
+
+export interface ModelEdit {
+  bank: string
+  id: string
+  name: string
+}
+
+/** Rename one mental model. */
+export function useEditMentalModel(): MemoryMutation<ModelEdit, void> {
+  return useMemoryMutation<ModelEdit, void>(
+    async (t) => {
+      await api(MEM.mentalModel(t.bank, t.id), { method: 'PATCH', body: { name: t.name } })
+    },
+    [['memory', 'models']],
+  )
+}
+
+/** Delete one mental model. */
+export function useDeleteMentalModel(): MemoryMutation<{ bank: string; id: string }, void> {
+  return useMemoryMutation<{ bank: string; id: string }, void>(
+    async (t) => {
+      await api(MEM.mentalModel(t.bank, t.id), { method: 'DELETE' })
+    },
+    [['memory', 'models'], ['memory', 'knowledge']],
   )
 }
 

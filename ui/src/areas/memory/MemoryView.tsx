@@ -1,7 +1,6 @@
 import { useState } from 'react'
-import { Button, ConfirmModal, EmptyState, Field, Modal, Tabs, TextInput, copyWithToast } from '../../ui'
+import { Button, ConfirmModal, Field, Modal, Tabs, TextInput, copyWithToast } from '../../ui'
 import { toHash, type Route } from '../../app/route'
-import { COPY as APP } from '../../app/copy'
 import { useSlots } from '../../api/hooks/useSlots'
 import {
   SHARED_BANK,
@@ -25,6 +24,8 @@ import {
 } from '../../api/v2/memory'
 import { MemoryDrawer } from './MemoryDrawer'
 import { MemoriesTab, type MemoryFilters } from './MemoriesTab'
+import { KnowledgeTab } from './KnowledgeTab'
+import { ModelsTab } from './ModelsTab'
 import { OverviewTab, type Issue } from './OverviewTab'
 import { COPY } from './copy'
 import './memory.css'
@@ -204,7 +205,8 @@ export function MemoryView({ route }: { route: Route }) {
         />
       ) : null}
 
-      {tab === 'knowledge' || tab === 'models' ? <EmptyState title={String(APP.text.notBuilt)} /> : null}
+      {tab === 'knowledge' ? <KnowledgeTab banks={banks} bank={bank} onBank={(b) => go({ params: { bank: b } })} /> : null}
+      {tab === 'models' ? <ModelsTab banks={banks} bank={bank} onBank={(b) => go({ params: { bank: b } })} /> : null}
 
       {selected ? (
         <MemoryDrawer
