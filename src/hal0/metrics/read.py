@@ -289,6 +289,116 @@ def models_health(
     return {"models": rows_out}
 
 
+# window -> (length, bucket count) for usage_rollup(); length / count is the bucket width.
+_USAGE_WINDOWS = {
+    "1h": (timedelta(hours=1), 60),
+    "24h": (timedelta(hours=24), 48),
+    "7d": (timedelta(days=7), 56),
+    "30d": (timedelta(days=30), 60),
+    "90d": (timedelta(days=90), 90),
+}
+_USAGE_DEFAULT_WINDOW = "24h"
+
+
+def _usage_row(key: str, rows: list[sqlite3.Row]) -> dict[str, Any]:
+    ok = sum(1 for r in rows if r["ok"])
+    tps = [r["decode_tps"] for r in rows if r["decode_tps"] is not None]
+    ttft = [r["ttft_ms"] for r in rows if r["ttft_ms"] is not None]
+    return {
+        "key": key,
+        "requests": len(rows),
+        "errors": len(rows) - ok,
+        "tokens_in": sum(r["prompt_tokens"] or 0 for r in rows),
+        "tokens_out": sum(r["completion_tokens"] or 0 for r in rows),
+        "tps_avg": (sum(tps) / len(tps)) if tps else None,
+        "ttft_p50_ms": _percentile(ttft, 0.50),
+    }
+
+
+def usage_rollup(
+    db_path: Path | str | None = None,
+    *,
+    window: str = _USAGE_DEFAULT_WINDOW,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """``GET /api/stats/usage`` payload: who used the box over a window.
+
+    ``window`` is ``1h`` | ``24h`` | ``7d`` | ``30d`` | ``90d`` (anything else
+    reads as ``24h``). ``buckets`` are equal slices oldest first, each with its
+    completion tokens per slot; ``totals`` are token counts, speed and the
+    time-to-first-token and queue-wait medians and 95th percentiles; ``by_slot``
+    and ``by_model`` are one row per name. There is no caller on a request row,
+    so there is no per-agent breakdown.
+    """
+    if window not in _USAGE_WINDOWS:
+        window = _USAGE_DEFAULT_WINDOW
+    length, count = _USAGE_WINDOWS[window]
+    bucket_s = int(length.total_seconds() // count)
+    end = now or datetime.now(UTC)
+    start = end - length
+    out: dict[str, Any] = {
+        "window": window,
+        "from": start.isoformat(),
+        "to": end.isoformat(),
+        "bucket_s": bucket_s,
+        "buckets": [
+            {"ts": (start + timedelta(seconds=i * bucket_s)).isoformat(), "tokens": {}}
+            for i in range(count)
+        ],
+        "totals": {
+            "requests": 0,
+            "errors": 0,
+            "tokens_in": 0,
+            "tokens_out": 0,
+            "tps_avg": None,
+            "ttft_ms": {"p50": None, "p95": None},
+            "queue_ms": {"p50": None, "p95": None},
+        },
+        "by_slot": [],
+        "by_model": [],
+    }
+    with connect(db_path) as conn:
+        rows = _safe_query(
+            conn,
+            "SELECT ts, slot_id, model_id, ok, prompt_tokens, completion_tokens, ttft_ms, "
+            "decode_tps, queue_ms FROM request_metric WHERE ts >= ?",
+            (start.isoformat(),),
+        )
+    if not rows:
+        return out
+    by_slot: dict[str, list[sqlite3.Row]] = {}
+    by_model: dict[str, list[sqlite3.Row]] = {}
+    for r in rows:
+        by_slot.setdefault(r["slot_id"] or "?", []).append(r)
+        by_model.setdefault(r["model_id"] or "?", []).append(r)
+        ts = _parse_ts(r["ts"])
+        if ts is None:
+            continue
+        idx = min(max(int((ts - start).total_seconds() // bucket_s), 0), count - 1)
+        tokens = out["buckets"][idx]["tokens"]
+        slot = r["slot_id"] or "?"
+        tokens[slot] = tokens.get(slot, 0) + (r["completion_tokens"] or 0)
+    total = _usage_row("", rows)
+    ttft = [r["ttft_ms"] for r in rows if r["ttft_ms"] is not None]
+    queue = [r["queue_ms"] for r in rows if r["queue_ms"] is not None]
+    out["totals"] = {
+        "requests": total["requests"],
+        "errors": total["errors"],
+        "tokens_in": total["tokens_in"],
+        "tokens_out": total["tokens_out"],
+        "tps_avg": total["tps_avg"],
+        "ttft_ms": {"p50": _percentile(ttft, 0.50), "p95": _percentile(ttft, 0.95)},
+        "queue_ms": {"p50": _percentile(queue, 0.50), "p95": _percentile(queue, 0.95)},
+    }
+    out["by_slot"] = sorted(
+        (_usage_row(k, v) for k, v in by_slot.items()), key=lambda x: -x["tokens_out"]
+    )
+    out["by_model"] = sorted(
+        (_usage_row(k, v) for k, v in by_model.items()), key=lambda x: -x["tokens_out"]
+    )
+    return out
+
+
 def requests_rollup(
     db_path: Path | str | None = None,
     *,

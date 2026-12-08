@@ -440,3 +440,53 @@ class TestSlotActivity:
         tps = metrics_read.slot_activity(db, window="5m", now=self.NOW)["slots"]["flm"]["tps"]
         assert tps[-1] == 0.2  # 1 token / 5 s bucket
         assert sum(1 for v in tps if v > 0) == 1
+
+
+class TestUsageRollup:
+    NOW = datetime(2026, 11, 15, 12, 0, 0, tzinfo=UTC)
+
+    def _db(self, tmp_path: Path) -> Path:
+        db = tmp_path / "u.db"
+        with connect(db) as conn:
+            migrate(conn)
+        return db
+
+    def _add(
+        self, db: Path, *, age_s: int, slot: str, ok: int, tin: int, tout: int, ttft: float
+    ) -> None:
+        ts = (self.NOW - timedelta(seconds=age_s)).isoformat()
+        with connect(db) as conn:
+            conn.execute(
+                "INSERT INTO request_metric (ts, request_id, slot_id, model_id, ok, prompt_tokens, "
+                "completion_tokens, ttft_ms, decode_tps, queue_ms) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (ts, f"r-{age_s}-{slot}", slot, "m-" + slot, ok, tin, tout, ttft, 30.0, 12.0),
+            )
+
+    def test_empty_db_has_zero_filled_buckets(self, tmp_path: Path) -> None:
+        out = metrics_read.usage_rollup(self._db(tmp_path), window="24h", now=self.NOW)
+        assert len(out["buckets"]) == 48
+        assert out["totals"]["requests"] == 0
+        assert out["by_slot"] == []
+
+    def test_totals_and_rows_and_buckets(self, tmp_path: Path) -> None:
+        db = self._db(tmp_path)
+        self._add(db, age_s=60, slot="agent", ok=1, tin=100, tout=200, ttft=400.0)
+        self._add(db, age_s=120, slot="agent", ok=0, tin=50, tout=0, ttft=600.0)
+        self._add(db, age_s=90, slot="code", ok=1, tin=10, tout=20, ttft=100.0)
+        out = metrics_read.usage_rollup(db, window="1h", now=self.NOW)
+        assert out["totals"]["requests"] == 3
+        assert out["totals"]["errors"] == 1
+        assert out["totals"]["tokens_in"] == 160
+        assert out["totals"]["tokens_out"] == 220
+        assert out["totals"]["queue_ms"]["p50"] == 12.0
+        assert [r["key"] for r in out["by_slot"]] == ["agent", "code"]
+        assert out["by_slot"][0]["errors"] == 1
+        assert sum(sum(b["tokens"].values()) for b in out["buckets"]) == 220
+
+    def test_every_window_and_a_bad_one(self, tmp_path: Path) -> None:
+        db = self._db(tmp_path)
+        for window, count in (("1h", 60), ("24h", 48), ("7d", 56), ("30d", 60), ("90d", 90)):
+            assert (
+                len(metrics_read.usage_rollup(db, window=window, now=self.NOW)["buckets"]) == count
+            )
+        assert metrics_read.usage_rollup(db, window="2y", now=self.NOW)["window"] == "24h"

@@ -178,3 +178,23 @@ class TestStatsActivityEndpoint:
         from hal0.security.exposure import AuthClass, classify
 
         assert classify("GET", "/api/stats/activity") is AuthClass.CLIENT
+
+
+class TestStatsUsageEndpoint:
+    def test_passes_the_window_through(self, client: TestClient, monkeypatch) -> None:
+        captured: dict = {}
+
+        def _fake(path, *, window):
+            captured["window"] = window
+            return {"window": window, "buckets": [], "totals": {}, "by_slot": [], "by_model": []}
+
+        monkeypatch.setattr("hal0.metrics.read.usage_rollup", _fake)
+        resp = client.get("/api/stats/usage?window=30d")
+        assert resp.status_code == 200
+        assert captured["window"] == "30d"
+
+    def test_is_a_client_read(self) -> None:
+        from hal0.security.exposure import AuthClass, classify
+
+        assert classify("GET", "/api/stats/usage") is AuthClass.CLIENT
+        assert classify("POST", "/api/stats/usage") is AuthClass.ADMIN
