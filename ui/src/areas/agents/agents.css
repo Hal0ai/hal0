@@ -320,6 +320,7 @@
   max-width: 100%;
   min-width: 0;
   overflow: hidden;
+  padding-left: var(--space-3);
   align-items: center;
   gap: var(--space-2);
 }

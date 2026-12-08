@@ -44,6 +44,7 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
       phone: 'line',
       cell: (i) => {
         if (i.id === 'plugin') {
+          if (health.status !== 'ok') return <StateMark tone="idle" tip={COPY.state.noReport} />
           return piece ? <StateMark tone="warn" tip={fill(String(COPY.tip.degraded), { piece })} /> : <StateMark tone="ok" tip={COPY.state.active} />
         }
         const t = tone(i, now)
@@ -54,7 +55,7 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
     },
     {
       key: 'name',
-      header: COPY.label.name,
+      header: '',
       kind: 'text',
       phone: 'line',
       cell: (i) => (
@@ -153,7 +154,7 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
   const piece = health.status === 'ok' ? degradedPiece(health.data) : null
   // This box's own plugin is a read-only row built from the plugin health, unless the box already lists one.
   const boxRow: Install | null =
-    agent.kind === 'hermes-profile' && health.status === 'ok' && !real.some((i) => i.via === 'plugin')
+    agent.kind === 'hermes-profile' && !real.some((i) => i.via === 'plugin')
       ? {
           id: 'plugin', agent: agent.name, label: String(COPY.label.thisBox), created_at: '', last_seen: null, revoked_at: null,
           memory_mode: 'hooks', via: 'plugin', has_model_key: false, fingerprint: '', headless: false,

@@ -176,6 +176,7 @@ export const COPY: Copy = {
     active: 'Active',
     stale: 'Unused 90 days',
     revoked: 'Revoked',
+    noReport: 'The plugin has not reported yet',
   },
   text: {
     loading: 'Loading the agents.',

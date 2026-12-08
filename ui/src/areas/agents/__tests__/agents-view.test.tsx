@@ -128,7 +128,9 @@ describe('the agent list', () => {
   test('test_degraded_plugin_outranks_a_ready_slot_in_the_row_mark', async () => {
     stubAreaFetch([HAL0, CLAUDE])
     const m = mount(<AgentsView route={{ area: 'agents', params: {} }} />)
-    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    for (let i = 0; i < 40 && !document.querySelector('.agents-row-sub .u-mark-warn'); i++) {
+      await act(async () => { await new Promise((r) => setTimeout(r, 25)) })
+    }
     const rows = all('.agents-row')
     expect(rows[0].querySelector('.agents-row-sub .u-mark')?.className).toContain('u-mark-warn')
     expect(rows[1].querySelector('.agents-row-sub .u-mark')?.className).toContain('u-mark-ok')

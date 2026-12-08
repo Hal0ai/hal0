@@ -160,3 +160,23 @@ describe('revoking', () => {
     m.unmount()
   })
 })
+
+describe('a Hermes profile installs', () => {
+  test('test_hermes_profile_shows_this_box_row_when_plugin_health_is_missing', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) =>
+        Promise.resolve(url.includes('/installs') ? json({ installs: [] }) : json({ error: { code: 'not_found' } }, 404)),
+      ),
+    )
+    const hermes: Agent = { ...AGENT, name: 'hermes', kind: 'hermes-profile' }
+    const m = mount(<Installs agent={hermes} baseUrl="https://box" />)
+    await settle()
+    const rows = all('.u-list[data-list="installs"] .u-list-row:not(.u-list-head)')
+    expect(rows.length).toBe(1)
+    expect(rows[0].textContent).toContain(String(COPY.label.thisBox))
+    expect(rows[0].querySelector('[data-tip]')?.getAttribute('data-tip')).toBe(String(COPY.state.noReport))
+    expect(button(document.body, String(COPY.action.add))).toBeUndefined()
+    m.unmount()
+  })
+})

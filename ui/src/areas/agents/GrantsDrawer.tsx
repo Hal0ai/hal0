@@ -90,8 +90,8 @@ const SLOT_COLUMNS: Column<ReachRow>[] = [
 
 const DELEGATE_COLUMNS: Column<ReachRow>[] = [
   { key: 'lead', header: '', kind: 'mark', cell: (r) => r.lead, phone: 'line' },
-  { key: 'name', header: COPY.header.name, kind: 'text', cell: (r) => r.name, tip: (r) => r.nameTip, phone: 'line' },
-  { key: 'detail', header: COPY.header.detail, kind: 'text', cell: (r) => r.detail, tip: (r) => r.detailTip, phone: 'drop' },
+  { key: 'name', header: '', kind: 'text', cell: (r) => r.name, tip: (r) => r.nameTip, phone: 'line' },
+  { key: 'detail', header: '', kind: 'text', cell: (r) => r.detail, tip: (r) => r.detailTip, phone: 'drop' },
   { key: 'grant', header: '', kind: 'actions', cell: (r) => r.control, phone: 'line' },
 ]
 
