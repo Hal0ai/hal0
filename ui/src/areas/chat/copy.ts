@@ -12,6 +12,8 @@ export const TEXT = {
   projectFailed: 'The project is still here.',
   plainNotice: 'The rich view broke, so this reply is plain text.',
   asksYou: 'Smart and auto will ask until a judge slot and a test command are set.',
+  imageRefused: 'This slot runs a model that cannot see images. Pick a vision slot on the Slots page.',
+  fileRefused: 'Only images can be attached to a message.',
 } as const
 
 export const COPY: Copy = {
