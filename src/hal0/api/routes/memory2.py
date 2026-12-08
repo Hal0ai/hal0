@@ -268,7 +268,10 @@ async def _get(client: MemoryEngine, bank: str, memory_id: str) -> dict[str, Any
     """One memory from one bank, or ``None`` when the bank has no such id."""
     try:
         async with asyncio.timeout(ENGINE_TIMEOUT_S):
-            return await client.get_memory(bank_id=bank, memory_id=memory_id)
+            found: dict[str, Any] | None = await client.get_memory(
+                bank_id=bank, memory_id=memory_id
+            )
+            return found
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 404:
             return None
