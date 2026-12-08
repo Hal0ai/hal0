@@ -64,7 +64,7 @@ export function Secrets() {
         </>
       ),
       tip: (s) => s.name,
-      phone: 'drop',
+      phone: 'line',
     },
   ]
 
