@@ -21,3 +21,12 @@ forEachViewport('settings key table is aligned', async ({ page }) => {
   await expectAlignedList(page, 'keys')
   await expectCleanText(page)
 })
+
+forEachViewport('settings storage and hardware lists are aligned', async ({ page }) => {
+  await page.goto('/#settings/storage')
+  await expectAlignedList(page, 'storage')
+  await expectCleanText(page)
+  await page.goto('/#settings/hardware')
+  await expectAlignedList(page, 'devices')
+  await expectCleanText(page)
+})

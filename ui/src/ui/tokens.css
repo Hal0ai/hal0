@@ -116,5 +116,9 @@
   /* area: settings */
   --cols-keys: 34px 64px minmax(0, 1fr) 200px 96px 88px;
   --cols-keys-phone: 24px 56px minmax(0, 1fr) 76px;
+  --cols-storage: 34px minmax(0, 1fr) 120px 120px;
+  --cols-storage-phone: 24px minmax(0, 1fr) 88px;
+  --cols-devices: 34px minmax(0, 1fr) 200px 120px;
+  --cols-devices-phone: 24px minmax(0, 1fr) 150px;
   /* area: runs */
 }

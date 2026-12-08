@@ -53,7 +53,6 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { section: 'updates', id: 'rollback', label: COPY.label.rollback, words: 'previous version' },
   { section: 'storage', id: 'folder', label: COPY.label.modelFolder, words: 'models path move' },
   { section: 'storage', id: 'space', label: COPY.label.space, words: 'disk free size' },
-  { section: 'storage', id: 'retention', label: COPY.label.retention, words: 'logs events usage days' },
   { section: 'hardware', id: 'devices', label: COPY.label.devices, words: 'gpu npu cpu memory' },
   { section: 'hardware', id: 'scan', label: COPY.label.scan, words: 'rescan probe' },
   { section: 'secrets', id: 'stored', label: COPY.label.stored, words: 'token provider key value' },
