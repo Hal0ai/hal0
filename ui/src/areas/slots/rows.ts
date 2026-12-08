@@ -114,6 +114,11 @@ export interface ProfileRow {
   slots: string[]
   /** The slots that launch with the profile right now. */
   loaded: string[]
+  /** A built-in the person changed, and whether a release has since shipped a newer default. */
+  edited: boolean
+  defaultUpdated: boolean
+  /** What the built-in ships with, to restore to. */
+  shipped: { ctx: number | null; flags: string } | null
 }
 
 export interface BackendRow {
@@ -539,6 +544,9 @@ export function profileRows(profiles: unknown[], slots: SlotRow[] = []): Profile
       parallel: parallel === undefined ? null : Number(parallel),
       slots: slots.filter((s) => s.profile === name).map((s) => s.name),
       loaded: slots.filter((s) => s.profile === name && s.state === 'loaded').map((s) => s.name),
+      edited: o.edited === true,
+      defaultUpdated: o.default_updated === true,
+      shipped: o.default && typeof o.default === 'object' ? { ctx: num(asObj(o.default).ctx_size), flags: str(asObj(o.default).flags) ?? '' } : null,
     }
   })
 }

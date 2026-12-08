@@ -67,6 +67,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const testProvider = useAreaMutation('POST', (body: { name: string }) => ROUTES.upstreamTest(body.name), { invalidate: [['upstreams']] })
   const removeProvider = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.upstream(body.name), { invalidate: [['upstreams']] })
   const createProfile = useAreaMutation('POST', () => ROUTES.profiles, { invalidate: [['profiles']] })
+  const restoreProfile = useAreaMutation('POST', (body: { name: string }) => `${ROUTES.profile(body.name)}/restore`, { invalidate: [['profiles']] })
   const updateProfile = useAreaMutation('PUT', (body: { name: string; body: Record<string, unknown> }) => ROUTES.profile(body.name), { invalidate: [['profiles']] })
   const deleteProfile = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.profile(body.name), { invalidate: [['profiles']] })
   const pullImage = useAreaMutation('POST', (body: { id: string }) => ROUTES.runnerImagePull(body.id), { invalidate: [['runner-images']] })
@@ -179,9 +180,11 @@ export function SlotsModelsView({ route }: { route: Route }) {
     if (action.kind === 'save' && profile) {
       const flags = withParallel(action.flags ?? profile.flags, action.parallel ?? null)
       const body = { name: action.name ?? profile.name, ctx_size: action.ctx ?? null, flags, intent: profile.description }
-      // A built-in is never saved over: only a duplicate (a new name) is created.
+      // A new name makes a duplicate; the same name edits the profile where it is, a built-in too.
       if (body.name !== profile.name) void run(body.name, () => createProfile.run(body), say('profileSaved'))
-      else if (!profile.builtIn) void run(profile.name, () => updateProfile.run({ name: profile.name, body }), say('profileSaved'))
+      else void run(profile.name, () => updateProfile.run({ name: profile.name, body }), say('profileSaved'))
+    } else if (action.kind === 'restore' && profile) {
+      void run(profile.name, () => restoreProfile.run({ name: profile.name }), say('profileRestored'))
     } else if (action.kind === 'delete' && profile) {
       void run(profile.name, () => deleteProfile.run({ name: profile.name }), say('profileDeleted'))
     }

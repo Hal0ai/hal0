@@ -50,14 +50,31 @@ function tab() {
 const labels = (m: ReturnType<typeof tab>) => m.all('.slots-acts .u-iconbtn').map((b) => b.getAttribute('aria-label'))
 
 describe('profiles tab', () => {
-  test('test_built_in_profile_has_no_edit_or_delete', () => {
+  test('test_built_in_profile_is_editable_but_not_deletable_and_restores_only_when_edited', () => {
     const m = tab()
-    const builtIn = m.all('.u-list-row[data-list=profiles]:not(.u-list-head)')[0]
-    const icons = [...builtIn.querySelectorAll<HTMLElement>('.slots-acts .u-iconbtn')].map((b) => b.getAttribute('aria-label'))
-    expect(icons).toContain('View')
+    const rows = m.all('.u-list-row[data-list=profiles]:not(.u-list-head)')
+    const icons = [...rows[0].querySelectorAll<HTMLElement>('.slots-acts .u-iconbtn')].map((b) => b.getAttribute('aria-label'))
+    expect(icons).toContain('Edit')
     expect(icons).toContain('Duplicate')
-    expect(icons).not.toContain('Edit')
     expect(icons).not.toContain('Delete')
+    expect(icons).not.toContain('Restore default')
+    m.unmount()
+  })
+
+  test('test_edited_built_in_shows_chips_and_restore_shows_the_difference', async () => {
+    const edited = profileRows(
+      [{ name: 'code', seed: true, runtime_family: 'llama-server', runner: 'standard', ctx_size: 65536, flags: '-np 2', intent: 'Coding', edited: true, default_updated: true, default: { ctx_size: 32768, flags: '-np 2' } }],
+      [],
+    )
+    const m = mount(<ProfilesTab profiles={edited} pending={null} onAction={() => {}} />)
+    expect(m.q('.u-list-row[data-list=profiles]:not(.u-list-head)').textContent).toContain('edited')
+    const restore = m.q('[aria-label="Restore default"]')
+    await act(async () => {
+      restore.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    const dialog = document.body.querySelector('.u-modal')?.textContent ?? ''
+    expect(dialog).toContain('66k')
+    expect(dialog).toContain('33k')
     m.unmount()
   })
 

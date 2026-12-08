@@ -31,6 +31,9 @@ interface ProfileFixture {
   runtime_family: string
   intent: string
   used_by: string[]
+  edited: boolean
+  default_updated: boolean
+  default: { flags: string; ctx_size: number | null } | null
 }
 
 interface ModelFixture {
@@ -277,9 +280,9 @@ const defaultPulls = (): PullFixture[] => [
 ]
 
 const defaultProfiles = (): ProfileFixture[] => [
-  { name: 'agent', flags: '-fa on -ctk q8_0 -np 4', resolved_flags: '-fa on -ctk q8_0 -np 4', ctx_size: 32768, seed: true, runner: 'standard', runtime_family: 'llama-server', intent: 'Long-context agent', used_by: ['agent'] },
-  { name: 'code', flags: '-fa on -ctk q8_0 -np 2', resolved_flags: '-fa on -ctk q8_0 -np 2', ctx_size: 65536, seed: true, runner: 'standard', runtime_family: 'llama-server', intent: 'Coding agent', used_by: ['code'] },
-  { name: 'fast', flags: '-fa on -np 8', resolved_flags: '-fa on -np 8', ctx_size: 8192, seed: false, runner: 'standard', runtime_family: 'llama-server', intent: 'Short answers', used_by: ['fast'] },
+  { name: 'agent', flags: '-fa on -ctk q8_0 -np 4', resolved_flags: '-fa on -ctk q8_0 -np 4', ctx_size: 32768, seed: true, runner: 'standard', runtime_family: 'llama-server', intent: 'Long-context agent', used_by: ['agent'], edited: false, default_updated: false, default: null },
+  { name: 'code', flags: '-fa on -ctk q8_0 -np 2', resolved_flags: '-fa on -ctk q8_0 -np 2', ctx_size: 65536, seed: true, runner: 'standard', runtime_family: 'llama-server', intent: 'Coding agent', used_by: ['code'], edited: true, default_updated: true, default: { flags: '-fa on -ctk q8_0 -np 2', ctx_size: 32768 } },
+  { name: 'fast', flags: '-fa on -np 8', resolved_flags: '-fa on -np 8', ctx_size: 8192, seed: false, runner: 'standard', runtime_family: 'llama-server', intent: 'Short answers', used_by: ['fast'], edited: false, default_updated: false, default: null },
 ]
 
 const runnerImages = () => ({
@@ -481,6 +484,9 @@ export const handlers: MockHandler[] = [
         runtime_family: 'llama-server',
         intent: typeof body.intent === 'string' ? body.intent : '',
         used_by: [],
+        edited: false,
+        default_updated: false,
+        default: null,
       }
       store.profiles.push(profile)
       return ok(profile)
@@ -496,10 +502,29 @@ export const handlers: MockHandler[] = [
       const store = storeFor(state)
       const profile = store.profiles.find((p) => p.name === name)
       if (!profile) return missing()
-      if (profile.seed) return { status: 409, body: { error: { code: 'profiles.seed_immutable', message: 'Built-in profiles are read-only' } } }
+      if (profile.seed && !profile.default) profile.default = { flags: profile.flags, ctx_size: profile.ctx_size }
       if (typeof body.ctx_size === 'number') profile.ctx_size = body.ctx_size
       if (typeof body.flags === 'string') profile.flags = body.flags
       if (typeof body.intent === 'string') profile.intent = body.intent
+      if (profile.seed && profile.default) profile.edited = profile.ctx_size !== profile.default.ctx_size || profile.flags !== profile.default.flags
+      return ok(profile)
+    },
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/profiles/${ID}/restore$`),
+    reply: (req, state) => {
+      const m = req.url.pathname.match(new RegExp(`^/api/profiles/${ID}/restore$`)) as RegExpMatchArray
+      const profile = storeFor(state).profiles.find((p) => p.name === decodeURIComponent(m[1]))
+      if (!profile) return missing()
+      if (!profile.seed) return { status: 409, body: { error: { code: 'profiles.not_seed', message: 'Not a built-in profile' } } }
+      if (profile.default) {
+        profile.ctx_size = profile.default.ctx_size
+        profile.flags = profile.default.flags
+        profile.resolved_flags = profile.default.flags
+      }
+      profile.edited = false
+      profile.default_updated = false
       return ok(profile)
     },
   },

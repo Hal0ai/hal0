@@ -688,3 +688,39 @@
   margin: 0 calc(var(--space-4) * -1);
   padding: 0 var(--space-4);
 }
+
+.slots-diff {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.slots-diff-head,
+.slots-diff-row {
+  display: flex;
+  gap: var(--space-4);
+}
+.slots-diff-head {
+  color: var(--fg-3);
+  font-family: var(--font-sans);
+  font-size: var(--text-xs);
+}
+.slots-diff-head > span,
+.slots-diff-row > span {
+  flex: 2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slots-diff-head > span:first-child,
+.slots-diff-row > span:first-child {
+  flex: 1;
+}
+
+.slots-upd {
+  display: inline-flex;
+  flex: none;
+  color: var(--ok);
+}

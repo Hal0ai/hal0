@@ -1,10 +1,10 @@
 // The Profiles tab: how a slot launches its model.
 import { useState } from 'react'
-import { Banner, Button, Chip, ConfirmModal, EmptyState, Field, IconButton, ListGrid, Menu, Modal, SlotPill, StateMark, TextInput, type Column } from '../../ui'
+import { Banner, Button, Chip, ConfirmModal, EmptyState, Field, Icon, IconButton, ListGrid, Menu, Modal, SlotPill, StateMark, TextInput, type Column } from '../../ui'
 import { COPY, say } from './copy'
 import { ctxLabel, isValidProfileName, profileMark, type ProfileRow } from './rows'
 
-export type ProfileActionKind = 'clone' | 'edit' | 'delete' | 'save'
+export type ProfileActionKind = 'clone' | 'edit' | 'delete' | 'save' | 'restore'
 
 export interface ProfileAction {
   kind: ProfileActionKind
@@ -13,6 +13,8 @@ export interface ProfileAction {
   ctx?: number | null
   parallel?: number | null
   flags?: string
+  /** A restore the person has confirmed in its dialog. */
+  confirmed?: boolean
 }
 
 export interface ProfilesTabProps {
@@ -29,24 +31,23 @@ interface ProfileForm {
 function ProfileActions({ profile, pending, onAction }: { profile: ProfileRow; pending: boolean; onAction(action: ProfileAction): void }) {
   const reason = profile.slots.length > 0 ? `${COPY.tip.usedBySlot} ${profile.slots.join(', ')}` : undefined
   const items = [
-    profile.builtIn
-      ? { key: 'view', label: COPY.action.view, icon: 'eye' as const, onSelect: () => onAction({ kind: 'edit', profile }) }
-      : { key: 'edit', label: COPY.action.edit, icon: 'edit' as const, onSelect: () => onAction({ kind: 'edit', profile }) },
+    { key: 'edit', label: COPY.action.edit, icon: 'edit' as const, onSelect: () => onAction({ kind: 'edit', profile }) },
     { key: 'clone', label: COPY.action.duplicate, icon: 'copy' as const, onSelect: () => onAction({ kind: 'clone', profile }) },
+    ...(profile.builtIn && profile.edited ? [{ key: 'restore', label: COPY.label.restoreDefault, icon: 'refresh' as const, onSelect: () => onAction({ kind: 'restore', profile }) }] : []),
     ...(profile.builtIn
       ? []
       : [{ key: 'delete', label: COPY.action.delete, icon: 'trash' as const, danger: true, disabled: profile.slots.length > 0, tip: reason, onSelect: () => onAction({ kind: 'delete', profile }) }]),
   ]
   return (
     <span className="slots-acts" onClick={(e) => e.stopPropagation()}>
-      {profile.builtIn ? (
-        <IconButton icon="eye" label={COPY.action.view} pending={pending} onClick={() => onAction({ kind: 'edit', profile })} />
-      ) : (
-        <IconButton icon="edit" label={COPY.action.edit} pending={pending} onClick={() => onAction({ kind: 'edit', profile })} />
-      )}
+      <IconButton icon="edit" label={COPY.action.edit} pending={pending} onClick={() => onAction({ kind: 'edit', profile })} />
       <IconButton icon="copy" label={COPY.action.duplicate} pending={pending} onClick={() => onAction({ kind: 'clone', profile })} />
       {profile.builtIn ? (
-        <span className="slots-sp" aria-hidden="true" />
+        profile.edited ? (
+          <IconButton icon="refresh" label={COPY.label.restoreDefault} pending={pending} onClick={() => onAction({ kind: 'restore', profile })} />
+        ) : (
+          <span className="slots-sp" aria-hidden="true" />
+        )
       ) : (
         <IconButton icon="trash" label={COPY.action.delete} pending={pending} disabledReason={reason} onClick={() => onAction({ kind: 'delete', profile })} />
       )}
@@ -78,6 +79,16 @@ function profileColumns(pending: string | null, onAction: (action: ProfileAction
             <Chip tone={p.builtIn ? undefined : 'accent'} tip={p.builtIn ? COPY.tip.builtIn : COPY.tip.yours}>
               {p.builtIn ? COPY.label.builtIn : COPY.label.yours}
             </Chip>
+            {p.builtIn && p.edited ? (
+              <Chip tone="warn" tip={COPY.tip.builtInEdited}>
+                {COPY.label.edited}
+              </Chip>
+            ) : null}
+            {p.builtIn && p.defaultUpdated ? (
+              <span className="slots-upd" data-tip={COPY.tip.defaultUpdated} tabIndex={0} aria-label={COPY.tip.defaultUpdated}>
+                <Icon name="update" />
+              </span>
+            ) : null}
           </span>
           <span className="slots-profile-desc">{p.description}</span>
         </span>
@@ -107,8 +118,8 @@ function ProfileModal({ form, profiles, onClose, onAction }: { form: ProfileForm
   const [flags, setFlags] = useState(form.profile.flags)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // A built-in profile is shown, not edited: Duplicate makes one that can change.
-  const viewOnly = form.kind === 'edit' && form.profile.builtIn
+  // A built-in profile is edited in place and keeps its name; Restore default undoes the edits.
+  const builtInEdit = form.kind === 'edit' && form.profile.builtIn
   // An edit keeps its own name; a duplicate needs a name of its own.
   const duplicate = profiles.some((p) => p.name === name && !(form.kind === 'edit' && p.name === form.profile.name))
   const ready = isValidProfileName(name) && !duplicate && (form.kind === 'clone' ? name !== form.profile.name : true)
@@ -144,32 +155,85 @@ function ProfileModal({ form, profiles, onClose, onAction }: { form: ProfileForm
           <Button variant="ghost" onClick={onClose}>
             {COPY.action.cancel}
           </Button>
-          {viewOnly ? null : (
-            <Button variant="primary" pending={pending} disabled={!ready} onClick={() => void submit()}>
-              {COPY.action.save}
+          {builtInEdit && form.profile.edited ? (
+            <Button variant="ghost" onClick={() => onAction({ kind: 'restore', profile: form.profile })}>
+              {COPY.label.restoreDefault}
             </Button>
-          )}
+          ) : null}
+          <Button variant="primary" pending={pending} disabled={!ready} onClick={() => void submit()}>
+            {COPY.action.save}
+          </Button>
         </>
       }
     >
       <Field label={COPY.label.name} error={duplicate ? say('createRefused') : undefined}>
-        <TextInput value={name} onChange={setName} mono readOnly={viewOnly} invalid={duplicate || !isValidProfileName(name)} label={COPY.label.name} />
+        <TextInput value={name} onChange={setName} mono readOnly={builtInEdit} invalid={duplicate || !isValidProfileName(name)} label={COPY.label.name} />
       </Field>
       <Field label={COPY.label.backend}>
         <TextInput value={form.profile.backend} onChange={() => undefined} readOnly label={COPY.label.backend} />
       </Field>
       <Field label={COPY.label.context}>
-        <TextInput value={ctx} onChange={setCtx} mono readOnly={viewOnly} label={COPY.label.context} />
+        <TextInput value={ctx} onChange={setCtx} mono label={COPY.label.context} />
       </Field>
       <Field label={COPY.label.parallel}>
-        <TextInput value={parallel} onChange={setParallel} mono readOnly={viewOnly} label={COPY.label.parallel} />
+        <TextInput value={parallel} onChange={setParallel} mono label={COPY.label.parallel} />
       </Field>
       <Field label={COPY.label.flags}>
-        <TextInput value={flags} onChange={setFlags} mono readOnly={viewOnly} label={COPY.label.flags} />
+        <TextInput value={flags} onChange={setFlags} mono label={COPY.label.flags} />
       </Field>
-      {viewOnly ? <p className="slots-note">{COPY.tip.builtInView}</p> : null}
+      {builtInEdit ? <p className="slots-note">{COPY.tip.builtInName}</p> : null}
       {error ? <Banner tone="err" title={error} /> : null}
     </Modal>
+  )
+}
+
+/** What differs between the profile and its shipped default, field by field. */
+function differences(p: ProfileRow): { field: string; yours: string; shipped: string }[] {
+  if (!p.shipped) return []
+  const rows = [
+    { field: COPY.label.context, yours: ctxLabel(p.ctx), shipped: ctxLabel(p.shipped.ctx) },
+    { field: COPY.label.flags, yours: p.flags || '–', shipped: p.shipped.flags || '–' },
+  ]
+  return rows.filter((r) => r.yours !== r.shipped)
+}
+
+function RestoreProfileModal({ profile, onClose, onAction }: { profile: ProfileRow; onClose(): void; onAction(action: ProfileAction): void }) {
+  const diff = differences(profile)
+  return (
+    <ConfirmModal
+      title={COPY.label.restoreDefault}
+      open
+      onClose={onClose}
+      confirmLabel={COPY.label.restoreDefault}
+      onConfirm={async () => {
+        onAction({ kind: 'restore', profile, confirmed: true })
+      }}
+    >
+      <div className="slots-diff" role="table" aria-label={COPY.label.fieldCol}>
+        <div className="slots-diff-head">
+          <span>{COPY.label.fieldCol}</span>
+          <span>{COPY.label.yoursCol}</span>
+          <span data-tip={COPY.tip.restoreBody}>{COPY.label.defaultCol}</span>
+        </div>
+        {diff.map((r) => (
+          <div key={r.field} className="slots-diff-row">
+            <span>{r.field}</span>
+            <span data-tip={r.yours}>{r.yours}</span>
+            <span data-tip={r.shipped}>{r.shipped}</span>
+          </div>
+        ))}
+      </div>
+      <p className="slots-note">
+        {profile.loaded.length > 0 ? (
+          <>
+            {profile.loaded.map((n) => (
+              <SlotPill key={n} slot={n} kind="model" />
+            ))}{' '}
+          </>
+        ) : null}
+        {profile.loaded.length > 0 ? COPY.tip.restartsFor : COPY.tip.restoreBody}
+      </p>
+    </ConfirmModal>
   )
 }
 
@@ -193,11 +257,16 @@ function DeleteProfileModal({ profile, onClose, onAction }: { profile: ProfileRo
 export function ProfilesTab({ profiles, pending, onAction }: ProfilesTabProps) {
   const [form, setForm] = useState<ProfileForm | null>(null)
   const [removing, setRemoving] = useState<ProfileRow | null>(null)
+  const [restoring, setRestoring] = useState<ProfileRow | null>(null)
 
   const onProfileAction = (action: ProfileAction) => {
     if (action.kind === 'clone' && action.profile) setForm({ kind: 'clone', profile: action.profile })
     else if (action.kind === 'edit' && action.profile) setForm({ kind: 'edit', profile: action.profile })
     else if (action.kind === 'delete' && action.profile) setRemoving(action.profile)
+    else if (action.kind === 'restore' && action.profile && !action.confirmed) {
+      setForm(null)
+      setRestoring(action.profile)
+    }
     else onAction(action)
   }
 
@@ -211,6 +280,7 @@ export function ProfilesTab({ profiles, pending, onAction }: ProfilesTabProps) {
         empty={<EmptyState title={say('noProfiles')} />}
       />
       {form ? <ProfileModal form={form} profiles={profiles} onClose={() => setForm(null)} onAction={onProfileAction} /> : null}
+      {restoring ? <RestoreProfileModal profile={restoring} onClose={() => setRestoring(null)} onAction={onProfileAction} /> : null}
       {removing ? <DeleteProfileModal profile={removing} onClose={() => setRemoving(null)} onAction={onProfileAction} /> : null}
     </div>
   )
