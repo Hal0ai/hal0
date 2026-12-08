@@ -36,8 +36,12 @@ curl -fsSL https://hal0.dev/install.sh | sudo bash
 > plain-language walkthrough from install to your first model, slots,
 > profiles, agents and memory.
 
-> **v1.8.4 is the current stable release** (2026-11-29), a fix release on
-> 1.8.0. The 1.8 line adds the agent
+> **v1.9.0 is the current stable release** (2026-12-08). It is the release a
+> 1.x box sits on before hal0 2.0: `hal0 update` refuses a 2.0 build, the box
+> tells you when 2.0 is out, and `hal0 memory export-shared` writes the shared
+> memory bank to one archive.
+> [Upgrading to 1.9.0](docs/guides/update-and-rollback-release-notes.mdx#upgrading-to-190)
+> lists its five behaviour changes. It follows the 1.8 line, which adds the agent
 > bridge, Open WebUI's tools and shared memory, an installer component
 > checklist, an opt-in rootless podman box, slot tune overrides, the
 > optional halogen and `xdna` runners, an NPU tab and memory v3 (Hindsight
