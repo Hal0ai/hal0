@@ -255,7 +255,7 @@ function SwapModal({ row, models, slots, freeBytes, onClose, onConfirm }: { row:
       </div>
       <Field label={COPY.label.model}>
         <div role="radiogroup" aria-label={COPY.label.model} className="slots-pick">
-          {models.map((m) => {
+          {models.filter((m) => m.jobs.length === 0 || m.jobs.includes(row.job)).map((m) => {
             const f = fits({ bytes: m.bytes ?? 0 }, freeBytes + freed, row)
             const also = m.slots.filter((n) => n !== row.name)
             return (

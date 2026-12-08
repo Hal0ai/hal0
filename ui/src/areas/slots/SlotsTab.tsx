@@ -72,7 +72,11 @@ function slotColumns(pending: string | null, onAction: (a: SlotAction) => void):
   )
   return [
     { key: 'state', header: '', kind: 'mark', cell: (r) => <StateMark tone={stateTone(r.state)} tip={stateTip(r)} />, phone: 'line' },
-    { key: 'slot', header: COPY.header.slot, info: COPY.tip.slotHead, kind: 'pill', cell: (r) => <SlotPill slot={r.name} kind={r.kind} off={r.state !== 'loaded'} />, tip: (r) => r.address, phone: 'line' },
+    { key: 'slot', header: COPY.header.slot, info: COPY.tip.slotHead, kind: 'pill', cell: (r) => (
+        <span className="slots-pillbox">
+          <SlotPill slot={r.name} kind={r.kind} off={r.state !== 'loaded'} />
+        </span>
+      ), tip: (r) => r.address, phone: 'line' },
     {
       key: 'model',
       header: COPY.header.model,

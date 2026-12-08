@@ -647,3 +647,7 @@
 .slots-plug-empty .slots-mm .slots-mmtop {
   color: var(--fg-3);
 }
+[data-col='slot'] .slots-pillbox {
+  display: block;
+  width: var(--pill-w);
+}
