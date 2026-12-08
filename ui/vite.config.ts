@@ -1,6 +1,5 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
-import tailwindcss from '@tailwindcss/vite'
 import { fileURLToPath, URL } from 'node:url'
 import { readFileSync } from 'node:fs'
 
@@ -53,7 +52,6 @@ export default defineConfig({
       // to compile them at build time instead.
       include: [/\.jsx?$/, /\.tsx?$/],
     }),
-    tailwindcss(),
     versionHtmlPlugin(appVersion),
   ],
   resolve: {

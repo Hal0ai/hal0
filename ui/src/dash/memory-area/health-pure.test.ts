@@ -1,7 +1,6 @@
 // What the Health tab says, checked as text: the copy of every reason code the route can send,
 // the order and state of the path, the verdict, what a cut-short read adds, and the engine strip.
 //
-// @ts-expect-error The app's tsconfig carries no Node types on purpose; this test runs in Node.
 import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { MemoryHealthReport, MemoryHealthStep } from '@/api/hooks/useMemory'

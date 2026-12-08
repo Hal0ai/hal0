@@ -1,6 +1,5 @@
 // The all-clear line is styled by its state (#4134): only `known` may wear the clear state's
 // green. happy-dom does not apply a stylesheet, so this reads the rules themselves.
-// @ts-expect-error The app's tsconfig carries no Node types on purpose; this test runs in Node.
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 

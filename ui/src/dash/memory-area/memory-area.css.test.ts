@@ -2,7 +2,6 @@
 // every class is the area's, no outline is removed, and a state is never drawn by hue alone.
 //
 // Read from disk: vitest does not process CSS, so a `?raw` import of a stylesheet is empty here.
-// @ts-expect-error The app's tsconfig carries no Node types on purpose; this test runs in Node.
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
