@@ -78,7 +78,7 @@ def _resolve_operator(request: Request) -> Caller | None:
 
     if _bearer(request) is None and not require_auth_enabled():
         return Caller(kind="operator")
-    principal = resolve_principal(request.scope, verify_bridge=False)
+    principal = resolve_principal(dict(request.scope), verify_bridge=False)
     return Caller(kind="operator") if principal.tier == "admin" else None
 
 

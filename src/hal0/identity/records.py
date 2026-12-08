@@ -59,7 +59,7 @@ class Grants:
         kwargs: dict[str, object] = dict(data)
         for key in ("slots", "tools", "may_run"):
             if key in kwargs:
-                kwargs[key] = tuple(kwargs[key])  # type: ignore[call-overload]
+                kwargs[key] = tuple(kwargs[key])  # type: ignore[arg-type]
         return cls(**kwargs)  # type: ignore[arg-type]
 
     def to_dict(self) -> dict[str, object]:
