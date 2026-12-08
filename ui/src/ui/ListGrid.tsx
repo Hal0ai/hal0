@@ -32,7 +32,7 @@ export function ListGrid<R>({ id, columns, groups, rowKey, onRowClick, empty }: 
     <div className="u-list" role="table" data-list={id} style={{ '--list-cols': `var(--cols-${id})`, '--list-cols-phone': `var(--cols-${id}-phone)` } as CSSProperties}>
       <div className="u-list-row u-list-head" role="row" data-list={id}>
         {columns.map((c) => (
-          <div key={c.key} className="u-list-cell" role="columnheader" data-col={c.key} data-kind={c.kind} data-phone={String(c.phone)}>
+          <div key={c.key} className="u-list-cell" role="columnheader" data-col={c.key} data-kind={c.kind} data-phone={String(c.phone)} data-tip={c.header || undefined}>
             {c.header}
           </div>
         ))}
@@ -61,7 +61,9 @@ export function ListGrid<R>({ id, columns, groups, rowKey, onRowClick, empty }: 
               }
             >
               {columns.map((c) => {
-                const tip = c.tip?.(r)
+                const content = c.cell(r)
+                // An ellipsised cell always carries its full text: a plain-text cell is its own tip.
+                const tip = c.tip?.(r) ?? (typeof content === 'string' || typeof content === 'number' ? String(content) : undefined)
                 return (
                   <div
                     key={c.key}
@@ -72,7 +74,7 @@ export function ListGrid<R>({ id, columns, groups, rowKey, onRowClick, empty }: 
                     data-phone={String(c.phone)}
                     data-tip={tip}
                   >
-                    {c.cell(r)}
+                    {content}
                   </div>
                 )
               })}

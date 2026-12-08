@@ -6,6 +6,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
   width: var(--mono-size);
   height: var(--mono-size);
   border-radius: 50%;

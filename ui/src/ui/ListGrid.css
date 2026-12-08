@@ -63,3 +63,8 @@
     display: none;
   }
 }
+.u-list-head .u-list-cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
