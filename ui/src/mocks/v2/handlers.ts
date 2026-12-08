@@ -190,7 +190,7 @@ add('POST', new RegExp(`^/api/runs/${ID}/stop$`), (m, _r, s) => {
 add('GET', new RegExp(`^/api/runs/${ID}/approvals$`), (_m, _r, s) => ok({ approvals: s.approvals }))
 add('POST', new RegExp(`^/api/runs/approvals/${ID}$`), () => ok({ ok: true }))
 add('GET', new RegExp(`^/api/agents/${ID}/plugin-health$`), (m) => ok({ ...PLUGIN_HEALTH, agent: seg(m) }))
-add('GET', rx(V2.sessions), (_m, _r, s) => ok(s.sessions))
+add('GET', rx(V2.sessions), (_m, _r, s) => ok({ sessions: s.sessions }))
 add('GET', new RegExp(`^/api/chat/sessions/${ID}$`), (m, _r, s) => {
   const x = s.sessions.find((i) => i.id === seg(m))
   return x ? ok({ session: x, turns: [] }) : missing()

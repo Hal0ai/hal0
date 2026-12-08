@@ -1365,15 +1365,16 @@
           "totalReqPerSec": "number"
         }
       ]
-    }
-  ],
-  "unserved": [
+    },
     {
       "method": "GET",
       "path": "/api/chat/sessions",
-      "status": 404,
-      "area": "chat: conversation list (#4501)"
-    },
+      "shape": {
+        "sessions": []
+      }
+    }
+  ],
+  "unserved": [
     {
       "method": "GET",
       "path": "/api/agents/hal0/plugin-health",

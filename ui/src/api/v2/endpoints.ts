@@ -30,8 +30,8 @@ export const V2 = {
   runApprovals: (rootId: string) => `/api/runs/${enc(rootId)}/approvals`, // GET (exact path, runs.py:139; answers { approvals: [{ id, run_id, agent, summary }] })
   approvalDecide: (id: string) => `/api/runs/approvals/${enc(id)}`, // POST { choice: 'approve' | 'deny' } (exact: runs.py:154)
   pluginHealth: (name: string) => `/api/agents/${enc(name)}/plugin-health`, // GET (operator; 404 until the plugin reports)
-  sessions: '/api/chat/sessions', // GET (no slice-1 lane owns it)
-  session: (id: string) => `/api/chat/sessions/${enc(id)}`, // GET, PATCH, DELETE
+  sessions: '/api/chat/sessions', // GET answers { sessions: Session[] } (exact: chat_sessions.py)
+  session: (id: string) => `/api/chat/sessions/${enc(id)}`, // GET { session, turns }, PATCH { title }, DELETE; id is `<agent>:<hermes id>` or `run:<run id>`
 } as const
 
 export type V2Key = keyof typeof V2

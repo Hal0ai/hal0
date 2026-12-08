@@ -315,6 +315,46 @@ class HermesGateway:
         """``POST .../stop``: ask Hermes to stop the run; returns ``status: "stopping"``."""
         return await self._json("POST", profile, _run_path(run_id, "stop"))
 
+    # -- sessions ----------------------------------------------------------------------
+    # Hermes's own session store, served per profile (``/api/sessions``). hal0 reads and
+    # edits the conversations there rather than keeping a copy (ADR-0069).
+
+    async def list_sessions(
+        self, profile: str, *, limit: int = 50, offset: int = 0, source: str | None = None
+    ) -> list[dict[str, Any]]:
+        """``GET /api/sessions``: the profile's sessions, most recently active first."""
+        query = f"?limit={int(limit)}&offset={int(offset)}"
+        if source:
+            query += f"&source={quote(source, safe='')}"
+        out = await self._json("GET", profile, "/api/sessions" + query)
+        data = out.get("data")
+        return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+
+    async def get_session(self, profile: str, session_id: str) -> dict[str, Any]:
+        """``GET /api/sessions/<id>``: one session row (Hermes answers 404 for none)."""
+        out = await self._json("GET", profile, _session_path(session_id))
+        row = out.get("session")
+        return row if isinstance(row, dict) else {}
+
+    async def session_messages(self, profile: str, session_id: str) -> list[dict[str, Any]]:
+        """``GET /api/sessions/<id>/messages``: the transcript, oldest first."""
+        out = await self._json(
+            "GET", profile, _session_path(session_id, "messages") + "?limit=1000&order=oldest"
+        )
+        data = out.get("data")
+        return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+
+    async def rename_session(self, profile: str, session_id: str, title: str) -> dict[str, Any]:
+        """``PATCH /api/sessions/<id>`` with a title; returns the updated row."""
+        out = await self._json("PATCH", profile, _session_path(session_id), body={"title": title})
+        row = out.get("session")
+        return row if isinstance(row, dict) else {}
+
+    async def delete_session(self, profile: str, session_id: str) -> bool:
+        """``DELETE /api/sessions/<id>``: Hermes removes the row and its transcript."""
+        out = await self._json("DELETE", profile, _session_path(session_id))
+        return bool(out.get("deleted"))
+
     async def health(self, profile: str) -> int:
         """HTTP status of the profile's ``/health``; ``0`` when Hermes cannot be reached.
 
@@ -404,6 +444,11 @@ class HermesGateway:
 
 def _run_path(run_id: str, action: str = "") -> str:
     path = f"/v1/runs/{quote(run_id, safe='')}"
+    return f"{path}/{action}" if action else path
+
+
+def _session_path(session_id: str, action: str = "") -> str:
+    path = f"/api/sessions/{quote(session_id, safe='')}"
     return f"{path}/{action}" if action else path
 
 

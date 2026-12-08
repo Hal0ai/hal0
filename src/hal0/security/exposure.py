@@ -254,6 +254,8 @@ RULES: tuple[_Rule, ...] = (
     _Rule("projects api", _prefix("/api/projects"), AuthClass.OPEN),
     # 2.0 delegated runs: each route authenticates in its own dependency.
     _Rule("runs api", _prefix("/api/runs"), AuthClass.OPEN),
+    # 2.0 chat conversations: each route requires the operator in its own dependency.
+    _Rule("chat sessions api", _prefix("/api/chat/sessions"), AuthClass.OPEN),
     _Rule(
         "mcp sign-in discovery",
         _prefix("/.well-known/oauth-protected-resource"),
@@ -614,6 +616,10 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/runs/{run_id}/wait"),
         ("GET", "/api/runs/{run_id}/approvals"),
         ("POST", "/api/runs/approvals/{approval_id}"),
+        ("GET", "/api/chat/sessions"),
+        ("GET", "/api/chat/sessions/{sid}"),
+        ("PATCH", "/api/chat/sessions/{sid}"),
+        ("DELETE", "/api/chat/sessions/{sid}"),
         # 2.0 memory: each route requires an agent (hal0.identity.caller).
         ("POST", "/api/memory2/save"),
         ("POST", "/api/memory2/recall"),

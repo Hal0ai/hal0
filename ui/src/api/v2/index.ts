@@ -30,6 +30,7 @@ const ENVELOPES: { match: RegExp; key: string }[] = [
   { match: /^\/api\/identity\/agents\/[^/]+\/installs$/, key: 'installs' },
   { match: /^\/api\/projects$/, key: 'projects' },
   { match: /^\/api\/runs$/, key: 'runs' },
+  { match: /^\/api\/chat\/sessions$/, key: 'sessions' },
   { match: /^\/api\/runs\/[^/]+\/approvals$/, key: 'approvals' },
 ]
 

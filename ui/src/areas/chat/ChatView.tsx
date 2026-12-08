@@ -39,7 +39,7 @@ interface Convo {
   sent: { run: Run; task: string }[]
 }
 
-/** The conversations of this page session, kept across a visit to another area (the box stores none yet, #4501). */
+/** The conversations of this page session, a cache in front of the box's sessions (`/api/chat/sessions`), so a visit to another area keeps a chat that is still streaming. A refresh drops it and the box answers instead (#4501). */
 let kept: {
   convos: Convo[]
   curId: string | null
@@ -64,7 +64,8 @@ export function View({ route }: { route: Route }) {
   const deleteSession = useDeleteSession()
   const patchGrants = usePatchAgentGrants()
   const startRun = useStartRun()
-  // The conversations of this page session, kept here because the chat sessions route is not on the box.
+  // The conversations begun in this page session. The box keeps every conversation; these are the ones whose
+  // runs this page is still following.
   // Each holds the messages sent, oldest first; the last one is the run being streamed, the earlier ones
   // keep the text they ended with.
   const [convos, setConvos] = useState<Convo[]>(kept.convos)
@@ -88,6 +89,15 @@ export function View({ route }: { route: Route }) {
 
   const [groupBy, setGroupBy] = useState<GroupBy>('date')
   const [activeId, setActiveId] = useState<string | null>(route.params.id ?? null)
+  // The open conversation is named in the address, so a refresh finds it again: a chat begun here by its
+  // first run (`run:<id>`, which the box resolves to Hermes's session), one opened from the list by its id.
+  const openConvo = convos.find((c) => c.id === curId)
+  const addressId = openConvo ? `run:${openConvo.sent[0].run.id}` : curId === null ? activeId : curId
+  useEffect(() => {
+    if (route.area !== 'chat') return
+    const next = toHash({ area: 'chat', params: addressId ? { id: addressId } : {} })
+    if (window.location.hash !== next) window.history.replaceState(null, '', next)
+  }, [addressId, route.area])
   const [agentName, setAgentName] = useState<string | null>(null)
   const [reachOpen, setReachOpen] = useState(false)
   const [sideOpen, setSideOpen] = useState(false)
