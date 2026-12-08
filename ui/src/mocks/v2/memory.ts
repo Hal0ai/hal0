@@ -606,7 +606,46 @@ export const handlers: MockHandler[] = [
   {
     method: 'GET',
     path: new RegExp('^/api/memory/graph/status$'),
-    reply: (_req, state) => ok({ extraction_slot: store(state).slot, available_slots: ['agent', 'code', 'fast'] }),
+    reply: (_req, state) => ok({ extraction_slot: store(state).slot, available_slots: ['agent', 'code', 'fast'], served_by: store(state).slot }),
+  },
+  {
+    // The shape of get_models in memory_lanes.py, as recorded in engine-shapes.json. Decision model off and not installed, as on a new box.
+    method: 'GET',
+    path: new RegExp('^/api/memory/models$'),
+    reply: () =>
+      ok({
+        embeddings: {
+          provider: 'local',
+          model: 'hindsight-ai/hs-embed-1',
+          recorded: 'hindsight-ai/hs-embed-1',
+          recorded_provider: 'local',
+          configured: 'hindsight-ai/hs-embed-1',
+          configured_provider: 'local',
+          mixed: false,
+          needs_switch: false,
+          source: 'record',
+          recorded_at: null,
+          effective: null,
+          conflict: null,
+          record_error: null,
+          store_unavailable: null,
+        },
+        reranker: {
+          provider: 'local',
+          model: 'hindsight-ai/hs-rerank-1',
+          max_candidates: 60,
+          max_candidates_low: null,
+          max_candidates_mid: null,
+          max_candidates_high: null,
+          local_max_concurrent: null,
+          local_batch_size: null,
+          local_timeout_s: null,
+          base_url: null,
+          api_model: null,
+          timeout_s: null,
+        },
+        decision: { enabled: false, provider: 'local', model: 'hs-decision-1', reachable: false, installed: false, install_state: 'not-installed', unit_active: null },
+      }),
   },
   {
     method: 'PUT',

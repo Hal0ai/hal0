@@ -197,8 +197,6 @@ export function MemoryView({ route }: { route: Route }) {
           issues={issues}
           promoted={promoted}
           engine={engine}
-          slots={slotsQ.data ?? []}
-          consolidationSlot={slotQ.status === 'ok' ? slotQ.data.extraction_slot : ''}
           running={running}
           error={error}
           onToggle={onToggle}
@@ -206,8 +204,6 @@ export function MemoryView({ route }: { route: Route }) {
           onRunNow={(id) => void onRunNow(id)}
           onOpenMemories={(b) => go({ tab: 'memories', id: null, params: { bank: b.id } })}
           onEmptyBank={(b) => setEmptyTarget(b)}
-          onEngine={onEngine}
-          onPickSlot={onPickSlot}
           onSeeBanks={onSeeBanks}
           onSeePromoted={onSeePromoted}
           onOpenAgents={() => {
@@ -251,7 +247,19 @@ export function MemoryView({ route }: { route: Route }) {
       ) : null}
 
       {tab === 'knowledge' ? <KnowledgeTab banks={banks} bank={bank} onBank={(b) => go({ params: { bank: b } })} engineOn={engine?.reachable ?? true} /> : null}
-      {tab === 'models' ? <ModelsTab /> : null}
+      {tab === 'models' ? (
+        <ModelsTab
+          banks={banks}
+          engine={engine}
+          slots={slotsQ.data ?? []}
+          consolidation={slotQ.status === 'ok' ? slotQ.data : null}
+          error={error}
+          busy={toggleAll.pending}
+          onMode={onToggleAll}
+          onEngine={onEngine}
+          onPickSlot={onPickSlot}
+        />
+      ) : null}
 
       {selected ? (
         <MemoryDrawer

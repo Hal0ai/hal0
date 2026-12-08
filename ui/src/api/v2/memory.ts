@@ -54,6 +54,8 @@ export const MEM = {
   engine: '/api/memory/engine',
   /** The slot the engine runs on, and the slots it may use. src/hal0/api/routes/memory.py:510 */
   graphStatus: '/api/memory/graph/status',
+  /** Memory's own models: embeddings, reranker, decision model. src/hal0/api/routes/memory_lanes.py:391 */
+  models: '/api/memory/models',
   /** Set the slot the engine runs on. src/hal0/api/routes/memory.py:1045 */
   graph: '/api/memory/graph',
   /** The memory engine's lifecycle: start, stop, restart. src/hal0/api/routes/services.py:257 */
@@ -634,6 +636,8 @@ export interface EngineAction {
 export interface EngineSlot {
   extraction_slot: string
   available_slots: string[]
+  /** The slot that really serves the consolidation model, or null when none does (`served_by`). */
+  served_by: string | null
 }
 
 export function useEngineSlot(): AreaQuery<EngineSlot> {
@@ -645,8 +649,66 @@ export function useEngineSlot(): AreaQuery<EngineSlot> {
     data: {
       extraction_slot: str(o.extraction_slot),
       available_slots: list(o.available_slots).filter((s): s is string => typeof s === 'string'),
+      served_by: typeof o.served_by === 'string' && o.served_by ? o.served_by : null,
     },
   }
+}
+
+/** One of memory's own models as `GET /api/memory/models` names it. */
+export interface OwnModel {
+  provider: string
+  model: string
+}
+
+/** The embedding model: what the config asks for, and what the store was built with. */
+export interface EmbeddingModel extends OwnModel {
+  /** The store holds vectors from another model than the configured one, or from a mix: every memory needs embedding again. */
+  needsSwitch: boolean
+  recorded: string
+  recordedProvider: string
+}
+
+/** The opt-in decision model. */
+export interface DecisionModel extends OwnModel {
+  enabled: boolean
+  reachable: boolean
+  installed: boolean
+}
+
+export interface MemoryModels {
+  embedding: EmbeddingModel
+  reranker: OwnModel
+  decision: DecisionModel
+}
+
+export function toMemoryModels(raw: unknown): MemoryModels {
+  const o = obj(raw)
+  const e = obj(o.embeddings)
+  const r = obj(o.reranker)
+  const d = obj(o.decision)
+  return {
+    embedding: {
+      provider: str(e.provider),
+      model: str(e.model),
+      needsSwitch: e.needs_switch === true,
+      recorded: str(e.recorded),
+      recordedProvider: str(e.recorded_provider),
+    },
+    reranker: { provider: str(r.provider), model: str(r.model) },
+    decision: {
+      provider: str(d.provider),
+      model: str(d.model),
+      enabled: d.enabled === true,
+      reachable: d.reachable === true,
+      installed: d.installed === true,
+    },
+  }
+}
+
+export function useMemoryModels(): AreaQuery<MemoryModels> {
+  const q = useAreaQuery<unknown>(['memory', 'own-models'], MEM.models)
+  if (q.status !== 'ok') return q
+  return { status: 'ok', data: toMemoryModels(q.data) }
 }
 
 /** Set the slot the memory engine runs on. */

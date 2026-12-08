@@ -25,7 +25,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from hal0.api.middleware import error_codes
-from hal0.api.routes import memory_admin
+from hal0.api.routes import memory_admin, memory_lanes
 from hal0.memory.hindsight_client import HindsightRestClient
 from hal0.memory.refresh_policy import PolicyReport
 from tests.ui_contracts.test_v2_shapes import shape_of
@@ -252,6 +252,7 @@ _ROUTES = [
         f"/v1/default/banks/{BANK}/directives",
     ),
     ("/api/memory/refresh-policy", ""),
+    ("/api/memory/models", ""),
     ("/api/memory/banks", "/v1/default/banks"),
     (
         f"/api/memory/banks/{quote(BANK, safe='')}/memories",
@@ -301,7 +302,33 @@ class _Provider:
 
 
 @pytest.fixture
-def client() -> Any:
+def client(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    # GET /api/memory/models reads hal0.toml, the engine store and the decision unit; pin all three so the
+    # recorded shape is the same on every box (src/hal0/api/routes/memory_lanes.py get_models).
+    from hal0.config.schema import Hal0Config
+    from hal0.memory import decision_component
+    from hal0.memory.embedder_record import configured_embedder, embedder_status
+
+    cfg = Hal0Config()
+    monkeypatch.setattr(memory_lanes, "load_hal0_config", lambda: cfg)
+    monkeypatch.setattr(
+        memory_lanes,
+        "_embedder_status",
+        lambda models_cfg: embedder_status(
+            configured_embedder(models_cfg),
+            path=tmp_path / "embedder.json",
+            hs_dir=tmp_path / "hindsight",
+            evidence={},
+        ),
+    )
+    monkeypatch.setattr(decision_component, "install_state", lambda: ("not-installed", None))
+    monkeypatch.setattr(decision_component, "unit_active", lambda: None)
+
+    async def _no_decision(_cfg: Any) -> dict[str, Any]:
+        return {"reachable": False}
+
+    monkeypatch.setattr(memory_lanes, "_decision_health", _no_decision)
+
     def handler(request: httpx.Request) -> httpx.Response:
         body = _ANSWERS.get(request.url.path)
         return httpx.Response(200, json=body) if body is not None else httpx.Response(404, json={})
@@ -312,6 +339,7 @@ def client() -> Any:
     app = FastAPI()
     error_codes.install(app)
     app.include_router(memory_admin.router, prefix="/api/memory")
+    app.include_router(memory_lanes.router, prefix="/api/memory")
     app.state.refresh_policy_runner = _Runner()
     app.state.memory_provider = _Provider(HindsightRestClient(http_client=http, api_key="x"))
     with TestClient(app) as c:

@@ -14,11 +14,6 @@ const BANKS: BankRow[] = [
   { id: 'hal0:agent:hal0', name: 'hal0', kind: 'private', agent: 'hal0', consolidation: false, memories: 34, last_result: null, waiting: 0, failed: 0 },
 ]
 
-const slots = [
-  { name: 'agent', type: 'llm', group: 'chat', device: 'vulkan', state: 'ready', model: 'qwen3-8b', metrics: {} },
-  { name: 'stt', type: 'transcription', group: 'voice', device: 'cpu', state: 'idle', model: 'whisper-base', metrics: {} },
-] as never
-
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20)) })
 
 async function click(el: HTMLElement): Promise<void> {
@@ -167,8 +162,6 @@ describe('overview tab', () => {
     issues: [] as Issue[],
     promoted: 0,
     engine: { enabled: true, reachable: true, version: '1.2.0' },
-    slots,
-    consolidationSlot: 'agent',
     running: null,
     error: null,
     onToggle: vi.fn(),
@@ -176,8 +169,6 @@ describe('overview tab', () => {
     onRunNow: vi.fn(),
     onOpenMemories: vi.fn(),
     onEmptyBank: vi.fn(),
-    onEngine: vi.fn(),
-    onPickSlot: vi.fn(),
     onSeeBanks: vi.fn(),
     onSeePromoted: vi.fn(),
     ...over,
@@ -197,25 +188,11 @@ describe('overview tab', () => {
     m.unmount()
   })
 
-  test('test_consolidation_slot_picker_offers_model_slots_only', async () => {
-    const props = overview()
-    const m = mount(<OverviewTab {...props} />)
-    expect(m.container.querySelector('select')).toBeNull()
-    const pick = m.q('.mm-slotpick')
-    expect(pick.textContent).toContain('agent')
-    await click(pick)
-    const options = [...document.querySelectorAll('[role=menuitem]')].map((o) => o.textContent?.trim())
-    expect(options).toEqual(['agent'])
-    await click(document.querySelector('[role=menuitem]') as HTMLElement)
-    expect(props.onPickSlot).toHaveBeenCalledWith('agent')
-    m.unmount()
-  })
-
   test('test_engine_stopped_shows_start_and_issue_in_strip', async () => {
     serveFetch({ engineStopped: true })
     const m = mount(<MemoryView route={{ area: 'memory', params: {} }} />)
     await settle()
-    const start = m.all('button').find((b) => b.textContent === COPY.action.start)
+    const start = m.all('button').find((b) => b.textContent === COPY.action.startMemory)
     expect(start).toBeTruthy()
     expect(m.q('.mm-vd').textContent).toContain(COPY.text.engineStopped)
     m.unmount()

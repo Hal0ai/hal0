@@ -38,19 +38,6 @@
   flex: 1;
 }
 
-.mm-engine-slot {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: 0 var(--space-5) var(--space-4);
-}
-
-.mm-engine-slot-label {
-  font-size: var(--text-sm);
-  color: var(--fg-3);
-  white-space: nowrap;
-}
-
 .mm-chips {
   /* The tag icons in a chip are small; the shared icon size is the default. */
   --icon-size: var(--icon-size-sm);
@@ -230,17 +217,6 @@
   font-variant-numeric: tabular-nums;
 }
 .mm-vd-figs span { font-size: var(--text-xs); color: var(--fg-3); }
-.mm-setline {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  flex-wrap: wrap;
-  padding: var(--space-3) var(--space-5);
-  border-top: var(--border-w) solid var(--line);
-  font-size: var(--text-sm);
-  color: var(--fg-3);
-}
-.mm-setline .mm-engine { padding: 0; }
 
 @media (max-width: 760px) {
   .mm-vd-figs { width: 100%; justify-content: space-between; }
@@ -457,3 +433,60 @@
   font-size: var(--text-sm);
 }
 .mm-stale-strip span { flex: 1; }
+
+/* Models tab: the two modes, the engine card. */
+.mm-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+.mm-mode {
+  flex: 1 1 var(--chip-w-md);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+  color: var(--fg-3);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.mm-mode:hover { border-color: var(--line-strong); }
+.mm-mode[aria-checked='true'] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--fg-2);
+}
+.mm-mode:disabled { cursor: default; opacity: 0.6; }
+.mm-mode-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--fg);
+  font-size: var(--text-md);
+  font-weight: var(--weight-bold);
+}
+.mm-mode-dot {
+  width: var(--icon-size);
+  height: var(--icon-size);
+  border: var(--border-w) solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  display: inline-grid;
+  place-items: center;
+}
+.mm-mode[aria-checked='true'] .mm-mode-dot { border-color: var(--accent); }
+.mm-mode[aria-checked='true'] .mm-mode-dot::after {
+  content: '';
+  width: var(--space-3);
+  height: var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+}
+.mm-note { font-size: var(--text-sm); color: var(--fg-3); }
+.mm-model-name { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--fg-2); }
+.mm-own-actions { display: inline-flex; gap: var(--space-3); }

@@ -114,6 +114,51 @@
     },
     {
       "method": "GET",
+      "path": "/api/memory/models",
+      "shape": {
+        "decision": {
+          "enabled": "boolean",
+          "install_state": "string",
+          "installed": "boolean",
+          "model": "string",
+          "provider": "string",
+          "reachable": "boolean",
+          "unit_active": "null"
+        },
+        "embeddings": {
+          "configured": "string",
+          "configured_provider": "string",
+          "conflict": "null",
+          "effective": "null",
+          "mixed": "boolean",
+          "model": "string",
+          "needs_switch": "boolean",
+          "provider": "string",
+          "record_error": "null",
+          "recorded": "string",
+          "recorded_at": "null",
+          "recorded_provider": "string",
+          "source": "string",
+          "store_unavailable": "null"
+        },
+        "reranker": {
+          "api_model": "null",
+          "base_url": "null",
+          "local_batch_size": "null",
+          "local_max_concurrent": "null",
+          "local_timeout_s": "null",
+          "max_candidates": "number",
+          "max_candidates_high": "null",
+          "max_candidates_low": "null",
+          "max_candidates_mid": "null",
+          "model": "string",
+          "provider": "string",
+          "timeout_s": "null"
+        }
+      }
+    },
+    {
+      "method": "GET",
       "path": "/api/memory/banks",
       "shape": {
         "banks": [

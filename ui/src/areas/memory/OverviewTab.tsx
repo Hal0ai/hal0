@@ -1,6 +1,6 @@
-import { Button, Icon, Menu, StateMark, relTime, type IconName } from '../../ui'
+import { Button, Icon, relTime, type IconName } from '../../ui'
 import type { BankRow, EngineState } from '../../api/v2/memory'
-import type { Agent, SlotLike } from '../../api/v2/types'
+import type { Agent } from '../../api/v2/types'
 import { BanksCard } from './BanksCard'
 import { COPY, text } from './copy'
 
@@ -21,9 +21,6 @@ export interface OverviewTabProps {
   /** Promoted memories in the shared bank. */
   promoted: number
   engine: EngineState | null
-  slots: SlotLike[]
-  /** The slot the engine runs on, or the empty string for its own model. */
-  consolidationSlot: string
   running: string | null
   error: string | null
   onToggle: (id: string, on: boolean) => void
@@ -31,8 +28,6 @@ export interface OverviewTabProps {
   onRunNow: (id: string) => void
   onOpenMemories: (bank: BankRow) => void
   onEmptyBank: (bank: BankRow) => void
-  onEngine: (action: 'start' | 'stop' | 'restart') => void
-  onPickSlot: (slot: string) => void
   onSeeBanks: () => void
   onSeePromoted: () => void
   onOpenAgents: () => void
@@ -50,8 +45,6 @@ export function OverviewTab(props: OverviewTabProps) {
     issues,
     promoted,
     engine,
-    slots,
-    consolidationSlot,
     running,
     error,
     onToggle,
@@ -59,8 +52,6 @@ export function OverviewTab(props: OverviewTabProps) {
     onRunNow,
     onOpenMemories,
     onEmptyBank,
-    onEngine,
-    onPickSlot,
     onSeeBanks,
     onSeePromoted,
     onOpenAgents,
@@ -69,7 +60,6 @@ export function OverviewTab(props: OverviewTabProps) {
 
   const engineOn = engine !== null && engine.enabled && engine.reachable
   const offPrivate = banks.filter((b) => b.kind === 'private' && !b.consolidation).length
-  const modelSlots = slots.filter((s) => (s.type === 'llm' || s.type === 'text') && Boolean(s.model))
 
   const total = banks.reduce((n, b) => n + b.memories, 0)
   const waiting = banks.reduce((n, b) => n + b.waiting, 0)
@@ -153,45 +143,6 @@ export function OverviewTab(props: OverviewTabProps) {
             {COPY.action.openModels}
             <Icon name="right" />
           </Button>
-        </div>
-        <div className="mm-setline">
-          <div className="mm-engine" data-tip={COPY.tip.engine} title="">
-            <StateMark tone={engineOn ? 'ok' : 'err'} tip={engineOn ? COPY.state.engineOn : COPY.state.engineOff} />
-            <span className="mm-engine-text">
-              {engine?.version ? text.engineVersion(engine.version) : COPY.label.engine}
-            </span>
-          </div>
-          <div className="mm-engine-slot">
-            <span className="mm-engine-slot-label">{COPY.label.runsOn}</span>
-            <Menu
-              label={COPY.label.runsOn}
-              trigger={
-                <button type="button" className="u-btn u-btn-ghost u-btn-sm mm-slotpick" aria-label={`${COPY.label.runsOn}: ${consolidationSlot || COPY.text.noSlot}`}>
-                  <span>{consolidationSlot || COPY.text.noSlot}</span>
-                  <Icon name="caret" />
-                </button>
-              }
-              items={[
-                ...(consolidationSlot ? [consolidationSlot] : []),
-                ...modelSlots.filter((s) => s.name !== consolidationSlot).map((s) => s.name),
-              ].map((name) => ({ key: name, label: name, icon: name === consolidationSlot ? ('ok' as const) : undefined, onSelect: () => onPickSlot(name) }))}
-            />
-          </div>
-          <span className="mm-spacer" />
-          {engineOn ? (
-            <>
-              <Button variant="ghost" size="sm" onClick={() => onEngine('stop')}>
-                {COPY.action.stop}
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => onEngine('restart')}>
-                {COPY.action.restart}
-              </Button>
-            </>
-          ) : (
-            <Button variant="primary" size="sm" onClick={() => onEngine('start')}>
-              {COPY.action.start}
-            </Button>
-          )}
         </div>
       </section>
 

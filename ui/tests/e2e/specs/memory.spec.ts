@@ -26,13 +26,14 @@ forEachViewport('the memories list is aligned', async ({ page }) => {
 
 forEachViewport('the knowledge list is aligned', async ({ page }) => {
   await page.goto('/#memory/knowledge')
-  await expectAlignedList(page, 'knowledge')
+  await expectAlignedList(page, 'mental-models')
+  await expectAlignedList(page, 'directives')
   await expectCleanText(page)
 })
 
-forEachViewport('the mental models list is aligned', async ({ page }) => {
+forEachViewport('the memory models list is aligned', async ({ page }) => {
   await page.goto('/#memory/models')
-  await expectAlignedList(page, 'mental-models')
+  await expectAlignedList(page, 'memory-models')
   await expectCleanText(page)
 })
 
@@ -44,8 +45,9 @@ for (const [name, viewport] of [['wide', WIDE], ['phone', PHONE]] as const) {
       for (const [path, id] of [
         ['/#memory', 'banks'],
         ['/#memory/memories', 'memories'],
-        ['/#memory/knowledge', 'knowledge'],
-        ['/#memory/models', 'mental-models'],
+        ['/#memory/knowledge', 'mental-models'],
+        ['/#memory/knowledge', 'directives'],
+        ['/#memory/models', 'memory-models'],
       ] as const) {
         await page.goto(path)
         await expectAlignedList(page, id)
@@ -95,8 +97,8 @@ test('empty a bank with the typed name', async ({ page }) => {
   await expect(confirm).toBeEnabled()
 })
 
-test('the engine can be stopped', async ({ page }) => {
-  await page.goto('/#memory')
+test('the engine can be stopped from the Models tab', async ({ page }) => {
+  await page.goto('/#memory/models')
   await page.getByRole('button', { name: 'Stop' }).click()
   await expect(page.locator('[data-tip="Memory engine stopped"]').first()).toBeAttached()
 })
@@ -111,7 +113,6 @@ test('switch to the graph and open a node', async ({ page }) => {
 test('a missing banks route shows Unavailable for the card and the rest of the tab still works', async ({ page }) => {
   await failRoute(page, 'GET', /\/api\/memory\/banks$/, 404)
   await page.goto('/#memory')
-  await expect(page.getByText('Memory engine', { exact: true }).first()).toBeVisible()
   await expect(page.getByRole('button', { name: 'Retry' }).first()).toBeVisible()
 })
 
