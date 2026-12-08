@@ -74,7 +74,7 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
       key: 'memory',
       header: '',
       kind: 'pill',
-      phone: 2,
+      phone: 'drop',
       cell: (i) =>
         i.memory_mode === 'hooks' ? (
           <Chip tone="mem" tip={COPY.tip.memoryAuto}>
@@ -100,7 +100,7 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
       key: 'seen',
       header: COPY.label.seen,
       kind: 'num',
-      phone: 1,
+      phone: 'drop',
       cell: (i) => (
         <span data-tip={i.revoked_at ? COPY.tip.installRevokedSeen : fill(COPY.tip.installSeen, { seen: i.last_seen ?? COPY.label.none })}>
           {i.last_seen ? relTime(i.last_seen, new Date(now)) : COPY.label.none}

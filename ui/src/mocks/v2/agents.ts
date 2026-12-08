@@ -30,7 +30,7 @@ const T = '2026-12-08T09:00:00Z'
 
 /** Installs the sample data does not carry: a stale one, a revoked one, one without hooks. */
 const DEMO_INSTALLS: Install[] = [
-  { id: 'inst-3', agent: 'claude-code', label: 'ci runner', created_at: T, last_seen: null, revoked_at: null, memory_mode: 'tools-only', via: 'signin', has_model_key: false, fingerprint: 'e4c7', headless: true },
+  { id: 'inst-3', agent: 'claude-code', label: 'ci job', created_at: T, last_seen: null, revoked_at: null, memory_mode: 'tools-only', via: 'signin', has_model_key: false, fingerprint: 'e4c7', headless: true },
   { id: 'inst-4', agent: 'claude-code', label: 'old workstation', created_at: '2026-03-02T09:00:00Z', last_seen: '2026-03-04T09:00:00Z', revoked_at: null, memory_mode: 'hooks', via: 'signin', has_model_key: false, fingerprint: '2b58', headless: false },
   { id: 'inst-5', agent: 'claude-code', label: 'retired box', created_at: '2026-01-04T09:00:00Z', last_seen: '2026-01-06T09:00:00Z', revoked_at: '2026-02-01T09:00:00Z', memory_mode: 'hooks', via: 'plugin', has_model_key: true, fingerprint: '96d1', headless: false },
 ]
@@ -61,6 +61,7 @@ const LONG_AGENTS: Agent[] = [
       tools: ['hal0-admin', 'hal0-memory', 'hal0-agents', 'web', 'files', 'terminal'],
     },
   },
+  { ...AGENTS[1], name: 'zyxwvutsrqponmlkjihgfedcba987654' },
 ]
 const LONG_INSTALLS: Install[] = [
   { id: 'inst-long-1', agent: LONG_AGENT_NAME, label: 'a very long install label for the grid', created_at: T, last_seen: '2026-12-08T11:40:00Z', revoked_at: null, memory_mode: 'hooks', via: 'signin', has_model_key: true, fingerprint: 'a1b2c3d4', headless: false },
