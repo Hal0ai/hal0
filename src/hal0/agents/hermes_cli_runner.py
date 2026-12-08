@@ -200,6 +200,8 @@ def config_set(
         return run(
             [str(hermes_bin), "config", "set", key, value],
             check=True,
+            # Never the caller's stdin (#4539).
+            stdin=subprocess.DEVNULL,
             env=env,
             capture_output=True,
             text=True,

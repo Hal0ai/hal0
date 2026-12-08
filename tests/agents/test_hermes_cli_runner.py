@@ -103,7 +103,14 @@ def test_direct_set_is_todays_argv_and_env(as_account) -> None:
     )
     argv, kw = rec.calls[0]
     assert argv == [str(_BIN), "config", "set", "model.default", "hal0/agent"]
-    assert kw == {"check": True, "env": env, "capture_output": True, "text": True}
+    # stdin is closed: the tool must never wait on the caller's input (#4539).
+    assert kw == {
+        "check": True,
+        "stdin": subprocess.DEVNULL,
+        "env": env,
+        "capture_output": True,
+        "text": True,
+    }
 
 
 def test_direct_migrate_is_todays_argv_and_env(as_account) -> None:
