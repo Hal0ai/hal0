@@ -294,9 +294,10 @@ and in `bridge.db` as a hash; it is not shown anywhere else.
   not create a new `openwebui`. Open WebUI keeps running without hal0's tools,
   and `hal0 doctor` reports the revoked client.
 - **The admin connection is an opt-in** with
-  `hal0 bridge scopes openwebui agents memory admin`. Open WebUI runs with
-  sign-in off by default, so it hands every person who can reach port 3001 a
-  chat model that can call hal0's admin tools (gated ones still wait in the
+  `hal0 bridge scopes openwebui agents memory admin`. It hands every person who can use Open WebUI a
+  chat model that can call hal0's admin tools: with Open WebUI's sign-in on
+  (a fresh install), that is everyone with an account; on a box installed
+  with sign-in off, it is everyone who can reach port 3001 (gated ones still wait in the
   approval inbox). Several admin tools return very large answers. Leave it off
   unless you are the only person who reaches Open WebUI, and treat it as an
   operator credential.
