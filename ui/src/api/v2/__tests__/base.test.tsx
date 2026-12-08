@@ -90,7 +90,7 @@ describe('mock layer', () => {
     const missing: string[] = []
     for (const key of Object.keys(V2) as V2Key[]) {
       const entry = V2[key]
-      const path = typeof entry === 'function' ? entry('x') : entry
+      const path = typeof entry === 'function' ? (entry as (...a: string[]) => string)('x', 'y') : entry
       for (const method of V2_METHODS[key]) {
         if (!resolveMock(method, path, {}, mockState())) missing.push(`${method} ${path}`)
       }

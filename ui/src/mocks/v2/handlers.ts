@@ -96,7 +96,7 @@ add('POST', rx(V2.memorySave), (_m, r, s) => {
   return ok(item)
 })
 add('POST', rx(V2.memoryRecall), (_m, _r, s) => ok(s.memories))
-add('GET', new RegExp(`^/api/memory/${ID}$`), (m, _r, s) => {
+add('GET', new RegExp(`^/api/memory2/${ID}$`), (m, _r, s) => {
   const x = s.memories.find((i) => i.id === seg(m))
   return x ? ok(x) : missing()
 })
@@ -123,11 +123,11 @@ add('DELETE', new RegExp(`^/api/projects/${ID}$`), (m, _r, s) => {
   s.projects = s.projects.filter((x) => x.slug !== seg(m))
   return ok({ ok: true })
 })
-add('GET', new RegExp(`^/api/runs/${ID}/merge$`), () => ok(MERGE))
-add('POST', new RegExp(`^/api/runs/${ID}/merge$`), () => ok({ state: 'merged', sha: 'abc1234', undo_tag: 'hal0/undo-1', mode: 'manual' }))
-add('POST', new RegExp(`^/api/runs/${ID}/merge/decline$`), () => ok({ state: 'declined' }))
-add('POST', new RegExp(`^/api/runs/${ID}/merge/undo$`), () => ok({ state: 'undone' }))
-add('GET', rx(V2.runs), (_m, _r, s) => ok(s.runs))
+add('GET', new RegExp(`^/api/projects/${ID}/runs/${ID}/merge-request$`), () => ok(MERGE))
+add('POST', new RegExp(`^/api/projects/${ID}/runs/${ID}/merge$`), () => ok({ sha: 'abc1234', undo_tag: 'hal0/undo-1', mode: 'manual' }))
+add('POST', new RegExp(`^/api/projects/${ID}/runs/${ID}/decline$`), () => ok({ state: 'declined' }))
+add('POST', new RegExp(`^/api/projects/${ID}/undo$`), () => ok({ undone: 'hal0/undo-1' }))
+add('GET', rx(V2.runs), (_m, _r, s) => ok({ runs: s.runs }))
 add('POST', rx(V2.runs), (_m, r, s) => {
   const run: Run = { ...RUNS[0], id: `run-${s.runs.length + 1}`, task: String(asObj(r.body).task ?? '') }
   s.runs.push(run)

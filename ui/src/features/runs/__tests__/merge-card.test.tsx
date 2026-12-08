@@ -49,7 +49,7 @@ const stubFetch = (status: number, body: unknown) => {
 }
 
 function RealHarness({ merge, mode = 'manual' }: { merge: MergeView; mode?: MergeMode }) {
-  const actions = useMergeActions('run-1')
+  const actions = useMergeActions('run-1', 'proj', 'main', merge)
   return <MergeCard runId="run-1" merge={merge} mode={mode} target="main" actions={actions} />
 }
 
@@ -111,6 +111,7 @@ describe('MergeCard', () => {
       await Promise.all([button.click(), button.click()])
     })
     expect(calls.filter((c) => c.includes('/merge'))).toHaveLength(1)
+    expect(calls.some((c) => c.includes('/api/projects/proj/runs/run-1/merge'))).toBe(true)
     m.unmount()
   })
 

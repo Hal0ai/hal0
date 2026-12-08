@@ -52,6 +52,8 @@ export interface Run {
   started_at: string | null
   ended_at: string | null
   rich: boolean
+  /** The branch the run was cut from, when the backend says. The merge target is the same branch. */
+  base?: string
 }
 
 export interface RunTreeNode extends Run {

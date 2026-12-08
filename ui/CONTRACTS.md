@@ -42,16 +42,17 @@ Area data helpers: `useAreaQuery` and `useAreaMutation` in `src/api/v2/index.ts`
 |---|---|---|
 | `agents`, `agentGrants` | `GET/POST /api/identity/agents`, `PATCH /api/identity/agents/{name}/grants` | exact (`src/hal0/api/routes/agents2.py:112,117,130`); list answers `{ agents: [...] }` |
 | `installs`, `installRevoke`, `installRotate` | `GET/POST /api/identity/agents/{name}/installs`, `POST /api/identity/installs/{id}/revoke`, `POST /api/identity/installs/{id}/rotate` | exact (`agents2.py:148,157,177,193`); list answers `{ installs: [...] }`; `via`, `has_model_key`, `fingerprint`, `headless` not served |
-| `memorySave`, `memoryRecall`, `memory` | `POST /api/memory/save`, `POST /api/memory/recall`, `GET /api/memory/{id}` | exact |
+| `memorySave`, `memoryRecall`, `memory` | `POST /api/memory2/save`, `POST /api/memory2/recall`, `GET /api/memory2/{id}` | exact (`memory2.py:193,224,250`); the flip re-points them at `/api/memory`. Save takes `{ text, project?, private, kind }` and nothing else; recall answers `{ items }` |
 | `banks`, `bank` | `GET /api/memory/banks`, `PATCH /api/memory/banks/{id}` | proposed |
 | `projects` | `GET/POST /api/projects` | exact path (`src/hal0/api/routes/projects2.py:145,150`); list answers `{ projects: [...] }`, the UI still expects an array |
 | `project` | `PATCH /api/projects/{slug}` | exact path (`projects2.py:164`); `DELETE` is not served |
-| `runMerge`, `runMergeDo`, `runMergeDecline`, `runMergeUndo` | `GET/POST /api/runs/{id}/merge`, `POST .../merge/decline`, `POST .../merge/undo` | differs: the backend serves `POST /api/projects/{slug}/runs/{run_id}/merge-request`, `POST .../merge` and `POST /api/projects/{slug}/undo` (`projects2.py:178,224,243`), no read and no decline; UI not moved yet |
+| `runMerge`, `runMergeDo`, `runMergeDecline`, `runMergeUndo` | `GET /api/projects/{slug}/runs/{id}/merge-request`, `POST .../merge` `{ target }`, `POST .../decline`, `POST /api/projects/{slug}/undo` `{ undo_tag }` | exact (`projects2.py:239,277,257,300`); the merge view has no `files` yet, and an undo leaves the stored view as `merged`, so the page records `undone` itself |
 | `run`, `runSteer`, `runStop` | `GET /api/runs/{id}`, `POST .../steer`, `POST .../stop` | exact (`src/hal0/api/routes/runs.py:107,116,124`) |
-| `runs` | `GET/POST /api/runs` | `POST` exact (`runs.py:92`); `GET` list proposed, not served |
-| `runTree`, `runEvents`, `runAnswer` | `GET /api/runs/{id}/tree`, `.../events`, `POST .../answer` | proposed; no backend route yet |
+| `runs` | `GET/POST /api/runs` | exact (`runs.py:119,104`); the list answers `{ runs: [...] }` |
+| `runTree`, `runEvents` | `GET /api/runs/{id}/tree`, `GET /api/runs/{id}/events` | exact (`runs.py:144,178`); `children` is flat, shallowest first; events are SSE with `seq`, `since` and `Last-Event-ID` |
+| `runAnswer` | `POST /api/runs/{id}/answer` | proposed; the backend has no route |
 | `runApprovals`, `approvalDecide` | `GET /api/runs/{id}/approvals`, `POST /api/runs/approvals/{id}` | exact (`runs.py:139,154`); list answers `{ approvals: [{ id, run_id, agent, summary }] }`, decide takes `{ choice: approve or deny }` |
-| `pluginHealth` | `GET /api/agents/{name}/plugin-health` | proposed |
+| `pluginHealth` | `GET /api/agents/{name}/plugin-health` | proposed; the backend only takes the agent's `POST` report (`plugin_telemetry.py:76`), no read |
 | `sessions`, `session` | `GET /api/chat/sessions`, `GET/PATCH/DELETE /api/chat/sessions/{id}` | proposed; no slice-1 lane owns it |
 | consent form | `GET /oauth/authorize`, `POST /oauth/consent` | exact; server-rendered, not called by the UI |
 

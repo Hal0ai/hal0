@@ -209,14 +209,14 @@ export const handlers: MockHandler[] = [
   },
   {
     method: 'POST',
-    path: new RegExp('^/api/memory/save$'),
+    path: new RegExp('^/api/memory2/save$'),
     reply: (req, state) => {
       const body = (req.body ?? {}) as Record<string, unknown>
       const s = store(state)
       const item: MemoryItem = {
         id: `mem-${s.memories.length + 1}`,
         text: String(body.text ?? ''),
-        bank: String(body.bank ?? 'hal0:shared'),
+        bank: body.private === true ? 'hal0:agent:operator' : 'hal0:shared',
         tags: [],
         kind: 'fact',
         agent: 'hal0',
@@ -252,7 +252,7 @@ export const handlers: MockHandler[] = [
   },
   {
     method: 'GET',
-    path: new RegExp(`^/api/memory/(?!engine$|graph$|banks$)${ID}$`),
+    path: new RegExp(`^/api/memory2/${ID}$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
       const m = store(state).memories.find((x) => x.id === id)

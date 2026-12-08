@@ -152,6 +152,7 @@ const owned = (state: MockState) => {
 
 const ID = '([^/]+)'
 const ok = (body: unknown) => ({ status: 200, body })
+const invalid = () => ({ status: 422, body: { error: { code: 'validation_error', message: 'Invalid request' } } })
 const missing = () => ({ status: 404, body: { error: { code: 'not_found', message: 'Not found' } } })
 const sampleOf = (state: MockState): RunsSample => (state.variant === 'long' ? RUNS_LONG : RUNS_SAMPLE)
 
@@ -162,7 +163,7 @@ export const handlers: MockHandler[] = [
     reply: (_req, state) => {
       const runs = sampleOf(state).runs
       const started = state.runs.filter((r) => !runs.some((s) => s.id === r.id))
-      return ok([...runs, ...started])
+      return ok({ runs: [...runs, ...started] })
     },
   },
   {
@@ -195,27 +196,28 @@ export const handlers: MockHandler[] = [
   },
   {
     method: 'GET',
-    path: new RegExp(`^/api/runs/${ID}/merge$`),
+    path: new RegExp(`^/api/projects/${ID}/runs/${ID}/merge-request$`),
     reply: (req, state) => {
-      const id = decodeURIComponent(req.url.pathname.split('/')[3])
+      const id = decodeURIComponent(req.url.pathname.split('/')[5])
       return ok(owned(state).merges[id] ?? sampleOf(state).merge)
     },
   },
   {
     method: 'POST',
-    path: new RegExp(`^/api/runs/${ID}/merge$`),
+    path: new RegExp(`^/api/projects/${ID}/runs/${ID}/merge$`),
     reply: (req, state) => {
-      const id = decodeURIComponent(req.url.pathname.split('/')[3])
+      const id = decodeURIComponent(req.url.pathname.split('/')[5])
+      if (typeof (req.body as { target?: unknown } | null)?.target !== 'string') return invalid()
       const merged: MergeView = { state: 'merged', sha: 'abc1234', undo_tag: 'hal0/undo-1', mode: 'manual' }
       owned(state).merges[id] = merged
-      return ok(merged)
+      return ok({ sha: merged.sha, undo_tag: merged.undo_tag, mode: merged.mode })
     },
   },
   {
     method: 'POST',
-    path: new RegExp(`^/api/runs/${ID}/merge/decline$`),
+    path: new RegExp(`^/api/projects/${ID}/runs/${ID}/decline$`),
     reply: (req, state) => {
-      const id = decodeURIComponent(req.url.pathname.split('/')[3])
+      const id = decodeURIComponent(req.url.pathname.split('/')[5])
       const declined: MergeView = { state: 'declined' }
       owned(state).merges[id] = declined
       return ok(declined)
@@ -223,12 +225,12 @@ export const handlers: MockHandler[] = [
   },
   {
     method: 'POST',
-    path: new RegExp(`^/api/runs/${ID}/merge/undo$`),
-    reply: (req, state) => {
-      const id = decodeURIComponent(req.url.pathname.split('/')[3])
-      const undone: MergeView = { state: 'undone' }
-      owned(state).merges[id] = undone
-      return ok(undone)
+    path: new RegExp(`^/api/projects/${ID}/undo$`),
+    reply: (req) => {
+      const tag = (req.body as { undo_tag?: unknown } | null)?.undo_tag
+      if (typeof tag !== 'string' || !tag) return invalid()
+      // The real backend leaves the stored view as it was; the page records the undo.
+      return ok({ undone: tag })
     },
   },
 ]
