@@ -123,6 +123,7 @@ def _flatten_for_ui(info: dict[str, Any], gpu: GPUMemorySample | None = None) ->
         "unified_memory_mb": unified_mb,
         "is_uma": is_uma,
         "disk_free_mb": info.get("disk_free_mb", 0),
+        "disk_total_mb": info.get("disk_total_mb", 0),
         "cpu_name": info.get("cpu_model", ""),
         "cpu_cores": info.get("cpu_cores", 0),
         "cpu_threads": info.get("cpu_threads", 0),

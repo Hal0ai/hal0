@@ -30,7 +30,13 @@ _WINDOW_TO_BUCKETS = {"1h": (24, 150), "24h": (24, 3600), "7d": (21, 28800)}
 
 # window -> (bucket count, bucket width in seconds) for slot_activity(); the
 # activity charts on the NPU band and the Overview draw these 60 buckets.
-_ACTIVITY_WINDOWS = {"5m": (60, 5), "15m": (60, 15), "1h": (60, 60)}
+_ACTIVITY_WINDOWS = {
+    "5m": (60, 5),
+    "15m": (60, 15),
+    "1h": (60, 60),
+    "24h": (60, 1440),
+    "7d": (60, 10080),
+}
 _ACTIVITY_DEFAULT_WINDOW = "15m"
 
 
@@ -347,7 +353,7 @@ def slot_activity(
 ) -> dict[str, Any]:
     """``GET /api/stats/activity`` payload: per-slot load and fleet duty in equal buckets.
 
-    ``window`` is ``5m`` | ``15m`` | ``1h`` (anything else reads as ``15m``);
+    ``window`` is ``5m`` | ``15m`` | ``1h`` | ``24h`` | ``7d`` (anything else reads as ``15m``);
     each is 60 buckets. Per slot, from ``request_metric``:
 
       - ``tps``: token rate per bucket. Each request's completion tokens are

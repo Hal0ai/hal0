@@ -344,6 +344,13 @@ class TestSlotActivity:
         assert out["window"] == "15m"
         assert out["bucket_s"] == 15
 
+    def test_long_windows_are_60_buckets(self, tmp_path: Path) -> None:
+        for window, bucket_s in (("24h", 1440), ("7d", 10080)):
+            out = metrics_read.slot_activity(self._db(tmp_path), window=window, now=self.NOW)
+            assert out["window"] == window
+            assert out["bucket_s"] == bucket_s
+            assert len(out["fleet"]["gpu_util"]) == 60
+
     def test_tokens_spread_over_generation_time(self, tmp_path: Path) -> None:
         """100 tokens generated over the last 10 s (ttft excluded) fill the last two 5 s buckets."""
         db = self._db(tmp_path)

@@ -387,6 +387,11 @@ def test_disk_free_mb(tmp_path: Path) -> None:
     assert free > 0  # any real filesystem will have some free
 
 
+def test_disk_usage_mb_reports_total_at_least_free(tmp_path: Path) -> None:
+    free, total = probe_mod._disk_usage_mb(tmp_path)
+    assert total >= free > 0
+
+
 def test_disk_free_mb_nonexistent(tmp_path: Path) -> None:
     """Walks up to the first existing parent."""
     free = probe_mod._disk_free_mb(tmp_path / "does" / "not" / "exist")
@@ -426,7 +431,7 @@ def test_probe_assembles_hardware_info(monkeypatch: pytest.MonkeyPatch, tmp_path
         lambda: probe_mod.NPUInfo(present=False),
     )
     monkeypatch.setattr(probe_mod, "_gpu_group_gids", lambda: {"render": 993, "video": 44})
-    monkeypatch.setattr(probe_mod, "_disk_free_mb", lambda _: 512000)
+    monkeypatch.setattr(probe_mod, "_disk_usage_mb", lambda _: (512000, 512000 * 2))
     monkeypatch.setattr(probe_mod, "_kfd_present", lambda: False)
 
     def fake_read_text(path: Path) -> str | None:
@@ -496,7 +501,7 @@ def test_probe_kfd_present_true_surfaces_on_hardware_info(
     )
     monkeypatch.setattr(probe_mod, "_detect_npu", lambda: probe_mod.NPUInfo(present=False))
     monkeypatch.setattr(probe_mod, "_gpu_group_gids", lambda: {})
-    monkeypatch.setattr(probe_mod, "_disk_free_mb", lambda _: 0)
+    monkeypatch.setattr(probe_mod, "_disk_usage_mb", lambda _: (0, 0 * 2))
     monkeypatch.setattr(probe_mod, "_kfd_present", lambda: True)
     monkeypatch.setattr(probe_mod, "_read_text", lambda _path: None)
 
@@ -511,7 +516,7 @@ def test_probe_kfd_present_defaults_false(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(probe_mod, "_detect_gpus", lambda: [])
     monkeypatch.setattr(probe_mod, "_detect_npu", lambda: probe_mod.NPUInfo(present=False))
     monkeypatch.setattr(probe_mod, "_gpu_group_gids", lambda: {})
-    monkeypatch.setattr(probe_mod, "_disk_free_mb", lambda _: 0)
+    monkeypatch.setattr(probe_mod, "_disk_usage_mb", lambda _: (0, 0 * 2))
     monkeypatch.setattr(probe_mod, "_kfd_present", lambda: False)
     monkeypatch.setattr(probe_mod, "_read_text", lambda _path: None)
 
@@ -589,7 +594,7 @@ def test_probe_assembles_unified_memory_on_uma(monkeypatch: pytest.MonkeyPatch) 
         lambda: [GPUInfo(vendor="amd", index=0, name="Radeon 8060S", vram_mb=105 * 1024)],
     )
     monkeypatch.setattr(probe_mod, "_detect_npu", lambda: probe_mod.NPUInfo(present=False))
-    monkeypatch.setattr(probe_mod, "_disk_free_mb", lambda _: 1024)
+    monkeypatch.setattr(probe_mod, "_disk_usage_mb", lambda _: (1024, 1024 * 2))
     monkeypatch.setattr(probe_mod, "_read_text", lambda _: None)
 
     info = HardwareProbe().probe()
@@ -605,7 +610,7 @@ def test_probe_async(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(probe_mod, "_parse_meminfo", lambda: (8192, 4096))
     monkeypatch.setattr(probe_mod, "_detect_gpu", lambda: GPUInfo(vendor="unknown"))
     monkeypatch.setattr(probe_mod, "_detect_npu", lambda: probe_mod.NPUInfo(present=False))
-    monkeypatch.setattr(probe_mod, "_disk_free_mb", lambda _: 1024)
+    monkeypatch.setattr(probe_mod, "_disk_usage_mb", lambda _: (1024, 1024 * 2))
     monkeypatch.setattr(probe_mod, "_read_text", lambda _: None)
 
     import asyncio
@@ -772,7 +777,7 @@ def test_probe_populates_platform(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(probe_mod, "_parse_meminfo", lambda: (16384, 12000))
     monkeypatch.setattr(probe_mod, "_detect_gpu", lambda: GPUInfo(vendor="unknown"))
     monkeypatch.setattr(probe_mod, "_detect_npu", lambda: probe_mod.NPUInfo(present=False))
-    monkeypatch.setattr(probe_mod, "_disk_free_mb", lambda _: 512000)
+    monkeypatch.setattr(probe_mod, "_disk_usage_mb", lambda _: (512000, 512000 * 2))
     monkeypatch.setattr(probe_mod, "_read_text", lambda _: None)
     monkeypatch.setattr(probe_mod, "_detect_platform", lambda *_: "wsl2")
 
@@ -798,7 +803,7 @@ def test_probe_includes_named_gpu_even_when_vendor_unknown(
         lambda: [GPUInfo(vendor="unknown", name="Red Hat, Inc. Virtio 1.0 GPU")],
     )
     monkeypatch.setattr(probe_mod, "_detect_npu", lambda: probe_mod.NPUInfo(present=False))
-    monkeypatch.setattr(probe_mod, "_disk_free_mb", lambda _: 1024)
+    monkeypatch.setattr(probe_mod, "_disk_usage_mb", lambda _: (1024, 1024 * 2))
     monkeypatch.setattr(probe_mod, "_read_text", lambda _: None)
     monkeypatch.setattr(probe_mod, "_detect_platform", lambda *_: "kvm")
 
@@ -951,7 +956,7 @@ def test_probe_populates_cgroup_max_mb(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(probe_mod, "_parse_meminfo", lambda: (16384, 12000))
     monkeypatch.setattr(probe_mod, "_detect_gpu", lambda: GPUInfo(vendor="unknown"))
     monkeypatch.setattr(probe_mod, "_detect_npu", lambda: probe_mod.NPUInfo(present=False))
-    monkeypatch.setattr(probe_mod, "_disk_free_mb", lambda _: 1024)
+    monkeypatch.setattr(probe_mod, "_disk_usage_mb", lambda _: (1024, 1024 * 2))
     monkeypatch.setattr(probe_mod, "_read_text", lambda _: None)
     monkeypatch.setattr(probe_mod, "_detect_platform", lambda *_: "lxc")
     monkeypatch.setattr(probe_mod, "_read_cgroup_memory_max_mb", lambda: 12 * 1024)
@@ -968,7 +973,7 @@ def test_probe_cgroup_max_mb_none_when_unlimited(
     monkeypatch.setattr(probe_mod, "_parse_meminfo", lambda: (16384, 12000))
     monkeypatch.setattr(probe_mod, "_detect_gpu", lambda: GPUInfo(vendor="unknown"))
     monkeypatch.setattr(probe_mod, "_detect_npu", lambda: probe_mod.NPUInfo(present=False))
-    monkeypatch.setattr(probe_mod, "_disk_free_mb", lambda _: 1024)
+    monkeypatch.setattr(probe_mod, "_disk_usage_mb", lambda _: (1024, 1024 * 2))
     monkeypatch.setattr(probe_mod, "_read_text", lambda _: None)
     monkeypatch.setattr(probe_mod, "_detect_platform", lambda *_: "lxc")
     monkeypatch.setattr(probe_mod, "_read_cgroup_memory_max_mb", lambda: None)
@@ -986,7 +991,7 @@ def _stub_probe_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(probe_mod, "_parse_meminfo", lambda: (16384, 8192))
     monkeypatch.setattr(probe_mod, "_detect_gpus", lambda: [])
     monkeypatch.setattr(probe_mod, "_gpu_group_gids", lambda: {})
-    monkeypatch.setattr(probe_mod, "_disk_free_mb", lambda _: 1024)
+    monkeypatch.setattr(probe_mod, "_disk_usage_mb", lambda _: (1024, 1024 * 2))
     monkeypatch.setattr(probe_mod, "_read_text", lambda _: None)
     monkeypatch.setattr(probe_mod, "_detect_platform", lambda *_: "bare-metal")
     monkeypatch.setattr(probe_mod, "_read_cgroup_memory_max_mb", lambda: None)

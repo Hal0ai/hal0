@@ -849,18 +849,23 @@ def _gpu_group_gids() -> dict[str, int]:
 # ── Disk ───────────────────────────────────────────────────────────────────────
 
 
-def _disk_free_mb(path: Path) -> int:
-    """Return free MiB on the filesystem hosting `path`. 0 if unavailable."""
+def _disk_usage_mb(path: Path) -> tuple[int, int]:
+    """Return (free, total) MiB on the filesystem hosting `path`. (0, 0) if unavailable."""
     try:
         # path may not yet exist (fresh install); walk up to the first existing parent.
         target = path
         while not target.exists() and target != target.parent:
             target = target.parent
         usage = shutil.disk_usage(str(target))
-        return usage.free // (1024 * 1024)
+        return usage.free // (1024 * 1024), usage.total // (1024 * 1024)
     except OSError as exc:
         log.warning("hardware.probe.disk_fail", path=str(path), error=str(exc))
-        return 0
+        return 0, 0
+
+
+def _disk_free_mb(path: Path) -> int:
+    """Return free MiB on the filesystem hosting `path`. 0 if unavailable."""
+    return _disk_usage_mb(path)[0]
 
 
 # ── HardwareProbe ──────────────────────────────────────────────────────────────
@@ -904,7 +909,7 @@ class HardwareProbe:
                 from hal0.providers.flm import flm_validate
 
                 npu = npu.model_copy(update={"validated": flm_validate()})
-            disk_mb = _disk_free_mb(_paths.var_lib())
+            disk_mb, disk_total_mb = _disk_usage_mb(_paths.var_lib())
 
             uname = ""
             try:
@@ -951,6 +956,7 @@ class HardwareProbe:
                 # for why this is a distinct signal from gpu.compute_capable.
                 kfd_present=_kfd_present(),
                 disk_free_mb=disk_mb,
+                disk_total_mb=disk_total_mb,
                 cgroup_max_mb=_read_cgroup_memory_max_mb(),
                 platform=platform,
                 probed_at=_dt.datetime.now(_dt.UTC).isoformat(timespec="seconds"),
