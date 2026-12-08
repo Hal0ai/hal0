@@ -103,8 +103,8 @@ update (`die()` → exit 1).
 
 
 `hal0 update status` prints the same hal0 version/channel check plus a
-per-component table (installed / pinned / status) for the six
-release-pinned components — OpenWebUI, runner images, Hermes, Pi, the memory
+per-component table (installed / pinned / status) for the five
+release-pinned components — OpenWebUI, runner images, Hermes, the memory
 decision model, and Hindsight; their pins ride hal0 releases rather than updating
 independently. Exits **2** if any component isn't converged yet
 (`pending`, `stale`, `broken`, or a failure status), so it doubles as a
@@ -119,7 +119,7 @@ absent reads `not-installed` and does not change the exit code.
 per-component alternative to a full `hal0 update` for retrying just the
 piece that's stuck. `--check` prints that component's status row without
 converging it. `<id>` is one of `openwebui`, `runner-images`, `hermes`,
-`pi`, `memory-decision`, `hindsight` (see `hal0 update status` for the live list).
+`memory-decision`, `hindsight` (see `hal0 update status` for the live list).
 
 `memory-decision` is opt-in: `hal0 update component memory-decision` installs
 it (CPU PyTorch, a 1.5 GB model, about 2.7 GB of RAM while it serves), and a
@@ -130,10 +130,6 @@ which never affects the exit code. The same server is driven by
 `hal0 memory decision enable`, `hal0 memory decision disable` and
 `hal0 memory decision remove`. See
 [`[memory.decision]`](/docs/reference/config-schema-memory-lanes/#memorydecision-decision-model).
-
-`sudo hal0 update component pi` re-pins an installed pi and redeploys hal0's extensions into `~/.pi` without touching the extensions you added or your default provider, model and theme. Unlike the other components it runs in the CLI, not the daemon, so it needs root and not a running hal0-api; run it the same way you installed pi. It reruns the pinned installer and refreshes the hal0-memory MCP entry. It refuses, and changes nothing, when pi is not installed, when pi's profile is in a different home than the one it runs in, and when `settings.json` or `mcp.json` is not a JSON object; it takes no `--target` or `--clear-override`. `hal0 update` never re-pins pi; it only reports it. It also points Pi's section of `~/.hindsight/coding-agent.json` at hal0's `/api/memory/compat` with the hal0-managed bridge client `pi-coder`, and prints a line when it minted or rotated that key ([Generated files](/docs/reference/generated-files/)). That file is shared: other Hindsight-backed tools on the box read it too, and only Pi's section is written. The `pi-coder` key also holds the `agents` scope: whoever can read that 0600 file can start Hermes runs.
-
-A plain `hal0 update` only reports pi, and the row never affects the exit code: `update-available` when pi or its adapter is behind the pin (with the command above as a note), `newer-than-pin` when it is ahead, which the command would downgrade, and `unknown` when the pin cannot be read. `--check` needs hal0-api, as for every component, and `POST /api/updates/components/pi/converge` answers 400.
 
 For `hermes`, `--target SHA` builds a vetted commit other than the pin (a full 40-hex commit in `VETTED_HERMES_REFS`; nothing older than the live release). It persists across `hal0 update` until `--clear-override`, and `hal0 update status` shows the row as `override`. The pin's own commit counts as `--clear-override`. Clearing is refused, keeping the override, when the pin is older than the live release; it cannot check an override this release no longer vets, so that case needs a newer pin. Repair rebuilds the override, not the pin; an unvetted override is never built.
 
@@ -234,13 +230,6 @@ every `slots/*.toml` (the typed slot load the daemon runs at boot); it exits
 The `doctor`, `upstream`, `capabilities`, `comfyui`, `agent` and `app` sub-apps have
 their own page,
 [hal0 CLI reference: doctor, upstream, capabilities, ComfyUI, agents & apps](/docs/reference/cli-doctor-agents/).
-
-`sudo hal0 agent repair pi` (`--user NAME` for the account, by default the one that ran
-sudo; `--yes`/`-y` to skip the question) gives the root-owned entries hal0 manages in
-that account's Pi profile back to it. It refuses before changing anything when the
-profile is reached through a link (it never changes owners through one); if it stops
-during the change it names what it had already changed. See
-[Agents](/docs/concepts/agents/#pi-the-optional-terminal-coding-agent).
 
 ## Runner images, profiles, MCP, auth and the rest
 

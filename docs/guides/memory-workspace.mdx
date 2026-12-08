@@ -296,7 +296,7 @@ Agents shows what reads and writes this box's memory, and how to connect
 another agent.
 
 - **Agents** — one row per agent there is evidence of: Hermes and its
-  profiles, Pi, coding agents, memory keys, and other names facts are tagged
+  profiles, coding agents, memory keys, and other names facts are tagged
   with. Each row says what that kind of agent reads and writes, the banks
   holding facts tagged with its name, and a status the evidence supports:
   **seen writing**, **connected** (a live memory key, nothing written yet)
@@ -306,10 +306,9 @@ another agent.
 - **No known writer** — shown only when facts tagged `agent:unknown` exist:
   how many, and on which banks.
 - **Connect a coding agent** — pick an agent (Claude Code, Codex, OpenCode,
-  Pi, Cursor CLI, Copilot CLI, Qwen Code) and follow three steps: mint a
+  Cursor CLI, Copilot CLI, Qwen Code) and follow three steps: mint a
   bridge key with `hal0 bridge add <client> --scope memory` (the client is
-  the agent's own name, except Pi's, which is `pi-memory` because `pi` is
-  reserved), save the key alone to a file, and run `hal0 memory agents install <harness>
+  the agent's own name), save the key alone to a file, and run `hal0 memory agents install <harness>
   --bridge-key-file <file>`. Both commands are shown ready to copy.
 
 `hal0 memory agents install <harness> --bridge-key-file <path>` is that last step. It runs the

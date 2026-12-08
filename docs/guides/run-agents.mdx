@@ -23,8 +23,8 @@ request.
 
 ## The Agents view
 
-The dashboard's **Agents** page draws every agent as a card. Hermes and Pi are
-live cards that read the state of the box; flip one for its console, with the
+The dashboard's **Agents** page draws every agent as a card. The Hermes card is
+live and reads the state of the box; flip it for its console, with the
 controls to restart, upgrade, repair or uninstall Hermes. The
 [Agents view guide](/docs/guides/agents-view) covers what each status shows,
 the console tabs and how to read a degraded card.
@@ -378,16 +378,6 @@ type-to-confirm dialog. It has no `--keep-memory` option; see
 
 </TabItem>
 </Tabs>
-
-## Update pi
-
-Re-pin a pi you installed with `sudo hal0 agent install pi`, without an uninstall:
-
-```sh
-sudo hal0 update component pi
-```
-
-Run it as root, the same way you installed pi. What it changes: [CLI reference](/docs/reference/cli/#hal0-update).
 
 ## Running `hermes` as root
 
