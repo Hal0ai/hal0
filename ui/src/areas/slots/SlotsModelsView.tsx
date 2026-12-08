@@ -9,6 +9,7 @@ import { Button, EmptyState, Tabs, toast, Unavailable } from '../../ui'
 import { COPY, say } from './copy'
 import { applyPulls, backendRows, catalogRows, modelRows, profileRows, providerRows, pullRows, ROUTES, slotRows, withParallel, type SlotRow } from './rows'
 import { ModelsTab, type ModelAction } from './ModelsTab'
+import { BackendsTab, type BackendAction } from './BackendsTab'
 import { ProfilesTab, type ProfileAction } from './ProfilesTab'
 import { SlotDrawer } from './SlotDrawer'
 import { SlotModals, type SlotModal, type SlotModalBody } from './SlotModals'
@@ -68,6 +69,11 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const createProfile = useAreaMutation('POST', () => ROUTES.profiles, { invalidate: [['profiles']] })
   const updateProfile = useAreaMutation('PUT', (body: { name: string; body: Record<string, unknown> }) => ROUTES.profile(body.name), { invalidate: [['profiles']] })
   const deleteProfile = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.profile(body.name), { invalidate: [['profiles']] })
+  const pullImage = useAreaMutation('POST', (body: { id: string }) => ROUTES.runnerImagePull(body.id), { invalidate: [['runner-images']] })
+  const syncImages = useAreaMutation('POST', () => ROUTES.runnerImagesSync, { invalidate: [['runner-images']] })
+  const restartAffected = useAreaMutation('POST', () => ROUTES.runnerImagesRestartAffected, { invalidate: [['runner-images']] })
+  const deleteImageTag = useAreaMutation('DELETE', (body: { id: string; tag: string }) => ROUTES.runnerImageTag(body.id, body.tag), { invalidate: [['runner-images']] })
+  const removeBackend = useAreaMutation('DELETE', (body: { id: string }) => ROUTES.backend(body.id), { invalidate: [['runner-images']] })
   const [drawer, setDrawer] = useState<SlotRow | null>(null)
   const [modal, setModal] = useState<SlotModal | null>(null)
 
@@ -155,6 +161,20 @@ export function SlotsModelsView({ route }: { route: Route }) {
     }
   }
 
+  const onBackendAction = (action: BackendAction) => {
+    const row = action.backend
+    if (!row) return
+    if (action.kind === 'check') void run(row.id, () => syncImages.run({}), say('checkFailed'))
+    else if (action.kind === 'install') void run(row.id, () => pullImage.run({ id: row.id }), say('installFailed'))
+    else if (action.kind === 'apply-update') {
+      void run(row.id, async () => {
+        await pullImage.run({ id: row.id })
+        await restartAffected.run({})
+      }, say('updateFailed'))
+    } else if (action.kind === 'rollback') void run(row.id, () => deleteImageTag.run({ id: row.id, tag: row.build }), say('rollbackFailed'))
+    else if (action.kind === 'remove') void run(row.id, () => removeBackend.run({ id: row.id }), say('removeBackendFailed'))
+  }
+
   const inspect = async (repo: string): Promise<{ id: string; name: string; bytes: number | null }[]> => {
     const res = await api<{ variants?: { id: string; size_bytes?: number; info?: string }[] }>(ROUTES.modelInspect, {
       method: 'POST',
@@ -204,6 +224,8 @@ export function SlotsModelsView({ route }: { route: Route }) {
         />
       ) : tab === 'profiles' ? (
         <ProfilesTab profiles={profiles} pending={pendingSlot} onAction={onProfileAction} />
+      ) : tab === 'backends' ? (
+        <BackendsTab backends={backends} pending={pendingSlot} onAction={onBackendAction} />
       ) : (
         <EmptyState title={say('comingSoon')} />
       )}

@@ -105,7 +105,7 @@ const defaultSlots = (): SlotFixture[] => [
   },
   {
     name: 'fast',
-    status: 'error',
+    status: 'warming',
     model: 'llama3-8b-q4',
     type: 'llm',
     group: 'chat',
@@ -113,6 +113,19 @@ const defaultSlots = (): SlotFixture[] => [
     device: 'gpu-vulkan',
     provider: 'llama-server',
     profile: 'fast',
+    mem_mb: null,
+    metrics: {},
+  },
+  {
+    name: 'broken',
+    status: 'error',
+    model: 'llama3-8b-q4',
+    type: 'llm',
+    group: 'chat',
+    backend: 'vulkan',
+    device: 'gpu-vulkan',
+    provider: 'llama-server',
+    profile: null,
     mem_mb: null,
     metrics: {},
     metadata: { error: 'The model file is missing on this box' },
@@ -221,6 +234,7 @@ const defaultModels = (): ModelFixture[] => [
   { id: 'kokoro-82m', name: 'Kokoro 82M', size_bytes: 0.3 * GB, capabilities: ['tts'], hf_repo: 'hexgrad/Kokoro-82M', origin: 'local', installed: true },
   { id: 'bge-m3-q4', name: 'BGE M3', size_bytes: 1.2 * GB, capabilities: ['embed'], hf_repo: 'BAAI/bge-m3', origin: 'local', installed: true },
   { id: 'bge-reranker-q4', name: 'BGE Reranker', size_bytes: 1.1 * GB, capabilities: ['rerank'], hf_repo: 'BAAI/bge-reranker-v2-m3', origin: 'local', installed: true },
+  { id: 'qwen3-235b-a22b-q4', name: 'Qwen3 235B A22B', size_bytes: 128 * GB, capabilities: ['chat'], hf_repo: 'Qwen/Qwen3-235B-A22B-GGUF', origin: 'local', installed: true },
   { id: 'llama3-8b-q4', name: 'Llama 3 8B', size_bytes: 4.9 * GB, capabilities: ['chat'], hf_repo: 'meta-llama/Llama-3-8B-Instruct-GGUF', origin: 'local', installed: false, update_available: true },
   {
     id: 'organisation-repository-model-with-a-long-identifier-q4_k_m',
@@ -508,8 +522,38 @@ export const handlers: MockHandler[] = [
   },
   {
     method: 'GET',
+    path: /^\/api\/hardware$/,
+    reply: () => ok({ vram_total_mb: 32768, gtt_total_mb: 0, ram_total_mb: 32768 }),
+  },
+  {
+    method: 'GET',
     path: /^\/api\/backends$/,
     reply: () => ok([]),
+  },
+  {
+    method: 'DELETE',
+    path: /^\/api\/backends\/([^/]+)$/,
+    reply: () => ok({ ok: true }),
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/runner-images\/sync$/,
+    reply: () => ok({ ok: true }),
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/runner-images\/restart-affected$/,
+    reply: () => ok({ ok: true }),
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/runner-images\/([^/]+)\/pull$/,
+    reply: () => ok({ ok: true }),
+  },
+  {
+    method: 'DELETE',
+    path: /^\/api\/runner-images\/([^/]+)\/tags\/([^/]+)$/,
+    reply: () => ok({ ok: true }),
   },
   {
     method: 'GET',

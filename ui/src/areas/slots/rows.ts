@@ -35,6 +35,10 @@ export const ROUTES = {
   profiles: '/api/profiles',
   profile: (name: string) => `/api/profiles/${encodeURIComponent(name)}`,
   runnerImages: '/api/runner-images',
+  runnerImagePull: (id: string) => `/api/runner-images/${encodeURIComponent(id)}/pull`,
+  runnerImagesSync: '/api/runner-images/sync',
+  runnerImagesRestartAffected: '/api/runner-images/restart-affected',
+  runnerImageTag: (id: string, tag: string) => `/api/runner-images/${encodeURIComponent(id)}/tags/${encodeURIComponent(tag)}`,
   hardware: '/api/hardware',
   backends: '/api/backends',
   backend: (id: string) => `/api/backends/${encodeURIComponent(id)}`,
@@ -114,6 +118,8 @@ export interface BackendRow {
   slots: string[]
   installed: boolean
   update: boolean
+  /** The build the catalogue offers, when it is newer than the one on the box. */
+  next: string | null
   previous: string | null
   busy: boolean
 }
@@ -481,6 +487,14 @@ export function withParallel(flags: string, parallel: number | null): string {
   return `${flags} -np ${parallel}`.trim()
 }
 
+/** The mark of a backend row: what is on the box and what the catalogue offers. */
+export function backendMark(row: BackendRow): { tone: Tone; tip: string } {
+  if (row.busy) return { tone: 'live', tip: COPY.state.updating }
+  if (!row.installed) return { tone: 'idle', tip: COPY.state.notInstalled }
+  if (row.update && row.next) return { tone: 'warn', tip: `${COPY.state.updateReady}: ${row.next}` }
+  return { tone: 'ok', tip: COPY.state.upToDate }
+}
+
 /** The backends of the box: one row per runner family. */
 export function backendRows(images: unknown[], families: unknown[], slots: SlotRow[] = []): BackendRow[] {
   const imageRows = asList(images).map(asObj)
@@ -505,6 +519,7 @@ export function backendRows(images: unknown[], families: unknown[], slots: SlotR
       slots: familySlots.length ? familySlots : slots.filter((s) => s.backend === backendLabel(engine, device)).map((s) => s.name),
       installed: str(o.store_state) === 'present',
       update: o.update_available === true,
+      next: str(asObj(o.newest_release).tag),
       previous,
       busy: false,
     }
