@@ -1,12 +1,16 @@
 // @vitest-environment happy-dom
 import { act, type ComponentType } from 'react'
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { mount } from '../../test/mount'
 import { useAuthChallengeStore } from '../../stores/useAuthChallengeStore'
 import { AuthGate } from '../AuthGate'
 import { AREAS } from '../areas'
 import { Shell } from '../Shell'
 import { COPY } from '../copy'
+
+beforeEach(() => {
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response('[]', { status: 200 })))
+})
 
 afterEach(() => {
   window.location.hash = ''

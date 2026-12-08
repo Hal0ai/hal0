@@ -4,8 +4,11 @@ import { mockState, resolveMock, type MockState } from '../mocks/v2/handlers'
 
 const FORCED = !!(import.meta.env && (import.meta.env as Record<string, unknown>).VITE_MOCK_HAL0 === '1')
 
+// Playwright sets this flag so its own page.route handlers answer instead (same handlers, but failures can be injected).
+const routedByTest = () => (globalThis as { __HAL0_ROUTED_MOCK__?: boolean }).__HAL0_ROUTED_MOCK__ === true
+
 export function isMockForced(): boolean {
-  return FORCED
+  return FORCED && !routedByTest()
 }
 
 let state: MockState | null = null
@@ -24,7 +27,7 @@ function parsePath(url: string | URL | Request): string | null {
 /** Drop-in `fetch`. Forced mock answers the routes the 2.0 contract names; page.route in e2e stays authoritative. */
 export async function mockFetch(url: string | URL | Request, options?: RequestInit): Promise<Response> {
   const path = parsePath(url)
-  if (FORCED && path) {
+  if (isMockForced() && path) {
     const method = String(options?.method ?? (url instanceof Request ? url.method : 'GET'))
     let body: unknown = null
     if (typeof options?.body === 'string') {
