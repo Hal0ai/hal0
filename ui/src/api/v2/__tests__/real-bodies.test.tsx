@@ -5,6 +5,7 @@ import { act } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { mount } from '../../../test/mount'
 import { bodyProblems, bodyRow } from '../../../mocks/v2/bodies'
+import bodies from '../real-bodies.json'
 import { mockState, resolveMock } from '../../../mocks/v2/handlers'
 import { useSaveProject, useCreateProject } from '../../../areas/chat/projects'
 import { useCreateAgent, usePatchAgentGrants, usePatchGrants } from '../agents'
@@ -43,11 +44,44 @@ const cases: [string, () => { run(b: never): Promise<unknown> }, unknown][] = [
   ['save project policy', useSaveProject as never, { slug: 'proj', merge_mode: 'manual', test_command: null, network_lockdown: true }],
 ]
 
+// Bodies built inline at a call site, with no hook to record from. Each is the literal the named
+// file sends; change the call site and this row together.
+const inline: [string, string, string, unknown][] = [
+  ['create install (api/v2/agents.ts)', 'POST', '/api/identity/agents/scout/installs', { label: 'laptop', memory_mode: 'hooks' }],
+  ['save memory (api/v2/memory.ts)', 'POST', '/api/memory2/save', { text: 'a fact', private: false }],
+  ['decide approval (RunsTab, RunSlot)', 'POST', '/api/runs/approvals/ap-1', { choice: 'approve' }],
+  ['merge run (api/v2/projects.ts)', 'POST', '/api/projects/proj/runs/run-1/merge', { target: 'main' }],
+  ['undo merge (api/v2/projects.ts)', 'POST', '/api/projects/proj/undo', { undo_tag: 'hal0/undo-1' }],
+]
+
+// Routes with a body model that the UI does not call. A row here needs its reason.
+const notCalled = new Set(['POST /api/memory2/recall']) // recall is an agent tool; the dashboard searches through the bank routes
+
+const covered = new Set<string>()
+const keyOf = (method: string, path: string) => {
+  const row = bodyRow(method, path)
+  return row ? `${row.method} ${row.path}` : ''
+}
+
 describe('bodies the UI sends', () => {
+  test.each(inline)('test_%s_body_is_one_the_route_takes', (_name, method, path, body) => {
+    covered.add(keyOf(method, path))
+    expect(bodyProblems(method, path, body)).toEqual([])
+  })
   test.each(cases)('test_%s_body_is_one_the_route_takes', async (_name, use, body) => {
     const { method, path, sent } = await wire(use, body)
+    covered.add(keyOf(method, path))
     expect(bodyRow(method, path), `${method} ${path} has no row in real-bodies.json`).toBeDefined()
     expect(bodyProblems(method, path, sent)).toEqual([])
+  })
+})
+
+describe('every route with a body model is checked', () => {
+  test('test_no_modelled_route_lacks_a_sample_body', () => {
+    type Row = { method: string; path: string; served: boolean; model?: string | null }
+    const modelled = (bodies.rows as Row[]).filter((r) => r.served && r.model).map((r) => `${r.method} ${r.path}`)
+    expect(modelled.filter((k) => !covered.has(k) && !notCalled.has(k))).toEqual([])
+    expect([...notCalled].filter((k) => covered.has(k) || !modelled.includes(k))).toEqual([])
   })
 })
 
