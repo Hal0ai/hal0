@@ -35,6 +35,9 @@ export const COPY = {
   ...base,
   label: {
     area: 'Memory',
+    memoriesFig: 'memories',
+    banksFig: 'banks',
+    consolidatingFig: 'consolidating',
     banks: 'Banks',
     bank: 'Bank',
     allBanks: 'All banks',

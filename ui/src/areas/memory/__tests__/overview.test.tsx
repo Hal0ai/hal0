@@ -205,7 +205,7 @@ describe('overview tab', () => {
     await settle()
     const start = m.all('button').find((b) => b.textContent === COPY.action.start)
     expect(start).toBeTruthy()
-    expect(m.q('.u-strip').textContent).toContain(COPY.label.engine)
+    expect(m.q('.mm-vd').textContent).toContain(COPY.label.engine)
     m.unmount()
   })
 })
