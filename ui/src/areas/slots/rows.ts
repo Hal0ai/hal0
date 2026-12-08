@@ -115,6 +115,8 @@ export interface ProfileRow {
 export interface BackendRow {
   id: string
   label: string
+  /** The device lanes the engine can serve, as a short line. */
+  kinds: string
   build: string
   image: string
   channel: 'stable' | 'nightly'
@@ -543,15 +545,20 @@ export function backendRows(images: unknown[], families: unknown[], slots: SlotR
     const id = str(o.family) ?? str(o.id) ?? ''
     const image = byId.get(id)
     const ref = str(o.effective_ref) ?? str(image?.image) ?? ''
-    const build = ref.includes(':') ? ref.slice(ref.lastIndexOf(':') + 1) : ref
+    // The route names the tag it launches; a digest never reaches the screen.
+    const build = str(o.build) ?? (ref.includes('@') || !ref.includes(':') ? '–' : ref.slice(ref.lastIndexOf(':') + 1))
     const tags = asList(image?.tags).map((t) => str(asObj(t).tag)).filter((t): t is string => t !== null)
     const previous = tags.find((t) => t !== build) ?? null
-    const engine = FAMILY_ENGINE[id] ?? 'llama-server'
-    const device = FAMILY_DEVICE[id] ?? deviceKey(str(o.device))
+    const engine = FAMILY_ENGINE[id] ?? (str(o.engine) === 'llama-server' ? 'llama-server' : (str(o.engine) ?? 'llama-server'))
     const familySlots = strList(o.slots)
+    const lanes = strList(o.lanes)
+    // The device a running slot reports wins over the family's first lane.
+    const onSlot = slots.find((s) => familySlots.includes(s.name))
+    const device = onSlot ? deviceKey(onSlot.backend.split('·').pop()?.trim() ?? onSlot.backend) : FAMILY_DEVICE[id] ?? deviceKey(lanes[0] ?? str(o.device))
     return {
       id,
       label: backendLabel(engine, device),
+      kinds: lanes.map((l) => deviceKey(l).toUpperCase()).join(', '),
       build,
       image: ref,
       channel: 'stable',

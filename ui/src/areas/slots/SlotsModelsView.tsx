@@ -72,8 +72,6 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const pullImage = useAreaMutation('POST', (body: { id: string }) => ROUTES.runnerImagePull(body.id), { invalidate: [['runner-images']] })
   const syncImages = useAreaMutation('POST', () => ROUTES.runnerImagesSync, { invalidate: [['runner-images']] })
   const restartAffected = useAreaMutation('POST', () => ROUTES.runnerImagesRestartAffected, { invalidate: [['runner-images']] })
-  const deleteImageTag = useAreaMutation('DELETE', (body: { id: string; tag: string }) => ROUTES.runnerImageTag(body.id, body.tag), { invalidate: [['runner-images']] })
-  const removeBackend = useAreaMutation('DELETE', (body: { id: string }) => ROUTES.backend(body.id), { invalidate: [['runner-images']] })
   const qc = useQueryClient()
   const [addingModel, setAddingModel] = useState(false)
   const [drawer, setDrawer] = useState<SlotRow | null>(null)
@@ -167,10 +165,11 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const onProfileAction = (action: ProfileAction) => {
     const profile = action.profile
     if (action.kind === 'save' && profile) {
-      const flags = withParallel(profile.flags, action.parallel ?? null)
+      const flags = withParallel(action.flags ?? profile.flags, action.parallel ?? null)
       const body = { name: action.name ?? profile.name, ctx_size: action.ctx ?? null, flags, intent: profile.description }
-      if (profile.builtIn) void run(body.name, () => createProfile.run(body), say('profileSaved'))
-      else void run(profile.name, () => updateProfile.run({ name: profile.name, body }), say('profileSaved'))
+      // A built-in is never saved over: only a duplicate (a new name) is created.
+      if (body.name !== profile.name) void run(body.name, () => createProfile.run(body), say('profileSaved'))
+      else if (!profile.builtIn) void run(profile.name, () => updateProfile.run({ name: profile.name, body }), say('profileSaved'))
     } else if (action.kind === 'delete' && profile) {
       void run(profile.name, () => deleteProfile.run({ name: profile.name }), say('profileDeleted'))
     }
@@ -186,8 +185,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
         await pullImage.run({ id: row.id })
         await restartAffected.run({})
       }, say('updateFailed'))
-    } else if (action.kind === 'rollback') void run(row.id, () => deleteImageTag.run({ id: row.id, tag: row.build }), say('rollbackFailed'))
-    else if (action.kind === 'remove') void run(row.id, () => removeBackend.run({ id: row.id }), say('removeBackendFailed'))
+    }
   }
 
   const inspect = async (repo: string): Promise<{ id: string; name: string; bytes: number | null }[]> => {

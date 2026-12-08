@@ -12,6 +12,7 @@ export interface ProfileAction {
   name?: string
   ctx?: number | null
   parallel?: number | null
+  flags?: string
 }
 
 export interface ProfilesTabProps {
@@ -103,8 +104,11 @@ function ProfileModal({ form, profiles, onClose, onAction }: { form: ProfileForm
   const [name, setName] = useState(form.kind === 'clone' ? `${form.profile.name}-copy` : form.profile.name)
   const [ctx, setCtx] = useState(form.profile.ctx === null ? '' : String(form.profile.ctx))
   const [parallel, setParallel] = useState(form.profile.parallel === null ? '' : String(form.profile.parallel))
+  const [flags, setFlags] = useState(form.profile.flags)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // A built-in profile is shown, not edited: Duplicate makes one that can change.
+  const viewOnly = form.kind === 'edit' && form.profile.builtIn
   // An edit keeps its own name; a duplicate needs a name of its own.
   const duplicate = profiles.some((p) => p.name === name && !(form.kind === 'edit' && p.name === form.profile.name))
   const ready = isValidProfileName(name) && !duplicate && (form.kind === 'clone' ? name !== form.profile.name : true)
@@ -120,6 +124,7 @@ function ProfileModal({ form, profiles, onClose, onAction }: { form: ProfileForm
         name,
         ctx: ctx === '' ? null : Number(ctx),
         parallel: parallel === '' ? null : Number(parallel),
+        flags,
       })
       onClose()
     } catch (e) {
@@ -139,21 +144,30 @@ function ProfileModal({ form, profiles, onClose, onAction }: { form: ProfileForm
           <Button variant="ghost" onClick={onClose}>
             {COPY.action.cancel}
           </Button>
-          <Button variant="primary" pending={pending} disabled={!ready} onClick={() => void submit()}>
-            {COPY.action.save}
-          </Button>
+          {viewOnly ? null : (
+            <Button variant="primary" pending={pending} disabled={!ready} onClick={() => void submit()}>
+              {COPY.action.save}
+            </Button>
+          )}
         </>
       }
     >
       <Field label={COPY.label.name} error={duplicate ? say('createRefused') : undefined}>
-        <TextInput value={name} onChange={setName} mono invalid={duplicate || !isValidProfileName(name)} label={COPY.label.name} />
+        <TextInput value={name} onChange={setName} mono readOnly={viewOnly} invalid={duplicate || !isValidProfileName(name)} label={COPY.label.name} />
+      </Field>
+      <Field label={COPY.label.backend}>
+        <TextInput value={form.profile.backend} onChange={() => undefined} readOnly label={COPY.label.backend} />
       </Field>
       <Field label={COPY.label.context}>
-        <TextInput value={ctx} onChange={setCtx} mono label={COPY.label.context} />
+        <TextInput value={ctx} onChange={setCtx} mono readOnly={viewOnly} label={COPY.label.context} />
       </Field>
       <Field label={COPY.label.parallel}>
-        <TextInput value={parallel} onChange={setParallel} mono label={COPY.label.parallel} />
+        <TextInput value={parallel} onChange={setParallel} mono readOnly={viewOnly} label={COPY.label.parallel} />
       </Field>
+      <Field label={COPY.label.flags}>
+        <TextInput value={flags} onChange={setFlags} mono readOnly={viewOnly} label={COPY.label.flags} />
+      </Field>
+      {viewOnly ? <p className="slots-note">{COPY.tip.builtInView}</p> : null}
       {error ? <Banner tone="err" title={error} /> : null}
     </Modal>
   )

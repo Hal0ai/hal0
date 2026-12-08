@@ -82,29 +82,17 @@ describe('backends tab', () => {
     m.unmount()
   })
 
-  test('test_rollback_only_when_a_previous_version_exists', async () => {
-    const m = tab()
-    await openMenu(m, 0)
-    expect(menuItem('Roll back')?.hasAttribute('disabled')).toBe(false)
+  test('test_no_rollback_or_remove_control_that_the_box_cannot_honour', async () => {
+    const m = mount(<BackendsTab backends={backendRows(images, families)} pending={null} onAction={() => undefined} />)
+    expect(m.text()).not.toContain('Roll back')
+    expect(m.text()).not.toContain('Remove')
+    expect(m.text()).toContain('Can be installed')
     m.unmount()
-
-    const other = tab()
-    await openMenu(other, 1)
-    expect(menuItem('Roll back')?.hasAttribute('disabled')).toBe(true)
-    other.unmount()
   })
-
-  test('test_remove_backend_in_use_is_refused', async () => {
-    const m = tab()
-    await openMenu(m, 0)
-    const used = menuItem('Remove backend')
-    expect(used?.hasAttribute('disabled')).toBe(true)
-    expect(used?.getAttribute('data-tip')).toContain('agent')
-    m.unmount()
-
-    const other = tab()
-    await openMenu(other, 1)
-    expect(menuItem('Remove backend')?.hasAttribute('disabled')).toBe(false)
-    other.unmount()
+  test('test_build_is_the_tag_the_route_names_never_a_digest', () => {
+    const rows = backendRows([], [{ family: 'standard', effective_ref: 'ghcr.invalid/x/std:b12816@sha256:' + 'a'.repeat(64), build: 'b12816', store_state: 'present', slots: [] }])
+    expect(rows[0].build).toBe('b12816')
+    const noBuild = backendRows([], [{ family: 'standard', effective_ref: 'ghcr.invalid/x/std@sha256:' + 'a'.repeat(64), store_state: 'present', slots: [] }])
+    expect(noBuild[0].build).toBe('–')
   })
 })

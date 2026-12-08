@@ -236,6 +236,17 @@ def _effective_defaults() -> dict[str, tuple[str, str]]:
     return out
 
 
+def _build_of(ref: str, row: RunnerImage | None, eff_digest: str | None) -> str | None:
+    """The tag of the image a ref launches: its own tag, else the catalogue tag with its digest."""
+    head = ref.partition("@")[0]
+    tail = head.rpartition("/")[2]
+    if ":" in tail:
+        return tail.rpartition(":")[2] or None
+    if row is not None and eff_digest is not None:
+        return next((t.tag for t in row.tags if t.digest == eff_digest), None)
+    return None
+
+
 def _families_payload(
     images: list[RunnerImage],
     defaults: Mapping[str, tuple[str, str]],
@@ -276,6 +287,7 @@ def _families_payload(
                 eff_digest is not None and eff_digest in set(local.refs.values())
             )
             store_state = "present" if present else "missing"
+        build = _build_of(ref, row, eff_digest)
         slots = sorted(n for n, r in slot_usage.items() if r == ref)
         pinned = sorted(n for n, r in slot_usage.items() if r != ref and _repo_of(r) == repo)
         runner = RUNNER_IMAGES.get(family)
@@ -285,6 +297,13 @@ def _families_payload(
                 "title": runner.title if runner else family,
                 "tier": runner.tier if runner else None,
                 "effective_ref": ref,
+                # What the picker shows instead of a digest: the tag this box
+                # launches, the engine and device class of the runner, and the
+                # lanes it can serve.
+                "build": build,
+                "engine": runner.runtime_family if runner else None,
+                "device": runner.device_class if runner else None,
+                "lanes": list(runner.supported_backends) if runner else [],
                 "source": source,
                 "store_state": store_state,
                 "slots": slots,
