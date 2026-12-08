@@ -1,10 +1,11 @@
+import type { ComponentProps } from 'react'
 // The Slots tab: the memory the box holds and the slots that hold it.
 //
 // One list, one template: the state mark, the slot, the model, the device, the
 // context, the memory, the speed, the agents and the row actions.
-import { AgentMarks, bytes, EmptyState, Icon, IconButton, ListGrid, Menu, Meter, SlotPill, StateMark, type Column } from '../../ui'
+import { AgentMarks, bytes, Button, EmptyState, Icon, IconButton, ListGrid, Menu, Meter, StateMark, Tip, type Column } from '../../ui'
 import { COPY, say } from './copy'
-import { ctxLabel, memoryParts, slotGroups, stateTone, stateTip, speedLabel, type SlotRow } from './rows'
+import { ctxLabel, deviceKey, slotGroups, stateTone, stateTip, speedLabel, type SlotRow } from './rows'
 
 export type SlotActionKind = 'load' | 'unload' | 'restart' | 'swap' | 'rename' | 'delete' | 'logs'
 
@@ -47,79 +48,160 @@ function rowMenu(row: SlotRow): { key: SlotActionKind; label: string; icon?: Act
   return items
 }
 
-function RowActions({ row, pending, onAction }: { row: SlotRow; pending: boolean; onAction(action: SlotAction): void }) {
-  const icons = rowIcons(row)
-  const menu = rowMenu(row).map((it) => ({ ...it, onSelect: () => onAction({ kind: it.key, row }) }))
-  return (
-    <span className="slots-acts" onClick={(e) => e.stopPropagation()}>
-      {icons[0] ? (
-        <IconButton icon={icons[0].icon} label={icons[0].label} pending={pending} onClick={() => onAction({ kind: icons[0].kind, row })} />
-      ) : (
-        <span className="slots-sp" aria-hidden="true" />
-      )}
-      {icons[1] ? (
-        <IconButton icon={icons[1].icon} label={icons[1].label} pending={pending} onClick={() => onAction({ kind: icons[1].kind, row })} />
-      ) : (
-        <span className="slots-sp" aria-hidden="true" />
-      )}
-      <Menu label={COPY.action.more} items={menu} trigger={<IconButton icon="dots" label={COPY.action.more} pending={pending} />} />
-    </span>
-  )
+const JOB: Record<SlotRow['job'], string> = {
+  text: 'Text',
+  image: 'Image',
+  stt: COPY.label.speechToText,
+  tts: COPY.label.textToSpeech,
+  embed: COPY.label.embeddings,
+  rerank: COPY.label.reranking,
 }
 
-function slotColumns(pending: string | null, onAction: (action: SlotAction) => void): Column<SlotRow>[] {
+const LANES = ['agent', 'code', 'img', 'memory', 'fast']
+
+/** The lane colour is the slot name's, never the model's. Names without a lane share one grey. */
+function lane(name: string): string {
+  return LANES.includes(name) ? name : 'other'
+}
+
+function slotColumns(calledBy: string, pending: string | null, onAction: (a: SlotAction) => void): Column<SlotRow>[] {
   return [
-    { key: 'state', header: '', kind: 'mark', cell: (r) => <StateMark tone={stateTone(r.state)} tip={stateTip(r)} />, phone: 'line' },
-    { key: 'slot', header: COPY.header.slot, kind: 'pill', cell: (r) => <SlotPill slot={r.name} kind={r.kind} />, tip: (r) => r.address, phone: 'line' },
     {
-      key: 'model',
-      header: COPY.header.model,
-      kind: 'text',
+      key: 'callers',
+      header: calledBy,
+      kind: 'chips',
       cell: (r) =>
-        r.model ? (
-          <span className="slots-model">
-            <span className="slots-model-name">{r.model}</span>
-            {r.vision ? (
-              <span className="slots-eye" data-tip={COPY.tip.vision}>
-                <Icon name="eye" />
-              </span>
-            ) : null}
+        r.callers.length > 0 ? (
+          <span className="slots-callers">
+            <AgentMarks names={r.callers} />
+            <span className="slots-caller-name">{r.callers.length === 1 ? r.callers[0] : `${r.callers.length} callers`}</span>
           </span>
         ) : (
-          <span className="slots-muted">{COPY.label.noModel}</span>
+          <span className="slots-nobody" data-tip={r.address} tabIndex={0}>
+            {COPY.label.noCallers}
+          </span>
         ),
+      tip: (r) => (r.callers.length > 0 ? r.callers.join(', ') : r.address),
+      phone: 1,
+    },
+    { key: 'in', header: '', kind: 'text', cell: (r) => <span className={`slots-cord${r.callers.length === 0 || r.state !== 'loaded' ? ' slots-cord-cut' : ''}`} data-lane={lane(r.name)} />, phone: 'drop' },
+    {
+      key: 'slot',
+      header: COPY.label.slotHead,
+      kind: 'text',
+      cell: (r) => (
+        <span className="slots-slotcell" data-lane={lane(r.name)}>
+          <span className={`slots-jack${r.state === 'loaded' ? '' : ' slots-jack-off'}`}>
+            <span className="slots-sock" />
+            {r.name}
+          </span>
+          <span className="slots-addr">{r.address}</span>
+        </span>
+      ),
+      tip: (r) => r.address,
+      phone: 'line',
+    },
+    { key: 'out', header: '', kind: 'text', cell: (r) => <span className={`slots-cord${r.state === 'loaded' ? '' : ' slots-cord-cut'}`} data-lane={lane(r.name)} />, phone: 'drop' },
+    {
+      key: 'model',
+      header: COPY.label.modelInIt,
+      kind: 'text',
+      cell: (r) => (
+        <button type="button" className={`slots-plug${r.state === 'loaded' ? '' : ' slots-plug-off'}${r.model ? '' : ' slots-plug-empty'}`} data-lane={lane(r.name)} data-tip={COPY.label.swapModel} aria-label={`${r.model ?? COPY.label.noModel}. ${COPY.label.swapModel}`} onClick={(e) => { e.stopPropagation(); onAction({ kind: 'swap', row: r }) }}>
+          <span className="slots-pin" />
+          <span className="slots-mm">
+            <b>{r.model ?? COPY.label.noModel}</b>
+            <span>{r.state === 'failed' && r.reason ? r.reason : r.model ? [JOB[r.job], r.ctx ? `${ctxLabel(r.ctx)} context` : null].filter(Boolean).join(', ') : COPY.tip.modelCell}</span>
+          </span>
+          {r.vision ? (
+            <span className="slots-eye" data-tip={COPY.tip.vision}>
+              <Icon name="eye" />
+            </span>
+          ) : null}
+          <span className="slots-sw">
+            <Icon name={r.model ? 'refresh' : 'plus'} />
+          </span>
+        </button>
+      ),
       tip: (r) => r.model ?? COPY.label.noModel,
       phone: 'line',
     },
-    { key: 'device', header: COPY.header.device, kind: 'text', cell: (r) => r.backend, tip: (r) => r.backend, phone: 1 },
-    { key: 'ctx', header: COPY.header.ctx, kind: 'num', cell: (r) => ctxLabel(r.ctx), tip: (r) => ctxLabel(r.ctx), phone: 2 },
-    { key: 'memory', header: COPY.header.memory, kind: 'num', cell: (r) => (r.memBytes === null ? '–' : bytes(r.memBytes)), tip: (r) => (r.memBytes === null ? '–' : bytes(r.memBytes)), phone: 3 },
-    { key: 'speed', header: COPY.header.speed, kind: 'num', cell: (r) => speedLabel(r.tokensPerS), tip: (r) => speedLabel(r.tokensPerS), phone: 4 },
-    { key: 'agents', header: COPY.header.agents, kind: 'chips', cell: (r) => <AgentMarks names={r.callers} />, phone: 5 },
+    { key: 'device', header: COPY.label.runsOn, kind: 'text', cell: (r) => <span className="slots-where">{deviceKey(r.backend.split('·').pop()?.trim() ?? r.backend).toUpperCase()}</span>, tip: (r) => r.backend, phone: 2 },
+    { key: 'memory', header: COPY.label.memoryHead, kind: 'num', cell: (r) => (r.memBytes === null ? '–' : bytes(r.memBytes)), phone: 3 },
+    { key: 'speed', header: COPY.label.speed, kind: 'num', cell: (r) => speedLabel(r.tokensPerS), phone: 'drop' },
+    {
+      key: 'state',
+      header: '',
+      kind: 'actions',
+      cell: (r) => (
+        <span className="slots-statecell" onClick={(e) => e.stopPropagation()}>
+          <StateMark tone={stateTone(r.state)} tip={stateTip(r)} />
+          {r.state === 'unloaded' && r.model ? (
+            <Button variant="ghost" size="sm" disabled={pending === r.name} onClick={() => onAction({ kind: 'load', row: r })}>
+              {COPY.action.load}
+            </Button>
+          ) : null}
+        </span>
+      ),
+      phone: 'line',
+    },
     {
       key: 'actions',
       header: '',
       kind: 'actions',
-      cell: (r) => <RowActions row={r} pending={pending === r.name} onAction={onAction} />,
-      phone: 6,
+      cell: (r) => (
+        <span className="slots-acts" onClick={(e) => e.stopPropagation()}>
+          <Menu label={COPY.action.more} items={rowMenu(r).map((it) => ({ ...it, onSelect: () => onAction({ kind: it.key, row: r }) }))} trigger={<IconButton icon="dots" label={COPY.action.more} pending={pending === r.name} />} />
+        </span>
+      ),
+      phone: 4,
     },
   ]
 }
 
 export function SlotsTab({ rows, totalBytes, pending, onAction, onOpen }: SlotsTabProps) {
+  const used = rows.reduce((n, r) => n + (r.memBytes ?? 0), 0)
+  const free = Math.max(0, totalBytes - used)
   return (
     <div className="slots-tab">
-      <div className="slots-meter">
-        <Meter parts={memoryParts(rows, totalBytes)} total={totalBytes} />
-      </div>
-      <ListGrid<SlotRow>
-        id="slots"
-        columns={slotColumns(pending, onAction)}
-        groups={slotGroups(rows)}
-        rowKey={(r) => r.name}
-        onRowClick={onOpen}
-        empty={<EmptyState title={say('noSlots')} />}
-      />
+      <section className="slots-mem" aria-label={COPY.label.memoryHead}>
+        <div className="slots-mem-h">
+          <b>{COPY.label.memoryHead}</b>
+          <Tip text={COPY.tip.memoryPool}>
+            <span className="slots-info">
+              <Icon name="info" />
+            </span>
+          </Tip>
+          <span className="slots-free">
+            {bytes(free)} <i>{COPY.label.freeOf} {bytes(totalBytes)}</i>
+          </span>
+        </div>
+        <MemBar rows={rows} total={totalBytes} free={free} />
+      </section>
+      {rows.length === 0 ? <EmptyState title={say('noSlots')} /> : null}
+      {slotGroups(rows).map((g) => (
+        <section key={g.key}>
+          <h2 className="slots-grp">
+            {g.label}
+            <span>{g.key === 'model' ? COPY.tip.modelSlotsNote : COPY.tip.utilitySlotsNote}</span>
+          </h2>
+          <ListGrid<SlotRow>
+            id="slots"
+            columns={slotColumns(COPY.label.agents, pending, onAction)}
+            groups={[{ key: g.key, rows: g.rows }]}
+            rowKey={(r) => r.name}
+            onRowClick={onOpen}
+            empty={<span />}
+          />
+        </section>
+      ))}
     </div>
   )
+}
+
+function MemBar({ rows, total, free }: { rows: SlotRow[]; total: number; free: number }) {
+  const held = rows.filter((r) => (r.memBytes ?? 0) > 0)
+  const parts: ComponentProps<typeof Meter>['parts'] = held.map((r) => ({ key: r.name, value: r.memBytes ?? 0, tone: 'live', tip: `${r.name}: ${bytes(r.memBytes ?? 0)}`, lane: lane(r.name), label: r.name }))
+  parts.push({ key: 'free', value: free, tone: 'idle', tip: `${COPY.label.free}: ${bytes(free)}`, lane: 'free', label: '' })
+  return <Meter parts={parts} total={Math.max(total, held.reduce((n, r) => n + (r.memBytes ?? 0), 0))} />
 }

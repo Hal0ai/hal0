@@ -9,6 +9,18 @@
 .u-meter-part {
   flex: var(--grow) 1 0;
 }
+.u-meter-part[data-lane] {
+  display: flex;
+  align-items: center;
+  min-width: var(--space-1);
+  padding: 0 var(--space-2);
+  overflow: hidden;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--bg);
+  background: var(--lane);
+}
 .u-meter-ok { background: var(--ok); }
 .u-meter-warn { background: var(--warn); }
 .u-meter-err { background: var(--err); }

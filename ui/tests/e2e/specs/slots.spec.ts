@@ -9,11 +9,11 @@ const SLOTS = '.u-list[data-list=slots]'
 const rowOf = (page: import('@playwright/test').Page, list: string, name: string, col = 'slot') =>
   page
     .locator(`.u-list-row[data-list=${list}]`)
-    .filter({ has: page.locator(`[data-col=${col}] :is(.u-slotpill, .slots-profile-name)`, { hasText: new RegExp(`^${name}(Built in|Yours)?$`) }) })
+    .filter({ has: page.locator(`[data-col=${col}] :is(.u-slotpill, .slots-jack, .slots-profile-name)`, { hasText: new RegExp(`^${name}(Built in|Yours)?$`) }) })
 
 forEachViewport('the slots tab lists the slots', async ({ page }) => {
   await page.goto('/#slots')
-  await expect(page.locator(SLOTS)).toBeVisible()
+  await expect(page.locator(SLOTS).first()).toBeVisible()
   await expectAlignedList(page, 'slots')
   await expectCleanText(page)
 })
@@ -53,7 +53,7 @@ forEachViewport('a slot that is loading shows the busy mark and no row action', 
   await page.goto('/#slots')
   const row = rowOf(page, 'slots', 'fast')
   await expect(row.locator('.u-mark-live')).toBeVisible()
-  await expect(row.locator('.slots-acts .u-iconbtn')).toHaveCount(1)
+  await expect(row.locator('[data-col=state] button')).toHaveCount(0)
 })
 
 forEachViewport('a failed slot shows the reason in the mark', async ({ page }) => {
@@ -63,10 +63,10 @@ forEachViewport('a failed slot shows the reason in the mark', async ({ page }) =
   await expect(row.locator('.u-mark')).toHaveAttribute('data-tip', /The model file is missing/)
 })
 
-forEachViewport('a slot nothing calls has an empty callers cell', async ({ page }) => {
+forEachViewport('a slot nothing calls says so in its callers cell', async ({ page }) => {
   await page.goto('/#slots')
   const row = rowOf(page, 'slots', 'scratch')
-  await expect(row.locator('[data-col=agents]')).toBeEmpty()
+  await expect(row.locator('[data-col=callers]')).toHaveText('no callers')
 })
 
 forEachViewport('a swap that does not fit says how much is short', async ({ page }) => {
@@ -89,20 +89,20 @@ forEachViewport('a slot is created, renamed and deleted', async ({ page }) => {
   await page.getByRole('button', { name: 'New slot' }).click()
   await page.locator('.u-modal input').fill('worker')
   await page.locator('.u-modal button', { hasText: 'Create' }).click()
-  await expect(page.locator(SLOTS)).toContainText('worker')
+  await expect(page.locator(SLOTS).first()).toContainText('worker')
 
   const row = rowOf(page, 'slots', 'worker')
   await row.locator('.slots-acts .u-menu .u-iconbtn').click()
   await page.locator('[role=menuitem]', { hasText: 'Rename' }).click()
   await page.locator('.u-modal input').fill('worker-2')
   await page.locator('.u-modal button', { hasText: 'Save' }).click()
-  await expect(page.locator(SLOTS)).toContainText('worker-2')
+  await expect(page.locator(SLOTS).first()).toContainText('worker-2')
 
   const renamed = rowOf(page, 'slots', 'worker-2')
   await renamed.locator('.slots-acts .u-menu .u-iconbtn').click()
   await page.locator('[role=menuitem]', { hasText: 'Delete' }).click()
   await page.locator('.u-modal button', { hasText: 'Delete' }).click()
-  await expect(page.locator(SLOTS)).not.toContainText('worker-2')
+  await expect(page.locator(SLOTS).first()).not.toContainText('worker-2')
 })
 
 forEachViewport('a profile is duplicated', async ({ page }) => {
@@ -132,13 +132,13 @@ forEachViewport('a failed delete keeps the row', async ({ page }) => {
   await page.locator('[role=menuitem]', { hasText: 'Delete' }).click()
   await page.locator('.u-modal button', { hasText: 'Delete' }).click()
   await expect(page.locator('.u-modal')).toContainText('The slot was not deleted.')
-  await expect(page.locator(SLOTS)).toContainText('img')
+  await expect(page.locator(SLOTS).first()).toContainText('img')
 })
 
 test('long values stay inside one grid', async ({ page, mock }) => {
   mock.variant = 'long'
   await page.goto('/#slots')
-  await expect(page.locator(SLOTS)).toBeVisible()
+  await expect(page.locator(SLOTS).first()).toBeVisible()
   await expectAlignedList(page, 'slots')
   await expectCleanText(page)
 })
