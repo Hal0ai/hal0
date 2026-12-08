@@ -30,11 +30,10 @@ sibling systemd unit with hal0 wired in as its local AI provider.
 
 hal0 is a single FastAPI process (`hal0-api.service`) that orchestrates
 N systemd-managed inference containers (`hal0-slot@<name>.service`).
-OpenWebUI runs as its own systemd unit (`hal0-openwebui.service`).
 
 ```
                    ┌─────────────────────────┐
-   user/clients ─▶ │  hal0-api  (:8080)      │ ◀─ OpenWebUI (:3001)
+   user/clients ─▶ │  hal0-api  (:8080)      │
                    │  FastAPI + dispatcher   │
                    └────────────┬────────────┘
                                 │ systemctl + HTTP probes
@@ -111,7 +110,6 @@ src/hal0/
 │                    #   (spec: update system)
 ├── updater/         # self-update (cosign-verified, atomic swap)
 ├── installer/       # first-run wizard backend, hardware probe writer
-├── openwebui/       # companion service env file writer
 └── cli/             # `hal0` Typer CLI (incl. `capabilities migrate`)
 ```
 
@@ -126,8 +124,8 @@ with `require_auth` off. TLS and user directories stay with an upstream
 reverse proxy (`docs/operate/auth.mdx`).
 
 **Component updates.** `components/` catalogs the hal0-shipped
-components that converge alongside a `hal0 update`: OpenWebUI (the
-podman companion container), runner images (slot toolbox images),
+components that converge alongside a `hal0 update`: runner images
+(slot toolbox images),
 Hermes, Pi (report-only), the memory decision model, and Hindsight. The
 decision model (`memory-decision`, `hal0.memory.decision_component`) is
 opt-in: it converges when asked for by name (`hal0 memory decision
@@ -233,7 +231,7 @@ Three categories of state, three filesystem locations:
 |-----------|-----------------------|------------------------------------------|
 | Code      | `/usr/lib/hal0/current/` | Python package, UI dist, unit templates |
 | Config    | `/etc/hal0/`          | `hal0.toml`, `slots/*.toml`, `upstreams.toml`, `hardware.json` |
-| Runtime   | `/var/lib/hal0/`      | `models/`, `registry/`, `openwebui/`, `slots/<name>/state.json` |
+| Runtime   | `/var/lib/hal0/`      | `models/`, `registry/`, `slots/<name>/state.json` |
 
 Code is replaceable (every update writes a new versioned dir + flips a
 symlink). Config is preserved across updates. Runtime is preserved
@@ -377,7 +375,7 @@ The gateway unit (`/etc/systemd/system/hermes-gateway.service`) is rendered by u
   surface; hal0 does not proxy it (ADR-0033). The dashboard's
   agent-chat slide-out talks to the hal0-brain steward at
   `/api/brain/chat`, not to Hermes.
-* **Open WebUI and other /v1 clients** — `src/hal0/agents/hermes_upstreams.py` registers one pinned `kind="remote"` upstream per Hermes profile that has an API key (`managed_by="agent:hermes"`, bearer auth, 600 s timeout, stream idle 600 s / total 1800 s): `hermes` for the default profile (`http://127.0.0.1:8642/v1`) and `hermes.<profile>` for named ones (`/p/<profile>/v1`). Each profile appears as a model in `/v1/models`, so Open WebUI and any OpenAI-compatible client reach Hermes through hal0's `/v1` surface (ADR-0035). A Hermes model id never falls back to a slot: when its upstream is unreachable the call fails with `dispatch.upstream_unavailable`. `hal0-api` re-runs the key sweep and the reconcile every 120 s (`HERMES_RECONCILE_INTERVAL_S`, `src/hal0/api/__init__.py`), and `POST /api/agents/hermes/reconcile-upstreams` runs one on demand. The provisioning step `profile_api_keys` writes a missing per-profile key into `profiles/<p>/.env` and mirrors the default profile's vaulted key into `$HERMES_HOME/.env`; `profile_mcp_wire` (and the same sweep) gives every named profile the `hal0-admin` and `hal0-memory` MCP servers.
+* **OpenAI-compatible clients** — `src/hal0/agents/hermes_upstreams.py` registers one pinned `kind="remote"` upstream per Hermes profile that has an API key (`managed_by="agent:hermes"`, bearer auth, 600 s timeout, stream idle 600 s / total 1800 s): `hermes` for the default profile (`http://127.0.0.1:8642/v1`) and `hermes.<profile>` for named ones (`/p/<profile>/v1`). Each profile appears as a model in `/v1/models`, so Open WebUI and any OpenAI-compatible client reach Hermes through hal0's `/v1` surface (ADR-0035). A Hermes model id never falls back to a slot: when its upstream is unreachable the call fails with `dispatch.upstream_unavailable`. `hal0-api` re-runs the key sweep and the reconcile every 120 s (`HERMES_RECONCILE_INTERVAL_S`, `src/hal0/api/__init__.py`), and `POST /api/agents/hermes/reconcile-upstreams` runs one on demand. The provisioning step `profile_api_keys` writes a missing per-profile key into `profiles/<p>/.env` and mirrors the default profile's vaulted key into `$HERMES_HOME/.env`; `profile_mcp_wire` (and the same sweep) gives every named profile the `hal0-admin` and `hal0-memory` MCP servers.
 * **Plugin host** — `src/hal0/api/plugins/`. Proxies upstream Hermes
   plugin manifests + serves plugin static assets so the dashboard can
   mount them in shadow-DOM iframes.
@@ -483,7 +481,7 @@ Decision comment is on #3391). They replace the older words used in the 2.0
 issues and in ADR-0068.
 
 - **app**: a third-party program hal0 can install and connect, such as
-  Hindsight, Hermes, Open WebUI, ComfyUI or Pi. "Extension" is retired as a
+  Hindsight, Hermes, ComfyUI or Pi. "Extension" is retired as a
   product word.
 - **managed app**: an app that hal0 installed in its own pod and keeps
   updated ([ADR-0068](docs/adr/0068-opt-in-extension-pods.md)).

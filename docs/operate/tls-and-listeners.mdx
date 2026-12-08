@@ -1,13 +1,13 @@
 ---
 title: TLS proxy and listeners
-description: Putting a TLS-terminating reverse proxy in front of hal0, allowing the public URL through origin protection, and securing OpenWebUI's second listener on :3001.
+description: Putting a TLS-terminating reverse proxy in front of hal0, allowing the public URL through origin protection.
 sidebar:
   order: 11
 ---
 
 import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
-This page continues [Authentication](/docs/operate/auth): the proxy, public-URL and OpenWebUI listener sections that used to sit at the end of it.
+This page continues [Authentication](/docs/operate/auth): it covers reverse proxies and public URLs.
 
 ## TLS still needs a proxy
 
@@ -120,44 +120,3 @@ hand-added origin disappears on the next re-run. The `[network]` keys sit in
 `HAL0_ALLOWED_ORIGINS` at runtime. An installer run with `HAL0_PUBLIC_URL` set
 saves the URL as `public_url` if one isn't set yet. It never replaces one that
 is.
-
-## The second listener: OpenWebUI on :3001
-
-If `hal0-openwebui` is installed, it publishes a complete chat UI on port
-`3001` with `WEBUI_AUTH=False` — no login page. Anyone who can reach it can
-talk to your models and read every stored conversation
-(`/var/lib/hal0/openwebui`). It sits entirely outside hal0's own auth model:
-enabling enforcement and hardening `:8080`, then stopping there, leaves it
-open.
-
-Two knobs, both in `/etc/hal0/openwebui.env`. Hand edits to that file are
-preserved across install and upgrade runs, so editing it is a supported way
-to set them; `systemctl restart hal0-openwebui` to apply.
-
-**Bind address.** `HAL0_OWUI_BIND_HOST` is what the unit publishes on. The
-installer seeds it from the same `HAL0_BIND_HOST` choice that drives
-`hal0-api`, so binding hal0 to loopback takes both surfaces off the LAN:
-
-```ini
-# /etc/hal0/openwebui.env
-HAL0_OWUI_BIND_HOST=127.0.0.1
-```
-
-**Trusted-header SSO.** If your proxy authenticates users and injects their
-address as a header, OpenWebUI can consume it. Set the header name — that
-alone turns its auth on and wires it up:
-
-```ini
-# /etc/hal0/openwebui.env
-WEBUI_AUTH=True
-WEBUI_AUTH_TRUSTED_EMAIL_HEADER=X-Forwarded-Email
-```
-
-or, at install time, `HAL0_OWUI_TRUSTED_EMAIL_HEADER=X-Forwarded-Email`
-in the installer's environment.
-
-<Aside type="caution">
-Trusted-header auth is only as good as the proxy in front of it. If the port
-is still reachable directly, a client can send the header itself and pick any
-identity. Bind to loopback (or firewall the port) whenever you enable it.
-</Aside>

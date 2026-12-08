@@ -36,7 +36,7 @@ Typing filters a grouped list:
   below) — the palette has an entry for every page except **Model
   Defaults** and **Realtime**, which have no deep link.
 - **Actions** — global actions that are always live: Create slot, Add
-  model from HF, Open Chat Pro UI (when OpenWebUI is reachable), and Open
+  model from HF, and Open
   docs. A Cancel download action appears only while a model pull is
   actually running.
 - **Copy** — clipboard utilities for hitting the API directly, currently
@@ -83,10 +83,9 @@ FLM and Profiles; Providers is where you add external providers and switch
 their models on and off), Benchmarks, Agents (Overview and MCP), Memory (its
 own row, shown while the memory subsystem is enabled), Services, Logs, and
 Settings — plus a **Services**
-zone pinned to the bottom of the sidebar with quick external launchers:
+zone pinned to the bottom of the sidebar with quick launchers.
 **Kanban** (the in-app Operator Board, the Hermes kanban proxied through hal0-api; also reachable with ⌘B; see [The Operator Board](/docs/guides/operator-board)),
-**OpenWebUI**, and **Hermes Dash** — the latter two only appear when the
-backend reports them reachable.
+and **Hermes Dash**, which appears when the backend reports it reachable.
 
 ### Slots: the Image Gen tab
 
@@ -107,13 +106,13 @@ Inference tab keep their `paused · image mode` chip, and the
 ### Services
 
 The **Services** page is the management surface for hal0's companion
-processes — OpenWebUI, ComfyUI, Hermes, and Hindsight — all four sourced
+processes — ComfyUI, Hermes, and Hindsight — all three sourced
 from one server-side catalog (`hal0.services.registry.SERVICES`), so the
 page and the dock's services pip group can never disagree about which
 services exist. Each card shows:
 
 - a real up/down state (never a placeholder) — ComfyUI via its own
-  `/system_stats` + `/queue` probe, OpenWebUI via a loopback `GET /health`,
+  `/system_stats` + `/queue` probe,
   and Hermes/Hindsight via their systemd unit state, distinguishing a
   deliberate stop (grey, "stopped — starts on demand") from a crash (red,
   "crashed — systemd unit failed");
@@ -122,9 +121,8 @@ services exist. Each card shows:
   default, and under `[network].comfyui_listen = "loopback"` only from a page on
   the box itself, disabled anywhere else beside an SSH tunnel command), and mDNS
   `.local` URL when advertised. Behind a reverse proxy there is no browser URL
-  at all — the proxy's `:3001` and `:8188` are not the apps — so the card says
-  to set the app's address on **Settings → Network** rather than linking a dead
-  address; the Open WebUI hint is itself a link to that page (see
+  at all — the proxy's `:8188` does not reach ComfyUI — so the card says
+  to set the app's address on **Settings → Network** rather than linking a dead address (see
   [`[network]`](/docs/reference/config-schema/#network));
 - a LAN-IP fallback link — "Can't reach it? Try the IP link" — beside the
   name-based link, for clients that cannot resolve a `.local` name: the same app
@@ -143,9 +141,8 @@ rule the Overview's Services card and the dock's services pip group follow.
 
 The **Discovery (mDNS)** card at the top shows whether `avahi-daemon` is
 active, the dashboard's own `<hostname>.local` announcement, and lets you
-advertise or withdraw the addon services (OpenWebUI, and ComfyUI while it
-listens on the LAN, the default; under `[network].comfyui_listen = "loopback"`
-it is not announced) as their own `<name>.local` entries. The
+advertise or withdraw the ComfyUI `<name>.local` announcement while ComfyUI listens on the LAN.
+Setting `[network].comfyui_listen = "loopback"` disables this announcement. The
 installer writes the base `hal0.service` avahi file itself when avahi is
 present, alongside the same permission fix-up that lets the daemon (running as the unprivileged `hal0` user) write the
 addon files — so both announcements come up out of the box, not just the
@@ -316,9 +313,8 @@ one line and a link here rather than a repeat.
   `hal0 network`. A dashboard whose buttons answer `403 auth.origin_forbidden`
   was opened through a name that is not on this list yet. See
   [Allow the public URL](/docs/operate/tls-and-listeners/#allow-the-public-url).
-  **App links** on the same page holds the addresses of Open WebUI, ComfyUI
-  and the Hermes dashboard behind that proxy (`[network].openwebui_public_url`,
-  `comfyui_public_url`, `hermes_public_url`). They are where the dashboard's
+  **App links** on the same page holds the addresses of ComfyUI
+  and the Hermes dashboard behind that proxy (`[network].comfyui_public_url`, `hermes_public_url`). They are where the dashboard's
   links point, they apply on the next request, and they add nothing to the
   origin list.
 - **Doctor** — runs and renders `hal0 doctor`'s typed diagnoses (id,

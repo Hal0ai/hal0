@@ -75,9 +75,8 @@ in order:
 6. **Dashboard UI** — builds `ui/dist` (or reuses a release's prebuilt
    copy).
 7. **Configuration** — writes `/etc/hal0/hal0.toml`, `api.env`,
-   `upstreams.toml`, `openwebui.env` — never overwriting existing files.
-8. **Systemd units** — writes and enables `hal0-api.service` and
-   `hal0-openwebui.service` (unless `--no-start`).
+   `upstreams.toml` — never overwriting existing files.
+8. **Systemd units** — writes and enables `hal0-api.service` (unless `--no-start`).
 9. **Container slot seeds** — copies default slot TOMLs into
    `/etc/hal0/slots/` (never overwriting operator edits).
 10. **Hardware probe** — detects CPU/RAM/GPU/NPU, writes
@@ -96,7 +95,7 @@ in order:
 13. **Bundle picker manifests** — writes the dashboard's first-run bundle
     catalog.
 14. **Bundled agent skills** — installs the shipped agent skill set.
-15. **Service start** — starts `hal0-api` and `hal0-openwebui` (unless
+15. **Service start** — starts `hal0-api` (unless
     `--no-start`), waits up to 60 s for `/api/health` to answer before the post-install checks run, stands up the Hindsight memory engine (a new install starts it on the embedder in `[memory.models]`, `hindsight-ai/hs-embed-1` by default; an existing store keeps the embedder it was built with; that first start downloads the embedding and the reranker model), then provisions the bundled Hermes agent (skip with `HAL0_SKIP_HERMES=1`; install later with `hal0 agent install hermes`). Hermes provisioning builds a release and can take a few minutes.
 
 </Steps>
@@ -114,8 +113,7 @@ profile (32K context, one sequence, thinking off). No model is assigned or
 downloaded for it. Memory extraction uses the agent slot until you bind a
 model to `memory`; existing installs keep their configured extraction target
 and any existing `utility` slot. The retired utility slot is no longer seeded
-on new installs. New Open WebUI task calls and the installer's structured
-output probe use `hal0/agent`; an existing `openwebui.env` is left untouched.
+on new installs. The installer's structured output probe uses `hal0/agent`.
 
 For a dedicated memory model, `lfm2.5-2.6b` is the recommended starting pick.
 It is the small model already used by the brain seed (about 2.87 GB Q8_0),
@@ -142,9 +140,7 @@ Answer with menu numbers, catalog ids or `recommended`, separated by commas or
 spaces, or press Enter to download nothing. A bad answer is asked again. The
 first model that finishes downloading becomes the `img` capability's model,
 and the installer starts the image slot with it, which downloads the ComfyUI
-runtime on first start and can take several minutes. Open WebUI's environment
-is re-rendered to match: a running Open WebUI restarts to pick it up, and one
-you skipped or stopped stays down. If an image model is already selected it
+runtime on first start and can take several minutes. If an image model is already selected it
 stays selected, and the installer starts nothing. `--no-start` skips the step,
 since it starts the image slot, and the installer prints how to do it later. A
 failed download is reported and the install carries on; install a model later
@@ -167,7 +163,6 @@ curl -fsSL https://hal0.dev/install.sh | sudo bash -s -- --no-start --models-dir
 | `--no-start` | Set everything up but do not enable/start the units |
 | `--models-dir=PATH` | Absolute path where Hugging Face pulls land (same as `HAL0_MODELS_DIR`) |
 | `--summary-json=PATH` | Write a versioned, machine-readable install summary to `PATH` once the install finishes (see below) |
-| `--no-owui` | Skip Open WebUI (same as `HAL0_SKIP_OPENWEBUI=1`) |
 | `--no-comfyui` | Skip the starter image models (same as `HAL0_IMAGE_MODELS=none`); the `img` slot still exists, parked. Left on, the installer offers the starter image-model menu, whose default is none, so Enter downloads nothing |
 | `--no-hermes` | Skip the Hermes agent and the Operator Board that goes with it (same as `HAL0_SKIP_HERMES=1`) |
 | `--no-pi` | Skip the Pi agent (same as `HAL0_SKIP_PI=1`) |
@@ -196,7 +191,6 @@ curl -fsSL https://hal0.dev/install.sh | sudo bash -s -- --no-start --models-dir
 On an interactive fresh install the installer shows a checklist of the six
 optional components before it installs them:
 
-- Open WebUI: on
 - ComfyUI (starter image models): on (the starter image-model menu is offered; its default is none, so Enter downloads nothing)
 - Hermes agent: on
 - Pi agent: off
@@ -227,13 +221,13 @@ the pipe, so the install takes the defaults. To get the checklist, download the
 script and run `sudo bash install.sh`, or pass the flags above.
 
 To add a skipped component later:
-`hal0 app install openwebui`, `hal0 agent install hermes`,
+`hal0 agent install hermes`,
 `sudo hal0 agent install pi`, `hal0 comfyui models install <id>`, and
 `hal0 model pull <id>` for the brain model. Hindsight memory has no deferred
 install command; re-run the installer to add it. A re-run also re-enables the
 other components you skipped, except Pi, which stays opt-in, unless you repeat
 the opt-outs, for example
-`sudo bash install.sh --no-owui --no-comfyui --no-hermes --no-brain-model`.
+`sudo bash install.sh --no-comfyui --no-hermes --no-brain-model`.
 
 ### Install log and failure reports
 
@@ -266,7 +260,7 @@ are in `installer/README.md`.
 ${HAL0_PREFIX}/hal0-<version>   # versioned code tree
 ${HAL0_PREFIX}/current          # symlink hal0 update swaps atomically
 /etc/hal0                       # config: hal0.toml, slots/, profiles.toml
-/var/lib/hal0                   # state: models, registry, slots, openwebui, cache
+/var/lib/hal0                   # state: models, registry, slots, cache
 ```
 
 Under `--dev`, all of the above lands under `$PWD/.hal0ai/` instead.
@@ -299,20 +293,18 @@ hal0 uninstall --purge      # clean slate: also wipe config, data, user, images
 The conservative default stops services and removes code, units, venvs,
 binaries and every hal0 podman container, but keeps `/etc/hal0` (config,
 including each agent's policy and override files under `/etc/hal0/agents`)
-and the data directory (models, registry, OpenWebUI state, and the agents'
+and the data directory (models, registry, and the agents'
 identity secret and data directories under `/var/lib/hal0/agents`) so a
 re-install reuses them. A bundled agent's own packages (Pi's npm packages)
 stay installed with that state. `--purge` additionally removes those packages, the
 config and data directories, the `hal0` system user and group, hal0's own
-runner images (those under `ghcr.io/hal0ai/`) and any other image, such as Open
-WebUI or upstream llama.cpp, only when a hal0 container ran it (your own copy of
+runner images (those under `ghcr.io/hal0ai/`) and any other image, such as upstream llama.cpp, only when a hal0 container ran it (your own copy of
 those stays; an image still in use is reported and kept), the engine drop-in files hal0 wrote
 in `/etc/systemd/system/hindsight-api.service.d` (a file you added there, and so
 the directory, stays), `/var/log/hal0` and `/run/hal0` — it prompts for a typed
 `DELETE` confirmation unless you pass `--force` (or set `HAL0_FORCE=1`).
 
-Both forms first stop every hal0 unit (Open WebUI and the bench first, since
-they would start the API or a slot again, then the API, then the agents, the
+Both forms first stop every hal0 unit (the bench first, since it would start a slot again, then the API, then the agents, the
 gateway and the memory engine, which the API could start again, and the slots
 last, because only those programs load a slot; the slot list is made when the
 slots are stopped and includes every slot that has a Quadlet file; a unit that

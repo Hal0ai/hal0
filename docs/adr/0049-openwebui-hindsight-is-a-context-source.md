@@ -2,6 +2,8 @@
 
 ## Status
 
+**Ended for 2.0 by ADR-0069** (Open WebUI is not installed by hal0 2.0); in force on the 1.x line.
+
 **ACCEPTED (2026-11-02).** Implements shared-memory recall in the chat
 companion without replacing its document RAG.
 
