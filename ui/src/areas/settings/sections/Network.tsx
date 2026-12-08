@@ -51,6 +51,10 @@ export function Network() {
 
   const [urlError, setUrlError] = useState<string | null>(null)
   const [askUrl, setAskUrl] = useState<string | null>(null)
+  // What is being typed. A field is written to the box when the person leaves it
+  // or presses Enter, never on each key: a half-typed address is not an address.
+  const [urlDraft, setUrlDraft] = useState<string | null>(null)
+  const [originsDraft, setOriginsDraft] = useState<string | null>(null)
 
   const url = useSetting<string>(
     {
@@ -110,21 +114,30 @@ export function Network() {
         >
           <Field label={COPY.label.publicUrl} error={urlError ?? undefined}>
             <TextInput
-              value={url.value}
+              value={urlDraft ?? url.value}
               mono
               invalid={urlError !== null}
               label={COPY.label.publicUrl}
               onChange={(v) => {
-                if (!isPublicUrl(v)) {
+                setUrlDraft(v)
+                setUrlError(null)
+              }}
+              onCommit={() => {
+                if (urlDraft === null) return
+                if (!isPublicUrl(urlDraft)) {
                   setUrlError(text('invalidUrl'))
                   return
                 }
-                setUrlError(null)
+                const v = urlDraft
+                if (v.trim() === url.value.trim()) {
+                  setUrlDraft(null)
+                  return
+                }
                 if (cutsSession(v)) {
                   setAskUrl(v)
                   return
                 }
-                void url.set(v)
+                void url.set(v).then(() => setUrlDraft(null))
               }}
             />
           </Field>
@@ -139,10 +152,19 @@ export function Network() {
           mark={<ApplyMark info={originsClass} />}
         >
           <TextInput
-            value={origins.value}
+            value={originsDraft ?? origins.value}
             mono
             label={COPY.label.origins}
-            onChange={(v) => void origins.set(v)}
+            onChange={setOriginsDraft}
+            onCommit={() => {
+              if (originsDraft === null) return
+              const v = originsDraft
+              if (splitOrigins(v).join(', ') === splitOrigins(origins.value).join(', ')) {
+                setOriginsDraft(null)
+                return
+              }
+              void origins.set(v).then(() => setOriginsDraft(null))
+            }}
           />
         </Row>
       </Card>
@@ -166,6 +188,7 @@ export function Network() {
           if (askUrl === null) return
           await url.set(askUrl)
           setAskUrl(null)
+          setUrlDraft(null)
         }}
         confirmLabel={COPY.action.save}
       >

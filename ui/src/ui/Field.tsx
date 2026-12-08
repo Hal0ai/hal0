@@ -31,9 +31,11 @@ export interface TextInputProps {
   mono?: boolean
   invalid?: boolean
   label?: string
+  /** Fires when the person is done typing: on leaving the field, and on Enter. */
+  onCommit?: () => void
 }
 
-export function TextInput({ value, onChange, placeholder, mono, invalid, label }: TextInputProps) {
+export function TextInput({ value, onChange, placeholder, mono, invalid, label, onCommit }: TextInputProps) {
   return (
     <input
       className={`u-input${mono ? ' mono' : ''}`}
@@ -42,6 +44,8 @@ export function TextInput({ value, onChange, placeholder, mono, invalid, label }
       aria-label={label}
       aria-invalid={invalid ? true : undefined}
       onChange={(e) => onChange(e.target.value)}
+      onBlur={onCommit}
+      onKeyDown={onCommit ? (e) => e.key === 'Enter' && onCommit() : undefined}
     />
   )
 }

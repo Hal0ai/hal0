@@ -67,6 +67,15 @@ async function clickIn(sel: string): Promise<void> {
   })
 }
 
+/** Press Enter in a field: the person is done typing. */
+async function enterIn(sel: string): Promise<void> {
+  const el = document.querySelector<HTMLElement>(sel)
+  if (!el) throw new Error(`no element matches ${sel}`)
+  await act(async () => {
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+}
+
 beforeEach(() => {
   calls.length = 0
 })
@@ -82,6 +91,7 @@ describe('network', () => {
     const m = mount(<Network />)
     await settle()
     await m.type('#se-public_url input', 'not a url')
+    await enterIn('#se-public_url input')
     await settle()
     expect(calls.some((c) => c.path === '/api/settings/network')).toBe(false)
     expect(m.text()).toContain('That address is not a valid URL')
@@ -93,6 +103,7 @@ describe('network', () => {
     const m = mount(<Network />)
     await settle()
     await m.type('#se-public_url input', 'https://box.example.invalid')
+    await enterIn('#se-public_url input')
     await settle()
     expect(calls.some((c) => c.path === '/api/settings/network')).toBe(false)
     expect(document.querySelector('.u-modal')).toBeTruthy()
@@ -100,6 +111,50 @@ describe('network', () => {
     await settle()
     const post = calls.find((c) => c.path === '/api/settings/network')
     expect(post?.body).toEqual({ public_url: 'https://box.example.invalid' })
+    m.unmount()
+  })
+})
+
+describe('network typing', () => {
+  test('test_a_half_typed_value_stays_in_the_field_and_is_not_saved', async () => {
+    stubApi({ ...baseRoutes(), 'POST /api/settings/network': { body: SETTINGS } })
+    const m = mount(<Network />)
+    await settle()
+    for (const sel of ['#se-public_url input', '#se-origins input']) {
+      for (const partial of ['h', 'ht', 'http']) {
+        await m.type(sel, partial)
+        await settle()
+        expect(document.querySelector<HTMLInputElement>(sel)?.value).toBe(partial)
+      }
+    }
+    expect(calls.some((c) => c.path === '/api/settings/network')).toBe(false)
+    m.unmount()
+  })
+
+  test('test_an_origin_is_saved_once_on_enter', async () => {
+    stubApi({ ...baseRoutes(), 'POST /api/settings/network': { body: SETTINGS } })
+    const m = mount(<Network />)
+    await settle()
+    await m.type('#se-origins input', 'https://one.example.invalid, https://two.example.invalid')
+    await enterIn('#se-origins input')
+    await settle()
+    const posts = calls.filter((c) => c.path === '/api/settings/network')
+    expect(posts.map((c) => c.body)).toEqual([
+      { add_origins: ['https://one.example.invalid', 'https://two.example.invalid'], remove_origins: [] },
+    ])
+    m.unmount()
+  })
+
+  test('test_leaving_the_field_saves_it', async () => {
+    stubApi({ ...baseRoutes(), 'POST /api/settings/network': { body: SETTINGS } })
+    const m = mount(<Network />)
+    await settle()
+    await m.type('#se-origins input', 'https://one.example.invalid')
+    await act(async () => {
+      document.querySelector('#se-origins input')?.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    })
+    await settle()
+    expect(calls.filter((c) => c.path === '/api/settings/network')).toHaveLength(1)
     m.unmount()
   })
 })
