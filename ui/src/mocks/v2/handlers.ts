@@ -10,7 +10,7 @@ import { handlers as settings } from './settings'
 import { handlers as slots } from './slots'
 import { AGENTS, BANKS, INSTALLS, MEMORIES, MERGE, PLUGIN_HEALTH, PROJECTS, RUNS, SESSIONS } from './fixtures'
 
-export type MockVariant = 'default' | 'long' | 'empty'
+export type MockVariant = 'default' | 'long' | 'empty' | 'ic-live' | 'ic-ask' | 'ic-swap' | 'ic-manual' | 'ic-smart' | 'ic-escalated'
 
 export interface MockState {
   variant: MockVariant
@@ -37,11 +37,14 @@ export interface MockHandler {
 
 export const mockState = (variant: MockVariant = 'default'): MockState => {
   const empty = variant === 'empty'
+  const projects = empty ? [] : structuredClone(PROJECTS)
+  // The manual state is the project that merges by hand.
+  if (variant === 'ic-manual') for (const p of projects) p.merge_mode = 'manual'
   return {
     variant,
     agents: empty ? [] : structuredClone(AGENTS),
     installs: empty ? [] : structuredClone(INSTALLS),
-    projects: empty ? [] : structuredClone(PROJECTS),
+    projects,
     runs: empty ? [] : structuredClone(RUNS),
     banks: empty ? [] : structuredClone(BANKS),
     memories: empty ? [] : structuredClone(MEMORIES),

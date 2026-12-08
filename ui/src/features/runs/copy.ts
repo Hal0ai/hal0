@@ -79,6 +79,7 @@ export const COPY: Copy = {
     noFiles: 'No files changed.',
     noRuns: 'No runs yet.',
     mergeInto: 'Merge into',
+    mergedInto: 'Merged into',
     undoTip: 'Put the branch back with the undo tag',
     branchKept: 'The branch is kept.',
   },

@@ -102,6 +102,21 @@ export function MergeCard({ runId, merge, mode, target, actions, compact, onRevi
     )
   }
 
+  // A smart merge is quiet: one line that says it is in, with the way back.
+  if (merge.state === 'merged' && merge.mode === 'smart') {
+    return (
+      <div className="runs-merge-line" data-run={runId} data-mode="smart">
+        <StateMark tone="ok" tip={COPY.state.merged} />
+        <span className="runs-merge-note">{`${copyText('mergedInto')} ${target}`}</span>
+        <span className="runs-merge-undo" data-tip={`${copyText('undoTip')}: ${merge.undo_tag}`} tabIndex={0}>
+          <Button variant="ghost" size="sm" pending={actions.pending} onClick={answer(actions.undo)}>
+            {COPY.action.undo}
+          </Button>
+        </span>
+      </div>
+    )
+  }
+
   if (merge.state === 'merged') {
     return (
       <Card title={`${copyText('mergeInto')} ${target}?`}>

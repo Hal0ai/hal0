@@ -81,7 +81,7 @@ export function RunTree({
 
   const rows: Row[] = [
     { run: root, lead: true, queueReason: queueReasons?.[root.id] ?? root.queue_reason },
-    ...children.map((run) => ({ run, lead: false, queueReason: queueReasons?.[run.id] })),
+    ...children.map((run) => ({ run, lead: false, queueReason: queueReasons?.[run.id] ?? run.queue_reason })),
   ]
   const now = Date.now()
 

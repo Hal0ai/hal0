@@ -59,7 +59,7 @@ export interface Run {
 }
 
 export interface RunTreeNode extends Run {
-  children: Run[]
+  children: (Run & { queue_reason?: string })[]
   queue_reason?: string
 }
 

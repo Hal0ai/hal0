@@ -12,7 +12,7 @@ export interface RunsSample {
   steps: Record<string, Step[]>
   approvals: ApprovalRequest[]
   queueReasons: Record<string, string>
-  merge: MergeView
+  merge: MergeView | null
 }
 
 const run = (over: Partial<Run>): Run => ({
@@ -86,6 +86,53 @@ export const RUNS_SAMPLE: RunsSample = {
   merge: MERGE,
 }
 
+/** The delegation and merging states of the prototype's "Chat: delegation and merging" group. */
+export type DelegationState = 'ic-live' | 'ic-ask' | 'ic-swap' | 'ic-manual' | 'ic-smart' | 'ic-escalated'
+
+const kid = (over: Partial<Run>): Run => run({ parent_id: 'run-4f2a', writes: true, started_at: at(1), ...over })
+const withKids = (kids: RunTreeNode['children'], lead: Partial<Run> = {}) => ({ ...run(lead), children: kids })
+const FINISHED = [
+  kid({ id: 'run-4f2b', agent: 'builder', slot: 'code', task: 'Rewrite the header', state: 'done', ended_at: at(4) }),
+  kid({ id: 'run-4f2c', agent: 'scout', slot: 'fast', task: 'Check the links', writes: false, state: 'done', ended_at: at(3) }),
+]
+const sampleFrom = (tree: RunTreeNode, over: Partial<RunsSample>): RunsSample => ({
+  runs: [tree, ...tree.children],
+  tree,
+  steps: STEPS,
+  approvals: [],
+  queueReasons: {},
+  merge: null,
+  ...over,
+})
+const LIVE_KIDS = [
+  kid({ id: 'run-4f2b', agent: 'builder', slot: 'code', task: 'Rewrite the header', state: 'running' }),
+  kid({ id: 'run-4f2c', agent: 'claude-code', install_id: 'inst-2', slot: '', task: 'Write the tests for the toggle', state: 'running' }),
+]
+const DONE_LEAD = { state: 'done' as const, ended_at: at(5) }
+const MANUAL_MERGE: MergeView = {
+  state: 'needs-operator',
+  reason: 'This project merges by hand.',
+  diff_stat: '1 file, +30 -5',
+  tests: 'green',
+  files: [{ path: 'src/header.html', added: 30, removed: 5, protected: false }],
+}
+
+export const DELEGATION: Record<DelegationState, RunsSample> = {
+  'ic-live': sampleFrom(withKids(LIVE_KIDS), {}),
+  'ic-ask': sampleFrom(withKids(LIVE_KIDS), {
+    approvals: [{ ...APPROVALS[0], run_id: 'run-4f2b', agent: 'builder', summary: 'Write deploy/site.conf' }],
+  }),
+  'ic-swap': sampleFrom(
+    withKids([
+      { ...kid({ id: 'run-4f2b', agent: 'builder', slot: 'code', task: 'Rewrite the header', state: 'queued-for-swap', started_at: null }), queue_reason: 'the code slot is changing its model' },
+    ]),
+    { queueReasons: { 'run-4f2b': 'the code slot is changing its model' } },
+  ),
+  'ic-manual': sampleFrom(withKids(FINISHED, DONE_LEAD), { merge: MANUAL_MERGE }),
+  'ic-smart': sampleFrom(withKids(FINISHED, DONE_LEAD), { merge: { state: 'merged', sha: 'abc1234', undo_tag: 'hal0/undo-1', mode: 'smart' } }),
+  'ic-escalated': sampleFrom(withKids(FINISHED, DONE_LEAD), { merge: MERGE }),
+}
+
 const LONG_AGENT = 'very-long-agent-name-here'
 const LONG_TASK = 'Rewrite the pricing page with a yearly and a monthly toggle and every test around it'
 
@@ -144,7 +191,7 @@ const perState = new WeakMap<MockState, { approvals: ApprovalRequest[]; merges: 
 const owned = (state: MockState) => {
   let ownedState = perState.get(state)
   if (!ownedState) {
-    ownedState = { approvals: structuredClone(RUNS_SAMPLE.approvals), merges: {} }
+    ownedState = { approvals: structuredClone(sampleOf(state).approvals), merges: {} }
     perState.set(state, ownedState)
   }
   return ownedState
@@ -154,7 +201,8 @@ const ID = '([^/]+)'
 const ok = (body: unknown) => ({ status: 200, body })
 const invalid = () => ({ status: 422, body: { error: { code: 'validation_error', message: 'Invalid request' } } })
 const missing = () => ({ status: 404, body: { error: { code: 'not_found', message: 'Not found' } } })
-const sampleOf = (state: MockState): RunsSample => (state.variant === 'long' ? RUNS_LONG : RUNS_SAMPLE)
+const sampleOf = (state: MockState): RunsSample =>
+  state.variant === 'long' ? RUNS_LONG : state.variant in DELEGATION ? DELEGATION[state.variant as DelegationState] : RUNS_SAMPLE
 
 export const handlers: MockHandler[] = [
   {
@@ -199,7 +247,8 @@ export const handlers: MockHandler[] = [
     path: new RegExp(`^/api/projects/${ID}/runs/${ID}/merge-request$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[5])
-      return ok(owned(state).merges[id] ?? sampleOf(state).merge)
+      const view = owned(state).merges[id] ?? sampleOf(state).merge
+      return view ? ok(view) : missing()
     },
   },
   {
