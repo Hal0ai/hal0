@@ -129,3 +129,33 @@ def test_only_the_operator_decides_an_approval(client: TestClient) -> None:
     listed = client.get(f"/api/runs/{root['id']}/approvals", headers=OP).json()
     assert [a["id"] for a in listed["approvals"]] == [item.id]
     assert client.post(path, json=choice, headers=OP).status_code == 200
+
+
+def test_a_dead_install_key_never_counts_as_the_operator(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With sign-in enforcement off, an unknown or revoked key is still refused, not the operator."""
+    monkeypatch.setenv("HAL0_REQUIRE_AUTH", "0")
+    ids = client.app.state.identity  # type: ignore[attr-defined]
+    install, key = ids.add_install("lead", "old-laptop")
+    ids.revoke_install(install.id)
+    body = {"agent": "worker", "task": "t"}
+    for dead in (key, key[:-4] + "zzzz"):
+        resp = client.post("/api/runs", json=body, headers={"Authorization": f"Bearer {dead}"})
+        assert resp.status_code == 401
+    assert client.get("/api/runs").json() == {"runs": []}  # asked as the operator: nothing started
+
+
+def test_an_agent_key_is_held_to_may_run_and_to_its_own_runs(client: TestClient) -> None:
+    ids = client.app.state.identity  # type: ignore[attr-defined]
+    _, worker_key = ids.add_install("worker", "box")
+    worker = {"Authorization": f"Bearer {worker_key}"}
+    # worker may run worker only: starting lead is refused.
+    refused = client.post("/api/runs", json={"agent": "lead", "task": "t"}, headers=worker)
+    assert (refused.status_code, refused.json()["error"]["code"]) == (403, "grant.may_run")
+    # A run of another agent, started by the operator, is not worker's to steer or stop.
+    other = client.post("/api/runs", json={"agent": "lead", "task": "t"}, headers=OP).json()
+    steer = client.post(f"/api/runs/{other['id']}/steer", json={"text": "x"}, headers=worker)
+    assert steer.status_code == 404
+    assert client.post(f"/api/runs/{other['id']}/stop", headers=worker).status_code == 404
+    assert client.get(f"/api/runs/{other['id']}", headers=OP).json()["state"] == "running"
