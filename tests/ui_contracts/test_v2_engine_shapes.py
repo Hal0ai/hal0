@@ -27,6 +27,7 @@ from fastapi.testclient import TestClient
 from hal0.api.middleware import error_codes
 from hal0.api.routes import memory_admin
 from hal0.memory.hindsight_client import HindsightRestClient
+from hal0.memory.refresh_policy import PolicyReport
 from tests.ui_contracts.test_v2_shapes import shape_of
 
 SHAPES = Path(__file__).resolve().parents[2] / "ui" / "src" / "api" / "v2" / "engine-shapes.json"
@@ -170,9 +171,87 @@ _ANSWERS: dict[str, Any] = {
         "failed_consolidation": 2,
         "last_consolidated_at": "2026-12-08T03:00:00Z",
     },
+    # MentalModelResponse / DirectiveResponse, from hindsight-api's http.py (the list envelope has
+    # items, total, limit, offset). `reflect_response` is only on the one-model read.
+    f"/v1/default/banks/{BANK}/mental-models": {
+        "items": [
+            {
+                "id": "mm-1",
+                "bank_id": BANK,
+                "name": "How the operator likes to work",
+                "source_query": "How does the operator like to work and be answered?",
+                "content": "Short replies. Icons with a hover tip.",
+                "tags": [],
+                "max_tokens": 2048,
+                "trigger": {"refresh_after_consolidation": True},
+                "last_refreshed_at": "2026-12-08T09:00:00Z",
+                "last_memory_seen_at": "2026-12-08T09:00:00Z",
+                "last_refresh_failed_at": None,
+                "last_full_refreshed_at": "2026-12-08T09:00:00Z",
+                "created_at": "2026-12-01T09:00:00Z",
+                "is_page": False,
+                "is_stale": False,
+            }
+        ],
+        "total": 1,
+        "limit": 100,
+        "offset": 0,
+    },
+    f"/v1/default/banks/{BANK}/mental-models/mm-1": {
+        "id": "mm-1",
+        "bank_id": BANK,
+        "name": "How the operator likes to work",
+        "source_query": "How does the operator like to work and be answered?",
+        "content": "Short replies. Icons with a hover tip.",
+        "tags": [],
+        "max_tokens": 2048,
+        "trigger": {"refresh_after_consolidation": True},
+        "last_refreshed_at": "2026-12-08T09:00:00Z",
+        "last_memory_seen_at": "2026-12-08T09:00:00Z",
+        "last_refresh_failed_at": None,
+        "last_full_refreshed_at": "2026-12-08T09:00:00Z",
+        "created_at": "2026-12-01T09:00:00Z",
+        "is_page": False,
+        "is_stale": False,
+        "reflect_response": {
+            "text": "Short replies.",
+            "based_on": {"world": [{"id": "f1"}, {"id": "f2"}]},
+        },
+    },
+    f"/v1/default/banks/{BANK}/directives": {
+        "items": [
+            {
+                "id": "dr-1",
+                "bank_id": BANK,
+                "name": "Never store secrets",
+                "content": "Never store keys, passwords or tokens.",
+                "priority": 10,
+                "is_active": True,
+                "tags": [],
+                "created_at": "2026-12-01T09:00:00Z",
+                "updated_at": "2026-12-01T09:00:00Z",
+            }
+        ],
+        "total": 1,
+        "limit": 100,
+        "offset": 0,
+    },
 }
 
 _ROUTES = [
+    (
+        f"/api/memory/banks/{quote(BANK, safe='')}/mental-models",
+        f"/v1/default/banks/{BANK}/mental-models",
+    ),
+    (
+        f"/api/memory/banks/{quote(BANK, safe='')}/mental-models/mm-1",
+        f"/v1/default/banks/{BANK}/mental-models/mm-1",
+    ),
+    (
+        f"/api/memory/banks/{quote(BANK, safe='')}/directives",
+        f"/v1/default/banks/{BANK}/directives",
+    ),
+    ("/api/memory/refresh-policy", ""),
     ("/api/memory/banks", "/v1/default/banks"),
     (
         f"/api/memory/banks/{quote(BANK, safe='')}/memories",
@@ -199,6 +278,23 @@ _POSTS = [
 ]
 
 
+class _Runner:
+    """hal0-api's refresh-policy task, with the report it last made (src/hal0/memory/refresh_policy.py)."""
+
+    last_consolidation = None
+    last_report = PolicyReport(
+        dry_run=False,
+        policy={
+            "pages": "after_consolidation",
+            "schedule": "0 4 * * *",
+            "min_interval_s": 3600,
+            "consolidation": "on",
+            "consolidation_schedule": "0 3 * * *",
+        },
+        trigger={"refresh_after_consolidation": True},
+    )
+
+
 class _Provider:
     def __init__(self, client: HindsightRestClient) -> None:
         self.hindsight_client = client
@@ -216,6 +312,7 @@ def client() -> Any:
     app = FastAPI()
     error_codes.install(app)
     app.include_router(memory_admin.router, prefix="/api/memory")
+    app.state.refresh_policy_runner = _Runner()
     app.state.memory_provider = _Provider(HindsightRestClient(http_client=http, api_key="x"))
     with TestClient(app) as c:
         yield c

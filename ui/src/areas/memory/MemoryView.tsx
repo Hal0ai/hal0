@@ -250,8 +250,8 @@ export function MemoryView({ route }: { route: Route }) {
         />
       ) : null}
 
-      {tab === 'knowledge' ? <KnowledgeTab banks={banks} bank={bank} onBank={(b) => go({ params: { bank: b } })} /> : null}
-      {tab === 'models' ? <ModelsTab banks={banks} bank={bank} onBank={(b) => go({ params: { bank: b } })} /> : null}
+      {tab === 'knowledge' ? <KnowledgeTab banks={banks} bank={bank} onBank={(b) => go({ params: { bank: b } })} engineOn={engine?.reachable ?? true} /> : null}
+      {tab === 'models' ? <ModelsTab /> : null}
 
       {selected ? (
         <MemoryDrawer

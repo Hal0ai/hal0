@@ -224,8 +224,8 @@
   --cols-banks-phone: var(--mark-size) minmax(0, 1fr) 72px 40px;
   --cols-memories: var(--mark-size) minmax(0, 1fr) 72px minmax(0, 180px) 56px 64px 40px;
   --cols-memories-phone: var(--mark-size) minmax(0, 1fr) 64px 40px;
-  --cols-knowledge: var(--mark-size) minmax(0, 1fr) 88px 96px 40px;
-  --cols-knowledge-phone: var(--mark-size) minmax(0, 1fr) 88px 40px;
   --cols-mental-models: var(--mark-size) minmax(0, 1fr) 88px 96px 40px;
   --cols-mental-models-phone: var(--mark-size) minmax(0, 1fr) 88px 40px;
+  --cols-directives: 48px minmax(0, 1fr) 72px 40px;
+  --cols-directives-phone: 48px minmax(0, 1fr) 72px 40px;
 }

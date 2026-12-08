@@ -5,6 +5,7 @@ import { bankLabel, memoryHow, readableTags, type BankRow, type MemoryHow } from
 import type { MemoryItem } from '../../api/v2/types'
 import { KINDS, shortDate, type MemoryFilters } from './filter'
 import { GraphView } from './GraphView'
+import { BankPicker } from './BankPicker'
 import { TagChip } from './TagChip'
 import { COPY, text } from './copy'
 
@@ -188,23 +189,7 @@ export function MemoriesTab(props: MemoriesTabProps) {
   return (
     <>
       <div className="mm-filters">
-        <Menu
-          label={COPY.label.bank}
-          trigger={
-            <button type="button" className="u-btn u-btn-ghost u-btn-sm mm-bankpick" aria-label={text.bankPick(current ? bankLabel(current) : bank)}>
-              <Icon name="bank" />
-              <span>{current ? bankLabel(current) : bank}</span>
-              <span className="mm-count">{count(current?.memories ?? total)}</span>
-              <Icon name="caret" />
-            </button>
-          }
-          items={banks.map((b) => ({
-            key: b.id,
-            label: `${bankLabel(b)} · ${count(b.memories)}`,
-            icon: b.id === bank ? 'ok' : undefined,
-            onSelect: () => onBank(b.id),
-          }))}
-        />
+        <BankPicker banks={banks} bank={bank} onBank={onBank} fallbackCount={total} />
         <SearchBox value={filters.q} onSearch={(q) => onFilter({ q })} />
         <span className="mm-kinds" role="group" aria-label={COPY.label.kind}>
           {KINDS.map((k) => (

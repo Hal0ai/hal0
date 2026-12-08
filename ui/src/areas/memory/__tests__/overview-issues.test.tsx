@@ -51,7 +51,7 @@ const input = (over: Partial<IssueInput> = {}): IssueInput => ({
   refreshModels: noop,
   ...over,
 })
-const model = (over: Partial<MentalModel> = {}): MentalModel => ({ id: 'm1', name: 'Plan', bank: 'hal0:shared', on: true, refreshed_at: null, ...over })
+const model = (over: Partial<MentalModel> = {}): MentalModel => ({ id: 'm1', name: 'Plan', bank: 'hal0:shared', question: 'q', content: 'c', tags: [], refreshed_at: null, stale: false, refresh_failed: false, written_from: null, ...over })
 
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 30)) })
 

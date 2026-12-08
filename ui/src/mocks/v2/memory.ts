@@ -14,23 +14,38 @@ interface BankRow extends Bank {
   failed?: number
 }
 
-interface KnowledgePageRow {
+/** A mental model as the engine answers it (MentalModelResponse): see engine-shapes.json. */
+interface MentalModelRow {
   id: string
-  title: string
-  bank: string
-  state: 'fresh' | 'stale'
-  updated_at: string
-  mental_model_id?: string
+  bank_id: string
+  name: string
+  source_query: string
+  content: string
+  tags: string[]
+  max_tokens: number
+  trigger: { refresh_after_consolidation: boolean }
+  is_stale: boolean
+  is_page: boolean
+  created_at: string
+  last_refreshed_at: string
+  last_memory_seen_at: string
+  last_refresh_failed_at: string | null
+  last_full_refreshed_at: string
+  /** Only on the one-model read (detail=full). */
+  reflect_response?: { text: string; based_on: { world: { id: string }[] } }
 }
 
-interface MentalModelRow {
-  /** The engine's `is_stale`: memories newer than the last refresh. */
-  is_stale?: boolean
+/** A directive as the engine answers it (DirectiveResponse). */
+interface DirectiveRow {
   id: string
+  bank_id: string
   name: string
-  bank: string
-  on: boolean
-  refreshed_at: string | null
+  content: string
+  priority: number
+  is_active: boolean
+  tags: string[]
+  created_at: string
+  updated_at: string
 }
 
 const T = '2026-12-08T09:00:00Z'
@@ -55,15 +70,40 @@ const MEMORIES: MemoryItem[] = [
   { id: 'mem-10', text: 'The yearly price is three months free.', bank: 'hal0:shared', tags: ['project:website', 'agent:scout'], kind: 'fact', agent: 'scout', source: 'hermes', durable: true, sources: [], state: 'invalidated', created_at: '2026-12-06T09:00:00Z' },
 ]
 
-const PAGES: KnowledgePageRow[] = [
-  { id: 'page-1', mental_model_id: 'mm-1', title: 'How the operator likes to work', bank: 'hal0:shared', state: 'fresh', updated_at: T },
-  { id: 'page-2', mental_model_id: 'mm-2', title: 'The 2.0 launch plan', bank: 'hal0:shared', state: 'stale', updated_at: '2026-12-04T09:00:00Z' },
-  { id: 'page-3', title: 'This box and its slots', bank: 'hal0:shared', state: 'fresh', updated_at: T },
-]
+/** The fields every model row carries that the screens do not read. */
+const MODEL_REST = { max_tokens: 2048, trigger: { refresh_after_consolidation: true }, is_page: false, created_at: '2026-12-01T09:00:00Z', last_memory_seen_at: T, last_full_refreshed_at: T }
+
+const basedOn = (n: number) => ({ world: Array.from({ length: n }, (_, i) => ({ id: `f${i}` })) })
 
 const MODELS: MentalModelRow[] = [
-  { id: 'mm-1', name: 'How the operator likes to work', bank: 'hal0:shared', on: true, refreshed_at: T },
-  { id: 'mm-2', name: 'The 2.0 launch plan', bank: 'hal0:shared', on: false, refreshed_at: '2026-12-04T09:00:00Z', is_stale: true },
+  {
+    id: 'mm-1', bank_id: 'hal0:shared', name: 'How the operator likes to work', source_query: 'How does the operator like to work and be answered?',
+    content: 'Short replies. Icons with a hover tip instead of long labels.\nA clickable prototype is reviewed before any product code is written, and related prototypes are approved together.\nNames of things follow the operator\'s own wording: slot, model, agent, shared bank, private bank.',
+    tags: [], ...MODEL_REST, is_stale: false, last_refreshed_at: T, last_refresh_failed_at: null, reflect_response: { text: '', based_on: basedOn(23) },
+  },
+  {
+    id: 'mm-2', bank_id: 'hal0:shared', name: 'The 2.0 launch plan', source_query: 'What is the plan and the current state of the 2.0 launch?',
+    content: 'The launch is tracked in launch.md. Release notes are written for people new to hal0.\nThe banner is ready. Prototypes for Chat, Agents, and Slots and models are approved.',
+    tags: [], ...MODEL_REST, is_stale: true, last_refreshed_at: '2026-12-04T09:00:00Z', last_refresh_failed_at: null, reflect_response: { text: '', based_on: basedOn(41) },
+  },
+  {
+    id: 'mm-3', bank_id: 'hal0:shared', name: 'This box and its slots', source_query: 'What hardware is in this box and what does each slot run?',
+    content: 'One integrated GPU with unified memory.\nSlot agent answers chats, slot code serves builder, slot fast serves scout, slot img makes images, and stt and tts handle voice.',
+    tags: [], ...MODEL_REST, is_stale: false, last_refreshed_at: '2026-12-07T09:00:00Z', last_refresh_failed_at: null, reflect_response: { text: '', based_on: basedOn(17) },
+  },
+  {
+    id: 'mm-4', bank_id: 'hal0:agent:builder', name: 'How I check my work', source_query: 'What do I check before I report a prototype as done?',
+    content: 'Run the check script at desktop and phone widths. No console errors, no network requests, nothing wider than the screen.',
+    tags: [], ...MODEL_REST, is_stale: false, last_refreshed_at: '2026-12-06T09:00:00Z', last_refresh_failed_at: null, reflect_response: { text: '', based_on: basedOn(9) },
+  },
+]
+
+const DIRECTIVES: DirectiveRow[] = [
+  { id: 'dr-1', bank_id: 'hal0:shared', name: 'Never store secrets', content: 'Never store keys, passwords or tokens.', priority: 10, is_active: true, tags: [], created_at: T, updated_at: T },
+  { id: 'dr-2', bank_id: 'hal0:shared', name: 'Tag by project', content: 'Tag every memory from a project chat with its project.', priority: 10, is_active: true, tags: [], created_at: T, updated_at: T },
+  { id: 'dr-3', bank_id: 'hal0:shared', name: 'Full dates', content: 'Write dates in full. Never store "yesterday" or "last week".', priority: 0, is_active: true, tags: [], created_at: T, updated_at: T },
+  { id: 'dr-4', bank_id: 'hal0:shared', name: 'Operator wording', content: "Use the operator's wording for the names of things.", priority: 0, is_active: false, tags: [], created_at: T, updated_at: T },
+  { id: 'dr-5', bank_id: 'hal0:agent:builder', name: 'Record the reason', content: 'Record the reason with every design choice.', priority: 0, is_active: true, tags: [], created_at: T, updated_at: T },
 ]
 
 /** The long variant: long names, long text, many rows. */
@@ -118,8 +158,8 @@ const SLOTS = [
 interface Store {
   banks: BankRow[]
   memories: MemoryItem[]
-  pages: KnowledgePageRow[]
   models: MentalModelRow[]
+  directives: DirectiveRow[]
   engine: { enabled: boolean; reachable: boolean; version: string }
   slot: string
 }
@@ -135,8 +175,8 @@ function store(state: MockState): Store {
     s = {
       banks: empty ? [] : structuredClone(long ? LONG_BANKS : BANKS),
       memories: empty ? [] : structuredClone(long ? LONG_MEMORIES : MEMORIES),
-      pages: empty ? [] : structuredClone(PAGES),
       models: empty ? [] : structuredClone(MODELS),
+      directives: empty ? [] : structuredClone(DIRECTIVES),
       engine: { enabled: true, reachable: true, version: '1.2.0' },
       slot: 'agent',
     }
@@ -433,7 +473,33 @@ export const handlers: MockHandler[] = [
     path: new RegExp(`^/api/memory/banks/${BANK}/mental-models$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
-      return ok(store(state).models.filter((m) => m.bank === id))
+      // The list leaves `reflect_response` out unless detail=full, as the engine does.
+      const items = store(state).models.filter((m) => m.bank_id === id).map(({ reflect_response: _r, ...m }) => m)
+      return ok({ items })
+    },
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/memory/banks/${BANK}/mental-models$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const st = store(state)
+      const m: MentalModelRow = {
+        id: `mm-${st.models.length + 10}`, bank_id: id, name: String(body.name ?? ''), source_query: String(body.source_query ?? ''),
+        content: '', tags: [], ...MODEL_REST, is_stale: false, last_refreshed_at: '2026-12-08T12:00:00Z', last_refresh_failed_at: null,
+      }
+      st.models.push(m)
+      return ok({ operation_id: `op-${m.id}`, mental_model_id: m.id })
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/mental-models/${ID}$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const m = store(state).models.find((x) => x.id === id)
+      return m ? ok(m) : missing()
     },
   },
   {
@@ -444,8 +510,8 @@ export const handlers: MockHandler[] = [
       const m = store(state).models.find((x) => x.id === id)
       if (!m) return missing()
       const body = (req.body ?? {}) as Record<string, unknown>
-      if (typeof body.on === 'boolean') m.on = body.on
       if (typeof body.name === 'string') m.name = body.name
+      if (typeof body.source_query === 'string') m.source_query = body.source_query
       return ok(m)
     },
   },
@@ -460,49 +526,77 @@ export const handlers: MockHandler[] = [
     },
   },
   {
-    method: 'GET',
-    path: new RegExp(`^/api/memory/banks/${BANK}/knowledge-base/pages/${ID}$`),
-    reply: (req, state) => {
-      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
-      const p = store(state).pages.find((x) => x.id === id)
-      return p ? ok({ ...p, content: `${p.title}: what the memories in this bank say.` }) : missing()
-    },
-  },
-  {
     method: 'POST',
     path: new RegExp(`^/api/memory/banks/${BANK}/mental-models/${ID}/refresh$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[6] ?? '')
       const m = store(state).models.find((x) => x.id === id)
       if (!m) return missing()
-      m.refreshed_at = '2026-12-08T12:00:00Z'
-      return ok(m)
+      m.last_refreshed_at = '2026-12-08T12:00:00Z'
+      m.is_stale = false
+      m.last_refresh_failed_at = null
+      return ok({ operation_id: `op-refresh-${m.id}`, status: 'queued' })
     },
   },
   {
     method: 'GET',
-    path: new RegExp(`^/api/memory/banks/${BANK}/knowledge-base/tree$`),
+    path: new RegExp(`^/api/memory/banks/${BANK}/directives$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
-      return ok({ pages: store(state).pages.filter((p) => p.bank === id) })
+      const items = store(state).directives.filter((d) => d.bank_id === id)
+      return ok({ items, total: items.length })
     },
   },
   {
     method: 'POST',
-    path: new RegExp(`^/api/memory/banks/${BANK}/knowledge-base/pages$`),
+    path: new RegExp(`^/api/memory/banks/${BANK}/directives$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
       const body = (req.body ?? {}) as Record<string, unknown>
-      const page: KnowledgePageRow = {
-        id: `page-${store(state).pages.length + 1}`,
-        title: typeof body.title === 'string' ? body.title : '',
-        bank: id,
-        state: 'stale',
-        updated_at: '2026-12-08T12:00:00Z',
+      const st = store(state)
+      const d: DirectiveRow = {
+        id: `dr-${st.directives.length + 10}`, bank_id: id, name: String(body.name ?? ''), content: String(body.content ?? ''),
+        priority: typeof body.priority === 'number' ? body.priority : 0, is_active: body.is_active !== false, tags: [], created_at: T, updated_at: T,
       }
-      store(state).pages.push(page)
-      return ok(page)
+      st.directives.push(d)
+      return ok(d)
     },
+  },
+  {
+    method: 'PATCH',
+    path: new RegExp(`^/api/memory/banks/${BANK}/directives/${ID}$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const d = store(state).directives.find((x) => x.id === id)
+      if (!d) return missing()
+      const body = (req.body ?? {}) as Record<string, unknown>
+      if (typeof body.name === 'string') d.name = body.name
+      if (typeof body.content === 'string') d.content = body.content
+      if (typeof body.priority === 'number') d.priority = body.priority
+      if (typeof body.is_active === 'boolean') d.is_active = body.is_active
+      return ok(d)
+    },
+  },
+  {
+    method: 'DELETE',
+    path: new RegExp(`^/api/memory/banks/${BANK}/directives/${ID}$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const st = store(state)
+      st.directives = st.directives.filter((x) => x.id !== id)
+      return ok({})
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp('^/api/memory/refresh-policy$'),
+    reply: () =>
+      ok({
+        running: true,
+        last_report: { deferred: null, dry_run: false, finished_at: null, ok: true, started_at: 1796720000, trigger: { refresh_after_consolidation: true }, policy: { pages: 'after_consolidation', schedule: '0 4 * * *', min_interval_s: 3600, consolidation: 'on', consolidation_schedule: '0 3 * * *' }, banks: [] },
+        consolidation: null,
+        notes: [],
+      }),
   },
   {
     method: 'GET',

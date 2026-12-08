@@ -44,12 +44,12 @@ export const MEM = {
   mentalModel: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/mental-models/${enc(id)}`,
   /** Refresh one mental model. src/hal0/api/routes/memory_admin.py:1114 */
   mentalModelRefresh: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/mental-models/${enc(id)}/refresh`,
-  /** The knowledge base tree of one bank. src/hal0/api/routes/memory_admin.py:1128 */
-  knowledgeTree: (bank: string) => `/api/memory/banks/${enc(bank)}/knowledge-base/tree`,
-  /** One knowledge page, read-only (a 1.x engine serves no edit, refresh or delete of a page). src/hal0/api/routes/memory_admin.py:1152 */
-  knowledgePage: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/knowledge-base/pages/${enc(id)}`,
-  /** Create one knowledge page. src/hal0/api/routes/memory_admin.py:1134 */
-  knowledgePages: (bank: string) => `/api/memory/banks/${enc(bank)}/knowledge-base/pages`,
+  /** Directives of one bank: GET answers `{items}`. src/hal0/api/routes/memory_admin.py:1153 */
+  directives: (bank: string) => `/api/memory/banks/${enc(bank)}/directives`,
+  /** One directive: PATCH and DELETE. src/hal0/api/routes/memory_admin.py:1155 */
+  directive: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/directives/${enc(id)}`,
+  /** What hal0-api last did to keep mental models fresh (ADR-0060). src/hal0/api/routes/memory_admin.py:1374 */
+  refreshPolicy: '/api/memory/refresh-policy',
   /** The engine card. src/hal0/api/routes/memory_admin.py:199 */
   engine: '/api/memory/engine',
   /** The slot the engine runs on, and the slots it may use. src/hal0/api/routes/memory.py:510 */
@@ -85,28 +85,45 @@ export interface BankRow extends Bank {
   last_consolidated_at?: string | null
 }
 
-/** A knowledge page of a bank. */
-export interface KnowledgePage {
-  id: string
-  title: string
-  bank: string
-  state: 'fresh' | 'stale'
-  updated_at: string
-  /** The mental model the page is generated from; refreshing the page refreshes that model. */
-  model_id: string | null
-}
+/** How fresh a mental model is: written from the bank's memories, behind them, or its last refresh failed. */
+export type ModelState = 'fresh' | 'stale' | 'failed'
 
-/** A mental model: a standing answer agents read instead of searching. */
+/** A mental model: a standing answer to a question, written from the memories of one bank. src/hal0/memory/hindsight_client.py:553 */
 export interface MentalModel {
   id: string
   name: string
   bank: string
-  on: boolean
+  /** The question it answers (`source_query`). */
+  question: string
+  /** The answer agents read (`content`); empty before the first refresh. */
+  content: string
+  tags: string[]
+  /** When it was last written (`last_refreshed_at`). The engine sets it to the creation time, so it says nothing until `content` is not empty. */
   refreshed_at: string | null
   /** The engine reports newer memories than the model was built from (`is_stale`). */
-  stale?: boolean
+  stale: boolean
   /** The last refresh failed (`last_refresh_failed_at` is set). */
-  refresh_failed?: boolean
+  refresh_failed: boolean
+  /** How many memories the last refresh drew on (`reflect_response.based_on`), when the engine sent it. */
+  written_from: number | null
+}
+
+export const modelState = (m: Pick<MentalModel, 'stale' | 'refresh_failed'>): ModelState => (m.refresh_failed ? 'failed' : m.stale ? 'stale' : 'fresh')
+
+/** Directive priority: the engine stores an integer, hal0 offers three steps. */
+export type DirectivePriority = 'high' | 'normal' | 'low'
+export const PRIORITY_VALUE: Record<DirectivePriority, number> = { high: 10, normal: 0, low: -10 }
+export const priorityOf = (n: number): DirectivePriority => (n > 0 ? 'high' : n < 0 ? 'low' : 'normal')
+
+/** A directive: a rule every agent using the bank follows when it stores or recalls. */
+export interface Directive {
+  id: string
+  /** The rule (`content`). */
+  rule: string
+  priority: DirectivePriority
+  /** `is_active`. */
+  active: boolean
+  bank: string
 }
 
 /** The engine card. */
@@ -437,62 +454,29 @@ export function useEditMemory(): MemoryMutation<MemoryEdit, void> {
   )
 }
 
-/** The knowledge pages of one bank. */
-export function useKnowledgePages(bank: string): AreaQuery<KnowledgePage[]> {
-  const q = useAreaQuery<unknown>(['memory', 'knowledge', bank], MEM.knowledgeTree(bank))
-  if (q.status !== 'ok') return q
-  const rows = Array.isArray(q.data) ? q.data : list(obj(q.data).pages)
-  return {
-    status: 'ok',
-    data: rows.map((r) => {
-      const o = obj(r)
-      return {
-        id: str(o.id),
-        title: str(o.title) || str(o.name),
-        bank: str(o.bank) || bank,
-        state: o.state === 'stale' ? 'stale' : 'fresh',
-        updated_at: str(o.updated_at),
-        model_id: str(o.mental_model_id) || null,
-      }
-    }),
-  }
+/** Pages of the engine's knowledge base are not shown: a page is a mental model the engine generated, and the prototype lists none. `exclude_pages` keeps them out of the list. */
+const MODELS_QUERY = '?detail=content&exclude_pages=true'
+
+const countBasedOn = (raw: unknown): number | null => {
+  const b = obj(obj(raw).based_on)
+  const lists = Object.values(b).filter(Array.isArray)
+  return lists.length ? lists.reduce((n, l) => n + (l as unknown[]).length, 0) : null
 }
 
-/** One knowledge page with its text. */
-export function useKnowledgePage(bank: string, id: string): AreaQuery<{ title: string; content: string }> {
-  const q = useAreaQuery<unknown>(['memory', 'knowledge-page', bank, id], MEM.knowledgePage(bank, id))
-  if (q.status !== 'ok') return q
-  const o = obj(q.data)
-  return { status: 'ok', data: { title: str(o.title) || str(o.name), content: str(o.content) || str(o.text) } }
-}
-
-export interface NewPage {
-  bank: string
-  title: string
-}
-
-/** Create one knowledge page. */
-export function useNewKnowledgePage(): MemoryMutation<NewPage, void> {
-  return useMemoryMutation<NewPage, void>(
-    async (p) => {
-      await api(MEM.knowledgePages(p.bank), { method: 'POST', body: { title: p.title } })
-    },
-    [['memory', 'knowledge']],
-  )
-}
-
-/** One mental model as the engine lists it: `is_stale` and `last_refreshed_at` are the engine's own fields. */
+/** One mental model as the engine sends it (MentalModelResponse): `source_query`, `content`, `is_stale`, `last_refreshed_at`, `last_refresh_failed_at`, `reflect_response.based_on`. */
 export function toMentalModel(raw: unknown, bank: string): MentalModel {
   const o = obj(raw)
-  const refreshed = typeof o.last_refreshed_at === 'string' ? o.last_refreshed_at : typeof o.refreshed_at === 'string' ? o.refreshed_at : null
   return {
     id: str(o.id),
     name: str(o.name),
-    bank: str(o.bank) || bank,
-    on: o.on !== false,
-    refreshed_at: refreshed,
+    bank: str(o.bank_id) || bank,
+    question: str(o.source_query),
+    content: str(o.content),
+    tags: list(o.tags).filter((t): t is string => typeof t === 'string'),
+    refreshed_at: str(o.last_refreshed_at) || null,
     stale: o.is_stale === true,
     refresh_failed: Boolean(o.last_refresh_failed_at),
+    written_from: countBasedOn(o.reflect_response),
   }
 }
 
@@ -500,9 +484,16 @@ const modelRows = (raw: unknown): unknown[] => (Array.isArray(raw) ? raw : list(
 
 /** The mental models of one bank. */
 export function useMentalModels(bank: string): AreaQuery<MentalModel[]> {
-  const q = useAreaQuery<unknown>(['memory', 'models', bank], MEM.mentalModels(bank))
+  const q = useAreaQuery<unknown>(['memory', 'models', bank], `${MEM.mentalModels(bank)}${MODELS_QUERY}`)
   if (q.status !== 'ok') return q
   return { status: 'ok', data: modelRows(q.data).map((r) => toMentalModel(r, bank)) }
+}
+
+/** One mental model with everything the engine keeps for it (the drawer reads this). */
+export function useMentalModel(bank: string, id: string): AreaQuery<MentalModel> {
+  const q = useAreaQuery<unknown>(['memory', 'model', bank, id], MEM.mentalModel(bank, id))
+  if (q.status !== 'ok') return q
+  return { status: 'ok', data: toMentalModel(q.data, bank) }
 }
 
 /** The mental models of every bank given, for the overview's stale-model issue. A bank whose list cannot be read adds none. */
@@ -510,63 +501,114 @@ export function useAllMentalModels(banks: BankRow[]): MentalModel[] {
   const results = useQueries({
     queries: banks.map((b) => ({
       queryKey: ['memory', 'models', b.id, 'overview'],
-      queryFn: () => api<unknown>(MEM.mentalModels(b.id)),
+      queryFn: () => api<unknown>(`${MEM.mentalModels(b.id)}${MODELS_QUERY}`),
       retry: false,
     })),
   })
   return results.flatMap((r, i) => (r.data === undefined ? [] : modelRows(r.data).map((m) => toMentalModel(m, banks[i].id))))
 }
 
-export interface ModelToggle {
-  bank: string
-  id: string
-  on: boolean
-}
+const MODEL_KEYS: QueryKey[] = [['memory', 'models'], ['memory', 'model']]
 
-/** Turn one mental model on or off. */
-export function useToggleMentalModel(): MemoryMutation<ModelToggle, void> {
-  return useMemoryMutation<ModelToggle, void>(
-    async (t) => {
-      await api(MEM.mentalModel(t.bank, t.id), { method: 'PATCH', body: { on: t.on } })
-    },
-    [['memory', 'models']],
-  )
-}
-
-export interface ModelEdit {
+export interface ModelDraft {
   bank: string
-  id: string
+  /** Set to edit that model; left out to create one. */
+  id?: string
   name: string
+  question: string
+  /** The question is not the one the model was written from, so the answer is written again. */
+  questionChanged?: boolean
 }
 
-/** Rename one mental model. */
-export function useEditMentalModel(): MemoryMutation<ModelEdit, void> {
-  return useMemoryMutation<ModelEdit, void>(
-    async (t) => {
-      await api(MEM.mentalModel(t.bank, t.id), { method: 'PATCH', body: { name: t.name } })
-    },
-    [['memory', 'models']],
-  )
+/** Create a mental model, or change its name and question. The engine writes the answer when it is created; a changed question asks for a refresh. */
+export function useSaveMentalModel(): MemoryMutation<ModelDraft, void> {
+  return useMemoryMutation<ModelDraft, void>(async (d) => {
+    if (d.id) {
+      await api(MEM.mentalModel(d.bank, d.id), { method: 'PATCH', body: { name: d.name, source_query: d.question } })
+      if (d.questionChanged) await api(MEM.mentalModelRefresh(d.bank, d.id), { method: 'POST', body: {} })
+    } else await api(MEM.mentalModels(d.bank), { method: 'POST', body: { name: d.name, source_query: d.question } })
+  }, MODEL_KEYS)
 }
 
 /** Delete one mental model. */
 export function useDeleteMentalModel(): MemoryMutation<{ bank: string; id: string }, void> {
-  return useMemoryMutation<{ bank: string; id: string }, void>(
-    async (t) => {
-      await api(MEM.mentalModel(t.bank, t.id), { method: 'DELETE' })
-    },
-    [['memory', 'models'], ['memory', 'knowledge']],
-  )
+  return useMemoryMutation<{ bank: string; id: string }, void>(async (t) => {
+    await api(MEM.mentalModel(t.bank, t.id), { method: 'DELETE' })
+  }, MODEL_KEYS)
 }
 
-/** Refresh one mental model now. */
+/** Refresh one mental model now. The engine queues the rewrite. */
 export function useRefreshMentalModel(): MemoryMutation<{ bank: string; id: string }, void> {
-  return useMemoryMutation<{ bank: string; id: string }, void>(
-    async (t) => {
-      await api(MEM.mentalModelRefresh(t.bank, t.id), { method: 'POST', body: {} })
-    },
-    [['memory', 'models']],
-  )
+  return useMemoryMutation<{ bank: string; id: string }, void>(async (t) => {
+    await api(MEM.mentalModelRefresh(t.bank, t.id), { method: 'POST', body: {} })
+  }, MODEL_KEYS)
+}
+
+/** One directive as the engine sends it (DirectiveResponse): `content`, `priority` (an integer), `is_active`. */
+export function toDirective(raw: unknown, bank: string): Directive {
+  const o = obj(raw)
+  return {
+    id: str(o.id),
+    rule: str(o.content),
+    priority: priorityOf(typeof o.priority === 'number' ? o.priority : 0),
+    active: o.is_active !== false,
+    bank: str(o.bank_id) || bank,
+  }
+}
+
+/** The directives of one bank, the highest priority first. */
+export function useDirectives(bank: string): AreaQuery<Directive[]> {
+  const q = useAreaQuery<unknown>(['memory', 'directives', bank], MEM.directives(bank))
+  if (q.status !== 'ok') return q
+  const rows = (Array.isArray(q.data) ? q.data : list(obj(q.data).items)).map((r) => ({ d: toDirective(r, bank), n: typeof obj(r).priority === 'number' ? (obj(r).priority as number) : 0 }))
+  return { status: 'ok', data: rows.sort((a, b) => b.n - a.n).map((r) => r.d) }
+}
+
+export interface DirectiveDraft {
+  bank: string
+  id?: string
+  rule: string
+  /** Left out to keep the priority the engine has. */
+  priority?: DirectivePriority
+}
+
+/** The engine wants a name; the rule's first words make one. */
+const directiveName = (rule: string): string => (rule.length > 60 ? `${rule.slice(0, 57).trimEnd()}...` : rule)
+
+const DIRECTIVE_KEYS: QueryKey[] = [['memory', 'directives']]
+
+/** Create a directive, or change its rule and priority. */
+export function useSaveDirective(): MemoryMutation<DirectiveDraft, void> {
+  return useMemoryMutation<DirectiveDraft, void>(async (d) => {
+    const body = { name: directiveName(d.rule), content: d.rule, ...(d.priority ? { priority: PRIORITY_VALUE[d.priority] } : {}) }
+    if (d.id) await api(MEM.directive(d.bank, d.id), { method: 'PATCH', body })
+    else await api(MEM.directives(d.bank), { method: 'POST', body: { ...body, priority: body.priority ?? 0, is_active: true } })
+  }, DIRECTIVE_KEYS)
+}
+
+/** Turn one directive on or off. */
+export function useToggleDirective(): MemoryMutation<{ bank: string; id: string; active: boolean }, void> {
+  return useMemoryMutation<{ bank: string; id: string; active: boolean }, void>(async (t) => {
+    await api(MEM.directive(t.bank, t.id), { method: 'PATCH', body: { is_active: t.active } })
+  }, DIRECTIVE_KEYS)
+}
+
+/** Delete one directive. */
+export function useDeleteDirective(): MemoryMutation<{ bank: string; id: string }, void> {
+  return useMemoryMutation<{ bank: string; id: string }, void>(async (t) => {
+    await api(MEM.directive(t.bank, t.id), { method: 'DELETE' })
+  }, DIRECTIVE_KEYS)
+}
+
+/** When mental models refresh by themselves (`[memory.refresh] pages`, last applied by hal0-api). null when hal0-api has not applied it yet. */
+export type RefreshWhen = 'scheduled' | 'after_consolidation' | 'manual'
+
+/** GET /api/memory/refresh-policy: `last_report.policy.pages`. src/hal0/api/routes/memory_admin.py:1374 */
+export function useRefreshWhen(): AreaQuery<RefreshWhen | null> {
+  const q = useAreaQuery<unknown>(['memory', 'refresh-policy'], MEM.refreshPolicy)
+  if (q.status !== 'ok') return q
+  const pages = obj(obj(obj(q.data).last_report).policy).pages
+  return { status: 'ok', data: pages === 'scheduled' || pages === 'after_consolidation' || pages === 'manual' ? pages : null }
 }
 
 /** The memory engine card. */
