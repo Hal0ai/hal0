@@ -17,6 +17,7 @@ export { Field, Select, TextInput } from './Field'
 export { Icon } from './Icon'
 export { IconButton } from './IconButton'
 export { KeyValue } from './KeyValue'
+export { ListGrid, type Column } from './ListGrid'
 export { Meter, Spark } from './Meter'
 export { Segmented } from './Segmented'
 export { StateMark, type Tone } from './StateMark'
@@ -28,5 +29,5 @@ export type { IconName } from './icons'
 /** Class names owned by the shared set; areas must not restyle them (list-lint). */
 export const SHARED_CLASSES: readonly string[] = [
   'u-btn', 'u-iconbtn', 'u-chip', 'u-switch', 'u-seg', 'u-tabs', 'u-tab', 'u-card', 'u-kv', 'u-banner',
-  'u-strip', 'u-agent', 'u-agents', 'u-slotpill', 'u-menu', 'u-drawer', 'u-modal', 'u-scrim', 'u-toast', 'u-field', 'u-input', 'u-meter', 'u-spark', 'u-empty', 'u-icon', 'u-mark',
+  'u-strip', 'u-list', 'u-agent', 'u-agents', 'u-slotpill', 'u-menu', 'u-drawer', 'u-modal', 'u-scrim', 'u-toast', 'u-field', 'u-input', 'u-meter', 'u-spark', 'u-empty', 'u-icon', 'u-mark',
 ]
