@@ -1,4 +1,5 @@
-import { COPY as APP } from '../../app/copy'
-import { placeholderView } from '../../app/placeholder'
+import { SettingsView } from './SettingsView'
+import './settings.css'
 
-export const View = placeholderView(APP.label.settings)
+/** The settings area, mounted by the shell. */
+export const View = SettingsView
