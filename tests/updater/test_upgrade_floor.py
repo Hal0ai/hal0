@@ -229,3 +229,52 @@ def test_prepare_refuses_a_2_0_manifest_before_downloading(
     with pytest.raises(UpdateUpgradePathUnsupported) as ei:
         asyncio.run(Updater(channel="stable").prepare())
     assert ei.value.details["target_version"] == "2.0.0"
+
+
+# ── a 1.x manifest may announce the next major (#4485) ────────────────────────
+
+
+def _announcing(value: Any) -> ReleaseManifest:
+    data = _manifest().model_dump(by_alias=True)
+    data["next_major"] = value
+    return ReleaseManifest.model_validate(data)
+
+
+def test_next_major_is_carried_when_valid() -> None:
+    assert _announcing({"version": "2.0.0"}).next_major == {"version": "2.0.0"}
+
+
+def test_next_major_is_absent_by_default() -> None:
+    assert _manifest().next_major is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"version": "1.9.0"},  # same major as the manifest's own (1.8.0)
+        {"version": "0.9.0"},  # lower major
+        {"version": "2.0.0", "url": "https://example.invalid"},  # extra key
+        {"version": 2},  # wrong type
+        {"version": "https://example.invalid/2.0"},  # a URL, not a version
+        {"version": "two point oh"},  # text
+        {},  # empty object
+        "2.0.0",  # not an object
+        ["2.0.0"],
+    ],
+)
+def test_malformed_next_major_is_ignored_not_raised(value: Any) -> None:
+    assert _announcing(value).next_major is None
+
+
+def test_a_bad_next_major_does_not_block_the_update_path() -> None:
+    m = _announcing({"version": "x", "extra": 1})
+    assert m.version == "1.8.0"
+    _enforce_upgrade_floor(m, current="1.7.0")
+
+
+def test_next_major_notice_reports_fixed_link_only_for_a_later_installed_major() -> None:
+    raw = {"version": "1.9.0", "next_major": {"version": "2.0.0"}}
+    notice = updater_module.next_major_notice(raw, "1.8.0")
+    assert notice == {"version": "2.0.0", "url": updater_module.NEXT_MAJOR_URL}
+    assert updater_module.next_major_notice(raw, "2.0.0") is None
+    assert updater_module.next_major_notice({"version": "1.9.0"}, "1.8.0") is None

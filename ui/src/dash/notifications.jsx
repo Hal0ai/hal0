@@ -53,6 +53,7 @@ export function hal0Notify(raw) {
       body: d.body ? String(d.body) : '',
       kind: ['info', 'warn', 'error', 'update'].includes(d.kind) ? d.kind : 'info',
       link: typeof d.link === 'string' ? d.link : '',
+      linkLabel: typeof d.linkLabel === 'string' && d.linkLabel ? d.linkLabel : 'Open',
       ts: Date.now(),
     },
   ]
@@ -129,6 +130,24 @@ export function useNotifications() {
   const restartDrifted = useRestartDriftedSlots()
 
   const devMsgs = useDevMessages()
+
+  // #4485: a 1.x box told by its own manifest that a later major is out. The wording is fixed
+  // here; the API supplies only the version and the fixed link. It rides the dev-message store,
+  // so dismissal is remembered per announced version, and it never reads as an update.
+  const nextMajor = updates.data?.hal0?.next_major
+  const nextMajorVersion = nextMajor?.version
+  const nextMajorUrl = nextMajor?.url
+  useEN(() => {
+    if (!nextMajorVersion || !nextMajorUrl) return
+    hal0Notify({
+      id: `next-major:${nextMajorVersion}`,
+      kind: 'info',
+      title: `hal0 ${nextMajorVersion} is out.`,
+      body: 'It is a fresh install, not an update: settings and agents are not carried over. Your model files are kept.',
+      link: nextMajorUrl,
+      linkLabel: 'How to move to 2.0',
+    })
+  }, [nextMajorVersion, nextMajorUrl])
 
   // Model updates (HF) — probed app-level so the bell fires without the
   // Models page ever being opened. Derives LIVE from /api/models
@@ -266,7 +285,7 @@ export function useNotifications() {
       const acts = []
       if (m.link) {
         acts.push({
-          label: 'Open',
+          label: m.linkLabel || 'Open',
           primary: true,
           onClick: () => {
             if (/^#/.test(m.link)) { window.location.hash = m.link }

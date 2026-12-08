@@ -156,6 +156,20 @@ def _print_check(body: dict) -> None:
             if val:
                 table.add_row(f"[dim]{key}[/dim]", str(val))
         console.print(table)
+    _print_next_major(body.get("next_major"))
+
+
+def _print_next_major(notice: object) -> None:
+    """Say a later major is out, with the fixed wording and link (#4485)."""
+    if not isinstance(notice, dict) or not notice.get("version"):
+        return
+    from hal0.updater.updater import NEXT_MAJOR_MESSAGE, NEXT_MAJOR_URL
+
+    console.print(
+        f"[yellow]{NEXT_MAJOR_MESSAGE.format(version=notice['version'])}[/yellow]",
+        soft_wrap=True,
+    )
+    console.print(f"How to move: {NEXT_MAJOR_URL}", soft_wrap=True)
 
 
 def _refuse_if_editable() -> None:

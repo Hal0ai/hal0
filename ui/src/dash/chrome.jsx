@@ -350,7 +350,7 @@ function NotificationBell() {
               <button className="notif-act" onClick={() => {
                 if (/^#/.test(m.link)) go(m.link);
                 else window.open(m.link, "_blank", "noopener");
-              }}>Open</button>
+              }}>{m.linkLabel || "Open"}</button>
             )}
             <button className="notif-act" onClick={() => dismissNotifMessage(m.id)} aria-label="Dismiss message">×</button>
           </div>
