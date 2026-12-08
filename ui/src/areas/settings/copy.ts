@@ -47,6 +47,9 @@ export const COPY: Copy = {
     scan: 'Scan again',
     // secrets
     stored: 'Stored secrets',
+    secretName: 'Name',
+    secretValue: 'Value',
+    hal0: 'hal0',
     // health
     checks: 'Checks',
     // backup
@@ -75,6 +78,7 @@ export const COPY: Copy = {
     backend: 'Backend',
     memory: 'Memory',
     name: 'Name',
+    readers: 'Readers',
     check: 'Check',
     detail: 'Detail',
   },
@@ -184,6 +188,12 @@ export const COPY: Copy = {
     discarded: 'Changes discarded.',
     signedOut: 'Signed out. Sign in again to apply.',
     noSecrets: 'No secrets stored.',
+    noChecks: 'No checks answered.',
+    addSecretTitle: 'Add a secret',
+    replaceSecretTitle: 'Replace the value',
+    removeSecretTitle: 'Remove the secret?',
+    removeSecretAsk: 'Anything that reads it stops being able to.',
+    secretReaders: 'Read by {reader}.',
     noDevices: 'No devices found.',
     noFolders: 'No folder to hold models.',
     moveTitle: 'Move model folder',
