@@ -85,3 +85,17 @@
     flex-direction: column;
   }
 }
+.agents-installs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.agents-installs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.agents-error {
+  color: var(--err);
+  margin: 0;
+}

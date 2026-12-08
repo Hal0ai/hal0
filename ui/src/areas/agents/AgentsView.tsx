@@ -5,6 +5,7 @@ import type { Route } from '../../app/route'
 import { AgentCardHost } from './AgentCard'
 import { GrantsDrawer } from './GrantsDrawer'
 import { COPY, KIND_LABEL } from './copy'
+import { Installs } from './Installs'
 import './agents.css'
 
 /** The agents area: one card per agent, the grants of the selected agent, and its installs. */
@@ -67,6 +68,7 @@ export function AgentsView({ route }: { route: Route }) {
               {COPY.action.grants}
             </Button>
           </header>
+          <Installs agent={selectedAgent} baseUrl={window.location.origin} />
         </section>
       ) : null}
 

@@ -17,6 +17,8 @@ export const COPY: Copy = {
     kindOmp: 'oh-my-pi',
     kindMcp: 'Generic MCP',
     default: 'Default',
+    kind: 'Kind',
+    installLabel: 'Label',
     slot: 'Slot',
     shared: 'Shared bank',
     private: 'Private bank',
@@ -25,9 +27,6 @@ export const COPY: Copy = {
     none: 'None',
     name: 'Name',
     detail: 'Detail',
-    install: 'Install',
-    via: 'Via',
-    seen: 'Seen',
     key: 'Key',
     auto: 'Auto',
     memoryTools: 'Tools',
@@ -52,6 +51,10 @@ export const COPY: Copy = {
     voice: 'Voice',
     utility: 'Utility',
     delegates: 'Delegates',
+    label: 'Label',
+    via: 'Via',
+    key: 'Key',
+    seen: 'Seen',
     name: 'Name',
     detail: 'Detail',
   },
@@ -78,6 +81,8 @@ export const COPY: Copy = {
     pickKind: 'Pick a kind',
     cantSignIn: 'Cannot sign in',
     confirm: 'Confirm',
+    continue: 'Continue',
+    signedIn: 'I signed in',
   },
   tip: {
     agent: 'One identity. Each install has its own key. All installs share these grants.',
@@ -120,6 +125,14 @@ export const COPY: Copy = {
     toolGrant: '{agent} can use {tool}',
     delegateGrant: '{agent} can hand work to {name}',
     jobGrant: '{agent} can use the {job} slot',
+    kindPick: 'Which agent is it?',
+    nameHint: 'Lower case letters, digits and dashes. It starts with a letter.',
+    labelHint: 'Names the place the agent runs, such as the laptop.',
+    rotated: 'The new key is shown one time.',
+    revokeInstall: 'Revoke {label}',
+    rotateInstall: 'Rotate the key of {label}',
+    signInInstall: 'Sign {label} in again',
+    turnOnInstall: 'Turn on automatic memory for {label}',
   },
   state: {
     active: 'Active',
@@ -134,6 +147,14 @@ export const COPY: Copy = {
     noSlots: 'No slots on this box yet.',
     keyShown: 'The key is shown one time. It is not refreshed.',
     grantFailed: 'The grants did not change.',
+    cmdNote: 'Run this in the agent. It opens the browser so you can allow it.',
+    keyNote: 'For an agent that cannot sign in. The key is shown one time.',
+    memoryNote: 'Paste this in the agent to turn on automatic memory.',
+    nameInvalid: 'Use lower case letters, digits and dashes.',
+    labelRequired: 'Give the install a label.',
+    addFailed: 'The install was not added.',
+    revokeBody: 'The agent loses this install at once. Its model key goes with it.',
+    actionFailed: 'The change did not go through.',
   },
 }
 
@@ -170,4 +191,18 @@ export const UTILITY_DETAIL: Record<string, string> = {
   tts: COPY.tip.speak,
   embedding: COPY.tip.embed,
   reranking: COPY.tip.rerank,
+}
+
+/** What the agent runs to add hal0 as an MCP server. `{url}` is the address the agent reaches. */
+export const MCP_COMMAND: Partial<Record<AgentKind, string>> = {
+  'claude-code': 'claude mcp add --transport http hal0 {url}/mcp',
+  codex: 'codex mcp add hal0 --url {url}/mcp',
+  'oh-my-pi': 'omp mcp add hal0 {url}/mcp',
+}
+
+/** What the agent runs to turn on automatic memory. A generic MCP client has no hook system. */
+export const HOOK_COMMAND: Partial<Record<AgentKind, string>> = {
+  'claude-code': 'hal0-hooks install --kind claude-code --server {url}/mcp',
+  codex: 'hal0-hooks install --kind codex --server {url}/mcp',
+  'oh-my-pi': 'hal0-hooks install --kind omp --server {url}/mcp',
 }
