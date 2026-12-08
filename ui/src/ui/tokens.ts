@@ -7,7 +7,7 @@ export const TOKEN_NAMES = [
   'ok', 'ok-soft', 'ok-line', 'warn', 'warn-soft', 'warn-line',
   'err', 'err-soft', 'err-line', 'info', 'info-soft', 'info-line',
   'mem', 'mem-soft', 'mem-line',
-  'se-nav-w', 'se-ic', 'se-ctl-h', 'se-inp-w', 'se-row-x', 'se-radio', 'se-bar-w', 'se-bar-x', 'se-use-h', 'se-hw-ic', 'se-gl', 'se-pad-main', 'se-pad-bottom', 'se-pad-bottom-phone', 'se-search-h', 'sessions-w', 'thread-w', 'head-h', 'title-max', 'lede-max', 'text-hero', 'text-brand', 'text-base', 'ctrl-h', 'ctrl-h-sm', 'radius-board', 'radius-card', 'radius-ctl', 'board-glow', 'cord-w', 'input-min', 'dot-size', 'rail-h', 'starter-w', 'home-top', 'tracking-tight', 'tracking-snug', 'list-w', 'list-w-narrow', 'page-max', 'pick-min',
+  'se-nav-w', 'se-ic', 'se-ctl-h', 'se-inp-w', 'se-row-x', 'se-radio', 'se-bar-w', 'se-bar-x', 'se-use-h', 'se-legend-w', 'se-kind-w', 'se-hw-ic', 'se-gl', 'se-pad-main', 'se-pad-bottom', 'se-pad-bottom-phone', 'se-search-h', 'sessions-w', 'thread-w', 'head-h', 'title-max', 'lede-max', 'text-hero', 'text-brand', 'text-base', 'ctrl-h', 'ctrl-h-sm', 'radius-board', 'radius-card', 'radius-ctl', 'board-glow', 'cord-w', 'input-min', 'dot-size', 'rail-h', 'starter-w', 'home-top', 'tracking-tight', 'tracking-snug', 'list-w', 'list-w-narrow', 'page-max', 'pick-min',
   'font-sans', 'font-mono',
   'text-xs', 'text-sm', 'text-md', 'text-lg', 'text-xl',
   'weight-normal', 'weight-medium', 'weight-bold',

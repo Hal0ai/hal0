@@ -71,10 +71,22 @@ const HARDWARE = {
   memory_kind: 'unified',
 }
 
+const MODELS = {
+  count: 5,
+  models: [
+    { id: 'a', name: 'A', size_bytes: 4_000_000_000, capabilities: ['chat'], installed: true },
+    { id: 'b', name: 'B', size_bytes: 6_000_000_000, type: 'llm', capabilities: ['chat'], installed: true },
+    { id: 'c', name: 'C', size_bytes: 1_000_000_000, capabilities: ['tts'], installed: true },
+    { id: 'd', name: 'D', size_bytes: 2_000_000_000, capabilities: ['transcription'], installed: true },
+    { id: 'e', name: 'E', size_bytes: 9_000_000_000, capabilities: ['chat'], installed: false },
+  ],
+}
+
 const baseRoutes = (): Record<string, Reply> => ({
   'GET /api/settings/models/store': { body: STORE },
   'POST /api/settings/models/store': { body: { status: 'needs_migration', plan: PLAN, state: STORE } },
   'POST /api/settings/models/store/migrate': { body: { status: 'ok', config: {}, state: STORE, migration: { source: PLAN.source, target: PLAN.target, moved: [], failed: [] } } },
+  'GET /api/models': { body: MODELS },
   'GET /api/hardware': { body: HARDWARE },
   'POST /api/hardware/probe': { body: HARDWARE },
 })
@@ -95,6 +107,25 @@ afterEach(() => {
 })
 
 describe('storage', () => {
+  test('test_space_card_shows_models_and_free_bars_and_kind_table_from_installed_models', async () => {
+    stubApi(baseRoutes())
+    const m = mount(<Storage />)
+    await settle()
+    const segs = [...document.querySelectorAll('#se-space .u-meter-part')]
+    expect(segs.map((e) => e.getAttribute('data-lane'))).toEqual(['code', null])
+    const legend = document.querySelector('#se-space .se-legend')?.textContent ?? ''
+    expect(legend).toContain('Models')
+    expect(legend).toContain('Free')
+    expect(legend).not.toContain('Memory')
+    const kinds = [...document.querySelectorAll('#se-space .se-kind')].map((e) => e.textContent)
+    expect(kinds).toEqual([expect.stringContaining('Text models'), expect.stringContaining('Voice models')])
+    expect(kinds[0]).toContain('2 models')
+    expect(kinds[0]).toContain('9.3 GB')
+    expect(kinds[1]).toContain('2 models')
+    m.unmount()
+  })
+
+
   test('test_move_check_failure_blocks_go_and_gives_reason', async () => {
     stubApi({
       ...baseRoutes(),

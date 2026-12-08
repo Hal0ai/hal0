@@ -1,6 +1,7 @@
 import { useState } from 'react'
+import { useModels } from '../../../api/hooks/useModels'
 import { useSettings, useSettingsUpdate, useModelStore, useModelStoreMigrate, useModelStoreSet, type MigrationPlan } from '../../../api/hooks/useSettings'
-import { Banner, Button, Card, EmptyState, ListGrid, Meter, Modal, Select, StateMark, type Column } from '../../../ui'
+import { Banner, Button, Card, Meter, Modal, Select } from '../../../ui'
 import { bytes } from '../../../ui'
 import { COPY, text } from '../copy'
 import { ApplyMark, useApplyClass } from '../apply-class'
@@ -8,6 +9,11 @@ import { fill, useSetting } from '../pending'
 import { Row } from '../Row'
 
 const EVENT_DAYS = [30, 90, 180, 365]
+
+type KindKey = 'text' | 'image' | 'voice' | 'embed'
+const KIND_OF: Record<string, KindKey> = { llm: 'text', image: 'image', transcription: 'voice', tts: 'voice', embedding: 'embed', reranking: 'embed' }
+const kindLabel: Record<KindKey, string> = { text: COPY.label.kindText, image: COPY.label.kindImage, voice: COPY.label.kindVoice, embed: COPY.label.kindEmbed }
+const KIND_ORDER: KindKey[] = ['text', 'image', 'voice', 'embed']
 
 interface StoreRow {
   path: string
@@ -39,6 +45,11 @@ export function Storage() {
       await update.mutateAsync({ activity: { retention_days: v } })
     },
   )
+  const models = useModels()
+  const kinds = KIND_ORDER.map((k) => {
+    const mine = (models.data ?? []).filter((m) => m.installed && KIND_OF[m.type] === k)
+    return { key: k, count: mine.length, size: mine.reduce((n, m) => n + Number((m as { size_bytes?: number }).size_bytes ?? 0), 0) }
+  }).filter((k) => k.count > 0)
   const state = store.data
   const current = state?.current_state
   const rows: StoreRow[] = [
@@ -48,6 +59,11 @@ export function Storage() {
       .map((s) => ({ path: s.path, size: s.size_bytes, free: s.free_bytes, current: false })),
   ]
 
+  const usage = [
+    { key: 'models', lane: 'code', label: COPY.label.models, value: current?.size_bytes ?? 0 },
+    { key: 'free', lane: undefined, label: COPY.label.freeSpace, value: current?.free_bytes ?? 0 },
+  ]
+  const usageTotal = Math.max(1, usage.reduce((n, u) => n + u.value, 0))
   const freeAt = (path: string): number | null => {
     const hit = rows.find((r) => r.path === path)
     return hit ? hit.free : null
@@ -55,19 +71,6 @@ export function Storage() {
   const needed = plan?.size_bytes ?? 0
   const free = plan ? freeAt(plan.target) : null
   const short = free !== null && plan && !plan.same_filesystem ? Math.max(0, needed - free) : 0
-
-  const columns: Column<StoreRow>[] = [
-    {
-      key: 'state',
-      header: '',
-      kind: 'mark',
-      cell: (r) => <StateMark tone={r.current ? 'ok' : 'idle'} tip={r.current ? COPY.state.current : COPY.state.other} />,
-      phone: 'line',
-    },
-    { key: 'folder', header: COPY.header.folder, kind: 'text', cell: (r) => r.path, tip: (r) => r.path, phone: 'line' },
-    { key: 'size', header: COPY.header.size, kind: 'num', cell: (r) => bytes(r.size), phone: 1 },
-    { key: 'free', header: COPY.header.free, kind: 'num', cell: (r) => bytes(r.free), phone: 'drop' },
-  ]
 
   const check = async (path: string) => {
     setBusy(true)
@@ -114,24 +117,31 @@ export function Storage() {
       <Card title={COPY.label.space} tip={COPY.tip.space}>
         <div id="se-space">
           <Meter
-            parts={[
-              { key: 'models', value: current?.size_bytes ?? 0, tone: 'ok', tip: COPY.label.models },
-              { key: 'free', value: current?.free_bytes ?? 0, tone: 'idle', tip: COPY.label.freeSpace },
-            ]}
-            total={(current?.size_bytes ?? 0) + (current?.free_bytes ?? 0)}
+            parts={usage.map((u) => ({ key: u.key, value: u.value, tone: u.key === 'free' ? 'idle' : 'ok', tip: u.label, lane: u.lane }))}
+            total={usageTotal}
           />
           <div className="se-legend">
-            <span>{COPY.label.models} {bytes(current?.size_bytes ?? 0)}</span>
-            <span>{COPY.label.freeSpace} {bytes(current?.free_bytes ?? 0)}</span>
+            {usage.map((u) => (
+              <span key={u.key}>
+                <i className={u.key === 'free' ? 'se-free' : undefined} data-lane={u.lane} />
+                <em>{u.label}</em>
+                <b>{bytes(u.value)}</b>
+              </span>
+            ))}
           </div>
+          {kinds.length > 0 ? (
+            <>
+              <div className="se-sub">{COPY.label.modelsByKind}</div>
+              {kinds.map((k) => (
+                <div className="se-kind" key={k.key}>
+                  <span>{kindLabel[k.key]}</span>
+                  <small>{k.count === 1 ? text('modelCountOne') : fill(text('modelCount'), { n: k.count })}</small>
+                  <small>{bytes(k.size)}</small>
+                </div>
+              ))}
+            </>
+          ) : null}
         </div>
-        <ListGrid
-          id="storage"
-          columns={columns}
-          groups={[{ key: 'storage', rows }]}
-          rowKey={(r) => r.path}
-          empty={<EmptyState title={text('noFolders')} />}
-        />
       </Card>
 
       <Card title={COPY.label.retention} tip={COPY.tip.retention}>
