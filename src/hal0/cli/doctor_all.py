@@ -3151,7 +3151,7 @@ def check_agent_identity_secret(*, path: Path | None = None) -> Check:
     remedy = (
         "; fix with `sudo hal0 doctor perms --fix`, or delete the file so hal0-api writes a "
         "new one and re-keys the agents at its next start (hal0 agent reprovision hermes "
-        "--repair, sudo hal0 update component pi)"
+        "--repair)"
     )
     try:
         st = os.lstat(secret)

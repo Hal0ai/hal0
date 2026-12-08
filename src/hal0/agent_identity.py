@@ -313,7 +313,7 @@ RESERVED_CLAIM_MESSAGE: Final[str] = (
     "X-hal0-Agent names an identity hal0 reserves for its own agents, and the request "
     "carries no matching X-hal0-Agent-Key; a remote agent uses a bridge key "
     "(`hal0 bridge add <name>`), and a bundled agent gets its key back with "
-    "`hal0 agent reprovision hermes --repair` or `sudo hal0 update component pi`"
+    "`hal0 agent reprovision hermes --repair`"
 )
 
 
