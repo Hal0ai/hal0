@@ -60,3 +60,48 @@ describe('backup and reset', () => {
   })
 })
 
+describe('about', () => {
+  const routes = {
+    'GET /api/system/hardware': HARDWARE,
+    'GET /api/hardware': HARDWARE,
+    'GET /api/updates/state': UPDATE,
+    'GET /api/update/state': UPDATE,
+    'GET /api/settings': { telemetry: { enabled: false, channel: 'stable' } },
+    'PUT /api/settings': { telemetry: { enabled: true, channel: 'stable' } },
+    'GET /api/settings/apply-plan': { registry: { 'telemetry.enabled': { apply_class: 'immediate', services: [] } } },
+  }
+
+  test('test_about_shows_version_licence_and_real_links', async () => {
+    stubApi(routes)
+    mount(<About />)
+    await settle()
+    expect(q('#se-version')?.textContent).toContain('2.0.1')
+    expect(q('#se-licence a')?.getAttribute('href')).toBe('https://github.com/hal0ai/hal0/blob/main/LICENSE')
+    expect(q('#se-docs a')?.getAttribute('href')).toBe('https://github.com/hal0ai/hal0#readme')
+    expect(q('#se-report a')?.getAttribute('href')).toBe('https://github.com/hal0ai/hal0/issues/new')
+    expect(document.body.textContent).not.toMatch(/recipe|runner|Build/i)
+  })
+
+  test('test_telemetry_switch_writes_the_real_setting', async () => {
+    stubApi(routes)
+    mount(<About />)
+    await settle()
+    expect(q('#se-telemetry [role="switch"]')?.getAttribute('aria-checked')).toBe('false')
+    await click('#se-telemetry [role="switch"]')
+    await settle()
+    expect(calls.find((c) => c.method === 'PUT' && c.path === '/api/settings')?.body).toEqual({ telemetry: { enabled: true } })
+  })
+
+  test('test_about_copy_has_no_secret_or_key', async () => {
+    stubApi(routes)
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    mount(<About />)
+    await settle()
+    await click('#seAbout .u-btn')
+    await settle()
+    const copied = String((writeText.mock.calls[0] as unknown[] | undefined)?.[0] ?? '')
+    expect(copied).toContain('hal0')
+    expect(copied).not.toMatch(/key|secret|token|password|http|\d+\.\d+\.\d+\.\d+:/i)
+  })
+})
