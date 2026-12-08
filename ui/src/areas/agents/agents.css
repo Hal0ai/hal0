@@ -31,7 +31,8 @@
   margin-left: var(--space-2);
   color: var(--fg-4);
 }
-.agents-group-label {
+.agents-group-label,
+.agents-helper-label {
   margin: 0;
   padding: var(--space-4) var(--space-3) var(--space-3);
   font-size: var(--text-xs);
@@ -367,3 +368,10 @@
   margin-left: var(--space-2);
 }
 
+
+.agents-helper-control {
+  padding: 0 var(--space-3) var(--space-3);
+}
+.agents-helper-control .u-input {
+  width: 100%;
+}

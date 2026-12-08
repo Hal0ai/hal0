@@ -203,6 +203,15 @@ export function AgentsView({ route }: { route: Route }) {
               {g.agents.map(row)}
             </section>
           ))}
+                  <section className="agents-helper">
+            <h2 className="agents-helper-label">
+              {SECTION.helpers}
+              <span className="agents-group-tip" data-tip={String(COPY.tip.helperSlot)} tabIndex={0}>
+                <Icon name="info" />
+              </span>
+            </h2>
+            <HelperSlot slots={slotList} />
+          </section>
         </nav>
 
         <div className="agents-page">
@@ -293,13 +302,6 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
           />
         ) : null}
       </section>
-
-      {hermes ? (
-        <section className="agents-section">
-          <h3 className="agents-section-title">{String(SECTION.helpers)}</h3>
-          <HelperSlot slots={slots} />
-        </section>
-      ) : null}
 
       <div className="agents-same">
         <Icon name="map" />
