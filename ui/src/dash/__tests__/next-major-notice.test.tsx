@@ -48,7 +48,6 @@ vi.mock('@/api/hooks/useConfigUrls', () => ({ useConfigUrls: () => ({ data: unde
 
 await import('../chrome.jsx')
 const { NotificationBell } = window as unknown as { NotificationBell: React.ComponentType }
-const { dismissNotifMessage } = await import('../notifications.jsx')
 
 
 const URL_ = 'https://hal0.dev/docs/guides/moving-to-2-0/'
@@ -80,8 +79,6 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   vi.restoreAllMocks()
-  // The message store outlives a test; clear what this file announced.
-  for (const v of ['2.0.0', '2.1.0', '2.2.0', '2.3.0']) dismissNotifMessage(`next-major:${v}`)
 })
 
 describe('next-major notice', () => {

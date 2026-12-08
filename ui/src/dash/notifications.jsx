@@ -61,6 +61,13 @@ export function hal0Notify(raw) {
   return id
 }
 
+// Take a message back without marking it dismissed: its source no longer says it.
+export function retractNotifMessage(id) {
+  if (!_store.msgs.some((m) => m.id === id)) return
+  _store.msgs = _store.msgs.filter((m) => m.id !== id)
+  _emit()
+}
+
 export function dismissNotifMessage(id) {
   _store.msgs = _store.msgs.filter((m) => m.id !== id)
   _store.dismissed.add(id)
@@ -139,14 +146,17 @@ export function useNotifications() {
   const nextMajorUrl = nextMajor?.url
   useEN(() => {
     if (!nextMajorVersion || !nextMajorUrl) return
+    const id = `next-major:${nextMajorVersion}`
     hal0Notify({
-      id: `next-major:${nextMajorVersion}`,
+      id,
       kind: 'info',
       title: `hal0 ${nextMajorVersion} is out.`,
       body: 'It is a fresh install, not an update: settings and agents are not carried over. Your model files are kept.',
       link: nextMajorUrl,
       linkLabel: 'How to move to 2.0',
     })
+    // A newer announcement replaces this one, and none removes it.
+    return () => retractNotifMessage(id)
   }, [nextMajorVersion, nextMajorUrl])
 
   // Model updates (HF) — probed app-level so the bell fires without the
