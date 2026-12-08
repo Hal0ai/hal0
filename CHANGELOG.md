@@ -51,6 +51,9 @@ tested on their own but not yet joined end to end, and each says so.
 - **Memory routes for 2.0** under `/api/memory2` (save, recall, session, read one), which move to `/api/memory` when 1.x memory routes are retired. (#4478)
 - **The Hermes plugin bundle** (tools for runs and memory, and health and activity reports to two agent-only routes). Its HTTP helper reads the agent key only from a regular file owned by the running account with no group or other access, refuses redirects, and keeps the key out of error text. Nothing installs the bundle into an agent yet. (#4479)
 - **The 2.0 dashboard**: shared components and one token file, a run tree and merge view, and the six areas. Models, Profiles and Backends lists are built as proposed and are not yet approved. Backup and restore, the diagnostics bundle, answering a run's question and the memory bank list have no backend route yet and show as unavailable. (#4492 to #4500)
+### Fixed
+
+- **A new install's memory engine starts again.** The installer and the engine upgrade install the memory engine without a ceiling on the `openai` package, and the engine does not set one itself. Since `openai` 3 was published, a new engine environment got it, the engine stopped with `TypeError: Invalid timeout` each time it started, and memory was unavailable. Both now install `openai` below 3. A box whose engine environment was built with `openai` 3 is repaired by `hal0 update`, which reinstalls the engine inside the ceiling and restarts it. A box installed before `openai` 3 was published is not affected. (#4416)
 
 ## [1.9.0] — 2026-12-08
 

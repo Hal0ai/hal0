@@ -509,10 +509,14 @@ def _pips(runner) -> list[list[str]]:
     return [c for c in runner.calls if "pip" in Path(c[0]).name]
 
 
-#: The ceiling hindsight-api 1.2.0 needed (#3533). 1.2.3 needs none, so the
-#: shipped tuple is empty; the mechanism stays for the next dependency that
-#: needs one, and the tests below run it against this one.
+#: The ceiling hindsight-api 1.2.0 needed (#3533). The tests below run the
+#: mechanism against this one; the shipped tuple has its own tests.
 _CEILING = ("dateparser<1.5",)
+
+
+@pytest.fixture()
+def no_constraints(monkeypatch):
+    monkeypatch.setattr("hal0.memory.engine_upgrade.ENGINE_DEP_CONSTRAINTS", ())
 
 
 @pytest.fixture()
@@ -539,8 +543,23 @@ def test_shipped_constraints_leave_the_pinned_engine_installable():
         req = Requirement(spec)
         if req.name == "dateparser":
             assert req.specifier.contains("1.5.0"), spec
+        if req.name == "openai":
+            assert req.specifier.contains("1.66.0"), spec
 
 
+def test_shipped_constraints_hold_openai_below_3():
+    """#4416: openai 3.x refuses the ``httpx.Timeout`` hindsight-api 1.2.3 passes."""
+    from packaging.requirements import Requirement
+
+    from hal0.memory.engine_upgrade import ENGINE_DEP_CONSTRAINTS
+
+    caps = [Requirement(s) for s in ENGINE_DEP_CONSTRAINTS if Requirement(s).name == "openai"]
+    assert caps, "the engine venv must hold openai below 3"
+    assert not caps[0].specifier.contains("3.0.0")
+    assert caps[0].specifier.contains("2.54.0")
+
+
+@pytest.mark.usefixtures("no_constraints")
 def test_rebuild_without_constraints_installs_only_the_pin(hs):
     runner = FakeRunner()
     upgrade_memory_engine(seam=FakeSeam(), runner=runner, http_get=_healthy, hs_dir=hs)
@@ -549,6 +568,7 @@ def test_rebuild_without_constraints_installs_only_the_pin(hs):
     assert installs[0][2:] == [f"hindsight-api=={HINDSIGHT_API_PIN}", "-q"]
 
 
+@pytest.mark.usefixtures("no_constraints")
 def test_at_pin_engine_without_constraints_is_never_repaired(hs):
     """The 1.2.3 engine brings dateparser 1.5; an update must not pull it back."""
     runner, seam = _dateparser_runner({"dp": "1.5.1"}), FakeSeam()
@@ -556,6 +576,15 @@ def test_at_pin_engine_without_constraints_is_never_repaired(hs):
     assert result == {"status": "converged", "version": HINDSIGHT_API_PIN}
     assert seam.calls == []
     assert not _pips(runner)
+
+
+def test_rebuild_installs_the_shipped_openai_ceiling_with_the_pin(hs):
+    """#4416: a rebuilt engine venv must not resolve openai 3."""
+    runner = FakeRunner()
+    upgrade_memory_engine(seam=FakeSeam(), runner=runner, http_get=_healthy, hs_dir=hs)
+    installs = [c for c in runner.calls if "pip" in Path(c[0]).name and "wheel" not in c]
+    assert installs
+    assert installs[0][2:] == [f"hindsight-api=={HINDSIGHT_API_PIN}", "openai<3", "-q"]
 
 
 @pytest.mark.usefixtures("dateparser_ceiling")
