@@ -3,7 +3,7 @@
 The agent bridge lets a remote coding agent (Claude Code, Codex, ...) reach
 hal0's MCP servers with a per-client key instead of the box admin key. These
 verbs mint, list, revoke, rotate and re-scope those clients, revive a revoked
-client hal0 manages itself (such as ``pi-coder``), and list the runs
+client hal0 manages itself (such as ``openwebui``), and list the runs
 they have delegated to Hermes; hal0-api owns the store, so the CLI never opens
 ``bridge.db`` itself.
 
@@ -215,7 +215,7 @@ def rotate_cmd(name: str = typer.Argument(..., help="Client whose key to replace
 
 @app.command("revive")
 def revive_cmd(
-    name: str = typer.Argument(..., help="Revoked client hal0 manages, such as pi-coder."),
+    name: str = typer.Argument(..., help="Revoked client hal0 manages, such as openwebui."),
 ) -> None:
     """Bring back a revoked client that hal0 manages itself, under the same name.
 

@@ -22,7 +22,7 @@ that lost their screenshot; the rows marked "(#3629)" are the replacements.
   `ui/tests/e2e/fixtures/`, plus a showcase overlay in
   `ui/scripts/screenshots/showcase/` that turns it into one busy, healthy box:
   a Ryzen AI Max+ 395 with 128 GB, three chat slots serving, the NPU in use,
-  memory on two banks, Hermes and Pi installed. The Settings pages read
+  memory on two banks, Hermes installed. The Settings pages read
   `/api/settings` bodies generated from hal0's own config schema at its
   defaults (`ui/scripts/screenshots/gen_settings_data.py`).
 - **Browser:** Chromium from `@playwright/test`, device scale factor 2, dark
@@ -106,7 +106,7 @@ and keys are placeholders (`hal0.local`, `hal0.example`, `127.0.0.1`).
 
 | File | Route | Viewport | Pixels | What it shows | Suggested use | Replaces (hal0-web `public/screenshots/`) | Figures |
 |---|---|---|---|---|---|---|---|
-| `agents-overview.png` | `#agent` | 1440×900 | 2880×1800 | Agents, Overview: Hermes, Pi and the coming-soon cards | feature section | agents-overview.png | illustrative |
+| `agents-overview.png` | `#agent` | 1440×900 | 2880×1800 | Agents, Overview: Hermes and the coming-soon cards | feature section | agents-overview.png | illustrative |
 | `benchmarks.png` | `#benchmarks` | 1440×900 | 2880×1800 | Benchmarks, Roster: four models with decode, prefill and memory | feature section (benchmarks) | — | historical |
 | `closeup-add-provider-dialog.png` | `#models/providers + Add provider` | 1440×900, element | 1550×762 | Close-up: the Add provider dialog | close-up, docs step | — | none |
 | `closeup-agent-cards.png` | `#agent` | 1440×900, element | 2136×1695 | Close-up: agent cards | close-up | — | illustrative |

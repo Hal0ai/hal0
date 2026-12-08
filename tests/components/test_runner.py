@@ -40,15 +40,12 @@ def test_order_and_flags_update_path() -> None:
     assert [c[0] for c in calls] == ["openwebui", "runner-images", "hermes", "hindsight"]
     assert calls[3][1] == {"job_id": "j1", "upgrade": True}  # hindsight kwarg spelling
     assert calls[0][1] == {"job_id": "j1", "apply": True}
-    # pi is unpatched: its real arm reports without changing anything.
-    assert results["pi"]["status"] == "skipped"
-    # memory-decision is unpatched too: not installed, so its opt-in arm skips.
+    # memory-decision is unpatched: not installed, so its opt-in arm skips.
     assert results["memory-decision"]["status"] == "skipped"
     assert set(results) == {
         "openwebui",
         "runner-images",
         "hermes",
-        "pi",
         "memory-decision",
         "hindsight",
     }
@@ -80,7 +77,6 @@ def test_results_recorded_to_state_store() -> None:
         "openwebui",
         "runner-images",
         "hermes",
-        "pi",
         "memory-decision",
         "hindsight",
     }

@@ -1,11 +1,11 @@
 ---
 title: Agents API reference
-description: "The /api/agents routes behind the Hermes and Pi cards: the overview payload, the agent and gateway restarts, and the Hermes repair job — verified against src/hal0/api/agents/ and src/hal0/api/routes/updater.py."
+description: "The /api/agents routes behind the Hermes card: the overview payload, the agent and gateway restarts, and the Hermes repair job — verified against src/hal0/api/agents/ and src/hal0/api/routes/updater.py."
 sidebar:
   order: 50
 ---
 
-The `/api/agents` routes that back the dashboard's Hermes and Pi cards: the overview
+The `/api/agents` routes that back the dashboard's Hermes card: the overview
 payload, the agent and gateway restarts, and the Hermes repair job. The rest of the
 management surface, and the auth tiers, are in the
 [REST API index](/docs/reference/api/rest-api/).
@@ -13,8 +13,8 @@ management surface, and the auth tiers, are in the
 ## Agent overview (`/api/agents/{name}/overview`)
 
 `GET /api/agents/{name}/overview[?refresh=1]` is the one payload the dashboard's Hermes
-and Pi cards render. ADMIN-gated with the rest of `/api/agents`. `name` is `hermes` or
-`pi`; any other name is `404 agent.unknown`. The route builds the answer from live
+card renders. ADMIN-gated with the rest of `/api/agents`. `name` is `hermes`;
+any other name is `404 agent.unknown`. The route builds the answer from live
 probes and never fails for a normal box state: a missing systemd, a stopped gateway or
 an unreadable file shows as `unknown`, empty or `null` in the matching key.
 
@@ -44,9 +44,7 @@ and `profiles` `[]`; `platforms`, `doctor` and `degraded` `[]`; `provision.prese
 `false`; `approvals` `mode`, `effective` and `in_sync` `null`; `memory.available`
 `false`; `links.desktop` `null`. The live keys above are still current, and `phase` is
 `unknown` unless it is `working` (a running job), `broken` or `down`, because `ready` and
-`degraded` need the probes that did not run. For Pi, `version` is `{installed: null,
-pin: null, update_available: false}`, `profile.checks` is `[]` and the `memory` flags are
-`null` or `false`; `commands` and `phase` are as usual. A normal build has no `partial`
+`degraded` need the probes that did not run. A normal build has no `partial`
 key.
 
 `platforms` comes from a vault read through `sudo`, so it is cached on its own for 300 s
@@ -56,8 +54,7 @@ which also clear it. A read that failed answers `[]` and is not cached.
 
 A bundled agent that is not installed answers with only `name`, `kind`,
 `installed: false`, `phase: "not_installed"`, `commands.install`, and the version it
-would get: `pin` (`{ref, describe}`) for Hermes, `version` (`{installed: null, pin,
-update_available: false}`) for Pi.
+would get: `pin` (`{ref, describe}`) for Hermes.
 
 Hermes (`kind: "daemon"`):
 
@@ -79,18 +76,6 @@ Hermes (`kind: "daemon"`):
 | `phase` | `working`, `broken`, `unknown`, `down`, `degraded` or `ready`. The dashboard shows `ready` as `serving` when the agent slot is up. |
 | `generated_at` | When the build behind the cached probes started. |
 | `partial` | `true` only on a build that hit the 8 s cap; absent otherwise. |
-
-Pi (`kind: "cli"`):
-
-| Key | Value |
-|---|---|
-| `name`, `kind`, `installed`, `status` | Identity and install state. |
-| `version` | `installed` and `pin` as `{pi, adapter}` versions, and `update_available` (`true` when either is behind the installer's pin). |
-| `profile` | The marker's `home` and `profiled_at`, `home_readable`, and `checks`: `{id, ok, detail}` rows where `ok` is `null` when the daemon cannot read the profiled home. |
-| `memory` | `mcp_entry` and `hindsight_config` (from `profile.checks`), and `hindsight_api_reachable`. |
-| `commands` | `install`, `upgrade` (`sudo hal0 update component pi`) and `uninstall` commands to run as root. |
-| `phase` | `installed` or `broken`. |
-| `generated_at`, `partial` | As for Hermes. |
 
 ## Agent restart and repair
 

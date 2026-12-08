@@ -176,11 +176,6 @@ def component_status_snapshot() -> dict[str, Any]:
             from hal0.memory.decision_component import UNMANAGED_NOTE
 
             derived, derived_note = "unmanaged", UNMANAGED_NOTE
-        elif comp.id == "pi":
-            # Advisory: see pin_state. None of its statuses is pending.
-            from hal0.components.pi_arm import pin_state
-
-            derived, derived_note = pin_state()
         elif last.get("status") == "busy":
             # The last pass found the Hermes builder lock held and did not
             # run: not a failure, but not confirmed converged either.

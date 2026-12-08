@@ -1,6 +1,6 @@
 """Kind-aware single-pick (spec D1): the single-pick guard protects the
 daemon/persona/gateway surface, so it applies between daemon-kind agents
-only. cli-kind agents (pi) install alongside anything."""
+only. cli-kind agents install alongside anything."""
 
 from pathlib import Path
 
@@ -36,37 +36,34 @@ def mgr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AgentManager:
 
 def test_kinds_registry() -> None:
     assert agent_kind("hermes") == "daemon"
-    assert agent_kind("pi") == "cli"
     # Unknown names default daemon — fail closed toward the stricter rule.
     assert agent_kind("something-future") == "daemon"
 
 
-def test_pi_installs_alongside_hermes(mgr: AgentManager) -> None:
+def test_cli_kind_installs_alongside_hermes(mgr: AgentManager, monkeypatch) -> None:
+    monkeypatch.setattr(manager_mod, "BUNDLED_AGENTS", ("hermes", "widget"))
+    monkeypatch.setattr(manager_mod, "AGENT_KINDS", {"hermes": "daemon", "widget": "cli"})
     mgr.install("hermes")
-    rec = mgr.install("pi")  # must NOT raise AgentAlreadyInstalledError
-    assert rec.name == "pi"
-    assert sorted(r.name for r in mgr.list()) == ["hermes", "pi"]
+    rec = mgr.install("widget")  # must NOT raise AgentAlreadyInstalledError
+    assert rec.name == "widget"
+    assert sorted(r.name for r in mgr.list()) == ["hermes", "widget"]
 
 
-def test_hermes_installs_alongside_pi(mgr: AgentManager) -> None:
-    mgr.install("pi")
+def test_hermes_installs_alongside_a_cli_agent(mgr: AgentManager, monkeypatch) -> None:
+    monkeypatch.setattr(manager_mod, "BUNDLED_AGENTS", ("hermes", "widget"))
+    monkeypatch.setattr(manager_mod, "AGENT_KINDS", {"hermes": "daemon", "widget": "cli"})
+    mgr.install("widget")
     rec = mgr.install("hermes")  # cli incumbent must not block a daemon
     assert rec.name == "hermes"
-
-
-def test_pi_install_is_idempotent(mgr: AgentManager) -> None:
-    first = mgr.install("pi")
-    second = mgr.install("pi")
-    assert second.name == first.name == "pi"
 
 
 def test_daemon_single_pick_still_enforced(
     mgr: AgentManager, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Simulate a second daemon-kind agent to prove the guard survives.
-    monkeypatch.setattr(manager_mod, "BUNDLED_AGENTS", ("hermes", "pi", "otherd"))
+    monkeypatch.setattr(manager_mod, "BUNDLED_AGENTS", ("hermes", "widget", "otherd"))
     monkeypatch.setattr(
-        manager_mod, "AGENT_KINDS", {"hermes": "daemon", "pi": "cli", "otherd": "daemon"}
+        manager_mod, "AGENT_KINDS", {"hermes": "daemon", "widget": "cli", "otherd": "daemon"}
     )
     mgr.install("hermes")
     with pytest.raises(manager_mod.AgentAlreadyInstalledError):

@@ -698,16 +698,6 @@ def test_pi_first_root_hands_the_secret_and_its_dir_to_hal0(
     assert stat.S_IMODE(st.st_mode) == 0o600
 
 
-def test_pi_installer_creates_the_agents_dir_as_hal0_before_its_own_dir() -> None:
-    """The installer side of the same ordering bug: pi.sh hands the agents root to hal0
-    before its ``mkdir -p`` can create it as root."""
-    script = (Path(__file__).resolve().parents[2] / "installer" / "agents" / "pi.sh").read_text()
-    create = script.index('install -d -o hal0 -g "$hal0_group" -m 0711 "$AGENTS_ROOT"')
-    handback = script.index('chown hal0:"$hal0_group" "$AGENTS_ROOT"')
-    mkdir = script.index('mkdir -p "$HAL0_AGENT_DATA_DIR"')
-    assert create < mkdir and handback < mkdir
-
-
 def test_the_perms_table_declares_the_secret() -> None:
     from hal0.install import perms
 

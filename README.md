@@ -201,9 +201,8 @@ Full step list and the complete env-var table:
 | `--no-owui` / `HAL0_SKIP_OPENWEBUI=1` | Skip Open WebUI |
 | `--no-comfyui` / `HAL0_IMAGE_MODELS=none` | Skip the starter image models (the `img` slot still exists, parked) |
 | `--no-hermes` / `HAL0_SKIP_HERMES=1` | Skip the Hermes agent |
-| `--no-pi` / `HAL0_SKIP_PI=1` | Skip the Pi agent (`HAL0_INSTALL_PI=1` installs it unattended) |
 | `--no-memory` / `HAL0_SKIP_HINDSIGHT=1` | Skip the Hindsight memory service |
-| `--no-agents` | Same as `--no-hermes --no-pi` |
+| `--no-agents` | Same as `--no-hermes` |
 | `--bare` (or `--bare-inference`) | Turn every optional component off: inference only. On a terminal it still asks for the models dir, the Hugging Face token and the optional agent model `[y/N]`; set `HAL0_PULL_AGENT_MODEL=0` and `HAL0_NONINTERACTIVE=1` for a prompt-free bare install |
 | `--no-start` | Provision everything, leave services stopped |
 | `--box` | Opt in to the [rootless podman box](./docs/getting-started/box.mdx): the verified tree is handed to the box launcher instead of installing on the host (consumed by `bootstrap.sh`; `curl ... \| sudo bash -s -- --box`) |
@@ -295,8 +294,8 @@ walks through the same steps in plain language.
   client, and the `hal0_hindsight_rag` Filter adds shared Hindsight chunks to
   Open WebUI's own RAG sources (opt-in). ADR-0049.
 - **An installer component checklist.** `--no-owui`, `--no-comfyui`,
-  `--no-hermes`, `--no-pi`, `--no-memory`, `--no-brain-model`, `--no-agents`
-  and `--bare`; an interactive fresh install shows a six-row checklist.
+  `--no-hermes`, `--no-memory`, `--no-brain-model`, `--no-agents`
+  and `--bare`; an interactive fresh install shows a five-row checklist.
 - **An opt-in rootless podman box.** `install.sh --box` builds a systemd box
   under a dedicated `hal0box` user and runs the unchanged installer in it;
   `sudo hal0 box status|start|stop|logs|exec|rebuild` and `sudo hal0
@@ -518,7 +517,7 @@ See [docs/concepts/strix-halo.mdx](./docs/concepts/strix-halo.mdx).
 fit-checks it before download, reports a drafter the runner image is too old
 for instead of failing the launch, and shows the acceptance rate per slot.
 
-**Agents that run on the box.** Hermes and Pi connect to the local API and MCP servers.
+**An agent that runs on the box.** Hermes connects to the local API and MCP servers.
 
 **Reliability bar.** Atomic env-file writes. Schema-validated TOML.
 Structured error envelopes (`{"error":{"code":"slot.not_ready",...}}`).
@@ -664,12 +663,11 @@ hal0 ships **three MCP servers** and **two bundled agents**. The MCP servers
 MCP-speaking client — Claude Code, RAG services, your own scripts.
 `/mcp/admin` is ADMIN-tier; `/mcp/memory` is CLIENT-tier as of 1.0, so a
 memory-only agent does not need the platform-admin key; `/mcp/agents` takes a
-bridge client key from `hal0 bridge add` (or the admin key). The bundled agents
-are `Hermes-Agent` (service shape, via the hal0-owned `hermes` wrapper —
+bridge client key from `hal0 bridge add` (or the admin key). The bundled agent
+is `Hermes-Agent` (service shape, via the hal0-owned `hermes` wrapper —
 `hal0-hermes` remains a back-compat symlink — connecting to `hal0-api` at
-`HAL0_INFERENCE_BASE=http://127.0.0.1:8080`) and `pi` (CLI shape, from
-`@earendil-works/pi-coding-agent` on npm), and both can be installed side by
-side. Install either with `hal0 agent install <name>`. Destructive MCP
+`HAL0_INFERENCE_BASE=http://127.0.0.1:8080`). Install it with
+`hal0 agent install hermes`. Destructive MCP
 calls (`model_pull`, `slot_delete`, `config_write`, …) gate through a header bell + inbox modal
 in the dashboard, with CLI parity via
 `hal0 agent approvals {list,approve,deny}` (deciding needs `sudo` or a
@@ -1339,7 +1337,7 @@ tracking issues carry release scope and dates. The project site has a
   entry point: curated slot seeds, brain model pull, service start
 - **One model catalog (the SQLite registry)**, slot-state Prometheus +
   EventBus journal, `hal0 mcp` CLI with two-way MCP, cosign-keyless
-  self-update with rollback, bundled agents (Hermes-Agent / pi)
+  self-update with rollback, a bundled agent (Hermes-Agent)
 - **Speculative decoding drafters (1.5)** — a model carries a drafter file
   (LiLiCorr, DFlash, EAGLE-3) and the profile's `speculation` field picks
   `auto`, `off` or `ngram`

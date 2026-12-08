@@ -12,7 +12,6 @@ def test_catalog_ids_and_order() -> None:
         "openwebui",
         "runner-images",
         "hermes",
-        "pi",
         "memory-decision",
         "hindsight",
     ]

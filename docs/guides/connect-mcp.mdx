@@ -272,7 +272,7 @@ hal0 bridge list                          # clients, scopes, last seen, revoked
 hal0 bridge scopes workstation-claude agents memory admin   # replace the scope set
 hal0 bridge rotate workstation-claude     # new key; the old one stops at once
 hal0 bridge revoke workstation-claude     # ends the key; the name stays reserved
-hal0 bridge revive pi-coder               # bring back a revoked client hal0 made (Pi's); no key shown
+hal0 bridge revive openwebui              # bring back a revoked client hal0 made; no key shown
 ```
 
 See [`hal0 bridge`](/docs/reference/cli-operator#hal0-bridge--admit-remote-coding-agents)
@@ -373,7 +373,7 @@ client is `anonymous` in memory: it reads and writes shared memory, sees no
 private notes, and a private write (`X-hal0-Private: 1`) is refused with
 `400 memory.namespace_invalid`. A client that needs its own private memory
 uses a [bridge key](#connect-an-external-mcp-client), whose client
-name is its identity. hal0's own agents (the Hermes profiles and Pi) prove
+name is its identity. hal0's own agents (the Hermes profiles) prove
 theirs with an identity key in `X-hal0-Agent-Key`, which hal0 writes into
 their configuration ([ADR-0062](/docs/adr/0062-memory-identity-from-a-credential)).
 

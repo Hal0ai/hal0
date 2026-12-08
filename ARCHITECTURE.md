@@ -128,7 +128,7 @@ reverse proxy (`docs/operate/auth.mdx`).
 **Component updates.** `components/` catalogs the hal0-shipped
 components that converge alongside a `hal0 update`: OpenWebUI (the
 podman companion container), runner images (slot toolbox images),
-Hermes, Pi (report-only), the memory decision model, and Hindsight. The
+Hermes, the memory decision model, and Hindsight. The
 decision model (`memory-decision`, `hal0.memory.decision_component`) is
 opt-in: it converges when asked for by name (`hal0 memory decision
 install`) and afterwards only on a box where it is installed. None of them float independently — each
@@ -290,12 +290,10 @@ model advertised and will 4xx on inference attempts (issue #31).
 ## Bundled agents (v0.3)
 
 A bundled agent in v0.3 is a third-party agent runtime running as a
-sibling systemd unit with hal0 wired in as its local AI provider. Two
-agents ship as first-class bundled agents —
-`BUNDLED_AGENTS = ("hermes", "pi")` in
-`src/hal0/agents/manager.py:117`. Single-pick applies between
-daemon-kind agents only (`AGENT_KINDS`: `hermes` is `daemon`, `pi` is
-`cli`), so installing `pi` never displaces Hermes; `hermes` is the
+sibling systemd unit with hal0 wired in as its local AI provider. One
+agent ships as a first-class bundled agent —
+`BUNDLED_AGENTS = ("hermes",)` in
+`src/hal0/agents/manager.py:125`; `hermes` is the
 default integration. The boundary is intentionally narrow: hal0 owns
 provisioning, identity, and MCP wiring. Runtime, including chat in the
 agent's own dashboard, is whatever the bundled upstream does natively
@@ -434,7 +432,7 @@ These decisions are settled. Some are recorded as ADRs in `docs/adr/`
 (see "Decision records" below); the rest are explained here inline:
 
 * **Agent bundling** — hal0 bundles third-party runtimes
-  (`hermes`, `pi`) and runs them as sandboxed sibling units; it
+  (`hermes`) and runs them as sandboxed sibling units; it
   does not build its own runtime.
 * **MCP allow-list** — the MCP client is default-deny on two axes
   (server-axis + tool-axis); a persona's `tools_allowed` opens the gate.
@@ -473,7 +471,7 @@ Decision comment is on #3391). They replace the older words used in the 2.0
 issues and in ADR-0068.
 
 - **app**: a third-party program hal0 can install and connect, such as
-  Hindsight, Hermes, Open WebUI, ComfyUI or Pi. "Extension" is retired as a
+  Hindsight, Hermes, Open WebUI, or ComfyUI. "Extension" is retired as a
   product word.
 - **managed app**: an app that hal0 installed in its own pod and keeps
   updated ([ADR-0068](docs/adr/0068-opt-in-extension-pods.md)).
@@ -493,7 +491,7 @@ Two distinct senses in this repo. Disambiguate by context.
 1. **internal dev sense** — a Claude teammate (the multi-agent fan-out
    pattern used when building hal0; see [`CONTRIBUTING.md`](./CONTRIBUTING.md)).
    Never user-facing. About *how we build hal0*, not what hal0 is.
-2. **product sense** — a bundled agent app (`pi` or `Hermes-Agent`).
+2. **product sense** — a bundled agent app (`Hermes-Agent`).
    User-facing. About *what users do with hal0*.
 
 When in doubt, ask which sense applies before writing the word.
@@ -510,9 +508,7 @@ runtime.
 
 A third-party agent application installed alongside hal0, prewired to use
 hal0 as its local AI provider and to consume hal0's MCP servers. Supports
-`pi` (CLI shape; `kind="cli"`) and `Hermes-Agent` (service shape;
-`kind="daemon"`). Single-pick among daemon-kind agents; a CLI-shape agent
-installs alongside.
+`Hermes-Agent` (service shape; `kind="daemon"`).
 
 ### Hindsight
 
@@ -551,34 +547,8 @@ also accepts a bridge client key.
 Two distinct memory surfaces coexist on a hal0 box. They serve different
 scopes — don't displace one with the other.
 
-- **pi-memory-md** — project-scoped markdown files in the repo. Pi-coder's
-  native extension, kept in place by the hal0 pi-coder shim. NOT touched
-  by hal0's memory MCP.
 - **hal0 memory MCP** — cross-session, cross-agent, cross-app. Backed by
   Hindsight. Default namespace `shared`.
-
-### pi-coder
-
-Bundled agent option (CLI shape), registered as `pi` in `BUNDLED_AGENTS`
-(`pi-coder` is the shim's module name, `hal0.agents.pi_coder`). Upstream: `earendil-works/pi` (formerly
-`badlogic/pi-mono`), hard-forked at `Hal0ai/pi-mono`. Track-latest
-upstream (NOT pinned). hal0's shim (`hal0.agents.pi_coder`) wires it up on
-install:
-
-- **hal0 theme** — deployed + set as default.
-- **Model provider** — the `hal0-provider` extension auto-discovers active
-  hal0 slots from `/v1/models` and registers them as pi's default provider
-  (`hal0/agent`). No remote-provider config needed out of the box.
-- **Memory** — the `hal0-memory` extension talks to hal0-api's
-  `/api/memory/*` REST surface directly, with dual private/shared banks
-  (see "memory" above). Supersedes routing memory through
-  `pi-mcp-adapter`; only `hal0-admin` still rides that generic MCP proxy.
-- **Delegation** — best-effort `pi install npm:pi-subagents` for
-  scout/planner/worker/reviewer/oracle-style child agents. Subagents
-  inherit the hal0 default model unless overridden.
-
-`pi-memory-md` (upstream's own project-scoped markdown memory) is left in
-place — different scope from hal0's memory surface.
 
 ### Hermes-Agent
 
@@ -1109,7 +1079,7 @@ replacing it signs every session out. `HttpOnly` + `SameSite=Lax`, 8h TTL
 
 The HTTP header hal0-api sets on outbound hops to hermes (and that bundled
 agents set on inbound hops to hal0-api). Carries the agent's stable id
-(e.g. `hermes`, `pi`). It is the identity claim on hal0-api (NOT
+(e.g. `hermes`). It is the identity claim on hal0-api (NOT
 Bearer); the browser never sees or sets it. A claim is a memory identity, and
 so the owner of the per-agent private namespace, only when the request also
 carries that agent's identity key in `X-hal0-Agent-Key` (`src/hal0/agent_identity.py`,

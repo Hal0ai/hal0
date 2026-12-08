@@ -284,13 +284,12 @@ def test_an_installed_component_never_asks_systemd() -> None:
 
 @pytest.mark.usefixtures("real_component_unit_enabled")
 def test_a_component_without_a_service_is_never_broken() -> None:
-    """Pi has no unit of its own; absent stays ``not-installed``."""
+    """A component with no unit of its own stays ``not-installed`` when absent."""
     with (
-        patch("hal0.components.pi_arm.installed_pi", return_value=None, create=True),
-        patch("hal0.components.registry._pi_installed", return_value=None),
+        patch("hal0.components.registry._memory_decision_installed", return_value=None),
         patch("subprocess.run", _is_enabled_says("enabled")),
     ):
-        row, _ = _row("pi")
+        row, _ = _row("memory-decision")
     assert row["status"] == "not-installed"
 
 

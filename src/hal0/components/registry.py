@@ -20,7 +20,7 @@ class ComponentDef:
     name: str
     kind: str  # "container-unit" | "slot-images" | "venv" | "npm-global"
     #: Join key into hal0.services.registry (dashboard rollup); None = no
-    #: service row (runner-images, pi, memory-decision).
+    #: service row (runner-images, memory-decision).
     service_id: str | None
     pinned: Callable[[], str]
     installed: Callable[[], str | None]
@@ -85,24 +85,6 @@ def _hermes_converge(**kwargs: Any) -> dict[str, Any]:
     from hal0.components.hermes_arm import converge_hermes
 
     return converge_hermes(**kwargs)
-
-
-def _pi_pinned() -> str:
-    from hal0.components.pi_arm import pinned_pi
-
-    return pinned_pi()
-
-
-def _pi_installed() -> str | None:
-    from hal0.components.pi_arm import installed_pi
-
-    return installed_pi()
-
-
-def _pi_converge(**kwargs: Any) -> dict[str, Any]:
-    from hal0.components.pi_arm import converge_pi
-
-    return converge_pi(**kwargs)
 
 
 def _memory_decision_pinned() -> str:
@@ -173,15 +155,6 @@ COMPONENTS: tuple[ComponentDef, ...] = (
         pinned=_hermes_pinned,
         installed=_hermes_installed,
         converge=_hermes_converge,
-    ),
-    ComponentDef(
-        id="pi",
-        name="Pi",
-        kind="npm-global",
-        service_id=None,
-        pinned=_pi_pinned,
-        installed=_pi_installed,
-        converge=_pi_converge,
     ),
     # Opt-in (#3757): converges only when asked (the converge route passes
     # install=True), or on a box where it is already installed. Before

@@ -138,7 +138,7 @@ On-box companions keep working with enforcement on. The installer mints a
 hal0 writes it into Open WebUI's env for every key that still points at
 hal0's `/v1` (chat, voice, document embeddings), so Open WebUI never sends a
 placeholder hal0 would refuse. The memory engine reads the same client key;
-agents (Hermes, pi) read the box key from `/etc/hal0/api.env`. A client key
+agents (Hermes) read the box key from `/etc/hal0/api.env`. A client key
 does not turn enforcement on and does not count as an admin key for the
 LAN rule below. On a box installed before client keys existed, mint one with
 `hal0 auth rotate client`: hal0 re-renders Open WebUI's env and restarts it
