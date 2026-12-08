@@ -144,6 +144,16 @@
   --cols-events: 1.5rem 4rem 4rem 1fr 8rem 5rem;
   --cols-events-phone: 1.5rem 3rem 1fr;
   /* area: settings */
+  --cols-keys: 34px 64px minmax(0, 1fr) 200px 96px 88px;
+  --cols-keys-phone: 24px 56px minmax(0, 1fr) 76px;
+  --cols-storage: 34px minmax(0, 1fr) 120px 120px;
+  --cols-storage-phone: 24px minmax(0, 1fr) 88px;
+  --cols-devices: 34px minmax(0, 1fr) 200px 120px;
+  --cols-devices-phone: 24px minmax(0, 1fr) 150px;
+  --cols-secrets: 34px minmax(0, 1fr) 160px 88px;
+  --cols-secrets-phone: 24px minmax(0, 1fr) 140px;
+  --cols-health: 34px minmax(0, 1fr) minmax(0, 1fr) 64px;
+  --cols-health-phone: 24px minmax(0, 1fr) 100px;
   /* area: runs */
   --cols-run-tree: var(--mark-size) calc(var(--mono-size) + var(--icon-size) + var(--space-4)) var(--chip-w-md) minmax(0, 1fr) auto auto auto;
   --cols-run-tree-phone: var(--mark-size) calc(var(--mono-size) + var(--icon-size) + var(--space-4)) minmax(0, 1fr) auto;
