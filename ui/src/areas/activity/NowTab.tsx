@@ -157,7 +157,7 @@ export function NowTab({ route }: NowTabProps) {
       {limit > 0 ? (
         <Card title={COPY.label.memory} tip={COPY.tip.memory} actions={<span className="ac-memfree">{COPY.label.free} <b>{free.toFixed(1)} GB</b></span>}>
           <div className="ac-mem">
-            <p className="ac-note">{`${limit.toFixed(0)} GB ${COPY.label.sharedBy}`}</p>
+            <p className="ac-note">{`${limit.toFixed(0)} GB ${COPY.text.sharedBy}`}</p>
             <Meter parts={memParts} total={limit} />
             <ul className="ac-mem-legend">
               {memParts.map((p) => (

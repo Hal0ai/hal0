@@ -137,7 +137,6 @@ function slotColumns(calledBy: string, pending: string | null, onAction: (a: Slo
       cell: (r) => (
         <span className="slots-statecell" onClick={(e) => e.stopPropagation()}>
           <StateMark tone={stateTone(r.state)} tip={stateTip(r)} />
-          <span className="slots-state-word">{COPY.state[r.state]}</span>
           {r.state === 'unloaded' && r.model ? (
             <Button variant="ghost" size="sm" disabled={pending === r.name} onClick={() => onAction({ kind: 'load', row: r })}>
               {COPY.action.load}
@@ -190,7 +189,7 @@ export function SlotsTab({ rows, totalBytes, pending, onAction, onOpen, onCreate
           <div className="slots-card">
           <ListGrid<SlotRow>
             id="slots"
-            columns={slotColumns(g.key === 'model' ? COPY.label.calledBy : COPY.label.usedBy, pending, onAction)}
+            columns={slotColumns(COPY.label.callers, pending, onAction)}
             groups={[{ key: g.key, rows: g.rows }]}
             rowKey={(r) => r.name}
             onRowClick={onOpen}

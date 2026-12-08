@@ -74,7 +74,6 @@
 .ac-model { color: var(--fg-4); font-family: var(--font-mono); font-size: var(--text-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ac-foragent { display: inline-flex; align-items: center; gap: var(--space-3); }
 .ac-card-foot { padding: var(--space-3) var(--space-4); }
-[data-list='hardware'] .u-spark { width: 100%; height: var(--space-6); color: var(--accent); }
 [data-list='hardware'] [data-col='spark'] { padding-right: var(--space-4); }
 .ac-mem { --meter-h: var(--membar-h); }
 .ac-mem .ac-note { margin: 0; }

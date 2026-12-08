@@ -327,10 +327,6 @@
   font-size: var(--text-xs);
   color: var(--fg-4);
 }
-.slots-state-word {
-  font-size: var(--text-sm);
-  color: var(--fg-2);
-}
 .slots-new {
   display: flex;
   align-items: center;

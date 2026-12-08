@@ -80,8 +80,6 @@ export const COPY: Copy = {
     memory: 'Memory',
     speed: 'Speed',
     agents: 'Agents',
-    calledBy: 'Called by',
-    usedBy: 'Used by',
     stateHead: 'State',
     size: 'Size',
     slots: 'Slots',
