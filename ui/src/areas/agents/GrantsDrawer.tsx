@@ -12,6 +12,7 @@ import {
   laneOf,
   ListGrid,
   Segmented,
+  SlotPill,
   StateMark,
   Switch,
   type Column,
@@ -77,6 +78,14 @@ const REACH_COLUMNS: Column<ReachRow>[] = [
     tip: (r) => r.nameTip,
     phone: 'line',
   },
+  { key: 'grant', header: '', kind: 'actions', cell: (r) => r.control, phone: 'line' },
+]
+
+/** Slot rows: coloured pill (with the state mark), what the slot is, its model, then the switch or the talks-to chip. */
+const SLOT_COLUMNS: Column<ReachRow>[] = [
+  { key: 'lead', header: '', kind: 'mark', cell: (r) => r.lead, phone: 'line' },
+  { key: 'name', header: '', kind: 'text', cell: (r) => r.name, tip: (r) => r.nameTip, phone: 'line' },
+  { key: 'model', header: '', kind: 'text', cell: (r) => r.detail, tip: (r) => r.detailTip, phone: 'drop' },
   { key: 'grant', header: '', kind: 'actions', cell: (r) => r.control, phone: 'line' },
 ]
 
@@ -152,19 +161,24 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
     const isDefault = s.name === current.default_slot
     const on = current.slots.includes(s.name)
     const ready = s.state === 'ready'
-    const slotTip = fill(COPY.tip.slotModel, { slot: s.name, model: s.model })
+    const how = [isDefault ? COPY.tip.slotChat : COPY.tip.slotCall, ...(ready ? [] : [COPY.text.notLoaded])].join('. ')
+    const what = s.profile ?? ''
     return {
       key: `slot-${s.name}`,
-      lead: <Icon name="slots" />,
+      lead: (
+        <span className="agents-slotlead">
+          <SlotPill slot={s.name} kind="model" off={!ready} />
+          <StateMark tone={ready ? 'ok' : 'idle'} tip={fill(ready ? COPY.tip.slotReady : COPY.tip.slotOff, { slot: s.name })} />
+        </span>
+      ),
       lane: laneOf(s.name),
-      mark: <StateMark tone={ready ? 'ok' : 'idle'} tip={fill(ready ? COPY.tip.slotReady : COPY.tip.slotOff, { slot: s.name })} />,
-      name: s.name,
-      nameTip: slotTip,
+      name: what,
+      nameTip: what ? `${what}. ${how}` : how,
       detail: s.model,
       detailTip: s.model,
       control: isDefault ? (
-        <Chip tone="accent" tip={COPY.tip.default}>
-          {COPY.label.default}
+        <Chip tone="accent" tip={fill(COPY.tip.talksTo, { agent: agent.name })}>
+          {COPY.label.talksTo}
         </Chip>
       ) : (
         <Switch
@@ -242,7 +256,6 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
   }))
 
   const reachGroups = [
-    { key: 'slots', label: COPY.header.slots, rows: slotRows },
     { key: 'tools', label: COPY.header.tools, rows: toolRows },
     { key: hermes ? 'voice' : 'utility', label: hermes ? COPY.header.voice : COPY.header.utility, rows: jobRows },
   ].filter((g) => g.rows.length > 0)
@@ -254,6 +267,13 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
       <section className="agents-section">
         {inline ? null : <h3 className="agents-section-title">{COPY.header.grants}</h3>}
         <div className="agents-card">
+        <ListGrid
+          id="agent-slots"
+          columns={SLOT_COLUMNS}
+          groups={[{ key: 'slots', label: COPY.header.slots, rows: slotRows }]}
+          rowKey={(r) => r.key}
+          empty={<EmptyState title={String(COPY.text.noSlots)} />}
+        />
         <ListGrid
           id="agent-reach"
           columns={REACH_COLUMNS}

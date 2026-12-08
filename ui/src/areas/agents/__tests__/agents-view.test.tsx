@@ -6,7 +6,7 @@ import type { Agent, Grants, SlotLike } from '../../../api/v2/types'
 import { HealthMark } from '../AgentCard'
 import { AgentsView } from '../AgentsView'
 import { GrantsDrawer } from '../GrantsDrawer'
-import { COPY } from '../copy'
+import { COPY, KIND_LABEL } from '../copy'
 
 const T = '2026-12-08T09:00:00Z'
 
@@ -50,6 +50,11 @@ const rowByName = (listId: string, name: string) =>
   all(`.u-list[data-list="${listId}"] .u-list-row:not(.u-list-head)`).find(
     (r) => (r.querySelector('[data-col="name"] .agents-reach-title') ?? r.querySelector('[data-col="name"]'))?.textContent?.trim() === name,
   )
+
+const slotRow = (name: string) =>
+  all('.u-list[data-list="agent-slots"] .u-list-row:not(.u-list-head)').find((r) => r.querySelector('.u-slotpill')?.textContent?.trim() === name)
+const slotNames = () =>
+  all('.u-list[data-list="agent-slots"] .u-list-row:not(.u-list-head) .u-slotpill').map((e) => e.textContent?.trim() ?? '')
 
 const groupLabels = (listId: string) =>
   all(`.u-list[data-list="${listId}"] .u-list-group`).map((g) => g.textContent?.trim() ?? '')
@@ -193,7 +198,7 @@ describe('the grants drawer', () => {
 
   test('test_slot_section_has_no_utility_slots', () => {
     const m = open(HAL0, async () => {})
-    const names = rowNames('agent-reach')
+    const names = slotNames()
     expect(names).toContain('code')
     expect(names).not.toContain('stt')
     expect(names).not.toContain('embed')
@@ -225,7 +230,7 @@ describe('the grants drawer', () => {
   test('test_default_slot_must_be_among_granted_slots', async () => {
     const patches: Grants[] = []
     const m = open(HAL0, async (next) => { patches.push(next) })
-    await click(rowByName('agent-reach', 'agent')?.querySelector('[role=switch]'))
+    await click(slotRow('agent')?.querySelector('[role=switch]'))
     expect(patches.length).toBe(1)
     expect(patches[0].slots).toEqual(['code'])
     expect(patches[0].slots).toContain(patches[0].default_slot)
@@ -247,7 +252,7 @@ describe('the grants drawer', () => {
 
   test('test_patch_failure_reverts_the_control_and_shows_error', async () => {
     const m = open(HAL0, async () => { throw new Error('backend says no') })
-    const row = rowByName('agent-reach', 'img')
+    const row = slotRow('img')
     const sw = row?.querySelector('[role=switch]')
     expect(sw?.getAttribute('aria-checked')).toBe('false')
     await click(sw)
@@ -275,6 +280,43 @@ describe('agents page: wrong-data fixes', () => {
     const m = mount(<AgentsView route={{ area: 'agents', params: {} }} />)
     await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
     expect(rowNames('agent-reach')).not.toContain('hermes')
+    expect(slotNames()).not.toContain('hermes')
+    m.unmount()
+  })
+
+  test('test_page_head_banner_load_button_and_slot_rows', async () => {
+    const SLEEPY: Agent = { name: 'sleepy', kind: 'hermes-profile', created_at: T, grants: grants({ slots: ['img'], default_slot: 'img' }) }
+    const posts: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if ((init?.method ?? 'GET') === 'POST') { posts.push(url); return Promise.resolve(json({})) }
+        if (url.includes('/plugin-health')) return Promise.resolve(json({ agent: 'x', pieces: { provider: 'ok' } }))
+        if (url.includes('/installs')) return Promise.resolve(json({ installs: [] }))
+        if (url.includes('/api/slots')) return Promise.resolve(json(SLOTS))
+        if (url.endsWith('/api/identity/agents')) return Promise.resolve(json({ agents: [SLEEPY] }))
+        return Promise.resolve(json({}))
+      }),
+    )
+    const m = mount(<AgentsView route={{ area: 'agents', params: {} }} />)
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
+    await click(all('.agents-row')[0])
+    expect(one('.agents-hero h2')?.textContent).toBe('sleepy')
+    expect(one('.agents-hero-sub')?.textContent).toBe(KIND_LABEL['hermes-profile'])
+    expect(one('.agents-chatlink')?.textContent).toContain('sleepy')
+    expect(one('.agents-hero textarea')).toBeNull()
+    expect(one('.agents-page-in textarea')).toBeNull()
+    expect(one('.u-banner-warn')?.textContent).toContain('Slot img not loaded')
+    const btn = one('.u-banner-warn button')
+    expect(btn?.textContent).toBe('Load slot img')
+    await click(btn)
+    expect(posts.some((u) => u.endsWith('/api/slots/img/load'))).toBe(true)
+    const row = slotRow('img')
+    expect(row?.querySelector('.u-chip-accent')?.getAttribute('data-tip')).toBe('sleepy talks to this slot')
+    expect(row?.querySelector('[role=switch]')).toBeNull()
+    expect(slotRow('code')?.querySelector('[role=switch]')).not.toBeNull()
+    expect(slotRow('code')?.querySelector('.u-mark')?.getAttribute('data-tip')).toContain('ready')
+    expect(slotRow('code')?.querySelector('[data-col="name"]')?.textContent).not.toMatch(/call by name|load|asks first/)
     m.unmount()
   })
 

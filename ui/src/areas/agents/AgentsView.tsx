@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useAgents, useCreateAgent, useGrantSlots, usePatchGrants, usePluginHealth, isUtilitySlot } from '../../api/v2/agents'
+import { useSlotLoad } from '../../api/hooks/useSlots'
 import type { Agent, SlotLike } from '../../api/v2/types'
 import { agentLane, Banner, Button, Chip, EmptyState, Field, Icon, laneOf, Menu, Modal, PageHeader, SlotPill, StateMark, TextInput, Unavailable } from '../../ui'
 import { toHash, type Route } from '../../app/route'
@@ -226,6 +227,7 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
   const slot = agent.grants.default_slot
   const st = slots.find((s) => s.name === slot)
   const chat: Route = { area: 'chat', params: { agent: agent.name } }
+  const load = useSlotLoad()
   const pick = async (name: string) => {
     const g = agent.grants
     const granted = g.slots.includes(name) ? g.slots : [...g.slots, name]
@@ -275,7 +277,15 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
           ))}
         </div>
         {hermes && slot && st && !isLoaded(st) ? (
-          <Banner tone="warn" title={fill(String(COPY.text.slotNotLoaded), { slot })} />
+          <Banner
+            tone="warn"
+            title={fill(String(COPY.text.slotNotLoaded), { slot })}
+            action={
+              <Button variant="ghost" size="sm" pending={load.isPending} onClick={() => load.mutate(slot)}>
+                {fill(String(COPY.text.loadSlot), { slot })}
+              </Button>
+            }
+          />
         ) : null}
       </section>
 

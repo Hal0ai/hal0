@@ -313,3 +313,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.agents-slotlead {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
