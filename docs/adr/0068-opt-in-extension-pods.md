@@ -19,6 +19,9 @@ starting point for that later work. The design keeps room for two types of
 app: one hal0 installs and runs, and one that connects with an endpoint and a
 key.
 
+**Its 2.0 parts are superseded by [ADR-0069](0069-what-2-0-is.md)
+(2026-12-08),** which says what 2.0 is and how each section here stands.
+
 ## Context
 
 In 1.x, a hal0 release carries pins for applications whose configuration
