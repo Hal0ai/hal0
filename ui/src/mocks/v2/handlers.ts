@@ -168,7 +168,7 @@ add('DELETE', new RegExp(`^/api/chat/sessions/${ID}$`), (m, _r, s) => {
   return ok({ ok: true })
 })
 
-export const ALL_HANDLERS: MockHandler[] = [...chat, ...agents, ...slots, ...memory, ...activity, ...settings, ...runs, ...core]
+export const ALL_HANDLERS: MockHandler[] = [...slots, ...chat, ...agents, ...memory, ...activity, ...settings, ...runs, ...core]
 
 /** The reply for a request, or null when no 2.0 route matches (the caller then reaches the network). */
 export function resolveMock(method: string, url: string, body: unknown, state: MockState): MockReply | null {
