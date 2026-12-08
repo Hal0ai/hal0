@@ -103,6 +103,24 @@ const base: MockHandler[] = [
     },
   },
   {
+    method: 'POST',
+    path: rx('/api/identity/agents/hermes-profile'),
+    reply: (r, s) => {
+      const body = asObj(r.body)
+      const name = String(body.name ?? '')
+      if (s.agents.some((a) => a.name === name)) return { status: 409, body: { error: { code: 'agent.exists', message: `agent already exists: ${name}` } } }
+      const slot = String(body.slot ?? 'agent')
+      const agent: Agent = {
+        name,
+        kind: 'hermes-profile',
+        created_at: new Date(0).toISOString(),
+        grants: { slots: [slot], default_slot: slot, shared: 'none', private_read: false, private_write: false, tools: [], may_run: [] },
+      }
+      s.agents.push(agent)
+      return ok(agent)
+    },
+  },
+  {
     method: 'PATCH',
     path: GRANTS_PATH,
     reply: (req, s) => {

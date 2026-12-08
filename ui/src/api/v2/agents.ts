@@ -50,6 +50,13 @@ export function useCreateAgent() {
   })
 }
 
+/** Makes a Hermes profile and its agent record. The body is the name and the slot; nothing else is sent. */
+export function useCreateHermesProfile() {
+  return useAreaMutation<{ name: string; slot: string }, Agent>('POST', () => V2.hermesProfile, {
+    invalidate: [['agents']],
+  })
+}
+
 export function usePatchGrants(name: string) {
   return useAreaMutation<Grants, Agent>('PATCH', () => V2.agentGrants(name), { invalidate: [['agents']] })
 }

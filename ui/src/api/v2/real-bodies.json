@@ -27,6 +27,20 @@
       "forbid_extra": true
     },
     {
+      "method": "POST",
+      "path": "/api/identity/agents/hermes-profile",
+      "served": true,
+      "model": "CreateHermesProfileBody",
+      "fields": [
+        "name",
+        "slot"
+      ],
+      "required": [
+        "name"
+      ],
+      "forbid_extra": true
+    },
+    {
       "method": "PATCH",
       "path": "/api/identity/agents/{name}/grants",
       "served": true,

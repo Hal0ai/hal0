@@ -220,6 +220,99 @@ def config_set(
     )  # nosec B603 — fixed argv; the value travels on stdin
 
 
+def _profile_cli(
+    args: list[str],
+    *,
+    hermes_bin: Path,
+    hermes_home: Path,
+    env: Mapping[str, str],
+    timeout: float,
+    run: Callable[..., Any],
+) -> Any:
+    """Run ``hermes profile <args>`` as the agent account. Raises on failure or timeout.
+
+    Profile creation is a call hal0-api itself makes: it already runs as the
+    agent account, so only ``direct`` mode serves it. The root seam carries no
+    ``profile`` verb, and root never runs Hermes code, so every other mode
+    refuses. Every element of ``args`` is its own argv entry (no shell).
+    """
+    mode = run_mode()
+    if mode == "refuse":
+        raise _refuse_root("profile " + " ".join(args[:1]))
+    if mode != "direct":
+        raise HermesRunRefused(
+            f"hermes profile {args[0]}: only the {HERMES_AGENT_ACCOUNT!r} account may run it"
+        )
+    return run(
+        [str(hermes_bin), "profile", *args],
+        check=True,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )  # nosec B603 - fixed argv; the name was validated by the caller
+
+
+def profile_create(
+    name: str,
+    *,
+    hermes_bin: Path,
+    hermes_home: Path,
+    env: Mapping[str, str],
+    timeout: float = 60.0,
+    run: Callable[..., Any] = subprocess.run,
+) -> Any:
+    """``hermes profile create NAME``: no wrapper script, no copied keys or logins."""
+    return _profile_cli(
+        ["create", "--no-alias", "--no-credentials", name],
+        hermes_bin=hermes_bin,
+        hermes_home=hermes_home,
+        env=env,
+        timeout=timeout,
+        run=run,
+    )
+
+
+def profile_delete(
+    name: str,
+    *,
+    hermes_bin: Path,
+    hermes_home: Path,
+    env: Mapping[str, str],
+    timeout: float = 60.0,
+    run: Callable[..., Any] = subprocess.run,
+) -> Any:
+    """``hermes profile delete -y NAME``: only the rollback of a failed create calls it."""
+    return _profile_cli(
+        ["delete", "-y", name],
+        hermes_bin=hermes_bin,
+        hermes_home=hermes_home,
+        env=env,
+        timeout=timeout,
+        run=run,
+    )
+
+
+def profile_list(
+    *,
+    hermes_bin: Path,
+    hermes_home: Path,
+    env: Mapping[str, str],
+    timeout: float = 30.0,
+    run: Callable[..., Any] = subprocess.run,
+) -> Any:
+    """``hermes profile list``."""
+    return _profile_cli(
+        ["list"],
+        hermes_bin=hermes_bin,
+        hermes_home=hermes_home,
+        env=env,
+        timeout=timeout,
+        run=run,
+    )
+
+
 __all__ = [
     "AGENTENV",
     "CONFIG_KEY_BARE",
@@ -230,6 +323,9 @@ __all__ = [
     "HermesRunRefused",
     "config_migrate",
     "config_set",
+    "profile_create",
+    "profile_delete",
+    "profile_list",
     "run_mode",
     "seam_argv",
     "valid_config_key",
