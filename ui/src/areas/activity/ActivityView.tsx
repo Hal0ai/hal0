@@ -69,7 +69,7 @@ export function ActivityView({ route }: { route: Route }) {
       {tab === 'now' ? <NowTab route={route} /> : null}
       {tab === 'usage' ? <UsageTab route={route} /> : null}
       {tab === 'events' ? <EventsTab route={route} /> : null}
-      {tab === 'logs' ? <LogsTab route={route} /> : null}
+      {tab === 'logs' ? <LogsTab route={route} onDiagnostics={() => setDiagnostics(true)} /> : null}
       {tab === 'runs' ? <RunsTab route={route} /> : null}
       <Diagnostics open={diagnostics} onClose={() => setDiagnostics(false)} />
     </div>

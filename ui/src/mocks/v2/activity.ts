@@ -249,14 +249,17 @@ const activityRecords = (v: Variant): ActivityRecord[] => [
   },
 ]
 
+/** A time `min` minutes before now, so a range filter keeps the sample lines. */
+const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString()
+
 const journalEntries = () => ({
   entries: [
-    { id: 1, ts: '2026-12-08T08:59:10Z', source: 'hal0', level: 'info', msg: 'Slot fast unloaded after the idle timeout' },
-    { id: 2, ts: '2026-12-08T08:59:00Z', source: 'slot:code', level: 'warn', msg: 'The NPU runtime did not start, exit 1' },
-    { id: 3, ts: '2026-12-08T08:58:40Z', source: 'hal0', level: 'error', msg: 'Request cancelled by the caller' },
-    { id: 4, ts: '2026-12-08T08:58:00Z', source: 'memory', level: 'info', msg: 'Consolidation finished, 214 memories waited' },
-    { id: 5, ts: '2026-12-08T08:57:30Z', source: 'hal0', level: 'info', msg: 'The plugin bundle is loaded' },
-    { id: 6, ts: '2026-12-08T08:56:00Z', source: 'slot:fast', level: 'warn', msg: 'Model file is incomplete, the pull stopped at 47%' },
+    { id: 1, ts: ago(1), source: 'hal0', level: 'info', msg: 'Slot fast unloaded after the idle timeout' },
+    { id: 2, ts: ago(2), source: 'slot:code', level: 'warn', msg: 'The NPU runtime did not start, exit 1' },
+    { id: 3, ts: ago(3), source: 'hal0', level: 'error', msg: 'Request cancelled by the caller' },
+    { id: 4, ts: ago(4), source: 'memory', level: 'info', msg: 'Consolidation finished, 214 memories waited' },
+    { id: 5, ts: ago(5), source: 'hal0', level: 'info', msg: 'The plugin bundle is loaded' },
+    { id: 6, ts: ago(6), source: 'slot:fast', level: 'warn', msg: 'Model file is incomplete, the pull stopped at 47%' },
   ],
   next_since: 6,
 })

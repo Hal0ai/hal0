@@ -3,7 +3,7 @@ import { act } from 'react'
 import { afterEach, describe, expect, test } from 'vitest'
 import { mount } from '../../../test/mount'
 import { waitForDom } from '../../../test/settle-queries'
-import { buildLogExport, createLogBuffer, type LogLine } from '../log-buffer'
+import { buildLogExport, createLogBuffer, lineInRange, logRange, type LogLine } from '../log-buffer'
 import { LogsTab } from '../LogsTab'
 import { stubEventSource, stubFetch, waitFor } from './helpers'
 
@@ -30,7 +30,7 @@ const mountLogs = async (params: Record<string, string> = {}) => {
   )
   const streams = stubEventSource()
   restore.push(streams.restore)
-  const m = mount(<LogsTab route={{ area: 'activity', tab: 'logs', params }} />)
+  const m = mount(<LogsTab route={{ area: 'activity', tab: 'logs', params: { range: '24h', ...params } }} />)
   await waitForDom(() => m.all('.ac-log-line').length > 0, 'the log lines')
   return { m, streams }
 }
@@ -58,8 +58,8 @@ describe('activity logs tab', () => {
 
   test('test_follow_stops_when_the_user_scrolls_up_and_resumes_on_click', async () => {
     const { m } = await mountLogs()
-    const follow = m.q('.u-switch[aria-label="Follow"]')
-    expect(follow.getAttribute('aria-checked')).toBe('true')
+    const follow = () => m.all('.ac-logbar .u-btn')[0]
+    expect(follow().textContent).toBe('Pause')
     const pane = m.q('.ac-log')
     Object.defineProperty(pane, 'scrollHeight', { value: 1000, configurable: true, writable: true })
     Object.defineProperty(pane, 'clientHeight', { value: 200, configurable: true, writable: true })
@@ -67,11 +67,11 @@ describe('activity logs tab', () => {
     await act(async () => {
       pane.dispatchEvent(new Event('scroll', { bubbles: true }))
     })
-    expect(follow.getAttribute('aria-checked')).toBe('false')
+    expect(follow().textContent).toBe('Follow')
     await act(async () => {
-      pane.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      follow().dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
     })
-    expect(follow.getAttribute('aria-checked')).toBe('true')
+    expect(follow().textContent).toBe('Pause')
     m.unmount()
   })
 
@@ -85,7 +85,7 @@ describe('activity logs tab', () => {
       }),
     )
     restore.push(stubEventSource().restore)
-    const m = mount(<LogsTab route={{ area: 'activity', tab: 'logs', params: {} }} />)
+    const m = mount(<LogsTab route={{ area: 'activity', tab: 'logs', params: { range: '24h' } }} />)
     await waitForDom(() => m.all('.ac-log-line').length > 0, 'the log line')
     expect(m.text()).toContain('<script>alert(1)</script>')
     expect(m.all('script').length).toBe(0)
@@ -113,5 +113,16 @@ describe('activity logs tab', () => {
     await waitForDom(() => m.text().includes('loading the model file'), 'the slot log line')
     expect((m.q('select.u-input') as HTMLSelectElement).value).toBe('slot:fast')
     m.unmount()
+  })
+})
+
+describe('log range', () => {
+  test('test_range_default_and_cut', () => {
+    const now = new Date('2026-12-08T12:00:00Z')
+    expect(logRange(undefined)).toBe('1h')
+    expect(lineInRange('2026-12-08T11:30:00Z', '1h', now)).toBe(true)
+    expect(lineInRange('2026-12-08T09:00:00Z', '1h', now)).toBe(false)
+    expect(lineInRange('2026-12-08T09:00:00Z', '6h', now)).toBe(true)
+    expect(lineInRange('not a time', '5m', now)).toBe(true)
   })
 })

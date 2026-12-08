@@ -108,3 +108,13 @@
 .ac-kpis-6 > * { flex: 1 1 calc(var(--space-8) * 2); }
 .ac-kpi small { display: block; color: var(--fg-4); font-size: var(--text-xs); }
 .ac-kpi .ac-unit { font-style: normal; font-size: var(--text-sm); color: var(--fg-3); font-weight: var(--weight-normal, 400); }
+
+/* the log: one card, controls on top, lines, a footer */
+.ac-logbar { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; padding: var(--space-3) var(--space-4); }
+.ac-log { border: 0; border-radius: 0; border-top: var(--border-w) solid var(--line); border-bottom: var(--border-w) solid var(--line); max-height: calc(var(--space-8) * 14); }
+.ac-log-lv { display: inline-block; width: var(--space-8); color: var(--fg-4); font-size: var(--text-xs); }
+.ac-log-line[data-level='warn'] .ac-log-lv, .ac-log-line[data-level='error'] .ac-log-lv { color: inherit; }
+.ac-logfoot { display: flex; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; padding: var(--space-3) var(--space-4); font-family: var(--font-mono); font-size: var(--text-xs); }
+.ac-logfoot-r { display: inline-flex; gap: var(--space-4); align-items: center; }
+.ac-follow { display: inline-flex; gap: var(--space-2); align-items: center; color: var(--fg-3); }
+button.ac-link { background: none; border: 0; padding: 0; cursor: pointer; font: inherit; }
