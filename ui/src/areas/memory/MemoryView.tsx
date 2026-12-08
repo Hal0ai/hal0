@@ -160,6 +160,7 @@ export function MemoryView({ route }: { route: Route }) {
       {tab === 'overview' ? (
         <OverviewTab
           banks={banks}
+          unavailable={banksQ.status === 'unavailable' ? { reason: banksQ.reason, retry: banksQ.retry } : undefined}
           issues={issues}
           promoted={promoted}
           engine={engine}

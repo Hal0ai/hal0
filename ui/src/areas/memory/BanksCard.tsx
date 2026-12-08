@@ -1,9 +1,11 @@
-import { AgentMark, Banner, Card, EmptyState, Icon, ListGrid, Menu, StateMark, Switch, count, type Column } from '../../ui'
+import { AgentMark, Banner, Card, EmptyState, Icon, ListGrid, Menu, StateMark, Switch, Unavailable, count, type Column } from '../../ui'
 import type { BankRow } from '../../api/v2/memory'
 import { COPY, text } from './copy'
 
 export interface BanksCardProps {
   banks: BankRow[]
+  /** Set when the banks list could not be read: the card shows why, with a retry, instead of an empty table. */
+  unavailable?: { reason: string; retry(): void }
   /** True when every bank has consolidation on. */
   allOn: boolean
   /** The bank whose consolidation run is in flight. */
@@ -25,7 +27,7 @@ function BankMark({ bank, running }: { bank: BankRow; running: string | null }) 
 
 /** The banks table. One grid, one template, every row the same. */
 export function BanksCard(props: BanksCardProps) {
-  const { banks, allOn, running, error, onToggle, onToggleAll, onRunNow, onOpenMemories, onEmptyBank } = props
+  const { banks, unavailable, allOn, running, error, onToggle, onToggleAll, onRunNow, onOpenMemories, onEmptyBank } = props
   const on = banks.filter((b) => b.consolidation).length
 
   const columns: Column<BankRow>[] = [
@@ -108,6 +110,9 @@ export function BanksCard(props: BanksCardProps) {
       }
     >
       {error ? <Banner tone="err" title={error} /> : null}
+      {unavailable ? (
+        <Unavailable reason={unavailable.reason} retry={unavailable.retry} />
+      ) : (
       <ListGrid
         id="banks"
         columns={columns}
@@ -115,6 +120,7 @@ export function BanksCard(props: BanksCardProps) {
         rowKey={(b) => b.id}
         empty={<EmptyState title={COPY.text.noBanks} />}
       />
+      )}
     </Card>
   )
 }
