@@ -106,3 +106,6 @@
 .u-list-cell[data-kind='actions'] {
   white-space: nowrap;
 }
+.u-list-cell > .u-spark {
+  width: 100%;
+}

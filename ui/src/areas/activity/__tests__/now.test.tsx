@@ -48,7 +48,6 @@ const mountNow = async () => {
   restore.push(stubEventSource().restore)
   const m = mount(<NowTab route={{ area: 'activity', params: {} }} />)
   await waitForDom(() => m.all('.u-list[data-list="serving"] .u-list-row').length > 1, 'the serving rows')
-  await waitForDom(() => m.all('.u-list[data-list="plugin"] .u-list-row').length > 0, 'the plugin rows')
   return m
 }
 
@@ -88,10 +87,18 @@ describe('activity now tab', () => {
     m.unmount()
   })
 
-  test('test_degraded_events_piece_tip_says_chat_falls_back_to_plain_text', async () => {
-    const m = await mountNow()
-    const tips = m.all('.u-list[data-list="plugin"] .u-mark').map((x) => x.getAttribute('data-tip') ?? '')
+  test('test_plugin_card_is_not_on_now_and_degraded_events_tip_says_plain_text', () => {
+    restore.push(stubFetch({}))
+    restore.push(stubEventSource().restore)
+    const card = mount(<PluginCard health={[{ agent: 'hal0', pieces: { provider: 'ok', memory: 'ok', map: 'ok', runs: 'ok', events: 'degraded' } }]} />)
+    const tips = card.all('.u-list[data-list="plugin"] .u-mark').map((x) => x.getAttribute('data-tip') ?? '')
     expect(tips.some((t) => t.includes('plain text'))).toBe(true)
+    card.unmount()
+  })
+
+  test('test_now_has_no_plugin_card', async () => {
+    const m = await mountNow()
+    expect(m.all('.u-list[data-list="plugin"]')).toHaveLength(0)
     m.unmount()
   })
 

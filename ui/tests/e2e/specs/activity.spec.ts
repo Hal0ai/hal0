@@ -14,14 +14,20 @@ forEachViewport('activity opens on Now with five tabs', async ({ page }) => {
   await expectCleanText(page)
 })
 
-forEachViewport('the now tab lists hardware, serving and the plugin', async ({ page }) => {
+forEachViewport('diagnostics lists the plugin health', async ({ page }) => {
+  await page.goto('/#activity')
+  await page.getByRole('button', { name: 'Diagnostics' }).click()
+  await expect(page.locator('.u-list[data-list="plugin"] .u-list-row')).toHaveCount(5)
+  await expectAlignedList(page, 'plugin')
+})
+
+forEachViewport('the now tab lists hardware and serving', async ({ page }) => {
   await page.goto('/#activity')
   await expect(page.locator('.u-list[data-list="hardware"] .u-list-row')).toHaveCount(9)
   await expect(page.locator('.u-list[data-list="serving"] .u-list-row')).toHaveCount(5)
-  await expect(page.locator('.u-list[data-list="plugin"] .u-list-row')).toHaveCount(5)
+  await expect(page.locator('.u-list[data-list="plugin"]')).toHaveCount(0)
   await expectAlignedList(page, 'hardware')
   await expectAlignedList(page, 'serving')
-  await expectAlignedList(page, 'plugin')
   await expectCleanText(page)
 })
 

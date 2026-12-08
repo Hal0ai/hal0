@@ -142,8 +142,8 @@
   --cols-sessions: 28px minmax(0, 1fr) 64px 32px;
   --cols-sessions-phone: 28px minmax(0, 1fr) 56px 32px;
   /* area: agents */
-  --cols-agent-reach: 24px minmax(0, 1fr) minmax(0, 1fr) 76px;
-  --cols-agent-reach-phone: 24px minmax(0, 1fr) 76px;
+  --cols-agent-reach: 40px minmax(0, 1fr) 76px;
+  --cols-agent-reach-phone: 40px minmax(0, 1fr) 76px;
   --cols-agent-delegates: 24px minmax(0, 1fr) minmax(0, 1fr) 76px;
   --cols-agent-delegates-phone: 24px minmax(0, 1fr) 76px;
   --cols-installs: 24px minmax(0, 1fr) 92px 64px 24px 72px 280px;
@@ -160,6 +160,17 @@
   --lane-embed: #c9a4ff;
   --lane-rerank: #ff9fb0;
   --lane-other: #8a8a8a;
+  --lane-agent-line: color-mix(in srgb, var(--lane-agent) 45%, transparent);
+  --lane-code-line: color-mix(in srgb, var(--lane-code) 45%, transparent);
+  --lane-img-line: color-mix(in srgb, var(--lane-img) 45%, transparent);
+  --lane-memory-line: color-mix(in srgb, var(--lane-memory) 45%, transparent);
+  --lane-fast-line: color-mix(in srgb, var(--lane-fast) 45%, transparent);
+  --lane-scratch-line: color-mix(in srgb, var(--lane-scratch) 45%, transparent);
+  --lane-stt-line: color-mix(in srgb, var(--lane-stt) 45%, transparent);
+  --lane-tts-line: color-mix(in srgb, var(--lane-tts) 45%, transparent);
+  --lane-embed-line: color-mix(in srgb, var(--lane-embed) 45%, transparent);
+  --lane-rerank-line: color-mix(in srgb, var(--lane-rerank) 45%, transparent);
+  --lane-other-line: color-mix(in srgb, var(--lane-other) 45%, transparent);
   --cord-w: 34px;
   --where-w: 62px;
   --num-w: 74px;
@@ -179,10 +190,10 @@
   --cols-backends-phone: auto 1fr auto;
   /* area: memory */
   /* area: activity */
-  --cols-hardware: minmax(5rem, 8rem) 5rem minmax(0, 1fr);
+  --cols-hardware: minmax(6rem, 9rem) 6rem minmax(0, 1fr);
   --cols-hardware-phone: minmax(5rem, 8rem) 5rem minmax(0, 1fr);
-  --cols-serving: 1.5rem minmax(0, 1.2fr) minmax(0, 1fr) 6rem 6rem 6rem 5rem;
-  --cols-serving-phone: 1.5rem 1fr 4rem;
+  --cols-serving: minmax(0, 1.4fr) minmax(0, 1fr) 6rem 4.5rem 4rem;
+  --cols-serving-phone: 1fr 5rem;
   --cols-plugin: 9rem 1fr;
   --cols-plugin-phone: 4rem 1fr;
   --cols-usage: minmax(0, 1.3fr) 6rem 6rem 5rem 5rem 5rem;
@@ -192,8 +203,8 @@
   --cols-runs: var(--mark-size) var(--mono-size) 6rem minmax(0, 1fr) 3rem 5rem 5rem auto;
   --cols-runs-phone: var(--mark-size) var(--mono-size) minmax(0, 1fr) 5rem;
   /* area: settings */
-  --cols-keys: 34px 64px minmax(0, 1fr) 200px 96px 88px;
-  --cols-keys-phone: 24px 56px minmax(0, 1fr) 76px;
+  --cols-keys: 40px minmax(0, 1fr) 200px 96px 56px 88px;
+  --cols-keys-phone: 40px minmax(0, 1fr) 76px;
   --cols-storage: 34px minmax(0, 1fr) 120px 120px;
   --cols-storage-phone: 24px minmax(0, 1fr) 88px;
   --cols-devices: 34px minmax(0, 1fr) 200px 120px;

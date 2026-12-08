@@ -9,6 +9,7 @@ import {
   EmptyState,
   Field,
   Icon,
+  laneOf,
   ListGrid,
   Segmented,
   StateMark,
@@ -33,6 +34,10 @@ export interface GrantsDrawerProps {
 interface ReachRow {
   key: string
   lead: ReactNode
+  /** Lane of the tile behind the lead icon. */
+  lane?: string
+  /** Ready state beside the name. */
+  mark?: ReactNode
   name: string
   nameTip: string
   detail: string
@@ -55,9 +60,23 @@ export function grantsEqual(a: Grants, b: Grants): boolean {
 }
 
 const REACH_COLUMNS: Column<ReachRow>[] = [
-  { key: 'lead', header: '', kind: 'mark', cell: (r) => r.lead, phone: 'line' },
-  { key: 'name', header: COPY.header.name, kind: 'text', cell: (r) => r.name, tip: (r) => r.nameTip, phone: 'line' },
-  { key: 'detail', header: COPY.header.detail, kind: 'text', cell: (r) => r.detail, tip: (r) => r.detailTip, phone: 'drop' },
+  { key: 'lead', header: '', kind: 'mark', cell: (r) => <span className="agents-tile" data-lane={r.lane}>{r.lead}</span>, phone: 'line' },
+  {
+    key: 'name',
+    header: '',
+    kind: 'text',
+    cell: (r) => (
+      <span className="agents-reach-name">
+        <span className="agents-reach-title" data-lane={r.lane}>
+          {r.name}
+          {r.mark}
+        </span>
+        <span className="agents-reach-sub">{r.detail}</span>
+      </span>
+    ),
+    tip: (r) => r.nameTip,
+    phone: 'line',
+  },
   { key: 'grant', header: '', kind: 'actions', cell: (r) => r.control, phone: 'line' },
 ]
 
@@ -127,7 +146,9 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
     const slotTip = fill(COPY.tip.slotModel, { slot: s.name, model: s.model })
     return {
       key: `slot-${s.name}`,
-      lead: <StateMark tone={ready ? 'ok' : 'idle'} tip={fill(ready ? COPY.tip.slotReady : COPY.tip.slotOff, { slot: s.name })} />,
+      lead: <Icon name="slots" />,
+      lane: laneOf(s.name),
+      mark: <StateMark tone={ready ? 'ok' : 'idle'} tip={fill(ready ? COPY.tip.slotReady : COPY.tip.slotOff, { slot: s.name })} />,
       name: s.name,
       nameTip: slotTip,
       detail: s.model,
@@ -172,7 +193,9 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
     const on = current.slots.includes(s.name)
     return {
       key: `job-${s.name}`,
-      lead: (
+      lead: <Icon name="slots" />,
+      lane: laneOf(s.name),
+      mark: (
         <StateMark
           tone={s.state === 'ready' ? 'ok' : 'idle'}
           tip={fill(s.state === 'ready' ? COPY.tip.slotReady : COPY.tip.slotOff, { slot: s.name })}
@@ -221,6 +244,7 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
 
       <section className="agents-section">
         {inline ? null : <h3 className="agents-section-title">{COPY.header.grants}</h3>}
+        <div className="agents-card">
         <ListGrid
           id="agent-reach"
           columns={REACH_COLUMNS}
@@ -228,6 +252,7 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
           rowKey={(r) => r.key}
           empty={<EmptyState title={String(COPY.text.noSlots)} />}
         />
+        </div>
       </section>
 
       <section className="agents-section">

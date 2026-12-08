@@ -265,3 +265,45 @@
   font-family: var(--font-mono);
   font-size: var(--text-md);
 }
+.agents-card {
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+  overflow: hidden;
+}
+.agents-card .u-list-group {
+  padding: var(--space-3) var(--space-4) var(--space-2);
+}
+.agents-tile {
+  display: grid;
+  place-items: center;
+  width: var(--space-7);
+  height: var(--space-7);
+  border-radius: var(--radius-md);
+  background: var(--bg-3);
+  color: var(--lane, var(--fg-3));
+}
+.agents-reach-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: var(--space-3) 0;
+}
+.agents-reach-title {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--icon-size);
+  gap: var(--space-3);
+  font-family: var(--font-mono);
+  font-weight: var(--weight-bold);
+  color: var(--lane, var(--fg));
+}
+.agents-reach-sub {
+  min-height: var(--icon-size);
+  line-height: var(--leading-normal);
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

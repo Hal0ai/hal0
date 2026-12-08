@@ -48,14 +48,14 @@ const click = async (el: Element | null | undefined) => {
 
 const rowByName = (listId: string, name: string) =>
   all(`.u-list[data-list="${listId}"] .u-list-row:not(.u-list-head)`).find(
-    (r) => r.querySelector('[data-col="name"]')?.textContent?.trim() === name,
+    (r) => (r.querySelector('[data-col="name"] .agents-reach-title') ?? r.querySelector('[data-col="name"]'))?.textContent?.trim() === name,
   )
 
 const groupLabels = (listId: string) =>
   all(`.u-list[data-list="${listId}"] .u-list-group`).map((g) => g.textContent?.trim() ?? '')
 
 const rowNames = (listId: string) =>
-  all(`.u-list[data-list="${listId}"] .u-list-row:not(.u-list-head) [data-col="name"]`).map((c) => c.textContent?.trim() ?? '')
+  all(`.u-list[data-list="${listId}"] .u-list-row:not(.u-list-head) [data-col="name"]`).map((c) => c.querySelector('.agents-reach-title')?.textContent?.trim() ?? c.textContent?.trim() ?? '')
 
 const stubAreaFetch = (agents: Agent[]) => {
   vi.stubGlobal(

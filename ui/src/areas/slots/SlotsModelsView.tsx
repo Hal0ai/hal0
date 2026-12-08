@@ -224,7 +224,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
         }
       />
       {tab === 'slots' ? (
-        <SlotsTab rows={rows} totalBytes={totalBytes} pending={pendingSlot} onAction={onAction} onOpen={setDrawer} />
+        <SlotsTab rows={rows} totalBytes={totalBytes} pending={pendingSlot} onAction={onAction} onOpen={setDrawer} onCreate={() => setModal({ kind: 'create' })} />
       ) : tab === 'models' ? (
         <ModelsTab
           box={models}

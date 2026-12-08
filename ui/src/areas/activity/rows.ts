@@ -63,6 +63,8 @@ export interface HardwareRow {
   key: string
   metric: string
   value: string
+  /** The reading as a number, for the trail; null when the sensor is absent. */
+  raw: number | null
   points: number[]
 }
 
@@ -88,15 +90,22 @@ export function hardwareRows(input: HardwareInput): HardwareRow[] {
   const points = samples.map((s) => num(s.total_tps) ?? 0)
   const memory = stats?.memory
   const diskMb = num(input.hardware?.diskFreeMb)
+  const gpu = num(stats?.gpu_util)
+  const cpu = num(stats?.cpu_util)
+  const npu = num(stats?.npu_util)
+  const free = num(memory?.ram.free_gb)
+  const temp = num(power?.gpu_temp_c) ?? num(power?.cpu_temp_c)
+  const watt = num(power?.gpu_power_w)
+  const disk = diskMb === null ? null : diskMb / 1024
   return [
-    { key: 'gpu', metric: COPY.label.gpu, value: pct(num(stats?.gpu_util)), points: [] },
-    { key: 'cpu', metric: COPY.label.cpu, value: pct(num(stats?.cpu_util)), points: [] },
-    { key: 'npu', metric: COPY.label.npu, value: pct(num(stats?.npu_util)), points: [] },
-    { key: 'memory', metric: COPY.label.memoryFree, value: gb(num(memory?.ram.free_gb)), points: [] },
-    { key: 'temp', metric: COPY.label.temperature, value: celsius(num(power?.gpu_temp_c) ?? num(power?.cpu_temp_c)), points: [] },
-    { key: 'power', metric: COPY.label.power, value: watts(num(power?.gpu_power_w)), points: [] },
-    { key: 'disk', metric: COPY.label.disk, value: gb(diskMb === null ? null : diskMb / 1024), points: [] },
-    { key: 'speed', metric: COPY.label.speed, value: speed === null ? '' : `${speed.toFixed(0)} tok/s`, points },
+    { key: 'gpu', metric: COPY.label.gpu, value: pct(gpu), raw: gpu, points: [] },
+    { key: 'cpu', metric: COPY.label.cpu, value: pct(cpu), raw: cpu, points: [] },
+    { key: 'npu', metric: COPY.label.npu, value: pct(npu), raw: npu, points: [] },
+    { key: 'memory', metric: COPY.label.memoryFree, value: gb(free), raw: free, points: [] },
+    { key: 'temp', metric: COPY.label.temperature, value: celsius(temp), raw: temp, points: [] },
+    { key: 'power', metric: COPY.label.power, value: watts(watt), raw: watt, points: [] },
+    { key: 'disk', metric: COPY.label.disk, value: gb(disk), raw: disk, points: [] },
+    { key: 'speed', metric: COPY.label.speed, value: speed === null ? '' : `${speed.toFixed(0)} tok/s`, raw: speed, points },
   ]
 }
 
@@ -104,6 +113,7 @@ export function hardwareRows(input: HardwareInput): HardwareRow[] {
 export interface ServingRow {
   slot: string
   kind: 'model' | 'utility'
+  model: string | null
   state: string
   agents: string[]
   speed: number | null
@@ -127,6 +137,7 @@ export function servingRows(input: ServingInput): ServingRow[] {
     .map((s) => ({
       slot: s.name,
       kind: slotKind(s),
+      model: s.model ?? null,
       state: String(s.state ?? ''),
       agents: input.callers.get(s.name) ?? [],
       speed: num(s.metrics?.tokens_per_sec) ?? num(s.metrics?.toks),
