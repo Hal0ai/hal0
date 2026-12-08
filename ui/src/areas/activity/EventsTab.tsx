@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useActivityHistorical, useActivityStream } from '../../api/hooks/useActivity'
-import { useRoute, type Route } from '../../app/route'
+import { toRunInActivity } from '../../app/links'
+import { toHash, useRoute, type Route } from '../../app/route'
 import { AgentMark, Button, Card, Chip, Drawer, EmptyState, KeyValue, ListGrid, Select, StateMark, TextInput, relTime, type Column } from '../../ui'
 import { COPY } from './copy'
 import { buildExport, distinct, eventRows, formatValue, mergeEvents, outcomeTip, outcomeTone, severityOf, whoTip, type EventRow } from './events'
@@ -57,7 +58,7 @@ export function EventsTab({ route }: { route: Route }) {
       kind: 'actions',
       cell: (r) =>
         r.merge ? (
-          <a href={`#activity/runs/${encodeURIComponent(r.record.target ?? '')}`} data-tip={COPY.tip.mergeRun}>
+          <a href={toHash(toRunInActivity(r.record.target ?? ''))} data-tip={COPY.tip.mergeRun}>
             <Chip tone="accent">{MODE_LABEL[r.merge]}</Chip>
           </a>
         ) : null,

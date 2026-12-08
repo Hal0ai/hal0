@@ -1,4 +1,6 @@
 import type { PluginHealth } from '../../api/v2/types'
+import { toSlotLog } from '../../app/links'
+import { toHash } from '../../app/route'
 import { bytes, type Tone } from '../../ui'
 import { pieceTip } from './copy'
 
@@ -33,8 +35,8 @@ export const FAILED_SLOT_STATES = new Set(['error'])
 export const DISK_LOW_BYTES = 50 * 1024 * 1024 * 1024
 
 /** What a degraded plugin piece costs, per piece. */
-const logHref = (source: string) => `#activity/logs?source=${encodeURIComponent(source)}`
-const slotHref = (slot: string) => `#activity/now?slot=${encodeURIComponent(slot)}`
+const logHref = (source: string) => toHash({ area: 'activity', tab: 'logs', params: { source } })
+const nowHref = toHash({ area: 'activity', tab: 'now', params: {} })
 
 /** The problems worth a look, worst first. An empty list means all quiet. */
 export function verdict(input: VerdictInput): VerdictProblem[] {
@@ -46,7 +48,7 @@ export function verdict(input: VerdictInput): VerdictProblem[] {
       tone: 'err',
       label: slot.name,
       tip: `Slot ${slot.name} did not load. Its log has the reason.`,
-      href: logHref(`slot:${slot.name}`),
+      href: toHash(toSlotLog(slot.name)),
       slot: slot.name,
     })
   }
@@ -58,7 +60,7 @@ export function verdict(input: VerdictInput): VerdictProblem[] {
         tone: 'warn',
         label: health.agent,
         tip: pieceTip(piece, true),
-        href: '#activity/now',
+        href: nowHref,
       })
     }
   }
@@ -77,7 +79,7 @@ export function verdict(input: VerdictInput): VerdictProblem[] {
       tone: 'warn',
       label: 'Disk',
       tip: `The models disk has ${bytes(input.disk.freeBytes)} free. A model pull may fail.`,
-      href: '#activity/now',
+      href: nowHref,
     })
   }
 

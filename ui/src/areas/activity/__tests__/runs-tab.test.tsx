@@ -24,7 +24,7 @@ const ROUTES = {
   '/api/runs/run-new/approvals': [APPROVAL],
   '/api/runs/run-new/merge': MERGE,
   '/api/projects': PROJECTS,
-  '/api/agents': [],
+  '/api/identity/agents': [],
 }
 
 const restore: (() => void)[] = []
@@ -78,7 +78,7 @@ describe('activity runs tab', () => {
   })
 
   test('test_runs_route_missing_shows_unavailable_and_other_tabs_work', async () => {
-    const m = await mountRuns(undefined, { '/api/agents': [] })
+    const m = await mountRuns(undefined, { '/api/identity/agents': [] })
     expect(m.all('.u-banner').length).toBeGreaterThan(0)
     expect(m.all('.u-list[data-list=runs]')).toHaveLength(0)
     m.unmount()

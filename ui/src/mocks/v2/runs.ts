@@ -181,7 +181,7 @@ export const handlers: MockHandler[] = [
   },
   {
     method: 'POST',
-    path: new RegExp(`^/api/approvals/${ID}/decide$`),
+    path: new RegExp(`^/api/runs/approvals/${ID}$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[3])
       const choice = String((req.body as { choice?: unknown } | null)?.choice ?? '')

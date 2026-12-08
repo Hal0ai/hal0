@@ -1,3 +1,5 @@
+import { toSlot } from '../../app/links'
+import { toHash } from '../../app/route'
 import { StateMark, Strip } from '../../ui'
 import { COPY } from './copy'
 import type { VerdictProblem } from './verdict'
@@ -23,7 +25,7 @@ export function VerdictStrip({ problems }: VerdictStripProps) {
             {COPY.action.log}
           </a>
           {p.slot ? (
-            <a className="ac-verdict-link" href={`#activity/now?slot=${encodeURIComponent(p.slot)}`} data-tip={COPY.tip.openSlot}>
+            <a className="ac-verdict-link" href={toHash(toSlot(p.slot))} data-tip={COPY.tip.openSlot}>
               {COPY.action.slot}
             </a>
           ) : null}

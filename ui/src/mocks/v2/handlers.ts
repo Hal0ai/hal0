@@ -68,25 +68,25 @@ add('POST', rx(V2.agents), (_m, r, s) => {
   s.agents.push(a)
   return ok(a)
 })
-add('PATCH', new RegExp(`^/api/agents/${ID}/grants$`), (m, r, s) => {
+add('PATCH', new RegExp(`^/api/identity/agents/${ID}/grants$`), (m, r, s) => {
   const a = s.agents.find((x) => x.name === seg(m))
   if (!a) return missing()
   a.grants = { ...a.grants, ...asObj(r.body) } as Agent['grants']
   return ok(a)
 })
-add('GET', new RegExp(`^/api/agents/${ID}/installs$`), (m, _r, s) => ok(s.installs.filter((i) => i.agent === seg(m))))
-add('POST', new RegExp(`^/api/agents/${ID}/installs$`), (m, _r, s) => {
+add('GET', new RegExp(`^/api/identity/agents/${ID}/installs$`), (m, _r, s) => ok(s.installs.filter((i) => i.agent === seg(m))))
+add('POST', new RegExp(`^/api/identity/agents/${ID}/installs$`), (m, _r, s) => {
   const i: Install = { ...INSTALLS[0], id: `inst-${s.installs.length + 1}`, agent: seg(m) }
   s.installs.push(i)
   return ok(i)
 })
-add('POST', new RegExp(`^/api/installs/${ID}/revoke$`), (m, _r, s) => {
+add('POST', new RegExp(`^/api/identity/installs/${ID}/revoke$`), (m, _r, s) => {
   const i = s.installs.find((x) => x.id === seg(m))
   if (!i) return missing()
   i.revoked_at = new Date(0).toISOString()
   return ok(i)
 })
-add('POST', new RegExp(`^/api/installs/${ID}/rotate$`), (m, _r, s) => {
+add('POST', new RegExp(`^/api/identity/installs/${ID}/rotate$`), (m, _r, s) => {
   const i = s.installs.find((x) => x.id === seg(m))
   return i ? ok({ ...i, fingerprint: 'f00d' }) : missing()
 })
@@ -150,7 +150,7 @@ add('POST', new RegExp(`^/api/runs/${ID}/stop$`), (m, _r, s) => {
   return ok({ ok: true })
 })
 add('GET', new RegExp(`^/api/runs/${ID}/approvals$`), (_m, _r, s) => ok(s.approvals))
-add('POST', new RegExp(`^/api/approvals/${ID}/decide$`), () => ok({ ok: true }))
+add('POST', new RegExp(`^/api/runs/approvals/${ID}$`), () => ok({ ok: true }))
 add('GET', new RegExp(`^/api/agents/${ID}/plugin-health$`), (m) => ok({ ...PLUGIN_HEALTH, agent: seg(m) }))
 add('GET', rx(V2.sessions), (_m, _r, s) => ok(s.sessions))
 add('GET', new RegExp(`^/api/chat/sessions/${ID}$`), (m, _r, s) => {
@@ -168,7 +168,7 @@ add('DELETE', new RegExp(`^/api/chat/sessions/${ID}$`), (m, _r, s) => {
   return ok({ ok: true })
 })
 
-export const ALL_HANDLERS: MockHandler[] = [...chat, ...agents, ...slots, ...memory, ...activity, ...settings, ...runs, ...core]
+export const ALL_HANDLERS: MockHandler[] = [...slots, ...chat, ...agents, ...memory, ...activity, ...settings, ...runs, ...core]
 
 /** The reply for a request, or null when no 2.0 route matches (the caller then reaches the network). */
 export function resolveMock(method: string, url: string, body: unknown, state: MockState): MockReply | null {

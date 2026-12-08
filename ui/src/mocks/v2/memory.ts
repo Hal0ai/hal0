@@ -252,7 +252,7 @@ export const handlers: MockHandler[] = [
   },
   {
     method: 'GET',
-    path: new RegExp(`^/api/memory/${ID}$`),
+    path: new RegExp(`^/api/memory/(?!engine$|graph$|banks$)${ID}$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
       const m = store(state).memories.find((x) => x.id === id)

@@ -7,6 +7,8 @@ export async function expectNoSidewaysScroll(page: Page): Promise<void> {
 
 /** One list, measured: aligned columns, equal row heights, tips on ellipsised cells and marks. */
 export async function expectAlignedList(page: Page, id: string): Promise<void> {
+  // The list renders when its data arrives, so wait for it; a list that never shows is reported as missing.
+  await page.locator(`.u-list[data-list="${id}"] .u-list-row`).first().waitFor({ timeout: 5000 }).catch(() => undefined)
   const report = await page.evaluate((listId) => {
     const root = document.querySelector(`.u-list[data-list="${listId}"]`)
     if (!root) return { missing: true as const }

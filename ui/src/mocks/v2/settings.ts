@@ -295,7 +295,7 @@ export const handlers: MockHandler[] = [
   { method: 'GET', path: rx('/api/profiles'), reply: (_r, s) => ok(profiles(s)) },
   {
     method: 'POST',
-    path: new RegExp(`^/api/installs/${ID}/rotate$`),
+    path: new RegExp(`^/api/identity/installs/${ID}/rotate$`),
     reply: (r, s) => {
       const id = decodeURIComponent(r.url.pathname.split('/').pop() ?? '')
       const install = s.installs.find((x) => x.id === id)

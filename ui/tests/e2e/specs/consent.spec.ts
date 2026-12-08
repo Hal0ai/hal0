@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { expect, test } from '@playwright/test'
 
 // The consent page is server markup with no script. The fixture holds that markup; the CSS is the
 // built file `dist/consent.css`, so run `npm run build` first.
-const ROOT = join(__dirname, '..', '..', '..')
+const ROOT = join(fileURLToPath(new URL('.', import.meta.url)), '..', '..', '..')
 const FIXTURE = readFileSync(join(ROOT, 'src', 'consent', 'consent.fixture.html'), 'utf8')
 const CSS = () => readFileSync(join(ROOT, 'dist', 'consent.css'), 'utf8')
 

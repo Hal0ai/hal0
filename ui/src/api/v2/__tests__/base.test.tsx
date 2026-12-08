@@ -36,7 +36,7 @@ describe('area query', () => {
   test('test_401_opens_auth_gate', async () => {
     useAuthChallengeStore.setState({ open: false })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(401, { error: { code: 'auth.required', message: 'Sign in' } })))
-    const m = mount(<Probe path="/api/agents" />)
+    const m = mount(<Probe path="/api/identity/agents" />)
     await settle()
     expect(useAuthChallengeStore.getState().open).toBe(true)
     m.unmount()

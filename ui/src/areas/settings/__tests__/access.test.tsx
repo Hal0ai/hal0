@@ -57,9 +57,9 @@ function stubApi(routes: Record<string, Reply>) {
 }
 
 const baseRoutes = (): Record<string, Reply> => ({
-  'GET /api/agents': { body: AGENTS },
-  'GET /api/agents/hal0/installs': { body: [INSTALLS[0]] },
-  'GET /api/agents/builder/installs': { body: [INSTALLS[1]] },
+  'GET /api/identity/agents': { body: AGENTS },
+  'GET /api/identity/agents/hal0/installs': { body: [INSTALLS[0]] },
+  'GET /api/identity/agents/builder/installs': { body: [INSTALLS[1]] },
   'GET /api/settings/apply-plan': {
     body: { apply_classes: ['immediate'], registry: { 'security.require_auth': { apply_class: 'immediate', services: [] } } },
   },
@@ -157,7 +157,7 @@ describe('access', () => {
   test('test_revoke_from_here_updates_the_agents_area_cache', async () => {
     stubApi({
       ...baseRoutes(),
-      'POST /api/installs/inst-1/revoke': { body: { ...INSTALLS[0], revoked_at: T } },
+      'POST /api/identity/installs/inst-1/revoke': { body: { ...INSTALLS[0], revoked_at: T } },
     })
     const m = mount(
       <>
@@ -173,7 +173,7 @@ describe('access', () => {
     await settle()
     await clickIn('.u-modal .u-btn-danger')
     await settle()
-    expect(calls.some((c) => c.method === 'POST' && c.path === '/api/installs/inst-1/revoke')).toBe(true)
+    expect(calls.some((c) => c.method === 'POST' && c.path === '/api/identity/installs/inst-1/revoke')).toBe(true)
     expect(qc!.getQueryCache().findAll({ queryKey: ['agents'] })[0].state.isInvalidated).toBe(true)
     m.unmount()
   })
@@ -182,7 +182,7 @@ describe('access', () => {
     const KEY = 'h0_0123456789abcdef'
     stubApi({
       ...baseRoutes(),
-      'POST /api/installs/inst-1/rotate': { body: { ...INSTALLS[0], key: KEY } },
+      'POST /api/identity/installs/inst-1/rotate': { body: { ...INSTALLS[0], key: KEY } },
     })
     const m = mount(
       <>
@@ -205,7 +205,7 @@ describe('access', () => {
     const KEY = 'h0_0123456789abcdef'
     stubApi({
       ...baseRoutes(),
-      'POST /api/installs/inst-1/rotate': { body: { ...INSTALLS[0], key: KEY } },
+      'POST /api/identity/installs/inst-1/rotate': { body: { ...INSTALLS[0], key: KEY } },
     })
     const m = mount(<KeysTable now={NOW} />)
     await settle()

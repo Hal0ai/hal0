@@ -29,7 +29,7 @@ function UsageChart({ points }: { points: { ts: string; tokens: number }[] }) {
     <svg className="ac-chart" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img" aria-label={COPY.tip.usageTokens}>
       {points.map((p, i) => {
         const bh = (p.tokens / max) * (h - 4)
-        return <rect key={p.ts} x={i * bw} y={h - bh} width={Math.max(1, bw - 2)} height={bh} fill={fill} />
+        return <rect key={`${i}-${p.ts}`} x={i * bw} y={h - bh} width={Math.max(1, bw - 2)} height={bh} fill={fill} />
       })}
     </svg>
   )
