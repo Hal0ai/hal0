@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import logging
 import re
@@ -544,7 +545,14 @@ async def graph_status(request: Request) -> dict[str, Any]:
     status["extraction_limits"] = ExtractionLimits.from_config(graph_cfg).as_dict()
     # #3347: the extraction slot's --parallel and the limits actually rendered
     # into the drop-in (max_concurrent held to it), so a clamp is visible.
-    slot_parallel = await asyncio.to_thread(_ee.extraction_slot_parallel, graph_cfg)
+    from hal0.api.routes.v1 import _memory_alias_target
+
+    kind, target_model = await _memory_alias_target(request)
+    slot_parallel = await asyncio.to_thread(
+        functools.partial(
+            _ee.extraction_slot_parallel, graph_cfg, slot=target_model.removeprefix("hal0/")
+        )
+    )
     status["extraction_slot_parallel"] = slot_parallel
     status["effective_extraction_limits"] = _ee.clamp_to_parallel(
         ExtractionLimits.from_config(graph_cfg), slot_parallel
@@ -553,7 +561,6 @@ async def graph_status(request: Request) -> dict[str, Any]:
     status["throughput"] = _cached_throughput(request, status.get("extraction_slot"), graph_cfg)
     # #2919: what hal0/memory resolves to, and what else it could — the picker.
     status["extraction_model"] = graph_cfg.extraction_model
-    kind, target_model = memory_engine_target(graph_cfg)
     status["target"] = {"kind": kind, "model": target_model, "alias": MEMORY_ALIAS}
     status["available_models"] = await _available_upstream_models(request)
     # #2918: the LLM the engine really loads — a hindsight-llm.env override of

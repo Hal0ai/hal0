@@ -404,3 +404,31 @@ def test_chat_alias_is_rewritten_before_dispatch(
     body = r.json()
     assert body["error"]["code"] == "dispatch.no_route"
     assert body["error"]["details"]["model"] == "qwen3-coder-next-reap-40b-a3b-q4kxl"
+
+
+def _req_with_helper(slots: list[dict[str, Any]], helper: str = "") -> Any:
+    from hal0.config.schema import AgentsConfig, Hal0Config, MemoryConfig, MemoryGraphConfig
+
+    req = _FakeRequestWithConfig(_FakeSlotManager(slots), MemoryGraphConfig())
+    req.app.state.hal0_config = Hal0Config(
+        memory=MemoryConfig(), agents=AgentsConfig(helper_slot=helper)
+    )
+    return req
+
+
+@pytest.mark.asyncio
+async def test_memory_alias_follows_the_helper_slot_when_memory_has_no_model() -> None:
+    """#4535: no model on ``memory``, so the engine's calls go to the helper slot."""
+    from hal0.api.routes.v1 import _memory_alias_target
+
+    slots = [s for s in _three_chat_slots() if s["name"] != "memory"]
+    kind, target = await _memory_alias_target(_req_with_helper(slots, "utility"))
+    assert (kind, target) == ("slot", "hal0/utility")
+
+
+@pytest.mark.asyncio
+async def test_memory_alias_stays_on_memory_when_the_helper_is_off() -> None:
+    from hal0.api.routes.v1 import _memory_alias_target
+
+    slots = [s for s in _three_chat_slots() if s["name"] != "memory"]
+    assert await _memory_alias_target(_req_with_helper(slots, "off")) == ("slot", "hal0/memory")

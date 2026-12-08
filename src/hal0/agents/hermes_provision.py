@@ -9610,6 +9610,34 @@ def _route_preflight(model_name: str, base_url: str, io: InstallIO) -> tuple[boo
     return True, "ready"
 
 
+def _extraction_helper_model(
+    model: str, graph: Any, helper_setting: str, answer: SlotListAnswer
+) -> str:
+    """``hal0/<helper>`` when extraction falls back to the helper slot (#4535), else ``model``."""
+    _status, rows = answer
+    if not rows or getattr(graph, "extraction_slot", "memory") != "memory":
+        return model
+    from hal0.agents.role_slots import resolve_extraction_slot
+    from hal0.memory.extraction_env import EXTRACTION_MIN_CONTEXT_TOKENS
+
+    pick = resolve_extraction_slot(
+        extraction_model=None,
+        extraction_slot="memory",
+        helper_setting=helper_setting,
+        slots=[
+            {
+                "name": r.get("name"),
+                "model_id": r.get("model_default") or r.get("model_id") or r.get("model"),
+                "context_length": r.get("context_length") or r.get("ctx_size") or 0,
+            }
+            for r in rows
+            if str(r.get("type") or "llm").lower() == "llm"
+        ],
+        min_context=EXTRACTION_MIN_CONTEXT_TOKENS,
+    )
+    return f"hal0/{pick.slot}"
+
+
 def _read_slot_list(
     io: InstallIO, slot_list: Callable[[], SlotListAnswer] | None
 ) -> SlotListAnswer:
@@ -9685,9 +9713,12 @@ def _memory_engine_ready(
         if kind == "upstream":
             return True, f"{MEMORY_ALIAS} routes to the upstream model {target}"
         model = target
-    ready, why = _slot_cold_load_guard(
-        model, _read_slot_list(io, slot_list), _slot_detail_reader(io, slot_detail)
-    )
+    answer = _read_slot_list(io, slot_list)
+    if model == MEMORY_ALIAS:
+        model = _extraction_helper_model(
+            model, graph, _read_helper_slot_setting(io.load_config), answer
+        )
+    ready, why = _slot_cold_load_guard(model, answer, _slot_detail_reader(io, slot_detail))
     return ready, f"{model}: {why}"
 
 

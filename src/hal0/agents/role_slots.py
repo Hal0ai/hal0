@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import structlog
@@ -264,3 +265,56 @@ def resolve_helper_slot(
     return next((slot for slot in others if _matches(slot, "utility")), None) or (
         others[0] if others else None
     )
+
+
+@dataclass(frozen=True)
+class ExtractionSlot:
+    """Which slot serves the memory engine's extraction calls, and why (#4535).
+
+    ``slot`` is the name to put in ``hal0/<slot>``; ``serving`` is the slot a
+    person would expect to see in a status line (``agent`` when ``slot`` is a
+    model-less ``memory`` that the chain hands to the agent). ``upstream`` is
+    set when ``[memory.graph].extraction_model`` routes the calls off the box.
+    """
+
+    slot: str
+    serving: str
+    reason: str
+    upstream: str | None = None
+
+
+def resolve_extraction_slot(
+    *,
+    extraction_model: str | None,
+    extraction_slot: str,
+    helper_setting: str | None,
+    slots: Sequence[Mapping[str, Any]],
+    min_context: int,
+) -> ExtractionSlot:
+    """The one answer to "which slot serves extraction" (#4535).
+
+    ``slots`` are the model-bound text slots (``name``, ``model_id``,
+    ``context_length``), the rows ``/v1`` already reads in process. Order:
+    an upstream model; an explicit slot other than ``memory``; the ``memory``
+    slot when it has a model; the helper slot (:func:`resolve_helper_slot`)
+    when it can hold the extraction prompt; else the ``memory`` alias, which
+    the resolver chain hands to the agent. A helper that is off or absent
+    changes nothing from before. Pure: no I/O, never raises on odd rows.
+    """
+    if extraction_model:
+        return ExtractionSlot(extraction_slot, extraction_model, "upstream model", extraction_model)
+    if extraction_slot != "memory":
+        return ExtractionSlot(extraction_slot, extraction_slot, "explicit slot")
+    bound = [dict(row) for row in slots if row.get("name") and row.get("model_id")]
+    if any(row["name"] == "memory" for row in bound):
+        return ExtractionSlot("memory", "memory", "memory slot")
+    candidates = [candidate_from_slot_mapping({**row, "type": "llm"}) for row in bound]
+    helper = resolve_helper_slot(helper_setting, candidates)
+    if helper is not None and helper.name:
+        window = next((r.get("context_length") for r in bound if r["name"] == helper.name), 0)
+        if not window or int(window) >= min_context:
+            return ExtractionSlot(helper.name, helper.name, "helper slot")
+        return ExtractionSlot(
+            "memory", "agent", f"agent slot, helper slot {helper.name} window too small"
+        )
+    return ExtractionSlot("memory", "agent", "agent slot, no other model")

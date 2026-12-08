@@ -445,22 +445,43 @@ async def _read_json_body(request: Request) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _memory_alias_target(request: Request) -> tuple[str, str]:
-    """What ``hal0/memory`` resolves to right now (#2919).
+async def _memory_alias_target(request: Request) -> tuple[str, str]:
+    """What ``hal0/memory`` resolves to right now (#2919, #4535).
 
     Reads ``[memory.graph]`` off ``app.state.hal0_config`` — the cache every
     ``hal0_config_txn.save`` refreshes — so a PUT on the graph route applies on
     the engine's very next call, no restart. A bare app without the lifespan
-    (router-only tests) behaves like the schema default.
+    (router-only tests) behaves like the schema default. When the ``memory``
+    slot has no model, ``[agents].helper_slot`` may name the slot that serves
+    extraction instead (:func:`hal0.agents.role_slots.resolve_extraction_slot`).
     """
+    from hal0.agents.role_slots import resolve_extraction_slot
     from hal0.config.schema import MemoryGraphConfig
-    from hal0.memory.extraction_env import memory_engine_target
+    from hal0.memory.extraction_env import (
+        EXTRACTION_MIN_CONTEXT_TOKENS,
+        extraction_model_name,
+        memory_engine_target,
+    )
 
     cfg = getattr(request.app.state, "hal0_config", None)
     graph = getattr(getattr(cfg, "memory", None), "graph", None)
     if graph is None:
         graph = MemoryGraphConfig()
-    return memory_engine_target(graph)
+    kind, target = memory_engine_target(graph)
+    if kind != "slot" or graph.extraction_slot != "memory":
+        return kind, target
+    views = await _normalize_slot_views(request)
+    pick = resolve_extraction_slot(
+        extraction_model=None,
+        extraction_slot=graph.extraction_slot,
+        helper_setting=getattr(getattr(cfg, "agents", None), "helper_slot", None),
+        slots=[
+            {"name": v.name, "model_id": v.model_id, "context_length": v.context_length}
+            for v in views
+        ],
+        min_context=EXTRACTION_MIN_CONTEXT_TOKENS,
+    )
+    return kind, extraction_model_name(pick.slot)
 
 
 def _memory_alias_timeout_s(request: Request) -> float:
@@ -779,7 +800,7 @@ async def _normalize_chat_body(request: Request, body: dict[str, Any]) -> dict[s
         # request is marked upstream-only so the dispatcher routes it to its
         # upstream or fails with dispatch.upstream_unavailable, never the
         # agent anchor (not even on a cold or offline catalog).
-        kind, target = _memory_alias_target(request)
+        kind, target = await _memory_alias_target(request)
         # #3347: Hindsight sends this call non-streaming with its own budget
         # (llm_timeout_s); the dispatcher must not cut it earlier than that.
         set_read_timeout(
@@ -1805,7 +1826,7 @@ async def _resolve_virtual_model_entry(
         # #2919: answer with the engine target's row. An upstream target is a
         # catalog id already — pick its row; a slot target resolves below as
         # ``hal0/<extraction_slot>``. Either way the alias round-trips as the id.
-        kind, target = _memory_alias_target(request)
+        kind, target = await _memory_alias_target(request)
         if kind == "upstream":
             for entry in data:
                 if isinstance(entry, dict) and entry.get("id") == target:
@@ -1960,7 +1981,7 @@ async def _background_gate_context(request: Request, body: dict[str, Any]):
     is_background = bool(getattr(request.state, MEMORY_REQUEST_ATTR, False))
     if not is_background:
         return gate.foreground(slot_key)
-    parallel = _gated_slot_parallel(request)
+    parallel = await _gated_slot_parallel(request)
     if parallel is None or parallel > 1:
         # Unknown or multi-sequence slot: nothing is being starved, pass
         # through (safe default — #3333 point 3).
@@ -1976,7 +1997,7 @@ async def _background_gate_context(request: Request, body: dict[str, Any]):
     return contextlib.nullcontext()
 
 
-def _gated_slot_parallel(request: Request) -> int | None:
+async def _gated_slot_parallel(request: Request) -> int | None:
     """``--parallel`` of the current ``hal0/memory`` target slot, or ``None``.
 
     Thin wrapper over :func:`hal0.memory.extraction_env.extraction_slot_parallel`
@@ -1991,7 +2012,8 @@ def _gated_slot_parallel(request: Request) -> int | None:
     graph = getattr(getattr(cfg, "memory", None), "graph", None)
     if graph is None:
         graph = MemoryGraphConfig()
-    return extraction_slot_parallel(graph)
+    _kind, target = await _memory_alias_target(request)
+    return extraction_slot_parallel(graph, slot=target.removeprefix("hal0/"))
 
 
 # Pre-canon NPU-trio slot names, kept as routable model aliases after the

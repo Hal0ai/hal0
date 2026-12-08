@@ -1343,18 +1343,21 @@ def _extraction_slot_config(name: str, slots_dir: Path) -> dict[str, Any] | None
 
 
 def extraction_slot_parallel(
-    graph: MemoryGraphConfig, *, slots_dir: Path = SLOTS_DIR
+    graph: MemoryGraphConfig, *, slots_dir: Path = SLOTS_DIR, slot: str | None = None
 ) -> int | None:
     """The ``--parallel`` the extraction slot launches with, or ``None`` when unknown.
 
     ``None`` for an upstream target (no local slot is in play), a slot whose TOML
     cannot be read, and a slot that sets no explicit ``--parallel``. Never raises:
-    this feeds a status route and the update reconcile.
+    this feeds a status route and the update reconcile. ``slot`` names the slot
+    that really serves extraction when it is not ``graph.extraction_slot``
+    (the helper-slot fallback, #4535).
     """
     kind, _target = memory_engine_target(graph)
     if kind != "slot":
         return None
-    raw = _extraction_slot_config(graph.extraction_slot, slots_dir)
+    name = slot or graph.extraction_slot
+    raw = _extraction_slot_config(name, slots_dir)
     if raw is None:
         return None
     from hal0.providers.container import slot_parallel_sequences
@@ -1362,7 +1365,7 @@ def extraction_slot_parallel(
     try:
         return slot_parallel_sequences(raw)
     except Exception:
-        log.debug("hal0.memory.extraction_parallel_unresolved", slot=graph.extraction_slot)
+        log.debug("hal0.memory.extraction_parallel_unresolved", slot=name)
         return None
 
 

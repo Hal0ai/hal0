@@ -178,10 +178,19 @@ async def test_memory_alias_slot_target_does_not_mark_the_request_upstream_only(
 
 
 @pytest.mark.asyncio
-async def test_memory_alias_without_config_falls_back_to_the_default_slot():
-    """A bare app (no hal0_config on state) behaves like the schema default
-    (extraction_slot=memory, falling back to agent)."""
+async def test_memory_alias_without_config_uses_the_helper_slot_on_a_two_slot_box():
+    """A bare app (no hal0_config on state) behaves like the schema default:
+    extraction_slot=memory with no model, so the automatic helper slot (the
+    second text slot) serves it (#4535)."""
     req = _make_request(cfgs=_UTILITY_AND_AGENT, loaded={"big", "small"})
+    out = await v1._normalize_chat_body(req, {"model": "hal0/memory", "messages": []})
+    assert out["model"] == "small"
+
+
+@pytest.mark.asyncio
+async def test_memory_alias_without_config_falls_back_to_the_agent_on_a_one_slot_box():
+    """One text slot: no helper to pick, so extraction goes to the agent."""
+    req = _make_request(cfgs=_PRIMARY, loaded={"big"})
     out = await v1._normalize_chat_body(req, {"model": "hal0/memory", "messages": []})
     assert out["model"] == "big"
 
