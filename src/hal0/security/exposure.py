@@ -261,6 +261,21 @@ RULES: tuple[_Rule, ...] = (
     # 2.0 projects and merge gate: every route there requires an operator or an
     # agent in its own dependency and answers 401/403 itself.
     _Rule("projects api", _prefix("/api/projects"), AuthClass.OPEN),
+    _Rule(
+        "mcp sign-in discovery",
+        _prefix("/.well-known/oauth-protected-resource"),
+        AuthClass.OPEN,
+        _GET,
+    ),
+    _Rule(
+        "mcp sign-in server document",
+        _exact("/.well-known/oauth-authorization-server"),
+        AuthClass.OPEN,
+        _GET,
+    ),
+    _Rule("mcp sign-in authorize", _exact("/oauth/authorize"), AuthClass.OPEN, _GET),
+    _Rule("mcp sign-in consent", _exact("/oauth/consent"), AuthClass.OPEN, _POST),
+    _Rule("mcp sign-in token", _exact("/oauth/token"), AuthClass.OPEN, _POST),
     _Rule("login", _exact("/api/auth/login"), AuthClass.OPEN, _POST),
     _Rule("auth status", _exact("/api/auth/status"), AuthClass.OPEN, _GET),
     # Clearing your own HttpOnly session cookie is harmless and must work at
@@ -500,6 +515,8 @@ RULES: tuple[_Rule, ...] = (
     # opposite of least privilege. The admin mount (and any future /mcp/*
     # mount, via the prefix rule below) stays ADMIN.
     _Rule("mcp memory tool-server mount", _prefix("/mcp/memory"), AuthClass.CLIENT, None),
+    # 2.0 agent endpoint: authenticates each request itself (401 + sign-in header).
+    _Rule("mcp 2.0 endpoint", _exact("/mcp"), AuthClass.OPEN, None),
     _Rule("mcp tool-server mounts", _prefix("/mcp"), AuthClass.ADMIN, None),
     # ── static SPA / assets / favicon / plugin-asset proxy ─────────────
     _Rule("static SPA shell", _outside_api_v1_mcp, AuthClass.OPEN, _GET),
@@ -555,6 +572,18 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/auth/logout"),
         # 2.0 identity: each route authenticates in its own dependency.
         ("GET", "/api/me"),
+        # MCP sign-in discovery documents: public by design (RFC 9728, RFC 8414).
+        ("GET", "/.well-known/oauth-protected-resource"),
+        ("GET", "/.well-known/oauth-protected-resource/mcp"),
+        ("GET", "/.well-known/oauth-authorization-server"),
+        # MCP sign-in: authorize and consent need an operator session in the
+        # handler; token is public by design and checks code + PKCE verifier.
+        ("GET", "/oauth/authorize"),
+        ("POST", "/oauth/consent"),
+        ("POST", "/oauth/token"),
+        ("GET", "/mcp"),
+        ("POST", "/mcp"),
+        ("DELETE", "/mcp"),
         ("GET", "/api/identity/agents"),
         ("POST", "/api/identity/agents"),
         ("PATCH", "/api/identity/agents/{name}/grants"),

@@ -3673,6 +3673,14 @@ def create_app() -> FastAPI:
 
     app.include_router(projects_router)
 
+    from hal0.mcp.auth_meta import router as mcp_sign_in_meta_router
+
+    app.include_router(mcp_sign_in_meta_router)
+
+    from hal0.mcp.authorize import router as mcp_sign_in_router
+
+    app.include_router(mcp_sign_in_router)
+
     # ── MCP servers ──────────────────────────────────────────────
     # Mounted BEFORE _mount_dashboard so the dashboard's SPA fallback
     # doesn't shadow /mcp/* paths. ApprovalQueue + the memory provider are
@@ -3771,6 +3779,17 @@ def create_app() -> FastAPI:
     except Exception as exc:  # pragma: no cover — defensive
         app.state.mcp_mount_error = str(exc)
         log.error("hal0.mcp.mount_failed", error=str(exc))
+
+    # 2.0 agent endpoint: one exact route, so the 1.x /mcp/* mounts stay as
+    # they are. Its session manager joins the lifespan list.
+    from hal0.mcp.surface import McpEndpoint
+
+    mcp2 = McpEndpoint()
+    app.add_route("/mcp", mcp2, methods=["GET", "POST", "DELETE"], include_in_schema=False)
+    app.state.mcp_session_managers = [
+        *(getattr(app.state, "mcp_session_managers", []) or []),
+        mcp2.session_manager,
+    ]
 
     _mount_dashboard(app)
 

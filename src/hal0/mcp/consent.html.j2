@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pair an agent with hal0</title></head>
+<body>
+{% if model_key %}
+<h1>Paired</h1>
+<p>{{ client_name }} is paired. Its model key is shown once:</p>
+<pre>{{ model_key }}</pre>
+<p><a href="{{ continue_url }}">Continue</a></p>
+{% else %}
+<h1>Pair {{ client_name }} with hal0</h1>
+<p>{{ client_id }} asks to connect to your hal0 memory and tools.</p>
+<form method="post" action="/oauth/consent">
+  <input type="hidden" name="req" value="{{ req }}">
+  <label>Agent
+    <input name="agent" list="agents" value="{{ default_agent }}" required pattern="[a-z][a-z0-9-]{0,31}">
+    <datalist id="agents">{% for a in agents %}<option value="{{ a }}">{% endfor %}</datalist>
+  </label>
+  <label>Kind
+    <select name="kind">{% for k in kinds %}<option value="{{ k }}">{{ k }}</option>{% endfor %}</select>
+  </label>
+  <label>Label <input name="label" value="{{ client_name }}" maxlength="64" required></label>
+  <label><input type="checkbox" name="use_models" value="true"> Also give it a key for hal0's models</label>
+  <button name="decision" value="allow">Allow</button>
+  <button name="decision" value="deny">Deny</button>
+</form>
+{% endif %}
+</body></html>

@@ -29,6 +29,7 @@ AGENT_KINDS: frozenset[str] = frozenset(
 )
 
 KEY_PREFIX = "h0k_"
+MODEL_KEY_PREFIX = "h0m_"
 _NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 _SHARED_LEVELS = ("none", "read", "write")
 
@@ -254,6 +255,19 @@ class IdentityStore:
                     "SELECT 1 FROM identity_install WHERE id = ?", (install_id,)
                 ).fetchone():
                     raise ValueError("install is revoked")
+                raise KeyError(install_id)
+        return raw
+
+    def mint_model_key(self, install_id: str) -> str:
+        """Give an install a model key. Returns it once; only its hash is kept."""
+        raw = MODEL_KEY_PREFIX + secrets.token_urlsafe(32)
+        with connect(self._path) as conn, tx(conn):
+            cur = conn.execute(
+                "UPDATE identity_install SET model_key_hash = ? "
+                "WHERE id = ? AND revoked_at IS NULL",
+                (hash_key(raw), install_id),
+            )
+            if cur.rowcount == 0:
                 raise KeyError(install_id)
         return raw
 
