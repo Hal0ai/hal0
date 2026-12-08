@@ -86,7 +86,7 @@ forEachViewport('a download in progress shows its percentage', async ({ page }) 
 
 forEachViewport('a slot is created, renamed and deleted', async ({ page }) => {
   await page.goto('/#slots')
-  await page.getByRole('button', { name: 'New slot' }).click()
+  await page.locator('header').getByRole('button', { name: 'New slot' }).click()
   await page.locator('.u-modal input').fill('worker')
   await page.locator('.u-modal button', { hasText: 'Create' }).click()
   await expect(page.locator(SLOTS).first()).toContainText('worker')

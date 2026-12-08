@@ -292,12 +292,15 @@
 .agents-reach-title {
   display: inline-flex;
   align-items: center;
+  min-height: var(--icon-size);
   gap: var(--space-3);
   font-family: var(--font-mono);
   font-weight: var(--weight-bold);
   color: var(--lane, var(--fg));
 }
 .agents-reach-sub {
+  min-height: var(--icon-size);
+  line-height: var(--leading-normal);
   color: var(--fg-3);
   font-size: var(--text-sm);
   overflow: hidden;

@@ -232,3 +232,6 @@
   color: var(--fg-3);
   font-size: var(--text-xs);
 }
+.se-keyname { display: flex; flex-direction: column; min-width: 0; }
+.se-keyname b { font-weight: var(--weight-bold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.se-keyname span { color: var(--fg-3); font-size: var(--text-xs); }

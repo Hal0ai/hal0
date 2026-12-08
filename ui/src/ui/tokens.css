@@ -200,8 +200,8 @@
   --cols-runs: var(--mark-size) var(--mono-size) 6rem minmax(0, 1fr) 3rem 5rem 5rem auto;
   --cols-runs-phone: var(--mark-size) var(--mono-size) minmax(0, 1fr) 5rem;
   /* area: settings */
-  --cols-keys: 34px 64px minmax(0, 1fr) 200px 96px 88px;
-  --cols-keys-phone: 24px 56px minmax(0, 1fr) 76px;
+  --cols-keys: 40px minmax(0, 1fr) 200px 96px 56px 88px;
+  --cols-keys-phone: 40px minmax(0, 1fr) 76px;
   --cols-storage: 34px minmax(0, 1fr) 120px 120px;
   --cols-storage-phone: 24px minmax(0, 1fr) 88px;
   --cols-devices: 34px minmax(0, 1fr) 200px 120px;
