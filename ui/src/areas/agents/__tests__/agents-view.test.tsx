@@ -59,6 +59,8 @@ const slotNames = () =>
 const groupLabels = (listId: string) =>
   all(`.u-list[data-list="${listId}"] .u-list-group`).map((g) => g.textContent?.trim() ?? '')
 
+const sectionTitles = () => all('.agents-section-title').map((h) => h.firstChild?.textContent?.trim() ?? '')
+
 const rowNames = (listId: string) =>
   all(`.u-list[data-list="${listId}"] .u-list-row:not(.u-list-head) [data-col="name"]`).map((c) => c.querySelector('.agents-reach-title')?.textContent?.trim() ?? c.textContent?.trim() ?? '')
 
@@ -208,15 +210,17 @@ describe('the grants drawer', () => {
 
   test('test_voice_section_only_for_hermes_profiles', () => {
     const m = open(HAL0, async () => {})
-    expect(groupLabels('agent-reach')).toContain(COPY.header.voice)
+    expect(sectionTitles()).toContain(COPY.header.voice)
+    expect(rowNames('agent-voice')).toEqual([COPY.label.listen, COPY.label.speak])
     expect(groupLabels('agent-reach')).not.toContain(COPY.header.utility)
+    all('.agents-section-title').forEach((h) => expect(h.querySelector('[data-tip]')?.getAttribute('data-tip') ?? 'grants').toBeTruthy())
     m.unmount()
   })
 
   test('test_utility_section_only_for_outside_kinds', () => {
     const m = open(CLAUDE, async () => {})
     expect(groupLabels('agent-reach')).toContain(COPY.header.utility)
-    expect(groupLabels('agent-reach')).not.toContain(COPY.header.voice)
+    expect(sectionTitles()).not.toContain(COPY.header.voice)
     m.unmount()
   })
 
@@ -237,17 +241,73 @@ describe('the grants drawer', () => {
     m.unmount()
   })
 
-  test('test_shared_none_disables_nothing_else_but_sends_none', async () => {
+  const bankSwitch = (bank: string, which: 0 | 1) => all(`.agents-bankrow[data-bank="${bank}"] [role=switch]`)[which]
+
+  test('test_shared_read_off_sends_none_and_keeps_everything_else', async () => {
     const patches: Grants[] = []
     const m = open(HAL0, async (next) => { patches.push(next) })
-    const none = all('.u-seg-opt').find((b) => b.textContent?.trim() === COPY.label.none)
-    await click(none)
+    await click(bankSwitch('shared', 0))
     expect(patches.length).toBe(1)
     expect(patches[0].shared).toBe('none')
     expect(patches[0].slots).toEqual(HAL0.grants.slots)
     expect(patches[0].tools).toEqual(HAL0.grants.tools)
     expect(patches[0].private_read).toBe(true)
     m.unmount()
+  })
+
+  test('test_shared_write_switch_maps_to_write_and_back_to_read', async () => {
+    const patches: Grants[] = []
+    const m = open(HAL0, async (next) => { patches.push(next) })
+    expect(bankSwitch('shared', 0).getAttribute('aria-checked')).toBe('true')
+    expect(bankSwitch('shared', 1).getAttribute('aria-checked')).toBe('false')
+    await click(bankSwitch('shared', 1))
+    expect(patches[0].shared).toBe('write')
+    m.unmount()
+  })
+
+  test('test_private_bank_switches_flip_their_own_grant', async () => {
+    const patches: Grants[] = []
+    const m = open(HAL0, async (next) => { patches.push(next) })
+    await click(bankSwitch('private', 1))
+    expect(patches[0].private_write).toBe(false)
+    expect(patches[0].private_read).toBe(true)
+    m.unmount()
+  })
+
+  test('test_memory_card_links_the_shared_bank_to_the_memory_area', () => {
+    const m = open(HAL0, async () => {})
+    const link = one('.agents-bankrow[data-bank="shared"] a')
+    expect(link?.textContent).toBe(COPY.label.sharedBank)
+    expect(link?.getAttribute('href')).toContain('memory')
+    expect(link?.getAttribute('href')).toContain('hal0')
+    m.unmount()
+  })
+
+  test('test_memory_card_shows_the_bank_counts_from_the_banks_hook', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) =>
+        Promise.resolve(
+          json(url.includes('/api/memory/banks') ? { banks: [{ id: 'hal0:shared', kind: 'shared', memories: 42 }] } : {}),
+        ),
+      ),
+    )
+    const m = open(HAL0, async () => {})
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(one('.agents-bankrow[data-bank="shared"]')?.textContent).toContain('42 memories')
+    m.unmount()
+  })
+
+  test('test_delegate_rows_show_the_slot_pill_and_an_empty_agent_list_is_a_muted_line', () => {
+    const m = open(HAL0, async () => {}, [HAL0, BUILDER])
+    const row = all('.u-list[data-list="agent-delegates"] .u-list-row:not(.u-list-head)')[0]
+    expect(row.querySelector('.u-slotpill')?.textContent).toBe('code')
+    m.unmount()
+    const m2 = open(HAL0, async () => {}, [HAL0])
+    expect(one('.agents-card .agents-muted-line')?.textContent).toBe(COPY.text.noDelegates)
+    m2.unmount()
   })
 
   test('test_patch_failure_reverts_the_control_and_shows_error', async () => {
