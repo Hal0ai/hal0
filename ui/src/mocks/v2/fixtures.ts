@@ -20,7 +20,7 @@ export const AGENTS: Agent[] = [
     kind: 'hermes-profile',
     created_at: T,
     grants: grants({
-      slots: ['agent', 'code', 'img', 'fast', 'scratch'],
+      slots: ['agent', 'code', 'fast'],
       shared: 'write',
       tools: ['hal0-admin', 'hal0-memory', 'images', 'files', 'web'],
       may_run: ['builder', 'scout', 'claude-code'],
