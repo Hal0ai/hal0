@@ -2,7 +2,7 @@ import { useQueries } from '@tanstack/react-query'
 import { apiGet } from '../../api/client'
 import { useHardware, type Hardware } from '../../api/hooks/useHardware'
 import { useServicesHealth } from '../../api/hooks/useServicesHealth'
-import { GPU_PINNED_LONG, GPU_PINNED_SHORT, gpuUtilReading } from '../../lib/gpuUtil'
+import { gpuUtilReading } from '../../lib/gpuUtil'
 import { useSlotActivity } from '../../api/hooks/useSlotActivity'
 import { useSlots, type Slot } from '../../api/hooks/useSlots'
 import { useStatsHardware, type StatsHardware } from '../../api/hooks/useStatsHardware'
@@ -110,7 +110,6 @@ export function hardwareRows(input: HardwareInput): HardwareRow[] {
   const gpu = frac(stats?.gpu_util)
   const pinned = gpuUtilReading(stats).pinned
   const cpu = frac(stats?.cpu_util)
-  const npu = frac(stats?.npu_util)
   const temp = num(power?.gpu_temp_c) ?? num(power?.cpu_temp_c)
   const watt = num(power?.gpu_power_w)
   const disk = diskMb === null ? null : diskMb / 1024
@@ -124,11 +123,12 @@ export function hardwareRows(input: HardwareInput): HardwareRow[] {
     extra: Partial<HardwareRow> = {},
   ): HardwareRow => ({ key, metric, value, sub: '', raw, points: [], tone: 'ok', tip, ...extra })
   return [
-    row('gpu', COPY.label.gpu, pinned ? GPU_PINNED_SHORT : pct(gpu), gpu, pinned ? GPU_PINNED_LONG : String(COPY.tip.hwGpu), {
-      // A pinned counter is not a load: no line for it.
-      points: pinned ? [] : series(input.fleet?.gpu_util),
+    row('gpu', COPY.label.gpu, pct(gpu), gpu, String(pinned ? COPY.tip.hwGpuForced : COPY.tip.hwGpu), {
+      sub: pinned ? COPY.label.forcedHigh : '',
+      points: series(input.fleet?.gpu_util),
     }),
-    row('npu', COPY.label.npu, pct(npu), npu, String(COPY.tip.hwNpu), { points: series(input.fleet?.npu_util) }),
+    // The kernel's power-state counter says awake, not busy: it reads 100% on a box whose device never suspends.
+    row('npu', COPY.label.npu, '-', null, String(COPY.tip.hwNpuNoLoad)),
     row('cpu', COPY.label.cpu, pct(cpu), cpu, String(COPY.tip.hwCpu)),
     row('temp', COPY.label.temperature, celsius(temp), temp, String(COPY.tip.hwTemp), {
       tone: temp !== null && temp >= HOT_C ? 'warn' : 'ok',

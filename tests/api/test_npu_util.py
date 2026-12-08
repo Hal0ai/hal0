@@ -198,3 +198,35 @@ class TestStatsUsageEndpoint:
 
         assert classify("GET", "/api/stats/usage") is AuthClass.CLIENT
         assert classify("POST", "/api/stats/usage") is AuthClass.ADMIN
+
+
+class TestStatsHardwareDiskIsLive:
+    def test_old_stored_probe_without_total_still_answers_a_real_total(
+        self, client: TestClient, monkeypatch
+    ) -> None:
+        """A probe stored before disk_total_mb existed must not answer 0."""
+        import hal0.api.routes.hardware as hw
+
+        monkeypatch.setattr(hw.hardware_probe, "_disk_usage_mb", lambda _p: (300, 1000))
+        flat = hw._with_live_disk({"disk_free_mb": 12, "disk_total_mb": 0})
+        assert flat["disk_total_mb"] == 1000
+        assert flat["disk_free_mb"] == 300
+
+    def test_unreadable_disk_keeps_stored_figures(self, monkeypatch) -> None:
+        import hal0.api.routes.hardware as hw
+
+        def boom(_p):
+            raise OSError("gone")
+
+        monkeypatch.setattr(hw.hardware_probe, "_disk_usage_mb", boom)
+        flat = hw._with_live_disk({"disk_free_mb": 12, "disk_total_mb": 0})
+        assert flat == {"disk_free_mb": 12, "disk_total_mb": 0}
+
+    def test_stats_hardware_route_carries_the_live_total(
+        self, client: TestClient, monkeypatch
+    ) -> None:
+        import hal0.api.routes.hardware as hw
+
+        monkeypatch.setattr(hw.hardware_probe, "_disk_usage_mb", lambda _p: (300, 1000))
+        body = client.get("/api/stats/hardware").json()
+        assert body["disk_total_mb"] == 1000

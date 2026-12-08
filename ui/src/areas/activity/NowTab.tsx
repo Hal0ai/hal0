@@ -18,41 +18,6 @@ export interface NowTabProps {
   route: Route
 }
 
-const TRAIL = 48
-const TRAIL_MS = 5000
-
-/** The last readings of each metric, kept here because the API serves only the speed history. A point lands every few seconds. */
-function useTrails(latest: Record<string, number | null>): Record<string, number[]> {
-  const now = useRef(latest)
-  now.current = latest
-  const [trails, setTrails] = useState<Record<string, number[]>>({})
-  useEffect(() => {
-    const push = () =>
-      setTrails((prev) => {
-        const next: Record<string, number[]> = {}
-        for (const [k, v] of Object.entries(now.current)) {
-          if (v === null) continue
-          const old = prev[k] ?? [v]
-          next[k] = [...old, v].slice(-TRAIL)
-        }
-        return next
-      })
-    push()
-    const id = setInterval(push, TRAIL_MS)
-    return () => clearInterval(id)
-  }, [])
-  // A metric that first reads now gets its first point now, not at the next tick.
-  const seen = Object.entries(latest).filter(([, v]) => v !== null).map(([k]) => k).join(',')
-  useEffect(() => {
-    setTrails((prev) => {
-      const next = { ...prev }
-      for (const [k, v] of Object.entries(now.current)) if (v !== null && !(k in next)) next[k] = [v, v]
-      return next
-    })
-  }, [seen])
-  return trails
-}
-
 /** "35 %" becomes a number and a small dim unit. */
 function reading(value: string) {
   const at = value.indexOf(' ')
@@ -83,7 +48,6 @@ export function NowTab({ route }: NowTabProps) {
     hardware: hardware.data,
     fleet: activity.data?.fleet,
   })
-  const trails = useTrails(Object.fromEntries(hwRows.map((r) => [r.key, r.raw])))
   const serving = servingRows({
     slots: slotQuery.data ?? [],
     stats: systemStats.data,
@@ -127,8 +91,8 @@ export function NowTab({ route }: NowTabProps) {
       header: '',
       kind: 'chips',
       cell: (r) => {
-        const pts = r.points.length > 1 ? r.points : (trails[r.key] ?? [])
-        return pts.length > 1 ? <Spark points={pts} label={r.tip} /> : null
+        // Only a real series is drawn: no history, no line.
+        return r.points.length > 1 ? <Spark points={r.points} label={r.tip} /> : null
       },
       phone: 'line',
     },
