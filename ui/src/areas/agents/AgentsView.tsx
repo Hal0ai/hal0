@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useAgents, useCreateAgent, useGrantSlots, usePatchGrants, usePluginHealth, isUtilitySlot } from '../../api/v2/agents'
+import { useAgents, useCreateAgent, useGrantSlots, usePatchGrants, usePluginHealth, isUtilitySlot, slotModel } from '../../api/v2/agents'
 import { useSlotLoad } from '../../api/hooks/useSlots'
 import type { Agent, SlotLike } from '../../api/v2/types'
 import { agentLane, Banner, Button, Chip, EmptyState, Field, Icon, laneOf, Menu, Modal, PageHeader, SlotPill, StateMark, TextInput, Unavailable } from '../../ui'
@@ -152,7 +152,11 @@ export function AgentsView({ route }: { route: Route }) {
           </b>
           <span className="agents-row-sub">
             <RowMark agent={a} slot={slot} state={st} />
-            {slot ? <SlotPill slot={slot} kind="model" off={st?.state !== 'ready'} /> : null}
+            {slot ? (
+              <span className="agents-pillcell">
+                <SlotPill slot={slot} kind="model" off={st?.state !== 'ready'} />
+              </span>
+            ) : null}
           </span>
         </span>
         <Icon name="right" />
@@ -199,6 +203,15 @@ export function AgentsView({ route }: { route: Route }) {
               {g.agents.map(row)}
             </section>
           ))}
+                  <section className="agents-helper">
+            <h2 className="agents-helper-label">
+              {SECTION.helpers}
+              <span className="agents-group-tip" data-tip={String(COPY.tip.helperSlot)} tabIndex={0}>
+                <Icon name="info" />
+              </span>
+            </h2>
+            <HelperSlot slots={slotList} />
+          </section>
         </nav>
 
         <div className="agents-page">
@@ -272,7 +285,7 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
                 <SlotDot slot={s.name} />
                 {s.name}
               </b>
-              <span>{s.model}</span>
+              <span>{slotModel(s)}</span>
               <span>{isLoaded(s) ? String(COPY.text.loaded) : String(COPY.text.notLoaded)}</span>
             </button>
           ))}
@@ -289,13 +302,6 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
           />
         ) : null}
       </section>
-
-      {hermes ? (
-        <section className="agents-section">
-          <h3 className="agents-section-title">{String(SECTION.helpers)}</h3>
-          <HelperSlot slots={slots} />
-        </section>
-      ) : null}
 
       <div className="agents-same">
         <Icon name="map" />

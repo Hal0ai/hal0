@@ -8,6 +8,9 @@ export const fill = (tpl: string, values: Record<string, string | number>): stri
 export const COPY: Copy = {
   ...emptyCopy(),
   label: {
+    seeImages: 'See images',
+    builtIn: 'built in',
+    off: 'off',
     hermesProfile: 'Hermes profile',
     outsideAgent: 'Outside agent',
     backToAgents: 'Back to agents',
@@ -62,6 +65,7 @@ export const COPY: Copy = {
     tools: 'Tools',
     memory: 'Memory',
     voice: 'Voice',
+    images: 'Images',
     utility: 'Utility',
     delegates: 'Delegates',
     label: 'Label',
@@ -145,6 +149,8 @@ export const COPY: Copy = {
     listen: 'Hears what you say in chat',
     speakRow: 'Reads its replies aloud',
     listenRow: '{does}. Uses slot {slot}, {model}.',
+    images: 'Whether {agent} can look at pictures. Set on the slot it talks to, in Slots and models.',
+    imagesRow: 'Slot {slot} has vision {vision}. Change it on the slot.',
     voice: 'Separate from the slots {agent} may call. Turning one on lets it use that voice slot in chat.',
     voiceGrant: '{agent} may {job}',
     tools: 'Tool servers {agent} may call.',
@@ -184,6 +190,8 @@ export const COPY: Copy = {
     noReport: 'The plugin has not reported yet',
   },
   text: {
+    imagesOn: 'The model in slot {slot} sees images itself.',
+    imagesOff: 'The model in slot {slot} does not take images.',
     loading: 'Loading the agents.',
     pageTip: 'A Hermes profile with its own slot, reach, memory and key. Outside agents share the list.',
     reachTip: 'The map {name} sees at each session start. The chat drawer edits it too.',

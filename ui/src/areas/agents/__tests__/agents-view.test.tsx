@@ -302,6 +302,55 @@ describe('the grants drawer', () => {
     m.unmount()
   })
 
+  test('test_memory_counts_read_the_engine_listing_and_the_one_legacy_private_bank', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) =>
+        Promise.resolve(
+          json(
+            url.includes('/api/memory/banks')
+              ? { banks: [{ bank_id: 'hal0:private', fact_count: 61 }, { bank_id: 'hal0:shared', fact_count: 3 }] }
+              : {},
+          ),
+        ),
+      ),
+    )
+    const m = open(HAL0, async () => {})
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40))
+    })
+    expect(one('.agents-bankrow[data-bank="private"]')?.textContent).toContain('61 memories')
+    expect(one('.agents-bankrow[data-bank="shared"]')?.textContent).toContain('3 memories')
+    m.unmount()
+  })
+
+  test('test_slot_rows_and_tiles_show_the_bound_model_when_the_slot_holds_none', async () => {
+    const slots = [{ name: 'code', type: 'llm', state: 'offline', model: null, model_id: 'qwen3-coder', models: ['qwen3-coder'], metrics: {} }]
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) =>
+        Promise.resolve(url.includes('/api/slots') ? json(slots) : url.endsWith('/api/identity/agents') ? json({ agents: [HAL0] }) : json({})),
+      ),
+    )
+    const m = mount(<AgentsView route={{ area: 'agents', params: {} }} />)
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 60))
+    })
+    expect(one('.agents-slotpick button')?.textContent).toContain('qwen3-coder')
+    expect(one('.u-list[data-list="agent-slots"]')?.textContent).toContain('qwen3-coder')
+    m.unmount()
+  })
+
+  test('test_images_row_reads_the_vision_setting_of_the_slot_the_agent_talks_to', () => {
+    const slots = [{ name: 'code', type: 'llm', state: 'ready', model: 'q', metrics: {}, tune_effective: { vision: 'on' } } as unknown as SlotLike]
+    const m = mount(<GrantsDrawer inline agent={BUILDER} agents={[BUILDER]} slots={slots} onPatch={async () => {}} />)
+    const row = one('.u-list[data-list="agent-images"] .u-list-row:not(.u-list-head)')
+    expect(row?.textContent).toContain(String(COPY.label.seeImages))
+    expect(row?.textContent).toContain(String(COPY.label.builtIn))
+    expect(row?.querySelector('[role=switch]')).toBeNull()
+    m.unmount()
+  })
+
   test('test_delegate_rows_show_the_slot_pill_and_an_empty_agent_list_is_a_muted_line', () => {
     const m = open(HAL0, async () => {}, [HAL0, BUILDER])
     const row = all('.u-list[data-list="agent-delegates"] .u-list-row:not(.u-list-head)')[0]
@@ -377,7 +426,9 @@ describe('agents page: wrong-data fixes', () => {
     expect(row?.querySelector('.u-chip-accent')?.getAttribute('data-tip')).toBe('sleepy talks to this slot')
     expect(row?.querySelector('[role=switch]')).toBeNull()
     expect(slotRow('code')?.querySelector('[role=switch]')).not.toBeNull()
-    expect(slotRow('code')?.querySelector('.u-mark')?.getAttribute('data-tip')).toContain('ready')
+    expect(slotRow('code')?.querySelector('.u-slotpill')).not.toBeNull()
+    expect(slotRow('code')?.querySelector('.u-slotpill-off')).toBeNull()
+    expect(slotRow('code')?.querySelector('.agents-pillcell')).not.toBeNull()
     expect(slotRow('code')?.querySelector('[data-col="name"]')?.textContent).not.toMatch(/call by name|load|asks first/)
     m.unmount()
   })

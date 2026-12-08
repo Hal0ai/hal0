@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { isUtilitySlot } from '../../api/v2/agents'
+import { isUtilitySlot, slotModel } from '../../api/v2/agents'
 import type { Agent, Grants, SlotLike } from '../../api/v2/types'
 import {
   AgentMark,
@@ -165,16 +165,15 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
     return {
       key: `slot-${s.name}`,
       lead: (
-        <span className="agents-slotlead">
+        <span className="agents-pillcell" data-state={ready ? 'ready' : 'off'}>
           <SlotPill slot={s.name} kind="model" off={!ready} />
-          <StateMark tone={ready ? 'ok' : 'idle'} tip={fill(ready ? COPY.tip.slotReady : COPY.tip.slotOff, { slot: s.name })} />
         </span>
       ),
       lane: laneOf(s.name),
       name: what,
       nameTip: what ? `${what}. ${how}` : how,
-      detail: s.model,
-      detailTip: s.model,
+      detail: slotModel(s),
+      detailTip: slotModel(s),
       control: isDefault ? (
         <Chip tone="accent" tip={fill(COPY.tip.talksTo, { agent: agent.name })}>
           {COPY.label.talksTo}
@@ -225,8 +224,8 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
       ),
       name: job,
       nameTip: fill(COPY.tip.job, { job, does }),
-      detail: s.model,
-      detailTip: s.model,
+      detail: slotModel(s),
+      detailTip: slotModel(s),
       control: (
         <Switch
           checked={on}
@@ -247,9 +246,9 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
       lead: <Icon name={listen ? 'mic' : 'speaker'} />,
       lane: laneOf(s.name),
       name: job,
-      nameTip: fill(COPY.tip.listenRow, { does, slot: s.name, model: s.model }),
+      nameTip: fill(COPY.tip.listenRow, { does, slot: s.name, model: slotModel(s) }),
       detail: does,
-      detailTip: fill(COPY.tip.listenRow, { does, slot: s.name, model: s.model }),
+      detailTip: fill(COPY.tip.listenRow, { does, slot: s.name, model: slotModel(s) }),
       control: (
         <Switch
           checked={current.slots.includes(s.name)}
@@ -259,6 +258,21 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
       ),
     }
   })
+  // Read-only: whether the model in the slot the agent talks to sees images is the slot's own setting.
+  const talksTo = slots.find((s) => s.name === current.default_slot)
+  const imageRow = (s: SlotLike): ReachRow => {
+    const vision = String((s as SlotLike & { tune_effective?: { vision?: unknown } }).tune_effective?.vision ?? 'off')
+    const on = vision !== 'off'
+    return {
+      key: 'images',
+      lead: <Icon name="eye" />,
+      name: String(COPY.label.seeImages),
+      nameTip: fill(COPY.tip.imagesRow, { slot: s.name, vision }),
+      detail: fill(String(on ? COPY.text.imagesOn : COPY.text.imagesOff), { slot: s.name }),
+      detailTip: fill(COPY.tip.imagesRow, { slot: s.name, vision }),
+      control: <Chip tip={fill(COPY.tip.imagesRow, { slot: s.name, vision })}>{on ? String(COPY.label.builtIn) : String(COPY.label.off)}</Chip>,
+    }
+  }
   voiceRows.sort((a, b) => (a.name === String(COPY.label.listen) ? -1 : b.name === String(COPY.label.listen) ? 1 : 0))
 
   const others = agents.filter((a) => a.name !== agent.name)
@@ -267,7 +281,11 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
     lead: <AgentMark name={a.name} />,
     name: a.name,
     nameTip: fill(COPY.tip.delegate, { name: a.name, kind: KIND_LABEL[a.kind] }),
-    detail: a.grants.default_slot ? <SlotPill slot={a.grants.default_slot} kind="model" /> : KIND_LABEL[a.kind],
+    detail: a.grants.default_slot ? (
+      <span className="agents-pillcell">
+        <SlotPill slot={a.grants.default_slot} kind="model" />
+      </span>
+    ) : KIND_LABEL[a.kind],
     detailTip: KIND_LABEL[a.kind],
     control: (
       <Switch
@@ -313,6 +331,22 @@ export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () 
             fill(COPY.tip.voice, { agent: agent.name }),
             <div className="agents-card">
               <ListGrid id="agent-voice" columns={REACH_COLUMNS} groups={[{ key: 'voice', rows: voiceRows }]} rowKey={(r) => r.key} empty={null} />
+            </div>,
+          )
+        : null}
+
+      {hermes && talksTo
+        ? sec(
+            COPY.header.images,
+            fill(COPY.tip.images, { agent: agent.name }),
+            <div className="agents-card">
+              <ListGrid
+                id="agent-images"
+                columns={REACH_COLUMNS}
+                groups={[{ key: 'images', rows: [imageRow(talksTo)] }]}
+                rowKey={(r) => r.key}
+                empty={null}
+              />
             </div>,
           )
         : null}

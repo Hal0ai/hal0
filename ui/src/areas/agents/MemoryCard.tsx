@@ -26,7 +26,8 @@ export function MemoryCard({ agent, grants, onChange }: MemoryCardProps) {
   const banks = useBanks()
   const countOf = (id: string): number | null => {
     if (banks.status !== 'ok') return null
-    const row = banks.data.find((b) => b.id === id)
+    // A box still on the 1.x layout has one private bank, hal0:private, instead of one per agent.
+    const row = banks.data.find((b) => b.id === id) ?? (id.startsWith('hal0:agent:') ? banks.data.find((b) => b.id === 'hal0:private') : undefined)
     return row ? row.memories : null
   }
 
