@@ -1,6 +1,7 @@
 import { act, type ReactElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider, type QueryKey } from '@tanstack/react-query'
+import { areaKey } from '../api/v2'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -14,10 +15,16 @@ export interface Mounted {
   unmount(): void
 }
 
-/** Mount a node in a fresh QueryClient (retries off). Test files start with `// @vitest-environment happy-dom`. */
+/**
+ * Mount a node in a fresh QueryClient (retries off). Test files start with `// @vitest-environment happy-dom`.
+ * Seeded data is placed where a plain hook and where an area query would read that key.
+ */
 export function mount(node: ReactElement, opts: { queryData?: [QueryKey, unknown][] } = {}): Mounted {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
-  for (const [key, data] of opts.queryData ?? []) client.setQueryData(key, data)
+  for (const [key, data] of opts.queryData ?? []) {
+    client.setQueryData(key, data)
+    client.setQueryData(areaKey(key), data)
+  }
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { act } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { useQuery } from '@tanstack/react-query'
 import { mount } from '../../../test/mount'
 import { mockState, resolveMock } from '../../../mocks/v2/handlers'
 import { useAuthChallengeStore } from '../../../stores/useAuthChallengeStore'
@@ -17,6 +18,23 @@ function Probe({ path }: { path: string }) {
 }
 
 afterEach(() => vi.unstubAllGlobals())
+
+function Shapes() {
+  const hook = useQuery({ queryKey: ['models'], queryFn: async () => [{ id: 'a' }] })
+  const area = useAreaQuery<{ models: unknown[] }>(['models'], '/api/models', { select: (raw) => raw as { models: unknown[] } })
+  const rows = (hook.data ?? []).filter(() => true).length
+  return <span id="s">{`${rows}:${area.status === 'ok' ? area.data.models.length : area.status}`}</span>
+}
+
+describe('area query cache', () => {
+  test('test_an_area_query_and_a_plain_hook_on_one_key_keep_their_own_shapes', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(200, { models: [1, 2] })))
+    const m = mount(<Shapes />)
+    await settle()
+    expect(m.q('#s').textContent).toBe('1:2')
+    m.unmount()
+  })
+})
 
 describe('area query', () => {
   test('test_404_route_marks_area_unavailable', async () => {

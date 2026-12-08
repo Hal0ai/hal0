@@ -1,7 +1,7 @@
 // The merge gate of a run: what it says, and the three answers the operator gives.
 import { useRef } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { useAreaMutation, useAreaQuery, type AreaQuery } from './index'
+import { areaKey, useAreaMutation, useAreaQuery, type AreaQuery } from './index'
 import { V2 } from './endpoints'
 import type { MergeView } from './types'
 
@@ -68,7 +68,7 @@ export function useMergeActions(
     undo: () =>
       once(async () => {
         await undo.run({ undo_tag: view?.state === 'merged' ? view.undo_tag : '' })
-        qc.setQueryData(key, { state: 'undone' } satisfies MergeView)
+        qc.setQueryData(areaKey(key), { state: 'undone' } satisfies MergeView)
       }),
     pending: merge.pending || decline.pending || undo.pending,
     error: merge.error ?? decline.error ?? undo.error,

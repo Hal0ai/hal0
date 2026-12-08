@@ -42,9 +42,19 @@ export function unwrapRoute(path: string, raw: unknown): unknown {
   return inner
 }
 
+/**
+ * Where an area query lives in the cache. The plain hooks under `api/hooks`
+ * keep their own, already-shaped rows under keys such as `['models']`; an area
+ * query for the same route stores the route's answer as the area reads it. The
+ * marker keeps the two apart while a prefix invalidation of `['models']` still
+ * refreshes both.
+ */
+const AREA_MARK = { shape: 'area' } as const
+export const areaKey = (key: QueryKey): QueryKey => [...key, AREA_MARK]
+
 export function useAreaQuery<T>(key: QueryKey, path: string, opts: { refetchMs?: number; enabled?: boolean; select?: (raw: unknown) => T } = {}): AreaQuery<T> {
   const q = useQuery<T, Error>({
-    queryKey: key,
+    queryKey: areaKey(key),
     queryFn: async () => {
       try {
         const raw = await api<unknown>(path)
