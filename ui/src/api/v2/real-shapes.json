@@ -609,6 +609,10 @@
               "string"
             ]
           },
+          "agents.helper_slot": {
+            "apply_class": "string",
+            "services": []
+          },
           "bridge.clarify_timeout_s": {
             "apply_class": "string",
             "services": []
