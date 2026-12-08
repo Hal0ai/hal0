@@ -3,7 +3,7 @@ import { act } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { mount } from '../../../test/mount'
 import type { Agent, Grants, SlotLike } from '../../../api/v2/types'
-import { AgentCard } from '../AgentCard'
+import { HealthMark } from '../AgentCard'
 import { AgentsView } from '../AgentsView'
 import { GrantsDrawer } from '../GrantsDrawer'
 import { COPY } from '../copy'
@@ -79,27 +79,20 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-describe('the agent cards', () => {
-  test('test_one_card_per_agent_with_kind_chip', async () => {
+describe('the agent list', () => {
+  test('test_one_row_per_agent_in_its_group_with_the_slot_it_talks_to', async () => {
     stubAreaFetch([HAL0, BUILDER, CLAUDE])
     const m = mount(<AgentsView route={{ area: 'agents', params: {} }} />)
     await act(async () => { await new Promise((r) => setTimeout(r, 20)) })
-    const cards = all('.agents-card')
-    expect(cards.length).toBe(3)
-    const kinds = cards.map((c) => c.querySelector('.u-chip')?.textContent?.trim())
-    expect(kinds).toEqual([COPY.label.kindHermes, COPY.label.kindHermes, COPY.label.kindClaude])
+    const rows = all('.agents-row')
+    expect(rows.length).toBe(3)
+    expect(all('.agents-list .agents-group-label').map((g) => g.textContent)).toEqual([String(COPY.header.hermesGroup), String(COPY.header.externalGroup)])
+    expect(rows[0].textContent).toContain(`slot ${HAL0.grants.default_slot}`)
     m.unmount()
   })
 
   test('test_degraded_plugin_mark_names_the_piece_in_its_tip', () => {
-    const m = mount(
-      <AgentCard
-        agent={HAL0}
-        installs={[]}
-        health={{ agent: 'hal0', pieces: { provider: 'ok', memory: 'degraded', map: 'ok', runs: 'ok', events: 'ok' } }}
-        onOpen={() => {}}
-      />,
-    )
+    const m = mount(<HealthMark health={{ agent: 'hal0', pieces: { provider: 'ok', memory: 'degraded', map: 'ok', runs: 'ok', events: 'ok' } }} />)
     const mark = m.q('.u-mark')
     expect(mark.getAttribute('data-tip')).toContain('memory')
     m.unmount()
