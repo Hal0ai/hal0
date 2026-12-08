@@ -60,7 +60,7 @@ describe('activity events tab', () => {
 
   test('test_drawer_shows_before_and_after_as_text', async () => {
     const { m } = await mountEvents()
-    const row = m.all('.u-list[data-list="events"] .u-list-row:not(.u-list-head)').find((r) => r.textContent?.includes('slot.edit_config'))
+    const row = m.all('.u-list[data-list="events"] .u-list-row:not(.u-list-head)').find((r) => r.textContent?.includes('src/header.html'))
     await act(async () => {
       row?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
     })
