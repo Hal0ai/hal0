@@ -10,7 +10,7 @@ import type { Agent } from '../../api/v2/types'
 import { toHash, type Route } from '../../app/route'
 import { Button, EmptyState, PageHeader, Tabs, toast, Unavailable } from '../../ui'
 import { COPY, say } from './copy'
-import { applyPulls, memorySlot, backendRows, catalogRows, modelRows, profileRows, providerRows, pullRows, ROUTES, slotRows, fits, SLOT_TYPE, withParallel, type SlotRow } from './rows'
+import { applyPulls, memorySlot, backendRows, catalogRows, modelRows, attachSlots, profileRows, providerRows, pullRows, ROUTES, slotRows, fits, SLOT_TYPE, withParallel, type SlotRow } from './rows'
 import { ModelsTab, type ModelAction } from './ModelsTab'
 import { BackendsTab, type BackendAction } from './BackendsTab'
 import { ProfilesTab, type ProfileAction } from './ProfilesTab'
@@ -77,11 +77,13 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const [drawer, setDrawer] = useState<SlotRow | null>(null)
   const [modal, setModal] = useState<SlotModal | null>(null)
 
-  const models = useMemo(() => (modelsQ.status === 'ok' ? modelRows(modelsQ.data.models ?? []) : []), [modelsQ])
+  const registry = useMemo(() => (modelsQ.status === 'ok' ? modelRows(modelsQ.data.models ?? []) : []), [modelsQ])
   const rows = useMemo(
-    () => slotRows(slotsQ.status === 'ok' ? slotsQ.data : [], agentsQ.status === 'ok' ? agentsQ.data : [], models),
-    [slotsQ, agentsQ, models],
+    () => slotRows(slotsQ.status === 'ok' ? slotsQ.data : [], agentsQ.status === 'ok' ? agentsQ.data : [], registry),
+    [slotsQ, agentsQ, registry],
   )
+  // A model row knows the slots that hold it only once the slot rows exist.
+  const models = useMemo(() => attachSlots(registry, rows), [registry, rows])
   const profiles = useMemo(() => (profilesQ.status === 'ok' ? profileRows(profilesQ.data, rows) : []), [profilesQ, rows])
   const backends = useMemo(
     () => (imagesQ.status === 'ok' ? backendRows(imagesQ.data.images ?? [], imagesQ.data.families ?? [], rows) : []),
@@ -225,7 +227,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
             tabs={[
               { value: 'slots', label: COPY.tab.slots, count: rows.length },
               { value: 'models', label: COPY.tab.models, badge: modelBadge },
-              { value: 'profiles', label: COPY.tab.profiles, count: profiles.length },
+              { value: 'profiles', separate: true, label: COPY.tab.profiles, count: profiles.length },
               { value: 'backends', label: COPY.tab.backends, badge: backendBadge },
             ]}
             onChange={goTab}

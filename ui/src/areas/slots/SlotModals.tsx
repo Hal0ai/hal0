@@ -289,7 +289,7 @@ function LoadModal({ row, models, slots, freeBytes, onClose, onConfirm }: { row:
   const [ticked, setTicked] = useState<string[]>([])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const model = models.find((m) => m.id === row.model || m.name === row.model) ?? null
+  const model = models.find((m) => m.id === row.model || m.rawName === row.model || m.name === row.model) ?? null
   const freed = slots.filter((s) => ticked.includes(s.name)).reduce((n, s) => n + (s.memBytes ?? 0), 0)
   const fit = fits({ bytes: model?.bytes ?? 0 }, freeBytes + freed, null)
   const submit = async () => {
@@ -321,7 +321,7 @@ function LoadModal({ row, models, slots, freeBytes, onClose, onConfirm }: { row:
     >
       <div className="slots-swap-slot">
         <SlotPill slot={row.name} kind={row.kind} />
-        <span>{row.model}</span>
+        <span>{row.modelName ?? row.model}</span>
       </div>
       <p className="slots-fit-bad">{`${say('fitShort')} ${COPY.label.shortBy} ${bytes(Math.max(0, (model?.bytes ?? 0) - freeBytes - freed))}.`}</p>
       <RoomList slots={slots} skip={row.name} ticked={ticked} onTick={setTicked} />

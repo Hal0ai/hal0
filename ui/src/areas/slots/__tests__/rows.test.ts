@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import type { Agent } from '../../../api/v2/types'
 import { boxMemory } from '../../../api/v2/boxMemory'
-import { fits, memoryParts, modelRows, SLOT_TYPE, slotGroups, slotRows, stateTone } from '../rows'
+import { attachSlots, fits, memoryParts, modelMark, modelRows, SLOT_TYPE, slotGroups, slotRows, stateTone } from '../rows'
 
 const agent = (name: string, slots: string[]): Agent => ({
   name,
@@ -127,5 +127,27 @@ describe('one memory budget', () => {
   })
   test('test_memory_falls_back_to_ram_without_a_gpu_pool', () => {
     expect(boxMemory({ ram: { limit_gb: 16, used_gb: 6.1, free_gb: 9.9 } } as never)).toMatchObject({ pool: 'ram', totalGb: 16, freeGb: 9.9 })
+  })
+})
+
+describe('real box shape: the slot reports the alias `model`', () => {
+  const realModels = [
+    { id: 'model', name: 'model', path: '/var/lib/hal0/models/chat/lfm2.5-2.6b/model.gguf', size_bytes: 2874779648, capabilities: ['chat'], origin: 'local', metadata: { discovered: true } },
+  ]
+  const realSlots = [{ name: 'agent', type: 'llm', state: 'idle', model_id: 'model', models: ['model'], backend: 'vulkan', provider: 'llama-server' }]
+
+  test('test_model_in_a_slot_is_marked_and_names_the_slot_on_real_data', () => {
+    const registry = modelRows(realModels)
+    const slots = slotRows(realSlots, [], registry)
+    const [m] = attachSlots(registry, slots)
+    expect(m.slots).toEqual(['agent'])
+    expect(m.loaded).toEqual(['agent'])
+    expect(modelMark(m, 0).tone).toBe('ok')
+  })
+
+  test('test_alias_model_shows_the_folder_name_not_the_alias', () => {
+    const registry = modelRows(realModels)
+    expect(registry[0].name).toBe('lfm2.5-2.6b')
+    expect(slotRows(realSlots, [], registry)[0].modelName).toBe('lfm2.5-2.6b')
   })
 })
