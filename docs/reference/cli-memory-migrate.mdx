@@ -1,6 +1,6 @@
 ---
 title: "hal0 CLI reference: memory embedder and migrations"
-description: "Reference for hal0 memory embedder switch, memory migrate fold-in, memory knowledge rehome, memory refresh-policy apply and memory migrate platform — verified against src/hal0/cli."
+description: "Reference for hal0 memory embedder switch, memory migrate fold-in, memory export-shared, memory knowledge rehome, memory refresh-policy apply and memory migrate platform — verified against src/hal0/cli."
 sidebar:
   order: 14
 ---
@@ -98,6 +98,37 @@ the old layout); 1 when the dry run or `--apply` is refused, or a run fails; 2 f
 a usage error; 130 when interrupted. A run that fails after it sent an import keeps memory writes
 paused and the engine private until `--resume` completes; one that fails
 before is undone.
+
+## `memory export-shared`
+
+```sh
+hal0 memory export-shared [--json]
+```
+
+Writes the shared memory bank to one archive, for the move to hal0 2.0. It uses
+the engine's own bank export and changes nothing in the store: the engine keeps
+running at its normal address, memory writes stay open, and the bank layout is
+not touched. The archive is `shared-memory.zip` in `carry-over/` under hal0's
+state directory, mode `0600` in a `0700` folder, and `shared-memory.json` beside
+it records the schema, the hal0 and engine versions, the bank name, the date and
+the archive's counts of documents, facts, observations, mental models and
+directives. The record holds no memory text. A second run replaces the first.
+
+The bank is the shared bank of the two-bank layout. The archive is checked for
+private items before it is kept, in every part of it (directives, knowledge
+pages and invalidated facts included); if any
+are found, that run keeps no archive and the message says how many of each kind,
+never what they say. An archive from an earlier run stays as it was. The command refuses,
+with the reason and the next step, when the box is still on the old layout (run
+`hal0 memory migrate fold-in` first), when the engine is not answering, when
+`carry-over/` cannot be written, and while a fold-in, an embedder switch or
+another export holds the box or memory writes are paused.
+
+| Flag | Meaning |
+|---|---|
+| `--json` | One JSON document on stdout: the result, or the refusal as `{"status", "error", "details"}`. |
+
+Exit codes: 0 when the archive is written; 1 when the export is refused or fails.
 
 ## `memory knowledge rehome`
 
