@@ -33,7 +33,7 @@ a fallback.
 
 No new dependency. Metadata documents use the SDK's models. `/oauth/authorize`,
 `/oauth/consent` and `/oauth/token` live in `hal0.mcp.authorize`. Codes are
-single-use, expire in 60 seconds and are held in memory only; a restart drops
+single-use, expire in 600 seconds and are held in memory only; a restart drops
 them and the agent starts again. The client is identified by an `https` client
 ID metadata document URL, or by a loopback redirect for local CLIs;
 registration is not offered.
