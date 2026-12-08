@@ -95,10 +95,14 @@ export interface ProfileRow {
   name: string
   builtIn: boolean
   description: string
+  /** The flags the profile launches the model with. */
+  flags: string
   backend: string
   ctx: number | null
   parallel: number | null
   slots: string[]
+  /** The slots that launch with the profile right now. */
+  loaded: string[]
 }
 
 export interface BackendRow {
@@ -439,6 +443,13 @@ export function applyPulls(catalog: ModelRow[], pulls: PullRow[]): ModelRow[] {
   })
 }
 
+/** The mark of a profile row: whether a slot launches with it right now. */
+export function profileMark(profile: ProfileRow): { tone: Tone; tip: string } {
+  if (profile.loaded.length > 0) return { tone: 'ok', tip: `${COPY.state.inUse}: ${profile.loaded.join(', ')}` }
+  if (profile.slots.length > 0) return { tone: 'idle', tip: COPY.state.slotsUse }
+  return { tone: 'idle', tip: COPY.state.unused }
+}
+
 /** The profiles of the box. */
 export function profileRows(profiles: unknown[], slots: SlotRow[] = []): ProfileRow[] {
   return asList(profiles).map((p) => {
@@ -453,12 +464,21 @@ export function profileRows(profiles: unknown[], slots: SlotRow[] = []): Profile
       name,
       builtIn: o.seed === true,
       description: str(o.intent) ?? '',
+      flags,
       backend: backendLabel(engine, device),
       ctx: num(o.ctx_size),
       parallel: parallel === undefined ? null : Number(parallel),
       slots: slots.filter((s) => s.profile === name).map((s) => s.name),
+      loaded: slots.filter((s) => s.profile === name && s.state === 'loaded').map((s) => s.name),
     }
   })
+}
+
+/** The flags of a profile with another number of parallel requests. */
+export function withParallel(flags: string, parallel: number | null): string {
+  if (parallel === null) return flags
+  if (/-np\s+\d+/.test(flags)) return flags.replace(/-np\s+\d+/, `-np ${parallel}`)
+  return `${flags} -np ${parallel}`.trim()
 }
 
 /** The backends of the box: one row per runner family. */

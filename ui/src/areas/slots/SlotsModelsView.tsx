@@ -7,8 +7,9 @@ import type { Agent } from '../../api/v2/types'
 import { toHash, type Route } from '../../app/route'
 import { Button, EmptyState, Tabs, toast, Unavailable } from '../../ui'
 import { COPY, say } from './copy'
-import { applyPulls, backendRows, catalogRows, modelRows, profileRows, providerRows, pullRows, ROUTES, slotRows, type SlotRow } from './rows'
+import { applyPulls, backendRows, catalogRows, modelRows, profileRows, providerRows, pullRows, ROUTES, slotRows, withParallel, type SlotRow } from './rows'
 import { ModelsTab, type ModelAction } from './ModelsTab'
+import { ProfilesTab, type ProfileAction } from './ProfilesTab'
 import { SlotDrawer } from './SlotDrawer'
 import { SlotModals, type SlotModal, type SlotModalBody } from './SlotModals'
 import { SlotsTab, type SlotAction } from './SlotsTab'
@@ -64,6 +65,9 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const addFromPath = useAreaMutation('POST', () => ROUTES.modelAddFromPath, { invalidate: [['models']] })
   const testProvider = useAreaMutation('POST', (body: { name: string }) => ROUTES.upstreamTest(body.name), { invalidate: [['upstreams']] })
   const removeProvider = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.upstream(body.name), { invalidate: [['upstreams']] })
+  const createProfile = useAreaMutation('POST', () => ROUTES.profiles, { invalidate: [['profiles']] })
+  const updateProfile = useAreaMutation('PUT', (body: { name: string; body: Record<string, unknown> }) => ROUTES.profile(body.name), { invalidate: [['profiles']] })
+  const deleteProfile = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.profile(body.name), { invalidate: [['profiles']] })
   const [drawer, setDrawer] = useState<SlotRow | null>(null)
   const [modal, setModal] = useState<SlotModal | null>(null)
 
@@ -139,6 +143,18 @@ export function SlotsModelsView({ route }: { route: Route }) {
     else if (action.kind === 'remove') void run(action.provider?.name ?? '', () => removeProvider.run({ name: action.provider?.name ?? '' }), say('removeFailed'))
   }
 
+  const onProfileAction = (action: ProfileAction) => {
+    const profile = action.profile
+    if (action.kind === 'save' && profile) {
+      const flags = withParallel(profile.flags, action.parallel ?? null)
+      const body = { name: action.name ?? profile.name, ctx_size: action.ctx ?? null, flags, intent: profile.description }
+      if (profile.builtIn) void run(body.name, () => createProfile.run(body), say('profileSaved'))
+      else void run(profile.name, () => updateProfile.run({ name: profile.name, body }), say('profileSaved'))
+    } else if (action.kind === 'delete' && profile) {
+      void run(profile.name, () => deleteProfile.run({ name: profile.name }), say('profileDeleted'))
+    }
+  }
+
   const inspect = async (repo: string): Promise<{ id: string; name: string; bytes: number | null }[]> => {
     const res = await api<{ variants?: { id: string; size_bytes?: number; info?: string }[] }>(ROUTES.modelInspect, {
       method: 'POST',
@@ -186,6 +202,8 @@ export function SlotsModelsView({ route }: { route: Route }) {
           onAction={onModelAction}
           onInspect={inspect}
         />
+      ) : tab === 'profiles' ? (
+        <ProfilesTab profiles={profiles} pending={pendingSlot} onAction={onProfileAction} />
       ) : (
         <EmptyState title={say('comingSoon')} />
       )}

@@ -119,6 +119,8 @@
   --cols-pulls-phone: auto 1fr auto;
   --cols-providers: 24px minmax(160px, 1fr) 96px 76px 132px 104px;
   --cols-providers-phone: auto 1fr auto;
+  --cols-profiles: 24px minmax(180px, 1fr) 150px 76px 76px 132px 104px;
+  --cols-profiles-phone: auto 1fr auto;
   /* area: memory */
   /* area: activity */
   /* area: settings */
