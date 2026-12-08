@@ -8,6 +8,10 @@ import {
   bankLabel,
   consolidationSummary,
   isPromoted,
+  observationsOn,
+  toBankCounts,
+  toBankRow,
+  toMemoryItem,
   memoryHow,
   privateBank,
   projectTag,
@@ -108,5 +112,24 @@ describe('memory hooks', () => {
   test('test_bank_label_names_the_shared_bank_or_its_agent', () => {
     expect(bankLabel({ id: SHARED_BANK, name: 'shared', kind: 'shared', agent: null, consolidation: true, memories: 1 })).toBe('shared')
     expect(bankLabel({ id: privateBank('scout'), name: 'scout', kind: 'private', agent: 'scout', consolidation: false, memories: 1 })).toBe('scout')
+  })
+})
+
+describe('engine rows', () => {
+  test('test_bank_row_reads_the_engine_fields', () => {
+    const row = toBankRow({ bank_id: 'hal0:agent:hermes', name: 'hermes', fact_count: 61 })
+    expect(row).toMatchObject({ id: 'hal0:agent:hermes', kind: 'private', agent: 'hermes', memories: 61 })
+    expect(toBankRow({ bank_id: 'hal0:shared', fact_count: 0 })).toMatchObject({ kind: 'shared', agent: null })
+  })
+
+  test('test_memory_row_reads_writer_and_time_from_the_engine_row', () => {
+    const m = toMemoryItem({ id: 'f', text: 't', mentioned_at: '2026-12-08T09:00:00Z', tags: ['agent:hermes', 'run:r1'] }, 'hal0:shared')
+    expect(m).toMatchObject({ agent: 'hermes', run: 'r1', created_at: '2026-12-08T09:00:00Z', bank: 'hal0:shared' })
+  })
+
+  test('test_counters_and_switch_come_from_stats_and_config', () => {
+    expect(toBankCounts({ pending_operations: 1, pending_consolidation: 2, failed_operations: 3, failed_consolidation: 4 })).toEqual({ waiting: 3, failed: 7 })
+    expect(observationsOn({ config: { enable_observations: true } })).toBe(true)
+    expect(observationsOn({})).toBe(false)
   })
 })

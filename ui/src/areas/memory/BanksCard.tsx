@@ -61,12 +61,18 @@ export function BanksCard(props: BanksCardProps) {
       cell: (b) => (b.agent ? <AgentMark name={b.agent} /> : null),
     },
     {
-      key: 'result',
-      header: COPY.header.result,
-      kind: 'text',
+      key: 'waiting',
+      header: COPY.header.waiting,
+      kind: 'num',
       phone: 'drop',
-      tip: (b) => b.last_result ?? '',
-      cell: (b) => b.last_result ?? '',
+      cell: (b) => count(b.waiting),
+    },
+    {
+      key: 'failed',
+      header: COPY.header.failed,
+      kind: 'num',
+      phone: 'drop',
+      cell: (b) => count(b.failed),
     },
     {
       key: 'actions',

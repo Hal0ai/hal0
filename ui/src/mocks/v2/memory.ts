@@ -10,6 +10,8 @@ import type { Bank, MemoryItem } from '../../api/v2/types'
 
 interface BankRow extends Bank {
   last_result: string | null
+  waiting?: number
+  failed?: number
 }
 
 interface KnowledgePageRow {
@@ -142,6 +144,38 @@ function store(state: MockState): Store {
   return s
 }
 
+/** A bank as the engine lists it (see engine-shapes.json). */
+const engineBank = (b: BankRow) => ({
+  bank_id: b.id,
+  name: b.name,
+  disposition: { skepticism: 3, literalism: 3, empathy: 3 },
+  mission: '',
+  fact_count: b.memories,
+  last_write_at: T,
+})
+
+/** A memory as the engine lists it: no kind or agent field, the writer rides in a tag. */
+const engineMemory = (m: MemoryItem) => ({
+  id: m.id,
+  text: m.text,
+  context: '',
+  date: m.created_at,
+  fact_type: 'world',
+  mentioned_at: m.created_at,
+  occurred_start: null,
+  occurred_end: null,
+  entities: '',
+  document_id: m.id,
+  chunk_id: `${m.id}_0`,
+  tags: [
+    ...m.tags.filter((t) => !t.startsWith('agent:')),
+    ...(m.agent ? [`agent:${m.agent}`] : []),
+    ...(m.install ? [`install:${m.install}`] : []),
+    ...(m.run ? [`run:${m.run}`] : []),
+    ...(m.promoted_from ? [`promoted_from:${m.promoted_from}`] : []),
+  ],
+})
+
 const ok = (body: unknown) => ({ status: 200, body })
 const missing = () => ({ status: 404, body: { error: { code: 'not_found', message: 'Not found' } } })
 const ID = '([^/]+)'
@@ -151,18 +185,28 @@ export const handlers: MockHandler[] = [
   {
     method: 'GET',
     path: new RegExp('^/api/memory/banks$'),
-    reply: (_req, state) => ok(store(state).banks),
+    reply: (_req, state) => ok({ banks: store(state).banks.map(engineBank), total: store(state).banks.length }),
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/config$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const bank = store(state).banks.find((x) => x.id === id)
+      if (!bank) return missing()
+      return ok({ bank_id: id, config: { enable_observations: bank.consolidation }, overrides: {} })
+    },
   },
   {
     method: 'PATCH',
-    path: new RegExp(`^/api/memory/banks/${ID}$`),
+    path: new RegExp(`^/api/memory/banks/${BANK}/config$`),
     reply: (req, state) => {
-      const body = (req.body ?? {}) as Record<string, unknown>
-      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
       const bank = store(state).banks.find((x) => x.id === id)
       if (!bank) return missing()
-      if (typeof body.consolidation === 'boolean') bank.consolidation = body.consolidation
-      return ok(bank)
+      const updates = ((req.body ?? {}) as { updates?: Record<string, unknown> }).updates ?? {}
+      if (typeof updates.enable_observations === 'boolean') bank.consolidation = updates.enable_observations
+      return ok({ bank_id: id, config: { enable_observations: bank.consolidation }, overrides: {} })
     },
   },
   {
@@ -183,7 +227,28 @@ export const handlers: MockHandler[] = [
     path: new RegExp(`^/api/memory/banks/${BANK}/memories$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
-      return ok(store(state).memories.filter((m) => m.bank === id))
+      const items = store(state).memories.filter((m) => m.bank === id).map(engineMemory)
+      return ok({ items, total: items.length, limit: 100, offset: 0 })
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/stats$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const bank = store(state).banks.find((x) => x.id === id)
+      if (!bank) return missing()
+      return ok({
+        bank_id: id,
+        total_nodes: bank.memories,
+        total_links: 0,
+        total_observations: 0,
+        pending_operations: bank.waiting ?? 0,
+        failed_operations: 0,
+        pending_consolidation: 0,
+        failed_consolidation: bank.failed ?? 0,
+        last_consolidated_at: T,
+      })
     },
   },
   {

@@ -75,6 +75,8 @@ export const COPY = {
     memories: 'Memories',
     agent: 'Agent',
     result: 'Result',
+    waiting: 'Waiting',
+    failed: 'Failed',
     page: 'Page',
     updated: 'Updated',
     name: 'Name',

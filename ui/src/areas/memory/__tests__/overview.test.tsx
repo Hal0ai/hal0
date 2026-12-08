@@ -10,8 +10,8 @@ import { OverviewTab, type Issue } from '../OverviewTab'
 import { COPY } from '../copy'
 
 const BANKS: BankRow[] = [
-  { id: 'hal0:shared', name: 'shared', kind: 'shared', agent: null, consolidation: true, memories: 128, last_result: '7 written' },
-  { id: 'hal0:agent:hal0', name: 'hal0', kind: 'private', agent: 'hal0', consolidation: false, memories: 34, last_result: null },
+  { id: 'hal0:shared', name: 'shared', kind: 'shared', agent: null, consolidation: true, memories: 128, last_result: '7 written', waiting: 0, failed: 0 },
+  { id: 'hal0:agent:hal0', name: 'hal0', kind: 'private', agent: 'hal0', consolidation: false, memories: 34, last_result: null, waiting: 0, failed: 0 },
 ]
 
 const slots = [
@@ -206,6 +206,16 @@ describe('overview tab', () => {
     const start = m.all('button').find((b) => b.textContent === COPY.action.start)
     expect(start).toBeTruthy()
     expect(m.q('.mm-vd').textContent).toContain(COPY.label.engine)
+    m.unmount()
+  })
+})
+
+describe('banks card counters', () => {
+  test('test_banks_card_shows_what_is_waiting_and_what_failed', () => {
+    const banks: BankRow[] = [{ ...BANKS[0], waiting: 4, failed: 2 }]
+    const m = mount(<BanksCard {...cardProps({ banks })} />)
+    expect(m.all('[data-col="waiting"]')[1].textContent).toBe('4')
+    expect(m.all('[data-col="failed"]')[1].textContent).toBe('2')
     m.unmount()
   })
 })

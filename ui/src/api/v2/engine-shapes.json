@@ -1,0 +1,79 @@
+{
+  "engine": [
+    {
+      "method": "GET",
+      "path": "/api/memory/banks",
+      "shape": {
+        "banks": [
+          {
+            "bank_id": "string",
+            "disposition": {
+              "empathy": "number",
+              "literalism": "number",
+              "skepticism": "number"
+            },
+            "fact_count": "number",
+            "last_write_at": "string",
+            "mission": "string",
+            "name": "string"
+          }
+        ],
+        "total": "number"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks/hal0%3Aagent%3Ahermes/memories",
+      "shape": {
+        "items": [
+          {
+            "chunk_id": "string",
+            "context": "string",
+            "date": "string",
+            "document_id": "string",
+            "entities": "string",
+            "fact_type": "string",
+            "id": "string",
+            "mentioned_at": "string",
+            "occurred_end": "null",
+            "occurred_start": "null",
+            "tags": [
+              "string"
+            ],
+            "text": "string"
+          }
+        ],
+        "limit": "number",
+        "offset": "number",
+        "total": "number"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks/hal0%3Aagent%3Ahermes/stats",
+      "shape": {
+        "bank_id": "string",
+        "failed_consolidation": "number",
+        "failed_operations": "number",
+        "last_consolidated_at": "string",
+        "pending_consolidation": "number",
+        "pending_operations": "number",
+        "total_links": "number",
+        "total_nodes": "number",
+        "total_observations": "number"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/memory/banks/hal0%3Aagent%3Ahermes/config",
+      "shape": {
+        "bank_id": "string",
+        "config": {
+          "enable_observations": "boolean",
+          "retain_chunk_size": "number"
+        },
+        "overrides": {}
+      }
+    }
+  ]
+}

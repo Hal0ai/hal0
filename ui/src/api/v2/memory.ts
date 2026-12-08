@@ -4,7 +4,7 @@
 // bank. The other routes this area reads are declared here, each cited to the
 // backend file that serves it, so the shared table stays one file per lane.
 import { useCallback, useRef, useState } from 'react'
-import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { Hal0Error, api, isSignedOut } from '../client'
 import { useAuthChallengeStore } from '../../stores/useAuthChallengeStore'
 import { V2 } from './endpoints'
@@ -17,7 +17,8 @@ const enc = encodeURIComponent
 export const SHARED_BANK = 'hal0:shared'
 
 /** One private bank per agent (backend plan lane E: src/hal0/memory/layout2.py). */
-export const privateBank = (agent: string): string => `hal0:agent:${agent}`
+const AGENT_BANK_PREFIX = 'hal0:agent:'
+export const privateBank = (agent: string): string => `${AGENT_BANK_PREFIX}${agent}`
 
 /** Routes this area reads that the shared 2.0 route table does not name. */
 export const MEM = {
@@ -25,6 +26,10 @@ export const MEM = {
   bankMemories: (bank: string) => `/api/memory/banks/${enc(bank)}/memories`,
   /** One memory of one bank; PATCH edits its text. src/hal0/api/routes/memory_admin.py:1082 */
   bankMemory: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/memories/${enc(id)}`,
+  /** The settings of one bank; `config.enable_observations` is its consolidation switch. src/hal0/api/routes/memory_admin.py:1014 */
+  bankConfig: (bank: string) => `/api/memory/banks/${enc(bank)}/config`,
+  /** Counters of one bank. src/hal0/api/routes/memory_admin.py:281 */
+  bankStats: (bank: string) => `/api/memory/banks/${enc(bank)}/stats`,
   /** Run consolidation for one bank now. src/hal0/api/routes/memory_admin.py:1195 */
   consolidate: (bank: string) => `/api/memory/banks/${enc(bank)}/consolidate`,
   /** Mental models of one bank. src/hal0/api/routes/memory_admin.py:1095 */
@@ -60,6 +65,10 @@ export const ENGINE_SERVICE = 'hindsight'
 export interface BankRow extends Bank {
   /** What the last consolidation run reported, in one line. Null when there was none. */
   last_result: string | null
+  /** Writes and consolidation runs the engine has not finished. */
+  waiting: number
+  /** Writes and consolidation runs that failed. */
+  failed: number
 }
 
 /** A knowledge page of a bank. */
@@ -94,20 +103,37 @@ const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v)
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {})
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 
-/** A bank record as the area reads it. A missing kind means the shared bank. */
+/** A bank record as the engine lists it (`bank_id`, `fact_count`; see engine-shapes.json). */
 export function toBankRow(raw: unknown): BankRow {
   const o = obj(raw)
-  const kind: Bank['kind'] = o.kind === 'private' ? 'private' : 'shared'
-  const agent = typeof o.agent === 'string' && o.agent ? o.agent : null
-  const id = str(o.id)
+  const id = str(o.bank_id) || str(o.id)
+  const agent = id.startsWith(AGENT_BANK_PREFIX) ? id.slice(AGENT_BANK_PREFIX.length) : null
+  // The 1.x private bank has no agent in its id; it is still not the shared one.
+  const kind: Bank['kind'] = id === SHARED_BANK || id === '' ? 'shared' : 'private'
   return {
     id,
     name: str(o.name) || (kind === 'shared' ? 'shared' : agent || id),
     kind,
     agent,
     consolidation: o.consolidation === true,
-    memories: num(o.memories),
+    memories: 'fact_count' in o ? num(o.fact_count) : num(o.memories),
     last_result: typeof o.last_result === 'string' ? o.last_result : null,
+    waiting: 0,
+    failed: 0,
+  }
+}
+
+/** Whether the engine consolidates a bank: `GET /banks/{id}/config` answers `{ config: { enable_observations } }`. */
+export function observationsOn(raw: unknown): boolean {
+  return obj(obj(raw).config).enable_observations === true
+}
+
+/** The counters of one bank that are waiting or failed, from `/banks/{id}/stats`. */
+export function toBankCounts(raw: unknown): { waiting: number; failed: number } {
+  const o = obj(raw)
+  return {
+    waiting: num(o.pending_operations) + num(o.pending_consolidation),
+    failed: num(o.failed_operations) + num(o.failed_consolidation),
   }
 }
 
@@ -118,20 +144,28 @@ export function toBankRows(raw: unknown): BankRow[] {
 }
 
 /** A memory record as the area reads it. */
+/** The value of a `name:value` tag. The engine row has no field for where a memory came from; hal0 writes it as tags. */
+const tagValue = (tags: string[], name: string): string | null => {
+  const hit = tags.find((t) => t.startsWith(`${name}:`))
+  return hit ? hit.slice(name.length + 1) : null
+}
+
 export function toMemoryItem(raw: unknown, fallbackBank = ''): MemoryItem {
   const o = obj(raw)
+  const tags = list(o.tags).filter((t): t is string => typeof t === 'string')
   const kind = o.kind === 'decision' || o.kind === 'outcome' || o.kind === 'plan' ? o.kind : 'fact'
+  // The engine row has no agent or time field of its own: the writer rides in an `agent:` tag, the time in `mentioned_at`.
   return {
     id: str(o.id),
     text: str(o.text),
     bank: str(o.bank) || fallbackBank,
-    tags: list(o.tags).filter((t): t is string => typeof t === 'string'),
+    tags,
     kind,
-    agent: str(o.agent),
-    install: typeof o.install === 'string' ? o.install : null,
-    run: typeof o.run === 'string' ? o.run : null,
-    promoted_from: typeof o.promoted_from === 'string' ? o.promoted_from : null,
-    created_at: str(o.created_at),
+    agent: str(o.agent) || tagValue(tags, 'agent') || '',
+    install: tagValue(tags, 'install'),
+    run: tagValue(tags, 'run'),
+    promoted_from: tagValue(tags, 'promoted_from'),
+    created_at: str(o.created_at) || str(o.mentioned_at) || str(o.date),
   }
 }
 
@@ -215,8 +249,25 @@ function useMemoryMutation<TBody, TOut>(
 /** Every bank, with its consolidation state. */
 export function useBanks(): AreaQuery<BankRow[]> {
   const q = useAreaQuery<unknown>(BANKS_KEY, V2.banks)
+  const rows = q.status === 'ok' ? toBankRows(q.data) : []
+  // The counters and the consolidation switch are not in the list: one read each per bank. A bank whose
+  // reads fail shows none and off; it does not blank the list.
+  const stats = useQueries({
+    queries: rows.map((b) => ({ queryKey: [...BANKS_KEY, 'stats', b.id], queryFn: () => api<unknown>(MEM.bankStats(b.id)), retry: false })),
+  })
+  const configs = useQueries({
+    queries: rows.map((b) => ({ queryKey: [...BANKS_KEY, 'config', b.id], queryFn: () => api<unknown>(MEM.bankConfig(b.id)), retry: false })),
+  })
   if (q.status !== 'ok') return q
-  return { status: 'ok', data: toBankRows(q.data) }
+  return {
+    status: 'ok',
+    data: rows.map((b, i) => ({ ...b, ...toBankCounts(stats[i]?.data), consolidation: observationsOn(configs[i]?.data) })),
+  }
+}
+
+/** Consolidation is the engine's `enable_observations` bank setting; the config update is partial. */
+async function setObservations(bank: string, on: boolean): Promise<void> {
+  await api(MEM.bankConfig(bank), { method: 'PATCH', body: { updates: { enable_observations: on } } })
 }
 
 export interface BankToggle {
@@ -225,11 +276,10 @@ export interface BankToggle {
 }
 
 /** Turn consolidation on or off for one bank. */
-export function useSetBankConsolidation(): MemoryMutation<BankToggle, BankRow> {
-  return useMemoryMutation<BankToggle, BankRow>(
+export function useSetBankConsolidation(): MemoryMutation<BankToggle, void> {
+  return useMemoryMutation<BankToggle, void>(
     async (b) => {
-      const raw = await api<unknown>(V2.bank(b.id), { method: 'PATCH', body: { consolidation: b.consolidation } })
-      return toBankRow(raw)
+      await setObservations(b.id, b.consolidation)
     },
     [BANKS_KEY],
   )
@@ -245,7 +295,7 @@ export function useSetAllConsolidation(): MemoryMutation<AllBanksToggle, void> {
   return useMemoryMutation<AllBanksToggle, void>(
     async (b) => {
       for (const id of b.ids) {
-        await api(V2.bank(id), { method: 'PATCH', body: { consolidation: b.consolidation } })
+        await setObservations(id, b.consolidation)
       }
     },
     [BANKS_KEY],

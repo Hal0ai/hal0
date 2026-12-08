@@ -36,8 +36,8 @@ function serveFetch(): ReturnType<typeof vi.fn> {
 afterEach(() => vi.unstubAllGlobals())
 
 const BANKS: BankRow[] = [
-  { id: 'hal0:shared', name: 'shared', kind: 'shared', agent: null, consolidation: true, memories: 3, last_result: null },
-  { id: 'hal0:agent:hal0', name: 'hal0', kind: 'private', agent: 'hal0', consolidation: false, memories: 1, last_result: null },
+  { id: 'hal0:shared', name: 'shared', kind: 'shared', agent: null, consolidation: true, memories: 3, last_result: null, waiting: 0, failed: 0 },
+  { id: 'hal0:agent:hal0', name: 'hal0', kind: 'private', agent: 'hal0', consolidation: false, memories: 1, last_result: null, waiting: 0, failed: 0 },
 ]
 
 const ITEMS: MemoryItem[] = [
