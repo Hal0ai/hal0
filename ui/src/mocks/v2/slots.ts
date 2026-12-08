@@ -1,5 +1,571 @@
-import type { MockHandler } from './handlers'
+// Mock routes for the Slots and models area. The shapes mirror the backend routes the
+// area reads (src/hal0/api/routes/slots.py, models.py, profiles.py, runner_images.py,
+// providers.py). Fictional names only.
+//
+// The long variant (Review Focus 2: names and values longer than the samples) is
+// selected by `state.variant === 'long'`; no separate handler list is needed.
+import type { MockHandler, MockState } from './handlers'
 
-/** Handlers for the slots area; each lane fills this file and its own long variant. */
-export const handlers: MockHandler[] = []
-export const long: MockHandler[] = []
+interface SlotFixture {
+  name: string
+  status: string
+  model: string | null
+  type: string
+  group: string
+  backend: string
+  device: string
+  provider: string
+  profile: string | null
+  mem_mb: number | null
+  metrics: { tokens_per_sec?: number; ctx?: number }
+  metadata?: Record<string, unknown>
+}
+
+interface ProfileFixture {
+  name: string
+  flags: string
+  resolved_flags: string
+  ctx_size: number | null
+  seed: boolean
+  runner: string | null
+  runtime_family: string
+  intent: string
+  used_by: string[]
+}
+
+interface ModelFixture {
+  id: string
+  name: string
+  size_bytes: number
+  capabilities: string[]
+  hf_repo: string
+  origin: string
+  installed: boolean
+  update_available?: boolean
+  metadata?: { context_length?: number }
+}
+
+interface PullFixture {
+  model_id: string
+  state: string
+  bytes_downloaded: number
+  bytes_total: number
+  hf_repo: string
+  error?: string
+}
+
+interface Store {
+  slots: SlotFixture[]
+  models: ModelFixture[]
+  profiles: ProfileFixture[]
+  pulls: PullFixture[]
+}
+
+const GB = 1024 ** 3
+
+const defaultSlots = (): SlotFixture[] => [
+  {
+    name: 'agent',
+    status: 'serving',
+    model: 'qwen3-8b-q4',
+    type: 'llm',
+    group: 'chat',
+    backend: 'vulkan',
+    device: 'gpu-vulkan',
+    provider: 'llama-server',
+    profile: 'agent',
+    mem_mb: 6144,
+    metrics: { tokens_per_sec: 42.5, ctx: 32768 },
+  },
+  {
+    name: 'code',
+    status: 'ready',
+    model: 'qwen3-coder-30b-q4',
+    type: 'llm',
+    group: 'chat',
+    backend: 'rocm',
+    device: 'gpu-rocm',
+    provider: 'llama-server',
+    profile: 'code',
+    mem_mb: 18432,
+    metrics: { tokens_per_sec: 18.2, ctx: 65536 },
+  },
+  {
+    name: 'img',
+    status: 'offline',
+    model: 'flux1-dev-q4',
+    type: 'image',
+    group: 'image',
+    backend: 'rocm',
+    device: 'gpu-rocm',
+    provider: 'comfyui',
+    profile: null,
+    mem_mb: null,
+    metrics: {},
+  },
+  {
+    name: 'fast',
+    status: 'warming',
+    model: 'llama3-8b-q4',
+    type: 'llm',
+    group: 'chat',
+    backend: 'vulkan',
+    device: 'gpu-vulkan',
+    provider: 'llama-server',
+    profile: 'fast',
+    mem_mb: null,
+    metrics: {},
+  },
+  {
+    name: 'broken',
+    status: 'error',
+    model: 'llama3-8b-q4',
+    type: 'llm',
+    group: 'chat',
+    backend: 'vulkan',
+    device: 'gpu-vulkan',
+    provider: 'llama-server',
+    profile: null,
+    mem_mb: null,
+    metrics: {},
+    metadata: { error: 'The model file is missing on this box' },
+  },
+  {
+    name: 'scratch',
+    status: 'offline',
+    model: null,
+    type: 'llm',
+    group: 'chat',
+    backend: 'vulkan',
+    device: 'gpu-vulkan',
+    provider: 'llama-server',
+    profile: null,
+    mem_mb: null,
+    metrics: {},
+  },
+  {
+    name: 'stt',
+    status: 'ready',
+    model: 'whisper-small-q5',
+    type: 'transcription',
+    group: 'speech',
+    backend: 'cpu',
+    device: 'cpu',
+    provider: 'moonshine',
+    profile: null,
+    mem_mb: 512,
+    metrics: {},
+  },
+  {
+    name: 'tts',
+    status: 'offline',
+    model: 'kokoro-82m',
+    type: 'tts',
+    group: 'speech',
+    backend: 'cpu',
+    device: 'cpu',
+    provider: 'kokoro',
+    profile: null,
+    mem_mb: null,
+    metrics: {},
+  },
+  {
+    name: 'embed',
+    status: 'ready',
+    model: 'bge-m3-q4',
+    type: 'embedding',
+    group: 'apps',
+    backend: 'npu',
+    device: 'npu',
+    provider: 'flm',
+    profile: null,
+    mem_mb: 1024,
+    metrics: {},
+  },
+  {
+    name: 'rerank',
+    status: 'offline',
+    model: 'bge-reranker-q4',
+    type: 'reranking',
+    group: 'apps',
+    backend: 'npu',
+    device: 'npu',
+    provider: 'flm',
+    profile: null,
+    mem_mb: null,
+    metrics: {},
+  },
+]
+
+const longSlots = (): SlotFixture[] => [
+  {
+    name: 'agent-with-a-very-long-configuration-name',
+    status: 'serving',
+    model: 'organisation-repository-model-with-a-long-identifier-q4_k_m',
+    type: 'llm',
+    group: 'chat',
+    backend: 'vulkan',
+    device: 'gpu-vulkan',
+    provider: 'llama-server',
+    profile: 'agent-with-a-very-long-configuration-name',
+    mem_mb: 6144,
+    metrics: { tokens_per_sec: 42.5, ctx: 32768 },
+  },
+  {
+    name: 'code',
+    status: 'ready',
+    model: 'qwen3-coder-30b-q4',
+    type: 'llm',
+    group: 'chat',
+    backend: 'rocm',
+    device: 'gpu-rocm',
+    provider: 'llama-server',
+    profile: 'code',
+    mem_mb: 18432,
+    metrics: { tokens_per_sec: 18.2, ctx: 65536 },
+  },
+]
+
+const defaultModels = (): ModelFixture[] => [
+  { id: 'qwen3-8b-q4', name: 'Qwen3 8B', size_bytes: 4.6 * GB, capabilities: ['chat'], hf_repo: 'Qwen/Qwen3-8B-GGUF', origin: 'local', installed: true, metadata: { context_length: 32768 } },
+  { id: 'qwen3-coder-30b-q4', name: 'Qwen3 Coder 30B', size_bytes: 18.2 * GB, capabilities: ['chat', 'tool-calling'], hf_repo: 'Qwen/Qwen3-Coder-30B-GGUF', origin: 'local', installed: true, metadata: { context_length: 65536 } },
+  { id: 'flux1-dev-q4', name: 'Flux 1 Dev', size_bytes: 11.4 * GB, capabilities: ['image'], hf_repo: 'black-forest-labs/FLUX.1-dev', origin: 'local', installed: true },
+  { id: 'whisper-small-q5', name: 'Whisper Small', size_bytes: 0.5 * GB, capabilities: ['transcription'], hf_repo: 'openai/whisper-small', origin: 'local', installed: true },
+  { id: 'kokoro-82m', name: 'Kokoro 82M', size_bytes: 0.3 * GB, capabilities: ['tts'], hf_repo: 'hexgrad/Kokoro-82M', origin: 'local', installed: true },
+  { id: 'bge-m3-q4', name: 'BGE M3', size_bytes: 1.2 * GB, capabilities: ['embed'], hf_repo: 'BAAI/bge-m3', origin: 'local', installed: true },
+  { id: 'bge-reranker-q4', name: 'BGE Reranker', size_bytes: 1.1 * GB, capabilities: ['rerank'], hf_repo: 'BAAI/bge-reranker-v2-m3', origin: 'local', installed: true },
+  { id: 'qwen3-235b-a22b-q4', name: 'Qwen3 235B A22B', size_bytes: 128 * GB, capabilities: ['chat'], hf_repo: 'Qwen/Qwen3-235B-A22B-GGUF', origin: 'local', installed: true },
+  { id: 'llama3-8b-q4', name: 'Llama 3 8B', size_bytes: 4.9 * GB, capabilities: ['chat'], hf_repo: 'meta-llama/Llama-3-8B-Instruct-GGUF', origin: 'local', installed: false, update_available: true },
+  {
+    id: 'organisation-repository-model-with-a-long-identifier-q4_k_m',
+    name: 'A model with a very long display name for the box',
+    size_bytes: 21.7 * GB,
+    capabilities: ['chat', 'vision'],
+    hf_repo: 'a-very-long-organisation-name/a-very-long-repository-name',
+    origin: 'local',
+    installed: true,
+    metadata: { context_length: 131072 },
+  },
+]
+
+const catalogue = () => ({
+  pullable: [
+    { id: 'qwen3-14b', display_name: 'Qwen3 14B', description: 'A general model for chat and tools.', family: 'qwen', size_gb: 8.9, vram_gb_min: 12, license: 'Apache-2.0', license_url: 'https://example.invalid/license', hf_repo: 'Qwen/Qwen3-14B-GGUF', hf_file: 'qwen3-14b-q4_k_m.gguf', mmproj_file: '', context_length: 40960 },
+    { id: 'llama3-70b', display_name: 'Llama 3 70B', description: 'A big model for hard work.', family: 'llama', size_gb: 42.5, vram_gb_min: 48, license: 'Llama-3', license_url: 'https://example.invalid/license', hf_repo: 'meta-llama/Llama-3-70B-Instruct-GGUF', hf_file: 'llama3-70b-q4_k_m.gguf', mmproj_file: '', context_length: 8192 },
+    { id: 'pixtral-12b', display_name: 'Pixtral 12B', description: 'A model that reads images.', family: 'pixtral', size_gb: 7.2, vram_gb_min: 16, license: 'Pixtral', license_url: 'https://example.invalid/license', hf_repo: 'mistralai/Pixtral-12B-GGUF', hf_file: 'pixtral-12b-q4_k_m.gguf', mmproj_file: 'pixtral-12b-mmproj-f16.gguf', context_length: 32768 },
+    {
+      id: 'a-model-with-a-very-long-catalog-identifier',
+      display_name: 'A catalog entry with a very long display name',
+      description: 'A long description that has to be cut with an ellipsis and kept in a tip.',
+      family: 'long',
+      size_gb: 30.4,
+      vram_gb_min: 40,
+      license: 'Apache-2.0',
+      license_url: 'https://example.invalid/license',
+      hf_repo: 'a-very-long-organisation-name/a-very-long-repository-name',
+      hf_file: 'model-q4_k_m.gguf',
+      mmproj_file: '',
+      context_length: 131072,
+    },
+  ],
+  counts: { pullable: 4, total: 4 },
+})
+
+const defaultPulls = (): PullFixture[] => [
+  { model_id: 'qwen3-14b', state: 'running', bytes_downloaded: 3.1 * GB, bytes_total: 8.9 * GB, hf_repo: 'Qwen/Qwen3-14B-GGUF' },
+  { model_id: 'llama3-70b', state: 'failed', bytes_downloaded: 0.4 * GB, bytes_total: 42.5 * GB, hf_repo: 'meta-llama/Llama-3-70B-Instruct-GGUF', error: 'The download stopped' },
+]
+
+const defaultProfiles = (): ProfileFixture[] => [
+  { name: 'agent', flags: '-fa on -ctk q8_0 -np 4', resolved_flags: '-fa on -ctk q8_0 -np 4', ctx_size: 32768, seed: true, runner: 'standard', runtime_family: 'llama-server', intent: 'Long-context agent', used_by: ['agent'] },
+  { name: 'code', flags: '-fa on -ctk q8_0 -np 2', resolved_flags: '-fa on -ctk q8_0 -np 2', ctx_size: 65536, seed: true, runner: 'standard', runtime_family: 'llama-server', intent: 'Coding agent', used_by: ['code'] },
+  { name: 'fast', flags: '-fa on -np 8', resolved_flags: '-fa on -np 8', ctx_size: 8192, seed: false, runner: 'standard', runtime_family: 'llama-server', intent: 'Short answers', used_by: ['fast'] },
+]
+
+const runnerImages = () => ({
+  images: [
+    { id: 'standard', image: 'ghcr.invalid/hal0/llamacpp-standard', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:aaaa' }, { tag: '2026.11.4', digest: 'sha256:bbbb' }], store_state: 'present', downloaded: true, title: 'Standard', tier: 'default' },
+    { id: 'cpu', image: 'ghcr.invalid/hal0/llamacpp-cpu', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:cccc' }], store_state: 'present', downloaded: true, title: 'CPU', tier: 'default' },
+    { id: 'flm', image: 'ghcr.invalid/hal0/flm-npu', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:dddd' }], store_state: 'present', downloaded: true, title: 'NPU (FastFlowLM)', tier: 'default' },
+    { id: 'kokoro', image: 'ghcr.invalid/hal0/kokoro', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:eeee' }], store_state: 'missing', downloaded: false, title: 'Kokoro speech', tier: 'default' },
+  ],
+  families: [
+    { family: 'standard', title: 'Standard', tier: 'default', effective_ref: 'ghcr.invalid/hal0/llamacpp-standard:2026.12.1', source: 'default', store_state: 'present', slots: ['agent', 'code'], pinned_slots: [], newest_release: { tag: '2026.12.4', digest: 'sha256:ffff' }, update_available: true },
+    { family: 'cpu', title: 'CPU', tier: 'default', effective_ref: 'ghcr.invalid/hal0/llamacpp-cpu:2026.12.1', source: 'default', store_state: 'present', slots: ['stt'], pinned_slots: [], newest_release: { tag: '2026.12.1', digest: 'sha256:cccc' }, update_available: false },
+    { family: 'flm', title: 'NPU (FastFlowLM)', tier: 'default', effective_ref: 'ghcr.invalid/hal0/flm-npu:2026.12.1', source: 'default', store_state: 'present', slots: ['embed'], pinned_slots: [], newest_release: { tag: '2026.12.1', digest: 'sha256:dddd' }, update_available: false },
+    { family: 'kokoro', title: 'Kokoro speech', tier: 'default', effective_ref: 'ghcr.invalid/hal0/kokoro:2026.12.1', source: 'default', store_state: 'missing', slots: [], pinned_slots: [], newest_release: { tag: '2026.12.1', digest: 'sha256:eeee' }, update_available: false },
+  ],
+})
+
+const upstreams = () => [
+  {
+    name: 'a-provider',
+    kind: 'remote',
+    url: 'https://models.example.invalid/v1',
+    description: 'Models that run somewhere else',
+    models: [
+      { id: 'provider-model-1', name: 'Provider model one', size_bytes: 3.2 * GB, metadata: { context_length: 16384 } },
+      { id: 'provider-model-2', name: 'Provider model two', size_bytes: 6.4 * GB, metadata: { context_length: 32768 } },
+    ],
+  },
+]
+
+const stores = new WeakMap<MockState, Store>()
+
+function storeFor(state: MockState): Store {
+  const found = stores.get(state)
+  if (found) return found
+  const long = state.variant === 'long'
+  const store: Store = {
+    slots: long ? longSlots() : defaultSlots(),
+    models: defaultModels(),
+    profiles: defaultProfiles(),
+    pulls: defaultPulls(),
+  }
+  stores.set(state, store)
+  return store
+}
+
+const ok = (body: unknown) => ({ status: 200, body })
+const missing = () => ({ status: 404, body: { error: { code: 'not_found', message: 'Not found' } } })
+const ID = '([^/]+)'
+
+export const handlers: MockHandler[] = [
+  {
+    method: 'GET',
+    path: /^\/api\/slots$/,
+    reply: (_req, state) => ok(storeFor(state).slots),
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/slots$/,
+    reply: (req, state) => {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const name = String(body.name ?? '').trim()
+      if (!name) return { status: 400, body: { error: { code: 'slots.bad_name', message: 'A slot needs a name' } } }
+      const store = storeFor(state)
+      if (store.slots.some((s) => s.name === name)) {
+        return { status: 409, body: { error: { code: 'slots.duplicate', message: 'That name is taken' } } }
+      }
+      const slot: SlotFixture = {
+        name,
+        status: 'offline',
+        model: typeof body.model === 'string' ? body.model : null,
+        type: String(body.type ?? 'llm'),
+        group: 'chat',
+        backend: 'vulkan',
+        device: 'gpu-vulkan',
+        provider: 'llama-server',
+        profile: typeof body.profile === 'string' ? body.profile : null,
+        mem_mb: null,
+        metrics: {},
+      }
+      store.slots.push(slot)
+      return ok(slot)
+    },
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/slots/${ID}/(load|unload|restart|swap)$`),
+    reply: (req, state) => {
+      const m = req.url.pathname.match(new RegExp(`^/api/slots/${ID}/(load|unload|restart|swap)$`)) as RegExpMatchArray
+      const name = decodeURIComponent(m[1])
+      const action = m[2]
+      const store = storeFor(state)
+      const slot = store.slots.find((s) => s.name === name)
+      if (!slot) return missing()
+      if (action === 'unload') slot.status = 'offline'
+      else if (action === 'restart') slot.status = 'ready'
+      else if (action === 'swap') {
+        const body = (req.body ?? {}) as Record<string, unknown>
+        if (typeof body.model === 'string') slot.model = body.model
+        slot.status = 'ready'
+      } else slot.status = 'ready'
+      return ok(slot)
+    },
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/slots/${ID}/rename$`),
+    reply: (req, state) => {
+      const m = req.url.pathname.match(new RegExp(`^/api/slots/${ID}/rename$`)) as RegExpMatchArray
+      const name = decodeURIComponent(m[1])
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const next = String(body.name ?? '').trim()
+      const store = storeFor(state)
+      const slot = store.slots.find((s) => s.name === name)
+      if (!slot) return missing()
+      if (!next) return { status: 400, body: { error: { code: 'slots.bad_name', message: 'A slot needs a name' } } }
+      slot.name = next
+      return ok(slot)
+    },
+  },
+  {
+    method: 'DELETE',
+    path: new RegExp(`^/api/slots/${ID}$`),
+    reply: (req, state) => {
+      const m = req.url.pathname.match(new RegExp(`^/api/slots/${ID}$`)) as RegExpMatchArray
+      const name = decodeURIComponent(m[1])
+      const store = storeFor(state)
+      const before = store.slots.length
+      store.slots = store.slots.filter((s) => s.name !== name)
+      if (store.slots.length === before) return missing()
+      return ok({ ok: true })
+    },
+  },
+  {
+    method: 'GET',
+    path: /^\/api\/models$/,
+    reply: (_req, state) => ok({ models: storeFor(state).models, count: storeFor(state).models.length }),
+  },
+  {
+    method: 'GET',
+    path: /^\/api\/models\/catalogue$/,
+    reply: () => ok(catalogue()),
+  },
+  {
+    method: 'GET',
+    path: /^\/api\/models\/pulls$/,
+    reply: (_req, state) => ok(storeFor(state).pulls),
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/models/${ID}/pull$`),
+    reply: (req, state) => {
+      const m = req.url.pathname.match(new RegExp(`^/api/models/${ID}/pull$`)) as RegExpMatchArray
+      const id = decodeURIComponent(m[1])
+      const store = storeFor(state)
+      if (!store.pulls.some((p) => p.model_id === id)) {
+        store.pulls.push({ model_id: id, state: 'running', bytes_downloaded: 0, bytes_total: 4 * GB, hf_repo: 'Qwen/Qwen3-8B-GGUF' })
+      }
+      return ok({ ok: true })
+    },
+  },
+  {
+    method: 'DELETE',
+    path: new RegExp(`^/api/models/${ID}$`),
+    reply: (req, state) => {
+      const m = req.url.pathname.match(new RegExp(`^/api/models/${ID}$`)) as RegExpMatchArray
+      const id = decodeURIComponent(m[1])
+      const store = storeFor(state)
+      const before = store.models.length
+      store.models = store.models.filter((x) => x.id !== id)
+      if (store.models.length === before) return missing()
+      return ok({ ok: true })
+    },
+  },
+  {
+    method: 'GET',
+    path: /^\/api\/profiles$/,
+    reply: (_req, state) => ok(storeFor(state).profiles),
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/profiles$/,
+    reply: (req, state) => {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const name = String(body.name ?? '').trim()
+      const store = storeFor(state)
+      if (store.profiles.some((p) => p.name === name)) {
+        return { status: 409, body: { error: { code: 'profiles.duplicate', message: 'That name is taken' } } }
+      }
+      const profile: ProfileFixture = {
+        name,
+        flags: String(body.flags ?? ''),
+        resolved_flags: String(body.flags ?? ''),
+        ctx_size: typeof body.ctx_size === 'number' ? body.ctx_size : null,
+        seed: false,
+        runner: typeof body.runner === 'string' ? body.runner : null,
+        runtime_family: 'llama-server',
+        intent: typeof body.intent === 'string' ? body.intent : '',
+        used_by: [],
+      }
+      store.profiles.push(profile)
+      return ok(profile)
+    },
+  },
+  {
+    method: 'PUT',
+    path: new RegExp(`^/api/profiles/${ID}$`),
+    reply: (req, state) => {
+      const m = req.url.pathname.match(new RegExp(`^/api/profiles/${ID}$`)) as RegExpMatchArray
+      const name = decodeURIComponent(m[1])
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const store = storeFor(state)
+      const profile = store.profiles.find((p) => p.name === name)
+      if (!profile) return missing()
+      if (profile.seed) return { status: 409, body: { error: { code: 'profiles.seed_immutable', message: 'Built-in profiles are read-only' } } }
+      if (typeof body.ctx_size === 'number') profile.ctx_size = body.ctx_size
+      if (typeof body.flags === 'string') profile.flags = body.flags
+      if (typeof body.intent === 'string') profile.intent = body.intent
+      return ok(profile)
+    },
+  },
+  {
+    method: 'DELETE',
+    path: new RegExp(`^/api/profiles/${ID}$`),
+    reply: (req, state) => {
+      const m = req.url.pathname.match(new RegExp(`^/api/profiles/${ID}$`)) as RegExpMatchArray
+      const name = decodeURIComponent(m[1])
+      const store = storeFor(state)
+      const profile = store.profiles.find((p) => p.name === name)
+      if (!profile) return missing()
+      if (profile.seed) return { status: 409, body: { error: { code: 'profiles.seed_immutable', message: 'Built-in profiles are read-only' } } }
+      store.profiles = store.profiles.filter((p) => p.name !== name)
+      return ok({ ok: true })
+    },
+  },
+  {
+    method: 'GET',
+    path: /^\/api\/runner-images$/,
+    reply: () => ok(runnerImages()),
+  },
+  {
+    method: 'GET',
+    path: /^\/api\/hardware$/,
+    reply: () => ok({ vram_total_mb: 32768, gtt_total_mb: 0, ram_total_mb: 32768 }),
+  },
+  {
+    method: 'GET',
+    path: /^\/api\/backends$/,
+    reply: () => ok([]),
+  },
+  {
+    method: 'DELETE',
+    path: /^\/api\/backends\/([^/]+)$/,
+    reply: () => ok({ ok: true }),
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/runner-images\/sync$/,
+    reply: () => ok({ ok: true }),
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/runner-images\/restart-affected$/,
+    reply: () => ok({ ok: true }),
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/runner-images\/([^/]+)\/pull$/,
+    reply: () => ok({ ok: true }),
+  },
+  {
+    method: 'DELETE',
+    path: /^\/api\/runner-images\/([^/]+)\/tags\/([^/]+)$/,
+    reply: () => ok({ ok: true }),
+  },
+  {
+    method: 'GET',
+    path: /^\/api\/upstreams$/,
+    reply: () => ok(upstreams()),
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/upstreams/${ID}/test$`),
+    reply: (req) => {
+      const m = req.url.pathname.match(new RegExp(`^/api/upstreams/${ID}/test$`)) as RegExpMatchArray
+      return ok({ name: decodeURIComponent(m[1]), ok: true, latency_ms: 42 })
+    },
+  },
+]

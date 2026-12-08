@@ -5,7 +5,7 @@ import './Menu.css'
 
 export interface MenuProps {
   label: string
-  items: { key: string; label: string; icon?: IconName; danger?: boolean; onSelect: () => void }[]
+  items: { key: string; label: string; icon?: IconName; danger?: boolean; disabled?: boolean; tip?: string; onSelect: () => void }[]
   trigger: ReactElement<{ onClick?: () => void; 'aria-haspopup'?: string; 'aria-expanded'?: boolean }>
 }
 
@@ -44,7 +44,10 @@ export function Menu({ label, items, trigger }: MenuProps) {
                 type="button"
                 role="menuitem"
                 className={`u-menu-item${it.danger ? ' u-menu-danger' : ''}`}
+                disabled={it.disabled}
+                data-tip={it.tip}
                 onClick={() => {
+                  if (it.disabled) return
                   setOpen(false)
                   it.onSelect()
                 }}

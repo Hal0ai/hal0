@@ -117,6 +117,18 @@
   --cols-installs: 24px minmax(0, 1fr) 92px 64px 24px 72px minmax(0, 200px);
   --cols-installs-phone: 24px minmax(0, 1fr) 72px minmax(0, 120px);
   /* area: slots */
+  --cols-slots: 24px 132px minmax(160px, 1fr) 150px 76px 92px 76px 132px 104px;
+  --cols-slots-phone: auto auto 1fr;
+  --cols-models: 24px minmax(160px, 1fr) 96px 76px 132px 104px;
+  --cols-models-phone: auto 1fr auto;
+  --cols-pulls: 24px minmax(160px, 1fr) 96px 76px 160px 104px;
+  --cols-pulls-phone: auto 1fr auto;
+  --cols-providers: 24px minmax(160px, 1fr) 96px 76px 132px 104px;
+  --cols-providers-phone: auto 1fr auto;
+  --cols-profiles: 24px minmax(180px, 1fr) 150px 76px 76px 132px 104px;
+  --cols-profiles-phone: auto 1fr auto;
+  --cols-backends: 24px minmax(160px, 1fr) 120px minmax(160px, 1fr) 132px 132px 104px;
+  --cols-backends-phone: auto 1fr auto;
   /* area: memory */
   /* area: activity */
   --cols-hardware: 10rem 6rem 6rem;

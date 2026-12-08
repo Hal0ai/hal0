@@ -39,6 +39,12 @@ export type IconName =
   | 'copy'
   | 'trash'
   | 'refresh'
+  | 'play'
+  | 'put'
+  | 'pause'
+  | 'eye'
+  | 'update'
+  | 'back'
 
 export const ICON_PATHS: Record<IconName, string> = {
   'chat': '<path d="M4 5h16v11H9l-5 4z"/>',
@@ -80,4 +86,10 @@ export const ICON_PATHS: Record<IconName, string> = {
   'copy': '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>',
   'trash': '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
   'refresh': '<path d="M20 12a8 8 0 1 1-2.3-5.7"/><path d="M20 4v5h-5"/>',
+  'play': '<path d="M8 5.5v13l11-6.5z"/>',
+  'put': '<path d="M3 12h11M10 8l4 4-4 4"/><path d="M18 5v14"/>',
+  'pause': '<path d="M9 5v14M15 5v14"/>',
+  'eye': '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  'update': '<path d="M12 20V8M7 12l5-5 5 5M5 4h14"/>',
+  'back': '<path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4v5h5"/>',
 }

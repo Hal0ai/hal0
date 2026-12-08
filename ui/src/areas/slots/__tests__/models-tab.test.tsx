@@ -1,0 +1,183 @@
+// @vitest-environment happy-dom
+import { act } from 'react'
+import { describe, expect, test } from 'vitest'
+import { mount } from '../../../test/mount'
+import { ModelsTab } from '../ModelsTab'
+import { modelRows, providerRows, pullRows, slotRows } from '../rows'
+
+const GB = 1024 ** 3
+
+const wire = (over: Record<string, unknown> = {}) => ({
+  name: 'agent',
+  status: 'serving',
+  model: 'qwen3-8b-q4',
+  type: 'llm',
+  group: 'chat',
+  backend: 'vulkan',
+  device: 'gpu-vulkan',
+  provider: 'llama-server',
+  profile: 'agent',
+  mem_mb: 1024,
+  metrics: { tokens_per_sec: 42.5, ctx: 32768 },
+  ...over,
+})
+
+const q = (sel: string): HTMLElement => {
+  const el = document.body.querySelector<HTMLElement>(sel)
+  if (!el) throw new Error(`no element matches "${sel}"`)
+  return el
+}
+
+const button = (label: string): HTMLButtonElement => {
+  const scope = document.body.querySelector('.u-modal') ?? document.body
+  const found = [...scope.querySelectorAll<HTMLButtonElement>('button')].find((b) => (b.textContent ?? '').trim().startsWith(label))
+  if (!found) throw new Error(`no button "${label}"`)
+  return found
+}
+
+async function clickText(m: ReturnType<typeof mount>, text: string): Promise<void> {
+  const el = [...m.container.querySelectorAll<HTMLElement>('button')].find((b) => (b.textContent ?? '').trim().startsWith(text))
+  if (!el) throw new Error(`no button "${text}"`)
+  await act(async () => {
+    el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+  })
+}
+
+async function type(input: HTMLInputElement, value: string): Promise<void> {
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    setter?.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+
+async function choose(select: HTMLSelectElement, value: string): Promise<void> {
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
+    setter?.call(select, value)
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+
+const models = modelRows([
+  { id: 'qwen3-8b-q4', name: 'qwen3-8b-q4', size_bytes: 4 * GB, capabilities: ['chat'], metadata: { context_length: 32768 } },
+  { id: 'llama3-8b-q4', name: 'llama3-8b-q4', size_bytes: 5 * GB, capabilities: ['chat'], update_available: true },
+  { id: 'a-model-with-a-very-long-name-that-has-to-be-cut', name: 'a-model-with-a-very-long-name-that-has-to-be-cut', size_bytes: 6 * GB, capabilities: ['chat'] },
+])
+
+const inUse = modelRows([{ id: 'qwen3-8b-q4', name: 'qwen3-8b-q4', size_bytes: 4 * GB, capabilities: ['chat'] }], slotRows([wire()]))
+
+function tab(over: Partial<Parameters<typeof ModelsTab>[0]> = {}) {
+  return mount(
+    <ModelsTab
+      box={models}
+      catalog={[]}
+      pulls={[]}
+      providers={[]}
+      freeBytes={32 * GB}
+      pending={null}
+      onAction={() => undefined}
+      onInspect={async () => []}
+      {...over}
+    />,
+  )
+}
+
+describe('models tab', () => {
+  test('test_box_and_catalog_switch', async () => {
+    const catalog = modelRows([{ id: 'qwen3-14b', name: 'qwen3-14b', size_bytes: 9 * GB, capabilities: ['chat'] }])
+    const m = tab({ catalog })
+    expect(m.text()).toContain('qwen3-8b-q4')
+    await m.click('.u-seg-opt:nth-child(2)')
+    expect(m.text()).toContain('qwen3-14b')
+    m.unmount()
+  })
+
+  test('test_pull_progress_and_cancel', () => {
+    const pulls = pullRows([{ model_id: 'qwen3-14b', state: 'running', bytes_downloaded: 4 * GB, bytes_total: 8 * GB, hf_repo: 'Qwen/Qwen3-14B-GGUF' }])
+    const m = tab({ pulls })
+    expect(m.text()).toContain('50%')
+    const cancel = m.all('.slots-acts .u-iconbtn').find((b) => b.getAttribute('aria-label') === 'Cancel')
+    expect(cancel).toBeTruthy()
+    m.unmount()
+  })
+
+  test('test_failed_pull_tip_has_reason_and_retry', () => {
+    const pulls = pullRows([{ model_id: 'qwen3-14b', state: 'failed', bytes_downloaded: 1, bytes_total: 8, hf_repo: 'Qwen/Qwen3-14B-GGUF', error: 'The download stopped' }])
+    const m = tab({ pulls })
+    expect(m.q('[role=cell][data-col=state] .u-mark').getAttribute('data-tip')).toContain('The download stopped')
+    const retry = m.all('.slots-acts .u-iconbtn').find((b) => b.getAttribute('aria-label') === 'Pull')
+    expect(retry).toBeTruthy()
+    m.unmount()
+  })
+
+  test('test_add_by_repo_validates_owner_slash_name', async () => {
+    const m = tab()
+    await clickText(m, 'Add a model')
+    expect(button('Pull').disabled).toBe(true)
+    await type(q('.u-modal input') as HTMLInputElement, 'no-slash')
+    expect(button('Pull').disabled).toBe(true)
+    await type(q('.u-modal input') as HTMLInputElement, 'owner/name')
+    expect(button('Pull').disabled).toBe(false)
+    m.unmount()
+  })
+
+  test('test_add_from_file_rejects_empty_path', async () => {
+    const m = tab()
+    await clickText(m, 'Add a model')
+    const fileTab = q('.u-modal .u-seg-opt:nth-child(2)')
+    await act(async () => {
+      fileTab.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    expect(button('Add').disabled).toBe(true)
+    await type(q('.u-modal input') as HTMLInputElement, '/var/lib/hal0/models/model.gguf')
+    expect(button('Add').disabled).toBe(false)
+    m.unmount()
+  })
+
+  test('test_delete_model_in_use_names_slots_and_needs_confirm', async () => {
+    const m = tab({ box: inUse })
+    const del = m.all('.slots-acts .u-iconbtn').find((b) => b.getAttribute('aria-label') === 'Delete')
+    expect(del?.hasAttribute('disabled')).toBe(true)
+    expect(del?.getAttribute('data-tip')).toContain('agent')
+    await m.click('.slots-acts .u-menu .u-iconbtn')
+    const item = [...document.body.querySelectorAll<HTMLElement>('[role=menuitem]')].find((b) => b.textContent === 'Delete')
+    expect(item?.hasAttribute('disabled')).toBe(true)
+    expect(item?.getAttribute('data-tip')).toContain('agent')
+    m.unmount()
+  })
+
+  test('test_update_all_counts_only_models_with_updates', () => {
+    const m = tab()
+    const all = m.all('.slots-tools .u-btn').find((b) => (b.textContent ?? '').includes('Update all'))
+    expect(all?.textContent).toContain('(1)')
+    m.unmount()
+  })
+
+  test('test_provider_test_result_is_a_mark_with_tip', async () => {
+    const providers = providerRows([{ name: 'a-provider', kind: 'remote', description: 'Models somewhere else', models: [{ id: 'm1', name: 'provider model', size_bytes: GB }] }])
+    const m = tab({ providers })
+    await m.click('.u-seg-opt:nth-child(3)')
+    const mark = m.q('.u-list-group .u-mark')
+    expect(mark.getAttribute('data-tip')).toBeTruthy()
+    const test = m.all('.u-list-group .u-iconbtn').find((b) => b.getAttribute('aria-label') === 'Test connection')
+    expect(test).toBeTruthy()
+    m.unmount()
+  })
+
+  test('test_long_repo_name_ellipsis_with_tip', () => {
+    const m = tab()
+    const cell = m.all('[role=cell][data-col=model]').find((c) => (c.textContent ?? '').includes('a-model-with-a-very-long-name'))
+    expect(cell?.className).toContain('u-list-trunc')
+    expect(cell?.getAttribute('data-tip')).toContain('a-model-with-a-very-long-name')
+    m.unmount()
+  })
+
+  test('test_the_words_hub_and_model_hub_never_appear', () => {
+    const m = tab({ catalog: modelRows([{ id: 'qwen3-14b', name: 'qwen3-14b', size_bytes: 9 * GB, capabilities: ['chat'] }]) })
+    expect(m.text().toLowerCase()).not.toContain('hub')
+    expect(document.body.textContent?.toLowerCase() ?? '').not.toContain('hub')
+    m.unmount()
+  })
+})

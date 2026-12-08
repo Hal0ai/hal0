@@ -1,0 +1,217 @@
+// @vitest-environment happy-dom
+import { act } from 'react'
+import { describe, expect, test, vi } from 'vitest'
+import { mount } from '../../../test/mount'
+import { SlotModals } from '../SlotModals'
+import { SlotsTab } from '../SlotsTab'
+import { modelRows, slotRows } from '../rows'
+
+const GB = 1024 ** 3
+
+const wire = (over: Record<string, unknown> = {}) => ({
+  name: 'agent',
+  status: 'serving',
+  model: 'qwen3-8b-q4',
+  type: 'llm',
+  group: 'chat',
+  backend: 'vulkan',
+  device: 'gpu-vulkan',
+  provider: 'llama-server',
+  profile: 'agent',
+  mem_mb: 1024,
+  metrics: { tokens_per_sec: 42.5, ctx: 32768 },
+  ...over,
+})
+
+/** The overlays live in a portal, so the queries look at the document. */
+const q = (sel: string): HTMLElement => {
+  const el = document.body.querySelector<HTMLElement>(sel)
+  if (!el) throw new Error(`no element matches "${sel}"`)
+  return el
+}
+
+const all = (sel: string): HTMLElement[] => [...document.body.querySelectorAll<HTMLElement>(sel)]
+
+const button = (label: string): HTMLButtonElement => {
+  const found = all('button').find((b) => (b.textContent ?? '').trim() === label)
+  if (!found) throw new Error(`no button "${label}"`)
+  return found as HTMLButtonElement
+}
+
+async function choose(select: HTMLSelectElement, value: string): Promise<void> {
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set
+    setter?.call(select, value)
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+
+async function type(input: HTMLInputElement, value: string): Promise<void> {
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    setter?.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
+
+const models = modelRows([
+  { id: 'chat-model', name: 'chat-model', size_bytes: 2 * GB, capabilities: ['chat'] },
+  { id: 'embed-model', name: 'embed-model', size_bytes: GB, capabilities: ['embed'] },
+  { id: 'big-model', name: 'big-model', size_bytes: 64 * GB, capabilities: ['chat'] },
+])
+
+describe('slot actions', () => {
+  test('test_swap_shows_fit_before_start', async () => {
+    const row = slotRows([wire()])[0]
+    const m = mount(
+      <SlotModals
+        modal={{ kind: 'swap', row }}
+        models={models}
+        profiles={[]}
+        slots={[row]}
+        freeBytes={8 * GB}
+        onClose={() => undefined}
+        onConfirm={async () => undefined}
+      />,
+    )
+    await choose(q('select[aria-label=Model]') as HTMLSelectElement, 'chat-model')
+    expect(document.body.textContent).toContain('It fits.')
+    expect(button('Swap').disabled).toBe(false)
+    m.unmount()
+  })
+
+  test('test_swap_that_does_not_fit_disables_start_and_says_how_much_short', async () => {
+    const row = slotRows([wire()])[0]
+    const m = mount(
+      <SlotModals
+        modal={{ kind: 'swap', row }}
+        models={models}
+        profiles={[]}
+        slots={[row]}
+        freeBytes={GB}
+        onClose={() => undefined}
+        onConfirm={async () => undefined}
+      />,
+    )
+    await choose(q('select[aria-label=Model]') as HTMLSelectElement, 'big-model')
+    expect(document.body.textContent).toContain('Short by')
+    expect(button('Swap').disabled).toBe(true)
+    m.unmount()
+  })
+
+  test('test_create_name_rule_and_duplicate_refused', async () => {
+    const rows = slotRows([wire()])
+    const m = mount(
+      <SlotModals
+        modal={{ kind: 'create' }}
+        models={models}
+        profiles={[]}
+        slots={rows}
+        freeBytes={8 * GB}
+        onClose={() => undefined}
+        onConfirm={async () => undefined}
+      />,
+    )
+    expect(button('Create').disabled).toBe(true)
+    await type(q('input') as HTMLInputElement, 'Bad Name')
+    expect(button('Create').disabled).toBe(true)
+    await type(q('input') as HTMLInputElement, 'agent')
+    expect(button('Create').disabled).toBe(true)
+    expect(document.body.textContent).toContain('That name is taken.')
+    await type(q('input') as HTMLInputElement, 'worker')
+    expect(button('Create').disabled).toBe(false)
+    m.unmount()
+  })
+
+  test('test_create_utility_slot_offers_only_matching_models', async () => {
+    const rows = slotRows([wire()])
+    const m = mount(
+      <SlotModals
+        modal={{ kind: 'create' }}
+        models={models}
+        profiles={[]}
+        slots={rows}
+        freeBytes={8 * GB}
+        onClose={() => undefined}
+        onConfirm={async () => undefined}
+      />,
+    )
+    const options = () => [...(q('select[aria-label=Model]') as HTMLSelectElement).options].map((o) => o.value)
+    expect(options()).toEqual(['', 'chat-model', 'big-model'])
+    await choose(q('select[aria-label=Kind]') as HTMLSelectElement, 'embed')
+    expect(options()).toEqual(['', 'embed-model'])
+    m.unmount()
+  })
+
+  test('test_rename_warns_callers_keep_working_by_address', () => {
+    const row = slotRows([wire()])[0]
+    const m = mount(
+      <SlotModals
+        modal={{ kind: 'rename', row }}
+        models={models}
+        profiles={[]}
+        slots={[row]}
+        freeBytes={8 * GB}
+        onClose={() => undefined}
+        onConfirm={async () => undefined}
+      />,
+    )
+    expect(document.body.textContent).toContain('Callers keep working')
+    m.unmount()
+  })
+
+  test('test_delete_with_callers_needs_typed_name', async () => {
+    const row = slotRows([wire()], [
+      { name: 'hal0', kind: 'hermes-profile', created_at: '', grants: { slots: ['agent'], default_slot: 'agent', shared: 'read', private_read: true, private_write: false, tools: [], may_run: [] } },
+    ])[0]
+    const m = mount(
+      <SlotModals
+        modal={{ kind: 'delete', row }}
+        models={models}
+        profiles={[]}
+        slots={[row]}
+        freeBytes={8 * GB}
+        onClose={() => undefined}
+        onConfirm={async () => undefined}
+      />,
+    )
+    expect(button('Delete').disabled).toBe(true)
+    await type(q('input') as HTMLInputElement, 'agent')
+    expect(button('Delete').disabled).toBe(false)
+    m.unmount()
+  })
+
+  test('test_delete_failure_keeps_row', async () => {
+    const row = slotRows([wire()])[0]
+    const m = mount(
+      <SlotModals
+        modal={{ kind: 'delete', row }}
+        models={models}
+        profiles={[]}
+        slots={[row]}
+        freeBytes={8 * GB}
+        onClose={() => undefined}
+        onConfirm={async () => {
+          throw new Error('The slot was not deleted.')
+        }}
+      />,
+    )
+    await act(async () => {
+      button('Delete').click()
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(document.body.textContent).toContain('The slot was not deleted.')
+    expect(q('.u-modal')).toBeTruthy()
+    m.unmount()
+  })
+
+  test('test_actions_disabled_while_one_is_pending_on_that_slot', () => {
+    const rows = slotRows([wire()])
+    const m = mount(<SlotsTab rows={rows} totalBytes={8 * GB} pending="agent" onAction={() => undefined} onOpen={() => undefined} />)
+    const icons = m.all('.slots-acts .u-iconbtn')
+    expect(icons.length).toBeGreaterThan(0)
+    for (const b of icons) expect(b.hasAttribute('disabled')).toBe(true)
+    m.unmount()
+  })
+})
