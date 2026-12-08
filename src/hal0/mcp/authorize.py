@@ -11,6 +11,7 @@ The client is identified by a client ID metadata document: ``client_id`` is an
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -99,21 +100,45 @@ def _store(request: Request) -> IdentityStore:
     return store
 
 
-async def fetch_client_document(url: str) -> dict[str, Any]:
-    """Fetch a client ID metadata document; refuses private addresses."""
-    host = urlparse(url).hostname or ""
+def _public_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True only for an address a stranger's server may legitimately have."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not (ip.is_multicast or ip.is_unspecified or ip.is_loopback)
+
+
+async def fetch_client_document(
+    url: str, transport: httpx.AsyncBaseTransport | None = None
+) -> dict[str, Any]:
+    """Fetch a client ID metadata document from an address that was checked.
+
+    The host is resolved once, every address must be public, and the request
+    goes to one of those addresses with the original name as ``Host`` and TLS
+    server name, so a second lookup cannot send it somewhere else.
+    """
+    parts = urlparse(url)
+    host = parts.hostname or ""
+    port = parts.port or 443
     try:
-        infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError as exc:
         raise BadRequest(
             "client_id host does not resolve", code="oauth.client_unreachable"
         ) from exc
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-            raise BadRequest("client_id must be a public address", code="oauth.client_private")
-    async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
-        resp = await client.get(url, headers={"Accept": "application/json"})
+    addrs = [ipaddress.ip_address(info[4][0]) for info in infos]
+    if not addrs or not all(_public_address(a) for a in addrs):
+        raise BadRequest("client_id must be a public address", code="oauth.client_private")
+    ip = str(addrs[0])
+    netloc = f"[{ip}]" if addrs[0].version == 6 else ip
+    pinned = parts._replace(netloc=f"{netloc}:{port}").geturl()
+    async with httpx.AsyncClient(
+        timeout=5.0, follow_redirects=False, transport=transport
+    ) as client:
+        resp = await client.get(
+            pinned,
+            headers={"Accept": "application/json", "Host": parts.netloc},
+            extensions={"sni_hostname": host},
+        )
     if resp.status_code != 200 or len(resp.content) > _MAX_DOC_BYTES:
         raise BadRequest("client metadata document unavailable", code="oauth.client_document")
     try:

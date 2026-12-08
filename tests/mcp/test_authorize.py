@@ -196,3 +196,83 @@ def test_use_models_shows_model_key_once(client: TestClient, store: IdentityStor
     assert r.status_code == 200 and "h0m_" in r.text
     install = store.list_installs("claude-code")[0]
     assert install.model_key_hash is not None
+
+
+# -- the client document fetch ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "addr,ok",
+    [
+        ("93.184.216.34", True),
+        ("2606:2800:220:1:248:1893:25c8:1946", True),
+        ("10.0.0.5", False),
+        ("127.0.0.1", False),
+        ("169.254.169.254", False),
+        ("0.0.0.0", False),
+        ("::", False),
+        ("224.0.0.1", False),
+        ("ff02::1", False),
+        ("::ffff:10.0.0.5", False),
+        ("::ffff:127.0.0.1", False),
+        ("fd00::1", False),
+    ],
+)
+def test_public_address_rules(addr: str, ok: bool) -> None:
+    import ipaddress
+
+    assert authorize_mod._public_address(ipaddress.ip_address(addr)) is ok
+
+
+@pytest.mark.anyio
+async def test_fetch_goes_to_the_checked_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import socket
+
+    import httpx
+
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=DOC)
+
+    async def getaddrinfo(host, port, **kw):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "getaddrinfo", getaddrinfo)
+    doc = await authorize_mod.fetch_client_document(CLIENT, transport=httpx.MockTransport(handler))
+    assert doc == DOC
+    (req,) = seen
+    assert req.url.host == "93.184.216.34" and req.url.path == "/client.json"
+    assert req.headers["host"] == "agent.example"
+    assert req.extensions["sni_hostname"] == "agent.example"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad", ["10.1.2.3", "::ffff:192.168.0.1", "0.0.0.0", "224.0.0.9"])
+async def test_fetch_refuses_when_any_address_is_not_public(
+    monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    import asyncio
+    import socket
+
+    import httpx
+
+    from hal0.errors import BadRequest
+
+    async def getaddrinfo(host, port, **kw):
+        fam = socket.AF_INET6 if ":" in bad else socket.AF_INET
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port)),
+            (fam, socket.SOCK_STREAM, 6, "", (bad, port)),
+        ]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", getaddrinfo)
+
+    def never(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("must not connect")
+
+    with pytest.raises(BadRequest):
+        await authorize_mod.fetch_client_document(CLIENT, transport=httpx.MockTransport(never))
