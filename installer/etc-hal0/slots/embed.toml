@@ -30,7 +30,6 @@ type = "embedding"
 #   hal0 slot edit <slot> --hardware vulkan
 # or use the Device picker in the dashboard's slot drawer.
 device = "gpu-rocm"
-runtime = "container"
 profile = "embedding"
 port = 8083
 n_gpu_layers = -1

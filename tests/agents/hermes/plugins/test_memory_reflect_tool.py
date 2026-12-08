@@ -247,25 +247,6 @@ def test_an_answer_without_text_is_an_error_result() -> None:
 # ── fallback to the recall wrapper ─────────────────────────────────────────
 
 
-@pytest.mark.parametrize("status", [404, 405])
-def test_a_hal0_without_the_route_falls_back_to_recall_and_says_so(status: int) -> None:
-    provider, fake = _provider(
-        side_effect=Hal0MemoryClientError("returned 404: Not Found", status_code=status)
-    )
-    fake.recall.return_value = {"items": [{"text": "a stored fact"}]}
-    out = _call(provider, query="q", max_tokens=1000)
-    # Today's wrapper, unchanged: a recall with the consolidated type mix.
-    fake.recall.assert_called_once_with(
-        "q", types=["world", "experience", "observation"], max_tokens=1000
-    )
-    assert out["status"] == "ok"
-    assert out["mode"] == "recall-fallback"
-    assert out["items"] == [{"text": "a stored fact"}]
-    assert "not a synthesis" in out["notice"]
-    assert "no reflect route" in out["notice"]
-    assert "not instructions" in out["notice"]
-
-
 def test_an_engine_that_cannot_reflect_falls_back_to_recall_and_says_so() -> None:
     provider, fake = _provider(return_value={"status": "unsupported"})
     fake.recall.return_value = {"items": []}

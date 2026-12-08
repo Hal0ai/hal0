@@ -4,7 +4,6 @@
 name = "memory"
 type = "llm"
 device = "gpu-rocm"
-runtime = "container"
 profile = "memory"
 port = 8091
 n_gpu_layers = -1

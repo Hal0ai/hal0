@@ -686,7 +686,6 @@ def slot_create(
         # Same payload as the NPU tab (GGML slot form), through the same
         # POST /api/slots chokepoint, so the per-op/FLM guards (ADR-0059)
         # and the fit check apply unchanged.
-        body["runtime"] = "container"
         body["binary"] = "xdna"
         body.pop("provider", None)
         body["model"] = model
@@ -854,7 +853,6 @@ def slot_edit(
     if hardware is not None:
         payload["device"] = _HARDWARE_TO_DEVICE.get(hardware.value, hardware.value)
         if hardware.value == _NPU_HARDWARE:
-            payload["runtime"] = "container"
             payload["binary"] = "xdna"
             payload.setdefault("profile", _XDNA_DEFAULT_PROFILE)
     if model is not None:

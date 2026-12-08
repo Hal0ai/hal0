@@ -415,7 +415,7 @@ def test_patch_on_uncurated_is_409(client: TestClient) -> None:
     _add(client)
     res = client.patch("/api/upstreams/mm/models/m1", json={"enabled": True})
     assert res.status_code == 409
-    assert "not converted yet; refresh when the provider is reachable" in res.text
+    assert "stores no model rows" in res.text
 
 
 def test_model_filters_patch_on_curated_is_400(client: TestClient) -> None:
@@ -514,23 +514,18 @@ def test_model_listing_never_writes(client: TestClient) -> None:
     assert path.read_bytes() == before
 
 
-def test_refresh_converts_an_uncurated_row(client: TestClient) -> None:
+def test_refresh_of_an_uncurated_row_stores_nothing(client: TestClient) -> None:
     _fresh(client)
     _add(client, model_filters={"include": ["gpt-*"]})
     path = _etc(client) / "upstreams.toml"
-    original = path.read_bytes()
+    before = path.read_bytes()
     res = client.post("/api/upstreams/mm/refresh")
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["curated"] is True and body["stale"] is False
-    rows = _by_id(body)
-    assert rows["gpt-5-mini"]["enabled"] is True  # the old filter advertised it
-    assert rows["qwen/qwen3-coder"]["enabled"] is False
-    row = _toml(client)["upstream"][0]
-    assert row["curated"] is True and "model_filters" not in row
-    assert path.with_name("upstreams.toml.pre-convert").read_bytes() == original
-    assert client.app.state.upstream_models["mm"] == ["gpt-5-mini"]
-    assert client.app.state.upstreams.get("mm").curated is True
+    assert body["curated"] is False
+    assert "stores no model rows" in body["warning"]
+    assert path.read_bytes() == before
+    assert client.app.state.upstreams.get("mm").curated is False
 
 
 def test_refresh_of_an_unreachable_uncurated_row_leaves_it_alone(client: TestClient) -> None:
@@ -545,15 +540,6 @@ def test_refresh_of_an_unreachable_uncurated_row_leaves_it_alone(client: TestCli
     assert body["curated"] is False and body["stale"] is True
     assert path.read_bytes() == before
     assert client.app.state.upstreams.get("mm").curated is False
-
-
-def test_refresh_converts_only_the_named_row(client: TestClient) -> None:
-    _fresh(client)
-    _add(client, name="aa")
-    _add(client, name="bb")
-    client.post("/api/upstreams/aa/refresh")
-    reg = client.app.state.upstreams
-    assert reg.get("aa").curated is True and reg.get("bb").curated is False
 
 
 def test_refresh_unknown_upstream_is_404(client: TestClient) -> None:
@@ -664,64 +650,13 @@ def test_credentials_keep_the_prefix_for_a_custom_header(
     assert bad.status_code == 400
 
 
-def test_refresh_reports_a_conversion_failure(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _fresh(client)
-    _add(client)
-    from hal0.upstreams import convert
-
-    async def boom(*a: Any, **k: Any) -> None:
-        raise OSError("disk on fire")
-
-    monkeypatch.setattr(convert, "convert_legacy_upstreams", boom)
-    body = client.post("/api/upstreams/mm/refresh").json()
-    assert body["curated"] is False
-    assert "conversion failed" in body["warning"] and "OSError" in body["warning"]
-    assert "disk on fire" not in body["warning"]
-
-
-def test_refresh_warns_to_check_url_and_key_when_unreachable(client: TestClient) -> None:
+def test_refresh_of_an_uncurated_row_writes_nothing(client: TestClient) -> None:
     _fresh(client)
     _add(client)
     _down(client)
     body = client.post("/api/upstreams/mm/refresh").json()
-    assert body["stale"] is True
-    assert "check the url and key" in body["warning"]
-
-
-def test_refresh_write_failure_blames_the_config_file_not_the_provider(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import hal0.config.loader as loader
-
-    _fresh(client)  # the provider answers fine
-    _add(client)
-
-    def boom(*a: Any, **k: Any) -> None:
-        raise OSError("/secret/path disk full")
-
-    monkeypatch.setattr(loader, "save_upstreams_config", boom)
-    body = client.post("/api/upstreams/mm/refresh").json()
     assert body["curated"] is False
-    assert "could not be written" in body["warning"] and "hal0 log" in body["warning"]
-    assert "check the url and key" not in body["warning"]
-    assert "/secret/path" not in body["warning"] and URL not in body["warning"]
-
-
-@pytest.mark.parametrize(
-    ("payload", "needle"),
-    [
-        ({"data": []}, "check the url and key"),
-        ({"data": [{"id": " "}]}, "no usable ids"),
-    ],
-)
-def test_refresh_warning_matches_what_the_provider_returned(
-    client: TestClient, payload: Any, needle: str
-) -> None:
-    _fresh(client, payload)
-    _add(client)
-    assert needle in client.post("/api/upstreams/mm/refresh").json()["warning"]
+    assert "stores no model rows" in body["warning"]
 
 
 def test_refresh_has_no_warning_normally(client: TestClient) -> None:

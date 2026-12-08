@@ -511,9 +511,8 @@ def _print_listing(listing: dict[str, Any]) -> None:
         )
     elif not listing.get("curated", True):
         console.print(
-            f"[yellow]{name} is not converted yet:[/yellow] the rows below are what it "
-            f"serves today. Run [bold]hal0 upstream refresh {name}[/bold] when the "
-            "provider is reachable."
+            f"[yellow]{name} stores no model rows:[/yellow] the rows below are what it "
+            "serves today. Create the upstream with models to curate them."
         )
     elif listing.get("stale"):
         console.print("[yellow]Provider unreachable; discovery data may be out of date.[/yellow]")
@@ -599,7 +598,7 @@ def refresh_models(
     name: str = typer.Argument(..., help="Upstream name."),
     json_out: bool = typer.Option(False, "--json", help="Output raw JSON instead of a table."),
 ) -> None:
-    """Refetch a provider's model list; store new models switched off, or convert the row."""
+    """Refetch a provider's model list; store new models switched off."""
     url = _api_base()
     if _api_unreachable(url):
         raise typer.Exit(1)

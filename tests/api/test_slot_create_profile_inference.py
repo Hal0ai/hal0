@@ -64,7 +64,6 @@ def test_post_slots_persists_the_inferred_profile(
         json={
             "name": "zzskui",
             "type": slot_type,
-            "runtime": "container",
             "model": "rcmodel",
             "device": device,
             "autoload": False,
@@ -85,7 +84,6 @@ def test_post_slots_leaves_an_llm_slot_profileless(
         json={
             "name": "zzskllm",
             "type": "llm",
-            "runtime": "container",
             "model": "rcmodel",
             "device": "gpu-rocm",
             "autoload": False,

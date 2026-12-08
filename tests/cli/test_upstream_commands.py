@@ -375,19 +375,19 @@ def test_models_uncurated_row_says_so(api: dict[str, Any]) -> None:
         **_LISTING,
         "curated": False,
         "stale": True,
-        "warning": "the provider returned no models; check the url and key, then refresh again",
+        "warning": "this upstream stores no model rows",
     }
     result = runner.invoke(upstream_commands.app, ["models", "openrouter"])
     assert result.exit_code == 0, result.output
-    assert "not converted" in result.output
-    assert "check the url and key" in result.output
+    assert "stores no model rows" in result.output
+    assert "Create the upstream with models" in result.output
 
 
 def test_models_protected_upstream_is_not_called_unconverted(api: dict[str, Any]) -> None:
     api["get_response"] = {**_LISTING, "name": "hermes", "curated": False, "protected": True}
     result = runner.invoke(upstream_commands.app, ["models", "hermes"])
     assert result.exit_code == 0, result.output
-    assert "not converted" not in result.output
+    assert "stores no model rows" not in result.output
     assert "read-only" in result.output
     assert "hal0 upstream refresh" not in result.output
 

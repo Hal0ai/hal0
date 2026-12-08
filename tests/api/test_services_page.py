@@ -148,7 +148,7 @@ def test_list_services_behind_proxy_has_no_dead_host_port_links(
     svc_client: TestClient, monkeypatch
 ) -> None:
     """Behind a proxy the forwarded host is the proxy, so ``host:3001`` / ``host:8188`` is not
-    the service: no link without ``HAL0_<APP>_PUBLIC_URL`` (#3381), the declared URL with it."""
+    the service: no link without a declared ``[network]`` address (#3381)."""
     monkeypatch.delenv("HAL0_OPENWEBUI_PUBLIC_URL", raising=False)
     monkeypatch.delenv("HAL0_COMFYUI_PUBLIC_URL", raising=False)
     proxy = {"x-forwarded-host": "hal0.example.com", "x-forwarded-proto": "https"}
@@ -163,16 +163,11 @@ def test_list_services_behind_proxy_has_no_dead_host_port_links(
     assert by_id["openwebui"]["url"] is None
     assert by_id["comfyui"]["url"] is None
 
-    monkeypatch.setenv("HAL0_OPENWEBUI_PUBLIC_URL", "https://chat.example.com/")
-    assert listed()["openwebui"]["url"] == "https://chat.example.com"
-
 
 def test_list_services_behind_proxy_links_the_address_in_network_settings(
     svc_client: TestClient, monkeypatch, tmp_path
 ) -> None:
-    """The declared address is a ``[network]`` setting (#4185): it alone brings the link back,
-    and it wins over the variable that used to hold it."""
-    monkeypatch.setenv("HAL0_OPENWEBUI_PUBLIC_URL", "https://old-chat.example.com")
+    """The declared address is a ``[network]`` setting (#4185): it alone brings the link back."""
     monkeypatch.delenv("HAL0_COMFYUI_PUBLIC_URL", raising=False)
     etc = tmp_path / "etc" / "hal0"
     etc.mkdir(parents=True, exist_ok=True)

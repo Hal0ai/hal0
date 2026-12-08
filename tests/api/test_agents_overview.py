@@ -274,12 +274,6 @@ def test_overview_cached_until_refresh(client_ready, probe_calls):
     assert probe_calls["gateway_alive"] == 2
 
 
-def test_overview_desktop_link_from_env(client_ready, monkeypatch):
-    monkeypatch.setenv("HAL0_HERMES_PUBLIC_URL", "https://h.example/")
-    body = client_ready.get("/api/agents/hermes/overview?refresh=1").json()
-    assert body["links"]["desktop"] == "https://h.example"
-
-
 def test_overview_survives_a_failing_probe(client_ready, monkeypatch):
     def _boom(home, *, probe=None):
         raise RuntimeError("gateway probe exploded")

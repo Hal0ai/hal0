@@ -256,7 +256,6 @@ class TestSlotConfigRoundTrip:
             "port = 8081\n"
             'profile = "chat-gpu"\n'
             'device = "gpu-vulkan"\n'
-            'runtime = "container"\n'
             "[model]\n"
             'default = "qwen3-4b"\n'
         )
@@ -265,7 +264,6 @@ class TestSlotConfigRoundTrip:
         assert cfg.port == 8081
         assert cfg.profile == "chat-gpu"
         assert cfg.device == "gpu-vulkan"
-        assert cfg.runtime == "container"
         assert cfg.model.default == "qwen3-4b"
 
     def test_load_flat_slot_toml_hoists_sibling_tables(self, tmp_hal0_home: str) -> None:

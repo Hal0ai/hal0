@@ -72,7 +72,6 @@ def routed(monkeypatch: pytest.MonkeyPatch, auth_on_app: FastAPI) -> Iterator[No
         return httpx.Response(200, json={"columns": []})
 
     auth_on_app.state.board_installed = True
-    auth_on_app.state.board_legacy_done = True
     auth_on_app.state.board_client = BoardClient(
         HermesKanbanClient(
             base_url="http://hermes.test",

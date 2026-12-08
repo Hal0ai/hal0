@@ -240,7 +240,6 @@ def test_a_removed_key_is_refused_with_its_replacement_not_a_spelling_hint() -> 
         ("metrics", False),
         ("binary", "llamacpp"),
         ("image_pin", "ghcr.io/foo:v1"),
-        ("runtime", "container"),
         ("provider", "comfyui"),
     ],
 )

@@ -20,7 +20,6 @@ def slot_profile_flags(name: str) -> str:
 def test_seed_rerank_toml_validates() -> None:
     raw = tomllib.loads((_SEEDED_SLOTS_DIR / "rerank.toml").read_text(encoding="utf-8"))
     slot = SlotConfig.model_validate(raw)
-    assert slot.runtime == "container"
     assert slot.profile == "reranking"
     assert slot.device == "gpu-rocm"  # #1888
     assert (
@@ -38,7 +37,6 @@ def test_seed_rerank_toml_validates() -> None:
 def test_seed_memory_toml_validates() -> None:
     raw = tomllib.loads((_SEEDED_SLOTS_DIR / "memory.toml").read_text(encoding="utf-8"))
     slot = SlotConfig.model_validate(raw)
-    assert slot.runtime == "container"
     assert slot.profile == "memory"
     assert slot.device == "gpu-rocm"  # #1888
     assert slot.port == 8091

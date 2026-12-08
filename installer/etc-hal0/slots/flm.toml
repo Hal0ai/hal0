@@ -20,6 +20,5 @@
 name = "flm"
 port = 8088
 device = "npu"
-runtime = "container"
 profile = "flm"
 type = "llm"

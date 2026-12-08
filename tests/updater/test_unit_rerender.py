@@ -83,7 +83,6 @@ async def _mk_slot(name: str, port: int) -> None:
             "device": "gpu-vulkan",
             "profile": "vulkan",
             "provider": "llama-server",
-            "runtime": "container",
             "model": {"default": "some-model"},
         },
     )
