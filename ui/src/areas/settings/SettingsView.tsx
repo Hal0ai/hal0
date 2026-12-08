@@ -6,9 +6,11 @@ import { COPY, text } from './copy'
 import { SECTIONS, searchSettings, sectionLabel, type SectionId } from './index-entries'
 import { usePending, usePendingStore } from './pending'
 import { Access } from './sections/Access'
+import { Network } from './sections/Network'
+import { Updates } from './sections/Updates'
 
 /** The body of each section. A task adds its section here as it lands. */
-const BODIES: Partial<Record<SectionId, ComponentType>> = { access: Access }
+const BODIES: Partial<Record<SectionId, ComponentType>> = { access: Access, network: Network, updates: Updates }
 
 export interface SettingsViewProps {
   route: Route

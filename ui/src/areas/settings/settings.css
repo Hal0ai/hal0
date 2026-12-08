@@ -123,6 +123,15 @@
   gap: var(--space-3);
   min-width: 0;
 }
+.se-mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--fg);
+}
+.se-dim {
+  color: var(--fg-3);
+  font-size: var(--text-xs);
+}
 .se-key {
   display: block;
   margin: var(--space-3) 0;
