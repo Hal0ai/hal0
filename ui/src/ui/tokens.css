@@ -139,8 +139,8 @@
   --cols-sessions: 28px minmax(0, 1fr) 64px 32px;
   --cols-sessions-phone: 28px minmax(0, 1fr) 56px 32px;
   /* area: agents */
-  --cols-agent-reach: 24px minmax(0, 1fr) minmax(0, 1fr) 76px;
-  --cols-agent-reach-phone: 24px minmax(0, 1fr) 76px;
+  --cols-agent-reach: 40px minmax(0, 1fr) 76px;
+  --cols-agent-reach-phone: 40px minmax(0, 1fr) 76px;
   --cols-agent-delegates: 24px minmax(0, 1fr) minmax(0, 1fr) 76px;
   --cols-agent-delegates-phone: 24px minmax(0, 1fr) 76px;
   --cols-installs: 24px minmax(0, 1fr) 92px 64px 24px 72px 280px;
