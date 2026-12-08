@@ -58,16 +58,22 @@ def test_served_routes_answer_the_recorded_shape(client: TestClient) -> None:
     drift: list[str] = []
     for entry in doc["served"]:
         resp = client.request(entry["method"], entry["path"])
-        assert resp.status_code == 200, f"{entry['method']} {entry['path']} answered {resp.status_code}; it is listed as served"
+        assert resp.status_code == 200, (
+            f"{entry['method']} {entry['path']} answered {resp.status_code}; it is listed as served"
+        )
         got = shape_of(resp.json())
         if os.environ.get("HAL0_UPDATE_SHAPES") == "1":
             entry["shape"] = got
         elif got != entry["shape"]:
-            drift.append(f"{entry['method']} {entry['path']}\n  recorded: {json.dumps(entry['shape'])}\n  real:     {json.dumps(got)}")
+            drift.append(
+                f"{entry['method']} {entry['path']}\n  recorded: {json.dumps(entry['shape'])}\n  real:     {json.dumps(got)}"
+            )
     if os.environ.get("HAL0_UPDATE_SHAPES") == "1":
         SHAPES.write_text(json.dumps(doc, indent=2) + "\n")
         return
-    assert not drift, "the real answer differs from real-shapes.json; " + HOW + "\n" + "\n".join(drift)
+    assert not drift, (
+        "the real answer differs from real-shapes.json; " + HOW + "\n" + "\n".join(drift)
+    )
 
 
 def test_unserved_routes_still_answer_the_recorded_status(client: TestClient) -> None:
@@ -75,8 +81,13 @@ def test_unserved_routes_still_answer_the_recorded_status(client: TestClient) ->
     for entry in _recorded()["unserved"]:
         got = client.request(entry["method"], entry["path"]).status_code
         if got != entry["status"]:
-            wrong.append(f"{entry['method']} {entry['path']}: recorded {entry['status']}, answers {got}")
+            wrong.append(
+                f"{entry['method']} {entry['path']}: recorded {entry['status']}, answers {got}"
+            )
     assert not wrong, (
         "a route the UI waits for changed; when it lands, move it from `unserved` to `served` in "
-        "ui/src/api/v2/real-shapes.json and make the mock answer its shape. " + HOW + "\n" + "\n".join(wrong)
+        "ui/src/api/v2/real-shapes.json and make the mock answer its shape. "
+        + HOW
+        + "\n"
+        + "\n".join(wrong)
     )
