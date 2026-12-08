@@ -15,46 +15,25 @@ export const ENDPOINTS = {
 
   // ── ComfyUI generation engine (slots-page Image-Gen tab) ─────────
   // Read-only aggregate of the container (Quadlet) + systemd + ComfyUI HTTP.
-  comfyuiStatus: '/api/comfyui/status',
-  comfyuiSwitchover: '/api/comfyui/switchover',
   // Pin image mode (hold it until unpinned).
-  comfyuiPin: '/api/comfyui/pin',
   // Render control
-  comfyuiRenderCancel: '/api/comfyui/render/cancel',
-  comfyuiRestart: '/api/comfyui/restart',
-  comfyuiLogs: '/api/comfyui/logs',
   // List launchable workflow .json files discovered on disk (operator-dropped
   // files in the bind-mounted workflows dir show up here without a rebuild).
-  comfyuiWorkflows: '/api/comfyui/workflows',
   // The GPU arbiter's state alone: {mode, arbiter, switchover, gate_refusal}. Light enough
   // for the 1 s poll the status line needs; /status carries the rest.
-  comfyuiArbiter: '/api/comfyui/arbiter',
   // The image-model catalog (ids, labels, install state).
-  comfyuiModels: '/api/comfyui/models',
   // One catalog model: DELETE removes it; /install (POST) downloads what it is missing; /fit
   // (GET) judges it against this box's memory at a size (native when `size` is omitted).
   // Catalog ids are plain slugs; `ckpt/...` ids are user checkpoints and have no such routes.
-  comfyuiModel: (id: string) => `/api/comfyui/models/${encodeURIComponent(id)}`,
-  comfyuiModelInstall: (id: string) => `/api/comfyui/models/${encodeURIComponent(id)}/install`,
-  comfyuiModelFit: (id: string, size?: string | null) =>
-    `/api/comfyui/models/${encodeURIComponent(id)}/fit${size ? `?size=${encodeURIComponent(size)}` : ''}`,
   // The latest install job of every model that has had one. Cancel is keyed by the MODEL id.
-  comfyuiJobs: '/api/comfyui/jobs',
-  comfyuiJobCancel: (modelId: string) => `/api/comfyui/jobs/${encodeURIComponent(modelId)}/cancel`,
   // OpenAI-shaped image generation (the Generate tab, Open WebUI and the API share it).
-  v1ImagesGenerations: '/v1/images/generations',
   // Every weight file under the ComfyUI models tree, with the catalog models
   // that own it. DELETE removes one the catalog does not own; `relpath` can be
   // nested (`styles/a.safetensors`), so each SEGMENT is encoded and the `/`
   // separators stay — the route takes `{relpath:path}`.
-  comfyuiFiles: '/api/comfyui/files',
-  comfyuiFile: (subdir: string, relpath: string) =>
-    `/api/comfyui/files/${encodeURIComponent(subdir)}/${relpath.split('/').map(encodeURIComponent).join('/')}`,
-
   // GET /api/system-info (CLIENT) — hardware + features + per-RUNNER_IMAGES
   // backend state (installed | installable | unavailable). Feeds the Runtimes
   // settings page (D3) — the runner/image evidence axis.
-  systemInfo: '/api/system-info',
   slot: (name: string) => `/api/slots/${encodeURIComponent(name)}`,
   slotConfig: (name: string) => `/api/slots/${encodeURIComponent(name)}/config`,
   // TTS voice-list proxy — forwards to the slot container's /v1/audio/voices;
@@ -127,25 +106,16 @@ export const ENDPOINTS = {
   // the backend's :path route converter still expects any "/" decoded,
   // matching how the browser's fetch/EventSource already send it.
   runnerImages: '/api/runner-images',
-  runnerImagesDownloaded: '/api/runner-images/downloaded',
   runnerImagesSync: '/api/runner-images/sync',
-  runnerImagesPulls: '/api/runner-images/pulls/list',
   // #2096 page-side workaround (Task 12): restart every slot launching a
   // given image:tag ref in one click, instead of visiting each slot.
   runnerImagesRestartAffected: '/api/runner-images/restart-affected',
-  runnerImage: (id: string) => `/api/runner-images/${id}`,
   runnerImagePull: (id: string) => `/api/runner-images/${id}/pull`,
-  runnerImagePullStatus: (id: string) => `/api/runner-images/${id}/pull/status`,
-  runnerImagePullStream: (id: string) => `/api/runner-images/${id}/pull/stream`,
-  runnerImagePullCancel: (id: string) => `/api/runner-images/${id}/pull/cancel`,
   // DELETE — reclaim one catalogued tag's disk bytes (D2). `id` is NOT
   // re-encoded (see the block comment above); `tag` IS encodeURIComponent'd
   // — unlike catalogue ids, a tag never legitimately contains `/`, and this
   // guards a mistyped/free-text tag from smuggling an extra path segment
   // into the URL.
-  runnerImageDeleteTag: (id: string, tag: string) =>
-    `/api/runner-images/${id}/tags/${encodeURIComponent(tag)}`,
-
   // ── Backends ─────────────────────────────────────────────────────
   // There is NO generic install route — the only install-like operations
   // the server exposes are the NPU load/unload pair below
@@ -171,9 +141,7 @@ export const ENDPOINTS = {
   // NPU occupancy — AIE column allocation (xrt-smi probe) + per-FLM-slot
   // composition for the NPU occupancy card. Single-tenant: one FLM claims
   // the whole 8-column array.
-  npuOccupancy: '/api/npu/occupancy',
   // GGML-on-NPU fit per registry model (fused | per-op | null + reason).
-  xdnaFit: '/api/runners/xdna/fit',
   // FastFlowLM closed catalogue (installed + downloadable).
   flmModels: '/api/slots/flm/models',
   // DELETE: `flm remove <tag>` in the FLM runner image (409 while an FLM role holds it).
@@ -186,13 +154,10 @@ export const ENDPOINTS = {
   // (src/hal0/api/routes/hardware.py); useRequestsRollup still fails soft
   // to "—" on 404/network error as a defensive floor, not because the
   // route is missing.
-  statsRequests: '/api/stats/requests',
   // Per-slot activity over 5m/15m/1h, 60 buckets: token rate, requests, TTFT p50, plus fleet
   // GPU/NPU duty (src/hal0/metrics/read.py::slot_activity).
   statsActivity: '/api/stats/activity',
   // W6: agent approvals SSE stream (polled list hook is primary; SSE for future).
-  agentApprovalsStream: '/api/agent/approvals/events',
-
   // ── Agents — list + dashboard catalogues ─────────────────────────
   // ``agents`` is the installed-bundled list (#207). ``agentSkills`` backs the
   // Skills tab (#227). ``agentPersonaEnums`` was the PersonaEditModal's tone
@@ -261,12 +226,9 @@ export const ENDPOINTS = {
     `/api/agents/${encodeURIComponent(id)}`,
   // Re-mirror the Hermes gateway's profiles as hal0 upstreams (routes/agents.py).
   agentHermesReconcileUpstreams: '/api/agents/hermes/reconcile-upstreams',
-  componentConverge: (id: string) =>
-    `/api/updates/components/${encodeURIComponent(id)}/converge`,
   agentApprovals: '/api/agent/approvals',
   // Approval CRUD — list is an alias of agentApprovals; approve/deny are
   // the action endpoints added by backend-dev task #7 (PR #741 TODOs).
-  agentApprovalsList: '/api/agent/approvals',
   agentApprovalApprove: (id: string) =>
     `/api/agent/approvals/${encodeURIComponent(id)}/approve`,
   agentApprovalDeny: (id: string) =>
@@ -282,73 +244,20 @@ export const ENDPOINTS = {
   memoryDelete: '/api/memory/delete',
   // ── Hindsight engine admin surface (memory_admin routes) ─────────
   // Fail-soft engine card + allowlisted bank-scoped passthrough.
-  memoryEngine: '/api/memory/engine',
-  memoryBanks: '/api/memory/banks',
-  memoryBank: (bank: string) => `/api/memory/banks/${encodeURIComponent(bank)}`,
-  memoryBankStats: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/stats`,
-  memoryBankTimeseries: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/stats/timeseries`,
-  memoryBankProfile: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/profile`,
   // Bank config overrides (reflect_mission, disposition_*, …) — PATCH body
   // is `{updates: {...}}`, partial; see routes/memory_admin.py's _FORWARDS.
-  memoryBankConfig: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/config`,
-  memoryBankGraph: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/graph`,
   // FU2: server-side ego / top-K subgraph slice for large banks.
-  memoryBankSubgraph: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/graph/subgraph`,
-  memoryBankEntityGraph: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/entities/graph`,
-  memoryBankDocuments: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/documents`,
-  memoryBankDocument: (bank: string, id: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/documents/${encodeURIComponent(id)}`,
-  memoryBankRecall: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/recall`,
-  memoryBankReflect: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/reflect`,
-  memoryBankMentalModels: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/mental-models`,
   // One mental model (GET detail) and its revision history. Refresh is
   // `${memoryBankMentalModel(bank, id)}/refresh` (see useMentalModelRefresh).
-  memoryBankMentalModel: (bank: string, id: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/mental-models/${encodeURIComponent(id)}`,
-  memoryBankMentalModelHistory: (bank: string, id: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/mental-models/${encodeURIComponent(id)}/history`,
   // Knowledge base — the classified bank routes in routes/memory_admin.py's
   // _FORWARDS (tree; page GET). A page is refreshed and edited through its
   // mental model (memoryBankMentalModel), never a page route (#3564).
-  memoryBankKnowledgeTree: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/knowledge-base/tree`,
-  memoryBankKnowledgePage: (bank: string, id: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/knowledge-base/pages/${encodeURIComponent(id)}`,
-  memoryBankDirectives: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/directives`,
-  memoryBankOperations: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/operations`,
-  memoryBankOperationRetry: (bank: string, id: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/operations/${encodeURIComponent(id)}/retry`,
   // Removes a terminal (failed/cancelled/completed) record. The bare
   // DELETE on the operation is the engine's cancel and 409s on a failed row.
-  memoryBankOperationDelete: (bank: string, id: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/operations/${encodeURIComponent(id)}/delete`,
-  memoryBankConsolidate: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/consolidate`,
   // Memory v2 (Bank workspace UI) — tags in use + the curatable unit list,
   // plus the single-unit resource (curate PATCH / delete) and its audit
   // trail. Units live at .../memories/:id (NOT .../units/:id) — /units is
   // the list-only collection endpoint.
-  memoryBankTags: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/tags`,
-  memoryBankUnits: (bank: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/units`,
-  memoryUnit: (bank: string, id: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/memories/${encodeURIComponent(id)}`,
-  memoryUnitHistory: (bank: string, id: string) =>
-    `/api/memory/banks/${encodeURIComponent(bank)}/memories/${encodeURIComponent(id)}/history`,
   // Per-agent memory stats — parameterised by agent id. Previously a
   // hardcoded "/api/agents/hermes/memory/stats" placeholder; now generic.
   agentMemoryStats: (id: string) =>
@@ -431,8 +340,6 @@ export const ENDPOINTS = {
   // ── System health (honest degraded probe) ───────────────────────
   // {status:"ok"|"degraded", checks:{...}} — drives the runtime chip
   // colour + a tooltip listing failing checks (B12).
-  healthSystem: '/api/health/system',
-
   // ── Settings (hal0.toml read/write) ──────────────────────────────
   settings: '/api/settings',
   settingsReload: '/api/settings/reload',
@@ -455,8 +362,6 @@ export const ENDPOINTS = {
   settingsModelsStoreMigrate: '/api/settings/models/store/migrate',
   // Full-shape Proxmox status — includes tenants[] stripped by the
   // /api/stats/hardware slim projection (see pve.py:_SLIM_DROP_KEYS).
-  proxmoxSettings: '/api/settings/proxmox',
-
   // ── Settings ─────────────────────────────────────────────────────
   // Updates
   updateState: '/api/updates/state',
@@ -484,27 +389,13 @@ export const ENDPOINTS = {
   upstreams: '/api/upstreams',
   upstream: (name: string) => `/api/upstreams/${encodeURIComponent(name)}`,
   upstreamTest: (name: string) => `/api/upstreams/${encodeURIComponent(name)}/test`,
-  providersCatalog: '/api/providers/catalog',
   // Per-model provider routes: check a url + key without saving, the model
   // listing, one model row (ids contain `/`, kept as path separators), refetch.
-  providerProbe: '/api/providers/probe',
-  upstreamModels: (name: string) => `/api/upstreams/${encodeURIComponent(name)}/models`,
-  upstreamModel: (name: string, modelId: string) =>
-    `/api/upstreams/${encodeURIComponent(name)}/models/${modelPath(modelId)}`,
-  upstreamRefresh: (name: string) => `/api/upstreams/${encodeURIComponent(name)}/refresh`,
-  providerCredentials: (name: string) =>
-    `/api/providers/${encodeURIComponent(name)}/credentials`,
-
   // ── OAuth passthrough (agent-driven skill connect, study 3.3) ─────
   // GET providers lists the registry + connection status (never a token
   // value). start mints a consent URL (opens in a new tab); the provider
   // redirects straight back to GET /api/oauth/{id}/callback (server-side,
   // never hit from the dashboard). DELETE disconnects.
-  oauthProviders: '/api/oauth/providers',
-  oauthStart: (id: string) => `/api/oauth/${encodeURIComponent(id)}/start`,
-  oauthStatus: (id: string) => `/api/oauth/${encodeURIComponent(id)}/status`,
-  oauthDisconnect: (id: string) => `/api/oauth/${encodeURIComponent(id)}`,
-  oauthClientSecret: (id: string) => `/api/oauth/${encodeURIComponent(id)}/client-secret`,
   // Service URL discovery — the dashboard reads this to resolve the
   // reachable hostnames for sibling services (OpenWebUI, Hermes) from the
   // request host, so links work on any install (localhost / LAN IP /
@@ -531,8 +422,6 @@ export const ENDPOINTS = {
   // model_capabilities (+ aliases) / model_backends / runtime_families +
   // backend_to_device / device_default_profiles maps. Consumed by useMeta;
   // useMetaEnums() falls back to META_ENUMS_FALLBACK when absent.
-  metaEnums: '/api/meta/enums',
-
   // ── Chat templates (per-model default template catalogue) ────────
   // GET /api/chat-templates → [{id, label}] list of known template ids
   // that can be pinned as the model's top-level chat_template. The "auto"
@@ -572,8 +461,6 @@ export const ENDPOINTS = {
   // Retained for useInstallState.ts (banner/status surface). The FirstRun picker
   // endpoints (apply, complete, curated-models, pick-default, services, etc.) were
   // removed when the web FirstRun wizard was folded into `hal0 setup` CLI/TUI.
-  installState: '/api/install/state',
-
   // ── Operator Board (#board) — FROZEN FE↔BE contract (SPEC §4) ─────
   // hal0-api thin audited proxy → Hermes kanban
   // ({HERMES_DASHBOARD_BASE_URL or 127.0.0.1:9119}/api/plugins/kanban/*).
