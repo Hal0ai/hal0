@@ -3669,6 +3669,11 @@ def create_app() -> FastAPI:
 
     app.include_router(identity_router)
 
+    # 2.0 memory: save, recall, get, session (additive; own auth).
+    from hal0.api.routes.memory2 import router as memory2_router
+
+    app.include_router(memory2_router)
+
     # ── MCP servers ──────────────────────────────────────────────
     # Mounted BEFORE _mount_dashboard so the dashboard's SPA fallback
     # doesn't shadow /mcp/* paths. ApprovalQueue + the memory provider are

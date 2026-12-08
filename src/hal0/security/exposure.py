@@ -258,6 +258,8 @@ RULES: tuple[_Rule, ...] = (
     # agent and answers 401/403 itself.
     _Rule("identity api", _prefix("/api/identity"), AuthClass.OPEN),
     _Rule("identity me", _exact("/api/me"), AuthClass.OPEN, _GET),
+    # 2.0 memory routes: the same reasoning, each route requires an agent.
+    _Rule("memory2 api", _prefix("/api/memory2"), AuthClass.OPEN),
     _Rule("login", _exact("/api/auth/login"), AuthClass.OPEN, _POST),
     _Rule("auth status", _exact("/api/auth/status"), AuthClass.OPEN, _GET),
     # Clearing your own HttpOnly session cookie is harmless and must work at
@@ -559,6 +561,11 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/identity/agents/{name}/installs"),
         ("POST", "/api/identity/installs/{install_id}/revoke"),
         ("POST", "/api/identity/installs/{install_id}/rotate"),
+        # 2.0 memory: each route requires an agent (hal0.identity.caller).
+        ("POST", "/api/memory2/save"),
+        ("POST", "/api/memory2/recall"),
+        ("GET", "/api/memory2/{memory_id}"),
+        ("POST", "/api/memory2/session"),
         # OAuth passthrough callback — the provider's redirect target, has
         # no auth of ours to check (see the RULES entry above).
         ("GET", "/api/oauth/{provider_id}/callback"),
