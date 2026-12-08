@@ -62,6 +62,41 @@
   .u-list-cell[data-phone='drop'] {
     display: none;
   }
+  .u-list-cell[data-phone='line'] {
+    grid-row: 1;
+    min-height: calc(var(--icon-size) + var(--space-4));
+  }
+  /* A folded column sits under the first line, one row per fold order, in the second track. */
+  .u-list-cell[data-phone='1'],
+  .u-list-cell[data-phone='2'],
+  .u-list-cell[data-phone='3'],
+  .u-list-cell[data-phone='4'],
+  .u-list-cell[data-phone='5'],
+  .u-list-cell[data-phone='6'] {
+    grid-column: 2 / -1;
+  }
+  .u-list-cell[data-phone='1'],
+  .u-list-cell[data-phone='2'],
+  .u-list-cell[data-phone='3'],
+  .u-list-cell[data-phone='4'],
+  .u-list-cell[data-phone='5'],
+  .u-list-cell[data-phone='6'] {
+    min-height: calc(var(--icon-size) + var(--space-4));
+  }
+  .u-list-cell[data-phone='1'] { grid-row: 2; }
+  .u-list-cell[data-phone='2'] { grid-row: 3; }
+  .u-list-cell[data-phone='3'] { grid-row: 4; }
+  .u-list-cell[data-phone='4'] { grid-row: 5; }
+  .u-list-cell[data-phone='5'] { grid-row: 6; }
+  .u-list-cell[data-phone='6'] { grid-row: 7; }
+  .u-list-head .u-list-cell[data-phone='1'],
+  .u-list-head .u-list-cell[data-phone='2'],
+  .u-list-head .u-list-cell[data-phone='3'],
+  .u-list-head .u-list-cell[data-phone='4'],
+  .u-list-head .u-list-cell[data-phone='5'],
+  .u-list-head .u-list-cell[data-phone='6'] {
+    display: none;
+  }
 }
 .u-list-head .u-list-cell {
   overflow: hidden;

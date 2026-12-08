@@ -391,7 +391,7 @@ export const handlers: MockHandler[] = [
       const m = req.url.pathname.match(new RegExp(`^/api/slots/${ID}/rename$`)) as RegExpMatchArray
       const name = decodeURIComponent(m[1])
       const body = (req.body ?? {}) as Record<string, unknown>
-      const next = String(body.name ?? '').trim()
+      const next = String(body.new_name ?? body.name ?? '').trim()
       const store = storeFor(state)
       const slot = store.slots.find((s) => s.name === name)
       if (!slot) return missing()
