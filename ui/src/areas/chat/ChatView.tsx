@@ -78,9 +78,7 @@ export function View({ route }: { route: Route }) {
       agent: agent.name,
       task: m.text,
       writes: false,
-      slot: m.slot,
       project: project?.slug,
-      session_id: activeId ?? undefined,
     })
     if (started) setLiveRun(started)
   }

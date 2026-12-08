@@ -5,13 +5,12 @@ import { useAreaMutation, useAreaQuery, type AreaQuery } from './index'
 import { V2 } from './endpoints'
 import type { ApprovalRequest, Run, RunTreeNode } from './types'
 
+/** Exactly the fields the start route takes; it refuses any other (runs.py StartBody). */
 export interface StartRunBody {
   agent: string
   task: string
   project?: string
   writes: boolean
-  slot?: string
-  session_id?: string
 }
 
 export const runTreeKey = (rootId: string) => ['run-tree', rootId] as const
