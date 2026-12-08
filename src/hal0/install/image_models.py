@@ -24,8 +24,7 @@ failed model is reported and the install carries on.
 
 The first model that lands and that the API can render becomes the ``img`` capability's
 selection, once (:func:`hal0.comfyui.autoselect.auto_select_first_image_model`), which
-starts the image engine; Open WebUI's environment is re-rendered to match (a running
-Open WebUI restarts, a stopped or skipped one stays down).
+starts the image engine.
 """
 
 from __future__ import annotations
@@ -185,11 +184,10 @@ async def provision_image_models(
 
     Afterwards the first ``completed`` model the API can render is offered to
     :func:`~hal0.comfyui.autoselect.auto_select_first_image_model` (once; an existing
-    selection is left alone), and Open WebUI's environment is re-rendered so it learns of
-    the new image model (a running Open WebUI restarts; a stopped or skipped one stays
-    down). The selection is a normal apply, so it writes the img slot's unit and starts the
+    selection is left alone). The selection is a normal apply, so it writes the img slot's unit
+    and starts the
     slot: that can wait on ComfyUI's runtime download and on its readiness, which is why a
-    line says so first. A second line says what came of it; a failure in either follow-up is
+    line says so first. A second line says what came of it; a failure during selection is
     one such line, never a traceback, and changes no result.
 
     This runs outside the API process, so it bypasses the API's install-job registry and
@@ -212,7 +210,6 @@ async def provision_image_models(
             "and its first start downloads the ComfyUI runtime, which can take several minutes"
         )
         on_line(await _select_and_start(model, orchestrator))
-        await asyncio.to_thread(_reconcile_open_webui)
     return results
 
 
@@ -260,22 +257,6 @@ async def _could_not(
         saved = False
     hint = "load it later with: hal0 slot load img" if saved else "pick it in the dashboard"
     return f"could not make {model.label} the default image model ({why}); {hint}"
-
-
-def _reconcile_open_webui() -> None:
-    """Re-render Open WebUI's image settings; best-effort, a failure is logged and dropped.
-
-    The synchronous reconcile, because this runs in a short-lived process. It is already a
-    no-op when the Open WebUI unit is not installed or nothing changed.
-    """
-    try:
-        from hal0.components import openwebui_arm
-
-        result = openwebui_arm.reconcile_openwebui_env()
-    except Exception:
-        log.warning("install.image_models_owui_reconcile_failed", exc_info=True)
-        return
-    log.info("install.image_models_owui_reconciled status=%s", result.get("status"))
 
 
 async def _build_offline_orchestrator() -> CapabilityOrchestrator:

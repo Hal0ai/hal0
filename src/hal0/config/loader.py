@@ -5,7 +5,7 @@ means the user has a malformed config file; the error message includes the
 field path (PLAN.md §5 Tier 1: "Typos in [slot] backend = vukan raise at
 startup with the field path").
 
-Atomic writes mirror hal0.config.env.write_env_atomic: write to a tmpfile
+Atomic writes use a temporary file
 in the same directory, fsync, then os.replace().  If the process dies
 mid-write the prior file is left intact.
 
@@ -86,7 +86,7 @@ def write_toml_atomic(
 ) -> None:
     """Write a TOML file atomically.
 
-    Mirrors hal0.config.env.write_env_atomic but for TOML payloads:
+    Atomically replaces a TOML file:
     write to a tempfile in the same directory, fsync, then os.replace().
     The rename is atomic on POSIX when src and dst share a mount; because
     the tempfile is created in the same directory, that invariant holds.

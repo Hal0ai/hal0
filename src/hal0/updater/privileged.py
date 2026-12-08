@@ -73,7 +73,6 @@ from hal0.updater.updater import (
     assert_trusted_release_dir,
     discard_release,
     refresh_api_unit,
-    refresh_openwebui_unit,
     refresh_podman_forward_unit,
     stage_release,
 )
@@ -336,22 +335,6 @@ class UpdateSeam:
             )
         }
 
-    def refresh_openwebui_unit(self) -> dict[str, Any]:
-        """Refresh ``hal0-openwebui.service`` from the active release, as root (#3526).
-
-        Routed: ``sudo -n hal0-update refresh-openwebui-unit``, a fresh root
-        interpreter of the code ``activate`` just installed. Unrouted, the same
-        primitive runs in-process, and is a no-op unless root. Returns
-        ``{"openwebui_unit": <outcome>}``.
-        """
-        if self.routed:
-            return self._invoke("refresh-openwebui-unit", timeout=_SHORT_TIMEOUT)
-        return {
-            "openwebui_unit": refresh_openwebui_unit(
-                _current_symlink().resolve(), job_id=self._job_id
-            )
-        }
-
     def refresh_agent_skills(self) -> dict[str, Any]:
         """Ship the active release's bundled skills to /usr/share/hal0/skills, as root (#4091).
 
@@ -491,7 +474,7 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args:
         print(
-            "usage: python -m hal0.updater.privileged <check|stage|activate|discard|hermes-gateway|refresh-api-unit|refresh-podman-forward|refresh-openwebui-unit|refresh-agent-skills>",
+            "usage: python -m hal0.updater.privileged <check|stage|activate|discard|hermes-gateway|refresh-api-unit|refresh-podman-forward|refresh-agent-skills>",
             file=sys.stderr,
         )
         return 64
@@ -560,18 +543,6 @@ def main(argv: list[str] | None = None) -> int:
             target = _current_symlink().resolve()
             assert_trusted_release_dir(target)
             _emit({"podman_forward_unit": refresh_podman_forward_unit(target)})
-            return 0
-        if verb == "refresh-openwebui-unit":
-            # No arguments cross this boundary, and the same root-owned test as
-            # refresh-api-unit, because root copies the unit from that tree into
-            # /etc/systemd/system.
-            if rest:
-                raise UpdateError(
-                    "refresh-openwebui-unit takes no arguments", details={"argv": rest}
-                )
-            target = _current_symlink().resolve()
-            assert_trusted_release_dir(target)
-            _emit({"openwebui_unit": refresh_openwebui_unit(target)})
             return 0
         if verb == "refresh-agent-skills":
             # No arguments cross this boundary, and nothing from the caller's

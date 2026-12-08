@@ -301,13 +301,12 @@ def check_memory(memory: dict[str, Any] | None) -> Check:
 #: One owner: ui/src/dash/diagnostics/next-step-actions.ts maps the same
 #: bare name (plus ``.service``) to installer.py's _REPAIRABLE_UNITS entry.
 _SERVICE_UNITS: dict[str, str] = {
-    "openwebui": "hal0-openwebui",
     "hermes": "hal0-agent@hermes",
 }
 
 
 def _service_check(services: dict[str, Any] | None, sid: str, label: str) -> Check:
-    """Shared classifier for the two companion services (OWUI, Hermes)."""
+    """Classify the Hermes companion service."""
     restart_step = NextStep(
         kind="command",
         label=f"systemctl restart {_SERVICE_UNITS[sid]}",
@@ -330,10 +329,6 @@ def _service_check(services: dict[str, Any] | None, sid: str, label: str) -> Che
     return Check(sid, label, _WARN, str(entry.get("detail") or "down"), next_steps=(restart_step,))
 
 
-def check_openwebui(services: dict[str, Any] | None) -> Check:
-    return _service_check(services, "openwebui", "OpenWebUI")
-
-
 def check_hermes(services: dict[str, Any] | None) -> Check:
     return _service_check(services, "hermes", "Hermes")
 
@@ -354,7 +349,6 @@ def build_checks(
         check_runners(system),
         check_capabilities(capabilities),
         check_memory(memory),
-        check_openwebui(services),
         check_hermes(services),
     ]
 
@@ -382,7 +376,6 @@ _CHECK_ID_MAP: dict[str, str] = {
     "runners": "HAL0-RUNNERS-NONE-HEALTHY",
     "capabilities": "HAL0-CAPABILITIES-NONE",
     "memory": "HAL0-MEMORY-ENGINE-UNREACHABLE",
-    "openwebui": "HAL0-OPENWEBUI-DOWN",
     "hermes": "HAL0-HERMES-DOWN",
 }
 
@@ -425,7 +418,6 @@ __all__ = [
     "check_dns",
     "check_hermes",
     "check_memory",
-    "check_openwebui",
     "check_runners",
     "overall_status",
     "to_diagnosis",

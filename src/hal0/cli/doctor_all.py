@@ -8,7 +8,7 @@ command, with ``--json`` for machine consumers.
 
 It re-uses the tested :class:`hal0.cli.doctor_verify.Check` row type and the
 verify report-card classifiers (API, runners, DNS, capabilities, memory,
-OpenWebUI, Hermes), then adds the broader health rows the retrofit calls for:
+Hermes), then adds the broader health rows the retrofit calls for:
 auth posture, model-store integrity, a stale-dashboard
 ``HAL0_UI_DIST`` override (#1589), bound slot ports, the ``hal0.target``
 boot-enable anchor (r5-sync-assessment §6.1), the privileged sudo seams
@@ -368,10 +368,7 @@ def check_forwarded_for_agreement(
 
 
 #: Secret-bearing files whose mode ``doctor`` refuses to let drift open.
-_SECRET_FILES: tuple[Callable[[], Path], ...] = (
-    lambda: paths.api_env(),
-    lambda: paths.openwebui_env(),
-)
+_SECRET_FILES: tuple[Callable[[], Path], ...] = (lambda: paths.api_env(),)
 
 
 @_report_unreadable("secret-modes", "Secret file modes")
@@ -387,7 +384,7 @@ def check_secret_file_modes() -> Check:
     a hand ``chmod`` all surface here.
 
     Critical: the finding is "every local account can read your API keys".
-    A missing file is clean — plenty of boxes have no ``openwebui.env``.
+    An absent file is clean.
     """
     offenders: list[str] = []
     for resolve in _SECRET_FILES:
@@ -409,48 +406,6 @@ def check_secret_file_modes() -> Check:
             critical=True,
         )
     return Check("secret-modes", "Secret file modes", _PASS, "secret files are owner-only")
-
-
-@_report_unreadable("openwebui-task-model", "Open WebUI task model")
-def check_openwebui_task_model(slots: list[dict[str, Any]] | None = None) -> Check:
-    """Warn when Open WebUI's configured task slot has been removed."""
-    key, label = "openwebui-task-model", "Open WebUI task model"
-    env_path = paths.openwebui_env()
-    if not env_path.is_file():
-        return Check(key, label, _PASS, "Open WebUI env is absent")
-    target = next(
-        (
-            line.partition("=")[2].strip().strip("\"'")
-            for line in env_path.read_text(encoding="utf-8").splitlines()
-            if line.startswith("TASK_MODEL_EXTERNAL=")
-        ),
-        "",
-    )
-    if not target or slots is None:
-        return Check(key, label, _PASS, "no task slot to validate")
-    names = {str(slot.get("name")) for slot in slots if isinstance(slot, dict)}
-    # `hal0/<x>` is always a local lane (the prefix names a slot, never an
-    # upstream model). A BARE value is a slot reference only when it is in
-    # the slot vocabulary — the live slots, the seed names, and the
-    # retired `utility` seed. Anything else is an upstream model id
-    # (``TASK_MODEL_EXTERNAL`` may name one), which this row must not
-    # warn about.
-    from hal0.install.static_seeds import STATIC_SEED_SLOTS
-
-    if target.startswith("hal0/"):
-        name = target.removeprefix("hal0/")
-    elif target in names or target in STATIC_SEED_SLOTS or target == "utility":
-        name = target
-    else:
-        return Check(key, label, _PASS, f"task model {target} is not a slot reference")
-    if name not in names:
-        return Check(
-            key,
-            label,
-            _WARN,
-            f"TASK_MODEL_EXTERNAL={target} names no slot; set it to hal0/agent in {env_path}",
-        )
-    return Check(key, label, _PASS, f"task slot {name} exists")
 
 
 @_report_unreadable("hardware_freshness", "Hardware probe freshness")
@@ -2806,324 +2761,6 @@ def _bridge_schema_latest() -> int:
     from hal0.db.migrate import available_versions
 
     return max(available_versions(MIGRATIONS_DIR), default=0)
-
-
-#: scope -> the ``info.id`` of the MCP connection ``openwebui.env`` renders for it
-#: (mirrors ``hal0.openwebui.env_writer._MCP_MOUNTS``, the one writer).
-_OWUI_MCP_IDS: dict[str, str] = {
-    "memory": "hal0-memory",
-    "agents": "hal0-agents",
-    "admin": "hal0-admin",
-}
-
-_OWUI_ADD_HOST = "--add-host=host.docker.internal:host-gateway"
-
-
-def _read_openwebui_client(db: Path) -> tuple[str, dict[str, Any] | None]:
-    """``("ok", row)``, ``("absent", None)`` or ``("unreadable", None)`` for client ``openwebui``.
-
-    Opened ``mode=ro`` like :func:`check_bridge_store`: a doctor run must not create
-    ``bridge.db`` or apply a migration. The row carries the key's sha256 digest (never the
-    key, which hal0 does not store) so :func:`check_openwebui_mcp` can compare it with the
-    rendered key without verifying it, which would stamp ``last_seen_at``.
-    """
-    if not db.exists():
-        return "absent", None
-    if not os.access(db, os.R_OK):
-        return "unreadable", None
-    try:
-        conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
-        try:
-            row = conn.execute(
-                "SELECT created_by, revoked_at, scopes, key_hash FROM clients WHERE name = ?",
-                ("openwebui",),
-            ).fetchone()
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return "unreadable", None
-    if row is None:
-        return "absent", None
-    created_by, revoked_at, scopes, key_hash = row
-    return "ok", {
-        "created_by": created_by,
-        "revoked": revoked_at is not None,
-        "scopes": frozenset(s for s in str(scopes or "").split(",") if s),
-        "key_hash": key_hash,
-    }
-
-
-@_report_unreadable("openwebui_memory_filter", "Open WebUI memory filter")
-def check_openwebui_memory_filter(
-    *,
-    unit_path: Path | None = None,
-    api_env: Path | None = None,
-    inspect: Callable[..., dict[str, Any]] | None = None,
-) -> Check:
-    """Whether the bundled filter that recalls shared memory into Open WebUI
-    chats is installed (#4066, ADR-0049).
-
-    Read-only: it lists Open WebUI's Functions with the admin token from
-    ``api.env`` and compares the stored source with the bundled one. It never
-    installs or updates the filter; ``hal0 update component openwebui`` does.
-
-    * Open WebUI unit not installed: PASS, nothing to report.
-    * No ``HAL0_OPENWEBUI_ADMIN_TOKEN``: PASS. Giving hal0 a token is an
-      operator choice (ADR-0049), so this is information, not a fault; the
-      detail says hal0 is not managing the filter and cannot see a hand import.
-    * Installed and current, active and global: PASS.
-    * Installed but switched off or not global, out of date, absent with a
-      token set, a token Open WebUI rejects, the ID taken by a Function hal0
-      does not manage, or Open WebUI not answering: WARN with the next step.
-
-    ADVISORY (never critical): chat works without recalled memory.
-    """
-    from hal0.openwebui import image_pin
-
-    key, label = "openwebui_memory_filter", "Open WebUI memory filter"
-    unit = unit_path if unit_path is not None else image_pin.installed_unit_path()
-    if not unit.exists():
-        return Check(key, label, _PASS, "Open WebUI is not installed")
-    env_path = api_env if api_env is not None else paths.api_env()
-    token = (_read_env_value(env_path, "HAL0_OPENWEBUI_ADMIN_TOKEN") or "").strip()
-    if not token:
-        return Check(
-            key,
-            label,
-            _PASS,
-            "not managed by hal0: no HAL0_OPENWEBUI_ADMIN_TOKEN in api.env, so memory is "
-            "recalled into chat only if the filter was imported by hand "
-            "(docs: guides/open-webui)",
-        )
-    if inspect is None:
-        from hal0.openwebui.function_sync import inspect_hindsight_rag_function as inspect
-    from hal0.openwebui.function_sync import DEFAULT_BASE_URL
-
-    # api.env or the default, never this shell's environment: the token goes
-    # where hal0-api would send it and nowhere an exported variable points.
-    base_url = (
-        _read_env_value(env_path, "HAL0_OPENWEBUI_INTERNAL_URL") or ""
-    ).strip() or DEFAULT_BASE_URL
-    state = inspect(token=token, base_url=base_url)
-    status = state.get("status")
-    converge = "run `hal0 update component openwebui`"
-    # The converge runs inside hal0-api, which reads the token from its own
-    # environment: a token added to api.env reaches it only after a restart,
-    # and without one the converge installs nothing and says nothing.
-    restart_then_converge = (
-        "restart hal0-api so it reads the token (`sudo systemctl restart hal0-api`), "
-        f"then {converge}"
-    )
-    if status == "converged":
-        off = [
-            n
-            for n, on in (("active", state.get("active")), ("global", state.get("global")))
-            if not on
-        ]
-        if off:
-            return Check(
-                key,
-                label,
-                _WARN,
-                f"installed but not {' or '.join(off)}: it recalls nothing until both are "
-                "switched on under Admin > Functions in Open WebUI",
-            )
-        return Check(key, label, _PASS, "installed, current, active and global")
-    if status == "outdated":
-        return Check(key, label, _WARN, f"installed but older than this release; {converge}")
-    if status == "absent":
-        return Check(
-            key, label, _WARN, f"not installed although a token is set; {restart_then_converge}"
-        )
-    if status == "auth_rejected":
-        return Check(
-            key,
-            label,
-            _WARN,
-            "Open WebUI rejected HAL0_OPENWEBUI_ADMIN_TOKEN: replace it in api.env with a "
-            "current admin token and restart hal0-api",
-        )
-    if status == "conflict":
-        return Check(
-            key,
-            label,
-            _WARN,
-            "a Function with the ID hal0_hindsight_rag exists that hal0 does not manage; "
-            "hal0 will not overwrite it: rename or remove it in Open WebUI, then " + converge,
-        )
-    http_status = state.get("http_status")
-    if state.get("reason") == "unexpected_body":
-        return Check(
-            key,
-            label,
-            _WARN,
-            f"Open WebUI answered{f' HTTP {http_status}' if http_status else ''} with a body "
-            "hal0 does not understand; "
-            "its Functions API may have changed in this Open WebUI version",
-        )
-    if http_status:
-        return Check(
-            key,
-            label,
-            _WARN,
-            f"Open WebUI answered HTTP {http_status} to the Functions request at {base_url}; "
-            "see its log (`journalctl -u hal0-openwebui -n 40`)",
-        )
-    why = f" ({state['reason']})" if state.get("reason") else ""
-    return Check(
-        key,
-        label,
-        _WARN,
-        f"Open WebUI did not answer at {base_url}{why}; start it and re-run hal0 doctor",
-    )
-
-
-@_report_unreadable("openwebui_mcp", "Open WebUI MCP tools")
-def check_openwebui_mcp(
-    *,
-    enabled: bool | None = None,
-    db_path: Path | None = None,
-    env_path: Path | None = None,
-    unit_path: Path | None = None,
-) -> Check:
-    """Open WebUI reaches hal0's MCP servers with the ``openwebui`` bridge key.
-
-    The chain is: ``[bridge].enabled`` -> a bridge client ``openwebui`` that hal0
-    minted (``created_by`` ``system:openwebui``) and has not been revoked -> a
-    ``TOOL_SERVER_CONNECTIONS`` line in ``openwebui.env`` with one connection per
-    scope the client holds, each keyed with a ``hal0bk_openwebui.`` key -> an
-    installed unit that passes ``--add-host=host.docker.internal:host-gateway`` so
-    the container can reach hal0 at all. The row reads files only and never prints a
-    key. It compares the rendered key's sha256 with the client's stored digest (read-only)
-    rather than verifying it, which would stamp ``last_seen_at``.
-
-    * Open WebUI unit not installed: PASS, nothing to wire.
-    * Bridge disabled, no client yet, a foreign or revoked client, an unreadable
-      store, a unit without ``--add-host`` (upgraded boxes keep their first-install
-      unit, #3160): WARN with the repair.
-    * The client exists but the env has no block, its connections differ from the
-      client's scopes, a connection sends the key to a host other than this box, or
-      the rendered key is not the client's current one: FAIL. Open WebUI has no hal0
-      tools (or hands the key to the wrong place) although the bridge says it should;
-      ``hal0 bridge rotate openwebui`` re-renders it.
-
-    ADVISORY (never critical): Open WebUI keeps working without its tools.
-    """
-    from urllib.parse import urlsplit
-
-    from hal0.bridge import keys as bridge_keys
-    from hal0.openwebui import env_writer, image_pin
-
-    key, label = "openwebui_mcp", "Open WebUI MCP tools"
-    hal0_origin = env_writer._HAL0_V1_URL.rstrip("/").removesuffix("/v1")
-    unit = unit_path if unit_path is not None else image_pin.installed_unit_path()
-    if not unit.exists():
-        return Check(key, label, _PASS, "Open WebUI is not installed")
-    if enabled is None:
-        enabled = _bridge_config_enabled()
-    if not enabled:
-        return Check(
-            key,
-            label,
-            _WARN,
-            "bridge disabled ([bridge].enabled = false): Open WebUI has no hal0 tools; "
-            "enable it and restart hal0-api",
-        )
-    db = db_path if db_path is not None else paths.bridge_db()
-    state, client = _read_openwebui_client(db)
-    if state == "unreadable":
-        return Check(key, label, _WARN, f"cannot read {db}; run hal0 doctor as hal0 or root")
-    if client is None:
-        return Check(
-            key,
-            label,
-            _WARN,
-            "no openwebui bridge client yet: hal0-api mints it at its next start; restart hal0-api",
-        )
-    if client["created_by"] != "system:openwebui":
-        return Check(
-            key,
-            label,
-            _WARN,
-            f"bridge client 'openwebui' was created by {client['created_by']!r}, not by hal0: "
-            "hal0 does not adopt or replace it and renders nothing from it, so Open WebUI has no "
-            "hal0 tools. Revoking it does not hand the name to hal0 (a revoked name stays taken, "
-            "ADR-0043)",
-        )
-    if client["revoked"]:
-        return Check(
-            key,
-            label,
-            _WARN,
-            "bridge client 'openwebui' is revoked: Open WebUI has no hal0 tools, and hal0 does "
-            "not re-mint a revoked client (the name stays taken, ADR-0043)",
-        )
-    env = env_path if env_path is not None else paths.openwebui_env()
-    raw = env_writer._read_existing_env(env).get("TOOL_SERVER_CONNECTIONS", "")
-    # In render order (memory, agents, admin), not the order of a set of scopes: the row's
-    # message must read the same on every run.
-    want = {ident: scope for scope, ident in _OWUI_MCP_IDS.items() if scope in client["scopes"]}
-    rotate = "run `hal0 bridge rotate openwebui` to re-render it"
-    if not raw:
-        return Check(
-            key,
-            label,
-            _FAIL,
-            f"client 'openwebui' exists but {env.name} has no TOOL_SERVER_CONNECTIONS: "
-            f"Open WebUI has no hal0 tools; {rotate}",
-        )
-    try:
-        entries = jsonlib.loads(raw)
-        have = {
-            e["info"]["id"]: e
-            for e in entries
-            if isinstance(e, dict) and isinstance(e.get("info"), dict)
-        }
-    except (ValueError, KeyError, TypeError):
-        return Check(
-            key, label, _FAIL, f"TOOL_SERVER_CONNECTIONS in {env.name} is not valid JSON; {rotate}"
-        )
-    problems: list[str] = []
-    if missing := sorted(set(want) - set(have)):
-        problems.append(f"missing connection(s) {', '.join(missing)}")
-    if extra := sorted(set(have) - set(want)):
-        problems.append(f"connection(s) {', '.join(extra)} are no longer in the client's scopes")
-    for ident, scope in want.items():
-        entry = have.get(ident)
-        if entry is None:
-            continue
-        url = str(entry.get("url", ""))
-        expected = f"{hal0_origin}/mcp/{scope}/mcp"
-        if url != expected:
-            # The bearer key goes wherever the URL does. The render only ever writes hal0's
-            # own origin, so anything else was edited in.
-            try:
-                host = urlsplit(url).hostname
-            except ValueError:
-                host = None
-            problems.append(
-                f"{ident} points at {host or 'an unreadable URL'} instead of hal0 ({expected}), "
-                "and would send the key there"
-            )
-        entry_key = str(entry.get("key", ""))
-        if bridge_keys.name_of(entry_key) != "openwebui":
-            problems.append(f"{ident} carries no openwebui bridge key")
-        elif client.get("key_hash") and bridge_keys.hash_key(entry_key) != client["key_hash"]:
-            problems.append(f"{ident} carries a key the openwebui client no longer accepts")
-    if problems:
-        return Check(key, label, _FAIL, f"{'; '.join(problems)}; {rotate}")
-    unit_text = unit.read_text(encoding="utf-8")
-    if _OWUI_ADD_HOST not in unit_text:
-        return Check(
-            key,
-            label,
-            _WARN,
-            f"the installed {unit.name} has no {_OWUI_ADD_HOST}: the container cannot reach "
-            "hal0 at host.docker.internal, so its MCP tools fail (an upgrade keeps the "
-            "first-install unit, #3160); reinstall the unit and restart hal0-openwebui",
-        )
-    scopes = ", ".join(sorted(want.values()))
-    return Check(key, label, _PASS, f"{len(have)} connection(s) rendered for scopes: {scopes}")
 
 
 def check_agent_identity_secret(*, path: Path | None = None) -> Check:
@@ -5562,9 +5199,6 @@ def build_all_checks(base: str | None = None) -> list[Check]:
         _row(check_agent_identity_secret),
         _row(check_bridge_store, api_running=payloads["health"] is not None),
         _row(check_agent_bridge, base=base),
-        _row(check_openwebui_mcp),
-        _row(check_openwebui_memory_filter),
-        _row(check_openwebui_task_model, slots_payload),
         _row(check_hermes_generation_extras),
         _row(check_hermes_command_approvals),
         _row(check_hermes_delegation_slot, slots_payload),
@@ -5642,7 +5276,7 @@ def doctor_all_cmd(
     """Run every read-only doctor check in one pass and roll up a verdict.
 
     Composes the ``doctor verify`` report card (API, runners, DNS, capability
-    slots, memory, OpenWebUI, Hermes) with auth posture, model-store integrity,
+    slots, memory, Hermes) with auth posture, model-store integrity,
     bound slot ports, the ``hal0.target`` boot-enable
     anchor, and the privileged sudo seams. Read-only — use the per-surface subcommands (``perms``/``models``)
     for ``--fix``.

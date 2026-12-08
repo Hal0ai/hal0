@@ -4706,7 +4706,7 @@ class NetworkConfig(BaseModel):
     env list at runtime. The installer never copies them into the managed
     block, so removing one here revokes it on the next request.
 
-    ``openwebui_public_url`` / ``comfyui_public_url`` / ``hermes_public_url``
+    ``comfyui_public_url`` / ``hermes_public_url``
     (#4185) are the addresses of the companion apps behind that proxy. They
     are link targets for the dashboard, read by
     :func:`hal0.services.public_url.declared_public_url`, and never join the
@@ -4746,18 +4746,6 @@ class NetworkConfig(BaseModel):
         ),
     )
 
-    openwebui_public_url: str | None = Field(
-        default=None,
-        description=(
-            "The address browsers reach Open WebUI at through a reverse proxy, "
-            "e.g. https://chat.example.com. Open WebUI needs its own (sub)domain, "
-            "not a path prefix. The dashboard's Open WebUI links use it. Behind a "
-            "reverse proxy there is no link without it, because port 3001 on the "
-            "proxy is not Open WebUI. It is a link target only: it adds nothing to "
-            "the browser-origin allowlist. Applies on the next request, no restart."
-        ),
-    )
-
     comfyui_public_url: str | None = Field(
         default=None,
         description=(
@@ -4784,7 +4772,7 @@ class NetworkConfig(BaseModel):
             "Where ComfyUI's own web UI (the img slot, port 8188) answers. "
             "``lan`` (the default) binds the LAN so other machines reach the "
             "editor at http://<host>:8188 or http://<host>.local:8188 — the "
-            "Discovery (mDNS) card can announce it like Open WebUI. ComfyUI "
+            "Discovery (mDNS) card can announce it. ComfyUI "
             "has no sign-in of its own: anyone on the network can queue "
             "workflows and read what it rendered. ``loopback`` fences the "
             "port to 127.0.0.1 like every other slot (the box itself, an SSH "
@@ -4805,7 +4793,6 @@ class NetworkConfig(BaseModel):
 
     @field_validator(
         "public_url",
-        "openwebui_public_url",
         "comfyui_public_url",
         "hermes_public_url",
         mode="before",
@@ -4974,29 +4961,6 @@ class RealtimeConfig(BaseModel):
     )
 
 
-class OpenWebUIConfig(BaseModel):
-    """``[openwebui]`` — how hal0 treats requests that arrive from Open WebUI.
-
-    ``extra="forbid"`` (P3-schema Part C leaf-table policy, same as ``[bridge]``):
-    a typo'd key must fail loudly instead of silently leaving the flag on.
-    """
-
-    model_config = {"populate_by_name": True, "extra": "forbid"}
-
-    hermes_session_from_chat_id: bool = Field(
-        default=True,
-        description=(
-            "For a request to a Hermes-profile model that carries "
-            "X-OpenWebUI-Chat-Id: send X-Hermes-Session-Id: owui-<chat id> to "
-            "Hermes when the client sent no session header (one Open WebUI chat "
-            "is one Hermes session), and drop `tools` and `tool_choice` from the "
-            "body, because Hermes already has memory and admin tools of its own. "
-            "Off = every request to Hermes is relayed unchanged. Applies to the "
-            "next request."
-        ),
-    )
-
-
 class Hal0Config(BaseModel):
     """Top-level hal0.toml pydantic model.
 
@@ -5022,7 +4986,6 @@ class Hal0Config(BaseModel):
     security: SecurityConfig = Field(default_factory=SecurityConfig)
     network: NetworkConfig = Field(default_factory=NetworkConfig)
     bridge: BridgeConfig = Field(default_factory=BridgeConfig)
-    openwebui: OpenWebUIConfig = Field(default_factory=OpenWebUIConfig)
     realtime: RealtimeConfig = Field(default_factory=RealtimeConfig)
 
 

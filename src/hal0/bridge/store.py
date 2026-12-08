@@ -54,7 +54,6 @@ _CLIENT_COLUMNS = "name, created_at, created_by, revoked_at, last_seen_at, note,
 MANAGED_CLIENTS: frozenset[tuple[str, str]] = frozenset(
     {
         ("pi-coder", "system:pi-coder"),  # hal0.agents.pi_coder.driver
-        ("openwebui", "system:openwebui"),  # hal0.components.openwebui_arm
     }
 )
 

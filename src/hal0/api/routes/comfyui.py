@@ -68,7 +68,7 @@ from hal0.comfyui import install as comfyui_install
 from hal0.comfyui import inventory
 from hal0.comfyui import paths as comfyui_paths
 from hal0.comfyui import progress as render_progress
-from hal0.comfyui.autoselect import auto_select_first_image_model, enabled_img_model
+from hal0.comfyui.autoselect import auto_select_first_image_model
 from hal0.comfyui.catalog import (
     BYTES_PER_GIB,
     CATALOG,
@@ -1217,24 +1217,6 @@ def _schedule_install(app: FastAPI, model: ImageModel, job: PullJob) -> None:
     task.add_done_callback(_untrack)
 
 
-def _rewire_open_webui(model_id: str) -> None:
-    """Re-render Open WebUI's image-generation env after the model set changed; never raises.
-
-    A no-op when the Open WebUI unit is not installed or the rendered bytes did not change
-    (:func:`~hal0.components.openwebui_arm.reconcile_openwebui_env_background`), so it is
-    cheap enough to run after every install and removal. It blocks (it may restart the
-    unit), so callers run it off the event loop.
-    """
-    try:
-        from hal0.components.openwebui_arm import reconcile_openwebui_env_background
-
-        reconcile_openwebui_env_background()
-    except Exception:
-        log.exception(
-            "comfyui.follow_up_failed", extra={"step": "open_webui", "model_id": model_id}
-        )
-
-
 async def _follow_up(step: str, model_id: str, run: Callable[[], Awaitable[Any]]) -> None:
     """Await ``run()``; log and swallow its failure so the steps after it still happen."""
     try:
@@ -1244,14 +1226,12 @@ async def _follow_up(step: str, model_id: str, run: Callable[[], Awaitable[Any]]
 
 
 async def _after_install(model: ImageModel, *, orchestrator: Any, tree_lock: asyncio.Lock) -> None:
-    """What follows a finished install, in order: workflows, auto-select, Open WebUI.
+    """What follows a finished install, in order: workflows and auto-select.
 
     ``ensure_workflows`` covers models whose weights were put on disk by hand, which no
     install ever provisions; it runs under ``tree_lock`` so it cannot write the workflow of a
     model a removal is deleting at that moment. Auto-select makes the first renderable model
-    the ``img`` capability's pick; the Open WebUI rewire matters for a model the API can
-    render, since ``orchestrator.apply`` called directly does not reconcile it and an
-    install of the already-selected model changes nothing else that would. Every step is
+    the ``img`` capability's pick. Every step is
     best-effort and independent: a failure is logged and the install, already ``completed``,
     stays so.
     """
@@ -1266,8 +1246,6 @@ async def _after_install(model: ImageModel, *, orchestrator: Any, tree_lock: asy
         model.id,
         lambda: auto_select_first_image_model(model, orchestrator=orchestrator),
     )
-    if model.api_renderable:
-        await asyncio.to_thread(_rewire_open_webui, model.id)
 
 
 async def start_image_install(app: FastAPI, model_id: str) -> PullJob:
@@ -1333,7 +1311,6 @@ async def comfyui_model_install(model_id: str, request: Request) -> JSONResponse
 async def comfyui_model_remove(
     model_id: str,
     request: Request,
-    background_tasks: BackgroundTasks,
     include_shared: bool = False,
 ) -> dict[str, Any]:
     """Delete the model's weight files and workflow; the body says what went and what stayed.
@@ -1352,8 +1329,7 @@ async def comfyui_model_remove(
     ``comfyui.remove_failed`` when a file cannot be deleted (a read-only directory):
     ``error.details`` lists what was removed before it and the path that failed. 409
     ``comfyui.models_dir_not_writable`` when the models tree cannot be read by the hal0
-    user. After a removal, including one that stopped partway, Open WebUI's
-    image-generation env is re-rendered, so a model that is gone is no longer wired.
+    user.
     The removal is also recorded: a model whose weights other models hold stays
     ``complete``, and without the record the next startup or install would give it its
     workflow back; installing the model again clears it.
@@ -1361,23 +1337,16 @@ async def comfyui_model_remove(
     # The model store is being changed: its files are in flight (#3987).
     refuse_during_store_change("remove the image model")
     model = _require_model(model_id)
-    try:
-        async with _tree_lock(request.app):
-            job = _blocking_install(model, _install_jobs(request.app))
-            if job is not None:
-                raise _install_running(CATALOG[job.model_id], job, removing=model)
-            # The delete runs off the event loop (hundreds of unlinks on a slow store); the
-            # lock keeps an install from starting under it.
-            with comfyui_install.readable_tree():
-                result = await asyncio.to_thread(
-                    comfyui_install.remove_model, model, include_shared=include_shared
-                )
-    except comfyui_install.RemoveFailed:
-        # Stopped partway: files may already be gone, so what Open WebUI is wired to may be
-        # too. Background tasks only run behind a successful response, so do it here.
-        await asyncio.to_thread(_rewire_open_webui, model_id)
-        raise
-    background_tasks.add_task(_rewire_open_webui, model_id)  # so a removed model un-wires
+    async with _tree_lock(request.app):
+        job = _blocking_install(model, _install_jobs(request.app))
+        if job is not None:
+            raise _install_running(CATALOG[job.model_id], job, removing=model)
+        # The delete runs off the event loop (hundreds of unlinks on a slow store); the
+        # lock keeps an install from starting under it.
+        with comfyui_install.readable_tree():
+            result = await asyncio.to_thread(
+                comfyui_install.remove_model, model, include_shared=include_shared
+            )
     return result
 
 
@@ -1418,32 +1387,8 @@ async def comfyui_files() -> dict[str, Any]:
     return {"root": str(comfyui_paths.models_root()), "files": files}
 
 
-async def _was_the_selected_checkpoint(request: Request, subdir: str, relpath: str) -> bool:
-    """True when the deleted ``subdir/relpath`` is, or may be, the file behind the ``img`` selection.
-
-    Only a checkpoint the operator dropped in carries a ``ckpt/<path>`` id
-    (:func:`~hal0.comfyui.inventory.ckpt_api_id`), and the selection does not change when
-    its file goes. Call it after a delete succeeded, so ``relpath`` is a valid file path. A
-    selection that cannot be read may have been this file, so it counts: the re-render this
-    gates is a no-op when nothing changed.
-    """
-    if subdir != comfyui_paths.SUBDIRS["checkpoints"]:
-        return False
-    orchestrator = getattr(request.app.state, "capability_orchestrator", None)
-    if orchestrator is None:
-        return False
-    try:
-        selected = await enabled_img_model(orchestrator)
-    except Exception:
-        log.warning("comfyui.file_delete_selection_unreadable", exc_info=True)
-        return True
-    return selected == inventory.ckpt_api_id(relpath)
-
-
 @router.delete("/files/{subdir}/{relpath:path}", dependencies=[Depends(holds_model_store)])
-async def comfyui_file_delete(
-    subdir: str, relpath: str, request: Request, background_tasks: BackgroundTasks
-) -> dict[str, Any]:
+async def comfyui_file_delete(subdir: str, relpath: str) -> dict[str, Any]:
     """Delete one weight file no catalog model loads; ``{"deleted": "<subdir>/<relpath>"}``.
 
     ``subdir`` and ``relpath`` are the row's fields from ``GET /files``, so a file the
@@ -1455,16 +1400,12 @@ async def comfyui_file_delete(
     its target), 404 ``comfyui.file_not_found``, 409 ``comfyui.file_catalog_owned``
     (``error.details.models``: remove the model instead) and 403 ``comfyui.file_permission``.
 
-    Deleting the checkpoint behind the ``img`` selection (a ``ckpt/<path>`` id) re-renders
-    Open WebUI's image-generation env, as removing a catalog model does, so it is no longer
-    wired to a model that is gone. No lock with the installs is needed: an install only writes
+    No lock with the installs is needed: an install only writes
     catalog files, which this route never deletes, and its partials are hidden.
     """
     # The model store is being changed: its files are in flight (#3987).
     refuse_during_store_change("delete the file")
     await asyncio.to_thread(inventory.delete_file, subdir, relpath)
-    if await _was_the_selected_checkpoint(request, subdir, relpath):
-        background_tasks.add_task(_rewire_open_webui, inventory.ckpt_api_id(relpath))
     return {"deleted": f"{subdir}/{relpath}"}
 
 

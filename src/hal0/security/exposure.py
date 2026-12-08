@@ -243,15 +243,6 @@ RULES: tuple[_Rule, ...] = (
     _Rule("liveness (shallow)", _exact("/api/health"), AuthClass.OPEN, _GET),
     _Rule("liveness (deep)", _exact("/api/health/system"), AuthClass.OPEN, _GET),
     _Rule("dashboard bootstrap urls", _exact("/api/config/urls"), AuthClass.OPEN, _GET),
-    # Static Python source for Open WebUI's backend-side "Import from URL".
-    # Contains no data or credentials; it must remain fetchable when hal0 API
-    # auth is enabled because that importer cannot attach a hal0 bearer key.
-    _Rule(
-        "openwebui hindsight function source",
-        _exact("/api/memory/openwebui-function/hal0_hindsight_rag.py"),
-        AuthClass.OPEN,
-        _GET,
-    ),
     _Rule("login", _exact("/api/auth/login"), AuthClass.OPEN, _POST),
     _Rule("auth status", _exact("/api/auth/status"), AuthClass.OPEN, _GET),
     # Clearing your own HttpOnly session cookie is harmless and must work at
@@ -540,7 +531,6 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/health"),
         ("GET", "/api/health/system"),
         ("GET", "/api/config/urls"),
-        ("GET", "/api/memory/openwebui-function/hal0_hindsight_rag.py"),
         ("POST", "/api/auth/login"),
         ("GET", "/api/auth/status"),
         ("POST", "/api/auth/logout"),

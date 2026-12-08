@@ -107,21 +107,6 @@ class ServiceDef:
 
 SERVICES: tuple[ServiceDef, ...] = (
     ServiceDef(
-        id="openwebui",
-        name="OpenWebUI",
-        description="Chat UI companion (podman container, LAN :3001).",
-        unit="hal0-openwebui.service",
-        port=3001,
-        public_url_key="openwebui_public_url",
-        public_url_env="HAL0_OPENWEBUI_PUBLIC_URL",
-        probe="http",
-        probe_url="http://127.0.0.1:3001/health",
-        probe_url_env="HAL0_OPENWEBUI_PROBE_URL",
-        actions=_FULL,
-        mdns=True,
-        category="chat",
-    ),
-    ServiceDef(
         id="comfyui",
         name="ComfyUI",
         description="Image generation engine (img slot container, LAN :8188 by default).",

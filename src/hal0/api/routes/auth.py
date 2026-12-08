@@ -329,17 +329,11 @@ async def rotate_key(
         )
         # A client-key rotation never touches the operator's admin session.
         session_preserved = True
-        # OpenWebUI presents the client key to /v1 (hal0.openwebui.env_writer);
-        # re-render its env and restart it only if the render changed.
-        from hal0.components.openwebui_arm import reconcile_openwebui_env_background
-
-        background_tasks.add_task(reconcile_openwebui_env_background)
-        note += " OpenWebUI is re-pointed at the new key automatically."
 
     if status_only.get("hindsight_llm_env_refreshed"):
         # hindsight-api reads its LLM key from hindsight-llm.env only at start;
         # without a restart every extraction call 401s on the old key (#2448).
-        # Same fire-and-forget posture as the OpenWebUI re-point above: a failed
+        # A failed
         # restart is logged, never a failure of the rotate itself.
         from hal0.memory.extraction_env import restart_hindsight_background
 

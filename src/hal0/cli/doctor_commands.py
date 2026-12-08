@@ -63,6 +63,7 @@ from hal0.agents.hermes_doctor import (
     has_ownership_drift,
 )
 from hal0.cli.doctor_diagnosis import Diagnosis, Evidence, NextStep, render_json
+from hal0.config.network import api_port
 
 app = typer.Typer(
     name="doctor",
@@ -149,14 +150,14 @@ def doctor(
     ports: str | None = typer.Option(
         None,
         "--ports",
-        help="Space-separated TCP ports for the port collision check (default: '8080 3001').",
+        help="Space-separated TCP ports for the port collision check (default: 8080).",
     ),
 ) -> None:
     """Re-run pre-flight checks (systemd, python, docker, disk, ports).
 
     ``hal0 doctor verify`` instead renders the WS-K report card: a pass/warn/fail
     summary over the live health seams (API, runners, capability slots, hindsight,
-    OpenWebUI, Hermes) plus the computed URLs + help links. Non-blocking; exits
+    Hermes) plus the computed URLs + help links. Non-blocking; exits
     2 only on a critical (no reachable URL / zero healthy runners).
     """
     # When a sub-command (e.g. ``toolbox-pull``) is invoked, Typer still
@@ -184,9 +185,11 @@ def doctor(
         env["HAL0_PLAIN"] = "1"
     if ports is not None:
         env["HAL0_DOCTOR_PORTS"] = ports
+    else:
+        env.setdefault("HAL0_DOCTOR_PORTS", str(api_port()))
     # This is a post-install self-check, not the pre-install gate — on a
-    # healthy box the default ports are bound by hal0's own hal0-api /
-    # hal0-openwebui units. Don't fail the whole run over that (see
+    # healthy boxes already have their API port bound.
+    # The preflight check allows the API to own that port (see
     # preflight_ports in installer/lib/preflight.sh).
     env["HAL0_DOCTOR_PORTS_SOFT"] = "1"
 

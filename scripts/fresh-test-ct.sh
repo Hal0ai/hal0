@@ -176,7 +176,7 @@ RES="$(SSH 'r=""
 for p in /opt/hal0 /usr/lib/hal0/current /etc/hal0 /var/lib/hal0 /usr/local/bin/hal0 /usr/local/bin/hal0-agent; do
   [ -e "$p" ] && r="$r path:$p"
 done
-for u in hal0-api hal0-openwebui hal0-agent@; do
+for u in hal0-api hal0-agent@; do
   systemctl list-unit-files 2>/dev/null | grep -q "^$u" && r="$r unit:$u"
 done
 getent group hal0 >/dev/null && r="$r group:hal0"

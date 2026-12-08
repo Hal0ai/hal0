@@ -75,23 +75,13 @@ def _hermes_needs_build() -> bool:
     return hermes_build_trigger() is not None
 
 
-def _pin_label(component_id: str) -> str | None:
-    if component_id == "openwebui":
-        from hal0.openwebui.image_pin import OPENWEBUI_PIN_LABEL
-
-        return OPENWEBUI_PIN_LABEL
-    return None
-
-
 def _override(component_id: str) -> str | None:
     """The persisted operator override for ``component_id`` (``--target``), if any."""
+    if component_id != "hermes":
+        return None
     try:
-        if component_id == "openwebui":
-            from hal0.components.openwebui_arm import read_pin_override
-        elif component_id == "hermes":
-            from hal0.components.hermes_arm import read_pin_override
-        else:
-            return None
+        from hal0.components.hermes_arm import read_pin_override
+
         return read_pin_override()
     except Exception as exc:
         log.warning("components.override_probe_failed", component=component_id, error=str(exc))
@@ -195,8 +185,6 @@ def component_status_snapshot() -> dict[str, Any]:
             derived = "converged"
         else:
             derived = "pending"
-            if comp.id == "openwebui" and override == installed:
-                derived = "override"
 
         rows.append(
             {
@@ -206,7 +194,7 @@ def component_status_snapshot() -> dict[str, Any]:
                 "service_id": comp.service_id,
                 "installed": installed,
                 "pinned": pinned,
-                "pin_label": _pin_label(comp.id),
+                "pin_label": None,
                 # An operator --target that holds the row off the release pin
                 # until --clear-override (null when none is set).
                 "override": override,

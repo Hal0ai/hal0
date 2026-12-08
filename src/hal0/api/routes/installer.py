@@ -5,7 +5,7 @@ consumes; the wizard itself is a separate Vue view.
 
 Endpoints:
     GET  /api/install/state    — surface first-run + has-models +
-                                 has-default-slot + openwebui-running
+                                 has-default-slot
                                  flags so the dashboard can decide
                                  whether to route to FirstRun.
     POST /api/install/probe    — re-run the hardware probe and write
@@ -129,31 +129,6 @@ def _has_default_slot() -> bool:
     return (paths.slots_config_dir() / "agent.toml").exists()
 
 
-async def _openwebui_running() -> bool:
-    """Best-effort: ask systemd whether hal0-openwebui.service is active.
-
-    Returns False on hosts without systemctl (CI, mac dev boxes) and on
-    any subprocess failure — this flag drives a UI hint, not a hard gate,
-    so we tolerate missing infra.
-    """
-    if shutil.which("systemctl") is None:
-        return False
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "systemctl",
-            "is-active",
-            "hal0-openwebui.service",
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=2.0)
-    except (TimeoutError, OSError):
-        with contextlib.suppress(ProcessLookupError, OSError):
-            proc.kill()  # type: ignore[has-type]
-        return False
-    return stdout.decode("utf-8", errors="replace").strip() == "active"
-
-
 @router.get("/state")
 async def install_state(request: Request) -> dict[str, Any]:
     """Return the dashboard's first-run gating state.
@@ -164,7 +139,6 @@ async def install_state(request: Request) -> dict[str, Any]:
             "first_run": true,
             "has_models": false,
             "has_default_slot": false,
-            "openwebui_running": false,
             "sentinel_path": "/var/lib/hal0/.first_run_done"
         }
 
@@ -176,13 +150,11 @@ async def install_state(request: Request) -> dict[str, Any]:
     sentinel = _first_run_sentinel()
     sentinel_present = sentinel.exists()
     has_default = _has_default_slot()
-    openwebui = await _openwebui_running()
     first_run = (not has_models) and (not sentinel_present)
     return {
         "first_run": first_run,
         "has_models": has_models,
         "has_default_slot": has_default,
-        "openwebui_running": openwebui,
         "sentinel_path": str(sentinel),
     }
 
@@ -642,7 +614,6 @@ async def update_slot_model(name: str, request: Request) -> dict[str, Any]:
 #: Units the repair button is allowed to restart. Kept to a known allowlist so
 #: a crafted ``{unit}`` can't restart arbitrary system services.
 _REPAIRABLE_UNITS = {
-    "hal0-openwebui.service",
     "hal0-api.service",
     "hindsight-api.service",
     "hal0-agent@hermes.service",
@@ -659,7 +630,7 @@ def _seam_restart(unit: str) -> subprocess.CompletedProcess[str]:
     dashboard surfaces as a permission-denied toast on every repair/restart
     button. :meth:`SystemCtlSeam.systemctl` routes hal0-managed units
     (``hal0-slot@*``, ``hal0-agent@*``, and the companion map that covers
-    hindsight + openwebui) through the sudo wrapper, and still passes straight
+    hindsight) through the sudo wrapper, and still passes straight
     through for root/dev/CI where the wrapper isn't needed.
     """
     from hal0.system.seam import SystemCtlSeam
@@ -707,18 +678,11 @@ def _container_active() -> bool:
 async def install_services() -> dict[str, Any]:
     """Verify post-install services for the FirstRun services step (design D5).
 
-    Reports Hermes + OpenWebUI + ComfyUI health so the wizard can show honest
+    Reports Hermes + ComfyUI health so the wizard can show honest
     dots and offer the one-click repair below when a unit is down.
     """
-    owui = "hal0-openwebui.service"
     hermes_active = bool(declared_public_url("hermes")) or _unit_active("hal0-agent@hermes.service")
     services = [
-        {
-            "unit": owui,
-            "label": "OpenWebUI",
-            "active": _unit_active(owui),
-            "repairable": owui in _REPAIRABLE_UNITS,
-        },
         {
             "unit": "hal0-agent@hermes.service",
             "label": "Hermes agent",

@@ -1,16 +1,4 @@
-"""Config + URL discovery endpoints (mounted under /api/config).
-
-The dashboard reads ``/api/config/urls`` on mount to discover the live
-hostnames it should point its "Chat" button at.  The hal0 API itself
-binds 0.0.0.0:8080 (PLAN §2 "public" tier) and OpenWebUI binds
-0.0.0.0:3001, so the same hostname the dashboard is loaded from is the
-right answer for both.
-
-``openwebui_enabled`` reflects the unit's runtime state via ``systemctl
-is-active hal0-openwebui`` (cheap — single subprocess, no parsing).
-False on a host without systemd (CI / dev laptop), so the UI hides the
-Chat link instead of leading users to a 404.
-"""
+"""Config + URL discovery endpoints (mounted under /api/config)."""
 
 from __future__ import annotations
 
@@ -52,11 +40,6 @@ def _validation_error_details(exc: ValidationError) -> dict[str, str]:
     return out
 
 
-# Default ports — these match what `hal0-openwebui.service` binds to.  The API
-# port is :func:`hal0.config.network.api_port` (the HAL0_PORT env var that
-# ``hal0-api.service`` sources from /etc/hal0/api.env); OpenWebUI's port is fixed
-# at 3001 in the unit.
-_OPENWEBUI_PORT = 3001
 # ComfyUI's own web UI is :8188 on the runtime host. The img slot's container
 # shares the host network; it binds the LAN under [network].comfyui_listen =
 # "lan" (the default, ADR-0041) and 127.0.0.1 under "loopback" (the fence in
@@ -67,15 +50,12 @@ _OPENWEBUI_PORT = 3001
 _COMFYUI_PORT = 8188
 
 
-_OPENWEBUI_UNIT = "hal0-openwebui.service"
-
-
 def _resolve_host(request: Request) -> str:
     """Pick the right hostname for the URLs we return.
 
     The user reaches the API at whatever hostname/IP they typed into
     their browser — exactly the hostname FastAPI sees in the request
-    URL.  Mirroring that means the Chat link works whether the user
+    URL.  Mirroring that means companion links work whether the user
     typed ``http://hal0.local:8080``, ``http://192.0.2.10:8080``, or
     ``http://127.0.0.1:8080``.
 
@@ -88,35 +68,6 @@ def _resolve_host(request: Request) -> str:
     return hostname
 
 
-async def _openwebui_is_active() -> bool:
-    """Return True if ``hal0-openwebui.service`` is active under systemd.
-
-    Uses ``systemctl is-active --quiet`` which exits 0 when the unit is
-    active and non-zero otherwise.  Any failure (missing systemctl, the
-    unit doesn't exist, permission denied) is treated as inactive so the
-    dashboard hides the Chat link rather than dangling it at a 404.
-
-    Async + short timeout so a wedged systemd never stalls the route.
-    """
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "systemctl",
-            "is-active",
-            "--quiet",
-            _OPENWEBUI_UNIT,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-    except (FileNotFoundError, PermissionError, OSError):
-        return False
-    try:
-        rc = await asyncio.wait_for(proc.wait(), timeout=2.0)
-    except TimeoutError:
-        proc.kill()
-        return False
-    return rc == 0
-
-
 def _behind_proxy(request: Request) -> bool:
     """True when the request arrived through a reverse proxy.
 
@@ -124,7 +75,7 @@ def _behind_proxy(request: Request) -> bool:
     nginx all set at least one of these). A direct hit on hal0-api's
     bound port has none of them — that path keeps the legacy host:port
     URL shape so ``http://hal0.local:8080`` still produces a usable
-    Chat link.
+    ComfyUI link.
     """
     fwd = request.headers
     return any(fwd.get(h) for h in ("x-forwarded-host", "x-forwarded-proto", "x-forwarded-for"))
@@ -170,7 +121,7 @@ def api_base_url(request: Request, *, prefer_lan: bool = False) -> str:
 
 
 def _host_without_port(host: str) -> str:
-    """Return a hostname suitable for adding the OpenWebUI fixed port."""
+    """Return a hostname suitable for adding a companion service port."""
     if host.startswith("["):
         end = host.find("]")
         return host[: end + 1] if end >= 0 else host
@@ -255,11 +206,6 @@ async def get_urls(request: Request) -> dict[str, object]:
 
         {
           "api":               "http://<host>:8080" | "https://<host>",
-          "openwebui":         "http://<host>:3001" | "https://chat.<host>",
-          "openwebui_enabled": true | false,
-          "openwebui_reason":  "" | "proxy_needs_public_url",
-          "openwebui_source":  "" | "setting" | "env",
-          "openwebui_ip":      "" | "http://<LAN IP>:3001",
           "hermes":            "" | "https://hermes.<host>",
           "hermes_enabled":    true | false,
           "hermes_source":     "" | "setting" | "env",
@@ -278,23 +224,6 @@ async def get_urls(request: Request) -> dict[str, object]:
     derived ``host:port`` one, or there is none). Settings, Network uses it to
     say why a link exists while its field is empty.
 
-    ``openwebui_ip`` / ``comfyui_ip`` are the fallback for clients that cannot resolve a
-    ``.local`` name: the same app on the box's main LAN address
-    (:func:`hal0.config.network.primary_lan_ip`, the address ``prefer_lan`` uses), on the
-    same port as the name-based link. They are ``""`` behind a reverse proxy, when the
-    box has no LAN address, and when the request already came in on that address (it
-    would repeat ``openwebui`` / ``comfyui``). ``comfyui_ip`` is also ``""`` while
-    ComfyUI binds loopback (``comfyui_lan`` false). They are independent of
-    ``[network].<app>_public_url``: a declared URL stays the primary link, and the IP link
-    is the direct-LAN route to the same app. Hermes has none: its dashboard binds
-    loopback only, so no address reaches it.
-
-    ``openwebui`` / ``comfyui`` are ``""`` and the matching ``*_reason`` is
-    ``"proxy_needs_public_url"`` when the request came through a reverse proxy
-    (``X-Forwarded-*``) and the operator declared no ``[network].openwebui_public_url``
-    / ``comfyui_public_url``. The proxy's ``host:3001`` / ``host:8188`` is not the
-    app, so there is no link to give; the dashboard sends the operator to Settings,
-    Network to declare one. A ``*_reason`` is ``""`` whenever the link is set.
 
     ``comfyui_public`` is true only when ``[network].comfyui_public_url`` is set, that
     is, when ``comfyui`` is a URL the operator declared. ``comfyui_lan`` is true
@@ -305,46 +234,18 @@ async def get_urls(request: Request) -> dict[str, object]:
     two flags to decide whether to open the link (ADR-0041).
 
 
-    ``[network].openwebui_public_url`` (hal0.toml; Settings, Network) wins
-    whenever it's defined — it's how a reverse-proxy deploy declares the
-    public hostname for OpenWebUI (e.g. ``https://hal0-chat.example.com``).
-    Open WebUI emits root-absolute asset URLs and cannot be served under
-    a path prefix, so a polished proxy deployment should give it its own
-    (sub)domain. The three declared addresses are read live through
-    :func:`hal0.services.public_url.declared_public_url`, so a save applies
-    on the next request.
-
-    Without the setting, LAN-direct deploys fall back to
-    ``http://<host>:3001`` (matching the systemd unit's bound port).
-    Reverse-proxy deploys without it get no link (see above):
-    the forwarded host is the proxy, not OpenWebUI.
-
-    Hermes is different: its dashboard binds ``127.0.0.1:9119`` (loopback)
-    so — unlike OpenWebUI — there is NO browser-reachable host:port
-    fallback. It is advertised ONLY when the operator declares a public
+    The Hermes dashboard binds loopback. It is advertised ONLY when the operator declares a public
     URL in ``[network].hermes_public_url`` (its own (sub)domain behind the
     proxy, e.g. ``https://hermes.example.com``). On a stock install the
     key is ``""`` / ``hermes_enabled = false`` so the dashboard renders the
     hermes health row without a dead-end link.
     """
-    public, openwebui_source = declared_public_url_and_source("openwebui")
     hermes, hermes_source = declared_public_url_and_source("hermes")
     comfyui_source = declared_public_url_and_source("comfyui")[1]
-    behind_proxy = _behind_proxy(request)
     comfyui = _comfyui_link(request)
-    if public:
-        openwebui = public
-    elif behind_proxy:
-        openwebui = ""
-    else:
-        openwebui = f"http://{_resolve_host(request)}:{_OPENWEBUI_PORT}"
 
     return {
         "api": api_base_url(request),
-        "openwebui": openwebui,
-        "openwebui_enabled": await _openwebui_is_active(),
-        "openwebui_reason": "" if openwebui else PROXY_NEEDS_PUBLIC_URL,
-        "openwebui_source": openwebui_source,
         "hermes": hermes,
         "hermes_enabled": bool(hermes),
         "hermes_source": hermes_source,
@@ -353,7 +254,6 @@ async def get_urls(request: Request) -> dict[str, object]:
         "comfyui_lan": editor_on_lan(),
         "comfyui_reason": "" if comfyui else PROXY_NEEDS_PUBLIC_URL,
         "comfyui_source": comfyui_source,
-        "openwebui_ip": _lan_ip_link(request, _OPENWEBUI_PORT, openwebui),
         "comfyui_ip": (_lan_ip_link(request, _COMFYUI_PORT, comfyui) if editor_on_lan() else ""),
     }
 

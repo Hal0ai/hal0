@@ -754,18 +754,9 @@ def _normalize_create_body(
     return out
 
 
-#: Slot names whose creation/deletion can change what OpenWebUI's dynamic
-#: env blocks claim (RAG embeddings / image generation — see
-#: hal0.openwebui.wiring). These are the fixed system slot names the
-#: capability orchestrator targets for the "embed" and "img" capability
-#: lanes (hal0.capabilities.orchestrator's slot mapping), not
-#: operator-chosen names.
-_OWUI_WIRED_SLOT_NAMES = frozenset({"embed", "img"})
-
-
 @router.post("", status_code=201)
 @_invalidates_snapshot
-async def create_slot(request: Request, background_tasks: BackgroundTasks) -> dict[str, object]:
+async def create_slot(request: Request) -> dict[str, object]:
     """Create a new slot. Body: SlotConfig schema.
 
     Writes /etc/hal0/slots/<name>.toml, the systemd drop-in override, the
@@ -904,10 +895,6 @@ async def create_slot(request: Request, background_tasks: BackgroundTasks) -> di
                     "reason": str(exc),
                 }
 
-    if name in _OWUI_WIRED_SLOT_NAMES:
-        from hal0.components.openwebui_arm import reconcile_openwebui_env_background
-
-        background_tasks.add_task(reconcile_openwebui_env_background)
     return out
 
 
@@ -1368,9 +1355,7 @@ async def _refresh_composite_catalogue(
 
 @router.delete("/{name}")
 @_invalidates_snapshot
-async def delete_slot(
-    name: str, request: Request, background_tasks: BackgroundTasks, force: bool = False
-) -> dict[str, object]:
+async def delete_slot(name: str, request: Request, force: bool = False) -> dict[str, object]:
     """Delete a slot. If the slot is running, it is stopped first.
 
     #2112: only **pinned** slots are protected — the default-pinned anchors
@@ -1411,10 +1396,6 @@ async def delete_slot(
             await reprovision_hermes_auxiliary(request)
         except Exception as exc:
             log.warning("slots.memory_hermes_aux_reprovision_unavailable", error=str(exc))
-    if name in _OWUI_WIRED_SLOT_NAMES:
-        from hal0.components.openwebui_arm import reconcile_openwebui_env_background
-
-        background_tasks.add_task(reconcile_openwebui_env_background)
     return {"name": name, "deleted": True, "forced": force}
 
 

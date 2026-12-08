@@ -336,10 +336,6 @@ _MIGRATION_PASS_LABELS: dict[str, str] = {
     "updater.components_converge_failed": "component convergence",
     "updater.retired_skills_prune_failed": "retired bundled-skill cleanup",
     "updater.kokoro_bundle_pull_failed": "kokoro-v1 bundle pull (run: hal0 model pull kokoro-v1)",
-    "updater.openwebui_unit_refresh_failed": (
-        "hal0-openwebui.service refresh (run: sudo /usr/lib/hal0/bin/hal0-update "
-        f"refresh-openwebui-unit; if it reports 'bad cmd'{_STALE_UPDATE_WRAPPER_HINT})"
-    ),
     "updater.agent_skills_refresh_failed": (
         "bundled agent skills refresh (run: sudo /usr/lib/hal0/bin/hal0-update "
         f"refresh-agent-skills; if it reports 'bad cmd'{_STALE_UPDATE_WRAPPER_HINT})"
@@ -1248,7 +1244,7 @@ def update(
 # stuck.
 
 #: Component statuses that mean "not converged yet" — everything else
-#: (currently just "converged", plus the openwebui-only "override",
+#: (including "converged",
 #: "not-installed" and pi's advisory statuses) counts as settled for the
 #: purposes of the exit code.
 _COMPONENT_PENDING = (
@@ -1434,21 +1430,14 @@ def _short_override(value: str) -> str:
 
 
 #: Components whose converge arm keeps a persisted ``--target`` override.
-_OVERRIDABLE_COMPONENTS = ("openwebui", "hermes")
+_OVERRIDABLE_COMPONENTS = ("hermes",)
 
 
 def _component_body(component_id: str, target: str | None, clear_override: bool) -> dict:
     """The converge POST body for ``--target`` / ``--clear-override`` (dies on a bad target)."""
     body: dict[str, object] = {}
     if target is not None:
-        if component_id == "openwebui":
-            from hal0.openwebui.image_pin import normalize_digest
-
-            normalized = normalize_digest(target)
-            if normalized is None:
-                die(f"--target {target!r} is not a sha256 digest")
-            body["target"] = normalized
-        elif component_id == "hermes":
+        if component_id == "hermes":
             from hal0.agents import hermes_release as hr
 
             try:
@@ -1475,8 +1464,7 @@ def update_component_cmd(
         None,
         "--target",
         help=(
-            "Pin a target other than the release pin; every later `hal0 update` keeps it "
-            "until --clear-override. openwebui: a sha256 digest (sha256:… or bare 64-hex). "
+            "Pin a target other than the release pin. Later updates keep it until cleared. "
             "hermes: a full 40-hex sha listed in VETTED_HERMES_REFS; the release pin's own "
             "commit counts as --clear-override."
         ),

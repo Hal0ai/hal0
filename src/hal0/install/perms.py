@@ -416,7 +416,6 @@ def ownership_table(
             role="upstreams.toml",
         ),
         PermRow(paths.hardware_json(), etc_owner, etc_group, 0o644, role="hardware.json"),
-        PermRow(paths.openwebui_env(), etc_owner, etc_group, 0o600, role="openwebui.env"),
         PermRow(
             paths.slots_config_dir(),
             etc_owner,

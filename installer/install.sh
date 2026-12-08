@@ -78,11 +78,6 @@ hal0_install_log_init || warn "could not open an install log — continuing with
 # shellcheck source=lib/failure-report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/failure-report.sh"
 
-# Backoff + non-retryable classification for container-image pulls
-# (installer/lib/pull-retry.sh) — used by the OpenWebUI background pull
-# below instead of a single bare `podman pull`.
-# shellcheck source=lib/pull-retry.sh
-source "$(dirname "${BASH_SOURCE[0]}")/lib/pull-retry.sh"
 
 # Distro / package-manager detection (distro_id / pkg_mgr / pkg_install_cmd /
 # python_venv_hint). One place knows "what distro is this and how do I name an
@@ -110,7 +105,7 @@ fi
 
 # Poll `systemctl is-active` for up to `timeout` seconds. Returns 0 the
 # moment the unit reports active, 1 on timeout. Use instead of a flat
-# `sleep N; is-active` so slow first boots (OpenWebUI pulling images,
+# `sleep N; is-active` so slow first boots (memory engine startup,
 # slot container image pulls) don't get falsely flagged as failures.
 wait_active() {
     local unit="$1"
@@ -291,7 +286,6 @@ for arg in "$@"; do
         --no-start) NO_START=1 ;;
         --models-dir=*) MODELS_DIR="${arg#--models-dir=}" ;;
         --summary-json=*) SUMMARY_JSON_PATH="${arg#--summary-json=}" ;;
-        --no-owui) export HAL0_SKIP_OPENWEBUI=1; COMPONENT_FLAG_GIVEN=1 ;;
         --no-comfyui) export HAL0_IMAGE_MODELS=none; COMPONENT_FLAG_GIVEN=1 ;;
         --no-hermes) export HAL0_SKIP_HERMES=1; COMPONENT_FLAG_GIVEN=1 ;;
         --no-pi) export HAL0_SKIP_PI=1; COMPONENT_FLAG_GIVEN=1 ;;
@@ -302,14 +296,14 @@ for arg in "$@"; do
         --no-memory) export HAL0_SKIP_HINDSIGHT=1; COMPONENT_FLAG_GIVEN=1 ;;
         --no-brain-model) export HAL0_SKIP_BRAIN_MODEL=1; COMPONENT_FLAG_GIVEN=1 ;;
         --bare|--bare-inference)
-            export HAL0_SKIP_OPENWEBUI=1 HAL0_IMAGE_MODELS=none HAL0_SKIP_HERMES=1 \
+            export HAL0_IMAGE_MODELS=none HAL0_SKIP_HERMES=1 \
                 HAL0_SKIP_PI=1 HAL0_SKIP_HINDSIGHT=1 HAL0_SKIP_BRAIN_MODEL=1
             COMPONENT_FLAG_GIVEN=1
             ;;
         --help|-h)
             cat <<EOF
 Usage: install.sh [--dev] [--no-start] [--models-dir=PATH] [--summary-json=PATH]
-                  [--bare] [--no-owui] [--no-comfyui] [--no-hermes] [--no-pi]
+                  [--bare] [--no-comfyui] [--no-hermes] [--no-pi]
                   [--no-agents] [--no-memory] [--no-brain-model]
   --dev               install under \$PWD/.hal0ai/, no systemd setup
   --no-start          set up everything but don't enable/start the API
@@ -324,7 +318,6 @@ Usage: install.sh [--dev] [--no-start] [--models-dir=PATH] [--summary-json=PATH]
                       docs/getting-started/install.mdx.
 
 Components (each flag skips one optional piece; env twin in parentheses):
-  --no-owui           skip Open WebUI (HAL0_SKIP_OPENWEBUI=1)
   --no-comfyui        skip ComfyUI starter image models (HAL0_IMAGE_MODELS=none)
   --no-hermes         skip the Hermes agent (HAL0_SKIP_HERMES=1)
   --no-pi             skip the Pi agent (HAL0_SKIP_PI=1; Pi installs unattended
@@ -517,13 +510,9 @@ trap 'err "install failed at line ${LINENO} during: ${CURRENT_STEP:-pre-init}"
         "Pre-flight checks")
             warn "Recovery: free space under ${VAR_DIR:-/var/lib/hal0} (need ≥20 GB),"
             warn "         or stop the process holding the port and rerun. hal0 own"
-            warn "         units (hal0-api / hal0-openwebui) are exempted automatically,"
+            warn "         API units are exempted automatically,"
             warn "         so this is a foreign process on the port; find it with"
-            warn "         ss -ltnp sport = :PORT . If it is actually a stuck"
-            warn "         hal0-api / hal0-openwebui the exemption did not recognize, try"
-            warn "         systemctl stop hal0-api hal0-openwebui and rerun. Set"
-            warn "         HAL0_PORT=<other> to bind a different API port; OpenWebUI"
-            warn "         :3001 is hardcoded in the systemd unit." ;;
+            warn "         ss -ltnp sport = :PORT." ;;
         "Python environment")
             python_env_recovery_hint ;;
         "Service start")
@@ -970,7 +959,7 @@ if [[ "${DEV_MODE}" -eq 0 && "${HAL0_SKIP_HINDSIGHT:-0}" -ne 1 ]]; then
 fi
 
 # Disk + port-collision checks only matter for the live install — dev
-# mode lays files under $PWD/.hal0ai and never binds 8080/3001. We
+# mode lays files under $PWD/.hal0ai and never binds the API port. We
 # aggregate both check results (so the operator sees *both* failures
 # in one run instead of fixing disk → rerun → discover port) and then
 # trip a bare `false` so the ERR trap fires with the contextual
@@ -996,7 +985,7 @@ if [[ "${DEV_MODE}" -eq 0 ]]; then
     # Container-runtime graphroot disk check: same cross-mount blind spot as
     # the model-store check above, but for image storage. The VAR_DIR probe
     # only measures VAR_DIR's own mount; multi-GB toolbox runners +
-    # OpenWebUI + ComfyUI images land in the runtime's graphroot
+    # ComfyUI images land in the runtime's graphroot
     # (/var/lib/containers for podman, /var/lib/docker for docker), which is
     # frequently a separate mount when an operator relocates var-dir or
     # deliberately puts container storage on its own volume. Without this, a
@@ -1011,7 +1000,7 @@ if [[ "${DEV_MODE}" -eq 0 ]]; then
         preflight_disk "${HAL0_CONTAINER_DISK_MIN_GB:-20}" /var/lib/docker \
             || warn "container image store /var/lib/docker is low on free space — image pulls may fail until freed"
     fi
-    preflight_ports "${HAL0_PORT}" 3001       || pf_rc=$?
+    preflight_ports "${HAL0_PORT}"       || pf_rc=$?
     if (( pf_rc != 0 )); then
         false
     fi
@@ -1157,7 +1146,6 @@ mkdir -p \
     "${VAR_DIR}/registry" \
     "${VAR_DIR}/slots" \
     "${VAR_DIR}/backups" \
-    "${VAR_DIR}/openwebui" \
     "${VAR_DIR}/cache" \
     "${UNIT_DIR}"
 info "directories under ${PREFIX}, ${ETC_DIR}, ${VAR_DIR} (pulls → ${MODELS_DIR})"
@@ -1797,7 +1785,7 @@ else
 fi
 
 # ── Client key ───────────────────────────────────────────────────────────────
-# On-box companions (Open WebUI via hal0.openwebui.env_writer, the memory
+# On-box companions (the memory
 # engine's LLM env) present HAL0_CLIENT_KEY to hal0's /v1, so they keep
 # working once auth is enabled. Minted only when api.env has none — a re-run
 # never replaces an existing key. A client key does NOT turn auth on
@@ -2019,42 +2007,6 @@ fi
 # TLS termination is upstream's job — hal0 no longer ships an edge
 # proxy. The API binds 0.0.0.0:8080 directly and any TLS / certs are
 # handled by Traefik / nginx / Cloudflare Tunnel in front of it.
-# OpenWebUI prewire env. Rendered via the just-installed venv so the
-# defaults live in exactly one place (src/hal0/openwebui/env_writer.py).
-# In dev mode we point HAL0_HOME at the prefix so the file lands under
-# the dev tree alongside the rest of the config.
-HAL0_HOME_FOR_OWUI=""
-if [[ "${DEV_MODE}" -eq 1 ]]; then
-    HAL0_HOME_FOR_OWUI="${PREFIX}"
-fi
-# Two knobs reach the prewire (#1515). Both were previously unreachable: the
-# only documented path was a `overrides=` parameter no caller ever passed, and
-# the HAL0_AUTH_ENABLED flag threaded here was dead — env_writer stopped
-# reading it in the auth-removal sweep, so the comment promising it "flips
-# OpenWebUI prewire defaults to single-sign-on" had been false for releases.
-#
-#   HAL0_BIND_HOST                  the box's one bind choice (same value that
-#                                   seeds api.env above), rendered into
-#                                   HAL0_OWUI_BIND_HOST for the unit's
-#                                   `podman run -p`. The chat UI now follows
-#                                   the operator off the LAN instead of
-#                                   publishing on 0.0.0.0 regardless.
-#   HAL0_OWUI_TRUSTED_EMAIL_HEADER  pass-through from the installer's own env
-#                                   for operators fronting hal0 with a proxy
-#                                   that injects a trusted email header.
-#
-# This call is also no longer a clobber (#1514): main() merges, so an operator
-# who hand-edited openwebui.env keeps every value across repair and upgrade
-# runs while still receiving newly shipped defaults.
-if HAL0_HOME="${HAL0_HOME_FOR_OWUI}" \
-    HAL0_BIND_HOST="${API_BIND_HOST}" \
-    HAL0_OWUI_TRUSTED_EMAIL_HEADER="${HAL0_OWUI_TRUSTED_EMAIL_HEADER:-}" \
-    "${VENV_DIR}/bin/python" -I -c \
-    'from hal0.openwebui.env_writer import main; main()'; then
-    info "wrote ${ETC_DIR}/openwebui.env (bind ${API_BIND_HOST}:3001)"
-else
-    warn "failed to write openwebui.env — OpenWebUI may not start"
-fi
 
 ui_step "Systemd units" "~2-5s"
 
@@ -2156,28 +2108,11 @@ else
     warn "${GPU_PERMS_UNIT_SRC} not found — /dev/kfd group will not be re-applied after a reboot"
 fi
 
-OPENWEBUI_UNIT_SRC="${REPO_ROOT}/packaging/systemd/hal0-openwebui.service"
-OPENWEBUI_UNIT_DST="${UNIT_DIR}/hal0-openwebui.service"
-# pin per release (#79) — single source of truth for the OpenWebUI image
-# pulled by the background job below and referenced by the systemd unit.
-# Bump the sha256 digest here on each hal0 release; update the matching
-# digest in packaging/systemd/hal0-openwebui.service at the same time.
-# IMPORTANT: this MUST be the multi-arch *manifest list* (index) digest, NOT a
-# per-arch sub-manifest — a sub-manifest digest pins one architecture on every
-# host (the prior arm64 pin died on amd64 with "exec ... Exec format error").
-# Verify with: podman manifest inspect <ref> (mediaType ...manifest.list...).
-OPENWEBUI_IMAGE="ghcr.io/open-webui/open-webui@sha256:e0dc5a8bf5c71cadf339d1e7b9408b357da75fb2854f82cad57a1609fadf2a22"
-if [[ -f "${OPENWEBUI_UNIT_SRC}" ]]; then
-    cp "${OPENWEBUI_UNIT_SRC}" "${OPENWEBUI_UNIT_DST}"
-    info "wrote ${OPENWEBUI_UNIT_DST}"
-else
-    warn "${OPENWEBUI_UNIT_SRC} not found — OpenWebUI unit not installed"
-fi
 
 # podman<->Docker FORWARD reconciliation unit. Only meaningful when Docker is
 # co-installed with podman: Docker flips the iptables FORWARD policy to DROP and
 # clobbers the implicit ACCEPT podman relies on, which makes podman-published
-# ports (OpenWebUI :3001) unreachable off-host. Laid down and enabled
+# ports unreachable off-host. Laid down and enabled
 # unconditionally: docker.service pulls it in, so it never runs on a docker-free
 # box and takes effect by itself if Docker is installed later (#3211).
 PODMAN_FWD_UNIT_SRC="${REPO_ROOT}/packaging/systemd/hal0-podman-forward.service"
@@ -2776,28 +2711,6 @@ if [[ "${DEV_MODE}" -eq 0 && "${NO_START}" -eq 0 ]] && command -v podman >/dev/n
     fi
 fi
 
-# Kick off a background pull of the OpenWebUI image so the unit start
-# below isn't blocked by a multi-hundred-MB download on first install.
-# The unit also has ExecStartPre=podman pull (idempotent), so a missed
-# background pull never breaks correctness — only first-boot latency.
-if [[ "${DEV_MODE}" -eq 0 && "${NO_START}" -eq 0 ]] && command -v podman >/dev/null 2>&1; then
-    # Background the actual pull (with retry/backoff — lib/pull-retry.sh —
-    # so a single transient registry blip doesn't waste the warm-cache
-    # attempt entirely), but spin briefly so the user sees we kicked it
-    # off. The hal0-openwebui unit also has ExecStartPre=podman pull
-    # (idempotent), so missing this background pull only costs first-boot
-    # latency, not correctness.
-    # The disowned pull can outlive the install, so it drops the install
-    # log fd (#2407) and its stdout/stderr (the tee pipes) on the way out.
-    (
-        if [[ -n "${HAL0_INSTALL_LOG_FD:-}" ]]; then
-            exec {HAL0_INSTALL_LOG_FD}>&-
-        fi
-        hal0_pull_with_retry podman "${OPENWEBUI_IMAGE}" || true
-    ) >/dev/null 2>&1 &
-    disown
-    ui_spinner_run "Pulling ${OPENWEBUI_IMAGE} in background" sleep 3
-fi
 
 ui_step "Container slot seeds" "~1-2s"
 
@@ -2955,7 +2868,7 @@ else
     # every slot the curated seed loop above already wrote (see the ordering
     # note there). --no-pull keeps the path download-free regardless (redundant
     # with modelless scaffolds, but belt-and-suspenders). --no-extensions:
-    # OpenWebUI + Hermes are installed by the dedicated stages below, not here.
+    # Hermes is installed by the dedicated stages below, not here.
     # (Pass --no-slots to seed truly zero slots instead.)
     # Build argv as an array so --storage-dir and its value stay TWO separate
     # tokens. The old `${MODELS_DIR:+--storage-dir "${MODELS_DIR}"}` collapsed
@@ -2987,10 +2900,6 @@ _cp_setup_reason=""
 [[ "${HAL0_SKIP_SETUP:-0}" == "1" ]] && _cp_setup_reason="HAL0_SKIP_SETUP=1"
 if [[ "${DEV_MODE}" -eq 0 && "${NO_START}" -eq 0 && "${IS_UPGRADE}" -eq 0 \
       && "${COMPONENT_FLAG_GIVEN}" -eq 0 ]] && _interactive; then
-    _cp_owui_reason=""
-    if ! { command -v podman >/dev/null 2>&1 && podman info >/dev/null 2>&1; }; then
-        _cp_owui_reason="needs podman"
-    fi
     _cp_img_reason=""
     _cp_img_plan="$("${VENV_DIR}/bin/python" -I -m hal0.install.image_models --plan 2>/dev/null || true)"
     if [[ -z "${_cp_img_plan}" ]]; then
@@ -3010,14 +2919,12 @@ if [[ "${DEV_MODE}" -eq 0 && "${NO_START}" -eq 0 && "${IS_UPGRADE}" -eq 0 \
 
     # Row defaults follow knobs already set in the environment, so the operator
     # is never shown "on" for something that will not install.
-    _cp_d_owui=on; [[ "${HAL0_SKIP_OPENWEBUI:-0}" == 1 ]] && _cp_d_owui=off
     _cp_d_img=on; [[ "${HAL0_IMAGE_MODELS:-}" == none || "${HAL0_IMAGE_MODELS:-}" == 0 ]] && _cp_d_img=off
     _cp_d_hermes=on; [[ "${HAL0_SKIP_HERMES:-0}" == 1 ]] && _cp_d_hermes=off
     _cp_d_pi=off; [[ "${HAL0_INSTALL_PI:-0}" == 1 && "${HAL0_SKIP_PI:-0}" != 1 ]] && _cp_d_pi=on
     _cp_d_hind=on; [[ "${HAL0_SKIP_HINDSIGHT:-0}" == 1 ]] && _cp_d_hind=off
     _cp_d_brain=on; [[ "${HAL0_SKIP_BRAIN_MODEL:-0}" == 1 ]] && _cp_d_brain=off
     _cp_rows=(
-        "openwebui"$'\t'"Open WebUI"$'\t'"chat UI, podman container"$'\t'"${_cp_d_owui}"$'\t'"${_cp_owui_reason}"
         "comfyui"$'\t'"ComfyUI"$'\t'"image/video generation, starter models"$'\t'"${_cp_d_img}"$'\t'"${_cp_img_reason}"
         "hermes"$'\t'"Hermes agent"$'\t'"venv + config + gateway; brings the Operator Board and MCP wiring"$'\t'"${_cp_d_hermes}"$'\t'
         "pi"$'\t'"Pi agent"$'\t'"terminal coding agent (CLI/TUI)"$'\t'"${_cp_d_pi}"$'\t'"${_cp_pi_reason}"
@@ -3028,7 +2935,6 @@ if [[ "${DEV_MODE}" -eq 0 && "${NO_START}" -eq 0 && "${IS_UPGRADE}" -eq 0 \
     ui_component_picker _cp_rows _cp_res
     # The answer on screen wins over a knob already in the environment: a row
     # ticked on clears the skip knob that would otherwise still skip it.
-    if [[ "${_cp_res[openwebui]:-on}" == "on" ]]; then unset HAL0_SKIP_OPENWEBUI; else export HAL0_SKIP_OPENWEBUI=1; fi
     if [[ "${_cp_res[comfyui]:-on}" == "on" ]]; then
         [[ "${HAL0_IMAGE_MODELS:-}" == none || "${HAL0_IMAGE_MODELS:-}" == 0 ]] && unset HAL0_IMAGE_MODELS
     else
@@ -3043,17 +2949,17 @@ if [[ "${DEV_MODE}" -eq 0 && "${NO_START}" -eq 0 && "${IS_UPGRADE}" -eq 0 \
     fi
     if [[ "${_cp_res[hindsight]:-on}" == "on" ]]; then unset HAL0_SKIP_HINDSIGHT; else export HAL0_SKIP_HINDSIGHT=1; fi
     if [[ "${_cp_res[brain]:-on}" == "on" ]]; then unset HAL0_SKIP_BRAIN_MODEL; else export HAL0_SKIP_BRAIN_MODEL=1; fi
-    info "Components: openwebui ${_cp_res[openwebui]:-on}, comfyui ${_cp_res[comfyui]:-on}, hermes ${_cp_res[hermes]:-on}, pi ${_cp_res[pi]:-off}, hindsight ${_cp_res[hindsight]:-on}, brain ${_cp_res[brain]:-on}"
+    info "Components: comfyui ${_cp_res[comfyui]:-on}, hermes ${_cp_res[hermes]:-on}, pi ${_cp_res[pi]:-off}, hindsight ${_cp_res[hindsight]:-on}, brain ${_cp_res[brain]:-on}"
     _cp_reasons=(
-        "openwebui=${_cp_owui_reason}" "comfyui=${_cp_img_reason}"
+        "comfyui=${_cp_img_reason}"
         "pi=${_cp_pi_reason}" "hindsight=${HINDSIGHT_UNAVAILABLE_REASON}"
         "brain=${_cp_setup_reason}"
     )
     for _cp_kv in "${_cp_reasons[@]}"; do
         [[ "${_cp_res[${_cp_kv%%=*}]:-}" == "unavailable" ]] && _cp_unavail["${_cp_kv%%=*}"]="${_cp_kv#*=}"
     done
-    unset _cp_d_owui _cp_d_img _cp_d_hermes _cp_d_pi _cp_d_hind _cp_d_brain
-    unset _cp_owui_reason _cp_img_reason _cp_img_plan _cp_pi_reason _cp_rows _cp_res _cp_reasons _cp_kv
+    unset _cp_d_img _cp_d_hermes _cp_d_pi _cp_d_hind _cp_d_brain
+    unset _cp_img_reason _cp_img_plan _cp_pi_reason _cp_rows _cp_res _cp_reasons _cp_kv
 fi
 _cp_state() {  # _cp_state ID SKIPPED(0|1): unavailable beats skipped beats selected
     if [[ -n "${_cp_unavail[$1]:-}" ]]; then
@@ -3072,7 +2978,6 @@ if [[ -n "${_cp_setup_reason}" ]]; then
     _cp_unavail[brain]="${_cp_setup_reason}"
     _cp_unavail[comfyui]="${_cp_setup_reason}"
 fi
-_cp_state openwebui "$([[ "${HAL0_SKIP_OPENWEBUI:-0}" == 1 ]] && echo 1 || echo 0)"
 _cp_state comfyui "$([[ "${HAL0_IMAGE_MODELS:-}" == none || "${HAL0_IMAGE_MODELS:-}" == 0 ]] && echo 1 || echo 0)"
 _cp_state hermes "$([[ "${HAL0_SKIP_HERMES:-0}" == 1 ]] && echo 1 || echo 0)"
 # pi already on the box counts as selected: it is not left out, whatever the knobs say.
@@ -3282,8 +3187,6 @@ fi
 # numbers separated by commas or spaces. `none` or `0` forces the skip even on a
 # terminal. --no-start skips the step: it starts the img slot. The first model
 # that lands becomes the image-generation model, and
-# Open WebUI's environment is re-rendered for it (a running Open WebUI restarts;
-# a skipped or stopped one stays down).
 _img_plan=""
 _img_answer=""
 _img_ids=""
@@ -4470,7 +4373,7 @@ else
                 # same banks once it has the engine. Its exit code tells a
                 # seed (0) from nothing to seed (3) and a deferred seed (4).
                 seed_rc=0
-                HAL0_HOME="${HAL0_HOME_FOR_OWUI}" "${HAL0_BIN}" memory bank seed \
+                HAL0_HOME="" "${HAL0_BIN}" memory bank seed \
                     --config "${HAL0_TOML}" --state-dir "${VAR_DIR}/state" || seed_rc=$?
                 case "${seed_rc}" in
                     0) info "seeded the memory banks this box's layout names" ;;
@@ -4500,45 +4403,11 @@ else
         warn "memory engine not set up on this run — installer/systemd/hindsight-api.service is missing from this install tree; re-download the installer, or set HAL0_SKIP_HINDSIGHT=1 to leave memory out"
     fi
 
-    # Escape hatch: HAL0_SKIP_OPENWEBUI=1 for operators who don't want the
-    # bundled chat UI — same "skip now, install later" contract as
-    # HAL0_SKIP_HERMES above. `hal0 app install openwebui` (issue #1102 / Q9)
-    # runs the identical enable+guard logic below, so skipping here is
-    # lossless.
-    if [[ -f "${OPENWEBUI_UNIT_DST}" ]]; then
-        if [[ "${HAL0_SKIP_OPENWEBUI:-0}" -eq 1 ]]; then
-            info "skipping OpenWebUI (HAL0_SKIP_OPENWEBUI=1) — run '${HAL0_BIN} app install openwebui' later"
-        # OpenWebUI runs as a podman container (ExecStart=podman run …) — the
-        # same runtime as the slots, so the preflight that installed podman
-        # already satisfies it. Without a usable runtime the unit would
-        # restart-loop with status=203/EXEC, so guard the enable anyway — the
-        # dashboard/API are unaffected and the built-in chat works without it.
-        elif command -v podman >/dev/null 2>&1 && podman info >/dev/null 2>&1; then
-            systemctl enable --now hal0-openwebui
-            # OpenWebUI can take a moment to come up while it pulls the
-            # image / initialises its sqlite db. Don't fail the installer
-            # on a slow first boot; just surface the status.
-            if wait_active hal0-openwebui 30; then
-                info "hal0-openwebui is running (chat at :3001)"
-            else
-                warn "hal0-openwebui not yet active; check 'journalctl -u hal0-openwebui -n 40'"
-            fi
-        else
-            # A prior install on a box that has since lost its runtime (or an
-            # upgrade where openwebui was enabled) may have left the unit
-            # restart-looping with 203/EXEC. Actively quiesce it so the
-            # status reflects reality (inactive, not failed/looping).
-            systemctl disable --now hal0-openwebui >/dev/null 2>&1 || true
-            systemctl reset-failed hal0-openwebui >/dev/null 2>&1 || true
-            info "hal0-openwebui not started — no usable container runtime"
-            info "  install podman, then: systemctl enable --now hal0-openwebui  (chat at :3001)"
-        fi
-    fi
 
     # podman<->Docker FORWARD reconciliation. Only needed when Docker is
     # co-installed alongside podman: Docker sets iptables FORWARD policy to DROP
     # and rewrites the chain on every start, which drops external traffic to
-    # podman-published ports (OpenWebUI :3001) — reachable from the host but not
+    # podman-published ports — reachable from the host but not
     # from a reverse proxy / LAN client. The hal0-podman-forward unit adds an
     # ACCEPT for the podman0 bridge to DOCKER-USER on each Docker start.
     #
@@ -4898,7 +4767,6 @@ if [[ "${DEV_MODE}" -eq 0 && "${NO_START}" -eq 0 ]]; then
     # up in the first-run wizard or via the dashboard Settings panel.
     SUMMARY_LINES+=(
         "$(printf 'Dashboard   %shttp://%s:%s%s' "${BLU}" "${HOST}" "${HAL0_PORT}" "${RST}")"
-        "$(printf 'Chat        %shttp://%s:3001%s' "${BLU}" "${HOST}" "${RST}")"
         "$(printf 'TLS         %supstream-only (front with Traefik / nginx / Cloudflare Tunnel)%s' "${DIM}" "${RST}")"
         "$(printf 'Auth        %sopen on the trusted LAN — front with a reverse proxy if exposed%s' "${DIM}" "${RST}")"
         "$(printf 'Logs        %sjournalctl -fu hal0-api%s' "${DIM}" "${RST}")"
@@ -4939,10 +4807,9 @@ fi
 # 76 columns because ui_box does not wrap (its border still breaks below 68).
 if [[ "${IS_UPGRADE}" -eq 0 ]]; then
     _summary_skipped=()
-    for _summary_cid in openwebui comfyui hermes pi hindsight brain; do
+    for _summary_cid in comfyui hermes pi hindsight brain; do
         if [[ "${COMPONENT_STATES[${_summary_cid}]:-}" == "skipped" ]]; then
             case "${_summary_cid}" in
-                openwebui) _summary_clabel="Open WebUI" ;;
                 comfyui)   _summary_clabel="ComfyUI" ;;
                 hermes)    _summary_clabel="Hermes agent" ;;
                 pi)        _summary_clabel="Pi agent" ;;
@@ -5060,7 +4927,7 @@ PYEOF
         "$(_ui_read_version)" \
         "${DEV_MODE}" "${NO_START}" \
         "${LIB_DIR:-}" "${MODELS_DIR:-}" \
-        "${API_BIND_HOST}" "${HAL0_PORT}" "3001" \
+        "${API_BIND_HOST}" "${HAL0_PORT}" \
         "${_summary_hw_class_id}" "${_summary_hw_class_label}" \
         "${_summary_brain_model:-none}" \
         "${UI_WARN_COUNT:-0}" "${UI_ERR_COUNT:-0}" \
@@ -5075,7 +4942,7 @@ from datetime import datetime, timezone
 
 (
     out_file, version, dev_mode, no_start, prefix, models_dir,
-    bind_host, port, openwebui_port, hw_class_id, hw_class_label,
+    bind_host, port, hw_class_id, hw_class_label,
     brain_model, warn_count, err_count, elapsed_seconds,
 ) = sys.argv[1:]
 
@@ -5115,7 +4982,6 @@ payload = {
     "network": {
         "bind_host": bind_host,
         "port": int(port),
-        "openwebui_port": int(openwebui_port),
     },
     "hardware_class": {"id": hw_class_id, "label": hw_class_label},
     "brain_model": None if brain_model == "none" else brain_model,

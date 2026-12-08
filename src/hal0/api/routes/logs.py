@@ -86,7 +86,7 @@ class LogsError(Hal0Error):
 #:
 #: Covers every unit hal0 ships or creates: ``hal0.target`` and anything
 #: ``hal0-``-prefixed (hal0-api, hal0-slot@<id>, hal0-agent@<id>,
-#: hal0-openwebui, hal0-bench*, hal0-gpu-perms, hal0-podman-forward), plus the
+#: hal0-bench*, hal0-gpu-perms, hal0-podman-forward), plus the
 #: two installer-written units that predate the prefix.
 _HAL0_UNIT_RE = re.compile(r"^(?:hal0\.target|hal0-[A-Za-z0-9@_\-.:]+)$")
 _EXTRA_UNITS = frozenset({"hindsight-api", "hermes-gateway"})

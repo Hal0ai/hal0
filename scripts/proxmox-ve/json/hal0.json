@@ -15,7 +15,7 @@
   "website": "https://hal0.dev/",
   "repository": "https://github.com/Hal0ai/hal0",
   "logo": "https://raw.githubusercontent.com/Hal0ai/hal0/main/ui/public/favicon.svg",
-  "description": "hal0 is a self-hosted AI inference server for the home. It runs language, speech, embedding and image models on AMD GPUs and NPUs or on the CPU, serves them through one OpenAI-compatible API, and manages models and slots from a web dashboard. It bundles Open WebUI for chat, an agent, and a long-term memory engine.",
+  "description": "hal0 is a self-hosted AI inference server for the home. It runs language, speech, embedding and image models on AMD GPUs and NPUs or on the CPU, serves them through one OpenAI-compatible API, and manages models and slots from a web dashboard. It bundles an agent, and a long-term memory engine.",
   "install_methods": [
     {
       "type": "default",
@@ -36,7 +36,7 @@
   },
   "notes": [
     {
-      "text": "The dashboard on port 8080 and the chat on port 3001 have no login by default. Keep the container on a trusted LAN, or run `hal0 auth reset-key` and `hal0 auth require on` inside it.",
+      "text": "The dashboard on port 8080 has no login by default. Keep the container on a trusted LAN, or run `hal0 auth reset-key` and `hal0 auth require on` inside it.",
       "type": "warning"
     },
     {
@@ -59,12 +59,6 @@
     {
       "name": "var_hal0_memory",
       "label": "Install the Memory Engine",
-      "type": "boolean",
-      "default": "yes"
-    },
-    {
-      "name": "var_hal0_openwebui",
-      "label": "Install Open WebUI",
       "type": "boolean",
       "default": "yes"
     },

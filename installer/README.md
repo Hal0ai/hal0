@@ -48,19 +48,19 @@ supported everywhere).
 
 1. **Pre-flight checks** — confirms a Python 3.12 or newer interpreter (tested 3.12-3.14; when the default `python3` is below the floor, the installer looks for `python3.14`, `python3.13` and `python3.12` on PATH and otherwise auto-installs `python3.12` through the package manager on apt/dnf hosts), systemd (skipped in `--dev`), x86_64 arch, a container runtime (podman, auto-installed — every inference slot needs one), GPU/NPU device visibility (hard-stops on broken passthrough; a CPU-only box needs explicit opt-in), disk space, and free ports.
 2. **System user** — creates the dedicated `hal0` system user/group (skipped in `--dev`) and adds it to the host's `render`/`video` groups for GPU device access. `hal0-api` itself runs as this unprivileged user (`User=hal0` in the unit); the few genuinely-root operations it still needs — systemd unit writes, `daemon-reload`, slot start/stop/restart, self-update — route through narrow sudo seams (`hal0-systemctl`, `hal0-update`) installed later in "Systemd units". The slot inference containers (podman) are the sandbox boundary for models.
-3. **Filesystem layout** — code under `/usr/lib/hal0/hal0-<version>` with a `current` symlink and a shared venv (`hal0 update` swaps the symlink atomically); config in `/etc/hal0/`; state in `/var/lib/hal0/{models,registry,slots,openwebui,cache}`. In `--dev` everything lands under `$PWD/.hal0ai/` instead.
+3. **Filesystem layout** — code under `/usr/lib/hal0/hal0-<version>` with a `current` symlink and a shared venv (`hal0 update` swaps the symlink atomically); config in `/etc/hal0/`; state in `/var/lib/hal0/{models,registry,slots,cache}`. In `--dev` everything lands under `$PWD/.hal0ai/` instead.
 4. **Python environment** — creates the shared venv and `pip install`s the release tree into it (editable in `--dev`), then links `/usr/local/bin/hal0` + `/usr/local/bin/hal0-agent`.
 5. **Node.js toolchain** — auto-provisions a Node.js LTS (`HAL0_NODE_AUTOINSTALL=1`) when the tree ships the dashboard's npm project (`ui/package.json`). Skipped entirely on a signed release tree that ships a prebuilt `ui/dist` (nothing to rebuild) and in `--dev` (install Node manually to exercise the build there).
 6. **Dashboard UI** — runs `npm install && npm run build` in `ui/` when the built assets are missing or stale (tree-hash stamped), or reuses a release's prebuilt `ui/dist` as-is. Skipped (with a warning) when Node/npm is absent or too old — the API still serves; the dashboard just 404s until built.
-7. **Configuration** — writes `/etc/hal0/hal0.toml`, `api.env` (0600), `upstreams.toml`, and `openwebui.env`; validates and persists a supplied HuggingFace token to the root-only `/var/lib/hal0/secrets/hal0-api.env`. `capabilities.toml` ships empty by design — the first-run dashboard renders the bundle picker. Existing files are **never clobbered** on re-run.
-8. **Systemd units** — writes `hal0-api.service`, `hal0.target`, `hal0-openwebui.service`, the podman↔Docker forward-reconciliation unit, and the `hal0-agent@.service` template (+ hermes drop-in, session-state hook, and the `hal0-systemctl` / `hal0-agentenv` / `hal0-benchctl` sudo seams with their sudoers grants), then `systemctl daemon-reload`. The `hal0-update hermes-gateway` verb is what `hal0 update` uses to regenerate the Hermes gateway unit as root. Units are written here; `hal0-api` and `hal0-openwebui` aren't enabled/started until the "Service start" step below. Per-slot `hal0-slot@<name>.service` units are managed by hal0 itself when slots are loaded.
+7. **Configuration** — writes `/etc/hal0/hal0.toml`, `api.env` (0600), `upstreams.toml`; validates and persists a supplied HuggingFace token to the root-only `/var/lib/hal0/secrets/hal0-api.env`. `capabilities.toml` ships empty by design — the first-run dashboard renders the bundle picker. Existing files are **never clobbered** on re-run.
+8. **Systemd units** — writes `hal0-api.service`, `hal0.target`, the podman↔Docker forward-reconciliation unit, and the `hal0-agent@.service` template (+ hermes drop-in, session-state hook, and the `hal0-systemctl` / `hal0-agentenv` / `hal0-benchctl` sudo seams with their sudoers grants), then `systemctl daemon-reload`. The `hal0-update hermes-gateway` verb is what `hal0 update` uses to regenerate the Hermes gateway unit as root. Units are written here; `hal0-api` isn't enabled/started until the "Service start" step below. Per-slot `hal0-slot@<name>.service` units are managed by hal0 itself when slots are loaded.
 9. **Container slot seeds** — copies `installer/etc-hal0/slots/{flm,tts,rerank,memory,img,agent,brain,qwen3tts,coder,embed}.toml` into `/etc/hal0/slots/` (never overwriting operator edits, and honoring a `hal0 slot delete` tombstone). Each slot gates on its own runtime validation at load time. The `utility` seed is retired: fresh installs seed `memory` (the memory extraction slot, bound to no model) instead, and an existing operator-authored `utility` slot is left alone.
 10. **Hardware probe** — runs `hal0 setup --auto --no-pull --no-extensions` (first-run seeding): scaffolds capability-slot structure with no model picks, writes `/etc/hal0/hardware.json`, and prints the detected backends. Skipped by `HAL0_SKIP_SETUP=1` or `HAL0_NO_PROBE=1`.
 11. **Steward + agent models** — unconditionally pulls the curated brain model and binds it to the `brain` slot, so the dashboard's steward chat works out of the box — the brain models are native tool-callers on the shipped runner, so tool calls work too. Since rc.10 the default is hardware-blind: `lfm2.5-2.6b` (LiquidAI LFM2.5-2.6B-Q8_0, ~2.87 GB, 131k context) is plain Q8_0 GGUF that every llama.cpp runner loads, and the install step discloses the download size first. `HAL0_SKIP_BRAIN_MODEL=1` skips the pull; `HAL0_BRAIN_MODEL=<id>` forces the other curated brain id, `hal0-brain-sft-f16` (plain F16 GGUF). Then, only on an interactive terminal, an **opt-in** offer for a larger agent model (`qwen3.8-27b`, about 18.5 GB to download and about 25 GB of memory to serve, exact size printed first, default **No**, skipped entirely on non-interactive installs) — it becomes the bigger tool-caller behind the `[brain_chat] tool_model` fallback (default `hal0/agent`); `HAL0_PULL_AGENT_MODEL=1` opts in unattended, `=0` force-skips even on a TTY, `HAL0_AGENT_MODEL=<id>` names the model explicitly (the only known id is `qwen3.8-27b`). Both pulls are fail-soft — a decline or failure never fails the install. On a box with a ROCm lane for ComfyUI the step then offers starter image models the same way (interactive terminal only, default skip, `HAL0_IMAGE_MODELS` answers it unattended); the first model that lands becomes the `img` model and starts the slot, and a failed download never fails the install.
 12. **NPU prerequisites (FastFlowLM)** — on a box with an NPU device (`/dev/accel/accel0`; override with `HAL0_NPU_SETUP`, below) and apt, installs `libxrt-npu2` and `libxrt-utils-npu` (`xrt-smi`) (best-effort, from the lemonade-team PPA) and the per-distro, SHA-256-pinned FastFlowLM `.deb` (`ubuntu24.04`/`ubuntu25.10`/`ubuntu26.04`/`debian13`); `apt-get install ./deb` then resolves that release's own ffmpeg/boost/fftw dependencies from the host's own repos — no hardcoded library list. FastFlowLM ships Debian/Ubuntu `.deb`s only upstream, so on non-apt distros (Fedora, Arch, openSUSE…) this step is skipped with an honest message naming the distro — GPU/CPU paths are unaffected; the NPU/FLM trio waits on a manual FastFlowLM install. A box with no NPU device skips the whole step with one information line and gains no package source. All fail-soft: a GPU-only host still installs fine.
 13. **Bundle picker manifests** — copies the five first-run bundle manifests (hal0-Lite / hal0-Default / hal0-Pro / hal0-Max + LMX-Omni-52B-Halo) into `/var/lib/hal0/models/collections/omni/`, so the dashboard's bundle picker works from a packaged install and not just a source checkout.
 14. **Bundled agent skills** — ships hal0's own agent skills to `/usr/share/hal0/skills` (read-only source) and creates a writable drop-in at `/var/lib/hal0/skills`; the Hermes provisioning step below mirrors both into `/etc/hal0/agent-skills` so a fresh agent starts with the bundled skills already loaded.
-15. **Service start** — applies the `doctor perms --fix` ownership backstop, then (unless `--dev` or `--no-start`) enables and starts `hal0-api` + `hal0.target`, waits up to 60 s for `/api/health` before the post-install probes (a slow start warns, it never aborts), stands up the Hindsight memory engine (`HAL0_SKIP_HINDSIGHT=1` to skip) (Python 3.11-3.14; with no usable interpreter the engine is skipped for that run, set `HAL0_HINDSIGHT_PYTHON`), starts OpenWebUI (`HAL0_SKIP_OPENWEBUI=1`), enables the podman-forward unit (it runs on each Docker start, so it does nothing until Docker is present), and provisions the bundled Hermes agent (`HAL0_SKIP_HERMES=1`): git checkout of the pinned v0.23.3 commit (`caafe538`) into a release under `/var/lib/hal0/hermes/releases/`, built with uv on a managed Python 3.14 (needs network and `git`). A `hermes-gateway` or `hal0-bench` unit you disabled or masked is left off on re-run, with the `systemctl enable --now` command printed. `--no-start` sets up everything but leaves services stopped — start manually with `hal0 serve`.
+15. **Service start** — applies the `doctor perms --fix` ownership backstop, then (unless `--dev` or `--no-start`) enables and starts `hal0-api` + `hal0.target`, waits up to 60 s for `/api/health` before the post-install probes (a slow start warns, it never aborts), stands up the Hindsight memory engine (`HAL0_SKIP_HINDSIGHT=1` to skip) (Python 3.11-3.14; with no usable interpreter the engine is skipped for that run, set `HAL0_HINDSIGHT_PYTHON`), enables the podman-forward unit (it runs on each Docker start, so it does nothing until Docker is present), and provisions the bundled Hermes agent (`HAL0_SKIP_HERMES=1`): git checkout of the pinned v0.23.3 commit (`caafe538`) into a release under `/var/lib/hal0/hermes/releases/`, built with uv on a managed Python 3.14 (needs network and `git`). A `hermes-gateway` or `hal0-bench` unit you disabled or masked is left off on re-run, with the `systemctl enable --now` command printed. `--no-start` sets up everything but leaves services stopped — start manually with `hal0 serve`.
 
 The installer is **idempotent** — safe to re-run after a partial failure or to update configuration defaults.
 
@@ -115,11 +115,9 @@ These are the variables `installer/install.sh` actually reads:
 | `HAL0_IMAGE_MODELS` | _(unset)_ | Starter image models for the image step, which runs only on a box with a ROCm lane for ComfyUI: `recommended`, or catalog ids / menu numbers separated by commas or spaces, downloads them unattended; `none` or `0` skips the step even on an interactive terminal. See [`docs/reference/env-vars-install.mdx`](../docs/reference/env-vars-install.mdx) |
 | `HAL0_AGENT_MODEL` | _(unset)_ | Force a specific rung of the agent model ladder instead of the hardware-derived pick |
 | `HAL0_SKIP_SETUP` | _(unset)_ | Set to `1` to skip first-run seeding (`hal0 setup --auto --no-pull`) **and** the brain, agent and starter image model steps |
-| `HAL0_OPENWEBUI_PORT` † | `3001` | OpenWebUI host port — **dev mode only** |
 | `HAL0_PULL_MAX_ATTEMPTS` | `4` | Max attempts for a retryable container-image pull failure (backoff between attempts — see [Installer forensics](#installer-forensics) below) |
 | `HAL0_PULL_RETRY_DELAYS` | `5 15 30 60` | Space-separated backoff seconds for pull retries; past the end of the list the last value doubles per extra attempt |
 
-† `HAL0_OPENWEBUI_PORT` is honored by `scripts/dev-bootstrap.sh` (the dev-mode launcher). The installed `hal0-openwebui.service` hardcodes `:3001`; to change it post-install, edit `/etc/systemd/system/hal0-openwebui.service` and reload.
 
 Example:
 
@@ -170,7 +168,7 @@ explicit `exit 1`), it writes
 next to the install log and
 prints its path alongside the existing step-specific recovery advice. The
 report bundles a redacted environment dump, `systemctl --failed`,
-`podman info` / `podman images`, the owner of the hal0-api/OpenWebUI ports
+`podman info` / `podman images`, the owner of the hal0-api port
 (`ss -ltnp`), `systemctl status` of the hal0 units, the redacted `api.env`
 and `hal0.toml`, `/etc/hal0/hardware.json`, the last 160 lines of the
 install log, and `journalctl -u hal0-api -n 100` — one file to attach to a
@@ -208,10 +206,10 @@ sudo bash installer/install.sh --summary-json=/tmp/hal0-install-summary.json
   "generated_at": "2026-09-05T12:00:00+00:00",
   "hal0_version": "1.3.0",
   "install": { "dev_mode": false, "no_start": false, "prefix": "/usr/lib/hal0/hal0-1.3.0", "models_dir": "/var/lib/hal0/models" },
-  "network": { "bind_host": "0.0.0.0", "port": 8080, "openwebui_port": 3001 },
+  "network": { "bind_host": "0.0.0.0", "port": 8080 },
   "hardware_class": { "id": "strix-halo", "label": "AMD Radeon 8060S" },
   "brain_model": "lfm2.5-2.6b",
-  "components": { "openwebui": "selected", "hermes": "skipped", "hindsight": "unavailable:no usable Python 3.11-3.14" },
+  "components": { "hermes": "skipped", "hindsight": "unavailable:no usable Python 3.11-3.14" },
   "warnings": 1,
   "errors": 0,
   "elapsed_seconds": 612,
@@ -219,7 +217,7 @@ sudo bash installer/install.sh --summary-json=/tmp/hal0-install-summary.json
 }
 ```
 
-`components` maps each component id (`openwebui`, `comfyui`, `hermes`, `pi`,
+`components` maps each component id (`comfyui`, `hermes`, `pi`,
 `hindsight`, `brain`) to `"selected"`, `"skipped"` or `"unavailable:<reason>"`;
 the example shows three of the six. `selected` records the operator's choice
 at install time, not the outcome: a later step may still skip or fail (see
@@ -241,12 +239,11 @@ binds open, so there is no posture to report here.
 ### Pull retry discipline
 
 Container-image pulls back off and retry transient failures instead of
-either failing on the first blip or retrying forever: the OpenWebUI
-background warm-cache pull in `install.sh` (`installer/lib/pull-retry.sh`)
-and the dashboard's runner-image pull job (`hal0.registry.runner_pull`,
-Python) both classify auth/permission, 404/manifest-unknown, and
+either failing on the first blip or retrying forever.
+The dashboard's runner-image pull job (`hal0.registry.runner_pull`,
+Python) classifies auth/permission, 404/manifest-unknown, and
 out-of-space failures as **non-retryable** (fail immediately — retrying
-never fixes them) and back off `HAL0_PULL_RETRY_DELAYS` (default `5 15 30
+never fixes them) and backs off `HAL0_PULL_RETRY_DELAYS` (default `5 15 30
 60`, doubling past the end) up to `HAL0_PULL_MAX_ATTEMPTS` (default `4`)
 attempts for everything else. An apparent success is verified — the image
 must actually be present in local storage — before it's trusted; a pull
@@ -281,7 +278,7 @@ Use `scripts/dev-bootstrap.sh` to actually start services during development.
 
 ### `--dev` mode limitations
 
-`--dev` is a contributor convenience, not a runtime path. The installer writes the same systemd units (`hal0-api.service`, `hal0-openwebui.service`) into the dev tree, but it does **not** register them with the host's systemd. Concretely:
+`--dev` is a contributor convenience, not a runtime path. The installer writes the same systemd units (`hal0-api.service`) into the dev tree, but it does **not** register them with the host's systemd. Concretely:
 
 - Units land in `$PWD/.hal0ai/etc/systemd/system/`.
 - The host's `systemctl` only searches `/etc/systemd/system/` and `/usr/lib/systemd/system/`, so it cannot see them.
@@ -301,7 +298,6 @@ Two ways to resolve this, depending on what you're trying to do:
 
    ```sh
    sudo systemctl link "$PWD/.hal0ai/etc/systemd/system/hal0-api.service"
-   sudo systemctl link "$PWD/.hal0ai/etc/systemd/system/hal0-openwebui.service"
    sudo systemctl daemon-reload
    ```
 
@@ -366,7 +362,7 @@ Then either stop it or re-run with a different port:
 HAL0_PORT=8090 sudo bash installer/install.sh
 ```
 
-After changing the port, update `/etc/hal0/api.env` and `/etc/hal0/openwebui.env` to match, then `systemctl restart hal0-api hal0-openwebui`.
+After changing the port, update `/etc/hal0/api.env` to match, then `systemctl restart hal0-api`.
 
 ### A slot won't load
 
@@ -423,21 +419,10 @@ Check logs:
 
 ```sh
 journalctl -fu hal0-api
-journalctl -fu hal0-openwebui
 journalctl -fu 'hal0-slot@*'
-systemctl status hal0-api hal0-openwebui
+systemctl status hal0-api
 ```
 
 ### Hermes won't build
 
-The Hermes release builder needs `git` and network access for the first build, and runs as the `hal0` user. Check `sudo hal0 agent log hermes` and `hal0 doctor`. A box that had Hermes before 1.6.0 should run `sudo hal0 agent reprovision hermes --repair` once so the default profile gets an API key and appears in Open WebUI (`hal0 doctor` row `hermes-api`). Rolling back from 1.6 to 1.5.x fails the Hermes build with `Hermes Python must be exactly 3.12` until you update forward again; do not edit `/etc/hal0/hermes-python.env` to 3.12 on 1.5.x.
-
-### OpenWebUI can't reach the API
-
-OpenWebUI is configured to talk to `http://127.0.0.1:8080/v1`. If you changed `HAL0_PORT`, update `/etc/hal0/openwebui.env`:
-
-```
-OPENAI_API_BASE_URLS=http://127.0.0.1:<new-port>/v1
-```
-
-Then `systemctl restart hal0-openwebui`.
+The Hermes release builder needs `git` and network access for the first build, and runs as the `hal0` user. Check `sudo hal0 agent log hermes` and `hal0 doctor`. A box that had Hermes before 1.6.0 should run `sudo hal0 agent reprovision hermes --repair` once so the default profile gets an API key (`hal0 doctor` row `hermes-api`). Rolling back from 1.6 to 1.5.x fails the Hermes build with `Hermes Python must be exactly 3.12` until you update forward again; do not edit `/etc/hal0/hermes-python.env` to 3.12 on 1.5.x.

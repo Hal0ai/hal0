@@ -1,7 +1,7 @@
 """``GET /api/doctor`` — the doctor verdict feed (D6 diagnostics panel).
 
 Composes the same live health seams ``hal0 doctor verify --json`` reports
-(API, DNS, runners, capability slots, memory engine, OpenWebUI, Hermes)
+(API, DNS, runners, capability slots, memory engine, Hermes)
 into the ``Diagnosis[]`` shape the dashboard's DiagnosisPanel already
 renders (``ui/src/api/hooks/useDiagnoses.ts``) — so once this route lands,
 the panel's ``doctorFeedPending`` flips false and its rows drop straight
