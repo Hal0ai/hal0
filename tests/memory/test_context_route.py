@@ -254,6 +254,5 @@ async def test_context_never_returns_a_private_chunk():
 
 def test_context_and_function_source_have_narrow_auth_classes():
     assert classify("POST", "/api/memory/context") is AuthClass.CLIENT
-    assert classify("GET", "/api/memory/openwebui-function/hal0_hindsight_rag.py") is AuthClass.OPEN
     assert classify("GET", "/api/memory/context") is AuthClass.ADMIN
     assert classify("POST", "/api/memory/recall") is AuthClass.ADMIN

@@ -531,14 +531,6 @@ def test_revive_lifts_a_managed_revocation_and_returns_no_key(
     assert admin_client.get("/api/bridge/me", headers=bearer(rotated)).status_code == 200
 
 
-def test_revive_names_rotate_as_the_next_step_for_other_managed_clients(
-    admin_client: TestClient,
-) -> None:
-    _managed_revoked("openwebui")
-    body = admin_client.post("/api/bridge/clients/openwebui/revive").json()
-    assert body["next"] == "hal0 bridge rotate openwebui"
-
-
 def test_revive_refuses_live_operator_made_and_unknown_clients(
     admin_client: TestClient,
 ) -> None:

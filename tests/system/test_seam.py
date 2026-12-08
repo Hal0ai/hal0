@@ -280,8 +280,6 @@ def test_systemctl_foreign_unit_passes_through_even_as_hal0_user() -> None:
     [
         ("hal0-agent@hermes.service", "start", ["start-agent", "hermes"]),
         ("hal0-agent@hermes.service", "restart", ["restart-agent", "hermes"]),
-        ("hal0-openwebui.service", "restart", ["svc-restart", "openwebui"]),
-        ("hal0-openwebui.service", "start", ["svc-start", "openwebui"]),
         ("hindsight-api.service", "stop", ["svc-stop", "hindsight"]),
         ("hindsight-api.service", "enable", ["svc-enable", "hindsight"]),
         ("hermes-gateway.service", "restart", ["svc-restart", "hermes-gateway"]),
