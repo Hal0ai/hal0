@@ -39,6 +39,7 @@ from hal0.updater import (
     Updater,
     UpdateRollbackUnavailable,
     UpdateSwapError,
+    UpdateUpgradePathUnsupported,
     UpdateVerifyError,
     releases_url,
     releases_url_override,
@@ -1603,6 +1604,51 @@ def test_commit_rejects_cached_manifest_for_different_version(
         "target_version": target_version,
         "manifest_version": "0.0.2",
     }
+    assert not _current_symlink().exists()
+
+
+def test_check_does_not_offer_a_later_major(
+    tmp_hal0_home: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    cosign_skip: None,
+) -> None:
+    """A release of a later major is reported, but never as an update (#4461)."""
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    version = "2.0.0"
+    tarball = _build_release_tarball(tmp=artifacts, version=version)
+    manifest_path = artifacts / "latest.json"
+    _write_release_manifest(manifest_path=manifest_path, tarball=tarball, version=version)
+    monkeypatch.setenv("HAL0_RELEASES_URL", str(manifest_path))
+    monkeypatch.setattr(updater_module, "installed_version", lambda: "1.9.0")
+
+    info = asyncio.run(Updater().check())
+
+    assert info.latest == version
+    assert info.update_available is False
+
+
+def test_commit_refuses_a_staged_later_major(
+    tmp_hal0_home: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tree an older updater staged is refused at commit, before any swap (#4461)."""
+    target_version = "2.0.0"
+    install_dir = _versioned_install_dir(target_version)
+    install_dir.mkdir(parents=True)
+    manifest_path = updater_module._manifest_cache_path(target_version)
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(
+        json.dumps({**VALID_MANIFEST, "version": target_version}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(updater_module, "_is_editable_install", lambda: False)
+    monkeypatch.setattr(updater_module, "installed_version", lambda: "1.9.0")
+
+    with pytest.raises(UpdateUpgradePathUnsupported) as exc_info:
+        asyncio.run(Updater(channel="stable").commit(target_version))
+
+    assert exc_info.value.details["target_version"] == target_version
     assert not _current_symlink().exists()
 
 
