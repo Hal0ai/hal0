@@ -37,8 +37,14 @@
 .ac-kpi { border: var(--border-w) solid var(--line); border-radius: var(--radius-md); background: var(--bg-1); padding: var(--space-3); min-width: 0; }
 .ac-kpi b { display: block; font-family: var(--font-mono); font-size: var(--text-lg); font-weight: var(--weight-bold); white-space: nowrap; }
 .ac-kpi span { display: block; color: var(--fg-4); font-size: var(--text-xs); }
-.ac-chart { width: 100%; height: calc(var(--space-8) * 4); display: block; padding: var(--space-3) var(--space-4); box-sizing: border-box; color: var(--accent); }
-.ac-chart rect { fill: currentColor; }
+.ac-chart { padding: var(--space-3) var(--space-4); }
+.ac-chart-svg { width: 100%; height: auto; display: block; overflow: visible; }
+.ac-chart-svg rect { fill: var(--lane); }
+.ac-gl { stroke: var(--line-soft); stroke-width: 1; }
+.ac-tick { font-family: var(--font-mono); font-size: var(--text-xs); fill: var(--fg-4); }
+.ac-bar:hover rect, .ac-bar:focus rect { filter: brightness(1.25); }
+.ac-legend { display: flex; flex-wrap: wrap; gap: var(--space-4); margin: var(--space-3) 0 0; padding: 0; list-style: none; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--fg-3); }
+.ac-legend li[data-lane]::before { content: ''; display: inline-block; width: var(--space-2); height: var(--space-2); margin-right: var(--space-2); background: var(--lane); }
 
 /* logs */
 .ac-logbox { background: var(--bg); border-top: var(--border-w) solid var(--line); height: calc(var(--space-8) * 11); overflow: auto; font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.55; color: var(--fg-2); }
@@ -98,3 +104,7 @@
 .ac-chev { display: inline-grid; place-items: center; color: var(--fg-4); transition: transform var(--dur-1, 0.12s); }
 .ac-chev-open { transform: rotate(90deg); }
 .ac-chev .u-icon { width: var(--space-4); height: var(--space-4); }
+
+.ac-kpis-6 > * { flex: 1 1 calc(var(--space-8) * 4); }
+.ac-kpi small { display: block; color: var(--fg-4); font-size: var(--text-xs); }
+.ac-kpi .ac-unit { font-style: normal; font-size: var(--text-sm); color: var(--fg-3); font-weight: var(--weight-normal, 400); }

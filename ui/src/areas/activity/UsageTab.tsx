@@ -1,37 +1,64 @@
 import { useState } from 'react'
-import { useSlotActivity } from '../../api/hooks/useSlotActivity'
 import { useSlots } from '../../api/hooks/useSlots'
-import { useStatsSummary } from '../../api/hooks/useStatsSummary'
+import { useStatsUsage } from '../../api/hooks/useStatsUsage'
 import { useRoute, type Route } from '../../app/route'
-import { AgentMark, Card, Drawer, EmptyState, KeyValue, ListGrid, Segmented, SlotPill, Unavailable, count, type Column } from '../../ui'
-import { token } from '../../ui/tokens'
+import { Card, Drawer, EmptyState, KeyValue, ListGrid, Segmented, SlotPill, count, laneOf, type Column } from '../../ui'
 import { COPY } from './copy'
 import { withParam } from './params'
 import { slotKind } from './rows'
-import { usageBuckets, usageBy, usageRows, usageUnavailable, usageWindow, statsToUsage, type UsageBy, type UsageRow, type UsageWindow } from './usage'
+import { barWidth, chartSlots, errorShare, usageBars, usageBy, usageRows, usageWindow, USAGE_WINDOWS, type UsageBy, type UsageRow } from './usage'
 
 export interface UsageTabProps {
   route: Route
 }
 
-/** The per-slot rollup only covers the last hour; the longer windows have no per-slot answer. */
-export function slotWindowMissing(window: UsageWindow): boolean {
-  return window !== '1h'
-}
+const sec = (ms: number | null) => (ms === null ? '' : (ms / 1000).toFixed(2))
+const W = 1000
+const H = 280
+const LEFT = 56
+const BOTTOM = 26
 
-function UsageChart({ points }: { points: { ts: string; tokens: number }[] }) {
-  const fill = token('accent')
-  const max = Math.max(1, ...points.map((p) => p.tokens))
-  const w = 720
-  const h = 120
-  const bw = points.length > 0 ? w / points.length : w
+/** Tokens per bucket, stacked by slot. A bar reads its values on hover or focus. */
+function UsageChart({ bars, slots, width }: { bars: ReturnType<typeof usageBars>; slots: string[]; width: string }) {
+  const max = Math.max(1, ...bars.map((b) => b.total))
+  const plotH = H - BOTTOM
+  const bw = (W - LEFT) / Math.max(1, bars.length)
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => ({ y: plotH - f * (plotH - 8), v: Math.round(max * f) }))
+  const step = Math.max(1, Math.round(bars.length / 5))
   return (
-    <svg className="ac-chart" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" role="img" aria-label={COPY.tip.usageTokens}>
-      {points.map((p, i) => {
-        const bh = (p.tokens / max) * (h - 4)
-        return <rect key={`${i}-${p.ts}`} x={i * bw} y={h - bh} width={Math.max(1, bw - 2)} height={bh} fill={fill} />
-      })}
-    </svg>
+    <>
+      <svg className="ac-chart-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${COPY.tip.usageTokens} (${width} ${COPY.label.perBar})`}>
+        {ticks.map((t) => (
+          <g key={t.v}>
+            <line className="ac-gl" x1={LEFT} x2={W} y1={t.y} y2={t.y} />
+            <text className="ac-tick" x={LEFT - 6} y={t.y + 3} textAnchor="end">{count(t.v)}</text>
+          </g>
+        ))}
+        {bars.map((b, i) => {
+          let y = plotH
+          return (
+            <g key={b.ts} className="ac-bar" data-tip={`${new Date(b.ts).toLocaleString()}: ${count(b.total)}`} tabIndex={0}>
+              {b.parts.map((p) => {
+                const h = (p.tokens / max) * (plotH - 8)
+                y -= h
+                return h > 0 ? <rect key={p.slot} data-lane={laneOf(p.slot)} x={LEFT + i * bw + 1} y={y} width={Math.max(1, bw - 2)} height={h} /> : null
+              })}
+              {i % step === 0 ? (
+                <text className="ac-tick" x={LEFT + i * bw} y={H - 6}>
+                  {new Date(b.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </text>
+              ) : null}
+            </g>
+          )
+        })}
+      </svg>
+      <ul className="ac-legend">
+        {slots.map((s) => (
+          <li key={s} data-lane={laneOf(s)}>{s}</li>
+        ))}
+        <li className="ac-note">{`${COPY.label.tokensPer} ${width}`}</li>
+      </ul>
+    </>
   )
 }
 
@@ -40,55 +67,36 @@ export function UsageTab({ route }: UsageTabProps) {
   const [open, setOpen] = useState<string | null>(null)
   const window = usageWindow(route.params.window)
   const by = usageBy(route.params.by)
-  const summary = useStatsSummary(window)
-  const slotActivity = useSlotActivity('1h')
+  const usage = useStatsUsage(window)
   const slotQuery = useSlots()
-  const stats = statsToUsage(summary.data, slotActivity.data)
-  const rows = usageRows(stats, by)
+  const rows = usageRows(usage.data, by)
   const kinds = new Map((slotQuery.data ?? []).map((s) => [s.name, slotKind(s)]))
+  const totals = usage.data?.totals
+  const slots = chartSlots(usage.data)
+  const bars = usageBars(usage.data, slots)
 
-  const who = (r: UsageRow) => {
-    if (by === 'slot') return <SlotPill slot={r.key} kind={kinds.get(r.key) ?? 'model'} />
-    if (by === 'agent') return <AgentMark name={r.key} />
-    return <span className="ac-cut">{r.key}</span>
-  }
-
+  const who = (r: UsageRow) => (by === 'slot' ? <SlotPill slot={r.key} kind={kinds.get(r.key) ?? 'model'} /> : <span className="ac-cut">{r.key}</span>)
+  const num = (key: string, header: string, cell: (r: UsageRow) => string, phone: Column<UsageRow>['phone'] = 'drop'): Column<UsageRow> => ({
+    key, header, kind: 'num', cell, tip: cell, phone,
+  })
   const columns: Column<UsageRow>[] = [
-    { key: 'who', header: COPY.header.who, kind: 'text', cell: who, tip: (r) => r.key, phone: 'line' },
-    {
-      key: 'tokens',
-      header: COPY.header.tokens,
-      kind: 'num',
-      cell: (r) => (r.tokens === null ? '' : count(r.tokens)),
-      tip: (r) => (r.tokens === null ? '' : String(r.tokens)),
-      phone: 1,
-    },
-    { key: 'requests', header: COPY.header.requests, kind: 'num', cell: (r) => count(r.requests), tip: (r) => String(r.requests), phone: 'drop' },
-    { key: 'errors', header: COPY.header.errors, kind: 'num', cell: (r) => count(r.errors), tip: (r) => String(r.errors), phone: 'drop' },
-    {
-      key: 'p50',
-      header: COPY.header.p50,
-      kind: 'num',
-      cell: (r) => (r.p50 === null ? '' : String(r.p50)),
-      tip: (r) => (r.p50 === null ? '' : `${r.p50} ms`),
-      phone: 'drop',
-    },
-    {
-      key: 'p95',
-      header: COPY.header.p95,
-      kind: 'num',
-      cell: (r) => (r.p95 === null ? '' : String(r.p95)),
-      tip: (r) => (r.p95 === null ? '' : `${r.p95} ms`),
-      phone: 'drop',
-    },
+    { key: 'who', header: by === 'slot' ? COPY.label.slot : COPY.label.model, kind: 'text', cell: who, tip: (r) => r.key, phone: 'line' },
+    num('requests', COPY.header.requests, (r) => count(r.requests), 'drop'),
+    num('in', COPY.header.tokensIn, (r) => count(r.tokensIn)),
+    num('out', COPY.header.tokensOut, (r) => count(r.tokensOut), 1),
+    num('speed', COPY.header.speed, (r) => (r.speed === null ? '' : `${Math.round(r.speed)} ${COPY.label.tokS}`)),
+    num('ttft', COPY.header.firstToken, (r) => (r.ttft === null ? '' : `${sec(r.ttft)} s`)),
+    num('errors', COPY.header.errors, (r) => (r.requests > 0 ? `${count(r.errors)} (${errorShare(r.errors, r.requests)})` : count(r.errors))),
   ]
 
   const current = rows.find((r) => r.key === open) ?? null
-  const byOptions: { value: UsageBy; label: string }[] = [
-    { value: 'slot', label: COPY.label.slot },
-    { value: 'agent', label: COPY.label.agent },
-    { value: 'model', label: COPY.label.model },
-  ]
+  const tile = (value: string, unit: string, label: string, sub: string, tip?: string) => (
+    <div className="ac-kpi" data-tip={tip}>
+      <b>{value}{unit ? <i className="ac-unit"> {unit}</i> : null}</b>
+      <span>{label}</span>
+      {sub ? <small>{sub}</small> : null}
+    </div>
+  )
 
   return (
     <div className="ac-pg">
@@ -96,53 +104,55 @@ export function UsageTab({ route }: UsageTabProps) {
         <Segmented
           label={COPY.label.window}
           value={window}
-          options={[
-            { value: '1h' as const, label: '1h' },
-            { value: '24h' as const, label: '24h' },
-            { value: '7d' as const, label: '7d' },
-          ]}
+          options={USAGE_WINDOWS.map((w) => ({ value: w, label: w }))}
           onChange={(v) => go(withParam(route, 'window', v))}
         />
-        <Segmented
-          label={COPY.label.by}
-          value={by}
-          options={byOptions}
-          onChange={(v) => go(withParam(route, 'by', v))}
-        />
+        <span className="ac-note">{usage.data ? `${COPY.label.last} ${COPY.label[`win${window}`]}` : ''}</span>
       </div>
 
-      <div className="ac-kpis">
-        <div className="ac-kpi" data-tip={COPY.tip.usageTokens}>
-          <b>{stats.totals.tokens === null ? '' : count(stats.totals.tokens)}</b>
-          <span>{COPY.header.tokens}</span>
-        </div>
-        <div className="ac-kpi">
-          <b>{count(stats.totals.requests)}</b>
-          <span>{COPY.header.requests}</span>
-        </div>
-        <div className="ac-kpi">
-          <b>{count(stats.totals.errors)}</b>
-          <span>{COPY.header.errors}</span>
-        </div>
+      <div className="ac-kpis ac-kpis-6">
+        {tile(totals ? count(totals.tokens_in + totals.tokens_out) : '', '', COPY.header.tokens, totals ? `${count(totals.tokens_in)} ${COPY.label.in} · ${count(totals.tokens_out)} ${COPY.label.out}` : '', String(COPY.tip.usageTokens))}
+        {tile(totals ? count(totals.requests) : '', '', COPY.header.requests, '', String(COPY.tip.usageRequests))}
+        {tile(totals ? count(totals.errors) : '', '', COPY.header.errors, totals ? `${errorShare(totals.errors, totals.requests)} ${COPY.label.ofRequests}`.trim() : '', String(COPY.tip.usageErrors))}
+        {tile(totals?.tps_avg == null ? '' : String(Math.round(totals.tps_avg)), COPY.label.tokS, COPY.label.avgSpeed, COPY.label.answerSpeed)}
+        {tile(sec(totals?.ttft_ms.p50 ?? null), 's', COPY.header.firstTokenLong, totals?.ttft_ms.p95 == null ? '' : `${COPY.label.median} · ${sec(totals.ttft_ms.p95)} s ${COPY.header.p95}`)}
+        {tile(sec(totals?.queue_ms.p50 ?? null), 's', COPY.label.queueWait, totals?.queue_ms.p95 == null ? '' : `${COPY.label.median} · ${sec(totals.queue_ms.p95)} s ${COPY.header.p95}`)}
       </div>
 
-      <Card title={COPY.label.tokensOver} tip={COPY.tip.usageTokens}>
-        <UsageChart points={usageBuckets(summary.data)} />
+      <Card title={COPY.label.tokensOver} tip={COPY.tip.usageTokens} actions={<span className="ac-note">{COPY.label.stackedBySlot}</span>}>
+        <div className="ac-chart">
+          {bars.some((b) => b.total > 0) ? (
+            <UsageChart bars={bars} slots={slots} width={barWidth(usage.data?.bucket_s ?? 0)} />
+          ) : (
+            <EmptyState title={String(COPY.text.noUsage)} />
+          )}
+        </div>
       </Card>
 
-      <Card title={COPY.label.who} tip={COPY.tip.usageWho}>
-        {usageUnavailable(stats, by) ? <Unavailable reason={String(COPY.text.byAgentMissing)} /> : null}
-        {by === 'slot' && slotWindowMissing(window) ? <Unavailable reason={String(COPY.text.slotWindowMissing)} /> : null}
-        {!usageUnavailable(stats, by) && !(by === 'slot' && slotWindowMissing(window)) ? (
-          <ListGrid
-            id="usage"
-            columns={columns}
-            groups={[{ key: 'usage', rows }]}
-            rowKey={(r) => r.key}
-            onRowClick={(r) => setOpen(r.key)}
-            empty={<EmptyState title={String(COPY.text.noUsage)} />}
+      <Card
+        title={COPY.label.who}
+        tip={COPY.tip.usageWho}
+        actions={
+          <Segmented
+            label={COPY.label.by}
+            value={by}
+            options={[
+              { value: 'slot' as UsageBy, label: COPY.label.bySlot },
+              { value: 'model' as UsageBy, label: COPY.label.byModel },
+            ]}
+            onChange={(v) => go(withParam(route, 'by', v))}
           />
-        ) : null}
+        }
+      >
+        <ListGrid
+          id="usage"
+          columns={columns}
+          groups={[{ key: 'usage', rows }]}
+          rowKey={(r) => r.key}
+          onRowClick={(r) => setOpen(r.key)}
+          empty={<EmptyState title={String(COPY.text.noUsage)} />}
+        />
+        <p className="ac-note ac-card-foot">{String(COPY.text.byAgentNote)}</p>
       </Card>
 
       <Drawer title={COPY.label.usage} open={current !== null} onClose={() => setOpen(null)}>
@@ -150,11 +160,12 @@ export function UsageTab({ route }: UsageTabProps) {
           <KeyValue
             rows={[
               { label: COPY.header.who, value: current.key },
-              { label: COPY.header.tokens, value: current.tokens === null ? '' : count(current.tokens) },
               { label: COPY.header.requests, value: count(current.requests) },
+              { label: COPY.header.tokensIn, value: count(current.tokensIn) },
+              { label: COPY.header.tokensOut, value: count(current.tokensOut) },
+              { label: COPY.header.speed, value: current.speed === null ? '' : `${current.speed.toFixed(1)} ${COPY.label.tokS}` },
+              { label: COPY.header.firstToken, value: current.ttft === null ? '' : `${current.ttft} ms` },
               { label: COPY.header.errors, value: count(current.errors) },
-              { label: COPY.header.p50, value: current.p50 === null ? '' : `${current.p50} ms` },
-              { label: COPY.header.p95, value: current.p95 === null ? '' : `${current.p95} ms` },
             ]}
           />
         ) : null}

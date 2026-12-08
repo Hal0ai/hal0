@@ -101,6 +101,22 @@ const throughput = () => ({
   per_slot: {},
 })
 
+const USAGE_COUNT: Record<string, [number, number]> = { '1h': [60, 60], '24h': [48, 1800], '7d': [56, 10800], '30d': [60, 43200], '90d': [90, 86400] }
+const statsUsage = (v: Variant, window: string) => {
+  const [n, bucket_s] = USAGE_COUNT[window] ?? USAGE_COUNT['24h']
+  const row = (key: string, k: number) => ({ key, requests: 400 * k, errors: 3 * k, tokens_in: 640_000 * k, tokens_out: 760_000 * k, tps_avg: 31, ttft_p50_ms: 420 })
+  return {
+    window,
+    from: T,
+    to: T,
+    bucket_s,
+    buckets: Array.from({ length: n }, (_, i) => ({ ts: T, tokens: { agent: 20_000 + (i % 7) * 3000, code: 12_000 + (i % 5) * 2000, ...(v === LONG ? { scratch: 4000 } : {}) } })),
+    totals: { requests: 898, errors: 6, tokens_in: 1_330_000, tokens_out: 1_300_000, tps_avg: 33, ttft_ms: { p50: 400, p95: 2600 }, queue_ms: { p50: 210, p95: 1130 } },
+    by_slot: [row('agent', 1), row('code', 0.6)],
+    by_model: [row(v.longModel, 1), row('embed-large-v2', 0.2)],
+  }
+}
+
 const statsSummary = (v: Variant, window: string) => ({
   window: { from: T, to: T, bucket: window },
   totals: { requests: 846, ok: 830, errors: 16, tokens_completed: 1_284_512 },
@@ -259,6 +275,7 @@ export const handlers: MockHandler[] = [
   GET(/^\/api\/stats\/power$/, () => ok(statsPower())),
   GET(/^\/api\/stats\/throughput\/history$/, () => ok(throughput())),
   GET(/^\/api\/stats$/, (r, s) => ok(statsSummary(variant(s), r.url.searchParams.get('window') ?? '1h'))),
+  GET(/^\/api\/stats\/usage$/, (r, s) => ok(statsUsage(variant(s), r.url.searchParams.get('window') ?? '24h'))),
   GET(/^\/api\/stats\/activity$/, (_r, s) => ok(statsActivity(variant(s)))),
   GET(/^\/api\/hardware$/, (_r, s) => ok(hardware(variant(s)))),
   GET(/^\/api\/services\/health$/, () => ok(servicesHealth())),

@@ -4,38 +4,29 @@ import { mount } from '../../../test/mount'
 import { waitForDom } from '../../../test/settle-queries'
 import { withParam } from '../params'
 import { UsageTab } from '../UsageTab'
-import { statsToUsage, usageRows } from '../usage'
-import type { SlotActivity } from '../../../api/hooks/useSlotActivity'
-import type { StatsSummary } from '../../../api/hooks/useStatsSummary'
+import { barWidth, chartSlots, usageRows } from '../usage'
+import type { StatsUsage } from '../../../api/hooks/useStatsUsage'
 import { stubEventSource, stubFetch } from './helpers'
 
-const SUMMARY: StatsSummary = {
-  window: { from: '2026-12-08T08:00:00Z', to: '2026-12-08T09:00:00Z', bucket: '1h' },
-  totals: { requests: 846, ok: 830, errors: 16, tokens_completed: 1_284_512 },
-  by_model: [
-    { model_id: 'qwen3-8b', runner: 'llama-server', device: 'vulkan', modality: 'text', ttft_ms: { p50: 420, p95: 1900 }, tps_decode: { avg: 31, p50: 30 }, tps_prefill: { avg: 640 }, spec_accept_rate: 0.1, ok: 620, errors: 12 },
-    { model_id: 'embed-large-v2', runner: 'llama-server', device: 'vulkan', modality: 'embedding', ttft_ms: { p50: 90, p95: null }, tps_decode: { avg: 410, p50: 402 }, tps_prefill: { avg: 900 }, spec_accept_rate: null, ok: 210, errors: 4 },
+const row = (key: string, out: number, req: number, err: number, ttft: number | null) => ({
+  key, requests: req, errors: err, tokens_in: out / 2, tokens_out: out, tps_avg: 30, ttft_p50_ms: ttft,
+})
+const USAGE: StatsUsage = {
+  window: '24h',
+  from: '2026-12-07T09:00:00Z',
+  to: '2026-12-08T09:00:00Z',
+  bucket_s: 1800,
+  buckets: [
+    { ts: '2026-12-07T09:00:00Z', tokens: { agent: 40_000, code: 10_000 } },
+    { ts: '2026-12-07T09:30:00Z', tokens: { agent: 20_000, fast: 5_000 } },
   ],
-  buckets: [{ ts: '2026-12-08T09:00:00Z', requests: 30, tokens_completed: 40_000 }],
-}
-
-const SLOT_ACTIVITY: SlotActivity = {
-  window: '1h',
-  window_s: 3600,
-  bucket_s: 60,
-  buckets: 60,
-  end: '2026-12-08T09:00:00Z',
-  fleet: { gpu_util: [], npu_util: [] },
-  slots: {
-    agent: { tps: [], peak_tps: 41, tokens: 412_000, requests: 412, errors: 3, ttft_p50_ms: 420 },
-    code: { tps: [], peak_tps: 31, tokens: 1_234_567, requests: 238, errors: 9, ttft_p50_ms: 610 },
-    fast: { tps: [], peak_tps: 92, tokens: 190_000, requests: 190, errors: 1, ttft_p50_ms: null },
-  },
+  totals: { requests: 840, errors: 12, tokens_in: 1_000_000, tokens_out: 1_500_000, tps_avg: 33, ttft_ms: { p50: 400, p95: 2600 }, queue_ms: { p50: 210, p95: 1130 } },
+  by_slot: [row('code', 1_234_567, 238, 9, 610), row('agent', 412_000, 412, 3, 420), row('fast', 190_000, 190, 0, null)],
+  by_model: [row('qwen3-8b', 1_836_567, 840, 12, 450)],
 }
 
 const ROUTES = {
-  '/api/stats': SUMMARY,
-  '/api/stats/activity': SLOT_ACTIVITY,
+  '/api/stats/usage': USAGE,
   '/api/slots': [
     { name: 'agent', type: 'llm', device: 'vulkan', model: 'qwen3-8b', state: 'ready', metrics: {} },
     { name: 'code', type: 'llm', device: 'vulkan', model: 'qwen3-8b', state: 'ready', metrics: {} },
@@ -48,56 +39,60 @@ afterEach(() => {
   while (restore.length) restore.pop()?.()
 })
 
-const mountUsage = async (params: Record<string, string>, waitForRows = true) => {
+const mountUsage = async (params: Record<string, string>) => {
   restore.push(stubFetch(ROUTES))
   restore.push(stubEventSource().restore)
   const m = mount(<UsageTab route={{ area: 'activity', tab: 'usage', params }} />)
-  if (waitForRows) await waitForDom(() => m.all('.u-list[data-list="usage"] .u-list-row:not(.u-list-head)').length > 0, 'the usage rows')
-  else await waitForDom(() => m.all('.u-banner-warn').length > 0, 'the unavailable banner')
+  await waitForDom(() => m.all('.u-list[data-list="usage"] .u-list-row:not(.u-list-head)').length > 0, 'the usage rows')
   return m
 }
 
 describe('activity usage tab', () => {
   test('test_window_and_by_round_trip_through_the_route', async () => {
     const route = { area: 'activity' as const, tab: 'usage', params: { window: '1h', by: 'slot' } }
-    expect(withParam(route, 'window', '24h').params).toEqual({ window: '24h', by: 'slot' })
+    expect(withParam(route, 'window', '30d').params).toEqual({ window: '30d', by: 'slot' })
     expect(withParam(route, 'by', 'model').params).toEqual({ window: '1h', by: 'model' })
-    expect(withParam(route, 'by', null).params).toEqual({ window: '1h' })
-    const m = await mountUsage({ window: '24h', by: 'model' })
+    const m = await mountUsage({ window: '7d', by: 'model' })
     const pressed = m.all('.u-seg-opt').filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.textContent)
-    expect(pressed).toEqual(['24h', 'Model'])
+    expect(pressed).toEqual(['7d', 'By model'])
     m.unmount()
   })
 
-  test('test_rows_sorted_by_tokens_descending', () => {
-    const stats = statsToUsage(SUMMARY, SLOT_ACTIVITY)
-    const rows = usageRows(stats, 'slot')
-    expect(rows.map((r) => r.key)).toEqual(['code', 'agent', 'fast'])
-    expect(rows[0].tokens).toBe(1_234_567)
+  test('test_all_five_windows_are_offered', async () => {
+    const m = await mountUsage({})
+    expect(m.all('.u-seg-opt').map((b) => b.textContent).slice(0, 5)).toEqual(['1h', '24h', '7d', '30d', '90d'])
+    m.unmount()
   })
 
-  test('test_by_agent_unavailable_when_backend_has_no_caller_field', async () => {
-    const m = await mountUsage({ by: 'agent' }, false)
-    expect(m.all('.u-banner-warn').length).toBe(1)
-    expect(m.all('.u-list[data-list="usage"]').length).toBe(0)
+  test('test_rows_most_tokens_first_and_chart_slots_by_tokens', () => {
+    expect(usageRows(USAGE, 'slot').map((r) => r.key)).toEqual(['code', 'agent', 'fast'])
+    expect(chartSlots(USAGE)).toEqual(['agent', 'code', 'fast'])
+    expect(barWidth(1800)).toBe('30 min')
+    expect(barWidth(10800)).toBe('3 h')
+    expect(barWidth(86400)).toBe('1 d')
+  })
+
+  test('test_tiles_read_the_route_totals', async () => {
+    const m = await mountUsage({})
+    const text = m.all('.ac-kpi').map((k) => k.textContent ?? '')
+    expect(text[0]).toContain('2.5M')
+    expect(text[2]).toContain('1.4%')
+    expect(text[4]).toContain('0.40')
+    expect(text[5]).toContain('0.21')
     m.unmount()
-    const slot = await mountUsage({ by: 'slot' })
-    expect(slot.all('.u-banner-warn').length).toBe(0)
-    expect(slot.all('.u-list[data-list="usage"] .u-list-row:not(.u-list-head)').length).toBe(3)
-    slot.unmount()
   })
 
   test('test_null_latency_is_an_empty_cell', async () => {
     const m = await mountUsage({ by: 'slot' })
     const fast = m.all('.u-list[data-list="usage"] .u-list-row:not(.u-list-head)').find((r) => r.textContent?.includes('fast'))
-    expect(fast?.querySelector('[data-col="p50"]')?.textContent).toBe('')
+    expect(fast?.querySelector('[data-col="ttft"]')?.textContent).toBe('')
     m.unmount()
   })
 
   test('test_large_numbers_use_count_format', async () => {
     const m = await mountUsage({ by: 'slot' })
     const code = m.all('.u-list[data-list="usage"] .u-list-row:not(.u-list-head)').find((r) => r.textContent?.includes('code'))
-    expect(code?.querySelector('[data-col="tokens"]')?.textContent).toBe('1.2M')
+    expect(code?.querySelector('[data-col="out"]')?.textContent).toBe('1.2M')
     m.unmount()
   })
 })

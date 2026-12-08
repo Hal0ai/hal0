@@ -157,6 +157,7 @@ export const ENDPOINTS = {
   // Per-slot activity over 5m/15m/1h, 60 buckets: token rate, requests, TTFT p50, plus fleet
   // GPU/NPU duty (src/hal0/metrics/read.py::slot_activity).
   statsActivity: '/api/stats/activity',
+  statsUsage: '/api/stats/usage',
   // W6: agent approvals SSE stream (polled list hook is primary; SSE for future).
   // ── Agents — list + dashboard catalogues ─────────────────────────
   // ``agents`` is the installed-bundled list (#207). ``agentSkills`` backs the
