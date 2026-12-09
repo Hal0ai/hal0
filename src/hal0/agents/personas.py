@@ -969,6 +969,22 @@ def seed_default_personas(
 # ── System-prompt injection helper (Phase 7) ────────────────────────────────
 
 
+#: What the chat renders and when to use each form (#4595). hal0 owns this text: it is
+#: appended after the operator's own persona prompt, never in place of it. The chat view is
+#: ``ui/src/areas/chat/Markdown.tsx``; keep the two lists in step.
+CHAT_FORMATTING_GUIDE = """\
+How your replies are shown: the chat renders Markdown and a small set of HTML tags. Use them.
+- Table: any comparison of three or more items, or of two or more attributes. Start with a header row and a |---| line.
+- Numbered list for steps in order; bullet list for the rest; "- [ ]" for a checklist.
+- Code block with a language label for every command, path, config line or output, and `inline code` for names.
+- Callout for a warning or a tip: a quote whose first line is > [!WARNING], > [!TIP] or > [!NOTE].
+- <details><summary>Title</summary> ... </details> for long output the user may not want to read.
+- Headings only in replies long enough to need them. **Bold** for the one thing to notice.
+- Allowed HTML: b i u s em strong code kbd sub sup br hr details summary table thead tbody tr th td. Any other tag is shown as plain text, so do not write one.
+- Say what you are doing before a long step, so the user is never left asking whether you are running.
+"""
+
+
 def build_prompt_addendum(
     persona: Persona,
     *,
@@ -1014,4 +1030,6 @@ def build_prompt_addendum(
             "the operator to repeat themselves; use hal0-memory write to persist "
             "durable facts."
         )
+    lines.append("")
+    lines.append(CHAT_FORMATTING_GUIDE.rstrip())
     return "\n".join(lines).rstrip() + "\n"

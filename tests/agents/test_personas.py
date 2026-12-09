@@ -9,6 +9,7 @@ the dashboard chooser in PR-10) depends on.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -339,3 +340,28 @@ def test_hermes_templates_name_only_callable_admin_tools() -> None:
     assert "tool_search" in soul
     assert "tool_call" in soul
     assert "not from recall" in soul
+
+
+def test_prompt_carries_the_chat_formatting_guide_after_the_operators_text() -> None:
+    persona = replace(
+        P._seed_hermes("hermes-agent"), system_prompt="OPERATOR RULE: always answer in French."
+    )
+    block = P.build_prompt_addendum(persona)
+    assert block.startswith("OPERATOR RULE: always answer in French.")
+    assert P.CHAT_FORMATTING_GUIDE.rstrip() in block
+    assert block.index("OPERATOR RULE") < block.index("How your replies are shown")
+
+
+def test_chat_formatting_guide_is_short_and_names_the_forms() -> None:
+    guide = P.CHAT_FORMATTING_GUIDE
+    assert len(guide.strip().splitlines()) < 25
+    for word in (
+        "Table",
+        "Numbered list",
+        "Code block",
+        "[!WARNING]",
+        "<details>",
+        "Headings",
+        "Allowed HTML",
+    ):
+        assert word in guide
