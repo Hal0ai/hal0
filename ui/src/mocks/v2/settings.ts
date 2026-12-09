@@ -225,6 +225,17 @@ export const handlers: MockHandler[] = [
     path: rx('/api/settings/models/store/migrate'),
     reply: (_r, s) => ok({ status: 'ok', config: fixture(s).config, state: modelStore(s), migration: { source: '/srv/hal0/models', target: '/srv/hal0/models', moved: [], failed: [] } }),
   },
+  {
+    method: 'GET',
+    path: rx('/api/updates/components'),
+    reply: () =>
+      ok({
+        pending: 0,
+        components: [
+          { id: 'hermes', name: 'Hermes', kind: 'venv', service_id: null, installed: '0.9.2', pinned: '0.9.2', pin_label: null, override: null, status: 'converged', error: null, remedy: null, note: null, ts: 1, detail: [{ image: 'hermes', key: 'hermes' }] },
+        ],
+      }),
+  },
   { method: 'GET', path: rx('/api/updates/slot-drift'), reply: () => ok({ count: 0, slots: [] }) },
   {
     method: 'GET',
@@ -296,6 +307,36 @@ export const handlers: MockHandler[] = [
   },
   { method: 'GET', path: rx('/api/hardware'), reply: (_r, s) => ok(hardware(s)) },
   { method: 'GET', path: rx('/api/services'), reply: () => ok({ services: [], mdns: { available: true, hostname: 'hal0.local', base_advertised: false, advertised: [] } }) },
+  {
+    method: 'GET',
+    path: rx('/api/doctor'),
+    reply: () =>
+      ok({
+        verdict: 'warn',
+        diagnoses: [
+          { id: 'HAL0-API-UP', severity: 'info', confidence: 'high', summary: 'The API answers', detail: '', fixable: false, evidence: [], next_steps: [] },
+          {
+            id: 'HAL0-SLOT-IMAGES',
+            severity: 'warn',
+            confidence: 'high',
+            summary: 'One slot image failed to pull',
+            detail: 'The image stays out of date until it pulls.',
+            fixable: false,
+            evidence: [{ kind: 'text', summary: 'pull failed', data: {} }],
+            next_steps: [{ kind: 'command', label: 'Run: hal0 update', target: 'hal0 update' }],
+          },
+        ],
+      }),
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/services/${ID}/action$`),
+    reply: (r) => {
+      const id = decodeURIComponent(r.url.pathname.split('/')[3] ?? '')
+      const body = (r.body ?? {}) as { action?: string }
+      return ok({ id, unit: `hal0-${id}.service`, action: body.action ?? '', ok: true, active: body.action !== 'stop', message: 'done' })
+    },
+  },
   { method: 'GET', path: rx('/api/services/health'), reply: (_r, s) => ok(serviceHealth(s)) },
   { method: 'GET', path: rx('/api/profiles'), reply: (_r, s) => ok(profiles(s)) },
   {
