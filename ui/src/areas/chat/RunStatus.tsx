@@ -7,7 +7,7 @@ import { COPY, STATUS } from './copy'
 import { describeStatus } from './status'
 
 /** What a thread item tells the line; the turn itself supplies the slot, the text and the rich state. */
-export type ItemStatus = Pick<RunStatusProps, 'runState' | 'streamStatus' | 'startedAt' | 'queueReason' | 'onStop'>
+export type ItemStatus = Pick<RunStatusProps, 'runState' | 'streamStatus' | 'startedAt' | 'queueReason' | 'onStop' | 'sending'>
 
 export interface RunStatusProps {
   runState: RunState | null
@@ -18,12 +18,13 @@ export interface RunStatusProps {
   /** When the run began, as the box says; the clock starts when the line appears otherwise. */
   startedAt?: string | null
   queueReason?: string
+  sending?: boolean
   onStop?(): Promise<void>
 }
 
 const TICK_MS = 1000
 
-export function RunStatus({ runState, streamStatus, slot, text, rich, startedAt, queueReason, onStop }: RunStatusProps) {
+export function RunStatus({ sending, runState, streamStatus, slot, text, rich, startedAt, queueReason, onStop }: RunStatusProps) {
   const born = useRef(Date.now())
   const [now, setNow] = useState(Date.now())
   const toolSeen = useRef<Record<string, number>>({})
@@ -57,11 +58,12 @@ export function RunStatus({ runState, streamStatus, slot, text, rich, startedAt,
     sinceSent: Math.max(0, (at - origin) / 1000),
     sinceEvent: Math.max(0, (at - lastEvent.current.at) / 1000),
     queueReason,
+    sending,
   })
   return (
     <div className="chat-status" role="status" data-kind={status.kind} data-stalled={status.stalled ? 'true' : 'false'}>
       <StateMark tone={status.tone} tip={COPY.state[status.mark]} />
-      <span className="chat-status-text">{status.text}</span>
+      <span className="chat-status-text" title={status.title}>{status.text}</span>
       {status.stalled && onStop ? (
         <Button variant="ghost" size="sm" icon="stop" onClick={() => void onStop()}>
           {STATUS.stop}

@@ -70,6 +70,8 @@ export function View({ route }: { route: Route }) {
   // keep the text they ended with.
   const [convos, setConvos] = useState<Convo[]>(kept.convos)
   const [queued, setQueued] = useState<string | null>(null)
+  // The message that has left the composer while the box makes a run of it: the thread says so at once.
+  const [sendingText, setSendingText] = useState<string | null>(null)
   const [curId, setCurId] = useState<string | null>(kept.curId)
   const [ended, setEnded] = useState<Record<string, string>>(kept.ended)
   // Leaving the area unmounts this view; what was said stays here, so coming back finds the conversation.
@@ -222,7 +224,22 @@ export function View({ route }: { route: Route }) {
           },
         ]
       : []
-  const items = [...history, ...live, ...waiting]
+  const sendingItems: ThreadItem[] =
+    sendingText !== null
+      ? [
+          { turn: { id: 'ask-sending', role: 'user', text: sendingText }, text: sendingText, rich: EMPTY_RICH, mode: 'rich', live: false, pendingApprovals: 0 },
+          {
+            turn: { id: 'reply-sending', role: 'agent', text: '', agent: agent?.name },
+            text: '',
+            rich: EMPTY_RICH,
+            mode: 'rich',
+            live: false,
+            pendingApprovals: 0,
+            status: { runState: null, streamStatus: 'idle', sending: true },
+          },
+        ]
+      : []
+  const items = [...history, ...live, ...waiting, ...sendingItems]
 
   // A finished run keeps its text, so the next message can stream into the same place.
   useEffect(() => {
@@ -234,6 +251,7 @@ export function View({ route }: { route: Route }) {
     // Once the last run is over, the next message continues its conversation.
     const continues = liveRun && over && liveRun.agent === agent.name ? liveRun.id : undefined
     // A refusal is shown under the thread (startRun.error), not thrown at the composer.
+    setSendingText(m.text)
     const started = await startRun
       .run({
         agent: agent.name,
@@ -246,7 +264,10 @@ export function View({ route }: { route: Route }) {
         files: m.files.length > 0 && project ? m.files : undefined,
       })
       .catch(() => null)
-    if (!started) return
+    if (!started) {
+      setSendingText(null)
+      return
+    }
     // The answer of the run before is kept as it stands, whatever the stream has done since.
     if (liveRun) setEnded((e) => (e[liveRun.id] ? e : { ...e, [liveRun.id]: stream.text }))
     const turn = { run: started, task: m.text }
@@ -265,6 +286,7 @@ export function View({ route }: { route: Route }) {
       ])
       setCurId(id)
     }
+    setSendingText(null)
   }
   // A message sent while an answer is still coming waits for it, then continues the conversation.
   useEffect(() => {
