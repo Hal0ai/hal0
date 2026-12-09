@@ -60,6 +60,7 @@ from typing import Any, NamedTuple
 import structlog
 
 from hal0.agents import agent_files, hermes_cli_runner
+from hal0.agents import hermes_default_wire as _default_wire
 from hal0.agents.anchor_window import (
     AnchorWindow,
     read_hermes_minimum_context,
@@ -2650,7 +2651,6 @@ def _build_config_overlay(
     # graph-extraction engine — hermes never reads it, so forwarding it into
     # hermes's config.yaml was dead config; it is not forwarded.
     pairs += [
-        ("memory.provider", "hal0-memory"),
         ("memory.memory_enabled", True),
         ("memory.user_profile_enabled", True),
         ("memory.nudge_interval", 10),
@@ -3817,6 +3817,40 @@ def _discovery_key_layer(live_resolve_enabled: bool, api_key: str | None = None)
     return {"providers": {"custom": {"api_key": api_key or DISCOVERY_API_KEY}}}
 
 
+def _wire_default_profile(
+    config_path: Path, hermes_home: Path, agent_id: str, slots: list[dict[str, Any]]
+) -> str | None:
+    """Wire the default profile like a new one (#4597); a message on failure, never a key.
+
+    The identity agent exists first (the slot grant is the same one the inference key uses),
+    then the bundle, key file and ``.env`` lines, then ``config.yaml``.
+    """
+    from hal0.identity import IdentityStore
+
+    try:
+        names = [
+            str(s.get("name") or "")
+            for s in slots
+            if isinstance(s, dict) and s.get("type", "llm") == "llm"
+        ]
+        store = IdentityStore()
+        from hal0.agents import profile_model_key
+
+        profile_model_key.ensure_default_agent(store, agent_id, names)
+        files = _default_wire.provision_files(store, agent_id, hermes_home)
+        if files["error"]:
+            return f"default profile hal0 plugin files not written ({files['error']})"
+        _default_wire.converge_config(
+            config_path, store, agent_id, _default_wire.read_key_file(hermes_home)
+        )
+    except agent_files.REFUSED_ERRORS:
+        raise
+    except Exception as exc:
+        log.warning("hermes.default_wire_failed", error=type(exc).__name__)
+        return f"default profile hal0 plugin wiring failed ({type(exc).__name__})"
+    return None
+
+
 def _mint_default_profile_key(
     agent_id: str,
     slots: list[dict[str, Any]],
@@ -4024,7 +4058,7 @@ def _active_persona_render(
         log.warning("hermes_provision.persona_load_failed", id=active_id, error=str(exc))
         _log_no_persona_once(root, "active persona not readable")
         return ("", "")
-    chat_slots_summary = mcp_servers or _default_mcp_servers()
+    chat_slots_summary = _default_mcp_servers() if mcp_servers is None else mcp_servers
     prompt = _personas.build_prompt_addendum(persona, mcp_servers=chat_slots_summary)
     return (prompt, persona.display_name)
 
@@ -4171,6 +4205,9 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
     probed_servers = ctx.output_of("mcp_wire").get("rendered_servers")
     have_probed = isinstance(probed_servers, list) and bool(probed_servers)
     mcp_servers = probed_servers if have_probed else _default_mcp_servers()
+    # The default profile reaches hal0 through the keyed ``hal0`` plugin, like a new profile
+    # (#4597): the older MCP servers are neither written nor listed to the persona.
+    mcp_servers = [s for s in mcp_servers if s.get("name") not in _default_wire.OLD_MCP_SERVERS]
     # Silent fallbacks stay observable.
     fallbacks: list[dict[str, str]] = []
     if primary_raw.get("placeholder"):
@@ -4283,6 +4320,9 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
                 persona_names=_hal0_persona_display_names(),
                 memory_servers=_MEMORY_REACHING_SERVERS,
             )
+            wire_error = _wire_default_profile(config_path, hermes_home, state.agent_id, slots_all)
+            if wire_error:
+                errors.append(wire_error)
             if profile_key is not None and not _secure_profile_config(config_path):
                 errors.append("config.yaml holds the profile key but could not be set to 0600")
         except agent_files.REFUSED_ERRORS as exc:

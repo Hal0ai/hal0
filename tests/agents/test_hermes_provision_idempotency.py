@@ -166,13 +166,12 @@ def test_config_yaml_contains_chat_slot_aliases(target: tuple[Path, Path]) -> No
         )
 
 
-def test_config_yaml_contains_mcp_servers(target: tuple[Path, Path]) -> None:
-    """Rendered config carries both default MCP servers + the identity header."""
+def test_config_yaml_carries_no_older_hal0_mcp_servers(target: tuple[Path, Path]) -> None:
+    """The default profile reaches hal0 through the plugin, not the older MCP pair (#4597)."""
     _install(target)
     config = _config(target)
-    assert "mcp_servers:" in config
-    assert "hal0-admin:" in config and "hal0-memory:" in config
-    assert "X-hal0-Agent: hermes-agent" in config
+    assert "hal0-admin:" not in config and "hal0-memory:" not in config
+    assert "X-hal0-Agent-Key" not in config
 
 
 def test_config_yaml_contains_role_slot_blocks(target: tuple[Path, Path]) -> None:
