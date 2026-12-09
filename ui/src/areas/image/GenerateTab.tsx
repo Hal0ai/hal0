@@ -1,10 +1,12 @@
 import { useState } from 'react'
+import { useRoute } from '../../app/route'
 import { Banner, Button, Card, EmptyState, Field, Select, TextInput, Unavailable, toast } from '../../ui'
 import { COPY } from './copy'
 import { HandOver } from './MonitorTab'
-import { useCatalog, useFit, useGenerate, useStatus } from './api'
+import { canGenerate, useCatalog, useFit, useGenerate, useStatus } from './api'
 
 export function GenerateTab() {
+  const [, nav] = useRoute()
   const catalog = useCatalog(false)
   const status = useStatus()
   const generate = useGenerate()
@@ -12,13 +14,22 @@ export function GenerateTab() {
   const [prompt, setPrompt] = useState('')
   const [sizeAt, setSizeAt] = useState('')
   const [shown, setShown] = useState<string | null>(null)
-  const installed = catalog.status === 'ok' ? catalog.data.models.filter((m) => m.state === 'complete') : []
+  const installed = catalog.status === 'ok' ? catalog.data.models.filter(canGenerate) : []
   const model = installed.find((m) => m.id === picked) ?? installed[0]
   const size = sizeAt || model?.sizes[0] || ''
   const fit = useFit(model?.id ?? '', size)
   if (catalog.status === 'loading') return null
   if (catalog.status === 'unavailable') return <Unavailable reason={catalog.reason} retry={catalog.retry} />
-  if (!model) return <EmptyState title={String(COPY.text.noInstalled)} />
+  if (!model) return (
+      <EmptyState
+        title={String(COPY.text.noInstalled)}
+        action={
+          <Button variant="ghost" onClick={() => nav({ area: 'image', tab: 'models', params: {} })}>
+            {COPY.label.toModels}
+          </Button>
+        }
+      />
+    )
   const verdict = fit.status === 'ok' ? fit.data.fit : null
   const blocked = verdict?.verdict === 'wont_fit' ? (verdict.reason ?? COPY.label.wont_fit) : prompt.trim() === '' ? COPY.text.promptHint : undefined
   const go = () =>
