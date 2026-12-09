@@ -48,16 +48,20 @@ function TaskForm({ task, board, assignees, onClose }: { task?: BoardTask; board
   return (
     <Modal
       title={task ? COPY.action.edit : COPY.action.add}
+      purpose={String(task ? COPY.text.editPurpose : COPY.text.newPurpose)}
       open
+      pending={act.pending}
       onClose={onClose}
+      onSubmit={() => !(bad || badPrio) && void save()}
+      notice={act.error ? <Banner tone="err" title={act.error} /> : null}
+      why={bad ?? badPrio}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>{COPY.action.cancel}</Button>
-          <Button variant="primary" pending={act.pending} disabled={Boolean(bad || badPrio)} onClick={() => void save()}>{task ? COPY.action.save : COPY.action.create}</Button>
+          <Button variant="primary" pending={act.pending} disabled={Boolean(bad || badPrio)} tip={bad ?? badPrio} onClick={() => void save()}>{task ? COPY.action.save : COPY.action.create}</Button>
         </>
       }
     >
-      {act.error ? <Banner tone="err" title={act.error} /> : null}
       <Field label={COPY.label.title} error={task && bad ? bad : undefined}>
         <TextInput value={title} onChange={setTitle} label={COPY.label.title} />
       </Field>
@@ -78,6 +82,8 @@ function Reassign({ task, board, assignees, onClose }: { task: BoardTask; board?
   const act = useBoardAction()
   const [to, setTo] = useState(task.assignee ?? NONE)
   const running = task.status === 'running'
+  const errBanner = act.error ? <Banner tone="err" title={act.error} /> : null
+  const warnBanner = running ? <Banner tone="warn" title={String(COPY.text.reclaimFirst)} /> : null
   const go = async () => {
     const out = await act.run('POST', withBoard(BOARD.reassign(task.id), board), { profile: to, reclaim_first: running })
     if (out !== undefined) onClose()
@@ -85,8 +91,12 @@ function Reassign({ task, board, assignees, onClose }: { task: BoardTask; board?
   return (
     <Modal
       title={COPY.action.reassign}
+      purpose={String(COPY.text.reassignPurpose)}
+      size="sm"
       open
+      pending={act.pending}
       onClose={onClose}
+      notice={errBanner ?? warnBanner}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>{COPY.action.cancel}</Button>
@@ -94,8 +104,6 @@ function Reassign({ task, board, assignees, onClose }: { task: BoardTask; board?
         </>
       }
     >
-      {act.error ? <Banner tone="err" title={act.error} /> : null}
-      {running ? <Banner tone="warn" title={String(COPY.text.reclaimFirst)} /> : null}
       <Field label={COPY.label.assignee}>
         <Select label={COPY.label.assignee} value={to} options={assigneeOptions(assignees, task.assignee)} onChange={setTo} />
       </Field>
@@ -108,6 +116,8 @@ function DeleteTask({ task, board, onClose, onDeleted }: { task: BoardTask; boar
   return (
     <ConfirmModal
       title={COPY.action.delete}
+      purpose={task.title}
+      affects={[String(COPY.text.deleteAffects)]}
       open
       onClose={onClose}
       confirmLabel={COPY.action.delete}
@@ -118,7 +128,6 @@ function DeleteTask({ task, board, onClose, onDeleted }: { task: BoardTask; boar
         onClose()
       }}
     >
-      <p>{task.title}</p>
     </ConfirmModal>
   )
 }

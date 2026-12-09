@@ -39,16 +39,21 @@ function CreateBoard({ onClose, onSwitched }: { onClose(): void; onSwitched(slug
   return (
     <Modal
       title={COPY.action.createBoard}
+      purpose={String(COPY.text.createBoardPurpose)}
+      size="sm"
       open
+      pending={act.pending}
       onClose={onClose}
+      onSubmit={() => SLUG.test(slug) && void go()}
+      notice={act.error ? <Banner tone="err" title={act.error} /> : null}
+      why={SLUG.test(slug) ? undefined : String(COPY.text.slugNeeded)}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>{COPY.action.cancel}</Button>
-          <Button variant="primary" pending={act.pending} disabled={!SLUG.test(slug)} onClick={() => void go()}>{COPY.action.create}</Button>
+          <Button variant="primary" pending={act.pending} disabled={!SLUG.test(slug)} tip={SLUG.test(slug) ? undefined : String(COPY.text.slugNeeded)} onClick={() => void go()}>{COPY.action.create}</Button>
         </>
       }
     >
-      {act.error ? <Banner tone="err" title={act.error} /> : null}
       <Field label={COPY.label.slug} error={bad}>
         <TextInput value={slug} onChange={setSlug} label={COPY.label.slug} mono />
       </Field>
@@ -65,6 +70,8 @@ function DeleteBoard({ target, onClose, onSwitched }: { target: BoardInfo; onClo
   return (
     <ConfirmModal
       title={COPY.action.deleteBoard}
+      purpose={target.name || target.slug}
+      affects={[String(hard ? COPY.text.deleteBoardHard : COPY.text.deleteBoardSoft)]}
       open
       onClose={onClose}
       confirmLabel={hard ? COPY.action.deleteBoard : COPY.action.archiveBoard}
@@ -76,7 +83,6 @@ function DeleteBoard({ target, onClose, onSwitched }: { target: BoardInfo; onClo
         onClose()
       }}
     >
-      <p>{target.name || target.slug}</p>
       <div className="bd-switch-row">
         <Switch label={COPY.label.hardDelete} checked={hard} onChange={setHard} />
         <span>{COPY.label.hardDelete}</span>
