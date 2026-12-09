@@ -56,6 +56,7 @@ interface PullFixture {
   bytes_total: number
   hf_repo: string
   error?: string
+  files?: { hf_filename: string; kind: string; bytes_done: number; bytes_total: number }[]
 }
 
 interface Store {
@@ -371,6 +372,31 @@ function tuneFor(flags: string, ctx: number | null, own: Record<string, unknown>
 
 const ok = (body: unknown) => ({ status: 200, body })
 const missing = () => ({ status: 404, body: { error: { code: 'not_found', message: 'Not found' } } })
+
+interface RepoFile {
+  id: string
+  quant: string
+  bytes: number
+}
+/** Quantisations a mock repository offers; sizes are the file's. */
+const repoFiles = (repo: string): RepoFile[] => {
+  const base = repo.split('/').pop()?.replace(/-GGUF$/i, '') ?? 'model'
+  const scale = repo.includes('70B') ? 8 : repo.includes('4B') ? 0.5 : 1
+  return [
+    { id: `${base}-Q8_0.gguf`, quant: 'Q8_0', bytes: 8.5 * GB * scale },
+    { id: `${base}-Q6_K.gguf`, quant: 'Q6_K', bytes: 6.6 * GB * scale },
+    { id: `${base}-Q4_K_M.gguf`, quant: 'Q4_K_M', bytes: 5 * GB * scale },
+  ]
+}
+const repoProjectors = (repo: string): RepoFile[] => {
+  if (!/vl|vision/i.test(repo)) return []
+  return [
+    { id: 'mmproj-F32.gguf', quant: 'F32', bytes: 1.6 * GB },
+    { id: 'mmproj-F16.gguf', quant: 'F16', bytes: 0.8 * GB },
+    { id: 'mmproj-Q8_0.gguf', quant: 'Q8_0', bytes: 0.45 * GB },
+  ]
+}
+const SCAN_ROOT = '/models'
 const ID = '([^/]+)'
 
 export const handlers: MockHandler[] = [
@@ -548,7 +574,121 @@ export const handlers: MockHandler[] = [
   {
     method: 'GET',
     path: /^\/api\/models\/pulls$/,
-    reply: (_req, state) => ok(storeFor(state).pulls),
+    reply: (_req, state) => {
+      const store = storeFor(state)
+      // A pull started from the add dialog moves on each poll and ends as a model on the box.
+      for (const p of store.pulls) {
+        if (p.state !== 'running' || !p.files) continue
+        p.bytes_downloaded = Math.min(p.bytes_total, p.bytes_downloaded + p.bytes_total / 4)
+        let left = p.bytes_downloaded
+        for (const f of p.files) {
+          f.bytes_done = Math.min(f.bytes_total, left)
+          left -= f.bytes_done
+        }
+        if (p.bytes_downloaded >= p.bytes_total) {
+          p.state = 'completed'
+          if (!store.models.some((m) => m.id === p.model_id)) store.models.push({ ...defaultModels()[0], id: p.model_id, name: p.model_id, size_bytes: p.bytes_total })
+        }
+      }
+      return ok(store.pulls)
+    },
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/models\/inspect$/,
+    reply: (req) => {
+      const repo = String(((req.body ?? {}) as Record<string, unknown>).hf_repo ?? '')
+      if (repo === 'mock/empty') return ok({ variants: [], mmproj: [], drafts: [], tags: [], metadata: {} })
+      return ok({
+        variants: repoFiles(repo).map((f) => ({ id: f.id, quant: f.quant, size_bytes: f.bytes, complete: true, parts: 1 })),
+        mmproj: repoProjectors(repo).map((f) => ({ id: f.id, quant: f.quant, size_bytes: f.bytes })),
+        drafts: [{ id: 'draft-Q8_0.gguf', repo, size_bytes: 0.5 * GB, kind_hint: 'draft' }],
+        tags: [],
+        metadata: {},
+      })
+    },
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/models\/inspect-draft$/,
+    reply: () => ok({ fit: { ok: true } }),
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/models\/suggest-quant$/,
+    reply: (req) => {
+      // The same rule as the backend (src/hal0/slots/capacity.py), on a 32 GB box.
+      const options = (((req.body ?? {}) as Record<string, unknown>).options ?? []) as { quant: string; size_bytes: number }[]
+      const pool = 32 * GB
+      const fits = (o: { size_bytes: number }) => o.size_bytes + 0.5 * GB <= pool
+      const pick = (names: string[], share: number | null) => options.find((o) => names.includes(o.quant) && fits(o) && (share === null || o.size_bytes <= share * pool))
+      const best = pick(['Q8_0'], 0.08) ?? pick(['Q6_K', 'Q5_K_M'], 0.2) ?? pick(['Q4_K_M'], null) ?? options.filter(fits).sort((a, b) => b.size_bytes - a.size_bytes)[0] ?? options[0]
+      if (!best) return ok({ quant: null, size_bytes: null, needed_mb: null, fits_now: null, reason: 'no quantisations to choose from', pool_mb: 32768, free_mb: 32768 })
+      return ok({ quant: best.quant, size_bytes: best.size_bytes, needed_mb: best.size_bytes / 1048576, fits_now: fits(best), reason: `${best.quant} takes about ${Math.round((best.size_bytes / pool) * 100)}% of this box's memory and fits now`, pool_mb: 32768, free_mb: 32768 })
+    },
+  },
+  {
+    method: 'GET',
+    path: /^\/api\/hf\/search$/,
+    reply: (req) => {
+      const q = (req.url.searchParams.get('q') ?? '').toLowerCase()
+      const all = ['Qwen/Qwen3-8B-GGUF', 'Qwen/Qwen3-VL-8B-GGUF', 'meta-llama/Llama-3-70B-Instruct-GGUF']
+      return ok({ results: q === 'nothing' ? [] : all.filter((r) => r.toLowerCase().includes(q) || q === 'qwen').map((id) => ({ id, downloads: 1000, likes: 10, gated: false, pipeline_tag: 'text-generation', library: 'gguf', last_modified: '' })) })
+    },
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/models\/scan\/preview$/,
+    reply: (req) => {
+      const body = (req.body ?? {}) as { paths?: string[] }
+      const path = String(body.paths?.[0] ?? '')
+      if (!path.startsWith(SCAN_ROOT)) return ok({ preview: [], skipped: [{ path, reason: 'outside_model_roots' }] })
+      if (path.endsWith('/empty')) return ok({ preview: [], skipped: [] })
+      const row = (name: string, quant: string, gb: number, vision = false) => ({ path: `${path}/${name}`, kind: 'gguf', suggested_name: name.replace(/\.gguf$/, ''), size_bytes: gb * GB, context_length: 32768, suggested_capabilities: vision ? ['chat', 'vision'] : ['chat'], raw_hints: { quant } })
+      return ok({
+        preview: [row('mock-8b-Q4_K_M.gguf', 'Q4_K_M', 5), row('mock-vl-8b-Q8_0.gguf', 'Q8_0', 8.5, true), row('refused-Q4_K_M.gguf', 'Q4_K_M', 4), { path: `${path}/notes.bin`, kind: 'unknown', suggested_name: 'notes', size_bytes: 1024, suggested_capabilities: [], raw_hints: {} }],
+        skipped: [{ path: `${path}/other-image.safetensors`, reason: 'image_asset' }],
+      })
+    },
+  },
+  {
+    method: 'POST',
+    path: /^\/api\/models\/scan$/,
+    reply: (req, state) => {
+      const store = storeFor(state)
+      const rows = (((req.body ?? {}) as Record<string, unknown>).rows ?? []) as { path: string; id: string }[]
+      const added: string[] = []
+      const skipped: { path: string; reason: string }[] = []
+      for (const r of rows) {
+        // One file the registry refuses, to draw a partly failed commit.
+        if (r.path.includes('refused')) skipped.push({ path: r.path, reason: 'models.already_exists' })
+        else {
+          store.models.push({ ...defaultModels()[0], id: r.id, name: r.id })
+          added.push(r.id)
+        }
+      }
+      return { status: 201, body: { added, skipped } }
+    },
+  },
+  {
+    method: 'DELETE',
+    path: /^\/api\/models\/pulls\/([^/]+)$/,
+    reply: (req, state) => {
+      const id = decodeURIComponent((req.url.pathname.match(/^\/api\/models\/pulls\/([^/]+)$/) as RegExpMatchArray)[1])
+      const store = storeFor(state)
+      store.pulls = store.pulls.filter((p) => p.model_id !== id)
+      return { status: 204, body: null }
+    },
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/models/${ID}/pull/cancel$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent((req.url.pathname.match(new RegExp(`^/api/models/${ID}/pull/cancel$`)) as RegExpMatchArray)[1])
+      const job = storeFor(state).pulls.find((p) => p.model_id === id)
+      if (job) job.state = 'cancelled'
+      return ok({ ok: true })
+    },
   },
   {
     method: 'POST',
@@ -557,8 +697,26 @@ export const handlers: MockHandler[] = [
       const m = req.url.pathname.match(new RegExp(`^/api/models/${ID}/pull$`)) as RegExpMatchArray
       const id = decodeURIComponent(m[1])
       const store = storeFor(state)
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const repo = typeof body.hf_repo === 'string' ? body.hf_repo : 'Qwen/Qwen3-8B-GGUF'
+      const file = typeof body.hf_filename === 'string' ? body.hf_filename : `${id}.gguf`
+      const mm = typeof body.mmproj_filename === 'string' ? body.mmproj_filename : null
+      // Starting again replaces a failed or stopped job of the same model (resume).
+      store.pulls = store.pulls.filter((p) => !(p.model_id === id && p.state !== 'running'))
       if (!store.pulls.some((p) => p.model_id === id)) {
-        store.pulls.push({ model_id: id, state: 'running', bytes_downloaded: 0, bytes_total: 4 * GB, hf_repo: 'Qwen/Qwen3-8B-GGUF' })
+        const main = repoFiles(repo).find((f) => f.id === file)?.bytes ?? 4 * GB
+        const side = mm ? (repoProjectors(repo).find((f) => f.id === mm)?.bytes ?? 0.8 * GB) : 0
+        const job: PullFixture = {
+          model_id: id,
+          state: 'running',
+          bytes_downloaded: 0,
+          bytes_total: main + side,
+          hf_repo: repo,
+          files: [{ hf_filename: file, kind: 'model', bytes_done: 0, bytes_total: main }, ...(mm ? [{ hf_filename: mm, kind: 'mmproj', bytes_done: 0, bytes_total: side }] : [])],
+        }
+        if (repo === 'mock/no-disk') Object.assign(job, { state: 'failed', error: 'insufficient disk for the download', bytes_downloaded: 0.2 * GB })
+        if (repo === 'mock/flaky') Object.assign(job, { state: 'failed', error: 'The connection dropped', bytes_downloaded: 1 * GB })
+        store.pulls.push(job)
       }
       return ok({ ok: true })
     },
@@ -680,6 +838,8 @@ export const handlers: MockHandler[] = [
         gpus: [{ name: 'Radeon Graphics', vendor: 'amd', compute_capable: true, vulkan_capable: true }],
         npu: { present: true, vendor: 'amd', name: 'XDNA 2', driver: 'amdxdna', columns: 16, ctx: 4096 },
         memory_kind: 'unified',
+        disk_free_mb: 900 * 1024,
+        disk_total_mb: 2048 * 1024,
       }),
   },
   {

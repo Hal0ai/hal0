@@ -5,9 +5,10 @@ import { toHash } from '../../app/route'
 import { Banner, bytes, Button, Chip, EmptyState, Field, Icon, IconButton, ListGrid, Menu, Meter, Modal, Segmented, Select, SlotPill, StateMark, TextInput, type Column } from '../../ui'
 import { COPY, say } from './copy'
 import { JOB } from './SlotsTab'
+import { AddModelDialog } from './AddModelDialog'
 import { catalogFit, ctxLabel, modelMark, type ModelRow, type ProviderRow, type PullRow, type SlotRow } from './rows'
 
-export type ModelActionKind = 'pull' | 'cancel' | 'delete' | 'update' | 'put' | 'update-all' | 'add-repo' | 'add-file' | 'test' | 'remove'
+export type ModelActionKind = 'pull' | 'cancel' | 'delete' | 'update' | 'put' | 'update-all' | 'choose' | 'test' | 'remove'
 
 export interface ModelAction {
   kind: ModelActionKind
@@ -35,8 +36,8 @@ export interface ModelsTabProps {
   onCheckUpdates(): void
   onOpen?(row: ModelRow): void
   onAddProvider(body: { name: string; url: string }): Promise<void>
-  /** The pullable files of a model repository. */
-  onInspect(repo: string): Promise<{ id: string; name: string; bytes: number | null }[]>
+  /** Refresh the lists after the dialog added a model or began a download. */
+  onModelsChanged?(): void
 }
 
 type View = 'box' | 'catalog' | 'providers'
@@ -77,7 +78,7 @@ function CatalogActions({ row, pending, freeBytes, onAction }: { row: ModelRow; 
       {done ? (
         <span className="slots-sp" aria-hidden="true" />
       ) : (
-        <IconButton icon="save" label={COPY.action.pull} pending={pending} disabledReason={reason} onClick={() => onAction({ kind: 'pull', model: row })} />
+        <IconButton icon="save" label={COPY.action.pull} pending={pending} disabledReason={reason} onClick={() => onAction({ kind: 'choose', model: row })} />
       )}
     </span>
   )
@@ -205,15 +206,17 @@ function providerColumns(pending: string | null, onAction: (action: ModelAction)
   ]
 }
 
-export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, onAction, onInspect, slots, onPut, adding, onAddingChange, onCheckUpdates, onAddProvider, onOpen }: ModelsTabProps) {
+export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, onAction, onModelsChanged, slots, onPut, adding, onAddingChange, onCheckUpdates, onAddProvider, onOpen }: ModelsTabProps) {
   const [view, setView] = useState<View>('box')
   const [query, setQuery] = useState('')
   const [putting, setPutting] = useState<ModelRow | null>(null)
   const [addingProvider, setAddingProvider] = useState(false)
+  // A catalog row opens the dialog on that row; the page button opens it on a folder.
+  const [choosing, setChoosing] = useState<ModelRow | null>(null)
   const updates = box.filter((m) => m.update).length
   const q = query.trim().toLowerCase()
   const match = (m: ModelRow) => q === '' || `${m.name} ${m.repo ?? ''}`.toLowerCase().includes(q)
-  const act = (a: ModelAction) => (a.kind === 'put' && a.model ? setPutting(a.model) : onAction(a))
+  const act = (a: ModelAction) => (a.kind === 'put' && a.model ? setPutting(a.model) : a.kind === 'choose' ? setChoosing(a.model ?? null) : onAction(a))
 
   return (
     <div className="slots-tab">
@@ -320,102 +323,21 @@ export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, 
 
       {putting ? <PutModal model={putting} slots={slots} onClose={() => setPutting(null)} onPut={onPut} /> : null}
       {addingProvider ? <AddProviderModal onClose={() => setAddingProvider(false)} onAdd={onAddProvider} /> : null}
-      {adding ? <AddModelModal onClose={() => onAddingChange(false)} onAction={onAction} onInspect={onInspect} /> : null}
+      {adding || choosing ? (
+        <AddModelDialog
+          way={choosing ? 'catalog' : 'folder'}
+          repo={choosing?.repo ?? ''}
+          catalog={catalog}
+          freeBytes={freeBytes}
+          onClose={() => { setChoosing(null); onAddingChange(false) }}
+          onChanged={() => onModelsChanged?.()}
+        />
+      ) : null}
     </div>
   )
 }
 
 /** Add a model: by its name on the model catalog, or by a file already on this box. */
-function AddModelModal({
-  onClose,
-  onAction,
-  onInspect,
-}: {
-  onClose(): void
-  onAction(action: ModelAction): void
-  onInspect(repo: string): Promise<{ id: string; name: string; bytes: number | null }[]>
-}) {
-  const [source, setSource] = useState<'repo' | 'file'>('repo')
-  const [value, setValue] = useState('')
-  const [files, setFiles] = useState<{ id: string; name: string; bytes: number | null }[] | null>(null)
-  const [picked, setPicked] = useState('')
-  const [pending, setPending] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const repoOk = /^[^/\s]+\/[^/\s]+$/.test(value.trim())
-  const fileOk = value.trim().length > 0
-  const ready = source === 'repo' ? repoOk : fileOk
-
-  const submit = async () => {
-    if (!ready || pending) return
-    setPending(true)
-    setError(null)
-    try {
-      if (source === 'file') {
-        onAction({ kind: 'add-file', path: value.trim() })
-        onClose()
-        return
-      }
-      if (files === null) {
-        const found = await onInspect(value.trim())
-        setFiles(found)
-        setPicked(found[0]?.id ?? '')
-        if (found.length === 0) setError(say('noFiles'))
-        return
-      }
-      onAction({ kind: 'pull', id: picked })
-      onClose()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setPending(false)
-    }
-  }
-
-  return (
-    <Modal
-      title={COPY.label.addModel}
-      open
-      onClose={onClose}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            {COPY.action.cancel}
-          </Button>
-          <Button variant="primary" pending={pending} disabled={!ready || (files !== null && picked === '')} onClick={() => void submit()}>
-            {source === 'repo' ? COPY.action.pull : COPY.action.add}
-          </Button>
-        </>
-      }
-    >
-      <Segmented<'repo' | 'file'>
-        label={COPY.label.addModel}
-        value={source}
-        options={[
-          { value: 'repo', label: COPY.label.repo },
-          { value: 'file', label: COPY.label.file },
-        ]}
-        onChange={setSource}
-      />
-      <Field label={source === 'repo' ? COPY.label.repo : COPY.label.file} error={ready ? undefined : source === 'repo' ? say('repoBadName') : say('fileEmpty')}>
-        <TextInput value={value} onChange={setValue} mono invalid={!ready} label={source === 'repo' ? COPY.label.repo : COPY.label.file} />
-      </Field>
-      {source === 'repo' ? <p className="slots-note"><a href={toHash(toHuggingFaceToken())}>{say('hfTokenLink')}</a></p> : null}
-      {files !== null ? (
-        <Field label={COPY.label.file}>
-          <Select
-            label={COPY.label.file}
-            value={picked}
-            options={files.map((f) => ({ value: f.id, label: f.name }))}
-            onChange={setPicked}
-          />
-        </Field>
-      ) : null}
-      {error ? <Banner tone="err" title={error} /> : null}
-    </Modal>
-  )
-}
-
-/** Put a model in a slot: the slots of its kind, and what each would stop running. */
 function PutModal({ model, slots, onClose, onPut }: { model: ModelRow; slots: SlotRow[]; onClose(): void; onPut(slot: string, modelId: string): Promise<void> }) {
   const fitting = slots.filter((s) => model.jobs.length === 0 || model.jobs.includes(s.job))
   const [picked, setPicked] = useState(fitting[0]?.name ?? '')
