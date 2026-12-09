@@ -4,6 +4,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { mount } from '../../../test/mount'
 import { Hardware } from '../sections/Hardware'
 import { Storage } from '../sections/Storage'
+import { useToastStore } from '../../../ui/toastStore'
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -164,6 +165,44 @@ describe('storage', () => {
     await clickIn('.u-modal .u-btn-ghost')
     await settle()
     expect(document.querySelector('.u-modal .se-opt')).toBeTruthy()
+    m.unmount()
+  })
+
+  test('test_move_names_the_files_and_toasts_the_result', async () => {
+    useToastStore.setState({ items: [] })
+    stubApi(baseRoutes())
+    const m = mount(<Storage />)
+    await settle()
+    await m.click('#se-folder .u-btn-ghost')
+    await settle()
+    await clickIn('.u-modal .se-opt')
+    await settle()
+    await clickIn('.u-modal .u-btn-primary')
+    await settle()
+    const body = document.body.textContent ?? ''
+    expect(body).toContain('Hal0 will move 1284 file(s)')
+    expect(body).toContain('you can retry safely')
+    m.unmount()
+  })
+
+  test('test_move_failure_toasts_move_failed', async () => {
+    useToastStore.setState({ items: [] })
+    stubApi({
+      ...baseRoutes(),
+      'POST /api/settings/models/store': { body: { status: 'needs_migration', plan: { ...PLAN, size_bytes: 1000 }, state: STORE } },
+      'POST /api/settings/models/store/migrate': { status: 500, body: { error: { code: 'x', message: 'disk went away' } } },
+    })
+    const m = mount(<Storage />)
+    await settle()
+    await m.click('#se-folder .u-btn-ghost')
+    await settle()
+    await clickIn('.u-modal .se-opt')
+    await settle()
+    await clickIn('.u-modal .u-btn-primary')
+    await settle()
+    await clickIn('.u-modal .u-btn-primary')
+    await settle()
+    expect(useToastStore.getState().items.map((t) => t.text)).toContain('Move failed — disk went away')
     m.unmount()
   })
 
