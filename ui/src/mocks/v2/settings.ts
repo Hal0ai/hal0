@@ -222,6 +222,17 @@ export const handlers: MockHandler[] = [
     path: rx('/api/settings/models/store/migrate'),
     reply: (_r, s) => ok({ status: 'ok', config: fixture(s).config, state: modelStore(s), migration: { source: '/srv/hal0/models', target: '/srv/hal0/models', moved: [], failed: [] } }),
   },
+  {
+    method: 'GET',
+    path: rx('/api/updates/components'),
+    reply: () =>
+      ok({
+        pending: 0,
+        components: [
+          { id: 'hermes', name: 'Hermes', kind: 'venv', service_id: null, installed: '0.9.2', pinned: '0.9.2', pin_label: null, override: null, status: 'converged', error: null, remedy: null, note: null, ts: 1, detail: [{ image: 'hermes', key: 'hermes' }] },
+        ],
+      }),
+  },
   { method: 'GET', path: rx('/api/updates/slot-drift'), reply: () => ok({ count: 0, slots: [] }) },
   {
     method: 'GET',

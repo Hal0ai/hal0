@@ -1397,6 +1397,36 @@
         ],
         "verdict": "string"
       }
+    },
+    {
+      "method": "GET",
+      "path": "/api/updates/components",
+      "shape": {
+        "components": [
+          {
+            "detail": [
+              {
+                "image": "string",
+                "key": "string"
+              }
+            ],
+            "error": "null",
+            "id": "string",
+            "installed": "string",
+            "kind": "string",
+            "name": "string",
+            "note": "null",
+            "override": "null",
+            "pin_label": "null",
+            "pinned": "string",
+            "remedy": "null",
+            "service_id": "null",
+            "status": "string",
+            "ts": "number"
+          }
+        ],
+        "pending": "number"
+      }
     }
   ],
   "unserved": [
