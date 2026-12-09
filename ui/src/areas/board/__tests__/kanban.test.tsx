@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { act } from 'react'
 import { afterEach, describe, expect, test } from 'vitest'
 import { mount } from '../../../test/mount'
 import { BoardView } from '../BoardView'
@@ -114,6 +115,14 @@ function recordingFetch(): { calls: Call[]; restore: () => void } {
   }
 }
 
+const typeDelete = async () => {
+  const input = document.querySelector('.u-modal input') as HTMLInputElement
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'delete')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
 const click = (el: Element | null) => el?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
 const byLabel = (label: string) => document.body.querySelector(`[aria-label="${label}"]`)
 const buttonText = (text: string) => [...document.body.querySelectorAll('button')].find((b) => b.textContent === text) ?? null
@@ -145,6 +154,7 @@ describe('task modals', () => {
     await tick()
     click(buttonText('Delete'))
     await tick()
+    await typeDelete()
     click([...document.body.querySelectorAll('button')].filter((b) => b.textContent === 'Delete').pop() ?? null)
     await tick()
     expect(r.calls.some((c) => c.method === 'DELETE' && c.path === '/api/board/tasks/t1')).toBe(true)
@@ -295,6 +305,9 @@ describe('round 3', () => {
     click(buttonText('Delete'))
     await tick()
     expect(document.body.textContent).toContain('The worker stops first.')
+    expect(document.body.textContent).toContain('hard delete, not an archive')
+    expect(document.body.textContent).toContain('There is no undo')
+    await typeDelete()
     click([...document.body.querySelectorAll('button')].filter((b) => b.textContent === 'Delete').pop() ?? null)
     await tick()
     await tick()
