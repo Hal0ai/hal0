@@ -16,6 +16,7 @@ export const toneOf = (s: ServiceEntry): 'ok' | 'idle' | 'err' =>
 const ROW_CLASS = { ok: 'pass', idle: 'idle', err: 'fail' } as const
 
 const DOCTOR_CLASS: Record<string, string> = { info: 'pass', warn: 'warn', fail: 'fail', critical: 'fail' }
+const SEVERITY_WORD: Record<string, string> = { critical: 'sevCritical', fail: 'sevFail', warn: 'sevWarn' }
 const DOCTOR_TONE: Record<string, 'ok' | 'warn' | 'err'> = { info: 'ok', warn: 'warn', fail: 'err', critical: 'err' }
 
 function DoctorRow({ d }: { d: DoctorDiagnosis }) {
@@ -27,10 +28,17 @@ function DoctorRow({ d }: { d: DoctorDiagnosis }) {
       </span>
       <div>
         <b>{d.summary}</b>
+        {SEVERITY_WORD[d.severity] ? <span className="se-dim"> · {text(SEVERITY_WORD[d.severity])}</span> : null}
         {d.detail ? <div className="f">{d.detail}</div> : null}
         {d.next_steps.length > 0 ? (
           <div className="f">
-            {text('doctorFix')}: {d.next_steps.map((n) => n.label).join(' · ')}
+            {text('doctorFix')}:
+            {d.next_steps.map((n, i) => (
+              <div key={i}>
+                {n.label}
+                {n.target && n.target !== n.label ? <span className={n.kind === 'command' ? 'se-mono' : undefined}>: {n.target}</span> : null}
+              </div>
+            ))}
           </div>
         ) : null}
       </div>
@@ -187,6 +195,8 @@ export function Health() {
         confirmLabel={ask?.action === 'stop' ? COPY.action.stop : COPY.action.restart}
       >
         <p>{text(ask?.action === 'stop' ? 'stopAsk' : 'restartAsk')}</p>
+        {ask?.action === 'stop' && ask.id === 'hermes' ? <p>{text('stopHermes')}</p> : null}
+        {ask?.action === 'stop' && ask.id === 'hindsight' ? <p>{text('stopHindsight')}</p> : null}
       </ConfirmModal>
       <Card title={COPY.label.logs}>
         <Row id="se-logs" label={text('logsRow')} desc={text('logsDesc')}>
