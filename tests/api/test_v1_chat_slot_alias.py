@@ -560,3 +560,41 @@ async def test_provisioning_and_v1_pick_the_same_slot(helper: str) -> None:
 
 class MemoryGraphConfigStub:
     extraction_slot = "memory"
+
+
+# ── #4591: an empty memory slot waits; it never borrows the agent ────────────
+
+
+def _memory_slots(*, bound: bool) -> list[dict[str, Any]]:
+    slots = [s for s in _three_chat_slots() if s["name"] != "memory"]
+    if bound:
+        slots.append(
+            {"name": "memory", "type": "llm", "port": 8090, "model": {"default": "memory-model"}}
+        )
+    return slots
+
+
+@pytest.mark.asyncio
+async def test_memory_alias_waits_when_the_memory_slot_has_no_model() -> None:
+    from hal0.api.routes.v1 import _normalize_chat_body
+    from hal0.dispatcher.router import UpstreamUnavailable
+
+    req = _req_with_helper(_memory_slots(bound=False), "off")
+    req.state = type("RS", (), {})()
+    body = {"model": "hal0/memory", "messages": [{"role": "user", "content": "x"}]}
+    with pytest.raises(UpstreamUnavailable) as exc:
+        await _normalize_chat_body(req, body)
+    assert "waiting for a memory model" in str(exc.value)
+    assert req._body == b""  # nothing was rewritten onto the agent's model
+
+
+@pytest.mark.asyncio
+async def test_memory_alias_with_a_bound_memory_slot_is_unchanged() -> None:
+    from hal0.api.routes.v1 import _normalize_chat_body
+
+    req = _req_with_helper(_memory_slots(bound=True), "off")
+    req.state = type("RS", (), {})()
+    body = await _normalize_chat_body(
+        req, {"model": "hal0/memory", "messages": [{"role": "user", "content": "x"}]}
+    )
+    assert body["model"] == "memory-model"

@@ -29,7 +29,7 @@ import contextlib
 import json
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -123,7 +123,10 @@ class RefreshPolicyRunner:
         tick_s: float = TICK_S,
         reconcile_every_s: float = RECONCILE_EVERY_S,
         retry_s: float = RETRY_S,
+        memory_waiting: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
+        self._memory_waiting = memory_waiting
+        self._paused = False
         self._policy = policy
         self._engine = engine
         self._banks = banks
@@ -164,9 +167,31 @@ class RefreshPolicyRunner:
     async def step(self) -> None:
         """One pass: the reconcile when due, then the consolidation schedule."""
         now = self._clock()
+        await self._watch_memory_model()
         if self._reconcile_pending or now >= self._next_reconcile_at:
             await self._reconcile(now)
         await self._consolidation_tick(now)
+
+    async def _watch_memory_model(self) -> None:
+        """Track whether the memory slot has a model (#4591). A change either way
+        starts a reconcile, which holds or releases the engine's own consolidation."""
+        paused = False
+        if self._memory_waiting is not None:
+            try:
+                paused = bool(await self._memory_waiting())
+            except Exception as exc:
+                log.warning(
+                    "hal0.memory.waiting_probe_failed", error=f"{type(exc).__name__}: {exc}"
+                )
+                return
+        if paused != self._paused:
+            self._paused = paused
+            self._reconcile_pending = True
+            log.info(
+                "hal0.memory.consolidation_paused"
+                if paused
+                else "hal0.memory.consolidation_resumed"
+            )
 
     # ── the reconcile ──────────────────────────────────────────────────
 
@@ -179,7 +204,9 @@ class RefreshPolicyRunner:
             return
         self._reconcile_pending = False
         try:
-            report = await apply_refresh_policy(call, self._banks(), self._policy())
+            report = await apply_refresh_policy(
+                call, self._banks(), self._policy(), pause_consolidation=self._paused
+            )
         except Exception as exc:
             log.warning("hal0.memory.refresh_policy_failed", error=f"{type(exc).__name__}: {exc}")
             self._next_reconcile_at = now + self._retry_s
@@ -276,6 +303,10 @@ class RefreshPolicyRunner:
                 return
             state.update(due_at=due, done=[], failed=[], attempts={}, timeouts={}, next_try_at=0.0)
         if now < float(state.get("next_try_at") or 0.0):
+            return
+        if self._paused:
+            # #4591: no memory model. The run stays due, nothing is sent, and
+            # no attempt is counted; it starts on the first tick after a model is bound.
             return
         call = self._engine()
         if call is None:
@@ -390,10 +421,19 @@ def start_for_app(app: Any) -> tuple[RefreshPolicyRunner | None, asyncio.Task[No
     def _provider() -> Any:
         return getattr(app.state, "memory_provider", None)
 
+    async def _memory_waiting() -> bool:
+        from hal0.memory.write_watch import resolver_for_app
+
+        provider = _provider()
+        if provider is None:
+            return False
+        return await resolver_for_app(app)(provider) is False
+
     runner = RefreshPolicyRunner(
         policy=_policy,
         engine=lambda: provider_engine(_provider()),
         banks=lambda: provider_banks(_provider()),
+        memory_waiting=_memory_waiting,
     )
     app.state.refresh_policy_runner = runner
     task = asyncio.create_task(runner.run(), name="memory-refresh-policy")

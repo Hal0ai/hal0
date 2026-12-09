@@ -272,8 +272,8 @@ class ExtractionSlot:
     """Which slot serves the memory engine's extraction calls, and why (#4535).
 
     ``slot`` is the name to put in ``hal0/<slot>``; ``serving`` is the slot a
-    person would expect to see in a status line (``agent`` when ``slot`` is a
-    model-less ``memory`` that the chain hands to the agent). ``upstream`` is
+    person would expect to see in a status line (``waiting`` when ``slot`` is a
+    model-less ``memory`` with no helper to stand in). ``upstream`` is
     set when ``[memory.graph].extraction_model`` routes the calls off the box.
     """
 
@@ -297,8 +297,8 @@ def resolve_extraction_slot(
     ``context_length``), the rows ``/v1`` already reads in process. Order:
     an upstream model; an explicit slot other than ``memory``; the ``memory``
     slot when it has a model; the helper slot (:func:`resolve_helper_slot`)
-    when it can hold the extraction prompt; else the ``memory`` alias, which
-    the resolver chain hands to the agent. A helper that is off or absent
+    when it can hold the extraction prompt; else ``waiting``: the work stays
+    pending until a model is bound (#4591), it is never handed to the agent. A helper that is off or absent
     changes nothing from before. Pure: no I/O, never raises on odd rows.
     """
     if extraction_model:
@@ -318,10 +318,12 @@ def resolve_extraction_slot(
             log.debug("role_slots.extraction_helper_window_unknown", slot=helper.name)
         elif window < min_context:
             return ExtractionSlot(
-                "memory", "agent", f"agent slot, helper slot {helper.name} window too small"
+                "memory",
+                "waiting",
+                f"waiting for a memory model, helper slot {helper.name} window too small",
             )
         return ExtractionSlot(helper.name, helper.name, "helper slot")
-    return ExtractionSlot("memory", "agent", "agent slot, no other model")
+    return ExtractionSlot("memory", "waiting", "waiting for a memory model")
 
 
 def _window_tokens(raw: Any) -> int | None:

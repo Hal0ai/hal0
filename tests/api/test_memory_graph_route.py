@@ -1182,7 +1182,9 @@ def test_mode_follows_configuration_and_binding_not_readiness(
     assert status.status_code == 200
     assert status.json()["mode"] == expected
     if slot == "memory" and not model and not bound:
-        assert status.json()["slot_resolves"] is True
+        # #4591: an empty memory slot waits; the agent's model does not stand in.
+        assert status.json()["slot_resolves"] is False
+        assert status.json()["served_by"] is None
 
 
 def _status_for(
@@ -1199,27 +1201,33 @@ def _status_for(
         return c.get("/api/memory/graph/status").json()
 
 
-def test_graph_status_names_the_last_resort_slot(
+def test_graph_status_waits_when_only_other_slots_are_bound(
     stub_wrapper: StubWrapper, hal0_home: Path
 ) -> None:
-    """#3851: memory and agent model-less, brain bound -> brain serves hal0/memory."""
-    body = _status_for(stub_wrapper, [("memory", False), ("agent", False), ("brain", True)])
+    """#4591: memory model-less means waiting, whatever else is bound."""
+    for slots in (
+        [("memory", False), ("agent", False), ("brain", True)],
+        [("utility", True), ("brain", True)],
+        [("brain", True), ("agent", True)],
+        [("memory", False), ("agent", True)],
+    ):
+        body = _status_for(stub_wrapper, slots)
+        assert body["slot_resolves"] is False
+        assert body["served_by"] is None
+
+
+def test_graph_status_bound_memory_slot_is_unchanged(
+    stub_wrapper: StubWrapper, hal0_home: Path
+) -> None:
+    body = _status_for(stub_wrapper, [("agent", True), ("memory", True)])
     assert body["slot_resolves"] is True
-    assert body["served_by"] == "brain"
+    assert body["served_by"] == "memory"
 
 
-def test_graph_status_follows_dispatcher_order_not_alphabetical(
+def test_graph_status_explicit_slot_still_falls_back_to_the_agent(
     stub_wrapper: StubWrapper, hal0_home: Path
 ) -> None:
-    """The last resort is the first slot in config order (resolver._configured_primary)."""
-    body = _status_for(stub_wrapper, [("utility", True), ("brain", True)])
-    assert body["served_by"] == "utility"
-
-
-def test_graph_status_bound_chain_entry_beats_last_resort(
-    stub_wrapper: StubWrapper, hal0_home: Path
-) -> None:
-    body = _status_for(stub_wrapper, [("brain", True), ("agent", True)])
+    body = _status_for(stub_wrapper, [("agent", True), ("brain", False)], extraction_slot="brain")
     assert body["served_by"] == "agent"
 
 
@@ -1234,10 +1242,10 @@ def test_graph_status_unresolved_when_nothing_is_bound(
 @pytest.mark.parametrize(
     ("slots", "helper", "serving", "reason"),
     [
-        ({"agent": 65536}, "", "agent", "agent slot, no other model"),
+        ({"agent": 65536}, "", "waiting", "waiting for a memory model"),
         ({"agent": 65536, "utility": 32768}, "", "utility", "helper slot"),
         ({"agent": 65536, "memory": 32768, "utility": 32768}, "", "memory", "memory slot"),
-        ({"agent": 65536, "utility": 4096}, "", "agent", "window too small"),
+        ({"agent": 65536, "utility": 4096}, "", "waiting", "window too small"),
     ],
 )
 def test_graph_status_says_which_slot_serves_extraction_and_why(

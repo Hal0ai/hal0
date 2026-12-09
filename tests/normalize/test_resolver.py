@@ -311,13 +311,34 @@ def test_agent_virtual_name_resolves_to_agent_slot():
     assert r.fallback is False
 
 
-@pytest.mark.parametrize("memory_model", [None, "", "memory-model"])
-def test_memory_chain_uses_binding_and_falls_back_to_agent(memory_model):
+def test_memory_chain_uses_a_bound_memory_slot():
+    slots = [*_slots(), SlotView("memory", "cpu", "memory-model", 32768)]
+    result = resolve_chain("hal0/memory", slots, loaded={"big-35b"})
+    assert result is not None
+    assert result.model_id == "memory-model"
+    assert result.matched_name == "memory"
+    assert result.needs_load is True
+    assert result.waiting is False and result.fallback is False
+
+
+@pytest.mark.parametrize("memory_model", [None, ""])
+def test_empty_memory_slot_waits_and_never_resolves_to_the_agent(memory_model):
+    """#4591: no model on the memory slot means memory work waits."""
     slots = _slots()
     if memory_model is not None:
         slots.append(SlotView("memory", "cpu", memory_model, 32768))
-    result = resolve_chain("hal0/memory", slots, loaded={"big-35b"})
+    with capture_logs() as logs:
+        result = resolve_chain("hal0/memory", slots, loaded={"big-35b"})
     assert result is not None
-    assert result.model_id == (memory_model or "big-35b")
-    assert result.matched_name == ("memory" if memory_model else "agent")
-    assert result.needs_load is bool(memory_model)
+    assert result.waiting is True
+    assert result.model_id == ""
+    assert result.matched_name is None
+    assert result.needs_load is False
+    assert not any(e.get("event") == "resolver.fallback" for e in logs)
+
+
+def test_other_names_still_reach_the_anchor():
+    result = resolve_chain("hal0/utility", [_slots()[0]], loaded=set())
+    assert result is not None
+    assert result.model_id == "big-35b" and result.matched_name == "agent"
+    assert result.waiting is False
