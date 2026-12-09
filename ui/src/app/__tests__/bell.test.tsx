@@ -76,7 +76,7 @@ describe('bell', () => {
     approvalsDown = true
     const m = mount(<Bell />)
     await m.click('.app-bell-btn')
-    await waitForDom(() => m.container.querySelector('.app-bell-row') !== null || m.text().length > 0, 'panel')
+    await waitForDom(() => m.text().includes(String(COPY.text.bellUnavailable)), 'unavailable line')
     expect(m.text()).not.toContain('Nothing needs you')
     m.unmount()
   })

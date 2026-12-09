@@ -16,7 +16,7 @@ export interface Notices {
   items: Notice[]
   /** Some source has not answered yet and nothing else was found. */
   checking: boolean
-  /** No source answered at all. A quiet bell would be a claim the page cannot back. */
+  /** A source failed and nothing else was found. A quiet bell would be a claim the page cannot back. */
   unavailable: boolean
 }
 
@@ -41,7 +41,8 @@ export function useNotices(): Notices {
   if ((drift.data?.count ?? 0) > 0) items.push({ kind: 'drift', key: 'drift', count: drift.data?.count ?? 0, go: { area: 'slots', tab: 'slots', params: {} } })
 
   const reads = [approvals, slots, updates, drift]
-  const answered = reads.some((q) => q.data !== undefined)
   const waiting = reads.some((q) => q.isPending)
-  return { items, checking: items.length === 0 && waiting, unavailable: !answered && !waiting }
+  // One read that failed with no earlier answer is a source we cannot vouch for, so the bell cannot say all clear.
+  const unavailable = reads.some((q) => q.isError && q.data === undefined)
+  return { items, checking: items.length === 0 && !unavailable && waiting, unavailable: items.length === 0 && unavailable }
 }
