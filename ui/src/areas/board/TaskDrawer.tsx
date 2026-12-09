@@ -112,13 +112,34 @@ export function TaskDrawer({ id, board, onClose, onOpen, onModal }: TaskDrawerPr
           </div>
 
           <h3 className="bd-sec">{SEC.log}</h3>
-          {log.status === 'ok' && log.data.exists && log.data.content ? (
-            <pre className="bd-log" tabIndex={0} aria-label={SEC.log}>{log.data.content}</pre>
-          ) : (
-            <p className="bd-log bd-log-empty">{String(COPY.text.noOutput)}</p>
-          )}
+          <WorkerLog log={log.status === 'ok' ? log.data : undefined} />
         </div>
       ) : null}
     </Drawer>
+  )
+}
+
+/** The Hermes worker log is written when the worker process exits; before that it holds one "Session:" line. */
+export function logState(log: TaskLog | undefined): 'none' | 'session' | 'full' {
+  const text = (log?.content ?? '').trim()
+  if (!log?.exists || text === '') return 'none'
+  return text.split('\n').filter((l) => l.trim() !== '').length <= 1 && /^Session:/.test(text) ? 'session' : 'full'
+}
+
+function WorkerLog({ log }: { log: TaskLog | undefined }) {
+  const state = logState(log)
+  if (state === 'none') return <p className="bd-log bd-log-empty">{String(COPY.text.noWorkerOutput)}</p>
+  if (state === 'session') {
+    return (
+      <div className="bd-log bd-log-empty">
+        <div>{(log?.content ?? '').trim()}</div>
+        <div>{String(COPY.text.outputOnExit)}</div>
+      </div>
+    )
+  }
+  return (
+    <pre className="bd-log" tabIndex={0} aria-label={SEC.log}>
+      {log?.content}
+    </pre>
   )
 }

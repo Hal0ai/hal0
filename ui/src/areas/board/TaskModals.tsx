@@ -107,15 +107,14 @@ function Reassign({ task, board, assignees, onClose }: { task: BoardTask; board?
 function DeleteTask({ task, board, onClose, onDeleted }: { task: BoardTask; board?: string | null; onClose(): void; onDeleted(id: string): void }) {
   const act = useBoardAction()
   const running = task.status === 'running'
-  // The delete route removes the rows and leaves a live worker running (plugin_api.delete_task), so a running task is reclaimed first.
+  // The server stops a running task's worker before it deletes (#4578), so this is a plain DELETE.
   return (
     <ConfirmModal
       title={COPY.action.delete}
       open
       onClose={onClose}
-      confirmLabel={running ? COPY.action.reclaimDelete : COPY.action.delete}
+      confirmLabel={COPY.action.delete}
       onConfirm={async () => {
-        if (running && (await act.run('POST', withBoard(BOARD.reclaim(task.id), board), {})) === undefined) throw new Error(act.error ?? String(COPY.text.failed))
         const out = await act.run('DELETE', withBoard(BOARD.task(task.id), board))
         if (out === undefined) throw new Error(act.error ?? String(COPY.text.failed))
         onDeleted(task.id)

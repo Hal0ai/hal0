@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, test } from 'vitest'
 import { mount } from '../../../test/mount'
 import { BoardView } from '../BoardView'
+import { logState } from '../TaskDrawer'
 import { stubFetch } from '../../activity/__tests__/helpers'
 import { actionsFor, canMove } from '../rules'
 
@@ -283,7 +284,7 @@ describe('round 3', () => {
     expect(post?.body).toMatchObject({ reclaim_first: true })
     m.unmount()
   })
-  test('test_delete_of_a_running_task_reclaims_first', async () => {
+  test('test_delete_of_a_running_task_is_a_plain_delete', async () => {
     const r = statefulFetch('running')
     restore = r.restore
     const m = mount(<BoardView route={{ area: 'board', id: 't1', params: {} }} />)
@@ -291,12 +292,12 @@ describe('round 3', () => {
     await tick()
     click(buttonText('Delete'))
     await tick()
-    click(buttonText('Stop worker and delete'))
+    expect(document.body.textContent).toContain('The worker stops first.')
+    click([...document.body.querySelectorAll('button')].filter((b) => b.textContent === 'Delete').pop() ?? null)
     await tick()
     await tick()
     const seq = r.calls.map((c) => `${c.method} ${c.path}`)
-    expect(seq.indexOf('POST /api/board/tasks/t1/reclaim')).toBeGreaterThanOrEqual(0)
-    expect(seq.indexOf('POST /api/board/tasks/t1/reclaim')).toBeLessThan(seq.indexOf('DELETE /api/board/tasks/t1'))
+    expect(seq).toEqual(['DELETE /api/board/tasks/t1'])
     m.unmount()
   })
   test('test_drawer_shows_description_and_no_output', async () => {
@@ -307,8 +308,53 @@ describe('round 3', () => {
     await tick()
     const t = document.body.textContent ?? ''
     expect(t).toContain('No description.')
-    expect(t).toContain('No output yet.')
+    expect(t).toContain('No worker output yet.')
     expect(buttonText('Edit')).not.toBeNull()
+    m.unmount()
+  })
+})
+
+describe('worker log states', () => {
+  test('test_log_state_rules', () => {
+    expect(logState(undefined)).toBe('none')
+    expect(logState({ exists: false, content: '' })).toBe('none')
+    expect(logState({ exists: true, content: 'Session: local-abc123\n' })).toBe('session')
+    expect(logState({ exists: true, content: 'Session: local-abc123\nran 3 steps\n' })).toBe('full')
+  })
+  const drawer = async (content: string, exists = true) => {
+    const original = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = String(typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url).split('?')[0]
+      const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (path === '/api/board/boards') return json(boards)
+      if (path === '/api/board/board') return json(board([card('t1', 'x', 'running')]))
+      if (path === '/api/board/tasks/t1') return json({ task: card('t1', 'x', 'running'), comments: [], links: {}, runs: [] })
+      if (path === '/api/board/tasks/t1/log') return json({ exists, content })
+      return new Response('{}', { status: 404 })
+    }) as typeof fetch
+    restore = () => void (globalThis.fetch = original)
+    const m = mount(<BoardView route={{ area: 'board', id: 't1', params: {} }} />)
+    await tick()
+    await tick()
+    return m
+  }
+  test('test_no_log_says_no_output_yet', async () => {
+    const m = await drawer('', false)
+    expect(document.body.textContent).toContain('No worker output yet.')
+    m.unmount()
+  })
+  test('test_session_line_only_explains_when_output_appears', async () => {
+    const m = await drawer('Session: local-abc123\n')
+    const t = document.body.textContent ?? ''
+    expect(t).toContain('Session: local-abc123')
+    expect(t).toContain('Output appears when the worker exits.')
+    expect(document.body.querySelector('pre.bd-log')).toBeNull()
+    m.unmount()
+  })
+  test('test_full_log_is_framed', async () => {
+    const m = await drawer('Session: local-abc123\nran 3 steps\n')
+    expect(document.body.querySelector('pre.bd-log')?.textContent).toContain('ran 3 steps')
+    expect(document.body.textContent).not.toContain('Output appears when')
     m.unmount()
   })
 })
