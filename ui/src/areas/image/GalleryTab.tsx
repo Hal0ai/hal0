@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useRoute } from '../../app/route'
 import { Banner, Button, ConfirmModal, Drawer, EmptyState, Field, IconButton, KeyValue, Select, Unavailable, toast } from '../../ui'
 import { COPY } from './copy'
 import { askerOf, GALLERY_STEP, useDeleteImage, useGallery, type GalleryItem } from './api'
@@ -24,6 +25,7 @@ const save = (i: GalleryItem) => {
 }
 
 export function GalleryTab() {
+  const [, nav] = useRoute()
   const [model, setModel] = useState(ALL)
   const [agent, setAgent] = useState(ALL)
   const [limit, setLimit] = useState(GALLERY_STEP)
@@ -60,7 +62,16 @@ export function GalleryTab() {
         </Field>
       </div>
       {items.length === 0 ? (
-        <EmptyState title={String(filtered ? COPY.text.noMatch : COPY.text.noImages)} />
+        <EmptyState
+          title={String(filtered ? COPY.text.noMatch : COPY.text.noImages)}
+          action={
+            filtered ? undefined : (
+              <Button variant="ghost" onClick={() => nav({ area: 'image', tab: 'generate', params: {} })}>
+                {COPY.label.toGenerate}
+              </Button>
+            )
+          }
+        />
       ) : (
         <ul className="im-grid">
           {items.map((i) => (

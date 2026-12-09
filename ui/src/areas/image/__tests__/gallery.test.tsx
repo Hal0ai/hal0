@@ -66,6 +66,7 @@ describe('image gallery', () => {
   test('test_empty_says_how_to_make_one', async () => {
     const { m } = await mountGallery({ 'GET /api/images': { items: [], total: 0, limit: 24, offset: 0 } })
     expect(m.container.textContent).toContain('No images yet. Render one on the Generate tab.')
+    expect(Array.from(m.all('button')).some((b) => b.textContent === 'Go to Generate')).toBe(true)
     m.unmount()
   })
   test('test_error_shows_retry', async () => {
