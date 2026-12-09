@@ -57,3 +57,61 @@ export function pageState(s: ComfyStatus): PageState {
 
 /** A control's request, as the buttons call it. */
 export type Action = () => PromiseLike<unknown>
+
+export interface Fit {
+  verdict: 'fits' | 'tight' | 'wont_fit'
+  reason: string | null
+  render_free_gb: number
+  ram_free_gb: number
+}
+export interface InstallJob {
+  job_id: string
+  model_id: string
+  state: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
+  bytes_downloaded: number
+  bytes_total: number
+  error: string | null
+}
+export interface CatalogModel {
+  id: string
+  label: string
+  task: string
+  recommended: boolean
+  approx_gb: number
+  missing_gb: number
+  state: 'none' | 'partial' | 'complete'
+  sizes: string[]
+  job: InstallJob | null
+  fit: Fit | null
+}
+export interface Catalog {
+  models: CatalogModel[]
+  store: { free_gb: number | null; path: string }
+}
+export interface DiskFile {
+  subdir: string
+  relpath: string
+  size_gb?: number
+}
+
+export const MODELS_KEY = ['image', 'models']
+export const FILES_KEY = ['image', 'files']
+
+export const useCatalog = (busy: boolean): AreaQuery<Catalog> => useAreaQuery<Catalog>(MODELS_KEY, '/api/comfyui/models', { refetchMs: busy ? 2000 : undefined })
+export const useFiles = (): AreaQuery<{ root: string; files: DiskFile[] }> => useAreaQuery(FILES_KEY, '/api/comfyui/files')
+export const useInstall = (): AreaMutation<string, unknown> => useAreaMutation<string>('POST', (id) => `/api/comfyui/models/${encodeURIComponent(id)}/install`, { invalidate: [MODELS_KEY] })
+export const useCancelInstall = (): AreaMutation<string, unknown> => useAreaMutation<string>('POST', (id) => `/api/comfyui/jobs/${encodeURIComponent(id)}/cancel`, { invalidate: [MODELS_KEY] })
+export const useRemoveModel = (): AreaMutation<string, unknown> => useAreaMutation<string>('DELETE', (id) => `/api/comfyui/models/${encodeURIComponent(id)}`, { invalidate: [MODELS_KEY, FILES_KEY] })
+export const useDeleteFile = (): AreaMutation<DiskFile, unknown> =>
+  useAreaMutation<DiskFile>('DELETE', (f) => `/api/comfyui/files/${encodeURIComponent(f.subdir)}/${f.relpath.split('/').map(encodeURIComponent).join('/')}`, { invalidate: [FILES_KEY] })
+
+/** The row's one state: an install wins, then fit, then what is on disk. */
+export type ModelState = 'installing' | 'failed' | 'wont_fit' | 'installed' | 'partial' | 'empty'
+export function modelState(m: CatalogModel): ModelState {
+  if (m.job && (m.job.state === 'queued' || m.job.state === 'running')) return 'installing'
+  if (m.job && m.job.state === 'failed') return 'failed'
+  if (m.fit?.verdict === 'wont_fit') return 'wont_fit'
+  if (m.state === 'complete') return 'installed'
+  if (m.state === 'partial') return 'partial'
+  return 'empty'
+}

@@ -18,7 +18,7 @@ describe('e2e coverage', () => {
   })
 
   test('test_every_area_spec_calls_expectCleanText', () => {
-    const areas = ['chat', 'agents', 'slots', 'memory', 'activity', 'settings']
+    const areas = ['chat', 'agents', 'slots', 'image', 'memory', 'activity', 'settings']
     const missing = areas.filter((a) => !/expectCleanText\(/.test(readFileSync(join(specsDir, `${a}.spec.ts`), 'utf8')))
     expect(missing).toEqual([])
   })

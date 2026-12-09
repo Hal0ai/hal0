@@ -86,7 +86,7 @@ describe('image monitor', () => {
     restore.push(stubImage())
     expect(IMAGE_TABS).not.toContain('gallery')
     const m = mount(<ImageView route={{ area: 'image', params: {} }} />)
-    expect(m.all('[role=tab]').map((t) => t.textContent)).toEqual(['Monitor'])
+    expect(m.all('[role=tab]').map((t) => t.textContent)).toEqual(['Models', 'Monitor'])
     m.unmount()
   })
 })

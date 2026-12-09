@@ -1,4 +1,4 @@
-import { IMAGE_STATUS } from '../../../mocks/v2/image'
+import { IMAGE_MODELS, IMAGE_STATUS } from '../../../mocks/v2/image'
 
 export type Call = { method: string; path: string }
 
@@ -7,6 +7,12 @@ export function stubImage(over: Record<string, unknown> = {}, fail: string[] = [
   const original = globalThis.fetch
   const routes: Record<string, unknown> = {
     'GET /api/comfyui/status': IMAGE_STATUS,
+    'GET /api/comfyui/models': IMAGE_MODELS,
+    'GET /api/comfyui/files': { root: '/m', files: [{ subdir: 'loras', relpath: 'x.safetensors', size_gb: 1.2 }] },
+    'POST /api/comfyui/models/sdxl/install': { job: {} },
+    'POST /api/comfyui/jobs/sdxl/cancel': { job: {} },
+    'DELETE /api/comfyui/models/flux-schnell': { removed: [] },
+    'DELETE /api/comfyui/files/loras/x.safetensors': { deleted: 'loras/x.safetensors' },
     'GET /api/comfyui/logs': { lines: ['ComfyUI ready'] },
     'POST /api/comfyui/render/cancel': { status: 'cancel_requested' },
     'POST /api/comfyui/restart': { status: 'restart_requested' },
