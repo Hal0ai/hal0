@@ -93,6 +93,7 @@ export const STARTERS: readonly { ask: string; note: string }[] = [
 export const COPY: Copy = {
   ...emptyCopy(),
   label: {
+    autoApprove: 'Auto-approve',
     chat: 'Chat',
     conversations: 'Conversations',
     working: 'Working',
@@ -227,6 +228,7 @@ export const COPY: Copy = {
     undo: 'Undo',
   },
   tip: {
+    autoApprove: 'Auto-approve gated tool calls for this session only. Includes destructive tools (deletes, config writes). Resets when the page reloads.',
     reachCount: 'Slots, tools and runs this agent can reach',
     plain: 'This reply arrived as text only. The rich view needs tool and memory events from Hermes.',
     route: 'The model and the speed of this reply.',
