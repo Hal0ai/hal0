@@ -3860,7 +3860,7 @@ def _wire_default_profile(
     """Wire the default profile like a new one (#4597); ``(message on failure, changed)``, never a key.
 
     ``changed`` is true when a file was written: a running gateway loaded its plugins before
-    that and must restart before the model is offered the hal0 tools (#4608).
+    that and must restart before the model is offered the hal0 tools (#4632).
 
     The identity agent exists first (the slot grant is the same one the inference key uses),
     then the bundle, key file and ``.env`` lines, then ``config.yaml``.
@@ -4432,7 +4432,7 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
         status = PhaseStatus.FAIL
     terminal_backend_changed = backend_after != terminal_backend
     # A gateway that started before the hal0 plugin was wired is never offered its tools
-    # (#4608). A change made by THIS run is restarted by the CLI that reads
+    # (#4632). A change made by THIS run is restarted by the CLI that reads
     # ``default_wire_changed``; a stale gateway with no change here means an earlier run
     # wired it and the restart did not happen, which the operator has to hear about.
     if not default_wire_changed:

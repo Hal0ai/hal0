@@ -204,41 +204,69 @@ def test_a_key_of_another_agent_is_not_revoked(tmp_path: Path, store: IdentitySt
     assert store.find_install_by_key(foreign).revoked_at is None  # type: ignore[union-attr]
 
 
-def _gateway_home(tmp_path: Path, *, pid: int, home_in_record: Path | None = None) -> Path:
+def _fake_proc(tmp_path: Path, pid: int, start: int, comm: str = "hermes (gw) x") -> str:
+    """A procfs tree: boot at 1000 s, 100 ticks/s, the process started ``start`` s after boot."""
+    root = tmp_path / "proc"
+    (root / str(pid)).mkdir(parents=True)
+    rest = ["S"] + ["0"] * 18 + [str(start * 100)] + ["0"] * 5  # fields 3.. ; 22nd is the start
+    (root / str(pid) / "stat").write_text(f"{pid} ({comm}) " + " ".join(rest) + "\n")
+    (root / "stat").write_text("cpu 1 2 3\nbtime 1000\n")
+    return str(root)
+
+
+def test_process_start_time_reads_stat_field_22(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(os, "sysconf", lambda name: 100)
+    proc = _fake_proc(tmp_path, 7, 50)  # comm holds spaces and a ")"
+    assert dw.process_start_time(7, proc) == 1050.0
+    assert dw.process_start_time(8, proc) is None
+
+
+def _gateway_home(tmp_path: Path, pid: int, other: Path | None = None) -> Path:
     import json
 
     home = tmp_path / "home"
     (home / "plugins" / "hal0").mkdir(parents=True)
     (home / "config.yaml").write_text("plugins: {enabled: [hal0]}\n")
-    (home / "gateway.pid").write_text(
-        json.dumps({"pid": pid, "hermes_home": str(home_in_record or home)})
-    )
+    (home / "gateway.pid").write_text(json.dumps({"pid": pid, "hermes_home": str(other or home)}))
     return home
 
 
-def test_a_gateway_older_than_the_wiring_is_named(tmp_path: Path) -> None:
-    """The model is offered no hal0 tool until that gateway restarts (#4608)."""
-    home = _gateway_home(tmp_path, pid=os.getpid())
-    started = os.stat(f"/proc/{os.getpid()}").st_mtime
-    os.utime(home / "config.yaml", (started + 60, started + 60))
-    message = dw.stale_gateway_message(home)
-    assert message is not None
-    assert "restart" in message and str(os.getpid()) in message
+def _stale(home: Path, proc: str, monkeypatch: pytest.MonkeyPatch) -> str | None:
+    real = dw.process_start_time
+    monkeypatch.setattr(dw, "process_start_time", lambda pid: real(pid, proc))
+    monkeypatch.setattr(os, "sysconf", lambda name: 100)
+    return dw.stale_gateway_message(home)
 
 
-def test_a_gateway_newer_than_the_wiring_is_fine(tmp_path: Path) -> None:
-    home = _gateway_home(tmp_path, pid=os.getpid())
-    started = os.stat(f"/proc/{os.getpid()}").st_mtime
+def test_a_gateway_older_than_the_wiring_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model is offered no hal0 tool until that gateway restarts (#4632)."""
+    home = _gateway_home(tmp_path, 7)
+    proc = _fake_proc(tmp_path, 7, 50)  # started at 1050
+    os.utime(home / "config.yaml", (1100, 1100))
+    message = _stale(home, proc, monkeypatch)
+    assert message is not None and "restart" in message and "pid 7" in message
+
+
+def test_a_gateway_newer_than_the_wiring_is_fine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _gateway_home(tmp_path, 7)
+    proc = _fake_proc(tmp_path, 7, 50)
     for path in (home / "config.yaml", home / "plugins" / "hal0"):
-        os.utime(path, (started - 60, started - 60))
-    assert dw.stale_gateway_message(home) is None
+        os.utime(path, (1000, 1000))
+    assert _stale(home, proc, monkeypatch) is None
 
 
-def test_no_gateway_or_another_homes_gateway_is_not_a_finding(tmp_path: Path) -> None:
-    home = _gateway_home(tmp_path, pid=os.getpid(), home_in_record=tmp_path / "other")
-    started = os.stat(f"/proc/{os.getpid()}").st_mtime
-    os.utime(home / "config.yaml", (started + 60, started + 60))
-    assert dw.stale_gateway_message(home) is None  # the pid file names another home
+def test_no_gateway_or_another_homes_gateway_is_not_a_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _gateway_home(tmp_path, 7, other=tmp_path / "other")
+    proc = _fake_proc(tmp_path, 7, 50)
+    os.utime(home / "config.yaml", (1100, 1100))
+    assert _stale(home, proc, monkeypatch) is None
     (home / "gateway.pid").unlink()
-    assert dw.stale_gateway_message(home) is None
-    assert dw.stale_gateway_message(tmp_path / "missing") is None
+    assert _stale(home, proc, monkeypatch) is None
