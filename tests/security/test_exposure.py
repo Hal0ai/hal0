@@ -438,3 +438,20 @@ def test_enforcement_wired(monkeypatch: pytest.MonkeyPatch, tmp_path: object) ->
             headers={"Authorization": "Bearer test-admin-key-123"},
         )
         assert resp.status_code not in (401, 403), resp.text
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "cls"),
+    [
+        ("GET", "/api/images", AuthClass.OPEN),
+        ("DELETE", "/api/images/0123456789abcdef0123456789abcdef", AuthClass.OPEN),
+        # Only those two. The cached bytes, other verbs and sub-paths stay ADMIN.
+        ("GET", "/api/images/cache/0123456789abcdef0123456789abcdef.png", AuthClass.ADMIN),
+        ("POST", "/api/images", AuthClass.ADMIN),
+        ("GET", "/api/images/0123456789abcdef0123456789abcdef", AuthClass.ADMIN),
+        ("DELETE", "/api/images/a/b", AuthClass.ADMIN),
+        ("DELETE", "/api/images", AuthClass.ADMIN),
+    ],
+)
+def test_image_list_and_delete_classes(method: str, path: str, cls: AuthClass) -> None:
+    assert classify(method, path) is cls
