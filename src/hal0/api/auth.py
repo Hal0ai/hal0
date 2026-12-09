@@ -573,7 +573,7 @@ def _agent_principal(candidate: str) -> AuthPrincipal | None:
 MODEL_KEY_SOURCE = "model_key"
 
 #: Where a model-key principal may go besides ``/v1``: the models listing, read only.
-_MODEL_KEY_READ_PREFIXES: tuple[str, ...] = ("/api/models",)
+_MODEL_KEY_READ_PREFIXES: tuple[str, ...] = ("/api/models", "/api/v1/models", "/api/tags")
 
 
 def _model_key_principal(scope: dict[str, Any], candidate: str) -> AuthPrincipal | None:

@@ -326,6 +326,10 @@ RULES: tuple[_Rule, ...] = (
     _Rule("v1 inference/writer", _prefix("/v1"), AuthClass.CLIENT, None),
     # ── CLIENT: explicit read-only introspection GETs ──────────────────
     _Rule("models list/introspection (GET)", _prefix("/api/models"), AuthClass.CLIENT, _GET),
+    # Hermes provider discovery probes the OpenAI-style and Ollama-style listings
+    # under /api (#4598); same exposure as GET /v1/models.
+    _Rule("models listing, /api/v1 alias (GET)", _prefix("/api/v1/models"), AuthClass.CLIENT, _GET),
+    _Rule("models listing, ollama alias (GET)", _exact("/api/tags"), AuthClass.CLIENT, _GET),
     # Set/clear a model's per-type default marker (POST /api/models/{id}/default)
     # — a registry mutation. Explicitly ADMIN, matching every other model
     # mutation; the generic "models mutations" rule below would already catch it,

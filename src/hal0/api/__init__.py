@@ -2804,6 +2804,9 @@ def create_app() -> FastAPI:
     # clients historically GET /v1/models before sending an Authorization
     # header — keeping that probe auth-free preserves SDK compatibility.
     app.include_router(v1.public_router, prefix="/v1", tags=["v1"])
+    # The same listing under /api for Hermes provider discovery (#4598).
+    app.include_router(v1.public_router, prefix="/api/v1", tags=["v1"])
+    app.include_router(v1.tags_router, tags=["v1"])
     app.include_router(v1.router, prefix="/v1", tags=["v1"])
     # WS /v1/realtime — OpenAI Realtime surface (HP-realtime inc-1). CLIENT tier
     # (exposure.py "realtime ws" row); reaches STT/TTS/chat over loopback only.

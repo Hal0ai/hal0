@@ -130,6 +130,10 @@ router = APIRouter(dependencies=[Depends(_model_key_pregate)])
 # in a frozenset.
 public_router = APIRouter()
 
+# Ollama-style listing (GET /api/tags) for Hermes provider discovery (#4598).
+# Mounted without a prefix; the path is declared on the route.
+tags_router = APIRouter()
+
 
 def _slot_events(app_state: Any, slot_name: str | None) -> Any:
     """Return the per-slot tps_events deque for ``slot_name`` (or None).
@@ -1851,6 +1855,19 @@ async def _aggregate_models(request: Request, *, show_all: bool) -> list[dict[st
         data = [d for d in data if d.get("owned_by") == owner_filter]
 
     return data
+
+
+@tags_router.get("/api/tags")
+async def list_tags(request: Request, dispatcher: DispatcherDep) -> dict[str, object]:
+    """The model listing in the Ollama shape: ``{"models": [{"name", "model"}]}``."""
+    listing = await list_models(request, dispatcher)
+    data = listing.get("data")
+    ids = (
+        [str(m["id"]) for m in data if isinstance(m, dict) and "id" in m]
+        if isinstance(data, list)
+        else []
+    )
+    return {"models": [{"name": i, "model": i} for i in ids]}
 
 
 @public_router.get("/models/{model_id:path}")

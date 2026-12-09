@@ -80,6 +80,15 @@ def test_the_placeholder_is_refused_and_the_profile_key_is_not(store: IdentitySt
     assert c.get("/api/models", headers=bearer(key)).status_code == 200
 
 
+def test_the_profile_key_reads_the_discovery_listings(store: IdentityStore) -> None:
+    """Hermes provider discovery probes /api/v1/models and /api/tags (#4598)."""
+    key = _agent(store)
+    c = _client(store)
+    assert c.get("/api/v1/models", headers=bearer(key)).status_code == 200
+    assert c.get("/api/tags", headers=bearer(key)).status_code == 200
+    assert c.post("/api/tags", headers=bearer(key)).status_code in (401, 403)
+
+
 @pytest.mark.parametrize(
     ("method", "path"),
     [
