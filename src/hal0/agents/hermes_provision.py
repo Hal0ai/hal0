@@ -7177,7 +7177,12 @@ def _fetch_slots() -> list[dict[str, Any]]:
     try:
         with open_url(req, timeout=3.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-    except (URLError, OSError, json.JSONDecodeError, TimeoutError):
+    except (URLError, OSError, json.JSONDecodeError, TimeoutError) as exc:
+        log.warning(
+            "hermes_provision.fetch_slots_failed",
+            error=type(exc).__name__,
+            status=getattr(exc, "code", None),
+        )
         return []
     if isinstance(data, dict):
         # Some routes wrap in {"slots": [...]}, others return a bare list.
