@@ -35,7 +35,7 @@ from urllib.parse import urlparse
 
 import httpx
 import structlog
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response, StreamingResponse
 
 from hal0.api import image_cache, live_sockets
@@ -71,9 +71,55 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger("hal0-v1")
 
+
+async def _model_key_pregate(request: Request) -> None:
+    """Refuse a model-key caller the slot it names BEFORE anything loads (#4551).
+
+    Runs as a dependency of every inference route, ahead of the handler, so ahead of
+    ``_ensure_backend_for_model``, ``_wake_capability_slot``, ``arbiter.ensure_img`` and
+    the fit preflight. It reads configuration only (``SlotManager.iter_configs``) and
+    never loads, wakes or swaps. The named model must resolve, by slot name, alias or
+    configured model id, to slots that are ALL in the agent's grant; an empty model, a
+    remote upstream's model or an unknown name is refused (``auth.slot_not_granted``).
+    Other callers return at once. :func:`_refuse_ungranted_slot` after dispatch stays as
+    the second guard.
+    """
+    allowed = _model_key_slots(request)
+    if allowed is None:
+        return
+    from hal0.api import _slot_model_id
+    from hal0.errors import Forbidden
+    from hal0.slots.manager import SLOT_ALIASES
+
+    raw = await request.body()
+    model = ""
+    try:
+        parsed = json.loads(raw) if raw else {}
+        if isinstance(parsed, dict) and isinstance(parsed.get("model"), str):
+            model = parsed["model"]
+    except ValueError:
+        model = _extract_multipart_model(raw) or ""
+    model = model.strip().removeprefix("hal0/")
+    model = SLOT_ALIASES.get(model, model)
+    landed: set[str] = set()
+    slot_manager = getattr(request.app.state, "slot_manager", None)
+    if model and slot_manager is not None:
+        try:
+            cfgs = await slot_manager.iter_configs()
+        except Exception:
+            cfgs = []
+        for cfg in cfgs:
+            name = str(cfg.get("name") or "")
+            if name and (name == model or _slot_model_id(cfg) == model):
+                landed.add(name)
+    if landed and landed <= allowed:
+        return
+    raise Forbidden("this key is not granted that model", code="auth.slot_not_granted")
+
+
 # Inference router. Mounted by hal0.api.create_app() on /v1.
 # Auth was removed; the server is open on the local network.
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(_model_key_pregate)])
 
 # Public probe router — auth-free. Mounted on the same /v1 prefix.
 # OpenAI clients (third-party SDKs) GET /v1/models before
@@ -1398,6 +1444,53 @@ def _seam_record_error(
     )
 
 
+def _model_key_slots(request: Request) -> frozenset[str] | None:
+    """The slots a model-key caller may use, or ``None`` when the caller is not one (#4551).
+
+    A model key is an agent's, so it reaches the slots the agent is granted
+    (``Grants.slots``, the grant its ``h0k_`` key carries) and no others. An agent
+    that has vanished since the gate judged the request is granted nothing.
+    """
+    from hal0.api.auth import MODEL_KEY_SOURCE, judged_principal
+
+    if not hasattr(request, "scope"):  # not an ASGI request: nothing judged it
+        return None
+    principal = judged_principal(request)
+    if principal.tier != "agent" or principal.source != MODEL_KEY_SOURCE:
+        return None
+    try:
+        store = getattr(request.app.state, "identity", None)
+        if store is None:
+            from hal0.identity import IdentityStore
+
+            store = IdentityStore()
+            request.app.state.identity = store
+        agent = store.get_agent(principal.name or "")
+    except Exception:
+        return frozenset()
+    return frozenset(agent.grants.slots) if agent is not None else frozenset()
+
+
+def _refuse_ungranted_slot(request: Request, call: Any) -> None:
+    """Raise 403 when a model-key caller was routed to a slot it is not granted (#4551).
+
+    A call that went to no local slot (a remote upstream) is refused as well: a
+    model key is a slot grant and nothing wider. Any other caller is untouched.
+    """
+    allowed = _model_key_slots(request)
+    if allowed is None:
+        return
+    slot = getattr(call, "slot_name", "") or getattr(call, "container_slot_name", "")
+    if slot and slot in allowed:
+        return
+    from hal0.errors import Forbidden
+
+    raise Forbidden(
+        f"this key is not granted slot {slot!r}" if slot else "this key is not granted that model",
+        code="auth.slot_not_granted",
+    )
+
+
 async def _dispatch_and_forward_probed(
     request: Request,
     dispatcher: DispatcherDep,
@@ -1443,6 +1536,7 @@ async def _dispatch_and_forward_probed(
     call = None
     try:
         call = await dispatcher.dispatch(request, body=body)
+        _refuse_ungranted_slot(request, call)
         # Remember the most recent model we sent to this upstream so the
         # dashboard's synthetic slot reflects what's actually being used,
         # not the first-non-alias from the catalog.
@@ -2962,6 +3056,7 @@ async def images_generations(request: Request, dispatcher: DispatcherDep) -> Res
         #    Rule 4 (/images/ path) succeeds even on a cold slot, including after
         #    it crashed or was unloaded while the GPU stayed in image mode (#3048).
         call = await dispatcher.dispatch(request, body=body)
+        _refuse_ungranted_slot(request, call)
 
         # 6. Discover the local slot's port from the resolved upstream.
         upstream = request.app.state.upstreams.get(call.upstream_name)
@@ -3214,6 +3309,7 @@ async def _forward_multipart(
         call = await dispatcher.dispatch(
             request, body={"model": model_value} if model_value else {}
         )
+        _refuse_ungranted_slot(request, call)
 
         last_used = getattr(request.app.state, "last_used_model", None)
         if last_used is not None and call.upstream_name and call.resolved_model:

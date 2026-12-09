@@ -31,6 +31,7 @@ import structlog
 
 from hal0.agents import agent_files, hermes_api, hermes_cli_runner
 from hal0.agents import hermes_provision as hp
+from hal0.agents import profile_model_key as pmk
 from hal0.agents.hermes.bundle import _http
 from hal0.agents.hermes_gateway_control import serve_new_profile
 from hal0.agents.hermes_layout import HERMES_BIN_PATH
@@ -102,7 +103,7 @@ def _listed_names(text: str) -> set[str]:
     return names
 
 
-def _model_keys(home: Path, slot: str) -> dict[str, Any]:
+def _model_keys(home: Path, slot: str, api_key: str | None = None) -> dict[str, Any]:
     """The model block: the default profile's provider name and endpoint, the slot's model id.
 
     Named fields only, never the provider entry or config as a whole."""
@@ -125,7 +126,7 @@ def _model_keys(home: Path, slot: str) -> dict[str, Any]:
         }
         # The discovery placeholder by name (hermes_provision.DISCOVERY_API_KEY), never read
         # from the default profile: Hermes's model picker needs some key to run discovery.
-        out["providers"]["custom"]["api_key"] = hp.DISCOVERY_API_KEY
+        out["providers"]["custom"]["api_key"] = api_key or hp.DISCOVERY_API_KEY
     return out
 
 
@@ -276,7 +277,7 @@ def create_profile(
             _install_bundle(root / "profiles" / name)
             _write_agent_access(store, name, root)
             extra = hp._deep_merge(
-                _model_keys(root, slot),
+                _model_keys(root, slot, api_key=pmk.mint(store, name)),
                 {
                     "plugins": {"enabled": [PLUGIN_NAME]},
                     # Hermes defers every plugin tool behind tool_search/tool_call
@@ -287,6 +288,8 @@ def create_profile(
                 },
             )
             wired = hp.wire_profile(root, name, extra=extra, hal0_mcp=False)
+            if not pmk.secure_config(root / "profiles" / name / "config.yaml"):
+                raise OSError("the profile config could not be restricted to its owner")
             if not wired.get("wired") or wired.get("error"):
                 raise OSError(str(wired.get("error") or wired.get("reason") or "not wired"))
             # A running gateway has not seen this profile: ask it to serve it and load its

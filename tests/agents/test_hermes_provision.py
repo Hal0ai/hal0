@@ -2431,6 +2431,7 @@ def test_config_write_layers_the_discovery_key_in_yaml(
     a ``${...}`` reference (config_secret_refs.py:295-330 at caafe538)."""
     import yaml
 
+    monkeypatch.setenv("HAL0_HOME", str(tmp_path / "h0"))
     state = hp.BootstrapState(hermes_home=str(tmp_path / "hh"))
     monkeypatch.setattr(
         hp,
@@ -2451,7 +2452,11 @@ def test_config_write_layers_the_discovery_key_in_yaml(
     custom = yaml.safe_load(Path(out.details["config_path"]).read_text(encoding="utf-8"))[
         "providers"
     ]["custom"]
-    assert custom.get("api_key") == ("hal0-local" if live_resolve else None)
+    if live_resolve:
+        # The placeholder is replaced by the default profile's own inference key (#4551).
+        assert str(custom["api_key"]).startswith("h0m_")
+    else:
+        assert custom.get("api_key") is None
     set_keys = [argv[3] for argv in calls if argv[1:3] == ["config", "set"]]
     assert set_keys, "the phase applied no config-set pairs"
     assert not [key for key in set_keys if key.endswith("api_key")]

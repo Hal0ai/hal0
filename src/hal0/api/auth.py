@@ -158,6 +158,7 @@ from hal0.api.agents._auth import SESSION_COOKIE_NAME, verify_session_cookie
 from hal0.bridge.keys import AGENT_KEY_PREFIX, KEY_PREFIX, SCOPE_SERVERS, is_reserved_name
 from hal0.comfyui.gate_version import GATE_USER_AGENT_PREFIX, GATE_VERSION_HEADER
 from hal0.config.network import bind_host, is_loopback_bind
+from hal0.identity.records import MODEL_KEY_PREFIX
 from hal0.security.exposure import AuthClass, agent_memory_route, classify
 
 if TYPE_CHECKING:
@@ -568,6 +569,56 @@ def _agent_principal(candidate: str) -> AuthPrincipal | None:
     return AuthPrincipal(tier="agent", source="bearer", name=row.name)
 
 
+#: ``AuthPrincipal.source`` of an agent principal that came from a model key (#4551).
+MODEL_KEY_SOURCE = "model_key"
+
+#: Where a model-key principal may go besides ``/v1``: the models listing, read only.
+_MODEL_KEY_READ_PREFIXES: tuple[str, ...] = ("/api/models",)
+
+
+def _model_key_principal(scope: dict[str, Any], candidate: str) -> AuthPrincipal | None:
+    """Resolve an ``h0m_`` model key to its agent principal, or ``None``.
+
+    The key belongs to one install of an identity agent (``hal0.identity``); it
+    verifies only while that install exists and is not revoked, so deleting the
+    agent or revoking the install ends it. ``None`` on any store failure: the
+    key then simply does not verify, and the gate never 500s. The raw key is
+    never logged.
+    """
+    try:
+        app = scope.get("app")
+        state = getattr(app, "state", None)
+        store = getattr(state, "identity", None)
+        if store is None:
+            from hal0.identity import IdentityStore
+
+            store = IdentityStore()
+            if state is not None:
+                state.identity = store
+        install = store.find_install_by_model_key(candidate)
+    except Exception as exc:  # deny by default
+        log.warning("hal0.auth.model_key_store_unavailable", error=type(exc).__name__)
+        return None
+    if install is None or install.revoked_at is not None:
+        return None
+    return AuthPrincipal(tier="agent", source=MODEL_KEY_SOURCE, name=install.agent)
+
+
+def _model_key_admits(auth_class: AuthClass, method: str, path: str) -> bool:
+    """A model key opens inference and nothing else (#4551).
+
+    ``/v1`` (boundary-safe) and a GET of the models listing, on CLIENT routes. No
+    MCP mount, no memory route, no operator route, whatever the class says.
+    """
+    if auth_class is not AuthClass.CLIENT:
+        return False
+    if path == "/v1" or path.startswith("/v1/"):
+        return True
+    if method.upper() not in ("GET", "HEAD"):
+        return False
+    return any(path == p or path.startswith(p + "/") for p in _MODEL_KEY_READ_PREFIXES)
+
+
 def bears_agent_key(scope: Any) -> bool:
     """True iff the request's bearer is shaped like an agent key (no store read).
 
@@ -596,6 +647,8 @@ def agent_admits(auth_class: AuthClass, method: str, path: str, principal: AuthP
         return True
     if any(segment in (".", "..") for segment in path.split("/")):
         return False
+    if principal.source == MODEL_KEY_SOURCE:
+        return _model_key_admits(auth_class, method, path)
     if auth_class is AuthClass.CLIENT:
         return True
     for prefix in AGENT_MCP_PREFIXES:
@@ -686,6 +739,10 @@ def resolve_principal(scope: dict[str, Any], *, verify_bridge: bool = True) -> A
             bridge = _bridge_principal(candidate)
             if bridge is not None:
                 return bridge
+        if verify_bridge and candidate.startswith(MODEL_KEY_PREFIX):
+            modeled = _model_key_principal(scope, candidate)
+            if modeled is not None:
+                return modeled
         if verify_bridge and candidate.startswith(AGENT_KEY_PREFIX):
             agent = _agent_principal(candidate)
             if agent is not None:

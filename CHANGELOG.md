@@ -60,6 +60,7 @@ tested on their own but not yet joined end to end, and each says so.
 - **The Events rows for a reassigned or deleted board task show its title.** They showed only the task id, because the audit row kept the route's short answer and the title was never in it. The reassign and delete routes now read the task first and keep its title in the row (#4590).
 - **Deleting a running task on the Operator Board stops its worker.** The Hermes kanban deletes a task's row without stopping the worker that is running it, so the worker kept running with its workspace left behind. The board's delete now reclaims a running task first, which stops the worker, and does not delete the task if that fails (#4578).
 - **The Hardware page's available RAM is read live.** `ram_available_mb` in `/api/hardware` was the figure from the last hardware probe, so it could show 16 GB free on a box with 4 GB free. It is now the box's free RAM, read when the page is served, with the container limit applied (#4580).
+- **Hermes profiles work with sign-in on.** Each profile's provider entry held a fixed placeholder, which hal0-api refused with 401 on its first model call. Every profile, and the default one, now gets its own inference key, written into its `config.yaml` (mode 0600) at creation and at every provisioning, replaced each time so the old one stops working, and ended when the profile's agent is deleted. The key opens `/v1` and the models listing only, and only for the slots the agent is granted. (#4551)
 
 ## [1.9.0] — 2026-12-08
 

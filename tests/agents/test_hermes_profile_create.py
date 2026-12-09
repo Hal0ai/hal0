@@ -629,9 +629,9 @@ def test_profile_gets_a_config_written_only_from_hal0_keys(
     assert (profile / "config.yaml").is_file()
     cfg = yaml.safe_load((profile / "config.yaml").read_text())
     assert set(cfg) <= {"model", "providers", "plugins", "agent", "terminal", "hal0", "tools"}
-    from hal0.agents import hermes_provision as hp
 
-    assert cfg["providers"]["custom"]["api_key"] == hp.DISCOVERY_API_KEY
+    # The placeholder is gone: the profile holds its own inference key (#4551).
+    assert cfg["providers"]["custom"]["api_key"].startswith("h0m_")
     for f in (p for p in profile.rglob("*") if p.is_file()):
         data = f.read_bytes()
         for secret in (secret_provider, env_secret, service_key, "boxkey-999"):
@@ -768,3 +768,63 @@ def test_sync_passes_never_overlap(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     asyncio.run(both())
     asyncio.run(both())  # a second loop gets its own lock
     assert peak == 1
+
+
+# --- the profile's own inference key (#4551) --------------------------------------
+
+
+def _config(box: dict[str, Any], name: str) -> dict[str, Any]:
+    return yaml.safe_load((box["home"] / "profiles" / name / "config.yaml").read_text())
+
+
+def test_a_new_profile_gets_its_own_inference_key(
+    box: dict[str, Any], capfd: pytest.CaptureFixture[str]
+) -> None:
+    from hal0.agents import hermes_provision as hp
+    from hal0.api import auth as auth_mod
+
+    _make(box, "keyed")
+    key = _config(box, "keyed")["providers"]["custom"]["api_key"]
+    assert key.startswith("h0m_") and key != hp.DISCOVERY_API_KEY
+    cfg_path = box["home"] / "profiles" / "keyed" / "config.yaml"
+    assert cfg_path.stat().st_mode & 0o777 == 0o600
+    assert cfg_path.stat().st_uid == cfg_path.parent.stat().st_uid
+    install = box["store"].find_install_by_model_key(key)
+    assert install is not None and install.agent == "keyed" and install.revoked_at is None
+    # The raw key is in the config file only: not in the store, the logs, the audit rows.
+    out = capfd.readouterr()
+    assert key not in out.out + out.err
+    assert key not in str(box["store"].list_installs("keyed"))
+    assert auth_mod.MODEL_KEY_SOURCE == "model_key"
+
+
+def test_two_profiles_get_different_keys(box: dict[str, Any]) -> None:
+    _make(box, "one")
+    _make(box, "two")
+    assert (
+        _config(box, "one")["providers"]["custom"]["api_key"]
+        != _config(box, "two")["providers"]["custom"]["api_key"]
+    )
+
+
+def test_a_failed_create_leaves_no_key(
+    box: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.agents import hermes_provision as hp
+
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(hp, "wire_profile", boom)
+    assert _refused(box, "doomed").code == "agent.wire_failed"
+    _nothing_left(box, "doomed")
+    assert box["store"].list_installs("doomed") == []
+
+
+def test_the_create_response_never_carries_the_key(box: dict[str, Any]) -> None:
+    app = FastAPI()
+    app.include_router(router)
+    error_codes.install(app) if hasattr(error_codes, "install") else None
+    app.state.identity = box["store"]
+    agent = _make(box, "plain")
+    assert "h0m_" not in json.dumps(agent.to_dict() if hasattr(agent, "to_dict") else str(agent))
