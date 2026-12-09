@@ -208,3 +208,32 @@ def test_start_files_that_leave_a_real_project_start_nothing(
         assert bad.json()["error"]["code"] == "run.files_path", name
     assert launcher.started == []
     assert client.get("/api/runs", headers=OP).json()["runs"] == []
+
+
+def test_a_question_shows_on_the_run_and_the_answer_route_closes_it(client: TestClient) -> None:
+    run = client.post("/api/runs", json={"agent": "worker", "task": "t"}, headers=OP).json()
+    rid = run["id"]
+    assert client.get(f"/api/runs/{rid}", headers=OP).json()["pending_question"] is None
+    assert client.post(f"/api/runs/{rid}/answer", json={"text": "x"}, headers=OP).status_code == 409
+    svc = client.app.state.run_service  # type: ignore[attr-defined]
+    svc.record_event(
+        rid, "question.request", {"text": "Which?", "asked_at": "t0", "request_id": "q"}
+    )
+    assert client.get(f"/api/runs/{rid}", headers=OP).json()["pending_question"] == {
+        "text": "Which?",
+        "asked_at": "t0",
+    }
+    listed = client.get("/api/runs", headers=OP).json()["runs"]
+    assert listed[0]["pending_question"]["text"] == "Which?" and listed[0]["state"] == "running"
+    assert client.post(f"/api/runs/{rid}/answer", json={"text": "blue"}, headers=OP).json() == {
+        "ok": True
+    }
+    assert client.get(f"/api/runs/{rid}", headers=OP).json()["pending_question"] is None
+    second = client.post(f"/api/runs/{rid}/answer", json={"text": "again"}, headers=OP)
+    assert second.status_code == 409
+    assert client.post("/api/runs/nope/answer", json={"text": "x"}, headers=OP).status_code == 404
+    assert client.post(f"/api/runs/{rid}/answer", json={"text": "x"}).status_code == 401
+    assert (
+        client.post(f"/api/runs/{rid}/answer", json={"text": "x"}, headers=_key(client)).status_code
+        == 403
+    )

@@ -22,7 +22,7 @@ from hal0.runs.follower import RunFollower
 from hal0.runs.launcher import HermesLauncher
 from hal0.runs.scheduler import Scheduler
 from hal0.runs.service import RunService
-from hal0.runs.tree import run_view
+from hal0.runs.tree import Run, run_view
 
 router = APIRouter(prefix="/api/runs", tags=["runs"])
 
@@ -105,6 +105,18 @@ def install_run_tokens(app: Any) -> None:
 _json = run_view
 
 
+def _view(svc: RunService, run: Run) -> dict[str, Any]:
+    """A run on the wire plus the derived ``pending_question`` ({text, asked_at} or null)."""
+    return {**run_view(run), "pending_question": svc.pending_question(run)}
+
+
+class AnswerBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=1)
+    request_id: str | None = None
+
+
 @router.post("", status_code=201)
 async def start_run(
     body: StartBody, request: Request, caller: Caller = Depends(require_caller)
@@ -133,10 +145,11 @@ async def list_runs(
     caller: Caller = Depends(require_caller),
 ) -> JSONResponse:
     """Newest first. The operator sees every run; any other caller sees what it owns."""
-    runs = run_service(request).visible(
+    svc = run_service(request)
+    runs = svc.visible(
         caller, state=state, agent=agent, project=project, limit=min(max(limit, 1), 500)
     )
-    return JSONResponse({"runs": [_json(r) for r in runs]})
+    return JSONResponse({"runs": [_view(svc, r) for r in runs]})
 
 
 @router.get("/{run_id}")
@@ -145,7 +158,9 @@ async def get_run(
 ) -> JSONResponse:
     svc = run_service(request)
     run = svc.get_owned(caller, run_id)
-    return JSONResponse({**_json(run), "children": [_json(c) for c in svc.runs.children(run.id)]})
+    return JSONResponse(
+        {**_view(svc, run), "children": [_view(svc, c) for c in svc.runs.children(run.id)]}
+    )
 
 
 @router.get("/{run_id}/tree")
@@ -153,8 +168,9 @@ async def run_tree(
     run_id: str, request: Request, caller: Caller = Depends(require_caller)
 ) -> JSONResponse:
     """The run and every run under it; ``children`` lists them shallowest first."""
-    run, below = run_service(request).tree(caller, run_id)
-    return JSONResponse({**_json(run), "children": [_json(c) for c in below]})
+    svc = run_service(request)
+    run, below = svc.tree(caller, run_id)
+    return JSONResponse({**_view(svc, run), "children": [_view(svc, c) for c in below]})
 
 
 def _frame(seq: int, type_: str, run_id: str, data: str) -> str:
@@ -211,6 +227,15 @@ async def steer_run(
     run_id: str, body: TextBody, request: Request, caller: Caller = Depends(require_caller)
 ) -> JSONResponse:
     await run_service(request).steer(caller, run_id, body.text)
+    return JSONResponse({"ok": True})
+
+
+@router.post("/{run_id}/answer")
+async def answer_run(
+    run_id: str, body: AnswerBody, request: Request, caller: Caller = Depends(require_caller)
+) -> JSONResponse:
+    """Answer the question a run is waiting on: the operator or the run's parent, once."""
+    await run_service(request).answer(caller, run_id, body.text, body.request_id)
     return JSONResponse({"ok": True})
 
 
