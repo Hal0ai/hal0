@@ -31,8 +31,9 @@ ANCHOR_VIRTUAL_NAME = _VIRTUAL_PREFIX + _ANCHOR_NAME
 # built in `_chain_for` — the mapping is read from the live slot set, not frozen here.
 DEFAULT_CHAINS: dict[str, tuple[str, ...]] = {
     "hal0/agent": (_ANCHOR_NAME,),
-    # ADR-0053: an empty or absent memory slot shares the agent anchor.
-    "hal0/memory": ("memory", _ANCHOR_NAME),
+    # #4591: an empty memory slot does not borrow the agent's model; memory work
+    # waits (see ``_NO_ANCHOR_FALLBACK``).
+    "hal0/memory": ("memory",),
     # hal0/utility → the cheap helper slot (loaded on demand when cold); falls
     # back to the anchor only when utility has no bound model (#2741).
     "hal0/utility": ("utility", _ANCHOR_NAME),
@@ -42,6 +43,11 @@ DEFAULT_CHAINS: dict[str, tuple[str, ...]] = {
     # name through unresolved and every chat turn would 404 on a stock box.
     "hal0/brain": ("brain", _ANCHOR_NAME),
 }
+
+
+#: Virtual names that never fall back to the agent anchor. With no model bound
+#: anywhere on the chain they resolve to a ``waiting`` Resolution (#4591).
+_NO_ANCHOR_FALLBACK: frozenset[str] = frozenset({"hal0/memory"})
 
 
 def _chain_for(virtual_name: str, slots: list[SlotView]) -> tuple[str, ...] | None:
@@ -95,6 +101,9 @@ class Resolution:
     # True => the resolved slot's model is not currently loaded; the route
     # layer's backend-aware load brings it up (#2741).
     needs_load: bool = False
+    #: No chain entry has a model and this name never borrows the agent's (#4591):
+    #: the caller waits and retries; ``model_id`` is empty.
+    waiting: bool = False
 
 
 def _slot_matches_name(slot: SlotView, name: str) -> bool:
@@ -170,6 +179,11 @@ def resolve_chain(
                 fallback=False,
                 needs_load=needs_load,
             )
+
+    # #4591: memory work waits for a memory model; it never lands on the agent.
+    if virtual_name in _NO_ANCHOR_FALLBACK:
+        log.info("resolver.waiting", requested=virtual_name, chain=list(chain))
+        return Resolution("", 0, None, fallback=False, waiting=True)
 
     # No chain entry has a model-bound slot (e.g. a model-less utility on a
     # fresh install, #2716): fall back to the configured primary.

@@ -926,6 +926,15 @@ async def _normalize_chat_body(request: Request, body: dict[str, Any]) -> dict[s
             pinned = res.matched_name
     elif isinstance(raw_model, str) and raw_model:
         res = await resolver.resolve(raw_model)
+        if res is not None and res.waiting:
+            # #4591: no model on the memory slot. The caller retries; nothing
+            # is routed to the agent's model.
+            from hal0.dispatcher.router import UpstreamUnavailable
+
+            raise UpstreamUnavailable(
+                "waiting for a memory model: the memory slot has no model bound",
+                details={"requested": raw_model, "waiting": True},
+            )
         if res is not None and res.model_id:
             body = {**body, "model": res.model_id}
             # #1418: the rewrite collapses `hal0/<slot>` to a bare model id, and

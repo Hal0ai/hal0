@@ -685,7 +685,7 @@ async def _live_target_for(request: Request, value: Any) -> bool | None:
         return None
     if res is None:
         return None
-    return not res.fallback
+    return not (res.fallback or res.waiting)
 
 
 @router.get("/fields")
