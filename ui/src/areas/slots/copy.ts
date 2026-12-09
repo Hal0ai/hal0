@@ -4,6 +4,8 @@ import { emptyCopy, type Copy } from '../../ui/copy-type'
 export const COPY: Copy = {
   ...emptyCopy(),
   label: {
+    newProfile: 'New profile',
+    startFrom: 'Start from',
     usedBy: 'Slots',
     quant: 'Quant',
     onDisk: 'On disk',

@@ -2,6 +2,7 @@ import './activity.css'
 import { useState } from 'react'
 import { useRoute, type Route } from '../../app/route'
 import { useSlots } from '../../api/hooks/useSlots'
+import { useAreaQuery, type SlotLike } from '../../api/v2'
 import { useBoxMemory } from '../../api/v2/boxMemory'
 import { Button, PageHeader, Tabs } from '../../ui'
 import { COPY } from './copy'
@@ -39,7 +40,10 @@ export function ActivityView({ route }: { route: Route }) {
   const problems = verdict(useVerdictInput())
   const slots = useSlots().data ?? []
   const free = useBoxMemory()?.freeGb
-  const counts = countSlots(slots)
+  // The same list and the same rule as the shell's count (Rail): /api/slots alone, never the
+  // status union, which can hold a slot the real list does not (#4571).
+  const counted = useAreaQuery<SlotLike[]>(['shell', 'slots'], '/api/slots')
+  const counts = counted.status === 'ok' ? countSlots(counted.data) : { loaded: 0, total: 0 }
   const summary = {
     loaded: counts.loaded,
     total: counts.total,

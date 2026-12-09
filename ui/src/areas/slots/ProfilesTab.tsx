@@ -1,6 +1,6 @@
 // The Profiles tab: how a slot launches its model.
 import { useState } from 'react'
-import { Banner, Button, Chip, ConfirmModal, EmptyState, Field, Icon, IconButton, ListGrid, Menu, Modal, SlotPill, StateMark, TextInput, type Column } from '../../ui'
+import { Banner, Button, Chip, ConfirmModal, EmptyState, Field, Icon, IconButton, ListGrid, Menu, Modal, Select, SlotPill, StateMark, TextInput, type Column } from '../../ui'
 import { COPY, say } from './copy'
 import { exportProfile, ImportProfile } from './ProfilePortable'
 import { ctxLabel, isValidProfileName, profileMark, type ProfileRow } from './rows'
@@ -25,7 +25,7 @@ export interface ProfilesTabProps {
 }
 
 interface ProfileForm {
-  kind: 'clone' | 'edit'
+  kind: 'clone' | 'edit' | 'new'
   profile: ProfileRow
 }
 
@@ -113,18 +113,29 @@ function profileColumns(pending: string | null, onAction: (action: ProfileAction
 }
 
 /** The profile form: the name, the context and how many requests it answers at once. */
-function ProfileModal({ form, profiles, onClose, onAction }: { form: ProfileForm; profiles: ProfileRow[]; onClose(): void; onAction(action: ProfileAction): void }) {
-  const [name, setName] = useState(form.kind === 'clone' ? `${form.profile.name}-copy` : form.profile.name)
-  const [ctx, setCtx] = useState(form.profile.ctx === null ? '' : String(form.profile.ctx))
-  const [parallel, setParallel] = useState(form.profile.parallel === null ? '' : String(form.profile.parallel))
-  const [flags, setFlags] = useState(form.profile.flags)
+function ProfileModal({ form: opened, profiles, onClose, onAction }: { form: ProfileForm; profiles: ProfileRow[]; onClose(): void; onAction(action: ProfileAction): void }) {
+  // A new profile starts from one that exists; the row picks which, and refills the fields.
+  const [base, setBase] = useState(opened.profile)
+  const form: ProfileForm = { ...opened, profile: base }
+  const [name, setName] = useState(opened.kind === 'clone' ? `${opened.profile.name}-copy` : opened.kind === 'new' ? '' : opened.profile.name)
+  const [ctx, setCtx] = useState(base.ctx === null ? '' : String(base.ctx))
+  const [parallel, setParallel] = useState(base.parallel === null ? '' : String(base.parallel))
+  const [flags, setFlags] = useState(base.flags)
+  const startFrom = (value: string) => {
+    const next = profiles.find((p) => p.name === value)
+    if (!next) return
+    setBase(next)
+    setCtx(next.ctx === null ? '' : String(next.ctx))
+    setParallel(next.parallel === null ? '' : String(next.parallel))
+    setFlags(next.flags)
+  }
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // A built-in profile is edited in place and keeps its name; Restore default undoes the edits.
   const builtInEdit = form.kind === 'edit' && form.profile.builtIn
   // An edit keeps its own name; a duplicate needs a name of its own.
   const duplicate = profiles.some((p) => p.name === name && !(form.kind === 'edit' && p.name === form.profile.name))
-  const ready = isValidProfileName(name) && !duplicate && (form.kind === 'clone' ? name !== form.profile.name : true)
+  const ready = isValidProfileName(name) && !duplicate && (form.kind !== 'edit' ? name !== form.profile.name : true)
 
   const submit = async () => {
     if (!ready || pending) return
@@ -149,7 +160,7 @@ function ProfileModal({ form, profiles, onClose, onAction }: { form: ProfileForm
 
   return (
     <Modal
-      title={form.kind === 'clone' ? COPY.label.duplicateProfile : COPY.label.editProfile}
+      title={form.kind === 'new' ? COPY.label.newProfile : form.kind === 'clone' ? COPY.label.duplicateProfile : COPY.label.editProfile}
       open
       onClose={onClose}
       footer={
@@ -168,6 +179,11 @@ function ProfileModal({ form, profiles, onClose, onAction }: { form: ProfileForm
         </>
       }
     >
+      {form.kind === 'new' ? (
+        <Field label={COPY.label.startFrom}>
+          <Select label={COPY.label.startFrom} value={base.name} onChange={startFrom} options={profiles.map((p) => ({ value: p.name, label: p.name }))} />
+        </Field>
+      ) : null}
       <Field label={COPY.label.name} error={duplicate ? say('createRefused') : undefined}>
         <TextInput value={name} onChange={setName} mono readOnly={builtInEdit} invalid={duplicate || !isValidProfileName(name)} label={COPY.label.name} />
       </Field>
@@ -274,7 +290,10 @@ export function ProfilesTab({ profiles, pending, onAction }: ProfilesTabProps) {
 
   return (
     <div className="slots-tab">
-      <div className="slots-limits"><ImportProfile /></div>
+      <div className="slots-limits">
+        <Button variant="ghost" icon="plus" disabled={profiles.length === 0} onClick={() => profiles[0] && setForm({ kind: 'new', profile: profiles[0] })}>{COPY.label.newProfile}</Button>
+        <ImportProfile />
+      </div>
       <ListGrid<ProfileRow>
         id="profiles"
         columns={profileColumns(pending, onProfileAction)}
