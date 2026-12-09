@@ -21,10 +21,25 @@ export function inlineCode(text: string) {
 
 /** "Denied by you · 2m ago". The by-part and the time are left out when the server gave none. */
 function decidedLine(a: ApprovalRequest): string {
-  const word = a.state === 'approved' ? COPY.label.approvedResult : COPY.label.deniedResult
+  const failed = a.state === 'approved' && a.outcome === 'failed'
+  const word = failed ? COPY.label.failedResult : a.state === 'approved' ? COPY.label.approvedResult : COPY.label.deniedResult
   const who = a.decided_by === 'operator' ? COPY.label.byYou : a.decided_by === 'hermes' ? COPY.label.inAgent : ''
   const when = a.decided_at ? ` · ${relTime(a.decided_at, new Date())}` : ''
-  return `${word}${who}${when}`
+  return `${word}${who}${when}${failed && a.error ? `: ${a.error}` : ''}`
+}
+
+const failedCall = (a: ApprovalRequest) => a.state === 'approved' && a.outcome === 'failed'
+
+/** Above a queue of approvals: how many wait, and that the calls block. */
+export function ApprovalsWaiting({ count }: { count: number }) {
+  if (count < 1) return null
+  const tpl = String(count === 1 ? COPY.label.waitingOne : COPY.label.waitingMany)
+  return <Banner tone="warn" title={tpl.replace('{count}', String(count))} />
+}
+
+/** Shown where a queue has nothing in it. */
+export function ApprovalsEmpty() {
+  return <p className="runs-approvals-empty" data-testid="approvals-empty">{String(COPY.label.noPending)}</p>
 }
 
 /**
@@ -61,6 +76,7 @@ export function ApprovalCard({ approval, agentKind, onDecide, variant = 'table' 
       >
         <div className="rt-aph">
           <AgentTile name={approval.agent} outside={ext} />
+          <span className="rt-dim rt-mono">{relTime(approval.created_at, new Date())}</span>
           <b>{`${approval.agent} ${COPY.label.asks}`}</b>
           <code className="rt-dim">{approval.run_id}</code>
           {ext ? (
@@ -90,14 +106,14 @@ export function ApprovalCard({ approval, agentKind, onDecide, variant = 'table' 
         )}
         {error ? <Banner tone="err" title={copyText('approvalFailed')} tip={error} /> : null}
         {done ? (
-          <div className={`rt-res${approval.state === 'denied' ? ' rt-res-err' : ' rt-dim'}`}>{decidedLine(approval)}</div>
+          <div className={`rt-res${approval.state === 'denied' || failedCall(approval) ? ' rt-res-err' : ' rt-dim'}`}>{decidedLine(approval)}</div>
         ) : (
           <div className="rt-acts">
+            <Button variant="danger" size="sm" pending={pending} onClick={() => void decide('deny')}>
+              {COPY.action.deny}
+            </Button>
             <Button variant="primary" size="sm" pending={pending} onClick={() => void decide('approve')}>
               {COPY.action.approve}
-            </Button>
-            <Button variant="ghost" size="sm" pending={pending} onClick={() => void decide('deny')}>
-              {COPY.action.deny}
             </Button>
           </div>
         )}
@@ -106,7 +122,7 @@ export function ApprovalCard({ approval, agentKind, onDecide, variant = 'table' 
   }
 
   if (approval.state !== 'pending') {
-    const tone: Tone = approval.state === 'approved' ? 'ok' : 'err'
+    const tone: Tone = approval.state === 'approved' && !failedCall(approval) ? 'ok' : 'err'
     return (
       <div className="runs-approval runs-approval-settled" data-approval={approval.id}>
         <StateMark tone={tone} tip={approval.state === 'approved' ? COPY.state.approved : COPY.state.denied} />
@@ -119,7 +135,9 @@ export function ApprovalCard({ approval, agentKind, onDecide, variant = 'table' 
   return (
     <div className="runs-approval" data-approval={approval.id} role="group">
       <div className="runs-approval-head">
+        <span className="runs-approval-ts">{relTime(approval.created_at, new Date())}</span>
         <AgentMark name={approval.agent} tip={approval.agent} />
+        <span className="runs-approval-requests">{COPY.label.requests}</span>
         <span className="runs-approval-summary">{approval.summary}</span>
         {agentKind === 'hermes-profile' ? null : <Chip tone="warn" tip={COPY.tip.outsideAgent}>{COPY.label.outsideAgent}</Chip>}
       </div>
@@ -130,11 +148,11 @@ export function ApprovalCard({ approval, agentKind, onDecide, variant = 'table' 
       <ApprovalArgs args={approval.args} targetArgs={approval.target_args} />
       {error ? <Banner tone="err" title={copyText('approvalFailed')} tip={error} /> : null}
       <div className="runs-approval-actions">
+        <Button variant="danger" size="sm" pending={pending} onClick={() => void decide('deny')}>
+          {COPY.action.deny}
+        </Button>
         <Button variant="primary" size="sm" pending={pending} onClick={() => void decide('approve')}>
           {COPY.action.approve}
-        </Button>
-        <Button variant="ghost" size="sm" pending={pending} onClick={() => void decide('deny')}>
-          {COPY.action.deny}
         </Button>
       </div>
     </div>

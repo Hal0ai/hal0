@@ -3,7 +3,7 @@
 // Activity keeps the table in RunTree; this is the `variant="chat"` of the same component.
 import { Button, Icon } from '../../ui'
 import type { Run, RunState, RunTreeNode } from '../../api/v2/types'
-import { ApprovalCard } from './ApprovalCard'
+import { ApprovalCard, ApprovalsWaiting } from './ApprovalCard'
 import { AgentTile, Chip, SlotJack, branchOf, type Tone } from './ChatBits'
 import { COPY, copyText } from './copy'
 import { runTime, stepTime } from './time'
@@ -185,6 +185,7 @@ export function ChatTree({ root, steps, approvals, open, onToggle, onDecide, onO
         </div>
         <div className="rt-kids">{kids.map(child)}</div>
       </section>
+      <ApprovalsWaiting count={approvals.filter((a) => a.state === 'pending').length} />
       {approvals.map((a) => (
         <ApprovalCard key={a.id} variant="chat" approval={a} agentKind={kindOf(a.agent)} onDecide={(choice) => onDecide(a.id, choice)} />
       ))}

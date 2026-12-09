@@ -164,13 +164,31 @@ describe('RunTree', () => {
     m.unmount()
   })
 
+  test('test_approval_card_header_banner_button_order_and_failed_outcome', async () => {
+    const m = mount(
+      <RunTree
+        {...base({ root: root([child('run-4f2b')]), approvals: [approval(), approval({ id: 'ap-2', state: 'approved', decided_by: 'operator', outcome: 'failed', error: 'disk full' })] })}
+        open={{}}
+        onToggle={() => {}}
+        onDecide={() => Promise.resolve()}
+      />,
+    )
+    expect(m.q('.runs-approval-requests').textContent).toBe('requests')
+    expect(m.q('.runs-approval-ts').textContent).not.toBe('')
+    const labels = m.all('.runs-approval-actions button').map((b) => b.textContent)
+    expect(labels).toEqual(['Deny', 'Approve'])
+    expect(document.body.textContent).toContain('1 request waiting. Calls block until you approve or deny.')
+    expect(m.q('.runs-approval-settled .runs-approval-result').textContent).toContain('Approved, but the call failed')
+    expect(m.q('.runs-approval-settled .runs-approval-result').textContent).toContain('disk full')
+  })
+
   test('test_decide_disables_both_buttons_until_settled', async () => {
     let settle: (() => void) | null = null
     const onDecide = vi.fn(() => new Promise<void>((resolve) => { settle = resolve }))
     const m = mount(
       <RunTree {...base({ root: root([child('run-4f2b')]), approvals: [approval()] })} open={{}} onToggle={() => {}} onDecide={onDecide} />,
     )
-    await m.click('.runs-approval button')
+    await m.click('.runs-approval-actions button:last-child')
     expect(onDecide).toHaveBeenCalledTimes(1)
     expect(onDecide).toHaveBeenCalledWith('ap-1', 'approve')
     expect(m.q('.runs-approval button').hasAttribute('disabled')).toBe(true)
@@ -189,7 +207,7 @@ describe('RunTree', () => {
     const m = mount(
       <RunTree {...base({ root: root([child('run-4f2b')]), approvals: [approval()] })} open={{}} onToggle={() => {}} onDecide={onDecide} />,
     )
-    await m.click('.runs-approval button')
+    await m.click('.runs-approval-actions button:last-child')
     expect(m.q('.u-banner-err')).not.toBeUndefined()
     expect(m.text()).toContain('did not reach the server')
     expect(m.q('.runs-approval button').hasAttribute('disabled')).toBe(false)
