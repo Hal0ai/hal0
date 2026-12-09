@@ -72,6 +72,12 @@ export interface ApprovalRequest {
   agent: string
   summary: string
   tool: string
+  /** What the call will run. Older servers send none. */
+  args?: Record<string, unknown>
+  /** Argument names that pick what the call acts on; shown first and in full. */
+  target_args?: string[]
+  /** Who a memory call runs as; absent when the call is not a memory call. */
+  runs_as?: { identity: string; private: boolean } | null
   created_at: string
   state: 'pending' | 'approved' | 'denied'
   /** `operator` (answered in hal0) or `hermes` (answered where the agent runs); null while pending. */

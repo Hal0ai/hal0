@@ -208,3 +208,47 @@
   color: var(--fg-3);
   font-size: var(--text-xs);
 }
+
+.apx {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+
+.apx-row {
+  display: flex;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.apx-k {
+  flex: none;
+  color: var(--fg-3);
+}
+
+.apx-v {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.apx-target .apx-v {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.apx-full pre {
+  max-height: 16rem;
+  overflow: auto;
+  margin: var(--space-2) 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.apx-runs-as {
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+}

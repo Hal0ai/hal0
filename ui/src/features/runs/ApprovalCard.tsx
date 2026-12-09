@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { AgentMark, Banner, Button, Chip, Icon, StateMark, relTime, type Tone } from '../../ui'
 import type { AgentKind, ApprovalRequest } from '../../api/v2/types'
+import { ApprovalArgs, RunsAs } from './ApprovalArgs'
 import { AgentTile } from './ChatBits'
 import { COPY, copyText } from './copy'
 import './runs.css'
@@ -81,6 +82,12 @@ export function ApprovalCard({ approval, agentKind, onDecide, variant = 'table' 
           </span>
         </div>
         <div className="rt-ad">{inlineCode(approval.summary)}</div>
+        {done ? null : (
+          <>
+            <RunsAs approval={approval} />
+            <ApprovalArgs args={approval.args} targetArgs={approval.target_args} />
+          </>
+        )}
         {error ? <Banner tone="err" title={copyText('approvalFailed')} tip={error} /> : null}
         {done ? (
           <div className={`rt-res${approval.state === 'denied' ? ' rt-res-err' : ' rt-dim'}`}>{decidedLine(approval)}</div>
@@ -118,7 +125,9 @@ export function ApprovalCard({ approval, agentKind, onDecide, variant = 'table' 
       </div>
       <div className="runs-approval-tool">
         <span className="runs-approval-tool-name">{approval.tool}</span>
+        <RunsAs approval={approval} />
       </div>
+      <ApprovalArgs args={approval.args} targetArgs={approval.target_args} />
       {error ? <Banner tone="err" title={copyText('approvalFailed')} tip={error} /> : null}
       <div className="runs-approval-actions">
         <Button variant="primary" size="sm" pending={pending} onClick={() => void decide('approve')}>
