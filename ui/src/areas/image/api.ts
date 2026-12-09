@@ -17,6 +17,8 @@ export interface Arbiter {
   switching: boolean
   image_jobs: number
   phase?: string | null
+  /** The slots paused for a render; null outside image mode. src/hal0/slots/arbiter.py:1538 */
+  unload_set?: string[] | null
 }
 
 export interface ComfyStatus {

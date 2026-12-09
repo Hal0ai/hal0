@@ -466,8 +466,9 @@ export const LOADED_STATES: ReadonlySet<string> = new Set(['ready', 'serving', '
  * The one slot count the shell and Activity both show: a slot is a real lifecycle slot, so no
  * synthetic upstream row and not the memory slot. `loaded` is how many of them hold a model.
  */
-export function countSlots(slots: readonly unknown[]): { loaded: number; total: number } {
-  const real = asList(slots as unknown[]).filter(isModelHost)
+export function countSlots(slots: readonly unknown[], paused: readonly string[] = []): { loaded: number; total: number } {
+  // A slot paused for a render is counted out of both numbers (#4571, decided 2026-12-09).
+  const real = asList(slots as unknown[]).filter((s) => isModelHost(s) && !paused.includes(str(asObj(s).name) ?? ''))
   return { loaded: real.filter((s) => LOADED_STATES.has(str(asObj(s).state)?.toLowerCase() ?? '')).length, total: real.length }
 }
 
