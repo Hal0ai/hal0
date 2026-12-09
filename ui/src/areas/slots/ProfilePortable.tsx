@@ -5,6 +5,8 @@ import { api } from '../../api/client'
 import { Banner, Button, Field, Modal, Switch, TextInput, toast } from '../../ui'
 import { COPY, say } from './copy'
 
+const fill = (t: string, v: Record<string, string>) => t.replace(/\{(\w+)\}/g, (_, k: string) => v[k] ?? '')
+
 export const PROFILE_ROUTES = {
   export: (name: string) => `/api/profiles/${encodeURIComponent(name)}/export`,
   import: '/api/profiles/import',
@@ -17,6 +19,8 @@ export interface ImportCheck {
   name: string
   collides: boolean
   runner_stripped?: boolean
+  runner?: string | null
+  runtime_family?: string
 }
 
 const reason = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback)
@@ -99,11 +103,25 @@ function ImportModal({ onClose, onDone }: { onClose(): void; onDone(): void }) {
       </Field>
       {check ? (
         <>
+          <dl className="slots-import-sum">
+            <dt>{COPY.label.importWill}</dt>
+            <dd>{check.name}</dd>
+            <dt>{COPY.label.importRuntime}</dt>
+            <dd>{check.runner_stripped ? COPY.label.importNoRuntime : (check.runner ?? check.runtime_family ?? COPY.label.importNoRuntime)}</dd>
+          </dl>
+          {check.runner_stripped ? <Banner tone="warn" title={say('importRuntimeNote')} /> : null}
           <Field label={COPY.label.importName}>
             <TextInput value={name} onChange={setName} mono label={COPY.label.importName} />
           </Field>
-          {check.runner_stripped ? <Banner tone="warn" title={say('importRuntimeNote')} /> : null}
-          {collides ? <Switch checked={force} label={COPY.label.importOverwrite} onChange={setForce} /> : null}
+          {collides ? (
+            <>
+              <p className="slots-note" role="status">{fill(say('importExists'), { name })}</p>
+              <Field label={COPY.label.importOverwrite}>
+                <Switch checked={force} label={COPY.label.importOverwrite} onChange={setForce} />
+              </Field>
+              <p className="slots-note">{COPY.tip.importOverwrite}</p>
+            </>
+          ) : null}
         </>
       ) : null}
     </Modal>
