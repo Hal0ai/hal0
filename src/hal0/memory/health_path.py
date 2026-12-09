@@ -55,6 +55,7 @@ STEP_KNOWLEDGE = "knowledge"
 
 REASON_ENGINE_UNREACHABLE = "engine_unreachable"
 REASON_SLOT_UNRESOLVED = "extraction_slot_unresolved"
+REASON_SLOT_OFFLINE = "extraction_slot_offline"
 REASON_LLM_UNREACHABLE = "extraction_llm_unreachable"
 REASON_RECENT_FAILURES = "extraction_recent_failures"
 REASON_OPERATIONS_FAILED = "queue_operations_failed"
@@ -75,6 +76,11 @@ class HealthFacts:
     #: Does the extraction slot have a model? ``None`` when no slot is in play.
     slot_resolves: bool | None = None
     llm_reachable: bool | None = None
+    #: Is the extraction slot's own state offline (#4605)? ``None`` when no slot
+    #: is in play or its state could not be read. A slot that resolves can still
+    #: be offline: the dispatcher loads it on the next request, which the
+    #: engine's background work does not wait for.
+    slot_offline: bool | None = None
     #: Failed retains inside :data:`EXTRACTION_FAILURE_WINDOW_S`.
     extraction_failures: int = 0
     #: ``[{"message", "count"}]``, already normalised and capped by the collector.
@@ -131,12 +137,15 @@ def _extraction(facts: HealthFacts) -> _Check:
     reason: str | None = None
     if facts.slot_resolves is False:
         reason = REASON_SLOT_UNRESOLVED
+    elif facts.slot_offline is True:
+        reason = REASON_SLOT_OFFLINE
     elif facts.llm_reachable is False:
         reason = REASON_LLM_UNREACHABLE
     elif facts.extraction_failures > 0:
         reason = REASON_RECENT_FAILURES
     figures = {
         "slot_resolves": facts.slot_resolves,
+        "slot_offline": facts.slot_offline,
         "llm_reachable": facts.llm_reachable,
         "failures": facts.extraction_failures,
         "window_s": EXTRACTION_FAILURE_WINDOW_S,

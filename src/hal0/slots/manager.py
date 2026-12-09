@@ -683,6 +683,9 @@ class SlotManager:
         # #3502 / ADR-0063: one in-flight re-admission per slot. The reaper
         # tick only schedules these, so a slow load never stalls its sweeps.
         self._readmit_tasks: dict[int, asyncio.Task[bool]] = {}
+        # #4605 — the one background pass that brings meant-to-be-up slots back
+        # after an api restart (:meth:`schedule_boot_restore`).
+        self._boot_restore_task: asyncio.Task[tuple[str, ...]] | None = None
         # #2738 — background finishers for stops that outlived the budget.
         self._slow_stop_tasks: set[asyncio.Task[None]] = set()
         # Push-driven failure detector (P3-slots §1b-watchdog) — see watchdog.py.
@@ -5339,6 +5342,7 @@ class SlotManager:
         """Cancel the idle-monitor task and any re-admission it started.  Idempotent."""
         await self._reaper.stop()
         await self._cancel_readmit_tasks()
+        await self._cancel_boot_restore()
 
     async def _evict_timeout_for(self, slot_name: str) -> float | None:
         """See :meth:`hal0.slots.reaper.SlotReaper.evict_timeout_for`."""
@@ -5477,6 +5481,73 @@ class SlotManager:
             task.add_done_callback(functools.partial(self._forget_readmit_task, key))
             scheduled.append(name)
         return tuple(scheduled)
+
+    async def restore_meant_to_be_up_slots(self) -> tuple[str, ...]:
+        """Bring back every meant-to-be-up slot that is offline after an api start (#4605).
+
+        Slot units boot-start from systemd, not from the api, so a unit that
+        was stopped (idle reap, an operator unload, a failed boot admission)
+        stays down across an api restart until a request lazy-loads it, and
+        nothing says so. This pass runs once at start-up over the slots
+        :func:`_meant_to_be_up` names (the type's default, pinned, autoload):
+
+        * a slot whose unit is live is adopted by :meth:`status`, never
+          restarted;
+        * an OFFLINE one with a model bound is loaded through :meth:`load`
+          (admission gate and crash-loop breaker included), one at a time so
+          two big models do not race for memory, unless the GPU arbiter's mode
+          holds the GPU away from it;
+        * ERROR slots are left alone (the re-admission sweep owns the
+          admission-refused ones; a crashed unit keeps its error).
+
+        Best-effort: a slot that fails to load is logged and the pass moves on.
+        Returns the names it loaded.
+        """
+        try:
+            cfgs = await self.iter_configs()
+        except Exception as exc:
+            log.warning("slot.boot_restore_failed", extra={"error": str(exc)})
+            return ()
+        restored: list[str] = []
+        for cfg in cfgs:
+            name = cfg.get("name")
+            if not name or is_npu_trio_shadow(cfg) or not _meant_to_be_up(name, cfg):
+                continue
+            if not _model_default(cfg) or self.is_busy(name):
+                continue
+            try:
+                slot = await self.status(name)  # adopts a live unit
+                if slot.state is not SlotState.OFFLINE:
+                    continue
+                if self._readmit_blocked_by_arbiter(name):
+                    continue
+                await self.load(name)
+                restored.append(name)
+                log.info("slot.boot_restore_loaded", extra={"slot": name})
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning(
+                    "slot.boot_restore_slot_failed", extra={"slot": name, "error": str(exc)}
+                )
+        return tuple(restored)
+
+    def schedule_boot_restore(self) -> asyncio.Task[tuple[str, ...]]:
+        """Run :meth:`restore_meant_to_be_up_slots` in the background (once)."""
+        task = self._boot_restore_task
+        if task is None or task.done():
+            task = asyncio.create_task(
+                self.restore_meant_to_be_up_slots(), name="hal0-boot-restore"
+            )
+            self._boot_restore_task = task
+        return task
+
+    async def _cancel_boot_restore(self) -> None:
+        task, self._boot_restore_task = self._boot_restore_task, None
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
 
     def _forget_readmit_task(self, key: int, task: asyncio.Task[bool]) -> None:
         if self._readmit_tasks.get(key) is task:
