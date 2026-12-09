@@ -43,7 +43,7 @@ describe('slot limits', () => {
     expect(limitsProblem(ok)).toBeNull()
     expect(limitsProblem({ ...ok, idle: 'x' })).toMatch(/whole/i)
     expect(limitsProblem({ ...ok, start: '80' })).toMatch(/1024/)
-    expect(limitsProblem({ ...ok, start: '9000' })).toMatch(/first port/i)
+    expect(limitsProblem({ ...ok, start: '9000' })).toMatch(/last port/i)
   })
 
   test('opens with the saved values and saves the changed ones', async () => {
@@ -73,5 +73,21 @@ describe('slot limits', () => {
     await settle()
     expect(document.body.textContent).toContain('too low')
     expect(document.body.querySelector('[role=dialog]')).not.toBeNull()
+  })
+
+  test('labels the switch, explains 0, and blocks a backwards port range', async () => {
+    stubFetch({ status: 200, body: {} })
+    mount(<SlotLimits />)
+    await act(async () => button('Slot limits').click())
+    await settle()
+    expect(document.body.textContent).toContain('Unload to fit')
+    expect(document.body.textContent).toContain('0 = no limit')
+    const end = q('input[aria-label="Last port"]') as HTMLInputElement
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(end, '8000')
+      end.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(document.body.textContent).toContain('Last port must be at least the first')
+    expect(button('Save').disabled).toBe(true)
   })
 })

@@ -50,6 +50,10 @@ function LimitsModal({ saved, onClose }: { saved: SlotsSettings; onClose(): void
   const [error, setError] = useState<string | null>(null)
   const save = useAreaMutation<{ slots: SlotsSettings }>('PUT', () => SETTINGS_ROUTE, { invalidate: [['settings']] })
   const problem = limitsProblem(form)
+  const wholeError = (v: string) => (whole(v) === null ? say('limitsWhole') : undefined)
+  const [st, en] = [whole(form.start), whole(form.end)]
+  const portStartError = st === null ? say('limitsWhole') : st < 1024 || st > 65535 ? say('limitsPorts') : undefined
+  const portEndError = en === null ? say('limitsWhole') : en < 1024 || en > 65535 ? say('limitsPorts') : st !== null && st > en ? say('limitsPortOrder') : undefined
   const set = (k: keyof Form) => (v: string) => setForm((f) => ({ ...f, [k]: v }))
 
   const submit = async () => {
@@ -86,22 +90,29 @@ function LimitsModal({ saved, onClose }: { saved: SlotsSettings; onClose(): void
       }
     >
       {error ? <Banner tone="err" title={error} /> : null}
-      <Field label={COPY.label.idleUnload} tip={COPY.tip.idleUnload} error={problem && whole(form.idle) === null ? problem : undefined}>
+      <Field label={COPY.label.idleUnload} error={wholeError(form.idle)}>
         <TextInput value={form.idle} onChange={set('idle')} mono label={COPY.label.idleUnload} />
       </Field>
-      <Field label={COPY.label.memoryPressure} tip={COPY.tip.memoryPressure}>
+      <p className="slots-note">{COPY.tip.idleUnload}</p>
+      <Field label={COPY.label.memoryPressure} error={wholeError(form.pressure)}>
         <TextInput value={form.pressure} onChange={set('pressure')} mono label={COPY.label.memoryPressure} />
       </Field>
-      <Switch checked={form.evict} label={COPY.label.evictOnLoad} onChange={(v) => setForm((f) => ({ ...f, evict: v }))} />
-      <Field label={COPY.label.maxSlots} tip={COPY.tip.maxSlots}>
+      <p className="slots-note">{COPY.tip.memoryPressure}</p>
+      <Field label={COPY.label.evictOnLoad}>
+        <Switch checked={form.evict} label={COPY.label.evictOnLoad} onChange={(v) => setForm((f) => ({ ...f, evict: v }))} />
+      </Field>
+      <p className="slots-note">{COPY.tip.evictOnLoad}</p>
+      <Field label={COPY.label.maxSlots} error={wholeError(form.max)}>
         <TextInput value={form.max} onChange={set('max')} mono label={COPY.label.maxSlots} />
       </Field>
-      <Field label={COPY.label.portStart} error={problem && whole(form.idle) !== null && whole(form.pressure) !== null && whole(form.max) !== null ? problem : undefined}>
+      <p className="slots-note">{COPY.tip.maxSlots}</p>
+      <Field label={COPY.label.portStart} error={portStartError}>
         <TextInput value={form.start} onChange={set('start')} mono label={COPY.label.portStart} />
       </Field>
-      <Field label={COPY.label.portEnd}>
+      <Field label={COPY.label.portEnd} error={portEndError}>
         <TextInput value={form.end} onChange={set('end')} mono label={COPY.label.portEnd} />
       </Field>
+      <p className="slots-note">{COPY.tip.portRange}</p>
     </Modal>
   )
 }
