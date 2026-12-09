@@ -267,7 +267,7 @@ def test_preflight_fails_on_var_lib_not_writable(
     # /var/lib (nearest existing ancestor of the default $HERMES_HOME) isn't
     # writable to a normal user — stub the probe so the test is deterministic
     # regardless of the runner's uid (CI may run as root).
-    monkeypatch.setattr(hp, "path_is_writable", lambda _p: False)
+    monkeypatch.setattr(hp, "path_is_writable", lambda _p, **_kw: False)
     out = hp._phase_preflight(hp._StepCtx(state=state, io=io))
     assert out.status == hp.PhaseStatus.FAIL
     assert "not writable" in (out.reason or "")
@@ -292,7 +292,7 @@ def test_preflight_fails_when_hermes_home_unwritable_but_var_lib_ok(
     monkeypatch.setattr(
         hp,
         "path_is_writable",
-        lambda p: False if str(p) == str(hermes_home) else real(p),
+        lambda p, **kw: False if str(p) == str(hermes_home) else real(p, **kw),
     )
     out = hp._phase_preflight(hp._StepCtx(state=state, io=io))
     assert out.status == hp.PhaseStatus.FAIL
@@ -308,6 +308,97 @@ def test_path_is_writable_probes_real_filesystem(tmp_path: Path) -> None:
     assert hp.path_is_writable(writable) is True
     # A target that doesn't exist yet resolves up to tmp_path (writable).
     assert hp.path_is_writable(writable / "deep" / "nested" / "venv") is True
+
+
+@pytest.fixture
+def untrusted_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Directories owned by the test account are NOT followable (as the hal0
+    account's own tree is not, to a root-run installer)."""
+    from hal0.security import nofollow
+
+    monkeypatch.setattr(nofollow, "_trusted_uids", lambda: frozenset({0}))
+
+
+def _release_layout(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """var/lib/hal0 with venvs/hermes -> hermes/current/venv (via releases/r1)."""
+    var_lib = tmp_path / "var" / "lib" / "hal0"
+    release = var_lib / "hermes"
+    (release / "releases" / "r1" / "venv").mkdir(parents=True)
+    (release / "current").symlink_to("releases/r1")
+    (var_lib / "venvs").mkdir()
+    venv = var_lib / "venvs" / "hermes"
+    venv.symlink_to(release / "current" / "venv")
+    return var_lib, venv, release
+
+
+def test_path_is_writable_follows_release_layout_link(
+    tmp_path: Path, untrusted_owner: None
+) -> None:
+    _, venv, release = _release_layout(tmp_path)
+    assert hp.path_is_writable(venv) is False  # no release root given: refused
+    assert hp.path_is_writable(venv, release_root=release) is True
+    assert list((release / "releases" / "r1" / "venv").iterdir()) == []  # probe removed
+
+
+def test_path_is_writable_refuses_link_outside_release_root(
+    tmp_path: Path, untrusted_owner: None
+) -> None:
+    _var_lib, venv, release = _release_layout(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    venv.unlink()
+    venv.symlink_to(elsewhere)
+    assert hp.path_is_writable(venv, release_root=release) is False
+    assert list(elsewhere.iterdir()) == []
+    # A `current` link planted to point outside is refused too.
+    venv.unlink()
+    venv.symlink_to(release / "current" / "venv")
+    (release / "current").unlink()
+    (release / "current").symlink_to(elsewhere)
+    (elsewhere / "venv").mkdir()
+    assert hp.path_is_writable(venv, release_root=release) is False
+    assert list((elsewhere / "venv").iterdir()) == []
+
+
+def test_path_is_writable_odd_links_answer_false(tmp_path: Path, untrusted_owner: None) -> None:
+    var_lib, venv, release = _release_layout(tmp_path)
+    venv.unlink()
+    venv.symlink_to(release / "nowhere")  # dangling
+    assert hp.path_is_writable(venv, release_root=release) is False
+    afile = release / "afile"
+    afile.write_text("x")
+    venv.unlink()
+    venv.symlink_to(afile)  # to a file
+    assert hp.path_is_writable(venv, release_root=release) is False
+    venv.unlink()
+    loop = var_lib / "venvs" / "loop"
+    loop.symlink_to(venv)
+    venv.symlink_to(loop)  # loop
+    assert hp.path_is_writable(venv, release_root=release) is False
+
+
+def test_preflight_passes_with_release_layout_link(
+    tmp_path: Path, untrusted_owner: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    var_lib, venv, _ = _release_layout(tmp_path)
+    state = hp.BootstrapState(venv=str(venv), hermes_home=str(var_lib / ".hermes"))
+    monkeypatch.setattr(hp, "MIN_FREE_GIB", 0)
+    io = hp.InstallIO(http_get=lambda *_a, **_kw: 200)
+    out = hp._phase_preflight(hp._StepCtx(state=state, io=io))
+    assert out.status == hp.PhaseStatus.OK, out.reason
+
+
+def test_not_writable_hint_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import pwd
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(hp.os, "geteuid", lambda: 0)
+    assert "re-run as root" not in hp._not_writable_hint(tmp_path)
+    monkeypatch.setattr(hp.os, "geteuid", lambda: 4242)
+    monkeypatch.setattr(pwd, "getpwnam", lambda _n: SimpleNamespace(pw_uid=1))
+    assert "re-run as root" in hp._not_writable_hint(tmp_path)
+    monkeypatch.setattr(pwd, "getpwnam", lambda _n: SimpleNamespace(pw_uid=4242))
+    assert "re-run as root" not in hp._not_writable_hint(tmp_path)
 
 
 def test_home_init_creates_layout(tmp_path: Path) -> None:
