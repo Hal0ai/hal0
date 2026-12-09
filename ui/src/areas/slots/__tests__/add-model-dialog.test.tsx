@@ -79,6 +79,30 @@ describe('add a model dialog', () => {
     m.unmount()
   })
 
+  test('a model already on the box is marked, unchecked and not selectable; a hash name reads as the file stem', async () => {
+    const hash = 'a'.repeat(64)
+    replies = {
+      '/api/models/scan/preview': {
+        preview: [
+          { path: '/models/have.gguf', kind: 'gguf', suggested_name: 'have', size_bytes: GB },
+          { path: `/models/snap/Qwen3-4B-Q4_K_M.gguf`, resolved_path: `/models/blobs/${hash}`, kind: 'gguf', suggested_name: hash, size_bytes: GB },
+        ],
+        skipped: [],
+      },
+    }
+    const m = dialog({ known: ['have'] })
+    await type(q('.u-modal input:not([type])') as HTMLInputElement, '/models')
+    await click(button('Scan'))
+    const rows = [...document.body.querySelectorAll<HTMLElement>('[data-testid=scan-row]')]
+    const boxes = rows.map((r) => r.querySelector('input') as HTMLInputElement)
+    expect(boxes.map((b) => [b.checked, b.disabled])).toEqual([[false, true], [true, false]])
+    expect(rows[0].textContent).toContain('Already added')
+    expect(rows[1].textContent).toContain('Qwen3-4B-Q4_K_M')
+    expect(rows[1].textContent).not.toContain(hash)
+    expect(rows[1].querySelector('.slots-add-name')?.getAttribute('title')).toBe(hash)
+    m.unmount()
+  })
+
   test('a partly failed commit keeps the refused file selected and says so', async () => {
     replies = {
       '/api/models/scan/preview': { preview: [{ path: '/models/a.gguf', kind: 'gguf', suggested_name: 'a', size_bytes: GB }, { path: '/models/b.gguf', kind: 'gguf', suggested_name: 'b', size_bytes: GB }], skipped: [] },

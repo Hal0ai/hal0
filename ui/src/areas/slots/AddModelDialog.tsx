@@ -15,6 +15,8 @@ import type { ModelRow } from './rows'
 export type AddWay = 'folder' | 'hf' | 'catalog'
 
 export interface AddModelDialogProps {
+  /** The ids of the models already on this box; a folder row with one of these is not added twice. */
+  known?: string[]
   /** Where it opens: the Models tab opens on a folder; a catalog row opens on the catalog with that row. */
   way?: AddWay
   repo?: string
@@ -39,7 +41,7 @@ const SKIP_TEXT: Record<string, () => string> = {
 }
 const skipWhy = (reason: string) => (reason.startsWith('models.halogen') ? say('skipCompanion') : (SKIP_TEXT[reason] ?? (() => say('skipOther')))())
 
-export function AddModelDialog({ way: first = 'folder', repo: firstRepo = '', catalog, freeBytes, onClose, onChanged }: AddModelDialogProps) {
+export function AddModelDialog({ known = [], way: first = 'folder', repo: firstRepo = '', catalog, freeBytes, onClose, onChanged }: AddModelDialogProps) {
   const [way, setWay] = useState<AddWay>(first)
   const hardwareQ = useAreaQuery<{ disk_free_mb?: number }>(['hardware'], '/api/hardware')
   const freeDisk = hardwareQ.status === 'ok' && typeof hardwareQ.data.disk_free_mb === 'number' && hardwareQ.data.disk_free_mb > 0 ? hardwareQ.data.disk_free_mb * 1024 * 1024 : null
@@ -60,7 +62,7 @@ export function AddModelDialog({ way: first = 'folder', repo: firstRepo = '', ca
           onChange={setWay}
         />
       ) : null}
-      {way === 'folder' ? <FolderWay onClose={onClose} onChanged={onChanged} /> : null}
+      {way === 'folder' ? <FolderWay known={new Set(known)} onClose={onClose} onChanged={onChanged} /> : null}
       {way === 'hf' ? <RepoWay initial={firstRepo} freeBytes={freeBytes} freeDisk={freeDisk} job={job} setJob={setJob} onClose={onClose} onChanged={onChanged} /> : null}
       {way === 'catalog' ? <CatalogWay catalog={catalog} initial={firstRepo} freeBytes={freeBytes} freeDisk={freeDisk} job={job} setJob={setJob} onClose={onClose} onChanged={onChanged} /> : null}
     </Modal>
@@ -79,7 +81,7 @@ function Footer({ children, why }: { children: ReactNode; why?: string | null })
 
 // ── Folder ──────────────────────────────────────────────────────────────────
 
-function FolderWay({ onClose, onChanged }: { onClose(): void; onChanged(): void }) {
+function FolderWay({ known, onClose, onChanged }: { known: Set<string>; onClose(): void; onChanged(): void }) {
   const [path, setPath] = useState('')
   const [deep, setDeep] = useState(true)
   const [scan, setScan] = useState<ScanResult | null>(null)
@@ -98,7 +100,7 @@ function FolderWay({ onClose, onChanged }: { onClose(): void; onChanged(): void 
     try {
       const res = readScan(await api<unknown>('/api/models/scan/preview', { method: 'POST', body: { paths: [path.trim()], recursive: deep } }))
       setScan(res)
-      setPicked(new Set(res.rows.filter((r) => r.identified).map((r) => r.path)))
+      setPicked(new Set(res.rows.filter((r) => r.identified && !known.has(r.id)).map((r) => r.path)))
       if (res.rows.length === 0 && res.skipped.some((s) => s.reason === 'outside_model_roots')) setError(say('scanOutside'))
     } catch (e) {
       setScan(null)
@@ -164,8 +166,9 @@ function FolderWay({ onClose, onChanged }: { onClose(): void; onChanged(): void 
         <ul className="slots-add-list" aria-label={COPY.label.foundHead}>
           {found.map((r) => (
             <li key={r.path} className="slots-add-row" data-testid="scan-row">
-              <input type="checkbox" checked={picked.has(r.path)} onChange={() => toggle(r.path)} aria-label={r.name} />
-              <span className="slots-add-name">{r.name}</span>
+              <input type="checkbox" checked={picked.has(r.path)} disabled={known.has(r.id)} onChange={() => toggle(r.path)} aria-label={r.label} />
+              <span className="slots-add-name" title={r.rawName !== '' && r.rawName !== r.label ? r.rawName : r.path}>{r.label}</span>
+              {known.has(r.id) ? <Chip>{say('alreadyAdded')}</Chip> : null}
               <span className="slots-add-facts">
                 {[r.kind, r.quant, r.bytes > 0 ? bytes(r.bytes) : null, r.ctx ? `${Math.round(r.ctx / 1024)}K` : null].filter(Boolean).join(' · ')}
               </span>

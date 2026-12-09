@@ -46,7 +46,14 @@ export interface ScanRow {
   identified: boolean
   /** The id the model gets: the file name as a slug, the rule the scan route uses. */
   id: string
+  /** The name the list shows: the file stem, or the id when the stem is only a hash. */
+  label: string
+  /** The name the box detected, shown in the tooltip when it differs from the label. */
+  rawName: string
 }
+
+/** A name that is only a hex digest (a Hugging Face blob), which says nothing to a person. */
+export const isHashName = (name: string) => /^[0-9a-f]{12,}$/i.test(name.replace(/\.[^.]+$/, ''))
 export interface ScanSkip {
   path: string
   reason: string
@@ -137,6 +144,15 @@ export function fitOf(bytes: number, freeBytes: number): Fit {
   return bytes > freeBytes * 0.9 ? 'tight' : 'fits'
 }
 
+/** The file stem when it reads as a name; else the detected name; else the id the file gets. */
+function readableName(path: string, detected: string | null): string {
+  const file = path.split('/').pop() ?? path
+  const stem = file.replace(/\.[^.]+$/, '')
+  if (stem !== '' && !isHashName(stem)) return stem
+  if (detected && !isHashName(detected)) return detected
+  return stem !== '' && !isHashName(stem) ? stem : modelIdOf(path)
+}
+
 /** What a scan preview adds up to. */
 export function readScan(payload: unknown): ScanResult {
   const o = obj(payload)
@@ -155,6 +171,8 @@ export function readScan(payload: unknown): ScanResult {
       vision: list(r.suggested_capabilities).includes('vision'),
       identified: kind !== 'unknown',
       id: modelIdOf(path),
+      label: readableName(path, str(r.suggested_name)),
+      rawName: str(r.suggested_name) ?? '',
     }
   })
   const skipped = list(o.skipped).map((v) => {

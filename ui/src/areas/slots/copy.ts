@@ -356,6 +356,7 @@ export const COPY: Copy = {
     whyPickQuant: 'Pick a quantisation to download.',
     whyPickRows: 'Select at least one model to add.',
     whyDiskShort: 'There is not enough free disk space for this download.',
+    alreadyAdded: 'Already added',
     scanNothing: 'No models were found in that folder.',
     scanOutside: 'That folder is outside the model folders.',
     scanUnreadable: 'The folder could not be scanned.',
