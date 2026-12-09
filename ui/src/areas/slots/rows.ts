@@ -438,6 +438,18 @@ function isModelHost(s: unknown): boolean {
   return o._synthetic !== true && str(o.name) !== MEMORY_SLOT
 }
 
+/** The states in which a slot holds a model and can answer (src/hal0/slots/state.py, DISPATCHABLE_STATES). */
+export const LOADED_STATES: ReadonlySet<string> = new Set(['ready', 'serving', 'idle'])
+
+/**
+ * The one slot count the shell and Activity both show: a slot is a real lifecycle slot, so no
+ * synthetic upstream row and not the memory slot. `loaded` is how many of them hold a model.
+ */
+export function countSlots(slots: readonly unknown[]): { loaded: number; total: number } {
+  const real = asList(slots as unknown[]).filter(isModelHost)
+  return { loaded: real.filter((s) => LOADED_STATES.has(str(asObj(s).state)?.toLowerCase() ?? '')).length, total: real.length }
+}
+
 /** The slot rows of one box. Agents give the callers column. */
 export function slotRows(slots: unknown[], agents: Agent[] = [], models: ModelRow[] = [], includeMemory = false): SlotRow[] {
   const byModel = new Map(models.map((m) => [m.id, m]))
