@@ -33,7 +33,7 @@ export function TaskCard({ task, enabled, busy, onOpen, onAction, draggable, onD
       }}
       onDragEnd={onDragEnd}
     >
-      <button type="button" className="bd-card-open" aria-label={`${COPY.action.open}: ${task.title}`} onClick={() => onOpen(task)}>
+      <button type="button" className="bd-card-open" aria-label={`${COPY.action.open}: ${task.title}`} data-tip={task.title} onClick={() => onOpen(task)}>
         <span className="bd-card-head">
           <StateMark tone={TONE[task.status] ?? 'idle'} tip={statusLabel(task.status)} />
           <span className="bd-card-title">{task.title}</span>

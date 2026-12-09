@@ -7,11 +7,14 @@ import { buildLogExport, createLogBuffer, lineInRange, logRange, type LogLine } 
 import { LogsTab } from '../LogsTab'
 import { stubEventSource, stubFetch, waitFor } from './helpers'
 
+// Relative to now: a fixed date ages out of the 24h range the tab asks for.
+const ago = (sec: number) => new Date(Date.now() - sec * 1000).toISOString()
+
 const ENTRIES = {
   entries: [
-    { id: 1, ts: '2026-12-08T08:59:10Z', source: 'hal0', level: 'info', msg: 'Slot fast unloaded after the idle timeout' },
-    { id: 2, ts: '2026-12-08T08:59:00Z', source: 'slot:code', level: 'warn', msg: 'The NPU runtime did not start, exit 1' },
-    { id: 3, ts: '2026-12-08T08:58:40Z', source: 'hal0', level: 'error', msg: 'Request cancelled by the caller' },
+    { id: 1, ts: ago(50), source: 'hal0', level: 'info', msg: 'Slot fast unloaded after the idle timeout' },
+    { id: 2, ts: ago(60), source: 'slot:code', level: 'warn', msg: 'The NPU runtime did not start, exit 1' },
+    { id: 3, ts: ago(80), source: 'hal0', level: 'error', msg: 'Request cancelled by the caller' },
   ],
   next_since: 3,
 }
@@ -88,7 +91,7 @@ describe('activity logs tab', () => {
     restore.push(
       stubFetch({
         '/api/journal': {
-          entries: [{ id: 9, ts: '2026-12-08T08:59:10Z', source: 'hal0', level: 'info', msg: '<script>alert(1)</script> [31mred[0m' }],
+          entries: [{ id: 9, ts: ago(50), source: 'hal0', level: 'info', msg: '<script>alert(1)</script> [31mred[0m' }],
           next_since: 1,
         },
       }),

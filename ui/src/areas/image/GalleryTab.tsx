@@ -76,7 +76,7 @@ export function GalleryTab() {
         <ul className="im-grid">
           {items.map((i) => (
             <li key={i.name}>
-              <button type="button" className="im-thumb" aria-label={i.prompt} onClick={() => setOpen(i)}>
+              <button type="button" className="im-thumb" aria-label={i.prompt} data-tip={i.prompt} onClick={() => setOpen(i)}>
                 <img src={i.url} alt={i.prompt} loading="lazy" />
               </button>
             </li>
