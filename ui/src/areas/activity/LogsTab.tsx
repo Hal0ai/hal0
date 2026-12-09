@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLogsHistorical, useLogsStream, useSlotLogsStream, type JournalEntry, type JournalLevel } from '../../api/hooks/useLogs'
 import { useSlots } from '../../api/hooks/useSlots'
 import { useRoute, type Route } from '../../app/route'
-import { Button, Card, EmptyState, Select, StateMark, TextInput } from '../../ui'
+import { Button, Card, EmptyState, IconButton, Select, StateMark, TextInput } from '../../ui'
 import { COPY } from './copy'
 import { buildLogExport, createLogBuffer, type LogLine } from './log-buffer'
 import { withParam } from './params'
@@ -113,9 +113,7 @@ export function LogsTab({ route, onDiagnostics }: LogsTabProps) {
           <Button variant={wrap ? 'primary' : 'ghost'} size="sm" onClick={() => setWrap((w) => !w)}>
             {COPY.action.wrap}
           </Button>
-          <Button variant="ghost" size="sm" icon="down" onClick={download}>
-            {COPY.action.download}
-          </Button>
+          <IconButton icon="download" label={COPY.action.download} onClick={download} />
         </div>
         {lines.length === 0 ? (
           <EmptyState title={String(COPY.text.noLogs)} />

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { AgentMark, Chip, EmptyState, Icon, ListGrid, Menu, Segmented, count, type Column, type IconName } from '../../ui'
+import { AgentMark, Chip, EmptyState, Icon, IconButton, ListGrid, Menu, Segmented, count, type Column, type IconName } from '../../ui'
 import { TextInput } from '../../ui'
 import { bankLabel, memoryHow, readableTags, type BankRow, type MemoryHow } from '../../api/v2/memory'
 import type { MemoryItem } from '../../api/v2/types'
@@ -255,9 +255,7 @@ export function MemoriesTab(props: MemoriesTabProps) {
                 ? text.shown(narrowed ? items.length : page.length, total)
                 : count(total)}
         </span>
-        <button type="button" className="u-btn u-btn-ghost u-btn-sm" onClick={onExport}>
-          {COPY.action.export}
-        </button>
+        <IconButton icon="export" label={COPY.action.export} onClick={onExport} />
         <button type="button" className="u-btn u-btn-primary u-btn-sm" onClick={onAdd}>
           {COPY.action.add}
         </button>

@@ -155,8 +155,8 @@ describe('models tab', () => {
 
   test('test_update_all_counts_only_models_with_updates', () => {
     const m = tab()
-    const all = m.all('.slots-tools .u-btn').find((b) => (b.textContent ?? '').includes('Update all'))
-    expect(all?.textContent).toContain('(1)')
+    const all = m.all('.slots-tools .u-iconbtn').find((b) => (b.getAttribute('aria-label') ?? '').includes('Update all'))
+    expect(all?.getAttribute('aria-label')).toContain('(1)')
     m.unmount()
   })
 

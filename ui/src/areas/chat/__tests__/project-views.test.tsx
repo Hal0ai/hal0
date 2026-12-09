@@ -123,7 +123,7 @@ describe('deleting a project', () => {
     await waitForDom(() => q('.chat-gtitle') !== null, 'the project group')
     await click(q('.chat-gtitle'))
     await waitForDom(() => q('.u-drawer') !== null, 'the project drawer')
-    await click(byText('.u-drawer .u-btn', 'Delete'))
+    await click(document.querySelector('.u-drawer button[aria-label="Delete"]') as HTMLElement)
     await waitForDom(() => q('.u-modal') !== null, 'the delete dialog')
     expect(q('.u-modal')?.textContent).toContain('stay on disk')
     const input = q<HTMLInputElement>('.u-modal input')!
@@ -148,7 +148,7 @@ describe('deleting a project', () => {
     await click(q('.chat-gtitle'))
     await waitForDom(() => q('.u-drawer') !== null, 'the project drawer')
     await waitForDom(() => q('.u-drawer')?.textContent?.includes('README.md') === true, 'the files')
-    await click(byText('.u-drawer .u-btn', 'Delete'))
+    await click(document.querySelector('.u-drawer button[aria-label="Delete"]') as HTMLElement)
     await waitForDom(() => q('.u-modal') !== null, 'the delete dialog')
     expect(q('.u-modal')?.textContent?.toLowerCase()).not.toContain('delete the project folder')
     expect(q('.u-modal')?.textContent).toContain('stay on disk')

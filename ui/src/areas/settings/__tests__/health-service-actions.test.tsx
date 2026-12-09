@@ -37,7 +37,7 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-const buttonLabelled = (label: string) => [...document.querySelectorAll<HTMLElement>('.se-hrow .acts .u-btn')].find((b) => b.textContent?.trim() === label)
+const buttonLabelled = (label: string) => [...document.querySelectorAll<HTMLElement>('.se-hrow .acts button[aria-label]')].find((b) => b.getAttribute('aria-label')?.startsWith(`${label} `))
 
 describe('Health: start, stop and restart', () => {
   test('test_start_runs_without_asking_when_the_service_is_down', async () => {

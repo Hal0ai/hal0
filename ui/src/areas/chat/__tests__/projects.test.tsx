@@ -80,7 +80,7 @@ describe('project drawer', () => {
         onChange={async () => {}}
       />,
     )
-    const deleteButton = [...document.querySelectorAll('.u-drawer .u-btn')].find((b) => b.textContent === 'Delete') as HTMLButtonElement
+    const deleteButton = document.querySelector('.u-drawer button[aria-label="Delete"]') as HTMLButtonElement
     await act(async () => {
       deleteButton.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })
@@ -118,7 +118,7 @@ describe('project drawer', () => {
         onChange={async () => {}}
       />,
     )
-    const deleteButton = [...document.querySelectorAll('.u-drawer .u-btn')].find((b) => b.textContent === 'Delete') as HTMLButtonElement
+    const deleteButton = document.querySelector('.u-drawer button[aria-label="Delete"]') as HTMLButtonElement
     await act(async () => {
       deleteButton.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     })

@@ -98,7 +98,7 @@ describe('about', () => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
     mount(<About />)
     await settle()
-    await click('#seAbout .u-btn')
+    await click('#seAbout .u-iconbtn')
     await settle()
     const copied = String((writeText.mock.calls[0] as unknown[] | undefined)?.[0] ?? '')
     expect(copied).toContain('hal0')

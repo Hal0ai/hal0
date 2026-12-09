@@ -187,12 +187,12 @@ describe('health', () => {
     const m = mount(<Health />)
     await settle()
     // A check with no unit has no fix action.
-    expect(m.all('.se-hrow .acts .u-btn').length).toBe(1)
-    await m.click('.se-hrow .acts .u-btn')
+    expect(m.all('.se-hrow .acts .u-iconbtn').length).toBe(1)
+    await m.click('.se-hrow .acts .u-iconbtn')
     await settle()
     expect(m.text()).toContain('The restart did not finish')
     expect(m.text()).toContain('One image failed to pull')
-    expect(m.all('.se-hrow .acts .u-btn').length).toBe(1)
+    expect(m.all('.se-hrow .acts .u-iconbtn').length).toBe(1)
   })
 })
 

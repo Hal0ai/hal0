@@ -181,7 +181,7 @@ describe('composer', () => {
         onSwitchAgent={() => {}}
       />,
     )
-    expect(m.text()).toContain('Stop')
+    expect(m.all('button[aria-label="Stop"]').length).toBe(1)
     expect(m.q('.chat-send').getAttribute('aria-label')).toBe('Steer')
     m.unmount()
   })

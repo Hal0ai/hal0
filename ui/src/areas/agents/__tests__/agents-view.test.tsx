@@ -420,7 +420,7 @@ describe('agents page: wrong-data fixes', () => {
     expect(one('.agents-page-in textarea')).toBeNull()
     expect(one('.u-banner-warn')?.textContent).toContain('Slot img not loaded')
     const btn = one('.u-banner-warn button')
-    expect(btn?.textContent).toBe('Load slot img')
+    expect(btn?.getAttribute('aria-label')).toBe('Load slot img')
     await click(btn)
     expect(posts.some((u) => u.endsWith('/api/slots/img/load'))).toBe(true)
     const row = slotRow('img')

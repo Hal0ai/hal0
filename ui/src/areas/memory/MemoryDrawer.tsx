@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { AgentMark, Button, Drawer, Icon, KeyValue, TextInput } from '../../ui'
+import { AgentMark, Button, Drawer, Icon, IconButton, KeyValue, TextInput } from '../../ui'
 import { isPromoted, memoryHow, useBankGraph, useMemoryHistory } from '../../api/v2/memory'
 import type { MemoryItem } from '../../api/v2/types'
 import { shortDate } from './filter'
@@ -52,9 +52,7 @@ export function MemoryDrawer(props: MemoryDrawerProps) {
       onClose={onClose}
       footer={
         <>
-          <Button variant="ghost" size="sm" onClick={() => setEditing((e) => !e)}>
-            {COPY.action.edit}
-          </Button>
+          <IconButton icon="edit" label={COPY.action.edit} onClick={() => setEditing((e) => !e)} />
           {wrong ? (
             <Button variant="ghost" size="sm" onClick={onRestore}>
               {COPY.action.restore}
@@ -65,9 +63,7 @@ export function MemoryDrawer(props: MemoryDrawerProps) {
             </Button>
           )}
           <span className="mm-spacer" />
-          <Button variant="danger" size="sm" onClick={onDelete}>
-            {COPY.action.delete}
-          </Button>
+          <IconButton icon="trash" tone="danger" label={COPY.action.delete} onClick={onDelete} />
         </>
       }
     >

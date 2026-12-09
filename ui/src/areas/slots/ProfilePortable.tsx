@@ -2,7 +2,7 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
-import { Banner, Button, Field, Modal, Switch, TextInput, toast } from '../../ui'
+import { Banner, Button, Field, IconButton, Modal, Switch, TextInput, toast } from '../../ui'
 import { COPY, say } from './copy'
 
 const fill = (t: string, v: Record<string, string>) => t.replace(/\{(\w+)\}/g, (_, k: string) => v[k] ?? '')
@@ -134,7 +134,7 @@ export function ImportProfile() {
   const [open, setOpen] = useState(false)
   return (
     <>
-      <Button variant="ghost" size="sm" icon="file" onClick={() => setOpen(true)}>{COPY.label.importProfile}</Button>
+      <IconButton icon="import" label={COPY.label.importProfile} onClick={() => setOpen(true)} />
       {open ? <ImportModal onClose={() => setOpen(false)} onDone={() => { setOpen(false); void qc.invalidateQueries({ queryKey: ['profiles'] }) }} /> : null}
     </>
   )

@@ -21,7 +21,7 @@ function stub(over: { dry?: Record<string, unknown>; commit?: { status: number; 
   }))
 }
 const button = (label: string): HTMLButtonElement => {
-  const b = [...document.body.querySelectorAll('button')].find((x) => (x.textContent ?? '').trim() === label)
+  const b = [...document.body.querySelectorAll('button')].find((x) => (x.textContent ?? '').trim() === label || x.getAttribute('aria-label') === label)
   if (!b) throw new Error(`no button "${label}"`)
   return b as HTMLButtonElement
 }

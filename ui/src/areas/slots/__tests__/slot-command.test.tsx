@@ -58,7 +58,7 @@ describe('slot drawer launch command', () => {
     expect(head.contains(cmd) || cmd.contains(head)).toBe(false)
     expect(cmd.textContent).toBe(`${long} -m qwen3`)
     expect(cmd.textContent).not.toContain('Launch command')
-    const copy = [...document.body.querySelectorAll('button')].find((b) => b.textContent === 'Copy command') as HTMLElement
+    const copy = [...document.body.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Copy command') as HTMLElement
     expect(copy).toBeTruthy()
     expect(cmd.contains(copy)).toBe(false)
   })

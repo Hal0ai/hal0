@@ -265,7 +265,7 @@ describe('memory drawer', () => {
     serveFetch()
     const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', id: 'mem-1', params: { bank: 'hal0:shared' } }} />)
     await settle()
-    const labels = [...document.querySelectorAll('.u-ov-foot button')].map((b) => b.textContent)
+    const labels = [...document.querySelectorAll('.u-ov-foot button')].map((b) => b.textContent || b.getAttribute('aria-label'))
     expect(labels).toEqual([COPY.action.edit, COPY.action.markWrong, COPY.action.delete])
     m.unmount()
   })
@@ -302,7 +302,7 @@ describe('memory drawer', () => {
     const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', id: 'mem-1', params: { bank: 'hal0:shared' } }} />)
     await settle()
     const before = rowsOf(m).length
-    const del = [...document.querySelectorAll('.u-ov-foot button')].find((b) => b.textContent === COPY.action.delete) as HTMLElement
+    const del = [...document.querySelectorAll('.u-ov-foot button')].find((b) => b.getAttribute('aria-label') === COPY.action.delete) as HTMLElement
     await click(del)
     await settle()
     expect(rowsOf(m).length).toBe(before)

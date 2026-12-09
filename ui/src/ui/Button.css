@@ -37,7 +37,11 @@
   background: var(--err-soft);
 }
 .u-btn:disabled {
-  opacity: 0.5;
+  /* Neutral for every variant: a disabled primary must not keep its accent. */
+  background: var(--bg-2);
+  border-color: var(--line);
+  color: var(--fg-4);
+  opacity: 0.6;
   cursor: default;
 }
 .u-btn[aria-busy='true'] {
@@ -71,4 +75,12 @@
 .u-iconbtn-ok {
   color: var(--ok);
   border-color: var(--ok-line);
+}
+
+.u-iconbtn-danger {
+  color: var(--err);
+}
+.u-iconbtn-danger:hover:not(:disabled) {
+  color: var(--err);
+  background: var(--err-soft);
 }

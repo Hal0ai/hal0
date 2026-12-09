@@ -1,4 +1,4 @@
-import { Banner, Button, Card, ListGrid, Menu, StateMark, Unavailable, type Column, type Tone } from '../../ui'
+import { Banner, Button, Card, IconButton, ListGrid, Menu, StateMark, Unavailable, type Column, type Tone } from '../../ui'
 import { useMemoryModels, type BankRow, type EngineSlot, type EngineState, type MemoryModels } from '../../api/v2/memory'
 import type { SlotLike } from '../../api/v2/types'
 import { useSlotModelLabel } from '../slots/useSlotModelLabel'
@@ -157,17 +157,11 @@ export function ModelsTab(props: ModelsTabProps) {
           <span className="mm-spacer" />
           {engineOn ? (
             <>
-              <Button variant="ghost" size="sm" icon="refresh" onClick={() => onEngine('restart')}>
-                {COPY.action.restart}
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => onEngine('stop')}>
-                {COPY.action.stop}
-              </Button>
+              <IconButton icon="refresh" label={`${COPY.action.restart} ${COPY.label.engine}`} onClick={() => onEngine('restart')} />
+              <IconButton icon="stop" label={`${COPY.action.stop} ${COPY.label.engine}`} onClick={() => onEngine('stop')} />
             </>
           ) : (
-            <Button variant="primary" size="sm" onClick={() => onEngine('start')}>
-              {COPY.action.startMemory}
-            </Button>
+            <IconButton icon="play" framed="ok" label={COPY.action.startMemory} onClick={() => onEngine('start')} />
           )}
         </div>
       </Card>

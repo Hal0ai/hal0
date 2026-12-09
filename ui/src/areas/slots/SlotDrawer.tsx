@@ -2,7 +2,7 @@
 import { useState } from 'react'
 import { toHash } from '../../app/route'
 import { useAreaQuery } from '../../api/v2'
-import { AgentMarks, Button, bytes, Drawer, Icon, SlotPill, StateMark } from '../../ui'
+import { AgentMarks, Button, bytes, Drawer, Icon, IconButton, SlotPill, StateMark } from '../../ui'
 import { COPY, say } from './copy'
 import { copyWithToast } from '../../ui/CopyButton'
 import { ROUTES, ctxLabel, deviceKey, stateTip, stateTone, type BackendRow, type ProfileRow, type SlotRow } from './rows'
@@ -29,9 +29,9 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
   const act = (kind: SlotAction['kind']) => () => row && onAction({ kind, row })
   const live = row?.state === 'loaded' || row?.state === 'loading'
   const primary = live ? (
-    <Button variant="ghost" size="sm" onClick={act('unload')}>{COPY.action.unload}</Button>
+    <IconButton icon="stop" label={COPY.action.unload} onClick={act('unload')} />
   ) : row?.model ? (
-    <Button variant="ghost" size="sm" onClick={act('load')}>{COPY.action.load}</Button>
+    <IconButton icon="play" label={COPY.action.load} onClick={act('load')} />
   ) : null
   return (
     <Drawer
@@ -42,10 +42,10 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
         row ? (
           <>
             {primary}
-            {row.state === 'loaded' || row.state === 'failed' ? <Button variant="ghost" size="sm" onClick={act('restart')}>{COPY.action.restart}</Button> : null}
+            {row.state === 'loaded' || row.state === 'failed' ? <IconButton icon="refresh" label={COPY.action.restart} onClick={act('restart')} /> : null}
             <span className="slots-drawer-gap" />
-            <Button variant="ghost" size="sm" onClick={act('rename')}>{COPY.action.rename}</Button>
-            <Button variant="danger" size="sm" onClick={act('delete')}>{COPY.action.delete}</Button>
+            <IconButton icon="edit" label={COPY.action.rename} onClick={act('rename')} />
+            <IconButton icon="trash" tone="danger" label={COPY.action.delete} onClick={act('delete')} />
           </>
         ) : null
       }
@@ -60,8 +60,8 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
             <div className="slots-drawer-bad" role="alert">
               <Icon name="warn" />
               <span>{row.reason}</span>
-              <Button variant="ghost" size="sm" onClick={act('swap')}>{COPY.action.swap}</Button>
-              <Button variant="ghost" size="sm" onClick={act('logs')}>{COPY.action.logs}</Button>
+              <IconButton icon="put" label={COPY.action.swap} onClick={act('swap')} />
+              <IconButton icon="file" label={COPY.action.logs} onClick={act('logs')} />
             </div>
           ) : null}
           <h3 className="slots-drawer-head">{COPY.label.address}</h3>
@@ -72,7 +72,7 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
           <h3 className="slots-drawer-head">{COPY.label.model}</h3>
           <div className="slots-drawer-model">
             <b>{row.modelName ?? row.model ?? COPY.label.noModel}</b>
-            <Button variant="ghost" size="sm" icon="put" onClick={act('swap')}>{COPY.action.swap}</Button>
+            <IconButton icon="put" label={COPY.action.swap} onClick={act('swap')} />
           </div>
           <div className="slots-tiles">
             <span><i>{COPY.label.runsOn}</i><b>{deviceKey(row.backend.split('·').pop()?.trim() ?? row.backend).toUpperCase()}</b></span>
@@ -108,7 +108,7 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
             <div className="slots-command-box">
               <code className="slots-command">{resolved.data.argv.join(' ')}</code>
               <div className="slots-command-actions">
-                <Button variant="ghost" size="sm" icon="copy" onClick={() => copyWithToast((resolved.data.argv ?? []).join(' '))}>{COPY.label.launchCopy}</Button>
+                <IconButton icon="copy" label={COPY.label.launchCopy} onClick={() => copyWithToast((resolved.data.argv ?? []).join(' '))} />
               </div>
             </div>
           ) : resolved.status === 'unavailable' ? (
@@ -133,7 +133,7 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
               <dd>{backend?.channel ?? '–'}</dd>
               <dt>{COPY.label.log}</dt>
               <dd>
-                <Button variant="ghost" size="sm" icon="file" onClick={act('logs')}>{COPY.action.logs}</Button>
+                <IconButton icon="file" label={COPY.action.logs} onClick={act('logs')} />
               </dd>
             </dl>
           ) : null}
