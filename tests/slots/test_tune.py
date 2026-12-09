@@ -32,6 +32,11 @@ def test_no_table_is_profile_verbatim():
         "reasoning_budget": -1,
         "vision": "auto",
         "speculation": "auto",
+        "parallel": None,
+        "batch_size": 512,
+        "ubatch_size": None,
+        "kv_cache_type": None,
+        "flash_attn": None,
         "sources": {k: "profile" for k in TUNE_KEYS},
     }
 
@@ -85,6 +90,11 @@ def test_tune_restart_keys():
         "reasoning_budget",
         "vision",
         "speculation",
+        "parallel",
+        "batch_size",
+        "ubatch_size",
+        "kv_cache_type",
+        "flash_attn",
     }
 
 

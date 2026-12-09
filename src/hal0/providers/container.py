@@ -119,7 +119,7 @@ from hal0.slots.naming import (
     slot_unit_name,
 )
 from hal0.slots.state import RunnerFamilyMismatch, SlotModelRuntimeMismatch, SlotSpawnFailed
-from hal0.slots.tune import EffectiveTune, effective_tune
+from hal0.slots.tune import EffectiveTune, effective_tune, quick_tune_tokens
 from hal0.system.seam import SeamTimeout, SystemCtlSeam, is_hal0_service_user
 
 #: Existence probe for GPU device nodes (/dev/kfd, /dev/dri/renderD*), used by
@@ -1886,6 +1886,9 @@ def _resolve_llama_scalars(
     profile_reasoning, slot_reasoning, effort_unavailable = _reasoning_segments(
         tune, runner, str(image)
     )
+    # Quick tuning the slot set (#4585) rides the slot layer with the typed
+    # reasoning tokens, after the profile's flags.
+    slot_reasoning = [*slot_reasoning, *quick_tune_tokens(tune)]
 
     slot_metrics_raw = slot_cfg.get("metrics")
     gpu_index = slot_cfg.get("gpu_index")

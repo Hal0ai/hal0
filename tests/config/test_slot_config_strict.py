@@ -398,6 +398,11 @@ def test_tune_keys_follow_the_field_order() -> None:
         "reasoning_budget",
         "vision",
         "speculation",
+        "parallel",
+        "batch_size",
+        "ubatch_size",
+        "kv_cache_type",
+        "flash_attn",
     )
 
 
