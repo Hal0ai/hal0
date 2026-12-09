@@ -2,6 +2,7 @@
 //
 // One list, one template: the state mark, the slot, the model, the device, the
 // context, the memory, the speed, the agents and the row actions.
+import { SlotLimits } from './SlotLimits'
 import { AgentMarks, bytes, EmptyState, Icon, IconButton, laneOf, ListGrid, Menu, SlotPill, StateMark, Tip, type Column } from '../../ui'
 import { COPY, say } from './copy'
 import { ctxLabel, type MemorySlot, deviceKey, slotGroups, stateTone, stateTip, speedLabel, type SlotRow } from './rows'
@@ -191,6 +192,7 @@ export function SlotsTab({ rows, pending, onAction, onOpen, onCreate, memory, on
           </span>
         </button>
       ) : null}
+      <div className="slots-limits"><SlotLimits /></div>
     </div>
   )
 }

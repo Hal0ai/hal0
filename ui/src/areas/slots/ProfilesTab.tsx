@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { Banner, Button, Chip, ConfirmModal, EmptyState, Field, Icon, IconButton, ListGrid, Menu, Modal, SlotPill, StateMark, TextInput, type Column } from '../../ui'
 import { COPY, say } from './copy'
+import { exportProfile, ImportProfile } from './ProfilePortable'
 import { ctxLabel, isValidProfileName, profileMark, type ProfileRow } from './rows'
 
 export type ProfileActionKind = 'clone' | 'edit' | 'delete' | 'save' | 'restore'
@@ -33,6 +34,7 @@ function ProfileActions({ profile, pending, onAction }: { profile: ProfileRow; p
   const items = [
     { key: 'edit', label: COPY.action.edit, icon: 'edit' as const, onSelect: () => onAction({ kind: 'edit', profile }) },
     { key: 'clone', label: COPY.action.duplicate, icon: 'copy' as const, onSelect: () => onAction({ kind: 'clone', profile }) },
+    { key: 'export', label: COPY.label.exportProfile, icon: 'save' as const, onSelect: () => void exportProfile(profile.name) },
     ...(profile.builtIn && profile.edited ? [{ key: 'restore', label: COPY.label.restoreDefault, icon: 'refresh' as const, onSelect: () => onAction({ kind: 'restore', profile }) }] : []),
     ...(profile.builtIn
       ? []
@@ -272,6 +274,7 @@ export function ProfilesTab({ profiles, pending, onAction }: ProfilesTabProps) {
 
   return (
     <div className="slots-tab">
+      <div className="slots-limits"><ImportProfile /></div>
       <ListGrid<ProfileRow>
         id="profiles"
         columns={profileColumns(pending, onProfileAction)}

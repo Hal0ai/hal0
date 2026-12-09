@@ -369,6 +369,18 @@ export const handlers: MockHandler[] = [
     },
   },
   {
+    method: 'GET',
+    path: new RegExp(`^/api/slots/${ID}/resolved$`),
+    reply: (req, state) => {
+      const m = req.url.pathname.match(new RegExp(`^/api/slots/${ID}/resolved$`)) as RegExpMatchArray
+      const name = decodeURIComponent(m[1])
+      const slot = storeFor(state).slots.find((s) => s.name === name)
+      if (!slot) return missing()
+      const argv = slot.model ? ['llama-server', '-m', String(slot.model), '--port', '8101', '-fa', 'on'] : null
+      return ok({ name, argv, provenance: [], removed: 0, footprint: null })
+    },
+  },
+  {
     method: 'POST',
     path: new RegExp(`^/api/slots/${ID}/(load|unload|restart|swap)$`),
     reply: (req, state) => {
