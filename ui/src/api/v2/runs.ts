@@ -25,12 +25,12 @@ export const runsKey = ['runs'] as const
 
 /** The run and its children. */
 export function useRunTree(rootId: string): AreaQuery<RunTreeNode> {
-  return useAreaQuery<RunTreeNode>(runTreeKey(rootId), V2.runTree(rootId))
+  return useAreaQuery<RunTreeNode>(runTreeKey(rootId), V2.runTree(rootId), { enabled: Boolean(rootId) })
 }
 
 /** The open questions of a run tree. */
 export function useRunApprovals(rootId: string): AreaQuery<ApprovalRequest[]> {
-  return useAreaQuery<ApprovalRequest[]>(runApprovalsKey(rootId), V2.runApprovals(rootId))
+  return useAreaQuery<ApprovalRequest[]>(runApprovalsKey(rootId), V2.runApprovals(rootId), { enabled: Boolean(rootId) })
 }
 
 /** Start a run. The body names the agent, the task and whether it writes. */
