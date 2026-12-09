@@ -100,6 +100,7 @@ export const COPY: Copy = {
     output: 'Output',
     download: 'Download',
     closeImage: 'Close',
+    copyCode: 'Copy code',
     forget: 'Forget',
     forgotten: 'forgotten',
     plainText: 'Plain text',
