@@ -50,6 +50,37 @@ export function mergeEvents(history: ActivityRecord[], stream: ActivityRecord[])
   })
 }
 
+const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {})
+
+/** The task a board event is about: its title when the payload carries one (the upstream result is `{ task }`), else its id. */
+export function boardTaskLabel(r: ActivityRecord): string {
+  for (const side of [r.after, r.before]) {
+    const o = obj(side)
+    const title = str(obj(o.task).title) || str(o.title)
+    if (title) return title
+  }
+  return str(r.target)
+}
+
+/** Who did it, in words: the agent, or "you" for the dashboard and the command line. */
+export function actorWords(actor: string | null | undefined): string {
+  const agent = actorName(actor)
+  if (agent) return agent
+  return actor === 'system' ? 'hal0' : 'you'
+}
+
+/**
+ * The line a person reads for an event. A board event says who did what to which task, because
+ * the verb alone ("Updated a task") names neither (#4574); every other event keeps its message.
+ */
+export function eventLine(r: ActivityRecord): string {
+  const base = r.message ?? r.action ?? ''
+  if (r.category !== 'board') return base
+  const task = boardTaskLabel(r)
+  return `${base}${task ? `: ${task}` : ''} (${actorWords(r.actor)})`
+}
+
 export function eventRows(records: ActivityRecord[], now: Date): EventRow[] {
   return records.map((r) => {
     const ts = Date.parse(r.ts ?? '')
