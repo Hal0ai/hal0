@@ -2,9 +2,11 @@ import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useRoute, type Route } from '../../../app/route'
 import { useServices } from '../../../api/hooks/useServices'
+import { useDoctor, type DoctorDiagnosis } from '../../../api/hooks/useDoctor'
 import { useServicesHealth, useServiceRepair, type ServiceEntry } from '../../../api/hooks/useServicesHealth'
 import { Banner, Button, Card, EmptyState, StateMark } from '../../../ui'
 import { COPY, text } from '../copy'
+import { fill } from '../pending'
 import { Row } from '../Row'
 
 /** A service stopped on purpose (on demand) is idle, not failed. */
@@ -12,6 +14,29 @@ export const toneOf = (s: ServiceEntry): 'ok' | 'idle' | 'err' =>
   s.up ? 'ok' : s.state === 'stopped' ? 'idle' : 'err'
 
 const ROW_CLASS = { ok: 'pass', idle: 'idle', err: 'fail' } as const
+
+const DOCTOR_CLASS: Record<string, string> = { info: 'pass', warn: 'warn', fail: 'fail', critical: 'fail' }
+const DOCTOR_TONE: Record<string, 'ok' | 'warn' | 'err'> = { info: 'ok', warn: 'warn', fail: 'err', critical: 'err' }
+
+function DoctorRow({ d }: { d: DoctorDiagnosis }) {
+  const tone = DOCTOR_TONE[d.severity] ?? 'warn'
+  return (
+    <div className={`se-hrow ${DOCTOR_CLASS[d.severity] ?? 'warn'}`} id={`se-d-${d.id}`}>
+      <span className="se-gl">
+        <StateMark tone={tone} tip={tone === 'ok' ? COPY.state.ok : tone === 'warn' ? COPY.state.warn : COPY.state.err} />
+      </span>
+      <div>
+        <b>{d.summary}</b>
+        {d.detail ? <div className="f">{d.detail}</div> : null}
+        {d.next_steps.length > 0 ? (
+          <div className="f">
+            {text('doctorFix')}: {d.next_steps.map((n) => n.label).join(' · ')}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
+}
 
 /** Health: the checks the box answers for itself, and a way to restart what is down. */
 export function Health() {
@@ -22,6 +47,8 @@ export function Health() {
   const [, go] = useRoute()
   const [error, setError] = useState<string | null>(null)
   const [fixing, setFixing] = useState<string | null>(null)
+  const [doctorOn, setDoctorOn] = useState(false)
+  const doctor = useDoctor(doctorOn)
 
   const unitFor = (id: string): string | undefined =>
     services.services.find((s) => s.id === id)?.unit ?? undefined
@@ -50,6 +77,12 @@ export function Health() {
       </Button>
     </span>
   )
+
+  const runDoctor = () => {
+    if (!doctorOn) setDoctorOn(true)
+    else void doctor.refetch()
+  }
+  const findings = (doctor.data?.diagnoses ?? []).filter((d) => d.severity !== 'info')
 
   return (
     <>
@@ -80,6 +113,32 @@ export function Health() {
           })}
         </div>
         {error ? <Banner tone="err" title={error} /> : null}
+      </Card>
+      <Card
+        title={COPY.label.doctor}
+        tip={COPY.tip.doctor}
+        actions={
+          <span id="se-doctor-run">
+            <Button variant="ghost" size="sm" icon="refresh" pending={doctor.isFetching} onClick={runDoctor}>
+              {COPY.action.runDoctor}
+            </Button>
+          </span>
+        }
+      >
+        <div id="se-doctor" tabIndex={-1}>
+          {!doctorOn ? <EmptyState title={text('doctorNotRun')} /> : null}
+          {doctor.isError ? <Banner tone="err" title={doctor.error instanceof Error && doctor.error.message ? doctor.error.message : text('doctorFailed')} /> : null}
+          {doctor.data ? (
+            <>
+              <Row id="se-doctor-verdict" label={fill(text('doctorVerdict'), { verdict: doctor.data.verdict })}>
+                {findings.length === 0 ? <span className="se-dim">{text('doctorClean')}</span> : null}
+              </Row>
+              {findings.map((d) => (
+                <DoctorRow d={d} key={d.id} />
+              ))}
+            </>
+          ) : null}
+        </div>
       </Card>
       <Card title={COPY.label.logs}>
         <Row id="se-logs" label={text('logsRow')} desc={text('logsDesc')}>

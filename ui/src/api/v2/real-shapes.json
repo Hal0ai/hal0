@@ -1372,6 +1372,31 @@
       "shape": {
         "sessions": []
       }
+    },
+    {
+      "method": "GET",
+      "path": "/api/doctor",
+      "shape": {
+        "diagnoses": [
+          {
+            "confidence": "string",
+            "detail": "string",
+            "evidence": [
+              {
+                "data": {},
+                "kind": "string",
+                "summary": "string"
+              }
+            ],
+            "fixable": "boolean",
+            "id": "string",
+            "next_steps": [],
+            "severity": "string",
+            "summary": "string"
+          }
+        ],
+        "verdict": "string"
+      }
     }
   ],
   "unserved": [

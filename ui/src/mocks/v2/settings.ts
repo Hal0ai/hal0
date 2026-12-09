@@ -293,6 +293,27 @@ export const handlers: MockHandler[] = [
   },
   { method: 'GET', path: rx('/api/hardware'), reply: (_r, s) => ok(hardware(s)) },
   { method: 'GET', path: rx('/api/services'), reply: () => ok({ services: [], mdns: { available: true, hostname: 'hal0.local', base_advertised: false, advertised: [] } }) },
+  {
+    method: 'GET',
+    path: rx('/api/doctor'),
+    reply: () =>
+      ok({
+        verdict: 'warn',
+        diagnoses: [
+          { id: 'HAL0-API-UP', severity: 'info', confidence: 'high', summary: 'The API answers', detail: '', fixable: false, evidence: [], next_steps: [] },
+          {
+            id: 'HAL0-SLOT-IMAGES',
+            severity: 'warn',
+            confidence: 'high',
+            summary: 'One slot image failed to pull',
+            detail: 'The image stays out of date until it pulls.',
+            fixable: false,
+            evidence: [{ kind: 'text', summary: 'pull failed', data: {} }],
+            next_steps: [{ kind: 'command', label: 'Run: hal0 update', target: 'hal0 update' }],
+          },
+        ],
+      }),
+  },
   { method: 'GET', path: rx('/api/services/health'), reply: (_r, s) => ok(serviceHealth(s)) },
   { method: 'GET', path: rx('/api/profiles'), reply: (_r, s) => ok(profiles(s)) },
   {
