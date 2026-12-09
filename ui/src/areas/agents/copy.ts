@@ -8,6 +8,8 @@ export const fill = (tpl: string, values: Record<string, string | number>): stri
 export const COPY: Copy = {
   ...emptyCopy(),
   label: {
+    approvalSmart: 'Smart',
+    approvalManual: 'Manual',
     seeImages: 'See images',
     builtIn: 'built in',
     off: 'off',
@@ -196,11 +198,12 @@ export const COPY: Copy = {
     noReport: 'The plugin has not reported yet',
   },
   text: {
+    serviceWide: 'Applies to all Hermes profiles, not only this one.',
     approvalsTitle: 'Command approvals',
     approvalsNow: 'Now: {mode}',
     approvalsDrift: 'Hermes is running {rendered}, not {effective}.',
-    approvalsSmart: 'Smart: Hermes asks only for risky commands.',
-    approvalsManual: 'Manual: Hermes asks before every command.',
+    approvalsSmart: 'Asks only before risky commands.',
+    approvalsManual: 'Asks before every command.',
     loosenTitle: 'Loosen command approvals?',
     loosenBody: 'Hermes will run more commands without asking you. It restarts to apply this.',
     restartDone: 'Restarted.',
