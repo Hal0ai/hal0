@@ -24,6 +24,7 @@ export const text = {
   engineVersion: (v: string) => `Engine ${v}`,
   kindLabel: (kind: string) => ({ fact: 'Fact', event: 'Event', learned: 'Learned' })[kind] ?? 'Fact',
   howLabel: (how: string) => ({ asked: 'Asked for', hook: 'Saved by a hook', consolidated: 'Written by consolidation' })[how] ?? 'Asked for',
+  loadMore: (n: number) => `Load ${n} more`,
   shown: (n: number, total: number) => `${n} of ${total} shown`,
   newest: (n: number, total: number) => `Newest ${n} of ${total}`,
   results: (n: number) => `${n} ${n === 1 ? 'match' : 'matches'}`,

@@ -19,6 +19,7 @@ import {
   useMemoryEngine,
   useMemoryItem,
   useMemoryItems,
+  useMemoryPages,
   useMemorySearch,
   useRefreshMentalModel,
   useRetryFailedOperations,
@@ -59,7 +60,8 @@ export function MemoryView({ route }: { route: Route }) {
   const agentsQ = useAgents()
   const engineQ = useMemoryEngine()
   const sharedQ = useMemoryItems(SHARED_BANK)
-  const itemsQ = useMemoryItems(bank)
+  const pages = useMemoryPages(bank)
+  const itemsQ = pages.items
   const searchQ = useMemorySearch(bank, tab === 'memories' ? filters.q : '')
   const oneQ = useMemoryItem(route.id ?? null)
   const slotsQ = useSlots()
@@ -218,8 +220,11 @@ export function MemoryView({ route }: { route: Route }) {
       {tab === 'memories' ? (
         <MemoriesTab
           items={shown}
-          total={items.length}
+          total={pages.total ?? banks.find((b) => b.id === bank)?.memories ?? items.length}
           page={items}
+          hasMore={pages.hasMore}
+          loadingMore={pages.loadingMore}
+          onLoadMore={pages.loadMore}
           searching={searching}
           searchFellBack={searchFellBack}
           banks={banks}
