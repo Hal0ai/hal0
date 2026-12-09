@@ -1,9 +1,15 @@
 import { useState } from 'react'
 import { Banner, Card, ConfirmModal, IconButton, ListGrid, StateMark, Unavailable, toast, type Column, type Tone } from '../../ui'
 import { COPY } from './copy'
-import { modelState, useCancelInstall, useCatalog, useDeleteFile, useFiles, useInstall, useRemoveModel, type Action, type CatalogModel, type DiskFile, type ModelState } from './api'
+import { modelState, groupOf, useCancelInstall, useCatalog, useDeleteFile, useFiles, useInstall, useRemoveModel, type Action, type CatalogModel, type DiskFile, type ModelState } from './api'
 
 const TONE: Record<ModelState, Tone> = { installing: 'warn', failed: 'err', wont_fit: 'err', installed: 'ok', partial: 'warn', empty: 'idle' }
+const GROUPS = [
+  { key: 'image', label: COPY.label.groupImage },
+  { key: 'edit', label: COPY.label.groupEdit },
+  { key: 'video', label: COPY.label.groupVideo },
+  { key: 'upscale', label: COPY.label.groupUpscale },
+] as const
 const attempt = (fn: Action, failed: string) => () => void Promise.resolve(fn()).catch(() => toast(failed))
 
 export function ModelsTab() {
@@ -26,7 +32,10 @@ export function ModelsTab() {
     { key: 'mark', header: '', kind: 'mark', phone: 'line', cell: (m) => <StateMark tone={TONE[modelState(m)]} tip={COPY.state[modelState(m)]} /> },
     { key: 'name', header: COPY.label.model, kind: 'text', phone: 'line', cell: (m) => m.label, tip: (m) => m.fit?.reason ?? m.label },
     { key: 'size', header: COPY.label.size, kind: 'num', phone: 'drop', cell: (m) => `${m.state === 'complete' ? m.approx_gb : m.missing_gb} GB` },
-    { key: 'state', header: '', kind: 'pill', phone: 'drop', cell: (m) => COPY.label[modelState(m)] },
+    { key: 'state', header: '', kind: 'pill', phone: 'drop', cell: (m) => (
+        <span data-tip={m.fit?.reason ?? undefined}>{COPY.label[modelState(m)]}</span>
+      ),
+    },
     {
       key: 'actions',
       header: '',
@@ -37,7 +46,7 @@ export function ModelsTab() {
         if (st === 'installing') return <IconButton icon="stop" label={COPY.tip.cancelInstall} onClick={attempt(() => cancelInstall.run(m.id), String(COPY.text.cancelInstallFailed))} />
         return (
           <>
-            {m.state !== 'complete' ? <IconButton icon="play" label={`${COPY.tip.install} ${m.label}`} pending={install.pending} disabledReason={st === 'wont_fit' ? (m.fit?.reason ?? COPY.label.wont_fit) : undefined} onClick={attempt(() => install.run(m.id), String(COPY.text.installFailed))} /> : null}
+            {m.state !== 'complete' ? <IconButton icon="download" label={`${COPY.tip.install} ${m.label}`} pending={install.pending} disabledReason={st === 'wont_fit' ? (m.fit?.reason ?? COPY.label.wont_fit) : undefined} onClick={attempt(() => install.run(m.id), String(COPY.text.installFailed))} /> : null}
             {m.state !== 'none' ? <IconButton icon="trash" label={`${COPY.tip.remove} ${m.label}`} onClick={() => setRemoving(m)} /> : null}
           </>
         )
@@ -52,7 +61,7 @@ export function ModelsTab() {
         <Banner key={m.id} tone="err" title={`${m.label}: ${m.job?.error ?? COPY.label.failed}`} />
       ))}
       <Card title={COPY.label.catalog} tip={store.free_gb != null ? `${COPY.label.free}: ${store.free_gb} GB` : undefined}>
-        <ListGrid id="image-models" columns={columns} groups={[{ key: 'all', rows: models }]} rowKey={(m) => m.id} empty={String(COPY.text.noModels)} />
+        <ListGrid id="image-models" columns={columns} groups={GROUPS.map((g) => ({ key: g.key, label: g.label, rows: models.filter((m) => groupOf(m) === g.key) })).filter((g) => g.rows.length > 0)} rowKey={(m) => m.id} empty={String(COPY.text.noModels)} />
       </Card>
       <Card title={COPY.label.files}>
         <ListGrid
