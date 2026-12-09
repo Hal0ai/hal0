@@ -34,7 +34,8 @@ describe('board kanban', () => {
     restore = stubFetch({ '/api/board/boards': boards, '/api/board/board': board([]) })
     const m = mount(<BoardView route={route} />)
     await tick()
-    expect(m.text()).toContain('No tasks yet')
+    expect(m.all('.bd-col')).toHaveLength(8)
+    expect(m.q('[data-column=ready] .bd-col-empty').textContent).toBe('No tasks')
     m.unmount()
   })
   test('test_not_installed_is_drawn', async () => {
@@ -355,6 +356,33 @@ describe('worker log states', () => {
     const m = await drawer('Session: local-abc123\nran 3 steps\n')
     expect(document.body.querySelector('pre.bd-log')?.textContent).toContain('ran 3 steps')
     expect(document.body.textContent).not.toContain('Output appears when')
+    m.unmount()
+  })
+})
+
+describe('round 4', () => {
+  test('test_drawer_closes_and_stops_polling_when_the_task_is_gone', async () => {
+    const original = globalThis.fetch
+    const asked: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = String(typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url).split('?')[0]
+      asked.push(path)
+      const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'Content-Type': 'application/json' } })
+      if (path === '/api/board/boards') return json(boards)
+      if (path === '/api/board/board') return json(board([]))
+      return json({ error: { code: 'board.upstream_error', message: 'no such task' } }, 404)
+    }) as typeof fetch
+    restore = () => void (globalThis.fetch = original)
+    let closed = 0
+    const { TaskDrawer } = await import('../TaskDrawer')
+    const m = mount(<TaskDrawer id="gone" onClose={() => (closed += 1)} onOpen={() => {}} onModal={() => {}} />)
+    await tick()
+    await tick()
+    expect(closed).toBeGreaterThan(0)
+    const before = asked.filter((p) => p.includes('/tasks/gone')).length
+    await tick()
+    await tick()
+    expect(asked.filter((p) => p.includes('/tasks/gone')).length).toBe(before)
     m.unmount()
   })
 })

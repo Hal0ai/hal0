@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useRoute, type Route } from '../../app/route'
 import { BOARD, useBoard, useBoardAction, useBoards, withBoard, type BoardData, type BoardFault, type BoardTask } from '../../api/v2/board'
-import { Banner, Button, EmptyState, IconButton, PageHeader, Select, Tabs, Unavailable } from '../../ui'
+import { Banner, Button, IconButton, PageHeader, Select, Tabs, Unavailable } from '../../ui'
 import { BoardModals, type BoardModal } from './BoardModals'
 import { COPY } from './copy'
 import { Kanban } from './Kanban'
@@ -29,8 +29,6 @@ const FAULT_TEXT: Record<Exclude<BoardFault, 'error'>, string> = {
 }
 
 const ENABLED: ReadonlySet<CardAction> = new Set<CardAction>(['start', 'unblock', 'block', 'complete', 'reopen', 'reclaim', 'specify', 'split'])
-
-const isEmpty = (d: BoardData): boolean => d.columns.every((c) => c.tasks.length === 0)
 
 export function BoardView({ route }: { route: Route }) {
   const [, go] = useRoute()
@@ -87,11 +85,7 @@ export function BoardView({ route }: { route: Route }) {
     body = (
       <>
         {board.status === 'fault' ? <Banner tone="warn" title={String(COPY.text.reconnecting)} action={<Button variant="ghost" size="sm" icon="refresh" onClick={board.retry}>{COPY.action.retry}</Button>} /> : null}
-        {isEmpty(data) ? (
-          <EmptyState title={String(COPY.text.empty)} />
-        ) : (
-          <Kanban columns={data.columns} active={active} onActive={setActive} enabled={ENABLED} busy={action.pending} onOpen={open} onAction={onAction} onMove={(t, to) => void move(t, to)} />
-        )}
+        <Kanban columns={data.columns} active={active} onActive={setActive} enabled={ENABLED} busy={action.pending} onOpen={open} onAction={onAction} onMove={(t, to) => void move(t, to)} />
       </>
     )
   }
