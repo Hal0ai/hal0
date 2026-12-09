@@ -315,7 +315,41 @@ def _http_get(url: str, *, timeout: float = 3.0) -> int:
         return 0
 
 
-def path_is_writable(target: str | Path) -> bool:
+def _release_link_target(target: Path, release_root: Path) -> Path | None:
+    """Where the release-layout venv link at ``target`` really points.
+
+    Only the known link qualifies: ``target`` is a symlink whose fully
+    resolved destination is a directory inside ``release_root``. Anything
+    else (a link pointing elsewhere, dangling, to a file, looping) answers
+    ``None`` and keeps the no-follow refusal (#4214).
+    """
+    try:
+        if not target.is_symlink():
+            return None
+        resolved = Path(os.path.realpath(target, strict=True))
+        root = Path(os.path.realpath(release_root, strict=True))
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if resolved == root or root not in resolved.parents or not resolved.is_dir():
+        return None
+    return resolved
+
+
+def _not_writable_hint(var_lib: Path) -> str:
+    """The fix to suggest when preflight finds an unwritable path."""
+    if os.geteuid() == 0:
+        return f"run `sudo install -d -o hal0 -g hal0 -m 0755 {var_lib}`"
+    try:
+        import pwd
+
+        if pwd.getpwnam("hal0").pw_uid == os.geteuid():
+            return f"fix the ownership of {var_lib} so the hal0 account can write there"
+    except (ImportError, KeyError):
+        pass
+    return "re-run as root: `sudo hal0 agent install hermes`"
+
+
+def path_is_writable(target: str | Path, *, release_root: str | Path | None = None) -> bool:
     """Whether we can actually create a file at (or under) ``target``.
 
     Walks up to ``target``'s nearest existing ancestor — the directory the
@@ -328,6 +362,12 @@ def path_is_writable(target: str | Path) -> bool:
     the case that detonated several phases deep on a Fedora install.
     """
     anchor = Path(target)
+    if release_root is not None:
+        # The release-layout venv link: probe what it points at, inside the
+        # release tree only. The probe itself still opens with no-follow.
+        resolved = _release_link_target(anchor, Path(release_root))
+        if resolved is not None:
+            anchor = resolved
     while not agent_files.lexists(anchor):
         parent = anchor.parent
         if parent == anchor:  # reached the filesystem root with nothing existing
@@ -424,18 +464,15 @@ def _phase_preflight(ctx: _StepCtx) -> PhaseResult:
     # then env_probe detonates with a raw EACCES several phases deep (observed
     # on Fedora: hermes provisioned as a non-root login user against root-owned
     # /var/lib/hal0). os.access() also lies under SELinux / ACLs / NFS.
+    release_root = release_root_for(Path(state.venv))
     blocked = sorted(
         str(p)
-        for p in (Path(state.venv), release_root_for(Path(state.venv)), Path(state.hermes_home))
-        if not path_is_writable(p)
+        for p in (Path(state.venv), release_root, Path(state.hermes_home))
+        if not path_is_writable(p, release_root=release_root)
     )
     details["write_blocked"] = blocked
     if blocked:
-        hint = (
-            f"run `sudo install -d -o hal0 -g hal0 -m 0755 {var_lib}`"
-            if os.geteuid() == 0
-            else "re-run as root: `sudo hal0 agent install hermes`"
-        )
+        hint = _not_writable_hint(var_lib)
         failures.append(f"not writable: {', '.join(blocked)} — {hint}")
     else:
         # var_lib's nearest existing ancestor (it exists if the probe passed).
