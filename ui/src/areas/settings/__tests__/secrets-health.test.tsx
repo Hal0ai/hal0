@@ -57,6 +57,13 @@ async function clickIn(sel: string): Promise<void> {
   await act(async () => { el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
 }
 
+async function pickKind(value: string): Promise<void> {
+  const el = document.querySelector<HTMLSelectElement>('.u-modal select')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(el, value)
+    el.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
 async function typeIn(sel: string, value: string): Promise<void> {
   const el = document.querySelector<HTMLInputElement>(sel)
   if (!el) throw new Error(`no element matches "${sel}"`)
@@ -83,6 +90,7 @@ describe('secrets', () => {
     await settle()
     await m.click('.u-btn-primary')
     await settle()
+    await pickKind('CUSTOM')
     await typeIn('.u-modal input[type="password"]', 'hunter2-value')
     await typeIn('.u-modal input:not([type="password"])', 'NEW_KEY')
     await clickIn('.u-modal .u-btn-primary')
@@ -90,6 +98,22 @@ describe('secrets', () => {
     expect(calls.some((c) => c.method === 'PUT' && c.path === '/api/secrets/NEW_KEY')).toBe(true)
     expect(document.body.textContent).not.toContain('hunter2-value')
     expect(document.body.querySelector<HTMLInputElement>('input[type="password"]')).toBeNull()
+  })
+
+  test('test_add_secret_disabled_primary_says_why_and_presets_check_shape', async () => {
+    stubApi({ 'GET /api/secrets': { body: SECRETS }, 'PUT /api/secrets/HF_TOKEN': { status: 204 } })
+    const m = mount(<Secrets />)
+    await settle()
+    await m.click('.u-btn-primary')
+    await settle()
+    const primary = () => document.querySelector<HTMLButtonElement>('.u-modal .u-ov-foot .u-btn-primary')!
+    await pickKind('GROQ_API_KEY')
+    expect(primary().disabled).toBe(true)
+    expect(document.querySelector('.u-ov-why')?.textContent).toContain('value')
+    await typeIn('.u-modal input[type="password"]', 'nope')
+    expect(document.querySelector('.u-field-error')?.textContent).toContain('gsk_')
+    await typeIn('.u-modal input[type="password"]', 'sk-ant-abc')
+    expect((document.querySelector('.u-modal select') as HTMLSelectElement).value).toBe('ANTHROPIC_API_KEY')
   })
 
   test('test_replace_field_is_a_password_input_and_clears_on_close', async () => {

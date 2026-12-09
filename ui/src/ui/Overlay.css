@@ -266,3 +266,8 @@
   opacity: 0;
   cursor: inherit;
 }
+.u-ov-note {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-sm);
+  color: var(--fg-4);
+}
