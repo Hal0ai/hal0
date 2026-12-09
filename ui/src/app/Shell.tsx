@@ -1,10 +1,9 @@
 import { Component, type ReactNode } from 'react'
-import { useAuthStatus } from '../api/hooks/useAuthStatus'
-import { useLogout } from '../api/v2'
-import { Button, Chip, ToastHost, Unavailable } from '../ui'
+import { ToastHost, Unavailable } from '../ui'
 import { AREAS } from './areas'
 import { COPY } from './copy'
 import { Rail } from './Rail'
+import { TopBar } from './TopBar'
 import { useRoute } from './route'
 import './app.css'
 
@@ -26,27 +25,6 @@ class AreaBoundary extends Component<BoundaryProps, { failed: boolean }> {
   }
 }
 
-function SessionChip() {
-  const { data } = useAuthStatus()
-  const logout = useLogout()
-  if (data?.tier !== 'admin') return null
-
-  return (
-    <div className="app-session">
-      <Chip>{COPY.label.signedIn}</Chip>
-      {logout.isError ? <span role="alert">{String(COPY.text.signOutFailed)}</span> : null}
-      <Button
-        variant="ghost"
-        size="sm"
-        pending={logout.isPending}
-        onClick={() => logout.mutate()}
-      >
-        {COPY.action.signOut}
-      </Button>
-    </div>
-  )
-}
-
 export function Shell() {
   const [route, go] = useRoute()
   const area = AREAS.find((a) => a.id === route.area) ?? AREAS[0]
@@ -54,7 +32,7 @@ export function Shell() {
     <div className="app-shell">
       <Rail active={area.id} onGo={(id) => go({ area: id, params: {} })} />
       <div className="app-content">
-        <SessionChip />
+        <TopBar />
         <main className="app-main" data-area={area.id}>
           <AreaBoundary key={area.id}>
             <area.View route={route} />
