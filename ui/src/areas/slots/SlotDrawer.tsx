@@ -103,19 +103,19 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
           ) : (
             <p className="slots-drawer-note">{COPY.label.nothingCalls.replace('{address}', row.address)}</p>
           )}
-          <div className="slots-drawer-box">
-            <b>{COPY.label.launchCommand}</b>
-            {resolved.status === 'ok' && resolved.data.argv ? (
-              <>
-                <code className="slots-command">{resolved.data.argv.join(' ')}</code>
+          <h3 className="slots-drawer-head">{COPY.label.launchCommand}</h3>
+          {resolved.status === 'ok' && resolved.data.argv ? (
+            <div className="slots-command-box">
+              <code className="slots-command">{resolved.data.argv.join(' ')}</code>
+              <div className="slots-command-actions">
                 <Button variant="ghost" size="sm" icon="copy" onClick={() => copyWithToast((resolved.data.argv ?? []).join(' '))}>{COPY.label.launchCopy}</Button>
-              </>
-            ) : resolved.status === 'unavailable' ? (
-              <p className="slots-drawer-note">{say('commandFailed')}</p>
-            ) : resolved.status === 'ok' ? (
-              <p className="slots-drawer-note">{say('launchNone')}</p>
-            ) : null}
-          </div>
+              </div>
+            </div>
+          ) : resolved.status === 'unavailable' ? (
+            <p className="slots-drawer-note">{say('commandFailed')}</p>
+          ) : resolved.status === 'ok' ? (
+            <p className="slots-drawer-note">{say('launchNone')}</p>
+          ) : null}
           <button type="button" className="slots-fold" aria-expanded={fold} onClick={() => setFold(!fold)}>
             <Icon name={fold ? 'down' : 'right'} />
             <b>{COPY.label.backendDetails}</b>

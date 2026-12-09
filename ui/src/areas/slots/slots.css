@@ -725,3 +725,22 @@
   color: var(--ok);
 }
 .slots-limits { display: flex; justify-content: flex-end; }
+.slots-command-box {
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+  min-width: 0;
+}
+.slots-command {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.slots-command-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--space-3);
+}
