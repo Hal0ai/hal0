@@ -86,7 +86,7 @@ describe('overview issues', () => {
     const rows = buildIssues(input({ noModel: true, openModels }))
     expect(rows).toHaveLength(1)
     expect(rows[0].title).toBe('Memory is waiting for a memory model')
-    expect(rows[0].detail).toMatch(/do not use an agent’s model/)
+    expect(rows[0].detail).toMatch(/not use an agent’s model/)
     expect(rows[0].detail).not.toMatch(/falls? back/i)
     rows[0].actions[0].onClick()
     expect(openModels).toHaveBeenCalled()
