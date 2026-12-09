@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useModels } from '../../../api/hooks/useModels'
 import { useSettings, useSettingsUpdate, useModelStore, useModelStoreMigrate, useModelStoreSet, type MigrationPlan } from '../../../api/hooks/useSettings'
-import { Banner, Button, Card, Meter, Modal, Select } from '../../../ui'
+import { Banner, Button, Card, Meter, Modal, Select, toast } from '../../../ui'
 import { bytes } from '../../../ui'
 import { COPY, text } from '../copy'
 import { ApplyMark, useApplyClass } from '../apply-class'
@@ -82,9 +82,13 @@ export function Storage() {
         setStep('dry')
       } else {
         setStep(null)
+        const n = out.migration?.moved?.length ?? 0
+        toast(`Storage set → ${path}${n ? ` · moved ${n} model(s)` : ''}`)
       }
     } catch (e) {
-      setError(e instanceof Error && e.message ? e.message : text('failed'))
+      const why = e instanceof Error && e.message ? e.message : text('failed')
+      setError(why)
+      toast(`Save failed — ${why}`)
     } finally {
       setBusy(false)
     }
@@ -94,11 +98,15 @@ export function Storage() {
     setBusy(true)
     setError(null)
     try {
-      await migrate.mutateAsync({ path: plan?.target ?? target })
+      const path = plan?.target ?? target
+      const out = await migrate.mutateAsync({ path })
       setStep(null)
       setPlan(null)
+      toast(`Moved ${out.status === 'ok' ? (out.migration?.moved?.length ?? 0) : 0} model(s) → ${path}`)
     } catch (e) {
-      setError(e instanceof Error && e.message ? e.message : text('failed'))
+      const why = e instanceof Error && e.message ? e.message : text('failed')
+      setError(why)
+      toast(`Move failed — ${why}`)
     } finally {
       setBusy(false)
     }
@@ -202,6 +210,12 @@ export function Storage() {
           </div>
         ) : (
           <div className="se-opts">
+            {plan ? (
+              <p className="se-move-line">
+                {fill(text('moveWill'), { n: plan.files_count, size: bytes(plan.size_bytes), source: plan.source ?? "", target: plan.target })}{' '}
+                {plan.same_filesystem ? text('moveSameFs') : text('moveCrossFs')} {text('moveSafe')}
+              </p>
+            ) : null}
             <div className="se-opt">
               <span className="se-opt-text">
                 <b>{COPY.label.files}</b>

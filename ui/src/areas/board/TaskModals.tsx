@@ -114,7 +114,8 @@ function DeleteTask({ task, board, onClose, onDeleted }: { task: BoardTask; boar
     <ConfirmModal
       title={COPY.action.delete}
       purpose={task.title}
-      affects={[String(COPY.text.deleteAffects)]}
+      typeToConfirm="delete"
+      affects={[String(COPY.text.deleteHard), String(COPY.text.deleteCascade), String(COPY.text.deleteNoUndo)]}
       open
       onClose={onClose}
       confirmLabel={COPY.action.delete}

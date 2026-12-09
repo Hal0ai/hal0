@@ -40,10 +40,10 @@ function tabOf(value: string | undefined): TabId {
 
 const fill = (t: string, v: Record<string, string>) => t.replace(/\{(\w+)\}/g, (_, k: string) => v[k] ?? '')
 
-function deleteAffects(m: ModelRow | null): string[] {
+function deleteAffects(m: ModelRow | null, files = true): string[] {
   if (!m) return []
   const out: string[] = []
-  if (m.bytes) out.push(fill(say('deleteFrees'), { size: bytes(m.bytes) }))
+  if (m.bytes && files) out.push(fill(say('deleteFrees'), { size: bytes(m.bytes) }))
   if (m.loaded.length > 0) out.push(fill(say('deleteUnloads'), { slots: m.loaded.join(', ') }))
   else if (m.slots.length > 0) out.push(fill(say('deleteSlotsUse'), { slots: m.slots.join(', ') }))
   return out
@@ -75,7 +75,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const remove = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.slot(body.name), { invalidate: [['slots']] })
   const pull = useAreaMutation('POST', (body: { id: string }) => ROUTES.modelPull(body.id), { invalidate: [['model-pulls'], ['models']] })
   const cancelPull = useAreaMutation('POST', (body: { id: string }) => ROUTES.modelPullCancel(body.id), { invalidate: [['model-pulls']] })
-  const deleteModel = useAreaMutation('DELETE', (body: { id: string }) => ROUTES.model(body.id), { invalidate: [['models']] })
+  const deleteModel = useAreaMutation('DELETE', (body: { id: string; deleteFiles: boolean }) => `${ROUTES.model(body.id)}?delete_files=${body.deleteFiles}`, { invalidate: [['models']], body: () => undefined })
   const updateModel = useAreaMutation('POST', (body: { id: string }) => ROUTES.modelUpdate(body.id), { invalidate: [['models'], ['model-pulls']] })
   const testProvider = useAreaMutation('POST', (body: { name: string }) => ROUTES.upstreamTest(body.name), { invalidate: [['upstreams']] })
   const removeProvider = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.upstream(body.name), { invalidate: [['upstreams']] })
@@ -89,6 +89,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const qc = useQueryClient()
   const [addingModel, setAddingModel] = useState(false)
   const [deleting, setDeleting] = useState<ModelRow | null>(null)
+  const [deleteFiles, setDeleteFiles] = useState(true)
   const [drawer, setDrawer] = useState<SlotRow | null>(null)
   const [modelDrawer, setModelDrawer] = useState<ModelRow | null>(null)
   const suggest = useAreaMutation('PUT', (body: { id: string; profile: string }) => ROUTES.model(body.id), { invalidate: [['models']], body: (b) => ({ suggested_profile: b.profile === '' ? null : b.profile }) })
@@ -187,7 +188,10 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const onModelAction = (action: ModelAction) => {
     if (action.kind === 'pull') void run(action.id ?? action.model?.id ?? '', () => pull.run({ id: action.id ?? action.model?.id ?? '' }), say('pullFailed'))
     else if (action.kind === 'cancel') void run(action.pull?.id ?? '', () => cancelPull.run({ id: action.pull?.id ?? '' }), say('cancelFailed'))
-    else if (action.kind === 'delete') setDeleting(action.model ?? null)
+    else if (action.kind === 'delete') {
+      setDeleteFiles(true)
+      setDeleting(action.model ?? null)
+    }
     else if (action.kind === 'update') void run(action.model?.id ?? '', () => updateModel.run({ id: action.model?.id ?? '' }), say('updateFailed'))
     else if (action.kind === 'update-all') {
       for (const m of models.filter((x) => x.update)) void run(m.id, () => updateModel.run({ id: m.id }), say('updateFailed'))
@@ -305,13 +309,19 @@ export function SlotsModelsView({ route }: { route: Route }) {
         onConfirm={async () => {
           const id = deleting?.id ?? ''
           setDeleting(null)
-          await run(id, () => deleteModel.run({ id }), say('modelDeleteFailed'))
+          await run(id, () => deleteModel.run({ id, deleteFiles }), say('modelDeleteFailed'))
         }}
         confirmLabel={COPY.action.delete}
         cancelLabel={COPY.action.cancel}
         purpose={COPY.tip.deleteModelBody}
-        affects={deleteAffects(deleting)}
-      />
+        affects={deleteAffects(deleting, deleteFiles)}
+      >
+        {deleting?.path ? <p className="slots-delete-path"><code>{deleting.path}</code>{deleting.bytes ? ` · ${bytes(deleting.bytes)}` : ''}</p> : null}
+        <label className="slots-delete-files">
+          <input type="checkbox" checked={deleteFiles} onChange={(e) => setDeleteFiles(e.target.checked)} /> {say('deleteFilesLabel')}
+        </label>
+        <p className="slots-delete-files-note">{deleteFiles ? COPY.tip.deleteFilesOn : COPY.tip.deleteFilesOff}</p>
+      </ConfirmModal>
       <SlotModals
         modal={modal}
         models={models}

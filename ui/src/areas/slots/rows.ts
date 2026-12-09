@@ -90,6 +90,8 @@ export interface ModelRow {
   onBox: boolean
   /** The Hugging Face repository the model came from. */
   repo: string | null
+  /** Where the model's file lives on the box. */
+  path?: string | null
   /** The one profile suggested for the model; a hint, never applied by itself. */
   suggestedProfile?: string | null
   pull: { percent: number; state: 'running' | 'paused' | 'failed' } | null
@@ -350,6 +352,7 @@ export function modelRows(models: unknown[], slots: SlotRow[] = []): ModelRow[] 
       onBox: !upstream,
       pull: null,
       repo: str(o.hf_repo),
+      path: str(o.path),
       suggestedProfile: str(o.suggested_profile),
     }
   })
