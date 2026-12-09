@@ -85,7 +85,7 @@ test.each([true, false])('sign out handles route success=%s', async (success) =>
   })
   vi.stubGlobal('fetch', fetch)
   const m = mount(<AuthGate><Shell /></AuthGate>, { queryData: [[['auth-status'], status]] })
-  expect(m.q('.app-session').textContent).toContain('Signed in as admin')
+  expect(m.q('.app-session').textContent).toContain('Admin')
   await m.click('.app-session button')
   await vi.waitFor(async () => {
     await act(async () => {})

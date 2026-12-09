@@ -12,7 +12,7 @@ export const COPY: Copy = {
     settings: 'Settings',
     nav: 'Areas',
     key: 'Admin key',
-    signedIn: 'Signed in as admin',
+    signedIn: 'Admin',
   },
   action: { retry: 'Retry', close: 'Close', signIn: 'Sign in', signOut: 'Sign out' },
   text: {
