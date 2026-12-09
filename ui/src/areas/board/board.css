@@ -1,0 +1,27 @@
+/* The Board area. Layout only; every value is a token. */
+.bd-area { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.bd-kanban { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.bd-colpick { display: none; }
+.bd-cols { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-start; }
+.bd-col { flex: 1 1 var(--col-w); display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; background: var(--surface-1, transparent); border: var(--border-w) solid var(--line-soft); border-radius: var(--radius-md, 0); padding: var(--space-3); }
+.bd-col-head { display: flex; align-items: center; justify-content: space-between; margin: 0; font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.bd-col-count { color: var(--fg-dim, inherit); font-family: var(--font-mono); font-size: var(--text-xs); }
+.bd-col-body { display: flex; flex-direction: column; gap: var(--space-3); min-height: var(--row-h); }
+.bd-col-empty { display: flex; align-items: center; justify-content: center; color: var(--fg-dim, inherit); min-height: var(--row-h); }
+.bd-col[data-drop='true'] { border-color: var(--info-line); background: var(--info-soft); }
+.bd-card { display: flex; align-items: flex-start; gap: var(--space-2); background: var(--bg-raised, transparent); border: var(--border-w) solid var(--line); border-radius: var(--radius-md, 0); padding: var(--space-3); min-width: 0; }
+.bd-card[draggable='true'] { cursor: grab; }
+.bd-card-open { all: unset; display: flex; flex-direction: column; gap: var(--space-3); flex: 1; min-width: 0; cursor: pointer; }
+.bd-card-open:focus-visible { outline: var(--focus-w) solid var(--info); outline-offset: var(--space-1); }
+.bd-card-head { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.bd-card-title { font-size: var(--text-md); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bd-card-meta { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; font-size: var(--text-xs); }
+.bd-card-none { color: var(--fg-dim, inherit); }
+.bd-card-actions { display: flex; flex-direction: column; gap: var(--space-2); }
+@media (max-width: 760px) {
+  .bd-colpick { display: block; }
+  .bd-col { display: none; }
+  .bd-col[data-active='true'] { display: flex; }
+  .bd-cols { flex-direction: column; }
+  .bd-col { flex-basis: auto; width: 100%; }
+}

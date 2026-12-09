@@ -4,6 +4,7 @@ import type { IconName } from '../ui'
 import type { AreaId, Route } from './route'
 import { View as activity } from '../areas/activity'
 import { View as agents } from '../areas/agents'
+import { View as board } from '../areas/board'
 import { View as chat } from '../areas/chat'
 import { View as memory } from '../areas/memory'
 import { View as settings } from '../areas/settings'
@@ -25,6 +26,7 @@ export const AREAS: readonly AreaDef[] = [
   { id: 'agents', icon: 'agents', label: l.agents, short: l.agents, View: agents },
   { id: 'slots', icon: 'slots', label: l.slots, short: l.slotsShort, View: slots },
   { id: 'memory', icon: 'memory', label: l.memory, short: l.memory, View: memory },
+  { id: 'board', icon: 'board', label: l.board, short: l.board, View: board },
   { id: 'activity', icon: 'activity', label: l.activity, short: l.activity, View: activity },
   { id: 'settings', icon: 'settings', label: l.settings, short: l.settings, View: settings },
 ]

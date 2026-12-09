@@ -296,4 +296,6 @@
   --cols-memory-models-phone: var(--mark-size) minmax(0, 1fr) 6rem;
   --cols-directives: 48px minmax(0, 1fr) 72px 40px;
   --cols-directives-phone: 48px minmax(0, 1fr) 72px 40px;
+  /* area: board */
+  --col-w: 220px;
 }

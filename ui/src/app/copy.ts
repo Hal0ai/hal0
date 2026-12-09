@@ -8,6 +8,7 @@ export const COPY: Copy = {
     slots: 'Slots and models',
     slotsShort: 'Slots',
     memory: 'Memory',
+    board: 'Board',
     activity: 'Activity',
     settings: 'Settings',
     nav: 'Areas',

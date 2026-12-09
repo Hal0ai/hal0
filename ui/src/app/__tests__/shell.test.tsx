@@ -19,10 +19,10 @@ afterEach(() => {
 })
 
 describe('shell', () => {
-  test('test_rail_has_six_areas_in_order', () => {
+  test('test_rail_has_seven_areas_in_order', () => {
     const m = mount(<Shell />)
-    expect(m.all('.app-rail-btn').map((b) => b.textContent)).toEqual(['Chat', 'Agents', 'Slots', 'Memory', 'Activity', 'Settings'])
-    expect(AREAS.map((a) => a.id)).toEqual(['chat', 'agents', 'slots', 'memory', 'activity', 'settings'])
+    expect(m.all('.app-rail-btn').map((b) => b.textContent)).toEqual(['Chat', 'Agents', 'Slots', 'Memory', 'Board', 'Activity', 'Settings'])
+    expect(AREAS.map((a) => a.id)).toEqual(['chat', 'agents', 'slots', 'memory', 'board', 'activity', 'settings'])
     m.unmount()
   })
   test('test_chat_is_home', () => {
