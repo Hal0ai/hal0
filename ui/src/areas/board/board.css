@@ -51,3 +51,4 @@
 .bd-hint { margin: 0; color: var(--fg-dim, inherit); font-size: var(--text-xs); }
 .bd-col[data-droppable='yes'] { border-color: var(--info-line); border-style: dashed; }
 .bd-col[data-droppable='no'] { border-color: var(--line-soft); color: var(--fg-dim, inherit); }
+.bd-log-empty { color: var(--fg-dim, inherit); font-family: var(--font-mono); font-size: var(--text-xs); }

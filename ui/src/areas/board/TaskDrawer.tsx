@@ -47,9 +47,9 @@ export function TaskDrawer({ id, board, onClose, onOpen, onModal }: TaskDrawerPr
       footer={
         t ? (
           <>
-            <IconButton icon="edit" label={COPY.action.edit} onClick={() => onModal({ kind: 'edit', task: t })} />
-            <IconButton icon="agents" label={COPY.action.reassign} onClick={() => onModal({ kind: 'reassign', task: t })} />
-            <IconButton icon="trash" label={COPY.action.delete} onClick={() => onModal({ kind: 'delete', task: t })} />
+            <Button variant="ghost" icon="edit" onClick={() => onModal({ kind: 'edit', task: t })}>{COPY.action.edit}</Button>
+            <Button variant="ghost" icon="agents" onClick={() => onModal({ kind: 'reassign', task: t })}>{COPY.action.reassign}</Button>
+            <Button variant="ghost" icon="trash" onClick={() => onModal({ kind: 'delete', task: t })}>{COPY.action.delete}</Button>
           </>
         ) : undefined
       }
@@ -63,11 +63,13 @@ export function TaskDrawer({ id, board, onClose, onOpen, onModal }: TaskDrawerPr
               { label: COPY.label.status, value: label(t.status) },
               { label: COPY.label.assignee, value: t.assignee ?? COPY.label.unassigned },
               { label: COPY.label.priority, value: String(t.priority ?? 0) },
+              ...(t.created_at ? [{ label: COPY.label.created, value: new Date(t.created_at * 1000).toLocaleString() }] : []),
               ...(t.block_reason ? [{ label: COPY.label.blockReason, value: t.block_reason }] : []),
               ...(t.result ? [{ label: COPY.label.result, value: t.result }] : []),
             ]}
           />
-          {t.body ? <p className="bd-drawer-text">{t.body}</p> : null}
+          <h3 className="bd-sec">{COPY.label.description}</h3>
+          <p className="bd-drawer-text">{t.body || String(COPY.text.noBody)}</p>
 
           <h3 className="bd-sec">{SEC.dependencies}</h3>
           <ul className="bd-links">
@@ -110,7 +112,11 @@ export function TaskDrawer({ id, board, onClose, onOpen, onModal }: TaskDrawerPr
           </div>
 
           <h3 className="bd-sec">{SEC.log}</h3>
-          {log.status === 'ok' && log.data.exists ? <pre className="bd-log">{log.data.content}</pre> : <p className="bd-drawer-text">{String(COPY.text.noLog)}</p>}
+          {log.status === 'ok' && log.data.exists && log.data.content ? (
+            <pre className="bd-log" tabIndex={0} aria-label={SEC.log}>{log.data.content}</pre>
+          ) : (
+            <p className="bd-log bd-log-empty">{String(COPY.text.noOutput)}</p>
+          )}
         </div>
       ) : null}
     </Drawer>

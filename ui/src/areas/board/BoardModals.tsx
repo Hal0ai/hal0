@@ -64,11 +64,11 @@ function DeleteBoard({ target, onClose, onSwitched }: { target: BoardInfo; onClo
   const [hard, setHard] = useState(false)
   return (
     <ConfirmModal
-      title={COPY.action.deleteBoard}
+      title={COPY.action.archiveOrDelete}
       open
       onClose={onClose}
-      confirmLabel={hard ? COPY.action.deleteBoard : COPY.action.archiveBoard}
-      typeToConfirm={target.slug}
+      confirmLabel={hard ? COPY.action.deleteBoardForGood : COPY.action.archiveBoard}
+      typeToConfirm={hard ? target.slug : undefined}
       onConfirm={async () => {
         const out = (await act.run('DELETE', `${BOARD.boardOne(target.slug)}${hard ? '?delete=true' : ''}`)) as { current?: string } | undefined
         if (out === undefined) throw new Error(act.error ?? String(COPY.text.failed))
@@ -77,10 +77,12 @@ function DeleteBoard({ target, onClose, onSwitched }: { target: BoardInfo; onClo
       }}
     >
       <p>{target.name || target.slug}</p>
+      <p className="bd-hint">{String(COPY.text.deleteBoardHint)}</p>
       <div className="bd-switch-row">
         <Switch label={COPY.label.hardDelete} checked={hard} onChange={setHard} />
         <span>{COPY.label.hardDelete}</span>
       </div>
+      {hard ? <p className="bd-hint">{String(COPY.text.typeSlug)}</p> : null}
     </ConfirmModal>
   )
 }
