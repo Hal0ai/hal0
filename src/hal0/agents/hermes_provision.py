@@ -7169,9 +7169,11 @@ def _fetch_slots() -> list[dict[str, Any]]:
     from urllib.error import URLError
     from urllib.request import Request
 
-    from hal0.service_identity import open_url
+    from hal0.service_identity import attach_service_auth, open_url
 
     req = Request(f"{HAL0_API_URL}/api/slots", headers={"Accept": "application/json"})
+    # With sign-in on an anonymous read is refused (401) and would look like "no slots".
+    attach_service_auth(req)
     try:
         with open_url(req, timeout=3.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -7194,9 +7196,10 @@ def _fetch_model_contexts() -> dict[str, int]:
     from urllib.error import URLError
     from urllib.request import Request
 
-    from hal0.service_identity import open_url
+    from hal0.service_identity import attach_service_auth, open_url
 
     req = Request(f"{HAL0_API_URL}/v1/models", headers={"Accept": "application/json"})
+    attach_service_auth(req)
     try:
         with open_url(req, timeout=3.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))

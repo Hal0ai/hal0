@@ -183,3 +183,27 @@ def test_persona_seed_overwrites_on_repair(tmp_path) -> None:
     # repair → seeds rewritten.
     hp._phase_persona_seed(hp._StepCtx(state=state, io=hp.InstallIO(), repair=True))
     assert _personas.load_persona("hermes", root=persona_path.parent).display_name == "Hermes"
+
+
+def test_slot_and_model_fetches_carry_the_box_key(monkeypatch) -> None:
+    """With sign-in on, an anonymous read is a 401 and reads as "no slots" (grant wiped)."""
+    seen: dict[str, bool] = {}
+
+    def fake_attach(req, prefer="admin"):
+        seen[req.full_url.rsplit("/", 1)[-1]] = True
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"[]"
+
+    monkeypatch.setattr("hal0.service_identity.attach_service_auth", fake_attach)
+    monkeypatch.setattr("hal0.service_identity.open_url", lambda req, timeout: _Resp())
+    hp._fetch_slots()
+    hp._fetch_model_contexts()
+    assert seen == {"slots": True, "models": True}

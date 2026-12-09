@@ -108,7 +108,9 @@ def ensure_default_agent(store: IdentityStore, name: str, slots: list[str]) -> N
             Grants(slots=wanted, default_slot=default, private_read=True, private_write=True),
         )
         return
-    if tuple(agent.grants.slots) != wanted:
+    # An empty list means the slot list could not be read, not that the operator
+    # removed every slot: keep the grant the agent already has.
+    if wanted and tuple(agent.grants.slots) != wanted:
         grants = agent.grants
         default = (
             grants.default_slot if grants.default_slot in wanted else (wanted[0] if wanted else "")
