@@ -3,6 +3,7 @@ import type { Agent, ApprovalRequest, Bank, Install, MemoryItem, Project, Run, S
 import { handlers as activity } from './activity'
 import { bodyProblems } from './bodies'
 import { handlers as agents } from './agents'
+import { handlers as board } from './board'
 import { handlers as chat } from './chat'
 import { handlers as memory } from './memory'
 import { handlers as runs } from './runs'
@@ -207,7 +208,7 @@ add('DELETE', new RegExp(`^/api/chat/sessions/${ID}$`), (m, _r, s) => {
   return ok({ ok: true })
 })
 
-export const ALL_HANDLERS: MockHandler[] = [...image, ...slots, ...chat, ...agents, ...memory, ...activity, ...settings, ...runs, ...core]
+export const ALL_HANDLERS: MockHandler[] = [...image, ...slots, ...chat, ...agents, ...memory, ...board, ...activity, ...settings, ...runs, ...core]
 
 /** The reply for a request, or null when no 2.0 route matches (the caller then reaches the network). */
 export function resolveMock(method: string, url: string, body: unknown, state: MockState): MockReply | null {
