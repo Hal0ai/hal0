@@ -724,3 +724,4 @@
   flex: none;
   color: var(--ok);
 }
+.slots-limits { display: flex; justify-content: flex-end; }
