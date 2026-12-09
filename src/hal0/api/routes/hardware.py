@@ -27,6 +27,7 @@ from hal0.hardware import gpu_view
 from hal0.hardware import probe as hardware_probe
 from hal0.hardware.gpu_name import gpu_display_name
 from hal0.hardware.gpu_view import GPUMemorySample
+from hal0.hardware.memory_budget import read_ram
 from hal0.hardware.npu_residency import NpuResidencyMeter
 from hal0.hardware.uptime import read_uptime_s
 from hal0.providers import podman_introspect
@@ -205,6 +206,24 @@ def _with_live_uptime(flat: dict[str, Any]) -> dict[str, Any]:
     return flat
 
 
+def _with_live_ram(flat: dict[str, Any]) -> dict[str, Any]:
+    """Read the RAM figure the dashboard calls "available" live (#4580).
+
+    ``ram_available_mb`` came from the last ``hal0 probe`` and was frozen at
+    that moment (16158 MB on a box with 4.2 GB free). It is now this box's
+    free RAM from the single owner of that figure (ADR-0039,
+    :func:`hal0.hardware.memory_budget.read_ram`): ``MemAvailable``, with the
+    container limit applied. A failed read keeps the stored figure.
+    """
+    try:
+        ram = read_ram()
+    except Exception:
+        return flat
+    if ram.limit_gb > 0:
+        flat["ram_available_mb"] = round(ram.free_gb * 1024)
+    return flat
+
+
 def _with_live_disk(flat: dict[str, Any]) -> dict[str, Any]:
     """Read the models disk live: free and total.
 
@@ -235,13 +254,13 @@ async def get_hardware(request: Request) -> dict[str, Any]:
     if target.exists():
         try:
             info = load_hardware_info().model_dump(mode="python")
-            return _with_live_disk(_with_live_uptime(_flatten_for_ui(info, gpu)))
+            return _with_live_disk(_with_live_ram(_with_live_uptime(_flatten_for_ui(info, gpu))))
         except Exception:
             pass
     # Cache miss → probe now.
     probe = request.app.state.hardware_probe
     info = (await probe.probe_async()).model_dump(mode="python")
-    return _with_live_disk(_with_live_uptime(_flatten_for_ui(info, gpu)))
+    return _with_live_disk(_with_live_ram(_with_live_uptime(_flatten_for_ui(info, gpu))))
 
 
 @router.post("/hardware/probe")
