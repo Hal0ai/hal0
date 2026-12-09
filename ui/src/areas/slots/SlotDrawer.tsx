@@ -1,10 +1,11 @@
 // The slot drawer: what one slot is, who calls it and what went wrong.
 import { useState } from 'react'
 import { toHash } from '../../app/route'
+import { useAreaQuery } from '../../api/v2'
 import { AgentMarks, Button, bytes, Drawer, Icon, SlotPill, StateMark } from '../../ui'
-import { COPY } from './copy'
+import { COPY, say } from './copy'
 import { copyWithToast } from '../../ui/CopyButton'
-import { ctxLabel, deviceKey, stateTip, stateTone, type BackendRow, type ProfileRow, type SlotRow } from './rows'
+import { ROUTES, ctxLabel, deviceKey, stateTip, stateTone, type BackendRow, type ProfileRow, type SlotRow } from './rows'
 import type { SlotAction } from './SlotsTab'
 
 export interface SlotDrawerProps {
@@ -22,6 +23,7 @@ const openTab = (tab: string) => {
 
 export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChangeProfile }: SlotDrawerProps) {
   const [fold, setFold] = useState(false)
+  const resolved = useAreaQuery<{ argv: string[] | null }>(['slots', 'resolved', row?.name ?? ''], row ? ROUTES.resolved(row.name) : '', { enabled: row !== null })
   const profile = row ? profiles.find((p) => p.name === row.profile) ?? null : null
   const backend = row ? backends.find((b) => b.slots.includes(row.name)) ?? null : null
   const act = (kind: SlotAction['kind']) => () => row && onAction({ kind, row })
@@ -101,6 +103,19 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
           ) : (
             <p className="slots-drawer-note">{COPY.label.nothingCalls.replace('{address}', row.address)}</p>
           )}
+          <div className="slots-drawer-box">
+            <b>{COPY.label.launchCommand}</b>
+            {resolved.status === 'ok' && resolved.data.argv ? (
+              <>
+                <code className="slots-command">{resolved.data.argv.join(' ')}</code>
+                <Button variant="ghost" size="sm" icon="copy" onClick={() => copyWithToast((resolved.data.argv ?? []).join(' '))}>{COPY.label.launchCopy}</Button>
+              </>
+            ) : resolved.status === 'unavailable' ? (
+              <p className="slots-drawer-note">{say('commandFailed')}</p>
+            ) : resolved.status === 'ok' ? (
+              <p className="slots-drawer-note">{say('launchNone')}</p>
+            ) : null}
+          </div>
           <button type="button" className="slots-fold" aria-expanded={fold} onClick={() => setFold(!fold)}>
             <Icon name={fold ? 'down' : 'right'} />
             <b>{COPY.label.backendDetails}</b>
