@@ -2412,6 +2412,78 @@ async def inspect_hf_repo(body: dict[str, Any]) -> dict[str, Any]:
     return {"repo": repo, "cached": False, **result}
 
 
+# ── Stored-model file check (GET /api/models/{id}/files, #4583) ──────────────
+
+_MODEL_FILE_SUFFIXES = (".gguf", ".safetensors", ".bin")
+
+
+def _file_row(path: Path, role: str) -> dict[str, Any]:
+    """One checked file: exists, size, format and quant. Read-only."""
+    from hal0.registry.detect import quant_from_file_type, quant_from_filename
+    from hal0.registry.gguf_header import read_gguf_header
+
+    row: dict[str, Any] = {
+        "role": role,
+        "name": path.name,
+        "exists": False,
+        "size_bytes": 0,
+        "format": None,
+        "quant": None,
+        "readable": False,
+    }
+    try:
+        st = path.stat()
+    except OSError:
+        return row
+    if not path.is_file():
+        return row
+    row["exists"] = True
+    row["size_bytes"] = st.st_size
+    suffix = path.suffix.lower()
+    if suffix == ".gguf":
+        header = read_gguf_header(path)
+        row["format"] = "gguf"
+        row["readable"] = header is not None
+        if header is not None:
+            row["quant"] = quant_from_file_type(header.get("general.file_type"))
+        if not row["quant"]:
+            row["quant"] = quant_from_filename(path.name)
+    elif suffix in _MODEL_FILE_SUFFIXES:
+        row["format"] = suffix.lstrip(".")
+        row["readable"] = os.access(path, os.R_OK)
+    return row
+
+
+def model_files(model: Any) -> dict[str, Any]:
+    """Check the files a registered model points at, without changing anything.
+
+    ``path`` is a file or a directory: a directory is listed one level deep
+    for weight files. ``mmproj`` and ``draft`` sidecars are checked when set.
+    ``ok`` is true when every checked file exists and is readable and at
+    least one weight file was found.
+    """
+    root = Path(model.path) if getattr(model, "path", None) else None
+    rows: list[dict[str, Any]] = []
+    if root is not None:
+        if root.is_dir():
+            try:
+                kids = sorted(
+                    c for c in root.iterdir() if c.suffix.lower() in _MODEL_FILE_SUFFIXES
+                )
+            except OSError:
+                kids = []
+            rows.extend(_file_row(c, "weights") for c in kids)
+        else:
+            rows.append(_file_row(root, "weights"))
+    for role in ("mmproj", "draft"):
+        raw = getattr(model, role, None)
+        if raw:
+            rows.append(_file_row(Path(raw), role))
+    weights = [r for r in rows if r["role"] == "weights"]
+    ok = bool(weights) and all(r["exists"] and r["readable"] for r in rows)
+    return {"model_id": model.id, "ok": ok, "files": rows}
+
+
 # ── Drafter fit check (POST /api/models/inspect-draft, ADR-0031 §2) ─────────
 
 #: Same 5 minute TTL as :data:`INSPECT_CACHE`; keyed by the four coordinates

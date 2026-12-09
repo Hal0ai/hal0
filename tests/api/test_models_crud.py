@@ -1887,3 +1887,46 @@ def test_create_with_unknown_suggested_profile_is_400(
     assert r.status_code == 400, r.text
     assert r.json()["error"]["code"] == "model.suggested_profile_unknown"
     assert crud_client.get("/api/models/sp-create").status_code == 404
+
+
+# ── stored-model file check (#4583) ──────────────────────────────────────────
+
+
+def test_files_reports_a_present_file(crud_client: TestClient, crud_models_root: Path) -> None:
+    _register_sp(crud_client, crud_models_root, "fc-ok")
+    r = crud_client.get("/api/models/fc-ok/files")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["model_id"] == "fc-ok"
+    [row] = body["files"]
+    assert (row["role"], row["exists"], row["size_bytes"], row["format"]) == (
+        "weights",
+        True,
+        16,
+        "gguf",
+    )
+    # 16 zero bytes is not a GGUF header: unreadable, so the check is not ok.
+    assert row["readable"] is False
+    assert body["ok"] is False
+
+
+def test_files_reports_a_missing_file(crud_client: TestClient, crud_models_root: Path) -> None:
+    _register_sp(crud_client, crud_models_root, "fc-gone")
+    (crud_models_root / "fc-gone.gguf").unlink()
+    body = crud_client.get("/api/models/fc-gone/files").json()
+    assert body["ok"] is False
+    assert body["files"][0]["exists"] is False
+    assert body["files"][0]["size_bytes"] == 0
+
+
+def test_files_for_an_unknown_model_is_404(crud_client: TestClient) -> None:
+    r = crud_client.get("/api/models/nope/files")
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "model.not_found"
+
+
+def test_files_changes_nothing(crud_client: TestClient, crud_models_root: Path) -> None:
+    _register_sp(crud_client, crud_models_root, "fc-ro")
+    before = crud_client.get("/api/models/fc-ro").json()
+    crud_client.get("/api/models/fc-ro/files")
+    assert crud_client.get("/api/models/fc-ro").json() == before
