@@ -107,17 +107,24 @@ def test_default_profile_mint_failure_keeps_the_placeholder_and_reports(
     assert hp._mint_default_profile_key("hermes", [], False, errors) is None
 
 
-def test_the_default_profile_gets_a_key_per_pass(
+def test_the_default_profile_keeps_a_live_key_and_replaces_a_dead_one(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("HAL0_HOME", str(tmp_path))
+    cfg = tmp_path / "config.yaml"
     errors: list[str] = []
     slots = [{"name": "agent", "type": "llm"}, {"name": "img", "type": "image"}]
-    one = hp._mint_default_profile_key("hermes", slots, True, errors)
-    two = hp._mint_default_profile_key("hermes", slots, True, errors)
-    assert one and two and one != two and not errors
+    one = hp._mint_default_profile_key("hermes", slots, True, errors, cfg)
+    assert one and not errors
+    cfg.write_text(f"providers:\n  custom:\n    api_key: {one}\n")
+    assert hp._mint_default_profile_key("hermes", slots, True, errors, cfg) == one
     store = IdentityStore()
     agent = store.get_agent("hermes")
     assert agent is not None and agent.grants.slots == ("agent",)
-    assert store.find_install_by_model_key(one) is None
+    pmk.revoke(store, "hermes")
+    two = hp._mint_default_profile_key("hermes", slots, True, errors, cfg)
+    assert two and two != one
     assert store.find_install_by_model_key(two) is not None
+    # The placeholder, a missing file and another agent's key all mint.
+    cfg.write_text("providers:\n  custom:\n    api_key: hal0-local\n")
+    assert hp._mint_default_profile_key("hermes", slots, True, errors, cfg) not in (None, two)

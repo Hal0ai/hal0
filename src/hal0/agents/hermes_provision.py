@@ -3818,9 +3818,17 @@ def _discovery_key_layer(live_resolve_enabled: bool, api_key: str | None = None)
 
 
 def _mint_default_profile_key(
-    agent_id: str, slots: list[dict[str, Any]], live_resolve_enabled: bool, errors: list[str]
+    agent_id: str,
+    slots: list[dict[str, Any]],
+    live_resolve_enabled: bool,
+    errors: list[str],
+    config_path: Path | None = None,
 ) -> str | None:
-    """A new inference key for the default profile's agent, or ``None`` (#4551).
+    """The inference key for the default profile's agent, or ``None`` (#4551).
+
+    A key already in ``config_path`` that still verifies live is kept, so a pass that
+    changes nothing leaves the file byte-identical (no gateway restart); otherwise a
+    new one is minted.
 
     ``None`` with live-resolve off (no provider entry is written then) and when the
     identity store cannot mint: the placeholder stays and the failure is reported
@@ -3839,7 +3847,8 @@ def _mint_default_profile_key(
             if isinstance(s, dict) and s.get("type", "llm") == "llm"
         ]
         profile_model_key.ensure_default_agent(store, agent_id, names)
-        return profile_model_key.mint(store, agent_id)
+        kept = profile_model_key.live_key_in(store, agent_id, config_path)
+        return kept or profile_model_key.mint(store, agent_id)
     except Exception as exc:
         log.warning("hermes_provision.profile_key_failed", error=type(exc).__name__)
         errors.append(f"inference key not minted: {type(exc).__name__}")
@@ -4233,7 +4242,9 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
     # transaction under the root lock (#2995); the merge takes it again
     # (re-entrant). The ``config set`` calls above each held it on their own.
     refused_warning: str | None = None
-    profile_key = _mint_default_profile_key(state.agent_id, slots_all, live_resolve_enabled, errors)
+    profile_key = _mint_default_profile_key(
+        state.agent_id, slots_all, live_resolve_enabled, errors, config_path
+    )
     with root_config_lock(hermes_home):
         try:
             pre_merge = (

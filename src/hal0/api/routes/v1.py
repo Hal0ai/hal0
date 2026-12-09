@@ -1407,6 +1407,8 @@ def _model_key_slots(request: Request) -> frozenset[str] | None:
     """
     from hal0.api.auth import MODEL_KEY_SOURCE, judged_principal
 
+    if not hasattr(request, "scope"):  # not an ASGI request: nothing judged it
+        return None
     principal = judged_principal(request)
     if principal.tier != "agent" or principal.source != MODEL_KEY_SOURCE:
         return None
