@@ -6,13 +6,15 @@ import {
   useRestartHermes,
   useSetCommandApprovals,
 } from '../../api/v2/agents'
-import { Banner, Button, ConfirmModal } from '../../ui'
+import { Banner, Button, ConfirmModal, Segmented } from '../../ui'
 import { COPY, fill } from './copy'
 
 type Action = () => unknown
 
 /** Stricter first: moving to an earlier mode never needs a confirmation, moving to a later one does. */
 const STRICT_FIRST = ['manual', 'smart']
+
+const modeLabel = (m: string) => (m === 'manual' ? String(COPY.label.approvalManual) : String(COPY.label.approvalSmart))
 
 /** Restart, gateway restart, repair and the command-approval mode of the Hermes service. */
 export function ServiceSection() {
@@ -46,6 +48,7 @@ export function ServiceSection() {
   return (
     <section className="agents-section" aria-label={String(COPY.section?.service)}>
       <h3 className="agents-section-title">{String(COPY.section?.service)}</h3>
+      <p className="agents-note">{String(COPY.text.serviceWide)}</p>
       <div className="agents-service-actions">
         <Button variant="ghost" size="sm" icon="refresh" pending={restart.pending} onClick={() => void act(() => restart.run(), String(COPY.text.restartDone))}>
           {COPY.action.restartHermes}
@@ -61,14 +64,22 @@ export function ServiceSection() {
       {note && !error ? <p className="agents-note">{note}</p> : null}
 
       {data ? (
-        <div className="agents-approvals" role="radiogroup" aria-label={String(COPY.text.approvalsTitle)}>
+        <div className="agents-approvals">
           <b>{String(COPY.text.approvalsTitle)}</b>
-          {modes.map((m) => (
-            <button key={m} type="button" role="radio" aria-checked={m === current} className={m === current ? 'on' : ''} disabled={setMode.pending} onClick={() => pick(m)}>
-              <b>{m}</b>
-              <span>{String(m === 'manual' ? COPY.text.approvalsManual : COPY.text.approvalsSmart)}</span>
-            </button>
-          ))}
+          <Segmented
+            label={String(COPY.text.approvalsTitle)}
+            value={current ?? ''}
+            options={modes.map((m) => ({ value: m, label: modeLabel(m) }))}
+            onChange={pick}
+          />
+          <p className="agents-note">{fill(String(COPY.text.approvalsNow), { mode: current ?? '' })}</p>
+          <ul className="agents-approvals-help">
+            {modes.map((m) => (
+              <li key={m} data-on={m === current ? 'true' : undefined}>
+                {String(m === 'manual' ? COPY.text.approvalsManual : COPY.text.approvalsSmart)}
+              </li>
+            ))}
+          </ul>
           {data.in_sync === false && data.rendered ? (
             <p className="agents-note">{fill(String(COPY.text.approvalsDrift), { rendered: data.rendered, effective: data.effective })}</p>
           ) : null}

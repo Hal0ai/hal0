@@ -43,8 +43,10 @@ describe('hermes service section', () => {
     const f = serve()
     const m = mount(<ServiceSection />)
     await settle()
-    const radio = (mode: string) => m.all('[role=radio]').find((b) => b.textContent?.startsWith(mode)) as HTMLElement
-    expect(radio('manual').getAttribute('aria-checked')).toBe('true')
+    const radio = (mode: string) => m.all('.u-seg button').find((b) => b.textContent?.toLowerCase() === mode) as HTMLElement
+    expect(radio('manual').getAttribute('aria-pressed')).toBe('true')
+    expect(radio('smart').getAttribute('aria-pressed')).toBe('false')
+    expect(m.text()).toContain('Now: manual')
     await click(radio('smart'))
     await settle()
     expect(puts(f)).toHaveLength(0)
