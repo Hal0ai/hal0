@@ -146,6 +146,7 @@ export const COPY: Copy = {
     slotChat: 'chat',
     slotCall: 'call by name',
     tool: '{tool}: {does}',
+    adminTool: 'Treat this key like an operator credential.',
     toolNoDetail: 'Tool server {tool}.',
     delegate: '{name}: {kind}. Hand a task over to it.',
     degraded: 'The {piece} piece is degraded.',
@@ -259,7 +260,7 @@ export const BUNDLED_TOOLS = ['hal0-admin', 'hal0-memory', 'hal0-agents']
 
 /** What a bundled tool server does. */
 export const TOOL_DETAIL: Record<string, string> = {
-  'hal0-admin': COPY.label.toolAdmin,
+  'hal0-admin': `${COPY.label.toolAdmin}. ${COPY.tip.adminTool}`,
   'hal0-memory': COPY.label.toolMemory,
   'hal0-agents': COPY.label.toolAgents,
 }

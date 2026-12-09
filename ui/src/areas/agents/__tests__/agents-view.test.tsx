@@ -201,6 +201,12 @@ describe('the grants drawer', () => {
     return m
   }
 
+  test('test_admin_tool_row_warns_to_treat_the_key_like_an_operator_credential', () => {
+    const m = open(HAL0, async () => {})
+    expect(document.body.textContent).toContain('Treat this key like an operator credential.')
+    m.unmount()
+  })
+
   test('test_slot_section_has_no_utility_slots', () => {
     const m = open(HAL0, async () => {})
     const names = slotNames()

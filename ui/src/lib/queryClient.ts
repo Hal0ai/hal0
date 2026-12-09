@@ -20,7 +20,7 @@
 // dashboard, so it's caught here once — globally — instead of threading a
 // reauth callback through every `useMutation` call site. It hands the
 // failed `mutation` (a `Mutation.execute(variables)`-capable instance) to
-// `useAuthChallengeStore`, which `AuthChallengeDrawer` renders; a successful
+// `useAuthChallengeStore`, which the sign-in modal in `app/AuthGate.tsx` renders; a successful
 // login re-runs `execute(variables)` so the original caller's own
 // onSuccess/cache-invalidation still fires normally.
 //

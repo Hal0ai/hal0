@@ -32,19 +32,29 @@ export interface TextInputProps {
   invalid?: boolean
   readOnly?: boolean
   label?: string
+  /** A secret: shown as dots, never spell-checked, and the browser may offer to fill it. */
+  secret?: boolean
+  autoComplete?: string
+  autoFocus?: boolean
+  disabled?: boolean
   /** Fires when the person is done typing: on leaving the field, and on Enter. */
   onCommit?: () => void
 }
 
-export function TextInput({ value, onChange, placeholder, mono, invalid, readOnly, label, onCommit }: TextInputProps) {
+export function TextInput({ value, onChange, placeholder, mono, invalid, readOnly, label, secret, autoComplete, autoFocus, disabled, onCommit }: TextInputProps) {
   return (
     <input
       className={`u-input${mono ? ' mono' : ''}`}
+      type={secret ? 'password' : undefined}
       value={value}
       placeholder={placeholder}
       aria-label={label}
       aria-invalid={invalid ? true : undefined}
       readOnly={readOnly}
+      disabled={disabled}
+      autoComplete={autoComplete}
+      autoFocus={autoFocus}
+      spellCheck={secret ? false : undefined}
       onChange={(e) => onChange(e.target.value)}
       onBlur={onCommit}
       onKeyDown={onCommit ? (e) => e.key === 'Enter' && onCommit() : undefined}
