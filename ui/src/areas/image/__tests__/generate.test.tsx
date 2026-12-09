@@ -73,10 +73,17 @@ describe('image generate', () => {
     await waitForDom(() => m.container.textContent?.includes('Paused slots: fast') === true, 'the strip')
     m.unmount()
   })
+  test('test_only_text_to_image_models_are_offered', async () => {
+    const { m } = await mountGenerate()
+    const opts = Array.from(m.all('select[aria-label="Model"] option')).map((o) => o.textContent)
+    expect(opts).toEqual(['FLUX.1 schnell'])
+    m.unmount()
+  })
   test('test_empty_when_no_model_is_installed', async () => {
     restore.push(stubImage({ 'GET /api/comfyui/models': { ...IMAGE_MODELS, models: IMAGE_MODELS.models.map((m) => ({ ...m, state: 'none' })) } }))
     const m = mount(<GenerateTab />)
     await waitForDom(() => m.container.textContent?.includes('Install a model') === true, 'the empty state')
+    expect(Array.from(m.all('button')).some((b) => b.textContent === 'Go to Models')).toBe(true)
     m.unmount()
   })
 })
