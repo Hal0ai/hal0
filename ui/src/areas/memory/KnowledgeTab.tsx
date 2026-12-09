@@ -126,7 +126,7 @@ export function KnowledgeTab({ banks, bank, onBank, engineOn = true }: Knowledge
           <Menu
             label={`${COPY.action.more} ${m.name}`}
             trigger={
-              <button type="button" className="u-iconbtn" aria-label={`${COPY.action.more} ${m.name}`}>
+              <button type="button" className="u-iconbtn" aria-label={`${COPY.action.more} ${m.name}`} data-tip={`${COPY.action.more} ${m.name}`}>
                 <Icon name="dots" />
               </button>
             }
@@ -171,7 +171,7 @@ export function KnowledgeTab({ banks, bank, onBank, engineOn = true }: Knowledge
         <Menu
           label={`${COPY.action.more} ${d.rule}`}
           trigger={
-            <button type="button" className="u-iconbtn" aria-label={`${COPY.action.more} ${d.rule}`}>
+            <button type="button" className="u-iconbtn" aria-label={`${COPY.action.more} ${d.rule}`} data-tip={`${COPY.action.more} ${d.rule}`}>
               <Icon name="dots" />
             </button>
           }

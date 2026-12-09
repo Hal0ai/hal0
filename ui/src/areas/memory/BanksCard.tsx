@@ -139,7 +139,7 @@ export function BanksCard(props: BanksCardProps) {
         <Menu
           label={`${COPY.action.more} ${b.name}`}
           trigger={
-            <button type="button" className="u-iconbtn" aria-label={`${COPY.action.more} ${b.name}`}>
+            <button type="button" className="u-iconbtn" aria-label={`${COPY.action.more} ${b.name}`} data-tip={`${COPY.action.more} ${b.name}`}>
               <Icon name="dots" />
             </button>
           }

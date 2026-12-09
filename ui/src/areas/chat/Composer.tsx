@@ -423,7 +423,7 @@ export function Composer({
             <button
               type="button"
               className="chat-send chat-send-steer"
-              aria-label={COPY.action.steer}
+              aria-label={COPY.action.steer} data-tip={COPY.action.steer}
               disabled={!text.trim()}
               onClick={() => void steer()}
             >
@@ -434,7 +434,7 @@ export function Composer({
           <button
             type="button"
             className="chat-send"
-            aria-label={COPY.action.send}
+            aria-label={COPY.action.send} data-tip={COPY.action.send}
             aria-busy={sending || undefined}
             disabled={outside || sending || !text.trim()}
             onClick={() => void send()}

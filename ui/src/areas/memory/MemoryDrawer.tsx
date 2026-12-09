@@ -54,13 +54,9 @@ export function MemoryDrawer(props: MemoryDrawerProps) {
         <>
           <IconButton icon="edit" label={COPY.action.edit} onClick={() => setEditing((e) => !e)} />
           {wrong ? (
-            <Button variant="ghost" size="sm" onClick={onRestore}>
-              {COPY.action.restore}
-            </Button>
+            <IconButton icon="back" label={COPY.action.restore} onClick={onRestore} />
           ) : (
-            <Button variant="ghost" size="sm" onClick={onMarkWrong}>
-              {COPY.action.markWrong}
-            </Button>
+            <IconButton icon="x" label={COPY.action.markWrong} onClick={onMarkWrong} />
           )}
           <span className="mm-spacer" />
           <IconButton icon="trash" tone="danger" label={COPY.action.delete} onClick={onDelete} />
@@ -71,9 +67,7 @@ export function MemoryDrawer(props: MemoryDrawerProps) {
         <div className="mm-wrong-strip" data-tip={COPY.tip.markedWrong}>
           <Icon name="x" />
           <span>{COPY.tip.wrongStrip}</span>
-          <Button variant="ghost" size="sm" onClick={onRestore}>
-            {COPY.action.restore}
-          </Button>
+          <IconButton icon="back" label={COPY.action.restore} onClick={onRestore} />
         </div>
       ) : null}
       {editing ? (

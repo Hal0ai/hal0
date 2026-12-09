@@ -72,7 +72,7 @@ function SearchBox({ value, onSearch }: { value: string; onSearch: (q: string) =
         <button
           type="button"
           className="u-iconbtn"
-          aria-label={COPY.action.clear}
+          aria-label={COPY.action.clear} data-tip={COPY.action.clear}
           onClick={() => {
             setDraft('')
             onSearch('')
@@ -163,7 +163,7 @@ export function MemoriesTab(props: MemoriesTabProps) {
       kind: 'actions',
       phone: 'line',
       cell: (m) => (
-        <button type="button" className="u-iconbtn" aria-label={COPY.action.open} onClick={() => onOpen(m)}>
+        <button type="button" className="u-iconbtn" aria-label={COPY.action.open} data-tip={COPY.action.open} onClick={() => onOpen(m)}>
           <Icon name="right" />
         </button>
       ),

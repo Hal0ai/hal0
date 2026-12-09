@@ -208,7 +208,7 @@ export function Sessions({
           <Menu
             label={COPY.label.conversations}
             trigger={
-              <button type="button" className="chat-row-menu" aria-label={COPY.label.actions}>
+              <button type="button" className="chat-row-menu" aria-label={COPY.label.actions} data-tip={COPY.label.actions}>
                 <Icon name="dots" />
               </button>
             }
@@ -278,7 +278,7 @@ export function Sessions({
             className="chat-gcaret"
             data-folded={folded ? 'true' : undefined}
             aria-expanded={!folded}
-            aria-label={`${folded ? COPY.action.expand : COPY.action.collapse} ${g.title}`}
+            aria-label={`${folded ? COPY.action.expand : COPY.action.collapse} ${g.title}`} data-tip={`${folded ? COPY.action.expand : COPY.action.collapse} ${g.title}`}
             onClick={() => setFolded(g.key, !folded)}
           >
             <Icon name="caret" />
@@ -295,14 +295,14 @@ export function Sessions({
         {known ? (
           <span className="chat-gactions">
             {onNewChatIn ? (
-              <button type="button" className="chat-gbtn" aria-label={`${COPY.action.newChatHere} ${g.title}`} onClick={() => onNewChatIn(g.key)}>
+              <button type="button" className="chat-gbtn" aria-label={`${COPY.action.newChatHere} ${g.title}`} data-tip={`${COPY.action.newChatHere} ${g.title}`} onClick={() => onNewChatIn(g.key)}>
                 <Icon name="plus" />
               </button>
             ) : null}
             <Menu
               label={COPY.label.projectMenu}
               trigger={
-                <button type="button" className="chat-gbtn chat-gmenu" aria-label={`${COPY.label.projectMenu} ${g.title}`}>
+                <button type="button" className="chat-gbtn chat-gmenu" aria-label={`${COPY.label.projectMenu} ${g.title}`} data-tip={`${COPY.label.projectMenu} ${g.title}`}>
                   <Icon name="dots" />
                 </button>
               }
@@ -325,7 +325,7 @@ export function Sessions({
           </Button>
         </span>
         {onClose ? (
-          <button type="button" className="chat-sessclose" aria-label={COPY.action.close} onClick={onClose}>
+          <button type="button" className="chat-sessclose" aria-label={COPY.action.close} data-tip={COPY.action.close} onClick={onClose}>
             <Icon name="close" />
           </button>
         ) : null}
