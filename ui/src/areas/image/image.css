@@ -2,4 +2,10 @@
 .im-monitor { display: flex; flex-direction: column; gap: var(--space-3); }
 .im-logs { margin: 0; max-height: var(--logs-max); overflow: auto; font-family: var(--font-mono); font-size: var(--text-xs); white-space: pre-wrap; }
 .im-result { max-width: 100%; height: auto; }
-.im-open { font-size: var(--text-xs); align-self: center; }
+.im-open { font-size: var(--text-xs); align-self: center; color: var(--accent); }
+.im-engine { display: inline-flex; align-items: center; gap: var(--space-2); }
+.im-filters { display: flex; gap: var(--space-3); flex-wrap: wrap; }
+.im-grid { --thumb: calc(var(--space-8) * 4); display: flex; flex-wrap: wrap; gap: var(--space-3); list-style: none; margin: 0; padding: 0; }
+.im-grid li { width: var(--thumb); }
+.im-thumb { display: block; width: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
+.im-thumb img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--space-2); }

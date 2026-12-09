@@ -28,16 +28,40 @@ export const IMAGE_MODELS = {
   store: { free_gb: 410.2, path: '/models/comfyui' },
 }
 
+const NOW = 1796800000
+/** A flat tinted square, so the mock gallery loads no network image. */
+const tile = (c: string) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="${c}"/></svg>`)}`
+export const IMAGE_LIST = {
+  items: [
+    { name: 'a1', prompt: 'a cat in a hat', model: 'flux-schnell', size: '1024x1024', seed: 7, steps: 4, created: NOW, agent: null, asker_kind: 'operator', bytes: 900000, url: tile('peru') },
+    { name: 'a2', prompt: 'a red fox at dusk', model: 'sdxl', size: '1024x1024', seed: 9, steps: 20, created: NOW - 600, agent: 'scout', asker_kind: 'agent', bytes: 800000, url: tile('steelblue') },
+    { name: 'a3', prompt: 'a lighthouse', model: 'flux-schnell', size: '768x768', seed: 3, steps: 4, created: NOW - 1200, agent: null, asker_kind: 'unknown', bytes: 700000, url: tile('seagreen') },
+  ],
+  total: 3,
+  limit: 24,
+  offset: 0,
+}
+
 export const handlers: MockHandler[] = [
   { method: 'GET', path: /^\/api\/comfyui\/status$/, reply: () => json(IMAGE_STATUS) },
   { method: 'GET', path: /^\/api\/comfyui\/models$/, reply: () => json(IMAGE_MODELS) },
-  { method: 'GET', path: /^\/api\/comfyui\/files$/, reply: () => json({ root: '/models/comfyui', files: [] }) },
+  { method: 'GET', path: /^\/api\/comfyui\/files$/, reply: () => json({ root: '/models/comfyui', files: [{ subdir: 'loras', relpath: 'detail.safetensors', size_gb: 0.4 }] }) },
   { method: 'POST', path: /^\/api\/comfyui\/models\/[^/]+\/install$/, reply: () => json({ job: { job_id: 'j1', model_id: 'sdxl', state: 'queued', bytes_downloaded: 0, bytes_total: 0, error: null } }, 202) },
   { method: 'POST', path: /^\/api\/comfyui\/jobs\/[^/]+\/cancel$/, reply: () => json({ job: {} }, 202) },
   { method: 'DELETE', path: /^\/api\/comfyui\/models\/[^/]+$/, reply: () => json({ removed: [], kept: [], affected: [] }) },
   { method: 'DELETE', path: /^\/api\/comfyui\/files\/.+$/, reply: () => json({ deleted: 'x' }) },
   { method: 'GET', path: /^\/api\/comfyui\/models\/[^/]+\/fit$/, reply: () => json({ fit: IMAGE_MODELS.models[0].fit, size: '1024x1024' }) },
   { method: 'POST', path: /^\/v1\/images\/generations$/, reply: () => json({ created: 1, data: [{ url: '/api/images/cache/mock.png' }] }) },
+  {
+    method: 'GET',
+    path: /^\/api\/images$/,
+    reply: (req) => {
+      const q = req.url.searchParams
+      const items = IMAGE_LIST.items.filter((i) => (!q.get('model') || i.model === q.get('model')) && (!q.get('agent') || i.agent === q.get('agent')))
+      return json({ ...IMAGE_LIST, items, total: items.length })
+    },
+  },
+  { method: 'DELETE', path: /^\/api\/images\/[^/]+$/, reply: () => ({ status: 204, body: null }) },
   { method: 'GET', path: /^\/api\/comfyui\/logs$/, reply: () => json({ lines: ['ComfyUI ready', 'Loaded checkpoint'] }) },
   { method: 'POST', path: /^\/api\/comfyui\/render\/cancel$/, reply: () => json({ status: 'cancel_requested' }, 202) },
   { method: 'POST', path: /^\/api\/comfyui\/restart$/, reply: () => json({ status: 'restart_requested' }, 202) },

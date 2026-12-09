@@ -3,7 +3,7 @@ import { expectNoSidewaysScroll } from '../helpers/lists'
 import { expectCleanText } from '../helpers/text'
 import { forEachViewport } from '../helpers/viewports'
 
-const AREAS = ['chat', 'agents', 'slots', 'memory', 'activity', 'settings'] as const
+const AREAS = ['chat', 'agents', 'slots', 'image', 'memory', 'board', 'activity', 'settings'] as const
 
 forEachViewport('opens on chat', async ({ page }) => {
   await page.goto('/')
