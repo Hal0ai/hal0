@@ -3,19 +3,23 @@ import { useEffect, useRef, type RefObject } from 'react'
 const FOCUSABLE = 'a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])'
 
 /** Trap Tab inside `ref` while `active`, close on Escape, and return focus to the opener on exit. */
-export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boolean, onClose: () => void): void {
+export function useDialogFocus(ref: RefObject<HTMLElement | null>, active: boolean, onClose: () => void, locked = false): void {
   const closeRef = useRef(onClose)
   closeRef.current = onClose
+  const lockedRef = useRef(locked)
+  lockedRef.current = locked
   useEffect(() => {
     if (!active) return
     const opener = document.activeElement as HTMLElement | null
     const node = ref.current
-    const first = node?.querySelector<HTMLElement>(FOCUSABLE)
+    // Focus the first field in the body; the Close button is the fallback.
+    const first = node?.querySelector('.u-ov-body')?.querySelector<HTMLElement>(FOCUSABLE) ?? node?.querySelector<HTMLElement>(FOCUSABLE)
     ;(first ?? node)?.focus()
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation()
-        closeRef.current()
+        // A pending action cannot be abandoned: Escape does nothing until it settles.
+        if (!lockedRef.current) closeRef.current()
         return
       }
       if (e.key !== 'Tab' || !node) return

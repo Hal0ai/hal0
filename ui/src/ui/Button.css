@@ -72,3 +72,23 @@
   color: var(--ok);
   border-color: var(--ok-line);
 }
+.u-spin {
+  display: inline-block;
+  width: var(--icon-size-sm);
+  height: var(--icon-size-sm);
+  flex: none;
+  border-radius: 50%;
+  border: var(--focus-w) solid currentColor;
+  border-top-color: transparent;
+  animation: u-spin var(--dur-blink) linear infinite;
+}
+@keyframes u-spin {
+  to {
+    transform: rotate(var(--rot-full));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .u-spin {
+    animation: none;
+  }
+}

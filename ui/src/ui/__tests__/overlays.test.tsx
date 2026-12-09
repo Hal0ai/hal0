@@ -137,3 +137,47 @@ describe('overlays', () => {
     expect(Button).toBeTypeOf('function')
   })
 })
+
+describe('shell anatomy', () => {
+  test('test_modal_shows_title_purpose_notice_and_footer_zones', () => {
+    const { container, unmount } = mount(
+      <Modal open title="Import" purpose="Bring a profile in" notice={<p>Failed: bad file</p>} onClose={() => {}} footer={<button>Go</button>} danger={<button>Delete</button>} why="Pick a file first" size="lg">
+        <p>body</p>
+      </Modal>,
+    )
+    const dlg = document.querySelector('[role="dialog"]')!
+    expect(dlg.className).toContain('u-modal-lg')
+    expect(document.querySelector('.u-ov-purpose')?.textContent).toBe('Bring a profile in')
+    expect(document.querySelector('.u-ov-notice')?.textContent).toContain('bad file')
+    expect(document.querySelector('.u-ov-foot .u-ov-danger')?.textContent).toBe('Delete')
+    expect(document.querySelector('.u-ov-why')?.textContent).toBe('Pick a file first')
+    void container
+    unmount()
+  })
+
+  test('test_empty_notice_zone_is_not_rendered', () => {
+    const { unmount } = mount(<Drawer open title="D" onClose={() => {}}>x</Drawer>)
+    expect(document.querySelector('.u-ov-notice')).toBeNull()
+    expect(document.querySelector('.u-ov-foot')).toBeNull()
+    unmount()
+  })
+
+  test('test_pending_locks_body_and_ignores_escape', async () => {
+    const onClose = vi.fn()
+    const { unmount } = mount(<Modal open pending title="P" onClose={onClose} footer={<button>Go</button>}><input /></Modal>)
+    expect(document.querySelector('fieldset.u-ov-fs')?.hasAttribute('disabled')).toBe(true)
+    expect(document.querySelector('[role="dialog"]')?.getAttribute('aria-busy')).toBe('true')
+    await key('Escape')
+    expect(onClose).not.toHaveBeenCalled()
+    unmount()
+  })
+
+  test('test_escape_closes_when_idle_and_drawer_width_class', async () => {
+    const onClose = vi.fn()
+    const { unmount } = mount(<Drawer open wide title="D" onClose={onClose}>x</Drawer>)
+    expect(document.querySelector('.u-drawer')?.className).toContain('u-drawer-wide')
+    await key('Escape')
+    expect(onClose).toHaveBeenCalledTimes(1)
+    unmount()
+  })
+})
