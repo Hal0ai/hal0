@@ -1,6 +1,7 @@
 // Icon paths ported from the 2.0 prototype's icon map. Strokes use currentColor only.
 export type IconName =
   | 'chat'
+  | 'image'
   | 'agents'
   | 'slots'
   | 'memory'
@@ -53,6 +54,7 @@ export type IconName =
   | 'chip'
 
 export const ICON_PATHS: Record<IconName, string> = {
+  'image': '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 18 5-5 4 4 3-3 4 4"/>',
   'chat': '<path d="M4 5h16v11H9l-5 4z"/>',
   'agents': '<circle cx="9" cy="8" r="3.2"/><path d="M3 19c.8-3.3 3.2-5 6-5s5.2 1.7 6 5"/><circle cx="17.5" cy="9" r="2.4"/><path d="M16 14.2c2.4.2 4 1.7 4.6 4.3"/>',
   'slots': '<rect x="3" y="4" width="18" height="5" rx="1.5"/><rect x="3" y="15" width="18" height="5" rx="1.5"/><circle cx="7" cy="6.5" r=".9" fill="currentColor"/><circle cx="7" cy="17.5" r=".9" fill="currentColor"/>',
