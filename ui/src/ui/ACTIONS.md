@@ -30,6 +30,7 @@ object's name where the row has one ("Unload agent").
 - `pending` and `disabledReason` stay as they were: the tip says why a button is off.
 - A `Menu` is read, not scanned: every action item keeps its text label and carries the verb's
   icon beside it. A choice among items (a project in a move-to list) carries a check instead.
+- Settings > Updates `Install` (pin a version) stays a text button and has no icon: it names the verb the confirm repeats. While the version box is empty it is off, and the row says why in text.
 - A confirmation dialog keeps text buttons: a confirm must say what it does.
 - Where the icon alone does not say enough (repair, restart gateway), the tooltip carries the
   full sentence.
