@@ -47,7 +47,7 @@ afterEach(() => vi.unstubAllGlobals())
 
 const route = { area: 'memory', tab: 'models', params: {} } as never
 
-const button = (m: ReturnType<typeof mount>, label: string) => m.all('button').find((b) => b.textContent === label) as HTMLElement
+const button = (m: ReturnType<typeof mount>, label: string) => m.all('button').find((b) => b.textContent === label || b.getAttribute('aria-label')?.startsWith(label)) as HTMLElement
 
 describe('models tab', () => {
   test('test_own_models_list_the_four_jobs_with_names_from_the_route', async () => {

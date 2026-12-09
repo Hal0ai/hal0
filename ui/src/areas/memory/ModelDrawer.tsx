@@ -1,4 +1,4 @@
-import { Button, Drawer, Icon, KeyValue, StateMark, Unavailable, relTime } from '../../ui'
+import { Drawer, IconButton, Icon, KeyValue, StateMark, Unavailable, relTime } from '../../ui'
 import { modelState, useMentalModel, type MentalModel } from '../../api/v2/memory'
 import { COPY } from './copy'
 
@@ -29,18 +29,10 @@ export function ModelDrawer(props: ModelDrawerProps) {
       onClose={onClose}
       footer={
         <>
-          <span data-tip={engineOn ? undefined : COPY.tip.refreshStopped}>
-            <Button variant="primary" size="sm" icon="refresh" disabled={!engineOn} pending={refreshing} onClick={onRefresh}>
-              {COPY.action.refresh}
-            </Button>
-          </span>
-          <Button variant="ghost" size="sm" icon="edit" onClick={onEdit}>
-            {COPY.action.edit}
-          </Button>
+          <IconButton icon="refresh" label={COPY.action.refresh} disabledReason={engineOn ? undefined : COPY.tip.refreshStopped} pending={refreshing} onClick={onRefresh} />
+          <IconButton icon="edit" label={COPY.action.edit} onClick={onEdit} />
           <span className="mm-spacer" />
-          <Button variant="danger" size="sm" onClick={onDelete}>
-            {COPY.action.delete}
-          </Button>
+          <IconButton icon="trash" tone="danger" label={COPY.action.delete} onClick={onDelete} />
         </>
       }
     >
