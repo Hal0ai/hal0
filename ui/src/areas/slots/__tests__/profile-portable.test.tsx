@@ -89,4 +89,29 @@ describe('profile import', () => {
     await settle()
     expect(document.body.textContent).toContain('Checksum does not match')
   })
+
+  test('says why Import is disabled on a name clash, and labels the switch', async () => {
+    stub({ dry: { collides: true, runner: 'standard', runtime_family: 'llama-server' } })
+    mount(<ImportProfile />)
+    await act(async () => button('Import profile').click())
+    await chooseFile()
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('A profile named fast already exists. Pick another name, or turn on Replace.')
+    expect(text).toContain('Replace the profile that already has this name.')
+    expect(document.body.querySelector('[aria-label="Replace existing"]')).not.toBeNull()
+    expect(text).toContain('standard')
+    expect(submitButton().disabled).toBe(true)
+  })
+
+  test('shows what will be created and warns about a missing runtime', async () => {
+    stub({ dry: { runner_stripped: true } })
+    mount(<ImportProfile />)
+    await act(async () => button('Import profile').click())
+    await chooseFile()
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('Creates')
+    expect(text).toContain('None set')
+    expect(text).toContain('No runtime like it here')
+    expect(text).not.toContain('already exists')
+  })
 })

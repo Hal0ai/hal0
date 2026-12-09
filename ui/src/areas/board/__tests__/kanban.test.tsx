@@ -1,0 +1,204 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, test } from 'vitest'
+import { mount } from '../../../test/mount'
+import { BoardView } from '../BoardView'
+import { stubFetch } from '../../activity/__tests__/helpers'
+import { actionsFor, canMove } from '../rules'
+
+const card = (id: string, title: string, status: string) => ({ id, title, status, assignee: 'builder' })
+const board = (tasks: ReturnType<typeof card>[]) => ({
+  columns: ['triage', 'todo', 'scheduled', 'ready', 'running', 'blocked', 'review', 'done'].map((name) => ({ name, tasks: tasks.filter((t) => t.status === name) })),
+  tenants: [],
+  assignees: [],
+  latest_event_id: 1,
+  now: 1,
+})
+const boards = { boards: [{ slug: 'default', name: 'Default' }], current: 'default' }
+const route = { area: 'board' as const, params: {} }
+const tick = () => new Promise((r) => setTimeout(r, 20))
+
+let restore: () => void = () => {}
+afterEach(() => restore())
+
+describe('board kanban', () => {
+  test('test_cards_sit_in_their_columns', async () => {
+    restore = stubFetch({ '/api/board/boards': boards, '/api/board/board': board([card('t1', 'Rotate the key', 'ready'), card('t2', 'Write notes', 'triage')]) })
+    const m = mount(<BoardView route={route} />)
+    await tick()
+    expect(m.q('[data-column=ready]').textContent).toContain('Rotate the key')
+    expect(m.q('[data-column=triage]').textContent).toContain('Write notes')
+    m.unmount()
+  })
+  test('test_empty_board_says_so', async () => {
+    restore = stubFetch({ '/api/board/boards': boards, '/api/board/board': board([]) })
+    const m = mount(<BoardView route={route} />)
+    await tick()
+    expect(m.text()).toContain('No tasks yet')
+    m.unmount()
+  })
+  test('test_not_installed_is_drawn', async () => {
+    const original = globalThis.fetch
+    globalThis.fetch = (async () => new Response(JSON.stringify({ error: { code: 'board.not_installed', message: 'x' } }), { status: 503, headers: { 'Content-Type': 'application/json' } })) as typeof fetch
+    restore = () => {
+      globalThis.fetch = original
+    }
+    const m = mount(<BoardView route={route} />)
+    await tick()
+    expect(m.text()).toContain('not installed')
+    m.unmount()
+  })
+  test('test_actions_follow_the_move_rules', () => {
+    expect(canMove('ready', 'running')).toBe(false)
+    expect(canMove('ready', 'done')).toBe(true)
+    expect(actionsFor('blocked').map((a) => a.action)).toEqual(['unblock'])
+    expect(actionsFor('done').map((a) => a.action)).toEqual(['reopen'])
+  })
+})
+
+describe('task drawer', () => {
+  test('test_drawer_shows_comments_links_and_log', async () => {
+    restore = stubFetch({
+      '/api/board/boards': boards,
+      '/api/board/board': board([card('t4', 'Index the docs', 'running')]),
+      '/api/board/tasks/t4': { task: { id: 't4', title: 'Index the docs', status: 'running', assignee: 'builder' }, comments: [{ id: 1, author: 'builder', body: 'Started on this.' }], links: { parents: ['t2'], children: [] }, runs: [] },
+      '/api/board/tasks/t4/log': { exists: true, content: 'indexing 12 files', size_bytes: 17 },
+    })
+    const m = mount(<BoardView route={{ area: 'board', id: 't4', params: {} }} />)
+    await tick()
+    await tick()
+    const t = document.body.textContent ?? ''
+    expect(t).toContain('Started on this.')
+    expect(t).toContain('t2')
+    expect(t).toContain('indexing 12 files')
+    m.unmount()
+  })
+})
+
+interface Call {
+  method: string
+  path: string
+  body: unknown
+}
+
+/** A fetch stub that records writes and answers the board reads. */
+function recordingFetch(): { calls: Call[]; restore: () => void } {
+  const original = globalThis.fetch
+  const calls: Call[] = []
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url
+    const path = raw.split('?')[0]
+    const method = (init?.method ?? 'GET').toUpperCase()
+    if (method !== 'GET') calls.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+    const reads: Record<string, unknown> = {
+      '/api/board/boards': boards,
+      '/api/board/board': { ...board([card('t1', 'Rotate the key', 'ready')]), assignees: ['builder', 'ops'] },
+      '/api/board/tasks/t1': { task: { id: 't1', title: 'Rotate the key', status: 'ready', assignee: 'builder' }, comments: [], links: {}, runs: [] },
+      '/api/board/tasks/t1/log': { exists: false, content: '' },
+      '/api/board/workers/active': { workers: [{ run_id: 1, task_id: 't1', task_title: 'Rotate the key', profile: 'builder', started_at: 1 }], count: 1 },
+      '/api/board/orchestration': { orchestrator_profile: '', default_assignee: '', auto_decompose: true, auto_promote_children: false },
+      '/api/board/profiles': { profiles: [{ name: 'builder' }] },
+      '/api/board/config': { default_tenant: '' },
+    }
+    const body = method === 'GET' ? reads[path] : { ok: true }
+    if (body === undefined) return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } })
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }) as typeof fetch
+  return {
+    calls,
+    restore: () => {
+      globalThis.fetch = original
+    },
+  }
+}
+
+const click = (el: Element | null) => el?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+const byLabel = (label: string) => document.body.querySelector(`[aria-label="${label}"]`)
+const buttonText = (text: string) => [...document.body.querySelectorAll('button')].find((b) => b.textContent === text) ?? null
+
+describe('task modals', () => {
+  test('test_add_task_posts_the_form', async () => {
+    const r = recordingFetch()
+    restore = r.restore
+    const m = mount(<BoardView route={route} />)
+    await tick()
+    click(buttonText('Add task'))
+    await tick()
+    const title = byLabel('Title') as HTMLInputElement
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    set?.call(title, 'Ship the notes')
+    title.dispatchEvent(new Event('input', { bubbles: true }))
+    await tick()
+    click(buttonText('Create'))
+    await tick()
+    const post = r.calls.find((c) => c.method === 'POST' && c.path === '/api/board/tasks')
+    expect(post?.body).toMatchObject({ title: 'Ship the notes', assignee: null, priority: 0 })
+    m.unmount()
+  })
+  test('test_delete_task_asks_then_deletes', async () => {
+    const r = recordingFetch()
+    restore = r.restore
+    const m = mount(<BoardView route={{ area: 'board', id: 't1', params: {} }} />)
+    await tick()
+    await tick()
+    click(byLabel('Delete'))
+    await tick()
+    click([...document.body.querySelectorAll('button')].filter((b) => b.textContent === 'Delete').pop() ?? null)
+    await tick()
+    expect(r.calls.some((c) => c.method === 'DELETE' && c.path === '/api/board/tasks/t1')).toBe(true)
+    m.unmount()
+  })
+})
+
+describe('drag between columns', () => {
+  const drop = (target: Element | null) => {
+    const ev = new Event('drop', { bubbles: true, cancelable: true })
+    target?.dispatchEvent(ev)
+  }
+  const over = (target: Element | null): boolean => {
+    const ev = new Event('dragover', { bubbles: true, cancelable: true })
+    target?.dispatchEvent(ev)
+    return ev.defaultPrevented
+  }
+  test('test_drop_on_an_allowed_column_patches_the_status', async () => {
+    const r = recordingFetch()
+    restore = r.restore
+    const m = mount(<BoardView route={route} />)
+    await tick()
+    const cardEl = document.body.querySelector('[data-column=ready] .bd-card')
+    cardEl?.dispatchEvent(new Event('dragstart', { bubbles: true }))
+    await tick()
+    expect(over(document.body.querySelector('[data-column=running]'))).toBe(false)
+    expect(over(document.body.querySelector('[data-column=blocked]'))).toBe(true)
+    drop(document.body.querySelector('[data-column=blocked]'))
+    await tick()
+    const patch = r.calls.find((c) => c.method === 'PATCH')
+    expect(patch?.path).toBe('/api/board/tasks/t1')
+    expect(patch?.body).toEqual({ status: 'blocked' })
+    m.unmount()
+  })
+})
+
+describe('runs and settings tabs', () => {
+  test('test_runs_tab_lists_active_workers', async () => {
+    const r = recordingFetch()
+    restore = r.restore
+    const m = mount(<BoardView route={{ area: 'board', tab: 'runs', params: {} }} />)
+    await tick()
+    await tick()
+    expect(m.text()).toContain('Rotate the key')
+    m.unmount()
+  })
+  test('test_settings_tab_puts_a_toggle', async () => {
+    const r = recordingFetch()
+    restore = r.restore
+    const m = mount(<BoardView route={{ area: 'board', tab: 'settings', params: {} }} />)
+    await tick()
+    await tick()
+    click(byLabel('Split new tasks'))
+    await tick()
+    const put = r.calls.find((c) => c.method === 'PUT')
+    expect(put?.path).toBe('/api/board/orchestration')
+    expect(put?.body).toEqual({ auto_decompose: false })
+    m.unmount()
+  })
+})

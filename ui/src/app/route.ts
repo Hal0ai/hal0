@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
-export type AreaId = 'chat' | 'agents' | 'slots' | 'image' | 'memory' | 'activity' | 'settings'
+export type AreaId = 'chat' | 'agents' | 'slots' | 'image' | 'memory' | 'board' | 'activity' | 'settings'
 
 export interface Route {
   area: AreaId
@@ -9,7 +9,7 @@ export interface Route {
   params: Record<string, string>
 }
 
-export const AREA_IDS: readonly AreaId[] = ['chat', 'agents', 'slots', 'image', 'memory', 'activity', 'settings']
+export const AREA_IDS: readonly AreaId[] = ['chat', 'agents', 'slots', 'image', 'memory', 'board', 'activity', 'settings']
 
 const isArea = (s: string | undefined): s is AreaId => s !== undefined && (AREA_IDS as readonly string[]).includes(s)
 
