@@ -4,6 +4,12 @@ import { COPY } from './copy'
 import { askerOf, GALLERY_STEP, useDeleteImage, useGallery, type GalleryItem } from './api'
 
 const ALL = ''
+const YOU = '\u0000you'
+const UNKNOWN = '\u0000unknown'
+const keyOf = (i: GalleryItem): string => {
+  const a = askerOf(i)
+  return a === 'you' ? YOU : a === 'unknown' ? UNKNOWN : a
+}
 const who = (i: GalleryItem): string => {
   const a = askerOf(i)
   return a === 'you' ? COPY.label.you : a === 'unknown' ? COPY.label.unknown : a
@@ -23,15 +29,20 @@ export function GalleryTab() {
   const [limit, setLimit] = useState(GALLERY_STEP)
   const [open, setOpen] = useState<GalleryItem | null>(null)
   const [deleting, setDeleting] = useState<GalleryItem | null>(null)
-  const gallery = useGallery(model, agent, limit)
+  const special = agent === YOU || agent === UNKNOWN
+  const gallery = useGallery(model, special ? ALL : agent, special ? 100 : limit)
   const all = useGallery(ALL, ALL, 100)
   const del = useDeleteImage()
   if (gallery.status === 'loading') return null
   if (gallery.status === 'unavailable') return <Unavailable reason={gallery.reason} retry={gallery.retry} />
-  const { items, total } = gallery.data
+  const page = gallery.data
+  const items = special ? page.items.filter((i) => keyOf(i) === agent) : page.items
+  const total = special ? items.length : page.total
   const seen = all.status === 'ok' ? all.data.items : items
   const models = [...new Set([...seen.map((i) => i.model)])].sort()
-  const agents = [...new Set(seen.filter((i) => i.asker_kind !== 'operator' && i.agent).map((i) => i.agent as string))].sort()
+  const keys = [...new Set(seen.map(keyOf))]
+  const agents = [...keys.filter((k) => k !== YOU && k !== UNKNOWN).sort(), ...(keys.includes(YOU) ? [YOU] : []), ...(keys.includes(UNKNOWN) ? [UNKNOWN] : [])]
+  const agentLabel = (k: string) => (k === YOU ? COPY.label.you : k === UNKNOWN ? COPY.label.unknown : k)
   const filtered = model !== ALL || agent !== ALL
   const copy = () =>
     void navigator.clipboard
@@ -45,7 +56,7 @@ export function GalleryTab() {
           <Select label={COPY.label.filterModel} value={model} options={[{ value: ALL, label: COPY.label.allModels }, ...models.map((m) => ({ value: m, label: m }))]} onChange={(v) => { setModel(v); setLimit(GALLERY_STEP) }} />
         </Field>
         <Field label={COPY.label.filterAgent}>
-          <Select label={COPY.label.filterAgent} value={agent} options={[{ value: ALL, label: COPY.label.allAgents }, ...agents.map((a) => ({ value: a, label: a }))]} onChange={(v) => { setAgent(v); setLimit(GALLERY_STEP) }} />
+          <Select label={COPY.label.filterAgent} value={agent} options={[{ value: ALL, label: COPY.label.allAgents }, ...agents.map((a) => ({ value: a, label: agentLabel(a) }))]} onChange={(v) => { setAgent(v); setLimit(GALLERY_STEP) }} />
         </Field>
       </div>
       {items.length === 0 ? (

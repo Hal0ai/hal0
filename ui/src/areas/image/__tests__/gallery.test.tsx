@@ -34,6 +34,20 @@ describe('image gallery', () => {
     expect(askerOf(item({ asker_kind: 'agent', agent: 'scout' }))).toBe('scout')
     expect(askerOf(item({ asker_kind: 'unknown', agent: null }))).toBe('unknown')
   })
+  test('test_agent_filter_lists_agents_you_and_unknown', async () => {
+    const mk = (name: string, o: Partial<GalleryItem>) => ({ ...IMAGE_LIST.items[0], name, ...o })
+    const items = [
+      mk('b1', { asker_kind: 'agent', agent: 'scout' }),
+      mk('b2', { asker_kind: 'agent', agent: 'writer' }),
+      mk('b3', { asker_kind: 'operator', agent: null }),
+      mk('b4', { asker_kind: 'unknown', agent: null }),
+    ]
+    const { m } = await mountGallery({ 'GET /api/images': { items, total: 4, limit: 24, offset: 0 } })
+    await waitForDom(() => m.container.querySelectorAll('select[aria-label="Agent filter"] option').length > 1, 'the agent options')
+    const labels = Array.from(m.all('select[aria-label="Agent filter"] option')).map((o) => o.textContent)
+    expect(labels).toEqual(['All agents', 'scout', 'writer', 'You', 'Unknown'])
+    m.unmount()
+  })
   test('test_grid_shows_a_thumbnail_per_image', async () => {
     const { m } = await mountGallery()
     expect(thumbs(m)).toHaveLength(3)
