@@ -5,6 +5,7 @@ import type { Agent, SlotLike } from '../../api/v2/types'
 import { agentLane, Banner, Button, Chip, EmptyState, Field, Icon, laneOf, Menu, Modal, PageHeader, Select, SlotPill, StateMark, TextInput, Unavailable } from '../../ui'
 import { toHash, type Route } from '../../app/route'
 import { GrantsDrawer } from './GrantsDrawer'
+import { ServiceSection } from './ServiceSection'
 import { AddInstallModal } from './AddInstallModal'
 import { COPY, KIND_LABEL, fill } from './copy'
 import { degradedPiece } from './AgentCard'
@@ -325,6 +326,8 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
           <Icon name="info" />
         </span>
       </div>
+
+      {hermes ? <ServiceSection /> : null}
 
       <GrantsDrawer inline agent={agent} agents={list} slots={slots} onPatch={async (next) => void (await patch(next))} />
 

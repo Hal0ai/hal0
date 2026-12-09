@@ -372,3 +372,14 @@
   display: flex;
   flex-direction: column;
 }
+
+.agents-service-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2, 8px);
+}
+.agents-approvals {
+  display: grid;
+  gap: var(--s-2, 8px);
+  margin-top: var(--s-3, 12px);
+}

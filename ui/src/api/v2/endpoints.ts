@@ -30,6 +30,11 @@ export const V2 = {
   runStop: (id: string) => `/api/runs/${enc(id)}/stop`, // POST (exact: runs.py:124)
   runApprovals: (rootId: string) => `/api/runs/${enc(rootId)}/approvals`, // GET (exact path, runs.py:139; answers { approvals: [{ id, run_id, agent, summary }] })
   approvalDecide: (id: string) => `/api/runs/approvals/${enc(id)}`, // POST { choice: 'approve' | 'deny' } (exact: runs.py:154)
+  /** The Hermes service the profiles run on; the routes know it as `hermes`. src/hal0/api/agents/personas.py:50 */
+  agentRestart: (id: string) => `/api/agents/${enc(id)}/restart`, // POST (exact: src/hal0/api/agents/restart.py:213)
+  agentGatewayRestart: (id: string) => `/api/agents/${enc(id)}/gateway/restart`, // POST (exact: restart.py:247)
+  agentRepair: (id: string) => `/api/agents/${enc(id)}/repair`, // POST, 202 with a queued job (exact: src/hal0/api/agents/repair.py:229)
+  agentCommandApprovals: (id: string) => `/api/agents/${enc(id)}/command-approvals`, // GET, PUT { mode } (exact: command_approvals.py:70,78)
   pluginHealth: (name: string) => `/api/agents/${enc(name)}/plugin-health`, // GET (operator; 404 until the plugin reports)
   sessions: '/api/chat/sessions', // GET answers { sessions: Session[] } (exact: chat_sessions.py)
   session: (id: string) => `/api/chat/sessions/${enc(id)}`, // GET { session, turns }, PATCH { title }, DELETE; id is `<agent>:<hermes id>` or `run:<run id>`
@@ -66,6 +71,10 @@ export const V2_METHODS: Record<V2Key, readonly string[]> = {
   runStop: ['POST'],
   runApprovals: ['GET'],
   approvalDecide: ['POST'],
+  agentRestart: ['POST'],
+  agentGatewayRestart: ['POST'],
+  agentRepair: ['POST'],
+  agentCommandApprovals: ['GET', 'PUT'],
   pluginHealth: ['GET'],
   sessions: ['GET'],
   session: ['GET', 'PATCH', 'DELETE'],

@@ -58,6 +58,8 @@ export const MEM = {
   models: '/api/memory/models',
   /** Set the slot the engine runs on. src/hal0/api/routes/memory.py:1045 */
   graph: '/api/memory/graph',
+  /** Run every failed write and extraction again. src/hal0/api/routes/memory.py:924 */
+  graphRetry: '/api/memory/graph/retry',
   /** The memory engine's lifecycle: start, stop, restart. src/hal0/api/routes/services.py:257 */
   serviceAction: (id: string) => `/api/services/${enc(id)}/action`,
   /** Wipe one bank; the gate wants the bank id echoed back. src/hal0/api/routes/memory_admin.py:739 */
@@ -732,17 +734,18 @@ export function useEngineAction(): MemoryMutation<EngineAction, void> {
 }
 
 /** Wipe every memory of one bank. */
-/** The route of one bank's operations; `retry` runs a failed one again. src/hal0/api/routes/memory_admin.py:1166,1187 */
-const operations = (bank: string) => `/api/memory/banks/${enc(bank)}/operations`
+/** What `POST /api/memory/graph/retry` reports: failed operations sent to the engine again, and ones it declined. */
+export interface RetryTally {
+  queued: number
+  skipped: number
+}
 
-/** Run every failed write of one bank again. Returns how many were sent. */
-export function useRetryFailedOperations(): MemoryMutation<{ bank: string }, number> {
-  return useMemoryMutation<{ bank: string }, number>(
-    async (t) => {
-      const raw = await api<unknown>(`${operations(t.bank)}?status=failed&limit=100`)
-      const ids = list(obj(raw).operations).map((o) => str(obj(o).id) || str(obj(o).operation_id)).filter(Boolean)
-      for (const id of ids) await api(`${operations(t.bank)}/${enc(id)}/retry`, { method: 'POST', body: {} })
-      return ids.length
+/** Run every failed write and extraction again, across all banks. src/hal0/api/routes/memory.py:924 */
+export function useRetryFailedOperations(): MemoryMutation<void, RetryTally> {
+  return useMemoryMutation<void, RetryTally>(
+    async () => {
+      const o = obj(await api<unknown>(MEM.graphRetry, { method: 'POST', body: {} }))
+      return { queued: num(o.queued), skipped: num(o.skipped) }
     },
     [BANKS_KEY],
   )

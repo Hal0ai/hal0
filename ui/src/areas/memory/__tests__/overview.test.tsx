@@ -25,7 +25,7 @@ async function click(el: HTMLElement): Promise<void> {
 const state = mockState()
 
 /** The mock handlers answer the routes; the engine route can be told to be stopped. */
-function serveFetch(opts: { engineStopped?: boolean; state?: ReturnType<typeof mockState> } = {}): ReturnType<typeof vi.fn> {
+function serveFetch(opts: { engineStopped?: boolean; failedOps?: number; state?: ReturnType<typeof mockState> } = {}): ReturnType<typeof vi.fn> {
   const s = opts.state ?? state
   const fetchMock = vi.fn(async (input: unknown, init?: { method?: string; body?: unknown }) => {
     const url = new URL(String(input), 'http://box.example')
@@ -34,6 +34,9 @@ function serveFetch(opts: { engineStopped?: boolean; state?: ReturnType<typeof m
     let hit = resolveMock(method, url.pathname + url.search, body, s)
     if (url.pathname === '/api/memory/engine' && opts.engineStopped) {
       hit = { status: 200, body: { enabled: false, reachable: false, version: '1.2.0' } }
+    }
+    if (opts.failedOps && hit && /\/stats$/.test(url.pathname)) {
+      hit = { ...hit, body: { ...(hit.body as object), failed_operations: opts.failedOps } }
     }
     return new Response(JSON.stringify(hit ? hit.body : { error: { code: 'not_found', message: 'Not found' } }), {
       status: hit ? hit.status : 404,
@@ -205,6 +208,21 @@ describe('banks card counters', () => {
     const m = mount(<BanksCard {...cardProps({ banks })} />)
     expect(m.all('[data-col="waiting"]')[1].textContent).toContain('4')
     expect(m.all('[data-col="failed"]')[1].textContent).toContain('2')
+    m.unmount()
+  })
+})
+
+describe('failed work retry', () => {
+  test('test_retry_all_posts_graph_retry_once', async () => {
+    const fetchMock = serveFetch({ failedOps: 3, state: mockState() })
+    const m = mount(<MemoryView route={{ area: 'memory', params: {} }} />)
+    await settle()
+    const retry = m.all('button').find((b) => b.textContent === COPY.action.retryAll) as HTMLElement
+    expect(retry).toBeTruthy()
+    await click(retry)
+    await settle()
+    const posts = fetchMock.mock.calls.filter((c) => String(c[1]?.method ?? 'GET') === 'POST')
+    expect(posts.map((c) => String(c[0]))).toEqual(['/api/memory/graph/retry'])
     m.unmount()
   })
 })

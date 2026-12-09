@@ -161,3 +161,45 @@ export function isUtilitySlot(slot: SlotLike): boolean {
   const group = String(slot?.group ?? '').toLowerCase()
   return UTILITY_TYPES.has(type) || UTILITY_GROUPS.has(group)
 }
+
+/** The id the Hermes service routes know the Hermes install by (src/hal0/api/agents/personas.py:50). */
+export const HERMES_SERVICE = 'hermes'
+
+/** The command-approval modes; the backend list is `allowed` in the status (hermes_command_approvals.py:251). */
+export type ApprovalMode = 'smart' | 'manual'
+
+/** What the command-approvals route says: the setting, what is in effect, and whether Hermes agrees. */
+export interface CommandApprovals {
+  mode: string
+  effective: string
+  source: 'overrides' | 'setting' | 'default'
+  allowed: string[]
+  rendered: string | null
+  in_sync: boolean | null
+}
+
+export function useCommandApprovals(): AreaQuery<CommandApprovals> {
+  return useAreaQuery<CommandApprovals>(['command-approvals'], V2.agentCommandApprovals(HERMES_SERVICE))
+}
+
+/** Set the mode. The backend re-renders Hermes's config and restarts it. */
+export function useSetCommandApprovals() {
+  return useAreaMutation<{ mode: string }, { changed?: boolean; restart?: string }>('PUT', () => V2.agentCommandApprovals(HERMES_SERVICE), {
+    invalidate: [['command-approvals'], ['agents']],
+  })
+}
+
+/** Restart the Hermes service. */
+export function useRestartHermes() {
+  return useAreaMutation<void, { status: string }>('POST', () => V2.agentRestart(HERMES_SERVICE), { invalidate: [['plugin-health']] })
+}
+
+/** Restart the messaging gateway of Hermes. */
+export function useRestartGateway() {
+  return useAreaMutation<void, { status: string }>('POST', () => V2.agentGatewayRestart(HERMES_SERVICE), { invalidate: [['plugin-health']] })
+}
+
+/** Queue a repair of Hermes; the answer is the queued job. */
+export function useRepairHermes() {
+  return useAreaMutation<void, { id?: string; state?: string }>('POST', () => V2.agentRepair(HERMES_SERVICE), { invalidate: [['plugin-health']] })
+}

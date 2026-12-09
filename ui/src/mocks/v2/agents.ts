@@ -85,6 +85,8 @@ const healthFor = (agent: string) => {
   return { agent, pieces }
 }
 
+let approvalMode = 'manual'
+
 const base: MockHandler[] = [
   { method: 'GET', path: AGENTS_PATH, reply: (_r, s) => ok({ agents: s.agents }) },
   {
@@ -184,6 +186,22 @@ const base: MockHandler[] = [
     reply: (req) => ok(healthFor(nameOf(HEALTH_PATH, req.url.pathname))),
   },
   { method: 'GET', path: SLOTS_PATH, reply: () => ok(SLOTS) },
+  { method: 'POST', path: /^\/api\/agents\/[^/]+\/restart$/, reply: () => ok({ agent_id: 'hermes', unit: 'hermes.service', status: 'restarted', detail: '' }) },
+  { method: 'POST', path: /^\/api\/agents\/[^/]+\/gateway\/restart$/, reply: () => ok({ agent_id: 'hermes', unit: 'hermes-gateway.service', status: 'restarted', detail: '' }) },
+  { method: 'POST', path: /^\/api\/agents\/[^/]+\/repair$/, reply: () => ({ status: 202, body: { id: 'job-1', state: 'queued' } }) },
+  {
+    method: 'GET',
+    path: /^\/api\/agents\/[^/]+\/command-approvals$/,
+    reply: () => ok({ agent_id: 'hermes', mode: approvalMode, effective: approvalMode, source: 'setting', default: 'smart', allowed: ['smart', 'manual'], rendered: approvalMode, in_sync: true }),
+  },
+  {
+    method: 'PUT',
+    path: /^\/api\/agents\/[^/]+\/command-approvals$/,
+    reply: (req) => {
+      approvalMode = String(asObj(req.body).mode)
+      return ok({ changed: true, mode: approvalMode, restart: 'restarted' })
+    },
+  },
 ]
 
 /** The same routes with long values. The mock state picks them for the long variant. */
