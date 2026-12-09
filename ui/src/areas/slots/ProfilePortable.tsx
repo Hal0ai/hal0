@@ -2,7 +2,7 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
-import { Banner, Button, Field, Modal, Switch, TextInput, toast } from '../../ui'
+import { Banner, Button, DropZone, Field, Modal, Section, Switch, TextInput, toast } from '../../ui'
 import { COPY, say } from './copy'
 
 const fill = (t: string, v: Record<string, string>) => t.replace(/\{(\w+)\}/g, (_, k: string) => v[k] ?? '')
@@ -85,43 +85,61 @@ function ImportModal({ onClose, onDone }: { onClose(): void; onDone(): void }) {
     }
   }
 
+  const [fileName, setFileName] = useState<string | null>(null)
+  const nameBad = check !== null && name.trim() === ''
+  const why: string | undefined = !check ? say('importPick') : !check.valid ? say('importInvalid') : !check.checksum_ok ? say('importChecksum') : nameBad ? say('importNeedName') : collides && !force ? say('importNeedReplace') : undefined
+  const errBanner = error ? <Banner tone="err" title={error} /> : null
+  const warnBanner = check?.runner_stripped ? <Banner tone="warn" title={say('importRuntimeNote')} /> : null
+  const notice = errBanner ?? warnBanner
+  const pickNamed = (f: File | undefined) => {
+    setFileName(f?.name ?? null)
+    return pick(f)
+  }
   return (
     <Modal
       title={COPY.label.importProfile}
+      purpose={say('importPurpose')}
+      size="md"
       open
+      pending={pending}
       onClose={onClose}
+      onSubmit={() => void submit()}
+      notice={notice}
+      why={why}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>{COPY.action.cancel}</Button>
-          <Button variant="primary" pending={pending} disabled={!ready} onClick={() => void submit()}>{COPY.label.importProfile}</Button>
+          <Button variant="primary" pending={pending} disabled={!ready} tip={why} onClick={() => void submit()}>{COPY.label.importProfile}</Button>
         </>
       }
     >
-      {error ? <Banner tone="err" title={error} /> : null}
-      <Field label={COPY.label.importFile}>
-        <input type="file" accept=".json,application/json" aria-label={COPY.label.importFile} onChange={(e) => void pick(e.target.files?.[0])} />
-      </Field>
+      <Section>
+        <DropZone label={COPY.label.importFile} hint={say('importDrop')} fileName={fileName} accept=".json,application/json" disabled={pending} onFile={(f) => void pickNamed(f)} />
+      </Section>
       {check ? (
         <>
-          <dl className="slots-import-sum">
-            <dt>{COPY.label.importWill}</dt>
-            <dd>{check.name}</dd>
-            <dt>{COPY.label.importRuntime}</dt>
-            <dd>{check.runner_stripped ? COPY.label.importNoRuntime : (check.runner ?? check.runtime_family ?? COPY.label.importNoRuntime)}</dd>
-          </dl>
-          {check.runner_stripped ? <Banner tone="warn" title={say('importRuntimeNote')} /> : null}
-          <Field label={COPY.label.importName}>
-            <TextInput value={name} onChange={setName} mono label={COPY.label.importName} />
-          </Field>
-          {collides ? (
-            <>
-              <p className="slots-note" role="status">{fill(say('importExists'), { name })}</p>
-              <Field label={COPY.label.importOverwrite}>
-                <Switch checked={force} label={COPY.label.importOverwrite} onChange={setForce} />
-              </Field>
-              <p className="slots-note">{COPY.tip.importOverwrite}</p>
-            </>
-          ) : null}
+          <Section title={COPY.label.importCheck}>
+            <dl className="slots-import-sum">
+              <dt>{COPY.label.importWill}</dt>
+              <dd>{check.collides && name === check.name ? COPY.label.importReplaces : COPY.label.importCreates}</dd>
+              <dt>{COPY.label.importRuntime}</dt>
+              <dd>{check.runner_stripped ? COPY.label.importNoRuntime : (check.runner ?? check.runtime_family ?? COPY.label.importNoRuntime)}</dd>
+            </dl>
+          </Section>
+          <Section title={COPY.label.importSection}>
+            <Field label={COPY.label.importName} error={nameBad ? say('importNeedName') : undefined}>
+              <TextInput value={name} onChange={setName} mono label={COPY.label.importName} />
+            </Field>
+            {collides ? (
+              <>
+                <p className="slots-note" role="status">{fill(say('importExists'), { name })}</p>
+                <Field label={COPY.label.importOverwrite}>
+                  <Switch checked={force} label={COPY.label.importOverwrite} onChange={setForce} />
+                </Field>
+                <p className="slots-note">{COPY.tip.importOverwrite}</p>
+              </>
+            ) : null}
+          </Section>
         </>
       ) : null}
     </Modal>
