@@ -33,11 +33,30 @@ def grant_for(tool: str) -> str:
     return MEMORY_GRANT if tool in _MEMORY_TOOLS else ADMIN_GRANT
 
 
+def shared_level_needed(tool: str) -> str:
+    """The shared-memory grant a memory tool needs: ``read`` for a read-only
+    tool, ``write`` for every other (a tool with no read-only hint fails closed)."""
+    hint = _MEMORY_TOOLS.get(tool)
+    return "read" if hint is not None and hint.readOnlyHint else "write"
+
+
+def _shared_allows(shared: str, needed: str) -> bool:
+    return shared == "write" or (shared == "read" and needed == "read")
+
+
 def _handler(tool: str, grant: str) -> Any:
     async def run(caller: Caller, args: dict[str, Any]) -> Any:
         agent = caller.agent
         if agent is None or grant not in agent.grants.tools:
             raise ValueError(f"unknown tool: {tool}")
+        if grant == MEMORY_GRANT and not _shared_allows(
+            agent.grants.shared, shared_level_needed(tool)
+        ):
+            # The tool grant opens the tool; the memory grant decides what it
+            # may touch. These calls run on the shared bank (no memory identity).
+            raise ValueError(
+                f"memory access refused: {tool} needs shared {shared_level_needed(tool)}"
+            )
         state = current_app_state()
         if state is None or getattr(state, "approval_queue", None) is None:
             raise RuntimeError("the approval queue is not available")

@@ -166,3 +166,38 @@ def test_the_agent_key_is_never_sent_to_the_tool_or_echoed(
     assert key not in r.text
     assert seen[0]["bearer"] == "box-key"
     assert key not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("tool", "shared", "allowed"),
+    [
+        ("memory_search", "none", False),
+        ("memory_search", "read", True),
+        ("memory_search", "write", True),
+        ("memory_add", "none", False),
+        ("memory_add", "read", False),
+        ("memory_add", "write", True),
+        ("memory_delete", "read", False),
+        ("memory_curate", "read", False),
+        ("memory_directive_create", "read", False),
+        ("memory_mental_model_update", "read", False),
+        ("memory_bank_consolidate", "read", False),
+        ("memory_bank_consolidate", "write", True),
+    ],
+)
+def test_memory_tools_need_the_shared_grant_as_well(
+    client: TestClient,
+    store: IdentityStore,
+    seen: list,
+    queue: ApprovalQueue,
+    tool: str,
+    shared: str,
+    allowed: bool,
+) -> None:
+    store.update_grants("mem", Grants(tools=("hal0-memory",), shared=shared))  # type: ignore[arg-type]
+    args = {k: "x" for k in admin.tool_param_schema(tool).get("required", [])}
+    r = _call(client, _key(store, "mem"), tool, args)
+    refused = r.json()["result"].get("isError") is True and "memory access refused" in r.text
+    assert refused is (not allowed), r.text
+    if not allowed:
+        assert seen == [] and queue.list_pending() == []
