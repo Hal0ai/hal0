@@ -3683,3 +3683,88 @@ def test_unload_missing_default_anchor_is_404_not_pinned(
     r = isolated_client.post(f"/api/slots/{name}/unload")
     assert r.status_code == 404, r.text
     assert r.json()["error"]["code"] == "slot.not_found"
+
+
+# ── GET /api/slots/{name}/resolved never returns a credential (#4558) ────────
+
+_CANARIES = ("sk-canary-slot-env", "sk-canary-flag", "sk-canary-keyfile", "sk-canary-upstream")
+
+
+def _slot_with_credentials(home: str, *, env: bool, flags: str | None) -> None:
+    lines = [
+        'name = "chat"',
+        "port = 8081",
+        'device = "gpu-vulkan"',
+        'provider = "llama-server"',
+        'runtime = "container"',
+        'profile = "chat"' if flags is None else 'profile = "leaky"',
+        "[model]",
+        'default = "qwen3-4b-q4_k_m"',
+    ]
+    if env:
+        lines += [
+            "[server.env]",
+            'LLAMA_API_KEY = "sk-canary-slot-env"',
+            'HF_TOKEN = "sk-canary-slot-env"',
+        ]
+    _seed_slot_toml(home, "chat", lines)
+    if flags is not None:
+        etc = Path(home) / "etc" / "hal0"
+        (etc / "profiles.toml").write_text(
+            f'[profile.leaky]\nrunner = "standard"\nflags = "{flags}"\n', encoding="utf-8"
+        )
+
+
+def _assert_no_credential(body: object, *, refusal: bool = False) -> None:
+    """Scan the whole body. A refusal may name the flag it refused, never a value."""
+    text = json.dumps(body).lower()
+    for canary in _CANARIES:
+        assert canary not in text, canary
+    needles = ("api_key", "llama_api_key", "hf_token", "bearer")
+    if not refusal:
+        needles += ("--api-key",)
+    for needle in needles:
+        assert needle not in text, needle
+
+
+@pytest.mark.parametrize(
+    ("env", "flags", "query"),
+    [
+        (True, None, ""),
+        (False, "--api-key sk-canary-flag", ""),
+        (False, "--api-key-file /run/secrets/sk-canary-keyfile", ""),
+        (False, None, "?flags=--api-key%20sk-canary-flag"),
+        (False, None, "?flags=--api-key-file%20sk-canary-keyfile"),
+        (True, "--api-key sk-canary-flag --api-key-file sk-canary-keyfile", ""),
+    ],
+)
+def test_resolved_never_returns_a_credential(
+    tmp_hal0_home: str,
+    container_stub: dict[str, Any],
+    isolated_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    env: bool,
+    flags: str | None,
+    query: str,
+) -> None:
+    monkeypatch.setenv("UPSTREAM_CANARY_KEY", "sk-canary-upstream")
+    _slot_with_credentials(tmp_hal0_home, env=env, flags=flags)
+    isolated_client.app.state.upstreams.upsert(  # type: ignore[attr-defined]
+        Upstream(
+            name="remote",
+            kind="remote",
+            url="https://example.invalid/v1",
+            auth_style="bearer",
+            auth_value_env="UPSTREAM_CANARY_KEY",
+        )
+    )
+
+    r = isolated_client.get(f"/api/slots/chat/resolved{query}")
+
+    # The two flags are refused by name; any other answer must carry no credential at all.
+    if r.status_code == 400:
+        assert r.json()["error"]["code"] == "slot.host_owned_flag_denied", r.text
+        _assert_no_credential(r.json(), refusal=True)
+    else:
+        assert r.status_code == 200, r.text
+        _assert_no_credential(r.json())
