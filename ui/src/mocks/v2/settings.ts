@@ -314,6 +314,15 @@ export const handlers: MockHandler[] = [
         ],
       }),
   },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/services/${ID}/action$`),
+    reply: (r) => {
+      const id = decodeURIComponent(r.url.pathname.split('/')[3] ?? '')
+      const body = (r.body ?? {}) as { action?: string }
+      return ok({ id, unit: `hal0-${id}.service`, action: body.action ?? '', ok: true, active: body.action !== 'stop', message: 'done' })
+    },
+  },
   { method: 'GET', path: rx('/api/services/health'), reply: (_r, s) => ok(serviceHealth(s)) },
   { method: 'GET', path: rx('/api/profiles'), reply: (_r, s) => ok(profiles(s)) },
   {
