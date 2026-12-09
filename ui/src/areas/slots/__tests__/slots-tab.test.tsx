@@ -203,4 +203,40 @@ describe('slot drawer', () => {
     expect(calls).toEqual(['unload', 'profile'])
     m.unmount()
   })
+  test('test_delete_model_dialog_offers_keep_files_and_sends_delete_files', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(`${init?.method ?? 'GET'} ${String(input)}`)
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+    const models = { models: [{ id: 'old-model', name: 'Old Model', size_bytes: 2048, path: '/srv/models/old/old.gguf', capabilities: ['chat'] }] }
+    const m = mount(<SlotsModelsView route={{ area: 'slots', tab: 'models', params: {} }} />, {
+      queryData: [[['slots'], []], [['agents'], []], [['models'], models], [['profiles'], []], [['runner-images'], { images: [], families: [] }], [['hardware'], { vram_total_mb: 65536 }]],
+    })
+    for (let i = 0; i < 20 && m.all('.slots-acts .u-iconbtn').length === 0; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+    }
+    const del = m.all('.slots-acts .u-iconbtn').find((b) => b.getAttribute('aria-label') === 'Delete') as HTMLElement
+    await act(async () => {
+      del.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    const modal = document.body.querySelector('.u-modal') as HTMLElement
+    expect(modal.textContent).toContain('/srv/models/old/old.gguf')
+    expect(modal.textContent).toContain('Removes the model file plus any shards and vision sidecar.')
+    const box = modal.querySelector('input[type=checkbox]') as HTMLInputElement
+    expect(box.checked).toBe(true)
+    await act(async () => {
+      box.click()
+    })
+    expect(modal.textContent).toContain('Only the registry entry is removed.')
+    const go = [...modal.querySelectorAll('button')].find((b) => b.textContent === 'Delete') as HTMLElement
+    await act(async () => {
+      go.click()
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(calls.some((c) => c.startsWith('DELETE') && c.includes('delete_files=false'))).toBe(true)
+    m.unmount()
+  })
 })
