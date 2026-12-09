@@ -94,6 +94,10 @@ function recordingFetch(): { calls: Call[]; restore: () => void } {
       '/api/board/board': { ...board([card('t1', 'Rotate the key', 'ready')]), assignees: ['builder', 'ops'] },
       '/api/board/tasks/t1': { task: { id: 't1', title: 'Rotate the key', status: 'ready', assignee: 'builder' }, comments: [], links: {}, runs: [] },
       '/api/board/tasks/t1/log': { exists: false, content: '' },
+      '/api/board/workers/active': { workers: [{ run_id: 1, task_id: 't1', task_title: 'Rotate the key', profile: 'builder', started_at: 1 }], count: 1 },
+      '/api/board/orchestration': { orchestrator_profile: '', default_assignee: '', auto_decompose: true, auto_promote_children: false },
+      '/api/board/profiles': { profiles: [{ name: 'builder' }] },
+      '/api/board/config': { default_tenant: '' },
     }
     const body = method === 'GET' ? reads[path] : { ok: true }
     if (body === undefined) return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } })
@@ -170,6 +174,31 @@ describe('drag between columns', () => {
     const patch = r.calls.find((c) => c.method === 'PATCH')
     expect(patch?.path).toBe('/api/board/tasks/t1')
     expect(patch?.body).toEqual({ status: 'blocked' })
+    m.unmount()
+  })
+})
+
+describe('runs and settings tabs', () => {
+  test('test_runs_tab_lists_active_workers', async () => {
+    const r = recordingFetch()
+    restore = r.restore
+    const m = mount(<BoardView route={{ area: 'board', tab: 'runs', params: {} }} />)
+    await tick()
+    await tick()
+    expect(m.text()).toContain('Rotate the key')
+    m.unmount()
+  })
+  test('test_settings_tab_puts_a_toggle', async () => {
+    const r = recordingFetch()
+    restore = r.restore
+    const m = mount(<BoardView route={{ area: 'board', tab: 'settings', params: {} }} />)
+    await tick()
+    await tick()
+    click(byLabel('Split new tasks'))
+    await tick()
+    const put = r.calls.find((c) => c.method === 'PUT')
+    expect(put?.path).toBe('/api/board/orchestration')
+    expect(put?.body).toEqual({ auto_decompose: false })
     m.unmount()
   })
 })

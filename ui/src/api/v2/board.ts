@@ -196,7 +196,7 @@ export function useBoard(board?: string | null): BoardRead<BoardData> {
 }
 
 /** The writes below invalidate every board read, so a card moves as soon as the proxy answers. */
-const ALL_BOARD = [['board'], ['boards'], ['board-task'], ['board-workers']]
+const ALL_BOARD = [['board'], ['boards'], ['board-task'], ['board-workers'], ['board-orchestration'], ['board-profiles'], ['board-config']]
 
 /** Run one write and keep its error text for a modal to show. */
 export function useBoardAction() {

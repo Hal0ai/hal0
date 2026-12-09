@@ -40,3 +40,11 @@
 .bd-inline > :first-child { flex: 1; min-width: 0; }
 .bd-log { margin: 0; max-height: var(--log-h); overflow: auto; background: var(--bg, transparent); border: var(--border-w) solid var(--line-soft); padding: var(--space-3); font-family: var(--font-mono); font-size: var(--text-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
 .bd-textarea { min-height: var(--row-h-tall); resize: vertical; font-family: inherit; }
+.bd-workers { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.bd-worker { display: flex; align-items: center; gap: var(--space-4); background: var(--bg-raised, transparent); border: var(--border-w) solid var(--line); padding: var(--space-3) var(--space-4); }
+.bd-worker-title { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bd-worker-time { display: flex; align-items: center; gap: var(--space-2); color: var(--fg-dim, inherit); font-size: var(--text-xs); }
+.bd-settings { display: flex; flex-direction: column; gap: var(--space-4); max-width: var(--modal-w); }
+.bd-switch-row { display: flex; align-items: center; gap: var(--space-3); font-size: var(--text-sm); }
+.bd-pick { list-style: none; margin: 0; padding: 0; max-height: var(--log-h); overflow: auto; display: flex; flex-direction: column; gap: var(--space-2); }
+.bd-pick-row { display: flex; align-items: center; gap: var(--space-3); font-size: var(--text-sm); }

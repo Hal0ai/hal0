@@ -97,4 +97,24 @@ add('DELETE', /^\/api\/board\/tasks\/([^/]+)$/, (m, _b, s) => {
   return ok({ ok: true })
 })
 
+add('GET', /^\/api\/board\/workers\/active$/, (_m, _b, s) => {
+  const w = live(s).filter((x) => x.status === 'running').map((x, i) => ({ run_id: i + 1, task_id: x.id, task_title: x.title, task_status: 'running', profile: x.assignee, started_at: NOW - 300 }))
+  return ok({ workers: w, count: w.length, checked_at: NOW })
+})
+let orch = { orchestrator_profile: '', default_assignee: '', auto_decompose: true, auto_promote_children: true, resolved_orchestrator_profile: 'default', resolved_default_assignee: 'default', active_profile: 'default' }
+add('GET', /^\/api\/board\/orchestration$/, () => ok(orch))
+add('PUT', /^\/api\/board\/orchestration$/, (_m, b) => {
+  orch = { ...orch, ...asObj(b) }
+  return ok(orch)
+})
+add('GET', /^\/api\/board\/profiles$/, () => ok({ profiles: [{ name: 'default', is_default: true }, { name: 'builder' }, { name: 'ops' }] }))
+add('GET', /^\/api\/board\/config$/, () => ok({ default_tenant: '', lane_by_profile: true, include_archived_by_default: false, render_markdown: true }))
+add('POST', /^\/api\/board\/boards$/, (_m, b) => ok({ board: { slug: String(asObj(b).slug ?? 'new') }, current: String(asObj(b).slug ?? 'new') }))
+add('DELETE', /^\/api\/board\/boards\/([^/]+)$/, () => ok({ result: { ok: true }, current: 'default' }))
+add('POST', /^\/api\/board\/tasks\/bulk$/, (_m, b, s) => {
+  const o = asObj(b)
+  for (const x of live(s)) if (Array.isArray(o.ids) && o.ids.includes(x.id)) Object.assign(x, o.status ? { status: o.status } : {}, 'assignee' in o ? { assignee: o.assignee || null } : {})
+  return ok({ results: [] })
+})
+
 export const handlers: MockHandler[] = H
