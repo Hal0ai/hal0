@@ -593,6 +593,67 @@ def test_a_container_gets_no_credit_for_the_slots() -> None:
     assert budget.render_ram_free_gb == budget.ram.free_gb == 44.0
 
 
+def _with_rss(rows: dict[str, dict[str, Any]], **rss_gb: float | None) -> dict[str, dict[str, Any]]:
+    """``rows`` with the cgroup's measured ``rss_mb`` set per slot (GB in, None = unread)."""
+    out = {name: dict(row) for name, row in rows.items()}
+    for name, gb in rss_gb.items():
+        out[name]["rss_mb"] = None if gb is None else gb * 1024.0
+    return out
+
+
+def test_a_container_credits_the_measured_rss_of_the_slots_the_switch_unloads() -> None:
+    # #4600: measured on the test box, free RAM rose 0.7 -> 14.5 GB after unloading two
+    # llama-server slots (5.7 GB and 4.7 GB). The credit is their cgroup RSS.
+    rows = _with_rss(REFERENCE_ROWS, utility=5.7, tts=4.7, brain=9.0)
+    budget = _reference_budget(per_slot=rows, unload_slots=frozenset({"utility", "tts"}))
+
+    assert budget.ram.source == "container"
+    assert budget.render_ram_free_gb == pytest.approx(
+        44.0 + 5.7 + 4.7, abs=0.1
+    )  # brain is not unloaded
+
+
+def test_a_container_credit_never_lifts_ram_past_its_limit() -> None:
+    rows = _with_rss(REFERENCE_ROWS, utility=40.0)
+    budget = _reference_budget(per_slot=rows, unload_slots=frozenset({"utility"}))
+
+    assert budget.render_ram_free_gb == budget.ram.limit_gb == 64.0
+
+
+def test_a_container_credits_nothing_for_an_unreadable_or_unknown_rss() -> None:
+    unread = _with_rss(REFERENCE_ROWS, utility=None)  # the probes came up empty
+    assert (
+        _reference_budget(per_slot=unread, unload_slots=frozenset({"utility"})).render_ram_free_gb
+        == 44.0
+    )
+    # No rss_mb key at all (a row from before the field), and a slot that is not in the rows.
+    no_key = _reference_budget(unload_slots=frozenset({"utility", "ghost"}))
+    assert no_key.render_ram_free_gb == 44.0
+    # The arbiter's set is not known yet.
+    rows = _with_rss(REFERENCE_ROWS, utility=5.7)
+    assert _reference_budget(per_slot=rows, unload_slots=None).render_ram_free_gb == 44.0
+
+
+def test_a_container_does_not_credit_a_starting_slot() -> None:
+    rows = _with_rss(REFERENCE_ROWS, utility=5.7)
+    rows["utility"]["state"] = "starting"
+    budget = _reference_budget(per_slot=rows, unload_slots=frozenset({"utility"}))
+
+    assert budget.render_ram_free_gb == 44.0
+
+
+def test_bare_metal_ignores_the_rss_and_keeps_the_pool_credit() -> None:
+    # Unchanged: the GTT rule alone decides on bare metal, so an RSS reading adds nothing.
+    sample = _shared_sample(gtt_used_mb=60000.0)
+    plain = _reference_budget(ram=BARE_METAL_RAM, sample=sample)
+    rows = _with_rss(REFERENCE_ROWS, utility=5.7, tts=4.7)
+    with_rss = _reference_budget(
+        ram=BARE_METAL_RAM, sample=sample, per_slot=rows, unload_slots=frozenset({"utility", "tts"})
+    )
+
+    assert with_rss.render_ram_free_gb == plain.render_ram_free_gb > BARE_METAL_RAM.free_gb
+
+
 def test_bare_metal_shared_pool_credits_what_the_slots_hold_in_the_pool() -> None:
     # used 58.6 GB, engine 6.6 GB: 52.0 GB of the pool is outside the engine, more
     # than the 39.8 GB the three slots hold, so all of theirs is credited.
@@ -1033,6 +1094,33 @@ async def test_collect_prefers_comfyuis_own_figure_over_the_img_row(
     )
 
     assert _gpu(budget).image_engine_gb == 1.0
+
+
+async def test_collect_credits_the_rss_of_the_arbiters_unload_set_in_a_container(
+    collector_env: SimpleNamespace,
+) -> None:
+    # #4600 end to end: the arbiter names the slots the switch unloads, the per-slot rows carry
+    # their measured cgroup RSS, and the container's render RAM includes it.
+    class _Arbiter:
+        def status(self) -> dict[str, Any]:
+            return {"unload_set": ["brain"]}
+
+    class _ManagerWithArbiter(_Manager):
+        arbiter = _Arbiter()
+
+    configs = [{"name": "brain", "device": "gpu-rocm"}, {"name": "tts", "device": "gpu-rocm"}]
+    rows = _with_rss({"brain": _row(8192.0), "tts": _row(4096.0)}, brain=5.7, tts=4.7)
+    budget = await collect_memory_budget(
+        _app(
+            hardware_stats=_Stats(_shared_sample()),
+            slot_manager=_ManagerWithArbiter([_slot("brain"), _slot("tts")], configs),
+            model_registry=_Registry(size_gib=4),
+        ),
+        per_slot=rows,
+    )
+
+    assert budget.ram.source == "container"
+    assert budget.render_ram_free_gb == pytest.approx(44.0 + 5.7, abs=0.1)  # tts stays loaded
 
 
 async def test_collect_lists_a_starting_gpu_slot(collector_env: SimpleNamespace) -> None:

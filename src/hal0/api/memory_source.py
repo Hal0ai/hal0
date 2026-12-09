@@ -101,6 +101,23 @@ async def _slot_rows(
         return {}
 
 
+def _unload_set(manager: Any) -> frozenset[str] | None:
+    """The slots the arbiter's switch into image mode would unload; None when not known.
+
+    ``None`` is "not known yet" (the arbiter's group cache is cold), never "none": the
+    budget credits nothing for it.
+    """
+    arbiter = getattr(manager, "arbiter", None)
+    if arbiter is None:
+        return None
+    try:
+        names = arbiter.status().get("unload_set")
+    except Exception:
+        log.debug("memory_budget.unload_set_failed", exc_info=True)
+        return None
+    return frozenset(str(n) for n in names) if names is not None else None
+
+
 async def _engine_used_mb(wanted: bool) -> float | None:
     """ComfyUI's own usage; None when unwanted or when it is not read within the bound.
 
@@ -163,6 +180,7 @@ async def collect_memory_budget(
         _slot_rows(manager, getattr(state, "model_registry", None), has_gpu, per_slot),
     )
     return build_memory_budget(
+        unload_slots=_unload_set(manager),
         sample=sample,
         gpu_capable=has_gpu,
         per_slot=rows,

@@ -767,7 +767,7 @@ async def build_per_slot(
     For every slot in a resident state (:data:`_RESIDENT_STATES`) with a
     model assigned, returns a row::
 
-        {slot_name: {"vram_mb", "ram_mb", "mem_mb", "state", "model_id"}}
+        {slot_name: {"vram_mb", "ram_mb", "mem_mb", "rss_mb", "state", "model_id"}}
 
     where ``mem_mb`` (== ``vram_mb`` on UMA) is the best-estimate resident
     footprint.  Three attribution paths, in priority order:
@@ -907,6 +907,7 @@ async def build_per_slot(
         # :func:`_artefact_token`: a set ``slot_id`` is not that signal,
         # because ``fold_identity()`` stamps one on every boot without
         # renaming anything.
+        rss_mb = 0.0  # the cgroup's own reading; 0 when none was read (a starting slot, no probe)
         if state == _STARTING_STATE:
             # Still coming up (include_starting): the container's cgroup is far
             # below what it is about to hold, so the estimate is the footprint.
@@ -916,6 +917,7 @@ async def build_per_slot(
             cgroup_bytes = await _container_cgroup_mem_bytes(artefact_token)
             cgroup_mb = round(cgroup_bytes / (1024.0 * 1024.0), 1)
             resident_mb = max(cgroup_mb, estimate_mb)
+            rss_mb = cgroup_mb
 
         # ── VRAM vs. RAM attribution (#1796, #1839) ─────────────────────
         # ``backend`` here is the normalized effective-backend token from
@@ -951,6 +953,7 @@ async def build_per_slot(
             "vram_mb": vram_mb,
             "ram_mb": ram_mb,
             "mem_mb": resident_mb,
+            "rss_mb": rss_mb,
             "state": state,
             "model_id": model_id,
         }

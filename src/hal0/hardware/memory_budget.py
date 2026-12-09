@@ -170,6 +170,7 @@ def build_memory_budget(
     img_slot: str | None,
     image_engine_mb: float | None,
     ram: RamBudget,
+    unload_slots: frozenset[str] | None = None,
 ) -> MemoryBudget:
     """Combine the live readings into one :class:`MemoryBudget`.
 
@@ -208,16 +209,26 @@ def build_memory_budget(
     the need nor the room, and can exceed :data:`RENDER_MARGIN_GB`, so the room
     reads high by the difference while the engine is idle or down (#3071).
 
-    ``render_ram_free_gb`` credits RAM for the same unload, and only where the
+    ``render_ram_free_gb`` also credits, in a container (``ram.source == "container"``),
+    the measured RSS (``per_slot`` ``rss_mb``, the slot container's own cgroup reading, the
+    figure :mod:`hal0.slots.metrics_collect` calls ``mem_rss_mb``) of
+    the slots in ``unload_slots``, the ones image mode will unload (#4600). A container's
+    cgroup does not charge GTT, so the pool rule below never applies there, yet the slots'
+    own RAM does come back. ``None`` (the arbiter's set not known yet), a slot that is
+    still starting, and a missing or unreadable ``rss_mb`` credit nothing.
+
+    ``render_ram_free_gb`` credits RAM for the same unload on a bare-metal pool, and only where the
     pool is charged to the RAM reading: a shared pool with ``ram.source ==
     "system"``, the host's own ``/proc/meminfo``. GTT pages come out of system
     RAM there, so ``MemAvailable`` is low by everything the slots hold in the
     pool. The credit is the resident slots' pool attribution, capped at the pool
     used outside the image engine, because the attribution can be an estimate
     and no more can come back than the pool holds. A starting slot is not
-    credited: the switch does not unload it. Nothing is credited in a container:
-    an LXC guest's GTT is not charged to its RAM, and a slot's own cgroup charge
-    there includes page cache the reading already counts as available (#3072).
+    credited: the switch does not unload it. The GTT rule credits nothing in a container:
+    an LXC guest's GTT is not charged to its RAM. A container instead credits its unloaded
+    slots' own RAM (``unload_slots``, #4600). The cgroup reading it uses includes page
+    cache, which ``MemAvailable`` already counts as free, so the credit can read high by
+    that much (``ram.limit_gb`` still caps the sum).
     """
     if not gpu_capable or sample is None:
         return _without_a_pool(ram)
@@ -263,6 +274,9 @@ def build_memory_budget(
     if shared and ram.source == "system":
         credit_mb = min(resident_mb, max(0.0, used_mb - engine_mb))
 
+    if ram.source == "container":
+        credit_mb += _unload_rss_mb(per_slot, unload_slots)
+
     gpu = GpuBudget(
         kind="shared" if shared else "dedicated",
         total_gb=_gb(total_mb),
@@ -281,6 +295,18 @@ def build_memory_budget(
         render_free_gb=_gb(render_free_mb),
         render_ram_free_gb=round(min(ram.limit_gb, ram.free_gb + credit_mb / 1024.0), 1),
     )
+
+
+def _unload_rss_mb(
+    per_slot: Mapping[str, Mapping[str, Any]], unload_slots: frozenset[str] | None
+) -> float:
+    """The measured RSS of the resident slots image mode unloads; 0 for anything unread."""
+    total = 0.0
+    for name in unload_slots or ():
+        row = per_slot.get(name)
+        if row is not None and _state(row) != _STARTING:
+            total += _mb(row.get("rss_mb"))
+    return total
 
 
 def _without_a_pool(ram: RamBudget) -> MemoryBudget:
