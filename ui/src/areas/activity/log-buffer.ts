@@ -13,13 +13,28 @@ export interface LogBuffer {
   size(): number
 }
 
-/** A bounded buffer of log lines. The oldest line goes when the buffer is full. */
+const lineKey = (l: LogLine): string => `${l.ts}\u0000${l.source}\u0000${l.level}\u0000${l.text}`
+
+/**
+ * A bounded buffer of log lines. The oldest line goes when the buffer is full. A line the buffer
+ * already holds is not added again: the history fetch and the live stream's replayed tail overlap,
+ * and each line must show once (#4573).
+ */
 export function createLogBuffer(max: number): LogBuffer {
   let lines: LogLine[] = []
   return {
     push(next) {
       if (!Array.isArray(next) || next.length === 0) return
-      lines = lines.concat(next)
+      const seen = new Set(lines.map(lineKey))
+      const fresh: LogLine[] = []
+      for (const l of next) {
+        const k = lineKey(l)
+        if (seen.has(k)) continue
+        seen.add(k)
+        fresh.push(l)
+      }
+      if (fresh.length === 0) return
+      lines = lines.concat(fresh)
       if (lines.length > max) lines = lines.slice(lines.length - max)
     },
     view(filter) {

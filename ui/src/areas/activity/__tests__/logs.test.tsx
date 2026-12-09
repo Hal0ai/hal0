@@ -44,6 +44,15 @@ describe('activity logs tab', () => {
     expect(buffer.view({}).map((l) => l.text)).toEqual(['line 2', 'line 3', 'line 4'])
   })
 
+  test('test_a_line_from_history_and_the_stream_tail_shows_once', () => {
+    const buffer = createLogBuffer(10)
+    const a: LogLine = { ts: '2026-12-09T10:00:00Z', level: 'info', source: 'hal0', text: 'started' }
+    const b: LogLine = { ts: '2026-12-09T10:00:01Z', level: 'warn', source: 'hal0', text: 'slow' }
+    buffer.push([a, b]) // history
+    buffer.push([{ ...a }, { ...b }, { ts: '2026-12-09T10:00:02Z', level: 'info', source: 'hal0', text: 'new' }]) // stream replays the tail
+    expect(buffer.view({}).map((l) => l.text)).toEqual(['started', 'slow', 'new'])
+  })
+
   test('test_filter_by_level_and_text', () => {
     const buffer = createLogBuffer(10)
     buffer.push([

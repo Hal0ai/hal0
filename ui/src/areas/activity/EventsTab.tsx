@@ -5,7 +5,7 @@ import { toHash, useRoute, type Route } from '../../app/route'
 import { AgentMark, Button, Card, Chip, Drawer, EmptyState, Icon, KeyValue, ListGrid, Menu, Select, SlotPill, StateMark, TextInput, relTime, type Column } from '../../ui'
 import { useSlots } from '../../api/hooks/useSlots'
 import { COPY } from './copy'
-import { buildExport, distinct, inRange, EVENT_RANGES, eventRange, eventRows, formatValue, mergeEvents, outcomeTip, outcomeTone, severityOf, whoTip, type EventRow } from './events'
+import { buildExport, distinct, inRange, EVENT_RANGES, eventRange, eventLine, eventRows, formatValue, mergeEvents, outcomeTip, outcomeTone, severityOf, whoTip, type EventRow } from './events'
 import { withParam } from './params'
 
 export interface EventsTabProps {
@@ -50,7 +50,7 @@ export function EventsTab({ route }: { route: Route }) {
       key: 'action',
       header: COPY.header.what,
       kind: 'text',
-      cell: (r) => <span className="ac-cut">{r.record.message ?? r.record.action ?? ''}</span>,
+      cell: (r) => <span className="ac-cut">{eventLine(r.record)}</span>,
       tip: (r) => r.record.action ?? '',
       phone: 1,
     },

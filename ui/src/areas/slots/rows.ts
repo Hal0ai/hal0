@@ -294,6 +294,17 @@ export function modelDisplayName(o: Obj, id: string): string {
   return parts.length >= 2 ? parts[parts.length - 2] : named
 }
 
+/**
+ * The name a person reads for the model a slot holds. The engine serves its one model under the
+ * alias `model`; the registry row with that id knows the real name (its folder), so resolve through it (#4572).
+ */
+export function slotModelLabel(slot: unknown, registry: ModelRow[]): string {
+  const model = slotModel(asObj(slot))
+  if (model === null) return ''
+  const row = registry.find((m) => m.id === model) ?? registry.find((m) => m.name === model || m.rawName === model)
+  return row?.name ?? model
+}
+
 /** The models with the slots that hold them. A slot reports the model by id (or the alias `model`); both match. */
 export function attachSlots(models: ModelRow[], slots: SlotRow[]): ModelRow[] {
   return models.map((m) => {
@@ -436,6 +447,18 @@ export function memorySlot(slots: unknown[]): MemorySlot | null {
 function isModelHost(s: unknown): boolean {
   const o = asObj(s)
   return o._synthetic !== true && str(o.name) !== MEMORY_SLOT
+}
+
+/** The states in which a slot holds a model and can answer (src/hal0/slots/state.py, DISPATCHABLE_STATES). */
+export const LOADED_STATES: ReadonlySet<string> = new Set(['ready', 'serving', 'idle'])
+
+/**
+ * The one slot count the shell and Activity both show: a slot is a real lifecycle slot, so no
+ * synthetic upstream row and not the memory slot. `loaded` is how many of them hold a model.
+ */
+export function countSlots(slots: readonly unknown[]): { loaded: number; total: number } {
+  const real = asList(slots as unknown[]).filter(isModelHost)
+  return { loaded: real.filter((s) => LOADED_STATES.has(str(asObj(s).state)?.toLowerCase() ?? '')).length, total: real.length }
 }
 
 /** The slot rows of one box. Agents give the callers column. */

@@ -71,7 +71,6 @@ export function Hardware() {
   if (d?.computeCapable) gpuChips.push(backendLabel('llama-server', 'rocm'))
   const cpuFacts = [d?.cpu, d?.cores].filter(Boolean).join(' · ')
   const ramBytes = (d?.ram.total ?? 0) * GB
-  const shared = d?.memoryKind === 'unified'
 
   return (
     <>
@@ -90,8 +89,8 @@ export function Hardware() {
             ) : null}
             <DeviceCard icon="chip" title={COPY.label.cpu} tone="ok" id="cpu" facts={[cpuFacts]} chips={[backendLabel('llama-server', 'cpu')]} />
             {ramBytes ? (
-              <DeviceCard icon="memory" title={COPY.label.memory} tone="ok" id="memory"
-                facts={[fill(text(shared ? 'memShared' : 'memSystem'), { size: bytes(ramBytes) })]} chips={[]} />
+              <DeviceCard icon="memory" title={COPY.label.systemRam} tone="ok" id="memory"
+                facts={[fill(text('memSystem'), { size: bytes(ramBytes) })]} chips={[]} />
             ) : null}
           </>
         )}

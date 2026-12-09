@@ -11,8 +11,16 @@ export function PluginStrip() {
   const plugin = usePluginHealth(agentQuery.status === 'ok' ? agentQuery.data : [])
   const degraded = plugin.health.flatMap((h) => PLUGIN_PIECES.filter((p) => h.pieces[p] === 'degraded'))
   const reported = plugin.health.length > 0
-  const tone = degraded.length > 0 ? 'warn' : reported ? 'ok' : 'idle'
-  const line = degraded.length > 0 ? String(COPY.text.pluginSomeBad) : reported ? String(COPY.text.pluginAllOk) : String(COPY.text.pluginNone)
+  const silent = plugin.silent.length > 0
+  const tone = degraded.length > 0 ? 'warn' : reported && !silent ? 'ok' : 'idle'
+  const line =
+    degraded.length > 0
+      ? String(COPY.text.pluginSomeBad)
+      : !reported
+        ? String(COPY.text.pluginNone)
+        : silent
+          ? `${COPY.text.pluginSilent} ${plugin.silent.join(', ')}.`
+          : String(COPY.text.pluginAllOk)
   return (
     <section className="ac-plugin">
       <StateMark tone={tone} tip={line} />

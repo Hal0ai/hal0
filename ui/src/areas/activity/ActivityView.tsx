@@ -11,7 +11,8 @@ import { LogsTab } from './LogsTab'
 import { NowTab } from './NowTab'
 import { RunsTab } from './RunsTab'
 import { UsageTab } from './UsageTab'
-import { LOADED_SLOT_STATES, useVerdictInput } from './rows'
+import { countSlots } from '../slots/rows'
+import { useVerdictInput } from './rows'
 import { VerdictStrip } from './VerdictStrip'
 import { verdict } from './verdict'
 
@@ -38,10 +39,10 @@ export function ActivityView({ route }: { route: Route }) {
   const problems = verdict(useVerdictInput())
   const slots = useSlots().data ?? []
   const free = useBoxMemory()?.freeGb
-  const loaded = slots.filter((x) => LOADED_SLOT_STATES.has(String(x.state ?? '').toLowerCase()))
+  const counts = countSlots(slots)
   const summary = {
-    loaded: loaded.length,
-    total: slots.length,
+    loaded: counts.loaded,
+    total: counts.total,
     serving: slots.filter((x) => String(x.state ?? '').toLowerCase() === 'serving').length,
     free: typeof free === 'number' ? free : null,
   }

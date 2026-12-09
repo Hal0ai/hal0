@@ -7,6 +7,7 @@ import { KINDS, shortDate, type MemoryFilters } from './filter'
 import { GraphView } from './GraphView'
 import { BankPicker } from './BankPicker'
 import { TagChip } from './TagChip'
+import { MEMORY_PAGE } from '../../api/v2/memory'
 import { COPY, text } from './copy'
 
 export interface MemoriesTabProps {
@@ -16,6 +17,10 @@ export interface MemoriesTabProps {
   total: number
   /** The loaded page of the bank, for the tag and kind counts. */
   page: MemoryItem[]
+  /** More memories wait on the engine than are loaded. */
+  hasMore?: boolean
+  loadingMore?: boolean
+  onLoadMore?: () => void
   banks: BankRow[]
   bank: string
   filters: MemoryFilters
@@ -82,7 +87,7 @@ function SearchBox({ value, onSearch }: { value: string; onSearch: (q: string) =
 
 /** The memories of one bank. One grid, one template, every row the same. */
 export function MemoriesTab(props: MemoriesTabProps) {
-  const { items, total, page, banks, bank, filters, view, searching, searchFellBack, onBank, onFilter, onOpen, onOpenId, onView, onAdd, onExport } = props
+  const { items, total, page, hasMore, loadingMore, onLoadMore, banks, bank, filters, view, searching, searchFellBack, onBank, onFilter, onOpen, onOpenId, onView, onAdd, onExport } = props
   const current = banks.find((b) => b.id === bank)
   const kinds = { fact: 0, event: 0, learned: 0 }
   for (const m of page) kinds[m.kind] += 1
@@ -242,7 +247,13 @@ export function MemoriesTab(props: MemoriesTabProps) {
           onChange={onView}
         />
         <span className="mm-count" aria-live="polite">
-          {searching ? COPY.text.searching : filters.q ? text.results(items.length) : narrowed ? text.shown(items.length, total) : count(total)}
+          {searching
+            ? COPY.text.searching
+            : filters.q
+              ? text.results(items.length)
+              : narrowed || hasMore
+                ? text.shown(narrowed ? items.length : page.length, total)
+                : count(total)}
         </span>
         <button type="button" className="u-btn u-btn-ghost u-btn-sm" onClick={onExport}>
           {COPY.action.export}
@@ -264,6 +275,13 @@ export function MemoriesTab(props: MemoriesTabProps) {
           empty={empty}
         />
       )}
+      {view === 'list' && hasMore && !filters.q ? (
+        <div className="mm-more">
+          <button type="button" className="u-btn u-btn-sm" disabled={loadingMore} onClick={onLoadMore}>
+            {loadingMore ? COPY.text.searching : text.loadMore(Math.min(MEMORY_PAGE, Math.max(0, total - page.length)))}
+          </button>
+        </div>
+      ) : null}
     </>
   )
 }

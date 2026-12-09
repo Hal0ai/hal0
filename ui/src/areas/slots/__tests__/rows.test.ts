@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import type { Agent } from '../../../api/v2/types'
 import { boxMemory } from '../../../api/v2/boxMemory'
-import { attachSlots, fits, memoryParts, modelMark, modelRows, SLOT_TYPE, slotGroups, slotRows, stateTone } from '../rows'
+import { attachSlots, fits, memoryParts, modelMark, modelRows, SLOT_TYPE, slotGroups, slotRows, stateTone, slotModelLabel } from '../rows'
 
 const agent = (name: string, slots: string[]): Agent => ({
   name,
@@ -149,5 +149,16 @@ describe('real box shape: the slot reports the alias `model`', () => {
     const registry = modelRows(realModels)
     expect(registry[0].name).toBe('lfm2.5-2.6b')
     expect(slotRows(realSlots, [], registry)[0].modelName).toBe('lfm2.5-2.6b')
+  })
+})
+
+describe('slotModelLabel (#4572)', () => {
+  const registry = modelRows([{ id: 'model', name: 'model', path: '/var/lib/hal0/models/chat/lfm2.5-2.6b/model.gguf', origin: 'local' }])
+  test('test_the_alias_resolves_to_the_registry_name', () => {
+    expect(slotModelLabel({ name: 'agent', model_id: 'model', models: ['model'] }, registry)).toBe('lfm2.5-2.6b')
+  })
+  test('test_an_unknown_model_keeps_its_id_and_none_is_empty', () => {
+    expect(slotModelLabel({ name: 'a', model_id: 'qwen3-8b' }, registry)).toBe('qwen3-8b')
+    expect(slotModelLabel({ name: 'a' }, registry)).toBe('')
   })
 })

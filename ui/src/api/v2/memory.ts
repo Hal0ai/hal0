@@ -4,11 +4,11 @@
 // bank. The other routes this area reads are declared here, each cited to the
 // backend file that serves it, so the shared table stays one file per lane.
 import { useCallback, useRef, useState } from 'react'
-import { useMutation, useQueries, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
+import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { Hal0Error, api, isSignedOut } from '../client'
 import { useAuthChallengeStore } from '../../stores/useAuthChallengeStore'
 import { V2 } from './endpoints'
-import { reasonFor, useAreaQuery, type AreaQuery } from './index'
+import { areaKey, reasonFor, useAreaQuery, type AreaQuery } from './index'
 import type { Agent, Bank, MemoryItem, SlotLike } from './types'
 
 const enc = encodeURIComponent
@@ -141,6 +141,8 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {})
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
+/** A count the engine reported, or null when it did not (0 is a real count). */
+const count = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null)
 
 /** A bank record as the engine lists it (`bank_id`, `fact_count`; see engine-shapes.json). */
 export function toBankRow(raw: unknown): BankRow {
@@ -415,6 +417,55 @@ export function useMemoryItems(bank: string): AreaQuery<MemoryItem[]> {
   if (q.status !== 'ok') return q
   const rows = Array.isArray(q.data) ? q.data : list(obj(q.data).items)
   return { status: 'ok', data: rows.map((r) => toMemoryItem(r, bank)) }
+}
+
+/** How many memories one request asks for; the engine's own default is 100. */
+export const MEMORY_PAGE = 100
+
+export interface MemoryPages {
+  items: AreaQuery<MemoryItem[]>
+  /** The bank's true count from the engine, or null when it did not say. */
+  total: number | null
+  hasMore: boolean
+  loadingMore: boolean
+  loadMore: () => void
+}
+
+/**
+ * The memories of one bank, a page at a time (limit/offset on the engine's list route, which
+ * answers `{ items, total, limit, offset }`). Load more appends the next page (#4575).
+ */
+export function useMemoryPages(bank: string): MemoryPages {
+  const q = useInfiniteQuery({
+    queryKey: areaKey(['memory', 'memories', bank, 'pages']),
+    initialPageParam: 0,
+    queryFn: async ({ pageParam }) => {
+      try {
+        return await api<unknown>(`${MEM.bankMemories(bank)}?limit=${MEMORY_PAGE}&offset=${pageParam}`)
+      } catch (e) {
+        if (isSignedOut(e)) useAuthChallengeStore.getState().prompt()
+        throw e
+      }
+    },
+    getNextPageParam: (last, all) => {
+      const rows = Array.isArray(last) ? last : list(obj(last).items)
+      const loaded = all.reduce<number>((n, p) => n + (Array.isArray(p) ? p.length : list(obj(p).items).length), 0)
+      const total = Array.isArray(last) ? null : count(obj(last).total)
+      if (rows.length === 0) return undefined
+      if (total !== null) return loaded < total ? loaded : undefined
+      return rows.length >= MEMORY_PAGE ? loaded : undefined
+    },
+    retry: false,
+  })
+  const pages = q.data?.pages ?? []
+  const last = pages[pages.length - 1]
+  const total = last === undefined || Array.isArray(last) ? null : count(obj(last).total)
+  const items: AreaQuery<MemoryItem[]> = q.isError
+    ? { status: 'unavailable', reason: reasonFor(q.error), retry: () => void q.refetch() }
+    : q.data === undefined
+      ? { status: 'loading' }
+      : { status: 'ok', data: pages.flatMap((p) => (Array.isArray(p) ? p : list(obj(p).items)).map((r) => toMemoryItem(r, bank))) }
+  return { items, total, hasMore: q.hasNextPage === true, loadingMore: q.isFetchingNextPage, loadMore: () => void q.fetchNextPage() }
 }
 
 /** One memory, or nothing when no memory is selected. */

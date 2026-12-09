@@ -67,6 +67,11 @@ describe('overview issues', () => {
     const rows = buildIssues(input({ banks: [bank({ failed_consolidation: 2, failed: 2 })], runBank }))
     expect(rows).toHaveLength(1)
     expect(rows[0].tone).toBe('err')
+    // The count is memories, not runs (#4579), and a retry is honest about repeating.
+    expect(rows[0].title).toMatch(/^2 memories could not be consolidated in /)
+    expect(rows[0].title).not.toMatch(/run/i)
+    expect(rows[0].detail).toContain("often fails the same way: the model's answer exceeds the output limit")
+    expect(rows[0].detail).not.toMatch(/runs? did not finish/)
     rows[0].actions[0].onClick()
     expect(runBank).toHaveBeenCalledWith('hal0:shared')
   })

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useAgents, useCreateHermesProfile, useGrantSlots, usePatchGrants, usePluginHealth, isUtilitySlot, slotModel } from '../../api/v2/agents'
+import { useAgents, useCreateHermesProfile, useGrantSlots, usePatchGrants, usePluginHealth, isUtilitySlot } from '../../api/v2/agents'
+import { useSlotModelLabel } from '../slots/useSlotModelLabel'
 import { useSlotLoad } from '../../api/hooks/useSlots'
 import type { Agent, SlotLike } from '../../api/v2/types'
 import { agentLane, Banner, Button, Chip, EmptyState, Field, Icon, laneOf, Menu, Modal, PageHeader, Select, SlotPill, StateMark, TextInput, Unavailable } from '../../ui'
@@ -253,6 +254,7 @@ interface PageProps {
 }
 
 function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
+  const modelLabel = useSlotModelLabel()
   const hermes = agent.kind === 'hermes-profile'
   const slot = agent.grants.default_slot
   const st = slots.find((s) => s.name === slot)
@@ -301,7 +303,7 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
                 <SlotDot slot={s.name} />
                 {s.name}
               </b>
-              <span>{slotModel(s)}</span>
+              <span>{modelLabel(s)}</span>
               <span>{isLoaded(s) ? String(COPY.text.loaded) : String(COPY.text.notLoaded)}</span>
             </button>
           ))}

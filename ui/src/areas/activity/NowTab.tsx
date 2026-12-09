@@ -5,7 +5,7 @@ import { useStatsHardware } from '../../api/hooks/useStatsHardware'
 import { useStatsPower } from '../../api/hooks/useStatsPower'
 import { useSystemStats } from '../../api/hooks/useSystemStats'
 import { useSlotActivity } from '../../api/hooks/useSlotActivity'
-import { useBoxMemory } from '../../api/v2/boxMemory'
+import { POOL_LABEL, POOL_TIP, useBoxMemory } from '../../api/v2/boxMemory'
 import type { Route } from '../../app/route'
 import { toHash } from '../../app/route'
 import { AgentMark, Button, Card, Drawer, Meter, EmptyState, Icon, KeyValue, laneOf, ListGrid, Spark, StateMark, type Column } from '../../ui'
@@ -158,7 +158,7 @@ export function NowTab({ route }: NowTabProps) {
   return (
     <div className="ac-pg">
       {limit > 0 ? (
-        <Card title={COPY.label.memory} tip={COPY.tip.memory} actions={<span className="ac-memfree">{COPY.label.free} <b>{free.toFixed(1)} GB</b></span>}>
+        <Card title={box ? POOL_LABEL[box.pool] : COPY.label.memory} tip={box ? POOL_TIP[box.pool] : COPY.tip.memory} actions={<span className="ac-memfree">{COPY.label.free} <b>{free.toFixed(1)} GB</b></span>}>
           <div className="ac-mem">
             <p className="ac-note">{`${limit.toFixed(0)} GB ${box?.pool === 'gpu' ? COPY.text.sharedBy : COPY.text.heldBy}`}</p>
             <Meter parts={memParts} total={limit} />

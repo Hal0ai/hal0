@@ -30,6 +30,13 @@ export function boxMemory(budget: MemoryBudgetJson | undefined): BoxMemory | nul
   return null
 }
 
+/** What each pool is called, everywhere it shows. The GPU pool is the memory the GPU can address; RAM is the system's. */
+export const POOL_LABEL: Record<BoxMemory['pool'], string> = { gpu: 'GPU memory', ram: 'System RAM' }
+export const POOL_TIP: Record<BoxMemory['pool'], string> = {
+  gpu: 'Memory the GPU can address. Slots on the NPU and CPU draw on it too.',
+  ram: 'System RAM. This box has no GPU pool, so models load here.',
+}
+
 export function useBoxMemory(): BoxMemory | null {
   return boxMemory(useMemoryBudget().data)
 }

@@ -180,7 +180,7 @@ export function servingRows(input: ServingInput): ServingRow[] {
 }
 
 /** The plugin health of every agent, one query per agent. */
-export function usePluginHealth(agents: Agent[]): { health: PluginHealth[]; missing: boolean } {
+export function usePluginHealth(agents: Agent[]): { health: PluginHealth[]; missing: boolean; silent: string[] } {
   const queries = useQueries({
     queries: agents.map((a) => ({
       queryKey: ['activity', 'plugin-health', a.name],
@@ -190,15 +190,17 @@ export function usePluginHealth(agents: Agent[]): { health: PluginHealth[]; miss
   })
   const health: PluginHealth[] = []
   let missing = agents.length > 0
+  // An agent whose route 404s (it has not reported yet) or fails is unknown, never ok.
+  const silent: string[] = []
   queries.forEach((q, i) => {
     const agent = agents[i]
     if (!agent) return
     if (q.data) {
       missing = false
       health.push(q.data)
-    }
+    } else if (!q.isPending) silent.push(agent.name)
   })
-  return { health, missing }
+  return { health, missing, silent }
 }
 
 /** The 2.0 agent list, with the grants that say which slots an agent may call. */

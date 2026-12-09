@@ -50,3 +50,20 @@ describe('runs in a turn', () => {
     m.unmount()
   })
 })
+
+describe('a turn with no run', () => {
+  test('test_no_run_id_fires_no_run_requests', async () => {
+    const calls: string[] = []
+    const original = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      calls.push(typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url)
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }) as typeof globalThis.fetch
+    const plain: Turn = { ...turn, run_id: undefined }
+    const m = mount(<RichTurn turn={plain} text="Done." rich={EMPTY_RICH} live={false} />)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(calls.filter((c) => c.includes('/api/runs'))).toEqual([])
+    m.unmount()
+    globalThis.fetch = original
+  })
+})

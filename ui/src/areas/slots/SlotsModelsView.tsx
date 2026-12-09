@@ -257,7 +257,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
           ) : null
         }
       />
-      {tab === 'slots' || tab === 'models' ? <MemorySection rows={rows} totalBytes={totalBytes} otherBytes={otherBytes} /> : null}
+      {tab === 'slots' || tab === 'models' ? <MemorySection rows={rows} totalBytes={totalBytes} otherBytes={otherBytes} pool={memory?.pool ?? 'gpu'} /> : null}
       {tab === 'slots' ? (
         <SlotsTab rows={rows} pending={pendingSlot} onAction={onAction} onOpen={setDrawer} onCreate={(kind) => setModal({ kind: 'create', group: kind })} memory={memorySlot(slotsQ.status === 'ok' ? slotsQ.data : [])} onOpenMemory={() => { window.location.hash = toHash({ area: 'memory', params: {} }) }} />
       ) : tab === 'models' ? (

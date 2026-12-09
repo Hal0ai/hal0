@@ -353,3 +353,35 @@ describe('empty bank', () => {
     m.unmount()
   })
 })
+
+describe('a bank larger than one page (#4575)', () => {
+  const row = (i: number) => ({ id: `big-${i}`, text: `Memory number ${i}`, fact_type: 'world', mentioned_at: '2026-12-08T09:00:00Z', tags: [], context: 'hal0' })
+  const BIG = Array.from({ length: 147 }, (_, i) => row(i))
+
+  test('test_load_more_reaches_the_rest_and_the_total_is_true', async () => {
+    const real = serveFetch()
+    const inner = real.getMockImplementation() as (i: unknown, n?: unknown) => Promise<Response>
+    const seen: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: { method?: string; body?: unknown }) => {
+      const url = new URL(String(input), 'http://box.example')
+      if (url.pathname === '/api/memory/banks/hal0:shared/memories' || url.pathname === '/api/memory/banks/hal0%3Ashared/memories') {
+        seen.push(url.search)
+        const limit = Number(url.searchParams.get('limit') ?? 100)
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        return new Response(JSON.stringify({ items: BIG.slice(offset, offset + limit), total: BIG.length, limit, offset }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return inner(input, init)
+    }))
+    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', params: { bank: 'hal0:shared' } }} />)
+    await settle()
+    expect(rowsOf(m).length).toBe(100)
+    expect(m.q('.mm-count[aria-live]')?.textContent).toBe('100 of 147 shown')
+    const more = m.q('.mm-more button') as HTMLElement
+    expect(more.textContent).toBe('Load 47 more')
+    await click(more)
+    await settle()
+    expect(rowsOf(m).length).toBe(147)
+    expect(m.all('.mm-more')).toHaveLength(0)
+    expect(seen.filter((s) => s !== '')).toEqual(['?limit=100&offset=0', '?limit=100&offset=100'])
+  })
+})

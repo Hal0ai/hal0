@@ -284,8 +284,10 @@ export const handlers: MockHandler[] = [
     path: new RegExp(`^/api/memory/banks/${BANK}/memories$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
-      const items = store(state).memories.filter((m) => m.bank === id).map(engineMemory)
-      return ok({ items, total: items.length, limit: 100, offset: 0 })
+      const all = store(state).memories.filter((m) => m.bank === id).map(engineMemory)
+      const limit = Number(req.url.searchParams.get('limit') ?? 100)
+      const offset = Number(req.url.searchParams.get('offset') ?? 0)
+      return ok({ items: all.slice(offset, offset + limit), total: all.length, limit, offset })
     },
   },
   {
