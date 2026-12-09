@@ -273,13 +273,31 @@ def converge_config(
     return True
 
 
+def process_start_time(pid: int, proc: str = "/proc") -> float | None:
+    """Unix start time of ``pid`` from ``/proc/<pid>/stat`` field 22 and ``btime``; ``None`` if unreadable.
+
+    Not the mtime of ``/proc/<pid>``: procfs stamps that when the inode is first looked up,
+    not when the process started. ``comm`` (field 2) may hold spaces and ``)``, so the
+    fields are counted from the last ``)``.
+    """
+    try:
+        fields = agent_files.read_untrusted_text(f"{proc}/{int(pid)}/stat", limit=4096)
+        fields = fields.rsplit(")", 1)[1].split()
+        ticks = int(fields[19])  # field 22; fields[0] is field 3
+        lines = agent_files.read_untrusted_text(f"{proc}/stat", limit=1 << 20).splitlines()
+        btime = next(int(ln.split()[1]) for ln in lines if ln.startswith("btime "))
+        return btime + ticks / os.sysconf("SC_CLK_TCK")
+    except (OSError, ValueError, IndexError, StopIteration):
+        return None
+
+
 def stale_gateway_message(home: Path) -> str | None:
     """A message when the running gateway for ``home`` loaded its plugins before the wiring landed.
 
     The gateway builds the toolset list from the plugins it loaded at start, and a plugin
     enabled afterwards is not offered to a model until it restarts. ``hermes chat`` runs on
     that gateway's session, so a default profile wired under a running gateway sends the
-    model only the built-in tools, with ``hal0_*`` missing and nothing logged (#4608).
+    model only the built-in tools, with ``hal0_*`` missing and nothing logged (#4632).
     ``None`` when no gateway serves ``home``, or it started after the files were written.
     """
     import json
@@ -291,7 +309,7 @@ def stale_gateway_message(home: Path) -> str | None:
             return None
     except (OSError, ValueError, KeyError, TypeError, agent_files.RefusedFile):
         return None
-    started = agent_files.mtime(Path("/proc") / str(pid))  # the directory appears at start
+    started = process_start_time(pid)
     marks = [
         agent_files.mtime(home / "config.yaml"),
         agent_files.mtime(home / "plugins" / PLUGIN_NAME),

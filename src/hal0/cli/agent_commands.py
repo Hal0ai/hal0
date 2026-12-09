@@ -924,7 +924,7 @@ def _terminal_gate_changed_in_last_report(*, since: str | None = None) -> bool:
     return any(
         bool(((phases.get(name) or {}).get("details") or {}).get(key))
         for name in ("config_write", "profile_mcp_wire", "brain_profile_mcp_wire")
-        # The hal0 plugin wired into the default profile is read at gateway start (#4608).
+        # The hal0 plugin wired into the default profile is read at gateway start (#4632).
         for key in ("terminal_backend_changed", "default_wire_changed")
     )
 
