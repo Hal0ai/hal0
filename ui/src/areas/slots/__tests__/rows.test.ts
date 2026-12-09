@@ -145,6 +145,14 @@ describe('real box shape: the slot reports the alias `model`', () => {
     expect(modelMark(m, 0).tone).toBe('ok')
   })
 
+  test('test_the_memory_slot_binds_its_model_but_is_not_a_row', () => {
+    const registry = modelRows(realModels)
+    const wire = [wireSlot({ name: 'agent', model: 'qwen3-8b-q4' }), wireSlot({ name: 'memory', model: 'qwen3-8b-q4', group: 'utility' })]
+    expect(slotRows(wire, [], registry).map((r) => r.name)).toEqual(['agent'])
+    const holders = slotRows(wire, [], registry, true)
+    expect(holders.map((r) => r.name).sort()).toEqual(['agent', 'memory'])
+  })
+
   test('test_alias_model_shows_the_folder_name_not_the_alias', () => {
     const registry = modelRows(realModels)
     expect(registry[0].name).toBe('lfm2.5-2.6b')

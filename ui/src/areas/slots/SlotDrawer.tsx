@@ -1,11 +1,12 @@
 // The slot drawer: what one slot is, who calls it and what went wrong.
 import { useState } from 'react'
+import { QuickTuning, tuneBody, tuneDirty, tuneInvalid, type TuneDraft, type TuneStored } from './QuickTuning'
 import { toHash } from '../../app/route'
 import { useAreaQuery } from '../../api/v2'
-import { AgentMarks, Button, bytes, Drawer, Icon, IconButton, SlotPill, StateMark } from '../../ui'
+import { AgentMarks, Button, bytes, Drawer, Icon, IconButton, SlotPill, StateMark, toast } from '../../ui'
 import { COPY, say } from './copy'
 import { copyWithToast } from '../../ui/CopyButton'
-import { ROUTES, ctxLabel, deviceKey, stateTip, stateTone, type BackendRow, type ProfileRow, type SlotRow } from './rows'
+import { ROUTES, ctxLabel, deviceKey, profileTune, stateTip, stateTone, type BackendRow, type ProfileRow, type SlotRow } from './rows'
 import type { SlotAction } from './SlotsTab'
 
 export interface SlotDrawerProps {
@@ -15,24 +16,39 @@ export interface SlotDrawerProps {
   onClose(): void
   onAction(action: SlotAction): void
   onChangeProfile(row: SlotRow): void
+  /** Save the slot's own tuning and restart it. */
+  onApplyTune(row: SlotRow, body: Record<string, unknown>): Promise<void>
 }
 
 const openTab = (tab: string) => {
   window.location.hash = toHash({ area: 'slots', tab, params: {} })
 }
 
-export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChangeProfile }: SlotDrawerProps) {
+export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChangeProfile, onApplyTune }: SlotDrawerProps) {
   const [fold, setFold] = useState(false)
+  const [draft, setDraft] = useState<TuneDraft>({})
+  const [applying, setApplying] = useState(false)
+  const config = useAreaQuery<{ tune?: Record<string, unknown>; n_gpu_layers?: number; threads?: number }>(['slots', 'config', row?.name ?? ''], row ? ROUTES.config(row.name) : '', { enabled: row !== null })
+  const stored: TuneStored = { tune: config.status === 'ok' ? (config.data.tune ?? {}) : {}, n_gpu_layers: config.status === 'ok' ? (config.data.n_gpu_layers ?? -1) : -1, threads: config.status === 'ok' ? (config.data.threads ?? 0) : 0 }
+  const dirty = tuneDirty(draft, stored)
+  const invalid = tuneInvalid(draft)
   const resolved = useAreaQuery<{ argv: string[] | null }>(['slots', 'resolved', row?.name ?? ''], row ? ROUTES.resolved(row.name) : '', { enabled: row !== null })
   const profile = row ? profiles.find((p) => p.name === row.profile) ?? null : null
   const backend = row ? backends.find((b) => b.slots.includes(row.name)) ?? null : null
   const act = (kind: SlotAction['kind']) => () => row && onAction({ kind, row })
   const live = row?.state === 'loaded' || row?.state === 'loading'
-  const primary = live ? (
-    <IconButton icon="stop" label={COPY.action.unload} onClick={act('unload')} />
-  ) : row?.model ? (
-    <IconButton icon="play" label={COPY.action.load} onClick={act('load')} />
-  ) : null
+  const apply = async () => {
+    if (!row || !dirty || invalid) return
+    setApplying(true)
+    try {
+      await onApplyTune(row, tuneBody(draft))
+      setDraft({})
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e))
+    } finally {
+      setApplying(false)
+    }
+  }
   return (
     <Drawer
       title={row?.name ?? ''}
@@ -40,13 +56,20 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
       onClose={onClose}
       footer={
         row ? (
-          <>
-            {primary}
-            {row.state === 'loaded' || row.state === 'failed' ? <IconButton icon="refresh" label={COPY.action.restart} onClick={act('restart')} /> : null}
-            <span className="slots-drawer-gap" />
-            <IconButton icon="edit" label={COPY.action.rename} onClick={act('rename')} />
-            <IconButton icon="trash" tone="danger" label={COPY.action.delete} onClick={act('delete')} />
-          </>
+          <div className="slots-drawer-foot">
+            <div className="slots-drawer-foot-row">
+              {live ? <Button variant="ghost" icon="stop" onClick={act('unload')}>{COPY.action.unload}</Button> : null}
+              {!live && row.model ? <Button variant="ghost" icon="play" onClick={act('load')}>{COPY.action.load}</Button> : null}
+              {row.state === 'loaded' || row.state === 'failed' ? <Button variant="ghost" icon="refresh" onClick={act('restart')}>{COPY.action.restart}</Button> : null}
+              <Button variant="ghost" icon="edit" onClick={act('rename')}>{COPY.action.rename}</Button>
+              <span className="slots-drawer-gap" />
+              {dirty ? <Button variant="ghost" onClick={() => setDraft({})}>{COPY.action.revert}</Button> : null}
+              <Button variant="primary" icon="refresh" disabled={!dirty || invalid} pending={applying} onClick={() => void apply()}>{COPY.action.applyRestart}</Button>
+            </div>
+            <div className="slots-drawer-foot-row">
+              <Button variant="danger" icon="trash" onClick={act('delete')}>{COPY.action.delete}</Button>
+            </div>
+          </div>
         ) : null
       }
     >
@@ -95,6 +118,8 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
               <Button variant="ghost" size="sm" onClick={() => openTab('backends')}>{COPY.action.open}</Button>
             </div>
           </div>
+          <h3 className="slots-drawer-head">{COPY.label.quickTuning}</h3>
+          <QuickTuning tune={profile ? profileTune(profile.flags, profile.ctx) : null} stored={stored} draft={draft} onChange={setDraft} />
           <h3 className="slots-drawer-head">{COPY.label.callers}</h3>
           {row.callers.length > 0 ? (
             <button type="button" className="slots-drawer-agents" onClick={() => { window.location.hash = toHash({ area: 'agents', params: {} }) }} aria-label={COPY.label.callers}>

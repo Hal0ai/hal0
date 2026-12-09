@@ -732,7 +732,7 @@
   flex: none;
   color: var(--ok);
 }
-.slots-limits { display: flex; justify-content: flex-end; }
+.slots-limits { display: flex; justify-content: flex-end; gap: var(--space-3); }
 .slots-command-box {
   border: var(--border-w) solid var(--line);
   border-radius: var(--radius-md);
@@ -764,4 +764,116 @@
 .slots-import-sum dd {
   margin: 0 var(--space-4) 0 0;
   font-family: var(--font-mono);
+}
+
+.slots-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.slots-devices {
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+.slots-device {
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-pill, 999px);
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+}
+.slots-device[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--fg-1);
+}
+
+.slots-quick {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.slots-quick-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.slots-quick-src {
+  flex: none;
+  min-width: calc(var(--space-4) * 6);
+  color: var(--fg-4);
+  font-size: var(--text-sm);
+}
+.slots-quick-own {
+  color: var(--accent);
+}
+
+.slots-drawer-foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 100%;
+}
+.slots-drawer-foot-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.slots-changes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+.slots-changes-row {
+  display: flex;
+  gap: var(--space-3);
+}
+.slots-changes-row > * {
+  flex: 1;
+  min-width: 0;
+}
+.slots-changes-row > :first-child {
+  color: var(--fg-3);
+}
+.slots-changes-row:not(.slots-changes-head) > :last-child {
+  color: var(--accent);
+}
+
+.slots-drawer-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.slots-files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.slots-files-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--fg-3);
+}
+.slots-files-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-1);
+}
+.slots-backends .slots-pick-row > b {
+  flex: none;
+  white-space: nowrap;
+}
+.slots-backends .slots-pick-row > .slots-pick-note {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
 }

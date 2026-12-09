@@ -1,9 +1,10 @@
 // The slot dialogs: create, rename, delete and swap. Every one of them asks first
 // and reports what the server said.
 import { useState } from 'react'
-import { Banner, Button, bytes, ConfirmModal, Field, Meter, Modal, Segmented, Select, SlotPill, StateMark, TextInput, type Tone } from '../../ui'
+import { useAreaQuery } from '../../api/v2'
+import { Banner, Button, Columns, bytes, ConfirmModal, Field, Meter, Modal, Segmented, Select, SlotPill, StateMark, TextInput, type Tone } from '../../ui'
 import { COPY, say } from './copy'
-import { ctxLabel, fits, isValidSlotName, type ModelRow, type ProfileRow, type SlotJob, type SlotRow } from './rows'
+import { ctxLabel, fits, isValidSlotName, type BackendRow, type ModelRow, type ProfileRow, type SlotJob, type SlotRow, ROUTES } from './rows'
 
 export type SlotModalKind = 'create' | 'rename' | 'delete' | 'swap' | 'profile' | 'load'
 
@@ -15,7 +16,7 @@ export interface SlotModal {
 }
 
 export type SlotModalBody =
-  | { kind: 'create'; name: string; job: SlotJob; model: string; profile: string }
+  | { kind: 'create'; name: string; job: SlotJob; model: string; profile: string; pullBackend: string | null }
   | { kind: 'rename'; name: string; row: SlotRow }
   | { kind: 'delete'; name: string; row: SlotRow }
   | { kind: 'swap'; name: string; model: string; row: SlotRow; unload: string[] }
@@ -26,6 +27,7 @@ export interface SlotModalsProps {
   modal: SlotModal | null
   models: ModelRow[]
   profiles: ProfileRow[]
+  backends?: BackendRow[]
   slots: SlotRow[]
   freeBytes: number
   onClose(): void
@@ -41,14 +43,20 @@ const JOB_OPTIONS: { value: SlotJob; label: string }[] = [
   { value: 'rerank', label: COPY.label.reranking },
 ]
 
-function CreateModal({ group, models, profiles, slots, freeBytes, onClose, onConfirm }: Omit<SlotModalsProps, 'modal'> & { group?: 'model' | 'utility' }) {
+function CreateModal({ group, models, profiles, backends = [], slots, freeBytes, onClose, onConfirm }: Omit<SlotModalsProps, 'modal'> & { group?: 'model' | 'utility' }) {
   const [name, setName] = useState('')
   const [job, setJob] = useState<SlotJob>(group === 'utility' ? 'stt' : 'text')
   const [model, setModel] = useState('')
   const [profile, setProfile] = useState('')
+  const [device, setDevice] = useState('')
+  const [backendId, setBackendId] = useState(() => backends.find((b) => b.installed)?.id ?? '')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const devices = [...new Set(backends.map((b) => b.device))]
+  const shown = backends.filter((b) => device === '' || b.device === device)
+  const backend = backends.find((b) => b.id === backendId) ?? null
+  const onBackend = backend ? profiles.filter((p) => p.runner === backend.id) : profiles
   const usable = models.filter((m) => m.jobs.includes(job))
   const chosen = usable.find((m) => m.id === model) ?? null
   const duplicate = slots.some((s) => s.name === name)
@@ -60,7 +68,7 @@ function CreateModal({ group, models, profiles, slots, freeBytes, onClose, onCon
     setPending(true)
     setError(null)
     try {
-      await onConfirm({ kind: 'create', name, job, model: chosen?.id ?? '', profile })
+      await onConfirm({ kind: 'create', name, job, model: chosen?.id ?? '', profile, pullBackend: backend && !backend.installed ? backend.id : null })
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -71,6 +79,7 @@ function CreateModal({ group, models, profiles, slots, freeBytes, onClose, onCon
   return (
     <Modal
       title={COPY.label.newSlot}
+      size="lg"
       open
       onClose={onClose}
       footer={
@@ -84,6 +93,8 @@ function CreateModal({ group, models, profiles, slots, freeBytes, onClose, onCon
         </>
       }
     >
+      <Columns>
+        <div className="slots-col">
       <Field label={COPY.label.name} error={duplicate ? say('createRefused') : named || name === '' ? undefined : say('createBadName')}>
         <span className="slots-prefixed">
           <i>{COPY.label.addressPrefix}</i>
@@ -108,15 +119,38 @@ function CreateModal({ group, models, profiles, slots, freeBytes, onClose, onCon
           })}
         </div>
       </Field>
+        </div>
+        <div className="slots-col">
+      <Field label={COPY.label.pickBackend}>
+        <div className="slots-devices" role="group" aria-label={COPY.label.pickBackend}>
+          <button type="button" className="slots-device" aria-pressed={device === ''} onClick={() => setDevice('')}>{COPY.label.deviceAll}</button>
+          {devices.map((d) => (
+            <button key={d} type="button" className="slots-device" aria-pressed={device === d} onClick={() => setDevice(device === d ? '' : d)}>{d}</button>
+          ))}
+        </div>
+        <div role="radiogroup" aria-label={COPY.label.pickBackend} className="slots-pick slots-backends">
+          {shown.map((b) => (
+            <button key={b.id} type="button" role="radio" aria-checked={backendId === b.id} className="slots-pick-row" onClick={() => { setBackendId(b.id); setProfile('') }}>
+              <b>{b.label}</b>
+              <span className="slots-pick-note">{[b.kinds, b.build ? `${COPY.label.buildNo} ${b.build}` : null, b.sizeBytes ? bytes(b.sizeBytes) : null].filter(Boolean).join(' · ')}</span>
+              <StateMark tone={b.installed ? 'ok' : 'warn'} tip={b.installed ? COPY.label.installedMark : COPY.label.notInstalled} />
+            </button>
+          ))}
+        </div>
+        {backend && !backend.installed ? <p className="slots-note">{COPY.tip.downloadOnCreate}</p> : null}
+        {backend && onBackend.length === 0 ? <p className="slots-note">{COPY.tip.noBackendFor}</p> : null}
+      </Field>
       <Field label={COPY.label.profile}>
         <Select
           label={COPY.label.profile}
           value={profile}
-          options={[{ value: '', label: COPY.tip.noProfile }, ...profiles.map((p) => ({ value: p.name, label: [p.name, p.ctx ? ctxLabel(p.ctx) : null, p.parallel ? `${p.parallel}x` : null].filter(Boolean).join(' · ') }))]}
+          options={[{ value: '', label: COPY.tip.noProfile }, ...onBackend.map((p) => ({ value: p.name, label: [p.name, p.ctx ? ctxLabel(p.ctx) : null, p.parallel ? `${p.parallel}x` : null].filter(Boolean).join(' · ') }))]}
           onChange={setProfile}
         />
       </Field>
       {profile && profiles.find((p) => p.name === profile) ? <p className="slots-note">{COPY.label.runsOn}: {profiles.find((p) => p.name === profile)?.backend}</p> : null}
+        </div>
+      </Columns>
       <p className="slots-note">{COPY.tip.createNote}</p>
       {error ? <Banner tone="err" title={error} /> : null}
     </Modal>
@@ -330,10 +364,36 @@ function LoadModal({ row, models, slots, freeBytes, onClose, onConfirm }: { row:
   )
 }
 
+interface TuneRead {
+  tune_effective?: Record<string, unknown> | null
+}
+
+const CHANGE_KEYS: { key: string; label: string }[] = [
+  { key: 'ctx_size', label: COPY.label.qtContext },
+  { key: 'parallel', label: COPY.label.qtParallel },
+  { key: 'batch_size', label: COPY.label.qtBatch },
+  { key: 'ubatch_size', label: COPY.label.qtMicroBatch },
+  { key: 'kv_cache_type', label: COPY.label.qtKvCache },
+  { key: 'flash_attn', label: COPY.label.qtFlash },
+]
+
+const shown = (v: unknown) => (v === null || v === undefined ? '–' : String(v))
+
 function ProfileModal({ row, profiles, onClose, onConfirm }: { row: SlotRow } & Pick<SlotModalsProps, 'profiles' | 'onClose' | 'onConfirm'>) {
   const [picked, setPicked] = useState(row.profile ?? '')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const differs = picked !== '' && picked !== row.profile
+  const now = useAreaQuery<TuneRead>(['slots', 'resolved', row.name, 'now', row.profile ?? ''], `${ROUTES.resolved(row.name)}?profile=${encodeURIComponent(row.profile ?? '')}`, { enabled: differs })
+  const next = useAreaQuery<TuneRead>(['slots', 'resolved', row.name, 'next', picked], `${ROUTES.resolved(row.name)}?profile=${encodeURIComponent(picked)}`, { enabled: differs })
+  const was = profiles.find((p) => p.name === row.profile)
+  const will = profiles.find((p) => p.name === picked)
+  const rows = [
+    ...(was && will ? [{ label: COPY.label.backend, a: was.backend, b: will.backend }] : []),
+    ...(now.status === 'ok' && next.status === 'ok'
+      ? CHANGE_KEYS.map((k) => ({ label: k.label, a: shown(now.data.tune_effective?.[k.key]), b: shown(next.data.tune_effective?.[k.key]) }))
+      : []),
+  ].filter((r) => r.a !== r.b)
   const submit = async () => {
     setPending(true)
     setError(null)
@@ -350,15 +410,35 @@ function ProfileModal({ row, profiles, onClose, onConfirm }: { row: SlotRow } & 
       <Field label={COPY.label.profile}>
         <Select label={COPY.label.profile} value={picked} onChange={setPicked} options={profiles.map((p) => ({ value: p.name, label: p.name }))} />
       </Field>
+      {differs && now.status === 'ok' && next.status === 'ok' ? (
+        rows.length > 0 ? (
+          <div className="slots-changes" role="group" aria-label={COPY.label.whatChanges}>
+            <div className="slots-changes-row slots-changes-head">
+              <b>{COPY.label.whatChanges}</b>
+              <b>{COPY.label.current}</b>
+              <b>{COPY.label.candidate}</b>
+            </div>
+            {rows.map((r) => (
+              <div key={r.label} className="slots-changes-row">
+                <span>{r.label}</span>
+                <span>{r.a}</span>
+                <span>{r.b}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="slots-note">{COPY.label.nothingChanges}</p>
+        )
+      ) : null}
       <p className="slots-note">{COPY.tip.setProfileNote}</p>
       {error ? <Banner tone="err" title={error} /> : null}
     </Modal>
   )
 }
 
-export function SlotModals({ modal, models, profiles, slots, freeBytes, onClose, onConfirm }: SlotModalsProps) {
+export function SlotModals({ modal, models, profiles, backends, slots, freeBytes, onClose, onConfirm }: SlotModalsProps) {
   if (!modal) return null
-  if (modal.kind === 'create') return <CreateModal group={modal.group} freeBytes={freeBytes} models={models} profiles={profiles} slots={slots} onClose={onClose} onConfirm={onConfirm} />
+  if (modal.kind === 'create') return <CreateModal group={modal.group} freeBytes={freeBytes} models={models} profiles={profiles} backends={backends} slots={slots} onClose={onClose} onConfirm={onConfirm} />
   if (modal.kind === 'rename' && modal.row) {
     return <RenameModal row={modal.row} slots={slots} onClose={onClose} onConfirm={onConfirm} />
   }

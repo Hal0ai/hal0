@@ -11,6 +11,7 @@ import { toHash, type Route } from '../../app/route'
 import { Button, ConfirmModal, EmptyState, PageHeader, Tabs, toast, Unavailable, bytes } from '../../ui'
 import { COPY, say } from './copy'
 import { applyPulls, memorySlot, backendRows, catalogRows, modelRows, attachSlots, profileRows, providerRows, pullRows, ROUTES, slotRows, fits, SLOT_TYPE, withParallel, type ModelRow, type SlotRow } from './rows'
+import { ModelDrawer } from './ModelDrawer'
 import { ModelsTab, type ModelAction } from './ModelsTab'
 import { BackendsTab, type BackendAction } from './BackendsTab'
 import { ProfilesTab, type ProfileAction } from './ProfilesTab'
@@ -67,6 +68,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const create = useAreaMutation('POST', () => ROUTES.slots, { invalidate: [['slots']] })
   const rename = useAreaMutation('POST', (body: { from: string; new_name: string }) => ROUTES.rename(body.from), { invalidate: [['slots']] })
   const setProfile = useAreaMutation('PUT', (body: { name: string; profile: string }) => ROUTES.config(body.name), { invalidate: [['slots']] })
+  const putConfig = useAreaMutation('PUT', (body: { name: string; config: Record<string, unknown> }) => ROUTES.config(body.name), { invalidate: [['slots']], body: (b) => b.config })
   const checkUpdates = { run: async () => { await apiGet('/api/models/updates/check?refresh=1'); await qc.invalidateQueries({ queryKey: ['models'] }) } }
   const addProvider = useAreaMutation('POST', () => '/api/upstreams', { invalidate: [['upstreams']] })
   const swap = useAreaMutation('POST', (body: { name: string; model_id: string }) => ROUTES.swap(body.name), { invalidate: [['slots']] })
@@ -89,6 +91,8 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const [addingModel, setAddingModel] = useState(false)
   const [deleting, setDeleting] = useState<ModelRow | null>(null)
   const [drawer, setDrawer] = useState<SlotRow | null>(null)
+  const [modelDrawer, setModelDrawer] = useState<ModelRow | null>(null)
+  const suggest = useAreaMutation('PUT', (body: { id: string; profile: string }) => ROUTES.model(body.id), { invalidate: [['models']], body: (b) => ({ suggested_profile: b.profile === '' ? null : b.profile }) })
   const [modal, setModal] = useState<SlotModal | null>(null)
 
   const registry = useMemo(() => (modelsQ.status === 'ok' ? modelRows(modelsQ.data.models ?? []) : []), [modelsQ])
@@ -97,7 +101,12 @@ export function SlotsModelsView({ route }: { route: Route }) {
     [slotsQ, agentsQ, registry],
   )
   // A model row knows the slots that hold it only once the slot rows exist.
-  const models = useMemo(() => attachSlots(registry, rows), [registry, rows])
+  // The memory slot holds a model too: delete and the model's chips must name it (it is not a row of the list).
+  const holders = useMemo(
+    () => slotRows(slotsQ.status === 'ok' ? slotsQ.data : [], [], registry, true),
+    [slotsQ, registry],
+  )
+  const models = useMemo(() => attachSlots(registry, holders), [registry, holders])
   const profiles = useMemo(() => (profilesQ.status === 'ok' ? profileRows(profilesQ.data, rows) : []), [profilesQ, rows])
   const backends = useMemo(
     () => (imagesQ.status === 'ok' ? backendRows(imagesQ.data.images ?? [], imagesQ.data.families ?? [], rows) : []),
@@ -154,6 +163,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
     const failure = body.kind === 'rename' ? 'renameFailed' : body.kind === 'swap' || body.kind === 'profile' || body.kind === 'load' ? 'swapFailed' : body.kind === 'delete' ? 'deleteFailed' : null
     try {
       if (body.kind === 'create') {
+        if (body.pullBackend) await pullImage.run({ id: body.pullBackend })
         await create.run({ name: body.name, type: SLOT_TYPE[body.job], model: body.model, profile: body.profile })
       } else if (body.kind === 'rename') {
         await rename.run({ from: body.row.name, new_name: body.name })
@@ -286,6 +296,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
           onAddProvider={async (body) => { await addProvider.run(body) }}
           adding={addingModel}
           onAddingChange={setAddingModel}
+          onOpen={setModelDrawer}
           onCheckUpdates={() => void run('check', () => checkUpdates.run(), say('checkFailed'))}
         />
       ) : tab === 'profiles' ? (
@@ -295,7 +306,8 @@ export function SlotsModelsView({ route }: { route: Route }) {
       ) : (
         <EmptyState title={say('comingSoon')} />
       )}
-      <SlotDrawer row={drawer} profiles={profiles} backends={backends} onClose={() => setDrawer(null)} onAction={onAction} onChangeProfile={(row) => setModal({ kind: 'profile', row })} />
+      <ModelDrawer model={modelDrawer ? (registry.find((m) => m.id === modelDrawer.id) ?? modelDrawer) : null} profiles={profiles} onClose={() => setModelDrawer(null)} onSuggest={async (id, profile) => { await suggest.run({ id, profile }) }} />
+      <SlotDrawer row={drawer} profiles={profiles} backends={backends} onClose={() => setDrawer(null)} onAction={onAction} onChangeProfile={(row) => setModal({ kind: 'profile', row })} onApplyTune={async (row, config) => { await putConfig.run({ name: row.name, config }); await restart.run(row.name); await qc.invalidateQueries({ queryKey: ['slots', 'config', row.name] }) }} />
       <ConfirmModal
         title={`${COPY.action.delete} ${deleting?.name ?? ''}`}
         open={deleting !== null}
@@ -314,6 +326,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
         modal={modal}
         models={models}
         profiles={profiles}
+        backends={backends}
         slots={rows}
         freeBytes={freeBytes}
         onClose={() => setModal(null)}

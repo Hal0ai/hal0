@@ -29,6 +29,7 @@ export const ROUTES = {
   catalogue: '/api/models/catalogue',
   pulls: '/api/models/pulls',
   model: (id: string) => `/api/models/${encodeURIComponent(id)}`,
+  modelFiles: (id: string) => `/api/models/${encodeURIComponent(id)}/files`,
   modelPull: (id: string) => `/api/models/${encodeURIComponent(id)}/pull`,
   modelPullCancel: (id: string) => `/api/models/${encodeURIComponent(id)}/pull/cancel`,
   modelUpdate: (id: string) => `/api/models/${encodeURIComponent(id)}/update`,
@@ -89,6 +90,8 @@ export interface ModelRow {
   onBox: boolean
   /** The Hugging Face repository the model came from. */
   repo: string | null
+  /** The one profile suggested for the model; a hint, never applied by itself. */
+  suggestedProfile?: string | null
   pull: { percent: number; state: 'running' | 'paused' | 'failed' } | null
 }
 
@@ -109,6 +112,8 @@ export interface ProfileRow {
   description: string
   /** The flags the profile launches the model with. */
   flags: string
+  /** The runner family the profile runs on (a backend id), when it names one. */
+  runner: string | null
   backend: string
   ctx: number | null
   parallel: number | null
@@ -137,6 +142,10 @@ export interface BackendRow {
   next: string | null
   previous: string | null
   busy: boolean
+  /** The device the engine runs on, as a key (gpu lanes read rocm or vulkan). */
+  device: string
+  /** The download size of the build on offer, when the catalogue says. */
+  sizeBytes: number | null
 }
 
 export interface ProviderRow {
@@ -341,6 +350,7 @@ export function modelRows(models: unknown[], slots: SlotRow[] = []): ModelRow[] 
       onBox: !upstream,
       pull: null,
       repo: str(o.hf_repo),
+      suggestedProfile: str(o.suggested_profile),
     }
   })
 }
@@ -563,6 +573,7 @@ export function profileRows(profiles: unknown[], slots: SlotRow[] = []): Profile
       builtIn: o.seed === true,
       description: str(o.intent) ?? '',
       flags,
+      runner: runner ?? null,
       backend: backendLabel(engine, device),
       ctx: num(o.ctx_size),
       parallel: parallel === undefined ? null : Number(parallel),
@@ -573,6 +584,23 @@ export function profileRows(profiles: unknown[], slots: SlotRow[] = []): Profile
       shipped: o.default && typeof o.default === 'object' ? { ctx: num(asObj(o.default).ctx_size), flags: str(asObj(o.default).flags) ?? '' } : null,
     }
   })
+}
+
+/** The quick-tuning values a profile's flags and context give, for the placeholders. */
+export function profileTune(flags: string, ctx: number | null): Record<string, number | string | null> {
+  const int = (re: RegExp) => {
+    const m = re.exec(flags)
+    return m ? Number(m[1]) : null
+  }
+  const word = (re: RegExp) => re.exec(flags)?.[1] ?? null
+  return {
+    ctx_size: ctx,
+    parallel: int(/(?:^|\s)(?:-np|--parallel)\s+(\d+)/),
+    batch_size: int(/(?:^|\s)(?:-b|--batch-size)\s+(\d+)/),
+    ubatch_size: int(/(?:^|\s)(?:-ub|--ubatch-size)\s+(\d+)/),
+    kv_cache_type: word(/(?:^|\s)(?:-ctk|--cache-type-k)\s+(\S+)/),
+    flash_attn: word(/(?:^|\s)(?:-fa|--flash-attn)\s+(\S+)/),
+  }
 }
 
 /** The flags of a profile with another number of parallel requests. */
@@ -588,6 +616,13 @@ export function backendMark(row: BackendRow): { tone: Tone; tip: string } {
   if (!row.installed) return { tone: 'idle', tip: COPY.state.notInstalled }
   if (row.update && row.next) return { tone: 'warn', tip: `${COPY.state.updateReady}: ${row.next}` }
   return { tone: 'ok', tip: COPY.state.upToDate }
+}
+
+function tagSize(image: Obj | undefined, build: string): number | null {
+  for (const t of asList(image?.tags).map(asObj)) {
+    if (str(t.tag) === build && typeof t.size_bytes === 'number') return t.size_bytes
+  }
+  return null
 }
 
 /** The backends of the box: one row per runner family. */
@@ -622,6 +657,8 @@ export function backendRows(images: unknown[], families: unknown[], slots: SlotR
       next: str(asObj(o.newest_release).tag),
       previous,
       busy: false,
+      device,
+      sizeBytes: tagSize(image, build),
     }
   })
 }

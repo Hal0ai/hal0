@@ -10,7 +10,7 @@ const row = slotRows([
 ])[0]
 
 function drawer() {
-  return mount(<SlotDrawer row={row} profiles={[]} backends={[]} onClose={() => undefined} onAction={() => undefined} onChangeProfile={() => undefined} />)
+  return mount(<SlotDrawer row={row} profiles={[]} backends={[]} onClose={() => undefined} onAction={() => undefined} onChangeProfile={() => undefined} onApplyTune={async () => undefined} />)
 }
 async function settle() {
   await act(async () => {

@@ -46,6 +46,7 @@ interface ModelFixture {
   installed: boolean
   update_available?: boolean
   metadata?: { context_length?: number }
+  suggested_profile?: string | null
 }
 
 interface PullFixture {
@@ -186,6 +187,20 @@ const defaultSlots = (): SlotFixture[] => [
     metrics: {},
   },
   {
+    // The memory engine's own slot: bound to a model, but not a row of the Slots list.
+    name: 'memory',
+    status: 'offline',
+    model: 'qwen3-8b-q4',
+    type: 'llm',
+    group: 'utility',
+    backend: 'cpu',
+    device: 'cpu',
+    provider: 'llama-server',
+    profile: null,
+    mem_mb: 1024,
+    metrics: {},
+  },
+  {
     name: 'rerank',
     status: 'offline',
     model: 'bge-reranker-q4',
@@ -287,10 +302,10 @@ const defaultProfiles = (): ProfileFixture[] => [
 
 const runnerImages = () => ({
   images: [
-    { id: 'standard', image: 'ghcr.invalid/hal0/llamacpp-standard', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:aaaa' }, { tag: '2026.11.4', digest: 'sha256:bbbb' }], store_state: 'present', downloaded: true, title: 'Standard', tier: 'default' },
-    { id: 'cpu', image: 'ghcr.invalid/hal0/llamacpp-cpu', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:cccc' }], store_state: 'present', downloaded: true, title: 'CPU', tier: 'default' },
-    { id: 'flm', image: 'ghcr.invalid/hal0/flm-npu', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:dddd' }], store_state: 'present', downloaded: true, title: 'NPU (FastFlowLM)', tier: 'default' },
-    { id: 'kokoro', image: 'ghcr.invalid/hal0/kokoro', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:eeee' }], store_state: 'missing', downloaded: false, title: 'Kokoro speech', tier: 'default' },
+    { id: 'standard', image: 'ghcr.invalid/hal0/llamacpp-standard', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:aaaa', size_bytes: 4.2 * GB }, { tag: '2026.11.4', digest: 'sha256:bbbb' }], store_state: 'present', downloaded: true, title: 'Standard', tier: 'default' },
+    { id: 'cpu', image: 'ghcr.invalid/hal0/llamacpp-cpu', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:cccc', size_bytes: 1.1 * GB }], store_state: 'present', downloaded: true, title: 'CPU', tier: 'default' },
+    { id: 'flm', image: 'ghcr.invalid/hal0/flm-npu', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:dddd', size_bytes: 2.4 * GB }], store_state: 'present', downloaded: true, title: 'NPU (FastFlowLM)', tier: 'default' },
+    { id: 'kokoro', image: 'ghcr.invalid/hal0/kokoro', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:eeee', size_bytes: 0.9 * GB }], store_state: 'missing', downloaded: false, title: 'Kokoro speech', tier: 'default' },
   ],
   families: [
     { family: 'standard', build: '2026.12.1', engine: 'llama-server', device: 'gpu', lanes: ['rocm', 'vulkan'], title: 'Standard', tier: 'default', effective_ref: 'ghcr.invalid/hal0/llamacpp-standard:2026.12.1', source: 'default', store_state: 'present', slots: ['agent', 'code'], pinned_slots: [], newest_release: { tag: '2026.12.4', digest: 'sha256:ffff' }, update_available: true },
@@ -327,6 +342,31 @@ function storeFor(state: MockState): Store {
   }
   stores.set(state, store)
   return store
+}
+
+/** The tune a profile's flags and context give, with the slot's own `[tune]` laid over it. */
+function tuneFor(flags: string, ctx: number | null, own: Record<string, unknown>) {
+  const num = (re: RegExp) => {
+    const m = re.exec(flags)
+    return m ? Number(m[1]) : null
+  }
+  const text = (re: RegExp) => re.exec(flags)?.[1] ?? null
+  const profile: Record<string, unknown> = {
+    ctx_size: ctx,
+    parallel: num(/(?:-np|--parallel)\s+(\d+)/),
+    batch_size: num(/(?:-b|--batch-size)\s+(\d+)/),
+    ubatch_size: num(/(?:-ub|--ubatch-size)\s+(\d+)/),
+    kv_cache_type: text(/(?:-ctk|--cache-type-k)\s+(\S+)/),
+    flash_attn: text(/(?:-fa|--flash-attn)\s+(\S+)/),
+  }
+  const sources: Record<string, string> = {}
+  const out: Record<string, unknown> = { vision: 'auto', speculation: 'auto', enable_thinking: null, reasoning_effort: 'default', reasoning_budget: -1 }
+  for (const k of Object.keys(profile)) {
+    const set = own[k] !== undefined && own[k] !== null
+    out[k] = set ? own[k] : profile[k]
+    sources[k] = set ? 'slot' : 'profile'
+  }
+  return { ...out, sources, reasoning_effort_unavailable: null, tune_unavailable: {} }
 }
 
 const ok = (body: unknown) => ({ status: 200, body })
@@ -377,7 +417,45 @@ export const handlers: MockHandler[] = [
       const slot = storeFor(state).slots.find((s) => s.name === name)
       if (!slot) return missing()
       const argv = slot.model ? ['llama-server', '-m', String(slot.model), '--port', '8101', '-fa', 'on'] : null
-      return ok({ name, argv, provenance: [], removed: 0, footprint: null })
+      const store = storeFor(state)
+      const asked = req.url.searchParams.get('profile') ?? String((slot as { profile?: string }).profile ?? '')
+      const prof = store.profiles.find((p) => p.name === asked)
+      const own = ((slot as { tune?: Record<string, unknown> }).tune ?? {}) as Record<string, unknown>
+      return ok({ name, argv, provenance: [], removed: 0, footprint: null, tune_effective: tuneFor(prof?.flags ?? '', prof?.ctx_size ?? null, own) })
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/slots/${ID}/config$`),
+    reply: (req, state) => {
+      const m = req.url.pathname.match(new RegExp(`^/api/slots/${ID}/config$`)) as RegExpMatchArray
+      const slot = storeFor(state).slots.find((s) => s.name === decodeURIComponent(m[1])) as (SlotFixture & { tune?: object; n_gpu_layers?: number; threads?: number }) | undefined
+      if (!slot) return missing()
+      return ok({ name: slot.name, profile: (slot as { profile?: string }).profile ?? null, tune: slot.tune ?? {}, n_gpu_layers: slot.n_gpu_layers ?? -1, threads: slot.threads ?? 0 })
+    },
+  },
+  {
+    method: 'PUT',
+    path: new RegExp(`^/api/slots/${ID}/config$`),
+    reply: (req, state) => {
+      const m = req.url.pathname.match(new RegExp(`^/api/slots/${ID}/config$`)) as RegExpMatchArray
+      const slot = storeFor(state).slots.find((s) => s.name === decodeURIComponent(m[1])) as (SlotFixture & { tune?: Record<string, unknown>; n_gpu_layers?: number; threads?: number; profile?: string }) | undefined
+      if (!slot) return missing()
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const bad = (k: string) => ({ status: 400, body: { error: { code: 'slot.config_invalid', message: `${k} is not valid` } } })
+      if (typeof body.profile === 'string') slot.profile = body.profile
+      if (typeof body.n_gpu_layers === 'number') slot.n_gpu_layers = body.n_gpu_layers
+      if (typeof body.threads === 'number') slot.threads = body.threads
+      if (body.tune && typeof body.tune === 'object') {
+        const tune = { ...(slot.tune ?? {}) }
+        for (const [k, v] of Object.entries(body.tune as Record<string, unknown>)) {
+          if (!['ctx_size', 'parallel', 'batch_size', 'ubatch_size', 'kv_cache_type', 'flash_attn', 'vision', 'speculation'].includes(k)) return bad(k)
+          if (v === null) delete tune[k]
+          else tune[k] = v
+        }
+        slot.tune = tune
+      }
+      return ok({ name: slot.name })
     },
   },
   {
@@ -434,6 +512,33 @@ export const handlers: MockHandler[] = [
     method: 'GET',
     path: /^\/api\/models$/,
     reply: (_req, state) => ok({ models: storeFor(state).models, count: storeFor(state).models.length }),
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/models/${ID}/files$`),
+    reply: (req, state) => {
+      const m = req.url.pathname.match(new RegExp(`^/api/models/${ID}/files$`)) as RegExpMatchArray
+      const model = storeFor(state).models.find((x) => x.id === decodeURIComponent(m[1]))
+      if (!model) return { status: 404, body: { error: { code: 'model.not_found', message: 'Not found' } } }
+      return ok({ model_id: model.id, ok: true, files: [{ role: 'weights', name: `${model.id}.gguf`, exists: true, size_bytes: model.size_bytes, format: 'gguf', quant: 'Q4_K_M', readable: true }] })
+    },
+  },
+  {
+    method: 'PUT',
+    path: new RegExp(`^/api/models/${ID}$`),
+    reply: (req, state) => {
+      const m = req.url.pathname.match(new RegExp(`^/api/models/${ID}$`)) as RegExpMatchArray
+      const store = storeFor(state)
+      const model = store.models.find((x) => x.id === decodeURIComponent(m[1]))
+      if (!model) return { status: 404, body: { error: { code: 'model.not_found', message: 'Not found' } } }
+      const body = (req.body ?? {}) as Record<string, unknown>
+      if ('suggested_profile' in body) {
+        const v = body.suggested_profile
+        if (v !== null && !store.profiles.some((p) => p.name === v)) return { status: 400, body: { error: { code: 'model.suggested_profile_unknown', message: `suggested_profile ${String(v)} is not a profile` } } }
+        model.suggested_profile = v as string | null
+      }
+      return ok(model)
+    },
   },
   {
     method: 'GET',

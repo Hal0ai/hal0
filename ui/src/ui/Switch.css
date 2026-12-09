@@ -28,6 +28,8 @@
 }
 .u-seg {
   display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   border: var(--border-w) solid var(--line-strong);
   border-radius: var(--radius-md);
 }

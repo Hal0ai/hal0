@@ -115,6 +115,27 @@ forEachViewport('a profile is duplicated', async ({ page }) => {
   await expect(page.locator('.u-list[data-list=profiles]')).toContainText('agent-copy')
 })
 
+forEachViewport('a deleted profile sends its DELETE from the row icon and from More', async ({ page }) => {
+  await page.goto('/#slots/profiles')
+  for (const [name, via] of [['gone-icon', 'icon'], ['gone-menu', 'menu']] as const) {
+    await page.getByRole('button', { name: 'New profile' }).click()
+    await page.locator('.u-modal').getByRole('textbox', { name: 'Name' }).fill(name)
+    await page.locator('.u-modal button', { hasText: 'Save' }).click()
+    const row = rowOf(page, 'profiles', name, 'profile')
+    await expect(row).toHaveCount(1)
+    if (via === 'icon') await row.locator('.slots-acts [aria-label=Delete]').click()
+    else {
+      await row.locator('.slots-acts .u-menu .u-iconbtn').click()
+      await page.locator('[role=menuitem]', { hasText: 'Delete' }).click()
+    }
+    const sent = page.waitForRequest((r) => r.method() === 'DELETE' && r.url().endsWith(`/api/profiles/${name}`))
+    await page.locator('.u-modal button', { hasText: 'Delete' }).click()
+    await sent
+    await expect(page.locator('.u-modal')).toHaveCount(0)
+    await expect(rowOf(page, 'profiles', name, 'profile')).toHaveCount(0)
+  }
+})
+
 forEachViewport('a backend is updated', async ({ page }) => {
   await page.goto('/#slots/backends')
   const row = page.locator('.u-list-row[data-list=backends]:not(.u-list-head)').first()
