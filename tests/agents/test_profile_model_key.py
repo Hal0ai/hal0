@@ -128,3 +128,11 @@ def test_the_default_profile_keeps_a_live_key_and_replaces_a_dead_one(
     # The placeholder, a missing file and another agent's key all mint.
     cfg.write_text("providers:\n  custom:\n    api_key: hal0-local\n")
     assert hp._mint_default_profile_key("hermes", slots, True, errors, cfg) not in (None, two)
+
+
+def test_an_unreadable_slot_list_keeps_the_existing_slot_grant(store: IdentityStore) -> None:
+    pmk.ensure_default_agent(store, "hermes-x", ["agent"])
+    pmk.ensure_default_agent(store, "hermes-x", [])
+    kept = store.get_agent("hermes-x")
+    assert kept is not None and kept.grants.slots == ("agent",)
+    assert kept.grants.default_slot == "agent"
