@@ -159,6 +159,35 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('model drawer', () => {
+  test('test_drawer_names_the_memory_slot_like_the_list_does', async () => {
+    const slots = [wire(), wire({ name: 'memory', model: 'qwen3-1.7b-q4', status: 'serving' })]
+    const models = { models: [{ id: 'qwen3-1.7b-q4', name: 'Qwen3 1.7B', size_bytes: 1024, capabilities: ['chat'] }] }
+    const m = mount(<SlotsModelsView route={{ area: 'slots', tab: 'models', params: {} }} />, {
+      queryData: [
+        [['slots'], slots],
+        [['agents'], []],
+        [['models'], models],
+        [['profiles'], []],
+        [['runner-images'], { images: [], families: [] }],
+        [['hardware'], { vram_total_mb: 65536 }],
+      ],
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    const row = m.all('.u-list-row[data-list=models]:not(.u-list-head)').find((r) => (r.textContent ?? '').includes('Qwen3 1.7B'))
+    expect(row?.textContent).toContain('memory')
+    await act(async () => {
+      row?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    const drawer = document.body.querySelector('.u-drawer')?.textContent ?? ''
+    expect(drawer).toContain('memory')
+    expect(drawer).not.toContain('No slot uses it')
+    m.unmount()
+  })
+})
+
 describe('slot drawer', () => {
   test('test_drawer_has_footer_actions_swap_and_profile_change', async () => {
     const { SlotDrawer } = await import('../SlotDrawer')

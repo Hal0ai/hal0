@@ -306,7 +306,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
       ) : (
         <EmptyState title={say('comingSoon')} />
       )}
-      <ModelDrawer model={modelDrawer ? (registry.find((m) => m.id === modelDrawer.id) ?? modelDrawer) : null} profiles={profiles} onClose={() => setModelDrawer(null)} onSuggest={async (id, profile) => { await suggest.run({ id, profile }) }} />
+      <ModelDrawer model={modelDrawer ? (models.find((m) => m.id === modelDrawer.id) ?? modelDrawer) : null} profiles={profiles} onClose={() => setModelDrawer(null)} onSuggest={async (id, profile) => { await suggest.run({ id, profile }) }} />
       <SlotDrawer row={drawer} profiles={profiles} backends={backends} onClose={() => setDrawer(null)} onAction={onAction} onChangeProfile={(row) => setModal({ kind: 'profile', row })} onApplyTune={async (row, config) => { await putConfig.run({ name: row.name, config }); await restart.run(row.name); await qc.invalidateQueries({ queryKey: ['slots', 'config', row.name] }) }} />
       <ConfirmModal
         title={`${COPY.action.delete} ${deleting?.name ?? ''}`}
