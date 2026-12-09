@@ -186,6 +186,33 @@ def _task_status(detail: Any) -> str | None:
     return status if isinstance(status, str) else None
 
 
+def _task_title(detail: Any) -> str | None:
+    """The ``title`` of a task detail (``{"task": {...}}``), or ``None`` when absent."""
+    task = detail.get("task") if isinstance(detail, dict) else None
+    title = task.get("title") if isinstance(task, dict) else None
+    return title if isinstance(title, str) and title else None
+
+
+def _with_title(result: Any, title: str | None) -> Any:
+    """``result`` for the audit row, with the task title added so the Events row can show it."""
+    if title is None:
+        return result
+    base = dict(result) if isinstance(result, dict) else {"result": result}
+    return {**base, "title": title}
+
+
+async def _lookup(request: Request, task_id: str) -> Any:
+    """Read a task for its status and title; an unreadable one is ``None`` (the write answers for itself)."""
+    try:
+        return await _call(
+            request,
+            lambda c: c.get_task(task_id, board=_board(request), agent_id=_agent(request)),
+        )
+    except Hal0Error as exc:
+        log.info("board.precheck_skipped", task_id=task_id, code=exc.code)
+        return None
+
+
 @router.delete("/tasks/{task_id}")
 async def delete_task(request: Request, task_id: str) -> Any:
     """Delete a task. A running task's worker is stopped first.
@@ -198,16 +225,7 @@ async def delete_task(request: Request, task_id: str) -> Any:
     async with record_action(
         request, category="board", action="board.task.delete", target=task_id
     ) as rec:
-        try:
-            detail = await _call(
-                request,
-                lambda c: c.get_task(task_id, board=_board(request), agent_id=_agent(request)),
-            )
-        except Hal0Error as exc:
-            # An unknown task (or an unreadable one) goes to the delete below, which
-            # answers with the upstream error as before.
-            log.info("board.delete_precheck_skipped", task_id=task_id, code=exc.code)
-            detail = None
+        detail = await _lookup(request, task_id)
         if _task_status(detail) == "running":
             await _call(
                 request,
@@ -222,7 +240,7 @@ async def delete_task(request: Request, task_id: str) -> Any:
             request,
             lambda c: c.delete_task(task_id, board=_board(request), agent_id=_agent(request)),
         )
-        rec.after = result
+        rec.after = _with_title(result, _task_title(detail))
     return result
 
 
@@ -265,13 +283,14 @@ async def reassign_task(request: Request, task_id: str) -> Any:
     async with record_action(
         request, category="board", action="board.task.reassign", target=task_id
     ) as rec:
+        detail = await _lookup(request, task_id)
         result = await _call(
             request,
             lambda c: c.reassign_task(
                 task_id, body or {}, board=_board(request), agent_id=_agent(request)
             ),
         )
-        rec.after = result
+        rec.after = _with_title(result, _task_title(detail))
     return result
 
 
