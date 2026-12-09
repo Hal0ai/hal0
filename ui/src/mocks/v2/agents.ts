@@ -85,6 +85,7 @@ const healthFor = (agent: string) => {
   return { agent, pieces }
 }
 
+let personaText = 'Be brief. Ask before you change anything.'
 let approvalMode = 'manual'
 
 const base: MockHandler[] = [
@@ -189,6 +190,21 @@ const base: MockHandler[] = [
   { method: 'POST', path: /^\/api\/agents\/[^/]+\/restart$/, reply: () => ok({ agent_id: 'hermes', unit: 'hermes.service', status: 'restarted', detail: '' }) },
   { method: 'POST', path: /^\/api\/agents\/[^/]+\/gateway\/restart$/, reply: () => ok({ agent_id: 'hermes', unit: 'hermes-gateway.service', status: 'restarted', detail: '' }) },
   { method: 'POST', path: /^\/api\/agents\/[^/]+\/repair$/, reply: () => ({ status: 202, body: { id: 'job-1', state: 'queued' } }) },
+  {
+    method: 'GET',
+    path: /^\/api\/agents\/[^/]+\/overview$/,
+    reply: () => ok({ installed: true, phase: 'serving', degraded: [], pin: { ref: 'v2026.12' }, commands: { install: 'sudo hal0 agent install hermes' }, approvals: { mode: approvalMode, in_sync: true, pending: 0 } }),
+  },
+  { method: 'GET', path: /^\/api\/agents\/[^/]+\/personas$/, reply: () => ok({ agent_id: 'hermes', active: 'default', personas: [{ id: 'default', active: true }] }) },
+  { method: 'GET', path: /^\/api\/agents\/[^/]+\/personas\/[^/]+$/, reply: () => ok({ id: 'default', active: true, system_prompt: personaText }) },
+  {
+    method: 'PUT',
+    path: /^\/api\/agents\/[^/]+\/personas\/[^/]+$/,
+    reply: (req) => {
+      personaText = String(asObj(req.body).system_prompt ?? '')
+      return ok({ id: 'default', active: true, system_prompt: personaText })
+    },
+  },
   {
     method: 'GET',
     path: /^\/api\/agents\/[^/]+\/command-approvals$/,

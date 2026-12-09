@@ -6,8 +6,10 @@ import {
   useRestartHermes,
   useSetCommandApprovals,
 } from '../../api/v2/agents'
-import { Banner, ConfirmModal, IconButton, Segmented } from '../../ui'
+import { Banner, Button, ConfirmModal, IconButton, Segmented } from '../../ui'
+import { useHermesOverview } from '../../api/v2/agents'
 import { COPY, fill } from './copy'
+import { HermesStatus } from './HermesStatus'
 
 type Action = () => unknown
 
@@ -23,6 +25,8 @@ export function ServiceSection() {
   const repair = useRepairHermes()
   const approvals = useCommandApprovals()
   const setMode = useSetCommandApprovals()
+  const overview = useHermesOverview()
+  const pending = overview.status === 'ok' ? Number(overview.data.approvals?.pending ?? 0) : 0
   const [loosen, setLoosen] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
 
@@ -49,6 +53,17 @@ export function ServiceSection() {
     <section className="agents-section" aria-label={String(COPY.section?.service)}>
       <h3 className="agents-section-title">{String(COPY.section?.service)}</h3>
       <p className="agents-note">{String(COPY.text.serviceWide)}</p>
+      <HermesStatus
+        mode={current}
+        busy={gateway.pending || setMode.pending}
+        restartGateway={() => void act(() => gateway.run(), String(COPY.text.restartDone))}
+        resync={(mode) => void setMode.run({ mode }).catch(() => undefined)}
+      />
+      {pending > 0 ? (
+        <Button variant="ghost" size="sm" icon="link" onClick={() => { window.location.hash = '#activity/runs' }}>
+          {fill(String(COPY.text.inboxCount), { count: pending })}
+        </Button>
+      ) : null}
       <div className="agents-service-actions">
         <IconButton icon="refresh" label={COPY.tip.restartHermes} pending={restart.pending} onClick={() => void act(() => restart.run(), String(COPY.text.restartDone))} />
         <IconButton icon="link" label={COPY.tip.restartGateway} pending={gateway.pending} onClick={() => void act(() => gateway.run(), String(COPY.text.restartDone))} />

@@ -203,3 +203,41 @@ export function useRestartGateway() {
 export function useRepairHermes() {
   return useAreaMutation<void, { id?: string; state?: string }>('POST', () => V2.agentRepair(HERMES_SERVICE), { invalidate: [['plugin-health']] })
 }
+
+/** One reason the Hermes card is degraded: its name, a detail line and the fix it offers. */
+export interface DegradedReason {
+  reason: string
+  detail?: string | null
+  fix?: 'restart_gateway' | 'repair' | 'resync_approvals' | 'cli' | null
+  command?: string | null
+}
+
+/** The slice of the Hermes overview the Agents page reads. */
+export interface HermesOverview {
+  installed?: boolean
+  phase: string
+  degraded: DegradedReason[]
+  pin?: { ref?: string | null } | null
+  commands?: { install?: string | null } | null
+  approvals?: { mode?: string | null; effective?: string | null; in_sync?: boolean | null; pending?: number | null } | null
+}
+
+export function useHermesOverview(): AreaQuery<HermesOverview> {
+  return useAreaQuery<HermesOverview>(['hermes-overview'], V2.agentOverview(HERMES_SERVICE))
+}
+
+/** The id of the active persona, whose text is the agent's instructions. */
+export function useActivePersona(): AreaQuery<{ active: string | null }> {
+  return useAreaQuery<{ active: string | null }>(['hermes-persona-active'], V2.agentPersonas(HERMES_SERVICE))
+}
+
+export function useActivePersonaText(id: string | null): AreaQuery<{ id: string; system_prompt: string }> {
+  return useAreaQuery<{ id: string; system_prompt: string }>(['hermes-persona', id ?? ''], V2.agentPersona(HERMES_SERVICE, id ?? ''), { enabled: id !== null })
+}
+
+/** Save the instructions of one persona. */
+export function useSavePersonaText(id: string | null) {
+  return useAreaMutation<{ system_prompt: string }, unknown>('PUT', () => V2.agentPersona(HERMES_SERVICE, id ?? ''), {
+    invalidate: [['hermes-persona', id ?? '']],
+  })
+}

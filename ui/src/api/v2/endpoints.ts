@@ -36,6 +36,9 @@ export const V2 = {
   agentRestart: (id: string) => `/api/agents/${enc(id)}/restart`, // POST (exact: src/hal0/api/agents/restart.py:213)
   agentGatewayRestart: (id: string) => `/api/agents/${enc(id)}/gateway/restart`, // POST (exact: restart.py:247)
   agentRepair: (id: string) => `/api/agents/${enc(id)}/repair`, // POST, 202 with a queued job (exact: src/hal0/api/agents/repair.py:229)
+  agentOverview: (id: string) => `/api/agents/${enc(id)}/overview`, // GET (exact: src/hal0/api/agents/overview.py:879)
+  agentPersonas: (id: string) => `/api/agents/${enc(id)}/personas`, // GET { active, personas } (exact: personas.py:161)
+  agentPersona: (id: string, persona: string) => `/api/agents/${enc(id)}/personas/${enc(persona)}`, // GET, PUT { system_prompt } (exact: personas.py:183,249)
   agentCommandApprovals: (id: string) => `/api/agents/${enc(id)}/command-approvals`, // GET, PUT { mode } (exact: command_approvals.py:70,78)
   pluginHealth: (name: string) => `/api/agents/${enc(name)}/plugin-health`, // GET (operator; 404 until the plugin reports)
   sessions: '/api/chat/sessions', // GET answers { sessions: Session[] } (exact: chat_sessions.py)
@@ -79,6 +82,9 @@ export const V2_METHODS: Record<V2Key, readonly string[]> = {
   agentGatewayRestart: ['POST'],
   agentRepair: ['POST'],
   agentCommandApprovals: ['GET', 'PUT'],
+  agentOverview: ['GET'],
+  agentPersonas: ['GET'],
+  agentPersona: ['GET', 'PUT'],
   pluginHealth: ['GET'],
   sessions: ['GET'],
   session: ['GET', 'PATCH', 'DELETE'],
