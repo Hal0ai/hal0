@@ -126,7 +126,7 @@ export interface GenerateOut {
   data: { url?: string }[]
 }
 export const useGenerate = (): AreaMutation<GenerateBody, GenerateOut> =>
-  useAreaMutation<GenerateBody, GenerateOut>('POST', () => '/v1/images/generations', { invalidate: [STATUS_KEY], body: (b) => ({ ...b, response_format: 'url' }) })
+  useAreaMutation<GenerateBody, GenerateOut>('POST', () => '/v1/images/generations', { invalidate: [STATUS_KEY, GALLERY_KEY], body: (b) => ({ ...b, response_format: 'url' }) })
 export const useFit = (model: string, size: string): AreaQuery<{ fit: Fit | null; size: string | null }> =>
   useAreaQuery(['image', 'fit', model, size], `/api/comfyui/models/${encodeURIComponent(model)}/fit?size=${encodeURIComponent(size)}`, { enabled: model !== '' && size !== '' })
 
@@ -135,3 +135,36 @@ export const canGenerate = (m: CatalogModel): boolean => m.state === 'complete' 
 
 export type TaskGroup = 'image' | 'edit' | 'video' | 'upscale'
 export const groupOf = (m: CatalogModel): TaskGroup => (m.task === 'txt2img' ? 'image' : m.task === 'img2img' ? 'edit' : m.task === 'upscale' ? 'upscale' : 'video')
+
+export interface GalleryItem {
+  name: string
+  prompt: string
+  model: string
+  size: string
+  seed: number | null
+  steps: number | null
+  created: number | string
+  agent: string | null
+  asker_kind: 'operator' | 'agent' | 'unknown' | string
+  bytes: number
+  url: string
+}
+export interface GalleryPage {
+  items: GalleryItem[]
+  total: number
+  limit: number
+  offset: number
+}
+export const GALLERY_KEY = ['image', 'gallery']
+export const GALLERY_STEP = 24
+
+export const useGallery = (model: string, agent: string, limit: number): AreaQuery<GalleryPage> => {
+  const q = new URLSearchParams({ limit: String(limit), offset: '0' })
+  if (model) q.set('model', model)
+  if (agent) q.set('agent', agent)
+  return useAreaQuery<GalleryPage>([...GALLERY_KEY, model, agent, limit], `/api/images?${q.toString()}`)
+}
+export const useDeleteImage = (): AreaMutation<string, unknown> => useAreaMutation<string>('DELETE', (name) => `/api/images/${encodeURIComponent(name)}`, { invalidate: [GALLERY_KEY] })
+
+/** Who asked, as a person reads it: the agent's name, or You / Unknown. */
+export const askerOf = (i: GalleryItem): 'you' | 'unknown' | string => (i.asker_kind === 'operator' ? 'you' : i.agent ? i.agent : 'unknown')

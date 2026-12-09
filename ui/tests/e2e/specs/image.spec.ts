@@ -31,3 +31,14 @@ forEachViewport('the monitor tab shows the engine', async ({ page }) => {
   await expectCleanText(page)
   await shot(page, 'monitor')
 })
+
+forEachViewport('the gallery shows thumbnails and a detail drawer', async ({ page }) => {
+  await page.goto('/#image/gallery')
+  await expect(page.locator('.im-thumb').first()).toBeVisible()
+  await expectCleanText(page)
+  await shot(page, 'gallery')
+  await page.locator('.im-thumb').first().click()
+  await expect(page.getByRole('button', { name: 'Copy prompt' })).toBeVisible()
+  await expectCleanText(page)
+  await shot(page, 'gallery-detail')
+})

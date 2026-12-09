@@ -3,14 +3,14 @@ import { expectNoSidewaysScroll } from '../helpers/lists'
 import { expectCleanText } from '../helpers/text'
 import { forEachViewport } from '../helpers/viewports'
 
-const AREAS = ['chat', 'agents', 'slots', 'image', 'memory', 'activity', 'settings'] as const
+const AREAS = ['chat', 'agents', 'slots', 'image', 'memory', 'board', 'activity', 'settings'] as const
 
 forEachViewport('opens on chat', async ({ page }) => {
   await page.goto('/')
   await expect(page.locator('.app-rail-btn[aria-current=page]')).toHaveText('Chat')
 })
 
-forEachViewport('each of the seven areas opens with clean text', async ({ page }) => {
+forEachViewport('each of the eight areas opens with clean text', async ({ page }) => {
   for (const a of AREAS) {
     await page.goto(`/#${a}`)
     await expect(page.locator('.app-rail-btn[aria-current=page]')).toBeVisible()
@@ -35,8 +35,8 @@ forEachViewport('a failed area route shows Unavailable and the rail still works'
 })
 
 test.describe('rail', () => {
-  test('has seven buttons', async ({ page }) => {
+  test('has eight buttons', async ({ page }) => {
     await page.goto('/')
-    await expect(page.locator('.app-rail-btn')).toHaveCount(7)
+    await expect(page.locator('.app-rail-btn')).toHaveCount(8)
   })
 })

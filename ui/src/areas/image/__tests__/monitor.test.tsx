@@ -94,11 +94,11 @@ describe('image monitor', () => {
     await waitForDom(() => m.container.textContent?.includes('Retry') === true, 'the retry')
     m.unmount()
   })
-  test('test_gallery_tab_is_absent', () => {
+  test('test_tab_strip_lists_all_four_tabs', () => {
     restore.push(stubImage())
-    expect(IMAGE_TABS).not.toContain('gallery')
+    expect(IMAGE_TABS).toEqual(['generate', 'gallery', 'models', 'monitor'])
     const m = mount(<ImageView route={{ area: 'image', params: {} }} />)
-    expect(m.all('[role=tab]').map((t) => t.textContent)).toEqual(['Generate', 'Models', 'Monitor'])
+    expect(m.all('[role=tab]').map((t) => t.textContent)).toEqual(['Generate', 'Gallery', 'Models', 'Monitor'])
     m.unmount()
   })
 })
