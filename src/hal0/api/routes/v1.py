@@ -2779,15 +2779,16 @@ def _image_record(
     from hal0.identity.caller import resolve_caller
 
     asker = image_cache.UNKNOWN_ASKER
+    kind = image_cache.UNKNOWN_ASKER
     try:
         caller = resolve_caller(request)
     except Exception:  # an unreadable identity store must not fail the render
         caller = None
     if caller is not None:
         if caller.kind == "operator":
-            asker = image_cache.OPERATOR_ASKER
+            asker = kind = image_cache.OPERATOR_ASKER
         elif caller.agent is not None:
-            asker = caller.agent.name
+            asker, kind = caller.agent.name, image_cache.AGENT_ASKER
     meta = meta if isinstance(meta, dict) else {}
     size = meta.get("width"), meta.get("height")
     return {
@@ -2797,6 +2798,7 @@ def _image_record(
         "seed": meta.get("seed"),
         "steps": meta.get("steps"),
         "agent": asker,
+        "asker_kind": kind,
     }
 
 

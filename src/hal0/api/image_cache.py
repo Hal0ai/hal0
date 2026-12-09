@@ -51,6 +51,8 @@ MAX_TOTAL_BYTES: int = 1 * 1024 * 1024 * 1024  # 1 GB
 UNKNOWN_ASKER = "unknown"
 #: Who asked, for the operator.
 OPERATOR_ASKER = "operator"
+#: Asker kind for an agent install or run.
+AGENT_ASKER = "agent"
 DEFAULT_PAGE = 50
 MAX_PAGE = 200
 
@@ -183,6 +185,9 @@ def _write_record(png: Path, name: str, size_bytes: int, record: dict[str, Any])
         "steps": record.get("steps"),
         "created": time.time(),
         "agent": record.get("agent") or UNKNOWN_ASKER,
+        # Which kind of asker the name above is. An agent may be called "operator" or
+        # "unknown", so scoping must go by this field, never by the name alone.
+        "asker_kind": record.get("asker_kind") or UNKNOWN_ASKER,
         "bytes": size_bytes,
     }
     target = _record_path(png)
@@ -201,9 +206,12 @@ def _read_record(path: Path) -> dict[str, Any] | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return (
-        data if isinstance(data, dict) and isinstance(data.get("created"), (int, float)) else None
-    )
+    if not isinstance(data, dict) or not isinstance(data.get("created"), (int, float)):
+        return None
+    # Records written before asker_kind existed belong to nobody but the operator.
+    if data.get("asker_kind") not in {AGENT_ASKER, OPERATOR_ASKER}:
+        data["asker_kind"] = UNKNOWN_ASKER
+    return data
 
 
 def list_records(
@@ -232,7 +240,7 @@ def list_records(
         rec = _read_record(rec_path)
         if rec is None or rec.get("name") != rec_path.stem:
             continue
-        if agent is not None and rec.get("agent") != agent:
+        if agent is not None and (rec["asker_kind"] != AGENT_ASKER or rec.get("agent") != agent):
             continue
         if model is not None and rec.get("model") != model:
             continue
@@ -283,6 +291,7 @@ def read_png(name: str) -> bytes | None:
 
 
 __all__ = [
+    "AGENT_ASKER",
     "DEFAULT_PAGE",
     "MAX_ENTRIES",
     "MAX_PAGE",

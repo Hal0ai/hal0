@@ -87,3 +87,11 @@ def test_model_key_is_returned_once_and_only_its_hash_kept(store: IdentityStore)
     store.revoke_install(install.id)
     with pytest.raises(KeyError):
         store.mint_model_key(install.id)
+
+
+@pytest.mark.parametrize("name", ["operator", "unknown"])
+def test_reserved_agent_names_are_refused(tmp_path: Path, name: str) -> None:
+    store = IdentityStore(tmp_path / "hal0.db")
+    with pytest.raises(ValueError, match="reserved"):
+        store.create_agent(name, "claude-code", Grants())
+    assert store.get_agent(name) is None

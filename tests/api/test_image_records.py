@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -14,7 +15,7 @@ from hal0.api import auth as auth_mod
 from hal0.api import image_cache
 from hal0.api.middleware import error_codes
 from hal0.api.routes import images as images_routes
-from hal0.identity import Grants, IdentityStore
+from hal0.identity import Grants, IdentityStore, records
 
 ADMIN = "admin-key-for-image-tests"
 OP = {"Authorization": f"Bearer {ADMIN}"}
@@ -54,7 +55,7 @@ def _key(client: TestClient, agent: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
 
 
-def _make(asker: str, prompt: str = "a cat", model: str = "sdxl") -> str:
+def _make(asker: str, prompt: str = "a cat", model: str = "sdxl", kind: str | None = None) -> str:
     return image_cache.write_png(
         PNG,
         record={
@@ -64,6 +65,7 @@ def _make(asker: str, prompt: str = "a cat", model: str = "sdxl") -> str:
             "seed": 7,
             "steps": 4,
             "agent": asker,
+            "asker_kind": kind or ("operator" if asker == "operator" else "agent"),
         },
     )
 
@@ -175,3 +177,58 @@ def test_eviction_removes_records(client: TestClient, monkeypatch: pytest.Monkey
 
 def _dir_of(stem: str) -> Path:
     return image_cache.cache_dir() / f"{stem}.json"
+
+
+def test_agents_named_operator_or_unknown_see_only_their_own(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # New agents cannot take these names; a store made before that rule may hold them.
+    monkeypatch.setattr(records, "RESERVED_AGENT_NAMES", frozenset())
+    ids = client.app.state.identity  # type: ignore[attr-defined]
+    ids.create_agent("operator", "claude-code", Grants())
+    ids.create_agent("unknown", "claude-code", Grants())
+    ops = _make("operator", kind="operator")
+    anon = image_cache.write_png(PNG, record={"prompt": "p"})
+    old = image_cache.write_png(PNG, record={"prompt": "p", "agent": "unknown"})
+    named_op = _make("operator", kind="agent")
+    named_unknown = _make("unknown", kind="agent")
+    seen_op = client.get("/api/images", headers=_key(client, "operator")).json()
+    assert [i["name"] for i in seen_op["items"]] == [named_op]
+    seen_unknown = client.get("/api/images", headers=_key(client, "unknown")).json()
+    assert [i["name"] for i in seen_unknown["items"]] == [named_unknown]
+    everyone = client.get("/api/images", headers=OP).json()
+    assert {i["name"] for i in everyone["items"]} == {ops, anon, old, named_op, named_unknown}
+
+
+def test_a_record_without_asker_kind_is_nobodys_but_the_operators(client: TestClient) -> None:
+    stem = _make("alpha")
+    path = image_cache.cache_dir() / f"{stem}.json"
+    data = json.loads(path.read_text())
+    del data["asker_kind"]
+    path.write_text(json.dumps(data))
+    assert client.get("/api/images", headers=_key(client, "alpha")).json()["total"] == 0
+    assert client.get("/api/images", headers=OP).json()["total"] == 1
+
+
+def test_a_run_token_sees_only_its_parent_agents_images(client: TestClient) -> None:
+    from hal0.identity.caller import Caller
+
+    ids = client.app.state.identity  # type: ignore[attr-defined]
+
+    class _Tokens:
+        def resolve(self, token: str) -> Caller | None:
+            if token == "run-token-alpha":
+                return Caller(kind="run", agent=ids.get_agent("alpha"), run_id="r1")
+            return None
+
+    client.app.state.run_tokens = _Tokens()  # type: ignore[attr-defined]
+    mine, _theirs = _make("alpha"), _make("beta")
+    _make("operator")
+    seen = client.get("/api/images", headers={"Authorization": "Bearer run-token-alpha"}).json()
+    assert [i["name"] for i in seen["items"]] == [mine]
+    assert (
+        client.delete(
+            f"/api/images/{mine}", headers={"Authorization": "Bearer run-token-alpha"}
+        ).status_code
+        == 403
+    )

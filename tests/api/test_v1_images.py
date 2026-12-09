@@ -2043,4 +2043,5 @@ def test_v1_images_saves_a_record_with_what_the_render_reported(
     )
     assert (rec["seed"], rec["steps"]) == (99, 6)
     assert rec["agent"] in {image_cache.OPERATOR_ASKER, image_cache.UNKNOWN_ASKER}
+    assert rec["asker_kind"] == rec["agent"]
     assert rec["bytes"] > 0
