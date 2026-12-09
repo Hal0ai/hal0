@@ -90,6 +90,8 @@ export interface CatalogModel {
 export interface Catalog {
   models: CatalogModel[]
   store: { free_gb: number | null; path: string }
+  /** Whether this host can run an image engine at all; `reason` says why not. Absent on older engines. */
+  engine?: { available: boolean; reason: string | null }
 }
 export interface DiskFile {
   subdir: string

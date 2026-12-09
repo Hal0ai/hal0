@@ -20,7 +20,11 @@ from unittest.mock import AsyncMock, MagicMock, mock_open, patch
 
 import pytest
 
-from hal0.slots.capacity import _container_cgroup_mem_bytes, build_per_slot
+from hal0.slots.capacity import (
+    _cgroup_anon_bytes,
+    _container_cgroup_mem_bytes,
+    build_per_slot,
+)
 
 # ── helpers ────────────────────────────────────────────────────────────────
 
@@ -371,3 +375,51 @@ class TestBuildPerSlotContainerPath:
         ):
             result = await build_per_slot([slot], gpu_capable=True)
         assert result == {}
+
+
+# ── anon memory for the render fit credit (#4600) ───────────────────────────
+
+GIB = 1024**3
+
+
+class TestCgroupAnon:
+    """The credit is ``memory.stat`` anon: a slot's file cache is not RAM it gives back."""
+
+    def test_reads_anon_and_ignores_the_file_cache(self):
+        stat = f"anon {1 * GIB}\nfile {19 * GIB}\nfile_mapped {19 * GIB}\n"
+        with patch("builtins.open", mock_open(read_data=stat)):
+            assert _cgroup_anon_bytes("system.slice/x.scope") == 1 * GIB
+
+    def test_an_unreadable_file_or_a_missing_key_is_zero(self):
+        with patch("builtins.open", side_effect=OSError):
+            assert _cgroup_anon_bytes("x") == 0
+        with patch("builtins.open", mock_open(read_data="file 4096\n")):
+            assert _cgroup_anon_bytes("x") == 0
+
+    @pytest.mark.asyncio
+    async def test_a_cache_dominated_slot_reports_only_its_anon_part(self):
+        """20 GiB cgroup, 1 GiB anon: ``rss_mb`` (the credit) is 1 GiB, the 19 GiB of cache is not."""
+        slot = MagicMock()
+        slot.name, slot.state, slot.model_id, slot.backend, slot.slot_id = (
+            "primary",
+            "ready",
+            "mymodel",
+            "rocm",
+            None,
+        )
+        with (
+            patch(
+                "hal0.slots.capacity._container_cgroup_mem_bytes",
+                new_callable=AsyncMock,
+                return_value=20 * GIB,
+            ),
+            patch(
+                "hal0.slots.capacity._container_cgroup_anon_bytes",
+                new_callable=AsyncMock,
+                return_value=1 * GIB,
+            ),
+        ):
+            result = await build_per_slot([slot], gpu_capable=True)
+
+        assert result["primary"]["rss_mb"] == 1024.0
+        assert result["primary"]["mem_mb"] >= 20 * 1024.0  # attribution still sees the whole cgroup

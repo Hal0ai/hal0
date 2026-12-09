@@ -20,6 +20,12 @@ export function GenerateTab() {
   const fit = useFit(model?.id ?? '', size)
   if (catalog.status === 'loading') return null
   if (catalog.status === 'unavailable') return <Unavailable reason={catalog.reason} retry={catalog.retry} />
+  if (catalog.data.engine?.available === false) return (
+    <EmptyState
+      title={[String(COPY.text.noEngine), catalog.data.engine.reason].filter(Boolean).join(' ')}
+      action={<Button variant="primary" icon="play" disabled tip={String(COPY.text.noEngine)}>{COPY.action.generate}</Button>}
+    />
+  )
   if (!model) return (
       <EmptyState
         title={String(COPY.text.noInstalled)}

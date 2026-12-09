@@ -19,6 +19,12 @@ const mountGenerate = async (over: Record<string, unknown> = {}, fail: string[] 
   await waitForDom(() => m.container.querySelector('[aria-label="Prompt"]') !== null, 'the form')
   return { m, calls }
 }
+const mountEmpty = async (over: Record<string, unknown>) => {
+  restore.push(stubImage(over))
+  const m = mount(<GenerateTab />)
+  await waitForDom(() => m.container.querySelector('.u-empty') !== null, 'the empty state')
+  return { m }
+}
 const type = async (m: ReturnType<typeof mount>, text: string) => {
   const input = m.q('input[aria-label="Prompt"]') as HTMLInputElement
   await act(async () => {
@@ -91,5 +97,12 @@ describe('image generate', () => {
     await waitForDom(() => m.container.textContent?.includes('Install a model') === true, 'the empty state')
     expect(Array.from(m.all('button')).some((b) => b.textContent === 'Go to Models')).toBe(true)
     m.unmount()
+  })
+
+  test('test_no_engine_shows_the_reason_and_a_disabled_generate', async () => {
+    const reason = 'no ROCm lane on this host (ComfyUI needs /dev/kfd and a render node)'
+    const m = (await mountEmpty({ 'GET /api/comfyui/models': { ...IMAGE_MODELS, engine: { available: false, reason } } })).m
+    expect(m.container.textContent).toContain(reason)
+    expect(button(m).disabled).toBe(true)
   })
 })

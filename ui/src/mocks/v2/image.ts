@@ -26,6 +26,7 @@ export const IMAGE_MODELS = {
     { id: 'wan', label: 'Wan video', task: 'txt2video', api_renderable: false, recommended: false, approx_gb: 30, missing_gb: 30, state: 'none', sizes: [], job: null, fit: null },
   ],
   store: { free_gb: 410.2, path: '/models/comfyui' },
+  engine: { available: true, reason: null },
 }
 
 const NOW = 1796800000
