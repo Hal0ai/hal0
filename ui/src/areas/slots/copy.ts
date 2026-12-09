@@ -283,6 +283,9 @@ export const COPY: Copy = {
     installing: 'Installing',
   },
   text: {
+    deleteFrees: 'Frees {size} of disk.',
+    deleteUnloads: 'Loaded in {slots}: it unloads there first.',
+    deleteSlotsUse: 'Used by {slots}: they cannot load it again.',
     importPurpose: 'Bring in a profile exported from another box.',
     importDrop: 'Drop a file here, or click to choose',
     importPick: 'Choose a profile file first',
