@@ -179,11 +179,45 @@ async def update_task(request: Request, task_id: str) -> Any:
     return result
 
 
+def _task_status(detail: Any) -> str | None:
+    """The ``status`` of a task detail (``{"task": {...}}``), or ``None`` when absent."""
+    task = detail.get("task") if isinstance(detail, dict) else None
+    status = task.get("status") if isinstance(task, dict) else None
+    return status if isinstance(status, str) else None
+
+
 @router.delete("/tasks/{task_id}")
 async def delete_task(request: Request, task_id: str) -> Any:
+    """Delete a task. A running task's worker is stopped first.
+
+    Hermes's delete is a bare row delete and leaves a running worker alive
+    (its archive path stops the worker, delete does not). So a running task is
+    reclaimed first, which terminates the worker; if the reclaim fails the
+    delete does not go ahead and the error is returned.
+    """
     async with record_action(
         request, category="board", action="board.task.delete", target=task_id
     ) as rec:
+        try:
+            detail = await _call(
+                request,
+                lambda c: c.get_task(task_id, board=_board(request), agent_id=_agent(request)),
+            )
+        except Hal0Error as exc:
+            # An unknown task (or an unreadable one) goes to the delete below, which
+            # answers with the upstream error as before.
+            log.info("board.delete_precheck_skipped", task_id=task_id, code=exc.code)
+            detail = None
+        if _task_status(detail) == "running":
+            await _call(
+                request,
+                lambda c: c.reclaim_task(
+                    task_id,
+                    {"reason": "task deleted"},
+                    board=_board(request),
+                    agent_id=_agent(request),
+                ),
+            )
         result = await _call(
             request,
             lambda c: c.delete_task(task_id, board=_board(request), agent_id=_agent(request)),

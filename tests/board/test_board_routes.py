@@ -574,3 +574,55 @@ def test_missing_event_bus_is_harmless(app_client: tuple, recorder: _Recorder) -
     recorder.fail_connect = False
     assert client.get("/api/board/board").status_code == 200
     assert app.state.board_reachable is True
+
+
+# ── deleting a running task stops its worker first ──────────────────────────
+
+
+def _methods_paths(recorder: _Recorder) -> list[tuple[str, str]]:
+    return [(r["method"], r["path"]) for r in recorder.requests]
+
+
+def test_delete_running_task_reclaims_first(app_client: tuple, recorder: _Recorder) -> None:
+    client = app_client[1]
+    recorder.respond("GET", f"{P}/tasks/t1", 200, {"task": {"id": "t1", "status": "running"}})
+    recorder.respond("POST", f"{P}/tasks/t1/reclaim", 200, {"ok": True, "task_id": "t1"})
+    recorder.respond("DELETE", f"{P}/tasks/t1", 200, {"deleted": True, "task_id": "t1"})
+    r = client.delete("/api/board/tasks/t1")
+    assert r.status_code == 200
+    assert _methods_paths(recorder) == [
+        ("GET", f"{P}/tasks/t1"),
+        ("POST", f"{P}/tasks/t1/reclaim"),
+        ("DELETE", f"{P}/tasks/t1"),
+    ]
+
+
+def test_delete_idle_task_does_not_reclaim(app_client: tuple, recorder: _Recorder) -> None:
+    client = app_client[1]
+    recorder.respond("GET", f"{P}/tasks/t1", 200, {"task": {"id": "t1", "status": "ready"}})
+    recorder.respond("DELETE", f"{P}/tasks/t1", 200, {"deleted": True, "task_id": "t1"})
+    r = client.delete("/api/board/tasks/t1")
+    assert r.status_code == 200
+    assert _methods_paths(recorder) == [("GET", f"{P}/tasks/t1"), ("DELETE", f"{P}/tasks/t1")]
+
+
+def test_delete_stops_when_reclaim_fails(
+    app_client: tuple, recorder: _Recorder, audit: AuditStore
+) -> None:
+    client = app_client[1]
+    recorder.respond("GET", f"{P}/tasks/t1", 200, {"task": {"id": "t1", "status": "running"}})
+    recorder.respond("POST", f"{P}/tasks/t1/reclaim", 409, {"detail": "cannot reclaim t1"})
+    r = client.delete("/api/board/tasks/t1")
+    assert r.status_code >= 400
+    assert ("DELETE", f"{P}/tasks/t1") not in _methods_paths(recorder)
+
+
+def test_delete_unknown_task_still_answers_upstream_error(
+    app_client: tuple, recorder: _Recorder
+) -> None:
+    client = app_client[1]
+    recorder.respond("GET", f"{P}/tasks/t9", 404, {"detail": "task t9 not found"})
+    recorder.respond("DELETE", f"{P}/tasks/t9", 404, {"detail": "task t9 not found"})
+    r = client.delete("/api/board/tasks/t9")
+    assert r.status_code == 404
+    assert ("POST", f"{P}/tasks/t9/reclaim") not in _methods_paths(recorder)
