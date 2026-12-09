@@ -54,6 +54,8 @@ export interface Run {
   started_at: string | null
   ended_at: string | null
   rich: boolean
+  /** Set while the run waits for an answer; the run's state stays 'running'. */
+  pending_question?: { text: string; asked_at: string | null } | null
   /** The branch the run was cut from, when the backend says. The merge target is the same branch. */
   base?: string
 }
@@ -161,6 +163,8 @@ export type RunEvent =
   | { seq: number; type: 'tool.completed'; run_id: string; tool_id: string; duration_ms: number; ok: boolean; output?: string; skipped?: boolean }
   | { seq: number; type: 'memory.recalled' | 'memory.saved'; run_id: string; items: MemoryItem[] }
   | { seq: number; type: 'memory.save_blocked'; run_id: string; reason: string }
+  | { seq: number; type: 'question.request'; run_id: string; text: string; asked_at: string; request_id: string }
+  | { seq: number; type: 'question.answered'; run_id: string; request_id: string; answered_by: 'operator' | 'parent' | 'hermes'; answered_at: string }
   | { seq: number; type: 'approval.request' | 'approval.decided'; run_id: string; approval: ApprovalRequest }
   | { seq: number; type: 'run.state'; run_id: string; run: Run }
   | { seq: number; type: 'image.generated'; run_id: string; url: string; alt: string }
