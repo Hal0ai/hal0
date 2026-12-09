@@ -2772,6 +2772,34 @@ async def _refuse_image_that_wont_fit(
     )
 
 
+def _image_record(
+    request: Request, body: dict[str, Any], model: str, meta: dict[str, Any]
+) -> dict[str, Any]:
+    """What the cache saves beside a generated image."""
+    from hal0.identity.caller import resolve_caller
+
+    asker = image_cache.UNKNOWN_ASKER
+    try:
+        caller = resolve_caller(request)
+    except Exception:  # an unreadable identity store must not fail the render
+        caller = None
+    if caller is not None:
+        if caller.kind == "operator":
+            asker = image_cache.OPERATOR_ASKER
+        elif caller.agent is not None:
+            asker = caller.agent.name
+    meta = meta if isinstance(meta, dict) else {}
+    size = meta.get("width"), meta.get("height")
+    return {
+        "prompt": str(body.get("prompt", "")),
+        "model": model,
+        "size": f"{size[0]}x{size[1]}" if all(size) else body.get("size"),
+        "seed": meta.get("seed"),
+        "steps": meta.get("steps"),
+        "agent": asker,
+    }
+
+
 @router.post("/images/generations")
 async def images_generations(request: Request, dispatcher: DispatcherDep) -> Response:
     """OpenAI-compatible image generation.
@@ -2996,7 +3024,10 @@ async def images_generations(request: Request, dispatcher: DispatcherDep) -> Res
         if response_format == "b64_json":
             images.append({"b64_json": base64.b64encode(bytes(png)).decode("ascii")})
         else:
-            stem = image_cache.write_png(bytes(png))
+            stem = image_cache.write_png(
+                bytes(png),
+                record=_image_record(request, body, resolved.id, result.get("meta", {})),
+            )
             images.append({"url": f"/api/images/cache/{stem}.png"})
 
     payload = {

@@ -2012,3 +2012,35 @@ def test_images_cache_blocks_path_traversal(client: TestClient, tmp_hal0_home: s
     # Some routers will 404 at the route layer; either way we never want
     # a 200 + traversed file contents.
     assert r.status_code in (400, 404)
+
+
+def test_v1_images_saves_a_record_with_what_the_render_reported(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The image written for a url response has a record: prompt, model, size, seed, steps."""
+    from hal0.api import image_cache
+    from hal0.providers import get_provider
+
+    _install("sd-1.5-pruned-emaonly")
+    _seed_img_upstream(client)
+    mock_infer = _mock_png_infer(monkeypatch)
+    result = mock_infer.return_value
+    result["meta"] = {"width": 512, "height": 256, "seed": 99, "steps": 6}
+    monkeypatch.setattr(get_provider("comfyui"), "infer", mock_infer)
+
+    r = client.post(
+        "/v1/images/generations", json={"model": "sd-1.5-pruned-emaonly", "prompt": "a red fox"}
+    )
+
+    assert r.status_code == 200, r.text
+    stem = r.json()["data"][0]["url"].rsplit("/", 1)[1].removesuffix(".png")
+    rec = image_cache.get_record(stem)
+    assert rec is not None
+    assert (rec["prompt"], rec["model"], rec["size"]) == (
+        "a red fox",
+        "sd-1.5-pruned-emaonly",
+        "512x256",
+    )
+    assert (rec["seed"], rec["steps"]) == (99, 6)
+    assert rec["agent"] in {image_cache.OPERATOR_ASKER, image_cache.UNKNOWN_ASKER}
+    assert rec["bytes"] > 0
