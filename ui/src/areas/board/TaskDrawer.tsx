@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { BOARD, logKey, taskKey, useBoardAction, useBoardRead, withBoard, type TaskDetail, type TaskLog } from '../../api/v2/board'
 import { Banner, Button, Drawer, Field, IconButton, KeyValue, StateMark, TextInput, Unavailable, relTime, type Tone } from '../../ui'
 import { COPY } from './copy'
+import type { TaskModal } from './TaskModals'
 
 const TONE: Record<string, Tone> = { running: 'live', ready: 'ok', done: 'idle', blocked: 'err', review: 'warn', scheduled: 'warn', triage: 'idle', todo: 'idle' }
 const LOG_TAIL = '20000'
@@ -13,9 +14,10 @@ export interface TaskDrawerProps {
   board?: string | null
   onClose(): void
   onOpen(id: string): void
+  onModal(m: TaskModal): void
 }
 
-export function TaskDrawer({ id, board, onClose, onOpen }: TaskDrawerProps) {
+export function TaskDrawer({ id, board, onClose, onOpen, onModal }: TaskDrawerProps) {
   const detail = useBoardRead<TaskDetail>(taskKey(id, board), withBoard(BOARD.task(id), board), { refetchMs: 5000 })
   const live = detail.status === 'ok' && detail.data.task.status === 'running'
   const log = useBoardRead<TaskLog>(logKey(id, board), withBoard(BOARD.log(id), board, { tail: LOG_TAIL }), { refetchMs: live ? 3000 : undefined })
@@ -41,7 +43,17 @@ export function TaskDrawer({ id, board, onClose, onOpen }: TaskDrawerProps) {
   const children = d?.links?.children ?? []
 
   return (
-    <Drawer title={t?.title ?? id} open onClose={onClose} lead={t ? <StateMark tone={TONE[t.status] ?? 'idle'} tip={label(t.status)} /> : undefined} className="bd-drawer">
+    <Drawer title={t?.title ?? id} open onClose={onClose} lead={t ? <StateMark tone={TONE[t.status] ?? 'idle'} tip={label(t.status)} /> : undefined} className="bd-drawer"
+      footer={
+        t ? (
+          <>
+            <IconButton icon="edit" label={COPY.action.edit} onClick={() => onModal({ kind: 'edit', task: t })} />
+            <IconButton icon="agents" label={COPY.action.reassign} onClick={() => onModal({ kind: 'reassign', task: t })} />
+            <IconButton icon="trash" label={COPY.action.delete} onClick={() => onModal({ kind: 'delete', task: t })} />
+          </>
+        ) : undefined
+      }
+    >
       {detail.status === 'fault' ? <Unavailable reason={detail.message || String(COPY.text.failed)} retry={detail.retry} /> : null}
       {act.error ? <Banner tone="err" title={act.error} /> : null}
       {t ? (

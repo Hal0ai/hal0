@@ -39,3 +39,4 @@
 .bd-inline { display: flex; align-items: flex-end; gap: var(--space-3); }
 .bd-inline > :first-child { flex: 1; min-width: 0; }
 .bd-log { margin: 0; max-height: var(--log-h); overflow: auto; background: var(--bg, transparent); border: var(--border-w) solid var(--line-soft); padding: var(--space-3); font-family: var(--font-mono); font-size: var(--text-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+.bd-textarea { min-height: var(--row-h-tall); resize: vertical; font-family: inherit; }

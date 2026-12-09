@@ -73,3 +73,74 @@ describe('task drawer', () => {
     m.unmount()
   })
 })
+
+interface Call {
+  method: string
+  path: string
+  body: unknown
+}
+
+/** A fetch stub that records writes and answers the board reads. */
+function recordingFetch(): { calls: Call[]; restore: () => void } {
+  const original = globalThis.fetch
+  const calls: Call[] = []
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url
+    const path = raw.split('?')[0]
+    const method = (init?.method ?? 'GET').toUpperCase()
+    if (method !== 'GET') calls.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+    const reads: Record<string, unknown> = {
+      '/api/board/boards': boards,
+      '/api/board/board': { ...board([card('t1', 'Rotate the key', 'ready')]), assignees: ['builder', 'ops'] },
+      '/api/board/tasks/t1': { task: { id: 't1', title: 'Rotate the key', status: 'ready', assignee: 'builder' }, comments: [], links: {}, runs: [] },
+      '/api/board/tasks/t1/log': { exists: false, content: '' },
+    }
+    const body = method === 'GET' ? reads[path] : { ok: true }
+    if (body === undefined) return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } })
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }) as typeof fetch
+  return {
+    calls,
+    restore: () => {
+      globalThis.fetch = original
+    },
+  }
+}
+
+const click = (el: Element | null) => el?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+const byLabel = (label: string) => document.body.querySelector(`[aria-label="${label}"]`)
+const buttonText = (text: string) => [...document.body.querySelectorAll('button')].find((b) => b.textContent === text) ?? null
+
+describe('task modals', () => {
+  test('test_add_task_posts_the_form', async () => {
+    const r = recordingFetch()
+    restore = r.restore
+    const m = mount(<BoardView route={route} />)
+    await tick()
+    click(buttonText('Add task'))
+    await tick()
+    const title = byLabel('Title') as HTMLInputElement
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    set?.call(title, 'Ship the notes')
+    title.dispatchEvent(new Event('input', { bubbles: true }))
+    await tick()
+    click(buttonText('Create'))
+    await tick()
+    const post = r.calls.find((c) => c.method === 'POST' && c.path === '/api/board/tasks')
+    expect(post?.body).toMatchObject({ title: 'Ship the notes', assignee: null, priority: 0 })
+    m.unmount()
+  })
+  test('test_delete_task_asks_then_deletes', async () => {
+    const r = recordingFetch()
+    restore = r.restore
+    const m = mount(<BoardView route={{ area: 'board', id: 't1', params: {} }} />)
+    await tick()
+    await tick()
+    click(byLabel('Delete'))
+    await tick()
+    click([...document.body.querySelectorAll('button')].filter((b) => b.textContent === 'Delete').pop() ?? null)
+    await tick()
+    expect(r.calls.some((c) => c.method === 'DELETE' && c.path === '/api/board/tasks/t1')).toBe(true)
+    m.unmount()
+  })
+})

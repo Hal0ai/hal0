@@ -5,6 +5,7 @@ import { Banner, Button, EmptyState, PageHeader, Select, Unavailable } from '../
 import { COPY } from './copy'
 import { Kanban } from './Kanban'
 import { TaskDrawer } from './TaskDrawer'
+import { TaskModals, type TaskModal } from './TaskModals'
 import type { CardAction } from './rules'
 import { canMove } from './rules'
 
@@ -26,6 +27,8 @@ export function BoardView({ route }: { route: Route }) {
   const board = useBoard(slug)
   const action = useBoardAction()
   const [active, setActive] = useState('ready')
+  const [modal, setModal] = useState<TaskModal | null>(null)
+  const assignees = board.status === 'ok' ? board.data.assignees : []
 
   const options = useMemo(() => (boards.status === 'ok' ? boards.data.boards.filter((b) => !b.archived).map((b) => ({ value: b.slug, label: b.name || b.slug })) : []), [boards])
 
@@ -65,9 +68,15 @@ export function BoardView({ route }: { route: Route }) {
 
   return (
     <div className="bd-area">
-      <PageHeader title={COPY.label.area} tip={String(COPY.tip.page)} actions={switcher} />
+      <PageHeader title={COPY.label.area} tip={String(COPY.tip.page)} actions={
+          <>
+            {switcher}
+            <Button variant="primary" icon="plus" onClick={() => setModal({ kind: 'add' })}>{COPY.action.add}</Button>
+          </>
+        } />
       {body}
-      {route.id ? <TaskDrawer id={route.id} board={slug} onClose={() => go({ area: 'board', params: slug ? { board: slug } : {} })} onOpen={(id) => go({ area: 'board', id, params: slug ? { board: slug } : {} })} /> : null}
+      {route.id ? <TaskDrawer id={route.id} board={slug} onClose={() => go({ area: 'board', params: slug ? { board: slug } : {} })} onOpen={(id) => go({ area: 'board', id, params: slug ? { board: slug } : {} })} onModal={setModal} /> : null}
+      <TaskModals modal={modal} board={slug} assignees={assignees} onClose={() => setModal(null)} onDeleted={() => go({ area: 'board', params: slug ? { board: slug } : {} })} />
     </div>
   )
 }

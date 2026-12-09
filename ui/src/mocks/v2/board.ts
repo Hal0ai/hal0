@@ -10,7 +10,7 @@ const task = (id: string, title: string, status: string, extra: Record<string, u
   title,
   body: '',
   status,
-  assignee: null,
+  assignee: null as string | null,
   priority: 0,
   tenant: null,
   created_at: NOW - 3600,
@@ -61,6 +61,20 @@ add('GET', /^\/api\/board\/tasks\/([^/]+)$/, (m, _b, s) => {
 })
 add('GET', /^\/api\/board\/tasks\/([^/]+)\/log$/, () => ok({ task_id: 't', path: '/var/log/worker.log', exists: true, size_bytes: 30, content: 'indexing 12 files\ndone\n', truncated: false }))
 add('POST', /^\/api\/board\/tasks\/([^/]+)\/comments$/, () => ok({ ok: true }))
+add('POST', /^\/api\/board\/tasks\/([^/]+)\/reassign$/, (m, b, s) => {
+  const x = live(s).find((i) => i.id === seg(m))
+  if (!x) return missing()
+  x.assignee = (asObj(b).profile as string) || null
+  return ok({ ok: true, task_id: x.id, assignee: x.assignee })
+})
+add('POST', /^\/api\/board\/tasks\/([^/]+)\/reclaim$/, (m, _b, s) => {
+  const x = live(s).find((i) => i.id === seg(m))
+  if (!x) return missing()
+  x.status = 'ready'
+  return ok({ ok: true, task_id: x.id })
+})
+add('POST', /^\/api\/board\/tasks\/([^/]+)\/specify$/, (m) => ok({ ok: true, task_id: seg(m), reason: null, new_title: 'Specified task' }))
+add('POST', /^\/api\/board\/tasks\/([^/]+)\/decompose$/, (m) => ok({ ok: true, task_id: seg(m), reason: null, fanout: 2, child_ids: ['t_90', 't_91'], new_title: null }))
 add('POST', /^\/api\/board\/links$/, () => ok({ ok: true }))
 add('DELETE', /^\/api\/board\/links$/, () => ok({ ok: true }))
 add('PATCH', /^\/api\/board\/tasks\/([^/]+)$/, (m, b, s) => {
