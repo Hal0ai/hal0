@@ -197,6 +197,7 @@ export const COPY: Copy = {
     models: 'Models',
     profiles: 'Profiles',
     backends: 'Backends',
+    npu: 'NPU',
   },
   action: {
     scan: 'Scan',

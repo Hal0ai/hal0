@@ -10,11 +10,13 @@ import type { Agent } from '../../api/v2/types'
 import { toHash, type Route } from '../../app/route'
 import { Button, ConfirmModal, EmptyState, PageHeader, Tabs, toast, Unavailable, bytes } from '../../ui'
 import { COPY, say } from './copy'
-import { applyPulls, memorySlot, backendRows, catalogRows, modelRows, attachSlots, profileRows, providerRows, pullRows, ROUTES, slotRows, fits, SLOT_TYPE, withParallel, type ModelRow, type SlotRow } from './rows'
+import { applyPulls, memorySlot, backendRows, catalogRows, modelRows, attachSlots, profileRows, providerRows, pullRows, ROUTES, deviceKey, slotRows, fits, SLOT_TYPE, withParallel, type ModelRow, type SlotRow } from './rows'
 import { ModelDrawer } from './ModelDrawer'
 import { ModelsTab, type ModelAction } from './ModelsTab'
 import { BackendsTab, type BackendAction } from './BackendsTab'
 import { runtimeOptions, typedBody } from './profileTyped'
+import { NpuTab } from './NpuTab'
+import { npuTabVisible, type NpuOccupancy } from './npu'
 import { ProfilesTab, type ProfileAction } from './ProfilesTab'
 import { SlotDrawer } from './SlotDrawer'
 import { SlotModals, type SlotModal, type SlotModalBody } from './SlotModals'
@@ -22,9 +24,9 @@ import { MemorySection } from './MemorySection'
 import { SlotLimits } from './SlotLimits'
 import { SlotsTab, type SlotAction } from './SlotsTab'
 
-export type TabId = 'slots' | 'models' | 'profiles' | 'backends'
+export type TabId = 'slots' | 'models' | 'profiles' | 'backends' | 'npu'
 
-const TAB_IDS: readonly TabId[] = ['slots', 'models', 'profiles', 'backends']
+const TAB_IDS: readonly TabId[] = ['slots', 'models', 'profiles', 'backends', 'npu']
 
 interface RunnerImages {
   images?: unknown[]
@@ -231,6 +233,9 @@ export function SlotsModelsView({ route }: { route: Route }) {
     }
   }
 
+  const npuQ = useAreaQuery<NpuOccupancy>(['npu-occupancy'], '/api/npu/occupancy')
+  const showNpu = tab === 'npu' || npuTabVisible(npuQ.status === 'ok' ? npuQ.data : undefined, rows.map((r) => ({ device: deviceKey(r.backend.split('·').pop()?.trim() ?? r.backend) })))
+
   const goTab = (next: string) => {
     window.location.hash = toHash({ area: 'slots', tab: next, params: {} })
   }
@@ -253,6 +258,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
               { value: 'models', label: COPY.tab.models, badge: modelBadge },
               { value: 'profiles', separate: true, label: COPY.tab.profiles, count: profiles.length },
               { value: 'backends', label: COPY.tab.backends, badge: backendBadge },
+              ...(showNpu ? [{ value: 'npu', label: COPY.tab.npu }] : []),
             ]}
             onChange={goTab}
           />
@@ -299,6 +305,8 @@ export function SlotsModelsView({ route }: { route: Route }) {
         />
       ) : tab === 'profiles' ? (
         <ProfilesTab profiles={profiles} runtimes={runtimes} pending={pendingSlot} onAction={onProfileAction} />
+      ) : tab === 'npu' ? (
+        <NpuTab sub={route.id} />
       ) : tab === 'backends' ? (
         <BackendsTab backends={backends} pending={pendingSlot} onAction={onBackendAction} />
       ) : (
