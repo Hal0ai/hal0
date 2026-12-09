@@ -64,9 +64,10 @@ function TaskForm({ task, board, assignees, onClose }: { task?: BoardTask; board
       <Field label={COPY.label.description}>
         <textarea className="u-input bd-textarea" aria-label={COPY.label.description} value={body} onChange={(e) => setBody(e.target.value)} />
       </Field>
-      <Field label={COPY.label.assignee}>
+      <Field label={COPY.label.assignee} tip={String(COPY.tip.unassigned)}>
         <Select label={COPY.label.assignee} value={assignee} options={assigneeOptions(assignees, task?.assignee)} onChange={setAssignee} />
       </Field>
+      {assignee === NONE ? <p className="bd-hint">{String(COPY.tip.unassigned)}</p> : null}
       <Field label={COPY.label.priority} error={badPrio}>
         <TextInput value={priority} onChange={setPriority} label={COPY.label.priority} mono />
       </Field>

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { BoardColumn, BoardTask } from '../../api/v2/board'
 import { COLUMNS } from '../../api/v2/board'
-import { Icon, Segmented } from '../../ui'
+import { Segmented } from '../../ui'
 import { COPY } from './copy'
 import { canMove } from './rules'
 import { TaskCard, type TaskCardProps } from './TaskCard'
@@ -42,6 +42,8 @@ export function Kanban({ columns, active, onActive, onMove, ...card }: KanbanPro
               data-column={n}
               data-active={n === active ? 'true' : 'false'}
               data-drop={dragging && over === n && canMove(dragging.status, n) ? 'true' : undefined}
+              data-droppable={dragging ? (canMove(dragging.status, n) ? 'yes' : 'no') : undefined}
+              data-tip={dragging && !canMove(dragging.status, n) ? String(COPY.tip.noDrop) : undefined}
               aria-label={label(n)}
               onDragOver={(e) => {
                 if (!dragging || !canMove(dragging.status, n)) return
@@ -62,8 +64,8 @@ export function Kanban({ columns, active, onActive, onMove, ...card }: KanbanPro
               </h2>
               <div className="bd-col-body">
                 {tasks.length === 0 ? (
-                  <span className="bd-col-empty" data-tip={COPY.tip.emptyColumn}>
-                    <Icon name="put" />
+                  <span className="bd-col-empty" data-tip={dragging && !canMove(dragging.status, n) ? String(COPY.tip.noDrop) : COPY.tip.emptyColumn}>
+                    {dragging && canMove(dragging.status, n) ? String(COPY.text.dropHere) : String(COPY.text.noTasks)}
                   </span>
                 ) : (
                   tasks.map((t) => (

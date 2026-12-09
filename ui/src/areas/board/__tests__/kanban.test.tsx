@@ -202,3 +202,24 @@ describe('runs and settings tabs', () => {
     m.unmount()
   })
 })
+
+describe('round 2', () => {
+  test('test_empty_column_says_no_tasks', async () => {
+    const r = recordingFetch()
+    restore = r.restore
+    const m = mount(<BoardView route={route} />)
+    await tick()
+    expect(document.body.querySelector('[data-column=triage] .bd-col-empty')?.textContent).toBe('No tasks')
+    m.unmount()
+  })
+  test('test_add_modal_hints_unassigned', async () => {
+    const r = recordingFetch()
+    restore = r.restore
+    const m = mount(<BoardView route={route} />)
+    await tick()
+    click(buttonText('Add task'))
+    await tick()
+    expect(document.body.querySelector('.bd-hint')?.textContent).toContain('no assignee')
+    m.unmount()
+  })
+})
