@@ -281,6 +281,7 @@ export const COPY: Copy = {
     pluginAllOk: 'All five pieces answer.',
     pluginSomeBad: 'A piece is degraded. Details says which.',
     pluginNone: 'No agent has reported yet.',
+    pluginSilent: 'Not reported yet, so unknown:',
     pluginUnavailable: 'The plugin health route is not available.',
     noPieces: 'No plugin piece answered.',
     nothingRunning: 'Nothing is answering right now.',

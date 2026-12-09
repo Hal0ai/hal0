@@ -20,7 +20,7 @@ export interface PluginCardProps {
   missing?: boolean
 }
 
-const pieceTone = (state: string | undefined) => (state === 'degraded' ? 'warn' : 'ok')
+const pieceTone = (state: string | undefined) => (state === 'degraded' ? 'warn' : state === 'ok' ? 'ok' : 'idle')
 
 export function PluginCard({ health, missing }: PluginCardProps) {
   const [open, setOpen] = useState<string | null>(null)
