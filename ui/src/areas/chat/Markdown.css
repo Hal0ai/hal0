@@ -90,7 +90,8 @@
   border-bottom: var(--border-w) solid var(--line-soft);
   text-align: left;
   vertical-align: top;
-  overflow-wrap: anywhere;
+  min-width: var(--space-8);
+  overflow-wrap: break-word;
 }
 .chat-table th[align='right'],
 .chat-table td[align='right'] {

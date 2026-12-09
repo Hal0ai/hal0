@@ -5,7 +5,7 @@ import './chat.css'
 import './sessions.css'
 import { useEffect, useMemo, useState } from 'react'
 import { V2, useAreaMutation, useAreaQuery, type AreaQuery, type Agent, type Grants, type SlotLike } from '../../api/v2'
-import { useStartRun, useSteerRun, useStopRun } from '../../api/v2/runs'
+import { useRunTree, useStartRun, useSteerRun, useStopRun } from '../../api/v2/runs'
 import type { Run, Session } from '../../api/v2/types'
 import { chatSlots, useDeleteSession, useRenameSession, useSession, useSessions } from '../../api/v2/chat'
 import { usePatchAgentGrants } from '../../api/v2/agents'
@@ -80,6 +80,7 @@ export function View({ route }: { route: Route }) {
   const liveRun = sent.length > 0 ? sent[sent.length - 1].run : null
   const stream = useChatStream(liveRun?.id ?? null)
   const stopRun = useStopRun(liveRun?.id ?? '')
+  const liveTree = useRunTree(liveRun?.id ?? '')
   const steerRun = useSteerRun(liveRun?.id ?? '')
   const unloadSlot = useAreaMutation('POST', (name: string) => `/api/slots/${encodeURIComponent(name)}/unload`, {
     invalidate: [['chat', 'slots']],
@@ -196,6 +197,15 @@ export function View({ route }: { route: Route }) {
           mode: current ? stream.mode : 'rich',
           live: current && running,
           pendingApprovals: current ? stream.rich.approvals.filter((a) => a.state === 'pending').length : 0,
+          status: current
+            ? {
+                runState: stream.run?.state ?? (liveTree.status === 'ok' ? liveTree.data.state : null) ?? run.state ?? null,
+                streamStatus: stream.status,
+                startedAt: run.started_at,
+                queueReason: liveTree.status === 'ok' ? liveTree.data.queue_reason : undefined,
+                onStop: async () => stopRun.stop(),
+              }
+            : null,
         },
       ]
     })
