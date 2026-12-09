@@ -631,6 +631,24 @@ async def _llm_reachable(base_url: Any) -> bool | None:
     return True
 
 
+async def _slot_offline(request: Request, slot: str | None) -> bool | None:
+    """Is the extraction slot's own state offline (#4605)? ``None`` = not readable.
+
+    Reads the slot manager's state (which adopts a live unit), not a probe of
+    the model server: ``slot_resolves`` and the LLM connect both pass for a
+    slot that is simply not loaded, because the endpoint is hal0's own port.
+    """
+    manager = getattr(request.app.state, "slot_manager", None)
+    if manager is None or not slot:
+        return None
+    try:
+        from hal0.slots.state import SlotState
+
+        return (await manager.status(slot)).state is SlotState.OFFLINE
+    except Exception:
+        return None
+
+
 async def _read_extraction(request: Request, graph_cfg: Any, out: dict[str, Any]) -> None:
     """The extraction subset of ``GET /api/memory/graph/status``, from the same
     functions, without that handler's catalog warm-up, per-bank stats walk,
@@ -658,6 +676,7 @@ async def _read_extraction(request: Request, graph_cfg: Any, out: dict[str, Any]
     out["slot_resolves"] = (
         await _memory._extraction_slot_resolves(request, slot) if slot_in_play else None
     )
+    out["slot_offline"] = await _slot_offline(request, slot) if slot_in_play else None
     out["llm_reachable"] = await _llm_reachable(llm.get("base_url"))
     out["complete"] = True
 
@@ -947,6 +966,7 @@ async def collect(request: Request) -> tuple[dict[str, Any], HealthFacts]:
             "slot": extraction.get("slot"),
             "mode": extraction.get("mode"),
             "slot_resolves": extraction.get("slot_resolves"),
+            "slot_offline": extraction.get("slot_offline"),
             "llm_reachable": extraction.get("llm_reachable"),
             "concurrency": extraction.get("concurrency"),
             "failures_6h": failures_6h,
@@ -1007,6 +1027,7 @@ async def collect(request: Request) -> tuple[dict[str, Any], HealthFacts]:
         engine_reachable=True,
         slot_resolves=extraction.get("slot_resolves"),
         llm_reachable=extraction.get("llm_reachable"),
+        slot_offline=extraction.get("slot_offline"),
         extraction_failures=failures_6h,
         extraction_top_errors=tuple(top_errors),
         operations_failed=failed_total,

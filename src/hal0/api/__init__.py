@@ -1917,6 +1917,11 @@ async def _boot_model_priming(app: FastAPI, ctx: BootState) -> None:
         except Exception as exc:  # pragma: no cover — defensive
             log.warning("upstream.reconcile_prime_failed", slot=restored_name, error=str(exc))
 
+    # #4605: a slot that is meant to be up (default, pinned, autoload) and is
+    # offline after the restart comes back; a live unit is adopted, not
+    # restarted. Background, so a slow model load never holds boot.
+    ctx.slot_manager.schedule_boot_restore()
+
 
 async def _boot_pull_registry(app: FastAPI, ctx: BootState) -> None:
     """Phase — publish core registries + pull-job registries, sweep, auto-resume.

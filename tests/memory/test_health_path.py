@@ -165,6 +165,7 @@ def test_an_unreachable_engine_short_circuits_everything() -> None:
     ("changes", "reason"),
     [
         ({"slot_resolves": False}, "extraction_slot_unresolved"),
+        ({"slot_offline": True}, "extraction_slot_offline"),
         ({"llm_reachable": False}, "extraction_llm_unreachable"),
         ({"extraction_failures": 1}, "extraction_recent_failures"),
         # The cause comes first: a slot with no model explains the failures.
@@ -180,6 +181,12 @@ def test_extraction_opens_on_each_trigger(changes: dict[str, Any], reason: str) 
     assert (step.id, step.state, step.reason_code) == ("extraction", C, reason)
 
 
+def test_an_online_or_unread_slot_does_not_open_extraction() -> None:
+    for known in (False, None):
+        step = health_path(replace(_FINE, slot_offline=known)).steps[1]
+        assert (step.state, step.reason_code) == (K, None)
+
+
 def test_extraction_stays_clear_on_what_is_not_known() -> None:
     step = health_path(replace(_FINE, slot_resolves=None, llm_reachable=None)).steps[1]
     assert (step.state, step.reason_code) == (K, None)
@@ -190,6 +197,7 @@ def test_extraction_figures_carry_the_counts_the_window_and_the_errors() -> None
     facts = replace(_FINE, extraction_failures=3, extraction_top_errors=errors)
     assert health_path(facts).steps[1].figures == {
         "slot_resolves": True,
+        "slot_offline": None,
         "llm_reachable": True,
         "failures": 3,
         "window_s": 6 * 60 * 60,

@@ -315,6 +315,7 @@ def test_a_healthy_box_is_clear_and_fills_the_whole_shape(
         "slot": "memory",
         "mode": "dedicated",
         "slot_resolves": True,
+        "slot_offline": None,
         "llm_reachable": None,
         "concurrency": 1,
         "failures_6h": 0,
@@ -1589,3 +1590,28 @@ def test_a_failed_page_read_ends_the_other_page_reads() -> None:
         assert ended == ["slow", "slow"]
 
     asyncio.run(run())
+
+
+# ── an offline memory slot (#4605) ───────────────────────────────────────
+
+
+@pytest.mark.parametrize(("state", "offline"), [("offline", True), ("ready", False)])
+def test_extraction_reads_the_memory_slots_own_state(
+    engine: _Engine, state: str, offline: bool
+) -> None:
+    from hal0.slots.state import SlotState
+
+    engine.add_bank("shared")
+    http = httpx.AsyncClient(
+        transport=httpx.MockTransport(engine.handler), base_url="http://127.0.0.1:9177"
+    )
+    app = _app(_Provider(HindsightRestClient(http_client=http, api_key="k")), "memory")
+    app.state.slot_manager.status = AsyncMock(return_value=MagicMock(state=SlotState(state)))
+    with TestClient(app) as c:
+        body = _health(c)
+    step = _steps(body)["extraction"]
+    assert body["extraction"]["slot_offline"] is offline
+    if offline:
+        assert (step["state"], step["reason_code"]) == ("current", "extraction_slot_offline")
+    else:
+        assert (step["state"], step["reason_code"]) == ("clear", None)
