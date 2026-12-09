@@ -38,6 +38,7 @@ export const MEM = {
   bankStats: (bank: string) => `/api/memory/banks/${enc(bank)}/stats`,
   /** Run consolidation for one bank now. src/hal0/api/routes/memory_admin.py:1195 */
   consolidate: (bank: string) => `/api/memory/banks/${enc(bank)}/consolidate`,
+  consolidationRecover: (bank: string) => `/api/memory/banks/${enc(bank)}/consolidation/recover`,
   /** Mental models of one bank. src/hal0/api/routes/memory_admin.py:1095 */
   mentalModels: (bank: string) => `/api/memory/banks/${enc(bank)}/mental-models`,
   /** One mental model. src/hal0/api/routes/memory_admin.py:1104 */
@@ -404,6 +405,21 @@ export interface ConsolidationResult {
 export function useRunConsolidation(): MemoryMutation<ConsolidationRun, ConsolidationResult> {
   return useMemoryMutation<ConsolidationRun, ConsolidationResult>(
     async (b) => {
+      const raw = obj(await api<unknown>(MEM.consolidate(b.id), { method: 'POST', body: {} }))
+      return { promoted: num(raw.promoted), written: num(raw.written) }
+    },
+    [BANKS_KEY],
+  )
+}
+
+/**
+ * Retry the memories of one bank that failed consolidation: the engine resets them, then a run
+ * consolidates them again (#4586). src/hal0/api/routes/memory_admin.py:1193
+ */
+export function useRetryFailedConsolidation(): MemoryMutation<ConsolidationRun, ConsolidationResult> {
+  return useMemoryMutation<ConsolidationRun, ConsolidationResult>(
+    async (b) => {
+      await api(MEM.consolidationRecover(b.id), { method: 'POST', body: {} })
       const raw = obj(await api<unknown>(MEM.consolidate(b.id), { method: 'POST', body: {} }))
       return { promoted: num(raw.promoted), written: num(raw.written) }
     },

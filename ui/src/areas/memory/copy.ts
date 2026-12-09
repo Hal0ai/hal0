@@ -9,6 +9,7 @@ export const text = {
   failedStores: (n: number) => `${n} ${n === 1 ? 'memory' : 'memories'} failed to store`,
   // The figure counts memories (failed_consolidation), not runs: every run finished.
   consolidationFailed: (bank: string, n: number) => `${n} ${n === 1 ? 'memory' : 'memories'} could not be consolidated in ${bank}`,
+  retryFailedMemories: (n: number) => `Retry ${n} failed ${n === 1 ? 'memory' : 'memories'}`,
   consolidationFailedTip: (n: number) =>
     `${n === 1 ? 'This memory is' : 'These memories are'} kept as they are. Running it again often fails the same way: the model's answer exceeds the output limit.`,
   waitingStores: (n: number) => `${n} ${n === 1 ? 'memory is' : 'memories are'} waiting to be stored`,

@@ -17,6 +17,8 @@ export interface IssueInput {
   restartEngine: () => void
   retryFailed: (banks: BankRow[]) => void
   runBank: (id: string) => void
+  /** Reset the bank's failed memories, then consolidate them again. */
+  retryConsolidation: (id: string) => void
   refreshModels: (models: MentalModel[]) => void
 }
 
@@ -54,7 +56,7 @@ export function buildIssues(i: IssueInput): Issue[] {
         tone: 'err',
         title: text.consolidationFailed(b.name, n),
         detail: text.consolidationFailedTip(n),
-        actions: [{ key: 'run', label: COPY.action.runAgain, pending: i.running === b.id, onClick: () => i.runBank(b.id) }],
+        actions: [{ key: 'run', label: text.retryFailedMemories(n), pending: i.running === b.id, onClick: () => i.retryConsolidation(b.id) }],
       })
     }
   }
