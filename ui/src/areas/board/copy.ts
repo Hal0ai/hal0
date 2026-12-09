@@ -81,6 +81,7 @@ export const COPY: Copy = {
   tip: {
     page: 'The Hermes kanban: tasks the agents pick up, by status.',
     emptyColumn: 'No tasks in this column',
+    assigned: 'An assigned task starts when the agent has capacity.',
     noDrop: 'This column cannot take that card',
     unassigned: 'With no assignee the task waits in its column until an agent is set.',
     cards: 'tasks',
@@ -97,6 +98,8 @@ export const COPY: Copy = {
     titleNeeded: 'Give the task a title.',
     priorityNumber: 'Priority is a whole number.',
     reclaimFirst: 'The worker stops first, then the task moves.',
+    assigneeNobody: 'Nobody (waits until someone is assigned)',
+    assigneeDefault: 'default (main Hermes profile, starts at once)',
     noTasks: 'No tasks',
     dropHere: 'Drop here',
     runningDelete: 'The worker stops first.',

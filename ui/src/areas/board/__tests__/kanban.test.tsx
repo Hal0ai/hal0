@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from 'vitest'
 import { mount } from '../../../test/mount'
 import { BoardView } from '../BoardView'
 import { logState } from '../TaskDrawer'
+import { assigneeOptions } from '../assignees'
 import { stubFetch } from '../../activity/__tests__/helpers'
 import { actionsFor, canMove } from '../rules'
 
@@ -383,6 +384,24 @@ describe('round 4', () => {
     await tick()
     await tick()
     expect(asked.filter((p) => p.includes('/tasks/gone')).length).toBe(before)
+    m.unmount()
+  })
+})
+
+describe('assignee labels', () => {
+  test('test_options_say_what_the_dispatcher_does', () => {
+    const o = assigneeOptions(['default', 'builder'])
+    expect(o.map((x) => x.label)).toEqual(['Nobody (waits until someone is assigned)', 'default (main Hermes profile, starts at once)', 'builder'])
+    expect(o.map((x) => x.value)).toEqual(['', 'default', 'builder'])
+  })
+  test('test_add_modal_hints_follow_the_choice', async () => {
+    const r = recordingFetch()
+    restore = r.restore
+    const m = mount(<BoardView route={route} />)
+    await tick()
+    click(buttonText('Add task'))
+    await tick()
+    expect(document.body.querySelector('.bd-hint')?.textContent).toContain('no assignee')
     m.unmount()
   })
 })

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { BOARD, COLUMNS, useBoardAction, withBoard, type BoardInfo, type BoardTask } from '../../api/v2/board'
 import { Banner, Button, ConfirmModal, Field, Modal, Select, Switch, TextInput } from '../../ui'
+import { assigneeOptions } from './assignees'
 import { COPY } from './copy'
 
 export type BoardModal = { kind: 'create' } | { kind: 'delete'; board: BoardInfo } | { kind: 'bulk' }
@@ -135,7 +136,7 @@ function Bulk({ board, tasks, assignees, onClose }: { board?: string | null; tas
       ) : null}
       {kind === 'assignee' ? (
         <Field label={COPY.label.assignee}>
-          <Select label={COPY.label.assignee} value={assignee} options={[{ value: '', label: COPY.label.unassigned }, ...assignees.map((n) => ({ value: n, label: n }))]} onChange={setAssignee} />
+          <Select label={COPY.label.assignee} value={assignee} options={assigneeOptions(assignees)} onChange={setAssignee} />
         </Field>
       ) : null}
       <ul className="bd-pick">
