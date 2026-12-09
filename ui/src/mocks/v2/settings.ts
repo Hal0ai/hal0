@@ -282,7 +282,7 @@ export const handlers: MockHandler[] = [
       return ok({ channel: f.channel })
     },
   },
-  { method: 'GET', path: rx('/api/secrets'), reply: (_r, s) => ok({ secrets: fixture(s).secrets }) },
+  { method: 'GET', path: rx(V2.secrets), reply: (_r, s) => ok({ secrets: fixture(s).secrets }) },
   {
     method: 'PUT',
     path: new RegExp(`^/api/secrets/${ID}$`),
@@ -290,8 +290,8 @@ export const handlers: MockHandler[] = [
       const f = fixture(s)
       const name = decodeURIComponent(r.url.pathname.split('/').pop() ?? '')
       const existing = f.secrets.find((x) => x.name === name)
-      if (existing) existing.updated_at = NOW
-      else f.secrets.push({ name, set: true, masked: '••••0000', updated_at: NOW })
+      if (existing) Object.assign(existing, { set: true, masked: '••••••••', updated_at: NOW })
+      else f.secrets.push({ name, set: true, masked: '••••••••', updated_at: NOW, protected: false })
       return { status: 204, body: null }
     },
   },

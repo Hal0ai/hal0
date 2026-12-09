@@ -1,6 +1,13 @@
 {
   "served": [
     {
+      "method": "GET",
+      "path": "/api/secrets",
+      "shape": {
+        "secrets": []
+      }
+    },
+    {
       "method": "POST",
       "path": "/api/auth/logout",
       "shape": {

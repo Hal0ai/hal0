@@ -1,5 +1,7 @@
 // The Models tab: what is on the box, what can be pulled and where a slot can point.
 import { useState } from 'react'
+import { toHuggingFaceToken } from '../../app/links'
+import { toHash } from '../../app/route'
 import { Banner, bytes, Button, Chip, EmptyState, Field, Icon, IconButton, ListGrid, Menu, Meter, Modal, Segmented, Select, SlotPill, StateMark, TextInput, type Column } from '../../ui'
 import { COPY, say } from './copy'
 import { JOB } from './SlotsTab'
@@ -399,6 +401,7 @@ function AddModelModal({
       <Field label={source === 'repo' ? COPY.label.repo : COPY.label.file} error={ready ? undefined : source === 'repo' ? say('repoBadName') : say('fileEmpty')}>
         <TextInput value={value} onChange={setValue} mono invalid={!ready} label={source === 'repo' ? COPY.label.repo : COPY.label.file} />
       </Field>
+      {source === 'repo' ? <p className="slots-note"><a href={toHash(toHuggingFaceToken())}>{say('hfTokenLink')}</a></p> : null}
       {files !== null ? (
         <Field label={COPY.label.file}>
           <Select

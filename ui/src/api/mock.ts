@@ -40,7 +40,7 @@ export async function mockFetch(url: string | URL | Request, options?: RequestIn
     state ??= mockState()
     const hit = resolveMock(method, path, body, state)
     if (hit) {
-      return new Response(JSON.stringify(hit.body), { status: hit.status, headers: { 'Content-Type': 'application/json' } })
+      return new Response(hit.status === 204 ? null : JSON.stringify(hit.body), { status: hit.status, headers: { 'Content-Type': 'application/json' } })
     }
   }
   return fetch(url as RequestInfo, options)

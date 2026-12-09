@@ -1,37 +1,52 @@
-import { useState } from 'react'
-import { useSecretDelete, useSecretSet, useSecrets, type SecretEntry } from '../../../api/hooks/useSecrets'
+import { useRef, useState, type Ref } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { useSecretDelete, useSecrets, writeSecret, type SecretEntry } from '../../../api/v2/secrets'
+import { Row } from '../Row'
 import { Banner, Button, Card, ConfirmModal, EmptyState, Field, IconButton, ListGrid, Modal, StateMark, type Column } from '../../../ui'
 import { COPY, text } from '../copy'
 
+const HF_TOKEN = 'HF_TOKEN'
+
 /** A secret value is a password field. The shared text input has no password kind. */
-function SecretValue({ value, onChange, label }: { value: string; onChange: (v: string) => void; label: string }) {
+function SecretValue({ inputRef, onInput, label, disabled }: { inputRef: Ref<HTMLInputElement>; onInput: (filled: boolean) => void; label: string; disabled: boolean }) {
   return (
     <input
       className="u-input mono"
       type="password"
-      value={value}
+      name="secret-entry"
+      autoComplete="off"
+      ref={inputRef}
+      disabled={disabled}
       aria-label={label}
-      onChange={(e) => onChange(e.target.value)}
+      onInput={(e) => onInput(e.currentTarget.value !== '')}
     />
   )
 }
 
-/** Who reads a secret the box stores: hal0, and nothing else. */
-
 /** Secrets: what the box stores, and nothing of what it stores. */
 export function Secrets() {
   const secrets = useSecrets()
-  const setSecret = useSecretSet()
+  const qc = useQueryClient()
   const removeSecret = useSecretDelete()
   const [adding, setAdding] = useState(false)
   const [replacing, setReplacing] = useState<SecretEntry | null>(null)
   const [removing, setRemoving] = useState<SecretEntry | null>(null)
   const [name, setName] = useState('')
-  const [value, setValue] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  const [filled, setFilled] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const rows = secrets.data ?? []
+  const rows = (secrets.data ?? []).filter((s) => s.name !== HF_TOKEN)
+  const hf = secrets.data?.find((s) => s.name === HF_TOKEN)
+  const clearInput = () => {
+    if (input.current) input.current.value = ''
+    setFilled(false)
+  }
+  const openReplace = (secret: SecretEntry) => {
+    setError(null)
+    setReplacing(secret)
+  }
 
   const columns: Column<SecretEntry>[] = [
     {
@@ -56,7 +71,7 @@ export function Secrets() {
       cell: (s) => (
         <>
           {s.protected ? null : (
-            <IconButton icon="edit" label={COPY.action.replace} onClick={() => { setReplacing(s); setValue('') }} />
+            <IconButton icon="edit" label={COPY.action.replace} onClick={() => openReplace(s)} />
           )}
           {s.protected ? null : (
             <IconButton icon="trash" label={COPY.action.remove} onClick={() => setRemoving(s)} />
@@ -68,12 +83,15 @@ export function Secrets() {
     },
   ]
 
-  const save = async (secretName: string, secretValue: string) => {
+  const save = async (secretName: string) => {
+    const value = input.current?.value
+    if (!value || busy) return
+    clearInput()
     setBusy(true)
     setError(null)
     try {
-      await setSecret.mutateAsync({ name: secretName, value: secretValue })
-      setValue('')
+      await writeSecret(secretName, value)
+      await qc.invalidateQueries({ queryKey: ['secrets'] })
       setAdding(false)
       setReplacing(null)
     } catch (e) {
@@ -84,12 +102,16 @@ export function Secrets() {
   }
 
   const closeAdd = () => {
-    setValue('')
+    if (busy) return
+    clearInput()
+    setError(null)
     setName('')
     setAdding(false)
   }
   const closeReplace = () => {
-    setValue('')
+    if (busy) return
+    clearInput()
+    setError(null)
     setReplacing(null)
   }
 
@@ -104,6 +126,19 @@ export function Secrets() {
           </Button>
         }
       >
+        <Row id="se-hugging-face-token" label={COPY.label.hfToken} desc={text('hfTokenDesc')}>
+          {secrets.isError ? text('hfTokenUnavailable') : secrets.data === undefined ? text('hfTokenLoading') : (
+            <>
+              <span>{hf?.set ? hf.masked || text('hfTokenSet') : text('hfTokenUnset')}</span>
+              <Button variant="ghost" size="sm" onClick={() => openReplace(hf?.set ? hf : { name: HF_TOKEN, set: false })}>
+                {hf?.set ? COPY.action.replace : COPY.action.setHfToken}
+              </Button>
+              {hf?.set ? (
+                <Button variant="ghost" size="sm" onClick={() => setRemoving(hf)}>{COPY.action.clearHfToken}</Button>
+              ) : null}
+            </>
+          )}
+        </Row>
         <div id="se-stored" tabIndex={-1}>
           <ListGrid
             id="secrets"
@@ -124,7 +159,7 @@ export function Secrets() {
             <Button variant="ghost" onClick={closeAdd}>
               {COPY.action.cancel}
             </Button>
-            <Button variant="primary" pending={busy} disabled={name.trim() === '' || value === ''} onClick={() => void save(name.trim(), value)}>
+            <Button variant="primary" pending={busy} disabled={name.trim() === '' || !filled} onClick={() => void save(name.trim())}>
               {COPY.action.add}
             </Button>
           </>
@@ -135,12 +170,12 @@ export function Secrets() {
           <input className="u-input" value={name} aria-label={COPY.label.secretName} onChange={(e) => setName(e.target.value)} />
         </Field>
         <Field label={COPY.label.secretValue} tip={COPY.tip.secretValue}>
-          <SecretValue value={value} onChange={setValue} label={COPY.label.secretValue} />
+          <SecretValue inputRef={input} onInput={setFilled} disabled={busy} label={COPY.label.secretValue} />
         </Field>
       </Modal>
 
       <Modal
-        title={text('replaceSecretTitle')}
+        title={replacing?.name === HF_TOKEN ? COPY.label.hfToken : text('replaceSecretTitle')}
         open={replacing !== null}
         onClose={closeReplace}
         footer={
@@ -151,22 +186,22 @@ export function Secrets() {
             <Button
               variant="primary"
               pending={busy}
-              disabled={value === ''}
-              onClick={() => void save(replacing?.name ?? '', value)}
+              disabled={!filled}
+              onClick={() => { if (replacing) void save(replacing.name) }}
             >
-              {COPY.action.replace}
+              {replacing?.set === false ? COPY.action.setHfToken : COPY.action.replace}
             </Button>
           </>
         }
       >
         {error ? <Banner tone="err" title={error} /> : null}
         <Field label={COPY.label.secretValue} tip={COPY.tip.secretValue}>
-          <SecretValue value={value} onChange={setValue} label={COPY.label.secretValue} />
+          <SecretValue inputRef={input} onInput={setFilled} disabled={busy} label={COPY.label.secretValue} />
         </Field>
       </Modal>
 
       <ConfirmModal
-        title={text('removeSecretTitle')}
+        title={removing?.name === HF_TOKEN ? text('clearHfTokenTitle') : text('removeSecretTitle')}
         open={removing !== null}
         onClose={() => setRemoving(null)}
         onConfirm={async () => {
@@ -174,7 +209,7 @@ export function Secrets() {
           await removeSecret.mutateAsync(removing.name)
           setRemoving(null)
         }}
-        confirmLabel={COPY.action.remove}
+        confirmLabel={removing?.name === HF_TOKEN ? COPY.action.clearHfToken : COPY.action.remove}
       >
         <p>{text('removeSecretAsk')}</p>
       </ConfirmModal>

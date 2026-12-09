@@ -143,3 +143,27 @@ def test_project_routes_answer_the_recorded_shape_for_a_registered_folder(
     assert not drift, (
         "the real answer differs from real-shapes.json; " + HOW + "\n" + "\n".join(drift)
     )
+
+
+def test_hugging_face_secret_is_write_only(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import uuid
+
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    value = uuid.uuid4().hex
+    try:
+        write = client.put("/api/secrets/HF_TOKEN", json={"value": value})
+        assert write.status_code == 204
+        assert not write.content
+        listed = client.get("/api/secrets")
+        assert listed.status_code == 200
+        assert value not in listed.text
+        entry = next(row for row in listed.json()["secrets"] if row["name"] == "HF_TOKEN")
+        assert entry["set"] is True
+        assert entry["masked"] == "••••••••"
+    finally:
+        removed = client.delete("/api/secrets/HF_TOKEN")
+        assert removed.status_code == 204
+        assert not removed.content
+    assert all(row["name"] != "HF_TOKEN" for row in client.get("/api/secrets").json()["secrets"])

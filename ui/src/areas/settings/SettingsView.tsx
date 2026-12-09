@@ -83,11 +83,10 @@ export function SettingsView({ route }: SettingsViewProps) {
     return SUB[NAV[id].sub]
   }
 
+  const target = route.id ?? focusId
   useEffect(() => {
-    if (!focusId) return
-    const el = document.getElementById(`se-${focusId}`)
-    el?.focus()
-  }, [focusId, section])
+    if (target) document.getElementById(`se-${target}`)?.focus()
+  }, [target, section])
 
   const open = (id: SectionId) => {
     setQuery('')
