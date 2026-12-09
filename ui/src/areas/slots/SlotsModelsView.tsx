@@ -67,6 +67,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const create = useAreaMutation('POST', () => ROUTES.slots, { invalidate: [['slots']] })
   const rename = useAreaMutation('POST', (body: { from: string; new_name: string }) => ROUTES.rename(body.from), { invalidate: [['slots']] })
   const setProfile = useAreaMutation('PUT', (body: { name: string; profile: string }) => ROUTES.config(body.name), { invalidate: [['slots']] })
+  const putConfig = useAreaMutation('PUT', (body: { name: string; config: Record<string, unknown> }) => ROUTES.config(body.name), { invalidate: [['slots']], body: (b) => b.config })
   const checkUpdates = { run: async () => { await apiGet('/api/models/updates/check?refresh=1'); await qc.invalidateQueries({ queryKey: ['models'] }) } }
   const addProvider = useAreaMutation('POST', () => '/api/upstreams', { invalidate: [['upstreams']] })
   const swap = useAreaMutation('POST', (body: { name: string; model_id: string }) => ROUTES.swap(body.name), { invalidate: [['slots']] })
@@ -296,7 +297,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
       ) : (
         <EmptyState title={say('comingSoon')} />
       )}
-      <SlotDrawer row={drawer} profiles={profiles} backends={backends} onClose={() => setDrawer(null)} onAction={onAction} onChangeProfile={(row) => setModal({ kind: 'profile', row })} />
+      <SlotDrawer row={drawer} profiles={profiles} backends={backends} onClose={() => setDrawer(null)} onAction={onAction} onChangeProfile={(row) => setModal({ kind: 'profile', row })} onApplyTune={async (row, config) => { await putConfig.run({ name: row.name, config }); await restart.run(row.name); await qc.invalidateQueries({ queryKey: ['slots', 'config', row.name] }) }} />
       <ConfirmModal
         title={`${COPY.action.delete} ${deleting?.name ?? ''}`}
         open={deleting !== null}

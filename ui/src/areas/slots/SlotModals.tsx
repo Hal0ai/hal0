@@ -1,9 +1,10 @@
 // The slot dialogs: create, rename, delete and swap. Every one of them asks first
 // and reports what the server said.
 import { useState } from 'react'
+import { useAreaQuery } from '../../api/v2'
 import { Banner, Button, Columns, bytes, ConfirmModal, Field, Meter, Modal, Segmented, Select, SlotPill, StateMark, TextInput, type Tone } from '../../ui'
 import { COPY, say } from './copy'
-import { ctxLabel, fits, isValidSlotName, type BackendRow, type ModelRow, type ProfileRow, type SlotJob, type SlotRow } from './rows'
+import { ctxLabel, fits, isValidSlotName, type BackendRow, type ModelRow, type ProfileRow, type SlotJob, type SlotRow, ROUTES } from './rows'
 
 export type SlotModalKind = 'create' | 'rename' | 'delete' | 'swap' | 'profile' | 'load'
 
@@ -363,10 +364,36 @@ function LoadModal({ row, models, slots, freeBytes, onClose, onConfirm }: { row:
   )
 }
 
+interface TuneRead {
+  tune_effective?: Record<string, unknown> | null
+}
+
+const CHANGE_KEYS: { key: string; label: string }[] = [
+  { key: 'ctx_size', label: COPY.label.qtContext },
+  { key: 'parallel', label: COPY.label.qtParallel },
+  { key: 'batch_size', label: COPY.label.qtBatch },
+  { key: 'ubatch_size', label: COPY.label.qtMicroBatch },
+  { key: 'kv_cache_type', label: COPY.label.qtKvCache },
+  { key: 'flash_attn', label: COPY.label.qtFlash },
+]
+
+const shown = (v: unknown) => (v === null || v === undefined ? '–' : String(v))
+
 function ProfileModal({ row, profiles, onClose, onConfirm }: { row: SlotRow } & Pick<SlotModalsProps, 'profiles' | 'onClose' | 'onConfirm'>) {
   const [picked, setPicked] = useState(row.profile ?? '')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const differs = picked !== '' && picked !== row.profile
+  const now = useAreaQuery<TuneRead>(['slots', 'resolved', row.name, 'now', row.profile ?? ''], `${ROUTES.resolved(row.name)}?profile=${encodeURIComponent(row.profile ?? '')}`, { enabled: differs })
+  const next = useAreaQuery<TuneRead>(['slots', 'resolved', row.name, 'next', picked], `${ROUTES.resolved(row.name)}?profile=${encodeURIComponent(picked)}`, { enabled: differs })
+  const was = profiles.find((p) => p.name === row.profile)
+  const will = profiles.find((p) => p.name === picked)
+  const rows = [
+    ...(was && will ? [{ label: COPY.label.backend, a: was.backend, b: will.backend }] : []),
+    ...(now.status === 'ok' && next.status === 'ok'
+      ? CHANGE_KEYS.map((k) => ({ label: k.label, a: shown(now.data.tune_effective?.[k.key]), b: shown(next.data.tune_effective?.[k.key]) }))
+      : []),
+  ].filter((r) => r.a !== r.b)
   const submit = async () => {
     setPending(true)
     setError(null)
@@ -383,6 +410,26 @@ function ProfileModal({ row, profiles, onClose, onConfirm }: { row: SlotRow } & 
       <Field label={COPY.label.profile}>
         <Select label={COPY.label.profile} value={picked} onChange={setPicked} options={profiles.map((p) => ({ value: p.name, label: p.name }))} />
       </Field>
+      {differs && now.status === 'ok' && next.status === 'ok' ? (
+        rows.length > 0 ? (
+          <div className="slots-changes" role="group" aria-label={COPY.label.whatChanges}>
+            <div className="slots-changes-row slots-changes-head">
+              <b>{COPY.label.whatChanges}</b>
+              <b>{COPY.label.current}</b>
+              <b>{COPY.label.candidate}</b>
+            </div>
+            {rows.map((r) => (
+              <div key={r.label} className="slots-changes-row">
+                <span>{r.label}</span>
+                <span>{r.a}</span>
+                <span>{r.b}</span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="slots-note">{COPY.label.nothingChanges}</p>
+        )
+      ) : null}
       <p className="slots-note">{COPY.tip.setProfileNote}</p>
       {error ? <Banner tone="err" title={error} /> : null}
     </Modal>

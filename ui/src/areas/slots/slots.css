@@ -788,3 +788,57 @@
   border-color: var(--accent);
   color: var(--fg-1);
 }
+
+.slots-quick {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.slots-quick-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.slots-quick-src {
+  flex: none;
+  min-width: calc(var(--space-4) * 6);
+  color: var(--fg-4);
+  font-size: var(--text-sm);
+}
+.slots-quick-own {
+  color: var(--accent);
+}
+
+.slots-drawer-foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 100%;
+}
+.slots-drawer-foot-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.slots-changes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+.slots-changes-row {
+  display: flex;
+  gap: var(--space-3);
+}
+.slots-changes-row > * {
+  flex: 1;
+  min-width: 0;
+}
+.slots-changes-row > :first-child {
+  color: var(--fg-3);
+}
+.slots-changes-row:not(.slots-changes-head) > :last-child {
+  color: var(--accent);
+}

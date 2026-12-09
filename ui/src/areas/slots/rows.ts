@@ -582,6 +582,23 @@ export function profileRows(profiles: unknown[], slots: SlotRow[] = []): Profile
   })
 }
 
+/** The quick-tuning values a profile's flags and context give, for the placeholders. */
+export function profileTune(flags: string, ctx: number | null): Record<string, number | string | null> {
+  const int = (re: RegExp) => {
+    const m = re.exec(flags)
+    return m ? Number(m[1]) : null
+  }
+  const word = (re: RegExp) => re.exec(flags)?.[1] ?? null
+  return {
+    ctx_size: ctx,
+    parallel: int(/(?:^|\s)(?:-np|--parallel)\s+(\d+)/),
+    batch_size: int(/(?:^|\s)(?:-b|--batch-size)\s+(\d+)/),
+    ubatch_size: int(/(?:^|\s)(?:-ub|--ubatch-size)\s+(\d+)/),
+    kv_cache_type: word(/(?:^|\s)(?:-ctk|--cache-type-k)\s+(\S+)/),
+    flash_attn: word(/(?:^|\s)(?:-fa|--flash-attn)\s+(\S+)/),
+  }
+}
+
 /** The flags of a profile with another number of parallel requests. */
 export function withParallel(flags: string, parallel: number | null): string {
   if (parallel === null) return flags
