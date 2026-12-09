@@ -88,6 +88,7 @@ export const COPY: Copy = {
     copied: 'Prompt copied.',
     copyFailed: 'Could not copy the prompt.',
     noMatch: 'No images match these filters.',
+    noEngine: 'No image engine on this host:',
     noInstalled: 'Install a model on the Models tab to render.',
     promptHint: 'Describe the image',
     generateFailed: 'The render failed.',
