@@ -68,3 +68,31 @@ describe('shell', () => {
     m.unmount()
   })
 })
+
+test.each([true, false])('sign out handles route success=%s', async (success) => {
+  const status = { auth_required: true, admin_sign_in_required: false, tier: 'admin' }
+  let signedIn = true
+  const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === '/api/auth/logout' && init?.method === 'POST') {
+      if (!success) return new Response('{}', { status: 503 })
+      signedIn = false
+      return Response.json({ ok: true })
+    }
+    if (path === '/api/auth/status') {
+      return Response.json(signedIn ? status : { ...status, tier: 'anon', admin_sign_in_required: true })
+    }
+    return Response.json([])
+  })
+  vi.stubGlobal('fetch', fetch)
+  const m = mount(<AuthGate><Shell /></AuthGate>, { queryData: [[['auth-status'], status]] })
+  expect(m.q('.app-session').textContent).toContain('Signed in as admin')
+  await m.click('.app-session button')
+  await vi.waitFor(async () => {
+    await act(async () => {})
+    if (success) expect(m.all('[data-testid=sign-in]')).toHaveLength(1)
+    else expect(m.text()).toContain('Could not sign out. Try again.')
+  })
+  expect(fetch).toHaveBeenCalledWith('/api/auth/logout', expect.objectContaining({ method: 'POST' }))
+  expect(m.all('.app-session')).toHaveLength(success ? 0 : 1)
+  m.unmount()
+})

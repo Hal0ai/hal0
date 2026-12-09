@@ -12,13 +12,15 @@ export const COPY: Copy = {
     settings: 'Settings',
     nav: 'Areas',
     key: 'Admin key',
+    signedIn: 'Signed in as admin',
   },
-  action: { retry: 'Retry', close: 'Close', signIn: 'Sign in' },
+  action: { retry: 'Retry', close: 'Close', signIn: 'Sign in', signOut: 'Sign out' },
   text: {
     slotCount: 'Slots holding a model, out of all slots',
     notBuilt: 'This part is not built yet.',
     noMemoryEngine: 'The memory engine is not available on this box.',
     areaFailed: 'This area failed to load.',
+    signOutFailed: 'Could not sign out. Try again.',
     signInFailed: 'Sign in failed.',
   },
 }

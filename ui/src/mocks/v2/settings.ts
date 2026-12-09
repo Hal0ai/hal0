@@ -1,3 +1,4 @@
+import { V2 } from '../../api/v2/endpoints'
 import type { MockHandler, MockState } from './handlers'
 
 /**
@@ -12,6 +13,7 @@ interface SettingsFixture {
   job: { id: string; state: string; channel: string; version: string | null; created_at: number; updated_at: number; error: string | null; error_code?: string | null } | null
   jobReads: number
   requireAuth: boolean
+  signedIn: boolean
 }
 
 const NOW = '2026-12-08T09:00:00Z'
@@ -37,6 +39,7 @@ const fixture = (s: MockState): SettingsFixture => {
       job: null,
       jobReads: 0,
       requireAuth: true,
+      signedIn: true,
     }
     fixtures.set(s, f)
   }
@@ -309,7 +312,26 @@ export const handlers: MockHandler[] = [
   {
     method: 'GET',
     path: rx('/api/auth/status'),
-    reply: (_r, s) => ok({ auth_required: fixture(s).requireAuth, has_admin_key: true, lan_exposed: false, admin_gated: true, admin_sign_in_required: false, tier: 'admin' }),
+    reply: (_r, s) => {
+      const { requireAuth, signedIn } = fixture(s)
+      return ok({ auth_required: requireAuth, has_admin_key: true, lan_exposed: false, admin_gated: requireAuth, admin_sign_in_required: requireAuth && !signedIn, tier: signedIn ? 'admin' : 'anon' })
+    },
+  },
+  {
+    method: 'POST',
+    path: rx(V2.authLogout),
+    reply: (_r, s) => {
+      fixture(s).signedIn = false
+      return ok({ ok: true })
+    },
+  },
+  {
+    method: 'POST',
+    path: rx('/api/auth/login'),
+    reply: (_r, s) => {
+      fixture(s).signedIn = true
+      return ok({ ok: true, tier: 'admin', session_ttl_s: 28800 })
+    },
   },
   { method: 'GET', path: rx('/api/auth/exposure'), reply: () => ok(exposure) },
   {

@@ -1,6 +1,13 @@
 {
   "served": [
     {
+      "method": "POST",
+      "path": "/api/auth/logout",
+      "shape": {
+        "ok": "boolean"
+      }
+    },
+    {
       "method": "GET",
       "path": "/api/identity/agents",
       "shape": {
