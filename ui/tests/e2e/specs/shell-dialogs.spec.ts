@@ -4,9 +4,12 @@ import { expectNoSidewaysScroll } from '../helpers/lists'
 import { expectCleanText } from '../helpers/text'
 import { forEachViewport } from '../helpers/viewports'
 
-const shot = (page: Page, name: string) => {
+/** Proof screenshots are written only when PROOF_SHOTS names a directory; a plain run writes none. */
+const shot = async (page: Page, name: string) => {
+  const dir = process.env.PROOF_SHOTS
+  if (!dir) return
   const w = page.viewportSize()!.width > 600 ? '1280' : '390'
-  return page.screenshot({ path: `proof-shell/${name}-${w}.png` })
+  await page.screenshot({ path: `${dir}/${name}-${w}.png` })
 }
 
 /** The dialog is inside the screen, its footer is visible, and nothing scrolls sideways. */
