@@ -202,3 +202,43 @@ def test_a_key_of_another_agent_is_not_revoked(tmp_path: Path, store: IdentitySt
     )
     assert dw.converge_config(cfg, store, "hermes", None) is True
     assert store.find_install_by_key(foreign).revoked_at is None  # type: ignore[union-attr]
+
+
+def _gateway_home(tmp_path: Path, *, pid: int, home_in_record: Path | None = None) -> Path:
+    import json
+
+    home = tmp_path / "home"
+    (home / "plugins" / "hal0").mkdir(parents=True)
+    (home / "config.yaml").write_text("plugins: {enabled: [hal0]}\n")
+    (home / "gateway.pid").write_text(
+        json.dumps({"pid": pid, "hermes_home": str(home_in_record or home)})
+    )
+    return home
+
+
+def test_a_gateway_older_than_the_wiring_is_named(tmp_path: Path) -> None:
+    """The model is offered no hal0 tool until that gateway restarts (#4608)."""
+    home = _gateway_home(tmp_path, pid=os.getpid())
+    started = os.stat(f"/proc/{os.getpid()}").st_mtime
+    os.utime(home / "config.yaml", (started + 60, started + 60))
+    message = dw.stale_gateway_message(home)
+    assert message is not None
+    assert "restart" in message and str(os.getpid()) in message
+
+
+def test_a_gateway_newer_than_the_wiring_is_fine(tmp_path: Path) -> None:
+    home = _gateway_home(tmp_path, pid=os.getpid())
+    started = os.stat(f"/proc/{os.getpid()}").st_mtime
+    for path in (home / "config.yaml", home / "plugins" / "hal0"):
+        os.utime(path, (started - 60, started - 60))
+    assert dw.stale_gateway_message(home) is None
+
+
+def test_no_gateway_or_another_homes_gateway_is_not_a_finding(tmp_path: Path) -> None:
+    home = _gateway_home(tmp_path, pid=os.getpid(), home_in_record=tmp_path / "other")
+    started = os.stat(f"/proc/{os.getpid()}").st_mtime
+    os.utime(home / "config.yaml", (started + 60, started + 60))
+    assert dw.stale_gateway_message(home) is None  # the pid file names another home
+    (home / "gateway.pid").unlink()
+    assert dw.stale_gateway_message(home) is None
+    assert dw.stale_gateway_message(tmp_path / "missing") is None

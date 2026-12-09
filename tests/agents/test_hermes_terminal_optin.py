@@ -1155,6 +1155,11 @@ def test_cli_restarts_hermes_when_the_report_says_the_gate_changed(
         json.dumps({"phases": {"config_write": {"details": {"terminal_backend_changed": False}}}})
     )
     assert ac._terminal_gate_changed_in_last_report() is False
+    # Wiring the hal0 plugin into the default profile restarts them too (#4608).
+    report.write_text(
+        json.dumps({"phases": {"config_write": {"details": {"default_wire_changed": True}}}})
+    )
+    assert ac._terminal_gate_changed_in_last_report() is True
     report.unlink()
     assert ac._terminal_gate_changed_in_last_report() is False
 

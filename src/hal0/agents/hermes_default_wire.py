@@ -271,3 +271,36 @@ def converge_config(
     if store is not None and old:
         revoke_retired_keys(store, agent, old, keep_raw)  # only after the copy is gone
     return True
+
+
+def stale_gateway_message(home: Path) -> str | None:
+    """A message when the running gateway for ``home`` loaded its plugins before the wiring landed.
+
+    The gateway builds the toolset list from the plugins it loaded at start, and a plugin
+    enabled afterwards is not offered to a model until it restarts. ``hermes chat`` runs on
+    that gateway's session, so a default profile wired under a running gateway sends the
+    model only the built-in tools, with ``hal0_*`` missing and nothing logged (#4608).
+    ``None`` when no gateway serves ``home``, or it started after the files were written.
+    """
+    import json
+
+    try:
+        record = json.loads(agent_files.read_untrusted_text(home / "gateway.pid", limit=4096))
+        pid = int(record["pid"])
+        if Path(str(record.get("hermes_home") or "")) != home:
+            return None
+    except (OSError, ValueError, KeyError, TypeError, agent_files.RefusedFile):
+        return None
+    started = agent_files.mtime(Path("/proc") / str(pid))  # the directory appears at start
+    marks = [
+        agent_files.mtime(home / "config.yaml"),
+        agent_files.mtime(home / "plugins" / PLUGIN_NAME),
+    ]
+    wired = max((m for m in marks if m is not None), default=None)
+    if started is None or wired is None or started >= wired:
+        return None
+    return (
+        f"the hal0 plugin is enabled in {home}/config.yaml but the running gateway (pid {pid}) "
+        "started before it was wired, so the model is not offered the hal0 tools; "
+        "restart it: systemctl restart hermes-gateway"
+    )
