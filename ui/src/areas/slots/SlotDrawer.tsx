@@ -65,7 +65,7 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
             </div>
           ) : null}
           <h3 className="slots-drawer-head">{COPY.label.address}</h3>
-          <button type="button" className="slots-drawer-addr" onClick={() => copyWithToast(row.address)} aria-label={`${COPY.label.address} ${row.address}`}>
+          <button type="button" className="slots-drawer-addr" onClick={() => copyWithToast(row.address)} aria-label={`${COPY.label.address} ${row.address}`} data-tip={`${COPY.label.address} ${row.address}`}>
             <span>{row.address}</span>
             <Icon name="copy" />
           </button>
@@ -97,7 +97,7 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
           </div>
           <h3 className="slots-drawer-head">{COPY.label.callers}</h3>
           {row.callers.length > 0 ? (
-            <button type="button" className="slots-drawer-agents" onClick={() => { window.location.hash = toHash({ area: 'agents', params: {} }) }} aria-label={COPY.label.callers}>
+            <button type="button" className="slots-drawer-agents" onClick={() => { window.location.hash = toHash({ area: 'agents', params: {} }) }} aria-label={COPY.label.callers} data-tip={COPY.label.callers}>
               <AgentMarks names={row.callers} />
             </button>
           ) : (

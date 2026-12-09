@@ -266,7 +266,7 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
   return (
     <div className="agents-page-in">
       <div className="agents-hero">
-        <button type="button" className="agents-back" aria-label={String(COPY.label.backToAgents)} onClick={onBack}>
+        <button type="button" className="agents-back" aria-label={String(COPY.label.backToAgents)} data-tip={String(COPY.label.backToAgents)} onClick={onBack}>
           <Icon name="left" />
         </button>
         <Glyph agent={agent} large />

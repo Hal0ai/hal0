@@ -17,6 +17,8 @@ object's name where the row has one ("Unload agent").
 | swap | `put` | none | |
 | logs | `file` | none | |
 | copy | `copy` | none | |
+| mark wrong | `x` | none | memory drawer, beside edit |
+| restore | `back` | none | replaces mark wrong |
 | delete, remove | `trash` | `tone="danger"` | last, apart from the others |
 | more | `dots` | none | opens a `Menu`, always the last control |
 
@@ -31,5 +33,6 @@ object's name where the row has one ("Unload agent").
 - A confirmation dialog keeps text buttons: a confirm must say what it does.
 - Where the icon alone does not say enough (repair, restart gateway), the tooltip carries the
   full sentence.
+- Every icon-only `<button>` carries `data-tip` as well as `aria-label`; `IconButton` does both. The lint fails a native button with an `aria-label` and no `data-tip`.
 - `src/ui/__tests__/action-icons.test.ts` fails when a `<Button>` in `areas/**` renders
   `COPY.action.<verb>` text for a verb in this table. Dialog footers are on its allow-list.

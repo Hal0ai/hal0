@@ -19,7 +19,7 @@ export function BankPicker({ banks, bank, onBank, fallbackCount = 0 }: BankPicke
     <Menu
       label={COPY.label.bank}
       trigger={
-        <button type="button" className="u-btn u-btn-ghost u-btn-sm mm-bankpick" aria-label={text.bankPick(name)}>
+        <button type="button" className="u-btn u-btn-ghost u-btn-sm mm-bankpick" aria-label={text.bankPick(name)} data-tip={text.bankPick(name)}>
           <Icon name="bank" />
           <span>{name}</span>
           <span className="mm-count">{count(current?.memories ?? fallbackCount)}</span>

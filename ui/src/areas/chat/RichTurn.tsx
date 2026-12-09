@@ -138,7 +138,7 @@ function Figure({ img }: { img: RichState['images'][number] }) {
       </figcaption>
       {big ? (
         <div className="chat-lightbox" role="dialog" aria-modal="true" aria-label={img.alt}>
-          <button type="button" className="chat-lightbox-x" aria-label={COPY.label.closeImage} onClick={() => setBig(false)}>
+          <button type="button" className="chat-lightbox-x" aria-label={COPY.label.closeImage} data-tip={COPY.label.closeImage} onClick={() => setBig(false)}>
             <img src={img.url} alt={img.alt} />
           </button>
         </div>

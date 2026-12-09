@@ -38,3 +38,22 @@ describe('disabled buttons', () => {
     expect(rule).toMatch(/color:/)
   })
 })
+
+export function tiplessButtons(src: string, file: string): string[] {
+  const out: string[] = []
+  for (const m of src.matchAll(/<button\b((?:=>|[^>])*)>/g)) {
+    if (/aria-label=/.test(m[1]) && !/data-tip=/.test(m[1])) out.push(`${file}:${src.slice(0, m.index).split('\n').length} button has aria-label but no data-tip`)
+  }
+  return out
+}
+
+describe('icon button tips', () => {
+  test('test_every_labelled_native_button_has_a_tooltip', () => {
+    const files = walk(join(SRC, 'areas'), ['.tsx'], isTestPath)
+    expect(files.flatMap((f) => tiplessButtons(readFileSync(f, 'utf8'), rel(f)))).toEqual([])
+  })
+  test('test_the_rule_catches_a_tipless_button', () => {
+    expect(tiplessButtons('<button type="button" aria-label={x}>', 'x.tsx')).toHaveLength(1)
+    expect(tiplessButtons('<button type="button" aria-label={x} data-tip={x}>', 'x.tsx')).toHaveLength(0)
+  })
+})
