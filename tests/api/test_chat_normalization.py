@@ -188,11 +188,14 @@ async def test_memory_alias_without_config_uses_the_helper_slot_on_a_two_slot_bo
 
 
 @pytest.mark.asyncio
-async def test_memory_alias_without_config_falls_back_to_the_agent_on_a_one_slot_box():
-    """One text slot: no helper to pick, so extraction goes to the agent."""
+async def test_memory_alias_waits_on_a_one_slot_box():
+    """#4591: one text slot and no memory model: memory work waits (503), it is
+    not handed to the agent."""
+    from hal0.dispatcher.router import UpstreamUnavailable
+
     req = _make_request(cfgs=_PRIMARY, loaded={"big"})
-    out = await v1._normalize_chat_body(req, {"model": "hal0/memory", "messages": []})
-    assert out["model"] == "big"
+    with pytest.raises(UpstreamUnavailable, match="waiting for a memory model"):
+        await v1._normalize_chat_body(req, {"model": "hal0/memory", "messages": []})
 
 
 @pytest.mark.asyncio

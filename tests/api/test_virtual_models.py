@@ -158,15 +158,38 @@ def test_get_model_resolves_virtual_name(client, monkeypatch):
     assert row["owned_by"] == "hal0"
 
 
-def test_get_model_resolves_the_memory_alias_to_the_slot(client, monkeypatch):
-    """#2919: hindsight-api probes ``hal0/memory``; with the default config
-    (extraction_slot=memory, no upstream model) an absent memory binding
-    resolves through the memory→agent chain, id round-tripped."""
-    sm = _FakeSlotManager()
-    mr = _FakeModelRegistry()
-    client.app.state.slot_manager = sm
-    client.app.state.model_registry = mr
+def test_get_model_memory_alias_is_404_while_the_memory_slot_has_no_model(client, monkeypatch):
+    """#4591: with no model on the memory slot ``hal0/memory`` cannot serve, so it
+    is not answered as a model (it used to resolve to the agent's row)."""
+    client.app.state.slot_manager = _FakeSlotManager()
+    client.app.state.model_registry = _FakeModelRegistry()
     monkeypatch.setattr("hal0.api.hal0_chat_slot_model_ids", lambda sm: {"big"})
+
+    assert client.get("/v1/models/hal0/memory").status_code == 404
+    listed = [m["id"] for m in client.get("/v1/models").json()["data"]]
+    assert "hal0/memory" not in listed
+
+
+class _WithMemorySlot(_FakeSlotManager):
+    async def iter_configs(self):
+        return [
+            *await super().iter_configs(),
+            {
+                "name": "memory",
+                "type": "llm",
+                "model": {"default": "small"},
+                "profile": "agent",
+                "device": "gpu-vulkan",
+            },
+        ]
+
+
+def test_get_model_resolves_the_memory_alias_to_a_bound_memory_slot(client, monkeypatch):
+    """#2919: hindsight-api probes ``hal0/memory``; a bound memory slot answers,
+    id round-tripped."""
+    client.app.state.slot_manager = _WithMemorySlot()
+    client.app.state.model_registry = _FakeModelRegistry()
+    monkeypatch.setattr("hal0.api.hal0_chat_slot_model_ids", lambda sm: {"big", "small"})
 
     response = client.get("/v1/models/hal0/memory")
     assert response.status_code == 200, response.text
