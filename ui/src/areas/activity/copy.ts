@@ -264,7 +264,7 @@ export const COPY: Copy = {
     needLook: 'things need a look',
     needLookOne: 'thing needs a look',
     memoryLead: 'shared by the CPU, GPU and NPU',
-    sharedBy: 'shared by the CPU, GPU and NPU',
+    sharedBy: 'the GPU can address, shared by every slot',
     heldBy: 'of memory on this box',
     loadUnload: 'Load or unload slots on the Slots page',
     queueNote: 'Queue wait is how long a request sat before a slot took it.',

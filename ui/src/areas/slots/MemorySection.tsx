@@ -1,17 +1,18 @@
 // The memory the box holds, drawn once above the Slots and Models tabs.
 import type { ComponentProps } from 'react'
 import { bytes, Icon, laneOf, Meter, Tip } from '../../ui'
+import { POOL_LABEL, POOL_TIP, type BoxMemory } from '../../api/v2/boxMemory'
 import { COPY } from './copy'
 import type { SlotRow } from './rows'
 
-export function MemorySection({ rows, totalBytes, otherBytes }: { rows: SlotRow[]; totalBytes: number; otherBytes: number }) {
+export function MemorySection({ rows, totalBytes, otherBytes, pool = 'gpu' }: { rows: SlotRow[]; totalBytes: number; otherBytes: number; pool?: BoxMemory['pool'] }) {
   const used = rows.reduce((n, r) => n + (r.memBytes ?? 0), 0)
   const free = Math.max(0, totalBytes - used - otherBytes)
   return (
-    <section className="slots-mem" aria-label={COPY.label.memoryHead}>
+    <section className="slots-mem" aria-label={POOL_LABEL[pool]}>
       <div className="slots-mem-h">
-        <b>{COPY.label.memoryHead}</b>
-        <Tip text={COPY.tip.memoryPool}>
+        <b>{POOL_LABEL[pool]}</b>
+        <Tip text={POOL_TIP[pool]}>
           <span className="slots-info">
             <Icon name="info" />
           </span>

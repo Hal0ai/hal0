@@ -1,6 +1,7 @@
 import { toSlot } from '../../app/links'
 import { toHash } from '../../app/route'
 import { StateMark } from '../../ui'
+import { POOL_LABEL, useBoxMemory } from '../../api/v2/boxMemory'
 import { COPY } from './copy'
 import type { VerdictProblem } from './verdict'
 
@@ -18,6 +19,7 @@ export interface VerdictStripProps {
 
 /** The card at the top of Now: what needs a look, or that nothing does, and three numbers. */
 export function VerdictStrip({ problems, summary }: VerdictStripProps) {
+  const box = useBoxMemory()
   const clear = problems.length === 0
   const head = clear
     ? COPY.label.quiet
@@ -40,7 +42,7 @@ export function VerdictStrip({ problems, summary }: VerdictStripProps) {
             <dd>{summary.serving}</dd>
           </div>
           <div>
-            <dt>{COPY.label.memFree}</dt>
+            <dt>{box ? `${POOL_LABEL[box.pool]} free` : COPY.label.memFree}</dt>
             <dd>{summary.free === null ? '' : `${summary.free.toFixed(1)} GB`}</dd>
           </div>
         </dl>

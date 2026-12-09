@@ -195,6 +195,18 @@ describe('hardware', () => {
     m.unmount()
   })
 
+  test('test_the_two_pools_are_named_and_ram_is_not_called_shared', async () => {
+    stubApi({ ...baseRoutes(), 'GET /api/hardware': { body: { ...HARDWARE, ram_total_mb: 16_384, gtt_total_mb: 88_064 } } })
+    const m = mount(<Hardware />)
+    await settle()
+    expect(m.q('[data-device=gpu]')?.textContent).toContain('GPU memory')
+    const ram = m.q('[data-device=memory]')?.textContent ?? ''
+    expect(ram).toContain('System RAM')
+    expect(ram).toContain('16 GB RAM available to the hal0 container')
+    expect(ram).not.toMatch(/shared/i)
+    m.unmount()
+  })
+
   test('test_device_cards_list_engine_dot_device_chips', async () => {
     stubApi(baseRoutes())
     const m = mount(<Hardware />)

@@ -51,6 +51,7 @@ export function GenerateTab() {
           <TextInput value={prompt} onChange={setPrompt} label={COPY.label.prompt} placeholder={String(COPY.text.promptHint)} />
         </Field>
         {verdict && verdict.verdict !== 'fits' ? <Banner tone={verdict.verdict === 'wont_fit' ? 'err' : 'warn'} title={verdict.reason ?? COPY.label.wont_fit} /> : null}
+        {verdict && verdict.verdict === 'fits' && verdict.reason ? <Banner tone="info" title={verdict.reason} /> : null}
         <Button variant="primary" icon="play" pending={generate.pending} disabled={blocked !== undefined} onClick={go}>
           {COPY.action.generate}
         </Button>

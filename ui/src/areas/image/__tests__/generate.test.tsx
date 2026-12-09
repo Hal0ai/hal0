@@ -67,6 +67,12 @@ describe('image generate', () => {
     expect(button(m).disabled).toBe(true)
     m.unmount()
   })
+  test('test_a_fit_reason_shows_when_it_fits_too', async () => {
+    const ok = { fit: { verdict: 'fits', reason: 'Needs 12 GB of the 84 GB GPU memory.', render_free_gb: 60, ram_free_gb: 40 }, size: '1024x1024' }
+    const { m } = await mountGenerate({ 'GET /api/comfyui/models/flux-schnell/fit': ok })
+    await waitForDom(() => m.container.textContent?.includes('Needs 12 GB of the 84 GB GPU memory.') === true, 'the reason')
+    m.unmount()
+  })
   test('test_handover_strip_shows_during_a_render', async () => {
     const live = { ...IMAGE_STATUS, mode: 'generation', engine: 'generating', queue: { running: 1, pending: 0 }, arbiter: { ...IMAGE_STATUS.arbiter, saved_llm_slots: ['fast'] } }
     const { m } = await mountGenerate({ 'GET /api/comfyui/status': live })
