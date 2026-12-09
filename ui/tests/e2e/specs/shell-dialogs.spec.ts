@@ -82,3 +82,17 @@ forEachViewport('delete model confirm lists what it affects', async ({ page }) =
   await expectFits(page)
   await shot(page, 'delete-model')
 })
+
+forEachViewport('escape closes only the topmost layer', async ({ page }) => {
+  await page.goto('/#board')
+  await page.locator('.bd-card-open:visible').first().click()
+  const drawer = page.locator('.u-drawer')
+  await expect(drawer).toBeVisible()
+  await drawer.getByRole('button', { name: 'Delete' }).click()
+  await expect(page.locator('.u-modal')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.u-modal')).toHaveCount(0)
+  await expect(drawer).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(drawer).toHaveCount(0)
+})

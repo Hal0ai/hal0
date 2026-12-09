@@ -181,3 +181,20 @@ describe('shell anatomy', () => {
     unmount()
   })
 })
+
+describe('layers', () => {
+  test('test_escape_closes_only_the_topmost_layer', async () => {
+    const closeDrawer = vi.fn()
+    const closeConfirm = vi.fn()
+    const { unmount } = mount(
+      <>
+        <Drawer open title="D" onClose={closeDrawer}>x</Drawer>
+        <Modal open size="sm" title="C" onClose={closeConfirm}>y</Modal>
+      </>,
+    )
+    await key('Escape')
+    expect(closeConfirm).toHaveBeenCalledTimes(1)
+    expect(closeDrawer).not.toHaveBeenCalled()
+    unmount()
+  })
+})
