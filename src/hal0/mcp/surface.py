@@ -39,11 +39,12 @@ ToolHandler = Callable[[Caller, dict[str, Any]], Awaitable[Any]]
 
 @dataclass(frozen=True)
 class ToolSpec:
-    name: str  # also the grant that admits it
+    name: str  # also the grant that admits it, unless ``grant`` names another
     description: str
     schema: dict[str, Any]
     handler: ToolHandler
     always: bool = False  # offered to every paired agent, no grant needed
+    grant: str = ""  # the grant that admits it when that is not the tool's own name
 
 
 _TOOLS: dict[str, ToolSpec] = {}
@@ -54,7 +55,9 @@ def register_tool(spec: ToolSpec) -> None:
 
 
 def _allowed(caller: Caller, spec: ToolSpec) -> bool:
-    return spec.always or (caller.agent is not None and spec.name in caller.agent.grants.tools)
+    if spec.always:
+        return True
+    return caller.agent is not None and (spec.grant or spec.name) in caller.agent.grants.tools
 
 
 # -- map registry (owned by the map lane; these stubs hold its seam) ------
@@ -96,6 +99,12 @@ register_tool(
 )
 
 _caller: contextvars.ContextVar[Caller] = contextvars.ContextVar("hal0_mcp_caller")
+_app_state: contextvars.ContextVar[Any] = contextvars.ContextVar("hal0_mcp_app_state")
+
+
+def current_app_state() -> Any:
+    """The app state of the request being served, for a tool that needs the app's queues."""
+    return _app_state.get(None)
 
 
 class _HalServer(Server):
@@ -161,7 +170,9 @@ class McpEndpoint:
             await resp(scope, receive, send)
             return
         token = _caller.set(caller)
+        state_token = _app_state.set(getattr(request.app, "state", None))
         try:
             await self.session_manager.handle_request(scope, receive, send)
         finally:
+            _app_state.reset(state_token)
             _caller.reset(token)

@@ -14,7 +14,7 @@ from . import _http
 
 log = logging.getLogger("hal0.bundle")
 
-PIECES = ("provider", "memory", "map", "runs", "events")
+PIECES = ("provider", "memory", "map", "runs", "events", "admin")
 HERMES_PLUGIN_API = "0.23.3"
 
 _state: dict[str, str] = {}

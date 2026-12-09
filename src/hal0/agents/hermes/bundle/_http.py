@@ -168,7 +168,12 @@ def _reason(raw: bytes, status: int, key: str | None) -> str:
 
 
 def call(
-    method: str, path: str, body: dict[str, Any] | None = None, *, timeout: float = 5.0
+    method: str,
+    path: str,
+    body: dict[str, Any] | None = None,
+    *,
+    timeout: float = 5.0,
+    accept: str = "application/json",
 ) -> Any:
     """Send one request. Raises :class:`Hal0Error` for an HTTP error (a redirect
     included), :class:`KeyFileError` for a failed key check, ``OSError`` when
@@ -178,7 +183,7 @@ def call(
     key = agent_key()
     if key is None and _scope_reader() is not None:
         raise Hal0Error(401, "the profile's secret scope has no HAL0_AGENT_KEY_FILE")
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": accept}
     data = None
     if body is not None:
         data = json.dumps(body).encode()
