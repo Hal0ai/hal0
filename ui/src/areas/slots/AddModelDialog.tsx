@@ -39,6 +39,15 @@ const SKIP_TEXT: Record<string, () => string> = {
   image_asset: () => say('skipImage'),
   path_has_surrounding_whitespace: () => say('skipWhitespace'),
 }
+/** A catalog row as the list shows it: the name and the size; the fit is a mark beside the list. */
+function catalogLabel(r: ModelRow): string {
+  return r.bytes ? `${r.name} · ${bytes(r.bytes)}` : r.name
+}
+
+const compact = (n: number) => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(n)
+
+const wayLabel: Record<AddWay, string> = { folder: COPY.label.folder, hf: COPY.label.huggingFace, catalog: COPY.label.catalog }
+
 const skipWhy = (reason: string) => (reason.startsWith('models.halogen') ? say('skipCompanion') : (SKIP_TEXT[reason] ?? (() => say('skipOther')))())
 
 export function AddModelDialog({ known = [], way: first = 'folder', repo: firstRepo = '', catalog, freeBytes, onClose, onChanged }: AddModelDialogProps) {
@@ -50,8 +59,10 @@ export function AddModelDialog({ known = [], way: first = 'folder', repo: firstR
 
   return (
     <Modal title={COPY.label.addModel} open size="lg" onClose={onClose}>
+      <div className="slots-add" role="tabpanel" aria-label={wayLabel[way]}>
       {job === null ? (
         <Segmented<AddWay>
+          as="tabs"
           label={COPY.label.addWays}
           value={way}
           options={[
@@ -65,6 +76,7 @@ export function AddModelDialog({ known = [], way: first = 'folder', repo: firstR
       {way === 'folder' ? <FolderWay known={new Set(known)} onClose={onClose} onChanged={onChanged} /> : null}
       {way === 'hf' ? <RepoWay initial={firstRepo} freeBytes={freeBytes} freeDisk={freeDisk} job={job} setJob={setJob} onClose={onClose} onChanged={onChanged} /> : null}
       {way === 'catalog' ? <CatalogWay catalog={catalog} initial={firstRepo} freeBytes={freeBytes} freeDisk={freeDisk} job={job} setJob={setJob} onClose={onClose} onChanged={onChanged} /> : null}
+      </div>
     </Modal>
   )
 }
@@ -221,7 +233,7 @@ interface WayProps {
 
 function RepoWay({ initial, ...rest }: WayProps & { initial: string }) {
   const [value, setValue] = useState(initial)
-  const [hits, setHits] = useState<{ id: string }[]>([])
+  const [hits, setHits] = useState<{ id: string; downloads: number; gated: boolean }[]>([])
   const [searched, setSearched] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [info, setInfo] = useState<{ repo: string; data: RepoInfo } | null>(null)
@@ -236,8 +248,8 @@ function RepoWay({ initial, ...rest }: WayProps & { initial: string }) {
     try {
       if (!repoOk(repo)) {
         // Not owner/name: search instead of failing.
-        const res = await api<{ results?: { id: string }[] }>(`/api/hf/search?q=${encodeURIComponent(repo)}&limit=8`)
-        setHits(res.results ?? [])
+        const res = await api<{ results?: { id: string; downloads?: number; gated?: boolean }[] }>(`/api/hf/search?q=${encodeURIComponent(repo)}&limit=8`)
+        setHits((res.results ?? []).map((h) => ({ id: h.id, downloads: typeof h.downloads === 'number' ? h.downloads : 0, gated: h.gated === true })))
         setSearched(true)
         return
       }
@@ -270,8 +282,11 @@ function RepoWay({ initial, ...rest }: WayProps & { initial: string }) {
           {hits.length > 0 ? (
             <ul className="slots-add-list" aria-label={COPY.label.searchResults}>
               {hits.map((h) => (
-                <li key={h.id} className="slots-add-row">
-                  <button type="button" className="slots-add-pick" onClick={() => { setValue(h.id); void look(h.id) }}>{h.id}</button>
+                <li key={h.id} className="slots-add-row" data-testid="hf-hit">
+                  <span className="slots-add-name" title={h.id}>{h.id}</span>
+                  <span className="slots-add-facts">{h.downloads > 0 ? `${compact(h.downloads)} ${COPY.label.downloadsCount}` : ''}</span>
+                  {h.gated ? <Chip tone="warn" tip={COPY.tip.gatedRepo}>{COPY.label.gated}</Chip> : null}
+                  <Button variant="ghost" onClick={() => { setValue(h.id); void look(h.id) }}>{COPY.action.select}</Button>
                 </li>
               ))}
             </ul>
@@ -291,9 +306,10 @@ function RepoWay({ initial, ...rest }: WayProps & { initial: string }) {
 
 function CatalogWay({ catalog, initial, ...rest }: WayProps & { catalog: ModelRow[]; initial: string }) {
   const rows = useMemo(() => catalog.filter((r) => r.repo && !r.onBox), [catalog])
-  const [repo, setRepo] = useState(initial && rows.some((r) => r.repo === initial) ? initial : (rows[0]?.repo ?? ''))
+  const [repo, setRepo] = useState(initial && rows.some((r) => r.repo === initial) ? initial : '')
   const [data, setData] = useState<RepoInfo | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const pickedRow = rows.find((r) => r.repo === repo) ?? null
 
   useEffect(() => {
     if (!repo) return
@@ -316,14 +332,24 @@ function CatalogWay({ catalog, initial, ...rest }: WayProps & { catalog: ModelRo
     <>
       {rest.job === null ? (
         <Field label={COPY.label.catalog}>
-          <Select label={COPY.label.catalog} value={repo} options={rows.map((r) => ({ value: r.repo ?? '', label: r.name }))} onChange={setRepo} />
+          {pickedRow?.bytes ? (
+            <span className="slots-add-facts" data-testid="catalog-fit">
+              {bytes(pickedRow.bytes)}{' '}
+              {(() => {
+                const fit = fitOf(pickedRow.bytes, rest.freeBytes)
+                return fit === 'no' ? <StateMark tone="err" tip={COPY.state.tooBig} /> : fit === 'tight' ? <StateMark tone="warn" tip={COPY.state.tight} /> : fit === 'fits' ? <StateMark tone="ok" tip={COPY.state.fits} /> : null
+              })()}
+            </span>
+          ) : null}
+          <Select label={COPY.label.catalog} value={repo} options={[{ value: '', label: COPY.label.pickModel }, ...rows.map((r) => ({ value: r.repo ?? '', label: catalogLabel(r) }))]} onChange={setRepo} />
         </Field>
       ) : null}
       {error ? <Banner tone="err" title={error} /> : null}
       {data || rest.job ? <Choose repo={repo} data={data} {...rest} /> : null}
       {!data && rest.job === null ? (
-        <Footer>
+        <Footer why={repo === '' ? say('whyPickModel') : null}>
           <Button variant="ghost" onClick={rest.onClose}>{COPY.action.cancel}</Button>
+          {repo === '' ? <Button variant="primary" disabled tip={say('whyPickModel')}>{COPY.action.pull}</Button> : null}
         </Footer>
       ) : null}
     </>

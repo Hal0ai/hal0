@@ -136,7 +136,7 @@ describe('models tab', () => {
       pull?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
     })
     expect(q('.u-modal').getAttribute('aria-label')).toBe('Add a model')
-    expect(q('.u-modal .u-seg-opt:nth-child(3)').getAttribute('aria-pressed')).toBe('true')
+    expect(q('.u-modal .u-seg-opt:nth-child(3)').getAttribute('aria-selected')).toBe('true')
     m.unmount()
   })
 
