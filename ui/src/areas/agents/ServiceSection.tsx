@@ -1,13 +1,15 @@
 import { useState } from 'react'
 import {
   useCommandApprovals,
+  useHermesOverview,
   useRepairHermes,
   useRestartGateway,
   useRestartHermes,
   useSetCommandApprovals,
 } from '../../api/v2/agents'
 import { Banner, Button, ConfirmModal, IconButton, Segmented } from '../../ui'
-import { useHermesOverview } from '../../api/v2/agents'
+import { toActivityRuns } from '../../app/links'
+import { useRoute } from '../../app/route'
 import { COPY, fill } from './copy'
 import { HermesStatus } from './HermesStatus'
 
@@ -25,6 +27,7 @@ export function ServiceSection() {
   const repair = useRepairHermes()
   const approvals = useCommandApprovals()
   const setMode = useSetCommandApprovals()
+  const [, go] = useRoute()
   const overview = useHermesOverview()
   const pending = overview.status === 'ok' ? Number(overview.data.approvals?.pending ?? 0) : 0
   const [loosen, setLoosen] = useState<string | null>(null)
@@ -60,7 +63,7 @@ export function ServiceSection() {
         resync={(mode) => void setMode.run({ mode }).catch(() => undefined)}
       />
       {pending > 0 ? (
-        <Button variant="ghost" size="sm" icon="link" onClick={() => { window.location.hash = '#activity/runs' }}>
+        <Button variant="ghost" size="sm" icon="link" onClick={() => { go(toActivityRuns()) }}>
           {fill(String(COPY.text.inboxCount), { count: pending })}
         </Button>
       ) : null}

@@ -22,7 +22,7 @@ export function inlineCode(text: string) {
 /** "Denied by you · 2m ago". The by-part and the time are left out when the server gave none. */
 function decidedLine(a: ApprovalRequest): string {
   const failed = a.state === 'approved' && a.outcome === 'failed'
-  const word = failed ? COPY.label.failedResult : a.state === 'approved' ? COPY.label.approvedResult : COPY.label.deniedResult
+  const word = failed ? COPY.text.failedResult : a.state === 'approved' ? COPY.label.approvedResult : COPY.label.deniedResult
   const who = a.decided_by === 'operator' ? COPY.label.byYou : a.decided_by === 'hermes' ? COPY.label.inAgent : ''
   const when = a.decided_at ? ` · ${relTime(a.decided_at, new Date())}` : ''
   return `${word}${who}${when}${failed && a.error ? `: ${a.error}` : ''}`
@@ -33,7 +33,7 @@ const failedCall = (a: ApprovalRequest) => a.state === 'approved' && a.outcome =
 /** Above a queue of approvals: how many wait, and that the calls block. */
 export function ApprovalsWaiting({ count }: { count: number }) {
   if (count < 1) return null
-  const tpl = String(count === 1 ? COPY.label.waitingOne : COPY.label.waitingMany)
+  const tpl = String(count === 1 ? COPY.text.waitingOne : COPY.text.waitingMany)
   return <Banner tone="warn" title={tpl.replace('{count}', String(count))} />
 }
 

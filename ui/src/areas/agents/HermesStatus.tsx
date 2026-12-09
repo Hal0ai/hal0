@@ -18,7 +18,7 @@ function Fix({ r, mode, restartGateway, resync, busy }: { r: DegradedReason } & 
       return <Button variant="ghost" size="sm" icon="link" pending={busy} onClick={restartGateway}>{String(COPY.tip.restartGateway)}</Button>
     case 'resync_approvals':
       return mode ? (
-        <Button variant="ghost" size="sm" icon="refresh" pending={busy} tip={fill(String(COPY.action.resyncTip), { mode })} onClick={() => resync(mode)}>
+        <Button variant="ghost" size="sm" icon="refresh" pending={busy} tip={fill(String(COPY.text.resyncTip), { mode })} onClick={() => resync(mode)}>
           {String(COPY.action.resync)}
         </Button>
       ) : null

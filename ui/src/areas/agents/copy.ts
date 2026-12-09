@@ -24,7 +24,6 @@ export const COPY: Copy = {
     reasonProvisionFailed: 'provision failed',
     reasonProvisionWarn: 'provision warnings',
     reasonDoctorDrift: 'doctor drift',
-    reasonApprovalsDrift: 'approvals out of sync',
     seeImages: 'See images',
     builtIn: 'built in',
     off: 'off',
@@ -104,10 +103,8 @@ export const COPY: Copy = {
   action: {
     confirmLoosen: 'Loosen approvals',
     resync: 'Re-sync',
-    resyncTip: 'Re-apply approvals mode {mode}',
     copyInstall: 'Copy install command',
     saveInstructions: 'Save instructions',
-    openInbox: 'Open the approval inbox',
     keepApprovals: 'Keep as is',
     new: 'New agent',
     grants: 'Grants',
@@ -219,6 +216,9 @@ export const COPY: Copy = {
     noReport: 'The plugin has not reported yet',
   },
   text: {
+    resyncTip: 'Re-apply approvals mode {mode}',
+    openInbox: 'Open the approval inbox',
+    reasonApprovalsDrift: 'approvals out of sync',
     serviceWide: 'Applies to all Hermes profiles, not only this one.',
     phaseLabel: 'Hermes is {phase}.',
     moreReasons: '+{count} more',

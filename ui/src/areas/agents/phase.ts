@@ -31,7 +31,7 @@ const REASON_LABELS: Record<string, string> = {
   provision_failed: String(COPY.label.reasonProvisionFailed),
   provision_warn: String(COPY.label.reasonProvisionWarn),
   doctor_drift: String(COPY.label.reasonDoctorDrift),
-  approvals_drift: String(COPY.label.reasonApprovalsDrift),
+  approvals_drift: String(COPY.text.reasonApprovalsDrift),
 }
 
 /** A reason's label; an unknown one reads as its name with spaces. */
