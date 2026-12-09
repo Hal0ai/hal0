@@ -48,6 +48,16 @@ describe('image gallery', () => {
     expect(labels).toEqual(['All agents', 'scout', 'writer', 'You', 'Unknown'])
     m.unmount()
   })
+  test('test_detail_hides_rows_without_a_value', async () => {
+    const item = { ...IMAGE_LIST.items[0], seed: null, steps: null }
+    const { m } = await mountGallery({ 'GET /api/images': { items: [item], total: 1, limit: 24, offset: 0 } })
+    await openFirst(m)
+    const text = document.body.textContent ?? ''
+    expect(text).not.toContain('Seed')
+    expect(text).not.toContain('Steps')
+    expect(text).toContain('Model')
+    m.unmount()
+  })
   test('test_grid_shows_a_thumbnail_per_image', async () => {
     const { m } = await mountGallery()
     expect(thumbs(m)).toHaveLength(3)

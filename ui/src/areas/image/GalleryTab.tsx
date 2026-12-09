@@ -99,11 +99,11 @@ export function GalleryTab() {
               rows={[
                 { label: COPY.label.model, value: open.model },
                 { label: COPY.label.sizeField, value: open.size },
-                { label: COPY.label.seed, value: open.seed == null ? '' : String(open.seed) },
-                { label: COPY.label.steps, value: open.steps == null ? '' : String(open.steps) },
+                { label: COPY.label.seed, value: open.seed == null ? null : String(open.seed) },
+                { label: COPY.label.steps, value: open.steps == null ? null : String(open.steps) },
                 { label: COPY.label.made, value: when(open.created) },
                 { label: COPY.label.asker, value: who(open) },
-              ]}
+              ].filter((r): r is { label: string; value: string } => r.value != null && r.value !== '')}
             />
           </>
         ) : null}
