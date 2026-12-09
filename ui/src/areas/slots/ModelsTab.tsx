@@ -33,6 +33,7 @@ export interface ModelsTabProps {
   adding: boolean
   onAddingChange(open: boolean): void
   onCheckUpdates(): void
+  onOpen?(row: ModelRow): void
   onAddProvider(body: { name: string; url: string }): Promise<void>
   /** The pullable files of a model repository. */
   onInspect(repo: string): Promise<{ id: string; name: string; bytes: number | null }[]>
@@ -204,7 +205,7 @@ function providerColumns(pending: string | null, onAction: (action: ModelAction)
   ]
 }
 
-export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, onAction, onInspect, slots, onPut, adding, onAddingChange, onCheckUpdates, onAddProvider }: ModelsTabProps) {
+export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, onAction, onInspect, slots, onPut, adding, onAddingChange, onCheckUpdates, onAddProvider, onOpen }: ModelsTabProps) {
   const [view, setView] = useState<View>('box')
   const [query, setQuery] = useState('')
   const [putting, setPutting] = useState<ModelRow | null>(null)
@@ -261,6 +262,7 @@ export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, 
             columns={boxColumns(pending, act, freeBytes)}
             groups={[{ key: 'box', rows: box.filter(match) }]}
             rowKey={(r) => r.id}
+            onRowClick={onOpen}
             empty={<EmptyState title={say('noModels')} />}
           />
         </>

@@ -842,3 +842,29 @@
 .slots-changes-row:not(.slots-changes-head) > :last-child {
   color: var(--accent);
 }
+
+.slots-drawer-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.slots-files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.slots-files-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--fg-3);
+}
+.slots-files-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-1);
+}

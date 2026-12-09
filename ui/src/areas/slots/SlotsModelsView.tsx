@@ -11,6 +11,7 @@ import { toHash, type Route } from '../../app/route'
 import { Button, ConfirmModal, EmptyState, PageHeader, Tabs, toast, Unavailable, bytes } from '../../ui'
 import { COPY, say } from './copy'
 import { applyPulls, memorySlot, backendRows, catalogRows, modelRows, attachSlots, profileRows, providerRows, pullRows, ROUTES, slotRows, fits, SLOT_TYPE, withParallel, type ModelRow, type SlotRow } from './rows'
+import { ModelDrawer } from './ModelDrawer'
 import { ModelsTab, type ModelAction } from './ModelsTab'
 import { BackendsTab, type BackendAction } from './BackendsTab'
 import { ProfilesTab, type ProfileAction } from './ProfilesTab'
@@ -90,6 +91,8 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const [addingModel, setAddingModel] = useState(false)
   const [deleting, setDeleting] = useState<ModelRow | null>(null)
   const [drawer, setDrawer] = useState<SlotRow | null>(null)
+  const [modelDrawer, setModelDrawer] = useState<ModelRow | null>(null)
+  const suggest = useAreaMutation('PUT', (body: { id: string; profile: string }) => ROUTES.model(body.id), { invalidate: [['models']], body: (b) => ({ suggested_profile: b.profile === '' ? null : b.profile }) })
   const [modal, setModal] = useState<SlotModal | null>(null)
 
   const registry = useMemo(() => (modelsQ.status === 'ok' ? modelRows(modelsQ.data.models ?? []) : []), [modelsQ])
@@ -288,6 +291,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
           onAddProvider={async (body) => { await addProvider.run(body) }}
           adding={addingModel}
           onAddingChange={setAddingModel}
+          onOpen={setModelDrawer}
           onCheckUpdates={() => void run('check', () => checkUpdates.run(), say('checkFailed'))}
         />
       ) : tab === 'profiles' ? (
@@ -297,6 +301,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
       ) : (
         <EmptyState title={say('comingSoon')} />
       )}
+      <ModelDrawer model={modelDrawer ? (registry.find((m) => m.id === modelDrawer.id) ?? modelDrawer) : null} profiles={profiles} onClose={() => setModelDrawer(null)} onSuggest={async (id, profile) => { await suggest.run({ id, profile }) }} />
       <SlotDrawer row={drawer} profiles={profiles} backends={backends} onClose={() => setDrawer(null)} onAction={onAction} onChangeProfile={(row) => setModal({ kind: 'profile', row })} onApplyTune={async (row, config) => { await putConfig.run({ name: row.name, config }); await restart.run(row.name); await qc.invalidateQueries({ queryKey: ['slots', 'config', row.name] }) }} />
       <ConfirmModal
         title={`${COPY.action.delete} ${deleting?.name ?? ''}`}

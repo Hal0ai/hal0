@@ -46,6 +46,7 @@ interface ModelFixture {
   installed: boolean
   update_available?: boolean
   metadata?: { context_length?: number }
+  suggested_profile?: string | null
 }
 
 interface PullFixture {
@@ -497,6 +498,33 @@ export const handlers: MockHandler[] = [
     method: 'GET',
     path: /^\/api\/models$/,
     reply: (_req, state) => ok({ models: storeFor(state).models, count: storeFor(state).models.length }),
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/models/${ID}/files$`),
+    reply: (req, state) => {
+      const m = req.url.pathname.match(new RegExp(`^/api/models/${ID}/files$`)) as RegExpMatchArray
+      const model = storeFor(state).models.find((x) => x.id === decodeURIComponent(m[1]))
+      if (!model) return { status: 404, body: { error: { code: 'model.not_found', message: 'Not found' } } }
+      return ok({ model_id: model.id, ok: true, files: [{ role: 'weights', name: `${model.id}.gguf`, exists: true, size_bytes: model.size_bytes, format: 'gguf', quant: 'Q4_K_M', readable: true }] })
+    },
+  },
+  {
+    method: 'PUT',
+    path: new RegExp(`^/api/models/${ID}$`),
+    reply: (req, state) => {
+      const m = req.url.pathname.match(new RegExp(`^/api/models/${ID}$`)) as RegExpMatchArray
+      const store = storeFor(state)
+      const model = store.models.find((x) => x.id === decodeURIComponent(m[1]))
+      if (!model) return { status: 404, body: { error: { code: 'model.not_found', message: 'Not found' } } }
+      const body = (req.body ?? {}) as Record<string, unknown>
+      if ('suggested_profile' in body) {
+        const v = body.suggested_profile
+        if (v !== null && !store.profiles.some((p) => p.name === v)) return { status: 400, body: { error: { code: 'model.suggested_profile_unknown', message: `suggested_profile ${String(v)} is not a profile` } } }
+        model.suggested_profile = v as string | null
+      }
+      return ok(model)
+    },
   },
   {
     method: 'GET',

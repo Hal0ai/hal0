@@ -4,6 +4,13 @@ import { emptyCopy, type Copy } from '../../ui/copy-type'
 export const COPY: Copy = {
   ...emptyCopy(),
   label: {
+    usedBy: 'Slots',
+    quant: 'Quant',
+    onDisk: 'On disk',
+    files: 'Files',
+    suggestedProfile: 'Suggested',
+    noSuggestion: 'No suggestion',
+    profileSets: 'This profile sets',
     quickTuning: 'Quick tuning',
     fromProfile: 'from profile',
     qtContext: 'Context size',
@@ -203,6 +210,11 @@ export const COPY: Copy = {
     updateAndRestart: 'Update and restart',
   },
   tip: {
+    unusedModel: 'No slot uses it',
+    fileBad: 'File is missing or does not read',
+    fileOk: 'File is there and reads',
+    suggestNote: 'Save stores only the suggestion. Slots that already run keep their profile.',
+    openProfile: 'Open profile',
     clearValue: 'Use the profile\'s value',
     gpuLayersNote: '-1 means all layers.',
     setOnSlot: 'set on this slot',

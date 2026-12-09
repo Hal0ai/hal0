@@ -29,6 +29,7 @@ export const ROUTES = {
   catalogue: '/api/models/catalogue',
   pulls: '/api/models/pulls',
   model: (id: string) => `/api/models/${encodeURIComponent(id)}`,
+  modelFiles: (id: string) => `/api/models/${encodeURIComponent(id)}/files`,
   modelPull: (id: string) => `/api/models/${encodeURIComponent(id)}/pull`,
   modelPullCancel: (id: string) => `/api/models/${encodeURIComponent(id)}/pull/cancel`,
   modelUpdate: (id: string) => `/api/models/${encodeURIComponent(id)}/update`,
@@ -89,6 +90,8 @@ export interface ModelRow {
   onBox: boolean
   /** The Hugging Face repository the model came from. */
   repo: string | null
+  /** The one profile suggested for the model; a hint, never applied by itself. */
+  suggestedProfile?: string | null
   pull: { percent: number; state: 'running' | 'paused' | 'failed' } | null
 }
 
@@ -347,6 +350,7 @@ export function modelRows(models: unknown[], slots: SlotRow[] = []): ModelRow[] 
       onBox: !upstream,
       pull: null,
       repo: str(o.hf_repo),
+      suggestedProfile: str(o.suggested_profile),
     }
   })
 }
