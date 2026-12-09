@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from 'vitest'
 import { mount } from '../../../test/mount'
 import { BoardView } from '../BoardView'
 import { logState } from '../TaskDrawer'
+import { assigneeOptions } from '../assignees'
 import { stubFetch } from '../../activity/__tests__/helpers'
 import { actionsFor, canMove } from '../rules'
 
@@ -34,7 +35,8 @@ describe('board kanban', () => {
     restore = stubFetch({ '/api/board/boards': boards, '/api/board/board': board([]) })
     const m = mount(<BoardView route={route} />)
     await tick()
-    expect(m.text()).toContain('No tasks yet')
+    expect(m.all('.bd-col')).toHaveLength(8)
+    expect(m.q('[data-column=ready] .bd-col-empty').textContent).toBe('No tasks')
     m.unmount()
   })
   test('test_not_installed_is_drawn', async () => {
@@ -355,6 +357,71 @@ describe('worker log states', () => {
     const m = await drawer('Session: local-abc123\nran 3 steps\n')
     expect(document.body.querySelector('pre.bd-log')?.textContent).toContain('ran 3 steps')
     expect(document.body.textContent).not.toContain('Output appears when')
+    m.unmount()
+  })
+})
+
+describe('round 4', () => {
+  test('test_drawer_closes_and_stops_polling_when_the_task_is_gone', async () => {
+    const original = globalThis.fetch
+    const asked: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = String(typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url).split('?')[0]
+      asked.push(path)
+      const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'Content-Type': 'application/json' } })
+      if (path === '/api/board/boards') return json(boards)
+      if (path === '/api/board/board') return json(board([]))
+      return json({ error: { code: 'board.upstream_error', message: 'no such task' } }, 404)
+    }) as typeof fetch
+    restore = () => void (globalThis.fetch = original)
+    let closed = 0
+    const { TaskDrawer } = await import('../TaskDrawer')
+    const m = mount(<TaskDrawer id="gone" onClose={() => (closed += 1)} onOpen={() => {}} onModal={() => {}} />)
+    await tick()
+    await tick()
+    expect(closed).toBeGreaterThan(0)
+    const before = asked.filter((p) => p.includes('/tasks/gone')).length
+    await tick()
+    await tick()
+    expect(asked.filter((p) => p.includes('/tasks/gone')).length).toBe(before)
+    m.unmount()
+  })
+})
+
+describe('assignee labels', () => {
+  test('test_options_say_what_the_dispatcher_does', () => {
+    const o = assigneeOptions(['default', 'builder'])
+    expect(o.map((x) => x.label)).toEqual(['Nobody (waits until someone is assigned)', 'default (main Hermes profile, starts at once)', 'builder'])
+    expect(o.map((x) => x.value)).toEqual(['', 'default', 'builder'])
+  })
+  test('test_add_modal_hints_follow_the_choice', async () => {
+    const r = recordingFetch()
+    restore = r.restore
+    const m = mount(<BoardView route={route} />)
+    await tick()
+    click(buttonText('Add task'))
+    await tick()
+    expect(document.body.querySelector('.bd-hint')?.textContent).toContain('no assignee')
+    m.unmount()
+  })
+})
+
+describe('round 5', () => {
+  test('test_a_deleted_current_board_falls_back_and_stops_polling', async () => {
+    const original = globalThis.fetch
+    const asked: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const raw = String(typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url)
+      asked.push(raw)
+      const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (raw.startsWith('/api/board/boards')) return json(boards)
+      return json(board([]))
+    }) as typeof fetch
+    restore = () => void (globalThis.fetch = original)
+    const m = mount(<BoardView route={{ area: 'board', params: { board: 'gone' } }} />)
+    await tick()
+    await tick()
+    expect(asked.some((u) => u.includes('board=gone'))).toBe(false)
     m.unmount()
   })
 })

@@ -1,5 +1,6 @@
-import { useState } from 'react'
-import { BOARD, logKey, taskKey, useBoardAction, useBoardRead, withBoard, type TaskDetail, type TaskLog } from '../../api/v2/board'
+import { useEffect, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { BOARD, forgetTask, logKey, taskKey, useBoardAction, useBoardRead, withBoard, type TaskDetail, type TaskLog } from '../../api/v2/board'
 import { Banner, Button, Drawer, Field, IconButton, KeyValue, StateMark, TextInput, Unavailable, relTime, type Tone } from '../../ui'
 import { COPY } from './copy'
 import type { TaskModal } from './TaskModals'
@@ -18,10 +19,20 @@ export interface TaskDrawerProps {
 }
 
 export function TaskDrawer({ id, board, onClose, onOpen, onModal }: TaskDrawerProps) {
-  const detail = useBoardRead<TaskDetail>(taskKey(id, board), withBoard(BOARD.task(id), board), { refetchMs: 5000 })
+  const [closed, setClosed] = useState(false)
+  const detail = useBoardRead<TaskDetail>(taskKey(id, board), withBoard(BOARD.task(id), board), { refetchMs: 5000, enabled: !closed })
   const live = detail.status === 'ok' && detail.data.task.status === 'running'
-  const log = useBoardRead<TaskLog>(logKey(id, board), withBoard(BOARD.log(id), board, { tail: LOG_TAIL }), { refetchMs: live ? 3000 : undefined })
   const act = useBoardAction()
+  const qc = useQueryClient()
+  const gone = closed || (detail.status === 'fault' && detail.gone)
+  // The task is gone (deleted here or elsewhere): drop its reads and close.
+  useEffect(() => {
+    if (!gone) return
+    setClosed(true)
+    forgetTask(qc, id)
+    onClose()
+  }, [gone])
+  const log = useBoardRead<TaskLog>(logKey(id, board), withBoard(BOARD.log(id), board, { tail: LOG_TAIL }), { refetchMs: live ? 3000 : undefined, enabled: !gone })
   const [comment, setComment] = useState('')
   const [parent, setParent] = useState('')
 

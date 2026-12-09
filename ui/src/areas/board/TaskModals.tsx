@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { BOARD, useBoardAction, withBoard, type BoardTask } from '../../api/v2/board'
 import { Banner, Button, ConfirmModal, Field, Modal, Select, TextInput } from '../../ui'
+import { assigneeOptions, NONE } from './assignees'
 import { COPY } from './copy'
 
 export type TaskModal = { kind: 'add' } | { kind: 'edit'; task: BoardTask } | { kind: 'delete'; task: BoardTask } | { kind: 'reassign'; task: BoardTask }
@@ -14,18 +15,11 @@ export interface ModalProps {
   onDeleted(id: string): void
 }
 
-const NONE = ''
-
 export function TaskModals({ modal, board, assignees, onClose, onDeleted }: ModalProps) {
   if (!modal) return null
   if (modal.kind === 'delete') return <DeleteTask task={modal.task} board={board} onClose={onClose} onDeleted={onDeleted} />
   if (modal.kind === 'reassign') return <Reassign task={modal.task} board={board} assignees={assignees} onClose={onClose} />
   return <TaskForm task={modal.kind === 'edit' ? modal.task : undefined} board={board} assignees={assignees} onClose={onClose} />
-}
-
-const assigneeOptions = (names: string[], current?: string | null) => {
-  const all = current && !names.includes(current) ? [...names, current] : names
-  return [{ value: NONE, label: COPY.label.unassigned }, ...all.map((n) => ({ value: n, label: n }))]
 }
 
 function TaskForm({ task, board, assignees, onClose }: { task?: BoardTask; board?: string | null; assignees: string[]; onClose(): void }) {
@@ -71,7 +65,7 @@ function TaskForm({ task, board, assignees, onClose }: { task?: BoardTask; board
       <Field label={COPY.label.assignee} tip={String(COPY.tip.unassigned)}>
         <Select label={COPY.label.assignee} value={assignee} options={assigneeOptions(assignees, task?.assignee)} onChange={setAssignee} />
       </Field>
-      {assignee === NONE ? <p className="bd-hint">{String(COPY.tip.unassigned)}</p> : null}
+      <p className="bd-hint">{String(assignee === NONE ? COPY.tip.unassigned : COPY.tip.assigned)}</p>
       <Field label={COPY.label.priority} error={badPrio}>
         <TextInput value={priority} onChange={setPriority} label={COPY.label.priority} mono />
       </Field>

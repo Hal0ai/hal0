@@ -626,3 +626,33 @@ def test_delete_unknown_task_still_answers_upstream_error(
     r = client.delete("/api/board/tasks/t9")
     assert r.status_code == 404
     assert ("POST", f"{P}/tasks/t9/reclaim") not in _methods_paths(recorder)
+
+
+# ── audit rows carry the task title ─────────────────────────────────────────
+
+
+def test_delete_audit_row_carries_the_title(app_client: tuple, recorder: _Recorder) -> None:
+    app, client = app_client
+    recorder.respond(
+        "GET",
+        f"{P}/tasks/t1",
+        200,
+        {"task": {"id": "t1", "title": "Rotate key", "status": "ready"}},
+    )
+    assert client.delete("/api/board/tasks/t1").status_code == 200
+    row = app.state.audit.query(action="board.task.delete")[0]
+    assert row["target"] == "t1"
+    assert "Rotate key" in json.dumps(row["after"])
+
+
+def test_reassign_audit_row_carries_the_title(app_client: tuple, recorder: _Recorder) -> None:
+    app, client = app_client
+    recorder.respond(
+        "GET",
+        f"{P}/tasks/t1",
+        200,
+        {"task": {"id": "t1", "title": "Rotate key", "status": "ready"}},
+    )
+    assert client.post("/api/board/tasks/t1/reassign", json={"profile": "ops"}).status_code == 200
+    row = app.state.audit.query(action="board.task.reassign")[0]
+    assert "Rotate key" in json.dumps(row["after"])

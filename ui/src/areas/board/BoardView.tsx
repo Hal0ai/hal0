@@ -1,7 +1,7 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useRoute, type Route } from '../../app/route'
 import { BOARD, useBoard, useBoardAction, useBoards, withBoard, type BoardData, type BoardFault, type BoardTask } from '../../api/v2/board'
-import { Banner, Button, EmptyState, IconButton, PageHeader, Select, Tabs, Unavailable } from '../../ui'
+import { Banner, Button, IconButton, PageHeader, Select, Tabs, Unavailable } from '../../ui'
 import { BoardModals, type BoardModal } from './BoardModals'
 import { COPY } from './copy'
 import { Kanban } from './Kanban'
@@ -30,14 +30,19 @@ const FAULT_TEXT: Record<Exclude<BoardFault, 'error'>, string> = {
 
 const ENABLED: ReadonlySet<CardAction> = new Set<CardAction>(['start', 'unblock', 'block', 'complete', 'reopen', 'reclaim', 'specify', 'split'])
 
-const isEmpty = (d: BoardData): boolean => d.columns.every((c) => c.tasks.length === 0)
-
 export function BoardView({ route }: { route: Route }) {
   const [, go] = useRoute()
   const boards = useBoards()
   const slug = route.params.board || (boards.status === 'ok' ? boards.data.current : undefined)
   const tab = tabOf(route.tab)
-  const board = useBoard(slug)
+  // A board that is gone (deleted here or elsewhere): stop reading it and fall back to the default board.
+  const known = !route.params.board || (boards.status === 'ok' && boards.data.boards.some((b) => b.slug === route.params.board))
+  const board = useBoard(slug, known)
+  const boardGone = (boards.status === 'ok' && !known) || (board.status === 'fault' && board.gone)
+  useEffect(() => {
+    if (boardGone && route.params.board) go({ area: 'board', params: {} })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [boardGone, route.params.board])
   const action = useBoardAction()
   const [active, setActive] = useState('ready')
   const [modal, setModal] = useState<TaskModal | null>(null)
@@ -87,11 +92,7 @@ export function BoardView({ route }: { route: Route }) {
     body = (
       <>
         {board.status === 'fault' ? <Banner tone="warn" title={String(COPY.text.reconnecting)} action={<Button variant="ghost" size="sm" icon="refresh" onClick={board.retry}>{COPY.action.retry}</Button>} /> : null}
-        {isEmpty(data) ? (
-          <EmptyState title={String(COPY.text.empty)} />
-        ) : (
-          <Kanban columns={data.columns} active={active} onActive={setActive} enabled={ENABLED} busy={action.pending} onOpen={open} onAction={onAction} onMove={(t, to) => void move(t, to)} />
-        )}
+        <Kanban columns={data.columns} active={active} onActive={setActive} enabled={ENABLED} busy={action.pending} onOpen={open} onAction={onAction} onMove={(t, to) => void move(t, to)} />
       </>
     )
   }

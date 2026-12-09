@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { Hal0Error, api } from '../client'
 import { areaKey } from './index'
 
@@ -150,10 +150,15 @@ export function faultOf(e: unknown): BoardFault {
 export type BoardRead<T> =
   | { status: 'loading' }
   | { status: 'ok'; data: T }
-  | { status: 'fault'; fault: BoardFault; message: string; retry(): void; stale?: T }
+  | { status: 'fault'; fault: BoardFault; message: string; retry(): void; stale?: T; gone: boolean }
 
 export const boardKey = (board?: string | null) => ['board', board ?? ''] as const
 export const boardsKey = ['boards'] as const
+/** Drop a task's detail and log reads from the cache (the task is gone). */
+export const forgetTask = (qc: QueryClient, id: string): void => {
+  qc.removeQueries({ predicate: (q) => (q.queryKey[0] === 'board-task' || q.queryKey[0] === 'board-log') && q.queryKey[2] === id })
+}
+
 export const taskKey = (id: string, board?: string | null) => ['board-task', board ?? '', id] as const
 export const logKey = (id: string, board?: string | null) => ['board-log', board ?? '', id] as const
 export const workersKey = (board?: string | null) => ['board-workers', board ?? ''] as const
@@ -179,7 +184,7 @@ export function useBoardRead<T>(key: readonly unknown[], path: string, opts: { r
     retry: false,
   })
   if (q.isError) {
-    return { status: 'fault', fault: faultOf(q.error), message: q.error.message, retry: () => void q.refetch(), stale: q.data }
+    return { status: 'fault', fault: faultOf(q.error), message: q.error.message, retry: () => void q.refetch(), stale: q.data, gone: q.error instanceof Hal0Error && q.error.status === 404 }
   }
   if (q.data === undefined) return { status: 'loading' }
   return { status: 'ok', data: q.data }
@@ -191,8 +196,8 @@ export function useBoards(): BoardRead<BoardList> {
   return useBoardRead<BoardList>(boardsKey, BOARD.boards, { refetchMs: POLL_MS * 4 })
 }
 
-export function useBoard(board?: string | null): BoardRead<BoardData> {
-  return useBoardRead<BoardData>(boardKey(board), withBoard(BOARD.board, board), { refetchMs: POLL_MS })
+export function useBoard(board?: string | null, enabled = true): BoardRead<BoardData> {
+  return useBoardRead<BoardData>(boardKey(board), withBoard(BOARD.board, board), { refetchMs: enabled ? POLL_MS : undefined, enabled })
 }
 
 /** The writes below invalidate every board read, so a card moves as soon as the proxy answers. */
