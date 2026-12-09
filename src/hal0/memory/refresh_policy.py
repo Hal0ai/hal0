@@ -150,7 +150,11 @@ def enforce_trigger(
 
 
 def bank_config_updates(
-    policy: Any, config: Mapping[str, Any] | None, *, owns_auto_off: bool = False
+    policy: Any,
+    config: Mapping[str, Any] | None,
+    *,
+    owns_auto_off: bool = False,
+    pause_consolidation: bool = False,
 ) -> dict[str, Any]:
     """The ``PATCH .../config`` updates that bring one bank to ``policy``. Pure.
 
@@ -167,6 +171,11 @@ def bank_config_updates(
     ``true`` would beat the engine-wide ``false`` the maintenance isolation
     drop-in sets while a fold-in or embedder switch runs
     (:mod:`hal0.memory.engine_maintenance`).
+
+    ``pause_consolidation`` (#4591) holds the engine's own consolidation off
+    while the memory slot has no model: it sets the same override as scheduled
+    mode and records it as hal0's, so the next reconcile after a model is bound
+    clears it again.
     """
     answer: Mapping[str, Any] = config if isinstance(config, Mapping) else {}
     raw_resolved, raw_overrides = answer.get("config"), answer.get("overrides")
@@ -182,7 +191,7 @@ def bank_config_updates(
         base = dict(default_trigger) if isinstance(default_trigger, Mapping) else {}
         updates[DEFAULT_TRIGGER_KEY] = {**base, **wanted}
     override = overrides.get(AUTO_CONSOLIDATION_KEY)
-    if consolidation == "scheduled":
+    if consolidation == "scheduled" or pause_consolidation:
         if override is not False:
             updates[AUTO_CONSOLIDATION_KEY] = False
     elif override is not None and owns_auto_off:
@@ -405,6 +414,7 @@ async def _reconcile_config(
     owned: set[str],
     *,
     dry_run: bool,
+    pause_consolidation: bool = False,
 ) -> None:
     """The bank's config; ``owned`` (the banks whose auto-consolidation
     override hal0 set) is updated in place when the write goes through."""
@@ -414,7 +424,9 @@ async def _reconcile_config(
         report.config_error = _detail(exc)
         return
     mine = bank in owned
-    updates = bank_config_updates(policy, config, owns_auto_off=mine)
+    updates = bank_config_updates(
+        policy, config, owns_auto_off=mine, pause_consolidation=pause_consolidation
+    )
     report.config_updates = updates
     note = foreign_auto_off(bank, policy, config, owns_auto_off=mine)
     if note:
@@ -441,6 +453,7 @@ async def apply_refresh_policy(
     dry_run: bool = False,
     check_write_gate: bool = True,
     owned_path: Path | None = None,
+    pause_consolidation: bool = False,
 ) -> PolicyReport:
     """Bring ``banks`` to ``policy``. Never raises for an engine answer.
 
@@ -489,7 +502,15 @@ async def apply_refresh_policy(
             bank_report.skipped = "the engine has no such bank"
             continue
         await _reconcile_models(call, bank, policy, bank_report, dry_run=dry_run)
-        await _reconcile_config(call, bank, policy, bank_report, owned, dry_run=dry_run)
+        await _reconcile_config(
+            call,
+            bank,
+            policy,
+            bank_report,
+            owned,
+            dry_run=dry_run,
+            pause_consolidation=pause_consolidation,
+        )
     if owned != owned_before and not dry_run:
         save_owned_auto_off(owned, owned_path)
     report.finished_at = time.time()

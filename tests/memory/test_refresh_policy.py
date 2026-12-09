@@ -464,7 +464,7 @@ async def test_kick_runs_the_reconcile_again(
 
     runs: list[Any] = []
 
-    async def fake_apply(call: Any, banks: Any, policy: Any) -> Any:
+    async def fake_apply(call: Any, banks: Any, policy: Any, **_kw: Any) -> Any:
         runs.append(policy)
         from hal0.memory.refresh_policy import PolicyReport
 
@@ -563,3 +563,88 @@ def test_stale_grace_is_off_outside_a_schedule(mode: str) -> None:
 
     now = datetime(2026, 11, 17, 12, 0, tzinfo=UTC)
     assert stale_grace_s(MemoryRefreshConfig(pages=mode), now) is None
+
+
+# ── #4591: consolidation is held while the memory slot has no model ─────────
+
+
+def test_pause_sets_the_auto_off_override_and_resume_clears_only_hals_own() -> None:
+    policy = _policy(consolidation="continuous")
+    paused = bank_config_updates(policy, {"config": {}, "overrides": {}}, pause_consolidation=True)
+    assert paused["enable_auto_consolidation"] is False
+    held = {"config": {}, "overrides": {"enable_auto_consolidation": False}}
+    assert "enable_auto_consolidation" not in bank_config_updates(
+        policy, held, pause_consolidation=True
+    )
+    assert (
+        bank_config_updates(policy, held, owns_auto_off=True)["enable_auto_consolidation"] is None
+    )
+    # An operator's own override is never cleared.
+    assert "enable_auto_consolidation" not in bank_config_updates(policy, held)
+
+
+@pytest.mark.asyncio
+async def test_pause_then_resume_through_the_runner(tmp_path: Path) -> None:
+    engine = FakeEngine({"hal0:shared": [], "hal0:private": []})
+    waiting = {"on": True}
+
+    async def _waiting() -> bool:
+        return waiting["on"]
+
+    runner = RefreshPolicyRunner(
+        policy=lambda: _policy(consolidation="continuous"),
+        engine=lambda: engine,
+        banks=lambda: ["hal0:shared", "hal0:private"],
+        state_file=tmp_path / "sched.json",
+        clock=Clock(datetime(2026, 11, 16, 1, 0, tzinfo=UTC)),
+        memory_waiting=_waiting,
+    )
+    from hal0.memory import refresh_policy as rp
+
+    rp_owned = tmp_path / "owned.json"
+    orig = rp.owned_state_path
+    rp.owned_state_path = lambda: rp_owned  # type: ignore[assignment]
+    try:
+        await runner.step()
+        for bank in ("hal0:shared", "hal0:private"):
+            assert engine.overrides[bank]["enable_auto_consolidation"] is False
+        waiting["on"] = False
+        await runner.step()
+        for bank in ("hal0:shared", "hal0:private"):
+            assert "enable_auto_consolidation" not in engine.overrides[bank]
+    finally:
+        rp.owned_state_path = orig  # type: ignore[assignment]
+
+
+@pytest.mark.asyncio
+async def test_scheduled_run_waits_while_paused_and_runs_when_a_model_is_bound(
+    tmp_path: Path,
+) -> None:
+    clock = Clock(datetime(2026, 11, 16, 1, 0, tzinfo=UTC))
+    engine = Consolidations()
+    waiting = {"on": True}
+
+    async def _waiting() -> bool:
+        return waiting["on"]
+
+    runner = RefreshPolicyRunner(
+        policy=lambda: _policy(consolidation="scheduled"),
+        engine=lambda: engine,
+        banks=lambda: ["hal0:shared", "hal0:private"],
+        state_file=tmp_path / "sched.json",
+        clock=clock,
+        memory_waiting=_waiting,
+    )
+    await runner.step()
+    clock.set(datetime(2026, 11, 16, 2, 0, 30, tzinfo=UTC))
+    await runner.step()
+    await runner.step()
+    assert engine.calls == []  # nothing sent, so nothing can fail
+    state = json.loads((tmp_path / "sched.json").read_text())
+    assert not state.get("failed") and not state.get("attempts")
+    waiting["on"] = False
+    await runner.step()
+    assert engine.calls == [
+        "/v1/default/banks/hal0%3Ashared/consolidate",
+        "/v1/default/banks/hal0%3Aprivate/consolidate",
+    ]
