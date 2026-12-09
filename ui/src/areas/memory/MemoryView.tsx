@@ -169,6 +169,8 @@ export function MemoryView({ route }: { route: Route }) {
     },
     runBank: (id) => void onRunNow(id),
     retryConsolidation: (id) => void onRunNow(id, true),
+    noModel: slotQ.status === 'ok' && slotQ.data.served_by === null && banks.some((b) => b.consolidation),
+    openModels: () => go({ tab: 'models', id: null }),
     refreshModels: (rows) => {
       void (async () => {
         for (const m of rows) await refreshModel.run({ bank: m.bank, id: m.id }).catch(() => undefined)

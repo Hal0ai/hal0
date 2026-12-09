@@ -17,6 +17,9 @@ export interface IssueInput {
   restartEngine: () => void
   retryFailed: (banks: BankRow[]) => void
   runBank: (id: string) => void
+  /** Consolidation is on for a bank but no slot answers for it: its work waits. */
+  noModel: boolean
+  openModels: () => void
   /** Reset the bank's failed memories, then consolidate them again. */
   retryConsolidation: (id: string) => void
   refreshModels: (models: MentalModel[]) => void
@@ -33,6 +36,16 @@ export function buildIssues(i: IssueInput): Issue[] {
       title: COPY.text.engineStopped,
       detail: COPY.text.engineStartTip,
       actions: [{ key: 'start', label: COPY.action.startMemory, onClick: i.startEngine }],
+    })
+  }
+
+  if (i.noModel && !engineDown) {
+    out.push({
+      id: 'no-model',
+      tone: 'warn',
+      title: COPY.text.waitingModelTitle,
+      detail: COPY.text.waitingModelTip,
+      actions: [{ key: 'models', label: COPY.action.pickModel, onClick: i.openModels }],
     })
   }
 
