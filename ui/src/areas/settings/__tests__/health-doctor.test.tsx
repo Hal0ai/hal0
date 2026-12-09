@@ -69,8 +69,34 @@ describe('Health: the doctor', () => {
     expect(m.text()).toContain('Verdict: warn')
     expect(m.text()).toContain('A slot image failed to pull')
     expect(m.text()).toContain('Run: hal0 update')
+    expect(m.text()).toContain('Failing')
     // an info row is a pass, not a finding
     expect(m.text()).not.toContain('The API answers')
+  })
+
+  test('test_refresh_does_not_run_the_doctor', async () => {
+    stubApi({ 'GET /api/services/health': { body: { services: [] } }, 'GET /api/services': { body: { services: [] } } })
+    const m = mount(<Health />)
+    await settle()
+    await m.click('#se-run .u-btn')
+    await settle()
+    expect(calls.some((c) => c.path === '/api/doctor')).toBe(false)
+    expect(m.text()).toContain('The doctor has not run yet.')
+    expect(m.text()).not.toContain('Run checks')
+  })
+
+  test('test_warning_and_failure_are_told_apart_by_word', async () => {
+    stubApi({
+      'GET /api/services/health': { body: { services: [] } },
+      'GET /api/services': { body: { services: [] } },
+      'GET /api/doctor': { body: { verdict: 'fail', diagnoses: [{ ...REPORT.diagnoses[1] }, { ...REPORT.diagnoses[1], id: 'HAL0-W', severity: 'warn', summary: 'Capability slots' }] } },
+    })
+    const m = mount(<Health />)
+    await settle()
+    await m.click('#se-doctor-run .u-btn')
+    await settle()
+    expect(m.text()).toContain('Failing')
+    expect(m.text()).toContain('Warning')
   })
 
   test('test_doctor_failure_is_reported', async () => {
