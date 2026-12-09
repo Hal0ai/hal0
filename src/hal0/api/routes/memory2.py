@@ -29,13 +29,15 @@ import httpx
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from hal0.errors import Forbidden, MemoryUnavailable, NotFound
-from hal0.identity.caller import Caller, require_agent
+from hal0.errors import Forbidden, MemoryUnavailable, NotFound, Unauthorized
+from hal0.identity.caller import Caller, require_agent, resolve_caller
 from hal0.memory.layout2 import (
     AGENT_TAG_PREFIX,
     INSTALL_TAG_PREFIX,
     RUN_TAG_PREFIX,
     SESSION_KIND,
+    SHARED_BANK,
+    private_bank,
     read_scopes,
     write_target,
 )
@@ -247,17 +249,35 @@ async def recall(
     return {"items": items[: body.limit]}
 
 
+def require_reader(request: Request) -> Caller:
+    """The operator or an agent: whoever may read a memory by id."""
+    caller = resolve_caller(request)
+    if caller is None:
+        raise Unauthorized("credentials required", code="auth.required")
+    return caller
+
+
 @router.get("/api/memory2/{memory_id}")
 async def get_memory(
-    memory_id: str, request: Request, caller: Caller = Depends(require_agent)
+    memory_id: str, request: Request, caller: Caller = Depends(require_reader)
 ) -> dict[str, Any]:
-    """One memory by id, from a bank the caller may read."""
-    try:
-        scopes = read_scopes(caller, None)
-    except PermissionError as exc:
-        raise _grant(exc) from exc
+    """One memory by id.
+
+    The operator reads any bank (the shared one and every agent's own); an
+    agent reads only the banks its grants cover, the same as a recall.
+    """
+    banks: list[str]
+    if caller.kind == "operator":
+        identity = getattr(request.app.state, "identity", None)
+        agents = identity.list_agents() if identity is not None else []
+        banks = [SHARED_BANK, *(private_bank(a.name) for a in agents)]
+    else:
+        try:
+            banks = [bank for bank, _tags in read_scopes(caller, None)]
+        except PermissionError as exc:
+            raise _grant(exc) from exc
     client = _client(request)
-    for bank, _tags in scopes:
+    for bank in banks:
         answer = await _get(client, bank, memory_id)
         if answer is not None:
             return _item(answer, bank)

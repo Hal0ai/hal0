@@ -877,3 +877,11 @@
   min-width: 0;
   text-align: right;
 }
+
+/* The visible reason a primary button is off (a tooltip alone is missed). */
+.slots-why {
+  margin-right: auto;
+  align-self: center;
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+}

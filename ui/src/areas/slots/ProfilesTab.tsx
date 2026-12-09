@@ -136,6 +136,7 @@ function ProfileModal({ form: opened, profiles, onClose, onAction }: { form: Pro
   // An edit keeps its own name; a duplicate needs a name of its own.
   const duplicate = profiles.some((p) => p.name === name && !(form.kind === 'edit' && p.name === form.profile.name))
   const ready = isValidProfileName(name) && !duplicate && (form.kind !== 'edit' ? name !== form.profile.name : true)
+  const why = ready ? null : duplicate ? COPY.tip.whyNameTaken : name === '' ? COPY.tip.whyNeedName : !isValidProfileName(name) ? COPY.tip.whyNameBad : COPY.tip.whyNameSame
 
   const submit = async () => {
     if (!ready || pending) return
@@ -173,7 +174,8 @@ function ProfileModal({ form: opened, profiles, onClose, onAction }: { form: Pro
               {COPY.label.restoreDefault}
             </Button>
           ) : null}
-          <Button variant="primary" pending={pending} disabled={!ready} onClick={() => void submit()}>
+          {why ? <span className="slots-why" role="note">{why}</span> : null}
+          <Button variant="primary" pending={pending} disabled={!ready} tip={why ?? undefined} onClick={() => void submit()}>
             {COPY.action.save}
           </Button>
         </>

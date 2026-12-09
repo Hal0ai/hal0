@@ -5,7 +5,7 @@ import { toHash, useRoute, type Route } from '../../app/route'
 import { AgentMark, Button, Card, Chip, Drawer, EmptyState, Icon, IconButton, KeyValue, ListGrid, Menu, Select, SlotPill, StateMark, TextInput, relTime, type Column } from '../../ui'
 import { useSlots } from '../../api/hooks/useSlots'
 import { COPY } from './copy'
-import { buildExport, distinct, inRange, EVENT_RANGES, eventRange, eventLine, eventRows, formatValue, mergeEvents, outcomeTip, outcomeTone, severityOf, whoTip, type EventRow } from './events'
+import { buildExport, distinct, inRange, EVENT_RANGES, eventRange, eventLine, eventRows, formatValue, matchesSearch, mergeEvents, outcomeTip, outcomeTone, severityOf, whoTip, type EventRow } from './events'
 import { withParam } from './params'
 
 export interface EventsTabProps {
@@ -35,7 +35,7 @@ export function EventsTab({ route }: { route: Route }) {
   const range = eventRange(route.params.range)
   const merges = route.params.merges === '1'
   const slotNames = new Set((useSlots().data ?? []).map((x) => x.name))
-  const all = eventRows(records, now)
+  const all = eventRows(records.filter((r) => matchesSearch(r, route.params.q)), now)
   const rows = all.filter((r) => inRange(r.record.ts, range, now) && (!merges || r.merge !== null))
 
   const columns: Column<EventRow>[] = [

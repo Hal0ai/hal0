@@ -23,6 +23,7 @@ import {
   useMemorySearch,
   useRefreshMentalModel,
   useRetryFailedOperations,
+  useRetryFailedConsolidation,
   useRunConsolidation,
   useSetAllConsolidation,
   useSetBankConsolidation,
@@ -69,6 +70,7 @@ export function MemoryView({ route }: { route: Route }) {
   const toggle = useSetBankConsolidation()
   const toggleAll = useSetAllConsolidation()
   const runNow = useRunConsolidation()
+  const retryConsolidation = useRetryFailedConsolidation()
   const retryFailed = useRetryFailedOperations()
   const refreshModel = useRefreshMentalModel()
   const engineAction = useEngineAction()
@@ -118,10 +120,10 @@ export function MemoryView({ route }: { route: Route }) {
   const onToggleAll = (on: boolean) => {
     void toggleAll.run({ ids: banks.map((b) => b.id), consolidation: on }).catch(() => undefined)
   }
-  const onRunNow = async (id: string) => {
+  const onRunNow = async (id: string, retry = false) => {
     setRunning(id)
     try {
-      await runNow.run({ id })
+      await (retry ? retryConsolidation : runNow).run({ id })
     } catch {
       // The card shows the reason; the row keeps its old state.
     } finally {
@@ -150,7 +152,7 @@ export function MemoryView({ route }: { route: Route }) {
     }
   }
 
-  const error = toggle.error ?? toggleAll.error ?? runNow.error ?? engineAction.error ?? setSlot.error ?? retryFailed.error ?? refreshModel.error
+  const error = toggle.error ?? toggleAll.error ?? runNow.error ?? retryConsolidation.error ?? engineAction.error ?? setSlot.error ?? retryFailed.error ?? refreshModel.error
 
   const issues = buildIssues({
     engine,
@@ -166,6 +168,9 @@ export function MemoryView({ route }: { route: Route }) {
       void retryFailed.run().catch(() => undefined)
     },
     runBank: (id) => void onRunNow(id),
+    retryConsolidation: (id) => void onRunNow(id, true),
+    noModel: slotQ.status === 'ok' && slotQ.data.served_by === null && banks.some((b) => b.consolidation),
+    openModels: () => go({ tab: 'models', id: null }),
     refreshModels: (rows) => {
       void (async () => {
         for (const m of rows) await refreshModel.run({ bank: m.bank, id: m.id }).catch(() => undefined)

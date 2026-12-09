@@ -84,6 +84,7 @@ export function ModelDrawer({ model, profiles, onClose, onSuggest }: ModelDrawer
           ) : (
             <p className="slots-drawer-note">{COPY.tip.unusedModel}</p>
           )}
+          {model.slots.length > 0 ? <p className="slots-drawer-note slots-why" role="note">{COPY.tip.whyNoDelete} {model.slots.join(', ')}.</p> : null}
           <h3 className="slots-drawer-head">{COPY.label.files}</h3>
           {files.status === 'ok' ? (
             <div className="slots-files">

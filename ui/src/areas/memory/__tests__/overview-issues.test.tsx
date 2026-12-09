@@ -48,6 +48,9 @@ const input = (over: Partial<IssueInput> = {}): IssueInput => ({
   restartEngine: noop,
   retryFailed: noop,
   runBank: noop,
+  retryConsolidation: noop,
+  noModel: false,
+  openModels: noop,
   refreshModels: noop,
   ...over,
 })
@@ -63,8 +66,8 @@ describe('overview issues', () => {
   })
 
   test('test_failed_consolidation_row_runs_that_bank_again', () => {
-    const runBank = vi.fn()
-    const rows = buildIssues(input({ banks: [bank({ failed_consolidation: 2, failed: 2 })], runBank }))
+    const retryConsolidation = vi.fn()
+    const rows = buildIssues(input({ banks: [bank({ failed_consolidation: 2, failed: 2 })], retryConsolidation }))
     expect(rows).toHaveLength(1)
     expect(rows[0].tone).toBe('err')
     // The count is memories, not runs (#4579), and a retry is honest about repeating.
@@ -72,8 +75,21 @@ describe('overview issues', () => {
     expect(rows[0].title).not.toMatch(/run/i)
     expect(rows[0].detail).toContain("often fails the same way: the model's answer exceeds the output limit")
     expect(rows[0].detail).not.toMatch(/runs? did not finish/)
+    // One action with the count: recover the failed memories, then consolidate (#4586).
+    expect(rows[0].actions[0].label).toBe('Retry 2 failed memories')
     rows[0].actions[0].onClick()
-    expect(runBank).toHaveBeenCalledWith('hal0:shared')
+    expect(retryConsolidation).toHaveBeenCalledWith('hal0:shared')
+  })
+
+  test('test_no_memory_model_says_memory_is_waiting_and_links_to_models', () => {
+    const openModels = vi.fn()
+    const rows = buildIssues(input({ noModel: true, openModels }))
+    expect(rows).toHaveLength(1)
+    expect(rows[0].title).toBe('Memory is waiting for a memory model')
+    expect(rows[0].detail).toMatch(/not use an agent’s model/)
+    expect(rows[0].detail).not.toMatch(/falls? back/i)
+    rows[0].actions[0].onClick()
+    expect(openModels).toHaveBeenCalled()
   })
 
   test('test_failed_writes_row_retries_those_banks', () => {

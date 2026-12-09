@@ -1,5 +1,6 @@
 import { useAreaQuery, type SlotLike } from '../api/v2'
 import { Icon } from '../ui'
+import { usePausedSlots } from '../areas/slots/paused'
 import { countSlots } from '../areas/slots/rows'
 import { AREAS } from './areas'
 import { COPY } from './copy'
@@ -13,9 +14,10 @@ export interface RailProps {
 /** How many of the box's slots hold a model. Nothing shows until the box has answered. */
 function SlotCount() {
   const slots = useAreaQuery<SlotLike[]>(['shell', 'slots'], '/api/slots')
+  const paused = usePausedSlots()
   if (slots.status !== 'ok') return null
   // Same count as the Slots page and Activity (countSlots): no synthetic upstream rows, not the memory slot.
-  const { loaded, total } = countSlots(slots.data)
+  const { loaded, total } = countSlots(slots.data, paused)
   return (
     <div className="app-rail-foot" data-tip={COPY.text.slotCount}>
       <span className="app-rail-dot" data-on={loaded > 0 ? 'true' : 'false'} />

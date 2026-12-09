@@ -81,6 +81,18 @@ export function eventLine(r: ActivityRecord): string {
   return `${base}${task ? `: ${task}` : ''} (${actorWords(r.actor)})`
 }
 
+/**
+ * Whether a record answers a search: the words a person reads, and the event type behind them
+ * (`board.task.create`), so a type narrows the list as well as text does (#4588). The backend
+ * matches the same fields; this keeps the list honest when rows arrive from the live stream or cache.
+ */
+export function matchesSearch(r: ActivityRecord, q: string | null | undefined): boolean {
+  const needle = (q ?? '').trim().toLowerCase()
+  if (!needle) return true
+  const hay = [r.message, r.action, r.category, r.target, eventLine(r)].filter(Boolean).join(' ').toLowerCase()
+  return hay.includes(needle)
+}
+
 export function eventRows(records: ActivityRecord[], now: Date): EventRow[] {
   return records.map((r) => {
     const ts = Date.parse(r.ts ?? '')

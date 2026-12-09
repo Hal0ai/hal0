@@ -183,3 +183,47 @@ def test_session_ledger_is_per_agent(app: FastAPI, engine: FakeEngine) -> None:
     more = {**body, "transcript": ["a", "b", "c"]}
     assert c.post("/api/memory2/session", json=more, headers=a).json() == {"saved": 1, "skipped": 2}
     assert c.post("/api/memory2/session", json=more, headers=b).json() == {"saved": 1, "skipped": 2}
+
+
+def _operator(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    from hal0.api import auth as auth_mod
+    from hal0.api.auth import AuthPrincipal
+
+    def fake(scope: Any, *, verify_bridge: bool = True) -> AuthPrincipal:
+        headers = {k.decode(): v.decode() for k, v in scope["headers"]}
+        ok = headers.get("authorization") == "Bearer op-key"
+        return AuthPrincipal(tier="admin" if ok else "anon", source="test")
+
+    monkeypatch.setattr(auth_mod, "resolve_principal", fake)
+    return {"Authorization": "Bearer op-key"}
+
+
+def test_get_by_id_operator_reads_any_bank(
+    app: FastAPI, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = TestClient(app)
+    builder = _h(app, "builder")
+    saved = c.post(
+        "/api/memory2/save", json={"text": "mine", "private": True}, headers=builder
+    ).json()
+    shared = c.post("/api/memory2/save", json={"text": "all"}, headers=builder).json()
+    op = _operator(monkeypatch)
+    assert c.get(f"/api/memory2/{saved['id']}", headers=op).json()["text"] == "mine"
+    assert c.get(f"/api/memory2/{shared['id']}", headers=op).json()["text"] == "all"
+    assert c.get("/api/memory2/nope", headers=op).status_code == 404
+
+
+def test_get_by_id_agent_only_within_its_grants(app: FastAPI) -> None:
+    c = TestClient(app)
+    saved = c.post(
+        "/api/memory2/save", json={"text": "mine", "private": True}, headers=_h(app, "builder")
+    ).json()
+    assert c.get(f"/api/memory2/{saved['id']}", headers=_h(app, "builder", "b2")).status_code == 200
+    # Another agent with grants does not reach builder's private bank.
+    assert c.get(f"/api/memory2/{saved['id']}", headers=_h(app, "other")).status_code == 404
+    # An agent with no read grant is refused.
+    assert c.get(f"/api/memory2/{saved['id']}", headers=_h(app, "blind")).status_code == 403
+
+
+def test_get_by_id_without_a_key_is_401(app: FastAPI) -> None:
+    assert TestClient(app).get("/api/memory2/anything").status_code == 401

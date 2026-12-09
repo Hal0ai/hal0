@@ -12,6 +12,7 @@ import { LogsTab } from './LogsTab'
 import { NowTab } from './NowTab'
 import { RunsTab } from './RunsTab'
 import { UsageTab } from './UsageTab'
+import { usePausedSlots } from '../slots/paused'
 import { countSlots } from '../slots/rows'
 import { useVerdictInput } from './rows'
 import { VerdictStrip } from './VerdictStrip'
@@ -42,8 +43,9 @@ export function ActivityView({ route }: { route: Route }) {
   const free = useBoxMemory()?.freeGb
   // The same list and the same rule as the shell's count (Rail): /api/slots alone, never the
   // status union, which can hold a slot the real list does not (#4571).
+  const paused = usePausedSlots()
   const counted = useAreaQuery<SlotLike[]>(['shell', 'slots'], '/api/slots')
-  const counts = counted.status === 'ok' ? countSlots(counted.data) : { loaded: 0, total: 0 }
+  const counts = counted.status === 'ok' ? countSlots(counted.data, paused) : { loaded: 0, total: 0 }
   const summary = {
     loaded: counts.loaded,
     total: counts.total,

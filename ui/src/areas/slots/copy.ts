@@ -213,6 +213,11 @@ export const COPY: Copy = {
   },
   tip: {
     unusedModel: 'No slot uses it',
+    whyNeedName: 'Give it a name to continue.',
+    whyNameTaken: 'That name is taken. Pick another to continue.',
+    whyNameBad: 'Use lowercase letters, numbers and dashes to continue.',
+    whyNameSame: 'Change the name to continue.',
+    whyNoDelete: 'Delete is off while a slot holds this model:',
     fileBad: 'File is missing or does not read',
     fileOk: 'File is there and reads',
     suggestNote: 'Save stores only the suggestion. Slots that already run keep their profile.',

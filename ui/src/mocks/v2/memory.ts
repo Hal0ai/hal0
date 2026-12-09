@@ -12,6 +12,7 @@ interface BankRow extends Bank {
   last_result: string | null
   waiting?: number
   failed?: number
+  failed_consolidation?: number
 }
 
 /** A mental model as the engine answers it (MentalModelResponse): see engine-shapes.json. */
@@ -264,6 +265,18 @@ export const handlers: MockHandler[] = [
       const updates = ((req.body ?? {}) as { updates?: Record<string, unknown> }).updates ?? {}
       if (typeof updates.enable_observations === 'boolean') bank.consolidation = updates.enable_observations
       return ok({ bank_id: id, config: { enable_observations: bank.consolidation }, overrides: {} })
+    },
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/memory/banks/${BANK}/consolidation/recover$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const bank = store(state).banks.find((x) => x.id === id)
+      if (!bank) return missing()
+      const reset = bank.failed_consolidation ?? 0
+      bank.failed_consolidation = 0
+      return ok({ reset })
     },
   },
   {

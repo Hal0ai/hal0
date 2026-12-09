@@ -9,6 +9,7 @@ export const text = {
   failedStores: (n: number) => `${n} ${n === 1 ? 'memory' : 'memories'} failed to store`,
   // The figure counts memories (failed_consolidation), not runs: every run finished.
   consolidationFailed: (bank: string, n: number) => `${n} ${n === 1 ? 'memory' : 'memories'} could not be consolidated in ${bank}`,
+  retryFailedMemories: (n: number) => `Retry ${n} failed ${n === 1 ? 'memory' : 'memories'}`,
   consolidationFailedTip: (n: number) =>
     `${n === 1 ? 'This memory is' : 'These memories are'} kept as they are. Running it again often fails the same way: the model's answer exceeds the output limit.`,
   waitingStores: (n: number) => `${n} ${n === 1 ? 'memory is' : 'memories are'} waiting to be stored`,
@@ -181,6 +182,7 @@ export const COPY = {
     startMemory: 'Start memory',
     restartMemory: 'Restart memory',
     retryAll: 'Retry all',
+    pickModel: 'Pick a model',
     runAgain: 'Run again',
     refreshModels: 'Refresh',
     openAgents: 'Agents',
@@ -299,7 +301,9 @@ export const COPY = {
     needsSwitch: 'Stored memories use another embedding model. Re-embedding is not built yet.',
     noBanksYet: 'There are no banks yet.',
     notInstalled: 'Not installed',
-    noConsolModel: 'No slot answers for consolidation. Pick one.',
+    noConsolModel: 'Waiting for a memory model. Pick one.',
+    waitingModelTitle: 'Memory is waiting for a memory model',
+    waitingModelTip: 'No model on the memory slot, so memory work waits. It does not use an agent’s model.',
     consolOffText: 'Off while consolidation is off',
     modelsUnavailable: 'Memory’s own models could not be read.',
     modelsEmptyHint: 'Give agents a standing answer, such as how you like to work.',
