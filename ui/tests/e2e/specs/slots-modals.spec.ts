@@ -77,3 +77,14 @@ forEachViewport('new profile starts from an existing one', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Save' }).click()
   await expect(page.locator('.u-list-row[data-list=profiles]').filter({ hasText: 'mine' })).toHaveCount(1)
 })
+
+forEachViewport('a model the memory slot holds names that slot in its chips and blocks Delete with the reason', async ({ page }) => {
+  await page.goto('/#slots/models')
+  const row = page.locator('.u-list-row[data-list=models]').filter({ hasText: 'Qwen3 8B' }).first()
+  await expect(row).toContainText('memory')
+  const del = row.locator('button[aria-label="Delete"]')
+  await expect(del).toBeDisabled()
+  await expect(del).toHaveAttribute('data-tip', /memory/)
+  await shot(page, 'delete-model-bound')
+  await expectNoSidewaysScroll(page)
+})

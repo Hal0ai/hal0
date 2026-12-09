@@ -101,7 +101,12 @@ export function SlotsModelsView({ route }: { route: Route }) {
     [slotsQ, agentsQ, registry],
   )
   // A model row knows the slots that hold it only once the slot rows exist.
-  const models = useMemo(() => attachSlots(registry, rows), [registry, rows])
+  // The memory slot holds a model too: delete and the model's chips must name it (it is not a row of the list).
+  const holders = useMemo(
+    () => slotRows(slotsQ.status === 'ok' ? slotsQ.data : [], [], registry, true),
+    [slotsQ, registry],
+  )
+  const models = useMemo(() => attachSlots(registry, holders), [registry, holders])
   const profiles = useMemo(() => (profilesQ.status === 'ok' ? profileRows(profilesQ.data, rows) : []), [profilesQ, rows])
   const backends = useMemo(
     () => (imagesQ.status === 'ok' ? backendRows(imagesQ.data.images ?? [], imagesQ.data.families ?? [], rows) : []),

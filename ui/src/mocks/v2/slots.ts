@@ -187,6 +187,20 @@ const defaultSlots = (): SlotFixture[] => [
     metrics: {},
   },
   {
+    // The memory engine's own slot: bound to a model, but not a row of the Slots list.
+    name: 'memory',
+    status: 'offline',
+    model: 'qwen3-8b-q4',
+    type: 'llm',
+    group: 'utility',
+    backend: 'cpu',
+    device: 'cpu',
+    provider: 'llama-server',
+    profile: null,
+    mem_mb: 1024,
+    metrics: {},
+  },
+  {
     name: 'rerank',
     status: 'offline',
     model: 'bge-reranker-q4',
