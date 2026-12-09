@@ -7,6 +7,7 @@ export const COPY: Copy = {
     agents: 'Agents',
     slots: 'Slots and models',
     slotsShort: 'Slots',
+    image: 'Image',
     memory: 'Memory',
     activity: 'Activity',
     settings: 'Settings',

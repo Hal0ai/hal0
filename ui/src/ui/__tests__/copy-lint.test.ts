@@ -7,11 +7,12 @@ import { COPY as RUNS } from '../../features/runs/copy'
 import { COPY as CHAT } from '../../areas/chat/copy'
 import { COPY as AGENTS } from '../../areas/agents/copy'
 import { COPY as SLOTS } from '../../areas/slots/copy'
+import { COPY as IMAGE } from '../../areas/image/copy'
 import { COPY as MEMORY } from '../../areas/memory/copy'
 import { COPY as ACTIVITY } from '../../areas/activity/copy'
 import { COPY as SETTINGS } from '../../areas/settings/copy'
 
-const ALL = { 'app/copy.ts': APP, 'features/runs/copy.ts': RUNS, 'areas/chat/copy.ts': CHAT, 'areas/agents/copy.ts': AGENTS, 'areas/slots/copy.ts': SLOTS, 'areas/memory/copy.ts': MEMORY, 'areas/activity/copy.ts': ACTIVITY, 'areas/settings/copy.ts': SETTINGS }
+const ALL = { 'app/copy.ts': APP, 'features/runs/copy.ts': RUNS, 'areas/chat/copy.ts': CHAT, 'areas/agents/copy.ts': AGENTS, 'areas/slots/copy.ts': SLOTS, 'areas/image/copy.ts': IMAGE, 'areas/memory/copy.ts': MEMORY, 'areas/activity/copy.ts': ACTIVITY, 'areas/settings/copy.ts': SETTINGS }
 
 const screens = () =>
   ['app', 'areas', 'features'].flatMap((d) => (existsSync(join(SRC, d)) ? walk(join(SRC, d), ['.tsx']).filter((f) => !isTestPath(f)) : []))

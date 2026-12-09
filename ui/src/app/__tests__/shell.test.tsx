@@ -19,10 +19,10 @@ afterEach(() => {
 })
 
 describe('shell', () => {
-  test('test_rail_has_six_areas_in_order', () => {
+  test('test_rail_has_seven_areas_in_order', () => {
     const m = mount(<Shell />)
-    expect(m.all('.app-rail-btn').map((b) => b.textContent)).toEqual(['Chat', 'Agents', 'Slots', 'Memory', 'Activity', 'Settings'])
-    expect(AREAS.map((a) => a.id)).toEqual(['chat', 'agents', 'slots', 'memory', 'activity', 'settings'])
+    expect(m.all('.app-rail-btn').map((b) => b.textContent)).toEqual(['Chat', 'Agents', 'Slots', 'Image', 'Memory', 'Activity', 'Settings'])
+    expect(AREAS.map((a) => a.id)).toEqual(['chat', 'agents', 'slots', 'image', 'memory', 'activity', 'settings'])
     m.unmount()
   })
   test('test_chat_is_home', () => {
@@ -33,7 +33,7 @@ describe('shell', () => {
   test('test_click_sets_hash_and_aria_current', async () => {
     const m = mount(<Shell />)
     await act(async () => {
-      m.all('.app-rail-btn')[3].click()
+      m.all('.app-rail-btn')[4].click()
       await new Promise((r) => setTimeout(r, 0))
     })
     expect(window.location.hash).toBe('#memory')
