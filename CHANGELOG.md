@@ -54,6 +54,7 @@ tested on their own but not yet joined end to end, and each says so.
 ### Fixed
 
 - **A new install's memory engine starts again.** The installer and the engine upgrade install the memory engine without a ceiling on the `openai` package, and the engine does not set one itself. Since `openai` 3 was published, a new engine environment got it, the engine stopped with `TypeError: Invalid timeout` each time it started, and memory was unavailable. Both now install `openai` below 3. A box whose engine environment was built with `openai` 3 is repaired by `hal0 update`, which reinstalls the engine inside the ceiling and restarts it. A box installed before `openai` 3 was published is not affected. (#4416)
+- **Deleting a running task on the Operator Board stops its worker.** The Hermes kanban deletes a task's row without stopping the worker that is running it, so the worker kept running with its workspace left behind. The board's delete now reclaims a running task first, which stops the worker, and does not delete the task if that fails (#4578).
 
 ## [1.9.0] — 2026-12-08
 
