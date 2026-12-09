@@ -256,6 +256,8 @@ export const COPY: Copy = {
     updateAvail: 'Update available',
     withdrawn: 'Latest release withdrawn',
     pinHint: 'For example 2.0.3',
+    pinNeedsVersion: 'Type a version to install it.',
+    pinWithdrawn: 'Version {version} was withdrawn by its maintainers. Installing it can break this box.',
     pinTitle: 'Install version {version}?',
     pinAsk: 'hal0 installs exactly this version and restarts. Check it exists on your channel first.',
     componentsFailed: 'The component list did not load.',

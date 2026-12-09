@@ -77,6 +77,7 @@ export function Updates() {
           <Button variant="ghost" size="sm" disabled={pin.trim() === '' || apply.isPending} onClick={() => setAskPin(true)}>
             {COPY.action.pin}
           </Button>
+          {pin.trim() === '' ? <span className="se-dim">{text('pinNeedsVersion')}</span> : null}
         </Row>
         {job.job ? (
           <Row id="se-job" label={text('updateProgress')}>
@@ -133,6 +134,9 @@ export function Updates() {
         confirmLabel={COPY.action.pin}
       >
         <p>{text('pinAsk')}</p>
+        {hal0?.revoked && hal0.revoked_version && pin.trim() === hal0.revoked_version ? (
+          <Banner tone="warn" title={fill(text('pinWithdrawn'), { version: hal0.revoked_version })} />
+        ) : null}
       </ConfirmModal>
 
       <ConfirmModal

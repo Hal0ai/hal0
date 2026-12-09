@@ -56,3 +56,27 @@ forEachViewport('settings about shows the version', async ({ page }) => {
   await expectCleanText(page)
   await expectNoSidewaysScroll(page)
 })
+
+forEachViewport('settings updates pins a version and lists the components', async ({ page }) => {
+  await page.goto('/#settings/updates')
+  await expect(page.locator('#se-pin')).toBeVisible()
+  await expect(page.locator('#se-pin')).toContainText('Type a version to install it.')
+  await page.locator('#se-pin input').fill('2.0.1')
+  await expect(page.locator('#se-pin')).not.toContainText('Type a version to install it.')
+  await page.locator('#se-pin .u-btn').click()
+  await expect(page.getByText('Install version 2.0.1?')).toBeVisible()
+  await expectCleanText(page)
+  await expectNoSidewaysScroll(page)
+})
+
+forEachViewport('settings updates names a withdrawn latest release', async ({ page, mock }) => {
+  mock.variant = 'withdrawn'
+  await page.goto('/#settings/updates')
+  await expect(page.locator('#se-withdrawn')).toContainText('Latest release withdrawn')
+  await expect(page.locator('#se-withdrawn')).toContainText('Broke the installer')
+  await page.locator('#se-pin input').fill('2.0.3')
+  await page.locator('#se-pin .u-btn').click()
+  await expect(page.getByText('was withdrawn by its maintainers')).toBeVisible()
+  await expectCleanText(page)
+  await expectNoSidewaysScroll(page)
+})

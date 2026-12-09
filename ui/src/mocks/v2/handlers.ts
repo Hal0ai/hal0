@@ -12,7 +12,7 @@ import { handlers as image } from './image'
 import { handlers as slots } from './slots'
 import { AGENTS, BANKS, INSTALLS, MEMORIES, MERGE, PLUGIN_HEALTH, PROJECTS, RUNS, SESSIONS } from './fixtures'
 
-export type MockVariant = 'default' | 'long' | 'empty' | 'ic-live' | 'ic-ask' | 'ic-swap' | 'ic-manual' | 'ic-smart' | 'ic-escalated'
+export type MockVariant = 'default' | 'long' | 'empty' | 'ic-live' | 'ic-ask' | 'ic-swap' | 'ic-manual' | 'ic-smart' | 'ic-escalated' | 'withdrawn'
 
 export interface MockState {
   variant: MockVariant

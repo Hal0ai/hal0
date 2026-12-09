@@ -132,4 +132,20 @@ describe('Updates: pin, withdrawn release, components', () => {
     await settle()
     expect(m.text()).toContain('The component list did not load.')
   })
+  test('test_pinning_the_withdrawn_version_warns_in_the_confirm', async () => {
+    stubApi(routes({ revoked: true, revoked_version: '2.0.3', revoked_reason: 'Broke the installer' }))
+    mount(<Updates />)
+    await settle()
+    await typeIn('#se-pin input', '2.0.3')
+    await act(async () => { document.querySelector<HTMLElement>('#se-pin .u-btn')!.click() })
+    await settle()
+    expect(document.body.textContent).toContain('was withdrawn by its maintainers')
+  })
+
+  test('test_pin_row_says_why_install_is_off', async () => {
+    stubApi(routes())
+    const m = mount(<Updates />)
+    await settle()
+    expect(m.text()).toContain('Type a version to install it.')
+  })
 })

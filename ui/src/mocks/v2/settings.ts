@@ -243,7 +243,10 @@ export const handlers: MockHandler[] = [
     reply: (_r, s) => {
       const f = fixture(s)
       return ok({
-        hal0: { current: '2.0.2', available: '2.0.3', channel: f.channel },
+        hal0:
+          s.variant === 'withdrawn'
+            ? { current: '2.0.2', available: null, channel: f.channel, revoked: true, revoked_version: '2.0.3', revoked_reason: 'Broke the installer' }
+            : { current: '2.0.2', available: '2.0.3', channel: f.channel },
         flm: { current: '0.9.43', source: 'toolbox-image' },
         autoCheck: true,
       })
