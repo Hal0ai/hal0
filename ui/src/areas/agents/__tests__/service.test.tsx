@@ -31,8 +31,8 @@ describe('hermes service section', () => {
     const f = serve()
     const m = mount(<ServiceSection />)
     await settle()
-    for (const label of [COPY.action.restartHermes, COPY.action.restartGateway, COPY.action.repairHermes]) {
-      await click(m.all('button').find((b) => b.textContent === label) as HTMLElement)
+    for (const label of [COPY.tip.restartHermes, COPY.tip.restartGateway, COPY.tip.repairHermes]) {
+      await click(m.all('button').find((b) => b.getAttribute('aria-label') === label) as HTMLElement)
       await settle()
     }
     expect(posts(f)).toEqual(['/api/agents/hermes/restart', '/api/agents/hermes/gateway/restart', '/api/agents/hermes/repair'])

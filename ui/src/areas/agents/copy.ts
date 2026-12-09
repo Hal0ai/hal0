@@ -87,9 +87,6 @@ export const COPY: Copy = {
   },
   tab: {},
   action: {
-    restartHermes: 'Restart',
-    restartGateway: 'Restart gateway',
-    repairHermes: 'Repair',
     confirmLoosen: 'Loosen approvals',
     keepApprovals: 'Keep as is',
     new: 'New agent',
@@ -117,6 +114,9 @@ export const COPY: Copy = {
     signedIn: 'I signed in',
   },
   tip: {
+    restartHermes: 'Restart the Hermes service for every profile.',
+    restartGateway: 'Restart only the Hermes gateway, not the service.',
+    repairHermes: 'Repair the Hermes install and queue a fresh start.',
     agent: 'One identity. Each install has its own key. All installs share these grants.',
     kind: 'A Hermes profile runs on this box. An outside agent reaches hal0 over MCP.',
     defaultAgent: 'The agent the chat opens with.',

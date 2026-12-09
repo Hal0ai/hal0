@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useAgents, useCreateHermesProfile, useGrantSlots, usePatchGrants, usePluginHealth, isUtilitySlot, slotModel } from '../../api/v2/agents'
 import { useSlotLoad } from '../../api/hooks/useSlots'
 import type { Agent, SlotLike } from '../../api/v2/types'
-import { agentLane, Banner, Button, Chip, EmptyState, Field, Icon, laneOf, Menu, Modal, PageHeader, Select, SlotPill, StateMark, TextInput, Unavailable } from '../../ui'
+import { agentLane, Banner, Button, Chip, EmptyState, Field, Icon, IconButton, laneOf, Menu, Modal, PageHeader, Select, SlotPill, StateMark, TextInput, Unavailable } from '../../ui'
 import { toHash, type Route } from '../../app/route'
 import { GrantsDrawer } from './GrantsDrawer'
 import { ServiceSection } from './ServiceSection'
@@ -311,9 +311,7 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
             tone="warn"
             title={fill(String(COPY.text.slotNotLoaded), { slot })}
             action={
-              <Button variant="ghost" size="sm" pending={load.isPending} onClick={() => load.mutate(slot)}>
-                {fill(String(COPY.text.loadSlot), { slot })}
-              </Button>
+              <IconButton icon="play" label={fill(String(COPY.text.loadSlot), { slot })} pending={load.isPending} onClick={() => load.mutate(slot)} />
             }
           />
         ) : null}

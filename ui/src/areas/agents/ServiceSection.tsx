@@ -6,7 +6,7 @@ import {
   useRestartHermes,
   useSetCommandApprovals,
 } from '../../api/v2/agents'
-import { Banner, Button, ConfirmModal, Segmented } from '../../ui'
+import { Banner, ConfirmModal, IconButton, Segmented } from '../../ui'
 import { COPY, fill } from './copy'
 
 type Action = () => unknown
@@ -50,15 +50,9 @@ export function ServiceSection() {
       <h3 className="agents-section-title">{String(COPY.section?.service)}</h3>
       <p className="agents-note">{String(COPY.text.serviceWide)}</p>
       <div className="agents-service-actions">
-        <Button variant="ghost" size="sm" icon="refresh" pending={restart.pending} onClick={() => void act(() => restart.run(), String(COPY.text.restartDone))}>
-          {COPY.action.restartHermes}
-        </Button>
-        <Button variant="ghost" size="sm" pending={gateway.pending} onClick={() => void act(() => gateway.run(), String(COPY.text.restartDone))}>
-          {COPY.action.restartGateway}
-        </Button>
-        <Button variant="ghost" size="sm" pending={repair.pending} onClick={() => void act(() => repair.run(), String(COPY.text.repairQueued))}>
-          {COPY.action.repairHermes}
-        </Button>
+        <IconButton icon="refresh" label={COPY.tip.restartHermes} pending={restart.pending} onClick={() => void act(() => restart.run(), String(COPY.text.restartDone))} />
+        <IconButton icon="link" label={COPY.tip.restartGateway} pending={gateway.pending} onClick={() => void act(() => gateway.run(), String(COPY.text.restartDone))} />
+        <IconButton icon="tool" label={COPY.tip.repairHermes} pending={repair.pending} onClick={() => void act(() => repair.run(), String(COPY.text.repairQueued))} />
       </div>
       {error ? <Banner tone="err" title={error} /> : null}
       {note && !error ? <p className="agents-note">{note}</p> : null}
