@@ -72,3 +72,11 @@
   color: var(--ok);
   border-color: var(--ok-line);
 }
+
+.u-iconbtn-danger {
+  color: var(--err);
+}
+.u-iconbtn-danger:hover:not(:disabled) {
+  color: var(--err);
+  background: var(--err-soft);
+}

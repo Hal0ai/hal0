@@ -11,14 +11,16 @@ export interface IconButtonProps {
   disabledReason?: string
   /** A bordered square button; `ok` tints it green (a start button). */
   framed?: boolean | 'ok'
+  /** `danger` tints a destructive action (delete, remove). */
+  tone?: 'danger'
 }
 
-export function IconButton({ icon, label, onClick, pending, disabledReason, framed }: IconButtonProps) {
+export function IconButton({ icon, label, onClick, pending, disabledReason, framed, tone }: IconButtonProps) {
   const off = pending || disabledReason !== undefined
   return (
     <button
       type="button"
-      className={`u-iconbtn${framed ? ' u-iconbtn-framed' : ''}${framed === 'ok' ? ' u-iconbtn-ok' : ''}`}
+      className={`u-iconbtn${framed ? ' u-iconbtn-framed' : ''}${framed === 'ok' ? ' u-iconbtn-ok' : ''}${tone === 'danger' ? ' u-iconbtn-danger' : ''}`}
       aria-label={label}
       data-tip={disabledReason ?? label}
       disabled={off}

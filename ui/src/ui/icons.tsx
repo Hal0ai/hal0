@@ -50,6 +50,9 @@ export type IconName =
   | 'hash'
   | 'mic'
   | 'speaker'
+  | 'download'
+  | 'export'
+  | 'import'
   | 'chip'
 
 export const ICON_PATHS: Record<IconName, string> = {
@@ -103,5 +106,8 @@ export const ICON_PATHS: Record<IconName, string> = {
   'chip': '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx=".8"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/>',
   'hash': '<path d="M9 4 7 20M17 4l-2 16M4 9h17M3 15h17"/>',
   'mic': '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+  'download': '<path d="M12 3v12M8 11l4 4 4-4"/><path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>',
+  'export': '<path d="M12 15V4M8 8l4-4 4 4"/><path d="M5 13v6h14v-6"/>',
+  'import': '<path d="M12 3v9M8 8l4 4 4-4"/><path d="M3 13h5l1 2h6l1-2h5v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/>',
   'speaker': '<path d="M4 10v4h3l5 4V6l-5 4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/>',
 }
