@@ -5,6 +5,7 @@ import { mount } from '../../../test/mount'
 import { mockState, resolveMock } from '../../../mocks/v2/handlers'
 import type { BankRow } from '../../../api/v2/memory'
 import type { MemoryItem } from '../../../api/v2/types'
+import { useToastStore } from '../../../ui/toastStore'
 import { MemoryView } from '../MemoryView'
 import { MemoriesTab } from '../MemoriesTab'
 import { COPY } from '../copy'
@@ -305,6 +306,14 @@ describe('memory drawer', () => {
     const del = [...document.querySelectorAll('.u-ov-foot button')].find((b) => b.getAttribute('aria-label') === COPY.action.delete) as HTMLElement
     await click(del)
     await settle()
+    expect(fetchMock.mock.calls.some((c) => (c[1] as { method?: string } | undefined)?.method === 'DELETE')).toBe(false)
+    const modal = document.querySelector('.u-modal') as HTMLElement
+    expect(modal.textContent).toContain('Permanent - removed from recall and the graph, with a durable audit row')
+    const confirm = [...modal.querySelectorAll('button')].find((b) => b.textContent === COPY.action.deleteFact) as HTMLElement
+    await click(confirm)
+    await settle()
+    expect(fetchMock.mock.calls.some((c) => (c[1] as { method?: string } | undefined)?.method === 'DELETE')).toBe(true)
+    expect(useToastStore.getState().items.map((t) => t.text)).toContain('Delete failed: delete failed')
     expect(rowsOf(m).length).toBe(before)
     m.unmount()
   })

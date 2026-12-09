@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Button, ConfirmModal, Field, Modal, PageHeader, Tabs, TextInput, copyWithToast } from '../../ui'
+import type { MemoryItem } from '../../api/v2/types'
+import { Button, ConfirmModal, Field, Modal, PageHeader, Tabs, TextInput, copyWithToast, toast } from '../../ui'
 import { toRunInActivity } from '../../app/links'
 import { toHash, type Route } from '../../app/route'
 import { useAgents } from '../../api/v2/agents'
@@ -83,6 +84,7 @@ export function MemoryView({ route }: { route: Route }) {
 
   const [running, setRunning] = useState<string | null>(null)
   const [emptyTarget, setEmptyTarget] = useState<BankRow | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<MemoryItem | null>(null)
   const [adding, setAdding] = useState(false)
   const [draft, setDraft] = useState('')
 
@@ -281,12 +283,7 @@ export function MemoryView({ route }: { route: Route }) {
           onEdit={(text) => {
             void edit.run({ bank: selected.bank, id: selected.id, text }).catch(() => undefined)
           }}
-          onDelete={() => {
-            void del
-              .run({ bank: selected.bank, id: selected.id })
-              .then(() => go({ id: null }))
-              .catch(() => undefined)
-          }}
+          onDelete={() => setDeleteTarget(selected)}
           onMarkWrong={() => {
             void edit.run({ bank: selected.bank, id: selected.id, wrong: true }).catch(() => undefined)
           }}
@@ -326,6 +323,25 @@ export function MemoryView({ route }: { route: Route }) {
           <TextInput value={draft} onChange={setDraft} label={COPY.label.memoryText} />
         </Field>
       </Modal>
+
+      <ConfirmModal
+        title={COPY.action.deleteFact}
+        open={deleteTarget !== null}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          if (!deleteTarget) return
+          try {
+            await del.run({ bank: deleteTarget.bank, id: deleteTarget.id })
+          } catch (e) {
+            toast(`Delete failed: ${e instanceof Error ? e.message : String(e)}`)
+            throw e
+          }
+          go({ id: null })
+        }}
+        confirmLabel={COPY.action.deleteFact}
+      >
+        <p>{COPY.tip.deleteFact}</p>
+      </ConfirmModal>
 
       <ConfirmModal
         title={COPY.action.emptyBank}
