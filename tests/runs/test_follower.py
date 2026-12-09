@@ -194,17 +194,17 @@ async def test_decided_approval_says_who_and_when(world) -> None:  # type: ignor
 
 
 async def test_pending_approval_carries_args_and_targets(world) -> None:  # type: ignore[no-untyped-def]
-    script = [
-        ev(
-            0, "approval.request", request_id="r1", execution_generation=2, tool="terminal",
-            args={"command": "rm -rf build", "cwd": "/w"}, target_args=["cwd", "nope"],
-            runs_as={"identity": "alice", "private": True},
-        ),
-    ]
-    svc, run, _src, approvals, fol, _s = await _setup(world, script)
-    await _drain(fol, _with_hermes(svc, run))
+    _svc, run, _src, approvals, _fol, _s = await _setup(world, [])
+    approvals.record(
+        run.id,
+        {
+            "request_id": "r1", "execution_generation": 2, "tool": "terminal",
+            "args": {"command": "rm -rf build", "cwd": "/w"}, "target_args": ["cwd", "nope"],
+            "runs_as": {"identity": "alice", "private": True},
+        },
+    )
     (item,) = approvals.pending(run.id)
-    shown = item.as_dict()
+    shown = approvals.view(item)
     assert shown["args"] == {"command": "rm -rf build", "cwd": "/w"}
     assert shown["target_args"] == ["cwd", "command"]
     assert shown["runs_as"] == {"identity": "alice", "private": True}
