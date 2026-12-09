@@ -49,4 +49,4 @@ def test_a_failed_health_post_never_raises(calls: Calls, ctx: FakeCtx) -> None:
 def test_plugin_declares_the_hermes_api_from_f0() -> None:
     manifest = yaml.safe_load(Path(bundle.__file__).with_name("plugin.yaml").read_text())
     assert manifest["hermes_plugin_api"] == health.HERMES_PLUGIN_API == "0.23.3"
-    assert set(health.PIECES) == {"provider", "memory", "map", "runs", "events"}
+    assert set(health.PIECES) == {"provider", "memory", "map", "runs", "events", "admin"}

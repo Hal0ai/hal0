@@ -1,4 +1,4 @@
-# hal0 plugin bundle for Hermes: provider, memory, map, runs and events,
+# hal0 plugin bundle for Hermes: provider, memory, map, runs, events and granted operator tools,
 # each loaded on its own so one failing piece never takes the others down.
 name: hal0
 kind: standalone

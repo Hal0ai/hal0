@@ -121,3 +121,55 @@ def test_remember_retries_private_when_shared_is_refused(monkeypatch) -> None:
     with contextlib.suppress(_http.Hal0Error):
         memory.remember({"text": "x", "private": False})
     assert len(sent) == 1
+
+
+def _listing(*names: str) -> dict:
+    tools = [
+        {"name": n, "description": f"{n} tool", "inputSchema": {"type": "object"}} for n in names
+    ]
+    return {"jsonrpc": "2.0", "id": 1, "result": {"tools": tools}}
+
+
+def test_admin_piece_registers_exactly_the_granted_tools(calls: Calls, ctx: FakeCtx) -> None:
+    from hal0.agents.hermes.bundle import admin
+
+    calls.answers[("POST", "/mcp")] = _listing("slot_list", "enable_auto_memory", "hal0-map")
+    admin.register(ctx)
+    assert set(ctx.tools) == {"slot_list", "hal0-map"}  # the always-on tool stays with its piece
+    assert calls.log[0][2]["method"] == "tools/list"  # type: ignore[index]
+
+
+def test_admin_piece_registers_none_without_a_grant(calls: Calls, ctx: FakeCtx) -> None:
+    from hal0.agents.hermes.bundle import admin
+
+    calls.answers[("POST", "/mcp")] = _listing()
+    admin.register(ctx)
+    assert ctx.tools == {}
+
+
+def test_admin_piece_failure_registers_none_and_logs_no_key(
+    calls: Calls, ctx: FakeCtx, caplog
+) -> None:
+    from hal0.agents.hermes.bundle import admin
+
+    calls.error = _http.Hal0Error(401, "bad key h0k_SECRET")
+    admin.register(ctx)
+    assert ctx.tools == {}
+    assert "h0k_SECRET" not in caplog.text
+
+
+def test_admin_tool_call_goes_to_the_surface_and_reports_a_refusal(
+    calls: Calls, ctx: FakeCtx
+) -> None:
+    from hal0.agents.hermes.bundle import admin
+
+    calls.answers[("POST", "/mcp")] = _listing("slot_list")
+    admin.register(ctx)
+    calls.answers[("POST", "/mcp")] = {
+        "result": {"content": [{"type": "text", "text": "unknown tool"}], "isError": True}
+    }
+    out = json.loads(ctx.tools["slot_list"]({"a": 1}))
+    assert out == {"error": "unknown tool"}
+    method, path, body = calls.log[-1]
+    assert (method, path) == ("POST", "/mcp")
+    assert body["params"] == {"name": "slot_list", "arguments": {"a": 1}}  # type: ignore[index]
