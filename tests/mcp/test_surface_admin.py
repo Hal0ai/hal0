@@ -201,3 +201,40 @@ def test_memory_tools_need_the_shared_grant_as_well(
     assert refused is (not allowed), r.text
     if not allowed:
         assert seen == [] and queue.list_pending() == []
+
+
+GATED_AT_AGENT_TIER = [
+    "config_write",
+    "provider_credential_write",
+    "mcp_server_install",
+    "mcp_server_uninstall",
+    "mcp_server_config_write",
+    "mcp_server_action",
+    "service_action",
+    "component_converge",
+    "slot_delete",
+    "model_delete",
+    "stack_apply",
+    "profile_delete",
+]
+
+
+@pytest.mark.parametrize("tool", GATED_AT_AGENT_TIER)
+def test_credential_config_service_and_install_tools_queue_and_do_not_run(
+    client: TestClient, store: IdentityStore, queue: ApprovalQueue, seen: list, tool: str
+) -> None:
+    schema = admin.tool_param_schema(tool)
+    args = {k: "x" for k in schema.get("required", [])}
+    r = _call(client, _key(store, "ops"), tool, args)
+    assert "pending_approval" in r.text, r.text
+    assert seen == []
+    assert [p["tool"] for p in queue.list_pending()] == [tool]
+
+
+def test_settings_apply_plan_is_a_read_only_preview_and_runs(
+    client: TestClient, store: IdentityStore, seen: list
+) -> None:
+    assert "settings_apply_plan" in admin.AUTONOMOUS_READ_TOOLS
+    r = _call(client, _key(store, "ops"), "settings_apply_plan")
+    assert r.json()["result"].get("isError") is not True, r.text
+    assert [c["tool"] for c in seen] == ["settings_apply_plan"]
