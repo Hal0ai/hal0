@@ -7,9 +7,10 @@ export const text = {
   count: (on: number, total: number) => `${on} of ${total}`,
   needLook: (n: number) => (n === 1 ? '1 thing needs a look' : `${n} things need a look`),
   failedStores: (n: number) => `${n} ${n === 1 ? 'memory' : 'memories'} failed to store`,
-  consolidationFailed: (bank: string) => `Consolidation failed in ${bank}`,
+  // The figure counts memories (failed_consolidation), not runs: every run finished.
+  consolidationFailed: (bank: string, n: number) => `${n} ${n === 1 ? 'memory' : 'memories'} could not be consolidated in ${bank}`,
   consolidationFailedTip: (n: number) =>
-    `${n === 1 ? 'The last run' : `${n} runs`} did not finish. Its memories are kept and are tried again when you run it.`,
+    `${n === 1 ? 'This memory is' : 'These memories are'} kept as they are. Running it again often fails the same way: the model's answer exceeds the output limit.`,
   waitingStores: (n: number) => `${n} ${n === 1 ? 'memory is' : 'memories are'} waiting to be stored`,
   backlogOps: (n: number) => `${n} memories are waiting to be stored`,
   backlogCons: (n: number, bank: string) => `${n} memories are waiting to be merged in ${bank}`,
@@ -44,7 +45,7 @@ const STATE = {
   on: 'Consolidation on',
   off: 'Consolidation off',
   running: 'Consolidation running',
-  failed: 'The last consolidation failed',
+  failed: 'Some memories could not be consolidated',
   engineOn: 'Memory engine running',
   engineOff: 'Memory engine stopped',
   fresh: 'Fresh',

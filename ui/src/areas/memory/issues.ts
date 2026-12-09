@@ -52,7 +52,7 @@ export function buildIssues(i: IssueInput): Issue[] {
       out.push({
         id: `consolidation-${b.id}`,
         tone: 'err',
-        title: text.consolidationFailed(b.name),
+        title: text.consolidationFailed(b.name, n),
         detail: text.consolidationFailedTip(n),
         actions: [{ key: 'run', label: COPY.action.runAgain, pending: i.running === b.id, onClick: () => i.runBank(b.id) }],
       })
