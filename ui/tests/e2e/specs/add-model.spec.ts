@@ -64,7 +64,7 @@ forEachViewport('add a model: a partly failed add keeps the refused file selecte
 
 forEachViewport('add a model: Hugging Face shows the suggestion, pulls with progress and ends on the box', async ({ page }) => {
   const dialog = await open(page)
-  await dialog.getByRole('button', { name: 'Hugging Face' }).click()
+  await dialog.getByRole('tab', { name: 'Hugging Face' }).click()
   await dialog.getByRole('textbox', { name: 'Repository' }).fill('Qwen/Qwen3-VL-8B-GGUF')
   await dialog.getByRole('button', { name: 'Look up' }).click()
   await expect(dialog.getByTestId('quant-row')).toHaveCount(3)
@@ -82,7 +82,7 @@ forEachViewport('add a model: Hugging Face shows the suggestion, pulls with prog
 
 forEachViewport('add a model: a pull can be stopped and resumed', async ({ page }) => {
   const dialog = await open(page)
-  await dialog.getByRole('button', { name: 'Hugging Face' }).click()
+  await dialog.getByRole('tab', { name: 'Hugging Face' }).click()
   await dialog.getByRole('textbox', { name: 'Repository' }).fill('Qwen/Qwen3-8B-GGUF')
   await dialog.getByRole('button', { name: 'Look up' }).click()
   await dialog.getByRole('button', { name: 'Pull' }).click()
@@ -95,7 +95,7 @@ forEachViewport('add a model: a pull can be stopped and resumed', async ({ page 
 
 forEachViewport('add a model: a failed pull and a pull that ran out of disk say so', async ({ page }) => {
   const dialog = await open(page)
-  await dialog.getByRole('button', { name: 'Hugging Face' }).click()
+  await dialog.getByRole('tab', { name: 'Hugging Face' }).click()
   await dialog.getByRole('textbox', { name: 'Repository' }).fill('mock/flaky')
   await dialog.getByRole('button', { name: 'Look up' }).click()
   await dialog.getByRole('button', { name: 'Pull' }).click()
@@ -103,7 +103,7 @@ forEachViewport('add a model: a failed pull and a pull that ran out of disk say 
   await shot(page, 'add-hf-failed')
   await dialog.getByRole('button', { name: 'Dismiss' }).click()
   const again = await open(page)
-  await again.getByRole('button', { name: 'Hugging Face' }).click()
+  await again.getByRole('tab', { name: 'Hugging Face' }).click()
   await again.getByRole('textbox', { name: 'Repository' }).fill('mock/no-disk')
   await again.getByRole('button', { name: 'Look up' }).click()
   await again.getByRole('button', { name: 'Pull' }).click()
@@ -114,7 +114,7 @@ forEachViewport('add a model: a failed pull and a pull that ran out of disk say 
 
 forEachViewport('add a model: a repository that is missing or empty, and a search', async ({ page }) => {
   const dialog = await open(page)
-  await dialog.getByRole('button', { name: 'Hugging Face' }).click()
+  await dialog.getByRole('tab', { name: 'Hugging Face' }).click()
   await failRoute(page, 'POST', /\/api\/models\/inspect$/, 404)
   await dialog.getByRole('textbox', { name: 'Repository' }).fill('mock/missing')
   await dialog.getByRole('button', { name: 'Look up' }).click()
@@ -134,7 +134,7 @@ forEachViewport('add a model: a catalog row opens the dialog on the catalog and 
   await page.locator('.u-seg-opt').nth(1).click()
   await page.getByRole('button', { name: 'Pull' }).first().click()
   const dialog = page.locator('.u-modal')
-  await expect(dialog.getByRole('button', { name: 'Model catalog' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(dialog.getByRole('tab', { name: 'Model catalog' })).toHaveAttribute('aria-selected', 'true')
   await expect(dialog.getByTestId('quant-row').first()).toBeVisible()
   await shot(page, 'add-catalog')
   await fits(page)
