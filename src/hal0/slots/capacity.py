@@ -566,6 +566,14 @@ async def _runtime_inspect_mem_bytes(slot_name: str) -> int:
     (:func:`_container_cgroup_mem_bytes`) can fall back to the systemd
     unit's own ``MemoryCurrent``.
     """
+    cg_rel = await _runtime_cgroup_rel(slot_name)
+    if cg_rel is None:
+        return 0
+    return _read_cgroup_file_int(cg_rel, "memory.current")
+
+
+async def _runtime_cgroup_rel(slot_name: str) -> str | None:
+    """The cgroupv2 path of the podman/docker container backing *slot_name*; None on any error."""
     import shutil
 
     # Resolve the container runtime binary (podman preferred over docker).
@@ -576,12 +584,12 @@ async def _runtime_inspect_mem_bytes(slot_name: str) -> int:
             runtime = found
             break
     if runtime is None:
-        return 0
+        return None
 
     try:
         container_name = slot_container_name(_instance_token(slot_name))
     except Hal0Error:
-        return 0  # a token that is not one path component names no container
+        return None  # a token that is not one path component names no container
     try:
         proc = await asyncio.create_subprocess_exec(
             runtime,
@@ -595,29 +603,75 @@ async def _runtime_inspect_mem_bytes(slot_name: str) -> int:
         )
         out, _ = await asyncio.wait_for(proc.communicate(), timeout=1.5)
     except (TimeoutError, FileNotFoundError, OSError):
-        return 0
+        return None
     if proc.returncode != 0:
-        return 0
+        return None
     try:
         pid = int(out.decode("utf-8", errors="replace").strip() or 0)
     except ValueError:
         pid = 0
     if pid <= 0:
-        return 0
+        return None
+    return _cgroup_rel_of_pid(pid)
+
+
+def _cgroup_rel_of_pid(pid: int) -> str | None:
+    """The cgroupv2 path (relative to ``/sys/fs/cgroup``) of *pid*; None when unreadable."""
     try:
         with open(f"/proc/{pid}/cgroup", encoding="utf-8") as f:
             cg_line = f.readline().strip()
     except OSError:
-        return 0
+        return None
     # cgroupv2 unified hierarchy line: "0::/system.slice/podman-<id>.scope"
     if "::" not in cg_line:
-        return 0
-    cg_rel = cg_line.split("::", 1)[1].lstrip("/")
+        return None
+    return cg_line.split("::", 1)[1].lstrip("/")
+
+
+def _read_cgroup_file_int(cg_rel: str, name: str) -> int:
     try:
-        with open(f"/sys/fs/cgroup/{cg_rel}/memory.current", encoding="utf-8") as f:
+        with open(f"/sys/fs/cgroup/{cg_rel}/{name}", encoding="utf-8") as f:
             return int(f.read().strip() or 0)
     except (OSError, ValueError):
         return 0
+
+
+def _cgroup_anon_bytes(cg_rel: str) -> int:
+    """``anon`` from the cgroup's ``memory.stat``: the memory only this slot holds.
+
+    ``memory.current`` also counts file pages (the mmapped model), which the host's
+    ``MemAvailable`` already reports as free; only anon comes back when the slot unloads (#4600).
+    0 when the file or the key is unreadable.
+    """
+    try:
+        with open(f"/sys/fs/cgroup/{cg_rel}/memory.stat", encoding="utf-8") as f:
+            for line in f:
+                key, _, value = line.partition(" ")
+                if key == "anon":
+                    return max(0, int(value.strip() or 0))
+    except (OSError, ValueError):
+        return 0
+    return 0
+
+
+async def _container_cgroup_anon_bytes(slot_name: str) -> int:
+    """Anonymous memory (``memory.stat`` ``anon``) of the cgroup backing *slot_name*; 0 if unread.
+
+    Same two probes as :func:`_container_cgroup_mem_bytes`: the runtime container's cgroup,
+    then the slot unit's ``ControlGroup`` (readable without privilege, #1839).
+    """
+    pid_cg = await _runtime_cgroup_rel(slot_name)
+    if pid_cg is not None:
+        anon = _cgroup_anon_bytes(pid_cg)
+        if anon > 0:
+            return anon
+    try:
+        unit = slot_unit_name(_instance_token(slot_name))
+    except Hal0Error:
+        return 0
+    props = await systemd_props(unit, "ControlGroup")
+    cg = (props.get("ControlGroup") or "").lstrip("/")
+    return _cgroup_anon_bytes(cg) if cg else 0
 
 
 def _instance_token(slot_name: str) -> str:
@@ -907,7 +961,7 @@ async def build_per_slot(
         # :func:`_artefact_token`: a set ``slot_id`` is not that signal,
         # because ``fold_identity()`` stamps one on every boot without
         # renaming anything.
-        rss_mb = 0.0  # the cgroup's own reading; 0 when none was read (a starting slot, no probe)
+        rss_mb = 0.0  # the cgroup's anon memory; 0 when none was read (a starting slot, no probe)
         if state == _STARTING_STATE:
             # Still coming up (include_starting): the container's cgroup is far
             # below what it is about to hold, so the estimate is the footprint.
@@ -917,7 +971,11 @@ async def build_per_slot(
             cgroup_bytes = await _container_cgroup_mem_bytes(artefact_token)
             cgroup_mb = round(cgroup_bytes / (1024.0 * 1024.0), 1)
             resident_mb = max(cgroup_mb, estimate_mb)
-            rss_mb = cgroup_mb
+            # Only anon comes back on unload; the cgroup total also holds the mmapped
+            # model's page cache, which the host's MemAvailable already counts free (#4600).
+            rss_mb = round(
+                await _container_cgroup_anon_bytes(artefact_token) / (1024.0 * 1024.0), 1
+            )
 
         # ── VRAM vs. RAM attribution (#1796, #1839) ─────────────────────
         # ``backend`` here is the normalized effective-backend token from
@@ -1098,6 +1156,7 @@ class CapacitySnapshot:
 __all__ = [
     "CapacityProbeError",
     "CapacitySnapshot",
+    "_container_cgroup_anon_bytes",
     "_container_cgroup_mem_bytes",
     "_host_has_capable_gpu",
     "build_per_slot",

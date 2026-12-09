@@ -210,8 +210,8 @@ def build_memory_budget(
     reads high by the difference while the engine is idle or down (#3071).
 
     ``render_ram_free_gb`` also credits, in a container (``ram.source == "container"``),
-    the measured RSS (``per_slot`` ``rss_mb``, the slot container's own cgroup reading, the
-    figure :mod:`hal0.slots.metrics_collect` calls ``mem_rss_mb``) of
+    the measured anonymous memory (``per_slot`` ``rss_mb``: ``memory.stat`` ``anon`` of the
+    slot's cgroup, never its file cache) of
     the slots in ``unload_slots``, the ones image mode will unload (#4600). A container's
     cgroup does not charge GTT, so the pool rule below never applies there, yet the slots'
     own RAM does come back. ``None`` (the arbiter's set not known yet), a slot that is
@@ -226,9 +226,9 @@ def build_memory_budget(
     and no more can come back than the pool holds. A starting slot is not
     credited: the switch does not unload it. The GTT rule credits nothing in a container:
     an LXC guest's GTT is not charged to its RAM. A container instead credits its unloaded
-    slots' own RAM (``unload_slots``, #4600). The cgroup reading it uses includes page
-    cache, which ``MemAvailable`` already counts as free, so the credit can read high by
-    that much (``ram.limit_gb`` still caps the sum).
+    slots' own anonymous RAM (``unload_slots``, #4600). Their file cache (the mmapped model)
+    is left out: ``MemAvailable`` already counts it as free, so crediting it would count it
+    twice (#3072). ``ram.limit_gb`` still caps the sum.
     """
     if not gpu_capable or sample is None:
         return _without_a_pool(ram)

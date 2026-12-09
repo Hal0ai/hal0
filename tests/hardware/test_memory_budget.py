@@ -613,6 +613,16 @@ def test_a_container_credits_the_measured_rss_of_the_slots_the_switch_unloads() 
     )  # brain is not unloaded
 
 
+def test_a_cache_dominated_slot_credits_only_its_anon_part() -> None:
+    # The slot's cgroup holds 20 GB, 19 GB of it the mmapped model's page cache that
+    # MemAvailable already counts free. ``rss_mb`` is the anon 1 GB, so 1 GB is credited.
+    rows = _with_rss(REFERENCE_ROWS, utility=1.0)
+    rows["utility"]["mem_mb"] = 20.0 * 1024.0
+    budget = _reference_budget(per_slot=rows, unload_slots=frozenset({"utility"}))
+
+    assert budget.render_ram_free_gb == pytest.approx(44.0 + 1.0, abs=0.1)
+
+
 def test_a_container_credit_never_lifts_ram_past_its_limit() -> None:
     rows = _with_rss(REFERENCE_ROWS, utility=40.0)
     budget = _reference_budget(per_slot=rows, unload_slots=frozenset({"utility"}))
