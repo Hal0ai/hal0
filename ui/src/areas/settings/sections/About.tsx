@@ -1,7 +1,7 @@
 import { useHardware } from '../../../api/hooks/useHardware'
 import { useSettings, useSettingsUpdate } from '../../../api/hooks/useSettings'
 import { useUpdateState } from '../../../api/hooks/useUpdates'
-import { Button, Card, Icon, Switch, copyWithToast } from '../../../ui'
+import { Card, Icon, IconButton, Switch, copyWithToast } from '../../../ui'
 import { useApplyClass } from '../apply-class'
 import { COPY, text } from '../copy'
 import { useSetting } from '../pending'
@@ -66,9 +66,7 @@ export function About() {
           {link(ISSUES, COPY.label.report)}
         </Row>
         <Row id="seAbout" label={text('copyDetails')} desc={COPY.tip.copyDetails}>
-          <Button variant="ghost" size="sm" icon="copy" onClick={() => void copyWithToast(details)}>
-            {COPY.action.copy}
-          </Button>
+          <IconButton icon="copy" label={COPY.action.copy} onClick={() => void copyWithToast(details)} />
         </Row>
       </Card>
       <Card title={COPY.label.telemetry}>

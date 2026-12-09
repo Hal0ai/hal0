@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useActivityHistorical, useActivityStream } from '../../api/hooks/useActivity'
 import { toRunInActivity } from '../../app/links'
 import { toHash, useRoute, type Route } from '../../app/route'
-import { AgentMark, Button, Card, Chip, Drawer, EmptyState, Icon, KeyValue, ListGrid, Menu, Select, SlotPill, StateMark, TextInput, relTime, type Column } from '../../ui'
+import { AgentMark, Button, Card, Chip, Drawer, EmptyState, Icon, IconButton, KeyValue, ListGrid, Menu, Select, SlotPill, StateMark, TextInput, relTime, type Column } from '../../ui'
 import { useSlots } from '../../api/hooks/useSlots'
 import { COPY } from './copy'
 import { buildExport, distinct, inRange, EVENT_RANGES, eventRange, eventRows, formatValue, mergeEvents, outcomeTip, outcomeTone, severityOf, whoTip, type EventRow } from './events'
@@ -148,9 +148,7 @@ export function EventsTab({ route }: { route: Route }) {
         <Menu
           label={COPY.action.export}
           trigger={
-            <Button variant="ghost" size="sm" icon="down">
-              {COPY.action.export}
-            </Button>
+            <IconButton icon="export" label={COPY.action.export} />
           }
           items={[
             { key: 'csv', label: COPY.action.csv, onSelect: () => download('csv') },
