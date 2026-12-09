@@ -43,6 +43,17 @@ from tests.fixtures.memory_budget import MemoryBudgetStub
 
 
 @pytest.fixture(autouse=True)
+def image_engine_present(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests judge the render path, so the host has an engine (a ROCm lane) in them.
+
+    The no-engine refusal (#4601) has its own tests below, which patch this back to empty.
+    """
+    from hal0.capabilities import catalog
+
+    monkeypatch.setattr(catalog, "comfyui_backends", lambda: ["gpu-vulkan"])
+
+
+@pytest.fixture(autouse=True)
 def comfyui_data_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The ComfyUI models tree under ``tmp_path``: resolution reads it for install state."""
     root = tmp_path / "comfyui-data"
@@ -2045,3 +2056,44 @@ def test_v1_images_saves_a_record_with_what_the_render_reported(
     assert rec["agent"] in {image_cache.OPERATOR_ASKER, image_cache.UNKNOWN_ASKER}
     assert rec["asker_kind"] == rec["agent"]
     assert rec["bytes"] > 0
+
+
+def test_v1_images_no_engine_names_the_reason_and_touches_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No ROCm lane (#4601): the refusal is ``image.no_engine`` with the engine reason.
+
+    It comes before the fit check, the arbiter and the dispatch, so none of them runs.
+    """
+    from hal0.api.routes import v1
+    from hal0.capabilities import catalog
+
+    monkeypatch.setattr(catalog, "comfyui_backends", lambda: [])
+    _install("sdxl-turbo")
+    calls: list[str] = []
+
+    class _SpyArbiter:
+        async def ensure_img(self) -> None:
+            calls.append("ensure_img")
+
+        def image_job(self) -> Any:
+            calls.append("image_job")
+            raise AssertionError("image_job must not open")
+
+    class _SpyManager:
+        arbiter = _SpyArbiter()
+
+        async def iter_configs(self) -> list[dict[str, Any]]:
+            return []
+
+    async def _fit(*_a: Any, **_k: Any) -> None:
+        calls.append("fit")
+
+    monkeypatch.setattr(v1, "_refuse_image_that_wont_fit", _fit)
+    client.app.state.slot_manager = _SpyManager()
+    r = client.post("/v1/images/generations", json={"model": "sdxl-turbo", "prompt": "a cat"})
+    assert r.status_code == 503
+    error = r.json()["error"]
+    assert error["code"] == "image.no_engine"
+    assert error["message"] == catalog.COMFYUI_NO_ENGINE_REASON
+    assert calls == []

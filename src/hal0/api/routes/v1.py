@@ -52,6 +52,7 @@ from hal0.dispatcher.lane_pin import (
     set_upstream_only,
 )
 from hal0.dispatcher.stream_usage import ensure_include_usage, strip_usage_only_chunk
+from hal0.errors import Hal0Error
 from hal0.memory.extraction_env import MEMORY_ALIAS
 from hal0.normalize.output_cap import MAX_TOKENS_HEADER, apply_output_cap, parse_output_cap
 from hal0.slots.abandon import ClientGoneProbe, abandon_probe
@@ -2814,6 +2815,29 @@ async def _client_has_gone(request: Request) -> bool:
     return message.get("type") == "http.disconnect"
 
 
+class ImageNoEngine(Hal0Error):
+    """503 ``image.no_engine``: this host has no image engine, and the message says why.
+
+    Same class as ``gpu.img_not_ready`` (arbiter.py, 503): the service cannot render here.
+    The ``image.wont_fit`` refusal below is a 422 about one request's size, which is not this.
+    """
+
+    code = "image.no_engine"
+    status = 503
+
+
+def _refuse_image_without_engine() -> None:
+    """Raise ``image.no_engine`` when no ComfyUI backend can run on this host (#4601).
+
+    Runs before the fit preflight and before any load, wake or ``ensure_img``: without an
+    engine those would answer ``image.wont_fit`` or ``gpu.img_not_ready`` and hide the cause.
+    """
+    from hal0.capabilities.catalog import COMFYUI_NO_ENGINE_REASON, comfyui_backends
+
+    if not comfyui_backends():
+        raise ImageNoEngine(COMFYUI_NO_ENGINE_REASON)
+
+
 async def _refuse_image_that_wont_fit(
     request: Request, resolved: ResolvedImageModel, body: dict[str, Any]
 ) -> None:
@@ -3023,9 +3047,10 @@ async def images_generations(request: Request, dispatcher: DispatcherDep) -> Res
     if not body.get("size"):
         body["size"] = resolved.defaults["size"]
 
-    # 3. Fit preflight (ADR-0039): a render the memory budget cannot hold is refused here,
-    #    before the arbiter unloads a single GPU slot to make room for it. Unknown is
+    # 3. Engine check (#4601), then the fit preflight (ADR-0039): a render the memory
+    #    budget cannot hold is refused here, before the arbiter unloads a single GPU slot to make room for it. Unknown is
     #    never a refusal, and `extra_body.hal0_skip_fit_check: true` opts out.
+    _refuse_image_without_engine()
     await _refuse_image_that_wont_fit(request, resolved, body)
 
     # 4. GPU arbitration (Phase D, spec §7) — BEFORE dispatch so the img

@@ -50,6 +50,14 @@ _DISPATCHABLE_STATES = frozenset({SlotState.READY, SlotState.SERVING, SlotState.
 
 
 @pytest.fixture(autouse=True)
+def _image_engine_present(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests judge the switch, so the host has an image engine (#4601 refuses without)."""
+    from hal0.capabilities import catalog
+
+    monkeypatch.setattr(catalog, "comfyui_backends", lambda: ["gpu-vulkan"])
+
+
+@pytest.fixture(autouse=True)
 def _no_handoff(monkeypatch: pytest.MonkeyPatch) -> None:
     """No editor hand-off after a switch: these tests chat right after a render."""
     monkeypatch.setattr(arbiter_mod, "_GATE_HANDOFF_S", 0.0)
