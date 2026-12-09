@@ -2,7 +2,7 @@
 // with it.
 import { useState } from 'react'
 import type { Agent, Project, Session, SlotLike } from '../../api/v2/types'
-import { Button, ConfirmModal, Drawer, Segmented, bytes } from '../../ui'
+import { ConfirmModal, Drawer, IconButton, Segmented, bytes } from '../../ui'
 import { COPY, TEXT } from './copy'
 import { MergingSettings } from './MergingSettings'
 import { ProjectHome } from './ProjectHome'
@@ -49,13 +49,9 @@ export function ProjectDrawer({
       onClose={onClose}
       footer={
         <>
-          <Button variant="ghost" size="sm" onClick={() => setConfirming(true)}>
-            {COPY.action.delete}
-          </Button>
+          <IconButton icon="edit" label={COPY.action.edit} onClick={() => onEdit(project)} />
           <span className="chat-spacer" />
-          <Button variant="ghost" size="sm" onClick={() => onEdit(project)}>
-            {COPY.action.edit}
-          </Button>
+          <IconButton icon="trash" tone="danger" label={COPY.action.delete} onClick={() => setConfirming(true)} />
         </>
       }
     >

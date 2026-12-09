@@ -4,7 +4,7 @@ import { chatSlots } from '../../api/v2/chat'
 import type { Agent, Project, SlotLike } from '../../api/v2/types'
 import { toSlot } from '../../app/links'
 import { toHash } from '../../app/route'
-import { Button, Icon, IconButton, Menu, SlotPill, bytes } from '../../ui'
+import { Icon, IconButton, Menu, SlotPill, bytes } from '../../ui'
 import { slotLoaded } from './agentInfo'
 import { agentMenuItems } from './agentMenu'
 import { ComposerPopover } from './ComposerPopover'
@@ -419,9 +419,7 @@ export function Composer({
         <span className="chat-spacer" />
         {running ? (
           <>
-            <Button variant="ghost" size="sm" icon="stop" onClick={() => void onStop()}>
-              {COPY.action.stop}
-            </Button>
+            <IconButton icon="stop" label={COPY.action.stop} onClick={() => void onStop()} />
             <button
               type="button"
               className="chat-send chat-send-steer"
