@@ -288,10 +288,10 @@ def test_timeout_without_metrics_is_cached_as_unknown(
     assert len(fake.probe_bodies) == 1
 
 
-def test_modelless_memory_slot_probes_the_resolved_anchor(
+def test_modelless_memory_slot_is_not_measured_on_the_agent(
     stub: StubWrapper, client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#3837: a model-less ``memory`` slot is measured where ``hal0/memory`` lands."""
+    """#4591: a model-less ``memory`` slot waits; the agent is never probed in its place."""
     from hal0.normalize.resolver import SlotView
 
     stub.extraction_slot = "memory"
@@ -313,12 +313,16 @@ def test_modelless_memory_slot_probes_the_resolved_anchor(
         return [SlotView("agent", "cpu", "m-a", 4096)]
 
     monkeypatch.setattr("hal0.api.routes.v1._normalize_slot_views", _views)
-    probed = _fake_slots(monkeypatch, p8081=FAST, p8082=FAST)
+    probed: list[int] = []
+
+    async def _measure(slot: str, port: int, **kw: Any) -> Any:
+        probed.append(port)
+        return await _real_measure(slot, port, transport=FakeSlot(**FAST).transport, **kw)
+
+    monkeypatch.setattr(extraction_env, "measure_extraction_throughput", _measure)
 
     body = client.post("/api/memory/graph/throughput").json()["throughput"]
 
-    assert probed == [8081]
+    assert 8081 not in probed
     assert body["slot"] == "memory"
-    assert body["served_by"] == "agent"
-    assert body["verdict"] == "ok"
-    assert "served by 'agent'" in body["message"]
+    assert body["served_by"] != "agent"
