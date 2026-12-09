@@ -294,6 +294,17 @@ export function modelDisplayName(o: Obj, id: string): string {
   return parts.length >= 2 ? parts[parts.length - 2] : named
 }
 
+/**
+ * The name a person reads for the model a slot holds. The engine serves its one model under the
+ * alias `model`; the registry row with that id knows the real name (its folder), so resolve through it (#4572).
+ */
+export function slotModelLabel(slot: unknown, registry: ModelRow[]): string {
+  const model = slotModel(asObj(slot))
+  if (model === null) return ''
+  const row = registry.find((m) => m.id === model) ?? registry.find((m) => m.name === model || m.rawName === model)
+  return row?.name ?? model
+}
+
 /** The models with the slots that hold them. A slot reports the model by id (or the alias `model`); both match. */
 export function attachSlots(models: ModelRow[], slots: SlotRow[]): ModelRow[] {
   return models.map((m) => {

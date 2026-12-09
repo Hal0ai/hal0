@@ -1,6 +1,7 @@
 import { Banner, Button, Card, ListGrid, Menu, StateMark, Unavailable, type Column, type Tone } from '../../ui'
 import { useMemoryModels, type BankRow, type EngineSlot, type EngineState, type MemoryModels } from '../../api/v2/memory'
 import type { SlotLike } from '../../api/v2/types'
+import { useSlotModelLabel } from '../slots/useSlotModelLabel'
 import { COPY, text } from './copy'
 
 export interface ModelsTabProps {
@@ -28,7 +29,7 @@ interface OwnRow {
 
 const providerWord = (provider: string) => (!provider || provider === 'local' ? COPY.label.inEngine : provider)
 
-function ownRows(models: MemoryModels | null, consolidation: EngineSlot | null, slots: SlotLike[], consolOn: boolean): OwnRow[] {
+function ownRows(models: MemoryModels | null, consolidation: EngineSlot | null, slots: SlotLike[], consolOn: boolean, modelLabel: (slot: unknown) => string): OwnRow[] {
   const served = consolidation?.served_by ?? null
   const slot = slots.find((s) => s.name === (served ?? consolidation?.extraction_slot))
   const embeddingTone: Tone = models?.embedding.needsSwitch ? 'warn' : 'ok'
@@ -55,7 +56,7 @@ function ownRows(models: MemoryModels | null, consolidation: EngineSlot | null, 
     {
       key: 'consolidation',
       job: COPY.label.consolidation,
-      model: consolOn ? (slot?.model ?? '') : COPY.label.off,
+      model: consolOn ? (slot ? modelLabel(slot) : '') : COPY.label.off,
       where: consolidation?.extraction_slot ?? '',
       tone: !consolOn ? 'idle' : served ? 'ok' : 'err',
       tip: !consolOn ? COPY.text.consolOffText : served ? COPY.tip.runsOn : COPY.text.noConsolModel,
@@ -82,7 +83,8 @@ export function ModelsTab(props: ModelsTabProps) {
   const allOn = banks.length > 0 && consolOn === banks.length
   const allOff = consolOn === 0
   const engineOn = engine !== null && engine.enabled && engine.reachable
-  const rows = ownRows(models, consolidation, slots, consolOn > 0)
+  const modelLabel = useSlotModelLabel()
+  const rows = ownRows(models, consolidation, slots, consolOn > 0, modelLabel)
   const modelSlots = slots.filter((s) => (s.type === 'llm' || s.type === 'text') && Boolean(s.model))
   const current = consolidation?.extraction_slot ?? ''
 

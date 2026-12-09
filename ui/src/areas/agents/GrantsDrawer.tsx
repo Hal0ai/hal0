@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { isUtilitySlot, slotModel } from '../../api/v2/agents'
+import { isUtilitySlot } from '../../api/v2/agents'
+import { useSlotModelLabel } from '../slots/useSlotModelLabel'
 import type { Agent, Grants, SlotLike } from '../../api/v2/types'
 import {
   AgentMark,
@@ -99,6 +100,7 @@ const isVoiceSlot = (s: SlotLike) => s.type === 'transcription' || s.type === 't
 
 /** What this agent reaches: slots, tool servers, voice or utility slots, and the other agents. */
 export function GrantsDrawer({ agent, agents, slots, open = false, onClose = () => {}, inline, onPatch, children }: GrantsDrawerProps) {
+  const slotModel = useSlotModelLabel()
   const [draft, setDraft] = useState<Grants | null>(null)
   const [error, setError] = useState<string | null>(null)
   const confirmed = agent.grants
