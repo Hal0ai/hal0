@@ -238,6 +238,15 @@ def lexists(path: Path | str) -> bool:
     return True
 
 
+def mtime(path: Path | str) -> float | None:
+    """The modification time of ``path`` itself, looked at by descriptor without following
+    a link; ``None`` when it is absent or sits under a link that is refused."""
+    try:
+        return _lstat(Path(path)).st_mtime
+    except (OSError, nofollow.UnsafePathError):
+        return None
+
+
 def is_link(path: Path | str) -> bool:
     """Whether ``path`` itself is a symlink, or sits under a directory link that
     :func:`hal0.security.nofollow.open_dir` refuses."""

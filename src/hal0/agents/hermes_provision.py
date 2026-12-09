@@ -3856,8 +3856,11 @@ def _discovery_key_layer(live_resolve_enabled: bool, api_key: str | None = None)
 
 def _wire_default_profile(
     config_path: Path, hermes_home: Path, agent_id: str, slots: list[dict[str, Any]]
-) -> str | None:
-    """Wire the default profile like a new one (#4597); a message on failure, never a key.
+) -> tuple[str | None, bool]:
+    """Wire the default profile like a new one (#4597); ``(message on failure, changed)``, never a key.
+
+    ``changed`` is true when a file was written: a running gateway loaded its plugins before
+    that and must restart before the model is offered the hal0 tools (#4608).
 
     The identity agent exists first (the slot grant is the same one the inference key uses),
     then the bundle, key file and ``.env`` lines, then ``config.yaml``.
@@ -3876,16 +3879,18 @@ def _wire_default_profile(
         profile_model_key.ensure_default_agent(store, agent_id, names)
         files = _default_wire.provision_files(store, agent_id, hermes_home)
         if files["error"]:
-            return f"default profile hal0 plugin files not written ({files['error']})"
-        _default_wire.converge_config(
+            return f"default profile hal0 plugin files not written ({files['error']})", bool(
+                files["changed"]
+            )
+        converged = _default_wire.converge_config(
             config_path, store, agent_id, _default_wire.read_key_file(hermes_home)
         )
     except agent_files.REFUSED_ERRORS:
         raise
     except Exception as exc:
         log.warning("hermes.default_wire_failed", error=type(exc).__name__)
-        return f"default profile hal0 plugin wiring failed ({type(exc).__name__})"
-    return None
+        return f"default profile hal0 plugin wiring failed ({type(exc).__name__})", False
+    return None, bool(files["changed"] or converged)
 
 
 def _mint_default_profile_key(
@@ -4316,6 +4321,7 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
     # transaction under the root lock (#2995); the merge takes it again
     # (re-entrant). The ``config set`` calls above each held it on their own.
     refused_warning: str | None = None
+    default_wire_changed = False
     profile_key = _mint_default_profile_key(
         state.agent_id, slots_all, live_resolve_enabled, errors, config_path
     )
@@ -4357,7 +4363,9 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
                 persona_names=_hal0_persona_display_names(),
                 memory_servers=_MEMORY_REACHING_SERVERS,
             )
-            wire_error = _wire_default_profile(config_path, hermes_home, state.agent_id, slots_all)
+            wire_error, default_wire_changed = _wire_default_profile(
+                config_path, hermes_home, state.agent_id, slots_all
+            )
             if wire_error:
                 errors.append(wire_error)
             if profile_key is not None and not _secure_profile_config(config_path):
@@ -4423,6 +4431,15 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
         )
         status = PhaseStatus.FAIL
     terminal_backend_changed = backend_after != terminal_backend
+    # A gateway that started before the hal0 plugin was wired is never offered its tools
+    # (#4608). A change made by THIS run is restarted by the CLI that reads
+    # ``default_wire_changed``; a stale gateway with no change here means an earlier run
+    # wired it and the restart did not happen, which the operator has to hear about.
+    if not default_wire_changed:
+        stale_gateway = _default_wire.stale_gateway_message(hermes_home)
+        if stale_gateway is not None:
+            errors.insert(0, stale_gateway)
+            status = PhaseStatus.FAIL
     # Both stale cases point the opposite way from each other, so the line the
     # operator reads has to name the direction rather than assume opt-out.
     stale_reason = (
@@ -4446,6 +4463,7 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
             "config_path": str(config_path),
             "changed": changed,
             "terminal_backend_changed": terminal_backend_changed,
+            "default_wire_changed": default_wire_changed,
             "keys_applied": applied,
             "keys_total": len(pairs),
             "list_merge_changed": list_merge_changed,

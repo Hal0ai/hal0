@@ -905,7 +905,7 @@ def _last_report_completed_at() -> str | None:
 
 
 def _terminal_gate_changed_in_last_report(*, since: str | None = None) -> bool:
-    """Did the run that just finished change ``terminal.backend``?
+    """Did the run that just finished change ``terminal.backend`` or wire the hal0 plugin?
 
     A box with a recorded OFF decision and a pre-#2878 ``local`` backend gets
     the sentinel from a plain ``--repair`` with no terminal flag; the running
@@ -922,8 +922,10 @@ def _terminal_gate_changed_in_last_report(*, since: str | None = None) -> bool:
         return False
     phases = data.get("phases") or {}
     return any(
-        bool(((phases.get(name) or {}).get("details") or {}).get("terminal_backend_changed"))
+        bool(((phases.get(name) or {}).get("details") or {}).get(key))
         for name in ("config_write", "profile_mcp_wire", "brain_profile_mcp_wire")
+        # The hal0 plugin wired into the default profile is read at gateway start (#4608).
+        for key in ("terminal_backend_changed", "default_wire_changed")
     )
 
 
