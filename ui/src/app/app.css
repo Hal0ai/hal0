@@ -59,6 +59,20 @@
 .app-rail-dot[data-on='true'] {
   background: var(--ok);
 }
+.app-content {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.app-session {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-4);
+  border-bottom: var(--border-w) solid var(--line);
+}
 .app-main[data-area='chat'],
 .app-main[data-area='agents'] {
   --page-pad: 0;
@@ -66,6 +80,8 @@
   overflow: hidden;
 }
 .app-main {
+  flex: 1;
+  min-height: 0;
   --page-pad: var(--space-6);
   --head-pad: var(--space-6);
   min-width: 0;
@@ -113,9 +129,11 @@
   .app-rail-foot {
     display: none;
   }
+  .app-content {
+    grid-row: 1;
+  }
   .app-main {
     --page-pad: var(--space-4);
     --head-pad: var(--space-4);
-    grid-row: 1;
   }
 }

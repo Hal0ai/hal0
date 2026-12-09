@@ -5,6 +5,7 @@ import { useAuthChallengeStore } from '../../stores/useAuthChallengeStore'
 import { Hal0Error, api, isSignedOut } from '../client'
 
 export * from './endpoints'
+export { useLogout } from '../hooks/useAuthActions'
 export type * from './types'
 
 export type AreaQuery<T> =

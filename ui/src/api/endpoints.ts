@@ -5,6 +5,7 @@
 // authoritative when we reconcile against the backend (ADR-0004 for
 // agent surface, etc).
 
+import { V2 } from './v2/endpoints'
 import { modelPath } from '@/lib/providerModel'
 
 export const ENDPOINTS = {
@@ -312,7 +313,7 @@ export const ENDPOINTS = {
   authLogin: '/api/auth/login',
   // POST /api/auth/logout (OPEN) — clears the session cookie (HttpOnly, so JS
   // can't; this route is the only session end the browser has).
-  authLogout: '/api/auth/logout',
+  authLogout: V2.authLogout,
   // PUT /api/auth/require (ADMIN) — body { require_auth }; persists the
   // [security].require_auth enforcement toggle. Applies live (no restart).
   // Refuses enabling with no admin key configured (400 auth.no_admin_key).
