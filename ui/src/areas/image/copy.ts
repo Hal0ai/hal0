@@ -38,6 +38,7 @@ export const COPY: Copy = {
     groupUpscale: 'Upscale',
     type: 'Type',
     toModels: 'Go to Models',
+    toGenerate: 'Go to Generate',
     size: 'Size',
     free: 'Free on disk',
     files: 'Files on disk',
