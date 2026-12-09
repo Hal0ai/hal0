@@ -120,6 +120,7 @@ describe('models tab', () => {
 
   test('test_add_by_repo_validates_owner_slash_name', async () => {
     const m = tab({ adding: true })
+    expect(q('.u-modal a').getAttribute('href')).toBe('#settings/secrets/hugging-face-token')
     expect(button('Pull').disabled).toBe(true)
     await type(q('.u-modal input') as HTMLInputElement, 'no-slash')
     expect(button('Pull').disabled).toBe(true)

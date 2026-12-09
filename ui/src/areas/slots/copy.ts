@@ -266,6 +266,7 @@ export const COPY: Copy = {
     noProfiles: 'No profiles yet.',
     noBackends: 'No backends on this box yet.',
     noDownloads: 'No downloads running.',
+    hfTokenLink: 'Set a Hugging Face token for gated models',
     repoBadName: 'Use the owner/name form.',
     fileEmpty: 'Give the path of a file on this box.',
     noFiles: 'No pullable file in that repository.',

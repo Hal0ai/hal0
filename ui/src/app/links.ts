@@ -27,6 +27,8 @@ export const toSlotLog = (name: string): Route => ({
   params: { source: `slot:${name}` },
 })
 
+export const toHuggingFaceToken = (): Route => ({ area: 'settings', tab: 'secrets', id: 'hugging-face-token', params: {} })
+
 export const toBackends = (): Route => ({ area: 'slots', tab: 'backends', params: {} })
 
 export const toMemory = (id: string): Route => ({ area: 'memory', tab: 'memories', id, params: {} })

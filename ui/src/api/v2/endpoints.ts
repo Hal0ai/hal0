@@ -3,6 +3,8 @@
 const enc = encodeURIComponent
 
 export const V2 = {
+  secrets: '/api/secrets',
+  secret: (name: string) => `/api/secrets/${enc(name)}`,
   authLogout: '/api/auth/logout',
   agents: '/api/identity/agents', // GET, POST (A, exact: src/hal0/api/routes/agents2.py:112,117)
   hermesProfile: '/api/identity/agents/hermes-profile', // POST (exact: agents2.py create_hermes_profile)
@@ -39,6 +41,8 @@ export type V2Key = keyof typeof V2
 
 /** Methods each route answers; the mock layer must serve every pair. */
 export const V2_METHODS: Record<V2Key, readonly string[]> = {
+  secrets: ['GET'],
+  secret: ['PUT', 'DELETE'],
   authLogout: ['POST'],
   agents: ['GET', 'POST'],
   hermesProfile: ['POST'],

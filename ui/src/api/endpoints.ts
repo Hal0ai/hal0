@@ -380,8 +380,8 @@ export const ENDPOINTS = {
   updateSlotDrift: '/api/updates/slot-drift',
   updateRestartSlots: '/api/updates/restart-slots',
   // Secrets
-  secrets: '/api/secrets',
-  secret: (name: string) => `/api/secrets/${encodeURIComponent(name)}`,
+  secrets: V2.secrets,
+  secret: V2.secret,
 
   // ── Upstream providers (external LLM endpoints) ──────────────────
   // GET list / POST create; PATCH settings / DELETE per name; POST test

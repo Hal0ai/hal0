@@ -96,14 +96,14 @@ describe('secrets', () => {
     stubApi({ 'GET /api/secrets': { body: SECRETS } })
     const m = mount(<Secrets />)
     await settle()
-    await m.click('[aria-label="Replace"]')
+    await m.click('#se-hugging-face-token button:first-of-type')
     await settle()
     const field = document.querySelector('.u-modal input[type="password"]') as HTMLInputElement
     expect(field.type).toBe('password')
     await typeIn('.u-modal input[type="password"]', 'typed-secret')
     await clickIn('.u-modal .u-btn-ghost')
     await settle()
-    await m.click('[aria-label="Replace"]')
+    await m.click('#se-hugging-face-token button:first-of-type')
     await settle()
     expect((document.querySelector('.u-modal input[type="password"]') as HTMLInputElement).value).toBe('')
   })
@@ -117,18 +117,23 @@ describe('secrets', () => {
   })
 
   test('test_remove_secret_asks_before_deleting', async () => {
+    let configured = true
     stubApi({
-      'GET /api/secrets': { body: SECRETS },
-      'DELETE /api/secrets/HF_TOKEN': { status: 204 },
+      'GET /api/secrets': () => ({ body: configured ? SECRETS : { secrets: [SECRETS.secrets[1]] } }),
+      'DELETE /api/secrets/HF_TOKEN': () => {
+        configured = false
+        return { status: 204 }
+      },
     })
     const m = mount(<Secrets />)
     await settle()
-    await m.click('[aria-label="Remove"]')
+    await m.click('#se-hugging-face-token button:last-of-type')
     await settle()
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
     await clickIn('.u-modal .u-btn-danger')
     await settle()
     expect(calls.some((c) => c.method === 'DELETE' && c.path === '/api/secrets/HF_TOKEN')).toBe(true)
+    expect(m.q('#se-hugging-face-token .se-row-control > span').textContent).toBe('Not set')
   })
 
   test('test_protected_secret_cannot_be_removed', async () => {
@@ -189,4 +194,65 @@ describe('health', () => {
     expect(m.text()).toContain('One image failed to pull')
     expect(m.all('.se-hrow .acts .u-btn').length).toBe(1)
   })
+})
+
+test.each(['save', 'replace', 'failure', 'echo'])('Hugging Face token %s clears the input and keeps only server status', async (mode) => {
+  const saved = SECRETS.secrets[0]
+  let configured = mode === 'replace'
+  let validRequest = false
+  const token = crypto.randomUUID()
+  const message = 'Could not write the secret'
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+    if (path === '/api/secrets' && !init?.method) {
+      return json({ secrets: configured ? [saved] : [] })
+    }
+    if (path === '/api/secrets/HF_TOKEN' && init?.method === 'PUT') {
+      validRequest = init.body === JSON.stringify({ value: token })
+        && init.redirect === 'error' && !JSON.stringify(init.headers).includes(token)
+      if (mode === 'failure' || mode === 'echo') {
+        return json({ error: { message: mode === 'echo' ? token : message } }, 400)
+      }
+      configured = true
+      return new Response(null, { status: 204 })
+    }
+    return json({}, 404)
+  })
+  const m = mount(<Secrets />)
+  await settle()
+  const row = '#se-hugging-face-token'
+  expect(m.q(row).textContent).toContain(configured ? saved.masked : 'Not set')
+  await m.click(`${row} button:first-of-type`)
+  const selector = '.u-modal input[type="password"]'
+  const field = document.querySelector<HTMLInputElement>(selector)!
+  expect(field.autocomplete).toBe('off')
+  await typeIn(selector, token)
+  expect(document.body.innerHTML.includes(token)).toBe(false)
+  await clickIn('.u-modal .u-btn-primary')
+  expect(field.value === '').toBe(true)
+  await settle()
+  expect(validRequest).toBe(true)
+  expect(document.body.innerHTML.includes(token)).toBe(false)
+  if (mode === 'failure' || mode === 'echo') {
+    expect(field.value === '').toBe(true)
+    expect(document.body.textContent).toContain(mode === 'echo' ? 'That did not work.' : message)
+  } else {
+    expect(m.q(`${row} .se-row-control > span`).textContent).toBe(saved.masked)
+  }
+  m.unmount()
+})
+
+test('failed clear keeps the server mask and shows the route error', async () => {
+  stubApi({
+    'GET /api/secrets': { body: SECRETS },
+    'DELETE /api/secrets/HF_TOKEN': { status: 400, body: { error: { message: 'Could not clear token' } } },
+  })
+  const m = mount(<Secrets />)
+  await settle()
+  await m.click('#se-hugging-face-token button:last-of-type')
+  expect(calls.some((c) => c.method === 'DELETE')).toBe(false)
+  await clickIn('.u-modal .u-btn-danger')
+  await settle()
+  expect(document.body.textContent).toContain('Could not clear token')
+  expect(m.q('#se-hugging-face-token .se-row-control > span').textContent).toBe(SECRETS.secrets[0].masked)
+  m.unmount()
 })
