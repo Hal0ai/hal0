@@ -4,6 +4,11 @@ import { emptyCopy, type Copy } from '../../ui/copy-type'
 export const COPY: Copy = {
   ...emptyCopy(),
   label: {
+    pickBackend: 'Backend',
+    installedMark: 'Installed',
+    notInstalled: 'Not installed',
+    buildNo: 'Build',
+    deviceAll: 'All',
     slotLimits: 'Slot limits',
     idleUnload: 'Idle unload (s)',
     memoryPressure: 'Memory floor (MB)',
@@ -181,6 +186,8 @@ export const COPY: Copy = {
     updateAndRestart: 'Update and restart',
   },
   tip: {
+    downloadOnCreate: 'Creating the slot downloads this build first.',
+    noBackendFor: 'No profile runs on this backend. Pick another, or create the slot without a profile.',
     importOverwrite: 'Replace the profile that already has this name.',
     evictOnLoad: 'Before a model loads, unload slots that are not pinned if it will not fit in free memory.',
     portRange: 'Ports handed to new slots, from 1024 to 65535.',

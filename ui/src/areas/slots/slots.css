@@ -765,3 +765,26 @@
   margin: 0 var(--space-4) 0 0;
   font-family: var(--font-mono);
 }
+
+.slots-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.slots-devices {
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+.slots-device {
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-pill, 999px);
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+}
+.slots-device[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--fg-1);
+}

@@ -154,6 +154,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
     const failure = body.kind === 'rename' ? 'renameFailed' : body.kind === 'swap' || body.kind === 'profile' || body.kind === 'load' ? 'swapFailed' : body.kind === 'delete' ? 'deleteFailed' : null
     try {
       if (body.kind === 'create') {
+        if (body.pullBackend) await pullImage.run({ id: body.pullBackend })
         await create.run({ name: body.name, type: SLOT_TYPE[body.job], model: body.model, profile: body.profile })
       } else if (body.kind === 'rename') {
         await rename.run({ from: body.row.name, new_name: body.name })
@@ -314,6 +315,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
         modal={modal}
         models={models}
         profiles={profiles}
+        backends={backends}
         slots={rows}
         freeBytes={freeBytes}
         onClose={() => setModal(null)}

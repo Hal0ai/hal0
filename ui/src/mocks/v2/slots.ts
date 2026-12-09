@@ -287,10 +287,10 @@ const defaultProfiles = (): ProfileFixture[] => [
 
 const runnerImages = () => ({
   images: [
-    { id: 'standard', image: 'ghcr.invalid/hal0/llamacpp-standard', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:aaaa' }, { tag: '2026.11.4', digest: 'sha256:bbbb' }], store_state: 'present', downloaded: true, title: 'Standard', tier: 'default' },
-    { id: 'cpu', image: 'ghcr.invalid/hal0/llamacpp-cpu', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:cccc' }], store_state: 'present', downloaded: true, title: 'CPU', tier: 'default' },
-    { id: 'flm', image: 'ghcr.invalid/hal0/flm-npu', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:dddd' }], store_state: 'present', downloaded: true, title: 'NPU (FastFlowLM)', tier: 'default' },
-    { id: 'kokoro', image: 'ghcr.invalid/hal0/kokoro', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:eeee' }], store_state: 'missing', downloaded: false, title: 'Kokoro speech', tier: 'default' },
+    { id: 'standard', image: 'ghcr.invalid/hal0/llamacpp-standard', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:aaaa', size_bytes: 4.2 * GB }, { tag: '2026.11.4', digest: 'sha256:bbbb' }], store_state: 'present', downloaded: true, title: 'Standard', tier: 'default' },
+    { id: 'cpu', image: 'ghcr.invalid/hal0/llamacpp-cpu', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:cccc', size_bytes: 1.1 * GB }], store_state: 'present', downloaded: true, title: 'CPU', tier: 'default' },
+    { id: 'flm', image: 'ghcr.invalid/hal0/flm-npu', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:dddd', size_bytes: 2.4 * GB }], store_state: 'present', downloaded: true, title: 'NPU (FastFlowLM)', tier: 'default' },
+    { id: 'kokoro', image: 'ghcr.invalid/hal0/kokoro', tag: '2026.12.1', tags: [{ tag: '2026.12.1', digest: 'sha256:eeee', size_bytes: 0.9 * GB }], store_state: 'missing', downloaded: false, title: 'Kokoro speech', tier: 'default' },
   ],
   families: [
     { family: 'standard', build: '2026.12.1', engine: 'llama-server', device: 'gpu', lanes: ['rocm', 'vulkan'], title: 'Standard', tier: 'default', effective_ref: 'ghcr.invalid/hal0/llamacpp-standard:2026.12.1', source: 'default', store_state: 'present', slots: ['agent', 'code'], pinned_slots: [], newest_release: { tag: '2026.12.4', digest: 'sha256:ffff' }, update_available: true },

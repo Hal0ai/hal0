@@ -109,6 +109,8 @@ export interface ProfileRow {
   description: string
   /** The flags the profile launches the model with. */
   flags: string
+  /** The runner family the profile runs on (a backend id), when it names one. */
+  runner: string | null
   backend: string
   ctx: number | null
   parallel: number | null
@@ -137,6 +139,10 @@ export interface BackendRow {
   next: string | null
   previous: string | null
   busy: boolean
+  /** The device the engine runs on, as a key (gpu lanes read rocm or vulkan). */
+  device: string
+  /** The download size of the build on offer, when the catalogue says. */
+  sizeBytes: number | null
 }
 
 export interface ProviderRow {
@@ -563,6 +569,7 @@ export function profileRows(profiles: unknown[], slots: SlotRow[] = []): Profile
       builtIn: o.seed === true,
       description: str(o.intent) ?? '',
       flags,
+      runner: runner ?? null,
       backend: backendLabel(engine, device),
       ctx: num(o.ctx_size),
       parallel: parallel === undefined ? null : Number(parallel),
@@ -588,6 +595,13 @@ export function backendMark(row: BackendRow): { tone: Tone; tip: string } {
   if (!row.installed) return { tone: 'idle', tip: COPY.state.notInstalled }
   if (row.update && row.next) return { tone: 'warn', tip: `${COPY.state.updateReady}: ${row.next}` }
   return { tone: 'ok', tip: COPY.state.upToDate }
+}
+
+function tagSize(image: Obj | undefined, build: string): number | null {
+  for (const t of asList(image?.tags).map(asObj)) {
+    if (str(t.tag) === build && typeof t.size_bytes === 'number') return t.size_bytes
+  }
+  return null
 }
 
 /** The backends of the box: one row per runner family. */
@@ -622,6 +636,8 @@ export function backendRows(images: unknown[], families: unknown[], slots: SlotR
       next: str(asObj(o.newest_release).tag),
       previous,
       busy: false,
+      device,
+      sizeBytes: tagSize(image, build),
     }
   })
 }
