@@ -128,11 +128,11 @@ function CreateModal({ group, models, profiles, backends = [], slots, freeBytes,
             <button key={d} type="button" className="slots-device" aria-pressed={device === d} onClick={() => setDevice(device === d ? '' : d)}>{d}</button>
           ))}
         </div>
-        <div role="radiogroup" aria-label={COPY.label.pickBackend} className="slots-pick">
+        <div role="radiogroup" aria-label={COPY.label.pickBackend} className="slots-pick slots-backends">
           {shown.map((b) => (
             <button key={b.id} type="button" role="radio" aria-checked={backendId === b.id} className="slots-pick-row" onClick={() => { setBackendId(b.id); setProfile('') }}>
               <b>{b.label}</b>
-              <span>{[b.kinds, b.build ? `${COPY.label.buildNo} ${b.build}` : null, b.sizeBytes ? bytes(b.sizeBytes) : null].filter(Boolean).join(' · ')}</span>
+              <span className="slots-pick-note">{[b.kinds, b.build ? `${COPY.label.buildNo} ${b.build}` : null, b.sizeBytes ? bytes(b.sizeBytes) : null].filter(Boolean).join(' · ')}</span>
               <StateMark tone={b.installed ? 'ok' : 'warn'} tip={b.installed ? COPY.label.installedMark : COPY.label.notInstalled} />
             </button>
           ))}

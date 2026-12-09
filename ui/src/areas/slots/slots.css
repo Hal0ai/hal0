@@ -732,7 +732,7 @@
   flex: none;
   color: var(--ok);
 }
-.slots-limits { display: flex; justify-content: flex-end; }
+.slots-limits { display: flex; justify-content: flex-end; gap: var(--space-3); }
 .slots-command-box {
   border: var(--border-w) solid var(--line);
   border-radius: var(--radius-md);
@@ -867,4 +867,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-1);
+}
+.slots-backends .slots-pick-row > b {
+  flex: none;
+  white-space: nowrap;
+}
+.slots-backends .slots-pick-row > .slots-pick-note {
+  flex: 1;
+  min-width: 0;
+  text-align: right;
 }
