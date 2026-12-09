@@ -377,7 +377,7 @@ export function catalogRows(catalogue: unknown, box: ModelRow[]): ModelRow[] {
       update: false,
       onBox: onBox.has(id),
       pull: null,
-      repo: null,
+      repo: str(o.hf_repo),
     }
   })
 }

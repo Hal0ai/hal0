@@ -77,7 +77,6 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const cancelPull = useAreaMutation('POST', (body: { id: string }) => ROUTES.modelPullCancel(body.id), { invalidate: [['model-pulls']] })
   const deleteModel = useAreaMutation('DELETE', (body: { id: string }) => ROUTES.model(body.id), { invalidate: [['models']] })
   const updateModel = useAreaMutation('POST', (body: { id: string }) => ROUTES.modelUpdate(body.id), { invalidate: [['models'], ['model-pulls']] })
-  const addFromPath = useAreaMutation('POST', () => ROUTES.modelAddFromPath, { invalidate: [['models']] })
   const testProvider = useAreaMutation('POST', (body: { name: string }) => ROUTES.upstreamTest(body.name), { invalidate: [['upstreams']] })
   const removeProvider = useAreaMutation('DELETE', (body: { name: string }) => ROUTES.upstream(body.name), { invalidate: [['upstreams']] })
   const createProfile = useAreaMutation('POST', () => ROUTES.profiles, { invalidate: [['profiles']] })
@@ -192,8 +191,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
     else if (action.kind === 'update') void run(action.model?.id ?? '', () => updateModel.run({ id: action.model?.id ?? '' }), say('updateFailed'))
     else if (action.kind === 'update-all') {
       for (const m of models.filter((x) => x.update)) void run(m.id, () => updateModel.run({ id: m.id }), say('updateFailed'))
-    } else if (action.kind === 'add-file') void run(action.path ?? '', () => addFromPath.run({ path: action.path ?? '' }), say('addFailed'))
-    else if (action.kind === 'test') void run(action.provider?.name ?? '', () => testProvider.run({ name: action.provider?.name ?? '' }), say('testFailed'))
+    } else if (action.kind === 'test') void run(action.provider?.name ?? '', () => testProvider.run({ name: action.provider?.name ?? '' }), say('testFailed'))
     else if (action.kind === 'remove') void run(action.provider?.name ?? '', () => removeProvider.run({ name: action.provider?.name ?? '' }), say('removeFailed'))
   }
 
@@ -223,14 +221,6 @@ export function SlotsModelsView({ route }: { route: Route }) {
         await restartAffected.run({})
       }, say('updateFailed'))
     }
-  }
-
-  const inspect = async (repo: string): Promise<{ id: string; name: string; bytes: number | null }[]> => {
-    const res = await api<{ variants?: { id: string; size_bytes?: number; info?: string }[] }>(ROUTES.modelInspect, {
-      method: 'POST',
-      body: { hf_repo: repo },
-    })
-    return (res.variants ?? []).map((v) => ({ id: v.id, name: v.info || v.id, bytes: v.size_bytes ?? null }))
   }
 
   const goTab = (next: string) => {
@@ -290,7 +280,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
           freeBytes={freeBytes}
           pending={pendingSlot}
           onAction={onModelAction}
-          onInspect={inspect}
+          onModelsChanged={() => { void qc.invalidateQueries({ queryKey: ['models'] }); void qc.invalidateQueries({ queryKey: ['model-pulls'] }) }}
           slots={rows}
           onPut={async (slot, modelId) => { await swap.run({ name: slot, model_id: modelId }) }}
           onAddProvider={async (body) => { await addProvider.run(body) }}

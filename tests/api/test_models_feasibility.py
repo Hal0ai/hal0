@@ -341,3 +341,34 @@ def test_feasibility_slot_row_uses_slot_tune_window(
         ).json()["results"][0]
     assert (row["ctx"], row["ctx_source"]) == (4096, "slot")
     assert plain["ctx_source"] != "slot"
+
+
+def test_suggest_quant_route(crud_client: TestClient) -> None:
+    """POST /api/models/suggest-quant: the suggestion with a plain reason (#4562)."""
+
+    class _Gpu:
+        gtt_free_mb = 90000.0
+        gtt_total_mb = 98304.0
+
+    class _Stats:
+        def gpu_sample(self) -> _Gpu:
+            return _Gpu()
+
+    crud_client.app.state.hardware_stats = _Stats()
+    gib = 1024**3
+    r = crud_client.post(
+        "/api/models/suggest-quant",
+        json={
+            "options": [
+                {"quant": "Q8_0", "size_bytes": 2 * gib},
+                {"quant": "Q4_K_M", "size_bytes": gib},
+            ]
+        },
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["quant"] == "Q8_0"
+    assert body["fits_now"] is True
+    assert body["reason"]
+    bad = crud_client.post("/api/models/suggest-quant", json={"options": "x"})
+    assert bad.status_code == 400

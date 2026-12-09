@@ -3,7 +3,7 @@ import { act } from 'react'
 import { describe, expect, test } from 'vitest'
 import { mount } from '../../../test/mount'
 import { ModelsTab } from '../ModelsTab'
-import { modelRows, providerRows, pullRows, slotRows } from '../rows'
+import { catalogRows, modelRows, providerRows, pullRows, slotRows } from '../rows'
 
 const GB = 1024 ** 3
 
@@ -78,7 +78,6 @@ function tab(over: Partial<Parameters<typeof ModelsTab>[0]> = {}) {
       freeBytes={32 * GB}
       pending={null}
       onAction={() => undefined}
-      onInspect={async () => []}
       slots={slotRows([wire()])}
       onPut={async () => undefined}
       adding={false}
@@ -118,26 +117,26 @@ describe('models tab', () => {
     m.unmount()
   })
 
-  test('test_add_by_repo_validates_owner_slash_name', async () => {
+  test('test_add_a_model_opens_one_dialog_with_three_ways_in', () => {
     const m = tab({ adding: true })
-    expect(q('.u-modal a').getAttribute('href')).toBe('#settings/secrets/hugging-face-token')
-    expect(button('Pull').disabled).toBe(true)
-    await type(q('.u-modal input') as HTMLInputElement, 'no-slash')
-    expect(button('Pull').disabled).toBe(true)
-    await type(q('.u-modal input') as HTMLInputElement, 'owner/name')
-    expect(button('Pull').disabled).toBe(false)
+    expect(q('.u-modal').getAttribute('aria-label')).toBe('Add a model')
+    const ways = [...document.body.querySelectorAll('.u-modal .u-seg-opt')].map((o) => o.textContent)
+    expect(ways).toEqual(['Folder', 'Hugging Face', 'Model catalog'])
+    expect(button('Scan').disabled).toBe(true)
     m.unmount()
   })
 
-  test('test_add_from_file_rejects_empty_path', async () => {
-    const m = tab({ adding: true })
-    const fileTab = q('.u-modal .u-seg-opt:nth-child(2)')
+  test('test_a_catalog_row_opens_the_dialog_on_the_catalog', async () => {
+    const catalog = catalogRows([{ id: 'qwen3-14b', display_name: 'qwen3-14b', size_gb: 9, capabilities: ['chat'], hf_repo: 'Qwen/Qwen3-14B-GGUF' }], [])
+    const m = tab({ catalog })
+    await m.click('.u-seg-opt:nth-child(2)')
+    const pull = m.all('.slots-acts .u-iconbtn').find((b) => b.getAttribute('aria-label') === 'Pull')
+    expect(pull).toBeTruthy()
     await act(async () => {
-      fileTab.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      pull?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
     })
-    expect(button('Add').disabled).toBe(true)
-    await type(q('.u-modal input') as HTMLInputElement, '/var/lib/hal0/models/model.gguf')
-    expect(button('Add').disabled).toBe(false)
+    expect(q('.u-modal').getAttribute('aria-label')).toBe('Add a model')
+    expect(q('.u-modal .u-seg-opt:nth-child(3)').getAttribute('aria-pressed')).toBe('true')
     m.unmount()
   })
 

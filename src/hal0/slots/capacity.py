@@ -366,6 +366,92 @@ def gtt_feasibility_verdict(
     return out
 
 
+#: Quantisation suggestion (#4562). The cut-offs are a model's share of the
+#: memory pool and are starting values, kept here so they can be tuned: Q8_0 up
+#: to ``SUGGEST_Q8_MAX_SHARE``, Q6_K (or Q5_K_M) up to ``SUGGEST_Q6_MAX_SHARE``,
+#: otherwise Q4_K_M.
+SUGGEST_Q8_MAX_SHARE = 0.08
+SUGGEST_Q6_MAX_SHARE = 0.20
+#: Window assumed for the KV part of a candidate's cost when the caller sends none.
+SUGGEST_DEFAULT_CTX = 8192
+_SUGGEST_LADDER: tuple[tuple[tuple[str, ...], float | None], ...] = (
+    (("Q8_0",), SUGGEST_Q8_MAX_SHARE),
+    (("Q6_K", "Q5_K_M"), SUGGEST_Q6_MAX_SHARE),
+    (("Q4_K_M",), None),
+)
+
+
+def suggest_quantisation(
+    options: list[tuple[str, int]],
+    *,
+    gtt_free_mb: float | None,
+    gtt_total_mb: float | None,
+    ctx: int = SUGGEST_DEFAULT_CTX,
+) -> dict[str, Any]:
+    """Suggest one quantisation from ``(name, size_bytes)`` options. Never blocks.
+
+    Cost is the file plus a KV estimate at ``ctx`` (:func:`estimate_file_size_kv_mb`),
+    taken against the memory pool. The ladder is walked top-down; the first
+    quantisation within its cut-off that also fits the free pool now wins. If the
+    ladder names nothing that fits, the largest option that fits now is taken, and
+    only when none fits is the smallest returned, with ``fits_now`` false.
+    Returns ``{"quant", "size_bytes", "needed_mb", "fits_now", "reason", "pool_mb",
+    "free_mb"}``; ``quant`` is ``None`` for an empty option list.
+    """
+    out: dict[str, Any] = {
+        "quant": None,
+        "size_bytes": None,
+        "needed_mb": None,
+        "fits_now": None,
+        "reason": "no quantisations to choose from",
+        "pool_mb": gtt_total_mb,
+        "free_mb": gtt_free_mb,
+    }
+    sized: dict[str, tuple[int, float]] = {}
+    for name, size in options:
+        key = str(name or "").strip().upper()
+        if not key or size <= 0:
+            continue
+        mb = float(size) / (1024 * 1024)
+        sized[key] = (int(size), estimate_file_size_kv_mb(mb, {"ctx_tokens": ctx}))
+    if not sized:
+        return out
+
+    def pick(name: str, reason: str) -> dict[str, Any]:
+        size, needed = sized[name]
+        fits = None if gtt_free_mb is None else needed <= gtt_free_mb
+        return {
+            **out,
+            "quant": name,
+            "size_bytes": size,
+            "needed_mb": needed,
+            "fits_now": fits,
+            "reason": reason,
+        }
+
+    if gtt_free_mb is None or not gtt_total_mb:
+        # Memory unreadable: no fit claim; the smallest is the safe lean.
+        name = min(sized, key=lambda k: sized[k][1])
+        return pick(name, "memory could not be read, so the smallest is suggested")
+
+    for names, share in _SUGGEST_LADDER:
+        for name in names:
+            if name not in sized:
+                continue
+            needed = sized[name][1]
+            if needed > gtt_free_mb:
+                continue
+            if share is None or needed <= share * gtt_total_mb:
+                pct = round(needed / gtt_total_mb * 100)
+                return pick(name, f"{name} takes about {pct}% of this box's memory and fits now")
+    fitting = [k for k in sized if sized[k][1] <= gtt_free_mb]
+    if fitting:
+        name = max(fitting, key=lambda k: sized[k][1])
+        return pick(name, f"{name} is the largest that fits the free memory now")
+    name = min(sized, key=lambda k: sized[k][1])
+    return pick(name, f"nothing fits the free memory now; {name} is the smallest")
+
+
 async def halogen_footprint_readout(
     host: Any,
     slot_cfg: dict[str, Any],

@@ -909,6 +909,47 @@ async def models_feasibility(request: Request) -> dict[str, Any]:
     return {"results": results}
 
 
+@router.post("/suggest-quant")
+async def models_suggest_quant(request: Request) -> dict[str, Any]:
+    """Suggest one quantisation for a model being added (#4562). Advisory.
+
+    Body ``{"options": [{"quant", "size_bytes"}...], "ctx"?}``. The rule and its
+    cut-offs live in :func:`hal0.slots.capacity.suggest_quantisation`; this only
+    reads the memory pool the way ``/feasibility`` does. The dashboard, CLI and
+    agents show the result and its ``reason``.
+    """
+    from hal0.slots.capacity import SUGGEST_DEFAULT_CTX, suggest_quantisation
+
+    try:
+        body = await request.json()
+    except Exception as exc:
+        raise BadRequest("body must be valid JSON", details={"error": str(exc)}) from exc
+    raw = body.get("options") if isinstance(body, dict) else None
+    if not isinstance(raw, list):
+        raise BadRequest("'options' must be a list", code="models.suggest_quant_body_invalid")
+    options: list[tuple[str, int]] = []
+    for row in raw[:64]:
+        size = row.get("size_bytes") if isinstance(row, dict) else None
+        if isinstance(row, dict) and isinstance(size, int) and not isinstance(size, bool):
+            options.append((str(row.get("quant") or ""), size))
+    ctx = body.get("ctx")
+    if not isinstance(ctx, int) or isinstance(ctx, bool) or ctx <= 0:
+        ctx = SUGGEST_DEFAULT_CTX
+    stats = getattr(request.app.state, "hardware_stats", None)
+    gpu = None
+    if stats is not None:
+        try:
+            gpu = await asyncio.to_thread(stats.gpu_sample)
+        except Exception:
+            log.warning("models.suggest_quant_gpu_sample_failed", exc_info=True)
+    return suggest_quantisation(
+        options,
+        gtt_free_mb=getattr(gpu, "gtt_free_mb", None),
+        gtt_total_mb=getattr(gpu, "gtt_total_mb", None),
+        ctx=ctx,
+    )
+
+
 @router.get("/feasibility")
 async def models_feasibility_method_not_allowed() -> None:
     """``/feasibility`` is POST-only.

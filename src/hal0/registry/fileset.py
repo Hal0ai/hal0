@@ -48,28 +48,10 @@ _TOKENIZER_BASENAMES = frozenset({"tokenizer.json", "tokenizer.model", "tokenize
 _CONFIG_BASENAMES = frozenset({"config.json", "generation_config.json"})
 _MODEL_EXTENSIONS = frozenset({".gguf", ".safetensors"})
 
-#: Precision ranking for deterministic mmproj tiebreak (plan §7.1c a2):
-#: "the largest-precision mmproj (F32 > F16 > Q8…)". Higher = preferred.
-#: Anything not listed (unknown / no quant token) ranks lowest.
-_MMPROJ_PRECISION_RANK: dict[str, int] = {
-    "F32": 100,
-    "F16": 90,
-    "BF16": 85,
-    "Q8_0": 70,
-    "Q6_K": 60,
-    "Q5_K_M": 55,
-    "Q5_K_S": 54,
-    "Q5_0": 50,
-    "Q5_1": 51,
-    "Q4_K_M": 45,
-    "Q4_K_S": 44,
-    "Q4_0": 40,
-    "Q4_1": 41,
-    "Q3_K_M": 30,
-    "Q3_K_S": 29,
-    "Q3_K_L": 31,
-    "Q2_K": 20,
-}
+#: Default vision projector order (#4562): F16, then BF16, then the
+#: model's own quantisation, then the smallest file. Ties break on path so the
+#: pick never depends on tree order.
+_MMPROJ_PREFERRED_PRECISIONS: tuple[str, ...] = ("F16", "BF16")
 
 
 class FilesetError(Hal0Error):
@@ -340,11 +322,6 @@ def _dirname(rel: str) -> str:
     return str(PurePosixPath(rel).parent)
 
 
-def _precision_rank(rel: str) -> int:
-    q = quant_from_filename(PurePosixPath(rel).name) or ""
-    return _MMPROJ_PRECISION_RANK.get(q.upper(), 0)
-
-
 def _infer_runner_hint(files: list[FileSetEntry]) -> str | None:
     """Best-effort ``preferred_runner`` hint from the planned file shape.
 
@@ -364,6 +341,28 @@ def _infer_runner_hint(files: list[FileSetEntry]) -> str | None:
     return None
 
 
+def _pick_mmproj(candidates: list[RawTreeEntry], entry_rel: str) -> tuple[RawTreeEntry, str]:
+    """Pick the vision projector: F16, BF16, the model's own quantisation, smallest."""
+    if len(candidates) == 1:
+        return candidates[0], "only_candidate"
+    by_quant = {
+        e.path: (quant_from_filename(PurePosixPath(e.path).name) or "").upper() for e in candidates
+    }
+    for precision in _MMPROJ_PREFERRED_PRECISIONS:
+        hits = sorted(
+            (e for e in candidates if by_quant[e.path] == precision), key=lambda e: e.path
+        )
+        if hits:
+            return hits[0], precision.lower()
+    own = (quant_from_filename(PurePosixPath(entry_rel).name) or "").upper()
+    if own:
+        hits = sorted((e for e in candidates if by_quant[e.path] == own), key=lambda e: e.path)
+        if hits:
+            return hits[0], "own_quant"
+    smallest = sorted(candidates, key=lambda e: (_entry_bytes(e), e.path))
+    return smallest[0], "smallest"
+
+
 def plan_fileset(
     entries: list[RawTreeEntry],
     *,
@@ -381,8 +380,8 @@ def plan_fileset(
        exact ``rel`` or bare filename) restricts the choice; otherwise the
        largest unit by total bytes wins (deterministic, no directory-walk
        order dependence).
-    4. Pair a deterministic mmproj (quant-affinity first, else largest
-       precision, ties broken lexicographically — plan §7.1c a2) from the
+    4. Pair a deterministic mmproj (F16, BF16, the model's own
+       quantisation, then the smallest; ties broken by path — #4562) from the
        SAME directory as the chosen unit (falling back to any mmproj in the
        tree if none share a directory).
     5. Carry tokenizer/config files from the same directory too (the FLM /
@@ -473,27 +472,7 @@ def plan_fileset(
     same_dir_mm = [e for e in mmproj_files if _dirname(e.path) == chosen_dir]
     mm_candidates = same_dir_mm or mmproj_files
     if mm_candidates:
-        entry_quant = quant_from_filename(PurePosixPath(entry_rel).name)
-        affinity = (
-            [
-                e
-                for e in mm_candidates
-                if entry_quant and quant_from_filename(PurePosixPath(e.path).name) == entry_quant
-            ]
-            if entry_quant
-            else []
-        )
-        if affinity:
-            picked = sorted(affinity, key=lambda e: e.path)[0]
-            mmproj_reason = "quant_affinity"
-        else:
-            best_rank = max(_precision_rank(e.path) for e in mm_candidates)
-            top = sorted(
-                (e for e in mm_candidates if _precision_rank(e.path) == best_rank),
-                key=lambda e: e.path,
-            )
-            picked = top[0]
-            mmproj_reason = "largest_precision" if len(mm_candidates) > 1 else "only_candidate"
+        picked, mmproj_reason = _pick_mmproj(mm_candidates, entry_rel)
         mmproj_rel = picked.path
         files.append(
             FileSetEntry(
