@@ -172,23 +172,24 @@ def test_extraction_uses_the_named_helper_slot() -> None:
     assert pick.slot == "small"
 
 
-def test_extraction_falls_to_the_agent_on_a_one_slot_box() -> None:
+def test_extraction_waits_on_a_one_slot_box() -> None:
+    """#4591: no model on memory and no helper means wait, not the agent."""
     pick = _extraction(_rows(("agent", 65536)))
     assert (pick.slot, pick.serving, pick.reason) == (
         "memory",
-        "agent",
-        "agent slot, no other model",
+        "waiting",
+        "waiting for a memory model",
     )
 
 
 def test_extraction_ignores_a_helper_that_is_off() -> None:
     pick = _extraction(_rows(("agent", 65536), ("utility", 32768)), "off")
-    assert (pick.slot, pick.serving) == ("memory", "agent")
+    assert (pick.slot, pick.serving) == ("memory", "waiting")
 
 
 def test_extraction_skips_a_helper_whose_window_is_too_small() -> None:
     pick = _extraction(_rows(("agent", 65536), ("utility", 4096)))
-    assert (pick.slot, pick.serving) == ("memory", "agent")
+    assert (pick.slot, pick.serving) == ("memory", "waiting")
     assert "window too small" in pick.reason
 
 

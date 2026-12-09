@@ -22,8 +22,9 @@ even on a fresh install, under `[memory.graph]`:
   it.
 - `extraction_slot` (default `"memory"`) — the local `type=llm` slot
   Hindsight's extraction/consolidation/reflect calls are routed to. With the
-  default, `hal0/memory` resolves through `(memory, agent)`; an absent or
-  model-less memory slot shares agent, and a bound memory slot is loaded on
+  default, `hal0/memory` resolves to the memory slot only. An absent or
+  model-less memory slot means memory work waits, pending, until a model is
+  bound; it does not use the agent's model. A bound memory slot is loaded on
   demand. Upgrades retain explicit targets; migration v4 writes `"utility"`
   when this setting was missing.
 - `extraction_model` (default unset) — an upstream model id hal0's `/v1`

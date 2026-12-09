@@ -348,8 +348,8 @@ async def _extraction_served_by(request: Request, slot: str | None) -> str | Non
 
     Asks the dispatcher's own resolver (``normalize.resolver.resolve_chain``)
     over the same ordered slot views the request path uses, so the answer holds
-    for the last-resort primary too (ADR-0053: the installer leaves ``memory``
-    and ``agent`` model-less and the first model-bound slot serves them).
+    for the last-resort primary too. A model-less ``memory`` slot is waiting
+    (#4591), not served by the agent: ``None``.
     """
     if not slot:
         return None
@@ -601,9 +601,10 @@ async def graph_status(request: Request) -> dict[str, Any]:
 async def _resolved_serving_slot(request: Request, slot: str) -> str | None:
     """Name of the slot the dispatcher routes ``hal0/<slot>`` to, or ``None``.
 
-    Same chain as the request path (ADR-0053: ``memory`` falls back to the
-    ``agent`` anchor while it has no model bound), so a model-less target is
-    measured where its extraction calls actually land (#3837).
+    Same chain as the request path. ``memory`` with no model bound is waiting
+    (#4591): it does not fall back to the ``agent`` anchor, so it serves from
+    no slot and this returns ``None``. Other model-less targets are measured
+    where their extraction calls actually land (#3837).
     """
     from hal0.api.routes.v1 import _normalize_slot_views
     from hal0.normalize.resolver import _configured_primary, resolve_chain
