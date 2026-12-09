@@ -111,4 +111,22 @@ describe('profiles tab', () => {
     expect(cell.textContent).toBe('llama.cpp · ROCm')
     m.unmount()
   })
+
+  test('test_confirming_delete_sends_the_delete_once_and_closes_the_dialog', async () => {
+    const spare = profileRows([{ name: 'spare', seed: false, runtime_family: 'llama-server', runner: 'standard', ctx_size: 4096, flags: '', intent: 'Spare' }], [])
+    const seen: { kind: string; confirmed?: boolean; name?: string }[] = []
+    const m = mount(<ProfilesTab profiles={spare} pending={null} onAction={(a) => seen.push({ kind: a.kind, confirmed: a.confirmed, name: a.profile?.name })} />)
+    await act(async () => {
+      m.q('.slots-acts [aria-label=Delete]').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    expect(seen).toEqual([])
+    const confirm = [...document.body.querySelectorAll<HTMLButtonElement>('.u-modal button')].find((b) => b.textContent === 'Delete')
+    expect(confirm).toBeTruthy()
+    await act(async () => {
+      confirm?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    expect(seen).toEqual([{ kind: 'delete', confirmed: true, name: 'spare' }])
+    expect(document.body.querySelector('.u-modal')).toBeNull()
+    m.unmount()
+  })
 })

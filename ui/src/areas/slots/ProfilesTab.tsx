@@ -264,7 +264,7 @@ function DeleteProfileModal({ profile, onClose, onAction }: { profile: ProfileRo
       confirmLabel={COPY.action.delete}
       typeToConfirm={profile.slots.length > 0 ? profile.name : undefined}
       onConfirm={async () => {
-        onAction({ kind: 'delete', profile })
+        onAction({ kind: 'delete', profile, confirmed: true })
       }}
     >
       <p className="slots-note">{profile.slots.length > 0 ? `${COPY.tip.usedBySlot} ${profile.slots.join(', ')}` : COPY.tip.deleteProfile}</p>
@@ -280,7 +280,7 @@ export function ProfilesTab({ profiles, pending, onAction }: ProfilesTabProps) {
   const onProfileAction = (action: ProfileAction) => {
     if (action.kind === 'clone' && action.profile) setForm({ kind: 'clone', profile: action.profile })
     else if (action.kind === 'edit' && action.profile) setForm({ kind: 'edit', profile: action.profile })
-    else if (action.kind === 'delete' && action.profile) setRemoving(action.profile)
+    else if (action.kind === 'delete' && action.profile && !action.confirmed) setRemoving(action.profile)
     else if (action.kind === 'restore' && action.profile && !action.confirmed) {
       setForm(null)
       setRestoring(action.profile)
