@@ -29,3 +29,12 @@ describe('action icons', () => {
     expect(textVerbButtons('<IconButton icon="trash" label={COPY.action.delete} />', 'x.tsx')).toHaveLength(0)
   })
 })
+
+describe('disabled buttons', () => {
+  test('test_a_disabled_button_drops_its_variant_colour', () => {
+    const css = readFileSync(join(SRC, 'ui', 'Button.css'), 'utf8')
+    const rule = css.match(/\.u-btn:disabled\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(rule).toMatch(/background:/)
+    expect(rule).toMatch(/color:/)
+  })
+})
