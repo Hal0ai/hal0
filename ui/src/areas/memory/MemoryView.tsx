@@ -159,10 +159,9 @@ export function MemoryView({ route }: { route: Route }) {
     refreshing: refreshModel.pending,
     startEngine: () => onEngine('start'),
     restartEngine: () => onEngine('restart'),
-    retryFailed: (rows) => {
-      void (async () => {
-        for (const b of rows) await retryFailed.run({ bank: b.id }).catch(() => undefined)
-      })()
+    retryFailed: () => {
+      // One request: the engine requeues every failed operation in every bank.
+      void retryFailed.run().catch(() => undefined)
     },
     runBank: (id) => void onRunNow(id),
     refreshModels: (rows) => {

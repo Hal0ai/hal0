@@ -235,6 +235,11 @@ const BANK = '([^/]+)'
 
 export const handlers: MockHandler[] = [
   {
+    method: 'POST',
+    path: /^\/api\/memory\/graph\/retry$/,
+    reply: () => ok({ queued: 0, skipped: 0, banks: {} }),
+  },
+  {
     method: 'GET',
     path: new RegExp('^/api/memory/banks$'),
     reply: (_req, state) => ok({ banks: store(state).banks.map(engineBank), total: store(state).banks.length }),
