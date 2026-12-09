@@ -77,22 +77,6 @@ def _run_config_write(
     return yaml.safe_load((home / "config.yaml").read_text())
 
 
-def test_reprovision_keeps_a_root_opt_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    cfg = _run_config_write(
-        tmp_path,
-        monkeypatch,
-        {"hal0": {"memory_private": True}, "mcp_servers": _servers("1", "1")},
-    )
-    assert _privates(cfg) == ("1", "1")
-
-
-def test_reprovision_flips_a_root_without_opt_in_to_shared(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cfg = _run_config_write(tmp_path, monkeypatch, {"mcp_servers": _servers("1", "1")})
-    assert _privates(cfg) == ("0", "0")
-
-
 def test_update_converges_the_root_header_to_shared(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -197,19 +181,6 @@ def test_an_explicit_header_in_overrides_still_wins(tmp_path: Path) -> None:
     assert _privates(cfg) == ("0", "1")
 
 
-def test_reprovision_honours_an_opt_in_that_only_overrides_yaml_carries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    (tmp_path / "overrides.yaml").write_text(yaml.safe_dump({"hal0": {"memory_private": True}}))
-    cfg = _run_config_write(
-        tmp_path,
-        monkeypatch,
-        {"mcp_servers": _servers("0", "0")},
-        overrides=tmp_path / "overrides.yaml",
-    )
-    assert _privates(cfg) == ("1", "1")
-
-
 def test_update_leaves_the_header_alone_when_the_root_opted_out_of_wiring(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -222,7 +193,23 @@ def test_update_leaves_the_header_alone_when_the_root_opted_out_of_wiring(
     assert _privates(cfg) == ("1", "1")
 
 
-def test_reprovision_leaves_the_header_alone_when_the_root_opted_out_of_wiring(
+def test_reprovision_retires_the_older_wiring_and_enables_the_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default profile reaches hal0 through the keyed plugin, like a new one (#4597)."""
+    old = {"hal0-admin": {"headers": {"X-hal0-Agent-Key": "SECRET-A"}}}
+    cfg = _run_config_write(
+        tmp_path,
+        monkeypatch,
+        {"mcp_servers": {**_servers("1", "1"), **old}, "memory": {"provider": "hal0-memory"}},
+    )
+    assert "mcp_servers" not in cfg
+    assert "provider" not in cfg.get("memory", {})
+    assert cfg["plugins"]["enabled"] == ["hal0"]
+    assert "SECRET-A" not in yaml.safe_dump(cfg) and "X-hal0-Agent-Key" not in yaml.safe_dump(cfg)
+
+
+def test_reprovision_leaves_a_root_that_opted_out_of_wiring(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = _run_config_write(
@@ -230,7 +217,8 @@ def test_reprovision_leaves_the_header_alone_when_the_root_opted_out_of_wiring(
         monkeypatch,
         {"hal0": {"wire_mcp": False}, "mcp_servers": _servers("1", "1")},
     )
-    assert _privates(cfg) == ("1", "1")
+    assert "plugins" not in cfg
+    assert set(cfg["mcp_servers"]) == {"hal0-admin", "hal0-memory"}
 
 
 def test_a_yaml_parse_error_never_puts_the_config_text_in_the_log(tmp_path: Path) -> None:
