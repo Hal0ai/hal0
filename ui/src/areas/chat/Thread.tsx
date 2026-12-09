@@ -5,6 +5,7 @@ import { EmptyState, Icon } from '../../ui'
 import { TEXT } from './copy'
 import { PlainTurn } from './PlainTurn'
 import { RichTurn } from './RichTurn'
+import type { ItemStatus } from './RunStatus'
 import { TurnBoundary } from './TurnBoundary'
 
 /** One line of the thread, ready to draw. */
@@ -15,6 +16,8 @@ export interface ThreadItem {
   mode: 'rich' | 'plain'
   live: boolean
   pendingApprovals: number
+  /** The status line of a turn that is open or just ended; absent for history. */
+  status?: ItemStatus | null
 }
 
 export interface ThreadProps {
@@ -53,7 +56,7 @@ function AgentTurn({
   onOpenRuns,
 }: { item: ThreadItem } & Pick<ThreadProps, 'projectNames' | 'onOpenGrants' | 'onOpenRuns'>) {
   const plain = (
-    <PlainTurn turn={item.turn} text={item.text} pendingApprovals={item.pendingApprovals} onOpenRuns={onOpenRuns} />
+    <PlainTurn turn={item.turn} text={item.text} pendingApprovals={item.pendingApprovals} status={item.status} rich={item.rich} onOpenRuns={onOpenRuns} />
   )
   if (item.mode === 'plain') return plain
   return (
@@ -63,6 +66,7 @@ function AgentTurn({
         text={item.text}
         rich={item.rich}
         live={item.live}
+        status={item.status}
         projectNames={projectNames}
         onOpenGrants={onOpenGrants}
       />

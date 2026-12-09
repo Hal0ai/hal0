@@ -24,6 +24,8 @@ export interface MockState {
   memories: MemoryItem[]
   approvals: ApprovalRequest[]
   sessions: Session[]
+  /** How the next started run begins: a test sets it to show a run that waits for its slot. */
+  startAs?: { state: Run['state']; queue_reason?: string }
 }
 
 export interface MockReply {
@@ -169,7 +171,13 @@ add('POST', rx(V2.runs), (_m, r, s) => {
   if (body.files !== undefined && !body.project) {
     return { status: 400, body: { error: { code: 'run.files_project', message: 'files need a project' } } }
   }
-  const run: Run = { ...RUNS[0], id: `run-${s.runs.length + 1}`, task: String(body.task ?? ''), ...(typeof body.slot === 'string' ? { slot: body.slot } : {}) }
+  const run: Run & { queue_reason?: string } = {
+    ...RUNS[0],
+    id: `run-${s.runs.length + 1}`,
+    task: String(body.task ?? ''),
+    ...(typeof body.slot === 'string' ? { slot: body.slot } : {}),
+    ...(s.startAs ?? {}),
+  }
   s.runs.push(run)
   return ok(run)
 })

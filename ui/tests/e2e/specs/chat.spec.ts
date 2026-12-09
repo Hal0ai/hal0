@@ -104,7 +104,7 @@ forEachViewport('a message sent before the answer ends keeps both answers and li
   const runId = await page.evaluate(() => Object.keys((window as unknown as { __sseStreams: Record<string, unknown> }).__sseStreams).map((u) => u.match(/\/api\/runs\/([^/]+)\/events/)?.[1]).find(Boolean) as string)
   await emitRunEvents(page, runId, [{ seq: 0, type: 'text.delta', run_id: runId, text: 'Hello there' }])
   // The answer is not over, so a second message steers it; it does not start a run.
-  await expect(page.locator('.chat-live')).toContainText('Working')
+  await expect(page.locator('.chat-status')).toContainText('Writing the answer')
   const steers: string[] = []
   page.on('request', (r) => {
     if (r.method() === 'POST' && /\/api\/runs\/[^/]+\/steer$/.test(new URL(r.url()).pathname)) steers.push(r.url())

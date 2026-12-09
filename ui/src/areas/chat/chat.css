@@ -814,3 +814,15 @@ button.chat-step-head {
   gap: var(--space-3);
   margin-top: var(--space-4);
 }
+
+.chat-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  color: var(--fg-2);
+  font-size: var(--text-sm);
+}
+.chat-status[data-stalled='true'] {
+  color: var(--warn);
+}

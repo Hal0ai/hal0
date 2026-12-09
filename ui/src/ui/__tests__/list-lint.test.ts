@@ -8,6 +8,9 @@ import { SRC, isTestPath, rel, walk } from './lint-rules'
 const legacy = (p: string) => /[\\/]src[\\/]dash$/.test(p) || /dashboard\.css$/.test(p) || /mockFixtures[^\\/]*$/.test(p)
 const inSharedUi = (p: string) => p.split(sep).join('/').includes('/src/ui/')
 
+// The chat renderer turns a table the agent wrote into a table; it is not an app list.
+const CHAT_RENDERER = 'src/areas/chat/Markdown.tsx'
+
 const tsx = () => walk(SRC, ['.tsx', '.ts'], legacy).filter((f) => !isTestPath(f))
 const css = () => walk(SRC, ['.css'], legacy)
 
@@ -16,7 +19,7 @@ export const HEADER_EXCEPTIONS: Record<string, string> = {}
 
 describe('list lint', () => {
   test('test_no_table_elements_under_src', () => {
-    const offenders = tsx().flatMap((f) =>
+    const offenders = tsx().filter((f) => !rel(f).endsWith(CHAT_RENDERER)).flatMap((f) =>
       readFileSync(f, 'utf8').split('\n').flatMap((l, i) => (/<(table|thead|tbody|tr|td|th)[\s>]/.test(l) ? [`${rel(f)}:${i + 1}`] : [])),
     )
     expect(offenders).toEqual([])

@@ -9,6 +9,7 @@ import { Chip, Icon, StateMark, duration } from '../../ui'
 import { COPY } from './copy'
 import { Markdown } from './Markdown'
 import { MergeSlot, RunTreeSlot, StoppedSlot } from './RunSlot'
+import { RunStatus, type ItemStatus } from './RunStatus'
 import { RouteLine } from './RouteLine'
 import { TagChip } from './TagChip'
 import './thread.css'
@@ -18,6 +19,8 @@ export interface RichTurnProps {
   text: string
   rich: RichState
   live: boolean
+  /** The status line's inputs; null for a turn that is history. */
+  status?: ItemStatus | null
   /** The name of a project, when the area knows it, for the project tag. */
   projectNames?: Record<string, string>
   onOpenGrants?(agent: string): void
@@ -147,7 +150,7 @@ function Figure({ img }: { img: RichState['images'][number] }) {
   )
 }
 
-export function RichTurn({ turn, text, rich, live, projectNames, onOpenGrants }: RichTurnProps) {
+export function RichTurn({ turn, text, rich, live, status, projectNames, onOpenGrants }: RichTurnProps) {
   const [openRecalled, setOpenRecalled] = useState(false)
   const [openSaved, setOpenSaved] = useState(false)
   return (
@@ -206,12 +209,7 @@ export function RichTurn({ turn, text, rich, live, projectNames, onOpenGrants }:
       <div className="chat-text">
         <Markdown text={text} />
       </div>
-      {live ? (
-        <span className="chat-live" data-tip={COPY.state.running} role="status">
-          <span className="chat-caret" aria-hidden="true" />
-          <span className="chat-live-word">{COPY.label.working}</span>
-        </span>
-      ) : null}
+      {status ? <RunStatus {...status} slot={turn.slot ?? ''} text={text} rich={rich} /> : null}
       {rich.approvals
         .filter((a) => a.state !== 'pending')
         .map((a) => (
