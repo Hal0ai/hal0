@@ -3798,7 +3798,7 @@ def _layer_state_hook_onto(base: dict[str, Any], layers: dict[str, Any]) -> dict
 DISCOVERY_API_KEY = "hal0-local"
 
 
-def _discovery_key_layer(live_resolve_enabled: bool) -> dict[str, Any]:
+def _discovery_key_layer(live_resolve_enabled: bool, api_key: str | None = None) -> dict[str, Any]:
     """``providers.custom.api_key`` as a YAML layer for :func:`_merge_config_yaml_layers`.
 
     It goes through the YAML merge, not ``hermes config set``: from v0.23.0
@@ -3814,7 +3814,42 @@ def _discovery_key_layer(live_resolve_enabled: bool) -> dict[str, Any]:
     """
     if not live_resolve_enabled:
         return {}
-    return {"providers": {"custom": {"api_key": DISCOVERY_API_KEY}}}
+    return {"providers": {"custom": {"api_key": api_key or DISCOVERY_API_KEY}}}
+
+
+def _mint_default_profile_key(
+    agent_id: str, slots: list[dict[str, Any]], live_resolve_enabled: bool, errors: list[str]
+) -> str | None:
+    """A new inference key for the default profile's agent, or ``None`` (#4551).
+
+    ``None`` with live-resolve off (no provider entry is written then) and when the
+    identity store cannot mint: the placeholder stays and the failure is reported
+    in ``errors``, never the key. Each pass mints anew; the old key stops working.
+    """
+    if not live_resolve_enabled:
+        return None
+    from hal0.agents import profile_model_key
+    from hal0.identity import IdentityStore
+
+    try:
+        store = IdentityStore()
+        names = [
+            str(s.get("name") or "")
+            for s in slots
+            if isinstance(s, dict) and s.get("type", "llm") == "llm"
+        ]
+        profile_model_key.ensure_default_agent(store, agent_id, names)
+        return profile_model_key.mint(store, agent_id)
+    except Exception as exc:
+        log.warning("hermes_provision.profile_key_failed", error=type(exc).__name__)
+        errors.append(f"inference key not minted: {type(exc).__name__}")
+        return None
+
+
+def _secure_profile_config(config_path: Path) -> bool:
+    from hal0.agents import profile_model_key
+
+    return profile_model_key.secure_config(config_path)
 
 
 def _persona_prompt_layer(system_prompt: str) -> dict[str, Any]:
@@ -4198,6 +4233,7 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
     # transaction under the root lock (#2995); the merge takes it again
     # (re-entrant). The ``config set`` calls above each held it on their own.
     refused_warning: str | None = None
+    profile_key = _mint_default_profile_key(state.agent_id, slots_all, live_resolve_enabled, errors)
     with root_config_lock(hermes_home):
         try:
             pre_merge = (
@@ -4224,7 +4260,7 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
                     _deep_merge(
                         _deep_merge(
                             _persona_prompt_layer(system_prompt),
-                            _discovery_key_layer(live_resolve_enabled),
+                            _discovery_key_layer(live_resolve_enabled, profile_key),
                         ),
                         # The identity key (#3569), layered here and never through
                         # ``hermes config set`` argv. Computed from the file as it is
@@ -4236,6 +4272,8 @@ def _phase_config_write(ctx: _StepCtx) -> PhaseResult:
                 persona_names=_hal0_persona_display_names(),
                 memory_servers=_MEMORY_REACHING_SERVERS,
             )
+            if profile_key is not None and not _secure_profile_config(config_path):
+                errors.append("config.yaml holds the profile key but could not be set to 0600")
         except agent_files.REFUSED_ERRORS as exc:
             # A config.yaml hal0 does not read is left as it is: hal0's list keys
             # and overrides.yaml are not merged this run, and `hal0 doctor` names

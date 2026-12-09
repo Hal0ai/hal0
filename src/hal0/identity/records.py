@@ -245,6 +245,16 @@ class IdentityStore:
             ).fetchone()
         return _install(row) if row else None
 
+    def find_install_by_model_key(self, raw: str) -> Install | None:
+        """The install a raw model key belongs to, revoked or not; ``None`` if unknown."""
+        if not raw.startswith(MODEL_KEY_PREFIX):
+            return None
+        with connect(self._path) as conn:
+            row = conn.execute(
+                "SELECT * FROM identity_install WHERE model_key_hash = ?", (hash_key(raw),)
+            ).fetchone()
+        return _install(row) if row else None
+
     def revoke_install(self, install_id: str) -> None:
         with connect(self._path) as conn, tx(conn):
             cur = conn.execute(
