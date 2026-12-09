@@ -20,6 +20,7 @@ from typing import Any, get_args
 from pydantic import ValidationError
 
 from hal0.config.schema import (
+    QUICK_TUNE_KEYS,
     REASONING_BUDGET_MAX,
     TUNE_KEYS,
     ReasoningEffort,
@@ -47,6 +48,19 @@ _DEFAULTS: dict[str, Any] = {
     "reasoning_budget": -1,
     "vision": "auto",
     "speculation": "auto",
+    "parallel": None,
+    "batch_size": None,
+    "ubatch_size": None,
+    "kv_cache_type": None,
+    "flash_attn": None,
+}
+
+#: Canonical profile-flag spelling of each quick key, to read the profile's value.
+_QUICK_PROFILE_FLAG: dict[str, str] = {
+    "parallel": "--parallel",
+    "batch_size": "--batch-size",
+    "ubatch_size": "--ubatch-size",
+    "flash_attn": "--flash-attn",
 }
 
 _RESTART_KEYS = frozenset(k for k in TUNE_KEYS if k != "enable_thinking")
@@ -74,7 +88,13 @@ def slot_tune_table_valid(slot_cfg: Mapping[str, Any]) -> dict[str, Any]:
         if key not in TUNE_KEYS:
             continue
         try:
-            if isinstance(value, bool) and key in ("ctx_size", "reasoning_budget"):
+            if isinstance(value, bool) and key in (
+                "ctx_size",
+                "reasoning_budget",
+                "parallel",
+                "batch_size",
+                "ubatch_size",
+            ):
                 raise ValueError("a boolean is not a number")
             checked = getattr(SlotTuneConfig.model_validate({key: value}), key)
         except (ValidationError, ValueError):
@@ -164,6 +184,13 @@ class EffectiveTune:
     speculation: str
     sources: Mapping[str, str]
     thinking_pinned: bool | None = None
+    # Quick tuning (#4585). ``None`` = neither the slot nor the profile's flags
+    # say; the engine's own default applies.
+    parallel: int | None = None
+    batch_size: int | None = None
+    ubatch_size: int | None = None
+    kv_cache_type: str | None = None
+    flash_attn: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         """The six tune values plus ``sources``."""
@@ -203,6 +230,23 @@ def effective_tune(slot_cfg: Mapping[str, Any], profile: Any) -> EffectiveTune:
             values[key] = getattr(profile, key, _DEFAULTS[key])
             sources[key] = "profile"
     flags = getattr(profile, "flags", "") or ""
+    for key in QUICK_TUNE_KEYS:
+        if sources[key] == "slot":
+            continue
+        raw = (
+            flag_value_in(flags, "--cache-type-k")
+            if key == "kv_cache_type"
+            else flag_value_in(flags, _QUICK_PROFILE_FLAG[key])
+        )
+        if raw is None or raw == "":
+            values[key] = None
+        elif key in ("parallel", "batch_size", "ubatch_size"):
+            try:
+                values[key] = int(raw)
+            except ValueError:
+                values[key] = None
+        else:
+            values[key] = raw
     pinned = reasoning_flag_in(flags)
     if pinned is not None:
         values["enable_thinking"] = pinned
@@ -233,6 +277,29 @@ def effective_tune(slot_cfg: Mapping[str, Any], profile: Any) -> EffectiveTune:
         thinking_pinned=pinned,
         **values,
     )
+
+
+def quick_tune_tokens(tune: EffectiveTune) -> list[str]:
+    """Argv tokens for the quick-tuning values the SLOT set (#4585).
+
+    Only a value with source ``slot`` is emitted: a profile value is already in
+    the profile's flags. Spelled in the slot layer, which sits after the
+    profile's, so the slot's value wins by last-wins dedupe.
+    """
+    from hal0.config.schema import QUICK_TUNE_FLAGS
+
+    out: list[str] = []
+    for key in QUICK_TUNE_KEYS:
+        if tune.sources.get(key) != "slot":
+            continue
+        value = getattr(tune, key)
+        if value is None:
+            continue
+        if key == "kv_cache_type":
+            out += ["--cache-type-k", str(value), "--cache-type-v", str(value)]
+        else:
+            out += [QUICK_TUNE_FLAGS[key], str(value)]
+    return out
 
 
 def tune_restart_keys() -> frozenset[str]:

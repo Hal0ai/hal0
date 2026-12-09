@@ -301,6 +301,50 @@ def test_put_tune_persists_table(slot_toml: Path, client: TestClient) -> None:
     assert _read(slot_toml)["tune"] == {"ctx_size": 8192, "reasoning_budget": 0}
 
 
+_QUICK_WRITES = [
+    ("parallel", 4),
+    ("batch_size", 1024),
+    ("ubatch_size", 256),
+    ("kv_cache_type", "q8_0"),
+    ("flash_attn", "off"),
+    ("ctx_size", 16384),
+]
+
+
+@pytest.mark.parametrize(("key", "value"), _QUICK_WRITES)
+def test_put_tune_accepts_each_quick_key_and_null_clears_it(
+    slot_toml: Path, client: TestClient, key: str, value: object
+) -> None:
+    """#4585: the quick-tuning keys are writable on a slot; null goes back to the profile's."""
+    r = client.put("/api/slots/chat/config", json={"tune": {key: value}})
+    assert r.status_code == 200, r.text
+    assert _read(slot_toml)["tune"] == {key: value}
+    r = client.put("/api/slots/chat/config", json={"tune": {key: None}})
+    assert r.status_code == 200, r.text
+    assert key not in _read(slot_toml).get("tune", {})
+
+
+@pytest.mark.parametrize(
+    "tune",
+    [{"parallel": 0}, {"batch_size": -1}, {"kv_cache_type": "q9"}, {"flash_attn": "maybe"}],
+)
+def test_put_tune_refuses_out_of_range_quick_values(
+    slot_toml: Path, client: TestClient, tune: dict
+) -> None:
+    before = slot_toml.read_bytes()
+    r = client.put("/api/slots/chat/config", json={"tune": tune})
+    assert r.status_code == 400, r.text
+    assert slot_toml.read_bytes() == before
+
+
+@pytest.mark.parametrize("key", ["parallel", "mtp", "rope_freq_base", "chat_template"])
+def test_put_flat_tuning_keys_stay_refused(slot_toml: Path, client: TestClient, key: str) -> None:
+    before = slot_toml.read_bytes()
+    r = client.put("/api/slots/chat/config", json={key: 1})
+    assert r.status_code == 400, r.text
+    assert slot_toml.read_bytes() == before
+
+
 def test_put_tune_null_clears_table(slot_toml: Path, client: TestClient) -> None:
     client.put("/api/slots/chat/config", json={"tune": {"vision": "off"}})
     assert "tune" in _read(slot_toml)

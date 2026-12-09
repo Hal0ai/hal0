@@ -2412,6 +2412,78 @@ async def inspect_hf_repo(body: dict[str, Any]) -> dict[str, Any]:
     return {"repo": repo, "cached": False, **result}
 
 
+# ── Stored-model file check (GET /api/models/{id}/files, #4583) ──────────────
+
+_MODEL_FILE_SUFFIXES = (".gguf", ".safetensors", ".bin")
+
+
+def _file_row(path: Path, role: str) -> dict[str, Any]:
+    """One checked file: exists, size, format and quant. Read-only."""
+    from hal0.registry.detect import quant_from_file_type, quant_from_filename
+    from hal0.registry.gguf_header import read_gguf_header
+
+    row: dict[str, Any] = {
+        "role": role,
+        "name": path.name,
+        "exists": False,
+        "size_bytes": 0,
+        "format": None,
+        "quant": None,
+        "readable": False,
+    }
+    try:
+        st = path.stat()
+    except OSError:
+        return row
+    if not path.is_file():
+        return row
+    row["exists"] = True
+    row["size_bytes"] = st.st_size
+    suffix = path.suffix.lower()
+    if suffix == ".gguf":
+        header = read_gguf_header(path)
+        row["format"] = "gguf"
+        row["readable"] = header is not None
+        if header is not None:
+            row["quant"] = quant_from_file_type(header.get("general.file_type"))
+        if not row["quant"]:
+            row["quant"] = quant_from_filename(path.name)
+    elif suffix in _MODEL_FILE_SUFFIXES:
+        row["format"] = suffix.lstrip(".")
+        row["readable"] = os.access(path, os.R_OK)
+    return row
+
+
+def model_files(model: Any) -> dict[str, Any]:
+    """Check the files a registered model points at, without changing anything.
+
+    ``path`` is a file or a directory: a directory is listed one level deep
+    for weight files. ``mmproj`` and ``draft`` sidecars are checked when set.
+    ``ok`` is true when every checked file exists and is readable and at
+    least one weight file was found.
+    """
+    root = Path(model.path) if getattr(model, "path", None) else None
+    rows: list[dict[str, Any]] = []
+    if root is not None:
+        if root.is_dir():
+            try:
+                kids = sorted(
+                    c for c in root.iterdir() if c.suffix.lower() in _MODEL_FILE_SUFFIXES
+                )
+            except OSError:
+                kids = []
+            rows.extend(_file_row(c, "weights") for c in kids)
+        else:
+            rows.append(_file_row(root, "weights"))
+    for role in ("mmproj", "draft"):
+        raw = getattr(model, role, None)
+        if raw:
+            rows.append(_file_row(Path(raw), role))
+    weights = [r for r in rows if r["role"] == "weights"]
+    ok = bool(weights) and all(r["exists"] and r["readable"] for r in rows)
+    return {"model_id": model.id, "ok": ok, "files": rows}
+
+
 # ── Drafter fit check (POST /api/models/inspect-draft, ADR-0031 §2) ─────────
 
 #: Same 5 minute TTL as :data:`INSPECT_CACHE`; keyed by the four coordinates
@@ -2565,6 +2637,38 @@ def screen_model_facts(body: dict[str, Any]) -> None:
             code="model.fact_invalid",
             details={"field": field, "reason": first.get("msg")},
         ) from exc
+
+
+def screen_suggested_profile(body: dict[str, Any]) -> None:
+    """``suggested_profile`` must be null/blank (clears it) or an existing profile.
+
+    An unknown name is ``400 model.suggested_profile_unknown`` (#4584). The
+    suggestion is a hint only; nothing here applies it to a slot.
+    """
+    if "suggested_profile" not in body:
+        return
+    from hal0.errors import BadRequest
+    from hal0.profiles import ProfileCatalog
+
+    value = body.get("suggested_profile")
+    if value is None or (isinstance(value, str) and not value.strip()):
+        body["suggested_profile"] = None
+        return
+    if not isinstance(value, str):
+        raise BadRequest(
+            "suggested_profile must be a profile name or null",
+            code="model.suggested_profile_unknown",
+            details={"suggested_profile": value},
+        )
+    name = value.strip()
+    known = {p.name for p in ProfileCatalog().list()}
+    if name not in known:
+        raise BadRequest(
+            f"suggested_profile {name!r} is not a profile",
+            code="model.suggested_profile_unknown",
+            details={"suggested_profile": name, "profiles": sorted(known)},
+        )
+    body["suggested_profile"] = name
 
 
 # ── the vision↔mmproj invariant (#1380 → #1393) ───────────────────────────────
@@ -2920,6 +3024,8 @@ def screen_model_write(
 
     screen_model_facts(body)
     drafter = screen_draft_write(existing, body, require_on_disk=True)
+
+    screen_suggested_profile(body)
 
     provider = body.get("provider")
     if provider is not None:

@@ -61,6 +61,9 @@ _DEFAULT_EXTRA_KEY = "_default"
 #: ``Model.tokenizer_repo`` (a file fact: the HF repo whose tokenizer
 #: matches this model). It has no column, so it rides in ``extra``.
 _TOKENIZER_REPO_EXTRA_KEY = "_tokenizer_repo"
+#: ``Model.suggested_profile``: the one profile the operator suggests for
+#: this model (#4584). No column; rides in ``extra`` like the keys above.
+_SUGGESTED_PROFILE_EXTRA_KEY = "_suggested_profile"
 
 #: Columns of the `model` table, in the order INSERT/UPDATE statements bind
 #: them. Kept as a tuple (not re-derived from a dict each call) so
@@ -136,6 +139,8 @@ def model_to_row(
         metadata[_DEFAULT_EXTRA_KEY] = True
     if model.tokenizer_repo:
         metadata[_TOKENIZER_REPO_EXTRA_KEY] = model.tokenizer_repo
+    if model.suggested_profile:
+        metadata[_SUGGESTED_PROFILE_EXTRA_KEY] = model.suggested_profile
     extra_json = json.dumps(metadata, separators=(",", ":")) if metadata else None
 
     ts = updated_at or now_iso()
@@ -372,6 +377,8 @@ def row_to_model(row: sqlite3.Row, *, backends: list[str] | None = None) -> Mode
     tokenizer_repo = (
         raw_tokenizer_repo if isinstance(raw_tokenizer_repo, str) and raw_tokenizer_repo else None
     )
+    raw_suggested = metadata.pop(_SUGGESTED_PROFILE_EXTRA_KEY, None)
+    suggested_profile = raw_suggested if isinstance(raw_suggested, str) and raw_suggested else None
     mtp = row["mtp"]
     jinja = row["jinja"]
 
@@ -396,6 +403,7 @@ def row_to_model(row: sqlite3.Row, *, backends: list[str] | None = None) -> Mode
         provider=provider,
         chat_template=row["chat_template"],
         tokenizer_repo=tokenizer_repo,
+        suggested_profile=suggested_profile,
         mtp=None if mtp is None else bool(mtp),
         jinja=None if jinja is None else bool(jinja),
         default=default,

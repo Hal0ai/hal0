@@ -206,6 +206,16 @@ class Model(BaseModel):
         ),
     )
 
+    suggested_profile: str | None = Field(
+        default=None,
+        description=(
+            "Name of the one profile suggested for this model (#4584). A hint "
+            "the UI offers when a slot picks the model: nothing is applied "
+            "automatically and existing slots keep their profile. None = no "
+            "suggestion. Not a tune; the profile owns every tune."
+        ),
+    )
+
     default: bool = Field(
         default=False,
         description=(

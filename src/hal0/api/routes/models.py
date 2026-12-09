@@ -923,6 +923,19 @@ async def models_feasibility_method_not_allowed() -> None:
     raise HTTPException(status_code=405, detail="POST required")
 
 
+@router.get("/{model_id}/files")
+async def get_model_files(model_id: str, request: Request) -> dict[str, Any]:
+    """Check a stored model's files: exists, size, format, quant (#4583). Read-only."""
+    registry = request.app.state.model_registry
+    if not registry.has(model_id):
+        raise NotFound(
+            f"model {model_id!r} not found in registry",
+            details={"model_id": model_id},
+            code="model.not_found",
+        )
+    return _svc.model_files(registry.get(model_id))
+
+
 @router.get("/{model_id}")
 async def get_model(model_id: str, request: Request) -> dict[str, Any]:
     """Return a single model by id, preferring the local registry then

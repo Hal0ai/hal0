@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 from hal0.config.schema import ProfileConfig
 from hal0.providers.container import (
     ContainerProvider,
@@ -153,6 +155,11 @@ def test_resolved_detail_carries_tune_effective() -> None:
         "reasoning_budget",
         "vision",
         "speculation",
+        "parallel",
+        "batch_size",
+        "ubatch_size",
+        "kv_cache_type",
+        "flash_attn",
         "sources",
         "reasoning_effort_unavailable",
         "tune_unavailable",
@@ -267,3 +274,55 @@ def test_the_stored_tune_applies_again_when_the_slot_is_an_llm_slot() -> None:
     d = _detail(_slot({"ctx_size": 1234}, type="llm"), _profile(ctx_size=8192), _model())
     assert _value(d, "--ctx-size") == ("1234", "base")
     assert d["tune_effective"]["sources"]["ctx_size"] == "slot"
+
+
+# ── quick tuning (#4585) ─────────────────────────────────────────────────────
+
+_QUICK = [
+    ("parallel", 4, "--parallel", "4"),
+    ("batch_size", 1024, "--batch-size", "1024"),
+    ("ubatch_size", 256, "--ubatch-size", "256"),
+    ("flash_attn", "off", "--flash-attn", "off"),
+    ("kv_cache_type", "q8_0", "--cache-type-k", "q8_0"),
+]
+
+
+@pytest.mark.parametrize(("key", "value", "flag", "shown"), _QUICK)
+def test_quick_key_set_on_slot_wins_and_is_credited_to_slot(
+    key: str, value: object, flag: str, shown: str
+) -> None:
+    prof = _profile(flags="-fa on --parallel 1 --batch-size 2048 --ubatch-size 512 -ctk f16")
+    d = _detail(_slot({key: value}), prof, _model())
+    assert _value(d, flag) == (shown, "slot")
+    assert d["argv"].count(flag) == 1
+    assert d["tune_effective"][key] == value
+    assert d["tune_effective"]["sources"][key] == "slot"
+
+
+def test_kv_cache_type_sets_keys_and_values() -> None:
+    d = _detail(_slot({"kv_cache_type": "q4_0"}), _profile(flags="-ctv f16"), _model())
+    assert _value(d, "--cache-type-v") == ("q4_0", "slot")
+
+
+def test_empty_quick_value_means_the_profiles() -> None:
+    prof = _profile(flags="-fa on --parallel 3 --batch-size 2048 -ctk q8_0")
+    d = _detail(_slot(), prof, _model())
+    assert _value(d, "--parallel") == ("3", "profile")
+    te = d["tune_effective"]
+    assert (te["parallel"], te["batch_size"], te["kv_cache_type"], te["flash_attn"]) == (
+        3,
+        2048,
+        "q8_0",
+        "on",
+    )
+    assert te["sources"]["parallel"] == "profile"
+    assert te["ubatch_size"] is None
+
+
+@pytest.mark.parametrize(
+    ("key", "bad"),
+    [("parallel", 0), ("batch_size", True), ("kv_cache_type", "q9"), ("flash_attn", "maybe")],
+)
+def test_bad_quick_value_falls_back_to_the_profile(key: str, bad: object) -> None:
+    d = _detail(_slot({key: bad}), _profile(), _model())
+    assert d["tune_effective"]["sources"][key] == "profile"

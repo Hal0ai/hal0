@@ -382,7 +382,36 @@ TUNE_KEYS: tuple[str, ...] = (
     "reasoning_budget",
     "vision",
     "speculation",
+    # Quick tuning (#4585): launch values read from the profile's flags unless
+    # the slot sets its own. GPU layers and CPU threads are the slot's own
+    # ``n_gpu_layers`` / ``threads`` fields, not part of this table.
+    "parallel",
+    "batch_size",
+    "ubatch_size",
+    "kv_cache_type",
+    "flash_attn",
 )
+
+#: The quick-tuning subset of :data:`TUNE_KEYS` that has no typed profile field.
+QUICK_TUNE_KEYS: tuple[str, ...] = (
+    "parallel",
+    "batch_size",
+    "ubatch_size",
+    "kv_cache_type",
+    "flash_attn",
+)
+
+#: ``--flag`` each quick key emits when the slot sets it.
+QUICK_TUNE_FLAGS: dict[str, str] = {
+    "parallel": "--parallel",
+    "batch_size": "--batch-size",
+    "ubatch_size": "--ubatch-size",
+    "flash_attn": "--flash-attn",
+}
+
+
+#: KV cache types llama-server accepts on ``--cache-type-k/-v``.
+KvCacheType = Literal["f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1"]
 
 
 class SlotTuneConfig(BaseModel):
@@ -419,6 +448,29 @@ class SlotTuneConfig(BaseModel):
     )
     speculation: SpeculationMode | None = Field(
         default=None, description="Speculation override. None = the profile's."
+    )
+
+    parallel: int | None = Field(
+        default=None,
+        ge=1,
+        le=256,
+        description="Parallel sequences (--parallel). None = the profile's.",
+    )
+    batch_size: int | None = Field(
+        default=None, ge=1, le=65536, description="Batch size (--batch-size). None = the profile's."
+    )
+    ubatch_size: int | None = Field(
+        default=None,
+        ge=1,
+        le=65536,
+        description="Micro-batch size (--ubatch-size). None = the profile's.",
+    )
+    kv_cache_type: KvCacheType | None = Field(
+        default=None,
+        description="KV cache type for keys and values (--cache-type-k/-v). None = the profile's.",
+    )
+    flash_attn: Literal["on", "off", "auto"] | None = Field(
+        default=None, description="Flash attention (--flash-attn). None = the profile's."
     )
 
 
