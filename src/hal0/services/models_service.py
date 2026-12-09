@@ -2567,6 +2567,38 @@ def screen_model_facts(body: dict[str, Any]) -> None:
         ) from exc
 
 
+def screen_suggested_profile(body: dict[str, Any]) -> None:
+    """``suggested_profile`` must be null/blank (clears it) or an existing profile.
+
+    An unknown name is ``400 model.suggested_profile_unknown`` (#4584). The
+    suggestion is a hint only; nothing here applies it to a slot.
+    """
+    if "suggested_profile" not in body:
+        return
+    from hal0.errors import BadRequest
+    from hal0.profiles import ProfileCatalog
+
+    value = body.get("suggested_profile")
+    if value is None or (isinstance(value, str) and not value.strip()):
+        body["suggested_profile"] = None
+        return
+    if not isinstance(value, str):
+        raise BadRequest(
+            "suggested_profile must be a profile name or null",
+            code="model.suggested_profile_unknown",
+            details={"suggested_profile": value},
+        )
+    name = value.strip()
+    known = {p.name for p in ProfileCatalog().list()}
+    if name not in known:
+        raise BadRequest(
+            f"suggested_profile {name!r} is not a profile",
+            code="model.suggested_profile_unknown",
+            details={"suggested_profile": name, "profiles": sorted(known)},
+        )
+    body["suggested_profile"] = name
+
+
 # ── the vision↔mmproj invariant (#1380 → #1393) ───────────────────────────────
 #
 # A registry row that advertises ``vision`` but carries no ``mmproj`` gives the
@@ -2920,6 +2952,8 @@ def screen_model_write(
 
     screen_model_facts(body)
     drafter = screen_draft_write(existing, body, require_on_disk=True)
+
+    screen_suggested_profile(body)
 
     provider = body.get("provider")
     if provider is not None:

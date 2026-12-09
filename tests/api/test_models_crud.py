@@ -1818,3 +1818,72 @@ def test_add_from_path_refuses_a_halogen_companion_and_names_its_checkpoint(
     assert error["details"]["checkpoints"] == [_HALOGEN_CKPT]
     # Nothing was registered for the companion.
     assert crud_client.get("/api/models").json()["models"] == []
+
+
+# ── suggested profile (#4584) ────────────────────────────────────────────────
+
+
+def _a_profile_name(client: TestClient) -> str:
+    r = client.get("/api/profiles")
+    assert r.status_code == 200, r.text
+    return str(r.json()[0]["name"])
+
+
+def _register_sp(client: TestClient, root: Path, mid: str) -> None:
+    fpath = root / f"{mid}.gguf"
+    fpath.write_bytes(b"\x00" * 16)
+    r = client.post("/api/models", json={"id": mid, "path": str(fpath)})
+    assert r.status_code in (200, 201), r.text
+
+
+def test_suggested_profile_defaults_to_none(
+    crud_client: TestClient, crud_models_root: Path
+) -> None:
+    _register_sp(crud_client, crud_models_root, "sp-none")
+    assert crud_client.get("/api/models/sp-none").json()["suggested_profile"] is None
+
+
+def test_put_stores_a_known_suggested_profile_and_reads_it_back(
+    crud_client: TestClient, crud_models_root: Path
+) -> None:
+    _register_sp(crud_client, crud_models_root, "sp-known")
+    name = _a_profile_name(crud_client)
+    r = crud_client.put("/api/models/sp-known", json={"suggested_profile": name})
+    assert r.status_code == 200, r.text
+    assert r.json()["suggested_profile"] == name
+    assert crud_client.get("/api/models/sp-known").json()["suggested_profile"] == name
+
+
+def test_put_unknown_suggested_profile_is_400_and_stores_nothing(
+    crud_client: TestClient, crud_models_root: Path
+) -> None:
+    _register_sp(crud_client, crud_models_root, "sp-unknown")
+    r = crud_client.put("/api/models/sp-unknown", json={"suggested_profile": "no-such-profile"})
+    assert r.status_code == 400, r.text
+    assert r.json()["error"]["code"] == "model.suggested_profile_unknown"
+    assert crud_client.get("/api/models/sp-unknown").json()["suggested_profile"] is None
+
+
+def test_put_null_clears_the_suggested_profile(
+    crud_client: TestClient, crud_models_root: Path
+) -> None:
+    _register_sp(crud_client, crud_models_root, "sp-clear")
+    name = _a_profile_name(crud_client)
+    crud_client.put("/api/models/sp-clear", json={"suggested_profile": name})
+    r = crud_client.put("/api/models/sp-clear", json={"suggested_profile": None})
+    assert r.status_code == 200, r.text
+    assert r.json()["suggested_profile"] is None
+
+
+def test_create_with_unknown_suggested_profile_is_400(
+    crud_client: TestClient, crud_models_root: Path
+) -> None:
+    fpath = crud_models_root / "sp-create.gguf"
+    fpath.write_bytes(b"\x00" * 16)
+    r = crud_client.post(
+        "/api/models",
+        json={"id": "sp-create", "path": str(fpath), "suggested_profile": "nope"},
+    )
+    assert r.status_code == 400, r.text
+    assert r.json()["error"]["code"] == "model.suggested_profile_unknown"
+    assert crud_client.get("/api/models/sp-create").status_code == 404
