@@ -298,7 +298,7 @@ def stale_gateway_message(home: Path) -> str | None:
     enabled afterwards is not offered to a model until it restarts. ``hermes chat`` runs on
     that gateway's session, so a default profile wired under a running gateway sends the
     model only the built-in tools, with ``hal0_*`` missing and nothing logged (#4632).
-    ``None`` when no gateway serves ``home``, or it started after the files were written.
+    ``None`` when no gateway serves ``home``, or it started after the bundle was written.
     """
     import json
 
@@ -310,10 +310,15 @@ def stale_gateway_message(home: Path) -> str | None:
     except (OSError, ValueError, KeyError, TypeError, agent_files.RefusedFile):
         return None
     started = process_start_time(pid)
-    marks = [
-        agent_files.mtime(home / "config.yaml"),
-        agent_files.mtime(home / "plugins" / PLUGIN_NAME),
-    ]
+    # Only the bundle's own files: config.yaml is rewritten by every reprovision, and the
+    # plugin directory's mtime moves when the gateway writes __pycache__ into it. A wiring
+    # that changed config.yaml alone restarts through ``default_wire_changed`` instead.
+    bundle = home / "plugins" / PLUGIN_NAME
+    try:
+        names = [n for n in agent_files.list_dir(bundle) if agent_files.is_regular(bundle / n)]
+    except OSError:
+        return None
+    marks = [agent_files.mtime(bundle / n) for n in names]
     wired = max((m for m in marks if m is not None), default=None)
     if started is None or wired is None or started >= wired:
         return None

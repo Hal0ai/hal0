@@ -228,6 +228,7 @@ def _gateway_home(tmp_path: Path, pid: int, other: Path | None = None) -> Path:
 
     home = tmp_path / "home"
     (home / "plugins" / "hal0").mkdir(parents=True)
+    (home / "plugins" / "hal0" / "plugin.yaml").write_text("name: hal0\n")
     (home / "config.yaml").write_text("plugins: {enabled: [hal0]}\n")
     (home / "gateway.pid").write_text(json.dumps({"pid": pid, "hermes_home": str(other or home)}))
     return home
@@ -246,7 +247,7 @@ def test_a_gateway_older_than_the_wiring_is_named(
     """The model is offered no hal0 tool until that gateway restarts (#4632)."""
     home = _gateway_home(tmp_path, 7)
     proc = _fake_proc(tmp_path, 7, 50)  # started at 1050
-    os.utime(home / "config.yaml", (1100, 1100))
+    os.utime(home / "plugins" / "hal0" / "plugin.yaml", (1100, 1100))
     message = _stale(home, proc, monkeypatch)
     assert message is not None and "restart" in message and "pid 7" in message
 
@@ -256,8 +257,20 @@ def test_a_gateway_newer_than_the_wiring_is_fine(
 ) -> None:
     home = _gateway_home(tmp_path, 7)
     proc = _fake_proc(tmp_path, 7, 50)
-    for path in (home / "config.yaml", home / "plugins" / "hal0"):
+    for path in (home / "config.yaml", home / "plugins" / "hal0" / "plugin.yaml"):
         os.utime(path, (1000, 1000))
+    assert _stale(home, proc, monkeypatch) is None
+
+
+def test_a_config_rewrite_after_the_gateway_started_is_not_a_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every reprovision rewrites config.yaml; only the bundle files date the wiring."""
+    home = _gateway_home(tmp_path, 7)
+    proc = _fake_proc(tmp_path, 7, 50)  # started at 1050
+    os.utime(home / "plugins" / "hal0" / "plugin.yaml", (1000, 1000))
+    os.utime(home / "config.yaml", (1200, 1200))
+    os.utime(home / "plugins" / "hal0", (1200, 1200))  # __pycache__ written at plugin load
     assert _stale(home, proc, monkeypatch) is None
 
 
@@ -266,7 +279,7 @@ def test_no_gateway_or_another_homes_gateway_is_not_a_finding(
 ) -> None:
     home = _gateway_home(tmp_path, 7, other=tmp_path / "other")
     proc = _fake_proc(tmp_path, 7, 50)
-    os.utime(home / "config.yaml", (1100, 1100))
+    os.utime(home / "plugins" / "hal0" / "plugin.yaml", (1100, 1100))
     assert _stale(home, proc, monkeypatch) is None
     (home / "gateway.pid").unlink()
     assert _stale(home, proc, monkeypatch) is None
