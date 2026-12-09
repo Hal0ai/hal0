@@ -4,6 +4,7 @@ import { BOARD, useBoard, useBoardAction, useBoards, withBoard, type BoardData, 
 import { Banner, Button, EmptyState, PageHeader, Select, Unavailable } from '../../ui'
 import { COPY } from './copy'
 import { Kanban } from './Kanban'
+import { TaskDrawer } from './TaskDrawer'
 import type { CardAction } from './rules'
 import { canMove } from './rules'
 
@@ -66,6 +67,7 @@ export function BoardView({ route }: { route: Route }) {
     <div className="bd-area">
       <PageHeader title={COPY.label.area} tip={String(COPY.tip.page)} actions={switcher} />
       {body}
+      {route.id ? <TaskDrawer id={route.id} board={slug} onClose={() => go({ area: 'board', params: slug ? { board: slug } : {} })} onOpen={(id) => go({ area: 'board', id, params: slug ? { board: slug } : {} })} /> : null}
     </div>
   )
 }

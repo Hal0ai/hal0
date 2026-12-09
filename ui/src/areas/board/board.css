@@ -25,3 +25,17 @@
   .bd-cols { flex-direction: column; }
   .bd-col { flex-basis: auto; width: 100%; }
 }
+
+.bd-drawer-body { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.bd-drawer-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--text-sm); }
+.bd-sec { margin: 0; font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.bd-links, .bd-comments { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
+.bd-links li { display: flex; align-items: center; gap: var(--space-3); }
+.bd-link-kind { color: var(--fg-dim, inherit); font-size: var(--text-xs); }
+.bd-link { all: unset; cursor: pointer; font-family: var(--font-mono); font-size: var(--text-sm); color: var(--info); }
+.bd-link:focus-visible { outline: var(--focus-w) solid var(--info); }
+.bd-comments li { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.bd-comment-by { color: var(--fg-dim, inherit); font-size: var(--text-xs); }
+.bd-inline { display: flex; align-items: flex-end; gap: var(--space-3); }
+.bd-inline > :first-child { flex: 1; min-width: 0; }
+.bd-log { margin: 0; max-height: var(--log-h); overflow: auto; background: var(--bg, transparent); border: var(--border-w) solid var(--line-soft); padding: var(--space-3); font-family: var(--font-mono); font-size: var(--text-xs); white-space: pre-wrap; overflow-wrap: anywhere; }

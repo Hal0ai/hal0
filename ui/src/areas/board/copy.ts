@@ -23,9 +23,16 @@ export const COPY: Copy = {
     parents: 'Parents',
     children: 'Children',
     progress: 'Progress',
+    status: 'Status',
+    assignee: 'Assignee',
+    blockReason: 'Blocked by',
+    result: 'Result',
+    parentId: 'Parent task id',
+    newComment: 'Add a comment',
   },
   tab: { kanban: 'Board', runs: 'Runs', settings: 'Settings' },
   header: {},
+  section: { dependencies: 'Dependencies', comments: 'Comments', log: 'Worker log' },
   action: {
     add: 'Add task',
     open: 'Open task',
@@ -41,6 +48,9 @@ export const COPY: Copy = {
     edit: 'Edit',
     delete: 'Delete',
     retry: 'Retry',
+    unlink: 'Remove link',
+    link: 'Link',
+    comment: 'Send',
   },
   tip: {
     page: 'The Hermes kanban: tasks the agents pick up, by status.',
@@ -54,5 +64,6 @@ export const COPY: Copy = {
     unreachable: 'The Hermes agent is not running, so the board cannot be reached.',
     reconnecting: 'Reconnecting to the board. What you see may be out of date.',
     failed: 'The board could not be read.',
+    noLog: 'No worker log for this task yet.',
   },
 }

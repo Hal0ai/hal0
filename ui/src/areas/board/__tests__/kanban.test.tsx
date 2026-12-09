@@ -54,3 +54,22 @@ describe('board kanban', () => {
     expect(actionsFor('done').map((a) => a.action)).toEqual(['reopen'])
   })
 })
+
+describe('task drawer', () => {
+  test('test_drawer_shows_comments_links_and_log', async () => {
+    restore = stubFetch({
+      '/api/board/boards': boards,
+      '/api/board/board': board([card('t4', 'Index the docs', 'running')]),
+      '/api/board/tasks/t4': { task: { id: 't4', title: 'Index the docs', status: 'running', assignee: 'builder' }, comments: [{ id: 1, author: 'builder', body: 'Started on this.' }], links: { parents: ['t2'], children: [] }, runs: [] },
+      '/api/board/tasks/t4/log': { exists: true, content: 'indexing 12 files', size_bytes: 17 },
+    })
+    const m = mount(<BoardView route={{ area: 'board', id: 't4', params: {} }} />)
+    await tick()
+    await tick()
+    const t = document.body.textContent ?? ''
+    expect(t).toContain('Started on this.')
+    expect(t).toContain('t2')
+    expect(t).toContain('indexing 12 files')
+    m.unmount()
+  })
+})

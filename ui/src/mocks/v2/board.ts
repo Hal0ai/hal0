@@ -57,8 +57,12 @@ add('GET', /^\/api\/board\/board$/, (_m, _b, s) => {
 })
 add('GET', /^\/api\/board\/tasks\/([^/]+)$/, (m, _b, s) => {
   const x = live(s).find((i) => i.id === seg(m))
-  return x ? ok({ task: x, comments: [], events: [], links: { parents: [], children: [] }, runs: [] }) : missing()
+  return x ? ok({ task: x, comments: x.comment_count ? [{ id: 1, author: 'builder', body: 'Started on this.', created_at: NOW - 600 }] : [], events: [], links: { parents: x.id === 't_04' ? ['t_02'] : [], children: [] }, runs: [] }) : missing()
 })
+add('GET', /^\/api\/board\/tasks\/([^/]+)\/log$/, () => ok({ task_id: 't', path: '/var/log/worker.log', exists: true, size_bytes: 30, content: 'indexing 12 files\ndone\n', truncated: false }))
+add('POST', /^\/api\/board\/tasks\/([^/]+)\/comments$/, () => ok({ ok: true }))
+add('POST', /^\/api\/board\/links$/, () => ok({ ok: true }))
+add('DELETE', /^\/api\/board\/links$/, () => ok({ ok: true }))
 add('PATCH', /^\/api\/board\/tasks\/([^/]+)$/, (m, b, s) => {
   const x = live(s).find((i) => i.id === seg(m))
   if (!x) return missing()
