@@ -219,13 +219,9 @@ export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, 
       <div className="slots-bar slots-bar-end">
         {view === 'box' ? (
           <span className="slots-tools">
-            <Button variant="ghost" size="sm" onClick={onCheckUpdates}>
-              {COPY.action.checkUpdates}
-            </Button>
+            <IconButton icon="update" label={COPY.action.checkUpdates} onClick={onCheckUpdates} />
             {updates > 0 ? (
-              <Button variant="ghost" size="sm" onClick={() => onAction({ kind: 'update-all' })}>
-                {COPY.label.updateAll} ({updates})
-              </Button>
+              <IconButton icon="download" label={`${COPY.label.updateAll} (${updates})`} onClick={() => onAction({ kind: 'update-all' })} />
             ) : null}
           </span>
         ) : null}
