@@ -62,6 +62,7 @@ function CreateModal({ group, models, profiles, backends = [], slots, freeBytes,
   const duplicate = slots.some((s) => s.name === name)
   const named = isValidSlotName(name)
   const ready = named && !duplicate
+  const why = ready ? null : duplicate ? COPY.tip.whyNameTaken : name === '' ? COPY.tip.whyNeedName : COPY.tip.whyNameBad
 
   const submit = async () => {
     if (!ready || pending) return
@@ -87,7 +88,8 @@ function CreateModal({ group, models, profiles, backends = [], slots, freeBytes,
           <Button variant="ghost" onClick={onClose}>
             {COPY.action.cancel}
           </Button>
-          <Button variant="primary" pending={pending} disabled={!ready} onClick={() => void submit()}>
+          {why ? <span className="slots-why" role="note">{why}</span> : null}
+          <Button variant="primary" pending={pending} disabled={!ready} tip={why ?? undefined} onClick={() => void submit()}>
             {COPY.action.create}
           </Button>
         </>

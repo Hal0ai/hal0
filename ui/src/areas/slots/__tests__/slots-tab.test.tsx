@@ -184,6 +184,7 @@ describe('model drawer', () => {
     const drawer = document.body.querySelector('.u-drawer')?.textContent ?? ''
     expect(drawer).toContain('memory')
     expect(drawer).not.toContain('No slot uses it')
+    expect(drawer).toContain('Delete is off while a slot holds this model: memory.')
     m.unmount()
   })
 })

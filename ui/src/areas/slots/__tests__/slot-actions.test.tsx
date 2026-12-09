@@ -122,13 +122,18 @@ describe('slot actions', () => {
       />,
     )
     expect(button('Create').disabled).toBe(true)
+    // A disabled primary button says why in visible text, not only a tooltip.
+    expect(document.body.querySelector('.slots-why')?.textContent).toBe('Give it a name to continue.')
     await type(q('input') as HTMLInputElement, 'Bad Name')
     expect(button('Create').disabled).toBe(true)
+    expect(document.body.querySelector('.slots-why')?.textContent).toContain('lowercase')
     await type(q('input') as HTMLInputElement, 'agent')
     expect(button('Create').disabled).toBe(true)
     expect(document.body.textContent).toContain('That name is taken.')
+    expect(document.body.querySelector('.slots-why')?.textContent).toContain('taken')
     await type(q('input') as HTMLInputElement, 'worker')
     expect(button('Create').disabled).toBe(false)
+    expect(document.body.querySelector('.slots-why')).toBeNull()
     m.unmount()
   })
 
