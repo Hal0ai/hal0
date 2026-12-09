@@ -1166,3 +1166,45 @@ def test_device_used_bytes_is_vram_total_less_vram_free_and_parse_memory_is_gone
 
     assert comfyui_mod._device_used_bytes(stats) == 54 * _GIB
     assert not hasattr(comfyui_mod, "_parse_memory")
+
+
+class TestLiveRam:
+    """#4580: ram_available_mb was a start-up probe figure, not the box's free RAM."""
+
+    def test_get_hardware_reports_live_free_ram_not_cached_value(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from hal0.config.loader import save_hardware_info
+        from hal0.config.schema import HardwareInfo
+        from hal0.hardware.memory_budget import RamBudget
+
+        save_hardware_info(HardwareInfo(hostname="ct150", ram_mb=16384, ram_available_mb=16158))
+        monkeypatch.setattr(
+            hw_mod,
+            "read_ram",
+            lambda: RamBudget(limit_gb=16.0, used_gb=11.8, free_gb=4.2, source="container"),
+        )
+
+        resp = client.get("/api/hardware")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["ram_available_mb"] == round(4.2 * 1024)
+
+    def test_failed_ram_read_keeps_cached_value(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from hal0.config.loader import save_hardware_info
+        from hal0.config.schema import HardwareInfo
+
+        save_hardware_info(HardwareInfo(hostname="ct150", ram_mb=16384, ram_available_mb=16158))
+
+        def boom() -> None:
+            raise OSError("no /proc")
+
+        monkeypatch.setattr(hw_mod, "read_ram", boom)
+        resp = client.get("/api/hardware")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["ram_available_mb"] == 16158
