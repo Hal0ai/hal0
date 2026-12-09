@@ -196,8 +196,8 @@ export function useBoards(): BoardRead<BoardList> {
   return useBoardRead<BoardList>(boardsKey, BOARD.boards, { refetchMs: POLL_MS * 4 })
 }
 
-export function useBoard(board?: string | null): BoardRead<BoardData> {
-  return useBoardRead<BoardData>(boardKey(board), withBoard(BOARD.board, board), { refetchMs: POLL_MS })
+export function useBoard(board?: string | null, enabled = true): BoardRead<BoardData> {
+  return useBoardRead<BoardData>(boardKey(board), withBoard(BOARD.board, board), { refetchMs: enabled ? POLL_MS : undefined, enabled })
 }
 
 /** The writes below invalidate every board read, so a card moves as soon as the proxy answers. */

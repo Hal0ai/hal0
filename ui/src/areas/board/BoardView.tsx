@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useRoute, type Route } from '../../app/route'
 import { BOARD, useBoard, useBoardAction, useBoards, withBoard, type BoardData, type BoardFault, type BoardTask } from '../../api/v2/board'
 import { Banner, Button, IconButton, PageHeader, Select, Tabs, Unavailable } from '../../ui'
@@ -35,7 +35,14 @@ export function BoardView({ route }: { route: Route }) {
   const boards = useBoards()
   const slug = route.params.board || (boards.status === 'ok' ? boards.data.current : undefined)
   const tab = tabOf(route.tab)
-  const board = useBoard(slug)
+  // A board that is gone (deleted here or elsewhere): stop reading it and fall back to the default board.
+  const known = !route.params.board || (boards.status === 'ok' && boards.data.boards.some((b) => b.slug === route.params.board))
+  const board = useBoard(slug, known)
+  const boardGone = (boards.status === 'ok' && !known) || (board.status === 'fault' && board.gone)
+  useEffect(() => {
+    if (boardGone && route.params.board) go({ area: 'board', params: {} })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [boardGone, route.params.board])
   const action = useBoardAction()
   const [active, setActive] = useState('ready')
   const [modal, setModal] = useState<TaskModal | null>(null)

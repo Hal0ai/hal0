@@ -405,3 +405,23 @@ describe('assignee labels', () => {
     m.unmount()
   })
 })
+
+describe('round 5', () => {
+  test('test_a_deleted_current_board_falls_back_and_stops_polling', async () => {
+    const original = globalThis.fetch
+    const asked: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const raw = String(typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url)
+      asked.push(raw)
+      const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (raw.startsWith('/api/board/boards')) return json(boards)
+      return json(board([]))
+    }) as typeof fetch
+    restore = () => void (globalThis.fetch = original)
+    const m = mount(<BoardView route={{ area: 'board', params: { board: 'gone' } }} />)
+    await tick()
+    await tick()
+    expect(asked.some((u) => u.includes('board=gone'))).toBe(false)
+    m.unmount()
+  })
+})
