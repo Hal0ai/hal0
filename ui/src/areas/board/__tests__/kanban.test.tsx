@@ -144,3 +144,32 @@ describe('task modals', () => {
     m.unmount()
   })
 })
+
+describe('drag between columns', () => {
+  const drop = (target: Element | null) => {
+    const ev = new Event('drop', { bubbles: true, cancelable: true })
+    target?.dispatchEvent(ev)
+  }
+  const over = (target: Element | null): boolean => {
+    const ev = new Event('dragover', { bubbles: true, cancelable: true })
+    target?.dispatchEvent(ev)
+    return ev.defaultPrevented
+  }
+  test('test_drop_on_an_allowed_column_patches_the_status', async () => {
+    const r = recordingFetch()
+    restore = r.restore
+    const m = mount(<BoardView route={route} />)
+    await tick()
+    const cardEl = document.body.querySelector('[data-column=ready] .bd-card')
+    cardEl?.dispatchEvent(new Event('dragstart', { bubbles: true }))
+    await tick()
+    expect(over(document.body.querySelector('[data-column=running]'))).toBe(false)
+    expect(over(document.body.querySelector('[data-column=blocked]'))).toBe(true)
+    drop(document.body.querySelector('[data-column=blocked]'))
+    await tick()
+    const patch = r.calls.find((c) => c.method === 'PATCH')
+    expect(patch?.path).toBe('/api/board/tasks/t1')
+    expect(patch?.body).toEqual({ status: 'blocked' })
+    m.unmount()
+  })
+})

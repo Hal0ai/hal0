@@ -60,7 +60,7 @@ export function BoardView({ route }: { route: Route }) {
         {isEmpty(data) ? (
           <EmptyState title={String(COPY.text.empty)} />
         ) : (
-          <Kanban columns={data.columns} active={active} onActive={setActive} enabled={ENABLED} busy={action.pending} onOpen={open} onAction={onAction} />
+          <Kanban columns={data.columns} active={active} onActive={setActive} enabled={ENABLED} busy={action.pending} onOpen={open} onAction={onAction} onMove={(t, to) => void move(t, to)} />
         )}
       </>
     )

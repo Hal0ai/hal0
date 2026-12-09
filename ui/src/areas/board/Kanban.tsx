@@ -1,10 +1,14 @@
+import { useState } from 'react'
 import type { BoardColumn, BoardTask } from '../../api/v2/board'
 import { COLUMNS } from '../../api/v2/board'
 import { Icon, Segmented } from '../../ui'
 import { COPY } from './copy'
+import { canMove } from './rules'
 import { TaskCard, type TaskCardProps } from './TaskCard'
 
-export interface KanbanProps extends Omit<TaskCardProps, 'task'> {
+export interface KanbanProps extends Omit<TaskCardProps, 'task' | 'draggable' | 'onDragStart' | 'onDragEnd'> {
+  /** A card was dropped on a column it may move to (the same rules as the card actions). */
+  onMove(task: BoardTask, to: string): void
   columns: BoardColumn[]
   /** The one column shown on a phone. */
   active: string
@@ -13,7 +17,9 @@ export interface KanbanProps extends Omit<TaskCardProps, 'task'> {
 
 const label = (c: string): string => String((COPY.label as Record<string, string>)[c] ?? c)
 
-export function Kanban({ columns, active, onActive, ...card }: KanbanProps) {
+export function Kanban({ columns, active, onActive, onMove, ...card }: KanbanProps) {
+  const [dragging, setDragging] = useState<BoardTask | null>(null)
+  const [over, setOver] = useState<string | null>(null)
   const byName = new Map(columns.map((c) => [c.name, c.tasks] as const))
   const names = COLUMNS.filter((n) => byName.has(n))
   return (
@@ -30,7 +36,26 @@ export function Kanban({ columns, active, onActive, ...card }: KanbanProps) {
         {names.map((n) => {
           const tasks: BoardTask[] = byName.get(n) ?? []
           return (
-            <section key={n} className="bd-col" data-column={n} data-active={n === active ? 'true' : 'false'} aria-label={label(n)}>
+            <section
+              key={n}
+              className="bd-col"
+              data-column={n}
+              data-active={n === active ? 'true' : 'false'}
+              data-drop={dragging && over === n && canMove(dragging.status, n) ? 'true' : undefined}
+              aria-label={label(n)}
+              onDragOver={(e) => {
+                if (!dragging || !canMove(dragging.status, n)) return
+                e.preventDefault()
+                setOver(n)
+              }}
+              onDragLeave={() => setOver((o) => (o === n ? null : o))}
+              onDrop={(e) => {
+                e.preventDefault()
+                if (dragging && canMove(dragging.status, n)) onMove(dragging, n)
+                setDragging(null)
+                setOver(null)
+              }}
+            >
               <h2 className="bd-col-head">
                 <span>{label(n)}</span>
                 <span className="bd-col-count" data-tip={COPY.tip.cards}>{tasks.length}</span>
@@ -41,7 +66,19 @@ export function Kanban({ columns, active, onActive, ...card }: KanbanProps) {
                     <Icon name="put" />
                   </span>
                 ) : (
-                  tasks.map((t) => <TaskCard key={t.id} task={t} {...card} />)
+                  tasks.map((t) => (
+                    <TaskCard
+                      key={t.id}
+                      task={t}
+                      {...card}
+                      draggable
+                      onDragStart={setDragging}
+                      onDragEnd={() => {
+                        setDragging(null)
+                        setOver(null)
+                      }}
+                    />
+                  ))
                 )}
               </div>
             </section>
