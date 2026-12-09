@@ -53,6 +53,8 @@ export const ROUTES = {
 export type SlotState = 'loaded' | 'loading' | 'unloaded' | 'failed'
 export type SlotJob = 'text' | 'image' | 'stt' | 'tts' | 'embed' | 'rerank'
 
+import { breakerChip, type BreakerView } from './breaker'
+
 export interface SlotRow {
   name: string
   /** What a person reads for the model; `model` stays the id. */
@@ -61,6 +63,8 @@ export interface SlotRow {
   job: SlotJob
   state: SlotState
   reason: string | null
+  /** The crash-loop breaker view, present only while the breaker is not closed (#4630). */
+  breaker: BreakerView | null
   model: string | null
   vision: boolean
   ctx: number | null
@@ -279,6 +283,15 @@ function slotReason(o: Obj): string | null {
   )
 }
 
+/** The breaker view the manager stamps into slot metadata, or null when it is closed. */
+function breakerView(o: Obj): BreakerView | null {
+  const meta = asObj(o.metadata)
+  const b = asObj(meta.breaker)
+  const state = str(b.state)
+  if (state !== 'backoff' && state !== 'parked' && state !== 'half-open') return null
+  return { state, failures: num(b.failures) ?? 0, retryAfterS: num(b.retry_after_s) ?? 0, crashLine: str(meta.last_crash_line) }
+}
+
 /** The context window the slot launches with. */
 function slotCtx(o: Obj): number | null {
   const tune = asObj(o.tune_effective)
@@ -495,6 +508,7 @@ export function slotRows(slots: unknown[], agents: Agent[] = [], models: ModelRo
       job,
       state: slotState(str(o.status) ?? str(o.state)),
       reason: slotReason(o),
+      breaker: breakerView(o),
       model,
       modelName: modelRow?.name ?? model,
       vision: modelRow?.vision ?? false,
@@ -520,7 +534,9 @@ export function slotGroups(rows: SlotRow[]): { key: 'model' | 'utility'; label: 
 /** The word of the state mark. The mark carries it; the row never spells it out. */
 export function stateTip(row: SlotRow): string {
   const word = COPY.state[row.state]
-  if (row.state === 'failed' && row.reason) return `${word}. ${row.reason}`
+  const chip = breakerChip(row.breaker)
+  if (row.state === 'failed' && row.reason) return `${word}. ${row.reason}${chip ? ` ${chip.tooltip}` : ''}`
+  if (chip && row.state === 'failed') return `${word}. ${chip.tooltip}`
   if (row.state === 'unloaded' && !row.model) return COPY.state.empty
   return word
 }
