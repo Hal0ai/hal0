@@ -115,3 +115,16 @@ export function modelState(m: CatalogModel): ModelState {
   if (m.state === 'partial') return 'partial'
   return 'empty'
 }
+
+export interface GenerateBody {
+  model: string
+  prompt: string
+  size: string
+}
+export interface GenerateOut {
+  data: { url?: string }[]
+}
+export const useGenerate = (): AreaMutation<GenerateBody, GenerateOut> =>
+  useAreaMutation<GenerateBody, GenerateOut>('POST', () => '/v1/images/generations', { invalidate: [STATUS_KEY], body: (b) => ({ ...b, response_format: 'url' }) })
+export const useFit = (model: string, size: string): AreaQuery<{ fit: Fit | null; size: string | null }> =>
+  useAreaQuery(['image', 'fit', model, size], `/api/comfyui/models/${encodeURIComponent(model)}/fit?size=${encodeURIComponent(size)}`, { enabled: model !== '' && size !== '' })

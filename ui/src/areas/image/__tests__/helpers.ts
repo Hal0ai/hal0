@@ -13,6 +13,8 @@ export function stubImage(over: Record<string, unknown> = {}, fail: string[] = [
     'POST /api/comfyui/jobs/sdxl/cancel': { job: {} },
     'DELETE /api/comfyui/models/flux-schnell': { removed: [] },
     'DELETE /api/comfyui/files/loras/x.safetensors': { deleted: 'loras/x.safetensors' },
+    'GET /api/comfyui/models/flux-schnell/fit': { fit: IMAGE_MODELS.models[0].fit, size: '1024x1024' },
+    'POST /v1/images/generations': { data: [{ url: '/api/images/cache/a.png' }] },
     'GET /api/comfyui/logs': { lines: ['ComfyUI ready'] },
     'POST /api/comfyui/render/cancel': { status: 'cancel_requested' },
     'POST /api/comfyui/restart': { status: 'restart_requested' },
