@@ -2467,9 +2467,7 @@ def model_files(model: Any) -> dict[str, Any]:
     if root is not None:
         if root.is_dir():
             try:
-                kids = sorted(
-                    c for c in root.iterdir() if c.suffix.lower() in _MODEL_FILE_SUFFIXES
-                )
+                kids = sorted(c for c in root.iterdir() if c.suffix.lower() in _MODEL_FILE_SUFFIXES)
             except OSError:
                 kids = []
             rows.extend(_file_row(c, "weights") for c in kids)

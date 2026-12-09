@@ -128,26 +128,40 @@ class TestPlanFilesetShardGrouping:
 
 
 class TestMmprojTiebreak:
-    def test_quant_affinity_wins_when_present(self) -> None:
-        entries = [
-            _entry("model-Q4_K_M.gguf", 900),
-            _entry("mmproj-Q4_K_M.gguf", 50),
-            _entry("mmproj-F32.gguf", 100),
-        ]
-        plan = plan_fileset(entries, repo="org/repo", revision="rev")
-        assert plan.mmproj_rel == "mmproj-Q4_K_M.gguf"
-        assert plan.mmproj_tiebreak_reason == "quant_affinity"
+    def _pick(self, model: str, *mm: tuple[str, int]):
+        entries = [_entry(model, 900)] + [_entry(n, sz) for n, sz in mm]
+        return plan_fileset(entries, repo="org/repo", revision="rev")
 
-    def test_largest_precision_wins_without_affinity(self) -> None:
-        entries = [
-            _entry("model-Q4_K_M.gguf", 900),
-            _entry("mmproj-F16.gguf", 80),
-            _entry("mmproj-F32.gguf", 100),
-            _entry("mmproj-Q8_0.gguf", 60),
-        ]
-        plan = plan_fileset(entries, repo="org/repo", revision="rev")
-        assert plan.mmproj_rel == "mmproj-F32.gguf"
-        assert plan.mmproj_tiebreak_reason == "largest_precision"
+    def test_f16_beats_everything(self) -> None:
+        plan = self._pick(
+            "model-Q4_K_M.gguf",
+            ("mmproj-Q4_K_M.gguf", 50),
+            ("mmproj-F32.gguf", 100),
+            ("mmproj-BF16.gguf", 80),
+            ("mmproj-F16.gguf", 80),
+        )
+        assert plan.mmproj_rel == "mmproj-F16.gguf"
+        assert plan.mmproj_tiebreak_reason == "f16"
+
+    def test_bf16_when_no_f16(self) -> None:
+        plan = self._pick("model-Q4_K_M.gguf", ("mmproj-Q4_K_M.gguf", 50), ("mmproj-BF16.gguf", 80))
+        assert plan.mmproj_rel == "mmproj-BF16.gguf"
+        assert plan.mmproj_tiebreak_reason == "bf16"
+
+    def test_own_quantisation_when_no_half_precision(self) -> None:
+        plan = self._pick(
+            "model-Q4_K_M.gguf",
+            ("mmproj-Q8_0.gguf", 40),
+            ("mmproj-Q4_K_M.gguf", 50),
+            ("mmproj-F32.gguf", 100),
+        )
+        assert plan.mmproj_rel == "mmproj-Q4_K_M.gguf"
+        assert plan.mmproj_tiebreak_reason == "own_quant"
+
+    def test_smallest_when_nothing_else_matches(self) -> None:
+        plan = self._pick("model-Q4_K_M.gguf", ("mmproj-F32.gguf", 100), ("mmproj-Q8_0.gguf", 40))
+        assert plan.mmproj_rel == "mmproj-Q8_0.gguf"
+        assert plan.mmproj_tiebreak_reason == "smallest"
 
     def test_lexicographic_tiebreak_is_deterministic(self) -> None:
         """Two mmproj candidates at the SAME precision rank (no quant token
