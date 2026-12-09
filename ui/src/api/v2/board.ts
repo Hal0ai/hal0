@@ -152,7 +152,7 @@ export type BoardRead<T> =
   | { status: 'ok'; data: T }
   | { status: 'fault'; fault: BoardFault; message: string; retry(): void; stale?: T; gone: boolean }
 
-export const boardKey = (board?: string | null) => ['board', board ?? ''] as const
+export const boardKey = (board?: string | null, archived = false) => (archived ? (['board', board ?? '', 'archived'] as const) : (['board', board ?? ''] as const))
 export const boardsKey = ['boards'] as const
 /** Drop a task's detail and log reads from the cache (the task is gone). */
 export const forgetTask = (qc: QueryClient, id: string): void => {
@@ -196,8 +196,8 @@ export function useBoards(): BoardRead<BoardList> {
   return useBoardRead<BoardList>(boardsKey, BOARD.boards, { refetchMs: POLL_MS * 4 })
 }
 
-export function useBoard(board?: string | null, enabled = true): BoardRead<BoardData> {
-  return useBoardRead<BoardData>(boardKey(board), withBoard(BOARD.board, board), { refetchMs: enabled ? POLL_MS : undefined, enabled })
+export function useBoard(board?: string | null, enabled = true, archived = false): BoardRead<BoardData> {
+  return useBoardRead<BoardData>(boardKey(board, archived), withBoard(BOARD.board, board, archived ? { include_archived: 'true' } : {}), { refetchMs: enabled ? POLL_MS : undefined, enabled })
 }
 
 /** The writes below invalidate every board read, so a card moves as soon as the proxy answers. */

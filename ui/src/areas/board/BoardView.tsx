@@ -4,6 +4,8 @@ import { BOARD, useBoard, useBoardAction, useBoards, withBoard, type BoardData, 
 import { Banner, Button, IconButton, PageHeader, Select, Tabs, Unavailable } from '../../ui'
 import { BoardModals, type BoardModal } from './BoardModals'
 import { COPY } from './copy'
+import { FilterBar } from './FilterBar'
+import { NO_FILTERS, facets, filterColumns, type Filters } from './filters'
 import { Kanban } from './Kanban'
 import { RunsTab } from './RunsTab'
 import type { CardAction } from './rules'
@@ -37,7 +39,8 @@ export function BoardView({ route }: { route: Route }) {
   const tab = tabOf(route.tab)
   // A board that is gone (deleted here or elsewhere): stop reading it and fall back to the default board.
   const known = !route.params.board || (boards.status === 'ok' && boards.data.boards.some((b) => b.slug === route.params.board))
-  const board = useBoard(slug, known)
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS)
+  const board = useBoard(slug, known, filters.archived)
   const boardGone = (boards.status === 'ok' && !known) || (board.status === 'fault' && board.gone)
   useEffect(() => {
     if (boardGone && route.params.board) go({ area: 'board', params: {} })
@@ -92,7 +95,8 @@ export function BoardView({ route }: { route: Route }) {
     body = (
       <>
         {board.status === 'fault' ? <Banner tone="warn" title={String(COPY.text.reconnecting)} action={<Button variant="ghost" size="sm" icon="refresh" onClick={board.retry}>{COPY.action.retry}</Button>} /> : null}
-        <Kanban columns={data.columns} active={active} onActive={setActive} enabled={ENABLED} busy={action.pending} onOpen={open} onAction={onAction} onMove={(t, to) => void move(t, to)} />
+        <FilterBar filters={filters} {...facets(data.columns)} onChange={setFilters} />
+        <Kanban columns={filterColumns(data.columns, filters)} byProfile={filters.byProfile} active={active} onActive={setActive} enabled={ENABLED} busy={action.pending} onOpen={open} onAction={onAction} onMove={(t, to) => void move(t, to)} />
       </>
     )
   }
