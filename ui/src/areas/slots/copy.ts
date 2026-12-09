@@ -11,6 +11,9 @@ export const COPY: Copy = {
     maxSlots: 'Most slots',
     portStart: 'First port',
     portEnd: 'Last port',
+    importWill: 'Creates',
+    importRuntime: 'Runtime',
+    importNoRuntime: 'None set',
     launchCommand: 'Launch command',
     launchCopy: 'Copy command',
     exportProfile: 'Export',
@@ -174,6 +177,7 @@ export const COPY: Copy = {
     updateAndRestart: 'Update and restart',
   },
   tip: {
+    importOverwrite: 'Replace the profile that already has this name.',
     evictOnLoad: 'Before a model loads, unload slots that are not pinned if it will not fit in free memory.',
     portRange: 'Ports handed to new slots, from 1024 to 65535.',
     idleUnload: 'Seconds a loaded slot may sit unused before it is unloaded. 0 never unloads it for being idle.',
@@ -275,6 +279,7 @@ export const COPY: Copy = {
     installing: 'Installing',
   },
   text: {
+    importExists: 'A profile named {name} already exists. Pick another name, or turn on Replace.',
     launchNone: 'This slot has no command to show.',
     importRuntimeNote: 'No runtime like it here; it imports with none set.',
     limitsSaved: 'Slot limits saved.',
