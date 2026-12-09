@@ -35,7 +35,7 @@ from urllib.parse import urlparse
 
 import httpx
 import structlog
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import Response, StreamingResponse
 
 from hal0.api import image_cache, live_sockets
@@ -71,9 +71,55 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger("hal0-v1")
 
+
+async def _model_key_pregate(request: Request) -> None:
+    """Refuse a model-key caller the slot it names BEFORE anything loads (#4551).
+
+    Runs as a dependency of every inference route, ahead of the handler, so ahead of
+    ``_ensure_backend_for_model``, ``_wake_capability_slot``, ``arbiter.ensure_img`` and
+    the fit preflight. It reads configuration only (``SlotManager.iter_configs``) and
+    never loads, wakes or swaps. The named model must resolve, by slot name, alias or
+    configured model id, to slots that are ALL in the agent's grant; an empty model, a
+    remote upstream's model or an unknown name is refused (``auth.slot_not_granted``).
+    Other callers return at once. :func:`_refuse_ungranted_slot` after dispatch stays as
+    the second guard.
+    """
+    allowed = _model_key_slots(request)
+    if allowed is None:
+        return
+    from hal0.api import _slot_model_id
+    from hal0.errors import Forbidden
+    from hal0.slots.manager import SLOT_ALIASES
+
+    raw = await request.body()
+    model = ""
+    try:
+        parsed = json.loads(raw) if raw else {}
+        if isinstance(parsed, dict) and isinstance(parsed.get("model"), str):
+            model = parsed["model"]
+    except ValueError:
+        model = _extract_multipart_model(raw) or ""
+    model = model.strip().removeprefix("hal0/")
+    model = SLOT_ALIASES.get(model, model)
+    landed: set[str] = set()
+    slot_manager = getattr(request.app.state, "slot_manager", None)
+    if model and slot_manager is not None:
+        try:
+            cfgs = await slot_manager.iter_configs()
+        except Exception:
+            cfgs = []
+        for cfg in cfgs:
+            name = str(cfg.get("name") or "")
+            if name and (name == model or _slot_model_id(cfg) == model):
+                landed.add(name)
+    if landed and landed <= allowed:
+        return
+    raise Forbidden("this key is not granted that model", code="auth.slot_not_granted")
+
+
 # Inference router. Mounted by hal0.api.create_app() on /v1.
 # Auth was removed; the server is open on the local network.
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(_model_key_pregate)])
 
 # Public probe router — auth-free. Mounted on the same /v1 prefix.
 # OpenAI clients (third-party SDKs) GET /v1/models before

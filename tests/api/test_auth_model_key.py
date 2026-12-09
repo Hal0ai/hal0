@@ -179,3 +179,94 @@ def test_the_profile_key_is_not_an_operator_on_identity_routes(store: IdentitySt
     request = _judged(store, key)
     with pytest.raises((Unauthorized, Forbidden)):
         require_operator(request)
+
+
+# --- nothing loads, wakes or swaps for a refused key -----------------------------
+
+
+class _Slots:
+    async def iter_configs(self) -> list[dict[str, Any]]:
+        return [
+            {"name": "agent", "type": "llm", "model_default": "qwen-agent"},
+            {"name": "primary", "type": "llm", "model_default": "big-model"},
+            {"name": "img", "type": "image", "model_default": "sdxl"},
+        ]
+
+
+def _gated_app(
+    monkeypatch: pytest.MonkeyPatch, allowed: frozenset[str] | None
+) -> tuple[Any, dict[str, int]]:
+    from fastapi import FastAPI
+
+    calls = {"load": 0, "wake": 0, "ensure_img": 0, "forward": 0}
+
+    async def _load(*_a: Any, **_k: Any) -> None:
+        calls["load"] += 1
+
+    async def _wake(*_a: Any, **_k: Any) -> None:
+        calls["wake"] += 1
+
+    async def _forward(*_a: Any, **_k: Any) -> Any:
+        calls["forward"] += 1
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse({})
+
+    class _Arbiter:
+        async def ensure_img(self) -> None:
+            calls["ensure_img"] += 1
+
+        def image_job(self) -> Any:
+            import contextlib
+
+            return contextlib.nullcontext()
+
+    monkeypatch.setattr(v1, "_ensure_backend_for_model", _load)
+    monkeypatch.setattr(v1, "_wake_capability_slot", _wake)
+    monkeypatch.setattr(v1, "_dispatch_and_forward", _forward)
+    monkeypatch.setattr(v1, "_model_key_slots", lambda _r: allowed)
+    app = FastAPI()
+    app.include_router(v1.router, prefix="/v1")
+    app.state.slot_manager = _Slots()
+    from hal0.api.deps import get_dispatcher
+
+    app.dependency_overrides[get_dispatcher] = lambda: object()
+    app.state.arbiter = _Arbiter()
+    return app, calls
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/v1/chat/completions", {"model": "primary", "messages": []}),
+        ("/v1/chat/completions", {"model": "big-model", "messages": []}),
+        ("/v1/chat/completions", {"model": "some-remote-model", "messages": []}),
+        ("/v1/chat/completions", {"messages": []}),
+        ("/v1/images/generations", {"model": "sdxl", "prompt": "x"}),
+        ("/v1/embeddings", {"model": "primary", "input": "x"}),
+    ],
+)
+def test_a_refused_key_loads_wakes_and_swaps_nothing(
+    monkeypatch: pytest.MonkeyPatch, path: str, body: dict[str, Any]
+) -> None:
+    app, calls = _gated_app(monkeypatch, frozenset({"agent"}))
+    with pytest.raises(Forbidden) as err:
+        TestClient(app).post(path, json=body)
+    assert err.value.code == "auth.slot_not_granted"
+    assert calls == {"load": 0, "wake": 0, "ensure_img": 0, "forward": 0}
+
+
+def test_a_granted_slot_passes_the_pregate_by_name_alias_or_model_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, calls = _gated_app(monkeypatch, frozenset({"agent"}))
+    c = TestClient(app)
+    for model in ("agent", "hal0/agent", "qwen-agent"):
+        assert c.post("/v1/embeddings", json={"model": model, "input": "x"}).status_code == 200
+    assert calls["forward"] == 3
+
+
+def test_the_pregate_ignores_other_callers(monkeypatch: pytest.MonkeyPatch) -> None:
+    app, calls = _gated_app(monkeypatch, None)
+    assert TestClient(app).post("/v1/embeddings", json={"model": "primary"}).status_code == 200
+    assert calls["forward"] == 1
