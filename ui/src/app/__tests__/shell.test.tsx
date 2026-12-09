@@ -65,6 +65,43 @@ describe('shell', () => {
     const m = mount(<AuthGate><Shell /></AuthGate>, { queryData: [[['auth-status'], status]] })
     expect(m.all('[data-testid=sign-in]')).toHaveLength(1)
     expect(m.all('.app-rail')).toHaveLength(0)
+    const input = m.q('[data-testid=sign-in] input') as HTMLInputElement
+    expect(input.type).toBe('password')
+    expect(input.autocomplete).toBe('current-password')
+    expect(input.placeholder).toBe('admin key')
+    m.unmount()
+  })
+  test('test_refused_action_asks_in_a_modal_over_the_app_and_retries_once', async () => {
+    const status = { auth_required: false, has_admin_key: true, lan_exposed: true, admin_gated: true, admin_sign_in_required: false, tier: 'anon' }
+    const fetch = vi.fn(async (path: string) => (path === '/api/auth/status' ? Response.json(status) : Response.json([])))
+    vi.stubGlobal('fetch', fetch)
+    const execute = vi.fn().mockResolvedValue(undefined)
+    const m = mount(<AuthGate><Shell /></AuthGate>, { queryData: [[['auth-status'], status]] })
+    act(() => useAuthChallengeStore.getState().request({ execute } as never, { id: 1 }))
+    expect(m.all('.app-rail')).toHaveLength(1)
+    expect(m.all('[data-testid=sign-in]')).toHaveLength(0)
+    const input = document.querySelector('[data-testid=sign-in-challenge] input') as HTMLInputElement
+    expect(input.type).toBe('password')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'k')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const go = [...document.querySelectorAll('button')].find((b) => b.textContent === String(COPY.action.signInRetry)) as HTMLButtonElement
+    await act(async () => go.click())
+    await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1))
+    expect(execute).toHaveBeenCalledWith({ id: 1 })
+    expect(m.all('.app-rail')).toHaveLength(1)
+    m.unmount()
+  })
+  test('test_closing_the_challenge_keeps_the_app_and_does_not_retry', async () => {
+    const execute = vi.fn()
+    const m = mount(<AuthGate><Shell /></AuthGate>)
+    act(() => useAuthChallengeStore.getState().request({ execute } as never, {}))
+    const close = [...document.querySelectorAll('button')].find((b) => b.textContent === String(COPY.action.close)) as HTMLButtonElement
+    await act(async () => close.click())
+    expect(useAuthChallengeStore.getState().open).toBe(false)
+    expect(execute).not.toHaveBeenCalled()
+    expect(m.all('.app-rail')).toHaveLength(1)
     m.unmount()
   })
 })

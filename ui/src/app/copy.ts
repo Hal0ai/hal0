@@ -14,9 +14,16 @@ export const COPY: Copy = {
     settings: 'Settings',
     nav: 'Areas',
     key: 'Admin key',
+    keyPlaceholder: 'admin key',
+    challengeEyebrow: 'Sign-in required',
     signedIn: 'Admin',
   },
-  action: { retry: 'Retry', close: 'Close', signIn: 'Sign in', signOut: 'Sign out' },
+  action: { retry: 'Retry', close: 'Close', signIn: 'Sign in', signInRetry: 'Sign in, retry', signOut: 'Sign out' },
+  tip: {
+    challengeTitle: 'This box is reachable from your network',
+    challengeRetry: 'Other devices on your network can reach this box, so changes need the admin key. Sign in once and the action you just tried will retry automatically.',
+    challengePlain: 'Other devices on your network can reach this box, so it needs the admin key. Sign in once to manage it from this browser.',
+  },
   text: {
     slotCount: 'Slots holding a model, out of all slots',
     notBuilt: 'This part is not built yet.',
