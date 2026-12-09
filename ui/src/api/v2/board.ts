@@ -196,7 +196,10 @@ export function useBoard(board?: string | null): BoardRead<BoardData> {
 }
 
 /** The writes below invalidate every board read, so a card moves as soon as the proxy answers. */
-const ALL_BOARD = [['board'], ['boards'], ['board-task'], ['board-workers'], ['board-orchestration'], ['board-profiles'], ['board-config']]
+const ALL_BOARD = ['board', 'boards', 'board-task', 'board-log', 'board-workers', 'board-orchestration', 'board-profiles', 'board-config']
+
+/** Refetch every board read. Keys carry the board slug and an id after their name, so match on the name alone. */
+export const isBoardQuery = (key: readonly unknown[]): boolean => typeof key[0] === 'string' && ALL_BOARD.includes(key[0])
 
 /** Run one write and keep its error text for a modal to show. */
 export function useBoardAction() {
@@ -209,7 +212,7 @@ export function useBoardAction() {
       setError(null)
       try {
         const out = await api<unknown>(path, { method, body: body as Record<string, unknown> | undefined })
-        await Promise.all(ALL_BOARD.map((k) => qc.invalidateQueries({ queryKey: areaKey(k) })))
+        await qc.invalidateQueries({ predicate: (q) => isBoardQuery(q.queryKey) })
         return out ?? {}
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))

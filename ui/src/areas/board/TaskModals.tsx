@@ -64,9 +64,10 @@ function TaskForm({ task, board, assignees, onClose }: { task?: BoardTask; board
       <Field label={COPY.label.description}>
         <textarea className="u-input bd-textarea" aria-label={COPY.label.description} value={body} onChange={(e) => setBody(e.target.value)} />
       </Field>
-      <Field label={COPY.label.assignee}>
+      <Field label={COPY.label.assignee} tip={String(COPY.tip.unassigned)}>
         <Select label={COPY.label.assignee} value={assignee} options={assigneeOptions(assignees, task?.assignee)} onChange={setAssignee} />
       </Field>
+      {assignee === NONE ? <p className="bd-hint">{String(COPY.tip.unassigned)}</p> : null}
       <Field label={COPY.label.priority} error={badPrio}>
         <TextInput value={priority} onChange={setPriority} label={COPY.label.priority} mono />
       </Field>
@@ -79,7 +80,7 @@ function Reassign({ task, board, assignees, onClose }: { task: BoardTask; board?
   const [to, setTo] = useState(task.assignee ?? NONE)
   const running = task.status === 'running'
   const go = async () => {
-    const out = await act.run('POST', withBoard(BOARD.reassign(task.id), board), { profile: to, reclaim_first: running })
+    const out = await act.run('POST', withBoard(BOARD.reassign(task.id), board), { profile: to, reclaim_first: true })
     if (out !== undefined) onClose()
   }
   return (
@@ -105,6 +106,8 @@ function Reassign({ task, board, assignees, onClose }: { task: BoardTask; board?
 
 function DeleteTask({ task, board, onClose, onDeleted }: { task: BoardTask; board?: string | null; onClose(): void; onDeleted(id: string): void }) {
   const act = useBoardAction()
+  const running = task.status === 'running'
+  // The server stops a running task's worker before it deletes (#4578), so this is a plain DELETE.
   return (
     <ConfirmModal
       title={COPY.action.delete}
@@ -119,6 +122,7 @@ function DeleteTask({ task, board, onClose, onDeleted }: { task: BoardTask; boar
       }}
     >
       <p>{task.title}</p>
+      {running ? <p className="bd-hint">{String(COPY.text.runningDelete)}</p> : null}
     </ConfirmModal>
   )
 }

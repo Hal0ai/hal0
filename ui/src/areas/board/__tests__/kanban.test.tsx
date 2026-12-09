@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, test } from 'vitest'
 import { mount } from '../../../test/mount'
 import { BoardView } from '../BoardView'
+import { logState } from '../TaskDrawer'
 import { stubFetch } from '../../activity/__tests__/helpers'
 import { actionsFor, canMove } from '../rules'
 
@@ -140,7 +141,7 @@ describe('task modals', () => {
     const m = mount(<BoardView route={{ area: 'board', id: 't1', params: {} }} />)
     await tick()
     await tick()
-    click(byLabel('Delete'))
+    click(buttonText('Delete'))
     await tick()
     click([...document.body.querySelectorAll('button')].filter((b) => b.textContent === 'Delete').pop() ?? null)
     await tick()
@@ -199,6 +200,161 @@ describe('runs and settings tabs', () => {
     const put = r.calls.find((c) => c.method === 'PUT')
     expect(put?.path).toBe('/api/board/orchestration')
     expect(put?.body).toEqual({ auto_decompose: false })
+    m.unmount()
+  })
+})
+
+describe('round 2', () => {
+  test('test_empty_column_says_no_tasks', async () => {
+    const r = recordingFetch()
+    restore = r.restore
+    const m = mount(<BoardView route={route} />)
+    await tick()
+    expect(document.body.querySelector('[data-column=triage] .bd-col-empty')?.textContent).toBe('No tasks')
+    m.unmount()
+  })
+  test('test_add_modal_hints_unassigned', async () => {
+    const r = recordingFetch()
+    restore = r.restore
+    const m = mount(<BoardView route={route} />)
+    await tick()
+    click(buttonText('Add task'))
+    await tick()
+    expect(document.body.querySelector('.bd-hint')?.textContent).toContain('no assignee')
+    m.unmount()
+  })
+})
+
+/** A board whose task list changes when a write lands, to prove the page refetches. */
+function statefulFetch(status: string): { calls: Call[]; restore: () => void } {
+  const original = globalThis.fetch
+  const calls: Call[] = []
+  let tasks = [card('t1', 'Rotate the key', status)]
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url
+    const path = raw.split('?')[0]
+    const method = (init?.method ?? 'GET').toUpperCase()
+    const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    if (method !== 'GET') {
+      calls.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : undefined })
+      if (method === 'POST' && path === '/api/board/tasks') tasks = [...tasks, card('t2', 'Second task', 'todo')]
+      if (method === 'DELETE') tasks = []
+      return json({ ok: true })
+    }
+    if (path === '/api/board/boards') return json(boards)
+    if (path === '/api/board/board') return json({ ...board(tasks), assignees: ['builder'] })
+    if (path === '/api/board/tasks/t1') return json({ task: tasks[0] ?? card('t1', 'Rotate the key', status), comments: [], links: {}, runs: [] })
+    if (path === '/api/board/tasks/t1/log') return json({ exists: false, content: '' })
+    return new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } })
+  }) as typeof fetch
+  return { calls, restore: () => void (globalThis.fetch = original) }
+}
+
+describe('round 3', () => {
+  test('test_board_refetches_after_add', async () => {
+    const r = statefulFetch('ready')
+    restore = r.restore
+    const m = mount(<BoardView route={route} />)
+    await tick()
+    expect(m.text()).not.toContain('Second task')
+    click(buttonText('Add task'))
+    await tick()
+    const title = byLabel('Title') as HTMLInputElement
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(title, 'Second task')
+    title.dispatchEvent(new Event('input', { bubbles: true }))
+    await tick()
+    click(buttonText('Create'))
+    await tick()
+    await tick()
+    await tick()
+    expect(m.text()).toContain('Second task')
+    m.unmount()
+  })
+  test('test_reassign_always_reclaims_first', async () => {
+    const r = statefulFetch('running')
+    restore = r.restore
+    const m = mount(<BoardView route={{ area: 'board', id: 't1', params: {} }} />)
+    await tick()
+    await tick()
+    click(buttonText('Reassign'))
+    await tick()
+    click([...document.body.querySelectorAll('button')].filter((b) => b.textContent === 'Reassign').pop() ?? null)
+    await tick()
+    const post = r.calls.find((c) => c.path === '/api/board/tasks/t1/reassign')
+    expect(post?.body).toMatchObject({ reclaim_first: true })
+    m.unmount()
+  })
+  test('test_delete_of_a_running_task_is_a_plain_delete', async () => {
+    const r = statefulFetch('running')
+    restore = r.restore
+    const m = mount(<BoardView route={{ area: 'board', id: 't1', params: {} }} />)
+    await tick()
+    await tick()
+    click(buttonText('Delete'))
+    await tick()
+    expect(document.body.textContent).toContain('The worker stops first.')
+    click([...document.body.querySelectorAll('button')].filter((b) => b.textContent === 'Delete').pop() ?? null)
+    await tick()
+    await tick()
+    const seq = r.calls.map((c) => `${c.method} ${c.path}`)
+    expect(seq).toEqual(['DELETE /api/board/tasks/t1'])
+    m.unmount()
+  })
+  test('test_drawer_shows_description_and_no_output', async () => {
+    const r = statefulFetch('ready')
+    restore = r.restore
+    const m = mount(<BoardView route={{ area: 'board', id: 't1', params: {} }} />)
+    await tick()
+    await tick()
+    const t = document.body.textContent ?? ''
+    expect(t).toContain('No description.')
+    expect(t).toContain('No worker output yet.')
+    expect(buttonText('Edit')).not.toBeNull()
+    m.unmount()
+  })
+})
+
+describe('worker log states', () => {
+  test('test_log_state_rules', () => {
+    expect(logState(undefined)).toBe('none')
+    expect(logState({ exists: false, content: '' })).toBe('none')
+    expect(logState({ exists: true, content: 'Session: local-abc123\n' })).toBe('session')
+    expect(logState({ exists: true, content: 'Session: local-abc123\nran 3 steps\n' })).toBe('full')
+  })
+  const drawer = async (content: string, exists = true) => {
+    const original = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const path = String(typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url).split('?')[0]
+      const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      if (path === '/api/board/boards') return json(boards)
+      if (path === '/api/board/board') return json(board([card('t1', 'x', 'running')]))
+      if (path === '/api/board/tasks/t1') return json({ task: card('t1', 'x', 'running'), comments: [], links: {}, runs: [] })
+      if (path === '/api/board/tasks/t1/log') return json({ exists, content })
+      return new Response('{}', { status: 404 })
+    }) as typeof fetch
+    restore = () => void (globalThis.fetch = original)
+    const m = mount(<BoardView route={{ area: 'board', id: 't1', params: {} }} />)
+    await tick()
+    await tick()
+    return m
+  }
+  test('test_no_log_says_no_output_yet', async () => {
+    const m = await drawer('', false)
+    expect(document.body.textContent).toContain('No worker output yet.')
+    m.unmount()
+  })
+  test('test_session_line_only_explains_when_output_appears', async () => {
+    const m = await drawer('Session: local-abc123\n')
+    const t = document.body.textContent ?? ''
+    expect(t).toContain('Session: local-abc123')
+    expect(t).toContain('Output appears when the worker exits.')
+    expect(document.body.querySelector('pre.bd-log')).toBeNull()
+    m.unmount()
+  })
+  test('test_full_log_is_framed', async () => {
+    const m = await drawer('Session: local-abc123\nran 3 steps\n')
+    expect(document.body.querySelector('pre.bd-log')?.textContent).toContain('ran 3 steps')
+    expect(document.body.textContent).not.toContain('Output appears when')
     m.unmount()
   })
 })
