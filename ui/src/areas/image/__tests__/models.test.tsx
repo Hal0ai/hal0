@@ -51,6 +51,17 @@ describe('image models', () => {
     expect(big.disabled || big.getAttribute('aria-disabled') === 'true').toBe(true)
     m.unmount()
   })
+  test('test_models_are_grouped_by_type', async () => {
+    const { m } = await mountModels()
+    const text = m.container.textContent ?? ''
+    for (const g of ['Images', 'Image edit', 'Video']) expect(text).toContain(g)
+    m.unmount()
+  })
+  test('test_does_not_fit_label_carries_the_reason', async () => {
+    const { m } = await mountModels()
+    expect(m.container.querySelector('[data-tip="Needs more GPU memory than a render can have."]')).toBeTruthy()
+    m.unmount()
+  })
   test('test_install_posts_to_the_install_route', async () => {
     const { m, calls } = await mountModels()
     await press(m, 'Install SDXL base')

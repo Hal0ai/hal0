@@ -19,9 +19,11 @@ export const IMAGE_STATUS = {
 
 export const IMAGE_MODELS = {
   models: [
-    { id: 'flux-schnell', label: 'FLUX.1 schnell', task: 'text2image', recommended: true, approx_gb: 22, missing_gb: 0, state: 'complete', sizes: ['1024x1024'], job: null, fit: { verdict: 'fits', reason: null, render_free_gb: 60, ram_free_gb: 40 } },
-    { id: 'sdxl', label: 'SDXL base', task: 'text2image', recommended: false, approx_gb: 6.5, missing_gb: 6.5, state: 'none', sizes: ['1024x1024'], job: null, fit: { verdict: 'fits', reason: null, render_free_gb: 60, ram_free_gb: 40 } },
-    { id: 'big', label: 'Big model', task: 'text2image', recommended: false, approx_gb: 90, missing_gb: 90, state: 'none', sizes: ['1024x1024'], job: null, fit: { verdict: 'wont_fit', reason: 'Needs more GPU memory than a render can have.', render_free_gb: 60, ram_free_gb: 40 } },
+    { id: 'flux-schnell', label: 'FLUX.1 schnell', task: 'txt2img', api_renderable: true, recommended: true, approx_gb: 22, missing_gb: 0, state: 'complete', sizes: ['1024x1024'], job: null, fit: { verdict: 'fits', reason: null, render_free_gb: 60, ram_free_gb: 40 } },
+    { id: 'sdxl', label: 'SDXL base', task: 'txt2img', api_renderable: true, recommended: false, approx_gb: 6.5, missing_gb: 6.5, state: 'none', sizes: ['1024x1024'], job: null, fit: { verdict: 'fits', reason: null, render_free_gb: 60, ram_free_gb: 40 } },
+    { id: 'big', label: 'Big model', task: 'txt2img', api_renderable: true, recommended: false, approx_gb: 90, missing_gb: 90, state: 'none', sizes: ['1024x1024'], job: null, fit: { verdict: 'wont_fit', reason: 'Needs more GPU memory than a render can have.', render_free_gb: 60, ram_free_gb: 40 } },
+    { id: 'qedit', label: 'Qwen image edit', task: 'img2img', api_renderable: false, recommended: false, approx_gb: 20, missing_gb: 0, state: 'complete', sizes: [], job: null, fit: null },
+    { id: 'wan', label: 'Wan video', task: 'txt2video', api_renderable: false, recommended: false, approx_gb: 30, missing_gb: 30, state: 'none', sizes: [], job: null, fit: null },
   ],
   store: { free_gb: 410.2, path: '/models/comfyui' },
 }

@@ -76,6 +76,7 @@ export interface CatalogModel {
   id: string
   label: string
   task: string
+  api_renderable: boolean
   recommended: boolean
   approx_gb: number
   missing_gb: number
@@ -128,3 +129,9 @@ export const useGenerate = (): AreaMutation<GenerateBody, GenerateOut> =>
   useAreaMutation<GenerateBody, GenerateOut>('POST', () => '/v1/images/generations', { invalidate: [STATUS_KEY], body: (b) => ({ ...b, response_format: 'url' }) })
 export const useFit = (model: string, size: string): AreaQuery<{ fit: Fit | null; size: string | null }> =>
   useAreaQuery(['image', 'fit', model, size], `/api/comfyui/models/${encodeURIComponent(model)}/fit?size=${encodeURIComponent(size)}`, { enabled: model !== '' && size !== '' })
+
+/** Models the Generate tab may offer: the route renders them through the image API. */
+export const canGenerate = (m: CatalogModel): boolean => m.state === 'complete' && m.task === 'txt2img' && m.api_renderable
+
+export type TaskGroup = 'image' | 'edit' | 'video' | 'upscale'
+export const groupOf = (m: CatalogModel): TaskGroup => (m.task === 'txt2img' ? 'image' : m.task === 'img2img' ? 'edit' : m.task === 'upscale' ? 'upscale' : 'video')

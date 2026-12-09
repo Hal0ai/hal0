@@ -37,6 +37,18 @@ describe('image monitor', () => {
     expect(pageState(st({ engine: 'stopped', reachable: false }))).toBe('down')
     expect(pageState(st({ engine: 'starting', reachable: false }))).toBe('starting')
   })
+  test('test_stopped_engine_says_why_and_disables_cancel', async () => {
+    const { m } = await mountMonitor({ 'GET /api/comfyui/status': st({ engine: 'stopped', reachable: false, container: { name: 'c', state: 'absent' } }) })
+    expect(m.container.textContent).toContain('Stopped. The image engine is not running; it starts when you render.')
+    const b = m.q('[aria-label="Cancel render"]') as HTMLButtonElement
+    expect(b.disabled || b.getAttribute('aria-disabled') === 'true').toBe(true)
+    m.unmount()
+  })
+  test('test_starting_engine_says_why', async () => {
+    const { m } = await mountMonitor({ 'GET /api/comfyui/status': st({ engine: 'starting', reachable: false }) })
+    expect(m.container.textContent).toContain('Starting. The container is up')
+    m.unmount()
+  })
   test('test_idle_shows_counts_and_no_handover', async () => {
     const { m } = await mountMonitor()
     expect(m.container.textContent).toContain('ComfyUI ready')
