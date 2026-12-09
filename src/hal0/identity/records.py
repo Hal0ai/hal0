@@ -31,6 +31,9 @@ AGENT_KINDS: frozenset[str] = frozenset(
 KEY_PREFIX = "h0k_"
 MODEL_KEY_PREFIX = "h0m_"
 _NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+#: Words other records use for "who asked" when it is not an agent. An agent
+#: cannot take one, so a name never stands in for a caller kind.
+RESERVED_AGENT_NAMES: frozenset[str] = frozenset({"operator", "unknown"})
 _SHARED_LEVELS = ("none", "read", "write")
 
 
@@ -141,6 +144,8 @@ class IdentityStore:
     def create_agent(self, name: str, kind: AgentKind, grants: Grants) -> Agent:
         if not _NAME_RE.match(name):
             raise ValueError(f"agent name must match {_NAME_RE.pattern}: {name!r}")
+        if name in RESERVED_AGENT_NAMES:
+            raise ValueError(f"agent name {name!r} is reserved")
         if kind not in AGENT_KINDS:
             raise ValueError(f"unknown agent kind: {kind!r}")
         created = _now()

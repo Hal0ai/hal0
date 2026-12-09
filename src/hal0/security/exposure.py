@@ -488,6 +488,10 @@ RULES: tuple[_Rule, ...] = (
     _Rule("bridge: caller self-check", _exact("/api/bridge/me"), AuthClass.BRIDGE, _GET),
     _Rule("bridge: clients and runs (operator)", _prefix("/api/bridge"), AuthClass.ADMIN, None),
     _Rule("mcp introspection", _prefix("/api/mcp"), AuthClass.ADMIN, None),
+    # 2.0 image list and delete: each route resolves the caller itself (the operator
+    # sees every record, an agent its own; delete is the operator's, 403 otherwise).
+    _Rule("images list", _exact("/api/images"), AuthClass.OPEN, _GET),
+    _Rule("images delete", _template("/api/images/{name}"), AuthClass.OPEN, _DELETE),
     _Rule("images cache", _prefix("/api/images"), AuthClass.ADMIN, None),
     _Rule("config (rest, may hold secrets)", _prefix("/api/config"), AuthClass.ADMIN, None),
     _Rule(
@@ -608,6 +612,8 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         # 2.0 delegated runs: each route authenticates in its own dependency.
         ("POST", "/api/runs"),
         ("GET", "/api/runs"),
+        ("GET", "/api/images"),
+        ("DELETE", "/api/images/{name}"),
         ("GET", "/api/runs/{run_id}"),
         ("GET", "/api/runs/{run_id}/tree"),
         ("GET", "/api/runs/{run_id}/events"),

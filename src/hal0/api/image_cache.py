@@ -26,11 +26,14 @@ LRU eviction policy:
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import re
+import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 from hal0.config import paths
 from hal0.install.perms import ensure_shared_dir
@@ -43,6 +46,15 @@ log = logging.getLogger(__name__)
 # at ~3 MB each is ~300 MB of disk for a comfortable history buffer.
 MAX_ENTRIES: int = 100
 MAX_TOTAL_BYTES: int = 1 * 1024 * 1024 * 1024  # 1 GB
+
+#: Who asked, when the caller could not be told.
+UNKNOWN_ASKER = "unknown"
+#: Who asked, for the operator.
+OPERATOR_ASKER = "operator"
+#: Asker kind for an agent install or run.
+AGENT_ASKER = "agent"
+DEFAULT_PAGE = 50
+MAX_PAGE = 200
 
 # Filename safety: we generate UUIDs ourselves, but the read path accepts
 # the same regex so a path-traversal attempt (``..`` or absolute) bounces
@@ -69,6 +81,11 @@ def _png_path(name: str) -> Path | None:
     if not _UUID_RE.match(stem):
         return None
     return cache_dir() / f"{stem}.png"
+
+
+def _record_path(png: Path) -> Path:
+    """The record file that sits beside ``png``."""
+    return png.with_suffix(".json")
 
 
 # ── Eviction ──────────────────────────────────────────────────────────────────
@@ -105,6 +122,7 @@ def _evict_if_over_budget() -> None:
         try:
             size = victim.stat().st_size
             victim.unlink()
+            _record_path(victim).unlink(missing_ok=True)
             removed += 1
             total -= size
         except OSError as exc:
@@ -125,14 +143,16 @@ def _evict_if_over_budget() -> None:
 # ── Public API ────────────────────────────────────────────────────────────────
 
 
-def write_png(png_bytes: bytes) -> str:
+def write_png(png_bytes: bytes, record: dict[str, Any] | None = None) -> str:
     """Write ``png_bytes`` to the cache, return the bare uuid stem.
 
     Caller assembles the final URL (``/api/images/cache/<stem>.png``) — the
     route prefix isn't this module's concern.
 
-    Triggers an LRU eviction pass *after* the new file lands so we never
-    bounce a fresh write because we were over-budget.
+    ``record`` is what the caller knows about the image (prompt, model, size,
+    seed, steps, who asked). It is saved beside the PNG together with the
+    time made and the file size. An image written without one has no record,
+    so the list and delete routes never see it.
     """
     name = uuid.uuid4().hex
     out = cache_dir() / f"{name}.png"
@@ -148,8 +168,107 @@ def write_png(png_bytes: bytes) -> str:
         with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
         raise
+    if record is not None:
+        _write_record(out, name, len(png_bytes), record)
     _evict_if_over_budget()
     return name
+
+
+def _write_record(png: Path, name: str, size_bytes: int, record: dict[str, Any]) -> None:
+    """Save the record beside ``png``; an image without one is still served."""
+    full = {
+        "name": name,
+        "prompt": record.get("prompt"),
+        "model": record.get("model"),
+        "size": record.get("size"),
+        "seed": record.get("seed"),
+        "steps": record.get("steps"),
+        "created": time.time(),
+        "agent": record.get("agent") or UNKNOWN_ASKER,
+        # Which kind of asker the name above is. An agent may be called "operator" or
+        # "unknown", so scoping must go by this field, never by the name alone.
+        "asker_kind": record.get("asker_kind") or UNKNOWN_ASKER,
+        "bytes": size_bytes,
+    }
+    target = _record_path(png)
+    tmp = target.with_suffix(".json.part")
+    try:
+        tmp.write_text(json.dumps(full), encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError as exc:
+        log.warning("image_cache.record_failed", extra={"name": name, "error": str(exc)})
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+
+
+def _read_record(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("created"), (int, float)):
+        return None
+    # Records written before asker_kind existed belong to nobody but the operator.
+    if data.get("asker_kind") not in {AGENT_ASKER, OPERATOR_ASKER}:
+        data["asker_kind"] = UNKNOWN_ASKER
+    return data
+
+
+def list_records(
+    *,
+    agent: str | None = None,
+    model: str | None = None,
+    limit: int = DEFAULT_PAGE,
+    offset: int = 0,
+) -> tuple[list[dict[str, Any]], int]:
+    """Records for cached images, newest first, plus the total before paging.
+
+    Only images that still exist and have a record are listed. ``agent`` and
+    ``model`` filter on an exact match. ``limit`` is held to ``1..MAX_PAGE``.
+    """
+    d = cache_dir()
+    found: list[dict[str, Any]] = []
+    try:
+        candidates = list(d.glob("*.json"))
+    except OSError as exc:
+        log.warning("image_cache.list_failed", extra={"error": str(exc)})
+        return [], 0
+    for rec_path in candidates:
+        png = rec_path.with_suffix(".png")
+        if not _UUID_RE.match(rec_path.stem) or not png.is_file():
+            continue
+        rec = _read_record(rec_path)
+        if rec is None or rec.get("name") != rec_path.stem:
+            continue
+        if agent is not None and (rec["asker_kind"] != AGENT_ASKER or rec.get("agent") != agent):
+            continue
+        if model is not None and rec.get("model") != model:
+            continue
+        found.append(rec)
+    found.sort(key=lambda r: (r["created"], r["name"]), reverse=True)
+    limit = max(1, min(int(limit), MAX_PAGE))
+    offset = max(0, int(offset))
+    return found[offset : offset + limit], len(found)
+
+
+def get_record(name: str) -> dict[str, Any] | None:
+    """The record for ``name``, or ``None`` when the name is unsafe, unknown or unrecorded."""
+    png = _png_path(name)
+    if png is None or not png.is_file():
+        return None
+    return _read_record(_record_path(png))
+
+
+def delete_image(name: str) -> bool:
+    """Remove a recorded image and its record. ``False`` when there is nothing recorded."""
+    png = _png_path(name)
+    if png is None or get_record(name) is None:
+        return False
+    with contextlib.suppress(OSError):
+        png.unlink(missing_ok=True)
+    with contextlib.suppress(OSError):
+        _record_path(png).unlink(missing_ok=True)
+    return True
 
 
 def read_png(name: str) -> bytes | None:
@@ -172,9 +291,17 @@ def read_png(name: str) -> bytes | None:
 
 
 __all__ = [
+    "AGENT_ASKER",
+    "DEFAULT_PAGE",
     "MAX_ENTRIES",
+    "MAX_PAGE",
     "MAX_TOTAL_BYTES",
+    "OPERATOR_ASKER",
+    "UNKNOWN_ASKER",
     "cache_dir",
+    "delete_image",
+    "get_record",
+    "list_records",
     "read_png",
     "write_png",
 ]
