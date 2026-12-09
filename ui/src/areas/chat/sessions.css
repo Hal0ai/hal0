@@ -451,3 +451,13 @@ button.chat-mb:hover {
     flex-basis: 100%;
   }
 }
+
+/* An open row menu sits above the rows after it. The actions box has a transform, which makes it its
+   own stacking context: without this the menu's z-index only counts inside its own row. */
+.chat-srow:has([aria-expanded='true']) {
+  z-index: var(--z-menu);
+}
+/* While a menu is open no row tooltip may draw over it. */
+.chat-sessions:has([aria-expanded='true']) [data-tip]::after {
+  display: none;
+}

@@ -223,10 +223,11 @@ export function Sessions({
                 },
               },
               { key: 'pin', label: isPinned ? COPY.action.unpin : COPY.action.pin, icon: 'pin', onSelect: () => togglePin(s.id) },
-              { key: 'up', label: COPY.action.moveUp, disabled: at <= 0, onSelect: () => moveSession(groupIds, s.id, -1, allIds) },
+              { key: 'up', label: COPY.action.moveUp, icon: 'up' as const, disabled: at <= 0, onSelect: () => moveSession(groupIds, s.id, -1, allIds) },
               {
                 key: 'down',
                 label: COPY.action.moveDown,
+                icon: 'down' as const,
                 disabled: at >= groupIds.length - 1,
                 onSelect: () => moveSession(groupIds, s.id, 1, allIds),
               },
@@ -265,8 +266,8 @@ export function Sessions({
       onOpenProject && { key: 'open', label: COPY.action.projectDetails, onSelect: () => onOpenProject(g.key) },
       onNewChatIn && { key: 'new', label: COPY.action.newChatHere, icon: 'plus' as const, onSelect: () => onNewChatIn(g.key) },
       onEditProject && { key: 'edit', label: COPY.action.editProject, icon: 'edit' as const, onSelect: () => onEditProject(g.key) },
-      { key: 'up', label: COPY.action.moveUp, disabled: at <= 0, onSelect: () => moveProject(slugsShown, g.key, -1) },
-      { key: 'down', label: COPY.action.moveDown, disabled: at < 0 || at >= slugsShown.length - 1, onSelect: () => moveProject(slugsShown, g.key, 1) },
+      { key: 'up', label: COPY.action.moveUp, icon: 'up' as const, disabled: at <= 0, onSelect: () => moveProject(slugsShown, g.key, -1) },
+      { key: 'down', label: COPY.action.moveDown, icon: 'down' as const, disabled: at < 0 || at >= slugsShown.length - 1, onSelect: () => moveProject(slugsShown, g.key, 1) },
       onDeleteProject && { key: 'delete', label: COPY.action.deleteProject, icon: 'trash' as const, danger: true, onSelect: () => onDeleteProject(g.key) },
     ].filter((i): i is NonNullable<typeof i> => Boolean(i))
     return (

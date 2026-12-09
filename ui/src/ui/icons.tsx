@@ -7,6 +7,7 @@ export type IconName =
   | 'activity'
   | 'settings'
   | 'down'
+  | 'up'
   | 'right'
   | 'left'
   | 'close'
@@ -59,6 +60,7 @@ export const ICON_PATHS: Record<IconName, string> = {
   'activity': '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
   'settings': '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 14.1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9c.3.6.9 1 1.5 1H21a2 2 0 1 1 0 4h-.1c-.6 0-1.2.4-1.5 1z"/>',
   'down': '<path d="m6 9 6 6 6-6"/>',
+  'up': '<path d="m18 15-6-6-6 6"/>',
   'right': '<path d="m9 6 6 6-6 6"/>',
   'left': '<path d="m15 6-6 6 6 6"/>',
   'close': '<path d="M6 6l12 12M18 6 6 18"/>',

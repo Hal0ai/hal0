@@ -129,3 +129,32 @@ forEachViewport('a message sent before the answer ends keeps both answers and li
   await expect(page.locator('[data-list="sessions"] .chat-srow')).toHaveCount(1)
   await expect(page.getByText('This part is not built yet')).toHaveCount(0)
 })
+
+forEachViewport('a conversation menu is topmost at every item and no row tooltip covers it', async ({ page }) => {
+  await page.goto('/#chat')
+  await openList(page)
+  const row = page.locator('li:has(.chat-sess)').nth(1)
+  await row.hover()
+  await row.locator('.chat-row-menu').click()
+  const items = page.locator('.u-menu-list .u-menu-item')
+  await expect(items.first()).toBeVisible()
+  const n = await items.count()
+  for (let i = 0; i < n; i++) {
+    const item = items.nth(i)
+    const label = (await item.textContent())?.trim()
+    // Project names in the move-to list are choices, not actions, and carry a check instead of an icon.
+    if (/^(Rename|Pin to top|Unpin|Move up|Move down|Delete)/.test(label ?? '')) await expect(item.locator('svg'), `${label} has an icon`).toHaveCount(1)
+    const topmost = await item.evaluate((el) => {
+      const r = el.getBoundingClientRect()
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+      return !!hit && el.contains(hit)
+    })
+    expect(topmost, `${label} is topmost at its centre`).toBe(true)
+    // Hover it: the tooltip of the row underneath must not appear over the menu.
+    await item.hover()
+    const tip = await page.evaluate(() =>
+      [...document.querySelectorAll('.chat-sessions [data-tip]')].some((e) => getComputedStyle(e, '::after').display !== 'none' && getComputedStyle(e, '::after').content !== 'none'),
+    )
+    expect(tip, `no row tooltip shows while the menu is open (${label})`).toBe(false)
+  }
+})
