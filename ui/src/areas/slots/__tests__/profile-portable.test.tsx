@@ -109,7 +109,7 @@ describe('profile import', () => {
     await act(async () => button('Import profile').click())
     await chooseFile()
     const text = document.body.textContent ?? ''
-    expect(text).toContain('Creates')
+    expect(text).toContain('New profile')
     expect(text).toContain('None set')
     expect(text).toContain('No runtime like it here')
     expect(text).not.toContain('already exists')

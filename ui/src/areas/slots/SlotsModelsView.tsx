@@ -8,7 +8,7 @@ import { V2, useAreaMutation, useAreaQuery } from '../../api/v2'
 import { useBoxMemory } from '../../api/v2/boxMemory'
 import type { Agent } from '../../api/v2/types'
 import { toHash, type Route } from '../../app/route'
-import { Button, ConfirmModal, EmptyState, PageHeader, Tabs, toast, Unavailable } from '../../ui'
+import { Button, ConfirmModal, EmptyState, PageHeader, Tabs, toast, Unavailable, bytes } from '../../ui'
 import { COPY, say } from './copy'
 import { applyPulls, memorySlot, backendRows, catalogRows, modelRows, attachSlots, profileRows, providerRows, pullRows, ROUTES, slotRows, fits, SLOT_TYPE, withParallel, type ModelRow, type SlotRow } from './rows'
 import { ModelsTab, type ModelAction } from './ModelsTab'
@@ -35,6 +35,17 @@ type Pending = Promise<unknown>
 
 function tabOf(value: string | undefined): TabId {
   return TAB_IDS.includes(value as TabId) ? (value as TabId) : 'slots'
+}
+
+const fill = (t: string, v: Record<string, string>) => t.replace(/\{(\w+)\}/g, (_, k: string) => v[k] ?? '')
+
+function deleteAffects(m: ModelRow | null): string[] {
+  if (!m) return []
+  const out: string[] = []
+  if (m.bytes) out.push(fill(say('deleteFrees'), { size: bytes(m.bytes) }))
+  if (m.loaded.length > 0) out.push(fill(say('deleteUnloads'), { slots: m.loaded.join(', ') }))
+  else if (m.slots.length > 0) out.push(fill(say('deleteSlotsUse'), { slots: m.slots.join(', ') }))
+  return out
 }
 
 export function SlotsModelsView({ route }: { route: Route }) {
@@ -296,9 +307,9 @@ export function SlotsModelsView({ route }: { route: Route }) {
         }}
         confirmLabel={COPY.action.delete}
         cancelLabel={COPY.action.cancel}
-      >
-        {COPY.tip.deleteModelBody}
-      </ConfirmModal>
+        purpose={COPY.tip.deleteModelBody}
+        affects={deleteAffects(deleting)}
+      />
       <SlotModals
         modal={modal}
         models={models}

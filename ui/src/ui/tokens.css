@@ -64,8 +64,12 @@
   /* size */
   --rail-w: 84px;
   --bar-h: 56px;
-  --drawer-w: 440px;
+  --drawer-w: 460px;
+  --drawer-w-wide: 600px;
   --modal-w: 520px;
+  --dialog-w-sm: 440px;
+  --dialog-w-md: 560px;
+  --dialog-w-lg: 780px;
   --row-h: 40px;
   --row-h-tall: 62px;
   --plug-h: 40px;
@@ -120,6 +124,7 @@
   /* motion */
   --dur-fast: 120ms;
   --rot-folded: -90deg;
+  --rot-full: 360deg;
   --dur-base: 200ms;
   --dur-blink: 800ms;
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);

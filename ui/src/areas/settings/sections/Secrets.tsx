@@ -2,13 +2,14 @@ import { useRef, useState, type Ref } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useSecretDelete, useSecrets, writeSecret, type SecretEntry } from '../../../api/v2/secrets'
 import { Row } from '../Row'
-import { Banner, Button, Card, ConfirmModal, EmptyState, Field, IconButton, ListGrid, Modal, StateMark, type Column } from '../../../ui'
+import { Banner, Button, Card, ConfirmModal, EmptyState, Field, IconButton, ListGrid, Modal, Section, Select, StateMark, toast, type Column } from '../../../ui'
 import { COPY, text } from '../copy'
+import { CUSTOM, NAME_SHAPE, SECRET_PRESETS, presetFor, shapeOf, type Shape } from '../secretPresets'
 
 const HF_TOKEN = 'HF_TOKEN'
 
 /** A secret value is a password field. The shared text input has no password kind. */
-function SecretValue({ inputRef, onInput, label, disabled }: { inputRef: Ref<HTMLInputElement>; onInput: (filled: boolean) => void; label: string; disabled: boolean }) {
+function SecretValue({ inputRef, onInput, label, disabled }: { inputRef: Ref<HTMLInputElement>; onInput: (value: string) => void; label: string; disabled: boolean }) {
   return (
     <input
       className="u-input mono"
@@ -18,7 +19,7 @@ function SecretValue({ inputRef, onInput, label, disabled }: { inputRef: Ref<HTM
       ref={inputRef}
       disabled={disabled}
       aria-label={label}
-      onInput={(e) => onInput(e.currentTarget.value !== '')}
+      onInput={(e) => onInput(e.currentTarget.value)}
     />
   )
 }
@@ -32,6 +33,9 @@ export function Secrets() {
   const [replacing, setReplacing] = useState<SecretEntry | null>(null)
   const [removing, setRemoving] = useState<SecretEntry | null>(null)
   const [name, setName] = useState('')
+  const [kind, setKind] = useState(SECRET_PRESETS[0].id)
+  const [shape, setShape] = useState<Shape>('empty')
+  const [touched, setTouched] = useState(false)
   const input = useRef<HTMLInputElement>(null)
   const [filled, setFilled] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -42,7 +46,23 @@ export function Secrets() {
   const clearInput = () => {
     if (input.current) input.current.value = ''
     setFilled(false)
+    setShape('empty')
   }
+  const preset = SECRET_PRESETS.find((p) => p.id === kind) ?? SECRET_PRESETS[0]
+  const custom = kind === CUSTOM
+  const finalName = custom ? name.trim() : kind
+  const taken = (secrets.data ?? []).some((x) => x.name === finalName && x.set)
+  const nameMsg = custom && touched && name.trim() !== '' && !NAME_SHAPE.test(name.trim()) ? text('secretNameBad') : taken ? text('secretNameTaken') : undefined
+  const onValue = (v: string) => {
+    setFilled(v !== '')
+    // A pasted value that starts like a known key moves the picker to it. The value is not kept.
+    const hit = adding ? presetFor(v) : undefined
+    const next = hit && hit.id !== kind ? hit : preset
+    if (hit && hit.id !== kind) setKind(hit.id)
+    setShape(shapeOf(next, v))
+  }
+  const addWhy = finalName === '' ? text('secretNeedName') : nameMsg ? nameMsg : !filled ? text('secretNeedValue') : undefined
+  const valueMsg = shape === 'wrong' ? text('secretWrong').replace('{prefix}', preset.prefix) : shape === 'short' ? text('secretShort') : undefined
   const openReplace = (secret: SecretEntry) => {
     setError(null)
     setReplacing(secret)
@@ -94,6 +114,7 @@ export function Secrets() {
       await qc.invalidateQueries({ queryKey: ['secrets'] })
       setAdding(false)
       setReplacing(null)
+      toast(text('secretSaved'))
     } catch (e) {
       setError(e instanceof Error && e.message ? e.message : text('failed'))
     } finally {
@@ -152,26 +173,38 @@ export function Secrets() {
 
       <Modal
         title={text('addSecretTitle')}
+        purpose={text('addSecretPurpose')}
         open={adding}
+        pending={busy}
         onClose={closeAdd}
+        onSubmit={() => addWhy === undefined && void save(finalName)}
+        notice={error ? <Banner tone="err" title={error} /> : null}
+        why={addWhy}
         footer={
           <>
             <Button variant="ghost" onClick={closeAdd}>
               {COPY.action.cancel}
             </Button>
-            <Button variant="primary" pending={busy} disabled={name.trim() === '' || !filled} onClick={() => void save(name.trim())}>
+            <Button variant="primary" pending={busy} disabled={addWhy !== undefined} tip={addWhy} onClick={() => void save(finalName)}>
               {COPY.action.add}
             </Button>
           </>
         }
       >
-        {error ? <Banner tone="err" title={error} /> : null}
-        <Field label={COPY.label.secretName}>
-          <input className="u-input" value={name} aria-label={COPY.label.secretName} onChange={(e) => setName(e.target.value)} />
-        </Field>
-        <Field label={COPY.label.secretValue} tip={COPY.tip.secretValue}>
-          <SecretValue inputRef={input} onInput={setFilled} disabled={busy} label={COPY.label.secretValue} />
-        </Field>
+        <Section>
+          <Field label={COPY.label.secretKind} tip={text(preset.about)}>
+            <Select label={COPY.label.secretKind} value={kind} options={SECRET_PRESETS.map((p) => ({ value: p.id, label: p.id === CUSTOM ? COPY.label.secretCustom : p.id }))} onChange={(v) => { setKind(v); setShape(shapeOf(SECRET_PRESETS.find((p) => p.id === v) ?? preset, input.current?.value ?? '')) }} />
+          </Field>
+          {custom ? (
+            <Field label={COPY.label.secretName} error={nameMsg}>
+              <input className="u-input mono" value={name} aria-label={COPY.label.secretName} onBlur={() => setTouched(true)} onChange={(e) => setName(e.target.value.toUpperCase())} />
+            </Field>
+          ) : null}
+          <Field label={COPY.label.secretValue} tip={COPY.tip.secretValue} error={valueMsg}>
+            <SecretValue inputRef={input} onInput={onValue} disabled={busy} label={COPY.label.secretValue} />
+          </Field>
+          <p className="u-ov-note">{shape === 'ok' ? text('secretOk') : text('secretFilled')}</p>
+        </Section>
       </Modal>
 
       <Modal
@@ -196,7 +229,7 @@ export function Secrets() {
       >
         {error ? <Banner tone="err" title={error} /> : null}
         <Field label={COPY.label.secretValue} tip={COPY.tip.secretValue}>
-          <SecretValue inputRef={input} onInput={setFilled} disabled={busy} label={COPY.label.secretValue} />
+          <SecretValue inputRef={input} onInput={(v) => setFilled(v !== '')} disabled={busy} label={COPY.label.secretValue} />
         </Field>
       </Modal>
 
@@ -210,6 +243,8 @@ export function Secrets() {
           setRemoving(null)
         }}
         confirmLabel={removing?.name === HF_TOKEN ? COPY.action.clearHfToken : COPY.action.remove}
+        purpose={removing?.name}
+        affects={[text('removeAffects')]}
       >
         <p>{text('removeSecretAsk')}</p>
       </ConfirmModal>
