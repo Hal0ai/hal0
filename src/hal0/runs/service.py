@@ -6,10 +6,12 @@ import asyncio
 import json
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
 from hal0.errors import BadRequest, Forbidden, NotFound
+from hal0.errors import Conflict as ConflictError
 from hal0.identity.caller import Caller
 from hal0.identity.records import Agent, IdentityStore
 from hal0.projects import Project, ProjectStore
@@ -33,7 +35,8 @@ EVENT_TYPES = frozenset(
     {
         "text.delta", "tool.started", "tool.completed", "memory.recalled", "memory.saved",
         "memory.save_blocked", "approval.request", "approval.decided", "run.state",
-        "image.generated", "merge.changed", "run.completed",
+        "image.generated", "merge.changed", "run.completed", "question.request",
+        "question.answered",
     }
 )  # fmt: skip
 MAX_EVENT_BYTES = 16 * 1024
@@ -47,6 +50,7 @@ class Launcher(Protocol):
     async def stop(self, run: Run) -> None: ...
     def session_id(self, run: Run) -> str | None: ...
     async def approval(self, run: Run, request_id: str, generation: int, choice: str) -> None: ...
+    async def clarify(self, run: Run, request_id: str, generation: int, answer: str) -> None: ...
 
 
 def owns_run(caller: Caller, run: Run) -> bool:
@@ -75,6 +79,7 @@ class RunService:
         self._sched, self._launcher, self._fold = scheduler, launcher, fold
         #: Set by whoever builds the service; it reads the started run's events back.
         self.follower: Follower | None = None
+        self._answer_locks: dict[str, asyncio.Lock] = {}
 
     # -- who may touch a run -------------------------------------------------
 
@@ -90,6 +95,31 @@ class RunService:
         return bool(
             (agent and run.agent == agent.name) or (install and run.install_id == install.id)
         )
+
+    def may_answer(self, caller: Caller, run: Run) -> bool:
+        """Who answers a run's question: the operator, or the run's parent.
+
+        The parent is the run token of ``parent_id``, or, for a top-level run, the
+        install that started it. The run itself and unrelated agents may not.
+        """
+        if caller.kind == "operator":
+            return True
+        if caller.kind == "run":
+            return run.parent_id is not None and caller.run_id == run.parent_id
+        return bool(
+            run.parent_id is None
+            and caller.install is not None
+            and run.install_id == caller.install.id
+        )
+
+    def pending_question(self, run: Run) -> dict[str, Any] | None:
+        """``{text, asked_at}`` while a running run waits for an answer, else None."""
+        if run.over:
+            return None
+        found = self.runs.pending_question(run.id)
+        if found is None:
+            return None
+        return {"text": found.get("text", ""), "asked_at": found.get("asked_at")}
 
     def get_owned(self, caller: Caller, run_id: str) -> Run:
         run = self.runs.get(run_id)
@@ -300,6 +330,40 @@ class RunService:
             raise BadRequest("only a running run takes guidance", code="run.not_running")
         await self._launcher.steer(run, text)
 
+    async def answer(
+        self, caller: Caller, run_id: str, text: str, request_id: str | None = None
+    ) -> None:
+        """Answer the run's open question; one answer per question."""
+        run = self.runs.get(run_id)
+        if run is None:
+            raise NotFound(f"no such run: {run_id}", code="run.not_found")
+        if not self.may_answer(caller, run):
+            raise Forbidden(
+                "only the operator or the run's parent answers its question",
+                code="run.answer_forbidden",
+            )
+        lock = self._answer_locks.setdefault(run.id, asyncio.Lock())
+        async with lock:
+            run = self.runs.get(run_id) or run
+            asked = None if run.over else self.runs.pending_question(run.id)
+            if asked is None or (request_id and asked.get("request_id") != request_id):
+                raise ConflictError(
+                    "this run has no question waiting for an answer", code="run.no_pending_question"
+                )
+            await self._launcher.clarify(
+                run, str(asked.get("request_id", "")), int(asked.get("generation") or 0), text
+            )
+            who = "operator" if caller.kind == "operator" else "parent"
+            self.record_event(
+                run.id,
+                "question.answered",
+                {
+                    "request_id": asked.get("request_id", ""),
+                    "answered_by": who,
+                    "answered_at": datetime.now(UTC).isoformat(),
+                },
+            )
+
     async def stop(self, caller: Caller, run_id: str) -> Run:
         run = self.get_owned(caller, run_id)
         if not run.over:
@@ -309,7 +373,11 @@ class RunService:
     async def wait(self, caller: Caller, run_id: str, timeout_s: float = 30.0) -> Run:
         run = self.get_owned(caller, run_id)
         deadline = time.monotonic() + timeout_s
-        while run.state not in TERMINAL and run.state != "waiting-approval":
+        while (
+            run.state not in TERMINAL
+            and run.state != "waiting-approval"
+            and self.runs.pending_question(run.id) is None
+        ):
             if time.monotonic() >= deadline:
                 break
             await asyncio.sleep(0.25)

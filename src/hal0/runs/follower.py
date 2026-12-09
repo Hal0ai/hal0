@@ -203,6 +203,10 @@ class RunFollower:
             self._approval_requested(run.id, event, hseq)
         elif name == "approval.settled":
             self._approval_settled(run.id, event, hseq)
+        elif name == "clarify.request":
+            self._question_asked(run.id, event, hseq)
+        elif name == "clarify.settled":
+            self._question_settled(run.id, event, hseq)
         elif name in _ENDS:
             state, reason = _ENDS[name]
             if state == "done":
@@ -267,6 +271,37 @@ class RunFollower:
         if event.get("skipped") is True or event.get("status") == "skipped":
             data["skipped"] = True
         self._emit(run_id, "tool.completed", data, hseq)
+
+    def _question_asked(self, run_id: str, event: dict[str, Any], hseq: int) -> None:
+        """A Hermes ``clarify.request`` becomes a stored ``question.request``."""
+        text = event.get("question") or event.get("prompt") or event.get("text") or ""
+        self._emit(
+            run_id,
+            "question.request",
+            {
+                "text": str(text)[:MAX_TEXT_BYTES],
+                "asked_at": datetime.now(UTC).isoformat(),
+                "request_id": str(event.get("request_id", "")),
+                "generation": int(event.get("execution_generation") or 0),
+            },
+            hseq,
+        )
+
+    def _question_settled(self, run_id: str, event: dict[str, Any], hseq: int) -> None:
+        """Hermes closed the question (answered elsewhere, or timed out): close it here too."""
+        asked = self._svc.runs.pending_question(run_id)
+        if asked is None:
+            return
+        self._emit(
+            run_id,
+            "question.answered",
+            {
+                "request_id": asked.get("request_id", ""),
+                "answered_by": "hermes",
+                "answered_at": datetime.now(UTC).isoformat(),
+            },
+            hseq,
+        )
 
     def _approval_requested(self, run_id: str, event: dict[str, Any], hseq: int) -> None:
         item = self._approvals.record(run_id, event)

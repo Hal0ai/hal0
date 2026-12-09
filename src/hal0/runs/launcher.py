@@ -61,3 +61,12 @@ class HermesLauncher:
             execution_generation=generation,
             choice=choice,
         )
+
+    async def clarify(self, run: Run, request_id: str, generation: int, answer: str) -> None:
+        await self._gw.clarify(
+            self._profile(run),
+            run.hermes_run_id or "",
+            request_id=request_id,
+            execution_generation=generation,
+            answer=answer,
+        )

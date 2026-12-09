@@ -240,6 +240,33 @@ class RunStore:
             ).fetchone()
         return (row["seq"], row["type"], row["data"]) if row else None
 
+    def pending_question(self, run_id: str) -> dict[str, Any] | None:
+        """The run's open question, derived from its events; None when there is none.
+
+        Open means the newest ``question.request`` has no ``question.answered`` after it.
+        Returns the stored request data plus its ``seq``.
+        """
+        with connect(self._path) as conn:
+            asked = conn.execute(
+                "SELECT seq, data FROM run_event WHERE run_id=? AND type='question.request'"
+                " ORDER BY seq DESC LIMIT 1",
+                (run_id,),
+            ).fetchone()
+            if asked is None:
+                return None
+            closed = conn.execute(
+                "SELECT 1 FROM run_event WHERE run_id=? AND type='question.answered' AND seq>?"
+                " LIMIT 1",
+                (run_id, asked["seq"]),
+            ).fetchone()
+        if closed is not None:
+            return None
+        try:
+            data = json.loads(asked["data"])
+        except ValueError:
+            return None
+        return {**data, "seq": asked["seq"]} if isinstance(data, dict) else None
+
     def live(self) -> list[Run]:
         """Runs that are not over and that Hermes has been given."""
         with connect(self._path) as conn:

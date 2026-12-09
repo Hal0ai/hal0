@@ -618,6 +618,7 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/runs/{run_id}/tree"),
         ("GET", "/api/runs/{run_id}/events"),
         ("POST", "/api/runs/{run_id}/steer"),
+        ("POST", "/api/runs/{run_id}/answer"),
         ("POST", "/api/runs/{run_id}/stop"),
         ("GET", "/api/runs/{run_id}/wait"),
         ("GET", "/api/runs/{run_id}/approvals"),

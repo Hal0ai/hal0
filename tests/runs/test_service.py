@@ -22,6 +22,7 @@ from tests.runs.test_scheduler import FakeResidency
 class FakeLauncher:
     def __init__(self) -> None:
         self.started: list[tuple[str, Path | None]] = []
+        self.answered: list[tuple[str, str, int, str]] = []
         self.stopped: list[str] = []
         self.steered: list[tuple[str, str]] = []
 
@@ -31,6 +32,9 @@ class FakeLauncher:
 
     async def steer(self, run, text):  # type: ignore[no-untyped-def]
         self.steered.append((run.id, text))
+
+    async def clarify(self, run, request_id, generation, answer):  # type: ignore[no-untyped-def]
+        self.answered.append((run.id, request_id, generation, answer))
 
     def session_id(self, run):  # type: ignore[no-untyped-def]
         return run.session_id or f"s-{run.id}"
