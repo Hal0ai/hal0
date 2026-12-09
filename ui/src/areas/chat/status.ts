@@ -24,6 +24,15 @@ export interface StatusInput {
   sinceEvent: number
   /** Why the run waits, when the box says. */
   queueReason?: string
+  /** True from the moment the message leaves the composer until the box has made a run of it. */
+  sending?: boolean
+}
+
+/** "mcp__hal0_admin__slot_list" reads "Slot list": no server prefix, spaces for underscores, sentence case. */
+export function toolLabel(id: string): string {
+  const bare = id.replace(/^mcp__.+?__/, '').replace(/[_\s]+/g, ' ').trim()
+  if (bare === '') return id
+  return bare.charAt(0).toUpperCase() + bare.slice(1)
 }
 
 export type StatusKind = 'sent' | 'waiting' | 'swapping' | 'thinking' | 'tool' | 'writing' | 'approval' | 'finished' | 'stopped' | 'failed'
@@ -34,6 +43,8 @@ export interface Status {
   /** The COPY.state word for the mark's tip. */
   mark: 'running' | 'done' | 'failed' | 'waiting' | 'queued' | 'swap' | 'cancelled'
   text: string
+  /** The raw id behind the words, for the tooltip. */
+  title?: string
   /** True when the run has been quiet past STALL_AFTER_S: the line offers Stop. */
   stalled: boolean
   /** True while the run can still be stopped. */
@@ -47,6 +58,7 @@ export function describeStatus(i: StatusInput): Status {
   }
   const mk = (kind: StatusKind, tone: Tone, text: string, open: boolean, stalled = false): Status => ({ kind, tone, mark: MARKS[kind], text, stalled, open })
   const wait = duration(i.sinceSent)
+  if (i.sending) return mk('sent', 'live', STATUS.sending, true)
   if (i.runState === 'cancelled') return mk('stopped', 'idle', STATUS.stopped, false)
   if (i.runState === 'failed' || (i.streamStatus === 'failed' && i.runState !== 'done')) return mk('failed', 'err', STATUS.failed, false)
   if (i.runState === 'done' || i.streamStatus === 'done') return mk('finished', 'ok', STATUS.finished(duration(i.sinceSent)), false)
@@ -59,7 +71,7 @@ export function describeStatus(i: StatusInput): Status {
   if (i.runState === null && i.streamStatus === 'idle') return mk('sent', 'live', STATUS.sent, true)
   const stalled = i.sinceEvent >= STALL_AFTER_S
   // A running tool is known work, so its line stays; a quiet run with no tool says it is quiet.
-  if (i.tool) return mk('tool', 'live', STATUS.tool(i.tool.name, duration(i.tool.seconds)), true, stalled)
+  if (i.tool) return { ...mk('tool', 'live', STATUS.tool(toolLabel(i.tool.name), duration(i.tool.seconds)), true, stalled), title: STATUS.toolTip(i.tool.name) }
   if (stalled) return mk('thinking', 'warn', STATUS.stalled(duration(i.sinceEvent)), true, true)
   if (i.hasText) return mk('writing', 'live', STATUS.writing, true)
   return mk('thinking', 'live', STATUS.thinking(duration(i.sinceSent)), true)

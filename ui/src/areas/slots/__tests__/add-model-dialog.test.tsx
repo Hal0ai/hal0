@@ -79,6 +79,66 @@ describe('add a model dialog', () => {
     m.unmount()
   })
 
+  test('a model already on the box is marked, unchecked and not selectable; a hash name reads as the file stem', async () => {
+    const hash = 'a'.repeat(64)
+    replies = {
+      '/api/models/scan/preview': {
+        preview: [
+          { path: '/models/have.gguf', kind: 'gguf', suggested_name: 'have', size_bytes: GB },
+          { path: `/models/snap/Qwen3-4B-Q4_K_M.gguf`, resolved_path: `/models/blobs/${hash}`, kind: 'gguf', suggested_name: hash, size_bytes: GB },
+        ],
+        skipped: [],
+      },
+    }
+    const m = dialog({ known: ['have'] })
+    await type(q('.u-modal input:not([type])') as HTMLInputElement, '/models')
+    await click(button('Scan'))
+    const rows = [...document.body.querySelectorAll<HTMLElement>('[data-testid=scan-row]')]
+    const boxes = rows.map((r) => r.querySelector('input') as HTMLInputElement)
+    expect(boxes.map((b) => [b.checked, b.disabled])).toEqual([[false, true], [true, false]])
+    expect(rows[0].textContent).toContain('Already added')
+    expect(rows[1].textContent).toContain('Qwen3-4B-Q4_K_M')
+    expect(rows[1].textContent).not.toContain(hash)
+    expect(rows[1].querySelector('.slots-add-name')?.getAttribute('title')).toBe(hash)
+    m.unmount()
+  })
+
+  test('the three ways are tabs: a tablist, role=tab and aria-selected on the current one', () => {
+    const m = dialog()
+    expect(q('[role=tablist]')).not.toBeNull()
+    const tabs = [...document.body.querySelectorAll('[role=tab]')]
+    expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false'])
+    expect(tabs.some((t) => t.hasAttribute('aria-pressed'))).toBe(false)
+    m.unmount()
+  })
+
+  test('Hugging Face results are rows with the downloads and a Select action', async () => {
+    replies = { '/api/hf/search': { results: [{ id: 'acme/tiny-GGUF', downloads: 12345, gated: false }, { id: 'acme/locked', downloads: 0, gated: true }] } }
+    const m = dialog({ way: 'hf' })
+    await type(q('.u-modal input:not([type])') as HTMLInputElement, 'tiny')
+    await click(button('Look up'))
+    const rows = [...document.body.querySelectorAll<HTMLElement>('[data-testid=hf-hit]')]
+    expect(rows).toHaveLength(2)
+    expect(rows[0].textContent).toContain('acme/tiny-GGUF')
+    expect(rows[0].textContent).toContain('12.3K downloads')
+    expect(rows[1].textContent).toContain('Gated')
+    expect(rows[0].querySelector('button')?.textContent).toBe('Select')
+    m.unmount()
+  })
+
+  test('the catalog preselects nothing and Pull stays off with a visible reason until a model is chosen', async () => {
+    const row = { id: 'big', name: 'Big model', source: 'catalog', bytes: 49 * GB, ctx: null, vision: false, jobs: [], slots: [], loaded: [], update: false, onBox: false, repo: 'acme/big-GGUF', pull: null } as never
+    replies = { '/api/models/inspect': { variants: [{ id: 'big-Q4_K_M.gguf', quant: 'Q4_K_M', size_bytes: 5 * GB, complete: true }], mmproj: [], drafts: [] } }
+    const m = dialog({ way: 'catalog', catalog: [row] })
+    const sel = q('.u-modal select') as HTMLSelectElement
+    expect(sel.value).toBe('')
+    expect(sel.textContent).toContain('Big model · ')
+    expect(calls.filter((c) => c.path === '/api/models/inspect')).toHaveLength(0)
+    expect(button('Pull').disabled).toBe(true)
+    expect(q('.slots-why')?.textContent).toMatch(/choose a model/i)
+    m.unmount()
+  })
+
   test('a partly failed commit keeps the refused file selected and says so', async () => {
     replies = {
       '/api/models/scan/preview': { preview: [{ path: '/models/a.gguf', kind: 'gguf', suggested_name: 'a', size_bytes: GB }, { path: '/models/b.gguf', kind: 'gguf', suggested_name: 'b', size_bytes: GB }], skipped: [] },

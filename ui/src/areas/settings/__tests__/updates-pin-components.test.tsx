@@ -121,9 +121,9 @@ describe('Updates: pin, withdrawn release, components', () => {
     await settle()
     expect(m.text()).toContain('Hermes')
     expect(m.text()).toContain('0.9.1')
-    expect(m.text()).toContain('meant to be 0.9.2')
+    expect(m.text()).toContain('This build wants 0.9.2')
     expect(m.text()).toContain('1.4.0')
-    expect(m.text()).not.toContain('meant to be 1.4.0')
+    expect(m.text()).not.toContain('This build wants 1.4.0')
   })
 
   test('test_component_list_failure_is_reported', async () => {
@@ -147,5 +147,31 @@ describe('Updates: pin, withdrawn release, components', () => {
     const m = mount(<Updates />)
     await settle()
     expect(m.text()).toContain('Type a version to install it.')
+  })
+
+  test('test_pin_field_is_validated_with_a_visible_reason', async () => {
+    stubApi(routes())
+    const m = mount(<Updates />)
+    await settle()
+    const off = () => document.querySelector<HTMLButtonElement>('#se-pin .u-btn')!.disabled
+    for (const [typed, reason] of [['abc', 'Not a version number.'], ['1.9', 'Not a version number.'], ['v2.0.1', 'Not a version number.'], ['2.0.2', 'Already installed.']] as const) {
+      await typeIn('#se-pin input', typed)
+      expect([typed, off(), m.text().includes(reason)]).toEqual([typed, true, true])
+    }
+    for (const ok of ['2.0.3', '2.1.0-rc.1', '2.1.0-beta.0', '2.1.0-nightly.20261201']) {
+      await typeIn('#se-pin input', ok)
+      expect([ok, off()]).toEqual([ok, false])
+    }
+  })
+
+  test('test_component_pin_digest_stays_out_of_the_words', async () => {
+    const r = routes()
+    r['GET /api/updates/components'] = { body: { pending: 1, components: [{ id: 'memory-decision', name: 'Memory decision model', kind: 'venv', installed: null, pinned: 'e2c789026dfd (pins dd31bb21)', status: 'not-installed', note: null, error: null }] } }
+    stubApi(r)
+    const m = mount(<Updates />)
+    await settle()
+    expect(m.text()).toContain('Not installed')
+    expect(m.text()).toContain('This build wants e2c789026dfd')
+    expect(m.text()).not.toContain('dd31bb21')
   })
 })

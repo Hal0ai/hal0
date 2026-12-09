@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { STATUS } from '../copy'
-import { STALL_AFTER_S, describeStatus, type StatusInput } from '../status'
+import { STALL_AFTER_S, describeStatus, toolLabel, type StatusInput } from '../status'
 
 const base: StatusInput = {
   runState: 'running',
@@ -37,7 +37,7 @@ describe('run status line', () => {
   })
   test('test_status_tool_names_the_tool_and_time', () => {
     const s = say({ tool: { name: 'read_file', seconds: 7 } })
-    expect([s.kind, s.text]).toEqual(['tool', 'Running the tool read_file for 7s.'])
+    expect([s.kind, s.text]).toEqual(['tool', 'Running the tool Read file for 7s.'])
   })
   test('test_status_writing', () => {
     expect(say({ hasText: true }).kind).toBe('writing')
@@ -70,5 +70,17 @@ describe('run status line', () => {
   test('test_status_is_never_blank', () => {
     for (const runState of [null, 'queued', 'queued-for-swap', 'running', 'waiting-approval', 'done', 'failed', 'cancelled'] as const)
       for (const streamStatus of ['idle', 'streaming', 'done', 'failed'] as const) expect(say({ runState, streamStatus }).text.length).toBeGreaterThan(5)
+  })
+  test('test_status_tool_id_reads_as_words_with_the_id_kept', () => {
+    expect(toolLabel('mcp__hal0_admin__slot_list')).toBe('Slot list')
+    expect(toolLabel('read_file')).toBe('Read file')
+    expect(toolLabel('mcp__x__')).toBe('mcp__x__')
+    const s = say({ tool: { name: 'mcp__hal0_admin__slot_list', seconds: 1 } })
+    expect(s.text).toBe('Running the tool Slot list for 1s.')
+    expect(s.title).toBe('Tool id: mcp__hal0_admin__slot_list')
+  })
+  test('test_status_sending_is_the_first_frame', () => {
+    const s = say({ runState: null, streamStatus: 'idle', sending: true })
+    expect([s.kind, s.text]).toEqual(['sent', 'Sending.'])
   })
 })

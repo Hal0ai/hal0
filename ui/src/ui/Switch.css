@@ -38,7 +38,8 @@
   color: var(--fg-3);
   font-size: var(--text-sm);
 }
-.u-seg-opt[aria-pressed='true'] {
+.u-seg-opt[aria-pressed='true'],
+.u-seg-opt[aria-selected='true'] {
   color: var(--accent);
   background: var(--accent-soft);
 }

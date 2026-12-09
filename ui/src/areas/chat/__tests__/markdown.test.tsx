@@ -106,6 +106,16 @@ describe('markdown', () => {
     m.unmount()
   })
 
+  test('test_markdown_callout_marker_with_text_on_same_line', () => {
+    const text = '> [!WARNING] The backup location `/backup/` must have write permissions; otherwise the copy will fail silently.'
+    const m = mount(<Markdown text={text} />)
+    expect(m.all('.chat-callout-warning')).toHaveLength(1)
+    expect(m.q('.chat-callout-warning').textContent).toContain('must have write permissions')
+    expect(m.q('.chat-callout-warning').textContent).not.toContain('[!WARNING]')
+    expect(m.q('.chat-callout-warning code').textContent).toBe('/backup/')
+    m.unmount()
+  })
+
   test('test_markdown_html_allow_list', () => {
     const text = [
       'a <b>bold</b> <kbd>Ctrl</kbd> x<sub>2</sub> <u>under</u><br>after',

@@ -63,12 +63,14 @@ export const TEXT = {
 /** What the empty chat says under the question when the agent has no instructions of its own. */
 /** What the status line of a turn says; see status.ts. */
 export const STATUS = {
+  sending: 'Sending.',
   sent: 'Sent. Waiting for the agent to pick it up.',
   waitSlot: (slot: string, wait: string) => `Waiting for the ${slot} slot. Waited ${wait}.`,
   waitSlotWhy: (why: string, wait: string) => `Waiting: ${why}. Waited ${wait}.`,
   swap: (slot: string, wait: string) => `The ${slot} slot is switching its model. Waited ${wait}.`,
   thinking: (t: string) => `Thinking for ${t}.`,
   tool: (name: string, t: string) => `Running the tool ${name} for ${t}.`,
+  toolTip: (id: string) => `Tool id: ${id}`,
   writing: 'Writing the answer.',
   approval: 'Waiting for your approval above.',
   finished: (t: string) => `Finished in ${t}.`,

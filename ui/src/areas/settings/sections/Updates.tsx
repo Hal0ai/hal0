@@ -5,6 +5,7 @@ import { useRestartDriftedSlots, useSetUpdateChannel, useSlotDrift, useUpdateApp
 import { Banner, Button, Card, ConfirmModal, IconButton, Segmented, StateMark, TextInput } from '../../../ui'
 import { COPY, text } from '../copy'
 import { fill } from '../pending'
+import { pinProblem, wantedVersion } from '../pin'
 import { Row } from '../Row'
 
 /** Updates: the version on the box, the channel it follows, and the way back. */
@@ -27,6 +28,7 @@ export function Updates() {
   const [askPin, setAskPin] = useState(false)
 
   const hal0 = state.data?.hal0
+  const problem = pinProblem(pin, hal0?.current)
   // The channel list is the backend's own: the enum of the setting that holds it.
   const channelEnum = fields.data?.fields.find((f) => f.path === 'telemetry.channel')?.enum ?? []
   const current = hal0?.channel ?? ''
@@ -74,10 +76,11 @@ export function Updates() {
         ) : null}
         <Row id="se-pin" label={COPY.label.pin} desc={COPY.tip.pin}>
           <TextInput value={pin} onChange={setPin} placeholder={text('pinHint')} mono label={COPY.label.pin} />
-          <Button variant="ghost" size="sm" disabled={pin.trim() === '' || apply.isPending} onClick={() => setAskPin(true)}>
+          <Button variant="ghost" size="sm" disabled={pin.trim() === '' || problem !== null || apply.isPending} onClick={() => setAskPin(true)}>
             {COPY.action.pin}
           </Button>
           {pin.trim() === '' ? <span className="se-dim">{text('pinNeedsVersion')}</span> : null}
+          {problem ? <span className="se-dim" role="note">{text(problem === 'installed' ? 'pinInstalled' : 'pinMalformed')}</span> : null}
         </Row>
         {job.job ? (
           <Row id="se-job" label={text('updateProgress')}>
@@ -117,7 +120,7 @@ export function Updates() {
         {(components.data?.components ?? []).map((c) => (
           <Row key={c.id} id={`se-comp-${c.id}`} label={c.name} desc={c.note ?? c.error ?? undefined}>
             <span className="se-mono">{c.installed ?? text('notInstalled')}</span>
-            {c.pinned && c.pinned !== c.installed ? <span className="se-dim">{fill(text('pinnedTo'), { version: c.pinned })}</span> : null}
+            {c.pinned && c.pinned !== c.installed ? <span className="se-dim" title={c.pinned}>{fill(text('pinnedTo'), { version: wantedVersion(c.pinned) })}</span> : null}
             <StateMark tone={c.status === 'converged' || c.status === 'ok' ? 'ok' : c.status === 'failed' || c.status === 'broken' ? 'err' : 'warn'} tip={c.status} />
           </Row>
         ))}

@@ -305,7 +305,7 @@ const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/
 const RULE = /^\s*([-*_])(\s*\1){2,}\s*$/
 const QUOTE = /^\s*>\s?(.*)$/
 const LIST = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/
-const CALLOUT = /^\[!(NOTE|TIP|WARNING)\]\s*$/i
+const CALLOUT = /^\[!(NOTE|TIP|WARNING)\][ \t]*(.*)$/i
 const CALLOUT_ICON: Record<string, IconName> = { note: 'info', tip: 'bolt', warning: 'warn' }
 const TASK = /^\[( |x|X)\]\s+(.*)$/
 
@@ -471,7 +471,7 @@ function blocks(text: string, prefix = 'b'): ReactNode[] {
             <span className="chat-callout-icon">
               <Icon name={CALLOUT_ICON[kind]} />
             </span>
-            <div className="chat-callout-body">{blocks(body.slice(1).join('\n'), k)}</div>
+            <div className="chat-callout-body">{blocks([callout[2], ...body.slice(1)].join('\n').replace(/^\n+/, ''), k)}</div>
           </div>,
         )
       } else {

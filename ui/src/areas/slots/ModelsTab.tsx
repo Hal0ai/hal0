@@ -328,6 +328,7 @@ export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, 
           way={choosing ? 'catalog' : 'folder'}
           repo={choosing?.repo ?? ''}
           catalog={catalog}
+          known={box.map((m) => m.id)}
           freeBytes={freeBytes}
           onClose={() => { setChoosing(null); onAddingChange(false) }}
           onChanged={() => onModelsChanged?.()}

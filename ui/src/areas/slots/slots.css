@@ -887,6 +887,17 @@
 }
 
 /* Add a model dialog */
+.slots-add {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  /* The footer sits at the bottom of the dialog, also on a phone where the dialog fills the screen. */
+  min-height: 100%;
+}
+.slots-add > .slots-add-foot,
+.slots-add > .slots-add-foot:last-child {
+  margin-top: auto;
+}
 .slots-add-foot {
   display: flex;
   gap: var(--space-2);
@@ -901,8 +912,15 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  max-height: calc(var(--space-8) * 5);
+  /* Whole rows, never clipped by the line under the list; a phone gets more height. */
+  flex: none;
+  max-height: min(calc(var(--space-8) * 5), 45%);
   overflow-y: auto;
+  padding-bottom: var(--space-1);
+}
+.slots-add-list + .slots-note,
+.slots-add .slots-note {
+  margin-top: var(--space-1);
 }
 .slots-add-row {
   display: flex;

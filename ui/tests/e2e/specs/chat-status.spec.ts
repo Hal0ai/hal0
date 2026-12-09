@@ -29,7 +29,7 @@ forEachViewport('the status line shows a run that is working, with a timer', asy
   const runId = await send(page)
   await expect(page.locator(STATUS)).toContainText('Thinking for')
   await emitRunEvents(page, runId, [{ seq: 1, type: 'tool.started', run_id: runId, tool_id: 't1', name: 'read_file', summary: 'read the page' }])
-  await expect(page.locator(STATUS)).toContainText('Running the tool read_file for')
+  await expect(page.locator(STATUS)).toContainText('Running the tool Read file for')
   await emitRunEvents(page, runId, [
     { seq: 2, type: 'tool.completed', run_id: runId, tool_id: 't1', duration_ms: 90, ok: true },
     { seq: 3, type: 'text.delta', run_id: runId, text: 'Here is the page' },
