@@ -958,3 +958,5 @@
 .slots-add-progress progress {
   flex: 1 1 calc(var(--space-8) * 2);
 }
+.slots-engine { display: grid; gap: var(--space-2); }
+.slots-engine-row { display: grid; grid-template-columns: 1fr minmax(8rem, 12rem); gap: var(--space-3); align-items: center; }

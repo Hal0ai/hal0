@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Banner, Button, Chip, ConfirmModal, EmptyState, Field, Icon, IconButton, ListGrid, Menu, Modal, Select, SlotPill, StateMark, TextInput, type Column } from '../../ui'
 import { COPY, say } from './copy'
 import { exportProfile, ImportProfile } from './ProfilePortable'
+import { budgetError, envValue, isHalogen, REASONING_EFFORTS, setEnv, type ProfileTyped, type RuntimeOption } from './profileTyped'
 import { ctxLabel, isValidProfileName, profileMark, type ProfileRow } from './rows'
 
 export type ProfileActionKind = 'clone' | 'edit' | 'delete' | 'save' | 'restore'
@@ -14,12 +15,16 @@ export interface ProfileAction {
   ctx?: number | null
   parallel?: number | null
   flags?: string
+  /** The typed rows of the form: thinking, effort, budget, vision, speculation, runtime, intent. */
+  typed?: ProfileTyped
   /** A restore the person has confirmed in its dialog. */
   confirmed?: boolean
 }
 
 export interface ProfilesTabProps {
   profiles: ProfileRow[]
+  /** The runtimes the box knows, for the Runtime row and the engine controls. */
+  runtimes?: RuntimeOption[]
   pending: string | null
   onAction(action: ProfileAction): void
 }
@@ -113,7 +118,7 @@ function profileColumns(pending: string | null, onAction: (action: ProfileAction
 }
 
 /** The profile form: the name, the context and how many requests it answers at once. */
-function ProfileModal({ form: opened, profiles, onClose, onAction }: { form: ProfileForm; profiles: ProfileRow[]; onClose(): void; onAction(action: ProfileAction): void }) {
+function ProfileModal({ form: opened, profiles, runtimes, onClose, onAction }: { form: ProfileForm; profiles: ProfileRow[]; runtimes: RuntimeOption[]; onClose(): void; onAction(action: ProfileAction): void }) {
   // A new profile starts from one that exists; the row picks which, and refills the fields.
   const [base, setBase] = useState(opened.profile)
   const form: ProfileForm = { ...opened, profile: base }
@@ -121,6 +126,11 @@ function ProfileModal({ form: opened, profiles, onClose, onAction }: { form: Pro
   const [ctx, setCtx] = useState(base.ctx === null ? '' : String(base.ctx))
   const [parallel, setParallel] = useState(base.parallel === null ? '' : String(base.parallel))
   const [flags, setFlags] = useState(base.flags)
+  const [typed, setTyped] = useState<ProfileTyped>(base.typed)
+  const setT = <K extends keyof ProfileTyped>(key: K, value: ProfileTyped[K]) => setTyped((t) => ({ ...t, [key]: value }))
+  const runtime = runtimes.find((r) => r.key === typed.runner)
+  const halogen = isHalogen(runtime)
+  const budgetProblem = budgetError(typed.budget)
   const startFrom = (value: string) => {
     const next = profiles.find((p) => p.name === value)
     if (!next) return
@@ -128,6 +138,7 @@ function ProfileModal({ form: opened, profiles, onClose, onAction }: { form: Pro
     setCtx(next.ctx === null ? '' : String(next.ctx))
     setParallel(next.parallel === null ? '' : String(next.parallel))
     setFlags(next.flags)
+    setTyped(next.typed)
   }
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -135,7 +146,7 @@ function ProfileModal({ form: opened, profiles, onClose, onAction }: { form: Pro
   const builtInEdit = form.kind === 'edit' && form.profile.builtIn
   // An edit keeps its own name; a duplicate needs a name of its own.
   const duplicate = profiles.some((p) => p.name === name && !(form.kind === 'edit' && p.name === form.profile.name))
-  const ready = isValidProfileName(name) && !duplicate && (form.kind !== 'edit' ? name !== form.profile.name : true)
+  const ready = budgetProblem === null && isValidProfileName(name) && !duplicate && (form.kind !== 'edit' ? name !== form.profile.name : true)
   const why = ready ? null : duplicate ? COPY.tip.whyNameTaken : name === '' ? COPY.tip.whyNeedName : !isValidProfileName(name) ? COPY.tip.whyNameBad : COPY.tip.whyNameSame
 
   const submit = async () => {
@@ -150,6 +161,7 @@ function ProfileModal({ form: opened, profiles, onClose, onAction }: { form: Pro
         ctx: ctx === '' ? null : Number(ctx),
         parallel: parallel === '' ? null : Number(parallel),
         flags,
+        typed,
       })
       onClose()
     } catch (e) {
@@ -192,6 +204,81 @@ function ProfileModal({ form: opened, profiles, onClose, onAction }: { form: Pro
       <Field label={COPY.label.backend}>
         <TextInput value={form.profile.backend} onChange={() => undefined} readOnly label={COPY.label.backend} />
       </Field>
+      <Field label={COPY.label.intent}>
+        <TextInput value={typed.intent} onChange={(v) => setT('intent', v)} label={COPY.label.intent} />
+      </Field>
+      <Field label={COPY.label.runtime}>
+        <Select
+          label={COPY.label.runtime}
+          value={typed.runner}
+          onChange={(v) => setT('runner', v)}
+          options={[
+            { value: '', label: COPY.tip.runtimeAuto },
+            // A stored key this box no longer carries keeps its own option; the form never rewrites stored state.
+            ...(typed.runner !== '' && !runtime ? [{ value: typed.runner, label: `${typed.runner} · ${COPY.tip.runtimeUnknown}` }] : []),
+            ...runtimes.map((r) => ({ value: r.key, label: `${r.title}${r.state === 'installable' ? ` · ${COPY.tip.notPulled}` : ''}` })),
+          ]}
+        />
+      </Field>
+      {runtime?.blurb ? <p className="slots-note">{runtime.blurb}</p> : null}
+      <Field label={COPY.label.thinking}>
+        <Select label={COPY.label.thinking} value={typed.thinking} onChange={(v) => setT('thinking', v)} options={[
+          { value: 'auto', label: COPY.tip.thinkingAuto },
+          { value: 'on', label: COPY.tip.thinkingOn },
+          { value: 'off', label: COPY.tip.thinkingOff },
+        ]} />
+      </Field>
+      <p className="slots-note">{COPY.tip.thinkingSub}</p>
+      <Field label={COPY.label.effort}>
+        <Select label={COPY.label.effort} value={typed.effort} onChange={(v) => setT('effort', v)} options={REASONING_EFFORTS.map((v) => ({ value: v, label: v }))} />
+      </Field>
+      <Field label={COPY.label.budget} error={budgetProblem ?? undefined}>
+        <TextInput value={typed.budget} onChange={(v) => setT('budget', v)} mono invalid={budgetProblem !== null} label={COPY.label.budget} />
+      </Field>
+      <p className="slots-note">{COPY.tip.budgetSub}</p>
+      <Field label={COPY.label.vision}>
+        <Select label={COPY.label.vision} value={typed.vision} onChange={(v) => setT('vision', v)} options={[
+          { value: 'auto', label: COPY.tip.visionAuto },
+          { value: 'off', label: COPY.tip.visionOff },
+        ]} />
+      </Field>
+      <Field label={COPY.label.speculation}>
+        <Select label={COPY.label.speculation} value={typed.speculation} onChange={(v) => setT('speculation', v)} options={[
+          { value: 'auto', label: COPY.tip.specAuto },
+          { value: 'off', label: COPY.tip.specOff },
+          // The halogen engine has no n-gram drafter and the server refuses it there; a stored choice stays listed, marked.
+          ...(!halogen || typed.speculation === 'ngram' ? [{ value: 'ngram' as const, label: halogen ? COPY.tip.specNgramHalogen : COPY.tip.specNgram }] : []),
+        ]} />
+      </Field>
+      {halogen && runtime && runtime.knobs.length > 0 ? (
+        <Field label={COPY.label.engine}>
+          <div className="slots-engine" data-testid="engine-knobs">
+            {runtime.knobs.map((k) => {
+              const value = envValue(flags, k.env)
+              const set = (v: string | null) => setFlags((f) => setEnv(f, k.env, v))
+              return (
+                <label key={k.env} className="slots-engine-row" title={k.help}>
+                  <span>{k.label}{k.memory ? ` · ${COPY.tip.engineMemory}` : ''}</span>
+                  {k.kind === 'enum' ? (
+                    <select className="u-input" aria-label={k.label} value={value ?? ''} onChange={(e) => set(e.target.value === '' ? null : e.target.value)}>
+                      <option value="">{COPY.tip.engineDefault}{k.default ? ` (${k.default})` : ''}</option>
+                      {(k.choices ?? []).map((c) => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                  ) : k.kind === 'bool' ? (
+                    <select className="u-input" aria-label={k.label} value={value ?? ''} onChange={(e) => set(e.target.value === '' ? null : e.target.value)}>
+                      <option value="">{COPY.tip.engineDefault}{k.default ? ` (${k.default === '1' ? 'on' : 'off'})` : ''}</option>
+                      <option value="1">On</option>
+                      <option value="0">Off</option>
+                    </select>
+                  ) : (
+                    <input className="u-input mono" aria-label={k.label} inputMode="numeric" min={k.minimum ?? undefined} max={k.maximum ?? undefined} value={value ?? ''} placeholder={k.default ?? COPY.tip.engineDefault} onChange={(e) => set(e.target.value.trim() === '' ? null : e.target.value.trim())} />
+                  )}
+                </label>
+              )
+            })}
+          </div>
+        </Field>
+      ) : null}
       <Field label={COPY.label.context}>
         <TextInput value={ctx} onChange={setCtx} mono label={COPY.label.context} />
       </Field>
@@ -274,7 +361,7 @@ function DeleteProfileModal({ profile, onClose, onAction }: { profile: ProfileRo
   )
 }
 
-export function ProfilesTab({ profiles, pending, onAction }: ProfilesTabProps) {
+export function ProfilesTab({ profiles, runtimes = [], pending, onAction }: ProfilesTabProps) {
   const [form, setForm] = useState<ProfileForm | null>(null)
   const [removing, setRemoving] = useState<ProfileRow | null>(null)
   const [restoring, setRestoring] = useState<ProfileRow | null>(null)
@@ -303,7 +390,7 @@ export function ProfilesTab({ profiles, pending, onAction }: ProfilesTabProps) {
         rowKey={(p) => p.name}
         empty={<EmptyState title={say('noProfiles')} />}
       />
-      {form ? <ProfileModal form={form} profiles={profiles} onClose={() => setForm(null)} onAction={onProfileAction} /> : null}
+      {form ? <ProfileModal form={form} profiles={profiles} runtimes={runtimes} onClose={() => setForm(null)} onAction={onProfileAction} /> : null}
       {restoring ? <RestoreProfileModal profile={restoring} onClose={() => setRestoring(null)} onAction={onProfileAction} /> : null}
       {removing ? <DeleteProfileModal profile={removing} onClose={() => setRemoving(null)} onAction={onProfileAction} /> : null}
     </div>

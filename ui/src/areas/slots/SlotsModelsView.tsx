@@ -14,6 +14,7 @@ import { applyPulls, memorySlot, backendRows, catalogRows, modelRows, attachSlot
 import { ModelDrawer } from './ModelDrawer'
 import { ModelsTab, type ModelAction } from './ModelsTab'
 import { BackendsTab, type BackendAction } from './BackendsTab'
+import { runtimeOptions, typedBody } from './profileTyped'
 import { ProfilesTab, type ProfileAction } from './ProfilesTab'
 import { SlotDrawer } from './SlotDrawer'
 import { SlotModals, type SlotModal, type SlotModalBody } from './SlotModals'
@@ -60,6 +61,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const imagesQ = useAreaQuery<RunnerImages>(['runner-images'], ROUTES.runnerImages)
   const catalogueQ = useAreaQuery<{ pullable?: unknown[] }>(['model-catalog'], ROUTES.catalogue)
   const pullsQ = useAreaQuery<unknown[]>(['model-pulls'], ROUTES.pulls)
+  const systemQ = useAreaQuery<unknown>(['system-info'], '/api/system-info')
   const upstreamsQ = useAreaQuery<unknown[]>(['upstreams'], ROUTES.upstreams)
 
   const load = useAreaMutation('POST', (name: string) => ROUTES.load(name), { invalidate: [['slots']] })
@@ -107,6 +109,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
     [slotsQ, registry],
   )
   const models = useMemo(() => attachSlots(registry, holders), [registry, holders])
+  const runtimes = useMemo(() => (systemQ.status === 'ok' ? runtimeOptions(systemQ.data) : []), [systemQ])
   const profiles = useMemo(() => (profilesQ.status === 'ok' ? profileRows(profilesQ.data, rows) : []), [profilesQ, rows])
   const backends = useMemo(
     () => (imagesQ.status === 'ok' ? backendRows(imagesQ.data.images ?? [], imagesQ.data.families ?? [], rows) : []),
@@ -203,7 +206,8 @@ export function SlotsModelsView({ route }: { route: Route }) {
     const profile = action.profile
     if (action.kind === 'save' && profile) {
       const flags = withParallel(action.flags ?? profile.flags, action.parallel ?? null)
-      const body = { name: action.name ?? profile.name, ctx_size: action.ctx ?? null, flags, intent: profile.description }
+      // Every typed row is sent, so a copy or a save keeps what the form showed and the stored profile held.
+      const body = { name: action.name ?? profile.name, ctx_size: action.ctx ?? null, flags, ...typedBody(action.typed ?? profile.typed) }
       // A new name makes a duplicate; the same name edits the profile where it is, a built-in too.
       if (body.name !== profile.name) void run(body.name, () => createProfile.run(body), say('profileSaved'))
       else void run(profile.name, () => updateProfile.run({ name: profile.name, body }), say('profileSaved'))
@@ -294,7 +298,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
           onCheckUpdates={() => void run('check', () => checkUpdates.run(), say('checkFailed'))}
         />
       ) : tab === 'profiles' ? (
-        <ProfilesTab profiles={profiles} pending={pendingSlot} onAction={onProfileAction} />
+        <ProfilesTab profiles={profiles} runtimes={runtimes} pending={pendingSlot} onAction={onProfileAction} />
       ) : tab === 'backends' ? (
         <BackendsTab backends={backends} pending={pendingSlot} onAction={onBackendAction} />
       ) : (

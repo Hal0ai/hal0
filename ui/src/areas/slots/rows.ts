@@ -53,6 +53,7 @@ export const ROUTES = {
 export type SlotState = 'loaded' | 'loading' | 'unloaded' | 'failed'
 export type SlotJob = 'text' | 'image' | 'stt' | 'tts' | 'embed' | 'rerank'
 
+import { typedFromProfile, type ProfileTyped } from './profileTyped'
 import { breakerChip, type BreakerView } from './breaker'
 
 export interface SlotRow {
@@ -131,6 +132,8 @@ export interface ProfileRow {
   defaultUpdated: boolean
   /** What the built-in ships with, to restore to. */
   shipped: { ctx: number | null; flags: string } | null
+  /** The typed fields the form edits, as stored (#4629). */
+  typed: ProfileTyped
 }
 
 export interface BackendRow {
@@ -601,6 +604,7 @@ export function profileRows(profiles: unknown[], slots: SlotRow[] = []): Profile
       loaded: slots.filter((s) => s.profile === name && s.state === 'loaded').map((s) => s.name),
       edited: o.edited === true,
       defaultUpdated: o.default_updated === true,
+      typed: typedFromProfile(o),
       shipped: o.default && typeof o.default === 'object' ? { ctx: num(asObj(o.default).ctx_size), flags: str(asObj(o.default).flags) ?? '' } : null,
     }
   })
