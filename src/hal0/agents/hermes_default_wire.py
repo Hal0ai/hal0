@@ -45,6 +45,48 @@ OLD_KEY_RECORD = "agent_key"
 _BUNDLE_DIR = Path(__file__).parent / "hermes" / "bundle"
 
 
+def retired_keys(base: dict[str, Any]) -> list[str]:
+    """The raw keys the older wiring holds in ``base``: server key headers and ``hal0.agent_key``.
+
+    Read before :func:`retire_old_wiring` removes them. Never logged or returned to a caller
+    outside this module.
+    """
+    keys: list[str] = []
+    servers = base.get("mcp_servers")
+    for name in OLD_MCP_SERVERS:
+        entry = servers.get(name) if isinstance(servers, dict) else None
+        headers = entry.get("headers") if isinstance(entry, dict) else None
+        value = headers.get("X-hal0-Agent-Key") if isinstance(headers, dict) else None
+        if isinstance(value, str) and value:
+            keys.append(value)
+    block = base.get("hal0")
+    record = block.get(OLD_KEY_RECORD) if isinstance(block, dict) else None
+    value = record.get("key") if isinstance(record, dict) else None
+    if isinstance(value, str) and value:
+        keys.append(value)
+    return keys
+
+
+def revoke_retired_keys(store: Any, agent: str, keys: list[str], keep_raw: str | None) -> int:
+    """Revoke the live installs of ``agent`` behind ``keys``, except the one ``keep_raw`` is.
+
+    A plaintext copy of a key stays usable until its install is revoked, and the config file
+    may have been backed up. A key that is not ``agent``'s, is unknown or is already revoked
+    is left as it is. Returns how many were revoked.
+    """
+    keep = store.find_install_by_key(keep_raw) if keep_raw else None
+    revoked = 0
+    for raw in dict.fromkeys(keys):
+        install = store.find_install_by_key(raw)
+        if install is None or install.agent != agent or install.revoked_at is not None:
+            continue
+        if keep is not None and install.id == keep.id:
+            continue
+        store.revoke_install(install.id)
+        revoked += 1
+    return revoked
+
+
 def retire_old_wiring(base: dict[str, Any]) -> bool:
     """Remove the older MCP servers, memory provider and key record from ``base`` in place.
 
@@ -124,6 +166,15 @@ def _key_is_live(store: Any, agent: str, raw: str) -> bool:
     return install is not None and install.revoked_at is None and install.agent == agent
 
 
+def read_key_file(home: Path) -> str | None:
+    """The key in ``home``'s key file, or ``None``. Read without following links."""
+    try:
+        raw = nofollow.read_bytes(home / KEY_FILE, max_bytes=4096)
+    except OSError:
+        return None
+    return raw.decode("utf-8", "ignore").strip() or None if raw is not None else None
+
+
 def _ensure_key_file(store: Any, agent: str, home: Path) -> Path | None:
     """Keep the key file's key while it is still ``agent``'s live key, else mint a new one.
 
@@ -192,13 +243,16 @@ def provision_files(store: Any, agent: str, home: Path) -> dict[str, Any]:
     return {"changed": changed, "error": None}
 
 
-def converge_config(config_path: Path) -> bool:
+def converge_config(
+    config_path: Path, store: Any = None, agent: str = "", keep_raw: str | None = None
+) -> bool:
     """Retire the older wiring and add the plugin block in ``config_path``. ``True`` when it wrote.
 
     A second pass finds nothing to do and writes nothing. The file is replaced without
     following links and keeps its mode (``write_file`` defaults to the replaced file's) and,
     for a root caller, its owner. Operator keys outside the ones named in the module
-    docstring are untouched, and a profile that opted out with ``hal0: {wire_mcp: false}`` is
+    docstring are untouched, the keys the removed wiring held are revoked when ``store`` is given
+    (:func:`revoke_retired_keys`, after the write), and a profile that opted out with ``hal0: {wire_mcp: false}`` is
     left entirely alone; ``plugins.enabled`` keeps what the operator listed.
     """
     from hal0.agents.hermes_provision import _deep_merge, _wire_mcp_opted_out
@@ -207,10 +261,13 @@ def converge_config(config_path: Path) -> bool:
     base = agent_files.load_yaml_mapping(text) if text else {}
     if _wire_mcp_opted_out(base):
         return False  # ``hal0: {wire_mcp: false}``: the operator wires this profile
+    old = retired_keys(base)
     retired = retire_old_wiring(base)
     layer = config_layer(base)
     if not retired and not layer:
         return False
     out = agent_files.dump_yaml(_deep_merge(base, layer), path=config_path)
     nofollow.write_file(config_path, out, create_dirs=False)
+    if store is not None and old:
+        revoke_retired_keys(store, agent, old, keep_raw)  # only after the copy is gone
     return True

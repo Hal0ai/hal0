@@ -3840,7 +3840,9 @@ def _wire_default_profile(
         files = _default_wire.provision_files(store, agent_id, hermes_home)
         if files["error"]:
             return f"default profile hal0 plugin files not written ({files['error']})"
-        _default_wire.converge_config(config_path)
+        _default_wire.converge_config(
+            config_path, store, agent_id, _default_wire.read_key_file(hermes_home)
+        )
     except agent_files.REFUSED_ERRORS:
         raise
     except Exception as exc:

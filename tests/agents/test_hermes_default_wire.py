@@ -156,3 +156,49 @@ def test_a_failure_names_the_class_never_a_key(
     assert out["error"]
     assert "hal0-agent" not in repr(out)
     assert os.path.exists(home) is False
+
+
+def test_retired_plaintext_keys_stop_working_and_the_new_one_works(
+    tmp_path: Path, store: IdentityStore
+) -> None:
+    _i1, old_a = store.add_install("hermes", "old-a")
+    _i2, old_b = store.add_install("hermes", "old-b")
+    _i3, other = store.add_install("hermes", "operator-own")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".env").write_text("")
+    (home / ".env").chmod(0o600)
+    cfg = home / "config.yaml"
+    cfg.write_text(
+        yaml.safe_dump(
+            {
+                "mcp_servers": {
+                    "hal0-admin": {"headers": {"X-hal0-Agent-Key": old_a}},
+                    "hal0-memory": {"headers": {"X-hal0-Agent-Key": old_a}},
+                },
+                "hal0": {"agent_key": {"agent": "hermes", "key": old_b}},
+            }
+        )
+    )
+    cfg.chmod(0o600)
+    dw.provision_files(store, "hermes", home)
+    new = dw.read_key_file(home)
+    assert new and dw.converge_config(cfg, store, "hermes", new) is True
+    live = lambda raw: store.find_install_by_key(raw).revoked_at is None  # noqa: E731
+    assert not live(old_a) and not live(old_b)
+    assert live(new) and live(other)  # the key file's key and an unnamed key stay
+    assert old_a not in cfg.read_text() and old_b not in cfg.read_text()
+    before = cfg.read_bytes()
+    assert dw.converge_config(cfg, store, "hermes", new) is False
+    assert cfg.read_bytes() == before and live(new)
+
+
+def test_a_key_of_another_agent_is_not_revoked(tmp_path: Path, store: IdentityStore) -> None:
+    store.create_agent("other", "hermes-profile", Grants())
+    _i, foreign = store.add_install("other", "x")
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(
+        yaml.safe_dump({"mcp_servers": {"hal0-admin": {"headers": {"X-hal0-Agent-Key": foreign}}}})
+    )
+    assert dw.converge_config(cfg, store, "hermes", None) is True
+    assert store.find_install_by_key(foreign).revoked_at is None  # type: ignore[union-attr]
