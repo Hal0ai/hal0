@@ -17,6 +17,7 @@ import { ProfilesTab, type ProfileAction } from './ProfilesTab'
 import { SlotDrawer } from './SlotDrawer'
 import { SlotModals, type SlotModal, type SlotModalBody } from './SlotModals'
 import { MemorySection } from './MemorySection'
+import { SlotLimits } from './SlotLimits'
 import { SlotsTab, type SlotAction } from './SlotsTab'
 
 export type TabId = 'slots' | 'models' | 'profiles' | 'backends'
@@ -239,9 +240,12 @@ export function SlotsModelsView({ route }: { route: Route }) {
         }
         actions={
           tab === 'slots' ? (
-            <Button variant="primary" size="sm" icon="plus" onClick={() => setModal({ kind: 'create' })}>
-              {COPY.label.newSlot}
-            </Button>
+            <>
+              <SlotLimits />
+              <Button variant="primary" size="sm" icon="plus" onClick={() => setModal({ kind: 'create' })}>
+                {COPY.label.newSlot}
+              </Button>
+            </>
           ) : tab === 'models' ? (
             <Button variant="primary" size="sm" icon="plus" onClick={() => setAddingModel(true)}>
               {COPY.label.addModel}
