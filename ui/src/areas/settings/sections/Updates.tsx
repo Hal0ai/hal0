@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useSettingsFields } from '../../../api/hooks/useSettings'
 import { useComponents } from '../../../api/hooks/useComponents'
 import { useRestartDriftedSlots, useSetUpdateChannel, useSlotDrift, useUpdateApply, useUpdateCheck, useUpdateJob, useUpdateRollback, useUpdateState, type UpdateChannelName } from '../../../api/hooks/useUpdates'
-import { Banner, Button, Card, ConfirmModal, Segmented, StateMark, TextInput } from '../../../ui'
+import { Banner, Button, Card, ConfirmModal, IconButton, Segmented, StateMark, TextInput } from '../../../ui'
 import { COPY, text } from '../copy'
 import { fill } from '../pending'
 import { Row } from '../Row'
@@ -86,9 +86,7 @@ export function Updates() {
         ) : null}
         {drifted > 0 ? (
           <Row id="se-slotsrestart" label={fill(text('slotsNeedRestart'), { n: drifted })} desc={COPY.tip.slotsRestart}>
-            <Button variant="ghost" size="sm" icon="refresh" pending={restartSlots.isPending} onClick={() => void restartSlots.mutateAsync(undefined).catch(() => undefined)}>
-              {COPY.action.restartSlots}
-            </Button>
+            <IconButton icon="refresh" label={COPY.action.restartSlots} pending={restartSlots.isPending} onClick={() => void restartSlots.mutateAsync(undefined).catch(() => undefined)} />
           </Row>
         ) : null}
         {error ? <Banner tone="err" title={error} /> : null}

@@ -4,7 +4,7 @@ import { useRoute, type Route } from '../../../app/route'
 import { useServiceAction, useServices } from '../../../api/hooks/useServices'
 import { useDoctor, type DoctorDiagnosis } from '../../../api/hooks/useDoctor'
 import { useServicesHealth, useServiceRepair, type ServiceEntry } from '../../../api/hooks/useServicesHealth'
-import { Banner, Button, Card, ConfirmModal, EmptyState, StateMark } from '../../../ui'
+import { Banner, Button, Card, ConfirmModal, EmptyState, IconButton, StateMark } from '../../../ui'
 import { COPY, text } from '../copy'
 import { fill } from '../pending'
 import { Row } from '../Row'
@@ -131,24 +131,16 @@ export function Health() {
                 </div>
                 <div className="acts">
                   {canFix ? (
-                    <Button variant="ghost" size="sm" icon="refresh" pending={fixing === s.id} onClick={() => void fix(s)}>
-                      {COPY.action.fix}
-                    </Button>
+                    <IconButton icon="tool" label={`${COPY.action.fix} ${s.name}`} pending={fixing === s.id} onClick={() => void fix(s)} />
                   ) : null}
                   {actionsFor(s.id).includes('start') && tone !== 'ok' ? (
-                    <Button variant="ghost" size="sm" icon="play" pending={act.isPending && act.variables?.id === s.id} onClick={() => void quick(s.id, 'start')}>
-                      {COPY.action.start}
-                    </Button>
+                    <IconButton icon="play" label={`${COPY.action.start} ${s.name}`} pending={act.isPending && act.variables?.id === s.id} onClick={() => void quick(s.id, 'start')} />
                   ) : null}
                   {actionsFor(s.id).includes('stop') && tone === 'ok' ? (
-                    <Button variant="ghost" size="sm" onClick={() => setAsk({ id: s.id, name: s.name, action: 'stop' })}>
-                      {COPY.action.stop}
-                    </Button>
+                    <IconButton icon="stop" label={`${COPY.action.stop} ${s.name}`} onClick={() => setAsk({ id: s.id, name: s.name, action: 'stop' })} />
                   ) : null}
                   {actionsFor(s.id).includes('restart') ? (
-                    <Button variant="ghost" size="sm" icon="refresh" onClick={() => setAsk({ id: s.id, name: s.name, action: 'restart' })}>
-                      {COPY.action.restart}
-                    </Button>
+                    <IconButton icon="refresh" label={`${COPY.action.restart} ${s.name}`} onClick={() => setAsk({ id: s.id, name: s.name, action: 'restart' })} />
                   ) : null}
                 </div>
               </div>
