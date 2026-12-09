@@ -281,6 +281,7 @@ export const COPY: Copy = {
     limitsPorts: 'Ports run from 1024 to 65535.',
     limitsPortOrder: 'The first port must not be after the last.',
     commandFailed: 'The launch command could not be read.',
+    exportFailed: 'The profile could not be exported.',
     profileExported: 'Profile exported.',
     profileImported: 'Profile imported.',
     importBad: 'That file is not a profile export.',
