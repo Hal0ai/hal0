@@ -2,6 +2,7 @@
 // and one row per lane. Read-only: the FLM and GGML lane controls, the Models panel and the
 // Engines & profiles panel are not here yet.
 import { useAreaQuery } from '../../api/v2'
+import { COPY } from './copy'
 import { EmptyState } from '../../ui'
 import { NPU_COLS, NPU_TABS, arrayHolders, arrayOwners, arrayShared, columnsSub, npuStatusParts, type NpuHardware, type NpuOccupancy } from './npu'
 
@@ -18,7 +19,7 @@ export function NpuTab({ sub }: { sub?: string }) {
   const tab = NPU_TABS.find((t) => t.id === sub)?.id ?? 'lanes'
 
   if (occQ.status === 'ok' && occ && !occ.present && (occ.slots ?? []).length === 0) {
-    return <EmptyState title="No NPU on this box: hal0 found no AMD XDNA NPU and no NPU slot is configured." />
+    return <EmptyState title={COPY.tip.noNpu} />
   }
   const parts = npuStatusParts(occ, hw)
   return (
@@ -46,7 +47,7 @@ export function NpuTab({ sub }: { sub?: string }) {
             <p className="slots-note">{columnsSub(occ)} · {shared ? 'shared · time-sliced — allocated columns, not per-tile utilisation' : 'allocated columns — not per-tile utilisation'}</p>
           </div>
           <ul className="slots-npu-lanes" data-testid="npu-lanes">
-            {holders.length === 0 ? <li className="slots-note">Nothing holds the NPU.</li> : holders.map((h) => (
+            {holders.length === 0 ? <li className="slots-note">{COPY.tip.npuIdle}</li> : holders.map((h) => (
               <li key={h.name}><b>{h.name}</b> · {h.engine === 'xdna' ? 'ggml-xdna' : 'FLM'} · columns {h.cols.join(', ')}{h.serving ? ' · serving' : ''}</li>
             ))}
           </ul>

@@ -228,7 +228,7 @@ function ProfileModal({ form: opened, profiles, runtimes, onClose, onAction }: {
           { value: 'off', label: COPY.tip.thinkingOff },
         ]} />
       </Field>
-      <p className="slots-note">{COPY.tip.thinkingSub}</p>
+      <p className="slots-note">{COPY.tip.thinkingSub} {COPY.tip.effortSub}</p>
       <Field label={COPY.label.effort}>
         <Select label={COPY.label.effort} value={typed.effort} onChange={(v) => setT('effort', v)} options={REASONING_EFFORTS.map((v) => ({ value: v, label: v }))} />
       </Field>
@@ -267,8 +267,8 @@ function ProfileModal({ form: opened, profiles, runtimes, onClose, onAction }: {
                   ) : k.kind === 'bool' ? (
                     <select className="u-input" aria-label={k.label} value={value ?? ''} onChange={(e) => set(e.target.value === '' ? null : e.target.value)}>
                       <option value="">{COPY.tip.engineDefault}{k.default ? ` (${k.default === '1' ? 'on' : 'off'})` : ''}</option>
-                      <option value="1">On</option>
-                      <option value="0">Off</option>
+                      <option value="1">{COPY.tip.on}</option>
+                      <option value="0">{COPY.tip.off}</option>
                     </select>
                   ) : (
                     <input className="u-input mono" aria-label={k.label} inputMode="numeric" min={k.minimum ?? undefined} max={k.maximum ?? undefined} value={value ?? ''} placeholder={k.default ?? COPY.tip.engineDefault} onChange={(e) => set(e.target.value.trim() === '' ? null : e.target.value.trim())} />
