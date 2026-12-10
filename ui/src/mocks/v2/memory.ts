@@ -303,6 +303,7 @@ const KB_PAGES: Record<string, { name: string; body: string }> = {
 }
 
 const ok = (body: unknown) => ({ status: 200, body })
+const badRequest = (message: string) => ({ status: 400, body: { error: { code: 'request.bad', message } } })
 const missing = () => ({ status: 404, body: { error: { code: 'not_found', message: 'Not found' } } })
 const ID = '([^/]+)'
 const BANK = '([^/]+)'
@@ -456,34 +457,58 @@ export const handlers: MockHandler[] = [
     },
   },
   {
+    // The box has no DELETE on one memory (it answers 405); a delete goes through POST /api/memory/delete.
     method: 'DELETE',
     path: new RegExp(`^/api/memory/banks/${BANK}/memories/${ID}$`),
-    reply: (req, state) => {
-      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
-      const s = store(state)
-      const m = s.memories.find((x) => x.id === id)
-      if (!m) return missing()
-      s.memories = s.memories.filter((x) => x.id !== id)
-      return ok({ ok: true })
-    },
+    reply: () => ({ status: 405, body: { detail: 'Method Not Allowed' } }),
   },
   {
+    // memory2.py:193 wants an AGENT caller; the dashboard's operator is refused.
     method: 'POST',
     path: new RegExp('^/api/memory2/save$'),
+    reply: () => ({ status: 403, body: { error: { code: 'auth.forbidden', message: 'This route takes an agent key.' } } }),
+  },
+  {
+    // src/hal0/api/routes/memory.py:1444. `dataset` is a namespace (shared, private:<agent>), not a bank id;
+    // `source` is stamped by the server and refused in a body.
+    method: 'POST',
+    path: new RegExp('^/api/memory/add$'),
     reply: (req, state) => {
       const body = (req.body ?? {}) as Record<string, unknown>
+      if (typeof body.text !== 'string' || !body.text) return badRequest("memory_add requires 'text' (non-empty string)")
+      if ('source' in body) return badRequest("memory_add 'source' is server-injected from X-hal0-Agent and cannot be supplied")
+      const dataset = body.dataset === undefined || body.dataset === null || body.dataset === '' ? 'shared' : body.dataset
+      if (dataset !== 'shared') return badRequest(`unknown namespace ${JSON.stringify(dataset)}; writes accept 'shared' (private goes through the private-mode toggle)`)
       const s = store(state)
       const item: MemoryItem = {
         id: `mem-${s.memories.length + 1}`,
-        text: String(body.text ?? ''),
-        bank: body.private === true ? 'hal0:agent:operator' : 'hal0:shared',
-        tags: [],
+        text: body.text,
+        bank: 'hal0:shared',
+        tags: Array.isArray(body.tags) ? (body.tags as string[]) : [],
         kind: 'fact',
-        agent: 'hal0',
+        agent: 'operator',
         created_at: '2026-12-08T12:00:00Z',
       }
       s.memories = [item, ...s.memories]
-      return ok(item)
+      return ok({ id: item.id, timestamp: item.created_at })
+    },
+  },
+  {
+    // src/hal0/api/routes/memory.py:2033: `{ids, dataset?}` answers `{deleted}`.
+    method: 'POST',
+    path: new RegExp('^/api/memory/delete$'),
+    reply: (req, state) => {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      if (!Array.isArray(body.ids) || body.ids.length === 0) return badRequest("memory_delete requires 'ids' (non-empty list)")
+      const dataset = body.dataset
+      if (dataset !== undefined && dataset !== null && dataset !== '' && dataset !== 'shared') {
+        return badRequest(`no addressable namespace in the requested scope [${JSON.stringify(dataset)}]; reads accept 'shared' or your own 'private:<client_id>'`)
+      }
+      const s = store(state)
+      const ids = body.ids.map(String)
+      const before = s.memories.length
+      s.memories = s.memories.filter((x) => !ids.includes(x.id))
+      return ok({ deleted: before - s.memories.length })
     },
   },
   {

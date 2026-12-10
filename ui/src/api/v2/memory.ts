@@ -1162,21 +1162,33 @@ export function useEmptyBank(): MemoryMutation<{ bank: string }, void> {
   )
 }
 
-/** Save one memory the operator wrote. */
+/**
+ * The namespace the 1.9 write routes take for a bank: `shared` or `private:<agent>`. The server keeps
+ * its own table of namespaces (src/hal0/memory/namespace.py:58); a bank id such as `hal0:shared` is not one.
+ */
+export function datasetOf(bank: string): string {
+  if (bank === SHARED_BANK) return 'shared'
+  return bank.startsWith(AGENT_BANK_PREFIX) ? `private:${bank.slice(AGENT_BANK_PREFIX.length)}` : bank
+}
+
+/** Save one memory the operator wrote. POST /api/memory/add, as 1.9 did. src/hal0/api/routes/memory.py:1444 */
 export function useAddMemory(): MemoryMutation<{ bank: string; text: string }, void> {
   return useMemoryMutation<{ bank: string; text: string }, void>(
     async (m) => {
-      await api(V2.memorySave, { method: 'POST', body: { text: m.text, private: m.bank.startsWith('hal0:agent:') } })
+      await api(V2.memoryAdd, { method: 'POST', body: { text: m.text, dataset: datasetOf(m.bank) } })
     },
     [['memory', 'memories']],
   )
 }
 
-/** Delete one memory. */
+/**
+ * Delete one memory. POST /api/memory/delete, as 1.9 did: audited (`memory.items.delete`) and gated.
+ * A per-fact id is accepted for its owning document. src/hal0/api/routes/memory.py:2033
+ */
 export function useDeleteMemory(): MemoryMutation<{ bank: string; id: string }, void> {
   return useMemoryMutation<{ bank: string; id: string }, void>(
     async (m) => {
-      await api(MEM.bankMemory(m.bank, m.id), { method: 'DELETE' })
+      await api(V2.memoryDelete, { method: 'POST', body: { ids: [m.id], dataset: datasetOf(m.bank) } })
     },
     [['memory', 'memories']],
   )

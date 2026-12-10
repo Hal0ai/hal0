@@ -13,6 +13,8 @@ export const V2 = {
   installs: (name: string) => `/api/identity/agents/${enc(name)}/installs`, // GET, POST (A, exact: agents2.py:148,157)
   installRevoke: (id: string) => `/api/identity/installs/${enc(id)}/revoke`, // POST (A, exact: agents2.py:177)
   installRotate: (id: string) => `/api/identity/installs/${enc(id)}/rotate`, // POST (A, exact: agents2.py:193)
+  memoryAdd: '/api/memory/add', // POST { text, dataset?, tags?, metadata?, document_id? } (memory.py:1444); the operator's write
+  memoryDelete: '/api/memory/delete', // POST { ids, dataset? } (memory.py:2033); audited and gated
   memorySave: '/api/memory2/save', // POST { text, project?, private, kind } (exact: memory2.py:193; moves to /api/memory at the flip)
   memoryRecall: '/api/memory2/recall', // POST { query, project?, limit } answers { items } (exact: memory2.py:224)
   memory: (id: string) => `/api/memory2/${enc(id)}`, // GET (exact: memory2.py:250)
@@ -60,6 +62,8 @@ export const V2_METHODS: Record<V2Key, readonly string[]> = {
   installs: ['GET', 'POST'],
   installRevoke: ['POST'],
   installRotate: ['POST'],
+  memoryAdd: ['POST'],
+  memoryDelete: ['POST'],
   memorySave: ['POST'],
   memoryRecall: ['POST'],
   memory: ['GET'],

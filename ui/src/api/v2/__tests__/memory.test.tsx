@@ -15,7 +15,10 @@ import {
   memoryHow,
   privateBank,
   projectTag,
+  datasetOf,
+  useAddMemory,
   useBanks,
+  useDeleteMemory,
   useSetBankConsolidation,
   type BankRow,
 } from '../memory'
@@ -134,5 +137,61 @@ describe('engine rows', () => {
     expect(toBankCounts({ pending_operations: 1, pending_consolidation: 2, failed_operations: 3, failed_consolidation: 4 })).toMatchObject({ waiting: 3, failed: 7, waiting_consolidation: 2, failed_consolidation: 4, failed_operations: 3, last_consolidated_at: null })
     expect(observationsOn({ config: { enable_observations: true } })).toBe(true)
     expect(observationsOn({})).toBe(false)
+  })
+})
+
+describe('memory writes use the routes the box serves', () => {
+  const sent = (f: ReturnType<typeof vi.fn>) => f.mock.calls.map((c) => ({ method: String((c[1] as { method?: string } | undefined)?.method ?? 'GET'), path: new URL(String(c[0]), 'http://x').pathname, body: (c[1] as { body?: string } | undefined)?.body }))
+
+  test('test_a_bank_is_sent_as_the_namespace_the_route_knows', () => {
+    expect(datasetOf(SHARED_BANK)).toBe('shared')
+    expect(datasetOf(privateBank('scout'))).toBe('private:scout')
+  })
+
+  test('test_add_posts_to_memory_add_with_the_bank_as_dataset', async () => {
+    const f = serveFetch()
+    let run!: (b: { bank: string; text: string }) => Promise<unknown>
+    const Probe = () => { run = useAddMemory().run; return null }
+    const m = mount(<Probe />)
+    await act(async () => { await run({ bank: SHARED_BANK, text: 'a fact' }) })
+    const call = sent(f).find((c) => c.method === 'POST')
+    expect(call?.path).toBe('/api/memory/add')
+    expect(JSON.parse(String(call?.body))).toEqual({ text: 'a fact', dataset: 'shared' })
+    m.unmount()
+  })
+
+  test('test_delete_posts_ids_to_memory_delete', async () => {
+    const f = serveFetch()
+    let run!: (b: { bank: string; id: string }) => Promise<unknown>
+    const Probe = () => { run = useDeleteMemory().run; return null }
+    const m = mount(<Probe />)
+    const id = 'mem-1'
+    await act(async () => { await run({ bank: SHARED_BANK, id }) })
+    const call = sent(f).find((c) => c.method === 'POST')
+    expect(call?.path).toBe('/api/memory/delete')
+    expect(JSON.parse(String(call?.body))).toEqual({ ids: [id], dataset: 'shared' })
+    // the mock answers {deleted: 1} only for an id it held, and the second delete finds nothing
+    expect(resolveMock('POST', '/api/memory/delete', { ids: [id], dataset: 'shared' }, state)?.body).toEqual({ deleted: 0 })
+    m.unmount()
+  })
+
+  test('test_a_refused_delete_carries_the_servers_words', async () => {
+    serveFetch()
+    let run!: (b: { bank: string; id: string }) => Promise<unknown>
+    const Probe = () => { run = useDeleteMemory().run; return null }
+    const m = mount(<Probe />)
+    let message = ''
+    await act(async () => { await run({ bank: privateBank('scout'), id: 'x' }).catch((e: Error) => { message = e.message }) })
+    expect(message).toContain('no addressable namespace')
+    m.unmount()
+  })
+
+  test('test_the_mock_refuses_what_the_box_refuses', () => {
+    const s = mockState()
+    expect(resolveMock('POST', '/api/memory2/save', { text: 'x' }, s)?.status).toBe(403)
+    expect(resolveMock('DELETE', '/api/memory/banks/hal0%3Ashared/memories/mem-1', null, s)?.status).toBe(405)
+    expect(resolveMock('POST', '/api/memory/add', { text: 'x', source: 'me' }, s)?.status).toBe(400)
+    expect(resolveMock('POST', '/api/memory/add', { text: 'x', dataset: 'hal0:shared' }, s)?.status).toBe(400)
+    expect(resolveMock('POST', '/api/memory/delete', { ids: [] }, s)?.status).toBe(400)
   })
 })
