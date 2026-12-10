@@ -1,0 +1,42 @@
+// The words of the Knowledge pages tree, summary strip, page reader and refresh watch.
+// Ported from v1.9.0 (ui/src/dash/memory-area/KnowledgeTab.jsx, knowledge/*). Spread into
+// COPY.text in ../copy.ts so every visible string still lives in the area's copy file.
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
+export const KNOWLEDGE_TEXT = {
+  pagesTitle: 'Knowledge pages',
+  pagesTip: 'Documents the engine writes from the facts in this bank and keeps up to date.',
+  pagesEmpty: 'No knowledge pages in this bank',
+  pagesEmptyHint: 'A page is a document the engine writes from the bank’s facts.',
+  pagesFailed: 'The knowledge pages did not load',
+  pagesTreeLabel: 'Knowledge pages',
+  openWord: 'open',
+  folderPages: (n: number) => plural(n, 'page', 'pages'),
+  pageStale: 'out of date',
+  pageFailed: 'failed',
+  pageNotWritten: 'No refresh has written this page yet.',
+  summaryLabel: 'Knowledge summary',
+  summaryPages: 'Knowledge pages',
+  summaryModels: 'Mental models',
+  summaryRules: 'Directives',
+  summaryLast: 'Last successful refresh',
+  summaryNever: 'never',
+  summaryNothing: 'nothing to refresh yet',
+  summaryNoRefresh: 'no refresh has succeeded yet',
+  summaryActive: (n: number) => `${n} active`,
+  summaryOutOfDate: (n: number) => `${n} out of date`,
+  summaryFailed: (n: number) => `${n} failed`,
+  summaryDid: 'did not load',
+  summaryRulesHint: 'standing instructions for agents',
+  summaryModelsHint: 'besides the knowledge pages',
+  missing: (bank: string) => `Nothing in ${bank} has that address. It may have been deleted.`,
+  tableLabel: (head: string) => `Table: ${head}`,
+  notSaved: (why: string) => `Not saved. ${why}`,
+  notChanged: (why: string) => `Not changed. ${why}`,
+  notDeleted: (why: string) => `Not deleted. ${why}`,
+  refreshFinished: 'The refresh finished.',
+  refreshFailed: 'The refresh failed.',
+  refreshOverdue: 'The refresh has not finished after 10 min. It may still be running.',
+  refreshNotStarted: (why: string) => `The refresh did not start. ${why}`,
+  refreshRunning: 'A refresh is running.',
+}

@@ -1,0 +1,98 @@
+/* Knowledge: safe markdown, the pages tree, the summary strip. Ported from v1.9.0 memory-area.css. */
+
+.mk {
+  color: var(--fg-2);
+  font-size: var(--text-md);
+  line-height: var(--leading-normal);
+  overflow-wrap: anywhere;
+  margin: 0 0 var(--space-4);
+}
+.mk > :first-child { margin-top: 0; }
+.mk > :last-child { margin-bottom: 0; }
+.mk-h { margin: var(--space-5) 0 var(--space-2); color: var(--fg); font-size: var(--text-md); font-weight: var(--weight-bold); line-height: var(--leading-tight); }
+.mk-p { margin: 0 0 var(--space-3); }
+.mk-list { margin: 0 0 var(--space-3); padding-left: var(--space-6); }
+.mk-list .mk-list { margin: var(--space-1) 0 0; }
+.mk-list > li { margin: var(--space-1) 0; }
+.mk strong { color: var(--fg); font-weight: var(--weight-bold); }
+.mk-link { color: var(--accent); text-decoration: underline; }
+.mk-code {
+  padding: 0 var(--space-1);
+  background: var(--bg-2);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.mk-pre {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--bg-2);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-md);
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  overflow-x: auto;
+}
+.mk-pre > code { font: inherit; }
+.mk-quote { margin: 0 0 var(--space-3); padding: var(--space-1) 0 var(--space-1) var(--space-3); border-left: var(--focus-w) solid var(--line-strong); }
+.mk-table { margin: 0 0 var(--space-3); border: var(--border-w) solid var(--line); border-radius: var(--radius-md); overflow-x: auto; font-size: var(--text-sm); }
+.mk-tr { display: flex; }
+.mk-th, .mk-td { flex: 1 1 0; min-width: var(--pick-min); padding: var(--space-2) var(--space-3); border-bottom: var(--border-w) solid var(--line-soft); vertical-align: top; }
+.mk-th { border-bottom-color: var(--line); color: var(--fg); font-weight: var(--weight-bold); }
+.mk-tr:last-child > .mk-td { border-bottom: 0; }
+.mk-rule { margin: var(--space-4) 0; border: 0; border-top: var(--border-w) solid var(--line); }
+
+/* The pages tree. */
+.kn-scroll { max-height: calc(var(--row-h) * 10); overflow-y: auto; }
+.kn-tree { display: flex; flex-direction: column; }
+.kn-node {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--row-h);
+  padding-right: var(--space-4);
+  color: var(--fg-2);
+  font-size: var(--text-md);
+  cursor: pointer;
+}
+.kn-node { padding-left: var(--space-4); }
+.kn-node[data-level="2"] { padding-left: calc(var(--space-4) + var(--space-5)); }
+.kn-node[data-level="3"] { padding-left: calc(var(--space-4) + var(--space-5) * 2); }
+.kn-node[data-level="4"] { padding-left: calc(var(--space-4) + var(--space-5) * 3); }
+.kn-node[data-level="5"] { padding-left: calc(var(--space-4) + var(--space-5) * 4); }
+.kn-node[data-level="6"] { padding-left: calc(var(--space-4) + var(--space-5) * 5); }
+.kn-node[data-level="7"] { padding-left: calc(var(--space-4) + var(--space-5) * 6); }
+.kn-node[data-level="8"] { padding-left: calc(var(--space-4) + var(--space-5) * 7); }
+.kn-node:hover { background: var(--bg-2); }
+.kn-node:focus-visible { outline: var(--focus-w) solid var(--accent); outline-offset: calc(var(--focus-w) * -1); }
+.kn-node[aria-selected="true"] { background: var(--accent-soft); color: var(--fg); }
+.kn-node-ic { flex: none; width: var(--icon-size-sm); height: var(--icon-size-sm); color: var(--fg-3); }
+.kn-node-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kn-node-meta, .kn-node-open, .kn-node-flag { color: var(--fg-3); font-size: var(--text-sm); }
+.kn-node-flag[data-tone="warn"] { color: var(--warn); }
+.kn-node-flag[data-tone="err"] { color: var(--err); }
+.kn-node-open { color: var(--accent); }
+.kn-empty { margin: 0; padding: var(--space-4) var(--space-5); color: var(--fg-3); font-size: var(--text-md); }
+
+/* The summary strip over the bank. */
+.kn-sum {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin: 0;
+  padding: var(--space-4) var(--space-5);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-1);
+}
+.kn-sum-cell { margin: 0; flex: 1 1 var(--pick-min); min-width: 0; }
+.kn-sum-label { color: var(--fg-3); font-size: var(--text-sm); }
+.kn-sum-value { margin: 0; color: var(--fg); font-size: var(--text-lg); font-weight: var(--weight-bold); }
+.kn-sum-note { margin: 0; color: var(--fg-3); font-size: var(--text-sm); }
+
+.kn-status { margin: 0; min-height: var(--space-5); color: var(--fg-2); font-size: var(--text-sm); }
+.kn-status[data-tone="err"] { color: var(--err); }
+.kn-node-ic[data-folded="yes"] { transform: rotate(var(--rot-folded)); }
