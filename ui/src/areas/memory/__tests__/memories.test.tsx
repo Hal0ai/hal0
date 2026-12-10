@@ -78,6 +78,9 @@ function tab(over: Partial<ComponentProps<typeof MemoriesTab>> = {}) {
     filters: EMPTY_FILTERS,
     onBank: vi.fn(),
     onFilter: vi.fn(),
+    onSort: vi.fn(),
+    pageNo: 1,
+    onPageNo: vi.fn(),
     onOpen: vi.fn(),
     onOpenId: vi.fn(),
     onAdd: vi.fn(),
@@ -363,6 +366,173 @@ describe('empty bank', () => {
   })
 })
 
+describe('list tools (#4649)', () => {
+  const route = (params: Record<string, string> = {}) => ({ area: 'memory', tab: 'memories', params: { bank: 'hal0:shared', ...params } }) as const
+  const textsOf = (m: ReturnType<typeof mount>) => rowsOf(m).map((r) => r.textContent ?? '')
+
+  test('the kind buttons toggle on their own: two kinds at once', async () => {
+    serveFetch()
+    window.location.hash = ''
+    const m = mount(<MemoryView route={route()} />)
+    await settle()
+    await click(m.all('.mm-kinds .mm-kind-btn')[0])
+    expect(window.location.hash).toContain('kind=fact')
+    m.unmount()
+    window.location.hash = ''
+    const both = mount(<MemoryView route={route({ kind: 'fact,event' })} />)
+    await settle()
+    const pressed = both.all('.mm-kinds .mm-kind-btn').map((b) => b.getAttribute('aria-pressed'))
+    expect(pressed).toEqual(['true', 'true', 'false'])
+    expect(textsOf(both).some((t) => t.includes('Pricing work on the website keeps coming back'))).toBe(false)
+    expect(textsOf(both).some((t) => t.includes('The copy matched the plan'))).toBe(true)
+    expect(textsOf(both).some((t) => t.includes('The site deploys'))).toBe(true)
+    await click(both.all('.mm-kinds .mm-kind-btn')[2])
+    expect(window.location.hash).not.toContain('kind=')
+    both.unmount()
+  })
+
+  test('the list pages ten at a time with a range, and the arrow keys walk the open memory', async () => {
+    const real = serveFetch()
+    const inner = real.getMockImplementation() as (i: unknown, n?: unknown) => Promise<Response>
+    const rows = Array.from({ length: 25 }, (_, i) => ({ id: `p-${i}`, text: `Paged memory ${i}`, fact_type: 'world', mentioned_at: `2026-12-08T09:${String(59 - i).padStart(2, '0')}:00Z`, tags: [], context: 'hal0' }))
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: { method?: string; body?: unknown }) => {
+      const url = new URL(String(input), 'http://box.example')
+      if (decodeURIComponent(url.pathname) === '/api/memory/banks/hal0:shared/memories') {
+        return new Response(JSON.stringify({ items: rows, total: rows.length, limit: 100, offset: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return inner(input, init)
+    }))
+    window.location.hash = ''
+    const m = mount(<MemoryView route={route()} />)
+    await settle()
+    expect(rowsOf(m)).toHaveLength(10)
+    expect(m.q('.mm-pager .mm-count[aria-live]').textContent).toBe('1–10 of 25')
+    expect((m.all('.mm-pager button')[0] as HTMLButtonElement).disabled).toBe(true)
+    await click(m.all('.mm-pager button')[1])
+    expect(window.location.hash).toContain('p=2')
+    m.unmount()
+    window.location.hash = ''
+    const last = mount(<MemoryView route={route({ p: '3' })} />)
+    await settle()
+    expect(rowsOf(last)).toHaveLength(5)
+    expect(last.q('.mm-pager .mm-count[aria-live]').textContent).toBe('21–25 of 25')
+    expect((last.all('.mm-pager button')[1] as HTMLButtonElement).disabled).toBe(true)
+    last.unmount()
+    window.location.hash = ''
+    const keys = mount(<MemoryView route={route({ p: '1' })} />)
+    await settle()
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+    expect(window.location.hash).toContain('/p-0?')
+    keys.unmount()
+    window.location.hash = ''
+    const second = mount(<MemoryView route={{ ...route({ p: '1' }), id: 'p-0' }} />)
+    await settle()
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+    expect(window.location.hash).toContain('/p-1?')
+    second.unmount()
+  })
+
+  test('a changed filter starts again at page one', async () => {
+    serveFetch()
+    window.location.hash = '#/memory/memories?bank=hal0%3Ashared&p=2'
+    const m = mount(<MemoryView route={route({ p: '2' })} />)
+    await settle()
+    await click(m.all('.mm-kinds .mm-kind-btn')[0])
+    expect(window.location.hash).not.toContain('p=')
+    m.unmount()
+  })
+
+  test('Most connected puts the memories with the most links first', async () => {
+    serveFetch()
+    const newest = mount(<MemoryView route={route()} />)
+    await settle()
+    expect(textsOf(newest)[0]).toContain('Pricing work on the website')
+    expect(textsOf(newest)[1]).toContain('The site deploys')
+    newest.unmount()
+    const linked = mount(<MemoryView route={route({ sort: 'connected' })} />)
+    await settle()
+    expect(textsOf(linked)[0]).toContain('Pricing work on the website')
+    expect(textsOf(linked)[1]).toContain('Prices come from lib/prices.ts')
+    linked.unmount()
+  })
+
+  test('the sort select is not shown while a search is on', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={route({ q: 'price' })} />)
+    await settle()
+    expect(m.all('.mm-sort')).toHaveLength(0)
+    m.unmount()
+  })
+
+  test('the density strip draws thirty days, and 24h keeps the last day only', async () => {
+    serveFetch()
+    window.location.hash = ''
+    const m = mount(<MemoryView route={route()} />)
+    await settle()
+    expect(m.all('.mm-bar')).toHaveLength(30)
+    expect(m.q('.mm-density').textContent).toContain(COPY.text.dragToFilter)
+    await click(m.all('.mm-presets button')[0])
+    expect(window.location.hash).toContain('from=2026-12-08')
+    expect(window.location.hash).toContain('to=2026-12-08')
+    m.unmount()
+    const day = mount(<MemoryView route={route({ from: '2026-12-08', to: '2026-12-08' })} />)
+    await settle()
+    expect(textsOf(day).some((t) => t.includes('The copy matched the plan'))).toBe(false)
+    expect(textsOf(day).some((t) => t.includes('The site deploys'))).toBe(true)
+    expect(day.q('.mm-density .mm-count').textContent).toContain('written')
+    window.location.hash = '#/memory/memories?from=2026-12-08&to=2026-12-08'
+    await click(day.q('.mm-density .u-iconbtn'))
+    expect(window.location.hash).not.toContain('from=')
+    day.unmount()
+  })
+
+  test('the sources list names the documents, and one can be focused and cleared', async () => {
+    serveFetch()
+    window.location.hash = ''
+    const m = mount(<MemoryView route={route()} />)
+    await settle()
+    const docs = m.all('.mm-doc')
+    expect(docs).toHaveLength(3)
+    expect(m.q('.mm-docs').textContent).toContain('doc-builder')
+    await click(m.all('.mm-doc-main').find((b) => b.textContent?.includes('doc-builder')) as HTMLElement)
+    expect(window.location.hash).toContain('src=doc-builder')
+    m.unmount()
+    const focused = mount(<MemoryView route={route({ src: 'doc-builder' })} />)
+    await settle()
+    expect(rowsOf(focused)).toHaveLength(2)
+    expect(focused.all('.mm-doc')).toHaveLength(1)
+    expect(focused.q('.mm-explore').textContent).toContain('2 memories extracted from this source')
+    focused.unmount()
+  })
+
+  test('Reprocess asks the engine and says so', async () => {
+    const fetchMock = serveFetch()
+    const m = mount(<MemoryView route={route()} />)
+    await settle()
+    await click(m.all('.mm-doc button').find((b) => b.textContent === COPY.action.reprocess) as HTMLElement)
+    await settle()
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/reprocess') && (c[1] as { method?: string }).method === 'POST')).toBe(true)
+    expect(useToastStore.getState().items.some((t) => t.text.startsWith('Reprocessing doc-'))).toBe(true)
+    m.unmount()
+  })
+
+  test('the tag map opens, filters by a bubble, and has a text list', async () => {
+    serveFetch()
+    window.location.hash = ''
+    const m = mount(<MemoryView route={route()} />)
+    await settle()
+    expect(m.all('.mm-bubble')).toHaveLength(0)
+    await click(m.all('.mm-explore-tags > button')[0])
+    await settle()
+    expect(m.all('.mm-bubble').length).toBeGreaterThan(0)
+    await click(m.q('.mm-taglist button'))
+    expect(m.q('.mm-taglist-items').textContent).toContain('project:website')
+    await click(m.all('.mm-bubble')[0])
+    expect(window.location.hash).toContain('tag=')
+    m.unmount()
+  })
+})
+
 describe('bank bar (#4649)', () => {
   const route = { area: 'memory', tab: 'memories', params: { bank: 'hal0:shared' } } as const
   const keyOn = (el: HTMLElement, init: KeyboardEventInit) => act(async () => { el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })) })
@@ -550,13 +720,14 @@ describe('a bank larger than one page (#4575)', () => {
     }))
     const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', params: { bank: 'hal0:shared' } }} />)
     await settle()
-    expect(rowsOf(m).length).toBe(100)
+    expect(rowsOf(m).length).toBe(10)
+    expect(m.q('.mm-pager .mm-count[aria-live]')?.textContent).toBe('1–10 of 100')
     expect(m.q('.mm-count[aria-live]')?.textContent).toBe('100 of 147 shown')
     const more = m.q('.mm-more button') as HTMLElement
     expect(more.textContent).toBe('Load 47 more')
     await click(more)
     await settle()
-    expect(rowsOf(m).length).toBe(147)
+    expect(m.q('.mm-pager .mm-count[aria-live]')?.textContent).toBe('1–10 of 147')
     expect(m.all('.mm-more')).toHaveLength(0)
     expect(seen.filter((s) => s !== '')).toEqual(['?limit=100&offset=0', '?limit=100&offset=100'])
   })

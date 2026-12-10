@@ -757,6 +757,16 @@ export const handlers: MockHandler[] = [
     },
   },
   {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/tags$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const counts = new Map<string, number>()
+      for (const m of store(state).memories.filter((x) => x.bank === id)) for (const t of engineMemory(m).tags) counts.set(t, (counts.get(t) ?? 0) + 1)
+      return ok({ items: [...counts].map(([tag, count]) => ({ tag, count })), total: counts.size })
+    },
+  },
+  {
     method: 'POST',
     path: new RegExp(`^/api/memory/banks/${BANK}/documents/${ID}/reprocess$`),
     reply: () => ok({ operation_id: 'op-reprocess', status: 'queued' }),

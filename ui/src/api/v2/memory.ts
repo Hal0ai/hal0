@@ -77,6 +77,8 @@ export const MEM = {
   documentReprocess: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/documents/${enc(id)}/reprocess`,
   /** Ask a bank a question: POST `{query}`, answer `{text}`. src/hal0/api/routes/memory_admin.py:1088 */
   bankReflect: (bank: string) => `/api/memory/banks/${enc(bank)}/reflect`,
+  /** The tags used in one bank, with how many memories carry each: `{items: [{tag, count}]}`. src/hal0/api/routes/memory_admin.py:1078 */
+  bankTags: (bank: string) => `/api/memory/banks/${enc(bank)}/tags`,
   /** The memories of one bank ranked: `sort=salience` puts the most connected first. src/hal0/api/routes/memory_admin.py:494 */
   bankUnits: (bank: string, limit: number) => `/api/memory/banks/${enc(bank)}/units?sort=salience&limit=${limit}`,
 } as const
@@ -960,6 +962,28 @@ export function useBankDays(bank: string): AreaQuery<DayBucket[]> {
         return { time: str(o.time), fact: num(o.world), event: num(o.experience), learned: num(o.observation) }
       })
     },
+    retry: false,
+  })
+  if (q.isError) return { status: 'unavailable', reason: reasonFor(q.error), retry: () => void q.refetch() }
+  if (q.data === undefined) return { status: 'loading' }
+  return { status: 'ok', data: q.data }
+}
+
+/** One tag of a bank and how many memories carry it. */
+export interface BankTag {
+  tag: string
+  count: number
+}
+
+/** The tags of one bank, most used first. `visibility:*` only routes the engine, so it stays out. */
+export function useBankTags(bank: string): AreaQuery<BankTag[]> {
+  const q = useQuery<BankTag[], Error>({
+    queryKey: ['memory', 'tags', bank],
+    queryFn: async () =>
+      list(obj(await api<unknown>(MEM.bankTags(bank))).items)
+        .map((t) => ({ tag: str(obj(t).tag), count: num(obj(t).count) }))
+        .filter((t) => t.tag !== '' && !t.tag.startsWith('visibility:'))
+        .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag)),
     retry: false,
   })
   if (q.isError) return { status: 'unavailable', reason: reasonFor(q.error), retry: () => void q.refetch() }

@@ -11,6 +11,7 @@ import {
   useAddMemory,
   useAllMentalModels,
   useBanks,
+  useConnectedOrder,
   useDeleteBank,
   useDeleteMemory,
   useEditMemory,
@@ -34,7 +35,7 @@ import {
 } from '../../api/v2/memory'
 import { MemoryDrawer } from './MemoryDrawer'
 import { MemoriesTab } from './MemoriesTab'
-import { applyFilters, matchWords, type MemoryFilters } from './filter'
+import { applyFilters, matchWords, sortItems, type MemoryFilters, type MemorySort } from './filter'
 import { KnowledgeTab } from './KnowledgeTab'
 import { ModelsTab } from './ModelsTab'
 import { OverviewTab } from './OverviewTab'
@@ -53,7 +54,12 @@ export function MemoryView({ route }: { route: Route }) {
     tag: route.params.tag ?? '',
     kind: route.params.kind ?? '',
     wrong: route.params.wrong === '1',
+    from: route.params.from ?? '',
+    to: route.params.to ?? '',
+    src: route.params.src ?? '',
+    sort: route.params.sort === 'connected' ? 'connected' : 'newest',
   }
+  const pageNo = Math.max(1, Number.parseInt(route.params.p ?? '1', 10) || 1)
 
   const banksQ = useBanks()
   // With no bank in the route: the shared bank, or the first bank that holds anything (a 1.x box keeps its memories in one private bank).
@@ -98,7 +104,10 @@ export function MemoryView({ route }: { route: Route }) {
   const searching = filters.q.trim() !== '' && searchQ.status === 'loading'
   const searchFellBack = filters.q.trim() !== '' && searchQ.status === 'unavailable'
   const found = filters.q.trim() === '' ? items : searchQ.status === 'ok' ? searchQ.data : searchFellBack ? matchWords(items, filters.q) : []
-  const shown = applyFilters(found, filters)
+  const connected = useConnectedOrder(bank, tab === 'memories' && filters.sort === 'connected')
+  // A search keeps the engine's order, best match first; every other list is newest first or most connected first.
+  const narrowed = applyFilters(found, filters)
+  const shown = filters.q.trim() === '' ? sortItems(narrowed, filters.sort, connected) : narrowed
   const selected = items.find((m) => m.id === route.id) ?? (oneQ.status === 'ok' ? oneQ.data : null)
 
   const agents = agentsQ.status === 'ok' ? agentsQ.data : []
@@ -249,9 +258,18 @@ export function MemoryView({ route }: { route: Route }) {
                 tag: next.tag ?? filters.tag,
                 kind: next.kind ?? filters.kind,
                 wrong: (next.wrong ?? filters.wrong) ? '1' : '',
+                from: next.from ?? filters.from,
+                to: next.to ?? filters.to,
+                src: next.src ?? filters.src,
+                // A different list starts on its first page.
+                p: '',
               },
             })
           }
+          onSort={(sort: MemorySort) => go({ params: { sort: sort === 'connected' ? 'connected' : '', p: '' } })}
+          pageNo={pageNo}
+          onPageNo={(p) => go({ params: { p: p > 1 ? String(p) : '' } })}
+          selectedId={route.id}
           onOpen={(m) => go({ id: m.id })}
           onOpenId={(id) => go({ id })}
           view={view}
