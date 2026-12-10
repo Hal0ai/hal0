@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { mount } from '../../test/mount'
 import { waitForDom } from '../../test/settle-queries'
@@ -8,15 +9,29 @@ import { COPY } from '../copy'
 let approvals: unknown[] = []
 let posts: string[] = []
 let approvalsDown = false
-let approveAnswer = '{}'
 let slots: unknown[] = []
 let pulls: unknown[] = []
 
+class FakeStream {
+  static last: FakeStream | null = null
+  onmessage: ((e: MessageEvent<string>) => void) | null = null
+  onerror: (() => void) | null = null
+  constructor(public url: string) {
+    FakeStream.last = this
+  }
+  say(frame: unknown) {
+    this.onmessage?.({ data: JSON.stringify(frame) } as MessageEvent<string>)
+  }
+  close() {}
+}
+
 beforeEach(() => {
+  localStorage.clear()
+  FakeStream.last = null
+  vi.stubGlobal('EventSource', FakeStream)
   approvals = []
   posts = []
   approvalsDown = false
-  approveAnswer = '{}'
   slots = []
   pulls = []
   vi.stubGlobal(
@@ -25,7 +40,7 @@ beforeEach(() => {
       if (init?.method === 'POST') {
         posts.push(String(url))
         approvals = []
-        return new Response(approveAnswer, { status: 200, headers: { 'content-type': 'application/json' } })
+        return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
       }
       if (String(url).endsWith('/api/agent/approvals')) {
         if (approvalsDown) return new Response('{}', { status: 500 })
@@ -123,16 +138,26 @@ describe('bell', () => {
     expect(m.text()).not.toContain('agent:')
     m.unmount()
   })
-  test('test_an_approved_call_that_failed_stays_as_a_row_until_cleared', async () => {
-    approvals = [{ ...queued, tool: 'slot_restart', client_id: 'agent:hermes' }]
-    approveAnswer = JSON.stringify({ approval: { id: 'ap1', tool: 'slot_restart', client_id: 'agent:hermes', state: 'failed', error: 'slot.not_found' } })
+  test('test_a_call_that_failed_after_approval_comes_from_the_stream_and_stays_until_cleared', async () => {
     const m = mount(<Bell />)
-    await waitForDom(() => m.container.querySelector('[data-testid=bell-count]') !== null, 'count')
+    const es = FakeStream.last
+    expect(es?.url).toBe('/api/agent/approvals/events')
+    const failed = { id: 'f1', tool: 'slot_restart', client_id: 'agent:hermes', state: 'failed', error: 'slot.not_found', withdrawn: false }
+    act(() => {
+      es?.say({ kind: 'snapshot', entry: { ...failed, id: 'w1', withdrawn: true } })
+      es?.say({ kind: 'executed', entry: { ...failed, id: 'ok1', state: 'executed' } })
+      es?.say({ kind: 'failed', entry: failed })
+    })
+    await waitForDom(() => m.container.querySelector('[data-testid=bell-count]')?.textContent === '1', 'one failed row')
     await m.click('.app-bell-btn')
-    await m.click('.app-bell-row button:nth-of-type(2)')
-    await waitForDom(() => m.text().includes('slot_restart failed after you approved it: slot.not_found'), 'failed row')
+    expect(m.text()).toContain('hermes\'s slot_restart failed after you approved it: slot.not_found')
     await m.click('.app-bell-row button')
     await waitForDom(() => m.container.querySelector('.app-bell-row') === null, 'cleared')
     m.unmount()
+    // A new page (a reload) is told of the same failure again, and it stays cleared.
+    const again = mount(<Bell />)
+    act(() => FakeStream.last?.say({ kind: 'snapshot', entry: failed }))
+    await waitForDom(() => again.container.querySelector('[data-testid=bell-count]') === null && approvals.length === 0, 'still clear')
+    again.unmount()
   })
 })

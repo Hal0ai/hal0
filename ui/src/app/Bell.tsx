@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { agentOfClient, clearFailedCall } from '../api/hooks/approvalOutcomes'
+import { agentOfClient } from '../api/hooks/approvalOutcomes'
 import { useApproveApproval, useDenyApproval } from '../api/hooks/useAgents'
 import { useSlotRestart } from '../api/hooks/useSlots'
 import { useClearPullJob, useRetryPull } from '../api/hooks/useModels'
@@ -50,7 +50,7 @@ function Row({ n }: { n: Notice }) {
             <Button variant="ghost" size="sm" onClick={() => go(n.go)}>
               {COPY.action.review}
             </Button>
-            <Button variant="primary" size="sm" pending={approve.isPending} disabled={deny.isPending} onClick={() => approve.mutate(n.approval)}>
+            <Button variant="primary" size="sm" pending={approve.isPending} disabled={deny.isPending} onClick={() => approve.mutate(n.approval.id)}>
               {COPY.action.approve}
             </Button>
             <Button variant="ghost" size="sm" pending={deny.isPending} disabled={approve.isPending} onClick={() => deny.mutate(n.approval.id)}>
@@ -59,7 +59,7 @@ function Row({ n }: { n: Notice }) {
           </>
         ) : null}
         {n.kind === 'failed-call' ? (
-          <Button variant="ghost" size="sm" onClick={() => clearFailedCall(n.call.id)}>
+          <Button variant="ghost" size="sm" onClick={() => n.clear()}>
             {COPY.action.clear}
           </Button>
         ) : null}

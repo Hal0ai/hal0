@@ -44,7 +44,6 @@ import {
 } from '@tanstack/react-query'
 import { apiDelete, apiGet, apiPost, apiPut, Hal0Error } from '../client'
 import { ENDPOINTS } from '../endpoints'
-import { noteDecision } from './approvalOutcomes'
 import type { CommandApprovalsMode, CommandApprovalsResult } from './useHermesCommandApprovals'
 import type { UnitLogs } from './useServices'
 
@@ -88,6 +87,10 @@ export interface ApprovalEntry {
   /** Arg names that pick the resource (path args first), rendered first on the cards. */
   target_args?: string[]
   client_id?: string
+  /** The Hermes session the call was made in, when the agent named one. */
+  session_id?: string | null
+  /** True when the dashboard's auto-approve switch answered it. */
+  auto?: boolean
   /** Epoch seconds (float) from ApprovalEntry.as_dict() — NOT an ISO string. */
   enqueued_at?: number
   state?: string
@@ -483,13 +486,8 @@ export function useApproveApproval() {
   const qc = useQueryClient()
   return useMutation({
     // TODO endpoints.ts (ui-sweep-b owns) — inline paths for now
-    mutationFn: async (entry: string | ApprovalEntry) => {
-      const sent = typeof entry === 'string' ? { id: entry } : entry
-      const answer = await apiPost<unknown>(`/api/agent/approvals/${encodeURIComponent(sent.id)}/approve`)
-      // The call runs when it is approved; a failure is in the answer and would otherwise go unseen.
-      noteDecision(sent, answer)
-      return answer
-    },
+    mutationFn: (id: string) =>
+      apiPost<unknown>(`/api/agent/approvals/${encodeURIComponent(id)}/approve`),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['agents', 'approvals'] }),
   })
 }
