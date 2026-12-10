@@ -140,15 +140,13 @@ describe('models tab', () => {
     m.unmount()
   })
 
-  test('test_delete_model_in_use_names_slots_and_needs_confirm', async () => {
+  test('test_delete_model_in_use_stays_enabled', async () => {
     const m = tab({ box: inUse })
     const del = m.all('.slots-acts .u-iconbtn').find((b) => b.getAttribute('aria-label') === 'Delete')
-    expect(del?.hasAttribute('disabled')).toBe(true)
-    expect(del?.getAttribute('data-tip')).toContain('agent')
+    expect(del?.hasAttribute('disabled')).toBe(false)
     await m.click('.slots-acts .u-menu .u-iconbtn')
     const item = [...document.body.querySelectorAll<HTMLElement>('[role=menuitem]')].find((b) => b.textContent === 'Delete')
-    expect(item?.hasAttribute('disabled')).toBe(true)
-    expect(item?.getAttribute('data-tip')).toContain('agent')
+    expect(item?.hasAttribute('disabled')).toBe(false)
     m.unmount()
   })
 

@@ -78,13 +78,20 @@ forEachViewport('new profile starts from an existing one', async ({ page }) => {
   await expect(page.locator('.u-list-row[data-list=profiles]').filter({ hasText: 'mine' })).toHaveCount(1)
 })
 
-forEachViewport('a model the memory slot holds names that slot in its chips and blocks Delete with the reason', async ({ page }) => {
+forEachViewport('a model the memory slot holds names that slot, and deleting it needs the id typed', async ({ page }) => {
   await page.goto('/#slots/models')
   const row = page.locator('.u-list-row[data-list=models]').filter({ hasText: 'Qwen3 8B' }).first()
   await expect(row).toContainText('memory')
   const del = row.locator('button[aria-label="Delete"]')
-  await expect(del).toBeDisabled()
-  await expect(del).toHaveAttribute('data-tip', /memory/)
+  await expect(del).toBeEnabled()
+  await del.click()
+  const dialog = page.locator('.u-modal')
+  await expect(dialog).toContainText('Slots using it move to empty: memory.')
+  const confirm = dialog.getByRole('button', { name: 'Delete', exact: true })
+  await expect(confirm).toBeDisabled()
+  await dialog.getByRole('textbox').fill('qwen3-8b-q4')
+  await expect(confirm).toBeEnabled()
   await shot(page, 'delete-model-bound')
+  await expectFits(page, '.u-modal')
   await expectNoSidewaysScroll(page)
 })

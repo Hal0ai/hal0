@@ -46,8 +46,6 @@ type View = 'box' | 'catalog' | 'providers'
 
 /** The icon of a model row, and the menu that holds the same actions. */
 function ModelActions({ row, pending, onAction }: { row: ModelRow; pending: boolean; onAction(action: ModelAction): void }) {
-  const inSlot = row.slots.length > 0
-  const reason = inSlot ? `${COPY.tip.inSlot} ${row.slots.join(', ')}` : undefined
   return (
     <span className="slots-acts" onClick={(e) => e.stopPropagation()}>
       <IconButton icon="put" label={COPY.action.put} pending={pending} onClick={() => onAction({ kind: 'put', model: row })} />
@@ -56,13 +54,13 @@ function ModelActions({ row, pending, onAction }: { row: ModelRow; pending: bool
       ) : (
         <span className="slots-sp" aria-hidden="true" />
       )}
-      <IconButton icon="trash" label={COPY.action.delete} pending={pending} disabledReason={reason} onClick={() => onAction({ kind: 'delete', model: row })} />
+      <IconButton icon="trash" label={COPY.action.delete} pending={pending} onClick={() => onAction({ kind: 'delete', model: row })} />
       <Menu
         label={COPY.action.more}
         items={[
           { key: 'put', label: COPY.action.put, icon: 'put', onSelect: () => onAction({ kind: 'put', model: row }) },
           ...(row.update ? [{ key: 'update', label: COPY.action.update, icon: 'update' as const, onSelect: () => onAction({ kind: 'update', model: row }) }] : []),
-          { key: 'delete', label: COPY.action.delete, icon: 'trash', danger: true, disabled: inSlot, tip: reason, onSelect: () => onAction({ kind: 'delete', model: row }) },
+          { key: 'delete', label: COPY.action.delete, icon: 'trash', danger: true, onSelect: () => onAction({ kind: 'delete', model: row }) },
         ]}
         trigger={<IconButton icon="dots" label={COPY.action.more} pending={pending} />}
       />
