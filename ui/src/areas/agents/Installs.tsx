@@ -26,6 +26,7 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
   const rotate = useRotateInstall(agent.name)
   const dropKeyResults = useDropKeyResults()
   const [revoking, setRevoking] = useState<Install | null>(null)
+  const [rotating, setRotating] = useState<Install | null>(null)
   const [shown, setShown] = useState<KeyOnce | null>(null)
   const [adding, setAdding] = useState(false)
   const [memoryFor, setMemoryFor] = useState<Install | null>(null)
@@ -138,10 +139,7 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
               variant="ghost"
               size="sm"
               pending={rotate.pending}
-              onClick={() => {
-                setError(null)
-                rotate.run({ id: i.id }).then((k) => { dropKeyResults(); setShown(k) }, (e: Error) => setError(e.message))
-              }}
+              onClick={() => setRotating(i)}
             >
               {COPY.action.rotate}
             </Button>
@@ -196,6 +194,22 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
         }}
       >
         <p>{String(COPY.text.revokeBody)}</p>
+      </ConfirmModal>
+      <ConfirmModal
+        title={rotating ? fill(COPY.tip.rotateConfirm, { label: rotating.label }) : ''}
+        open={rotating !== null}
+        onClose={() => setRotating(null)}
+        confirmLabel={COPY.action.rotateKey}
+        cancelLabel={COPY.action.cancel}
+        onConfirm={async () => {
+          if (!rotating) return
+          const id = rotating.id
+          setError(null)
+          setRotating(null)
+          rotate.run({ id }).then((k) => { dropKeyResults(); setShown(k) }, (e: Error) => setError(e.message))
+        }}
+      >
+        <p>{String(COPY.text.rotateBody)}</p>
       </ConfirmModal>
       <Modal title={COPY.tip.rotated} open={shown !== null} onClose={() => setShown(null)}>
         {shown ? <KeyShown value={shown.key} warning={shown.warning} /> : null}
