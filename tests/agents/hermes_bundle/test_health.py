@@ -84,3 +84,14 @@ def test_two_profiles_in_one_process_each_report_their_own_state(calls: Calls, m
     assert health.health("alpha")["granted_tools"] == "not_listed"
     assert health.health("beta")["granted_tools"] == "listed"
     assert health.health("gamma")["pieces"]["memory"] == "missing"
+
+
+def test_register_warns_once_when_no_profile_is_in_scope(monkeypatch, caplog):
+    from hal0.agents.hermes import bundle
+
+    monkeypatch.setattr(bundle, "current_profile", lambda: "")
+    monkeypatch.setattr(bundle, "load_piece", lambda *a, **k: None)
+    monkeypatch.setattr(bundle, "report_health", lambda *a, **k: None)
+    with caplog.at_level("WARNING", logger="hal0.bundle"):
+        bundle.register(object())
+    assert sum("no profile in scope" in r.message for r in caplog.records) == 1
