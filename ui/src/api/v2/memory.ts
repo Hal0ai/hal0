@@ -67,6 +67,18 @@ export const MEM = {
   emptyBank: (bank: string) => `/api/memory/banks/${enc(bank)}/memories?confirm=${enc(bank)}`,
   /** The export of one bank. src/hal0/api/routes/memory_admin.py:1207 */
   exportBank: (bank: string) => `/api/memory/banks/${enc(bank)}/export`,
+  /** Delete a whole bank; the gate wants the bank id echoed back. src/hal0/api/routes/memory_admin.py:719 */
+  deleteBank: (bank: string) => `/api/memory/banks/${enc(bank)}?confirm=${enc(bank)}`,
+  /** How many memories were written each day: `{buckets: [{time, world, experience, observation}]}`. src/hal0/api/routes/memory_admin.py:1008 */
+  bankTimeseries: (bank: string, period: string) => `/api/memory/banks/${enc(bank)}/stats/timeseries?period=${enc(period)}`,
+  /** The documents a bank's memories were extracted from. src/hal0/api/routes/memory_admin.py:1051 */
+  bankDocuments: (bank: string, limit: number) => `/api/memory/banks/${enc(bank)}/documents?limit=${limit}`,
+  /** Extract a document again. src/hal0/api/routes/memory_admin.py:1075 */
+  documentReprocess: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/documents/${enc(id)}/reprocess`,
+  /** Ask a bank a question: POST `{query}`, answer `{text}`. src/hal0/api/routes/memory_admin.py:1088 */
+  bankReflect: (bank: string) => `/api/memory/banks/${enc(bank)}/reflect`,
+  /** The memories of one bank ranked: `sort=salience` puts the most connected first. src/hal0/api/routes/memory_admin.py:494 */
+  bankUnits: (bank: string, limit: number) => `/api/memory/banks/${enc(bank)}/units?sort=salience&limit=${limit}`,
 } as const
 
 /** The service id of the memory engine. src/hal0/services/registry.py:162 */
@@ -88,6 +100,8 @@ export interface BankRow extends Bank {
   failed_operations?: number
   /** When the last consolidation finished (`last_consolidated_at`), or null when none has. */
   last_consolidated_at?: string | null
+  /** What the bank is for: the persona reflect answers with (`mission`, set as `reflect_mission`). */
+  mission?: string
 }
 
 /** How fresh a mental model is: written from the bank's memories, behind them, or its last refresh failed. */
@@ -162,6 +176,7 @@ export function toBankRow(raw: unknown): BankRow {
     last_result: typeof o.last_result === 'string' ? o.last_result : null,
     waiting: 0,
     failed: 0,
+    mission: str(o.mission),
   }
 }
 
@@ -226,6 +241,7 @@ export function toMemoryItem(raw: unknown, fallbackBank = ''): MemoryItem {
       .map((e) => e.trim())
       .filter((e) => e && e !== 'None'),
     created_at: str(o.mentioned_at) || str(o.date),
+    document_id: str(o.document_id),
   }
 }
 
@@ -869,6 +885,144 @@ export function useMemorySearch(bank: string, query: string): AreaQuery<MemoryIt
   if (res.isError) return { status: 'unavailable', reason: reasonFor(res.error), retry: () => void res.refetch() }
   if (res.data === undefined) return { status: 'loading' }
   return { status: 'ok', data: res.data }
+}
+
+/** Delete a whole bank, with everything it holds. The route wants the bank id echoed back. */
+export function useDeleteBank(): MemoryMutation<{ bank: string }, void> {
+  return useMemoryMutation<{ bank: string }, void>(
+    async (b) => {
+      await api(MEM.deleteBank(b.bank), { method: 'DELETE' })
+    },
+    [['memory'], BANKS_KEY],
+  )
+}
+
+/** Set what a bank is for (its reflect mission). An empty text clears it. */
+export function useSaveBankMission(): MemoryMutation<{ bank: string; mission: string }, void> {
+  return useMemoryMutation<{ bank: string; mission: string }, void>(
+    async (b) => {
+      await api(MEM.bankConfig(b.bank), { method: 'PATCH', body: { updates: { reflect_mission: b.mission } } })
+    },
+    [BANKS_KEY],
+  )
+}
+
+/** What the engine counts in one bank: memories by kind, links, documents. */
+export interface BankFigures {
+  facts: number
+  links: number
+  documents: number
+  /** Memories by kind, in the 2.0 names. */
+  kinds: { fact: number; event: number; learned: number }
+}
+
+/** The figures of one bank from `/banks/{id}/stats`. */
+export function toBankFigures(raw: unknown): BankFigures {
+  const o = obj(raw)
+  const by = obj(o.nodes_by_fact_type)
+  return {
+    facts: num(o.total_nodes),
+    links: num(o.total_links),
+    documents: num(o.total_documents),
+    kinds: { fact: num(by.world), event: num(by.experience), learned: num(by.observation) },
+  }
+}
+
+/** The figures of one bank. Shares its cache entry with the bank list's own read. */
+export function useBankFigures(bank: string): AreaQuery<BankFigures> {
+  const q = useQuery<BankFigures, Error>({
+    queryKey: [...BANKS_KEY, 'stats', bank, 'figures'],
+    queryFn: async () => toBankFigures(await api<unknown>(MEM.bankStats(bank))),
+    retry: false,
+  })
+  if (q.isError) return { status: 'unavailable', reason: reasonFor(q.error), retry: () => void q.refetch() }
+  if (q.data === undefined) return { status: 'loading' }
+  return { status: 'ok', data: q.data }
+}
+
+/** One day of writing: how many memories of each kind were written. */
+export interface DayBucket {
+  /** The day, as an ISO date or time. */
+  time: string
+  fact: number
+  event: number
+  learned: number
+}
+
+/** The last 30 days of writing in one bank, a bucket per day, oldest first. */
+export function useBankDays(bank: string): AreaQuery<DayBucket[]> {
+  const q = useQuery<DayBucket[], Error>({
+    queryKey: ['memory', 'days', bank],
+    queryFn: async () => {
+      const raw = obj(await api<unknown>(MEM.bankTimeseries(bank, '30d')))
+      return list(raw.buckets).map((b) => {
+        const o = obj(b)
+        return { time: str(o.time), fact: num(o.world), event: num(o.experience), learned: num(o.observation) }
+      })
+    },
+    retry: false,
+  })
+  if (q.isError) return { status: 'unavailable', reason: reasonFor(q.error), retry: () => void q.refetch() }
+  if (q.data === undefined) return { status: 'loading' }
+  return { status: 'ok', data: q.data }
+}
+
+/** A document the memories of a bank were extracted from. */
+export interface BankDocument {
+  id: string
+  created_at: string
+  /** How many memories were extracted from it. */
+  memories: number
+}
+
+/** The documents of one bank, newest first as the engine lists them. */
+export function useBankDocuments(bank: string): AreaQuery<BankDocument[]> {
+  const q = useQuery<BankDocument[], Error>({
+    queryKey: ['memory', 'documents', bank],
+    queryFn: async () => {
+      const raw = obj(await api<unknown>(MEM.bankDocuments(bank, 50)))
+      return list(raw.items).map((d) => {
+        const o = obj(d)
+        return { id: str(o.id), created_at: str(o.created_at), memories: num(o.memory_unit_count) }
+      })
+    },
+    retry: false,
+  })
+  if (q.isError) return { status: 'unavailable', reason: reasonFor(q.error), retry: () => void q.refetch() }
+  if (q.data === undefined) return { status: 'loading' }
+  return { status: 'ok', data: q.data }
+}
+
+/** Extract one document again. */
+export function useReprocessDocument(): MemoryMutation<{ bank: string; id: string }, void> {
+  return useMemoryMutation<{ bank: string; id: string }, void>(
+    async (d) => {
+      await api(MEM.documentReprocess(d.bank, d.id), { method: 'POST', body: {} })
+    },
+    [['memory', 'documents']],
+  )
+}
+
+/** Ask a bank a question; the engine answers from what the bank holds. */
+export function useReflect(): MemoryMutation<{ bank: string; question: string }, string> {
+  return useMemoryMutation<{ bank: string; question: string }, string>(
+    async (r) => {
+      const raw = obj(await api<unknown>(MEM.bankReflect(r.bank), { method: 'POST', body: { query: r.question } }))
+      return str(raw.text)
+    },
+    [],
+  )
+}
+
+/** The ids of the best-connected memories of one bank, most connected first. Empty until read. */
+export function useConnectedOrder(bank: string, enabled: boolean): string[] {
+  const q = useQuery<string[], Error>({
+    queryKey: ['memory', 'connected', bank],
+    enabled,
+    retry: false,
+    queryFn: async () => list(obj(await api<unknown>(MEM.bankUnits(bank, 200))).items).map((u) => str(obj(u).id)),
+  })
+  return q.data ?? []
 }
 
 /** One change to a consolidation summary: `previous_text` is what it said before, `new_source_memory_ids` what the change added. */
