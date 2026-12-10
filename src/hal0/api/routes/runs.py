@@ -259,14 +259,7 @@ async def run_approvals(
     run_id: str, request: Request, _: Caller = Depends(require_operator)
 ) -> JSONResponse:
     items = approvals(request).pending(run_id)
-    return JSONResponse(
-        {
-            "approvals": [
-                {"id": a.id, "run_id": a.run_id, "agent": a.agent, "summary": a.summary}
-                for a in items
-            ]
-        }
-    )
+    return JSONResponse({"approvals": [Approvals.view(a, "pending", None, None) for a in items]})
 
 
 @router.post("/approvals/{approval_id}")

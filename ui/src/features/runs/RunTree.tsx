@@ -1,6 +1,6 @@
 import { AgentMark, duration, Icon, IconButton, ListGrid, SlotPill, StateMark, type Column } from '../../ui'
 import type { Agent, ApprovalRequest, Install, Run, RunTreeNode, Step } from '../../api/v2/types'
-import { ApprovalCard, ApprovalsWaiting } from './ApprovalCard'
+import { ApprovalCard, ApprovalsEmpty, ApprovalsWaiting } from './ApprovalCard'
 import { ChatTree } from './ChatTree'
 import { COPY, copyText } from './copy'
 import { stateTip, stateTone, stepTip, stepTone } from './state'
@@ -191,6 +191,7 @@ export function RunTree({
         empty={<span>{copyText('noRuns')}</span>}
       />
       <ApprovalsWaiting count={approvals.filter((a) => a.state === 'pending').length} />
+      {approvals.some((a) => a.state === 'pending') ? null : <ApprovalsEmpty />}
       {details.map((run) => (
         <div className="runs-detail" key={run.id} data-run={run.id}>
           {open[run.id] ? (

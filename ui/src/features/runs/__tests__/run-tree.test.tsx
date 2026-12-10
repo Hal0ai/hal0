@@ -80,6 +80,12 @@ async function clickIndex(m: ReturnType<typeof mount>, selector: string, index: 
 }
 
 describe('RunTree', () => {
+  test('test_an_empty_approval_queue_says_so', () => {
+    const m = mount(<RunTree {...base()} open={{}} onToggle={() => {}} />)
+    expect(m.all('[data-testid=approvals-empty]')).toHaveLength(1)
+    m.unmount()
+  })
+
   test('test_lead_then_children_in_start_order', () => {
     const m = mount(
       <RunTree
