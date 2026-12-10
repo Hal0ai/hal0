@@ -152,6 +152,31 @@ describe('models tab', () => {
     m.unmount()
   })
 
+  test('test_chips_narrow_the_list_and_the_sort_reorders_it', async () => {
+    const box = modelRows([
+      { id: 'big', name: 'Big', size_bytes: 20 * GB, capabilities: ['chat'], type: 'llm', runs_on: ['gpu-rocm'] },
+      { id: 'small', name: 'Small', size_bytes: 2 * GB, capabilities: ['chat'], type: 'llm', runs_on: ['cpu'] },
+      { id: 'vec', name: 'Vec', size_bytes: GB, capabilities: ['embed'], type: 'embedding', runs_on: ['cpu'] },
+    ])
+    const m = tab({ box })
+    const names = () => m.all('.slots-model-name').map((n) => n.textContent)
+    expect(names()).toEqual(['Big', 'Small', 'Vec'])
+    const chip = (label: string) => m.all('.slots-fchip').find((c) => c.textContent === label) as HTMLElement
+    await act(async () => { chip('Embed').click() })
+    expect(names()).toEqual(['Vec'])
+    expect(chip('Embed').getAttribute('aria-pressed')).toBe('true')
+    await act(async () => { chip('Clear filters').click() })
+    await act(async () => { chip('CPU').click() })
+    expect(names()).toEqual(['Small', 'Vec'])
+    await act(async () => { chip('Clear filters').click() })
+    const sel = m.q('select[aria-label="Sort by"]') as HTMLSelectElement
+    await choose(sel, 'size')
+    expect(names()).toEqual(['Vec', 'Small', 'Big'])
+    await m.click('[aria-label="Low to high. Click to flip."]')
+    expect(names()).toEqual(['Big', 'Small', 'Vec'])
+    m.unmount()
+  })
+
   test('test_update_all_counts_only_models_with_updates', () => {
     const m = tab()
     const all = m.all('.slots-tools .u-iconbtn').find((b) => (b.getAttribute('aria-label') ?? '').includes('Update all'))

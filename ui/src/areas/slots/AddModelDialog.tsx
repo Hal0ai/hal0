@@ -7,9 +7,10 @@ import { useAreaQuery } from '../../api/v2'
 import { Banner, bytes, Button, Chip, Field, Modal, Segmented, Select, StateMark, Switch, TextInput } from '../../ui'
 import { COPY, say } from './copy'
 import {
-  commitOutcome, defaultProjector, diskShort, fitOf, modelIdOf, readCommit, readPull, readRepo, readScan, readSuggestion, repoFrom, repoOk,
+  commitOutcome, defaultProjector, diskShort, draftVerdict, fitOf, modelIdOf, readCommit, readPull, readRepo, readScan, readSuggestion, repoFrom, repoOk,
   type PullView, type RepoInfo, type ScanResult, type Suggestion,
 } from './addModel'
+import { templateOptions } from './modelFacts'
 import type { ModelRow } from './rows'
 
 export type AddWay = 'folder' | 'hf' | 'catalog'
@@ -363,6 +364,10 @@ function Choose({ repo, data, freeBytes, freeDisk, job, setJob, onClose, onChang
   const [draft, setDraft] = useState('')
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null)
   const [draftError, setDraftError] = useState<string | null>(null)
+  // The chat template to pin at pull time; auto keeps the one the model file ships (1.9: model-modals.jsx:42).
+  const [template, setTemplate] = useState('auto')
+  const templatesQ = useAreaQuery<unknown>(['chat-templates'], '/api/chat-templates')
+  const templates = templateOptions(templatesQ.status === 'ok' ? templatesQ.data : null)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -398,8 +403,8 @@ function Choose({ repo, data, freeBytes, freeDisk, job, setJob, onClose, onChang
     const d = data?.drafts.find((x) => x.id === id)
     if (!d || !chosen) return
     try {
-      const res = await api<{ fit?: { ok?: boolean } }>('/api/models/inspect-draft', { method: 'POST', body: { hf_repo: repo, hf_filename: chosen.id, draft_repo: d.repo || repo, draft_filename: d.id } })
-      if (res.fit && res.fit.ok === false) setDraftError(say('draftMismatch'))
+      const res = await api<{ fit?: { ok?: boolean; reasons?: unknown } }>('/api/models/inspect-draft', { method: 'POST', body: { hf_repo: repo, hf_filename: chosen.id, draft_repo: d.repo || repo, draft_filename: d.id } })
+      if (res.fit && res.fit.ok === false) setDraftError(draftVerdict(res.fit.reasons, say('draftMismatch')))
     } catch (e) {
       setDraftError(errText(e, say('draftMismatch')))
     }
@@ -418,7 +423,7 @@ function Choose({ repo, data, freeBytes, freeDisk, job, setJob, onClose, onChang
     try {
       await api(`/api/models/${encodeURIComponent(id)}/pull`, {
         method: 'POST',
-        body: { hf_repo: repo, hf_filename: chosen.id, ...(projector ? { mmproj_filename: projector } : {}), ...(d ? { draft_filename: d.id, draft_repo: d.repo || repo } : {}) },
+        body: { hf_repo: repo, hf_filename: chosen.id, ...(template !== 'auto' ? { chat_template: template } : {}), ...(projector ? { mmproj_filename: projector } : {}), ...(d ? { draft_filename: d.id, draft_repo: d.repo || repo } : {}) },
       })
       onChanged()
       setJob(id)
@@ -472,6 +477,14 @@ function Choose({ repo, data, freeBytes, freeDisk, job, setJob, onClose, onChang
           />
         </Field>
       ) : null}
+      <Field label={COPY.label.chatTemplate} tip={COPY.tip.templateTip}>
+        <Select
+          label={COPY.label.chatTemplate}
+          value={template}
+          options={templates.map((t) => ({ value: t.id, label: t.id === 'auto' ? `${t.label} · ${COPY.label.templateEmbedded}` : t.broken ? `${t.label} · ${COPY.label.templateBroken}` : t.label }))}
+          onChange={setTemplate}
+        />
+      </Field>
       {error ? <Banner tone="err" title={error} /> : null}
       {noDisk ? <Banner tone="err" title={say('whyDiskShort')} /> : null}
       <Footer why={why}>

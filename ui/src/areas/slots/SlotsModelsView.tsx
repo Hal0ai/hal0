@@ -96,7 +96,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const [deleteFiles, setDeleteFiles] = useState(true)
   const [drawer, setDrawer] = useState<SlotRow | null>(null)
   const [modelDrawer, setModelDrawer] = useState<ModelRow | null>(null)
-  const suggest = useAreaMutation('PUT', (body: { id: string; profile: string }) => ROUTES.model(body.id), { invalidate: [['models']], body: (b) => ({ suggested_profile: b.profile === '' ? null : b.profile }) })
+  const saveModel = useAreaMutation('PUT', (body: { id: string; body: Record<string, unknown> }) => ROUTES.model(body.id), { invalidate: [['models']], body: (b) => b.body })
   const [modal, setModal] = useState<SlotModal | null>(null)
 
   const registry = useMemo(() => (modelsQ.status === 'ok' ? modelRows(modelsQ.data.models ?? []) : []), [modelsQ])
@@ -312,7 +312,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
       ) : (
         <EmptyState title={say('comingSoon')} />
       )}
-      <ModelDrawer model={modelDrawer ? (models.find((m) => m.id === modelDrawer.id) ?? modelDrawer) : null} profiles={profiles} onClose={() => setModelDrawer(null)} onSuggest={async (id, profile) => { await suggest.run({ id, profile }) }} />
+      <ModelDrawer model={modelDrawer ? (models.find((m) => m.id === modelDrawer.id) ?? modelDrawer) : null} profiles={profiles} onClose={() => setModelDrawer(null)} onSave={async (id, body) => { await saveModel.run({ id, body }) }} />
       <SlotDrawer row={drawer} profiles={profiles} backends={backends} onClose={() => setDrawer(null)} onAction={onAction} onChangeProfile={(row) => setModal({ kind: 'profile', row })} onApplyTune={async (row, config) => { await putConfig.run({ name: row.name, config }); await restart.run(row.name); await qc.invalidateQueries({ queryKey: ['slots', 'config', row.name] }) }} />
       <ConfirmModal
         title={`${COPY.action.delete} ${deleting?.name ?? ''}`}

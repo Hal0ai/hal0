@@ -234,3 +234,9 @@ export function readPull(payload: unknown): PullView | null {
 export function diskShort(needBytes: number, freeDiskBytes: number | null): boolean {
   return freeDiskBytes !== null && needBytes > freeDiskBytes
 }
+
+/** The drafter's own first reason for a mismatch (POST /api/models/inspect-draft fit.reasons), else the fallback sentence. */
+export function draftVerdict(reasons: unknown, fallback: string): string {
+  const first = Array.isArray(reasons) ? reasons.find((r): r is string => typeof r === 'string' && r !== '') : undefined
+  return first ?? fallback
+}

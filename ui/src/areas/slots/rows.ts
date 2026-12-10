@@ -99,7 +99,29 @@ export interface ModelRow {
   path?: string | null
   /** The one profile suggested for the model; a hint, never applied by itself. */
   suggestedProfile?: string | null
+  /** The file facts the registry stores on the model row (src/hal0/registry/model.py:139-290). */
+  facts?: ModelFacts
   pull: { percent: number; state: 'running' | 'paused' | 'failed' } | null
+}
+
+/** What the model row says about its file and its kind. A fact, never a tune (ADR-0029). */
+export interface ModelFacts {
+  tags: string[]
+  /** The dispatch type: llm, embedding, reranking, transcription, tts or image. */
+  type: string | null
+  architecture: string | null
+  /** The lanes the model can run on: gpu-rocm, gpu-vulkan, cpu, npu. Null when the route did not say. */
+  runsOn: string[] | null
+  /** Tri-state: null = the tag decides. */
+  mtp: boolean | null
+  /** Tri-state: null = launch with --jinja. */
+  jinja: boolean | null
+  chatTemplate: string | null
+  provider: string | null
+  providerEffective: string | null
+  mmproj: string | null
+  draft: string | null
+  draftKind: string | null
 }
 
 export interface PullRow {
@@ -312,6 +334,25 @@ function modelCtx(o: Obj): number | null {
   return num(asObj(o.metadata).context_length) ?? num(asObj(o.capability_flags).context_length) ?? null
 }
 
+const triState = (v: unknown): boolean | null => (typeof v === 'boolean' ? v : null)
+
+function modelFacts(o: Obj): ModelFacts {
+  return {
+    tags: strList(o.tags),
+    type: str(o.type),
+    architecture: str(o.architecture),
+    runsOn: Array.isArray(o.runs_on) ? strList(o.runs_on) : null,
+    mtp: triState(o.mtp),
+    jinja: triState(o.jinja),
+    chatTemplate: str(o.chat_template),
+    provider: str(o.provider),
+    providerEffective: str(o.provider_effective),
+    mmproj: str(o.mmproj),
+    draft: str(o.draft),
+    draftKind: str(o.draft_kind),
+  }
+}
+
 /** The models of the box, with the slots that use them. */
 /** The name a person reads: display_name, else the registry name; a file that is just `model.gguf` takes its folder's name. */
 export function modelDisplayName(o: Obj, id: string): string {
@@ -370,6 +411,7 @@ export function modelRows(models: unknown[], slots: SlotRow[] = []): ModelRow[] 
       repo: str(o.hf_repo),
       path: str(o.path),
       suggestedProfile: str(o.suggested_profile),
+      facts: modelFacts(o),
     }
   })
 }

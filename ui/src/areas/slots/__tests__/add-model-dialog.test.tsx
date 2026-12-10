@@ -20,7 +20,7 @@ vi.mock('../../../api/client', async (orig) => ({
 }))
 vi.mock('../../../api/v2', async (orig) => ({
   ...(await orig<typeof import('../../../api/v2')>()),
-  useAreaQuery: () => ({ status: 'ok', data: { disk_free_mb: 100 * 1024 } }),
+  useAreaQuery: (_key: unknown, path: string) => ({ status: 'ok', data: path === '/api/chat-templates' ? [{ id: 'auto', label: 'Auto' }, { id: 'chatml', label: 'chatml', valid: true }] : path === '/api/models/pulls' ? [] : { disk_free_mb: 100 * 1024 } }),
 }))
 
 const q = (sel: string) => document.body.querySelector<HTMLElement>(sel)
@@ -168,6 +168,63 @@ describe('add a model dialog', () => {
     expect(rows).toHaveLength(2)
     expect(rows[1].textContent).toContain('Suggested')
     expect((rows[1].querySelector('input') as HTMLInputElement).checked).toBe(true)
+    m.unmount()
+  })
+
+  test('a chat template can be pinned at pull time; auto sends none', async () => {
+    replies = {
+      '/api/models/inspect': { variants: [{ id: 'm-Q4_K_M.gguf', quant: 'Q4_K_M', size_bytes: 5 * GB, complete: true }], mmproj: [], drafts: [] },
+      '/api/models/suggest-quant': { quant: 'Q4_K_M', fits_now: true, reason: '' },
+      '/api/models/m-q4-k-m/pull': {},
+    }
+    const m = dialog({ way: 'hf', repo: 'o/m-GGUF' })
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { await Promise.resolve() })
+    const sel = document.body.querySelector<HTMLSelectElement>('.u-modal select[aria-label="Chat template"]') as HTMLSelectElement
+    expect([...sel.options].map((o) => o.value)).toEqual(['auto', 'chatml'])
+    await click(button('Pull'))
+    const first = calls.find((c) => c.path.endsWith('/pull'))
+    expect(first?.body).toEqual({ hf_repo: 'o/m-GGUF', hf_filename: 'm-Q4_K_M.gguf' })
+    m.unmount()
+  })
+
+  test('a pinned chat template rides the pull body', async () => {
+    replies = {
+      '/api/models/inspect': { variants: [{ id: 'm-Q4_K_M.gguf', quant: 'Q4_K_M', size_bytes: 5 * GB, complete: true }], mmproj: [], drafts: [] },
+      '/api/models/suggest-quant': { quant: 'Q4_K_M', fits_now: true, reason: '' },
+      '/api/models/m-q4-k-m/pull': {},
+    }
+    const m = dialog({ way: 'hf', repo: 'o/m-GGUF' })
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { await Promise.resolve() })
+    const sel = document.body.querySelector<HTMLSelectElement>('.u-modal select[aria-label="Chat template"]') as HTMLSelectElement
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(sel, 'chatml')
+      sel.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await click(button('Pull'))
+    expect(calls.find((c) => c.path.endsWith('/pull'))?.body).toMatchObject({ chat_template: 'chatml' })
+    m.unmount()
+  })
+
+  test('a draft model that does not fit shows the drafter reason', async () => {
+    replies = {
+      // The mock matches by prefix, so the longer path goes first.
+      '/api/models/inspect-draft': { fit: { ok: false, reasons: ['hidden size 4096 differs from 5120'] } },
+      '/api/models/inspect': { variants: [{ id: 'm-Q4_K_M.gguf', quant: 'Q4_K_M', size_bytes: 5 * GB, complete: true }], mmproj: [], drafts: [{ id: 'd.gguf', repo: 'o/d', size_bytes: GB }] },
+      '/api/models/suggest-quant': { quant: 'Q4_K_M', fits_now: true, reason: '' },
+    }
+    const m = dialog({ way: 'hf', repo: 'o/m-GGUF' })
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { await Promise.resolve() })
+    const sel = document.body.querySelector<HTMLSelectElement>('.u-modal select[aria-label="Draft model"]') as HTMLSelectElement
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(sel, 'd.gguf')
+      sel.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await act(async () => { await Promise.resolve() })
+    expect(q('.u-modal')?.textContent).toContain('hidden size 4096 differs from 5120')
+    expect(button('Pull').disabled).toBe(true)
     m.unmount()
   })
 

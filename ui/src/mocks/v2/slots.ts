@@ -47,6 +47,18 @@ interface ModelFixture {
   update_available?: boolean
   metadata?: { context_length?: number }
   suggested_profile?: string | null
+  /** The kind and file facts a list row carries (src/hal0/services/models_service.py model_to_dict). */
+  type?: string
+  created?: number
+  tags?: string[]
+  runs_on?: string[]
+  provider?: string | null
+  provider_effective?: string
+  mmproj?: string | null
+  draft?: string | null
+  chat_template?: string | null
+  mtp?: boolean | null
+  jinja?: boolean | null
 }
 
 interface PullFixture {
@@ -266,6 +278,28 @@ const defaultModels = (): ModelFixture[] => [
     metadata: { context_length: 131072 },
   },
 ]
+
+const TYPE_OF: Record<string, string> = { chat: 'llm', image: 'image', transcription: 'transcription', tts: 'tts', embed: 'embedding', rerank: 'reranking' }
+const LANES_OF: Record<string, string[]> = { llm: ['gpu-rocm', 'gpu-vulkan', 'cpu'], embedding: ['gpu-vulkan', 'cpu'], reranking: ['gpu-vulkan', 'cpu'], transcription: ['cpu', 'npu'], tts: ['cpu'], image: ['gpu-rocm'] }
+
+/** A list row as the route serves it: the kind, when it was added, and where it can run. */
+function listRow(m: ModelFixture, i: number): ModelFixture {
+  const type = m.type ?? TYPE_OF[m.capabilities[0]] ?? 'llm'
+  return {
+    mtp: null,
+    jinja: null,
+    chat_template: null,
+    provider: null,
+    mmproj: null,
+    draft: null,
+    tags: [],
+    ...m,
+    type,
+    created: m.created ?? 1_760_000_000 + i * 86_400,
+    runs_on: m.runs_on ?? LANES_OF[type] ?? ['cpu'],
+    provider_effective: m.provider_effective ?? 'llama-server',
+  }
+}
 
 const catalogue = () => ({
   pullable: [
@@ -567,7 +601,7 @@ export const handlers: MockHandler[] = [
   {
     method: 'GET',
     path: /^\/api\/models$/,
-    reply: (_req, state) => ok({ models: storeFor(state).models, count: storeFor(state).models.length }),
+    reply: (_req, state) => ok({ models: storeFor(state).models.map(listRow), count: storeFor(state).models.length }),
   },
   {
     method: 'GET',
@@ -593,8 +627,26 @@ export const handlers: MockHandler[] = [
         if (v !== null && !store.profiles.some((p) => p.name === v)) return { status: 400, body: { error: { code: 'model.suggested_profile_unknown', message: `suggested_profile ${String(v)} is not a profile` } } }
         model.suggested_profile = v as string | null
       }
+      // The file facts (src/hal0/api/routes/models.py update_model): a key present replaces, null clears.
+      const refuse = (code: string, message: string, details?: Record<string, unknown>) => ({ status: 422, body: { error: { code, message, details } } })
+      if (typeof body.mmproj === 'string' && !body.mmproj.startsWith('/models/')) return refuse('model.mmproj_outside_store', 'the projector must sit inside a model folder')
+      if (typeof body.draft === 'string' && body.draft.includes('mismatch')) return refuse('model.draft_mismatch', 'drafter does not fit this model', { reasons: ['hidden size 4096 differs from 5120'] })
+      if (typeof body.provider === 'string' && !['llama-server', 'flm', 'kokoro', 'qwen3tts', 'moonshine', 'comfyui', 'halogen'].includes(body.provider)) return refuse('model.provider_invalid', 'unknown engine')
+      for (const k of ['chat_template', 'provider', 'mtp', 'jinja', 'mmproj', 'draft'] as const) {
+        if (k in body) (model as unknown as Record<string, unknown>)[k] = body[k] ?? null
+      }
       return ok(model)
     },
+  },
+  {
+    method: 'GET',
+    path: /^\/api\/chat-templates$/,
+    reply: () => ok([{ id: 'auto', label: 'Auto (GGUF embedded)', valid: true, error: null }, { id: 'chatml', label: 'chatml', valid: true, error: null }, { id: 'llama3', label: 'llama3', valid: true, error: null }, { id: 'old-gemma', label: 'old-gemma', valid: false, error: 'the template does not render a system turn' }]),
+  },
+  {
+    method: 'GET',
+    path: /^\/api\/meta\/enums$/,
+    reply: () => ok({ runtime_families: ['llama-server', 'flm', 'kokoro', 'qwen3tts', 'moonshine', 'comfyui', 'halogen'] }),
   },
   {
     method: 'GET',
