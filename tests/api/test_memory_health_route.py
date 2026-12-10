@@ -1615,3 +1615,50 @@ def test_extraction_reads_the_memory_slots_own_state(
         assert (step["state"], step["reason_code"]) == ("current", "extraction_slot_offline")
     else:
         assert (step["state"], step["reason_code"]) == ("clear", None)
+
+
+# ── the write gate ───────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def gate_file(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    from hal0.memory import write_gate
+
+    path = tmp_path / "memory-writes-paused.json"
+    monkeypatch.setattr(write_gate, "gate_path", lambda: path)
+    return path
+
+
+def test_writes_are_null_while_no_gate_is_held(client: TestClient, gate_file: Any) -> None:
+    assert _health(client)["writes"] is None
+
+
+def test_a_held_gate_is_reported_outside_the_cache(client: TestClient, gate_file: Any) -> None:
+    from hal0.memory import write_gate
+
+    assert _health(client)["writes"] is None
+    write_gate.engage_gate(reason=write_gate.REASON_EMBEDDER_SWITCH, run_id="r1", path=gate_file)
+    body = _health(client)
+    assert body["writes"]["paused"] is True
+    assert body["writes"]["reason"] == "embedder_switch"
+    assert isinstance(body["writes"]["since"], str)
+    write_gate.lift_gate(gate_file)
+    assert _health(client)["writes"] is None
+
+
+def test_an_unreadable_gate_still_reads_as_paused(client: TestClient, gate_file: Any) -> None:
+    gate_file.write_text("not json", encoding="utf-8")
+    body = _health(client)
+    assert body["writes"] == {"paused": True, "reason": "unreadable", "since": None}
+
+
+def test_a_gate_is_reported_while_the_engine_is_unreachable(
+    client: TestClient, engine: _Engine, gate_file: Any
+) -> None:
+    from hal0.memory import write_gate
+
+    engine.down = True
+    write_gate.engage_gate(reason=write_gate.REASON_FOLD_IN, path=gate_file)
+    body = _health(client)
+    assert body["verdict"] == "unreachable"
+    assert body["writes"]["reason"] == "fold_in"

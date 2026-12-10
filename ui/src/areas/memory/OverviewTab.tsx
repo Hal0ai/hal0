@@ -2,6 +2,8 @@ import { Button, Icon, relTime, type IconName } from '../../ui'
 import type { BankRow, EngineState } from '../../api/v2/memory'
 import type { Agent } from '../../api/v2/types'
 import { BanksCard } from './BanksCard'
+import { HealthCard, type HealthCardProps } from './HealthCard'
+import type { StepLinkTarget } from './health'
 import { COPY, text } from './copy'
 
 /** One thing that needs a look, with the actions that fix it. */
@@ -21,6 +23,9 @@ export interface OverviewTabProps {
   /** Promoted memories in the shared bank. */
   promoted: number
   engine: EngineState | null
+  /** The repair path read; left out, no health card is drawn. */
+  health?: Pick<HealthCardProps, 'read' | 'checking' | 'recheck'>
+  onGoHealth?: (to: StepLinkTarget) => void
   running: string | null
   error: string | null
   onToggle: (id: string, on: boolean) => void
@@ -45,6 +50,8 @@ export function OverviewTab(props: OverviewTabProps) {
     issues,
     promoted,
     engine,
+    health,
+    onGoHealth,
     running,
     error,
     onToggle,
@@ -145,6 +152,8 @@ export function OverviewTab(props: OverviewTabProps) {
           </Button>
         </div>
       </section>
+
+      {health ? <HealthCard {...health} onGo={onGoHealth ?? (() => undefined)} /> : null}
 
       <BanksCard
         banks={banks}

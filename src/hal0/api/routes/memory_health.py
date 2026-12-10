@@ -25,7 +25,7 @@ Response::
      banks: {layout: "legacy_unified" | "legacy_split" | "two_bank", total, facts,
              retired, list: [{bank_id, facts, documents, retired,
                               role: "shared" | "private" | null}]},
-     writes: null,
+     writes: null | {paused: true, reason, since},
      steps: [{id, state: "current" | "waiting" | "clear", waits_on,
               reason_code, figures}]}
 
@@ -35,6 +35,13 @@ On the ``two_bank`` layout ``queue``, ``knowledge`` and the verdict count the
 platform and private banks only: every other bank is retired by the fold-in,
 is listed in ``banks.list`` with ``retired: true``, and counts toward
 ``banks.total`` and ``banks.facts`` alone. The old layouts count every bank.
+
+``writes`` is ``null`` while writes are allowed. While a store rebuild holds
+the write gate (:mod:`hal0.memory.write_gate`) it names the gate: ``reason`` is
+``embedder_switch``, ``fold_in`` or ``unreadable``, and ``since`` is when the
+run took it. The gate is read on every request, outside the ten-second cache,
+because it can be lifted or taken between two reads. With the engine moved to
+a private port for the run, ``engine`` may read unreachable at the same time.
 
 ``partial`` names the sections whose reads did not all finish; their figures
 are what was read, and the verdict is decided from them. With the engine
@@ -53,6 +60,7 @@ from fastapi import APIRouter, Request
 from hal0.api.routes import _memory_health_collect as _collect
 from hal0.config.loader import load_hal0_config
 from hal0.memory.health_path import health_path
+from hal0.memory.write_gate import read_gate
 
 router = APIRouter()
 
@@ -68,6 +76,19 @@ def _no_path(enabled: bool, reason: str) -> dict[str, Any]:
         "verdict": None,
         "partial": [],
         "steps": [],
+    }
+
+
+def _writes_section() -> dict[str, Any] | None:
+    """The write gate in force as the health answer reports it, or ``None``."""
+    gate = read_gate()
+    if gate is None:
+        return None
+    since = gate.get("since")
+    return {
+        "paused": True,
+        "reason": str(gate.get("reason") or "maintenance"),
+        "since": since if isinstance(since, str) else None,
     }
 
 
@@ -99,6 +120,7 @@ async def memory_health(request: Request) -> dict[str, Any]:
         "enabled": True,
         "verdict": path.verdict,
         **sections,
+        "writes": _writes_section(),
         "steps": [step.as_dict() for step in path.steps],
     }
 
