@@ -86,7 +86,7 @@ forEachViewport('a model the memory slot holds names that slot, and deleting it 
   await expect(del).toBeEnabled()
   await del.click()
   const dialog = page.locator('.u-modal')
-  await expect(dialog).toContainText('Slots using it move to empty: memory.')
+  await expect(dialog).toContainText('Slots using it move to empty: agent, memory.')
   const confirm = dialog.getByRole('button', { name: 'Delete', exact: true })
   await expect(confirm).toBeDisabled()
   await dialog.getByRole('textbox').fill('qwen3-8b-q4')
