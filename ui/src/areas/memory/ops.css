@@ -19,8 +19,8 @@
 .mm-ops-run:empty { display: none; }
 
 .mm-ops-main { font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
-.mm-ops-type { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-3); }
-.mm-ops-target { color: var(--fg-3); font-family: var(--font-mono); font-size: var(--text-xs); }
+.mm-ops-type { display: flex; flex-wrap: nowrap; align-items: baseline; gap: var(--space-3); min-width: 0; white-space: nowrap; }
+.mm-ops-target { color: var(--fg-3); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .mm-ops-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); color: var(--err); overflow-wrap: anywhere; }
 .mm-ops-rownote { color: var(--fg-3); }
 .mm-ops-foot {

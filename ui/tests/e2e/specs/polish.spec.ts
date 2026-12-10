@@ -30,9 +30,11 @@ test('a bank of 147 memories loads the rest on request', async ({ page }) => {
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: all.slice(offset, offset + limit), total: all.length, limit, offset }) })
   })
   await page.goto('/#memory/memories')
-  await expect(page.locator('.mm-count[aria-live]')).toHaveText('100 of 147 shown')
+  await expect(page.locator('.mm-count[aria-live]').first()).toHaveText('100 of 147 shown')
+  await expect(page.locator('.mm-pager .mm-count[aria-live]')).toHaveText('1–10 of 100')
   await page.locator('.mm-more button').click()
-  await expect(page.locator('.u-list[data-list="memories"] .u-list-row')).toHaveCount(148) // the header row plus 147
-  await expect(page.locator('.mm-count[aria-live]')).toHaveText('147')
+  await expect(page.locator('.mm-pager .mm-count[aria-live]')).toHaveText('1–10 of 147') // ten to a page: the header row plus ten
+  await expect(page.locator('.u-list[data-list="memories"] .u-list-row')).toHaveCount(11)
+  await expect(page.locator('.mm-count[aria-live]').first()).toHaveText('147')
   await expect(page.locator('.mm-more')).toHaveCount(0)
 })

@@ -94,8 +94,10 @@ test('add, edit, mark wrong and restore a memory', async ({ page }) => {
   await page.getByLabel('Memory text').fill('A memory written in the test.')
   await page.getByRole('dialog').getByRole('button', { name: 'Save' }).click()
   await expect(page.getByText('A memory written in the test.')).toBeVisible()
+  // The "Memory added" toast sits over the drawer's actions until it fades.
+  await expect(page.getByText('Memory added')).toBeHidden({ timeout: 15000 })
   await page.getByText('A memory written in the test.').click()
-  await page.getByRole('button', { name: 'Edit' }).click()
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
   await page.getByRole('dialog').getByRole('textbox').fill('The same memory, edited.')
   await page.getByRole('button', { name: 'Save' }).click()
   await expect(page.getByText('The same memory, edited.').first()).toBeVisible()
