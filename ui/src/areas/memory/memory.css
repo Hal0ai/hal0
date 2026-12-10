@@ -499,3 +499,9 @@
 .mm-note { font-size: var(--text-sm); color: var(--fg-3); }
 .mm-model-name { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--fg-2); }
 .mm-own-actions { display: inline-flex; gap: var(--space-3); }
+
+.mm-notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}

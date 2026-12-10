@@ -38,6 +38,8 @@ import { KnowledgeTab } from './KnowledgeTab'
 import { ModelsTab } from './ModelsTab'
 import { OverviewTab } from './OverviewTab'
 import { buildIssues } from './issues'
+import { NoticeSlot } from './NoticeSlot'
+import { buildNotices } from './notices'
 import { COPY } from './copy'
 import './memory.css'
 
@@ -180,8 +182,11 @@ export function MemoryView({ route }: { route: Route }) {
     },
   })
 
+  const notices = buildNotices()
+
   return (
     <div className="mm-page">
+      <NoticeSlot notices={notices} />
       <PageHeader
         title={COPY.label.area}
         tip={String(COPY.text.pageTip)}
