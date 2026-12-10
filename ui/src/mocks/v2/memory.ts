@@ -962,11 +962,30 @@ export const handlers: MockHandler[] = [
     path: new RegExp(`^/api/memory/banks/${BANK}/units$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const q = req.url.searchParams
+      const types = (q.get('type') ?? '').split(',').filter(Boolean)
+      const tags = (q.get('tags') ?? '').split(',').filter(Boolean)
+      const from = q.get('from')
+      const to = q.get('to')
+      const doc = q.get('document_id')
+      // Like the real route: the types, tags, window and document narrow the whole bank, then sort and page.
+      const rows = store(state)
+        .memories.filter((m) => m.bank === id)
+        .filter((m) => types.length === 0 || types.includes(FACT_TYPE[m.kind]))
+        .filter((m) => tags.length === 0 || tags.some((t) => m.tags.includes(t)))
+        .filter((m) => !doc || documentOf(m) === doc)
+        .filter((m) => !(from || to) || m.created_at !== '')
+        .filter((m) => !from || m.created_at >= from)
+        .filter((m) => !to || m.created_at.slice(0, to.length) <= to)
       // The mock counts a memory's links as the memories it has sources for or is a source of.
-      const rows = store(state).memories.filter((m) => m.bank === id)
-      const degree = (m: MemoryItem) => (m.sources?.length ?? 0) + rows.filter((x) => x.sources?.includes(m.id)).length
-      const items = [...rows].sort((a, b) => degree(b) - degree(a)).map((m) => ({ ...engineMemory(m), salience: degree(m) }))
-      return ok({ items, total_matched: items.length })
+      const all = store(state).memories.filter((m) => m.bank === id)
+      const degree = (m: MemoryItem) => (m.sources?.length ?? 0) + all.filter((x) => x.sources?.includes(m.id)).length
+      const newest = (a: MemoryItem, b: MemoryItem) => Date.parse(b.created_at) - Date.parse(a.created_at) || 0
+      const ordered = [...rows].sort(q.get('sort') === 'salience' ? (a, b) => degree(b) - degree(a) || newest(a, b) : newest)
+      const limit = Number(q.get('limit') ?? 20)
+      const offset = Number(q.get('offset') ?? 0)
+      const items = ordered.slice(offset, offset + limit).map((m) => ({ ...engineMemory(m), salience: degree(m) }))
+      return ok({ items, total_matched: ordered.length, next_offset: offset + limit < ordered.length ? offset + limit : null, truncated: false })
     },
   },
   {
