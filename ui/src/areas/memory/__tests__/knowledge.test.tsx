@@ -62,7 +62,9 @@ describe('knowledge tab', () => {
     expect(rows('directives')).toHaveLength(4)
     expect(calls(f, 'GET', '/mental-models?detail=content&exclude_pages=true').length).toBeGreaterThan(0)
     expect(calls(f, 'GET', '/directives').length).toBeGreaterThan(0)
-    expect(calls(f, 'GET', '/knowledge-base')).toHaveLength(0)
+    // the engine's document tree is read for the pages card; a page's text only when it is opened
+    expect(calls(f, 'GET', '/knowledge-base/tree').length).toBeGreaterThan(0)
+    expect(calls(f, 'GET', '/knowledge-base/pages')).toHaveLength(0)
     // one stale model: a warn mark, and no "refresh out of date" button for a single one
     expect(m.all('[data-list="mental-models"] .u-mark-warn')).toHaveLength(1)
     expect(document.body.textContent).not.toContain(COPY.text.refreshStale(1))

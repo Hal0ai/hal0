@@ -1,6 +1,7 @@
 import { Drawer, IconButton, Icon, KeyValue, StateMark, Unavailable, relTime } from '../../ui'
 import { modelState, useMentalModel, type MentalModel } from '../../api/v2/memory'
 import { COPY } from './copy'
+import { Markdown } from './knowledge/Markdown'
 
 export interface ModelDrawerProps {
   model: MentalModel
@@ -58,7 +59,7 @@ export function ModelDrawer(props: ModelDrawerProps) {
       </div>
       <div className="mm-sec">
         <h3 className="mm-sec-title">{COPY.label.answer}</h3>
-        <p className="mm-drawer-text">{m.content || COPY.text.notWritten}</p>
+        {m.content ? <Markdown text={m.content} /> : <p className="mm-drawer-text">{COPY.text.notWritten}</p>}
       </div>
       <KeyValue
         rows={[

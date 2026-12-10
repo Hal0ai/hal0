@@ -309,7 +309,18 @@ export function MemoryView({ route }: { route: Route }) {
         />
       ) : null}
 
-      {tab === 'knowledge' ? <KnowledgeTab banks={banks} bank={bank} onBank={(b) => go({ params: { bank: b } })} engineOn={engine?.reachable ?? true} /> : null}
+      {tab === 'knowledge' ? (
+        <KnowledgeTab
+          banks={banks}
+          bank={bank}
+          // What is open belongs to the bank that was left, so choosing a bank closes it.
+          onBank={(b) => go({ id: null, params: { bank: b } })}
+          openId={route.id ?? null}
+          onOpen={(id) => go({ id })}
+          onOpenOperations={() => go({ tab: 'operations', id: null })}
+          engineOn={engine?.reachable ?? true}
+        />
+      ) : null}
       {tab === 'models' ? (
         <ModelsTab
           banks={banks}

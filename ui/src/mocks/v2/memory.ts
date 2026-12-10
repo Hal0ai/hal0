@@ -286,6 +286,21 @@ const kindTally = (rows: MemoryItem[]) => ({
   experience: rows.filter((m) => m.kind === 'event').length,
   observation: rows.filter((m) => m.kind === 'learned').length,
 })
+/** The shared bank's knowledge pages: one folder, two pages. A page is written from a mental model. */
+const KB_TREE = [
+  {
+    id: 'kb-guides', kind: 'folder', name: 'Guides', parent_id: null, description: null, tags: [], managed: true, mental_model_id: null, timestamp: null, trigger: null, is_stale: false, last_refresh_failed_at: null,
+    children: [
+      { id: 'kb-setup', kind: 'page', name: 'Setup notes', parent_id: 'kb-guides', children: [], description: 'How is this box set up?', tags: [], managed: true, mental_model_id: 'mm-kb-setup', timestamp: T, trigger: null, is_stale: false, last_refresh_failed_at: null },
+      { id: 'kb-habits', kind: 'page', name: 'Working habits', parent_id: 'kb-guides', children: [], description: 'How does the operator like to work?', tags: [], managed: true, mental_model_id: 'mm-kb-habits', timestamp: T, trigger: null, is_stale: true, last_refresh_failed_at: null },
+    ],
+  },
+]
+
+const KB_PAGES: Record<string, { name: string; body: string }> = {
+  'kb-setup': { name: 'Setup notes', body: '## Setup\n\nThe box runs **three** slots.\n\n- chat\n- code\n- embed\n\nSee [the docs](https://example.com/docs).' },
+  'kb-habits': { name: 'Working habits', body: '' },
+}
 
 const ok = (body: unknown) => ({ status: 200, body })
 const missing = () => ({ status: 404, body: { error: { code: 'not_found', message: 'Not found' } } })
@@ -593,6 +608,24 @@ export const handlers: MockHandler[] = [
       const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
       const m = store(state).memories.find((x) => x.id === id)
       return m ? ok(m) : missing()
+    },
+  },
+  {
+    // The engine's document tree (KnowledgeTreeResponse): only the shared bank holds pages.
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/knowledge-base/tree$`),
+    reply: (req) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      return ok({ roots: id === 'hal0:shared' ? structuredClone(KB_TREE) : [] })
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/knowledge-base/pages/${ID}$`),
+    reply: (req) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const page = KB_PAGES[id]
+      return page ? ok({ id, name: page.name, body: page.body }) : missing()
     },
   },
   {

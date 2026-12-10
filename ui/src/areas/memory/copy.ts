@@ -1,4 +1,5 @@
 import { emptyCopy, type Copy } from '../../ui/copy-type'
+import { KNOWLEDGE_TEXT } from './knowledge/copy'
 
 /** Sentences that carry a number. Kept here so no visible text lives in a component. */
 export const text = {
@@ -393,6 +394,7 @@ export const COPY = {
     healthUnsupported: 'Memory is not on the Hindsight engine',
     healthDown: 'The memory engine is not answering',
     healthDownStep: 'Check the memory engine service',
+    ...KNOWLEDGE_TEXT,
     pageTip: 'What your agents remember, and the models that keep it.',
     bankHealthy: 'Healthy',
     modeLight: 'Memories are stored and recalled as they are. Nothing runs in the background.',

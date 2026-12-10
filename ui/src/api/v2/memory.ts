@@ -10,6 +10,7 @@ import { promptForRefusedAction } from '../../lib/queryClient'
 import { V2 } from './endpoints'
 import { areaKey, reasonFor, useAreaQuery, type AreaQuery } from './index'
 import type { Agent, Bank, MemoryItem, SlotLike } from './types'
+import { pageBody } from '../../areas/memory/knowledge/tree'
 
 const enc = encodeURIComponent
 
@@ -45,6 +46,10 @@ export const MEM = {
   mentalModel: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/mental-models/${enc(id)}`,
   /** Refresh one mental model. src/hal0/api/routes/memory_admin.py:1114 */
   mentalModelRefresh: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/mental-models/${enc(id)}/refresh`,
+  /** The engine's document tree of one bank: folders and pages. src/hal0/api/routes/memory_admin.py:1134 */
+  knowledgeTree: (bank: string) => `/api/memory/banks/${enc(bank)}/knowledge-base/tree`,
+  /** One knowledge page, with its text. src/hal0/api/routes/memory_admin.py:1149 */
+  knowledgePage: (bank: string, id: string) => `/api/memory/banks/${enc(bank)}/knowledge-base/pages/${enc(id)}`,
   /** Directives of one bank: GET answers `{items}`. src/hal0/api/routes/memory_admin.py:1153 */
   directives: (bank: string) => `/api/memory/banks/${enc(bank)}/directives`,
   /** One directive: PATCH and DELETE. src/hal0/api/routes/memory_admin.py:1155 */
@@ -568,8 +573,8 @@ export function toMentalModel(raw: unknown, bank: string): MentalModel {
 const modelRows = (raw: unknown): unknown[] => (Array.isArray(raw) ? raw : list(obj(raw).items))
 
 /** The mental models of one bank. */
-export function useMentalModels(bank: string): AreaQuery<MentalModel[]> {
-  const q = useAreaQuery<unknown>(['memory', 'models', bank], `${MEM.mentalModels(bank)}${MODELS_QUERY}`)
+export function useMentalModels(bank: string, opts: { refetchMs?: number } = {}): AreaQuery<MentalModel[]> {
+  const q = useAreaQuery<unknown>(['memory', 'models', bank], `${MEM.mentalModels(bank)}${MODELS_QUERY}`, { refetchMs: opts.refetchMs })
   if (q.status !== 'ok') return q
   return { status: 'ok', data: modelRows(q.data).map((r) => toMentalModel(r, bank)) }
 }
@@ -593,7 +598,7 @@ export function useAllMentalModels(banks: BankRow[]): MentalModel[] {
   return results.flatMap((r, i) => (r.data === undefined ? [] : modelRows(r.data).map((m) => toMentalModel(m, banks[i].id))))
 }
 
-const MODEL_KEYS: QueryKey[] = [['memory', 'models'], ['memory', 'model']]
+const MODEL_KEYS: QueryKey[] = [['memory', 'models'], ['memory', 'model'], ['memory', 'tree'], ['memory', 'page']]
 
 export interface ModelDraft {
   bank: string
@@ -683,6 +688,67 @@ export function useDeleteDirective(): MemoryMutation<{ bank: string; id: string 
   return useMemoryMutation<{ bank: string; id: string }, void>(async (t) => {
     await api(MEM.directive(t.bank, t.id), { method: 'DELETE' })
   }, DIRECTIVE_KEYS)
+}
+
+/** One node of the engine's document tree. A folder holds nodes; a page holds text. */
+export interface KnowledgeNode {
+  id: string
+  kind: 'folder' | 'page'
+  name: string
+  children: KnowledgeNode[]
+  /** The mental model a page is written from (its stale and failed marks live there). */
+  modelId: string | null
+  stale: boolean
+  failed: boolean
+}
+
+function toKnowledgeNode(raw: unknown): KnowledgeNode | null {
+  const o = obj(raw)
+  const id = str(o.id) || str(o.page_id)
+  if (!id) return null
+  const kind = str(o.kind) || str(o.type)
+  return {
+    id,
+    kind: kind === 'folder' ? 'folder' : 'page',
+    name: str(o.name) || id,
+    children: list(o.children).map(toKnowledgeNode).filter((n): n is KnowledgeNode => n !== null),
+    modelId: str(o.mental_model_id) || null,
+    stale: o.is_stale === true,
+    failed: Boolean(o.last_refresh_failed_at),
+  }
+}
+
+/** The tree of one bank. The engine answers `{roots}`; `nodes`, `children` and `items` are read too, as the CLI reads them. */
+export function toKnowledgeTree(raw: unknown): KnowledgeNode[] {
+  const o = obj(raw)
+  const rows = Array.isArray(raw) ? raw : [o.roots, o.nodes, o.children, o.items].find(Array.isArray) ?? []
+  return (rows as unknown[]).map(toKnowledgeNode).filter((n): n is KnowledgeNode => n !== null)
+}
+
+/** The engine's knowledge pages of one bank, filed in folders. */
+export function useKnowledgeTree(bank: string): AreaQuery<KnowledgeNode[]> {
+  const q = useAreaQuery<unknown>(['memory', 'tree', bank], MEM.knowledgeTree(bank))
+  if (q.status !== 'ok') return q
+  return { status: 'ok', data: toKnowledgeTree(q.data) }
+}
+
+/** The text of one page as the engine sends it: `body`, or `content`, or `markdown` under front matter. */
+export interface KnowledgePage {
+  id: string
+  name: string
+  body: string | null
+}
+
+export function toKnowledgePage(raw: unknown): KnowledgePage {
+  const o = obj(raw)
+  return { id: str(o.id) || str(o.page_id), name: str(o.name), body: pageBody(o) }
+}
+
+/** One page's text; nothing is read until a page is open. */
+export function useKnowledgePage(bank: string, id: string | null): AreaQuery<KnowledgePage> {
+  const q = useAreaQuery<unknown>(['memory', 'page', bank, id], MEM.knowledgePage(bank, id ?? ''), { enabled: id !== null })
+  if (q.status !== 'ok') return q
+  return { status: 'ok', data: toKnowledgePage(q.data) }
 }
 
 /** When mental models refresh by themselves (`[memory.refresh] pages`, last applied by hal0-api). null when hal0-api has not applied it yet. */
