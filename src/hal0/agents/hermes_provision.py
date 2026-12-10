@@ -5226,6 +5226,49 @@ def _atomic_write_if_changed(
     return _atomic_write(path, content, mode=mode), True
 
 
+#: The hash of the SOUL.md hal0 last rendered for the default profile. It lives in the root-only
+#: secrets directory, out of the agent's reach, so an agent cannot make an edit look like a render.
+SOUL_RENDER_RECORD = Path("/var/lib/hal0/secrets/agents/hermes-soul.sha256")
+
+
+def _soul_record_state(record: Path) -> str | None:
+    """The recorded hash; ``""`` when there is no record yet; ``None`` when it cannot be read."""
+    try:
+        return (nofollow.read_text(record, require_trusted_dir=False) or "").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _write_soul(path: Path, rendered: str) -> tuple[str, bool, bool]:
+    """Write the default profile's SOUL.md from the template unless the operator changed it.
+
+    Returns ``(sha256 of the file's text, wrote, kept_operator_text)``. The file is replaced only
+    when it is absent, when it equals what was last rendered (the recorded hash), or when no
+    record exists yet (a box from before the record: its file is taken as the template once).
+    A record that cannot be read keeps the file, so a pass without the right to read it never
+    destroys an edit. Operator edits go through ``PUT /api/identity/agents/{name}/instructions``.
+    """
+    record = SOUL_RENDER_RECORD
+    recorded = _soul_record_state(record)
+    try:
+        current = nofollow.read_text(path)  # None when absent
+    except (OSError, UnicodeDecodeError):
+        current = ""  # unreadable or not text: not ours to replace blindly
+        if recorded == "":
+            recorded = None
+    if current is not None and recorded is None:
+        return content_hash(current), False, True
+    if current is not None and recorded and content_hash(current) != recorded:
+        return content_hash(current), False, True
+    sha, wrote = _atomic_write_if_changed(path, rendered)
+    try:
+        nofollow.write_file(record, sha, mode=0o600, create_dirs=True, mkdir_mode=SECRETS_DIR_MODE)
+    except OSError as exc:
+        # Without a record the next pass takes the file as the template again: log it once.
+        log.warning("hermes.soul_record_unwritten", error=type(exc).__name__)
+    return sha, wrote, False
+
+
 def _safe_symlink(target: Path, link: Path) -> bool:
     """Create ``link`` -> ``target`` only when the link doesn't already
     resolve there. Returns True when a (re)link happened."""
@@ -5430,9 +5473,11 @@ def _phase_context_link(ctx: _StepCtx) -> PhaseResult:
 
     changed = False
     soul_path = hermes_home / "SOUL.md"
-    h, wrote = _atomic_write_if_changed(soul_path, rendered["SOUL.md"])
+    h, wrote, kept = _write_soul(soul_path, rendered["SOUL.md"])
     changed = changed or wrote
     details["rendered"]["SOUL.md"] = {"path": str(soul_path), "sha256": h}
+    if kept:
+        details["rendered"]["SOUL.md"]["kept_operator_text"] = True
 
     # STATE.md + HERMES.md are the live files — render via the one shared
     # path used by the per-restart / per-swap writers. Best-effort: failure
