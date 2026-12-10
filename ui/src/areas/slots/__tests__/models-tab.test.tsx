@@ -154,9 +154,9 @@ describe('models tab', () => {
 
   test('test_chips_narrow_the_list_and_the_sort_reorders_it', async () => {
     const box = modelRows([
-      { id: 'big', name: 'Big', size_bytes: 20 * GB, capabilities: ['chat'], type: 'llm', created: 100, runs_on: ['gpu-rocm'] },
-      { id: 'small', name: 'Small', size_bytes: 2 * GB, capabilities: ['chat'], type: 'llm', created: 200, runs_on: ['cpu'] },
-      { id: 'vec', name: 'Vec', size_bytes: GB, capabilities: ['embed'], type: 'embedding', created: 300, runs_on: ['cpu'] },
+      { id: 'big', name: 'Big', size_bytes: 20 * GB, capabilities: ['chat'], type: 'llm', runs_on: ['gpu-rocm'] },
+      { id: 'small', name: 'Small', size_bytes: 2 * GB, capabilities: ['chat'], type: 'llm', runs_on: ['cpu'] },
+      { id: 'vec', name: 'Vec', size_bytes: GB, capabilities: ['embed'], type: 'embedding', runs_on: ['cpu'] },
     ])
     const m = tab({ box })
     const names = () => m.all('.slots-model-name').map((n) => n.textContent)

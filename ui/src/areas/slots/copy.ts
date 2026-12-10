@@ -21,8 +21,6 @@ export const COPY: Copy = {
     sortBy: 'Sort by',
     sortName: 'Name',
     sortSize: 'Size',
-    sortAdded: 'Added',
-    addedWord: 'added',
     factsHead: 'File facts',
     chatTemplate: 'Chat template',
     templateAuto: 'Auto',

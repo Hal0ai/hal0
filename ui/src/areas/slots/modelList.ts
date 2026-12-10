@@ -1,12 +1,14 @@
 // What narrows and orders the Models list: the kind chips, where a model runs, the sort.
 // Ported from 1.9 (ui/src/dash/model-sort.js, ui/src/dash/models.jsx FILTER_CHIPS, catalog-pure.ts).
+// Not ported: sort by params (no route serves a parameter count) and by added (the list route stamps
+// every registry row with the time of the request, src/hal0/services/models_service.py:1822).
 // No React in here.
 import type { ModelRow } from './rows'
 
 export type KindId = 'mtp' | 'drafter' | 'moe' | 'dense' | 'embed' | 'rerank' | 'voice' | 'vision'
 export type RunsOnId = 'gpu' | 'cpu' | 'npu'
 export type StateId = 'inuse' | 'update'
-export type SortField = 'name' | 'size' | 'added'
+export type SortField = 'name' | 'size'
 export type SortDir = 'asc' | 'desc'
 
 /** Architecture ids the backend already knows are MoE (src/hal0/hardware/recommend.py _MOE_ARCHITECTURES). */
@@ -83,8 +85,7 @@ export const toggle = <T extends string>(list: T[], id: T): T[] => (list.include
 
 function sortKey(m: ModelRow, field: SortField): string | number | null {
   if (field === 'name') return m.name.toLowerCase()
-  if (field === 'size') return m.bytes !== null && m.bytes > 0 ? m.bytes : null
-  return m.facts?.created !== null && m.facts?.created !== undefined && m.facts.created > 0 ? m.facts.created : null
+  return m.bytes !== null && m.bytes > 0 ? m.bytes : null
 }
 
 /** A stable sort. A row with no value for the field sinks to the end in either direction. */
@@ -101,17 +102,4 @@ export function sortModels(rows: ModelRow[], field: SortField, dir: SortDir): Mo
       return a.i - b.i
     })
     .map((x) => x.m)
-}
-
-/** The added column: relative for the last month, a month and year after that, a dash when unknown. */
-export function addedLabel(created: number | null | undefined, nowS = Date.now() / 1000): string {
-  if (typeof created !== 'number' || !(created > 0)) return '–'
-  const d = nowS - created
-  if (d < 0) return '–'
-  if (d < 86400) return 'today'
-  const days = Math.floor(d / 86400)
-  if (days < 31) return `${days}d ago`
-  const dt = new Date(created * 1000)
-  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][dt.getUTCMonth()]
-  return `${mon} ${dt.getUTCFullYear()}`
 }

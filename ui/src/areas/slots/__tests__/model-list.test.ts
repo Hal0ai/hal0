@@ -1,12 +1,12 @@
 import { describe, expect, test } from 'vitest'
-import { addedLabel, isMoe, isMtp, matchesFilter, NO_FILTER, runsOn, sortModels } from '../modelList'
+import { isMoe, isMtp, matchesFilter, NO_FILTER, runsOn, sortModels } from '../modelList'
 import { modelRows } from '../rows'
 
 const GB = 1024 ** 3
 const rows = modelRows([
-  { id: 'dense-8b', name: 'Dense 8B', size_bytes: 8 * GB, capabilities: ['chat'], type: 'llm', created: 300, runs_on: ['gpu-rocm', 'gpu-vulkan', 'cpu'] },
-  { id: 'moe-a3b', name: 'Moe A3B', size_bytes: 20 * GB, capabilities: ['chat'], type: 'llm', created: 100, tags: ['a3b'], runs_on: ['gpu-vulkan'] },
-  { id: 'mtp-27b', name: 'Mtp 27B', size_bytes: 16 * GB, capabilities: ['chat', 'vision'], type: 'llm', tags: ['mtp'], mtp: false, created: 200, draft: '/models/d.gguf' },
+  { id: 'dense-8b', name: 'Dense 8B', size_bytes: 8 * GB, capabilities: ['chat'], type: 'llm', runs_on: ['gpu-rocm', 'gpu-vulkan', 'cpu'] },
+  { id: 'moe-a3b', name: 'Moe A3B', size_bytes: 20 * GB, capabilities: ['chat'], type: 'llm', tags: ['a3b'], runs_on: ['gpu-vulkan'] },
+  { id: 'mtp-27b', name: 'Mtp 27B', size_bytes: 16 * GB, capabilities: ['chat', 'vision'], type: 'llm', tags: ['mtp'], mtp: false, draft: '/models/d.gguf' },
   { id: 'embed-1', name: 'Embed One', size_bytes: GB, capabilities: ['embed'], type: 'embedding', runs_on: ['cpu', 'npu'] },
   { id: 'no-size', name: 'Aardvark', capabilities: ['tts'], type: 'tts' },
 ])
@@ -57,10 +57,9 @@ describe('chips', () => {
 })
 
 describe('sort', () => {
-  test('by name, size and added, either way', () => {
+  test('by name and size, either way', () => {
     expect(ids(sortModels(rows, 'name', 'asc'))).toEqual(['no-size', 'dense-8b', 'embed-1', 'moe-a3b', 'mtp-27b'])
     expect(ids(sortModels(rows, 'size', 'desc'))).toEqual(['moe-a3b', 'mtp-27b', 'dense-8b', 'embed-1', 'no-size'])
-    expect(ids(sortModels(rows, 'added', 'asc'))).toEqual(['moe-a3b', 'mtp-27b', 'dense-8b', 'embed-1', 'no-size'])
   })
   test('a row with no value sinks to the end whatever the direction', () => {
     expect(ids(sortModels(rows, 'size', 'asc')).at(-1)).toBe('no-size')
@@ -70,16 +69,5 @@ describe('sort', () => {
     const before = ids(rows)
     sortModels(rows, 'size', 'desc')
     expect(ids(rows)).toEqual(before)
-  })
-})
-
-describe('added label', () => {
-  const now = 1_000_000_000
-  test('relative within a month, month and year after, a dash when unknown', () => {
-    expect(addedLabel(now - 60, now)).toBe('today')
-    expect(addedLabel(now - 3 * 86400, now)).toBe('3d ago')
-    expect(addedLabel(now - 100 * 86400, now)).toMatch(/^[A-Z][a-z]{2} \d{4}$/)
-    expect(addedLabel(null, now)).toBe('–')
-    expect(addedLabel(0, now)).toBe('–')
   })
 })

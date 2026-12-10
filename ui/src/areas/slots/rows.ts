@@ -110,8 +110,6 @@ export interface ModelFacts {
   /** The dispatch type: llm, embedding, reranking, transcription, tts or image. */
   type: string | null
   architecture: string | null
-  /** Unix seconds the row was added (the list route's `created`). */
-  created: number | null
   /** The lanes the model can run on: gpu-rocm, gpu-vulkan, cpu, npu. Null when the route did not say. */
   runsOn: string[] | null
   /** Tri-state: null = the tag decides. */
@@ -343,7 +341,6 @@ function modelFacts(o: Obj): ModelFacts {
     tags: strList(o.tags),
     type: str(o.type),
     architecture: str(o.architecture),
-    created: num(o.created),
     runsOn: Array.isArray(o.runs_on) ? strList(o.runs_on) : null,
     mtp: triState(o.mtp),
     jinja: triState(o.jinja),
