@@ -148,6 +148,8 @@ export interface MemoryItem {
   entities?: string[]
   /** When it was said (`mentioned_at`). */
   created_at: string
+  /** The document it was extracted from (`document_id`), or an empty string. */
+  document_id?: string
   /** Why it was recalled, and how well it matched (0 to 1); present on a recalled item only. */
   why?: string
   score?: number

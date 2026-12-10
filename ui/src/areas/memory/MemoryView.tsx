@@ -11,6 +11,8 @@ import {
   useAddMemory,
   useAllMentalModels,
   useBanks,
+  useConnectedOrder,
+  useDeleteBank,
   useDeleteMemory,
   useEditMemory,
   useEmptyBank,
@@ -34,7 +36,7 @@ import {
 } from '../../api/v2/memory'
 import { MemoryDrawer } from './MemoryDrawer'
 import { MemoriesTab } from './MemoriesTab'
-import { applyFilters, matchWords, type MemoryFilters } from './filter'
+import { applyFilters, matchWords, sortItems, type MemoryFilters, type MemorySort } from './filter'
 import { KnowledgeTab } from './KnowledgeTab'
 import { ModelsTab } from './ModelsTab'
 import { OperationsTab } from './OperationsTab'
@@ -42,7 +44,7 @@ import { OverviewTab } from './OverviewTab'
 import { buildIssues } from './issues'
 import { NoticeSlot } from './NoticeSlot'
 import { buildNotices } from './notices'
-import { COPY } from './copy'
+import { COPY, text } from './copy'
 import './memory.css'
 
 type MemoryTab = 'overview' | 'memories' | 'knowledge' | 'models' | 'operations'
@@ -56,7 +58,12 @@ export function MemoryView({ route }: { route: Route }) {
     tag: route.params.tag ?? '',
     kind: route.params.kind ?? '',
     wrong: route.params.wrong === '1',
+    from: route.params.from ?? '',
+    to: route.params.to ?? '',
+    src: route.params.src ?? '',
+    sort: route.params.sort === 'connected' ? 'connected' : 'newest',
   }
+  const pageNo = Math.max(1, Number.parseInt(route.params.p ?? '1', 10) || 1)
 
   const banksQ = useBanks()
   // With no bank in the route: the shared bank, or the first bank that holds anything (a 1.x box keeps its memories in one private bank).
@@ -82,13 +89,28 @@ export function MemoryView({ route }: { route: Route }) {
   const engineAction = useEngineAction()
   const setSlot = useSetEngineSlot()
   const emptyBank = useEmptyBank()
+  const deleteBank = useDeleteBank()
   const edit = useEditMemory()
   const add = useAddMemory()
   const del = useDeleteMemory()
   const exportBank = useExportBank()
 
+  /** Say how an action ended: a toast on success when `done` is given, and always one on failure. */
+  const report = (p: Promise<unknown>, done: string | null, failed: (why: string) => string): Promise<boolean> =>
+    p.then(
+      () => {
+        if (done) toast(done)
+        return true
+      },
+      (e: unknown) => {
+        toast(failed(e instanceof Error ? e.message : 'see the log'))
+        return false
+      },
+    )
+
   const [running, setRunning] = useState<string | null>(null)
   const [emptyTarget, setEmptyTarget] = useState<BankRow | null>(null)
+  const [dropTarget, setDropTarget] = useState<BankRow | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<MemoryItem | null>(null)
   const [adding, setAdding] = useState(false)
   const [draft, setDraft] = useState('')
@@ -100,7 +122,10 @@ export function MemoryView({ route }: { route: Route }) {
   const searching = filters.q.trim() !== '' && searchQ.status === 'loading'
   const searchFellBack = filters.q.trim() !== '' && searchQ.status === 'unavailable'
   const found = filters.q.trim() === '' ? items : searchQ.status === 'ok' ? searchQ.data : searchFellBack ? matchWords(items, filters.q) : []
-  const shown = applyFilters(found, filters)
+  const connected = useConnectedOrder(bank, tab === 'memories' && filters.sort === 'connected')
+  // A search keeps the engine's order, best match first; every other list is newest first or most connected first.
+  const narrowed = applyFilters(found, filters)
+  const shown = filters.q.trim() === '' ? sortItems(narrowed, filters.sort, connected) : narrowed
   const selected = items.find((m) => m.id === route.id) ?? (oneQ.status === 'ok' ? oneQ.data : null)
 
   const agents = agentsQ.status === 'ok' ? agentsQ.data : []
@@ -131,6 +156,7 @@ export function MemoryView({ route }: { route: Route }) {
     setRunning(id)
     try {
       await (retry ? retryConsolidation : runNow).run({ id })
+      toast(text.consolidationQueued)
     } catch {
       // The card shows the reason; the row keeps its old state.
     } finally {
@@ -152,8 +178,8 @@ export function MemoryView({ route }: { route: Route }) {
   }
   const onExport = async (bankId: string) => {
     try {
-      const text = await exportBank.run({ bank: bankId })
-      await copyWithToast(text)
+      const exported = await exportBank.run({ bank: bankId })
+      await copyWithToast(exported)
     } catch {
       // The mutation keeps the reason; the toast reports the copy failure.
     }
@@ -174,7 +200,7 @@ export function MemoryView({ route }: { route: Route }) {
     restartEngine: () => onEngine('restart'),
     retryFailed: () => {
       // One request: the engine requeues every failed operation in every bank.
-      void retryFailed.run().catch(() => undefined)
+      void retryFailed.run().then(() => toast(text.retryQueued), () => undefined)
     },
     runBank: (id) => void onRunNow(id),
     retryConsolidation: (id) => void onRunNow(id, true),
@@ -228,6 +254,7 @@ export function MemoryView({ route }: { route: Route }) {
           onRunNow={(id) => void onRunNow(id)}
           onOpenMemories={(b) => go({ tab: 'memories', id: null, params: { bank: b.id } })}
           onEmptyBank={(b) => setEmptyTarget(b)}
+          onDeleteBank={(b) => setDropTarget(b)}
           onSeeBanks={onSeeBanks}
           onSeePromoted={onSeePromoted}
           onOpenAgents={() => {
@@ -258,9 +285,18 @@ export function MemoryView({ route }: { route: Route }) {
                 tag: next.tag ?? filters.tag,
                 kind: next.kind ?? filters.kind,
                 wrong: (next.wrong ?? filters.wrong) ? '1' : '',
+                from: next.from ?? filters.from,
+                to: next.to ?? filters.to,
+                src: next.src ?? filters.src,
+                // A different list starts on its first page.
+                p: '',
               },
             })
           }
+          onSort={(sort: MemorySort) => go({ params: { sort: sort === 'connected' ? 'connected' : '', p: '' } })}
+          pageNo={pageNo}
+          onPageNo={(p) => go({ params: { p: p > 1 ? String(p) : '' } })}
+          selectedId={route.id}
           onOpen={(m) => go({ id: m.id })}
           onOpenId={(id) => go({ id })}
           view={view}
@@ -306,15 +342,15 @@ export function MemoryView({ route }: { route: Route }) {
           item={selected}
           page={items}
           onClose={() => go({ id: null })}
-          onEdit={(text) => {
-            void edit.run({ bank: selected.bank, id: selected.id, text }).catch(() => undefined)
+          onEdit={(body) => {
+            void report(edit.run({ bank: selected.bank, id: selected.id, text: body }), text.memoryUpdated, text.updateFailed)
           }}
           onDelete={() => setDeleteTarget(selected)}
           onMarkWrong={() => {
-            void edit.run({ bank: selected.bank, id: selected.id, wrong: true }).catch(() => undefined)
+            void report(edit.run({ bank: selected.bank, id: selected.id, wrong: true }), text.markedWrongDone, text.updateFailed)
           }}
           onRestore={() => {
-            void edit.run({ bank: selected.bank, id: selected.id, wrong: false }).catch(() => undefined)
+            void report(edit.run({ bank: selected.bank, id: selected.id, wrong: false }), text.restoredDone, text.updateFailed)
           }}
           onOpenMemory={(id) => go({ id })}
         />
@@ -331,10 +367,9 @@ export function MemoryView({ route }: { route: Route }) {
               size="sm"
               disabled={!draft.trim()}
               onClick={() => {
-                void add
-                  .run({ bank, text: draft.trim() })
-                  .then(() => setAdding(false))
-                  .catch(() => undefined)
+                void report(add.run({ bank, text: draft.trim() }), text.memoryAdded, text.addFailed).then((done) => {
+                  if (done) setAdding(false)
+                })
               }}
             >
               {COPY.action.save}
@@ -370,11 +405,36 @@ export function MemoryView({ route }: { route: Route }) {
       </ConfirmModal>
 
       <ConfirmModal
+        title={COPY.action.deleteBank}
+        open={dropTarget !== null}
+        onClose={() => setDropTarget(null)}
+        onConfirm={async () => {
+          if (!dropTarget || dropTarget.kind === 'shared') return
+          const gone = dropTarget
+          try {
+            await deleteBank.run({ bank: gone.id })
+          } catch (e) {
+            toast(text.deleteFailed(e instanceof Error ? e.message : 'see the log'))
+            throw e
+          }
+          toast(text.bankDeleted(gone.id))
+          // A bank that no longer exists must not stay in the address.
+          if (route.params.bank === gone.id) go({ id: null, params: { bank: null } })
+        }}
+        confirmLabel={COPY.action.deleteBank}
+        typeToConfirm={dropTarget?.id}
+        purpose={dropTarget ? text.deleteBankPurpose(dropTarget.id) : undefined}
+        affects={dropTarget ? text.deleteBankAffects(dropTarget.memories) : undefined}
+      />
+
+      <ConfirmModal
         title={COPY.action.emptyBank}
         open={emptyTarget !== null}
         onClose={() => setEmptyTarget(null)}
         onConfirm={async () => {
-          if (emptyTarget) await emptyBank.run({ bank: emptyTarget.id })
+          if (!emptyTarget) return
+          await emptyBank.run({ bank: emptyTarget.id })
+          toast(text.bankEmptied(emptyTarget.id))
         }}
         confirmLabel={COPY.action.emptyBank}
         typeToConfirm={emptyTarget?.name}

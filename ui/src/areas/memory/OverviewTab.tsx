@@ -33,6 +33,7 @@ export interface OverviewTabProps {
   onRunNow: (id: string) => void
   onOpenMemories: (bank: BankRow) => void
   onEmptyBank: (bank: BankRow) => void
+  onDeleteBank: (bank: BankRow) => void
   onSeeBanks: () => void
   onSeePromoted: () => void
   onOpenAgents: () => void
@@ -59,6 +60,7 @@ export function OverviewTab(props: OverviewTabProps) {
     onRunNow,
     onOpenMemories,
     onEmptyBank,
+    onDeleteBank,
     onSeeBanks,
     onSeePromoted,
     onOpenAgents,
@@ -167,6 +169,7 @@ export function OverviewTab(props: OverviewTabProps) {
         onRunNow={onRunNow}
         onOpenMemories={onOpenMemories}
         onEmptyBank={onEmptyBank}
+        onDeleteBank={onDeleteBank}
         onOpenAgents={onOpenAgents}
       />
     </>

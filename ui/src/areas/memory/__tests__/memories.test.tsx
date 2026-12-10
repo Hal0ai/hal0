@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act, type ComponentProps } from 'react'
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { mount } from '../../../test/mount'
 import { mockState, resolveMock } from '../../../mocks/v2/handlers'
 import type { BankRow } from '../../../api/v2/memory'
@@ -78,6 +78,9 @@ function tab(over: Partial<ComponentProps<typeof MemoriesTab>> = {}) {
     filters: EMPTY_FILTERS,
     onBank: vi.fn(),
     onFilter: vi.fn(),
+    onSort: vi.fn(),
+    pageNo: 1,
+    onPageNo: vi.fn(),
     onOpen: vi.fn(),
     onOpenId: vi.fn(),
     onAdd: vi.fn(),
@@ -363,6 +366,401 @@ describe('empty bank', () => {
   })
 })
 
+describe('list tools (#4649)', () => {
+  const route = (params: Record<string, string> = {}) => ({ area: 'memory', tab: 'memories', params: { bank: 'hal0:shared', ...params } }) as const
+  const textsOf = (m: ReturnType<typeof mount>) => rowsOf(m).map((r) => r.textContent ?? '')
+
+  test('the kind buttons toggle on their own: two kinds at once', async () => {
+    serveFetch()
+    window.location.hash = ''
+    const m = mount(<MemoryView route={route()} />)
+    await settle()
+    await click(m.all('.mm-kinds .mm-kind-btn')[0])
+    expect(window.location.hash).toContain('kind=fact')
+    m.unmount()
+    window.location.hash = ''
+    const both = mount(<MemoryView route={route({ kind: 'fact,event' })} />)
+    await settle()
+    const pressed = both.all('.mm-kinds .mm-kind-btn').map((b) => b.getAttribute('aria-pressed'))
+    expect(pressed).toEqual(['true', 'true', 'false'])
+    expect(textsOf(both).some((t) => t.includes('Pricing work on the website keeps coming back'))).toBe(false)
+    expect(textsOf(both).some((t) => t.includes('The copy matched the plan'))).toBe(true)
+    expect(textsOf(both).some((t) => t.includes('The site deploys'))).toBe(true)
+    await click(both.all('.mm-kinds .mm-kind-btn')[2])
+    expect(window.location.hash).not.toContain('kind=')
+    both.unmount()
+  })
+
+  test('the list pages ten at a time with a range, and the arrow keys walk the open memory', async () => {
+    const real = serveFetch()
+    const inner = real.getMockImplementation() as (i: unknown, n?: unknown) => Promise<Response>
+    const rows = Array.from({ length: 25 }, (_, i) => ({ id: `p-${i}`, text: `Paged memory ${i}`, fact_type: 'world', mentioned_at: `2026-12-08T09:${String(59 - i).padStart(2, '0')}:00Z`, tags: [], context: 'hal0' }))
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: { method?: string; body?: unknown }) => {
+      const url = new URL(String(input), 'http://box.example')
+      if (decodeURIComponent(url.pathname) === '/api/memory/banks/hal0:shared/memories') {
+        return new Response(JSON.stringify({ items: rows, total: rows.length, limit: 100, offset: 0 }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return inner(input, init)
+    }))
+    window.location.hash = ''
+    const m = mount(<MemoryView route={route()} />)
+    await settle()
+    expect(rowsOf(m)).toHaveLength(10)
+    expect(m.q('.mm-pager .mm-count[aria-live]').textContent).toBe('1–10 of 25')
+    expect((m.all('.mm-pager button')[0] as HTMLButtonElement).disabled).toBe(true)
+    await click(m.all('.mm-pager button')[1])
+    expect(window.location.hash).toContain('p=2')
+    m.unmount()
+    window.location.hash = ''
+    const last = mount(<MemoryView route={route({ p: '3' })} />)
+    await settle()
+    expect(rowsOf(last)).toHaveLength(5)
+    expect(last.q('.mm-pager .mm-count[aria-live]').textContent).toBe('21–25 of 25')
+    expect((last.all('.mm-pager button')[1] as HTMLButtonElement).disabled).toBe(true)
+    last.unmount()
+    window.location.hash = ''
+    const keys = mount(<MemoryView route={route({ p: '1' })} />)
+    await settle()
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+    expect(window.location.hash).toContain('/p-0?')
+    keys.unmount()
+    window.location.hash = ''
+    const second = mount(<MemoryView route={{ ...route({ p: '1' }), id: 'p-0' }} />)
+    await settle()
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })) })
+    expect(window.location.hash).toContain('/p-1?')
+    second.unmount()
+  })
+
+  test('a changed filter starts again at page one', async () => {
+    serveFetch()
+    window.location.hash = '#/memory/memories?bank=hal0%3Ashared&p=2'
+    const m = mount(<MemoryView route={route({ p: '2' })} />)
+    await settle()
+    await click(m.all('.mm-kinds .mm-kind-btn')[0])
+    expect(window.location.hash).not.toContain('p=')
+    m.unmount()
+  })
+
+  test('Most connected puts the memories with the most links first', async () => {
+    serveFetch()
+    const newest = mount(<MemoryView route={route()} />)
+    await settle()
+    expect(textsOf(newest)[0]).toContain('Pricing work on the website')
+    expect(textsOf(newest)[1]).toContain('The site deploys')
+    newest.unmount()
+    const linked = mount(<MemoryView route={route({ sort: 'connected' })} />)
+    await settle()
+    expect(textsOf(linked)[0]).toContain('Pricing work on the website')
+    expect(textsOf(linked)[1]).toContain('Prices come from lib/prices.ts')
+    linked.unmount()
+  })
+
+  test('the sort select is not shown while a search is on', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={route({ q: 'price' })} />)
+    await settle()
+    expect(m.all('.mm-sort')).toHaveLength(0)
+    m.unmount()
+  })
+
+  test('the density strip draws thirty days, and 24h keeps the last day only', async () => {
+    serveFetch()
+    window.location.hash = ''
+    const m = mount(<MemoryView route={route()} />)
+    await settle()
+    expect(m.all('.mm-bar')).toHaveLength(30)
+    expect(m.q('.mm-density').textContent).toContain(COPY.text.dragToFilter)
+    await click(m.all('.mm-presets button')[0])
+    expect(window.location.hash).toContain('from=2026-12-08')
+    expect(window.location.hash).toContain('to=2026-12-08')
+    m.unmount()
+    const day = mount(<MemoryView route={route({ from: '2026-12-08', to: '2026-12-08' })} />)
+    await settle()
+    expect(textsOf(day).some((t) => t.includes('The copy matched the plan'))).toBe(false)
+    expect(textsOf(day).some((t) => t.includes('The site deploys'))).toBe(true)
+    expect(day.q('.mm-density .mm-count').textContent).toContain('written')
+    window.location.hash = '#/memory/memories?from=2026-12-08&to=2026-12-08'
+    await click(day.q('.mm-density .u-iconbtn'))
+    expect(window.location.hash).not.toContain('from=')
+    day.unmount()
+  })
+
+  test('the sources list names the documents, and one can be focused and cleared', async () => {
+    serveFetch()
+    window.location.hash = ''
+    const m = mount(<MemoryView route={route()} />)
+    await settle()
+    const docs = m.all('.mm-doc')
+    expect(docs).toHaveLength(3)
+    expect(m.q('.mm-docs').textContent).toContain('doc-builder')
+    await click(m.all('.mm-doc-main').find((b) => b.textContent?.includes('doc-builder')) as HTMLElement)
+    expect(window.location.hash).toContain('src=doc-builder')
+    m.unmount()
+    const focused = mount(<MemoryView route={route({ src: 'doc-builder' })} />)
+    await settle()
+    expect(rowsOf(focused)).toHaveLength(2)
+    expect(focused.all('.mm-doc')).toHaveLength(1)
+    expect(focused.q('.mm-explore').textContent).toContain('2 memories extracted from this source')
+    focused.unmount()
+  })
+
+  test('Reprocess asks the engine and says so', async () => {
+    const fetchMock = serveFetch()
+    const m = mount(<MemoryView route={route()} />)
+    await settle()
+    await click(m.all('.mm-doc button').find((b) => b.textContent === COPY.action.reprocess) as HTMLElement)
+    await settle()
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes('/reprocess') && (c[1] as { method?: string }).method === 'POST')).toBe(true)
+    expect(useToastStore.getState().items.some((t) => t.text.startsWith('Reprocessing doc-'))).toBe(true)
+    m.unmount()
+  })
+
+  test('the tag map opens, filters by a bubble, and has a text list', async () => {
+    serveFetch()
+    window.location.hash = ''
+    const m = mount(<MemoryView route={route()} />)
+    await settle()
+    expect(m.all('.mm-bubble')).toHaveLength(0)
+    await click(m.all('.mm-explore-tags > button')[0])
+    await settle()
+    expect(m.all('.mm-bubble').length).toBeGreaterThan(0)
+    await click(m.q('.mm-taglist button'))
+    expect(m.q('.mm-taglist-items').textContent).toContain('project:website')
+    await click(m.all('.mm-bubble')[0])
+    expect(window.location.hash).toContain('tag=')
+    m.unmount()
+  })
+})
+
+describe('bank bar (#4649)', () => {
+  const route = { area: 'memory', tab: 'memories', params: { bank: 'hal0:shared' } } as const
+  const keyOn = (el: HTMLElement, init: KeyboardEventInit) => act(async () => { el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })) })
+  const typeArea = (el: HTMLTextAreaElement, value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(el, value)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  test('shows the composition, the facts, the links and the documents of the bank', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={route} />)
+    await settle()
+    const bar = m.q('.mm-bankbar')
+    expect(bar.querySelectorAll('.mm-fig').length).toBe(4)
+    expect(bar.textContent).toContain(COPY.label.composition)
+    expect(bar.textContent).toContain(COPY.label.documents)
+    expect(bar.querySelectorAll('.u-meter-part').length).toBe(3)
+    m.unmount()
+  })
+
+  test('the description is empty at first, saves with Ctrl Enter and toasts', async () => {
+    const fetchMock = serveFetch()
+    const m = mount(<MemoryView route={route} />)
+    await settle()
+    expect(m.q('.mm-mission').textContent).toContain(COPY.text.noMission)
+    await click(m.q('.mm-mission'))
+    const area = m.q('.mm-mission-edit textarea') as HTMLTextAreaElement
+    await typeArea(area, 'What the whole house knows')
+    await keyOn(area, { key: 'Enter', ctrlKey: true })
+    await settle()
+    const patch = fetchMock.mock.calls.find((c) => (c[1] as { method?: string } | undefined)?.method === 'PATCH' && String(c[0]).endsWith('/config') && String((c[1] as { body?: string }).body).includes('reflect_mission'))
+    expect(patch).toBeDefined()
+    expect(JSON.parse(String((patch as unknown[][])[1] && ((patch as unknown[])[1] as { body: string }).body)).updates.reflect_mission).toBe('What the whole house knows')
+    expect(useToastStore.getState().items.some((t) => t.text === 'Description saved')).toBe(true)
+    expect(m.q('.mm-mission').textContent).toContain('What the whole house knows')
+    m.unmount()
+  })
+
+  test('Esc cancels the editor and sends nothing', async () => {
+    const fetchMock = serveFetch()
+    const m = mount(<MemoryView route={route} />)
+    await settle()
+    await click(m.q('.mm-mission'))
+    const area = m.q('.mm-mission-edit textarea') as HTMLTextAreaElement
+    await typeArea(area, 'Draft')
+    await keyOn(area, { key: 'Escape' })
+    await settle()
+    expect(m.all('.mm-mission-edit').length).toBe(0)
+    expect(fetchMock.mock.calls.some((c) => (c[1] as { method?: string } | undefined)?.method === 'PATCH' && String((c[1] as { body?: string }).body).includes('reflect_mission'))).toBe(false)
+    m.unmount()
+  })
+
+  test('a bank the engine does not list cannot be described', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', params: { bank: 'hal0:agent:gone' } }} />)
+    await settle()
+    expect((m.q('.mm-mission') as HTMLButtonElement).disabled).toBe(true)
+    m.unmount()
+  })
+
+  test('asking a question shows the answer, and a chip asks its own question', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={route} />)
+    await settle()
+    await type(m.q('.mm-ask input') as HTMLInputElement, 'what is the yearly price?')
+    await click(m.all('.mm-reflect-row button').find((b) => b.textContent === COPY.action.ask) as HTMLElement)
+    await settle()
+    expect(m.q('.mm-answer').textContent).toContain('what is the yearly price?')
+    await click(m.all('.mm-reflect-row button').find((b) => b.textContent === COPY.action.clear) as HTMLElement)
+    await click(m.all('.mm-reflect-row .mm-kind-btn')[0])
+    await settle()
+    expect(m.q('.mm-answer').textContent).toContain(COPY.text.askWhyLag)
+    m.unmount()
+  })
+
+  test('a failed question shows the reason and Retry asks the same question again', async () => {
+    const real = serveFetch()
+    const inner = real.getMockImplementation() as (i: unknown, n?: unknown) => Promise<Response>
+    let calls = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: { method?: string }) => {
+      if (init?.method === 'POST' && String(input).endsWith('/reflect')) {
+        calls += 1
+        if (calls === 1) return new Response(JSON.stringify({ error: { code: 'memory.engine_down', message: 'engine is down' } }), { status: 502, headers: { 'Content-Type': 'application/json' } })
+      }
+      return inner(input, init)
+    }))
+    const m = mount(<MemoryView route={route} />)
+    await settle()
+    await type(m.q('.mm-ask input') as HTMLInputElement, 'why?')
+    await click(m.all('.mm-reflect-row button').find((b) => b.textContent === COPY.action.ask) as HTMLElement)
+    await settle()
+    expect(m.q('.mm-reflect .u-banner').textContent).toContain('Memory engine unreachable')
+    await click(m.all('.mm-reflect .u-banner button').find((b) => b.textContent === COPY.action.askAgain) as HTMLElement)
+    await settle()
+    expect(calls).toBe(2)
+    expect(m.q('.mm-answer').textContent).toContain('why?')
+    m.unmount()
+  })
+})
+
+describe('toasts for memory actions (#4649)', () => {
+  const toasts = () => useToastStore.getState().items.map((t) => t.text)
+  beforeEach(() => { useToastStore.setState({ items: [] }) })
+
+  test('adding a memory says so', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', params: { bank: 'hal0:shared' } }} />)
+    await settle()
+    await click(m.all('.mm-filters .u-btn-primary')[0])
+    await type(document.querySelector('.u-modal input') as HTMLInputElement, 'A new thing')
+    await click([...document.querySelectorAll('.u-modal button')].find((b) => b.textContent === COPY.action.save) as HTMLElement)
+    await settle()
+    expect(toasts()).toContain('Memory added')
+    m.unmount()
+  })
+
+  test('marking a memory wrong says so', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', id: 'mem-1', params: { bank: 'hal0:shared' } }} />)
+    await settle()
+    await click(document.querySelector(`[aria-label="${COPY.action.markWrong}"]`) as HTMLElement)
+    await settle()
+    expect(toasts()).toContain('Marked wrong. Agents no longer recall it.')
+    m.unmount()
+  })
+
+  test('a refused edit gives the reason', async () => {
+    const real = serveFetch()
+    const inner = real.getMockImplementation() as (i: unknown, n?: unknown) => Promise<Response>
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: { method?: string }) => {
+      if (init?.method === 'PATCH' && String(input).includes('/memories/')) return new Response(JSON.stringify({ error: { code: 'x', message: 'engine busy' } }), { status: 503, headers: { 'Content-Type': 'application/json' } })
+      return inner(input, init)
+    }))
+    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', id: 'mem-1', params: { bank: 'hal0:shared' } }} />)
+    await settle()
+    await click(document.querySelector(`[aria-label="${COPY.action.markWrong}"]`) as HTMLElement)
+    await settle()
+    expect(toasts().some((t) => t.startsWith('Update failed: '))).toBe(true)
+    m.unmount()
+  })
+
+  test('running consolidation says it is queued, and emptying a bank says so', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', params: {} }} />)
+    await settle()
+    await click(m.all('[data-col="actions"] button')[0])
+    await click(m.all('.u-menu-item').find((el) => el.textContent === COPY.action.runNow) as HTMLElement)
+    await settle()
+    expect(toasts()).toContain('Consolidation queued')
+    await click(m.all('[data-col="actions"] button')[0])
+    await click(m.all('.u-menu-item').find((el) => el.textContent === COPY.action.emptyBank) as HTMLElement)
+    await settle()
+    const modal = document.querySelector('.u-modal') as HTMLElement
+    await type(modal.querySelector('input') as HTMLInputElement, 'shared')
+    await click([...modal.querySelectorAll('button')].find((b) => b.textContent === COPY.action.emptyBank) as HTMLElement)
+    await settle()
+    expect(toasts()).toContain('Bank hal0:shared emptied')
+    m.unmount()
+  })
+})
+
+describe('delete bank (#4649)', () => {
+  const openRow = async (m: ReturnType<typeof mount>, row: number) => {
+    await click(m.all('[data-col="actions"] button')[row])
+    return m.all('.u-menu-item').find((el) => el.textContent === COPY.action.deleteBank) as HTMLButtonElement
+  }
+
+  test('the shared bank cannot be deleted', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', params: {} }} />)
+    await settle()
+    expect((await openRow(m, 0)).disabled).toBe(true)
+    m.unmount()
+  })
+
+  test('a private bank needs its typed id, then it is gone and a toast says so', async () => {
+    const fetchMock = serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', params: {} }} />)
+    await settle()
+    expect(m.all('[data-col="bank"]').some((el) => el.textContent?.includes('scout'))).toBe(true)
+    const item = await openRow(m, 3)
+    expect(item.disabled).toBe(false)
+    await click(item)
+    await settle()
+    const modal = document.querySelector('.u-modal') as HTMLElement
+    const confirm = [...modal.querySelectorAll('button')].find((b) => b.textContent === COPY.action.deleteBank) as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
+    await type(modal.querySelector('input') as HTMLInputElement, 'scout')
+    await settle()
+    expect(confirm.disabled).toBe(true)
+    await type(modal.querySelector('input') as HTMLInputElement, 'hal0:agent:scout')
+    await settle()
+    expect(confirm.disabled).toBe(false)
+    await click(confirm)
+    await settle()
+    const sent = fetchMock.mock.calls.find((c) => String((c as unknown[])[1] && ((c as unknown[])[1] as { method?: string }).method) === 'DELETE' && String(c[0]).includes('/api/memory/banks/hal0%3Aagent%3Ascout?'))
+    expect(sent).toBeDefined()
+    expect(String((sent as unknown[])[0])).toContain('confirm=hal0%3Aagent%3Ascout')
+    expect(useToastStore.getState().items.some((t) => t.text === 'Bank hal0:agent:scout deleted')).toBe(true)
+    expect(m.all('[data-col="bank"]').some((el) => el.textContent?.includes('scout'))).toBe(false)
+    m.unmount()
+  })
+
+  test('a refusal shows the reason and keeps the bank', async () => {
+    const real = serveFetch()
+    const inner = real.getMockImplementation() as (i: unknown, n?: unknown) => Promise<Response>
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: { method?: string }) => {
+      if (init?.method === 'DELETE' && String(input).includes('/api/memory/banks/hal0%3Aagent%3Ascout?')) {
+        return new Response(JSON.stringify({ error: { code: 'memory.engine_down', message: 'engine is down' } }), { status: 502, headers: { 'Content-Type': 'application/json' } })
+      }
+      return inner(input, init)
+    }))
+    const m = mount(<MemoryView route={{ area: 'memory', params: {} }} />)
+    await settle()
+    await click(await openRow(m, 3))
+    await settle()
+    const modal = document.querySelector('.u-modal') as HTMLElement
+    await type(modal.querySelector('input') as HTMLInputElement, 'hal0:agent:scout')
+    await settle()
+    const confirm = [...modal.querySelectorAll('button')].find((b) => b.textContent === COPY.action.deleteBank) as HTMLButtonElement
+    await click(confirm)
+    await settle()
+    expect(useToastStore.getState().items.some((t) => t.text.startsWith('Delete failed: '))).toBe(true)
+    expect(m.all('[data-col="bank"]').some((el) => el.textContent?.includes('scout'))).toBe(true)
+    m.unmount()
+  })
+})
+
 describe('a bank larger than one page (#4575)', () => {
   const row = (i: number) => ({ id: `big-${i}`, text: `Memory number ${i}`, fact_type: 'world', mentioned_at: '2026-12-08T09:00:00Z', tags: [], context: 'hal0' })
   const BIG = Array.from({ length: 147 }, (_, i) => row(i))
@@ -383,13 +781,14 @@ describe('a bank larger than one page (#4575)', () => {
     }))
     const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', params: { bank: 'hal0:shared' } }} />)
     await settle()
-    expect(rowsOf(m).length).toBe(100)
+    expect(rowsOf(m).length).toBe(10)
+    expect(m.q('.mm-pager .mm-count[aria-live]')?.textContent).toBe('1–10 of 100')
     expect(m.q('.mm-count[aria-live]')?.textContent).toBe('100 of 147 shown')
     const more = m.q('.mm-more button') as HTMLElement
     expect(more.textContent).toBe('Load 47 more')
     await click(more)
     await settle()
-    expect(rowsOf(m).length).toBe(147)
+    expect(m.q('.mm-pager .mm-count[aria-live]')?.textContent).toBe('1–10 of 147')
     expect(m.all('.mm-more')).toHaveLength(0)
     expect(seen.filter((s) => s !== '')).toEqual(['?limit=100&offset=0', '?limit=100&offset=100'])
   })

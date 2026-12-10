@@ -20,6 +20,7 @@ export interface BanksCardProps {
   onRunNow: (id: string) => void
   onOpenMemories: (bank: BankRow) => void
   onEmptyBank: (bank: BankRow) => void
+  onDeleteBank: (bank: BankRow) => void
   onOpenAgents: () => void
 }
 
@@ -56,7 +57,7 @@ function HealthMark({ bank }: { bank: BankRow }) {
 
 /** The banks table. One grid, one template, every row the same. */
 export function BanksCard(props: BanksCardProps) {
-  const { banks, agents, unavailable, allOn, running, error, onToggle, onToggleAll, onRunNow, onOpenMemories, onEmptyBank, onOpenAgents } = props
+  const { banks, agents, unavailable, allOn, running, error, onToggle, onToggleAll, onRunNow, onOpenMemories, onEmptyBank, onDeleteBank, onOpenAgents } = props
   const on = banks.filter((b) => b.consolidation).length
 
   const columns: Column<BankRow>[] = [
@@ -152,6 +153,15 @@ export function BanksCard(props: BanksCardProps) {
             },
             { key: 'run', label: COPY.action.runNow, onSelect: () => onRunNow(b.id) },
             { key: 'empty', label: COPY.action.emptyBank, danger: true, onSelect: () => onEmptyBank(b) },
+            {
+              key: 'delete',
+              label: COPY.action.deleteBank,
+              danger: true,
+              // The shared bank is the one every agent reads; it is emptied, never deleted.
+              disabled: b.kind === 'shared',
+              tip: b.kind === 'shared' ? COPY.tip.deleteShared : COPY.tip.deleteBank,
+              onSelect: () => onDeleteBank(b),
+            },
           ]}
         />
       ),

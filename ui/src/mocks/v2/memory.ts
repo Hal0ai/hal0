@@ -13,6 +13,7 @@ interface BankRow extends Bank {
   waiting?: number
   failed?: number
   failed_consolidation?: number
+  mission?: string
 }
 
 /** A mental model as the engine answers it (MentalModelResponse): see engine-shapes.json. */
@@ -238,10 +239,13 @@ const engineBank = (b: BankRow) => ({
   bank_id: b.id,
   name: b.name,
   disposition: { skepticism: 3, literalism: 3, empathy: 3 },
-  mission: '',
+  mission: b.mission ?? '',
   fact_count: b.memories,
   last_write_at: T,
 })
+
+/** The document a memory was extracted from: one per writer, and none for a summary consolidation wrote. */
+const documentOf = (m: MemoryItem): string => (m.kind === 'learned' ? '' : `doc-${m.agent || 'chat'}`)
 
 /** A memory as the engine lists it: the writer rides in an `agent:` tag, the fact type is world, experience or observation. */
 const FACT_TYPE: Record<MemoryItem['kind'], string> = { fact: 'world', event: 'experience', learned: 'observation' }
@@ -255,7 +259,7 @@ const engineMemory = (m: MemoryItem) => ({
   occurred_start: null,
   occurred_end: null,
   entities: m.entities?.join(', ') ?? '',
-  document_id: m.id,
+  document_id: documentOf(m),
   chunk_id: `${m.id}_0`,
   tags: [
     ...m.tags.filter((t) => !t.startsWith('agent:')),
@@ -274,6 +278,13 @@ const engineMemory = (m: MemoryItem) => ({
   invalidated_at: m.state === 'invalidated' ? m.created_at : null,
   invalidation_reason: null,
   updated_at: m.created_at,
+})
+
+/** How many memories of each engine fact type a list holds. */
+const kindTally = (rows: MemoryItem[]) => ({
+  world: rows.filter((m) => m.kind === 'fact').length,
+  experience: rows.filter((m) => m.kind === 'event').length,
+  observation: rows.filter((m) => m.kind === 'learned').length,
 })
 
 const ok = (body: unknown) => ({ status: 200, body })
@@ -311,6 +322,7 @@ export const handlers: MockHandler[] = [
       if (!bank) return missing()
       const updates = ((req.body ?? {}) as { updates?: Record<string, unknown> }).updates ?? {}
       if (typeof updates.enable_observations === 'boolean') bank.consolidation = updates.enable_observations
+      if (typeof updates.reflect_mission === 'string') bank.mission = updates.reflect_mission
       return ok({ bank_id: id, config: { enable_observations: bank.consolidation }, overrides: {} })
     },
   },
@@ -431,7 +443,9 @@ export const handlers: MockHandler[] = [
       return ok({
         bank_id: id,
         total_nodes: bank.memories,
-        total_links: 0,
+        total_links: bank.memories * 2,
+        total_documents: new Set(store(state).memories.filter((m) => m.bank === id).map(documentOf).filter(Boolean)).size,
+        nodes_by_fact_type: kindTally(store(state).memories.filter((m) => m.bank === id)),
         links_by_link_type: { entity: 0, semantic: 0, temporal: 0 },
         total_observations: 0,
         pending_operations: bank.waiting ?? 0,
@@ -847,6 +861,92 @@ export const handlers: MockHandler[] = [
         engine.reachable = true
       }
       return ok({ action, engine })
+    },
+  },
+  {
+    method: 'DELETE',
+    path: new RegExp(`^/api/memory/banks/${BANK}$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const s = store(state)
+      if (!s.banks.some((x) => x.id === id)) return missing()
+      // The route wants the bank id echoed back; without it nothing is deleted.
+      if (req.url.searchParams.get('confirm') !== id) {
+        return { status: 400, body: { error: { code: 'memory.confirm_required', message: `confirm=${id} required to delete bank ${id}` } } }
+      }
+      s.banks = s.banks.filter((x) => x.id !== id)
+      s.memories = s.memories.filter((m) => m.bank !== id)
+      return ok({ success: true })
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/stats/timeseries$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const rows = store(state).memories.filter((m) => m.bank === id)
+      // Thirty days ending on the newest memory of the bank; each bucket counts the memories written that day.
+      const end = Math.max(0, ...rows.map((m) => Date.parse(m.created_at)).filter(Number.isFinite))
+      const day = 86_400_000
+      const last = Math.floor(end / day)
+      const buckets = Array.from({ length: 30 }, (_, i) => {
+        const d = last - 29 + i
+        const on = rows.filter((m) => Math.floor(Date.parse(m.created_at) / day) === d)
+        return { time: new Date(d * day).toISOString(), ...kindTally(on) }
+      })
+      return ok({ bucket_size: 'day', buckets })
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/documents$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const counts = new Map<string, number>()
+      for (const m of store(state).memories.filter((x) => x.bank === id)) {
+        const d = documentOf(m)
+        if (d) counts.set(d, (counts.get(d) ?? 0) + 1)
+      }
+      const items = [...counts].map(([docId, n]) => ({ id: docId, created_at: T, memory_unit_count: n, tags: [] }))
+      return ok({ items, total: items.length })
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/tags$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const counts = new Map<string, number>()
+      for (const m of store(state).memories.filter((x) => x.bank === id)) for (const t of engineMemory(m).tags) counts.set(t, (counts.get(t) ?? 0) + 1)
+      return ok({ items: [...counts].map(([tag, count]) => ({ tag, count })), total: counts.size })
+    },
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/memory/banks/${BANK}/documents/${ID}/reprocess$`),
+    reply: () => ok({ operation_id: 'op-reprocess', status: 'queued' }),
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/memory/banks/${BANK}/reflect$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      const query = String(((req.body ?? {}) as Record<string, unknown>).query ?? '')
+      if (!store(state).banks.some((x) => x.id === id)) return missing()
+      if (!query) return { status: 422, body: { error: { code: 'validation_error', message: 'query: required' } } }
+      return ok({ text: `From ${id}: ${query}`, based_on: { world: [], experience: [], observation: [] } })
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/units$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      // The mock counts a memory's links as the memories it has sources for or is a source of.
+      const rows = store(state).memories.filter((m) => m.bank === id)
+      const degree = (m: MemoryItem) => (m.sources?.length ?? 0) + rows.filter((x) => x.sources?.includes(m.id)).length
+      const items = [...rows].sort((a, b) => degree(b) - degree(a)).map((m) => ({ ...engineMemory(m), salience: degree(m) }))
+      return ok({ items, total_matched: items.length })
     },
   },
   {

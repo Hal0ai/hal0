@@ -62,6 +62,7 @@ function cardProps(over: Partial<ComponentProps<typeof BanksCard>> = {}) {
     onRunNow: vi.fn(),
     onOpenMemories: vi.fn(),
     onEmptyBank: vi.fn(),
+    onDeleteBank: vi.fn(),
     ...over,
   }
 }
@@ -172,6 +173,7 @@ describe('overview tab', () => {
     onRunNow: vi.fn(),
     onOpenMemories: vi.fn(),
     onEmptyBank: vi.fn(),
+    onDeleteBank: vi.fn(),
     onSeeBanks: vi.fn(),
     onSeePromoted: vi.fn(),
     ...over,
