@@ -38,6 +38,14 @@ export const text = {
   graphHead: (nodes: number, links: number) => `${nodes} memories, ${links} links`,
   graphMore: (n: number) => `${n} more ${n === 1 ? 'memory is' : 'memories are'} not drawn.`,
   bankPick: (name: string) => `Bank: ${name}`,
+  bankDeleted: (bank: string) => `Bank ${bank} deleted`,
+  deleteFailed: (why: string) => `Delete failed: ${why}`,
+  deleteBankPurpose: (bank: string) => `Delete ${bank} for good. Type its id to confirm.`,
+  deleteBankAffects: (memories: number) => [
+    `${memories} ${memories === 1 ? 'memory' : 'memories'}, with their links and documents`,
+    'Its directives and mental models',
+    'The engine deletes at once. There is no undo.',
+  ],
 }
 
 const base = emptyCopy()
@@ -178,6 +186,7 @@ export const COPY = {
     turnOff: 'Turn consolidation off',
     runNow: 'Run consolidation now',
     emptyBank: 'Empty the bank',
+    deleteBank: 'Delete bank',
     seeThose: 'See those banks',
     startMemory: 'Start memory',
     restartMemory: 'Restart memory',
@@ -231,6 +240,8 @@ export const COPY = {
     bankId: 'The bank id.',
     more: 'More actions for this bank.',
     emptyBank: 'Deletes every memory in this bank. Mental models and directives stay.',
+    deleteBank: 'Deletes the bank and all it holds. Prefer Empty the bank to keep its rules and models.',
+    deleteShared: 'The shared bank cannot be deleted. Empty it instead.',
     deleteFact: 'Permanent - removed from recall and the graph, with a durable audit row (actor, target, outcome). Prefer Mark wrong if the fact is merely wrong.',
     notPromoted: NOT_PROMOTED,
     howAsked: 'Saved when you asked for it.',

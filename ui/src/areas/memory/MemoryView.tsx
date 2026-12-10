@@ -11,6 +11,7 @@ import {
   useAddMemory,
   useAllMentalModels,
   useBanks,
+  useDeleteBank,
   useDeleteMemory,
   useEditMemory,
   useEmptyBank,
@@ -38,7 +39,7 @@ import { KnowledgeTab } from './KnowledgeTab'
 import { ModelsTab } from './ModelsTab'
 import { OverviewTab } from './OverviewTab'
 import { buildIssues } from './issues'
-import { COPY } from './copy'
+import { COPY, text } from './copy'
 import './memory.css'
 
 type MemoryTab = 'overview' | 'memories' | 'knowledge' | 'models'
@@ -77,6 +78,7 @@ export function MemoryView({ route }: { route: Route }) {
   const engineAction = useEngineAction()
   const setSlot = useSetEngineSlot()
   const emptyBank = useEmptyBank()
+  const deleteBank = useDeleteBank()
   const edit = useEditMemory()
   const add = useAddMemory()
   const del = useDeleteMemory()
@@ -84,6 +86,7 @@ export function MemoryView({ route }: { route: Route }) {
 
   const [running, setRunning] = useState<string | null>(null)
   const [emptyTarget, setEmptyTarget] = useState<BankRow | null>(null)
+  const [dropTarget, setDropTarget] = useState<BankRow | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<MemoryItem | null>(null)
   const [adding, setAdding] = useState(false)
   const [draft, setDraft] = useState('')
@@ -215,6 +218,7 @@ export function MemoryView({ route }: { route: Route }) {
           onRunNow={(id) => void onRunNow(id)}
           onOpenMemories={(b) => go({ tab: 'memories', id: null, params: { bank: b.id } })}
           onEmptyBank={(b) => setEmptyTarget(b)}
+          onDeleteBank={(b) => setDropTarget(b)}
           onSeeBanks={onSeeBanks}
           onSeePromoted={onSeePromoted}
           onOpenAgents={() => {
@@ -342,6 +346,29 @@ export function MemoryView({ route }: { route: Route }) {
       >
         <p>{COPY.tip.deleteFact}</p>
       </ConfirmModal>
+
+      <ConfirmModal
+        title={COPY.action.deleteBank}
+        open={dropTarget !== null}
+        onClose={() => setDropTarget(null)}
+        onConfirm={async () => {
+          if (!dropTarget || dropTarget.kind === 'shared') return
+          const gone = dropTarget
+          try {
+            await deleteBank.run({ bank: gone.id })
+          } catch (e) {
+            toast(text.deleteFailed(e instanceof Error ? e.message : 'see the log'))
+            throw e
+          }
+          toast(text.bankDeleted(gone.id))
+          // A bank that no longer exists must not stay in the address.
+          if (route.params.bank === gone.id) go({ id: null, params: { bank: null } })
+        }}
+        confirmLabel={COPY.action.deleteBank}
+        typeToConfirm={dropTarget?.id}
+        purpose={dropTarget ? text.deleteBankPurpose(dropTarget.id) : undefined}
+        affects={dropTarget ? text.deleteBankAffects(dropTarget.memories) : undefined}
+      />
 
       <ConfirmModal
         title={COPY.action.emptyBank}

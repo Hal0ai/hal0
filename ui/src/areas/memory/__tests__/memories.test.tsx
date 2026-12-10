@@ -363,6 +363,73 @@ describe('empty bank', () => {
   })
 })
 
+describe('delete bank (#4649)', () => {
+  const openRow = async (m: ReturnType<typeof mount>, row: number) => {
+    await click(m.all('[data-col="actions"] button')[row])
+    return m.all('.u-menu-item').find((el) => el.textContent === COPY.action.deleteBank) as HTMLButtonElement
+  }
+
+  test('the shared bank cannot be deleted', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', params: {} }} />)
+    await settle()
+    expect((await openRow(m, 0)).disabled).toBe(true)
+    m.unmount()
+  })
+
+  test('a private bank needs its typed id, then it is gone and a toast says so', async () => {
+    const fetchMock = serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', params: {} }} />)
+    await settle()
+    expect(m.all('[data-col="bank"]').some((el) => el.textContent?.includes('scout'))).toBe(true)
+    const item = await openRow(m, 3)
+    expect(item.disabled).toBe(false)
+    await click(item)
+    await settle()
+    const modal = document.querySelector('.u-modal') as HTMLElement
+    const confirm = [...modal.querySelectorAll('button')].find((b) => b.textContent === COPY.action.deleteBank) as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
+    await type(modal.querySelector('input') as HTMLInputElement, 'scout')
+    await settle()
+    expect(confirm.disabled).toBe(true)
+    await type(modal.querySelector('input') as HTMLInputElement, 'hal0:agent:scout')
+    await settle()
+    expect(confirm.disabled).toBe(false)
+    await click(confirm)
+    await settle()
+    const sent = fetchMock.mock.calls.find((c) => String((c as unknown[])[1] && ((c as unknown[])[1] as { method?: string }).method) === 'DELETE' && String(c[0]).includes('/api/memory/banks/hal0%3Aagent%3Ascout?'))
+    expect(sent).toBeDefined()
+    expect(String((sent as unknown[])[0])).toContain('confirm=hal0%3Aagent%3Ascout')
+    expect(useToastStore.getState().items.some((t) => t.text === 'Bank hal0:agent:scout deleted')).toBe(true)
+    expect(m.all('[data-col="bank"]').some((el) => el.textContent?.includes('scout'))).toBe(false)
+    m.unmount()
+  })
+
+  test('a refusal shows the reason and keeps the bank', async () => {
+    const real = serveFetch()
+    const inner = real.getMockImplementation() as (i: unknown, n?: unknown) => Promise<Response>
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: { method?: string }) => {
+      if (init?.method === 'DELETE' && String(input).includes('/api/memory/banks/hal0%3Aagent%3Ascout?')) {
+        return new Response(JSON.stringify({ error: { code: 'memory.engine_down', message: 'engine is down' } }), { status: 502, headers: { 'Content-Type': 'application/json' } })
+      }
+      return inner(input, init)
+    }))
+    const m = mount(<MemoryView route={{ area: 'memory', params: {} }} />)
+    await settle()
+    await click(await openRow(m, 3))
+    await settle()
+    const modal = document.querySelector('.u-modal') as HTMLElement
+    await type(modal.querySelector('input') as HTMLInputElement, 'hal0:agent:scout')
+    await settle()
+    const confirm = [...modal.querySelectorAll('button')].find((b) => b.textContent === COPY.action.deleteBank) as HTMLButtonElement
+    await click(confirm)
+    await settle()
+    expect(useToastStore.getState().items.some((t) => t.text.startsWith('Delete failed: '))).toBe(true)
+    expect(m.all('[data-col="bank"]').some((el) => el.textContent?.includes('scout'))).toBe(true)
+    m.unmount()
+  })
+})
+
 describe('a bank larger than one page (#4575)', () => {
   const row = (i: number) => ({ id: `big-${i}`, text: `Memory number ${i}`, fact_type: 'world', mentioned_at: '2026-12-08T09:00:00Z', tags: [], context: 'hal0' })
   const BIG = Array.from({ length: 147 }, (_, i) => row(i))

@@ -171,6 +171,7 @@ describe('bank grants', () => {
         onRunNow={noop}
         onOpenMemories={noop}
         onEmptyBank={noop}
+        onDeleteBank={noop}
         onOpenAgents={onOpenAgents}
       />,
     )
@@ -199,6 +200,7 @@ describe('overview card', () => {
     onRunNow: noop,
     onOpenMemories: noop,
     onEmptyBank: noop,
+    onDeleteBank: noop,
     onSeeBanks: noop,
     onSeePromoted: noop,
     onOpenAgents: noop,
