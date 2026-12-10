@@ -40,8 +40,9 @@ from fastapi import APIRouter, Request, Response
 from hal0.api._audit import record_action
 from hal0.api.routes import _memory_subgraph as _sg
 from hal0.api.routes.memory import MemoryUnavailable
-from hal0.errors import BadRequest, Hal0Error, NotFound, UnprocessableEntity
+from hal0.errors import BadRequest, Forbidden, Hal0Error, NotFound, UnprocessableEntity
 from hal0.memory.hindsight_provider import annotate_retain_yield
+from hal0.memory.layout2 import SHARED_BANK
 from hal0.memory.write_gate import engine_call_writes, require_writes_allowed
 
 router = APIRouter()
@@ -716,11 +717,30 @@ async def _require_echoed_confirm(request: Request, client: Any, bank_id: str, w
     )
 
 
+#: Stable error code of the refusal to delete the shared bank (#4651).
+SHARED_BANK_PROTECTED_CODE = "memory.shared_bank_protected"
+
+
+def _refuse_shared_bank_delete(bank_id: str) -> None:
+    """Refuse (403) to delete the shared bank, confirmed or not (#4651).
+
+    The shared bank holds every agent's shared memory; no dialog or echoed id
+    makes dropping it safe, so the refusal comes before the confirm gate.
+    """
+    if bank_id == SHARED_BANK:
+        raise Forbidden(
+            "The shared memory bank cannot be deleted. Every agent's shared memory lives in it.",
+            code=SHARED_BANK_PROTECTED_CODE,
+            details={"bank_id": bank_id},
+        )
+
+
 @router.delete("/banks/{bank_id}")
 async def delete_bank(request: Request, bank_id: str) -> Any:
     require_writes_allowed()
     client = _client(request)
     _validate_segments({"bank_id": bank_id})
+    _refuse_shared_bank_delete(bank_id)
     await _require_echoed_confirm(request, client, bank_id, f"delete bank {bank_id}")
     log.warning("memory_admin: deleting bank %r (confirmed)", bank_id)
     # #1024 hardening: every confirmed destructive op lands in the audit store
