@@ -85,6 +85,10 @@ export interface ModelRow {
   source: 'box' | 'catalog' | 'upstream'
   bytes: number | null
   ctx: number | null
+  /** When the model was added, in unix seconds (src/hal0/services/models_service.py list_all). */
+  created?: number | null
+  /** The parameter count, a number or a label such as "27B"; no list route sends one yet. */
+  params?: number | string | null
   vision: boolean
   /** The jobs the model can serve, from its capabilities. */
   jobs: SlotJob[]
@@ -401,6 +405,8 @@ export function modelRows(models: unknown[], slots: SlotRow[] = []): ModelRow[] 
       source: upstream ? 'upstream' : 'box',
       bytes: num(o.size_bytes),
       ctx: modelCtx(o),
+      created: num(o.created),
+      params: num(o.params) ?? str(o.params),
       vision: modelVision(o),
       jobs: modelJobs(strList(o.capabilities)),
       slots: used.get(id) ?? used.get(name) ?? [],

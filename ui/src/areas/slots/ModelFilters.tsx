@@ -54,6 +54,8 @@ export function ModelFilters({ filter, onFilter, field, dir, onSort }: ModelFilt
           options={[
             { value: 'name', label: COPY.label.sortName },
             { value: 'size', label: COPY.label.sortSize },
+            { value: 'params', label: COPY.label.sortParams },
+            { value: 'added', label: COPY.label.sortAdded },
           ]}
           onChange={(f) => onSort(f, dir)}
         />
