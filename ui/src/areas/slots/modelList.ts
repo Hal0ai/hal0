@@ -1,7 +1,7 @@
 // What narrows and orders the Models list: the kind chips, where a model runs, the sort.
 // Ported from 1.9 (ui/src/dash/model-sort.js, ui/src/dash/models.jsx FILTER_CHIPS, catalog-pure.ts).
 // Sort by params and added follow 1.9 (model-sort.js parseParamCount, modelSortKey, fmtAdded). A row with no
-// value sinks to the end either way. No list route sends a parameter count yet, so params sorts nothing there.
+// value sinks to the end either way. The list sends `params` from the GGUF size label; rows without it sink.
 // No React in here.
 import type { ModelRow } from './rows'
 

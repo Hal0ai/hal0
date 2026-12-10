@@ -52,3 +52,27 @@ async def test_registry_without_times_falls_back_to_now(monkeypatch) -> None:
     before = int(time.time())
     got = await _list(monkeypatch, types.SimpleNamespace(list=lambda: rows))
     assert got["x"] >= before
+
+
+async def test_list_sends_params_from_the_stored_size_label(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(flm_mod, "flm_catalog", lambda: None)
+    monkeypatch.setattr(flm_mod, "flm_served_models", lambda: [])
+    registry = SqliteModelRegistry(registry_dir=tmp_path)
+    registry.add(
+        Model(
+            id="sized",
+            path="/models/s.gguf",
+            backends=["llamacpp"],
+            metadata={"size_label": "8B"},
+        )
+    )
+    registry.add(Model(id="plain", path="/models/p.gguf", backends=["llamacpp"]))
+    out = await models_service.list_all(
+        registry=registry,
+        upstreams=types.SimpleNamespace(list=lambda: []),
+        cache={},
+        update_state=None,
+    )
+    rows = {m["id"]: m for m in out["models"]}
+    assert rows["sized"]["params"] == "8B"
+    assert "params" not in rows["plain"]

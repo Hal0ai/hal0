@@ -2004,6 +2004,7 @@ def _register_pulled(
     from hal0.registry.detect import (
         detect,
         detected_architecture,
+        detected_size_label,
         quant_from_filename,
         quant_from_rocmfpx_filename,
     )
@@ -2013,6 +2014,7 @@ def _register_pulled(
     detected_arch: str | None = None
     detected_backends: list[str] = []
     detected_pooling_type: int | None = None
+    detected_size: str | None = None
     try:
         detection = detect(Path(path))
         ctx_len = detection.context_length
@@ -2037,6 +2039,7 @@ def _register_pulled(
         # model_info that happened to already carry the right shape.
         detected_backends = list(detection.suggested_backends)
         detected_pooling_type = detection.raw_hints.get("pooling_type")
+        detected_size = detected_size_label(detection)
     except Exception:  # header parse must never fail a completed pull
         ctx_len = None
     # #1890: capability-grouped installs (``_final_path_for_entry``) rename the
@@ -2060,6 +2063,8 @@ def _register_pulled(
         # backfill) so a LATER re-pull can tell it apart from an operator's
         # explicit metadata edit — see the merge below.
         fresh_meta["context_length_detected"] = True
+    if detected_size:
+        fresh_meta["size_label"] = detected_size
     if detected_pooling_type is not None:
         # Header-derived fact, same standing as context_length/quant above —
         # re-stamped fresh on every pull, never operator-editable.
