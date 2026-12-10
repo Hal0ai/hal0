@@ -32,7 +32,7 @@ import re
 import time
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import httpx
 from fastapi import APIRouter, Request, Response
@@ -42,6 +42,7 @@ from hal0.api.routes import _memory_subgraph as _sg
 from hal0.api.routes.memory import MemoryUnavailable
 from hal0.errors import BadRequest, Forbidden, Hal0Error, NotFound, UnprocessableEntity
 from hal0.memory.hindsight_provider import annotate_retain_yield
+from hal0.memory.bank_layout import LEGACY_PLATFORM_BANK
 from hal0.memory.layout2 import SHARED_BANK
 from hal0.memory.write_gate import engine_call_writes, require_writes_allowed
 
@@ -719,6 +720,7 @@ async def _require_echoed_confirm(request: Request, client: Any, bank_id: str, w
 
 #: Stable error code of the refusal to delete the shared bank (#4651).
 SHARED_BANK_PROTECTED_CODE = "memory.shared_bank_protected"
+_SHARED_BANK_NAMES = frozenset({SHARED_BANK.casefold(), LEGACY_PLATFORM_BANK.casefold()})
 
 
 def _refuse_shared_bank_delete(bank_id: str) -> None:
@@ -727,7 +729,10 @@ def _refuse_shared_bank_delete(bank_id: str) -> None:
     The shared bank holds every agent's shared memory; no dialog or echoed id
     makes dropping it safe, so the refusal comes before the confirm gate.
     """
-    if bank_id == SHARED_BANK:
+    # Any spelling that reaches the shared bank: the layout's id and the legacy platform bank's
+    # name, compared the way the engine looks a bank up (trimmed, case-folded; the framework has
+    # already decoded the path).
+    if unquote(bank_id).strip().casefold() in _SHARED_BANK_NAMES:
         raise Forbidden(
             "The shared memory bank cannot be deleted. Every agent's shared memory lives in it.",
             code=SHARED_BANK_PROTECTED_CODE,

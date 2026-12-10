@@ -981,6 +981,11 @@ def test_shared_bank_delete_is_refused(client: TestClient, recorder: _Recorder) 
     for url in (
         "/api/memory/banks/hal0:shared",
         "/api/memory/banks/hal0:shared?confirm=hal0:shared",
+        # Other spellings of the same bank: case, a percent-encoded colon, the legacy name.
+        "/api/memory/banks/HAL0:Shared?confirm=HAL0:Shared",
+        "/api/memory/banks/hal0%3Ashared?confirm=hal0:shared",
+        "/api/memory/banks/shared?confirm=shared",
+        "/api/memory/banks/Shared",
     ):
         r = client.delete(url)
         assert r.status_code == 403
