@@ -9,8 +9,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hal0Error } from '@/api/client'
 import { QueryObserver } from '@tanstack/react-query'
+import { useAuthChallengeStore } from '@/stores/useAuthChallengeStore'
 import {
   AUTH_RECHECK_MIN_INTERVAL_MS,
+  promptForRefusedAction,
   queryClient,
   retryUnlessAuthRequired,
   shouldRecheckAuthStatus,
@@ -135,5 +137,62 @@ describe('retry policy', () => {
     await settled
 
     expect(calls).toBe(1)
+  })
+})
+
+describe('promptForRefusedAction — a refused action rechecks sign-in', () => {
+  const STALE = { auth_required: false, admin_sign_in_required: false, tier: 'admin' }
+  const statusFetch = (fresh: unknown) => {
+    const f = vi.fn().mockResolvedValue(new Response(JSON.stringify(fresh), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', f)
+    return f
+  }
+  const refused = async () => {
+    promptForRefusedAction(new Hal0Error('authentication required', { code: 'auth.required', status: 401 }))
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  beforeEach(() => useAuthChallengeStore.setState({ open: false, pending: null }))
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('asks for sign-in when the stale status said no and the fresh one says yes', async () => {
+    queryClient.setQueryData(['auth-status'], STALE)
+    const f = statusFetch({ auth_required: true, admin_sign_in_required: true, tier: 'open' })
+    await refused()
+    expect(f).toHaveBeenCalledTimes(1)
+    expect(String(f.mock.calls[0][0])).toContain('/api/auth/status')
+    expect(useAuthChallengeStore.getState().open).toBe(true)
+  })
+
+  it('never asks on a box whose fresh status also says sign-in is off', async () => {
+    queryClient.setQueryData(['auth-status'], STALE)
+    const f = statusFetch(STALE)
+    await refused()
+    expect(f).toHaveBeenCalledTimes(1)
+    expect(useAuthChallengeStore.getState().open).toBe(false)
+  })
+
+  it('reads the status once inside the floor, however many actions are refused', async () => {
+    queryClient.setQueryData(['auth-status'], STALE)
+    const f = statusFetch(STALE)
+    await refused()
+    await refused()
+    expect(f).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens at once, with no read, when the cached status already wants sign-in', async () => {
+    queryClient.setQueryData(['auth-status'], KNOWN_SIGNED_OUT)
+    const f = statusFetch(STALE)
+    await refused()
+    expect(f).not.toHaveBeenCalled()
+    expect(useAuthChallengeStore.getState().open).toBe(true)
+  })
+
+  it('ignores a refusal that is not a 401', async () => {
+    queryClient.setQueryData(['auth-status'], STALE)
+    const f = statusFetch({ auth_required: true })
+    promptForRefusedAction(new Hal0Error('nope', { code: 'auth.forbidden', status: 403 }))
+    await new Promise((r) => setTimeout(r, 10))
+    expect(f).not.toHaveBeenCalled()
+    expect(useAuthChallengeStore.getState().open).toBe(false)
   })
 })

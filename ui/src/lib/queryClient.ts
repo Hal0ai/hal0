@@ -40,7 +40,8 @@
 // every poll.
 
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query'
-import { Hal0Error } from '@/api/client'
+import { Hal0Error, apiGet } from '@/api/client'
+import { ENDPOINTS } from '@/api/endpoints'
 import { useAuthChallengeStore } from '@/stores/useAuthChallengeStore'
 
 // Mirrors useAuthStatus()'s query key (api/hooks/useAuthStatus.ts).
@@ -50,22 +51,15 @@ function isPostureReauthChallenge(error: unknown): boolean {
   return error instanceof Hal0Error && error.status === 401 && error.code === 'auth.required'
 }
 
-/**
- * The operator did something and the box refused it for want of a session: open the sign-in dialog so the
- * action can be retried. A background read never calls this (the front door re-reads posture for those), and
- * a box with sign-in off never asks: its refusals are routes that want an operator identity, not a missing key.
- */
-export function promptForRefusedAction(error: unknown): void {
-  if (!(error instanceof Hal0Error) || error.status !== 401) return
-  const status = queryClient.getQueryData<{ auth_required?: boolean; admin_sign_in_required?: boolean }>(AUTH_STATUS_KEY)
-  if (status && !status.auth_required && !status.admin_sign_in_required) return
-  useAuthChallengeStore.getState().prompt()
-}
-
 /** Floor between two refused-read rechecks of /api/auth/status. */
 export const AUTH_RECHECK_MIN_INTERVAL_MS = 10_000
 
 let lastAuthRecheckAt = Number.NEGATIVE_INFINITY
+
+/** For tests: forget the last recheck so the next refusal may read the status. */
+export function resetAuthRecheckFloor(): void {
+  lastAuthRecheckAt = Number.NEGATIVE_INFINITY
+}
 
 /**
  * Should a refused request trigger a re-read of /api/auth/status?
@@ -82,6 +76,56 @@ export function shouldRecheckAuthStatus(
   if (!isPostureReauthChallenge(error)) return false
   if (cachedStatus?.admin_sign_in_required) return false
   return sinceLastRecheckMs >= AUTH_RECHECK_MIN_INTERVAL_MS
+}
+
+type AuthPosture = { auth_required?: boolean; admin_sign_in_required?: boolean }
+
+const wantsSignIn = (status: AuthPosture) => Boolean(status.auth_required || status.admin_sign_in_required)
+
+/**
+ * Does the box want a sign-in for the action that was just refused with a 401?
+ *
+ * The cached /api/auth/status can be stale: a session that lapsed after the status was read leaves it
+ * saying "no sign-in wanted", and the refusal would then pass with no prompt. So when the cache says no, the
+ * status is read once more (inside the same 10 s floor as a refused read's recheck) and the fresh answer
+ * decides. A box with sign-in off still never asks: its fresh status says so too.
+ */
+let recheckInFlight: Promise<boolean> | null = null
+
+function signInWanted(): Promise<boolean> {
+  // One refusal reaches this twice (the mutation cache, then the caller): both share one read.
+  if (recheckInFlight) return recheckInFlight
+  const p = readSignInWanted().finally(() => {
+    recheckInFlight = null
+  })
+  recheckInFlight = p
+  return p
+}
+
+async function readSignInWanted(): Promise<boolean> {
+  const cached = queryClient.getQueryData<AuthPosture>(AUTH_STATUS_KEY)
+  if (!cached || wantsSignIn(cached)) return true
+  const now = Date.now()
+  if (now - lastAuthRecheckAt < AUTH_RECHECK_MIN_INTERVAL_MS) return false
+  lastAuthRecheckAt = now
+  try {
+    const fresh = await queryClient.fetchQuery({ queryKey: AUTH_STATUS_KEY, queryFn: () => apiGet<AuthPosture>(ENDPOINTS.authStatus), staleTime: 0 })
+    return wantsSignIn(fresh)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The operator did something and the box refused it for want of a session: open the sign-in dialog so the
+ * action can be retried. A background read never calls this (the front door re-reads posture for those), and
+ * a box with sign-in off never asks: its refusals are routes that want an operator identity, not a missing key.
+ */
+export function promptForRefusedAction(error: unknown): void {
+  if (!(error instanceof Hal0Error) || error.status !== 401) return
+  void signInWanted().then((wanted) => {
+    if (wanted) useAuthChallengeStore.getState().prompt()
+  })
 }
 
 /** Default query retry policy: once, but never for a missing-session refusal. */
@@ -105,9 +149,9 @@ export const queryClient: QueryClient = new QueryClient({
   mutationCache: new MutationCache({
     onError: (error, variables, _context, mutation) => {
       if (!isPostureReauthChallenge(error)) return
-      const status = queryClient.getQueryData<{ auth_required?: boolean; admin_sign_in_required?: boolean }>(AUTH_STATUS_KEY)
-      if (status && !status.auth_required && !status.admin_sign_in_required) return
-      useAuthChallengeStore.getState().request(mutation, variables)
+      void signInWanted().then((wanted) => {
+        if (wanted) useAuthChallengeStore.getState().request(mutation, variables)
+      })
     },
   }),
   defaultOptions: {
