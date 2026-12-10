@@ -70,11 +70,12 @@ class Approvals:
         self,
         runs: RunStore,
         forward: Forward,
-        on_decided: Callable[[ApprovalRequest, str], None] | None = None,
+        on_decided: Callable[[ApprovalRequest, str, bool], None] | None = None,
     ) -> None:
         self._runs = runs
         self._forward = forward
-        #: Told ``(item, "approved" | "denied")`` after the operator's choice reached Hermes.
+        #: Told ``(item, "approved" | "denied", auto)`` after the operator's choice reached Hermes;
+        #: ``auto`` is true when the dashboard's auto-approve switch sent it.
         self.on_decided = on_decided
         self._open: dict[str, ApprovalRequest] = {}
 
@@ -87,7 +88,8 @@ class Approvals:
     ) -> dict[str, Any]:
         """The approval as the UI reads it (no Hermes request id or generation).
 
-        ``decided_by`` is ``operator`` (answered in hal0) or ``hermes`` (answered where the
+        ``decided_by`` is ``operator`` (answered in hal0), ``auto`` (answered by the dashboard's
+        auto-approve switch) or ``hermes`` (answered where the
         agent runs); both it and ``decided_at`` stay ``None`` while the question is pending.
         """
         return {
@@ -155,7 +157,9 @@ class Approvals:
             key=lambda a: a.created_at,
         )
 
-    async def decide(self, caller: Caller, approval_id: str, choice: Choice) -> None:
+    async def decide(
+        self, caller: Caller, approval_id: str, choice: Choice, *, auto: bool = False
+    ) -> None:
         if caller.kind != "operator":
             raise Forbidden("only the operator decides approvals", code="approval.operator_only")
         item = self._open.get(approval_id)
@@ -167,4 +171,4 @@ class Approvals:
         if not run.over:
             self._runs.set_state(run.id, "running")
         if self.on_decided is not None:
-            self.on_decided(item, "approved" if choice == "approve" else "denied")
+            self.on_decided(item, "approved" if choice == "approve" else "denied", auto)

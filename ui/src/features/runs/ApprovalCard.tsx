@@ -22,7 +22,8 @@ export function inlineCode(text: string) {
 /** "Denied by you · 2m ago". The by-part and the time are left out when the server gave none. */
 function decidedLine(a: ApprovalRequest): string {
   const failed = a.state === 'approved' && a.outcome === 'failed'
-  const word = failed ? COPY.text.failedResult : a.state === 'approved' ? COPY.label.approvedResult : COPY.label.deniedResult
+  const auto = a.decided_by === 'auto'
+  const word = failed ? COPY.text.failedResult : auto && a.state === 'approved' ? COPY.label.autoApprovedResult : a.state === 'approved' ? COPY.label.approvedResult : COPY.label.deniedResult
   const who = a.decided_by === 'operator' ? COPY.label.byYou : a.decided_by === 'hermes' ? COPY.label.inAgent : ''
   const when = a.decided_at ? ` · ${relTime(a.decided_at, new Date())}` : ''
   return `${word}${who}${when}${failed && a.error ? `: ${a.error}` : ''}`

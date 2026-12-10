@@ -5,6 +5,7 @@ export const COPY: Copy = {
   ...emptyCopy(),
   label: {
     approvedResult: 'Approved',
+    autoApprovedResult: 'Auto-approved',
     deniedResult: 'Denied',
     byYou: ' by you',
     requests: 'requests',

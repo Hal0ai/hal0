@@ -22,6 +22,6 @@ export function useAutoApprove(runId: string | null, on: boolean): void {
     const todo = approvals.data.filter((a) => a.state === 'pending' && !tried.current.has(a.id))
     if (todo.length === 0) return
     for (const a of todo) tried.current.add(a.id)
-    void Promise.allSettled(todo.map((a) => api(V2.approvalDecide(a.id), { method: 'POST', body: { choice: 'approve' } }))).then(() => qc.invalidateQueries({ queryKey: runApprovalsKey(runId) }))
+    void Promise.allSettled(todo.map((a) => api(V2.approvalDecide(a.id), { method: 'POST', body: { choice: 'approve', auto: true } }))).then(() => qc.invalidateQueries({ queryKey: runApprovalsKey(runId) }))
   }, [on, runId, approvals, qc])
 }

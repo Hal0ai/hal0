@@ -31,7 +31,7 @@ export const V2 = {
   runAnswer: (id: string) => `/api/runs/${enc(id)}/answer`, // POST { text, request_id? }: operator or the run's parent; 409 run.no_pending_question
   runStop: (id: string) => `/api/runs/${enc(id)}/stop`, // POST (exact: runs.py:124)
   runApprovals: (rootId: string) => `/api/runs/${enc(rootId)}/approvals`, // GET (exact path, runs.py:139; answers { approvals: [{ id, run_id, agent, summary }] })
-  approvalDecide: (id: string) => `/api/runs/approvals/${enc(id)}`, // POST { choice: 'approve' | 'deny' } (exact: runs.py:154)
+  approvalDecide: (id: string) => `/api/runs/approvals/${enc(id)}`, // POST { choice: 'approve' | 'deny', auto?: boolean } (exact: runs.py:154)
   /** The Hermes service the profiles run on; the routes know it as `hermes`. src/hal0/api/agents/personas.py:50 */
   agentRestart: (id: string) => `/api/agents/${enc(id)}/restart`, // POST (exact: src/hal0/api/agents/restart.py:213)
   agentGatewayRestart: (id: string) => `/api/agents/${enc(id)}/gateway/restart`, // POST (exact: restart.py:247)

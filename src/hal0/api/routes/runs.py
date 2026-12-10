@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from hal0.errors import Unauthorized
 from hal0.identity.caller import Caller, require_agent, require_operator, resolve_caller
@@ -52,6 +52,8 @@ class DecideBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     choice: Literal["approve", "deny"]
+    #: Set by the dashboard's auto-approve switch, so history can say the answer was automatic.
+    auto: StrictBool = False
 
 
 def require_caller(request: Request) -> Caller:
@@ -268,5 +270,5 @@ async def decide_approval(approval_id: str, body: DecideBody, request: Request) 
     caller = resolve_caller(request)
     if caller is None:
         raise Unauthorized("credentials required", code="auth.required")
-    await approvals(request).decide(caller, approval_id, body.choice)
+    await approvals(request).decide(caller, approval_id, body.choice, auto=body.auto)
     return JSONResponse({"ok": True})

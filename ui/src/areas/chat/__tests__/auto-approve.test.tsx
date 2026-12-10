@@ -38,7 +38,7 @@ describe('auto-approve', () => {
     await settle()
     await settle()
     expect(posts.map((p) => p.url)).toEqual(['/api/runs/approvals/a1'])
-    expect(JSON.parse(posts[0].body)).toEqual({ choice: 'approve' })
+    expect(JSON.parse(posts[0].body)).toEqual({ choice: 'approve', auto: true })
     m.unmount()
   })
 })
