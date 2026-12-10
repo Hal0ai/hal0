@@ -66,6 +66,16 @@ def test_an_agent_reports_only_for_itself(client: TestClient) -> None:
     assert client.app.state.plugin_health["worker"]["pieces"] == {"runs": "loaded"}  # type: ignore[attr-defined]
 
 
+def test_the_granted_tools_state_is_kept_and_bounded(client: TestClient) -> None:
+    headers = _key(client, "worker")
+    url = "/api/agents/worker/plugin-health"
+    ok = client.post(url, json={**HEALTH, "granted_tools": "not_listed"}, headers=headers)
+    assert ok.status_code == 200
+    assert client.app.state.plugin_health["worker"]["granted_tools"] == "not_listed"  # type: ignore[attr-defined]
+    bad = client.post(url, json={**HEALTH, "granted_tools": "whatever"}, headers=headers)
+    assert bad.status_code == 422
+
+
 def test_health_body_is_bounded(client: TestClient) -> None:
     headers = _key(client, "worker")
     big = {**HEALTH, "pieces": {f"p{i}": "x" for i in range(40)}}
@@ -154,6 +164,9 @@ def test_operator_reads_what_the_plugin_reported(
     r = client.get("/api/agents/worker/plugin-health")
     assert r.status_code == 200
     assert r.json() == {"agent": "worker", "pieces": {"runs": "ok", "memory": "degraded"}}
+    client.app.state.plugin_health["worker"]["granted_tools"] = "not_listed"  # type: ignore[attr-defined]
+    r = client.get("/api/agents/worker/plugin-health")
+    assert r.json()["granted_tools"] == "not_listed"
 
 
 def test_an_agent_key_cannot_read_plugin_health(client: TestClient) -> None:

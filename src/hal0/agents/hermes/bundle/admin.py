@@ -5,17 +5,23 @@ tools the profile's key is granted and registers exactly those. A profile with
 no grant lists none, so it registers none. A call goes back to hal0, which
 checks the grant again and applies its approval gates; this piece decides
 nothing. If the list fails, no tool is registered and the reason is logged
-without the key.
+without the key. The listing is then retried in the background, with a growing
+wait, until hal0 answers: after a reboot the gateway can load before hal0-api
+does. Hermes's tool registry takes a registration at any time, so the tools
+appear for the sessions that start after a retry succeeds. The plugin health
+says ``granted_tools`` is ``not_listed`` until then.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
-from . import _http
+from . import _http, health
 
 log = logging.getLogger("hal0.bundle")
 
@@ -24,6 +30,13 @@ _TOOLSET = "hal0"
 
 #: Tools the surface offers to every paired agent; the other pieces own them.
 _NOT_OURS = frozenset({"enable_auto_memory"})
+
+#: Seconds before the first retry, doubled each time up to the cap.
+RETRY_FIRST_S = 2.0
+RETRY_MAX_S = 60.0
+
+_retry_lock = threading.Lock()
+_retrying = False
 
 
 def _rpc(method: str, params: dict[str, Any], session_id: str = "") -> Any:
@@ -77,13 +90,7 @@ def _tool(name: str) -> Callable[..., str]:
     return handler
 
 
-def register(ctx: Any) -> None:
-    try:
-        tools = granted_tools()
-    except Exception as exc:
-        # The reason is the exception's type: a message could carry a key.
-        log.warning("hal0 granted tools not listed: %s", type(exc).__name__)
-        return
+def _register_all(ctx: Any, tools: list[dict[str, Any]]) -> None:
     for tool in tools:
         schema = {
             "name": tool["name"],
@@ -91,3 +98,48 @@ def register(ctx: Any) -> None:
             "parameters": tool.get("inputSchema") or {"type": "object", "properties": {}},
         }
         ctx.register_tool(tool["name"], _TOOLSET, schema, _tool(tool["name"]))
+
+
+def _retry(ctx: Any) -> None:
+    """List again, waiting longer each time, until it works; then register and report."""
+    global _retrying
+    wait = RETRY_FIRST_S
+    try:
+        while True:
+            time.sleep(wait)
+            wait = min(wait * 2, RETRY_MAX_S)
+            try:
+                tools = granted_tools()
+            except Exception as exc:
+                log.debug("hal0 granted tools still not listed: %s", type(exc).__name__)
+                continue
+            _register_all(ctx, tools)
+            health.set_granted_tools("listed")
+            health.report_health()
+            log.info("hal0 granted tools listed after a retry: %d", len(tools))
+            return
+    finally:
+        with _retry_lock:
+            _retrying = False
+
+
+def _start_retry(ctx: Any) -> None:
+    global _retrying
+    with _retry_lock:
+        if _retrying:
+            return
+        _retrying = True
+    threading.Thread(target=_retry, args=(ctx,), daemon=True, name="hal0-granted-tools").start()
+
+
+def register(ctx: Any) -> None:
+    try:
+        tools = granted_tools()
+    except Exception as exc:
+        # The reason is the exception's type: a message could carry a key.
+        log.warning("hal0 granted tools not listed: %s", type(exc).__name__)
+        health.set_granted_tools("not_listed")
+        _start_retry(ctx)
+        return
+    health.set_granted_tools("listed")
+    _register_all(ctx, tools)

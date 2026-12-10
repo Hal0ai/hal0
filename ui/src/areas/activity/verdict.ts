@@ -81,6 +81,16 @@ export function verdict(input: VerdictInput): VerdictProblem[] {
     }
   }
 
+  for (const health of input.health) {
+    if (health.granted_tools !== 'not_listed') continue
+    out.push({
+      tone: 'warn',
+      label: health.agent,
+      tip: 'Its operator tools are not listed yet. It retries until hal0 answers.',
+      href: nowHref,
+    })
+  }
+
   if (input.engine.state === 'down') {
     out.push({
       tone: 'err',

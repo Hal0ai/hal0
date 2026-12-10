@@ -18,6 +18,14 @@ PIECES = ("provider", "memory", "map", "runs", "events", "admin")
 HERMES_PLUGIN_API = "0.23.3"
 
 _state: dict[str, str] = {}
+#: Whether the operator tools hal0 grants this profile were listed: "listed",
+#: "not_listed" (hal0 did not answer; a background retry is running), or "".
+_granted_tools = ""
+
+
+def set_granted_tools(state: str) -> None:
+    global _granted_tools
+    _granted_tools = state
 
 
 def load_piece(name: str, loader: Callable[[], object]) -> bool:
@@ -34,12 +42,14 @@ def load_piece(name: str, loader: Callable[[], object]) -> bool:
 
 def reset() -> None:
     _state.clear()
+    set_granted_tools("")
 
 
 def health() -> dict[str, Any]:
     return {
         "hermes_plugin_api": HERMES_PLUGIN_API,
         "pieces": {name: _state.get(name, "missing") for name in PIECES},
+        "granted_tools": _granted_tools,
         "degraded": [s for s in _state.values() if s.startswith("degraded:")],
     }
 

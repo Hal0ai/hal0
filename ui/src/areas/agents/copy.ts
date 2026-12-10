@@ -167,6 +167,7 @@ export const COPY: Copy = {
     toolNoDetail: 'Tool server {tool}.',
     delegate: '{name}: {kind}. Hand a task over to it.',
     degraded: 'The {piece} piece is degraded.',
+    toolsNotListed: 'Its operator tools are not listed yet. It retries until hal0 answers.',
     sharedBank: 'The bank every agent reads and writes.',
     bankCount: '{count} in {bank}.',
     openBank: 'Open {bank} in Memory',

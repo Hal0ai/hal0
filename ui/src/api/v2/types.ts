@@ -156,6 +156,8 @@ export interface MemoryItem {
 export interface PluginHealth {
   agent: string
   pieces: Record<'provider' | 'memory' | 'map' | 'runs' | 'events', 'ok' | 'degraded'>
+  /** 'not_listed': hal0 did not answer when the plugin loaded, so the agent has no operator tools yet. */
+  granted_tools?: 'listed' | 'not_listed'
 }
 
 export interface Session {

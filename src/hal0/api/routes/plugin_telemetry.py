@@ -55,6 +55,8 @@ class HealthBody(BaseModel):
     hermes_plugin_api: str = Field(max_length=40)
     pieces: dict[str, str] = Field(max_length=16)
     degraded: list[str] = Field(default_factory=list, max_length=16)
+    #: "listed", "not_listed" or "" (an older plugin that does not say).
+    granted_tools: Literal["", "listed", "not_listed"] = ""
 
 
 class EventBody(BaseModel):
@@ -100,7 +102,10 @@ async def get_plugin_health(
     if report is None:
         raise NotFound(f"no plugin health reported by {name}")
     pieces = {k: ("ok" if v == "loaded" else "degraded") for k, v in report["pieces"].items()}
-    return JSONResponse({"agent": name, "pieces": pieces})
+    body: dict[str, Any] = {"agent": name, "pieces": pieces}
+    if report.get("granted_tools"):
+        body["granted_tools"] = report["granted_tools"]
+    return JSONResponse(body)
 
 
 @router.post("/api/activity/events", status_code=202)

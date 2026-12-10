@@ -160,6 +160,41 @@ def _launcher(module: str, args: tuple[str, ...] = ()) -> str:
     return " ".join(f'"{part}"' for part in (PYTHON, "-I", "-c", code, *args))
 
 
+#: The unit hal0's API runs as, and how long the gateway waits for it to accept
+#: connections before it starts anyway. uvicorn binds its port only after the
+#: app has started, so an open port is "answering". The plugin retries its tool
+#: listing after the wait too, so a slower hal0-api costs the agent nothing it
+#: does not get back.
+#:
+#: Which address to wait on is not known when root renders the unit: root must
+#: not read hal0's config, and the render has no port (``hal0-api.service`` reads
+#: it from its own env file). The plugin bundle reads its base address from
+#: ``HAL0_API_BASE`` in the profile's ``.env`` (``bundle/_http.py``), which hal0
+#: wrote when it wired the default profile. So the wait reads that one line from
+#: ``$HERMES_HOME/.env`` when it runs, as ``hal0``, and falls back to the
+#: bundle's own default (127.0.0.1, port 8080) when the file or the line is absent. It
+#: reads nothing else from the file. ``connect_ex`` returns an error number
+#: instead of raising, which keeps the wait to expressions on one line of unit
+#: text; no double quote, backslash, ``%`` or ``$`` may appear in the code.
+API_UNIT = "hal0-api.service"
+API_WAIT_S = 60
+_API_WAIT_CODE = (
+    "import os, socket, time, urllib.parse as u; "
+    "p = os.path.join(os.environ.get('HERMES_HOME', ''), '.env'); "
+    "ls = open(p, errors='ignore').read().splitlines() if os.path.isfile(p) else []; "
+    "b = u.urlsplit(next((x.split('=', 1)[1].strip().strip(chr(34) + chr(39)) "
+    "for x in ls if x.startswith('HAL0_API_BASE=')), '')); "
+    "a = (b.hostname or '127.0.0.1', b.port or 8080); "
+    f"next((i for i in range({API_WAIT_S}) "
+    "if socket.socket().connect_ex(a) == 0 or time.sleep(1)), None)"
+)
+
+
+def _wait_for_api() -> str:
+    """The ``ExecStartPre`` line: wait for hal0-api. The ``-`` keeps it from blocking the start."""
+    return "-" + " ".join(f'"{part}"' for part in (PYTHON, "-I", "-c", _API_WAIT_CODE))
+
+
 def render_unit(uid: int) -> str:
     """The v0.22.2-shape gateway unit for ``hal0`` (uid ``uid``), on ``current/``."""
     return f"""[Unit]
@@ -168,12 +203,14 @@ After=network-online.target
 Wants=network-online.target
 After=user@{uid}.service
 Wants=user@{uid}.service
+After={API_UNIT}
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 User={GATEWAY_USER}
 Group={GATEWAY_USER}
+ExecStartPre={_wait_for_api()}
 ExecStart={_launcher("hermes_cli.main", ("gateway", "run"))}
 WorkingDirectory={HERMES_HOME}
 Environment="HOME={AGENT_HOME}"
@@ -224,6 +261,7 @@ _ALLOWED_PATHS = frozenset(
     }
 )
 _ALLOWED_EXEC = {
+    "ExecStartPre": f'-"{PYTHON}"',
     "ExecStart": f'"{PYTHON}"',
     "ExecStop": f'-"{PYTHON}"',
     "ExecStopPost": f'-"{PYTHON}"',
@@ -256,7 +294,11 @@ def validate_unit(text: str, uid: int) -> list[str]:
     for key in ("User", "Group"):
         if identity[key] != [GATEWAY_USER]:
             problems.append(f"{key}= must be exactly {GATEWAY_USER} (got {identity[key]})")
-    for needle in (f"After=user@{uid}.service", f"Wants=user@{uid}.service"):
+    for needle in (
+        f"After=user@{uid}.service",
+        f"Wants=user@{uid}.service",
+        f"After={API_UNIT}",
+    ):
         if needle not in text.splitlines():
             problems.append(f"missing {needle}")
     if f"{HERMES_RELEASE_ROOT}/releases/" in text:
@@ -344,6 +386,11 @@ def unit_stale_reason(text: str) -> str | None:
             f"the hermes-gateway unit's TimeoutStopSec={stop} is shorter than the "
             f"{TIMEOUT_STOP_SEC} s hal0 renders, so systemd can SIGKILL the gateway "
             "mid-drain (#2895)"
+        )
+    if f"After={API_UNIT}" not in text.splitlines():
+        return (
+            f"the hermes-gateway unit does not start after {API_UNIT}, so after a "
+            "reboot the agent can load before hal0 answers"
         )
     return None
 

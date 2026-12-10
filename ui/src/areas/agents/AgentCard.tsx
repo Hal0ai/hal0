@@ -10,10 +10,17 @@ export function degradedPiece(health: PluginHealth | null): string | null {
   return bad ? bad[0] : null
 }
 
-/** The mark on an agent's row when a piece of its plugin is degraded. Nothing when all is well. */
-export function HealthMark({ health }: { health: PluginHealth | null }) {
+/** What is wrong with the plugin, as a tip: a degraded piece, else tools not listed. Null when all is well. */
+export function healthTip(health: PluginHealth | null): string | null {
   const piece = degradedPiece(health)
-  return piece ? <StateMark tone="warn" tip={fill(String(COPY.tip.degraded), { piece })} /> : null
+  if (piece) return fill(String(COPY.tip.degraded), { piece })
+  return health?.granted_tools === 'not_listed' ? String(COPY.tip.toolsNotListed) : null
+}
+
+/** The mark on an agent's row when its plugin is degraded. Nothing when all is well. */
+export function HealthMark({ health }: { health: PluginHealth | null }) {
+  const tip = healthTip(health)
+  return tip ? <StateMark tone="warn" tip={tip} /> : null
 }
 
 /** The mark with its own health read. */

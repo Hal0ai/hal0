@@ -51,6 +51,10 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     monkeypatch.delenv("HAL0_RUN_ID", raising=False)
     monkeypatch.delenv("HAL0_PROJECT", raising=False)
     health.reset()
+    from hal0.agents.hermes.bundle import admin
+
+    # No real thread in a test: the retry tests drive admin._retry themselves.
+    monkeypatch.setattr(admin, "_start_retry", lambda ctx: None)
     return fake
 
 

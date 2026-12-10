@@ -53,7 +53,13 @@ def test_render_matches_the_normalised_upstream_v0_22_2_unit() -> None:
     upstream = gu.normalise_text((FIXTURES / "gateway-unit-v0.22.2.service").read_text())
     assert "TimeoutStopSec=70" in upstream.splitlines()
     sized = upstream.replace("TimeoutStopSec=70", f"TimeoutStopSec={regen.TIMEOUT_STOP_SEC}")
-    assert _norm(regen.render_unit(UID)) == _norm(sized)
+    # hal0 adds two things upstream does not write: it starts after hal0-api and waits for it.
+    ours = "\n".join(
+        line
+        for line in regen.render_unit(UID).splitlines()
+        if line != f"After={regen.API_UNIT}" and not line.startswith("ExecStartPre=")
+    )
+    assert _norm(ours) == _norm(sized)
     path_line = next(ln for ln in upstream.splitlines() if ln.startswith('Environment="PATH='))
     assert path_line in regen.render_unit(UID).splitlines()
 
@@ -74,6 +80,73 @@ def test_render_uses_only_fixed_current_paths_and_the_given_uid() -> None:
     assert regen.validate_unit(text, 1234) == []
 
 
+def test_render_starts_after_hal0_api_and_waits_for_it_without_blocking() -> None:
+    text = regen.render_unit(UID)
+    lines = text.splitlines()
+    assert "After=hal0-api.service" in lines
+    (pre,) = [ln for ln in lines if ln.startswith("ExecStartPre=")]
+    assert pre.startswith('ExecStartPre=-"/var/lib/hal0/hermes/current/venv/bin/python" "-I" "-c"')
+    assert "connect_ex" in pre and "HAL0_API_BASE" in pre
+    assert lines.index(pre) < lines.index(next(ln for ln in lines if ln.startswith("ExecStart=")))
+    assert regen.validate_unit(text, UID) == []
+    assert regen.unit_stale_reason(text) is None
+
+
+def _run_wait(code: str, home: Path, *, timeout: float = 30) -> tuple[int, float]:
+    import os
+    import sys
+    import time
+
+    env = {"PATH": os.environ.get("PATH", ""), "HERMES_HOME": str(home)}
+    start = time.monotonic()
+    done = subprocess.run([sys.executable, "-I", "-c", code], env=env, timeout=timeout, check=False)
+    return done.returncode, time.monotonic() - start
+
+
+def test_the_wait_reads_the_bundles_base_address_from_the_profile_env(tmp_path: Path) -> None:
+    import socket
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+    try:
+        # A port that is not 8080, quoted the way a dotenv writer may quote it.
+        (tmp_path / ".env").write_text(
+            f'HAL0_AGENT_NAME=x\nHAL0_API_BASE="http://127.0.0.1:{port}"\n', encoding="utf-8"
+        )
+        code, took = _run_wait(regen._API_WAIT_CODE, tmp_path)
+        assert code == 0 and took < 10  # it saw the open port at once, not after 60 s
+    finally:
+        srv.close()
+
+
+def test_the_wait_gives_up_and_lets_the_gateway_start(tmp_path: Path) -> None:
+    import socket
+
+    held = socket.socket()
+    held.bind(("127.0.0.1", 0))
+    port = held.getsockname()[1]
+    held.close()  # nothing listens there now
+    (tmp_path / ".env").write_text(f"HAL0_API_BASE=http://127.0.0.1:{port}\n", encoding="utf-8")
+    short = regen._API_WAIT_CODE.replace(f"range({regen.API_WAIT_S})", "range(2)")
+    code, took = _run_wait(short, tmp_path)
+    assert code == 0 and took >= 1  # it waited, then returned
+
+
+def test_the_wait_without_an_env_file_falls_back_to_the_default_address(tmp_path: Path) -> None:
+    short = regen._API_WAIT_CODE.replace(f"range({regen.API_WAIT_S})", "range(1)")
+    assert _run_wait(short, tmp_path)[0] == 0  # no file, no line: no crash
+    assert "'127.0.0.1'" in regen._API_WAIT_CODE and "or 8080" in regen._API_WAIT_CODE
+
+
+def test_the_wait_code_is_safe_in_a_unit_line() -> None:
+    code = regen._API_WAIT_CODE
+    assert not any(ch in code for ch in ('"', "\\", "%", "$", "\n"))
+    # It reads HAL0_API_BASE and nothing else from the env file.
+    assert code.count("HAL0_") == 1
+
+
 def test_the_render_is_detected_as_current_shape() -> None:
     assert not regen.unit_is_old_shape(regen.render_unit(UID))
     assert regen.unit_is_old_shape((FIXTURES / "gateway-unit-3ef6bbd2.service").read_text())
@@ -86,14 +159,16 @@ def test_stale_reason_accepts_only_hal0s_launcher() -> None:
     # The unit every 1.6.x box has differs from the render only in TimeoutStopSec=70 (#2895).
     v022_stop = regen.unit_stale_reason(gu.normalise_text(v022)) or ""
     assert "TimeoutStopSec=70" in v022_stop
-    assert (
-        regen.unit_stale_reason(
-            gu.normalise_text(v022).replace(
-                "TimeoutStopSec=70", f"TimeoutStopSec={regen.TIMEOUT_STOP_SEC}"
-            )
-        )
-        is None
+    sized = gu.normalise_text(v022).replace(
+        "TimeoutStopSec=70", f"TimeoutStopSec={regen.TIMEOUT_STOP_SEC}"
     )
+    # Without the hal0-api ordering the agent can load before hal0 answers.
+    assert regen.unit_stale_reason(sized) is not None
+    assert regen.API_UNIT in (regen.unit_stale_reason(sized) or "")
+    ordered = sized.replace(
+        "StartLimitIntervalSec=0", f"After={regen.API_UNIT}\nStartLimitIntervalSec=0"
+    )
+    assert regen.unit_stale_reason(ordered) is None
     old = (FIXTURES / "gateway-unit-3ef6bbd2.service").read_text()
     assert "predates Hermes 0.22" in (regen.unit_stale_reason(old) or "")
     shim = (FIXTURES / "gateway-unit-upstream-shim.service").read_text()

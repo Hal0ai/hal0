@@ -184,6 +184,17 @@ describe('the agent list', () => {
     expect(mark.getAttribute('data-tip')).toContain('memory')
     m.unmount()
   })
+
+  test('test_tools_not_listed_shows_a_warn_mark_and_listed_shows_none', () => {
+    const pieces = { provider: 'ok', memory: 'ok', map: 'ok', runs: 'ok', events: 'ok' } as const
+    const late = mount(<HealthMark health={{ agent: 'scout', pieces, granted_tools: 'not_listed' }} />)
+    expect(late.q('.u-mark').className).toContain('u-mark-warn')
+    expect(late.q('.u-mark').getAttribute('data-tip')).toBe(COPY.tip.toolsNotListed)
+    late.unmount()
+    const fine = mount(<HealthMark health={{ agent: 'scout', pieces, granted_tools: 'listed' }} />)
+    expect(fine.container.querySelector('.u-mark')).toBeNull()
+    fine.unmount()
+  })
 })
 
 describe('the grants drawer', () => {
