@@ -285,3 +285,109 @@ def test_one_retry_thread_at_a_time(ctx: FakeCtx, monkeypatch) -> None:
     _REAL_START(ctx)
     _REAL_START(ctx)
     assert len(started) == 1 and started[0]["daemon"] is True
+
+
+def _bound_scope(monkeypatch, bound):
+    """A stand-in for the pin's ``agent.secret_scope``: reads work only where ``bound`` is set,
+    the way ``hermes_scope._STATE`` (a ContextVar) binds a profile to a thread's context."""
+    import sys
+    import types
+
+    def get_secret(name: str, default: str | None = None) -> str | None:
+        if not bound.get():
+            raise RuntimeError("no profile secret scope")
+        return {"HAL0_AGENT_NAME": "worker"}.get(name, default)
+
+    pkg = types.ModuleType("agent")
+    mod = types.ModuleType("agent.secret_scope")
+    mod.get_secret = get_secret  # type: ignore[attr-defined]
+    pkg.secret_scope = mod  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "agent", pkg)
+    monkeypatch.setitem(sys.modules, "agent.secret_scope", mod)
+
+
+def test_a_plain_thread_cannot_read_the_scope_but_the_retry_runs_in_the_registering_context(
+    ctx: FakeCtx, monkeypatch, caplog
+) -> None:
+    import contextvars
+    import threading
+
+    from hal0.agents.hermes.bundle import admin, health
+
+    bound: contextvars.ContextVar[bool] = contextvars.ContextVar("bound", default=False)
+    _bound_scope(monkeypatch, bound)
+    health.reset()
+    up = {"yes": False}
+
+    def call(method: str, path: str, body: dict | None = None, **_: object):
+        _http.agent_name()  # every request reads the profile scope first
+        if not up["yes"]:
+            raise OSError("connection refused")
+        if path == "/mcp":
+            return _listing("slot_list")
+        return {"ok": True}
+
+    monkeypatch.setattr(_http, "call", call)
+    monkeypatch.setattr(admin.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(admin, "_retrying", False)
+    bound.set(True)  # the registering thread has the profile bound
+
+    # The old way: a plain thread starts with an empty context, so the listing fails at the read.
+    seen: list[BaseException] = []
+
+    def plain() -> None:
+        try:
+            admin.granted_tools()
+        except BaseException as exc:
+            seen.append(exc)
+
+    t = threading.Thread(target=plain)
+    t.start()
+    t.join(5)
+    assert seen and isinstance(seen[0], _http.Hal0Error) and seen[0].status == 401
+
+    # The fixed way: register fails (hal0 not up), the thread runs in a copy of this context.
+    admin.register(ctx)
+    assert ctx.tools == {}
+    # conftest stubs _start_retry; start the real one.
+    _REAL_START(ctx)
+    up["yes"] = True
+    for thread in threading.enumerate():
+        if thread.name == "hal0-granted-tools":
+            thread.join(10)
+    assert set(ctx.tools) == {"slot_list"}
+    assert health.health()["granted_tools"] == "listed"
+
+
+def test_retry_failures_are_logged_at_warning_when_they_start_or_change(
+    calls: Calls, ctx: FakeCtx, monkeypatch, caplog
+) -> None:
+    import logging
+
+    from hal0.agents.hermes.bundle import admin
+
+    errors = [
+        OSError("a"),
+        OSError("b"),  # the same class again: not logged at warning
+        _http.Hal0Error(401, "h0k_SECRET"),  # a different class: logged
+        _http.Hal0Error(401, "h0k_SECRET"),
+    ]
+    waits: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) <= len(errors):
+            calls.error = errors[len(waits) - 1]
+        else:
+            calls.error = None
+            calls.answers[("POST", "/mcp")] = _listing()
+
+    monkeypatch.setattr(admin.time, "sleep", sleep)
+    with caplog.at_level(logging.DEBUG, logger="hal0.bundle"):
+        admin._retry(ctx)
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warned == [
+        "hal0 granted tools still not listed after a retry: OSError",
+        "hal0 granted tools still not listed after a retry: Hal0Error (status 401)",
+    ]
+    assert "h0k_SECRET" not in caplog.text
