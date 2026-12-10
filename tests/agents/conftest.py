@@ -16,9 +16,17 @@ default for the duration of that test.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from hal0.agents import hermes_provision as hp
+
+
+@pytest.fixture(autouse=True)
+def _soul_record_in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the default profile's SOUL.md render record out of the real state directory."""
+    monkeypatch.setattr(hp, "SOUL_RENDER_RECORD", tmp_path / "state" / "soul-render.sha256")
 
 
 @pytest.fixture(autouse=True)

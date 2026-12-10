@@ -18,8 +18,8 @@ never built from raw input:
   and mode 0644 (what Hermes seeds) for a new one;
 * the text is capped, must be UTF-8, and holds no NUL.
 
-The text is read by Hermes when a session starts, so a change reaches a new chat and
-the next gateway restart, not a chat already running.
+The text is read by Hermes when a session's prompt is built, so a change reaches new
+chats, not a chat already open.
 """
 
 from __future__ import annotations

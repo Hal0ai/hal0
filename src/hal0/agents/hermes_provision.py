@@ -5226,9 +5226,11 @@ def _atomic_write_if_changed(
     return _atomic_write(path, content, mode=mode), True
 
 
-#: The hash of the SOUL.md hal0 last rendered for the default profile. It lives in the root-only
-#: secrets directory, out of the agent's reach, so an agent cannot make an edit look like a render.
-SOUL_RENDER_RECORD = Path("/var/lib/hal0/secrets/agents/hermes-soul.sha256")
+#: The hash of the SOUL.md hal0 last rendered for the default profile, kept in the provisioning
+#: state directory. Provisioning runs as the service account (it refuses root), so this is the
+#: one place it can write; the agent runs as the same account today and could edit the record,
+#: but all that buys it is hal0 replacing or keeping text the agent could already write itself.
+SOUL_RENDER_RECORD = _DEFAULT_STATE_ROOT / "soul-render.sha256"
 
 
 def _soul_record_state(record: Path) -> str | None:
@@ -5245,8 +5247,8 @@ def _write_soul(path: Path, rendered: str) -> tuple[str, bool, bool]:
     Returns ``(sha256 of the file's text, wrote, kept_operator_text)``. The file is replaced only
     when it is absent, when it equals what was last rendered (the recorded hash), or when no
     record exists yet (a box from before the record: its file is taken as the template once).
-    A record that cannot be read keeps the file, so a pass without the right to read it never
-    destroys an edit. Operator edits go through ``PUT /api/identity/agents/{name}/instructions``.
+    A record that cannot be read, or cannot be written, keeps the file: the record is written
+    before the file, so a pass without the right to keep it never replaces text it cannot protect. Operator edits go through ``PUT /api/identity/agents/{name}/instructions``.
     """
     record = SOUL_RENDER_RECORD
     recorded = _soul_record_state(record)
@@ -5260,12 +5262,15 @@ def _write_soul(path: Path, rendered: str) -> tuple[str, bool, bool]:
         return content_hash(current), False, True
     if current is not None and recorded and content_hash(current) != recorded:
         return content_hash(current), False, True
-    sha, wrote = _atomic_write_if_changed(path, rendered)
+    sha = content_hash(rendered)
+    # The record goes first: a file replaced with no record to protect it would be replaced
+    # again on every pass, destroying an operator edit. No record, no replacement.
     try:
-        nofollow.write_file(record, sha, mode=0o600, create_dirs=True, mkdir_mode=SECRETS_DIR_MODE)
+        nofollow.write_file(record, sha, mode=0o644, create_dirs=True)
     except OSError as exc:
-        # Without a record the next pass takes the file as the template again: log it once.
         log.warning("hermes.soul_record_unwritten", error=type(exc).__name__)
+        return (content_hash(current) if current is not None else sha), False, True
+    _sha, wrote = _atomic_write_if_changed(path, rendered)
     return sha, wrote, False
 
 

@@ -3591,7 +3591,6 @@ def _soul_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # type: ignor
     monkeypatch.setattr(hp, "RUNTIME_SNAPSHOT_DIR", tmp_path)
     monkeypatch.setattr(hp, "ETC_HAL0_AGENT_SKILLS", tmp_path / "etc" / "hal0" / "agent-skills")
     monkeypatch.setattr(hp, "HAL0_BUNDLED_SKILLS", tmp_path / "no-skills")
-    monkeypatch.setattr(hp, "SOUL_RENDER_RECORD", tmp_path / "vault" / "hermes-soul.sha256")
     io = hp.InstallIO(
         fetch_slots=lambda: [], fetch_model_contexts=lambda: {}, http_get=lambda *_a, **_kw: 0
     )
@@ -3615,6 +3614,22 @@ def test_an_operator_edit_of_soul_md_survives_the_next_provisioning_pass(
     assert hp.SOUL_RENDER_RECORD.read_text().strip() == hp.content_hash(rendered)
     run()
     assert soul.read_text() == "Always answer in French.\n"
+
+
+def test_an_edit_survives_when_the_record_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermes_home, run = _soul_world(tmp_path, monkeypatch)
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("a file where the vault directory should be")
+    monkeypatch.setattr(hp, "SOUL_RENDER_RECORD", blocker / "hermes-soul.sha256")
+    soul = hermes_home / "SOUL.md"
+    soul.write_text("Always answer in French.\n")
+    for _ in range(2):
+        out = run()
+        assert soul.read_text() == "Always answer in French.\n"
+        assert out.details["rendered"]["SOUL.md"]["kept_operator_text"] is True
+    assert blocker.read_text() == "a file where the vault directory should be"  # no record made
 
 
 def test_soul_md_is_rendered_when_absent_or_unrecorded(
