@@ -203,7 +203,7 @@ export const COPY: Copy = {
     delegateGrant: '{agent} can hand work to {name}',
     jobGrant: '{agent} can use the {job} slot',
     kindPick: 'Which agent is it?',
-    nameHint: 'Lower case letters, digits and dashes. It starts with a letter.',
+    nameHint: 'Lower case letters, digits and dashes. It starts with a letter. Some words are kept.',
     labelHint: 'Names the place the agent runs, such as the laptop.',
     rotated: 'The new key is shown one time.',
     revokeInstall: 'Revoke {label}',
@@ -291,6 +291,7 @@ export const COPY: Copy = {
     keyNote: 'For an agent that cannot sign in. The key is shown one time.',
     memoryNote: 'Paste this in the agent to turn on automatic memory.',
     nameInvalid: 'Use 1 to 32 lower case letters, digits or dashes, starting with a letter.',
+    nameReserved: 'Taken: operator, admin, anonymous, shared, unknown, unresolved, hal0 and hal0-*.',
     labelRequired: 'Give the install a label.',
     addFailed: 'The install was not added.',
     rotateBody: 'The current key stops working at once. You get a new one to install on that machine.',
@@ -347,4 +348,10 @@ export const HOOK_COMMAND: Partial<Record<AgentKind, string>> = {
   'claude-code': 'hal0-hooks install --kind claude-code --server {url}/mcp',
   codex: 'hal0-hooks install --kind codex --server {url}/mcp',
   'oh-my-pi': 'hal0-hooks install --kind omp --server {url}/mcp',
+}
+
+/** Names no new agent may take; the server refuses them too (identity records). */
+const RESERVED_NAMES = ['operator', 'admin', 'anonymous', 'shared', 'unknown', 'unresolved']
+export function isReservedName(name: string): boolean {
+  return RESERVED_NAMES.includes(name) || name.startsWith('hal0') || name.startsWith('hermes__')
 }

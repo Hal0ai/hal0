@@ -2790,6 +2790,43 @@ def check_agent_identity_secret(*, path: Path | None = None) -> Check:
     return Check(key, label, _PASS, f"{secret}: regular file, owner and mode 0600 OK")
 
 
+def check_reserved_agent_names(*, path: Path | None = None) -> Check:
+    """Agents stored under a name hal0 now reserves for new agents (#4646).
+
+    Such an agent is not renamed and still loads; the row only says so, because
+    its name can read as a namespace memory treats specially (``shared``) or as
+    a caller kind. The database is opened read-only and is never created.
+    """
+    key, label = "reserved-agent-names", "Reserved agent names"
+    from hal0.identity.records import is_reserved_agent_name
+
+    db = path if path is not None else paths.db_path()
+    try:
+        os.stat(db)
+        conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+        try:
+            names = [r[0] for r in conn.execute("SELECT name FROM identity_agent ORDER BY name")]
+        finally:
+            conn.close()
+    except FileNotFoundError:
+        return Check(key, label, _PASS, "no agents yet")
+    except (OSError, sqlite3.Error):
+        return Check(key, label, _PASS, "not readable here; skipped")
+    held = [n for n in names if is_reserved_agent_name(n)]
+    if not held:
+        return Check(key, label, _PASS, f"{len(names)} agents, none under a reserved name")
+    listed = ", ".join(repr(n) for n in held)
+    return Check(
+        key,
+        label,
+        _WARN,
+        f"{'agent' if len(held) == 1 else 'agents'} {listed} "
+        f"{'has a name' if len(held) == 1 else 'have names'} hal0 now keeps back from new agents; "
+        "still working, not renamed. Make a new agent under another name and move its "
+        "installs, then delete this one",
+    )
+
+
 def check_bridge_store(
     *,
     path: Path | None = None,
@@ -5158,6 +5195,7 @@ def build_all_checks(base: str | None = None) -> list[Check]:
         _row(check_hermes_profiles_mcp, auth=auth_payload),
         _row(check_hermes_default_memory),
         _row(check_agent_identity_secret),
+        _row(check_reserved_agent_names),
         _row(check_bridge_store, api_running=payloads["health"] is not None),
         _row(check_agent_bridge, base=base),
         _row(check_hermes_generation_extras),

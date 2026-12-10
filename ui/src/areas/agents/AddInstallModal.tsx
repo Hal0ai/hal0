@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useAddInstall, useCreateAgent } from '../../api/v2/agents'
 import type { Agent, AgentKind, Install } from '../../api/v2/types'
 import { Banner, Button, CopyButton, Field, Modal, Segmented, TextInput, copyWithToast } from '../../ui'
-import { COPY, HOOK_COMMAND, KIND_LABEL, MCP_COMMAND, fill } from './copy'
+import { COPY, HOOK_COMMAND, KIND_LABEL, MCP_COMMAND, fill, isReservedName } from './copy'
 import { KeyShown, useDropKeyResults } from './KeyShown'
 import './agents.css'
 
@@ -54,7 +54,9 @@ export function AddInstallModal({ agent, install, open, onClose, baseUrl }: AddI
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, agent?.name, install?.id])
 
-  const nameValid = agent !== null || /^[a-z][a-z0-9-]{0,31}$/.test(name)
+  const nameShape = agent !== null || /^[a-z][a-z0-9-]{0,31}$/.test(name)
+  const nameKept = agent === null && isReservedName(name)
+  const nameValid = nameShape && !nameKept
   const labelOk = label.trim().length > 0
   const canShowKey = nameValid && labelOk
 
@@ -130,7 +132,7 @@ export function AddInstallModal({ agent, install, open, onClose, baseUrl }: AddI
         <>
           <p className="agents-note">{String(COPY.text.keyNote)}</p>
           {agent ? null : (
-            <Field label={COPY.label.name} tip={COPY.tip.nameHint} error={nameValid ? undefined : String(COPY.text.nameInvalid)}>
+            <Field label={COPY.label.name} tip={COPY.tip.nameHint} error={nameValid ? undefined : String(nameShape ? COPY.text.nameReserved : COPY.text.nameInvalid)}>
               <TextInput value={name} onChange={setName} label={COPY.label.name} />
             </Field>
           )}
