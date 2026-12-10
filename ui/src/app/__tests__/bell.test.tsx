@@ -8,6 +8,7 @@ import { COPY } from '../copy'
 let approvals: unknown[] = []
 let posts: string[] = []
 let approvalsDown = false
+let approveAnswer = '{}'
 let slots: unknown[] = []
 let pulls: unknown[] = []
 
@@ -15,6 +16,7 @@ beforeEach(() => {
   approvals = []
   posts = []
   approvalsDown = false
+  approveAnswer = '{}'
   slots = []
   pulls = []
   vi.stubGlobal(
@@ -23,7 +25,7 @@ beforeEach(() => {
       if (init?.method === 'POST') {
         posts.push(String(url))
         approvals = []
-        return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+        return new Response(approveAnswer, { status: 200, headers: { 'content-type': 'application/json' } })
       }
       if (String(url).endsWith('/api/agent/approvals')) {
         if (approvalsDown) return new Response('{}', { status: 500 })
@@ -110,6 +112,27 @@ describe('bell', () => {
     expect(m.all('.app-bell-row[data-kind=pull] button').map((b) => b.textContent)).toEqual([COPY.action.retry, COPY.action.clear])
     await m.click('.app-bell-row[data-kind=pull] button')
     await waitForDom(() => posts.includes('/api/models/m1/pull'), 'retry post')
+    m.unmount()
+  })
+  test('test_the_row_names_the_agent_not_its_client_id', async () => {
+    approvals = [{ ...queued, client_id: 'agent:hermes' }]
+    const m = mount(<Bell />)
+    await waitForDom(() => m.container.querySelector('[data-testid=bell-count]') !== null, 'count')
+    await m.click('.app-bell-btn')
+    expect(m.text()).toContain('hermes wants slot_delete')
+    expect(m.text()).not.toContain('agent:')
+    m.unmount()
+  })
+  test('test_an_approved_call_that_failed_stays_as_a_row_until_cleared', async () => {
+    approvals = [{ ...queued, tool: 'slot_restart', client_id: 'agent:hermes' }]
+    approveAnswer = JSON.stringify({ approval: { id: 'ap1', tool: 'slot_restart', client_id: 'agent:hermes', state: 'failed', error: 'slot.not_found' } })
+    const m = mount(<Bell />)
+    await waitForDom(() => m.container.querySelector('[data-testid=bell-count]') !== null, 'count')
+    await m.click('.app-bell-btn')
+    await m.click('.app-bell-row button:nth-of-type(2)')
+    await waitForDom(() => m.text().includes('slot_restart failed after you approved it: slot.not_found'), 'failed row')
+    await m.click('.app-bell-row button')
+    await waitForDom(() => m.container.querySelector('.app-bell-row') === null, 'cleared')
     m.unmount()
   })
 })

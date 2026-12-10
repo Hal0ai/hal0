@@ -44,6 +44,7 @@ import {
 } from '@tanstack/react-query'
 import { apiDelete, apiGet, apiPost, apiPut, Hal0Error } from '../client'
 import { ENDPOINTS } from '../endpoints'
+import { noteDecision } from './approvalOutcomes'
 import type { CommandApprovalsMode, CommandApprovalsResult } from './useHermesCommandApprovals'
 import type { UnitLogs } from './useServices'
 
@@ -482,8 +483,13 @@ export function useApproveApproval() {
   const qc = useQueryClient()
   return useMutation({
     // TODO endpoints.ts (ui-sweep-b owns) — inline paths for now
-    mutationFn: (id: string) =>
-      apiPost<unknown>(`/api/agent/approvals/${encodeURIComponent(id)}/approve`),
+    mutationFn: async (entry: string | ApprovalEntry) => {
+      const sent = typeof entry === 'string' ? { id: entry } : entry
+      const answer = await apiPost<unknown>(`/api/agent/approvals/${encodeURIComponent(sent.id)}/approve`)
+      // The call runs when it is approved; a failure is in the answer and would otherwise go unseen.
+      noteDecision(sent, answer)
+      return answer
+    },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['agents', 'approvals'] }),
   })
 }

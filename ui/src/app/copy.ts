@@ -39,6 +39,7 @@ export const COPY: Copy = {
     bellUnavailable: 'Could not check for items that need you.',
     approvalAsk: (agent: string, tool: string, arg: string, waiting: string) =>
       `${agent} wants ${tool}${arg ? ` · ${arg}` : ''}.${waiting ? ` Waiting ${waiting}.` : ''}`,
+    callFailed: (agent: string, tool: string, error: string) => `${agent}'s ${tool} failed after you approved it${error ? `: ${error.slice(0, 120)}` : ''}.`,
     restartFailed: 'Could not restart. Try again.',
     retryFailed: 'Could not retry. Try again.',
     approvalFailed: 'Could not answer. Try again.',

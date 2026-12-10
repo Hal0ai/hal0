@@ -1,3 +1,4 @@
+import { useFailedCalls, type FailedCall } from '../api/hooks/approvalOutcomes'
 import { useApprovalList, type ApprovalEntry } from '../api/hooks/useAgents'
 import { usePullsList } from '../api/hooks/useModels'
 import { useSlots } from '../api/hooks/useSlots'
@@ -7,6 +8,7 @@ import type { Route } from './route'
 /** One row in the bell. `kind` picks the actions the row offers. */
 export type Notice =
   | { kind: 'approval'; key: string; approval: ApprovalEntry; go: Route }
+  | { kind: 'failed-call'; key: string; call: FailedCall }
   | { kind: 'slot'; key: string; name: string; go: Route }
   | { kind: 'pull'; key: string; modelId: string; name: string }
   | { kind: 'update'; key: string; version: string; go: Route }
@@ -41,8 +43,10 @@ export function useNotices(): Notices {
   const updates = useUpdateState()
   const drift = useSlotDrift()
 
+  const failedCalls = useFailedCalls()
   const items: Notice[] = []
   for (const a of approvals.data?.approvals ?? []) items.push({ kind: 'approval', key: `approval:${a.id}`, approval: a, go: { area: 'agents', params: {} } })
+  for (const c of failedCalls) items.push({ kind: 'failed-call', key: `failed-call:${c.id}`, call: c })
   for (const s of slots.data ?? []) {
     if (s.state === 'failed' || s.container_status === 'crashed') items.push({ kind: 'slot', key: `slot:${s.name}`, name: s.name, go: { area: 'slots', tab: 'slots', id: s.name, params: {} } })
   }
