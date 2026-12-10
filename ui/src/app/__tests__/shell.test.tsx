@@ -68,7 +68,7 @@ describe('shell', () => {
     const input = m.q('[data-testid=sign-in] input') as HTMLInputElement
     expect(input.type).toBe('password')
     expect(input.autocomplete).toBe('current-password')
-    expect(input.placeholder).toBe('admin key')
+    expect(input.placeholder).toBe('sign-in key')
     m.unmount()
   })
   test('test_refused_action_asks_in_a_modal_over_the_app_and_retries_once', async () => {
@@ -122,14 +122,35 @@ test.each([true, false])('sign out handles route success=%s', async (success) =>
   })
   vi.stubGlobal('fetch', fetch)
   const m = mount(<AuthGate><Shell /></AuthGate>, { queryData: [[['auth-status'], status]] })
-  expect(m.q('.app-session').textContent).toContain('Admin')
-  await m.click('.app-session button')
+  expect(m.q('.app-topbar').textContent).toContain('Admin')
+  await act(async () => {
+    m.all('.app-topbar button').at(-1)?.click()
+  })
   await vi.waitFor(async () => {
     await act(async () => {})
     if (success) expect(m.all('[data-testid=sign-in]')).toHaveLength(1)
     else expect(m.text()).toContain('Could not sign out. Try again.')
   })
   expect(fetch).toHaveBeenCalledWith('/api/auth/logout', expect.objectContaining({ method: 'POST' }))
-  expect(m.all('.app-session')).toHaveLength(success ? 0 : 1)
+  expect(m.all('.app-topbar')).toHaveLength(success ? 0 : 1)
   m.unmount()
+})
+
+describe('session chip', () => {
+  test('test_browsing_without_a_session_offers_sign_in_that_opens_the_key_form', async () => {
+    const status = { auth_required: false, has_admin_key: true, lan_exposed: true, admin_gated: true, admin_sign_in_required: false, tier: 'anon' }
+    vi.stubGlobal('fetch', vi.fn(async (path: string) => (path === '/api/auth/status' ? Response.json(status) : Response.json([]))))
+    const m = mount(<AuthGate><Shell /></AuthGate>, { queryData: [[['auth-status'], status]] })
+    const btn = m.all('.app-topbar button').find((b) => b.textContent === String(COPY.action.signIn)) as HTMLButtonElement
+    await act(async () => btn.click())
+    expect(document.querySelectorAll('[data-testid=sign-in-challenge]')).toHaveLength(1)
+    m.unmount()
+  })
+  test('test_no_key_set_shows_no_sign_in', () => {
+    const status = { auth_required: false, has_admin_key: false, lan_exposed: false, admin_gated: false, admin_sign_in_required: false, tier: 'anon' }
+    vi.stubGlobal('fetch', vi.fn(async (path: string) => (path === '/api/auth/status' ? Response.json(status) : Response.json([]))))
+    const m = mount(<AuthGate><Shell /></AuthGate>, { queryData: [[['auth-status'], status]] })
+    expect(m.all('.app-topbar button').some((b) => b.textContent === String(COPY.action.signIn))).toBe(false)
+    m.unmount()
+  })
 })

@@ -197,6 +197,11 @@ add('POST', new RegExp(`^/api/runs/${ID}/stop$`), (m, _r, s) => {
   if (r) r.state = 'cancelled'
   return ok({ ok: true })
 })
+// The top-bar bell reads these on every page: nothing waits, so it stays quiet.
+add('GET', /^\/api\/agent\/approvals$/, () => ok({ approvals: [] }))
+add('GET', /^\/api\/models\/pulls$/, () => ok([]))
+add('GET', /^\/api\/updates\/state$/, () => ok({}))
+add('GET', /^\/api\/updates\/slot-drift$/, () => ok({ count: 0, slots: [] }))
 add('GET', new RegExp(`^/api/runs/${ID}/approvals$`), (_m, _r, s) => ok({ approvals: s.approvals }))
 add('POST', new RegExp(`^/api/runs/approvals/${ID}$`), () => ok({ ok: true }))
 add('GET', new RegExp(`^/api/agents/${ID}/plugin-health$`), (m) => ok({ ...PLUGIN_HEALTH, agent: seg(m) }))

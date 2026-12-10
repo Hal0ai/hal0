@@ -65,13 +65,70 @@
   min-height: 0;
   min-width: 0;
 }
-.app-session {
+.app-topbar {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-2);
   padding: var(--space-1) var(--space-4);
   border-bottom: var(--border-w) solid var(--line);
+  min-height: var(--space-7);
+}
+.app-bell {
+  position: relative;
+  margin-right: auto;
+}
+.app-bell-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-1);
+  color: var(--fg-2);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.app-bell-btn:hover {
+  color: var(--fg);
+}
+.app-bell-count {
+  margin-left: var(--space-1);
+  color: var(--warn);
+  font-size: var(--text-xs);
+}
+.app-bell-panel {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 20;
+  min-width: calc(var(--chip-w-lg) * 2);
+  max-width: calc(var(--chip-w-lg) * 3);
+  padding: var(--space-2);
+  background: var(--bg-2);
+  border: var(--border-w) solid var(--line);
+}
+.app-bell-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.app-bell-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+}
+.app-bell-text {
+  flex: 1 1 var(--chip-w-lg);
+}
+.app-bell-acts {
+  display: flex;
+  gap: var(--space-1);
+}
+.app-bell-empty {
+  margin: 0;
+  color: var(--fg-2);
 }
 .app-main[data-area='chat'],
 .app-main[data-area='agents'] {
