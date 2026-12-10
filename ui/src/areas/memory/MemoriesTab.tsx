@@ -6,6 +6,7 @@ import type { MemoryItem } from '../../api/v2/types'
 import { KINDS, shortDate, type MemoryFilters } from './filter'
 import { GraphView } from './GraphView'
 import { BankPicker } from './BankPicker'
+import { BankBar } from './BankBar'
 import { TagChip } from './TagChip'
 import { MEMORY_PAGE } from '../../api/v2/memory'
 import { COPY, text } from './copy'
@@ -193,6 +194,7 @@ export function MemoriesTab(props: MemoriesTabProps) {
 
   return (
     <>
+      <BankBar bank={bank} row={current} />
       <div className="mm-filters">
         <BankPicker banks={banks} bank={bank} onBank={onBank} fallbackCount={total} />
         <SearchBox value={filters.q} onSearch={(q) => onFilter({ q })} />

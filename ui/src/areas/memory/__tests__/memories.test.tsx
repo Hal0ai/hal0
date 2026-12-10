@@ -363,6 +363,106 @@ describe('empty bank', () => {
   })
 })
 
+describe('bank bar (#4649)', () => {
+  const route = { area: 'memory', tab: 'memories', params: { bank: 'hal0:shared' } } as const
+  const keyOn = (el: HTMLElement, init: KeyboardEventInit) => act(async () => { el.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })) })
+  const typeArea = (el: HTMLTextAreaElement, value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(el, value)
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
+  test('shows the composition, the facts, the links and the documents of the bank', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={route} />)
+    await settle()
+    const bar = m.q('.mm-bankbar')
+    expect(bar.querySelectorAll('.mm-fig').length).toBe(4)
+    expect(bar.textContent).toContain(COPY.label.composition)
+    expect(bar.textContent).toContain(COPY.label.documents)
+    expect(bar.querySelectorAll('.u-meter-part').length).toBe(3)
+    m.unmount()
+  })
+
+  test('the description is empty at first, saves with Ctrl Enter and toasts', async () => {
+    const fetchMock = serveFetch()
+    const m = mount(<MemoryView route={route} />)
+    await settle()
+    expect(m.q('.mm-mission').textContent).toContain(COPY.text.noMission)
+    await click(m.q('.mm-mission'))
+    const area = m.q('.mm-mission-edit textarea') as HTMLTextAreaElement
+    await typeArea(area, 'What the whole house knows')
+    await keyOn(area, { key: 'Enter', ctrlKey: true })
+    await settle()
+    const patch = fetchMock.mock.calls.find((c) => (c[1] as { method?: string } | undefined)?.method === 'PATCH' && String(c[0]).endsWith('/config') && String((c[1] as { body?: string }).body).includes('reflect_mission'))
+    expect(patch).toBeDefined()
+    expect(JSON.parse(String((patch as unknown[][])[1] && ((patch as unknown[])[1] as { body: string }).body)).updates.reflect_mission).toBe('What the whole house knows')
+    expect(useToastStore.getState().items.some((t) => t.text === 'Description saved')).toBe(true)
+    expect(m.q('.mm-mission').textContent).toContain('What the whole house knows')
+    m.unmount()
+  })
+
+  test('Esc cancels the editor and sends nothing', async () => {
+    const fetchMock = serveFetch()
+    const m = mount(<MemoryView route={route} />)
+    await settle()
+    await click(m.q('.mm-mission'))
+    const area = m.q('.mm-mission-edit textarea') as HTMLTextAreaElement
+    await typeArea(area, 'Draft')
+    await keyOn(area, { key: 'Escape' })
+    await settle()
+    expect(m.all('.mm-mission-edit').length).toBe(0)
+    expect(fetchMock.mock.calls.some((c) => (c[1] as { method?: string } | undefined)?.method === 'PATCH' && String((c[1] as { body?: string }).body).includes('reflect_mission'))).toBe(false)
+    m.unmount()
+  })
+
+  test('a bank the engine does not list cannot be described', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', params: { bank: 'hal0:agent:gone' } }} />)
+    await settle()
+    expect((m.q('.mm-mission') as HTMLButtonElement).disabled).toBe(true)
+    m.unmount()
+  })
+
+  test('asking a question shows the answer, and a chip asks its own question', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={route} />)
+    await settle()
+    await type(m.q('.mm-ask input') as HTMLInputElement, 'what is the yearly price?')
+    await click(m.all('.mm-reflect-row button').find((b) => b.textContent === COPY.action.ask) as HTMLElement)
+    await settle()
+    expect(m.q('.mm-answer').textContent).toContain('what is the yearly price?')
+    await click(m.all('.mm-reflect-row button').find((b) => b.textContent === COPY.action.clear) as HTMLElement)
+    await click(m.all('.mm-reflect-row .mm-kind-btn')[0])
+    await settle()
+    expect(m.q('.mm-answer').textContent).toContain(COPY.text.askWhyLag)
+    m.unmount()
+  })
+
+  test('a failed question shows the reason and Retry asks the same question again', async () => {
+    const real = serveFetch()
+    const inner = real.getMockImplementation() as (i: unknown, n?: unknown) => Promise<Response>
+    let calls = 0
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: { method?: string }) => {
+      if (init?.method === 'POST' && String(input).endsWith('/reflect')) {
+        calls += 1
+        if (calls === 1) return new Response(JSON.stringify({ error: { code: 'memory.engine_down', message: 'engine is down' } }), { status: 502, headers: { 'Content-Type': 'application/json' } })
+      }
+      return inner(input, init)
+    }))
+    const m = mount(<MemoryView route={route} />)
+    await settle()
+    await type(m.q('.mm-ask input') as HTMLInputElement, 'why?')
+    await click(m.all('.mm-reflect-row button').find((b) => b.textContent === COPY.action.ask) as HTMLElement)
+    await settle()
+    expect(m.q('.mm-reflect .u-banner').textContent).toContain('Memory engine unreachable')
+    await click(m.all('.mm-reflect .u-banner button').find((b) => b.textContent === COPY.action.askAgain) as HTMLElement)
+    await settle()
+    expect(calls).toBe(2)
+    expect(m.q('.mm-answer').textContent).toContain('why?')
+    m.unmount()
+  })
+})
+
 describe('delete bank (#4649)', () => {
   const openRow = async (m: ReturnType<typeof mount>, row: number) => {
     await click(m.all('[data-col="actions"] button')[row])
