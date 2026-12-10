@@ -974,3 +974,24 @@ def test_admin_surface_reads_private_documents_in_full(
     doc = client.get("/api/memory/banks/shared/documents/a-priv")
     assert doc.status_code == 200
     assert doc.json()["original_text"] == "alice's secret"
+
+
+def test_shared_bank_delete_is_refused(client: TestClient, recorder: _Recorder) -> None:
+    """#4651: the shared bank is never deleted, confirmed or not."""
+    for url in (
+        "/api/memory/banks/hal0:shared",
+        "/api/memory/banks/hal0:shared?confirm=hal0:shared",
+        # Other spellings of the same bank: case, a percent-encoded colon, the legacy name.
+        "/api/memory/banks/HAL0:Shared?confirm=HAL0:Shared",
+        "/api/memory/banks/hal0%3Ashared?confirm=hal0:shared",
+        "/api/memory/banks/shared?confirm=shared",
+        "/api/memory/banks/Shared",
+    ):
+        r = client.delete(url)
+        assert r.status_code == 403
+        err = r.json()["error"]
+        assert err["code"] == "memory.shared_bank_protected"
+        assert "cannot be deleted" in err["message"]
+    assert not any(rq["method"] == "DELETE" for rq in recorder.requests)
+    # An ordinary bank still deletes.
+    assert client.delete("/api/memory/banks/scratch?confirm=scratch").status_code == 200
