@@ -1,5 +1,6 @@
-import { Button, CopyButton, StateMark, Unavailable, relTime, type Tone } from '../../ui'
+import { Button, StateMark, Unavailable, relTime, type Tone } from '../../ui'
 import type { HealthRead, MemoryHealthReport } from '../../api/v2/memory'
+import { CommandBox } from './CommandBox'
 import { COPY, text } from './copy'
 import {
   buildPath,
@@ -50,19 +51,6 @@ function Segments({ segments }: { segments: Segment[] }) {
         )
       })}
     </>
-  )
-}
-
-function Command({ command, note }: { command: string; note: string }) {
-  return (
-    <div className="mm-hp-extra">
-      <span className="mm-hp-eyebrow">{COPY.label.commandToReview}</span>
-      <div className="mm-hp-cmd">
-        <code>{command}</code>
-        <CopyButton value={command} label={COPY.label.copyCommand} />
-      </div>
-      <span className="mm-hp-note">{note}</span>
-    </div>
   )
 }
 
@@ -122,7 +110,7 @@ function OpenRow({ step, onGo }: { step: PathStep; onGo: (to: StepLinkTarget) =>
             </ul>
           </div>
         ) : null}
-        {step.command ? <Command command={step.command.command} note={step.command.note} /> : null}
+        {step.command ? <CommandBox command={step.command.command} note={step.command.note} /> : null}
         {step.note ? <span className="mm-hp-note">{step.note}</span> : null}
         {step.links.length > 0 ? (
           <div className="mm-hp-links">
@@ -235,7 +223,7 @@ export function HealthCard(props: HealthCardProps) {
           <li className="mm-hp-step mm-hp-current">
             <div className="mm-hp-main">
               <b className="mm-hp-title">{COPY.text.healthDownStep}</b>
-              <Command command="hal0 doctor" note={COPY.tip.doctorNote} />
+              <CommandBox command="hal0 doctor" note={COPY.tip.doctorNote} />
             </div>
           </li>
         </ul>

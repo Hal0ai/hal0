@@ -53,6 +53,8 @@ export const MEM = {
   refreshPolicy: '/api/memory/refresh-policy',
   /** The engine card. src/hal0/api/routes/memory_admin.py:199 */
   engine: '/api/memory/engine',
+  /** hal0's settings; `memory.models` and `memory.decision` hold the reranker and decision model. src/hal0/api/routes/settings.py:334 */
+  settings: '/api/settings',
   /** Does memory need the operator, and what first. src/hal0/api/routes/memory_health.py:78 */
   health: '/api/memory/health',
   /** The slot the engine runs on, and the slots it may use. src/hal0/api/routes/memory.py:510 */
@@ -905,6 +907,8 @@ export interface OwnModel {
 export interface EmbeddingModel extends OwnModel {
   /** The store holds vectors from another model than the configured one, or from a mix: every memory needs embedding again. */
   needsSwitch: boolean
+  /** The store may hold vectors from two embedders. */
+  mixed: boolean
   recorded: string
   recordedProvider: string
 }
@@ -914,6 +918,8 @@ export interface DecisionModel extends OwnModel {
   enabled: boolean
   reachable: boolean
   installed: boolean
+  /** The decision unit runs; null when systemd could not be asked. */
+  unitActive: boolean | null
 }
 
 export interface MemoryModels {
@@ -932,6 +938,7 @@ export function toMemoryModels(raw: unknown): MemoryModels {
       provider: str(e.provider),
       model: str(e.model),
       needsSwitch: e.needs_switch === true,
+      mixed: e.mixed === true,
       recorded: str(e.recorded),
       recordedProvider: str(e.recorded_provider),
     },
@@ -942,6 +949,7 @@ export function toMemoryModels(raw: unknown): MemoryModels {
       enabled: d.enabled === true,
       reachable: d.reachable === true,
       installed: d.installed === true,
+      unitActive: typeof d.unit_active === 'boolean' ? d.unit_active : null,
     },
   }
 }
@@ -950,6 +958,33 @@ export function useMemoryModels(): AreaQuery<MemoryModels> {
   const q = useAreaQuery<unknown>(['memory', 'own-models'], MEM.models)
   if (q.status !== 'ok') return q
   return { status: 'ok', data: toMemoryModels(q.data) }
+}
+
+/** The saved settings the model forms start from: the whole `GET /api/settings` body. */
+export function useMemorySettings(): AreaQuery<Record<string, unknown>> {
+  const q = useAreaQuery<unknown>(['memory', 'settings'], MEM.settings)
+  if (q.status !== 'ok') return q
+  return { status: 'ok', data: obj(q.data) }
+}
+
+/** What a settings save answers. `_hal0.showcase_dropin.error` is set when the engine did not pick the change up. */
+export interface SettingsSaved {
+  dropinError: string | null
+}
+
+/**
+ * Save a partial of `[memory.models]` or `[memory.decision]`. hal0-api re-renders the engine's drop-in and
+ * restarts the engine before it answers, so the save is the apply. src/hal0/api/routes/settings.py:406
+ */
+export function useSaveMemoryModels(): MemoryMutation<{ patch: Record<string, unknown> }, SettingsSaved> {
+  return useMemoryMutation<{ patch: Record<string, unknown> }, SettingsSaved>(
+    async ({ patch }) => {
+      const out = await api<unknown>(MEM.settings, { method: 'PUT', body: patch })
+      const dropin = obj(obj(obj(out)._hal0).showcase_dropin)
+      return { dropinError: typeof dropin.error === 'string' && dropin.error ? dropin.error : null }
+    },
+    [['memory', 'own-models'], ['memory', 'settings'], HEALTH_KEY],
+  )
 }
 
 /** Set the slot the memory engine runs on. */

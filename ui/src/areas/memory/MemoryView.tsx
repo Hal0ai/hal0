@@ -281,6 +281,7 @@ export function MemoryView({ route }: { route: Route }) {
           onMode={onToggleAll}
           onEngine={onEngine}
           onPickSlot={onPickSlot}
+          rebuilding={healthQ.status === 'ok' && (healthQ.data.kind === 'ready' || healthQ.data.kind === 'unreachable') && healthQ.data.report.writes !== null}
         />
       ) : null}
 
