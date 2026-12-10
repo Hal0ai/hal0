@@ -85,7 +85,8 @@ const healthFor = (agent: string) => {
     agent === 'builder'
       ? { provider: 'ok', memory: 'degraded', map: 'ok', runs: 'ok', events: 'ok' }
       : { provider: 'ok', memory: 'ok', map: 'ok', runs: 'ok', events: 'ok' }
-  return { agent, pieces }
+  // scout loaded before hal0 answered: it has no operator tools yet.
+  return agent === 'scout' ? { agent, pieces, granted_tools: 'not_listed' as const } : { agent, pieces }
 }
 
 let personaText = 'Be brief. Ask before you change anything.'

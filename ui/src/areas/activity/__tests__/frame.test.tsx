@@ -74,6 +74,16 @@ describe('activity frame', () => {
     expect(problems[0].tip).toContain('plain text')
   })
 
+  test('test_tools_not_listed_is_a_problem_and_listed_is_not', () => {
+    const pieces = { provider: 'ok', memory: 'ok', map: 'ok', runs: 'ok', events: 'ok' } as const
+    const base = { slots: [], engine: { state: 'unknown' }, disk: { freeBytes: 0 } }
+    const late = verdict({ ...base, health: [{ agent: 'scout', pieces, granted_tools: 'not_listed' }] })
+    expect(late).toHaveLength(1)
+    expect(late[0].label).toBe('scout')
+    expect(late[0].tip).toContain('operator tools')
+    expect(verdict({ ...base, health: [{ agent: 'scout', pieces, granted_tools: 'listed' }] })).toHaveLength(0)
+  })
+
   test('test_diagnostics_button_on_every_tab', () => {
     restore.push(stubFetch({}))
     restore.push(stubEventSource().restore)

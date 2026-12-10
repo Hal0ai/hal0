@@ -10,7 +10,7 @@ import { ServiceSection } from './ServiceSection'
 import { InstructionsBox } from './InstructionsBox'
 import { AddInstallModal } from './AddInstallModal'
 import { COPY, KIND_LABEL, fill } from './copy'
-import { degradedPiece } from './AgentCard'
+import { healthTip } from './AgentCard'
 import { HelperSlot } from './HelperSlot'
 import { Installs } from './Installs'
 import './agents.css'
@@ -46,8 +46,8 @@ function SlotMark({ slot, state }: { slot: string; state: SlotLike | undefined }
 
 function HermesMark({ name, slot, state }: { name: string; slot: string; state: SlotLike | undefined }) {
   const health = usePluginHealth(name)
-  const piece = health.status === 'ok' ? degradedPiece(health.data) : null
-  if (piece) return <StateMark tone="warn" tip={fill(String(COPY.tip.degraded), { piece })} />
+  const tip = health.status === 'ok' ? healthTip(health.data) : null
+  if (tip) return <StateMark tone="warn" tip={tip} />
   return <SlotMark slot={slot} state={state} />
 }
 
