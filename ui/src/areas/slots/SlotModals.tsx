@@ -1,6 +1,8 @@
 // The slot dialogs: create, rename, delete and swap. Every one of them asks first
 // and reports what the server said.
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { useModelsFeasibility } from '../../api/hooks/useModelsFeasibility'
+import { feasibilityHint } from './feasibility'
 import { useAreaQuery } from '../../api/v2'
 import { Banner, Button, Columns, bytes, ConfirmModal, Field, Meter, Modal, Segmented, Select, SlotPill, StateMark, TextInput, type Tone } from '../../ui'
 import { COPY, say } from './copy'
@@ -249,6 +251,14 @@ function SwapModal({ row, models, slots, freeBytes, onClose, onConfirm }: { row:
   const model = models.find((m) => m.id === picked) ?? null
   const freed = slots.filter((s) => ticked.includes(s.name)).reduce((n, s) => n + (s.memBytes ?? 0), 0)
   const fit = model ? fits({ bytes: model.bytes ?? 0 }, freeBytes + freed, row) : null
+  const feas = useModelsFeasibility()
+  const { mutate: probe, reset: clearProbe } = feas
+  const pickedId = model?.id ?? ''
+  useEffect(() => {
+    clearProbe()
+    if (pickedId) probe({ models: [{ model_id: pickedId, slot: row.name }] })
+  }, [pickedId, row.name, probe, clearProbe])
+  const hint = feas.data?.results[0] ? feasibilityHint(feas.data.results[0]) : null
   const parts: { key: string; value: number; tone: Tone; tip: string }[] = model
     ? [
         { key: 'free', value: freeBytes + freed, tone: 'idle', tip: `${COPY.label.free}: ${bytes(freeBytes + freed)}` },
@@ -311,6 +321,7 @@ function SwapModal({ row, models, slots, freeBytes, onClose, onConfirm }: { row:
           <span className={fit.ok ? 'slots-fit-ok' : 'slots-fit-bad'}>
             {fit.ok ? say('fitOk') : `${say('fitShort')} ${COPY.label.shortBy} ${bytes(fit.shortBytes)}.`}
           </span>
+          {hint && hint.tone ? <span className={hint.tone === 'ok' ? 'slots-fit-ok' : 'slots-fit-bad'} data-testid="fit-hint">{hint.text}</span> : null}
         </div>
       ) : null}
       {model && fit && !fit.ok ? <RoomList slots={slots} skip={row.name} ticked={ticked} onTick={setTicked} /> : null}

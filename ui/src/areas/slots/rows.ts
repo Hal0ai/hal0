@@ -53,6 +53,9 @@ export const ROUTES = {
 export type SlotState = 'loaded' | 'loading' | 'unloaded' | 'failed'
 export type SlotJob = 'text' | 'image' | 'stt' | 'tts' | 'embed' | 'rerank'
 
+import { typedFromProfile, type ProfileTyped } from './profileTyped'
+import { breakerChip, type BreakerView } from './breaker'
+
 export interface SlotRow {
   name: string
   /** What a person reads for the model; `model` stays the id. */
@@ -61,6 +64,8 @@ export interface SlotRow {
   job: SlotJob
   state: SlotState
   reason: string | null
+  /** The crash-loop breaker view, present only while the breaker is not closed (#4630). */
+  breaker: BreakerView | null
   model: string | null
   vision: boolean
   ctx: number | null
@@ -127,6 +132,8 @@ export interface ProfileRow {
   defaultUpdated: boolean
   /** What the built-in ships with, to restore to. */
   shipped: { ctx: number | null; flags: string } | null
+  /** The typed fields the form edits, as stored (#4629). */
+  typed: ProfileTyped
 }
 
 export interface BackendRow {
@@ -277,6 +284,15 @@ function slotReason(o: Obj): string | null {
     str(meta.message) ??
     null
   )
+}
+
+/** The breaker view the manager stamps into slot metadata, or null when it is closed. */
+function breakerView(o: Obj): BreakerView | null {
+  const meta = asObj(o.metadata)
+  const b = asObj(meta.breaker)
+  const state = str(b.state)
+  if (state !== 'backoff' && state !== 'parked' && state !== 'half-open') return null
+  return { state, failures: num(b.failures) ?? 0, retryAfterS: num(b.retry_after_s) ?? 0, crashLine: str(meta.last_crash_line) }
 }
 
 /** The context window the slot launches with. */
@@ -495,6 +511,7 @@ export function slotRows(slots: unknown[], agents: Agent[] = [], models: ModelRo
       job,
       state: slotState(str(o.status) ?? str(o.state)),
       reason: slotReason(o),
+      breaker: breakerView(o),
       model,
       modelName: modelRow?.name ?? model,
       vision: modelRow?.vision ?? false,
@@ -520,7 +537,9 @@ export function slotGroups(rows: SlotRow[]): { key: 'model' | 'utility'; label: 
 /** The word of the state mark. The mark carries it; the row never spells it out. */
 export function stateTip(row: SlotRow): string {
   const word = COPY.state[row.state]
-  if (row.state === 'failed' && row.reason) return `${word}. ${row.reason}`
+  const chip = breakerChip(row.breaker)
+  if (row.state === 'failed' && row.reason) return `${word}. ${row.reason}${chip ? ` ${chip.tooltip}` : ''}`
+  if (chip && row.state === 'failed') return `${word}. ${chip.tooltip}`
   if (row.state === 'unloaded' && !row.model) return COPY.state.empty
   return word
 }
@@ -585,6 +604,7 @@ export function profileRows(profiles: unknown[], slots: SlotRow[] = []): Profile
       loaded: slots.filter((s) => s.profile === name && s.state === 'loaded').map((s) => s.name),
       edited: o.edited === true,
       defaultUpdated: o.default_updated === true,
+      typed: typedFromProfile(o),
       shipped: o.default && typeof o.default === 'object' ? { ctx: num(asObj(o.default).ctx_size), flags: str(asObj(o.default).flags) ?? '' } : null,
     }
   })

@@ -3,7 +3,8 @@ import { useState } from 'react'
 import { QuickTuning, tuneBody, tuneDirty, tuneInvalid, type TuneDraft, type TuneStored } from './QuickTuning'
 import { toHash } from '../../app/route'
 import { useAreaQuery } from '../../api/v2'
-import { AgentMarks, Button, bytes, Drawer, Icon, IconButton, SlotPill, StateMark, toast } from '../../ui'
+import { breakerChip } from './breaker'
+import { AgentMarks, Button, bytes, Chip, Drawer, Icon, IconButton, SlotPill, StateMark, toast } from '../../ui'
 import { COPY, say } from './copy'
 import { copyWithToast } from '../../ui/CopyButton'
 import { ROUTES, ctxLabel, deviceKey, profileTune, stateTip, stateTone, type BackendRow, type ProfileRow, type SlotRow } from './rows'
@@ -78,6 +79,10 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
           <div className="slots-drawer-state">
             <SlotPill slot={row.name} kind={row.kind} off={row.state !== 'loaded'} />
             <StateMark tone={stateTone(row.state)} tip={stateTip(row)} />
+            {(() => {
+              const chip = breakerChip(row.breaker)
+              return chip ? <Chip tone={chip.tone === 'neutral' ? undefined : chip.tone} tip={chip.tooltip}>{chip.label}</Chip> : null
+            })()}
           </div>
           {row.state === 'failed' && row.reason ? (
             <div className="slots-drawer-bad" role="alert">
