@@ -14,6 +14,7 @@ says ``granted_tools`` is ``not_listed`` until then.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import threading
@@ -102,6 +103,7 @@ def _retry(ctx: Any) -> None:
     """List again, waiting longer each time, until it works; then register and report."""
     global _retrying
     wait = RETRY_FIRST_S
+    last: tuple[str, int] | None = None
     try:
         while True:
             time.sleep(wait)
@@ -109,7 +111,14 @@ def _retry(ctx: Any) -> None:
             try:
                 tools = granted_tools()
             except Exception as exc:
-                log.debug("hal0 granted tools still not listed: %s", type(exc).__name__)
+                # The reason is the type (and hal0's status): a message could carry a key.
+                reason = (type(exc).__name__, int(getattr(exc, "status", 0) or 0))
+                text = reason[0] + (f" (status {reason[1]})" if reason[1] else "")
+                if reason != last:
+                    log.warning("hal0 granted tools still not listed after a retry: %s", text)
+                else:
+                    log.debug("hal0 granted tools still not listed: %s", text)
+                last = reason
                 continue
             _register_all(ctx, tools)
             health.set_granted_tools("listed")
@@ -127,7 +136,13 @@ def _start_retry(ctx: Any) -> None:
         if _retrying:
             return
         _retrying = True
-    threading.Thread(target=_retry, args=(ctx,), daemon=True, name="hal0-granted-tools").start()
+    # Hermes binds the profile's secret scope in a context variable
+    # (hermes_scope._STATE), so a plain thread cannot read HAL0_* and every
+    # listing would fail. The thread runs in a copy of this thread's context.
+    snapshot = contextvars.copy_context()
+    threading.Thread(
+        target=snapshot.run, args=(_retry, ctx), daemon=True, name="hal0-granted-tools"
+    ).start()
 
 
 def register(ctx: Any) -> None:
