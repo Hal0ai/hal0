@@ -637,6 +637,7 @@ OPEN_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/memory2/save"),
         ("POST", "/api/memory2/recall"),
         ("GET", "/api/memory2/{memory_id}"),
+        ("POST", "/api/memory2/{memory_id}/promote"),
         ("POST", "/api/memory2/session"),
         # 2.0 plugin bundle reports: each route requires an agent.
         ("POST", "/api/agents/{name}/plugin-health"),

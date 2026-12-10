@@ -248,3 +248,111 @@ def test_get_by_id_agent_only_within_its_grants(app: FastAPI) -> None:
 
 def test_get_by_id_without_a_key_is_401(app: FastAPI) -> None:
     assert TestClient(app).get("/api/memory2/anything").status_code == 401
+
+
+def _private(c: TestClient, h: dict[str, str], text: str = "use uv", **extra: Any) -> str:
+    body = {"text": text, "private": True, "project": "hal0", **extra}
+    return str(c.post("/api/memory2/save", json=body, headers=h).json()["id"])
+
+
+def test_promote_by_agent_with_grant_copies_with_provenance(
+    app: FastAPI, engine: FakeEngine
+) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    mid = _private(c, h, kind="decision", run_id="r7")
+    r = c.post(f"/api/memory2/{mid}/promote", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json() == {
+        "id": f"promoted:{mid}",
+        "bank": "hal0:shared",
+        "from": mid,
+        "from_bank": "hal0:agent:builder",
+        "already_promoted": False,
+        "promoted_by": "builder",
+    }
+    (copy,) = engine.banks["hal0:shared"]
+    assert copy["content"] == "use uv" and copy["document_id"] == f"promoted:{mid}"
+    assert {
+        "project:hal0",
+        "agent:builder",
+        "install:laptop",
+        "decision",
+        f"promoted-from:{mid}",
+    } <= set(copy["tags"])
+    assert "scope:global" not in copy["tags"]
+    assert copy["metadata"] == {
+        "source": "builder",
+        "promoted_from_bank": "hal0:agent:builder",
+        "promoted_from_id": mid,
+    }
+    # The original stays.
+    assert [i["document_id"] for i in engine.banks["hal0:agent:builder"]] == [mid]
+
+
+def test_promote_agent_without_shared_write_is_refused(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    mid = _private(c, _h(app, "other"))
+    r = c.post(f"/api/memory2/{mid}/promote", headers=_h(app, "other", "o2"))
+    assert r.status_code == 403 and "grant.memory.shared" in r.text
+    assert "hal0:shared" not in engine.banks
+
+
+def test_promote_twice_writes_once(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    mid = _private(c, h)
+    assert c.post(f"/api/memory2/{mid}/promote", headers=h).json()["already_promoted"] is False
+    again = c.post(f"/api/memory2/{mid}/promote", headers=h)
+    assert again.status_code == 200 and again.json()["already_promoted"] is True
+    assert len(engine.banks["hal0:shared"]) == 1
+
+
+def test_promote_foreign_bank_source_is_refused(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    mid = _private(c, _h(app, "other"))
+    mine = _h(app, "builder")
+    assert c.post(f"/api/memory2/{mid}/promote", headers=mine).status_code == 404
+    named = c.post(f"/api/memory2/{mid}/promote", json={"bank": "hal0:agent:other"}, headers=mine)
+    assert named.status_code == 403 and "memory.bank_unreadable" in named.text
+    assert "hal0:shared" not in engine.banks
+
+
+def test_promote_shared_source_and_session_are_refused(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    shared = c.post("/api/memory2/save", json={"text": "all"}, headers=h).json()["id"]
+    assert c.post(f"/api/memory2/{shared}/promote", headers=h).status_code == 404
+    named = c.post(f"/api/memory2/{shared}/promote", json={"bank": "hal0:shared"}, headers=h)
+    assert named.status_code == 409 and "memory.already_shared" in named.text
+    c.post("/api/memory2/session", json={"session_id": "s", "transcript": ["a"]}, headers=h)
+    r = c.post("/api/memory2/s:0/promote", headers=h)
+    assert r.status_code == 400 and "memory.not_promotable" in r.text
+
+
+def test_promote_by_operator_is_audited(
+    app: FastAPI, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.api import _audit
+
+    seen: list[dict[str, Any]] = []
+    real = _audit.record_action
+
+    def spy(request: Any, **kw: Any) -> Any:
+        seen.append(kw)
+        return real(request, **kw)
+
+    monkeypatch.setattr("hal0.api.routes.memory2.record_action", spy)
+    c = TestClient(app)
+    mid = _private(c, _h(app, "other"), kind="plan")
+    op = _operator(monkeypatch)
+    r = c.post(f"/api/memory2/{mid}/promote", json={"bank": "hal0:agent:other"}, headers=op)
+    assert r.status_code == 200, r.text
+    assert r.json()["promoted_by"] == "operator"
+    (copy,) = engine.banks["hal0:shared"]
+    assert {"agent:other", "plan", f"promoted-from:{mid}", "project:hal0"} <= set(copy["tags"])
+    assert not any(t.startswith("install:") for t in copy["tags"])
+    assert seen and seen[0]["category"] == "memory" and seen[0]["target"] == mid
+    assert c.post(f"/api/memory2/{mid}/promote", headers=op).json()["already_promoted"] is True
+    assert c.post("/api/memory2/nope/promote", headers=op).status_code == 404
+    assert c.post(f"/api/memory2/{mid}/promote").status_code == 401
