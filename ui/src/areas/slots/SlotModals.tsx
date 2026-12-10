@@ -119,7 +119,7 @@ function CreateModal({ group, models, profiles, backends = [], slots, freeBytes,
               <button key={m.id} type="button" role="radio" aria-checked={chosen?.id === m.id} className="slots-pick-row" onClick={() => setModel(chosen?.id === m.id ? '' : m.id)}>
                 <b>{m.name}</b>
                 <span>{m.bytes === null ? '–' : bytes(m.bytes)}</span>
-                {fit ? <StateMark tone={rowFit(m.bytes, freeBytes, fit.ok).tone} tip={rowFit(m.bytes, freeBytes, fit.ok).tip} /> : null}
+                {fit ? <PickMark size={m.bytes} freeBytes={freeBytes} ok={fit.ok} /> : null}
               </button>
             )
           })}
@@ -246,10 +246,9 @@ function RoomList({ slots, skip, ticked, onTick }: { slots: SlotRow[]; skip: str
 }
 
 /** The mark of a pick row: the verdict sentence when the size is known, else fits or too big. */
-function rowFit(size: number | null, freeBytes: number, ok: boolean): { tone: Tone; tip: string } {
-  const say = fitSentence(size, freeBytes)
-  if (say.tone) return { tone: say.tone, tip: say.text }
-  return { tone: ok ? 'ok' : 'err', tip: ok ? COPY.state.fitsNow : COPY.state.tooBig }
+function PickMark({ size, freeBytes, ok }: { size: number | null; freeBytes: number; ok: boolean }) {
+  const verdict = fitSentence(size, freeBytes)
+  return <StateMark tone={verdict.tone ?? (ok ? 'ok' : 'err')} tip={verdict.tone ? verdict.text : ok ? COPY.state.fitsNow : COPY.state.tooBig} />
 }
 
 function SwapModal({ row, models, slots, freeBytes, onClose, onConfirm }: { row: SlotRow; freeBytes: number } & Omit<SlotModalsProps, 'modal' | 'profiles'>) {
@@ -318,7 +317,7 @@ function SwapModal({ row, models, slots, freeBytes, onClose, onConfirm }: { row:
                 <b>{m.name}</b>
                 <span>{m.bytes === null ? '–' : bytes(m.bytes)}</span>
                 {also.length > 0 ? <span>{COPY.label.alsoIn} {also.join(', ')}</span> : null}
-                <StateMark tone={rowFit(m.bytes, freeBytes + freed, f.ok).tone} tip={rowFit(m.bytes, freeBytes + freed, f.ok).tip} />
+                <PickMark size={m.bytes} freeBytes={freeBytes + freed} ok={f.ok} />
               </button>
             )
           })}
