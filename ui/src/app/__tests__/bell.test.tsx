@@ -8,11 +8,15 @@ import { COPY } from '../copy'
 let approvals: unknown[] = []
 let posts: string[] = []
 let approvalsDown = false
+let slots: unknown[] = []
+let pulls: unknown[] = []
 
 beforeEach(() => {
   approvals = []
   posts = []
   approvalsDown = false
+  slots = []
+  pulls = []
   vi.stubGlobal(
     'fetch',
     vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
@@ -25,6 +29,8 @@ beforeEach(() => {
         if (approvalsDown) return new Response('{}', { status: 500 })
         return new Response(JSON.stringify({ approvals }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
+      if (String(url).endsWith('/api/slots')) return new Response(JSON.stringify(slots), { status: 200, headers: { 'content-type': 'application/json' } })
+      if (String(url).endsWith('/api/models/pulls')) return new Response(JSON.stringify(pulls), { status: 200, headers: { 'content-type': 'application/json' } })
       return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } })
     }),
   )
@@ -48,7 +54,7 @@ describe('bell', () => {
     await waitForDom(() => m.container.querySelector('[data-testid=bell-count]')?.textContent === '1', 'count')
     await m.click('.app-bell-btn')
     const labels = m.all('.app-bell-row button').map((b) => b.textContent)
-    expect(labels).toEqual([COPY.action.approve, COPY.action.deny])
+    expect(labels).toEqual([COPY.action.review, COPY.action.approve, COPY.action.deny])
     expect(m.text()).toContain('slot_delete')
     m.unmount()
   })
@@ -57,7 +63,7 @@ describe('bell', () => {
     const m = mount(<Bell />)
     await waitForDom(() => m.container.querySelector('[data-testid=bell-count]') !== null, 'count')
     await m.click('.app-bell-btn')
-    await m.click('.app-bell-row button')
+    await m.click('.app-bell-row button:nth-of-type(2)')
     await waitForDom(() => posts.length === 1 && m.container.querySelector('.app-bell-row') === null, 'row gone')
     expect(posts).toEqual(['/api/agent/approvals/ap1/approve'])
     m.unmount()
@@ -67,7 +73,7 @@ describe('bell', () => {
     const m = mount(<Bell />)
     await waitForDom(() => m.container.querySelector('[data-testid=bell-count]') !== null, 'count')
     await m.click('.app-bell-btn')
-    await m.click('.app-bell-row button:nth-of-type(2)')
+    await m.click('.app-bell-row button:nth-of-type(3)')
     await waitForDom(() => posts.length === 1, 'post')
     expect(posts).toEqual(['/api/agent/approvals/ap1/deny'])
     m.unmount()
@@ -78,6 +84,32 @@ describe('bell', () => {
     await m.click('.app-bell-btn')
     await waitForDom(() => m.text().includes(String(COPY.text.bellUnavailable)), 'unavailable line')
     expect(m.text()).not.toContain('Nothing needs you')
+    m.unmount()
+  })
+  test('test_approval_line_names_agent_tool_arg_and_wait', async () => {
+    approvals = [{ id: 'ap2', tool: 'terminal', client_id: 'scout', args: { cwd: '/w' }, enqueued_at: Date.now() / 1000 - 125 }]
+    const m = mount(<Bell />)
+    await waitForDom(() => m.container.querySelector('[data-testid=bell-count]') !== null, 'count')
+    await m.click('.app-bell-btn')
+    expect(m.container.querySelector('.app-bell-text')?.textContent).toBe('scout wants terminal · /w. Waiting 2 min.')
+    m.unmount()
+  })
+  test('test_failed_slot_offers_restart_and_view_slot', async () => {
+    slots = [{ name: 'main', state: 'failed' }]
+    const m = mount(<Bell />)
+    await waitForDom(() => m.container.querySelector('[data-testid=bell-count]') !== null, 'count')
+    await m.click('.app-bell-btn')
+    expect(m.all('.app-bell-row[data-kind=slot] button').map((b) => b.textContent)).toEqual([COPY.action.restart, COPY.action.viewSlot])
+    m.unmount()
+  })
+  test('test_failed_download_offers_retry_and_clear_by_model', async () => {
+    pulls = [{ job_id: 'j1', model_id: 'm1', hf_repo: 'org/m1', state: 'failed' }]
+    const m = mount(<Bell />)
+    await waitForDom(() => m.container.querySelector('[data-testid=bell-count]') !== null, 'count')
+    await m.click('.app-bell-btn')
+    expect(m.all('.app-bell-row[data-kind=pull] button').map((b) => b.textContent)).toEqual([COPY.action.retry, COPY.action.clear])
+    await m.click('.app-bell-row[data-kind=pull] button')
+    await waitForDom(() => posts.includes('/api/models/m1/pull'), 'retry post')
     m.unmount()
   })
 })
