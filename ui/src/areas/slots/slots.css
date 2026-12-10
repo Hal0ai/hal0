@@ -967,11 +967,6 @@
 .slots-npu-part dd { margin: 0; font-family: var(--font-mono); }
 .slots-npu-part.is-ok dd { color: var(--ok, currentColor); }
 .slots-npu-part.is-warn dd { color: var(--warn, currentColor); }
-.slots-npu-cols { display: flex; gap: var(--space-1); max-width: calc(var(--space-8) * 8); }
-.slots-npu-col { flex: 1; height: var(--space-6); border-radius: var(--radius-sm); background: var(--surface-2, rgba(128, 128, 128, 0.2)); }
-.slots-npu-col.is-flm { background: var(--dev-npu, #8a6fe8); }
-.slots-npu-col.is-xdna { background: var(--npu-s1, #3fb6c4); }
-.slots-npu-lanes { list-style: none; padding: 0; display: grid; gap: var(--space-2); }
 .slots-npu-panels { display: grid; gap: var(--space-4); }
 .slots-npu-panel { display: grid; gap: var(--space-2); }
 .slots-npu-head { margin: 0; font-size: var(--text-sm); }
@@ -1036,3 +1031,15 @@
 .slots-ggml-knob { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .slots-ggml-foot { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 .slots-ggml-del { display: inline-flex; align-items: center; gap: var(--space-2); }
+
+/* The NPU array band: gauge, stats and grid beside the activity chart (#4628). */
+.slots-npu-bandwrap { display: grid; gap: var(--space-4); }
+.slots-npu-band { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); }
+.slots-npu-stats { display: grid; gap: var(--space-3); }
+.slots-npu-stats b { font-family: var(--font-mono); font-size: var(--text-xl); }
+.slots-npu-stats small { font-size: var(--text-xs); color: var(--fg-3); margin-left: var(--space-1); }
+.slots-npu-stats span { display: block; font-size: var(--text-xs); color: var(--fg-3); text-transform: uppercase; }
+.slots-npu-grid { display: grid; gap: var(--space-2); }
+.slots-npu-activity { display: grid; gap: var(--space-3); min-width: 0; }
+.slots-npu-activity-head { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.slots-npu-lane-name small { margin-left: var(--space-2); color: var(--fg-3); font-size: var(--text-xs); }

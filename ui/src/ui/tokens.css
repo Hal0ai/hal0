@@ -243,6 +243,8 @@
   --cols-profiles-phone: auto 1fr auto;
   --cols-backends: 24px minmax(160px, 1fr) 120px minmax(160px, 1fr) 132px 132px 132px;
   --cols-backends-phone: auto 1fr auto;
+  --cols-npulanes: minmax(120px, 1fr) minmax(160px, 1.5fr) 72px 72px 72px 96px 88px 72px;
+  --cols-npulanes-phone: 1fr auto auto;
   /* area: memory */
   /* area: activity */
   --cols-hardware: minmax(9rem, 11rem) 6rem minmax(0, 1fr);
