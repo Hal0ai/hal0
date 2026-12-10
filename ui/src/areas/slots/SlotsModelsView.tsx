@@ -23,6 +23,7 @@ import { SlotModals, type SlotModal, type SlotModalBody } from './SlotModals'
 import { MemorySection } from './MemorySection'
 import { SlotLimits } from './SlotLimits'
 import { SlotsTab, type SlotAction } from './SlotsTab'
+import { useNpuStart } from './useNpuStart'
 
 export type TabId = 'slots' | 'models' | 'profiles' | 'backends' | 'npu'
 
@@ -68,6 +69,8 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const load = useAreaMutation('POST', (name: string) => ROUTES.load(name), { invalidate: [['slots']] })
   const unload = useAreaMutation('POST', (name: string) => ROUTES.unload(name), { invalidate: [['slots']] })
   const restart = useAreaMutation('POST', (name: string) => ROUTES.restart(name), { invalidate: [['slots']] })
+  // A start the NPU refuses (another engine holds it) opens a confirm instead of failing.
+  const npuStart = useNpuStart()
   const create = useAreaMutation('POST', () => ROUTES.slots, { invalidate: [['slots']] })
   const rename = useAreaMutation('POST', (body: { from: string; new_name: string }) => ROUTES.rename(body.from), { invalidate: [['slots']] })
   const setProfile = useAreaMutation('PUT', (body: { name: string; profile: string }) => ROUTES.config(body.name), { invalidate: [['slots']] })
@@ -150,10 +153,10 @@ export function SlotsModelsView({ route }: { route: Route }) {
     if (kind === 'load') {
       const need = models.find((m) => m.id === row.model || m.name === row.model)?.bytes ?? 0
       if (need > 0 && !fits({ bytes: need }, freeBytes, null).ok) setModal({ kind: 'load', row })
-      else void run(row.name, () => load.run(row.name), say('loadFailed'))
+      else void run(row.name, () => npuStart.run(row.name, 'load'), say('loadFailed'))
     }
     else if (kind === 'unload') void run(row.name, () => unload.run(row.name), say('unloadFailed'))
-    else if (kind === 'restart') void run(row.name, () => restart.run(row.name), say('restartFailed'))
+    else if (kind === 'restart') void run(row.name, () => npuStart.run(row.name, 'restart'), say('restartFailed'))
     else if (kind === 'swap') setModal({ kind: 'swap', row })
     else if (kind === 'rename') setModal({ kind: 'rename', row })
     else if (kind === 'delete') setModal({ kind: 'delete', row })
@@ -334,6 +337,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
         </label>
         <p className="slots-delete-files-note">{deleteFiles ? COPY.tip.deleteFilesOn : COPY.tip.deleteFilesOff}</p>
       </ConfirmModal>
+      {npuStart.dialog}
       <SlotModals
         modal={modal}
         models={models}

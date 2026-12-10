@@ -1011,3 +1011,22 @@
   gap: var(--space-2);
   margin-left: auto;
 }
+
+/* The NPU lanes: one card per engine, and the role cards of the FLM lane (#4628). */
+.slots-lanes { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: flex-start; }
+.slots-lanes > .slots-lane { flex: 1 1 calc(var(--space-8) * 8); }
+.slots-lane { display: grid; gap: var(--space-3); padding: var(--space-4); border: var(--border-w) solid var(--line); border-radius: var(--radius-md); min-width: 0; }
+.slots-lane-head { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.slots-lane-title { margin: 0; font-size: var(--text-md); flex: 1 1 auto; }
+.slots-lane-title span { font-size: var(--text-xs); color: var(--fg-3); font-weight: normal; }
+.slots-lane-ctl { display: inline-flex; gap: var(--space-1); }
+.slots-lane-err { margin: 0; color: var(--err, currentColor); font-size: var(--text-sm); }
+.slots-roles { display: grid; gap: var(--space-3); }
+.slots-role { display: grid; gap: var(--space-2); padding: var(--space-3); border: var(--border-w) solid var(--line); border-radius: var(--radius-md); }
+.slots-role.is-off { opacity: 0.6; }
+.slots-role-head { display: flex; align-items: center; gap: var(--space-2); }
+.slots-role-head > span:not(.slots-role-gap) { color: var(--fg-3); font-size: var(--text-xs); }
+.slots-role-gap { flex: 1 1 auto; }
+.slots-role-note { margin: 0; font-size: var(--text-xs); color: var(--fg-3); font-family: var(--font-mono); overflow-wrap: anywhere; }
+.slots-role-pull { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-xs); }
+.slots-role-pull progress { flex: 1 1 auto; }

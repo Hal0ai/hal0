@@ -1,14 +1,17 @@
 // The NPU tab (#4628), Lanes panel: the status line, the array band (which AIE columns each lane holds)
-// and one row per lane, plus the Models and Engines & profiles panels. Read-only: the FLM and GGML
-// lane controls are not here yet.
+// and one row per lane, the FLM lane with its controls, plus the Models and Engines & profiles panels.
+import { useMemo } from 'react'
 import { useAreaQuery } from '../../api/v2'
 import { COPY } from './copy'
 import { EmptyState } from '../../ui'
+import { FlmLane } from './FlmLane'
 import { NpuEnginesPanel } from './NpuEnginesPanel'
 import { NpuModelsPanel } from './NpuModelsPanel'
 import type { ProfileAction } from './ProfilesTab'
 import type { ProfileRow } from './rows'
 import type { RuntimeOption } from './profileTyped'
+import { npuSlotsOf } from './npuSlots'
+import { ROUTES } from './rows'
 import { NPU_COLS, NPU_TABS, arrayHolders, arrayOwners, arrayShared, columnsSub, npuStatusParts, type NpuHardware, type NpuOccupancy } from './npu'
 
 export const NPU_ROUTES = { occupancy: '/api/npu/occupancy', hardware: '/api/stats/hardware' } as const
@@ -24,6 +27,8 @@ export interface NpuTabProps {
 export function NpuTab({ sub, profiles = [], runtimes = [], onProfileAction = () => undefined, onOpenSlot = () => undefined }: NpuTabProps) {
   const occQ = useAreaQuery<NpuOccupancy>(['npu-occupancy'], NPU_ROUTES.occupancy)
   const hwQ = useAreaQuery<NpuHardware>(['npu-hardware'], NPU_ROUTES.hardware)
+  const slotsQ = useAreaQuery<unknown[]>(['slots'], ROUTES.slots)
+  const npuSlots = useMemo(() => npuSlotsOf(slotsQ.status === 'ok' ? slotsQ.data : []), [slotsQ])
   const occ = occQ.status === 'ok' ? occQ.data : undefined
   const hw = hwQ.status === 'ok' ? hwQ.data : undefined
   const holders = arrayHolders(occ?.slots)
@@ -66,6 +71,9 @@ export function NpuTab({ sub, profiles = [], runtimes = [], onProfileAction = ()
               <li key={h.name}><b>{h.name}</b> · {h.engine === 'xdna' ? 'ggml-xdna' : 'FLM'} · columns {h.cols.join(', ')}{h.serving ? ' · serving' : ''}</li>
             ))}
           </ul>
+          <div className="slots-lanes" data-testid="npu-lane-cards">
+            <FlmLane slots={npuSlots} onOpenSlot={onOpenSlot} />
+          </div>
         </>
       )}
     </div>
