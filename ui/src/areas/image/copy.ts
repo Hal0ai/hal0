@@ -67,6 +67,7 @@ export const COPY: Copy = {
     cancelInstall: 'Cancel install',
     remove: 'Remove',
     deleteFile: 'Delete file',
+    gateBlocked: 'See ADR-0040 and the GPU gate section of Authentication. HAL0_COMFYUI_GATE_FAIL_OPEN=1 skips the gate check and the guard beside LLM slots.',
   },
   state: { installing: 'Installing', failed: 'Failed', wont_fit: 'Does not fit', installed: 'Installed', partial: 'Partly installed', empty: 'Not installed', down: 'Stopped', starting: 'Starting', idle: 'Idle', rendering: 'Rendering', waiting: 'Renders waiting' },
   text: {
@@ -100,5 +101,6 @@ export const COPY: Copy = {
     noRender: 'No render is running.',
     cancelFailed: 'Could not cancel the render.',
     restartFailed: 'Could not restart ComfyUI.',
+    gateBlocked: 'Image generation is blocked: sign-in is on and the GPU gate has no credential.',
   },
 }

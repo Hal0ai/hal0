@@ -30,6 +30,8 @@ export interface ComfyStatus {
   queue: { running: number; pending: number }
   progress: RenderProgress | null
   arbiter: Arbiter | null
+  /** The GPU gate's state. src/hal0/api/routes/comfyui.py `_gate_state`; absent on an older backend. */
+  gate?: { state: 'no_credential' | 'stale' | 'unknown' | 'current'; version_seen: string | null }
   util?: number | null
   temp?: number | null
   clock?: number | null

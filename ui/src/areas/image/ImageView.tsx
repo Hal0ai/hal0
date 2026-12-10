@@ -1,11 +1,12 @@
 import './image.css'
 import { useRoute, type Route } from '../../app/route'
-import { PageHeader, Tabs } from '../../ui'
+import { Banner, PageHeader, Tabs } from '../../ui'
 import { COPY } from './copy'
 import { GalleryTab } from './GalleryTab'
 import { GenerateTab } from './GenerateTab'
 import { ModelsTab } from './ModelsTab'
 import { MonitorTab } from './MonitorTab'
+import { useStatus } from './api'
 
 /** The tabs. */
 export const IMAGE_TABS = ['generate', 'gallery', 'models', 'monitor'] as const
@@ -17,6 +18,13 @@ export function tabOf(value: string | undefined): ImageTab {
 
 const TAB_LIST = IMAGE_TABS.map((t) => ({ value: t, label: COPY.tab[t] }))
 
+/** The GPU gate has no credential, so no render can start. Shown over every tab. */
+export function GateBlocked() {
+  const status = useStatus()
+  if (status.status !== 'ok' || status.data.gate?.state !== 'no_credential') return null
+  return <Banner tone="err" title={String(COPY.text.gateBlocked)} tip={COPY.tip.gateBlocked} />
+}
+
 export function ImageView({ route }: { route: Route }) {
   const [, go] = useRoute()
   const tab = tabOf(route.tab)
@@ -27,6 +35,7 @@ export function ImageView({ route }: { route: Route }) {
         tip={String(COPY.text.pageTip)}
         tabs={<Tabs label={COPY.label.area} value={tab} tabs={TAB_LIST} onChange={(t) => go({ area: 'image', tab: t, params: {} })} />}
       />
+      <GateBlocked />
       {tab === 'generate' ? <GenerateTab /> : null}
       {tab === 'gallery' ? <GalleryTab /> : null}
       {tab === 'models' ? <ModelsTab /> : null}
