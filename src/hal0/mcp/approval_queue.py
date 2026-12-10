@@ -176,6 +176,9 @@ class ApprovalEntry:
     session_id: str | None = None
     # True when the dashboard's auto-approve switch, not a person's click, approved it.
     auto: bool = False
+    # True for an entry retired by :meth:`withdraw`: it was settled elsewhere, never
+    # approved here, so its ``failed`` state is not a call that failed.
+    withdrawn: bool = False
     # Stored separately from the dataclass-serialised payload — callers
     # must not see the bound executor through public API surface. Both are
     # released (set to None) once the entry is resolved, so a resolved row keeps
@@ -243,6 +246,7 @@ class ApprovalEntry:
             "error": self.error,
             "session_id": self.session_id,
             "auto": self.auto,
+            "withdrawn": self.withdrawn,
         }
 
 
@@ -366,6 +370,17 @@ class ApprovalQueue:
     def list_pending(self) -> list[dict[str, Any]]:
         """Snapshot of every entry still in the ``pending`` state."""
         return [e.as_dict() for e in self._entries.values() if e.state == "pending"]
+
+    def list_recent_failed(self, within_s: float) -> list[dict[str, Any]]:
+        """Entries approved and then failed in the last ``within_s`` seconds, oldest first."""
+        cutoff = time.time() - within_s
+        rows = [
+            e
+            for e in self._entries.values()
+            if e.state == "failed" and not e.withdrawn and (e.decided_at or 0.0) >= cutoff
+        ]
+        rows.sort(key=lambda e: e.decided_at or 0.0)
+        return [e.as_dict() for e in rows]
 
     def list_all(self) -> list[dict[str, Any]]:
         """Snapshot of every entry (pending + resolved). Used by tests."""
@@ -508,6 +523,7 @@ class ApprovalQueue:
             if entry is None or entry.state != "pending":
                 return None
             entry.state = "failed"
+            entry.withdrawn = True
             entry.error = reason
             entry.decided_at = time.time()
             self._dedup.pop(entry.dedup_key, None)

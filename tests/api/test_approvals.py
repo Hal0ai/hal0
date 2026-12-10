@@ -280,3 +280,33 @@ def test_the_failed_frame_carries_the_error_and_the_auto_mark(queue: ApprovalQue
     assert [f["state"] for f in frames] == ["pending", "approved", "failed"]
     assert frames[-1]["error"] == "RuntimeError: no such slot"
     assert frames[1]["auto"] is True
+
+
+def test_recent_failures_are_listed_for_a_new_subscriber_but_not_a_withdrawn_call(
+    queue: ApprovalQueue,
+) -> None:
+    import asyncio
+
+    async def boom(_args: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("no such slot")
+
+    async def go() -> list[dict[str, Any]]:
+        bad = await queue.enqueue(
+            tool="slot_restart", args={"name": "x"}, client_id="agent:hermes", executor=boom
+        )
+        await queue.approve(bad)
+        gone = await queue.enqueue(
+            tool="agent_run_approval",
+            args={"run_id": "r"},
+            client_id="agent:hermes",
+            executor=_noop_executor,
+        )
+        await queue.withdraw(gone, "answered in Hermes")
+        return queue.list_recent_failed(3600.0)
+
+    [row] = asyncio.run(go())
+    assert (row["tool"], row["error"], row["withdrawn"]) == (
+        "slot_restart",
+        "RuntimeError: no such slot",
+        False,
+    )
