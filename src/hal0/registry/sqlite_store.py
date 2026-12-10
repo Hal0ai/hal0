@@ -137,6 +137,30 @@ class SqliteModelRegistry:
             rows = conn.execute("SELECT * FROM model ORDER BY id").fetchall()
             return [self._row_to_model(conn, row) for row in rows]
 
+    def created_times(self) -> dict[str, int]:
+        """Stored ``created_at`` per model id, as unix seconds.
+
+        A row whose stored time is missing or unparseable is left out, so the
+        caller can tell "unknown" from a real time.
+        """
+        from datetime import UTC, datetime
+
+        out: dict[str, int] = {}
+        with self._connect() as conn:
+            self._ensure_migrated(conn)
+            for row in conn.execute("SELECT id, created_at FROM model"):
+                raw = row["created_at"]
+                if not raw:
+                    continue
+                try:
+                    stamp = datetime.fromisoformat(str(raw))
+                except ValueError:
+                    continue
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=UTC)
+                out[row["id"]] = int(stamp.timestamp())
+        return out
+
     def get(self, model_id: str) -> Model:
         """Return a single model by id.
 

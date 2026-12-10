@@ -1793,6 +1793,15 @@ async def list_all(
                 flm_not_installed.add(_ctag)
     except Exception:
         pass
+    # The stored added time per row. A registry without it (or a row with no
+    # stored time) falls back to "now" below, so ``created`` is always a number.
+    stored_created: dict[str, int] = {}
+    created_reader = getattr(registry, "created_times", None)
+    if callable(created_reader):
+        try:
+            stored_created = await asyncio.to_thread(created_reader)
+        except Exception:
+            stored_created = {}
     for entry in registry.list():
         dumped = model_to_dict(entry)
         dumped["installed"] = not (
@@ -1819,7 +1828,7 @@ async def list_all(
                 and remote_sha != local_sha.lower()
             )
         dumped.setdefault("object", "model")
-        dumped.setdefault("created", now)
+        dumped.setdefault("created", stored_created.get(entry.id, now))
         dumped.setdefault("owned_by", "local")
         dumped["type"] = dispatch_type(
             dumped.get("id", ""), capabilities=dumped.get("capabilities")
