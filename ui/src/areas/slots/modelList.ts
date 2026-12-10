@@ -1,14 +1,14 @@
 // What narrows and orders the Models list: the kind chips, where a model runs, the sort.
 // Ported from 1.9 (ui/src/dash/model-sort.js, ui/src/dash/models.jsx FILTER_CHIPS, catalog-pure.ts).
-// Not ported: sort by params (no route serves a parameter count) and by added (the list route stamps
-// every registry row with the time of the request, src/hal0/services/models_service.py:1822).
+// Sort by params and added follow 1.9 (model-sort.js parseParamCount, modelSortKey, fmtAdded). A row with no
+// value sinks to the end either way. No list route sends a parameter count yet, so params sorts nothing there.
 // No React in here.
 import type { ModelRow } from './rows'
 
 export type KindId = 'mtp' | 'drafter' | 'moe' | 'dense' | 'embed' | 'rerank' | 'voice' | 'vision'
 export type RunsOnId = 'gpu' | 'cpu' | 'npu'
 export type StateId = 'inuse' | 'update'
-export type SortField = 'name' | 'size'
+export type SortField = 'name' | 'size' | 'params' | 'added'
 export type SortDir = 'asc' | 'desc'
 
 /** Architecture ids the backend already knows are MoE (src/hal0/hardware/recommend.py _MOE_ARCHITECTURES). */
@@ -83,8 +83,35 @@ export function matchesFilter(m: ModelRow, f: ListFilter): boolean {
 
 export const toggle = <T extends string>(list: T[], id: T): T[] => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id])
 
+/** "27B", "350M", "1.5B", "74K" or a plain number as a count; null when it does not parse. */
+export function parseParamCount(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null
+  if (typeof v !== 'string') return null
+  const m = v.trim().match(/^([\d.]+)\s*([kmbt])?b?$/i)
+  if (!m) return null
+  const n = parseFloat(m[1])
+  if (!Number.isFinite(n)) return null
+  const mult = { k: 1e3, m: 1e6, b: 1e9, t: 1e12 }[(m[2] ?? 'b').toLowerCase()] ?? 1e9
+  return n * mult
+}
+
+/** "today", "3d ago" for the last month, then "Nov 2026". A dash when unknown. */
+export function fmtAdded(created: number | null | undefined, nowS: number = Date.now() / 1000): string {
+  if (typeof created !== 'number' || !(created > 0)) return '–'
+  const d = nowS - created
+  if (d < 0) return '–'
+  if (d < 86400) return 'today'
+  const days = Math.floor(d / 86400)
+  if (days < 31) return `${days}d ago`
+  const dt = new Date(created * 1000)
+  const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][dt.getUTCMonth()]
+  return `${mon} ${dt.getUTCFullYear()}`
+}
+
 function sortKey(m: ModelRow, field: SortField): string | number | null {
   if (field === 'name') return m.name.toLowerCase()
+  if (field === 'params') return parseParamCount(m.params)
+  if (field === 'added') return typeof m.created === 'number' && m.created > 0 ? m.created : null
   return m.bytes !== null && m.bytes > 0 ? m.bytes : null
 }
 

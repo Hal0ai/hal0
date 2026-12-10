@@ -7,7 +7,7 @@ import { COPY, say } from './copy'
 import { JOB } from './SlotsTab'
 import { AddModelDialog } from './AddModelDialog'
 import { ModelFilters } from './ModelFilters'
-import { matchesFilter, NO_FILTER, sortModels, type ListFilter, type SortDir, type SortField } from './modelList'
+import { fmtAdded, matchesFilter, NO_FILTER, sortModels, type ListFilter, type SortDir, type SortField } from './modelList'
 import { catalogFit, ctxLabel, modelMark, type ModelRow, type ProviderRow, type PullRow, type SlotRow } from './rows'
 
 export type ModelActionKind = 'pull' | 'cancel' | 'delete' | 'update' | 'put' | 'update-all' | 'choose' | 'test' | 'remove'
@@ -98,7 +98,8 @@ function PullActions({ pull, pending, onAction }: { pull: PullRow; pending: bool
 }
 
 function modelCell(row: ModelRow) {
-  const note = [row.jobs[0] ? JOB[row.jobs[0]] : null, row.repo].filter(Boolean).join(' · ')
+  const added = typeof row.created === 'number' && row.created > 0 ? `${COPY.label.added} ${fmtAdded(row.created)}` : null
+  const note = [row.jobs[0] ? JOB[row.jobs[0]] : null, row.repo, added].filter(Boolean).join(' · ')
   return (
     <span className="slots-model-stack">
     <span className="slots-model">

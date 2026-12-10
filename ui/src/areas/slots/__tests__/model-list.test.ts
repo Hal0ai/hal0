@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { isMoe, isMtp, matchesFilter, NO_FILTER, runsOn, sortModels } from '../modelList'
+import { fmtAdded, isMoe, isMtp, matchesFilter, NO_FILTER, parseParamCount, runsOn, sortModels } from '../modelList'
 import { modelRows } from '../rows'
 
 const GB = 1024 ** 3
@@ -69,5 +69,35 @@ describe('sort', () => {
     const before = ids(rows)
     sortModels(rows, 'size', 'desc')
     expect(ids(rows)).toEqual(before)
+  })
+})
+
+describe('sort by params and added', () => {
+  const list = modelRows([
+    { id: 'a', name: 'A', created: 300, params: '27B' },
+    { id: 'b', name: 'B', created: 100, params: '350M' },
+    { id: 'c', name: 'C', created: 200, params: 1.5e9 },
+    { id: 'd', name: 'D' },
+  ])
+  test('added sorts by the stored time, unknown last either way', () => {
+    expect(ids(sortModels(list, 'added', 'desc'))).toEqual(['a', 'c', 'b', 'd'])
+    expect(ids(sortModels(list, 'added', 'asc'))).toEqual(['b', 'c', 'a', 'd'])
+  })
+  test('params sorts by the count, unknown last either way', () => {
+    expect(ids(sortModels(list, 'params', 'desc'))).toEqual(['a', 'c', 'b', 'd'])
+    expect(ids(sortModels(list, 'params', 'asc'))).toEqual(['b', 'c', 'a', 'd'])
+  })
+  test('the parser reads K, M, B and T and refuses the rest', () => {
+    expect(parseParamCount('74K')).toBe(74e3)
+    expect(parseParamCount('1.5B')).toBe(1.5e9)
+    expect(parseParamCount('27')).toBe(27e9)
+    expect(parseParamCount('big')).toBeNull()
+  })
+  test('the label is relative for a month, then month and year', () => {
+    const now = 1_800_000_000
+    expect(fmtAdded(now - 100, now)).toBe('today')
+    expect(fmtAdded(now - 3 * 86400, now)).toBe('3d ago')
+    expect(fmtAdded(now - 90 * 86400, now)).toMatch(/^[A-Z][a-z]{2} \d{4}$/)
+    expect(fmtAdded(null, now)).toBe('–')
   })
 })
