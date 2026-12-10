@@ -420,7 +420,7 @@ def test_the_retry_reads_no_profile_setting_so_it_works_on_a_multiplexed_gateway
         if thread.name == "hal0-granted-tools":
             thread.join(10)
     assert set(ctx.tools) == {"slot_list"}
-    assert health.health()["granted_tools"] == "listed"
+    assert health.health("worker")["granted_tools"] == "listed"
     # The key was read from the file by the thread, and the health post used the pinned name.
     assert seen[0][2] == "Bearer h0k_ROTATABLE"
     assert any(u.endswith("/api/agents/worker/plugin-health") for _m, u, _a in seen)
