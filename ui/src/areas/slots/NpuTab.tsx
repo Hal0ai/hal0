@@ -2,11 +2,11 @@
 // Lanes holds the array band (which AIE columns each lane holds, the activity chart, one row per lane)
 // and the FLM and ggml-xdna lane cards with their controls.
 //
-// Which sub-tab opens: the route's (`#slots/npu/<sub>`) when it names one, else Lanes. A change of
+// Which sub-tab opens: the one the route names, else Lanes. A change of
 // sub-tab rewrites the URL with replaceState, so Back does not fill up with sub-tabs.
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useAreaQuery } from '../../api/v2'
-import { toHash } from '../../app/route'
+import { parseHash, toHash } from '../../app/route'
 import { COPY } from './copy'
 import { EmptyState, Segmented } from '../../ui'
 import { FlmLane } from './FlmLane'
@@ -45,12 +45,12 @@ export function NpuTab({ sub, profiles = [], runtimes = [], onProfileAction = ()
     const next = validNpuTab(sub)
     if (next) setTab(next)
   }, [sub])
-  // `#slots/npu/<sub>`: the sub-tab the URL names now (replaceState moves the URL without telling the
+  // The sub-tab the address names now (replaceState moves the URL without telling the
   // router, so the route's own sub can be behind it).
   useEffect(() => {
     const onHash = () => {
-      const m = /^#slots\/npu\/([^/?]+)/.exec(window.location.hash || '')
-      const next = m ? validNpuTab(decodeURIComponent(m[1])) : null
+      const r = parseHash(window.location.hash || '')
+      const next = r.area === 'slots' && r.tab === 'npu' ? validNpuTab(r.id) : null
       if (next) setTab(next)
     }
     window.addEventListener('hashchange', onHash)
