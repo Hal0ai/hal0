@@ -3768,3 +3768,24 @@ def test_resolved_never_returns_a_credential(
     else:
         assert r.status_code == 200, r.text
         _assert_no_credential(r.json())
+
+
+def test_unload_pinned_slot_force_in_body_succeeds(
+    slot_root: Path,
+    container_stub: dict[str, Any],
+    isolated_client: TestClient,
+) -> None:
+    """#4634: the admin tool sends force in the JSON body; the route honours it."""
+    toml = (slot_root / "chat.toml").read_text(encoding="utf-8")
+    (slot_root / "chat.toml").write_text(
+        toml.replace("[model]", "pinned = true\n[model]"), encoding="utf-8"
+    )
+    isolated_client.post("/api/slots/chat/load")
+    container_stub["unload_calls"].clear()
+
+    # Only the JSON value true counts.
+    r = isolated_client.post("/api/slots/chat/unload", json={"force": "yes"})
+    assert r.status_code == 409, r.text
+    r = isolated_client.post("/api/slots/chat/unload", json={"force": True})
+    assert r.status_code == 200, r.text
+    assert container_stub["unload_calls"], "force unload must stop the container"

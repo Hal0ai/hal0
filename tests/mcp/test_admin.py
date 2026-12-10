@@ -2122,6 +2122,30 @@ def test_slot_load_gates_only_with_unload_npu_holder_true() -> None:
 
 
 @pytest.mark.asyncio
+async def test_slot_unload_force_gates_then_reaches_route_as_body_force(
+    queue: ApprovalQueue, mock_transport: dict[str, Any]
+) -> None:
+    """#4634: force unloads a pinned slot, so it waits for approval, then rides in the body."""
+    assert admin.is_gated("slot_unload", {"name": "px", "force": True}) is True
+    assert admin.is_gated("slot_unload", {"name": "px"}) is False
+    assert admin.is_gated("slot_unload", {"name": "px", "force": False}) is False
+    assert "force" in admin.tool_param_schema("slot_unload")["properties"]
+    result = await admin.dispatch(
+        tool="slot_unload",
+        args={"name": "px", "force": True},
+        client_id="pi",
+        bearer=None,
+        base_url="http://t",
+        approval_queue=queue,
+    )
+    assert result["status"] == "pending_approval"
+    await queue.approve(result["approval_id"])
+    method, url, body, _headers = mock_transport["calls"][-1]
+    assert (method, url) == ("POST", "http://t/api/slots/px/unload")
+    assert body == {"force": True}
+
+
+@pytest.mark.asyncio
 async def test_slot_load_without_the_opt_in_runs_autonomously(
     queue: ApprovalQueue, mock_transport: dict[str, Any]
 ) -> None:
