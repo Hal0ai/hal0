@@ -4,6 +4,7 @@ import contextlib
 import json
 
 from hal0.agents.hermes.bundle import _http, memory, provider, runs
+from hal0.agents.hermes.bundle import admin as admin_piece
 from hal0.agents.hermes.bundle import map as map_piece
 
 from .conftest import Calls, FakeCtx
@@ -123,6 +124,9 @@ def test_remember_retries_private_when_shared_is_refused(monkeypatch) -> None:
     assert len(sent) == 1
 
 
+_REAL_START = admin_piece._start_retry  # the conftest stubs it per test
+
+
 def _listing(*names: str) -> dict:
     tools = [
         {"name": n, "description": f"{n} tool", "inputSchema": {"type": "object"}} for n in names
@@ -183,3 +187,89 @@ def test_a_run_tool_without_its_run_id_names_the_missing_argument(
         out = json.loads(ctx.tools[name]({"text": "go"}))
         assert out == {"error": "missing argument: run_id"}
     assert calls.log == []
+
+
+def test_admin_retry_registers_the_tools_once_hal0_answers(
+    calls: Calls, ctx: FakeCtx, monkeypatch
+) -> None:
+    from hal0.agents.hermes.bundle import admin, health
+
+    calls.error = OSError("connection refused")
+    admin.register(ctx)
+    assert ctx.tools == {}
+    assert health.health()["granted_tools"] == "not_listed"
+
+    waits: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 3:  # hal0-api comes up during the third wait
+            calls.error = None
+            calls.answers[("POST", "/mcp")] = _listing("slot_list")
+
+    monkeypatch.setattr(admin.time, "sleep", sleep)
+    admin._retry(ctx)
+    assert waits == [2.0, 4.0, 8.0]  # a growing wait
+    assert set(ctx.tools) == {"slot_list"}  # no gateway restart needed
+    assert health.health()["granted_tools"] == "listed"
+    method, path, body = calls.log[-1]  # the new state is reported
+    assert (method, path) == ("POST", "/api/agents/worker/plugin-health")
+    assert body is not None and body["granted_tools"] == "listed"
+
+
+def test_admin_retry_wait_stops_growing_at_the_cap(calls: Calls, ctx: FakeCtx, monkeypatch) -> None:
+    from hal0.agents.hermes.bundle import admin
+
+    calls.error = OSError("down")
+    waits: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 9:
+            calls.error = None
+            calls.answers[("POST", "/mcp")] = _listing()
+
+    monkeypatch.setattr(admin.time, "sleep", sleep)
+    admin._retry(ctx)
+    assert max(waits) == admin.RETRY_MAX_S
+
+
+def test_a_revoked_grant_still_refuses_at_call_time_after_a_retry(
+    calls: Calls, ctx: FakeCtx, monkeypatch
+) -> None:
+    from hal0.agents.hermes.bundle import admin
+
+    calls.error = OSError("down")
+    admin.register(ctx)
+    monkeypatch.setattr(
+        admin.time,
+        "sleep",
+        lambda _s: (
+            calls.answers.update({("POST", "/mcp"): _listing("slot_list")})
+            or setattr(calls, "error", None)
+        ),
+    )
+    admin._retry(ctx)
+    calls.answers[("POST", "/mcp")] = {
+        "result": {"content": [{"type": "text", "text": "not granted"}], "isError": True}
+    }
+    assert json.loads(ctx.tools["slot_list"]({})) == {"error": "not granted"}
+
+
+def test_one_retry_thread_at_a_time(ctx: FakeCtx, monkeypatch) -> None:
+    from hal0.agents.hermes.bundle import admin
+
+    started: list[dict] = []
+
+    class FakeThread:
+        def __init__(self, **kw: object) -> None:
+            started.append(kw)
+
+        def start(self) -> None:
+            pass
+
+    monkeypatch.setattr(admin.threading, "Thread", FakeThread)
+    monkeypatch.setattr(admin, "_retrying", False)
+    _REAL_START(ctx)
+    _REAL_START(ctx)
+    assert len(started) == 1 and started[0]["daemon"] is True
