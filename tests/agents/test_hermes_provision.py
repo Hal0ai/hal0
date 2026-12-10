@@ -7237,3 +7237,18 @@ def test_chat_probe_outwaits_first_boot_consolidation(
     passed, detail = hp._smoke_chat_completions(state, object())  # type: ignore[arg-type]
     assert seen == [hp._CHAT_PROBE_TIMEOUT_S]
     assert passed is False and "timed out" in detail
+
+
+def test_the_default_soul_md_carries_the_chat_formats_section_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.agents import chat_formats
+
+    hermes_home, run = _soul_world(tmp_path, monkeypatch)
+    run()
+    run()
+    soul = (hermes_home / "SOUL.md").read_text()
+    assert soul.count(chat_formats.BEGIN) == 1 and chat_formats.BODY in soul
+    # The record names the whole rendered text, section included, so a later pass still
+    # recognises an untouched file and an operator's edit.
+    assert hp.SOUL_RENDER_RECORD.read_text().strip() == hp.content_hash(soul)
