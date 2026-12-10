@@ -5,6 +5,7 @@ import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { mount, type Mounted } from '../../../test/mount'
 import { NpuBand } from '../NpuBand'
+import { NpuTab } from '../NpuTab'
 import { npuSlotsOf } from '../npuSlots'
 
 let m: Mounted | null = null
@@ -148,5 +149,38 @@ describe('the activity chart and lane rows', () => {
   test('a lane that is down has no row', () => {
     band(occ({ slots: [{ name: 'npu-gguf', engine: 'xdna', state: 'offline', cols: [] }] }))
     expect(m?.container.querySelectorAll('.u-list-row:not(.u-list-head)')).toHaveLength(0)
+  })
+})
+
+describe('NpuTab sub-tabs', () => {
+  const seed: [string[], unknown][] = [[['npu-occupancy'], occ()], [['npu-hardware'], {}], [['slots'], raw], [['stats', 'activity', '15m'], activity()]]
+  const tabs = (): HTMLElement[] => [...m!.container.querySelectorAll<HTMLElement>('[role="tab"]')]
+
+  test('three sub-tabs, Lanes by default, and the route names the one that opens', () => {
+    m = mount(<NpuTab />, { queryData: seed })
+    expect(tabs().map((t) => t.textContent)).toEqual(['Lanes', 'Models', 'Engines & profiles'])
+    expect(tabs()[0].getAttribute('aria-selected')).toBe('true')
+    expect(q('npu-array-band')).not.toBeNull()
+    m.unmount()
+    m = mount(<NpuTab sub="models" />, { queryData: seed })
+    expect(tabs()[1].getAttribute('aria-selected')).toBe('true')
+    expect(q('npu-array-band')).toBeNull()
+  })
+
+  test('clicking a sub-tab rewrites the URL with replaceState and does not add a history entry', async () => {
+    const spy = vi.spyOn(window.history, 'replaceState')
+    m = mount(<NpuTab />, { queryData: seed })
+    await act(async () => { tabs()[2].click() })
+    expect(spy).toHaveBeenCalledWith(window.history.state, '', '#slots/npu/engines')
+    expect(tabs()[2].getAttribute('aria-selected')).toBe('true')
+    spy.mockRestore()
+  })
+
+  test('a hash change to another sub-tab moves the tab', async () => {
+    m = mount(<NpuTab />, { queryData: seed })
+    window.location.hash = '#slots/npu/models'
+    await act(async () => { window.dispatchEvent(new HashChangeEvent('hashchange')) })
+    expect(tabs()[1].getAttribute('aria-selected')).toBe('true')
+    window.location.hash = ''
   })
 })
