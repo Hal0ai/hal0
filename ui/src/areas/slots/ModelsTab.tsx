@@ -6,6 +6,8 @@ import { Banner, bytes, Button, Chip, EmptyState, Field, Icon, IconButton, ListG
 import { COPY, say } from './copy'
 import { JOB } from './SlotsTab'
 import { AddModelDialog } from './AddModelDialog'
+import { ModelFilters } from './ModelFilters'
+import { addedLabel, matchesFilter, NO_FILTER, sortModels, type ListFilter, type SortDir, type SortField } from './modelList'
 import { catalogFit, ctxLabel, modelMark, type ModelRow, type ProviderRow, type PullRow, type SlotRow } from './rows'
 
 export type ModelActionKind = 'pull' | 'cancel' | 'delete' | 'update' | 'put' | 'update-all' | 'choose' | 'test' | 'remove'
@@ -97,8 +99,8 @@ function PullActions({ pull, pending, onAction }: { pull: PullRow; pending: bool
   )
 }
 
-function modelCell(row: ModelRow) {
-  const note = [row.jobs[0] ? JOB[row.jobs[0]] : null, row.repo].filter(Boolean).join(' · ')
+function modelCell(row: ModelRow, added = false) {
+  const note = [row.jobs[0] ? JOB[row.jobs[0]] : null, row.repo, added ? `${COPY.label.addedWord} ${addedLabel(row.facts?.created)}` : null].filter(Boolean).join(' · ')
   return (
     <span className="slots-model-stack">
     <span className="slots-model">
@@ -115,7 +117,7 @@ function modelCell(row: ModelRow) {
   )
 }
 
-function boxColumns(pending: string | null, onAction: (action: ModelAction) => void, freeBytes: number): Column<ModelRow>[] {
+function boxColumns(pending: string | null, onAction: (action: ModelAction) => void, freeBytes: number, added = false): Column<ModelRow>[] {
   return [
     {
       key: 'state',
@@ -127,7 +129,7 @@ function boxColumns(pending: string | null, onAction: (action: ModelAction) => v
       },
       phone: 'line',
     },
-    { key: 'model', header: COPY.header.model, kind: 'text', cell: (r) => modelCell(r), tip: (r) => r.name, phone: 'line' },
+    { key: 'model', header: COPY.header.model, kind: 'text', cell: (r) => modelCell(r, added), tip: (r) => r.name, phone: 'line' },
     { key: 'size', header: COPY.header.size, kind: 'num', cell: (r) => (r.bytes === null ? '–' : bytes(r.bytes)), tip: (r) => (r.bytes === null ? '–' : bytes(r.bytes)), phone: 1 },
     { key: 'ctx', header: COPY.header.ctx, kind: 'num', cell: (r) => ctxLabel(r.ctx), tip: (r) => ctxLabel(r.ctx), phone: 2 },
     { key: 'slots', header: COPY.header.slots, kind: 'pill', cell: (r) => r.slots.map((s) => <SlotPill key={s} slot={s} kind="model" />), tip: (r) => r.slots.join(', '), phone: 3 },
@@ -209,6 +211,8 @@ function providerColumns(pending: string | null, onAction: (action: ModelAction)
 export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, onAction, onModelsChanged, slots, onPut, adding, onAddingChange, onCheckUpdates, onAddProvider, onOpen }: ModelsTabProps) {
   const [view, setView] = useState<View>('box')
   const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState<ListFilter>(NO_FILTER)
+  const [sort, setSort] = useState<{ field: SortField; dir: SortDir }>({ field: 'name', dir: 'asc' })
   const [putting, setPutting] = useState<ModelRow | null>(null)
   const [addingProvider, setAddingProvider] = useState(false)
   // A catalog row opens the dialog on that row; the page button opens it on a folder.
@@ -249,6 +253,8 @@ export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, 
         {view !== 'providers' ? <TextInput value={query} onChange={setQuery} label={COPY.tip.searchModels} placeholder={COPY.tip.searchModels} /> : null}
       </div>
 
+      {view === 'box' ? <ModelFilters filter={filter} onFilter={setFilter} field={sort.field} dir={sort.dir} onSort={(field, dir) => setSort({ field, dir })} /> : null}
+
       {view === 'box' ? (
         <>
           {pulls.length > 0 ? (
@@ -262,8 +268,8 @@ export function ModelsTab({ box, catalog, pulls, providers, freeBytes, pending, 
           ) : null}
           <ListGrid<ModelRow>
             id="models"
-            columns={boxColumns(pending, act, freeBytes)}
-            groups={[{ key: 'box', rows: box.filter(match) }]}
+            columns={boxColumns(pending, act, freeBytes, sort.field === 'added')}
+            groups={[{ key: 'box', rows: sortModels(box.filter((m) => match(m) && matchesFilter(m, filter)), sort.field, sort.dir) }]}
             rowKey={(r) => r.id}
             onRowClick={onOpen}
             empty={<EmptyState title={say('noModels')} />}

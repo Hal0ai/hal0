@@ -47,6 +47,18 @@ interface ModelFixture {
   update_available?: boolean
   metadata?: { context_length?: number }
   suggested_profile?: string | null
+  /** The kind and file facts a list row carries (src/hal0/services/models_service.py model_to_dict). */
+  type?: string
+  created?: number
+  tags?: string[]
+  runs_on?: string[]
+  provider?: string | null
+  provider_effective?: string
+  mmproj?: string | null
+  draft?: string | null
+  chat_template?: string | null
+  mtp?: boolean | null
+  jinja?: boolean | null
 }
 
 interface PullFixture {
@@ -266,6 +278,28 @@ const defaultModels = (): ModelFixture[] => [
     metadata: { context_length: 131072 },
   },
 ]
+
+const TYPE_OF: Record<string, string> = { chat: 'llm', image: 'image', transcription: 'transcription', tts: 'tts', embed: 'embedding', rerank: 'reranking' }
+const LANES_OF: Record<string, string[]> = { llm: ['gpu-rocm', 'gpu-vulkan', 'cpu'], embedding: ['gpu-vulkan', 'cpu'], reranking: ['gpu-vulkan', 'cpu'], transcription: ['cpu', 'npu'], tts: ['cpu'], image: ['gpu-rocm'] }
+
+/** A list row as the route serves it: the kind, when it was added, and where it can run. */
+function listRow(m: ModelFixture, i: number): ModelFixture {
+  const type = m.type ?? TYPE_OF[m.capabilities[0]] ?? 'llm'
+  return {
+    mtp: null,
+    jinja: null,
+    chat_template: null,
+    provider: null,
+    mmproj: null,
+    draft: null,
+    tags: [],
+    ...m,
+    type,
+    created: m.created ?? 1_760_000_000 + i * 86_400,
+    runs_on: m.runs_on ?? LANES_OF[type] ?? ['cpu'],
+    provider_effective: m.provider_effective ?? 'llama-server',
+  }
+}
 
 const catalogue = () => ({
   pullable: [
@@ -567,7 +601,7 @@ export const handlers: MockHandler[] = [
   {
     method: 'GET',
     path: /^\/api\/models$/,
-    reply: (_req, state) => ok({ models: storeFor(state).models, count: storeFor(state).models.length }),
+    reply: (_req, state) => ok({ models: storeFor(state).models.map(listRow), count: storeFor(state).models.length }),
   },
   {
     method: 'GET',
