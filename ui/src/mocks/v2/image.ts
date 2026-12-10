@@ -12,6 +12,7 @@ export const IMAGE_STATUS = {
   queue: { running: 0, pending: 0 },
   progress: null,
   arbiter: { mode: 'llm', pinned: false, saved_llm_slots: [], switching: false, image_jobs: 0, phase: null },
+  gate: { state: 'current', version_seen: '1' },
   util: 3,
   temp: 41,
   clock: 800,
