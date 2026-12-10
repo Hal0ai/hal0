@@ -8,6 +8,12 @@ import { modelRows, slotRows } from '../rows'
 
 const GB = 1024 ** 3
 
+let verdict = 'fits'
+vi.mock('../../../api/client', async (orig) => ({
+  ...(await orig<typeof import('../../../api/client')>()),
+  apiPost: vi.fn(async () => ({ results: [{ model_id: 'chat-model', verdict, needed_mb: 3072, gtt_free_mb: 8192, gtt_total_mb: 65536 }] })),
+}))
+
 const wire = (over: Record<string, unknown> = {}) => ({
   name: 'agent',
   status: 'serving',
@@ -86,6 +92,41 @@ describe('slot actions', () => {
     await pickModel('chat-model')
     expect(document.body.textContent).toContain('It fits.')
     expect(button('Swap').disabled).toBe(false)
+    m.unmount()
+  })
+
+  test('test_swap_says_the_verdict_in_words_for_each_answer', async () => {
+    const cases: [string, string][] = [
+      ['fits', '✓ model + ceiling ≈ 3 GB · 8 GB GTT free — fits'],
+      ['tight', '◐ ≈ 3 GB needed · 8 GB GTT free — tight. May load with swap pressure; lower the ceiling or free another slot.'],
+      ['exceeds', '○ ≈ 3 GB needed · exceeds 8 GB free — will likely fail to load. Saves anyway; the slot will report the failure.'],
+      ['exceeds_total', '○ ≈ 3 GB needed · exceeds 64 GB total GTT — will likely fail to load. Saves anyway; the slot will report the failure.'],
+    ]
+    for (const [v, text] of cases) {
+      verdict = v
+      const row = slotRows([wire()])[0]
+      const m = mount(<SlotModals modal={{ kind: 'swap', row }} models={models} profiles={[]} slots={[row]} freeBytes={8 * GB} onClose={() => undefined} onConfirm={async () => undefined} />)
+      await pickModel('chat-model')
+      await act(async () => { await Promise.resolve() })
+      expect(q('[data-testid=fit-hint]').textContent).toBe(text)
+      m.unmount()
+    }
+    verdict = 'unknown'
+    const row = slotRows([wire()])[0]
+    const m = mount(<SlotModals modal={{ kind: 'swap', row }} models={models} profiles={[]} slots={[row]} freeBytes={8 * GB} onClose={() => undefined} onConfirm={async () => undefined} />)
+    await pickModel('chat-model')
+    await act(async () => { await Promise.resolve() })
+    expect(document.body.querySelector('[data-testid=fit-hint]')).toBeNull()
+    m.unmount()
+    verdict = 'fits'
+  })
+
+  test('test_swap_rows_carry_the_sentence_in_their_mark', async () => {
+    const row = slotRows([wire()])[0]
+    const m = mount(<SlotModals modal={{ kind: 'swap', row }} models={models} profiles={[]} slots={[row]} freeBytes={8 * GB} onClose={() => undefined} onConfirm={async () => undefined} />)
+    const mark = (name: string) => [...document.querySelectorAll<HTMLElement>('[role=radio]')].find((r) => r.querySelector('b')?.textContent === name)?.querySelector('[data-tip]')?.getAttribute('data-tip')
+    expect(mark('chat-model')).toBe('✓ model + ceiling ≈ 2 GB · 8 GB GTT free — fits')
+    expect(mark('big-model')).toContain('exceeds 8 GB free')
     m.unmount()
   })
 

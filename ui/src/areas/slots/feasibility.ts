@@ -27,3 +27,19 @@ export function feasibilityHint(row: Pick<FeasibilityResult, 'verdict' | 'needed
       return { tone: null, text: '' }
   }
 }
+
+const MB = 1024 * 1024
+
+/**
+ * The same sentences for a file whose size is all that is known (a catalog row, a quantisation
+ * not yet pulled). The cuts are the route's: over the pool is `exceeds_total`, over what is free
+ * `exceeds`, within 10% of free `tight`. No pool figure, or no size, says nothing.
+ */
+export function fitSentence(bytes: number | null | undefined, freeBytes: number, totalBytes?: number): FeasibilityHint {
+  if (!bytes || bytes <= 0 || freeBytes <= 0) return { tone: null, text: '' }
+  const needed = bytes / MB
+  const free = freeBytes / MB
+  const total = totalBytes && totalBytes > 0 ? totalBytes / MB : null
+  const verdict = total !== null && needed > total ? 'exceeds_total' : needed > free ? 'exceeds' : needed > 0.9 * free ? 'tight' : 'fits'
+  return feasibilityHint({ verdict, needed_mb: needed, gtt_free_mb: free, gtt_total_mb: total })
+}

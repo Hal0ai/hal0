@@ -2,7 +2,7 @@
 // and reports what the server said.
 import { useEffect, useState } from 'react'
 import { useModelsFeasibility } from '../../api/hooks/useModelsFeasibility'
-import { feasibilityHint } from './feasibility'
+import { feasibilityHint, fitSentence } from './feasibility'
 import { useAreaQuery } from '../../api/v2'
 import { Banner, Button, Columns, bytes, ConfirmModal, Field, Meter, Modal, Segmented, Select, SlotPill, StateMark, TextInput, type Tone } from '../../ui'
 import { COPY, say } from './copy'
@@ -119,7 +119,7 @@ function CreateModal({ group, models, profiles, backends = [], slots, freeBytes,
               <button key={m.id} type="button" role="radio" aria-checked={chosen?.id === m.id} className="slots-pick-row" onClick={() => setModel(chosen?.id === m.id ? '' : m.id)}>
                 <b>{m.name}</b>
                 <span>{m.bytes === null ? '–' : bytes(m.bytes)}</span>
-                {fit ? <StateMark tone={fit.ok ? 'ok' : 'err'} tip={fit.ok ? COPY.state.fitsNow : COPY.state.tooBig} /> : null}
+                {fit ? <StateMark tone={rowFit(m.bytes, freeBytes, fit.ok).tone} tip={rowFit(m.bytes, freeBytes, fit.ok).tip} /> : null}
               </button>
             )
           })}
@@ -245,6 +245,13 @@ function RoomList({ slots, skip, ticked, onTick }: { slots: SlotRow[]; skip: str
   )
 }
 
+/** The mark of a pick row: the verdict sentence when the size is known, else fits or too big. */
+function rowFit(size: number | null, freeBytes: number, ok: boolean): { tone: Tone; tip: string } {
+  const say = fitSentence(size, freeBytes)
+  if (say.tone) return { tone: say.tone, tip: say.text }
+  return { tone: ok ? 'ok' : 'err', tip: ok ? COPY.state.fitsNow : COPY.state.tooBig }
+}
+
 function SwapModal({ row, models, slots, freeBytes, onClose, onConfirm }: { row: SlotRow; freeBytes: number } & Omit<SlotModalsProps, 'modal' | 'profiles'>) {
   const [picked, setPicked] = useState('')
   const [ticked, setTicked] = useState<string[]>([])
@@ -311,7 +318,7 @@ function SwapModal({ row, models, slots, freeBytes, onClose, onConfirm }: { row:
                 <b>{m.name}</b>
                 <span>{m.bytes === null ? '–' : bytes(m.bytes)}</span>
                 {also.length > 0 ? <span>{COPY.label.alsoIn} {also.join(', ')}</span> : null}
-                <StateMark tone={f.ok ? 'ok' : 'err'} tip={f.ok ? COPY.state.fitsNow : COPY.state.tooBig} />
+                <StateMark tone={rowFit(m.bytes, freeBytes + freed, f.ok).tone} tip={rowFit(m.bytes, freeBytes + freed, f.ok).tip} />
               </button>
             )
           })}

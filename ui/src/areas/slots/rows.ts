@@ -12,6 +12,7 @@
 import type { Agent } from '../../api/v2/types'
 import { backendLabel, bytes, type Tone } from '../../ui'
 import { COPY } from './copy'
+import { fitSentence } from './feasibility'
 
 /** The kept routes this area reads and writes. The paths live in src/hal0/api/routes/. */
 export const ROUTES = {
@@ -491,9 +492,9 @@ export function modelMark(row: ModelRow, freeBytes: number): { tone: Tone; tip: 
 /** Whether a catalog model fits the free memory of the box. */
 export function catalogFit(row: ModelRow, freeBytes: number): { tone: Tone; tip: string } {
   const need = row.bytes ?? 0
-  if (need <= freeBytes) return { tone: 'ok', tip: COPY.state.fits }
-  if (need <= freeBytes * 1.2) return { tone: 'warn', tip: COPY.state.tight }
-  return { tone: 'err', tip: COPY.state.tooBig }
+  const say = fitSentence(need, freeBytes)
+  if (need <= 0 || freeBytes <= 0) return { tone: need <= freeBytes ? 'ok' : 'err', tip: need <= freeBytes ? COPY.state.fits : COPY.state.tooBig }
+  return { tone: say.tone ?? 'ok', tip: say.text }
 }
 
 /** The pinned slot that holds the memory engine's own models; it has its own area. */
