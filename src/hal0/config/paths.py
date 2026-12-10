@@ -266,6 +266,15 @@ def db_path() -> Path:
     return var_lib() / "hal0.db"
 
 
+def plugin_health_path() -> Path:
+    """Where the last plugin health report of each agent is kept (#4639).
+
+    FHS:       /var/lib/hal0/plugin-health.json
+    HAL0_HOME: $HAL0_HOME/var/lib/hal0/plugin-health.json
+    """
+    return var_lib() / "plugin-health.json"
+
+
 def bridge_db() -> Path:
     """Return the agent-bridge store path (/var/lib/hal0/bridge.db).
 

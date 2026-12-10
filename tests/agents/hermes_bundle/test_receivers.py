@@ -174,3 +174,53 @@ def test_an_agent_key_cannot_read_plugin_health(client: TestClient) -> None:
         client.get("/api/agents/worker/plugin-health", headers=_key(client, "worker")).status_code
         == 403
     )
+
+
+def _as_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        auth_mod,
+        "resolve_principal",
+        lambda scope, **_: auth_mod.AuthPrincipal(tier="admin", source="t"),
+    )
+
+
+def test_plugin_health_survives_an_api_restart(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4639: the last report is kept on disk and read back by a fresh app."""
+    headers = _key(client, "worker")
+    body = {**HEALTH, "granted_tools": "listed"}
+    url = "/api/agents/worker/plugin-health"
+    assert client.post(url, json=body, headers=headers).status_code == 200
+    _as_admin(monkeypatch)
+
+    from hal0.config.paths import plugin_health_path
+
+    stored = plugin_health_path().read_text(encoding="utf-8")
+    assert (
+        "runs" in stored and "Bearer" not in stored and headers["Authorization"][7:] not in stored
+    )
+
+    # A new app is a restart: no app.state.plugin_health yet.
+    app = FastAPI()
+    error_codes.install(app)
+    app.include_router(router)
+    app.state.identity = client.app.state.identity  # type: ignore[attr-defined]
+    fresh = TestClient(app)
+    assert not hasattr(app.state, "plugin_health")
+    r = fresh.get(url)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"agent": "worker", "pieces": {"runs": "ok"}, "granted_tools": "listed"}
+    # An agent that never reported is still 404, and a damaged file reads as empty.
+    assert fresh.get("/api/agents/other/plugin-health").status_code == 404
+
+
+def test_a_damaged_health_file_reads_as_empty(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _as_admin(monkeypatch)
+    from hal0.config.paths import plugin_health_path
+
+    plugin_health_path().parent.mkdir(parents=True, exist_ok=True)
+    plugin_health_path().write_text("{not json", encoding="utf-8")
+    assert client.get("/api/agents/worker/plugin-health").status_code == 404
