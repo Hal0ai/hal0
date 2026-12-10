@@ -80,7 +80,7 @@ export interface ApprovalRequest {
   runs_as?: { identity: string; private: boolean } | null
   created_at: string
   state: 'pending' | 'approved' | 'denied'
-  /** `operator` (answered in hal0) or `hermes` (answered where the agent runs); null while pending. */
+  /** `operator` (answered in hal0), `auto` (the auto-approve switch) or `hermes` (answered where the agent runs); null while pending. */
   decided_by?: string | null
   decided_at?: string | null
   /** What happened to an approved call: `executed`, or `failed` with `error` (1.9 queue states). Absent until the server reports it. */

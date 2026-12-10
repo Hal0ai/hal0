@@ -134,6 +134,22 @@ def test_only_the_operator_decides_an_approval(client: TestClient) -> None:
     assert client.post(path, json=choice, headers=OP).status_code == 200
 
 
+def test_the_auto_flag_reaches_the_decided_event(client: TestClient) -> None:
+    lead = _key(client)
+    root = client.post("/api/runs", json={"agent": "worker", "task": "t"}, headers=lead).json()
+    held: Approvals = client.app.state.run_approvals  # type: ignore[attr-defined]
+    seen: list[tuple[str, bool]] = []
+    held.on_decided = lambda item, state, auto: seen.append((state, auto))
+    item = held.record(root["id"], {"request_id": "q", "execution_generation": 1})
+    path = f"/api/runs/approvals/{item.id}"
+    assert (
+        client.post(path, json={"choice": "approve", "auto": True}, headers=OP).status_code == 200
+    )
+    assert seen == [("approved", True)]
+    bad = client.post(path, json={"choice": "approve", "auto": "yes"}, headers=OP)
+    assert bad.status_code == 422
+
+
 def test_a_dead_install_key_never_counts_as_the_operator(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

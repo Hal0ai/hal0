@@ -110,12 +110,16 @@ class RunFollower:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
 
-    def approval_decided(self, item: ApprovalRequest, state: str) -> None:
+    def approval_decided(self, item: ApprovalRequest, state: str, auto: bool = False) -> None:
         """Operator answered an approval: say so in the run's history."""
         self._emit(
             item.run_id,
             "approval.decided",
-            {"approval": Approvals.view(item, state, "operator", datetime.now(UTC))},
+            {
+                "approval": Approvals.view(
+                    item, state, "auto" if auto else "operator", datetime.now(UTC)
+                )
+            },
         )
         self._emit_state(item.run_id)
 

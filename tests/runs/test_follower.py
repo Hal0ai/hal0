@@ -198,8 +198,11 @@ async def test_pending_approval_carries_args_and_targets(world) -> None:  # type
     approvals.record(
         run.id,
         {
-            "request_id": "r1", "execution_generation": 2, "tool": "terminal",
-            "args": {"command": "rm -rf build", "cwd": "/w"}, "target_args": ["cwd", "nope"],
+            "request_id": "r1",
+            "execution_generation": 2,
+            "tool": "terminal",
+            "args": {"command": "rm -rf build", "cwd": "/w"},
+            "target_args": ["cwd", "nope"],
             "runs_as": {"identity": "alice", "private": True},
         },
     )
@@ -208,3 +211,15 @@ async def test_pending_approval_carries_args_and_targets(world) -> None:  # type
     assert shown["args"] == {"command": "rm -rf build", "cwd": "/w"}
     assert shown["target_args"] == ["cwd", "command"]
     assert shown["runs_as"] == {"identity": "alice", "private": True}
+
+
+async def test_auto_decided_approval_is_recorded_as_auto(world) -> None:  # type: ignore[no-untyped-def]
+    _svc, run, _src, approvals, fol, _s = await _setup(world, [])
+    item = approvals.record(run.id, {"request_id": "r9", "execution_generation": 1, "tool": "rm"})
+    fol.approval_decided(item, "approved", True)
+    fol.approval_decided(item, "denied")
+    done = [d["approval"] for t, d in _stored(_svc, run.id) if t == "approval.decided"]
+    assert [(a["state"], a["decided_by"]) for a in done] == [
+        ("approved", "auto"),
+        ("denied", "operator"),
+    ]
