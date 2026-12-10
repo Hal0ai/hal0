@@ -173,3 +173,13 @@ def test_admin_tool_call_goes_to_the_surface_and_reports_a_refusal(
     method, path, body = calls.log[-1]
     assert (method, path) == ("POST", "/mcp")
     assert body["params"] == {"name": "slot_list", "arguments": {"a": 1}}  # type: ignore[index]
+
+
+def test_a_run_tool_without_its_run_id_names_the_missing_argument(
+    calls: Calls, ctx: FakeCtx
+) -> None:
+    runs.register(ctx)
+    for name in ("hal0_wait", "hal0_steer", "hal0_answer"):
+        out = json.loads(ctx.tools[name]({"text": "go"}))
+        assert out == {"error": "missing argument: run_id"}
+    assert calls.log == []

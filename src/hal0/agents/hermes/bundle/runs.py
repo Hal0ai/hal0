@@ -20,6 +20,9 @@ def _tool(fn: Callable[[dict[str, Any]], Any]) -> Callable[..., str]:
             return json.dumps({"error": exc.message, "status": exc.status})
         except _http.KeyFileError as exc:
             return json.dumps({"error": str(exc)})
+        except KeyError as exc:
+            # A call without a required argument: tell the model which one, so it can retry.
+            return json.dumps({"error": f"missing argument: {exc.args[0]}"})
 
     return handler
 
