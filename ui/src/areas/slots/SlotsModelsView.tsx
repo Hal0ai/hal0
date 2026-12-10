@@ -306,7 +306,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
       ) : tab === 'profiles' ? (
         <ProfilesTab profiles={profiles} runtimes={runtimes} pending={pendingSlot} onAction={onProfileAction} />
       ) : tab === 'npu' ? (
-        <NpuTab sub={route.id} />
+        <NpuTab sub={route.id} profiles={profiles} runtimes={runtimes} onProfileAction={onProfileAction} onOpenSlot={(name) => { const row = holders.find((r) => r.name === name); if (row) setDrawer(row) }} />
       ) : tab === 'backends' ? (
         <BackendsTab backends={backends} pending={pendingSlot} onAction={onBackendAction} />
       ) : (

@@ -1,5 +1,7 @@
 // Pure helpers for the NPU tab (#4628), ported from the 1.9 NPU helpers:
 // visibility, tab ids, who holds the array, the status line.
+import type { NpuHostFacts } from './npuPanels'
+
 export const NPU_COLS = 8
 
 export const NPU_TABS = [
@@ -22,8 +24,8 @@ export interface NpuOccupancy {
   columns_source?: 'container' | 'host' | null
   shared_warning?: string | null
   slots: NpuOccSlot[]
-  npu_engines?: { flm?: { version?: string | null }; xdna?: { tag?: string | null } } | null
-  npu_host?: { device_node?: string | null; driver_loaded?: boolean | null } | null
+  npu_engines?: { flm?: { image?: string | null; version?: string | null }; xdna?: { image?: string | null; tag?: string | null; pulled?: boolean | null } } | null
+  npu_host?: NpuHostFacts | null
 }
 export interface NpuOccSlot {
   name: string
