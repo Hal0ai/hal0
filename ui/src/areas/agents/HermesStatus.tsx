@@ -54,6 +54,8 @@ export function HermesStatus(props: HermesStatusProps) {
   return (
     <div className="agents-status" data-phase={o.phase}>
       <Chip tone={tone === 'live' || tone === 'idle' ? undefined : tone}>{fill(String(COPY.text.phaseLabel), { phase: word })}</Chip>
+      <Chip>{fill(String(COPY.text.chipApprovals), { mode: o.approvals?.effective ?? props.mode ?? '—' })}</Chip>
+      <Chip tone={o.provision?.terminal_tool === 'on' ? 'ok' : undefined}>{fill(String(COPY.text.chipTerminal), { state: o.provision?.terminal_tool ?? '—' })}</Chip>
       {top.map((r, i) => {
         const key = r.fix === 'cli' ? `cli:${r.command ?? ''}` : String(r.fix ?? '')
         const repeat = seen.has(key)

@@ -220,6 +220,7 @@ export interface HermesOverview {
   pin?: { ref?: string | null } | null
   commands?: { install?: string | null } | null
   approvals?: { mode?: string | null; effective?: string | null; in_sync?: boolean | null; pending?: number | null } | null
+  provision?: { terminal_tool?: string | null } | null
 }
 
 export function useHermesOverview(): AreaQuery<HermesOverview> {
