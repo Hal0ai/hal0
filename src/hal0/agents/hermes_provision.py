@@ -59,7 +59,7 @@ from typing import Any, NamedTuple
 
 import structlog
 
-from hal0.agents import agent_files, hermes_cli_runner
+from hal0.agents import agent_files, chat_formats, hermes_cli_runner
 from hal0.agents import hermes_default_wire as _default_wire
 from hal0.agents.anchor_window import (
     AnchorWindow,
@@ -5459,6 +5459,7 @@ def _phase_context_link(ctx: _StepCtx) -> PhaseResult:
             }
         )
         rendered["SOUL.md"] = fallback_soul
+    rendered["SOUL.md"] = chat_formats.with_section(rendered["SOUL.md"])
 
     for tpl_name, _out_name in (
         ("AGENTS.md.j2", "AGENTS.md"),

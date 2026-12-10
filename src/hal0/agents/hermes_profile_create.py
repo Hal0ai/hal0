@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from hal0.agents import agent_files, hermes_api, hermes_cli_runner
+from hal0.agents import agent_files, chat_formats, hermes_api, hermes_cli_runner
 from hal0.agents import hermes_provision as hp
 from hal0.agents import profile_model_key as pmk
 from hal0.agents.hermes.bundle import _http
@@ -275,6 +275,7 @@ def create_profile(
             ):
                 raise OSError("no API server key was written")
             _install_bundle(root / "profiles" / name)
+            chat_formats.ensure_section(root / "profiles" / name / "SOUL.md", cap=16_000)
             _write_agent_access(store, name, root)
             extra = hp._deep_merge(
                 _model_keys(root, slot, api_key=pmk.mint(store, name)),
