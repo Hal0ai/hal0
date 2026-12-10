@@ -18,6 +18,7 @@ export const V2 = {
   memorySave: '/api/memory2/save', // POST { text, project?, private, kind } (exact: memory2.py:193; moves to /api/memory at the flip)
   memoryRecall: '/api/memory2/recall', // POST { query, project?, limit } answers { items } (exact: memory2.py:224)
   memory: (id: string) => `/api/memory2/${enc(id)}`, // GET (exact: memory2.py:250)
+  memoryPromote: (id: string) => `/api/memory2/${enc(id)}/promote`, // POST { bank? } copies a private memory to the shared bank (exact: memory2.py promote_memory)
   banks: '/api/memory/banks', // GET (E, proposed)
   projects: '/api/projects', // GET, POST (C, proposed)
   project: (slug: string) => `/api/projects/${enc(slug)}`, // PATCH, DELETE (exact: projects2.py; DELETE only unregisters, the folder stays)
@@ -67,6 +68,7 @@ export const V2_METHODS: Record<V2Key, readonly string[]> = {
   memorySave: ['POST'],
   memoryRecall: ['POST'],
   memory: ['GET'],
+  memoryPromote: ['POST'],
   banks: ['GET'],
   projects: ['GET', 'POST'],
   project: ['PATCH', 'DELETE'],

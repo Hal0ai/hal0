@@ -575,6 +575,23 @@ export interface MemoryEdit {
   wrong?: boolean
 }
 
+export interface PromoteResult {
+  /** The shared copy's id. */
+  id: string
+  alreadyPromoted: boolean
+}
+
+/** Copy a memory from a private bank to the shared bank; the original stays. src/hal0/api/routes/memory2.py promote_memory */
+export function usePromoteMemory(): MemoryMutation<{ bank: string; id: string }, PromoteResult> {
+  return useMemoryMutation<{ bank: string; id: string }, PromoteResult>(
+    async (m) => {
+      const raw = obj(await api<unknown>(V2.memoryPromote(m.id), { method: 'POST', body: { bank: m.bank } }))
+      return { id: String(raw.id ?? ''), alreadyPromoted: raw.already_promoted === true }
+    },
+    [['memory', 'memories']],
+  )
+}
+
 /** Edit a memory, mark it wrong, or restore it. The engine takes `state` as `invalidated` or `valid`. src/hal0/api/routes/memory_admin.py:1260 */
 export function useEditMemory(): MemoryMutation<MemoryEdit, void> {
   return useMemoryMutation<MemoryEdit, void>(

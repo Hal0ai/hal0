@@ -629,6 +629,24 @@ export const handlers: MockHandler[] = [
     },
   },
   {
+    // Copies a private memory to the shared bank and leaves the original (memory2.py promote_memory).
+    method: 'POST',
+    path: new RegExp(`^/api/memory2/${ID}/promote$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').slice(-2, -1)[0] ?? '')
+      const s = store(state)
+      const src = s.memories.find((x) => x.id === id)
+      if (!src) return missing()
+      if (!src.bank.startsWith('hal0:agent:')) return { status: 409, body: { error: { code: 'memory.already_shared', message: 'that memory is already in the shared bank' } } }
+      const copyId = `promoted:${id}`
+      const already = s.memories.some((x) => x.id === copyId)
+      if (!already) {
+        s.memories = [{ ...src, id: copyId, bank: 'hal0:shared', tags: [...src.tags, `promoted-from:${id}`] }, ...s.memories]
+      }
+      return ok({ id: copyId, bank: 'hal0:shared', from: id, from_bank: src.bank, already_promoted: already, promoted_by: 'operator' })
+    },
+  },
+  {
     method: 'GET',
     path: new RegExp(`^/api/memory2/${ID}$`),
     reply: (req, state) => {

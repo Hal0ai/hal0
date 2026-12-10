@@ -8,7 +8,7 @@ import type { MemoryItem } from '../../../api/v2/types'
 import { useToastStore } from '../../../ui/toastStore'
 import { MemoryView } from '../MemoryView'
 import { MemoriesTab } from '../MemoriesTab'
-import { COPY } from '../copy'
+import { COPY, text } from '../copy'
 import { EMPTY_FILTERS } from '../filter'
 
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20)) })
@@ -271,6 +271,31 @@ describe('memory drawer', () => {
     await settle()
     const labels = [...document.querySelectorAll('.u-ov-foot button')].map((b) => b.textContent || b.getAttribute('aria-label'))
     expect(labels).toEqual([COPY.action.edit, COPY.action.markWrong, COPY.action.delete])
+    m.unmount()
+  })
+
+  test('a private memory can be promoted: a plain confirmation, then a copy, the original stays', async () => {
+    const fetchMock = serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', id: 'mem-7', params: { bank: 'hal0:agent:hal0' } }} />)
+    await settle()
+    const promote = [...document.querySelectorAll('.u-ov-foot button')].find((b) => b.getAttribute('aria-label') === COPY.action.promote) as HTMLElement
+    await click(promote)
+    const modal = document.querySelector('.u-modal') as HTMLElement
+    expect(modal.textContent).toContain('The original stays here')
+    const confirm = [...modal.querySelectorAll('button')].find((b) => b.textContent === COPY.action.promote) as HTMLElement
+    await click(confirm)
+    await settle()
+    const post = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/api/memory2/mem-7/promote'))
+    expect(JSON.parse(String((post?.[1] as { body: string }).body))).toEqual({ bank: 'hal0:agent:hal0' })
+    expect(useToastStore.getState().items.map((t) => t.text)).toContain(text.promotedDone)
+    m.unmount()
+  })
+
+  test('a shared memory has no Promote action', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', id: 'mem-1', params: { bank: 'hal0:shared' } }} />)
+    await settle()
+    expect([...document.querySelectorAll('.u-ov-foot button')].some((b) => b.getAttribute('aria-label') === COPY.action.promote)).toBe(false)
     m.unmount()
   })
 

@@ -13,6 +13,7 @@ import {
   useBanks,
   useDeleteBank,
   useDeleteMemory,
+  usePromoteMemory,
   useEditMemory,
   useEmptyBank,
   useEngineAction,
@@ -93,6 +94,7 @@ export function MemoryView({ route }: { route: Route }) {
   const edit = useEditMemory()
   const add = useAddMemory()
   const del = useDeleteMemory()
+  const promote = usePromoteMemory()
   const exportBank = useExportBank()
 
   /** Say how an action ended: a toast on success when `done` is given, and always one on failure. */
@@ -112,6 +114,7 @@ export function MemoryView({ route }: { route: Route }) {
   const [emptyTarget, setEmptyTarget] = useState<BankRow | null>(null)
   const [dropTarget, setDropTarget] = useState<BankRow | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<MemoryItem | null>(null)
+  const [promoteTarget, setPromoteTarget] = useState<MemoryItem | null>(null)
   const [adding, setAdding] = useState(false)
   const [draft, setDraft] = useState('')
 
@@ -356,6 +359,7 @@ export function MemoryView({ route }: { route: Route }) {
             void report(edit.run({ bank: selected.bank, id: selected.id, text: body }), text.memoryUpdated, text.updateFailed)
           }}
           onDelete={() => setDeleteTarget(selected)}
+          onPromote={() => setPromoteTarget(selected)}
           onMarkWrong={() => {
             void report(edit.run({ bank: selected.bank, id: selected.id, wrong: true }), text.markedWrongDone, text.updateFailed)
           }}
@@ -394,6 +398,25 @@ export function MemoryView({ route }: { route: Route }) {
           <TextInput value={draft} onChange={setDraft} label={COPY.label.memoryText} />
         </Field>
       </Modal>
+
+      <ConfirmModal
+        title={COPY.action.promote}
+        open={promoteTarget !== null}
+        onClose={() => setPromoteTarget(null)}
+        onConfirm={async () => {
+          if (!promoteTarget) return
+          try {
+            const r = await promote.run({ bank: promoteTarget.bank, id: promoteTarget.id })
+            toast(r.alreadyPromoted ? text.alreadyPromotedDone : text.promotedDone)
+          } catch (e) {
+            toast(text.promoteFailed(e instanceof Error ? e.message : String(e)))
+            throw e
+          }
+        }}
+        confirmLabel={COPY.action.promote}
+      >
+        <p>{COPY.tip.promote}</p>
+      </ConfirmModal>
 
       <ConfirmModal
         title={COPY.action.deleteFact}
