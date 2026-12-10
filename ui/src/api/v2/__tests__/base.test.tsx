@@ -6,7 +6,10 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { useQuery } from '@tanstack/react-query'
 import { mount } from '../../../test/mount'
 import { mockState, resolveMock } from '../../../mocks/v2/handlers'
+import { queryClient } from '../../../lib/queryClient'
 import { useAuthChallengeStore } from '../../../stores/useAuthChallengeStore'
+import { api } from '../../client'
+import { Unavailable } from '../../../ui'
 import { V2, V2_METHODS, useAreaMutation, useAreaQuery, type V2Key } from '..'
 
 const reply = (status: number, body: unknown = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -60,13 +63,66 @@ describe('area query', () => {
       m.unmount()
     }
   })
-  test('test_401_opens_auth_gate', async () => {
+  test('test_a_refused_read_does_not_open_the_sign_in_dialog', async () => {
     useAuthChallengeStore.setState({ open: false })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(401, { error: { code: 'auth.required', message: 'Sign in' } })))
     const m = mount(<Probe path="/api/identity/agents" />)
     await settle()
-    expect(useAuthChallengeStore.getState().open).toBe(true)
+    expect(m.q('#s').textContent).toContain('unavailable')
+    expect(useAuthChallengeStore.getState().open).toBe(false)
     m.unmount()
+  })
+  test('test_a_refused_read_shows_sign_in_inline_and_only_the_button_opens_the_dialog', async () => {
+    useAuthChallengeStore.setState({ open: false })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(401, { error: { code: 'auth.required', message: 'Sign in' } })))
+    function Area() {
+      const q = useAreaQuery<unknown>(['probe', 'inline'], '/api/identity/agents')
+      return q.status === 'unavailable' ? <Unavailable reason={q.reason} retry={q.retry} /> : null
+    }
+    const m = mount(<Area />)
+    await settle()
+    expect(m.text()).toContain('Sign in to see this.')
+    expect(useAuthChallengeStore.getState().open).toBe(false)
+    await m.click('button')
+    expect(useAuthChallengeStore.getState().open).toBe(true)
+    expect(m.q('button').textContent).toBe('Sign in')
+    m.unmount()
+  })
+  test('test_a_refused_read_makes_the_front_door_re_read_posture', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(401, { error: { code: 'auth.required', message: 'Sign in' } })))
+    const spy = vi.spyOn(queryClient, 'invalidateQueries')
+    queryClient.setQueryData(['auth-status'], { auth_required: false, admin_sign_in_required: false, tier: 'admin' })
+    await queryClient.fetchQuery({ queryKey: ['refused-read'], queryFn: () => api('/api/identity/agents'), retry: false }).catch(() => {})
+    expect(spy).toHaveBeenCalledWith({ queryKey: ['auth-status'] })
+    spy.mockRestore()
+    queryClient.removeQueries({ queryKey: ['auth-status'] })
+  })
+})
+
+describe('refused action', () => {
+  const refuse = async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(401, { error: { code: 'auth.required', message: 'Sign in' } })))
+    let run: (b: { x: number }) => Promise<unknown> = async () => null
+    function M() {
+      run = useAreaMutation<{ x: number }>('POST', () => '/api/runs', { invalidate: [] }).run
+      return null
+    }
+    const m = mount(<M />)
+    await act(async () => { await run({ x: 1 }).catch(() => {}) })
+    m.unmount()
+  }
+  afterEach(() => queryClient.removeQueries({ queryKey: ['auth-status'] }))
+  test('test_a_refused_action_opens_the_sign_in_dialog', async () => {
+    useAuthChallengeStore.setState({ open: false })
+    queryClient.setQueryData(['auth-status'], { auth_required: true, admin_sign_in_required: true, tier: 'open' })
+    await refuse()
+    expect(useAuthChallengeStore.getState().open).toBe(true)
+  })
+  test('test_a_refused_action_on_a_box_with_sign_in_off_opens_nothing', async () => {
+    useAuthChallengeStore.setState({ open: false })
+    queryClient.setQueryData(['auth-status'], { auth_required: false, admin_sign_in_required: false, tier: 'open' })
+    await refuse()
+    expect(useAuthChallengeStore.getState().open).toBe(false)
   })
 })
 

@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { COPY } from '../../app/copy'
 import { useAuthChallengeStore } from '../../stores/useAuthChallengeStore'
+import { promptForRefusedAction } from '../../lib/queryClient'
 import { Hal0Error, api, isSignedOut } from '../client'
 
 export * from './endpoints'
@@ -21,6 +22,7 @@ const NO_ENGINE = new Set(['memory.engine_unsupported', 'memory.unavailable'])
 /** Why a read is unavailable: no memory engine on the box, a route that has not landed (404), or the error's own text. */
 export function reasonFor(e: unknown): string {
   if (e instanceof Hal0Error && NO_ENGINE.has(e.code)) return String(COPY.text.noMemoryEngine)
+  if (isSignedOut(e)) return String(COPY.text.signInToSee)
   if (e instanceof Hal0Error && e.status === 404) return NOT_BUILT
   return e instanceof Error && e.message ? e.message : NOT_BUILT
 }
@@ -57,22 +59,19 @@ export const areaKey = (key: QueryKey): QueryKey => [...key, AREA_MARK]
 export function useAreaQuery<T>(key: QueryKey, path: string, opts: { refetchMs?: number; enabled?: boolean; select?: (raw: unknown) => T } = {}): AreaQuery<T> {
   const q = useQuery<T, Error>({
     queryKey: areaKey(key),
+    // A refused read never opens the sign-in dialog (a poll is not the operator's action): the area
+    // shows Unavailable, and the front door re-reads posture when a session is lost.
     queryFn: async () => {
-      try {
-        const raw = await api<unknown>(path)
-        const body = opts.select ? raw : unwrapRoute(path, raw)
-        return (opts.select ? opts.select(raw) : body) as T
-      } catch (e) {
-        // A refused read opens the sign-in surface; the area itself shows Unavailable.
-        if (isSignedOut(e)) useAuthChallengeStore.getState().prompt()
-        throw e
-      }
+      const raw = await api<unknown>(path)
+      const body = opts.select ? raw : unwrapRoute(path, raw)
+      return (opts.select ? opts.select(raw) : body) as T
     },
     refetchInterval: opts.refetchMs,
     enabled: opts.enabled ?? true,
     retry: false,
   })
-  if (q.isError) return { status: 'unavailable', reason: reasonFor(q.error), retry: () => void q.refetch() }
+  // The button of a refused read signs in (only a click opens the dialog); the read is retried by the sign-in itself.
+  if (q.isError) return { status: 'unavailable', reason: reasonFor(q.error), retry: isSignedOut(q.error) ? () => useAuthChallengeStore.getState().prompt() : () => void q.refetch() }
   if (q.data === undefined) return { status: 'loading' }
   return { status: 'ok', data: q.data }
 }
@@ -108,7 +107,7 @@ export function useAreaMutation<TBody, TOut = unknown>(
           return out
         })
         .catch((e: unknown) => {
-          if (isSignedOut(e)) useAuthChallengeStore.getState().prompt()
+          promptForRefusedAction(e)
           setError(e instanceof Error ? e.message : String(e))
           throw e
         })

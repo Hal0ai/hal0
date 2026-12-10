@@ -50,6 +50,18 @@ function isPostureReauthChallenge(error: unknown): boolean {
   return error instanceof Hal0Error && error.status === 401 && error.code === 'auth.required'
 }
 
+/**
+ * The operator did something and the box refused it for want of a session: open the sign-in dialog so the
+ * action can be retried. A background read never calls this (the front door re-reads posture for those), and
+ * a box with sign-in off never asks: its refusals are routes that want an operator identity, not a missing key.
+ */
+export function promptForRefusedAction(error: unknown): void {
+  if (!(error instanceof Hal0Error) || error.status !== 401) return
+  const status = queryClient.getQueryData<{ auth_required?: boolean; admin_sign_in_required?: boolean }>(AUTH_STATUS_KEY)
+  if (status && !status.auth_required && !status.admin_sign_in_required) return
+  useAuthChallengeStore.getState().prompt()
+}
+
 /** Floor between two refused-read rechecks of /api/auth/status. */
 export const AUTH_RECHECK_MIN_INTERVAL_MS = 10_000
 
@@ -92,9 +104,10 @@ export const queryClient: QueryClient = new QueryClient({
   }),
   mutationCache: new MutationCache({
     onError: (error, variables, _context, mutation) => {
-      if (isPostureReauthChallenge(error)) {
-        useAuthChallengeStore.getState().request(mutation, variables)
-      }
+      if (!isPostureReauthChallenge(error)) return
+      const status = queryClient.getQueryData<{ auth_required?: boolean; admin_sign_in_required?: boolean }>(AUTH_STATUS_KEY)
+      if (status && !status.auth_required && !status.admin_sign_in_required) return
+      useAuthChallengeStore.getState().request(mutation, variables)
     },
   }),
   defaultOptions: {
