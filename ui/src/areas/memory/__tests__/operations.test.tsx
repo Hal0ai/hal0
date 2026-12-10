@@ -166,6 +166,7 @@ describe('operations tab', () => {
     const m = mount(<MemoryView route={route()} />)
     await settle()
     await click(byText(m, T.action.discard))
+    await settle()
     // Nothing is removed by the first click: the confirmation names what is lost.
     expect(calls(f, 'DELETE', /operations/).length).toBe(0)
     const dialog = document.body.textContent ?? ''
@@ -175,12 +176,34 @@ describe('operations tab', () => {
     await click(keep)
     expect(calls(f, 'DELETE', /operations/).length).toBe(0)
     await click(byText(m, T.action.discard))
+    await settle()
     const confirm = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent === T.text.discardLabel(1)) as HTMLElement
     await click(confirm)
     await settle()
     expect(calls(f, 'DELETE', /operations\/op-f1\/delete$/).length).toBe(1)
     expect(m.q('[data-testid="ops-run"]').textContent).toBe('Discarded 1 failed operation.')
     expect(mockOperations(state).some((o) => o.id === 'op-f1')).toBe(false)
+    m.unmount()
+  })
+
+  test('test_an_operation_that_fails_after_the_confirm_opens_is_not_discarded', async () => {
+    const state = mockState()
+    mockOperations(state).push(failedRow('op-f1', 'hal0:shared', '2026-12-08T12:30:00Z'))
+    const f = serveFetch({ state })
+    const m = mount(<MemoryView route={route()} />)
+    await settle()
+    await click(byText(m, T.action.discard))
+    await settle()
+    expect(document.body.textContent).toContain(T.text.confirmOne)
+    // Another write fails while the confirmation is open.
+    mockOperations(state).push(failedRow('op-late', 'hal0:shared', '2026-12-08T12:40:00Z'))
+    const confirm = Array.from(document.body.querySelectorAll('button')).find((b) => b.textContent === T.text.discardLabel(1)) as HTMLElement
+    await click(confirm)
+    await settle()
+    expect(calls(f, 'DELETE', /operations\/op-f1\/delete$/).length).toBe(1)
+    expect(calls(f, 'DELETE', /op-late/).length).toBe(0)
+    expect(mockOperations(state).some((o) => o.id === 'op-late')).toBe(true)
+    expect(m.q('[data-testid="ops-run"]').textContent).toBe('Discarded 1 failed operation.')
     m.unmount()
   })
 

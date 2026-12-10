@@ -60,7 +60,12 @@ export interface OperationsTabProps {
 
 // Runs "retry all" or "discard" over the failed operations of `bankIds`: read them, then one
 // request each, stopping at the first that fails. It stops asking when the tab is left.
-function useBulkRun(refresh: () => void): [BulkRun | null, (action: BulkAction, bankIds: string[]) => void] {
+type Found = Awaited<ReturnType<typeof collectFailed>>
+interface PrepareDiscard {
+  (): Promise<Found | null>
+}
+
+function useBulkRun(refresh: () => void): [BulkRun | null, (action: BulkAction, bankIds: string[], frozen?: Found) => void] {
   const [run, setRun] = useState<BulkRun | null>(null)
   const alive = useRef(true)
   useEffect(() => {
@@ -70,7 +75,8 @@ function useBulkRun(refresh: () => void): [BulkRun | null, (action: BulkAction, 
     }
   }, [])
 
-  const start = (action: BulkAction, bankIds: string[]) => {
+  // `frozen` is a list the person was shown: exactly those operations are handled, none that failed since.
+  const start = (action: BulkAction, bankIds: string[], frozen?: Found) => {
     if (run && run.phase !== 'finished') return
     void (async () => {
       const finish = (result: { done: number; total: number; error?: string | null; more?: boolean }) => {
@@ -78,10 +84,13 @@ function useBulkRun(refresh: () => void): [BulkRun | null, (action: BulkAction, 
         setRun({ phase: 'finished', action, more: false, error: null, ...result })
         refresh()
       }
-      setRun({ phase: 'collecting', action })
-      let found: Awaited<ReturnType<typeof collectFailed>>
+      let found: Found
       try {
-        found = await collectFailed(bankIds, BULK_CAP)
+        if (frozen) found = frozen
+        else {
+          setRun({ phase: 'collecting', action })
+          found = await collectFailed(bankIds, BULK_CAP)
+        }
       } catch (error) {
         finish({ done: 0, total: 0, error: plainError(error, 'The failed operations could not be read.') })
         return
@@ -165,12 +174,16 @@ function CauseCard({ cause, onOpenModels }: { cause: ExtractionCause; onOpenMode
 }
 
 /** The failed operations of the scope, and the two things to do with all of them: queue them again, or discard them. */
-function FailedCard(props: { count: number; bank: string | null; blocked: boolean; run: BulkRun | null; onRetryAll: () => void; onDiscardAll: () => void }) {
-  const { count, bank, blocked, run, onRetryAll, onDiscardAll } = props
-  const [confirming, setConfirming] = useState(false)
+function FailedCard(props: { count: number; bank: string | null; blocked: boolean; run: BulkRun | null; onRetryAll: () => void; onPrepareDiscard: PrepareDiscard; onDiscard: (found: Found) => void }) {
+  const { count, bank, blocked, run, onRetryAll, onPrepareDiscard, onDiscard } = props
+  // The failed operations read when Discard was pressed: the confirmation names these, and only these are discarded.
+  const [frozen, setFrozen] = useState<Found | null>(null)
+  const [reading, setReading] = useState(false)
+  const confirming = frozen !== null
   if (count === 0 && !run) return null
   const busy = !!run && run.phase !== 'finished'
-  const one = count === 1
+  const shown = frozen ? frozen.targets.length : count
+  const one = shown === 1
   return (
     <Card title={T.label.failedOps}>
       <div className="mm-ops-body" data-testid="ops-failed">
@@ -182,7 +195,7 @@ function FailedCard(props: { count: number; bank: string | null; blocked: boolea
               <Button variant="ghost" size="sm" disabled={busy || blocked} tip={blocked ? T.tip.retryBlocked : undefined} onClick={onRetryAll}>
                 {T.action.retryAll}
               </Button>
-              <Button variant="danger" size="sm" disabled={busy} onClick={() => setConfirming(true)}>
+              <Button variant="danger" size="sm" pending={reading} disabled={busy} onClick={() => { setReading(true); void onPrepareDiscard().then((found) => { setReading(false); if (found) setFrozen(found) }) }}>
                 {T.action.discard}
               </Button>
             </div>
@@ -196,14 +209,14 @@ function FailedCard(props: { count: number; bank: string | null; blocked: boolea
       <ConfirmModal
         title={T.text.confirmTitle}
         open={confirming}
-        onClose={() => setConfirming(false)}
+        onClose={() => setFrozen(null)}
         onConfirm={async () => {
-          onDiscardAll()
+          if (frozen) onDiscard(frozen)
         }}
-        confirmLabel={T.text.discardLabel(count)}
+        confirmLabel={T.text.discardLabel(shown)}
         cancelLabel={one ? T.action.keepOne : T.action.keepMany}
       >
-        <p>{one ? T.text.confirmOne : `${T.text.confirmMany(count)} ${T.text.confirmManyTail}`}</p>
+        <p>{one ? T.text.confirmOne : `${T.text.confirmMany(shown)} ${T.text.confirmManyTail}`}</p>
         <p>{T.text.confirmUndo}</p>
       </ConfirmModal>
     </Card>
@@ -519,7 +532,23 @@ export function OperationsTab(props: OperationsTabProps) {
       {picker}
       {bank === null && live.length < bankIds.length ? <p className="mm-note" data-testid="ops-retired-note">{T.tip.retiredNote}</p> : null}
       {report?.cause ? <CauseCard cause={report.cause} onOpenModels={onOpenModels} /> : null}
-      <FailedCard count={failedCount} bank={bank} blocked={blocked} run={run} onRetryAll={() => startBulk('retry', failedBanks)} onDiscardAll={() => startBulk('discard', failedBanks)} />
+      <FailedCard count={failedCount} bank={bank} blocked={blocked} run={run} onRetryAll={() => startBulk('retry', failedBanks)} onPrepareDiscard={async () => {
+          try {
+            const found = await collectFailed(failedBanks, BULK_CAP)
+            if (found.targets.length === 0) {
+              startBulk('discard', failedBanks, found)
+              return null
+            }
+            return found
+          } catch (error) {
+            // Let the run read them again and say why they could not be read.
+            void error
+            startBulk('discard', failedBanks)
+            return null
+          }
+        }}
+        onDiscard={(found) => startBulk('discard', failedBanks, found)}
+      />
       <OperationsList
         bank={bank}
         bankIds={live}
