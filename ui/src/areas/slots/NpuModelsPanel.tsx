@@ -1,16 +1,25 @@
 // The NPU Models sub-tab (#4628): the GGUF chat models with their ggml-xdna NPU fit and the slots
 // that use them. Ported from the 1.9 NpuModelsPanel.jsx. FLM models are chosen on the FLM lane,
-// not listed here. Not ported: "New slot" (it opens the GGML slot drawer, a later lane).
+// not listed here. "New slot" opens the ggml-xdna slot drawer with the model picked.
 import { useMemo } from 'react'
 import { useAreaQuery } from '../../api/v2'
-import { Chip, EmptyState, Unavailable, bytes } from '../../ui'
+import { Button, Chip, EmptyState, Unavailable, bytes } from '../../ui'
 import { COPY, say } from './copy'
 import { fitMap, ggufNpuRows } from './npuPanels'
 import { XdnaFitChips } from './XdnaFitChips'
 
 export const NPU_MODEL_ROUTES = { fit: '/api/runners/xdna/fit', models: '/api/models', slots: '/api/slots' } as const
 
-export function NpuModelsPanel({ xdnaSlots, onOpenSlot }: { xdnaSlots: ReadonlySet<string>; onOpenSlot(name: string): void }) {
+export interface NpuModelsPanelProps {
+  xdnaSlots: ReadonlySet<string>
+  onOpenSlot(name: string): void
+  /** Open the create drawer with this model; absent, rows carry no New slot button. */
+  onNewSlot?(model: string): void
+  /** The ggml-xdna image is not pulled, so a slot cannot be made yet. */
+  imageMissing?: boolean
+}
+
+export function NpuModelsPanel({ xdnaSlots, onOpenSlot, onNewSlot, imageMissing = false }: NpuModelsPanelProps) {
   const fitQ = useAreaQuery<ReturnType<typeof fitMap>>(['xdna-fit'], NPU_MODEL_ROUTES.fit, { select: fitMap })
   const modelsQ = useAreaQuery<{ models?: unknown[] }>(['models'], NPU_MODEL_ROUTES.models)
   const slotsQ = useAreaQuery<unknown[]>(['slots'], NPU_MODEL_ROUTES.slots)
@@ -34,6 +43,7 @@ export function NpuModelsPanel({ xdnaSlots, onOpenSlot }: { xdnaSlots: ReadonlyS
           {r.usedBy.map((n) => (
             <button key={n} type="button" className="slots-npu-used" data-testid={`gguf-used-${r.id}-${n}`} onClick={() => onOpenSlot(n)}>{n}</button>
           ))}
+          {onNewSlot ? <Button variant="ghost" size="sm" icon="plus" disabled={imageMissing} tip={imageMissing ? say('npuImageMissing') : undefined} onClick={() => onNewSlot(r.id)}>{COPY.label.newSlot}</Button> : null}
         </div>
       ))}
     </section>

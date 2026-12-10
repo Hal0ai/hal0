@@ -1,0 +1,27 @@
+.u-gauge {
+  position: relative;
+  width: calc(var(--space-8) * 3);
+  aspect-ratio: 1;
+  flex: 0 0 auto;
+}
+.u-gauge svg {
+  width: 100%;
+  height: 100%;
+}
+.u-gauge-track,
+.u-gauge-fill {
+  fill: none;
+}
+.u-gauge-track { stroke: var(--bg-3); }
+.u-gauge-fill { stroke: var(--accent); }
+.u-gauge-text {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  gap: var(--space-1);
+}
+.u-gauge-text b { font-size: var(--text-xl); font-family: var(--font-mono); }
+.u-gauge-text span { font-size: var(--text-xs); color: var(--fg-3); text-transform: uppercase; }
+.u-gauge-text i { font-style: normal; font-size: var(--text-xs); color: var(--fg-4); }

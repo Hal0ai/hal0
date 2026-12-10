@@ -8,6 +8,8 @@ import { useAreaQuery } from '../../api/v2'
 import { breakerChip } from './breaker'
 import { AgentMarks, Button, bytes, Chip, Drawer, Icon, IconButton, SlotPill, StateMark, toast } from '../../ui'
 import { COPY, say } from './copy'
+import { GgmlSlotForm } from './GgmlSlotForm'
+import { isXdna, npuSlotsOf } from './npuSlots'
 import { copyWithToast } from '../../ui/CopyButton'
 import { ROUTES, ctxLabel, deviceKey, profileTune, stateTip, stateTone, type BackendRow, type ProfileRow, type SlotRow } from './rows'
 import type { SlotAction } from './SlotsTab'
@@ -39,6 +41,8 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
   const stored: TuneStored = { tune: config.status === 'ok' ? (config.data.tune ?? {}) : {}, n_gpu_layers: config.status === 'ok' ? (config.data.n_gpu_layers ?? -1) : -1, threads: config.status === 'ok' ? (config.data.threads ?? 0) : 0 }
   const dirty = tuneDirty(draft, stored)
   const invalid = tuneInvalid(draft)
+  const slotsQ = useAreaQuery<unknown[]>(['slots'], ROUTES.slots, { enabled: row !== null })
+  const xdnaSlot = row && slotsQ.status === 'ok' ? npuSlotsOf(slotsQ.data).find((s) => s.name === row.name && isXdna(s)) : undefined
   const resolved = useAreaQuery<{ argv: string[] | null }>(['slots', 'resolved', row?.name ?? ''], row ? ROUTES.resolved(row.name) : '', { enabled: row !== null })
   const profile = row ? profiles.find((p) => p.name === row.profile) ?? null : null
   const backend = row ? backends.find((b) => b.slots.includes(row.name)) ?? null : null
@@ -132,6 +136,12 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
           </div>
           <h3 className="slots-drawer-head">{COPY.label.quickTuning}</h3>
           <QuickTuning tune={profile ? { ...profileTune(profile.flags, profile.ctx), speculation: profile.typed.speculation } : null} stored={stored} draft={draft} onChange={setDraft} noNgram={isHalogen(runtimes.find((r) => r.key === profile?.typed.runner))} liveAcceptance={row.state === 'loaded' ? row.liveAcceptance ?? null : undefined} />
+          {xdnaSlot ? (
+            <>
+              <h3 className="slots-drawer-head" data-tip={COPY.tip.npuEngineBlock} tabIndex={0}>{COPY.label.engine}</h3>
+              <GgmlSlotForm key={xdnaSlot.name} mode="edit" variant="engine" slot={xdnaSlot} />
+            </>
+          ) : null}
           <h3 className="slots-drawer-head">{COPY.label.callers}</h3>
           {row.callers.length > 0 ? (
             <button type="button" className="slots-drawer-agents" onClick={() => { window.location.hash = toHash({ area: 'agents', params: {} }) }} aria-label={COPY.label.callers} data-tip={COPY.label.callers}>
