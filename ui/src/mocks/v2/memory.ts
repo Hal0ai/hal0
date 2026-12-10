@@ -410,31 +410,6 @@ export const handlers: MockHandler[] = [
   },
   {
     method: 'GET',
-    path: new RegExp('^/api/memory/health$'),
-    reply: (_req, state) => {
-      const s = store(state)
-      const byBank = s.banks.map((b) => ({
-        bank_id: b.id,
-        waiting: s.operations.filter((o) => o.bank === b.id && o.status === 'pending').length,
-        failed: s.operations.filter((o) => o.bank === b.id && o.status === 'failed').length,
-        oldest_waiting_s: null,
-      }))
-      const cause = s.cause
-      return ok({
-        enabled: true,
-        verdict: cause ? 'broken' : 'ok',
-        checked_at: T,
-        engine: { reachable: s.engine.reachable, version: s.engine.version },
-        extraction: cause ? { slot: cause.slot, failures_6h: cause.failures, top_errors: cause.top_errors } : { slot: 'agent', failures_6h: 0, top_errors: [] },
-        steps: cause ? [{ id: 'extraction', state: 'current', reason_code: cause.reason_code, figures: {} }] : [],
-        queue: { waiting: byBank.reduce((n, b) => n + b.waiting, 0), failed: byBank.reduce((n, b) => n + b.failed, 0), by_bank: byBank, truncated: false },
-        banks: { list: s.banks.map((b) => ({ bank_id: b.id })) },
-        partial: [],
-      })
-    },
-  },
-  {
-    method: 'GET',
     path: new RegExp(`^/api/memory/banks/${BANK}/stats$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
@@ -785,15 +760,27 @@ export const handlers: MockHandler[] = [
           }
         : { extraction: null, embedder: null, queue: null, knowledge: null, banks: null }
       const clear = (id: string) => ({ id, state: 'clear', waits_on: null, reason_code: null, figures: {} })
+      // A test can set why storing fails; the extraction step then waits and the queue counts the failed operations.
+      const cause = st.cause
+      const byBank = st.banks.map((b) => ({
+        bank_id: b.id,
+        waiting: st.operations.filter((o) => o.bank === b.id && o.status === 'pending').length,
+        failed: st.operations.filter((o) => o.bank === b.id && o.status === 'failed').length,
+        oldest_waiting_s: null,
+      }))
+      if (up) {
+        sections.queue = { waiting: byBank.reduce((n, b) => n + b.waiting, 0), failed: byBank.reduce((n, b) => n + b.failed, 0), oldest_waiting_s: null, oldest_waiting_any_s: null, consolidation_pending: 0, consolidation_failed: 0, by_bank: byBank, truncated: false } as never
+        if (cause) sections.extraction = { ...sections.extraction, slot: cause.slot, llm_reachable: false, failures_6h: cause.failures, top_errors: cause.top_errors } as never
+      }
       return ok({
         enabled: true,
-        verdict: up ? 'clear' : 'unreachable',
+        verdict: cause ? 'broken' : up ? 'clear' : 'unreachable',
         checked_at: new Date().toISOString(),
         partial: [],
         engine: { reachable: up, version: up ? st.engine.version : null },
         ...sections,
         writes: null,
-        steps: up ? ['engine', 'extraction', 'queue', 'embedder', 'knowledge'].map(clear) : [{ id: 'engine', state: 'current', waits_on: null, reason_code: 'engine_unreachable', figures: { reachable: false } }],
+        steps: cause ? [{ id: 'extraction', state: 'current', waits_on: null, reason_code: cause.reason_code, figures: {} }] : up ? ['engine', 'extraction', 'queue', 'embedder', 'knowledge'].map(clear) : [{ id: 'engine', state: 'current', waits_on: null, reason_code: 'engine_unreachable', figures: { reachable: false } }],
       })
     },
   },
