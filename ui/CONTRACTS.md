@@ -40,6 +40,7 @@ Area data helpers: `useAreaQuery` and `useAreaMutation` in `src/api/v2/index.ts`
 
 | Constant | Route | Status |
 |---|---|---|
+| `agentInstructions` | `GET/PUT /api/identity/agents/{name}/instructions` | exact (`src/hal0/api/routes/agents2.py:190,201`); the text of the profile's `SOUL.md`, up to `cap_bytes`; PUT answers `{ name, bytes }` |
 | `agents`, `agentGrants` | `GET/POST /api/identity/agents`, `PATCH /api/identity/agents/{name}/grants` | exact (`src/hal0/api/routes/agents2.py:112,117,130`); list answers `{ agents: [...] }` |
 | `installs`, `installRevoke`, `installRotate` | `GET/POST /api/identity/agents/{name}/installs`, `POST /api/identity/installs/{id}/revoke`, `POST /api/identity/installs/{id}/rotate` | exact (`agents2.py:148,157,177,193`); list answers `{ installs: [...] }`; `via`, `has_model_key`, `fingerprint`, `headless` not served |
 | `memorySave`, `memoryRecall`, `memory` | `POST /api/memory2/save`, `POST /api/memory2/recall`, `GET /api/memory2/{id}` | exact (`memory2.py:193,224,250`); the flip re-points them at `/api/memory`. Save takes `{ text, project?, private, kind }` and nothing else; recall answers `{ items }` |

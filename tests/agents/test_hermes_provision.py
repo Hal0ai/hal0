@@ -3583,6 +3583,69 @@ def test_context_link_falls_back_when_soul_render_fails(
     assert any(f["site"] == "soul_md" for f in out.details["fallbacks"])
 
 
+def _soul_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
+    hermes_home = tmp_path / "hh"
+    hermes_home.mkdir()
+    state = hp.BootstrapState(hermes_home=str(hermes_home))
+    monkeypatch.setattr(hp, "ETC_HAL0_DIR", tmp_path / "etc" / "hal0")
+    monkeypatch.setattr(hp, "RUNTIME_SNAPSHOT_DIR", tmp_path)
+    monkeypatch.setattr(hp, "ETC_HAL0_AGENT_SKILLS", tmp_path / "etc" / "hal0" / "agent-skills")
+    monkeypatch.setattr(hp, "HAL0_BUNDLED_SKILLS", tmp_path / "no-skills")
+    io = hp.InstallIO(
+        fetch_slots=lambda: [], fetch_model_contexts=lambda: {}, http_get=lambda *_a, **_kw: 0
+    )
+    return hermes_home, lambda: hp._phase_context_link(hp._StepCtx(state=state, io=io))
+
+
+def test_an_operator_edit_of_soul_md_survives_the_next_provisioning_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermes_home, run = _soul_world(tmp_path, monkeypatch)
+    run()
+    soul = hermes_home / "SOUL.md"
+    rendered = soul.read_text()
+    assert hp.SOUL_RENDER_RECORD.read_text().strip() == hp.content_hash(rendered)
+    run()  # untouched file: rendered again, nothing kept
+    soul.write_text("Always answer in French.\n")  # the operator's edit
+    out = run()
+    assert soul.read_text() == "Always answer in French.\n"
+    assert out.details["rendered"]["SOUL.md"]["kept_operator_text"] is True
+    # The record still names the template, so the edit is still recognised on a later pass.
+    assert hp.SOUL_RENDER_RECORD.read_text().strip() == hp.content_hash(rendered)
+    run()
+    assert soul.read_text() == "Always answer in French.\n"
+
+
+def test_an_edit_survives_when_the_record_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermes_home, run = _soul_world(tmp_path, monkeypatch)
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("a file where the vault directory should be")
+    monkeypatch.setattr(hp, "SOUL_RENDER_RECORD", blocker / "hermes-soul.sha256")
+    soul = hermes_home / "SOUL.md"
+    soul.write_text("Always answer in French.\n")
+    for _ in range(2):
+        out = run()
+        assert soul.read_text() == "Always answer in French.\n"
+        assert out.details["rendered"]["SOUL.md"]["kept_operator_text"] is True
+    assert blocker.read_text() == "a file where the vault directory should be"  # no record made
+
+
+def test_soul_md_is_rendered_when_absent_or_unrecorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hermes_home, run = _soul_world(tmp_path, monkeypatch)
+    soul = hermes_home / "SOUL.md"
+    soul.write_text("an old template from before the record\n")
+    run()  # no record yet: the file is taken as the template once
+    assert "old template" not in soul.read_text()
+    assert hp.SOUL_RENDER_RECORD.exists()
+    soul.unlink()
+    run()  # absent: written again
+    assert soul.exists()
+
+
 # ── voice_wire ─────────────────────────────────────────────────────────────
 
 

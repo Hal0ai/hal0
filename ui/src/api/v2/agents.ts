@@ -241,3 +241,15 @@ export function useSavePersonaText(id: string | null) {
     invalidate: [['hermes-persona', id ?? '']],
   })
 }
+
+/** One profile's standing instructions (the text of its SOUL.md) and the size it may reach. */
+export function useAgentInstructions(name: string): AreaQuery<{ name: string; text: string; cap_bytes: number }> {
+  return useAreaQuery<{ name: string; text: string; cap_bytes: number }>(['agent-instructions', name], V2.agentInstructions(name))
+}
+
+/** Save one profile's instructions. */
+export function useSaveAgentInstructions(name: string) {
+  return useAreaMutation<{ text: string }, { name: string; bytes: number }>('PUT', () => V2.agentInstructions(name), {
+    invalidate: [['agent-instructions', name]],
+  })
+}

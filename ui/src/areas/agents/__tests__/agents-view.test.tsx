@@ -423,7 +423,8 @@ describe('agents page: wrong-data fixes', () => {
     expect(one('.agents-hero-sub')?.textContent).toBe(KIND_LABEL['hermes-profile'])
     expect(one('.agents-chatlink')?.textContent).toContain('sleepy')
     expect(one('.agents-hero textarea')).toBeNull()
-    expect(one('.agents-page-in textarea')).toBeNull()
+    // The one text box on the page is the agent's own instructions (standing text, not a persona editor).
+    expect(all('.agents-page-in textarea').every((t) => t.closest('[data-testid=agent-instructions]'))).toBe(true)
     expect(one('.u-banner-warn')?.textContent).toContain('Slot img not loaded')
     const btn = one('.u-banner-warn button')
     expect(btn?.getAttribute('aria-label')).toBe('Load slot img')

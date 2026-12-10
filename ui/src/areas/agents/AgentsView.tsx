@@ -7,6 +7,7 @@ import { agentLane, Banner, Button, Chip, EmptyState, Field, Icon, IconButton, l
 import { toHash, type Route } from '../../app/route'
 import { GrantsDrawer } from './GrantsDrawer'
 import { ServiceSection } from './ServiceSection'
+import { InstructionsBox } from './InstructionsBox'
 import { AddInstallModal } from './AddInstallModal'
 import { COPY, KIND_LABEL, fill } from './copy'
 import { degradedPiece } from './AgentCard'
@@ -326,6 +327,8 @@ function AgentPage({ agent, list, slots, pickable, patch, onBack }: PageProps) {
           <Icon name="info" />
         </span>
       </div>
+
+      {hermes ? <InstructionsBox name={agent.name} /> : null}
 
       {hermes ? <ServiceSection /> : null}
 
