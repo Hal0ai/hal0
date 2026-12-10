@@ -78,6 +78,8 @@ class Approvals:
         #: ``auto`` is true when the dashboard's auto-approve switch sent it.
         self.on_decided = on_decided
         self._open: dict[str, ApprovalRequest] = {}
+        #: Approved calls whose tool result has not arrived: run id -> (item, by, decided_at).
+        self._awaiting: dict[str, list[tuple[ApprovalRequest, str, datetime]]] = {}
 
     @staticmethod
     def view(
@@ -85,12 +87,16 @@ class Approvals:
         state: str = "pending",
         decided_by: str | None = None,
         decided_at: datetime | None = None,
+        outcome: str | None = None,
+        error: str | None = None,
     ) -> dict[str, Any]:
         """The approval as the UI reads it (no Hermes request id or generation).
 
         ``decided_by`` is ``operator`` (answered in hal0), ``auto`` (answered by the dashboard's
         auto-approve switch) or ``hermes`` (answered where the
         agent runs); both it and ``decided_at`` stay ``None`` while the question is pending.
+        ``outcome`` is ``executed`` or ``failed`` once an approved call reported its result (with
+        ``error`` for a failure), and ``None`` until then or when the call was denied.
         """
         return {
             "id": item.id,
@@ -106,6 +112,8 @@ class Approvals:
             "state": state,
             "decided_by": decided_by,
             "decided_at": decided_at.isoformat() if decided_at else None,
+            "outcome": outcome,
+            "error": error,
         }
 
     def settle(self, run_id: str, request_id: str) -> ApprovalRequest | None:
@@ -119,8 +127,35 @@ class Approvals:
                 return item
         return None
 
+    def expect_result(
+        self, item: ApprovalRequest, decided_by: str, decided_at: datetime
+    ) -> None:
+        """An approved call is running; its tool result will say how it went."""
+        self._awaiting.setdefault(item.run_id, []).append((item, decided_by, decided_at))
+
+    def result(
+        self, run_id: str, tool: str, ok: bool, error: str | None
+    ) -> dict[str, Any] | None:
+        """The approval view for the oldest approved ``tool`` call of the run, now with its outcome."""
+        waiting = self._awaiting.get(run_id, [])
+        at = next((i for i, (item, _, _) in enumerate(waiting) if item.tool == tool), None)
+        if at is None:
+            return None
+        item, by, when = waiting.pop(at)
+        if not waiting:
+            self._awaiting.pop(run_id, None)
+        return self.view(
+            item,
+            "approved",
+            by,
+            when,
+            "executed" if ok else "failed",
+            None if ok else (error or None),
+        )
+
     def drop_run(self, run_id: str) -> None:
         """A run is over: nothing of it can still be decided."""
+        self._awaiting.pop(run_id, None)
         for key in [k for k, v in self._open.items() if v.run_id == run_id]:
             del self._open[key]
 

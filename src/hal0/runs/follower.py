@@ -112,6 +112,8 @@ class RunFollower:
 
     def approval_decided(self, item: ApprovalRequest, state: str, auto: bool = False) -> None:
         """Operator answered an approval: say so in the run's history."""
+        if state == "approved":
+            self._approvals.expect_result(item, "auto" if auto else "operator", datetime.now(UTC))
         self._emit(
             item.run_id,
             "approval.decided",
@@ -275,6 +277,11 @@ class RunFollower:
         if event.get("skipped") is True or event.get("status") == "skipped":
             data["skipped"] = True
         self._emit(run_id, "tool.completed", data, hseq)
+        failure = event.get("error")
+        text = failure if isinstance(failure, str) else ""
+        settled = self._approvals.result(run_id, name, not failure, text[:MAX_PREVIEW])
+        if settled is not None:  # a gated call: its card learns how the call went
+            self._emit(run_id, "approval.decided", {"approval": settled}, hseq)
 
     def _question_asked(self, run_id: str, event: dict[str, Any], hseq: int) -> None:
         """A Hermes ``clarify.request`` becomes a stored ``question.request``."""
@@ -326,10 +333,13 @@ class RunFollower:
             return
         choice = str(event.get("choice") or "")
         state = "approved" if choice in ("approve", "once", "session", "always") else "denied"
+        when = datetime.now(UTC)
+        if state == "approved":
+            self._approvals.expect_result(item, "hermes", when)
         self._emit(
             run_id,
             "approval.decided",
-            {"approval": Approvals.view(item, state, "hermes", datetime.now(UTC))},
+            {"approval": Approvals.view(item, state, "hermes", when)},
             hseq,
         )
         self._emit_state(run_id)
