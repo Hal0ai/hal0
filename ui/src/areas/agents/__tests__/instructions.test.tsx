@@ -33,7 +33,7 @@ describe('instructions box', () => {
     await settle()
     const ta = document.querySelector('[data-testid="agent-instructions"] textarea') as HTMLTextAreaElement
     expect(ta.value).toBe('Be brief.')
-    expect(document.body.textContent).toContain('a chat already open keeps the old text')
+    expect(document.body.textContent).toContain('reaches new chats, not open ones')
     await type(ta, 'Be terse.')
     const save = m.all('button').find((b) => b.textContent === 'Save instructions') as HTMLElement
     await act(async () => { save.dispatchEvent(new MouseEvent('click', { bubbles: true })) })

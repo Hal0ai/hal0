@@ -225,7 +225,7 @@ export const COPY: Copy = {
     notInstalled: 'Hermes is not installed on this box. Installs {pin}.',
     notInstalledNoPin: 'Hermes is not installed on this box.',
     instructionsTitle: 'Instructions',
-    instructionsNote: 'What this agent is told at the start of every chat. A change reaches new chats; a chat already open keeps the old text.',
+    instructionsNote: 'Told to this agent when a chat starts. A change reaches new chats, not open ones.',
     instructionsTooLong: 'These instructions are too long.',
     instructionsSaved: 'Instructions saved.',
     instructionsFailed: 'The instructions were not saved.',
