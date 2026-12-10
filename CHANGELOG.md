@@ -56,6 +56,7 @@ tested on their own but not yet joined end to end, and each says so.
 - **Quick tuning on a slot**: a slot may set context size, parallel sequences, batch and micro-batch size, KV cache type and flash attention in its `tune` table (`PUT /api/slots/{name}/config`). A value set on the slot wins over the profile's; empty means the profile's. `GET /api/slots/{name}/resolved` shows the source of each (`tune_effective.sources`). Every other tuning key is still refused. GPU layers and CPU threads stay the slot's own fields. (#4585)
 ### Fixed
 
+- **A run's approval list carries everything the dashboard needs (#4637).** `GET /api/runs/{id}/approvals` sent only the id, run, agent and summary, so auto-approve never fired and the cards had no tool, arguments or runs-as. It now sends the full view, and the run tree says when nothing waits.
 - **The default Hermes profile keeps its slot grant when sign-in is on (#4633).** Provisioning read the slot list without a key, took the 401 for "no slots" and wrote an empty grant, so every model call was refused. Both reads now carry the box key, an empty list keeps the existing grant, and a failed read is logged.
 - **Model discovery works with a profile key again (#4598).** `GET /api/v1/models` and `GET /api/tags` answer a profile's model key; everything else under `/api/v1` stays admin-only.
 - **A gated call shows its arguments and who it runs as (#4613, #4615).** Target arguments come first and whole, then the rest, with a full-arguments block; the card says who the call runs as.

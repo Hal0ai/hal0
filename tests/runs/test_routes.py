@@ -128,6 +128,9 @@ def test_only_the_operator_decides_an_approval(client: TestClient) -> None:
     )
     listed = client.get(f"/api/runs/{root['id']}/approvals", headers=OP).json()
     assert [a["id"] for a in listed["approvals"]] == [item.id]
+    # The UI reads the whole view (state drives auto-approve; tool, args and runs_as fill the card).
+    assert listed["approvals"][0] == Approvals.view(item, "pending", None, None)
+    assert {"state", "tool", "args", "runs_as", "created_at"} <= listed["approvals"][0].keys()
     assert client.post(path, json=choice, headers=OP).status_code == 200
 
 
