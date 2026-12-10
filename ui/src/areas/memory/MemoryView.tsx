@@ -77,7 +77,8 @@ export function MemoryView({ route }: { route: Route }) {
   const pages = useMemoryPages(bank)
   const itemsQ = pages.items
   const searchQ = useMemorySearch(bank, tab === 'memories' ? filters.q : '')
-  const oneQ = useMemoryItem(route.id ?? null)
+  // The address's id names a memory only on the memories tab; the knowledge tab uses it for a page or a model.
+  const oneQ = useMemoryItem(tab === 'memories' ? (route.id ?? null) : null)
   const slotsQ = useSlots()
   const slotQ = useEngineSlot()
   const toggle = useSetBankConsolidation()
