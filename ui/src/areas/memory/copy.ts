@@ -38,6 +38,19 @@ export const text = {
   graphHead: (nodes: number, links: number) => `${nodes} memories, ${links} links`,
   graphMore: (n: number) => `${n} more ${n === 1 ? 'memory is' : 'memories are'} not drawn.`,
   bankPick: (name: string) => `Bank: ${name}`,
+  stepOf: (position: number, of: number, now: boolean) => `Step ${position} of ${of}${now ? ' · do this now' : ''}`,
+  stepClear: (position: number, of: number | null) => (of === null ? 'Clear' : `Step ${position} of ${of} · clear`),
+  writesPausedTip: (reason: string, since: string | null) => {
+    const why =
+      reason === 'embedder_switch'
+        ? 'The store is being moved to another embedding model.'
+        : reason === 'fold_in'
+          ? 'The old banks are being folded into the shared and private banks.'
+          : 'A rebuild of the store holds the pause.'
+    return `${why} Nothing is saved and recall may not answer until it ends.${since ? ` Paused since ${since}.` : ''}`
+  },
+  checkedAgo: (when: string) => `checked ${when}`,
+  seenTimes: (n: number) => `seen ${n === 1 ? 'once' : `${n} times`}`,
 }
 
 const base = emptyCopy()
@@ -65,6 +78,14 @@ export const COPY = {
   ...base,
   label: {
     area: 'Memory',
+    health: 'Health',
+    healthSteps: 'Repair path',
+    healthChecked: 'What was checked',
+    unreachable: 'Unreachable',
+    clearWord: 'Clear',
+    copyCommand: 'Copy the command',
+    commandToReview: 'Command to review',
+    whatReported: 'Reported errors',
     memoriesFig: 'memories',
     banksFig: 'banks',
     consolidatingFig: 'consolidating',
@@ -168,6 +189,11 @@ export const COPY = {
     models: 'Models',
   },
   action: {
+    checkAgain: 'Check again',
+    openSlots: 'Open Slots',
+    openModelsLink: 'Open Models',
+    openKnowledge: 'Open Knowledge',
+    checking: 'Checking',
     start: 'Start',
     stop: 'Stop',
     restart: 'Restart',
@@ -211,6 +237,11 @@ export const COPY = {
     refreshNow: 'Refresh',
   },
   tip: {
+    healthFailed: 'hal0 did not answer the request, so no verdict is shown. That says nothing about the memory engine.',
+    healthOff: 'Nothing is stored or recalled while memory is off, so there is nothing to check.',
+    healthUnsupported: 'Memory runs on a fallback engine. It is volatile and has no queue or knowledge to check.',
+    healthDown: 'Every figure comes from the engine, so none is shown and none is counted as zero.',
+    doctorNote: 'Run it in a shell on the box. It prints the checks and what failed, and changes nothing.',
     bankPrivate: 'A private bank. It belongs to one agent.',
     banks: 'A bank is a separate store of memories. The shared bank is read by agents with a shared grant. A private bank belongs to one agent.',
     consolidationOn: 'Consolidation is on for this bank. Its memories are merged into observations.',
@@ -263,6 +294,13 @@ export const COPY = {
   },
   state: STATE,
   text: {
+    writesPaused: 'Memory is out of service while its store is rebuilt',
+    healthLoading: 'Checking memory’s health',
+    healthFailed: 'Memory’s health did not load',
+    healthOff: 'Memory is turned off',
+    healthUnsupported: 'Memory is not on the Hindsight engine',
+    healthDown: 'The memory engine is not answering',
+    healthDownStep: 'Check the memory engine service',
     pageTip: 'What your agents remember, and the models that keep it.',
     bankHealthy: 'Healthy',
     modeLight: 'Memories are stored and recalled as they are. Nothing runs in the background.',

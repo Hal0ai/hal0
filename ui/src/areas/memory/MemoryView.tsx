@@ -18,6 +18,7 @@ import {
   useEngineSlot,
   useExportBank,
   useMemoryEngine,
+  useMemoryHealth,
   useMemoryItem,
   useMemoryItems,
   useMemoryPages,
@@ -63,6 +64,7 @@ export function MemoryView({ route }: { route: Route }) {
   const bank = route.params.bank ?? (listed.find((b) => b.id === SHARED_BANK)?.memories ? SHARED_BANK : (firstFilled?.id ?? SHARED_BANK))
   const agentsQ = useAgents()
   const engineQ = useMemoryEngine()
+  const healthQ = useMemoryHealth()
   const sharedQ = useMemoryItems(SHARED_BANK)
   const pages = useMemoryPages(bank)
   const itemsQ = pages.items
@@ -182,7 +184,7 @@ export function MemoryView({ route }: { route: Route }) {
     },
   })
 
-  const notices = buildNotices()
+  const notices = buildNotices({ health: healthQ.status === 'ok' ? healthQ.data : null })
 
   return (
     <div className="mm-page">
@@ -213,6 +215,8 @@ export function MemoryView({ route }: { route: Route }) {
           issues={issues}
           promoted={promoted}
           engine={engine}
+          health={{ read: healthQ, checking: healthQ.checking, recheck: healthQ.recheck }}
+          onGoHealth={(to) => (to === 'slots' ? void (window.location.hash = toHash({ area: 'slots', params: {} })) : go({ tab: to, id: null }))}
           running={running}
           error={error}
           onToggle={onToggle}

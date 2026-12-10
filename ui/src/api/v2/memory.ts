@@ -53,6 +53,8 @@ export const MEM = {
   refreshPolicy: '/api/memory/refresh-policy',
   /** The engine card. src/hal0/api/routes/memory_admin.py:199 */
   engine: '/api/memory/engine',
+  /** Does memory need the operator, and what first. src/hal0/api/routes/memory_health.py:78 */
+  health: '/api/memory/health',
   /** The slot the engine runs on, and the slots it may use. src/hal0/api/routes/memory.py:510 */
   graphStatus: '/api/memory/graph/status',
   /** Memory's own models: embeddings, reranker, decision model. src/hal0/api/routes/memory_lanes.py:391 */
@@ -68,6 +70,8 @@ export const MEM = {
   /** The export of one bank. src/hal0/api/routes/memory_admin.py:1207 */
   exportBank: (bank: string) => `/api/memory/banks/${enc(bank)}/export`,
 } as const
+
+const HEALTH_KEY = ['memory', 'health'] as const
 
 /** The service id of the memory engine. src/hal0/services/registry.py:162 */
 export const ENGINE_SERVICE = 'hindsight'
@@ -670,6 +674,184 @@ export function useRefreshWhen(): AreaQuery<RefreshWhen | null> {
   if (q.status !== 'ok') return q
   const pages = obj(obj(obj(q.data).last_report).policy).pages
   return { status: 'ok', data: pages === 'scheduled' || pages === 'after_consolidation' || pages === 'manual' ? pages : null }
+}
+
+// ── Health: the repair path (ADR-0058, decision 12) ────────────────────────────
+
+/** The sections a read can leave unfinished, as `partial` names them. */
+export type MemoryHealthSection = 'extraction' | 'embedder' | 'queue' | 'knowledge' | 'banks'
+
+/** One group of failure messages, already reduced to text that is safe to show. */
+export interface MemoryHealthErrorGroup {
+  message: string
+  count: number
+}
+
+export interface MemoryHealthExtraction {
+  slot: string | null
+  /** `dedicated`, `shared` or `custom`. */
+  mode: string | null
+  /** Whether the slot has a model. `null` when no slot is in play. */
+  slot_resolves: boolean | null
+  /** Whether the engine's LLM endpoint accepts a connection. `null` when it names none. */
+  llm_reachable: boolean | null
+  concurrency: number | null
+  /** Retain operations that failed in the last 6 hours. */
+  failures_6h: number
+  /** Up to 5 groups, most frequent first. */
+  top_errors: MemoryHealthErrorGroup[]
+}
+
+/** The write gate, while a rebuild of the store holds it. src/hal0/api/routes/memory_health.py */
+export interface MemoryHealthWrites {
+  paused: true
+  /** `embedder_switch`, `fold_in` or `unreadable`. */
+  reason: string
+  since: string | null
+}
+
+export interface MemoryHealthEmbedderId {
+  provider: string | null
+  model: string | null
+}
+
+export interface MemoryHealthEmbedder {
+  recorded: MemoryHealthEmbedderId
+  configured: MemoryHealthEmbedderId
+  mixed: boolean
+  needs_switch: boolean
+  conflict: unknown
+  /** The two differ only because settings still hold the shipped default. */
+  informational: boolean
+}
+
+/** One bank's share of the queue. A figure that could not be read is `null`. */
+export interface MemoryHealthQueueBank {
+  bank_id: string
+  waiting: number | null
+  failed: number | null
+  oldest_waiting_s: number | null
+  oldest_waiting_any_s?: number | null
+}
+
+export interface MemoryHealthQueue {
+  /** Operations in the engine's `pending` state, across banks. Split parent batches are left out. */
+  waiting: number
+  failed: number
+  /** Age of the oldest waiting retain that is due (ingest lag). `null` when none is. */
+  oldest_waiting_s: number | null
+  /** Age of the oldest due operation of any type, refreshes and consolidation included. */
+  oldest_waiting_any_s?: number | null
+  /** Source memories still to be consolidated, and those whose consolidation failed. */
+  consolidation_pending: number
+  consolidation_failed: number
+  by_bank: MemoryHealthQueueBank[]
+  /** A bank held more operations than were read: counts stay exact, ages and reasons are a floor. */
+  truncated: boolean
+}
+
+export interface MemoryHealthKnowledge {
+  pages: number
+  pages_stale: number
+  models: number
+  models_stale: number
+  refresh_failed: number
+  last_success_at: string | null
+}
+
+export interface MemoryHealthBanks {
+  layout: string
+  total: number | null
+  facts: number | null
+  /** Banks the two-bank layout retired; listed with `retired: true`, never counted in the queue. */
+  retired?: number
+  list: Array<{
+    bank_id: string
+    facts: number | null
+    documents: number | null
+    retired?: boolean
+    /** Two-bank layout: which live bank this is, by hal0's own configured names. */
+    role?: 'shared' | 'private' | null
+  }>
+}
+
+/**
+ * One step of the repair path. The first open step is `current`; a later open
+ * step is `waiting` and names the open step before it in `waits_on`.
+ */
+export interface MemoryHealthStep {
+  id: 'engine' | 'extraction' | 'queue' | 'fold_in' | 'embedder' | 'knowledge' | string
+  state: 'current' | 'waiting' | 'clear'
+  waits_on: string | null
+  reason_code: string | null
+  figures: Record<string, unknown>
+}
+
+/** The answer when there is an engine to report on. */
+export interface MemoryHealthReport {
+  enabled: true
+  verdict: 'clear' | 'attention' | 'unreachable'
+  checked_at: string
+  /** Sections whose reads did not all finish; their figures are what was read. */
+  partial: MemoryHealthSection[]
+  engine: { reachable: boolean; version: string | null }
+  /** Every section below is `null` while the engine is unreachable. */
+  extraction: MemoryHealthExtraction | null
+  embedder: MemoryHealthEmbedder | null
+  queue: MemoryHealthQueue | null
+  knowledge: MemoryHealthKnowledge | null
+  banks: MemoryHealthBanks | null
+  /** Null while writes are allowed; a rebuild of the store holds the gate. */
+  writes: MemoryHealthWrites | null
+  steps: MemoryHealthStep[]
+}
+
+/** The answer with memory off, or on an engine that has no banks or operations. */
+export interface MemoryHealthNoPath {
+  enabled: boolean
+  reason: 'memory_disabled' | 'engine_unsupported'
+  checked_at: string
+  verdict: null
+  partial: []
+  steps: []
+}
+
+export type MemoryHealth = MemoryHealthReport | MemoryHealthNoPath
+
+/** What the page reads from the health route: the whole answer, or why there is none. */
+export type HealthRead =
+  | { kind: 'ready'; report: MemoryHealthReport }
+  | { kind: 'unreachable'; report: MemoryHealthReport }
+  | { kind: 'off' }
+  | { kind: 'unsupported' }
+
+/** Sort the route's answer into the states the page has words for. */
+export function toHealthRead(raw: unknown): HealthRead {
+  const o = obj(raw)
+  if (o.enabled === false) return { kind: 'off' }
+  if (o.verdict === null && o.reason === 'engine_unsupported') return { kind: 'unsupported' }
+  if (!Array.isArray(o.steps) || !o.engine || typeof o.engine !== 'object') throw new Error('The health answer has no engine section.')
+  const report = o as unknown as MemoryHealthReport
+  return o.verdict === 'unreachable' || obj(o.engine).reachable !== true ? { kind: 'unreachable', report } : { kind: 'ready', report }
+}
+
+/** The health read, with the two things a page needs besides the answer. */
+export type HealthQuery = AreaQuery<HealthRead> & { checking: boolean; recheck(): void }
+
+/** The composed health answer. The route caches for ten seconds, so a poll every thirty is cheap. src/hal0/api/routes/memory_health.py:78 */
+export function useMemoryHealth(): HealthQuery {
+  const q = useQuery<HealthRead, Error>({
+    queryKey: areaKey(HEALTH_KEY),
+    queryFn: async () => toHealthRead(await api<unknown>(MEM.health)),
+    refetchInterval: 30_000,
+    staleTime: 10_000,
+    retry: false,
+  })
+  const checking = q.isFetching
+  const recheck = () => void q.refetch()
+  if (q.isError) return { status: 'unavailable', reason: reasonFor(q.error), retry: recheck, checking, recheck }
+  if (q.data === undefined) return { status: 'loading', checking, recheck }
+  return { status: 'ok', data: q.data, checking, recheck }
 }
 
 /** The memory engine card. */

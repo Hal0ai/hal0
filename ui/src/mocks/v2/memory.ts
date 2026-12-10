@@ -629,6 +629,43 @@ export const handlers: MockHandler[] = [
     reply: (_req, state) => ok({ extraction_slot: store(state).slot, available_slots: ['agent', 'code', 'fast'], served_by: store(state).slot }),
   },
   {
+    // The shape of GET /api/memory/health on a healthy box (tests/api/test_memory_health_route.py): every step clear.
+    method: 'GET',
+    path: new RegExp('^/api/memory/health$'),
+    reply: (_req, state) => {
+      const st = store(state)
+      const up = st.engine.enabled && st.engine.reachable
+      const banks = st.banks
+      const sections = up
+        ? {
+            extraction: { slot: st.slot, mode: 'dedicated', slot_resolves: true, llm_reachable: true, concurrency: 2, failures_6h: 0, top_errors: [] },
+            embedder: {
+              recorded: { provider: 'local', model: 'hindsight-ai/hs-embed-1' },
+              configured: { provider: 'local', model: 'hindsight-ai/hs-embed-1' },
+              mixed: false,
+              needs_switch: false,
+              conflict: null,
+              informational: false,
+            },
+            queue: { waiting: 0, failed: 0, oldest_waiting_s: null, oldest_waiting_any_s: null, consolidation_pending: 0, consolidation_failed: 0, by_bank: [], truncated: false },
+            knowledge: { pages: 0, pages_stale: 0, models: st.models.length, models_stale: 0, refresh_failed: 0, last_success_at: T },
+            banks: { layout: 'two_bank', total: banks.length, facts: banks.reduce((n, b) => n + b.memories, 0), retired: 0, list: banks.map((b) => ({ bank_id: b.id, facts: b.memories, documents: 0, retired: false, role: b.kind })) },
+          }
+        : { extraction: null, embedder: null, queue: null, knowledge: null, banks: null }
+      const clear = (id: string) => ({ id, state: 'clear', waits_on: null, reason_code: null, figures: {} })
+      return ok({
+        enabled: true,
+        verdict: up ? 'clear' : 'unreachable',
+        checked_at: new Date().toISOString(),
+        partial: [],
+        engine: { reachable: up, version: up ? st.engine.version : null },
+        ...sections,
+        writes: null,
+        steps: up ? ['engine', 'extraction', 'queue', 'embedder', 'knowledge'].map(clear) : [{ id: 'engine', state: 'current', waits_on: null, reason_code: 'engine_unreachable', figures: { reachable: false } }],
+      })
+    },
+  },
+  {
     // The shape of get_models in memory_lanes.py, as recorded in engine-shapes.json. Decision model off and not installed, as on a new box.
     method: 'GET',
     path: new RegExp('^/api/memory/models$'),
