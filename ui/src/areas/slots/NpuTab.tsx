@@ -1,10 +1,12 @@
 // The NPU tab (#4628), Lanes panel: the status line, the array band (which AIE columns each lane holds)
 // and one row per lane, the FLM lane with its controls, plus the Models and Engines & profiles panels.
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useAreaQuery } from '../../api/v2'
 import { COPY } from './copy'
 import { EmptyState } from '../../ui'
 import { FlmLane } from './FlmLane'
+import { GgmlLane } from './GgmlLane'
+import { GGML_DRAWER_CLOSED, GgmlSlotDrawer, type GgmlDrawerState } from './GgmlSlotDrawer'
 import { NpuEnginesPanel } from './NpuEnginesPanel'
 import { NpuModelsPanel } from './NpuModelsPanel'
 import type { ProfileAction } from './ProfilesTab'
@@ -29,6 +31,7 @@ export function NpuTab({ sub, profiles = [], runtimes = [], onProfileAction = ()
   const hwQ = useAreaQuery<NpuHardware>(['npu-hardware'], NPU_ROUTES.hardware)
   const slotsQ = useAreaQuery<unknown[]>(['slots'], ROUTES.slots)
   const npuSlots = useMemo(() => npuSlotsOf(slotsQ.status === 'ok' ? slotsQ.data : []), [slotsQ])
+  const [drawer, setDrawer] = useState<GgmlDrawerState>(GGML_DRAWER_CLOSED)
   const occ = occQ.status === 'ok' ? occQ.data : undefined
   const hw = hwQ.status === 'ok' ? hwQ.data : undefined
   const holders = arrayHolders(occ?.slots)
@@ -51,7 +54,7 @@ export function NpuTab({ sub, profiles = [], runtimes = [], onProfileAction = ()
         ))}
       </dl>
       {tab === 'models' ? (
-        <NpuModelsPanel xdnaSlots={new Set((occ?.slots ?? []).filter((s) => s.engine === 'xdna').map((s) => s.name))} onOpenSlot={onOpenSlot} />
+        <NpuModelsPanel xdnaSlots={new Set((occ?.slots ?? []).filter((s) => s.engine === 'xdna').map((s) => s.name))} onOpenSlot={onOpenSlot} onNewSlot={(model) => setDrawer({ open: true, mode: 'create', initialModel: model })} imageMissing={occ?.npu_engines?.xdna?.pulled === false} />
       ) : tab === 'engines' ? (
         <NpuEnginesPanel occ={occ} hw={hw} profiles={profiles} runtimes={runtimes} onProfileAction={onProfileAction} onOpenSlot={onOpenSlot} />
       ) : (
@@ -73,9 +76,11 @@ export function NpuTab({ sub, profiles = [], runtimes = [], onProfileAction = ()
           </ul>
           <div className="slots-lanes" data-testid="npu-lane-cards">
             <FlmLane slots={npuSlots} onOpenSlot={onOpenSlot} />
+            <GgmlLane slots={npuSlots} occ={occ} hw={hw} onNew={() => setDrawer({ open: true, mode: 'create' })} onEdit={(slot) => setDrawer({ open: true, mode: 'edit', slot })} />
           </div>
         </>
       )}
+      <GgmlSlotDrawer state={drawer} onClose={() => setDrawer((d) => ({ ...d, open: false }))} />
     </div>
   )
 }

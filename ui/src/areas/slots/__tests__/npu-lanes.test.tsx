@@ -12,6 +12,8 @@ interface Call { url: string; method: string; body: unknown }
 let calls: Call[] = []
 let m: Mounted | null = null
 let respond: (c: Call) => Response | null = () => null
+// What the reads a refetch makes answer with: the seeded values.
+const served: { slots: unknown; cfg: unknown } = { slots: [], cfg: {} }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 const find = (method: string, suffix: string): Call | undefined => calls.find((c) => c.method === method && c.url.endsWith(suffix))
@@ -35,6 +37,8 @@ const seed = (status: string, cfg: unknown = { npu: { chat: true }, model: { def
   [['flm-catalogue'], catalog],
 ]
 const lane = (status: string, cfg?: unknown) => {
+  served.slots = flmSlots(status)
+  served.cfg = cfg ?? { npu: { chat: true }, model: { default: 'gemma4-it:e4b' }, profile: 'flm' }
   m = mount(<FlmLane slots={npuSlotsOf(flmSlots(status))} onOpenSlot={vi.fn()} />, { queryData: seed(status, cfg) })
 }
 
@@ -44,7 +48,12 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const c: Call = { url: String(url), method: String(init?.method ?? 'GET'), body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined }
     calls.push(c)
-    return respond(c) ?? json({})
+    const own = respond(c)
+    if (own) return own
+    if (c.method === 'GET' && c.url.endsWith('/api/slots')) return json(served.slots)
+    if (c.method === 'GET' && c.url.endsWith('/config')) return json(served.cfg)
+    if (c.method === 'GET' && c.url.endsWith('/flm/models')) return json(catalog)
+    return json({})
   }))
 })
 afterEach(() => {

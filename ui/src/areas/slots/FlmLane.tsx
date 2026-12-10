@@ -41,7 +41,7 @@ interface AnchorConfig {
 function CreateFlm() {
   const slotsQ = useAreaQuery<unknown[]>(['slots'], ROUTES.slots)
   const create = useAreaMutation<Record<string, unknown>>('POST', () => ROUTES.slots, { invalidate: [['slots'], ['npu-occupancy']] })
-  const taken = new Set((slotsQ.status === 'ok' ? slotsQ.data : []).map((s) => String((s as { name?: unknown })?.name ?? '')))
+  const taken = new Set((slotsQ.status === 'ok' && Array.isArray(slotsQ.data) ? slotsQ.data : []).map((s) => String((s as { name?: unknown })?.name ?? '')))
   // `npu` is a reserved Slots tab name, so the fallback is flm-npu, then flm-npu-2 and on.
   let name = 'flm'
   for (let i = 1; taken.has(name); i += 1) name = i === 1 ? 'flm-npu' : `flm-npu-${i}`
