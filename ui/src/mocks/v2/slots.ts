@@ -401,6 +401,24 @@ const ID = '([^/]+)'
 
 export const handlers: MockHandler[] = [
   {
+    // The NPU tab reads occupancy; this box has no NPU.
+    method: 'GET',
+    path: /^\/api\/npu\/occupancy$/,
+    reply: () => ok({ present: false, slots: [] }),
+  },
+  {
+    // Runtimes and engine knobs for the profile form; none on the mock box.
+    method: 'GET',
+    path: /^\/api\/system-info$/,
+    reply: () => ok({}),
+  },
+  {
+    // The swap dialog's memory-fit check.
+    method: 'POST',
+    path: /^\/api\/models\/feasibility$/,
+    reply: () => ok({ model_id: 'mock', verdict: 'fits', needed_mb: 8192, gtt_free_mb: 40960, gtt_total_mb: 65536 }),
+  },
+  {
     method: 'GET',
     path: /^\/api\/slots$/,
     // The real list carries both: `state` from the snapshot and `status` added by the serialiser.
