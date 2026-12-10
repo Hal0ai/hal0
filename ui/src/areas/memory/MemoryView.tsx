@@ -90,6 +90,19 @@ export function MemoryView({ route }: { route: Route }) {
   const del = useDeleteMemory()
   const exportBank = useExportBank()
 
+  /** Say how an action ended: a toast on success when `done` is given, and always one on failure. */
+  const report = (p: Promise<unknown>, done: string | null, failed: (why: string) => string): Promise<boolean> =>
+    p.then(
+      () => {
+        if (done) toast(done)
+        return true
+      },
+      (e: unknown) => {
+        toast(failed(e instanceof Error ? e.message : 'see the log'))
+        return false
+      },
+    )
+
   const [running, setRunning] = useState<string | null>(null)
   const [emptyTarget, setEmptyTarget] = useState<BankRow | null>(null)
   const [dropTarget, setDropTarget] = useState<BankRow | null>(null)
@@ -138,6 +151,7 @@ export function MemoryView({ route }: { route: Route }) {
     setRunning(id)
     try {
       await (retry ? retryConsolidation : runNow).run({ id })
+      toast(text.consolidationQueued)
     } catch {
       // The card shows the reason; the row keeps its old state.
     } finally {
@@ -159,8 +173,8 @@ export function MemoryView({ route }: { route: Route }) {
   }
   const onExport = async (bankId: string) => {
     try {
-      const text = await exportBank.run({ bank: bankId })
-      await copyWithToast(text)
+      const exported = await exportBank.run({ bank: bankId })
+      await copyWithToast(exported)
     } catch {
       // The mutation keeps the reason; the toast reports the copy failure.
     }
@@ -179,7 +193,7 @@ export function MemoryView({ route }: { route: Route }) {
     restartEngine: () => onEngine('restart'),
     retryFailed: () => {
       // One request: the engine requeues every failed operation in every bank.
-      void retryFailed.run().catch(() => undefined)
+      void retryFailed.run().then(() => toast(text.retryQueued), () => undefined)
     },
     runBank: (id) => void onRunNow(id),
     retryConsolidation: (id) => void onRunNow(id, true),
@@ -302,15 +316,15 @@ export function MemoryView({ route }: { route: Route }) {
           item={selected}
           page={items}
           onClose={() => go({ id: null })}
-          onEdit={(text) => {
-            void edit.run({ bank: selected.bank, id: selected.id, text }).catch(() => undefined)
+          onEdit={(body) => {
+            void report(edit.run({ bank: selected.bank, id: selected.id, text: body }), text.memoryUpdated, text.updateFailed)
           }}
           onDelete={() => setDeleteTarget(selected)}
           onMarkWrong={() => {
-            void edit.run({ bank: selected.bank, id: selected.id, wrong: true }).catch(() => undefined)
+            void report(edit.run({ bank: selected.bank, id: selected.id, wrong: true }), text.markedWrongDone, text.updateFailed)
           }}
           onRestore={() => {
-            void edit.run({ bank: selected.bank, id: selected.id, wrong: false }).catch(() => undefined)
+            void report(edit.run({ bank: selected.bank, id: selected.id, wrong: false }), text.restoredDone, text.updateFailed)
           }}
           onOpenMemory={(id) => go({ id })}
         />
@@ -327,10 +341,9 @@ export function MemoryView({ route }: { route: Route }) {
               size="sm"
               disabled={!draft.trim()}
               onClick={() => {
-                void add
-                  .run({ bank, text: draft.trim() })
-                  .then(() => setAdding(false))
-                  .catch(() => undefined)
+                void report(add.run({ bank, text: draft.trim() }), text.memoryAdded, text.addFailed).then((done) => {
+                  if (done) setAdding(false)
+                })
               }}
             >
               {COPY.action.save}
@@ -393,7 +406,9 @@ export function MemoryView({ route }: { route: Route }) {
         open={emptyTarget !== null}
         onClose={() => setEmptyTarget(null)}
         onConfirm={async () => {
-          if (emptyTarget) await emptyBank.run({ bank: emptyTarget.id })
+          if (!emptyTarget) return
+          await emptyBank.run({ bank: emptyTarget.id })
+          toast(text.bankEmptied(emptyTarget.id))
         }}
         confirmLabel={COPY.action.emptyBank}
         typeToConfirm={emptyTarget?.name}

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act, type ComponentProps } from 'react'
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { mount } from '../../../test/mount'
 import { mockState, resolveMock } from '../../../mocks/v2/handlers'
 import type { BankRow } from '../../../api/v2/memory'
@@ -629,6 +629,67 @@ describe('bank bar (#4649)', () => {
     await settle()
     expect(calls).toBe(2)
     expect(m.q('.mm-answer').textContent).toContain('why?')
+    m.unmount()
+  })
+})
+
+describe('toasts for memory actions (#4649)', () => {
+  const toasts = () => useToastStore.getState().items.map((t) => t.text)
+  beforeEach(() => { useToastStore.setState({ items: [] }) })
+
+  test('adding a memory says so', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', params: { bank: 'hal0:shared' } }} />)
+    await settle()
+    await click(m.all('.mm-filters .u-btn-primary')[0])
+    await type(document.querySelector('.u-modal input') as HTMLInputElement, 'A new thing')
+    await click([...document.querySelectorAll('.u-modal button')].find((b) => b.textContent === COPY.action.save) as HTMLElement)
+    await settle()
+    expect(toasts()).toContain('Memory added')
+    m.unmount()
+  })
+
+  test('marking a memory wrong says so', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', id: 'mem-1', params: { bank: 'hal0:shared' } }} />)
+    await settle()
+    await click(document.querySelector(`[aria-label="${COPY.action.markWrong}"]`) as HTMLElement)
+    await settle()
+    expect(toasts()).toContain('Marked wrong. Agents no longer recall it.')
+    m.unmount()
+  })
+
+  test('a refused edit gives the reason', async () => {
+    const real = serveFetch()
+    const inner = real.getMockImplementation() as (i: unknown, n?: unknown) => Promise<Response>
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: { method?: string }) => {
+      if (init?.method === 'PATCH' && String(input).includes('/memories/')) return new Response(JSON.stringify({ error: { code: 'x', message: 'engine busy' } }), { status: 503, headers: { 'Content-Type': 'application/json' } })
+      return inner(input, init)
+    }))
+    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', id: 'mem-1', params: { bank: 'hal0:shared' } }} />)
+    await settle()
+    await click(document.querySelector(`[aria-label="${COPY.action.markWrong}"]`) as HTMLElement)
+    await settle()
+    expect(toasts().some((t) => t.startsWith('Update failed: '))).toBe(true)
+    m.unmount()
+  })
+
+  test('running consolidation says it is queued, and emptying a bank says so', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', params: {} }} />)
+    await settle()
+    await click(m.all('[data-col="actions"] button')[0])
+    await click(m.all('.u-menu-item').find((el) => el.textContent === COPY.action.runNow) as HTMLElement)
+    await settle()
+    expect(toasts()).toContain('Consolidation queued')
+    await click(m.all('[data-col="actions"] button')[0])
+    await click(m.all('.u-menu-item').find((el) => el.textContent === COPY.action.emptyBank) as HTMLElement)
+    await settle()
+    const modal = document.querySelector('.u-modal') as HTMLElement
+    await type(modal.querySelector('input') as HTMLInputElement, 'shared')
+    await click([...modal.querySelectorAll('button')].find((b) => b.textContent === COPY.action.emptyBank) as HTMLElement)
+    await settle()
+    expect(toasts()).toContain('Bank hal0:shared emptied')
     m.unmount()
   })
 })
