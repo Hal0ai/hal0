@@ -21,6 +21,11 @@ export interface Arbiter {
   unload_set?: string[] | null
 }
 
+export interface GateRefusal {
+  at: number
+  reason: string
+}
+
 export interface ComfyStatus {
   mode: 'generation' | 'inference' | null
   reachable: boolean
@@ -32,6 +37,8 @@ export interface ComfyStatus {
   arbiter: Arbiter | null
   /** The GPU gate's state. src/hal0/api/routes/comfyui.py `_gate_state`; absent on an older backend. */
   gate?: { state: 'no_credential' | 'stale' | 'unknown' | 'current'; version_seen: string | null }
+  /** The latest prompt the gate refused: epoch seconds and its reason. src/hal0/api/routes/comfyui.py `_gate_refusal_view`; absent on an older backend. */
+  gate_refusal?: GateRefusal | null
   util?: number | null
   temp?: number | null
   clock?: number | null

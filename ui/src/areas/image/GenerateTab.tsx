@@ -1,9 +1,28 @@
 import { useState } from 'react'
 import { useRoute } from '../../app/route'
+import { Hal0Error } from '../../api/client'
 import { Banner, Button, Card, EmptyState, Field, Select, TextInput, Unavailable, toast } from '../../ui'
 import { COPY } from './copy'
 import { HandOver } from './MonitorTab'
-import { canGenerate, useCatalog, useFit, useGenerate, useStatus } from './api'
+import { canGenerate, type GateRefusal, useCatalog, useFit, useGenerate, useStatus } from './api'
+
+const DISMISS_KEY = 'hal0.image.gateRefusalDismissedAt'
+function readDismissed(): number {
+  try {
+    return Number(localStorage.getItem(DISMISS_KEY)) || 0
+  } catch {
+    return 0
+  }
+}
+function dismiss(at: number): number {
+  try {
+    localStorage.setItem(DISMISS_KEY, String(at))
+  } catch {
+    /* private mode: the dismissal lasts until reload */
+  }
+  return at
+}
+const clock = (at: number): string => new Date(at * 1000).toTimeString().slice(0, 5)
 
 export function GenerateTab() {
   const [, nav] = useRoute()
@@ -14,6 +33,8 @@ export function GenerateTab() {
   const [prompt, setPrompt] = useState('')
   const [sizeAt, setSizeAt] = useState('')
   const [shown, setShown] = useState<string | null>(null)
+  const [refused, setRefused] = useState<GateRefusal | null>(null)
+  const [dismissed, setDismissed] = useState(readDismissed)
   const installed = catalog.status === 'ok' ? catalog.data.models.filter(canGenerate) : []
   const model = installed.find((m) => m.id === picked) ?? installed[0]
   const size = sizeAt || model?.sizes[0] || ''
@@ -41,11 +62,28 @@ export function GenerateTab() {
   const go = () =>
     void generate
       .run({ model: model.id, prompt: prompt.trim(), size })
-      .then((out) => setShown(out.data[0]?.url ?? null))
-      .catch(() => toast(String(COPY.text.generateFailed)))
+      .then((out) => {
+        setRefused(null)
+        setShown(out.data[0]?.url ?? null)
+      })
+      .catch((e: unknown) => {
+        if (e instanceof Hal0Error && e.code === 'image.gate_refused') setRefused({ at: Date.now() / 1000, reason: e.message })
+        else toast(String(COPY.text.generateFailed))
+      })
+  // The newer of the status's latest refusal and the one this render just got; a dismissed one stays hidden.
+  const seen = status.status === 'ok' ? (status.data.gate_refusal ?? null) : null
+  const refusal = refused && (!seen || refused.at >= seen.at) ? refused : seen
+  const hide = refusal === null || refusal.at <= dismissed || (status.status === 'ok' && status.data.gate?.state === 'no_credential')
   return (
     <div className="im-monitor">
       {status.status === 'ok' ? <HandOver s={status.data} /> : null}
+      {hide ? null : (
+        <Banner
+          tone="warn"
+          title={`${COPY.text.gateRefused} (${clock(refusal.at)}): ${refusal.reason || COPY.text.gateRefusedNoReason}`}
+          action={<Button variant="ghost" onClick={() => setDismissed(dismiss(refusal.at))}>{COPY.action.dismiss}</Button>}
+        />
+      )}
       <Card title={COPY.label.prompt}>
         <Field label={COPY.label.model}>
           <Select label={COPY.label.model} value={model.id} options={installed.map((m) => ({ value: m.id, label: m.label }))} onChange={(v) => { setPicked(v); setSizeAt('') }} />
