@@ -1,8 +1,9 @@
 import { useCallback, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { COPY } from '../../app/copy'
+import { useAuthChallengeStore } from '../../stores/useAuthChallengeStore'
 import { promptForRefusedAction } from '../../lib/queryClient'
-import { Hal0Error, api } from '../client'
+import { Hal0Error, api, isSignedOut } from '../client'
 
 export * from './endpoints'
 export { useLogout } from '../hooks/useAuthActions'
@@ -21,6 +22,7 @@ const NO_ENGINE = new Set(['memory.engine_unsupported', 'memory.unavailable'])
 /** Why a read is unavailable: no memory engine on the box, a route that has not landed (404), or the error's own text. */
 export function reasonFor(e: unknown): string {
   if (e instanceof Hal0Error && NO_ENGINE.has(e.code)) return String(COPY.text.noMemoryEngine)
+  if (isSignedOut(e)) return String(COPY.text.signInToSee)
   if (e instanceof Hal0Error && e.status === 404) return NOT_BUILT
   return e instanceof Error && e.message ? e.message : NOT_BUILT
 }
@@ -68,7 +70,8 @@ export function useAreaQuery<T>(key: QueryKey, path: string, opts: { refetchMs?:
     enabled: opts.enabled ?? true,
     retry: false,
   })
-  if (q.isError) return { status: 'unavailable', reason: reasonFor(q.error), retry: () => void q.refetch() }
+  // The button of a refused read signs in (only a click opens the dialog); the read is retried by the sign-in itself.
+  if (q.isError) return { status: 'unavailable', reason: reasonFor(q.error), retry: isSignedOut(q.error) ? () => useAuthChallengeStore.getState().prompt() : () => void q.refetch() }
   if (q.data === undefined) return { status: 'loading' }
   return { status: 'ok', data: q.data }
 }

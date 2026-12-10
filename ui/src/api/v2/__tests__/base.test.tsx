@@ -8,6 +8,8 @@ import { mount } from '../../../test/mount'
 import { mockState, resolveMock } from '../../../mocks/v2/handlers'
 import { queryClient } from '../../../lib/queryClient'
 import { useAuthChallengeStore } from '../../../stores/useAuthChallengeStore'
+import { api } from '../../client'
+import { Unavailable } from '../../../ui'
 import { V2, V2_METHODS, useAreaMutation, useAreaQuery, type V2Key } from '..'
 
 const reply = (status: number, body: unknown = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -69,6 +71,31 @@ describe('area query', () => {
     expect(m.q('#s').textContent).toContain('unavailable')
     expect(useAuthChallengeStore.getState().open).toBe(false)
     m.unmount()
+  })
+  test('test_a_refused_read_shows_sign_in_inline_and_only_the_button_opens_the_dialog', async () => {
+    useAuthChallengeStore.setState({ open: false })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(401, { error: { code: 'auth.required', message: 'Sign in' } })))
+    function Area() {
+      const q = useAreaQuery<unknown>(['probe', 'inline'], '/api/identity/agents')
+      return q.status === 'unavailable' ? <Unavailable reason={q.reason} retry={q.retry} /> : null
+    }
+    const m = mount(<Area />)
+    await settle()
+    expect(m.text()).toContain('Sign in to see this.')
+    expect(useAuthChallengeStore.getState().open).toBe(false)
+    await m.click('button')
+    expect(useAuthChallengeStore.getState().open).toBe(true)
+    expect(m.q('button').textContent).toBe('Sign in')
+    m.unmount()
+  })
+  test('test_a_refused_read_makes_the_front_door_re_read_posture', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(401, { error: { code: 'auth.required', message: 'Sign in' } })))
+    const spy = vi.spyOn(queryClient, 'invalidateQueries')
+    queryClient.setQueryData(['auth-status'], { auth_required: false, admin_sign_in_required: false, tier: 'admin' })
+    await queryClient.fetchQuery({ queryKey: ['refused-read'], queryFn: () => api('/api/identity/agents'), retry: false }).catch(() => {})
+    expect(spy).toHaveBeenCalledWith({ queryKey: ['auth-status'] })
+    spy.mockRestore()
+    queryClient.removeQueries({ queryKey: ['auth-status'] })
   })
 })
 

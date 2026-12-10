@@ -1,3 +1,4 @@
+import { SIGN_IN_REASON } from '../ui/EmptyState'
 import { emptyCopy, type Copy } from '../ui/copy-type'
 
 export const COPY: Copy = {
@@ -32,6 +33,7 @@ export const COPY: Copy = {
     slotCount: 'Slots holding a model, out of all slots',
     notBuilt: 'This part is not built yet.',
     noMemoryEngine: 'The memory engine is not available on this box.',
+    signInToSee: SIGN_IN_REASON,
     areaFailed: 'This area failed to load.',
     signOutFailed: 'Could not sign out. Try again.',
     signInFailed: 'Sign in failed.',
