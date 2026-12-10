@@ -627,8 +627,26 @@ export const handlers: MockHandler[] = [
         if (v !== null && !store.profiles.some((p) => p.name === v)) return { status: 400, body: { error: { code: 'model.suggested_profile_unknown', message: `suggested_profile ${String(v)} is not a profile` } } }
         model.suggested_profile = v as string | null
       }
+      // The file facts (src/hal0/api/routes/models.py update_model): a key present replaces, null clears.
+      const refuse = (code: string, message: string, details?: Record<string, unknown>) => ({ status: 422, body: { error: { code, message, details } } })
+      if (typeof body.mmproj === 'string' && !body.mmproj.startsWith('/models/')) return refuse('model.mmproj_outside_store', 'the projector must sit inside a model folder')
+      if (typeof body.draft === 'string' && body.draft.includes('mismatch')) return refuse('model.draft_mismatch', 'drafter does not fit this model', { reasons: ['hidden size 4096 differs from 5120'] })
+      if (typeof body.provider === 'string' && !['llama-server', 'flm', 'kokoro', 'qwen3tts', 'moonshine', 'comfyui', 'halogen'].includes(body.provider)) return refuse('model.provider_invalid', 'unknown engine')
+      for (const k of ['chat_template', 'provider', 'mtp', 'jinja', 'mmproj', 'draft'] as const) {
+        if (k in body) (model as unknown as Record<string, unknown>)[k] = body[k] ?? null
+      }
       return ok(model)
     },
+  },
+  {
+    method: 'GET',
+    path: /^\/api\/chat-templates$/,
+    reply: () => ok([{ id: 'auto', label: 'Auto (GGUF embedded)', valid: true, error: null }, { id: 'chatml', label: 'chatml', valid: true, error: null }, { id: 'llama3', label: 'llama3', valid: true, error: null }, { id: 'old-gemma', label: 'old-gemma', valid: false, error: 'the template does not render a system turn' }]),
+  },
+  {
+    method: 'GET',
+    path: /^\/api\/meta\/enums$/,
+    reply: () => ok({ runtime_families: ['llama-server', 'flm', 'kokoro', 'qwen3tts', 'moonshine', 'comfyui', 'halogen'] }),
   },
   {
     method: 'GET',

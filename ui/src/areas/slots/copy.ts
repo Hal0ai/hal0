@@ -299,6 +299,13 @@ export const COPY: Copy = {
     copyFix: 'Copy fix',
   },
   tip: {
+    engineLlama: 'Text, vision and embeddings from a model file. The default engine.',
+    engineFlm: 'FastFlowLM. Runs the models built for the NPU.',
+    engineKokoro: 'Text to speech with Kokoro voices.',
+    engineQwenTts: 'Text to speech with Qwen voices.',
+    engineMoonshine: 'Speech to text that streams.',
+    engineComfy: 'Image graphs. The ComfyUI catalog owns those rows.',
+    engineHalogen: 'The halogen engine.',
     filterTip: 'Pick one or more. A model shows when it matches any chip in a group and every group that has a pick.',
     sortAsc: 'Low to high. Click to flip.',
     sortDesc: 'High to low. Click to flip.',
