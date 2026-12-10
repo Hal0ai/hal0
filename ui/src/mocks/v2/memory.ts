@@ -156,13 +156,58 @@ const SLOTS = [
   { name: 'rerank', type: 'reranking', group: 'embed', device: 'cpu', state: 'idle', model: 'bge-reranker', metrics: {} },
 ]
 
+/** One operation as the engine lists it (OperationResponse). */
+interface OperationRow {
+  id: string
+  bank: string
+  task_type: string
+  status: 'pending' | 'processing' | 'completed' | 'failed' | 'cancelled'
+  created_at: string
+  updated_at: string | null
+  error_message: string | null
+  retry_count: number
+  next_retry_at: string | null
+  document_id: string | null
+  mental_model_id: string | null
+}
+
+/** Why storing is failing, as the health route's extraction step reports it. A test sets it. */
+export interface MockExtractionCause {
+  reason_code: 'extraction_slot_unresolved' | 'extraction_llm_unreachable' | 'extraction_recent_failures'
+  slot: string
+  failures: number
+  top_errors: { message: string; count: number }[]
+}
+
 interface Store {
+  operations: OperationRow[]
+  cause: MockExtractionCause | null
   banks: BankRow[]
   memories: MemoryItem[]
   models: MentalModelRow[]
   directives: DirectiveRow[]
   engine: { enabled: boolean; reachable: boolean; version: string }
   slot: string
+}
+
+const op = (id: string, bank: string, task_type: string, status: OperationRow['status'], created_at: string, rest: Partial<OperationRow> = {}): OperationRow => ({
+  id, bank, task_type, status, created_at, updated_at: status === 'completed' ? created_at : null, error_message: null, retry_count: 0, next_retry_at: null, document_id: null, mental_model_id: null, ...rest,
+})
+
+const OPERATIONS: OperationRow[] = [
+  op('op-1', 'hal0:shared', 'consolidation', 'processing', '2026-12-08T11:50:00Z'),
+  op('op-2', 'hal0:shared', 'retain', 'pending', '2026-12-08T11:40:00Z', { document_id: 'doc-7f3a91c2d4' }),
+  op('op-3', 'hal0:agent:builder', 'refresh_mental_model', 'completed', '2026-12-08T10:30:00Z', { mental_model_id: 'mm-4' }),
+  op('op-4', 'hal0:shared', 'retain', 'completed', '2026-12-08T10:00:00Z', { document_id: 'doc-11ab22cd33' }),
+  op('op-5', 'hal0:agent:hal0', 'batch_retain', 'completed', '2026-12-08T09:30:00Z'),
+]
+
+/** The operations of one mock state, so a test can add a failed one. */
+export const mockOperations = (state: MockState): OperationRow[] => store(state).operations
+
+/** Set why storing is failing; the health answer then carries the step and the engine's message. */
+export const mockExtractionCause = (state: MockState, cause: MockExtractionCause | null): void => {
+  store(state).cause = cause
 }
 
 /** Each mock state gets its own copy, so one test never sees another's writes. */
@@ -174,6 +219,8 @@ function store(state: MockState): Store {
     const long = state.variant === 'long'
     const empty = state.variant === 'empty'
     s = {
+      operations: empty ? [] : structuredClone(OPERATIONS),
+      cause: null,
       banks: empty ? [] : structuredClone(long ? LONG_BANKS : BANKS),
       memories: empty ? [] : structuredClone(long ? LONG_MEMORIES : MEMORIES),
       models: empty ? [] : structuredClone(MODELS),
@@ -305,6 +352,77 @@ export const handlers: MockHandler[] = [
   },
   {
     method: 'GET',
+    path: new RegExp(`^/api/memory/banks/${BANK}/operations$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
+      if (!store(state).banks.some((x) => x.id === id)) return missing()
+      const status = req.url.searchParams.get('status')
+      const limit = Number(req.url.searchParams.get('limit') ?? 20)
+      const offset = Number(req.url.searchParams.get('offset') ?? 0)
+      const all = store(state)
+        .operations.filter((o) => o.bank === id && (!status || o.status === status))
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+      return ok({
+        bank_id: id,
+        total: all.length,
+        limit,
+        offset,
+        operations: all.slice(offset, offset + limit).map(({ bank: _b, ...row }) => ({ ...row, operation_id: row.id, operation_type: row.task_type, items_count: 1 })),
+      })
+    },
+  },
+  {
+    method: 'POST',
+    path: new RegExp(`^/api/memory/banks/${BANK}/operations/${ID}/retry$`),
+    reply: (req, state) => {
+      const parts = req.url.pathname.split('/')
+      const row = store(state).operations.find((o) => o.bank === decodeURIComponent(parts[4] ?? '') && o.id === decodeURIComponent(parts[6] ?? ''))
+      if (!row || row.status !== 'failed') return { status: 409, body: { error: { code: 'conflict', message: 'Only a failed operation can be retried.' } } }
+      row.status = 'pending'
+      row.error_message = null
+      row.retry_count += 1
+      return ok({ success: true })
+    },
+  },
+  {
+    method: 'DELETE',
+    path: new RegExp(`^/api/memory/banks/${BANK}/operations/${ID}/delete$`),
+    reply: (req, state) => {
+      const parts = req.url.pathname.split('/')
+      const s = store(state)
+      const at = s.operations.findIndex((o) => o.bank === decodeURIComponent(parts[4] ?? '') && o.id === decodeURIComponent(parts[6] ?? ''))
+      if (at < 0) return missing()
+      s.operations.splice(at, 1)
+      return ok({ success: true })
+    },
+  },
+  {
+    method: 'GET',
+    path: new RegExp('^/api/memory/health$'),
+    reply: (_req, state) => {
+      const s = store(state)
+      const byBank = s.banks.map((b) => ({
+        bank_id: b.id,
+        waiting: s.operations.filter((o) => o.bank === b.id && o.status === 'pending').length,
+        failed: s.operations.filter((o) => o.bank === b.id && o.status === 'failed').length,
+        oldest_waiting_s: null,
+      }))
+      const cause = s.cause
+      return ok({
+        enabled: true,
+        verdict: cause ? 'broken' : 'ok',
+        checked_at: T,
+        engine: { reachable: s.engine.reachable, version: s.engine.version },
+        extraction: cause ? { slot: cause.slot, failures_6h: cause.failures, top_errors: cause.top_errors } : { slot: 'agent', failures_6h: 0, top_errors: [] },
+        steps: cause ? [{ id: 'extraction', state: 'current', reason_code: cause.reason_code, figures: {} }] : [],
+        queue: { waiting: byBank.reduce((n, b) => n + b.waiting, 0), failed: byBank.reduce((n, b) => n + b.failed, 0), by_bank: byBank, truncated: false },
+        banks: { list: s.banks.map((b) => ({ bank_id: b.id })) },
+        partial: [],
+      })
+    },
+  },
+  {
+    method: 'GET',
     path: new RegExp(`^/api/memory/banks/${BANK}/stats$`),
     reply: (req, state) => {
       const id = decodeURIComponent(req.url.pathname.split('/')[4] ?? '')
@@ -317,7 +435,7 @@ export const handlers: MockHandler[] = [
         links_by_link_type: { entity: 0, semantic: 0, temporal: 0 },
         total_observations: 0,
         pending_operations: bank.waiting ?? 0,
-        failed_operations: 0,
+        failed_operations: store(state).operations.filter((o) => o.bank === id && o.status === 'failed').length,
         pending_consolidation: 0,
         failed_consolidation: bank.failed ?? 0,
         last_consolidated_at: T,

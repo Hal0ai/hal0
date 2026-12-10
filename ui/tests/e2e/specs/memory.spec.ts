@@ -31,6 +31,13 @@ forEachViewport('the knowledge list is aligned', async ({ page }) => {
   await expectCleanText(page)
 })
 
+forEachViewport('the operations list is aligned', async ({ page }) => {
+  await page.goto('/#memory/operations')
+  await expectAlignedList(page, 'ops')
+  await expectCleanText(page)
+  await expectNoSidewaysScroll(page)
+})
+
 forEachViewport('the memory models list is aligned', async ({ page }) => {
   await page.goto('/#memory/models')
   await expectAlignedList(page, 'memory-models')

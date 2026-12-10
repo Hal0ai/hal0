@@ -173,6 +173,9 @@
   /* area: chat */
   --cols-sessions: 28px minmax(0, 1fr) 64px 32px;
   --cols-sessions-phone: 28px minmax(0, 1fr) 56px 32px;
+  /* area: memory, operations */
+  --cols-ops: 28px minmax(0, 1fr) minmax(0, 160px) 72px 76px;
+  --cols-ops-phone: 28px minmax(0, 1fr) 76px;
   /* area: agents */
   --cols-image-models: 28px minmax(0, 1fr) 72px 88px 76px;
   --cols-image-models-phone: 28px minmax(0, 1fr) 76px;
