@@ -160,6 +160,26 @@ def _launcher(module: str, args: tuple[str, ...] = ()) -> str:
     return " ".join(f'"{part}"' for part in (PYTHON, "-I", "-c", code, *args))
 
 
+#: The unit hal0's API runs as, and how long the gateway waits for it to accept
+#: connections before it starts anyway. uvicorn binds its port only after the
+#: app has started, so an open port is "answering". The plugin retries its tool
+#: listing after the wait too, so a slower hal0-api costs the agent nothing it
+#: does not get back. A ``connect_ex`` returns an error number instead of
+#: raising, which keeps the wait to one expression and one line of unit text.
+API_UNIT = "hal0-api.service"
+API_WAIT_S = 60
+_API_WAIT_CODE = (
+    "import socket, time; "
+    f"next((i for i in range({API_WAIT_S}) "
+    "if socket.socket().connect_ex(('127.0.0.1', 8080)) == 0 or time.sleep(1)), None)"
+)
+
+
+def _wait_for_api() -> str:
+    """The ``ExecStartPre`` line: wait for hal0-api. The ``-`` keeps it from blocking the start."""
+    return "-" + " ".join(f'"{part}"' for part in (PYTHON, "-I", "-c", _API_WAIT_CODE))
+
+
 def render_unit(uid: int) -> str:
     """The v0.22.2-shape gateway unit for ``hal0`` (uid ``uid``), on ``current/``."""
     return f"""[Unit]
@@ -168,12 +188,14 @@ After=network-online.target
 Wants=network-online.target
 After=user@{uid}.service
 Wants=user@{uid}.service
+After={API_UNIT}
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 User={GATEWAY_USER}
 Group={GATEWAY_USER}
+ExecStartPre={_wait_for_api()}
 ExecStart={_launcher("hermes_cli.main", ("gateway", "run"))}
 WorkingDirectory={HERMES_HOME}
 Environment="HOME={AGENT_HOME}"
@@ -224,6 +246,7 @@ _ALLOWED_PATHS = frozenset(
     }
 )
 _ALLOWED_EXEC = {
+    "ExecStartPre": f'-"{PYTHON}"',
     "ExecStart": f'"{PYTHON}"',
     "ExecStop": f'-"{PYTHON}"',
     "ExecStopPost": f'-"{PYTHON}"',
@@ -256,7 +279,11 @@ def validate_unit(text: str, uid: int) -> list[str]:
     for key in ("User", "Group"):
         if identity[key] != [GATEWAY_USER]:
             problems.append(f"{key}= must be exactly {GATEWAY_USER} (got {identity[key]})")
-    for needle in (f"After=user@{uid}.service", f"Wants=user@{uid}.service"):
+    for needle in (
+        f"After=user@{uid}.service",
+        f"Wants=user@{uid}.service",
+        f"After={API_UNIT}",
+    ):
         if needle not in text.splitlines():
             problems.append(f"missing {needle}")
     if f"{HERMES_RELEASE_ROOT}/releases/" in text:
@@ -344,6 +371,11 @@ def unit_stale_reason(text: str) -> str | None:
             f"the hermes-gateway unit's TimeoutStopSec={stop} is shorter than the "
             f"{TIMEOUT_STOP_SEC} s hal0 renders, so systemd can SIGKILL the gateway "
             "mid-drain (#2895)"
+        )
+    if f"After={API_UNIT}" not in text.splitlines():
+        return (
+            f"the hermes-gateway unit does not start after {API_UNIT}, so after a "
+            "reboot the agent can load before hal0 answers"
         )
     return None
 

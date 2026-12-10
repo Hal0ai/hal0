@@ -53,7 +53,13 @@ def test_render_matches_the_normalised_upstream_v0_22_2_unit() -> None:
     upstream = gu.normalise_text((FIXTURES / "gateway-unit-v0.22.2.service").read_text())
     assert "TimeoutStopSec=70" in upstream.splitlines()
     sized = upstream.replace("TimeoutStopSec=70", f"TimeoutStopSec={regen.TIMEOUT_STOP_SEC}")
-    assert _norm(regen.render_unit(UID)) == _norm(sized)
+    # hal0 adds two things upstream does not write: it starts after hal0-api and waits for it.
+    ours = "\n".join(
+        line
+        for line in regen.render_unit(UID).splitlines()
+        if line != f"After={regen.API_UNIT}" and not line.startswith("ExecStartPre=")
+    )
+    assert _norm(ours) == _norm(sized)
     path_line = next(ln for ln in upstream.splitlines() if ln.startswith('Environment="PATH='))
     assert path_line in regen.render_unit(UID).splitlines()
 
@@ -74,6 +80,38 @@ def test_render_uses_only_fixed_current_paths_and_the_given_uid() -> None:
     assert regen.validate_unit(text, 1234) == []
 
 
+def test_render_starts_after_hal0_api_and_waits_for_it_without_blocking() -> None:
+    text = regen.render_unit(UID)
+    lines = text.splitlines()
+    assert "After=hal0-api.service" in lines
+    (pre,) = [ln for ln in lines if ln.startswith("ExecStartPre=")]
+    assert pre.startswith('ExecStartPre=-"/var/lib/hal0/hermes/current/venv/bin/python" "-I" "-c"')
+    assert "connect_ex" in pre and "8080" in pre
+    assert lines.index(pre) < lines.index(next(ln for ln in lines if ln.startswith("ExecStart=")))
+    assert regen.validate_unit(text, UID) == []
+    assert regen.unit_stale_reason(text) is None
+
+
+def test_the_wait_code_returns_at_once_when_the_port_is_open_and_ends_when_it_is_not() -> None:
+    import socket
+    import sys
+
+    # Port 8080 is not ours to open: run the same expression against a port we hold.
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+    code = regen._API_WAIT_CODE.replace("8080", str(port))
+    done = subprocess.run([sys.executable, "-I", "-c", code], timeout=20, check=False)
+    assert done.returncode == 0
+    srv.close()
+    closed = regen._API_WAIT_CODE.replace("8080", str(port)).replace(
+        f"range({regen.API_WAIT_S})", "range(2)"
+    )
+    done = subprocess.run([sys.executable, "-I", "-c", closed], timeout=20, check=False)
+    assert done.returncode == 0  # it gives up and lets the gateway start
+
+
 def test_the_render_is_detected_as_current_shape() -> None:
     assert not regen.unit_is_old_shape(regen.render_unit(UID))
     assert regen.unit_is_old_shape((FIXTURES / "gateway-unit-3ef6bbd2.service").read_text())
@@ -86,14 +124,16 @@ def test_stale_reason_accepts_only_hal0s_launcher() -> None:
     # The unit every 1.6.x box has differs from the render only in TimeoutStopSec=70 (#2895).
     v022_stop = regen.unit_stale_reason(gu.normalise_text(v022)) or ""
     assert "TimeoutStopSec=70" in v022_stop
-    assert (
-        regen.unit_stale_reason(
-            gu.normalise_text(v022).replace(
-                "TimeoutStopSec=70", f"TimeoutStopSec={regen.TIMEOUT_STOP_SEC}"
-            )
-        )
-        is None
+    sized = gu.normalise_text(v022).replace(
+        "TimeoutStopSec=70", f"TimeoutStopSec={regen.TIMEOUT_STOP_SEC}"
     )
+    # Without the hal0-api ordering the agent can load before hal0 answers.
+    assert regen.unit_stale_reason(sized) is not None
+    assert regen.API_UNIT in (regen.unit_stale_reason(sized) or "")
+    ordered = sized.replace(
+        "StartLimitIntervalSec=0", f"After={regen.API_UNIT}\nStartLimitIntervalSec=0"
+    )
+    assert regen.unit_stale_reason(ordered) is None
     old = (FIXTURES / "gateway-unit-3ef6bbd2.service").read_text()
     assert "predates Hermes 0.22" in (regen.unit_stale_reason(old) or "")
     shim = (FIXTURES / "gateway-unit-upstream-shim.service").read_text()
