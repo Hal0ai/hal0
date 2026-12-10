@@ -274,7 +274,7 @@ export const handlers: MockHandler[] = [
       return ok(f.job)
     },
   },
-  { method: 'POST', path: rx('/api/updates/rollback'), reply: (_r, s) => ok({ rolled_back: true, channel: fixture(s).channel }) },
+  { method: 'POST', path: rx('/api/updates/rollback'), reply: (_r, s) => ok({ rolled_back: true, channel: fixture(s).channel, running_version: '2.0.2', restart_required: true }) },
   { method: 'GET', path: rx('/api/updates/channel'), reply: (_r, s) => ok({ channel: fixture(s).channel }) },
   {
     method: 'PUT',

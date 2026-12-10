@@ -22,6 +22,7 @@ export function Updates() {
   const [jobId, setJobId] = useState<string | null>(null)
   const [askRollback, setAskRollback] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [rolledBack, setRolledBack] = useState<string | null>(null)
   const job = useUpdateJob(jobId)
   const components = useComponents()
   const [pin, setPin] = useState('')
@@ -108,6 +109,7 @@ export function Updates() {
       </Card>
 
       <Card title={COPY.label.rollback}>
+        {rolledBack ? <Banner tone={rolledBack === 'done' ? 'ok' : 'warn'} title={text(rolledBack === 'done' ? 'rollbackDoneNow' : 'rollbackDone')} /> : null}
         <Row id="se-rollback" label={text('rollbackRow')} desc={COPY.tip.rollback}>
           <Button variant="ghost" size="sm" onClick={() => setAskRollback(true)}>
             {COPY.action.rollback}
@@ -148,16 +150,19 @@ export function Updates() {
         onClose={() => setAskRollback(false)}
         onConfirm={async () => {
           try {
-            await rollback.mutateAsync()
+            const r = await rollback.mutateAsync()
             setError(null)
+            // The route never restarts hal0; only an explicit false means the tree now serving is the kept one.
+            setRolledBack(r?.restart_required === false ? 'done' : 'restart')
           } catch (e) {
-            setError(e instanceof Error && e.message ? e.message : text('rollbackUnavailable'))
+            setRolledBack(null)
+            setError(fill(text('rollbackFailed'), { message: e instanceof Error && e.message ? e.message : text('rollbackUnavailable') }))
           }
           setAskRollback(false)
         }}
         confirmLabel={COPY.action.rollback}
       >
-        <p>{text('rollbackAsk')}</p>
+        <p>{hal0?.current ? fill(text('rollbackAsk'), { version: hal0.current }) : text('rollbackAskNoVersion')}</p>
       </ConfirmModal>
     </>
   )
