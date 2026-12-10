@@ -184,7 +184,7 @@ describe('model drawer', () => {
     const drawer = document.body.querySelector('.u-drawer')?.textContent ?? ''
     expect(drawer).toContain('memory')
     expect(drawer).not.toContain('No slot uses it')
-    expect(drawer).toContain('Delete is off while a slot holds this model: memory.')
+    expect(drawer).not.toContain('Delete is off')
     m.unmount()
   })
 })
@@ -201,6 +201,45 @@ describe('slot drawer', () => {
     click('Unload')
     click('Change')
     expect(calls).toEqual(['unload', 'profile'])
+    m.unmount()
+  })
+  test('test_delete_model_in_use_warns_names_slots_and_needs_the_id_typed', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(`${init?.method ?? 'GET'} ${String(input)}`)
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+    const models = { models: [{ id: 'held-model', name: 'Held', size_bytes: 2048, capabilities: ['chat'] }] }
+    const held = { name: 'memory', status: 'offline', model: 'held-model', type: 'llm', group: 'utility', backend: 'cpu', device: 'cpu', provider: 'llama-server', metrics: {} }
+    const m = mount(<SlotsModelsView route={{ area: 'slots', tab: 'models', params: {} }} />, {
+      queryData: [[['slots'], [held]], [['agents'], []], [['models'], models], [['profiles'], []], [['runner-images'], { images: [], families: [] }], [['hardware'], { vram_total_mb: 65536 }]],
+    })
+    for (let i = 0; i < 20 && m.all('.slots-acts .u-iconbtn').length === 0; i++) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      })
+    }
+    const del = m.all('.slots-acts .u-iconbtn').find((b) => b.getAttribute('aria-label') === 'Delete') as HTMLElement
+    expect(del.hasAttribute('disabled')).toBe(false)
+    await act(async () => {
+      del.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    const modal = document.body.querySelector('.u-modal') as HTMLElement
+    expect(modal.textContent).toContain('Slots using it move to empty: memory.')
+    const go = () => [...modal.querySelectorAll('button')].find((b) => b.textContent === 'Delete') as HTMLButtonElement
+    expect(go().disabled).toBe(true)
+    const input = modal.querySelector('input:not([type=checkbox])') as HTMLInputElement
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+      set?.call(input, 'held-model')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(go().disabled).toBe(false)
+    await act(async () => {
+      go().click()
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    expect(calls.some((c) => c.startsWith('DELETE') && c.includes('/api/models/held-model'))).toBe(true)
     m.unmount()
   })
   test('test_delete_model_dialog_offers_keep_files_and_sends_delete_files', async () => {

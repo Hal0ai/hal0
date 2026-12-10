@@ -47,8 +47,7 @@ function deleteAffects(m: ModelRow | null, files = true): string[] {
   if (!m) return []
   const out: string[] = []
   if (m.bytes && files) out.push(fill(say('deleteFrees'), { size: bytes(m.bytes) }))
-  if (m.loaded.length > 0) out.push(fill(say('deleteUnloads'), { slots: m.loaded.join(', ') }))
-  else if (m.slots.length > 0) out.push(fill(say('deleteSlotsUse'), { slots: m.slots.join(', ') }))
+  if (m.slots.length > 0) out.push(fill(say('deleteSlotsEmpty'), { slots: m.slots.join(', ') }))
   return out
 }
 
@@ -327,6 +326,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
         cancelLabel={COPY.action.cancel}
         purpose={COPY.tip.deleteModelBody}
         affects={deleteAffects(deleting, deleteFiles)}
+        typeToConfirm={deleting && deleting.slots.length > 0 ? deleting.id : undefined}
       >
         {deleting?.path ? <p className="slots-delete-path"><code>{deleting.path}</code>{deleting.bytes ? ` · ${bytes(deleting.bytes)}` : ''}</p> : null}
         <label className="slots-delete-files">

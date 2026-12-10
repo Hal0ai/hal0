@@ -133,7 +133,6 @@ export function ModelDrawer({ model, profiles, onClose, onSave }: ModelDrawerPro
           ) : (
             <p className="slots-drawer-note">{COPY.tip.unusedModel}</p>
           )}
-          {model.slots.length > 0 ? <p className="slots-drawer-note slots-why" role="note">{COPY.tip.whyNoDelete} {model.slots.join(', ')}.</p> : null}
           <h3 className="slots-drawer-head" data-tip={COPY.tip.runsOnTip}>{COPY.label.runsOn}</h3>
           {lanes && lanes.length > 0 ? (
             <div className="slots-drawer-pills" data-testid="runs-on">

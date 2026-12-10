@@ -813,7 +813,10 @@ export const handlers: MockHandler[] = [
       const before = store.models.length
       store.models = store.models.filter((x) => x.id !== id)
       if (store.models.length === before) return missing()
-      return ok({ ok: true })
+      // Like the server: a slot that held the model is left empty, not refused.
+      const affected = store.slots.filter((s) => s.model === id).map((s) => s.name)
+      store.slots = store.slots.map((s) => (s.model === id ? { ...s, model: null, status: 'offline' } : s))
+      return ok({ ok: true, id, deleted: true, affected_slots: affected })
     },
   },
   {
