@@ -1830,6 +1830,11 @@ async def list_all(
         dumped.setdefault("object", "model")
         dumped.setdefault("created", stored_created.get(entry.id, now))
         dumped.setdefault("owned_by", "local")
+        # Parameter size for the Models "params" sort; rows registered before
+        # it was stored have none and sort last.
+        size_label = (entry.metadata or {}).get("size_label")
+        if isinstance(size_label, str) and size_label:
+            dumped.setdefault("params", size_label)
         dumped["type"] = dispatch_type(
             dumped.get("id", ""), capabilities=dumped.get("capabilities")
         )

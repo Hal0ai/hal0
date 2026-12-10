@@ -559,7 +559,22 @@ def detection_metadata(
         metadata["context_length"] = detection.context_length
     if include_confidence:
         metadata["detection_confidence"] = detection.confidence
+    size_label = detected_size_label(detection)
+    if size_label:
+        metadata["size_label"] = size_label
     return metadata
+
+
+def detected_size_label(detection: DetectionResult) -> str | None:
+    """The GGUF ``general.size_label`` (for example ``7B``), or None when absent.
+
+    Stored on ``metadata.size_label`` at registration so the model list can
+    send a parameter size to sort on.
+    """
+    label = detection.raw_hints.get("size_label")
+    if isinstance(label, str) and label.strip():
+        return label.strip()
+    return None
 
 
 def halogen_companion_owners(path: Path) -> list[str]:
@@ -936,6 +951,7 @@ __all__ = [
     "DetectionResult",
     "detect",
     "detected_architecture",
+    "detected_size_label",
     "detection_metadata",
     "halogen_companion_owners",
     "halogen_registration",

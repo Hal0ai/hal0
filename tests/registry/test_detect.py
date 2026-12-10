@@ -657,6 +657,19 @@ class TestDetectionMetadata:
             "source": "scan",
         }
 
+    def test_stores_the_gguf_size_label(self, tmp_path: Path) -> None:
+        kvs = [
+            ("general.architecture", _GGUF_TYPE_STRING, _enc_str("llama")),
+            ("general.size_label", _GGUF_TYPE_STRING, _enc_str("7B")),
+        ]
+        p = _write_fixture(tmp_path, "llama-7b-q4_k_m.gguf", _build_gguf(3, kvs))
+        assert detection_metadata(detect(p), source="scan")["size_label"] == "7B"
+
+    def test_no_size_label_leaves_the_key_out(self, tmp_path: Path) -> None:
+        kvs = [("general.architecture", _GGUF_TYPE_STRING, _enc_str("llama"))]
+        p = _write_fixture(tmp_path, "llama-7b-q4_k_m.gguf", _build_gguf(3, kvs))
+        assert "size_label" not in detection_metadata(detect(p), source="scan")
+
 
 class TestHalogenCompanionOwners:
     def test_names_the_checkpoint_beside_a_companion(self, tmp_path: Path) -> None:
