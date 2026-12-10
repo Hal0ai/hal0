@@ -17,7 +17,8 @@ import { BackendsTab, type BackendAction } from './BackendsTab'
 import { runtimeOptions, typedBody } from './profileTyped'
 import { NpuTab } from './NpuTab'
 import { npuTabVisible, type NpuOccupancy } from './npu'
-import { ProfilesTab, type ProfileAction } from './ProfilesTab'
+import { ProfileModal, ProfilesTab, type ProfileAction, type ProfileForm } from './ProfilesTab'
+import { profileFromTune } from './tuneProfile'
 import { SlotDrawer } from './SlotDrawer'
 import { SlotModals, type SlotModal, type SlotModalBody } from './SlotModals'
 import { MemorySection } from './MemorySection'
@@ -97,6 +98,8 @@ export function SlotsModelsView({ route }: { route: Route }) {
   const [modelDrawer, setModelDrawer] = useState<ModelRow | null>(null)
   const saveModel = useAreaMutation('PUT', (body: { id: string; body: Record<string, unknown> }) => ROUTES.model(body.id), { invalidate: [['models']], body: (b) => b.body })
   const [modal, setModal] = useState<SlotModal | null>(null)
+  // The new-profile form a slot's staged overrides opened (Save as profile).
+  const [seeded, setSeeded] = useState<ProfileForm | null>(null)
 
   const registry = useMemo(() => (modelsQ.status === 'ok' ? modelRows(modelsQ.data.models ?? []) : []), [modelsQ])
   const rows = useMemo(
@@ -312,7 +315,8 @@ export function SlotsModelsView({ route }: { route: Route }) {
         <EmptyState title={say('comingSoon')} />
       )}
       <ModelDrawer model={modelDrawer ? (models.find((m) => m.id === modelDrawer.id) ?? modelDrawer) : null} profiles={profiles} onClose={() => setModelDrawer(null)} onSave={async (id, body) => { await saveModel.run({ id, body }) }} />
-      <SlotDrawer row={drawer} profiles={profiles} backends={backends} onClose={() => setDrawer(null)} onAction={onAction} onChangeProfile={(row) => setModal({ kind: 'profile', row })} onApplyTune={async (row, config) => { await putConfig.run({ name: row.name, config }); await restart.run(row.name); await qc.invalidateQueries({ queryKey: ['slots', 'config', row.name] }) }} />
+      <SlotDrawer row={drawer} profiles={profiles} backends={backends} onClose={() => setDrawer(null)} onAction={onAction} onChangeProfile={(row) => setModal({ kind: 'profile', row })} runtimes={runtimes} onSaveAsProfile={(row, draft, stored) => { const base = profiles.find((p) => p.name === row.profile); if (base) { const made = profileFromTune(base, row.name, draft, stored, profiles.map((p) => p.name)); setSeeded({ kind: 'clone', profile: made.profile, name: made.name }) } }} onApplyTune={async (row, config) => { await putConfig.run({ name: row.name, config }); await restart.run(row.name); await qc.invalidateQueries({ queryKey: ['slots', 'config', row.name] }) }} />
+      {seeded ? <ProfileModal form={seeded} profiles={profiles} runtimes={runtimes} onClose={() => setSeeded(null)} onAction={onProfileAction} /> : null}
       <ConfirmModal
         title={`${COPY.action.delete} ${deleting?.name ?? ''}`}
         open={deleting !== null}
