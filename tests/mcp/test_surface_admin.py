@@ -153,6 +153,31 @@ def test_gated_tool_queues_an_approval_and_does_not_run(
     assert pending[0]["client_id"] == "agent:ops"
 
 
+def test_a_queued_call_keeps_the_session_the_bundle_named(
+    client: TestClient, store: IdentityStore, queue: ApprovalQueue, seen: list
+) -> None:
+    key = _key(store, "ops")
+    h = {**HEADERS, "Authorization": f"Bearer {key}", "X-Hal0-Session": "run_abc123"}
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": GATED_TOOL, "arguments": {"name": "agent"}},
+    }
+    r = client.post("/mcp", headers=h, content=json.dumps(body))
+    assert "pending_approval" in r.text, r.text
+    assert [p["session_id"] for p in queue.list_pending()] == ["run_abc123"]
+    # A call with no header, or one that is not a plain id, carries no session.
+    _call(client, key, GATED_TOOL, {"name": "other"})
+    bad = {**h, "X-Hal0-Session": "bad id!"}
+    client.post(
+        "/mcp",
+        headers=bad,
+        content=json.dumps({**body, "params": {**body["params"], "arguments": {"name": "third"}}}),
+    )
+    assert [p["session_id"] for p in queue.list_pending()] == ["run_abc123", None, None]
+
+
 def test_the_agent_key_is_never_sent_to_the_tool_or_echoed(
     client: TestClient,
     store: IdentityStore,

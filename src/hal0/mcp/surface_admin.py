@@ -64,6 +64,7 @@ def _handler(tool: str, grant: str) -> Any:
         # key carries them, as ``/mcp/admin`` does for an agent principal
         # (``hal0.api.mcp_mount.bearer_resolver``). ``memory_identity`` stays
         # unset: only the shared namespace is the caller's own.
+        from hal0.api.mcp_mount import session_resolver
         from hal0.service_identity import service_key
 
         result = await admin.dispatch(
@@ -77,6 +78,9 @@ def _handler(tool: str, grant: str) -> Any:
             caller_tier="agent",
             memory_identity=None,
             memory_private=False,
+            # Which chat the call came from: the label the approvals list and the chat's
+            # auto-approve switch match on. Nothing is authorised by it.
+            session_id=session_resolver(),
         )
         if admin._is_failure_envelope(result):
             raise ValueError(json.dumps(result["error"]))
