@@ -33,6 +33,8 @@ export interface NpuOccSlot {
   engine?: 'flm' | 'xdna'
   state?: string | null
   served_by?: string | null
+  model?: string | null
+  last_used_age_s?: number | null
 }
 export interface NpuHardware {
   npu_pmode?: string | null

@@ -447,6 +447,19 @@ export const handlers: MockHandler[] = [
     reply: () => ok({ models: {} }),
   },
   {
+    // The ggml-xdna slot form lists the engine knobs; the mock box has no NPU, so the list is short.
+    method: 'GET',
+    path: /^\/api\/runners\/xdna\/knobs$/,
+    reply: () => ok({
+      pmodes: ['default', 'balanced', 'turbo'],
+      env: [
+        { name: 'GGML_XDNA_HEAD', default: '1', doc: 'Head dispatch mode.', fixed: false },
+        { name: 'GGML_XDNA_PGEMM_GLU_A', default: '0', doc: 'Pinned by hal0.', fixed: true },
+      ],
+      host_xrt: { doc: '/opt/xilinx/xrt' },
+    }),
+  },
+  {
     // The NPU Engines panel refreshes the FastFlowLM catalogue.
     method: 'GET',
     path: /^\/api\/slots\/flm\/models$/,

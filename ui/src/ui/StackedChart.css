@@ -1,0 +1,42 @@
+.u-chart { display: grid; gap: var(--space-2); min-width: 0; }
+.u-chart-frame { display: flex; gap: var(--space-2); }
+.u-chart-plot {
+  position: relative;
+  flex: 1 1 auto;
+  height: calc(var(--space-8) * 2);
+  border: var(--border-w) solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-3);
+  overflow: hidden;
+}
+.u-chart-plot svg { width: 100%; height: 100%; display: block; }
+.u-chart-area { fill: var(--hue); fill-opacity: 0.26; }
+.u-chart-line { fill: none; stroke: var(--hue); stroke-width: 1.5; }
+.u-chart-plot g[data-dim='true'] .u-chart-area { fill-opacity: 0.06; }
+.u-chart-plot g[data-dim='true'] .u-chart-line { stroke-opacity: 0.2; }
+.u-chart-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  font-size: var(--text-sm);
+  color: var(--fg-4);
+}
+.u-chart-y {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--fg-4);
+  text-align: right;
+}
+.u-chart-strip { display: flex; gap: 0; height: var(--space-3); }
+.u-chart-strip span { flex: 1 1 0; background: var(--hue); opacity: var(--op); }
+.u-chart-x {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--fg-4);
+}
