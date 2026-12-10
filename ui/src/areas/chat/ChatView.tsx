@@ -86,7 +86,7 @@ export function View({ route }: { route: Route }) {
   const liveTree = useRunTree(liveRun?.id ?? '')
   // Kept in memory only: a reload turns it off.
   const [autoApprove, setAutoApprove] = useState(false)
-  useAutoApprove(liveRun?.id ?? null, autoApprove)
+  useAutoApprove(liveRun?.id ?? null, autoApprove, liveRun?.agent)
   const steerRun = useSteerRun(liveRun?.id ?? '')
   const unloadSlot = useAreaMutation('POST', (name: string) => `/api/slots/${encodeURIComponent(name)}/unload`, {
     invalidate: [['chat', 'slots']],

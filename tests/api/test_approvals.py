@@ -310,3 +310,57 @@ def test_recent_failures_are_listed_for_a_new_subscriber_but_not_a_withdrawn_cal
         "RuntimeError: no such slot",
         False,
     )
+
+
+def test_the_event_stream_replays_only_recent_approved_failures_on_connect(
+    app: FastAPI, queue: ApprovalQueue, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import json
+    import time
+
+    monkeypatch.setattr(approvals_routes, "_KEEPALIVE_S", 0.05)
+
+    class _Req:
+        def __init__(self) -> None:
+            self.app = app
+
+        async def is_disconnected(self) -> bool:
+            return False
+
+    async def boom(_args: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("no such slot")
+
+    async def fail(name: str) -> str:
+        aid = await queue.enqueue(
+            tool="slot_restart", args={"name": name}, client_id="agent:hermes", executor=boom
+        )
+        await queue.approve(aid)
+        return aid
+
+    async def go() -> list[dict[str, Any]]:
+        fresh = await fail("fresh")
+        old = await fail("old")
+        queue.get(old).decided_at = time.time() - 2 * 3600  # type: ignore[union-attr]
+        gone = await queue.enqueue(
+            tool="agent_run_approval",
+            args={"run_id": "r"},
+            client_id="agent:hermes",
+            executor=_noop_executor,
+        )
+        await queue.withdraw(gone, "answered in Hermes")
+        response = await approvals_routes.approval_events(_Req())  # type: ignore[arg-type]
+        frames: list[dict[str, Any]] = []
+        async for chunk in response.body_iterator:
+            text = chunk if isinstance(chunk, str) else bytes(chunk).decode()
+            if text.startswith(": keepalive"):
+                break
+            frames.append(json.loads(text.removeprefix("data: ")))
+        assert fresh
+        return frames
+
+    frames = asyncio.run(go())
+    assert [
+        (f["kind"], f["entry"]["args"]["name"]) for f in frames if "name" in f["entry"]["args"]
+    ] == [("snapshot", "fresh")]
+    assert all(f["entry"]["tool"] != "agent_run_approval" for f in frames)

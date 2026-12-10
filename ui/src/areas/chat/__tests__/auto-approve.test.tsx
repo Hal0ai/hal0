@@ -10,7 +10,7 @@ const posts: Array<{ url: string; body: string }> = []
 let queue: unknown[] = []
 
 function Probe({ on }: { on: boolean }) {
-  useAutoApprove('run-1', on)
+  useAutoApprove('run-1', on, 'hermes')
   return null
 }
 
@@ -47,11 +47,11 @@ describe('auto-approve', () => {
     m.unmount()
   })
   test('test_on_approves_a_queued_hal0_call_of_this_chats_session_after_the_switch', async () => {
-    const item = (id: string, session_id = 'S1') => ({ id, tool: 'slot_restart', args: {}, client_id: 'agent:hermes', session_id, state: 'pending' })
+    const item = (id: string, session_id = 'S1', client_id = 'agent:hermes') => ({ id, tool: 'slot_restart', args: {}, client_id, session_id, state: 'pending' })
     queue = [item('old')]
     const m = mount(<Probe on />)
     await settle()
-    queue = [item('old'), item('q1'), item('other', 'S2'), { ...item('none'), session_id: null }]
+    queue = [item('old'), item('q1'), item('other', 'S2'), item('wrongagent', 'S1', 'agent:pi'), { ...item('none'), session_id: null }]
     // The list is read again after the poll interval.
     await act(async () => { await new Promise((r) => setTimeout(r, 2300)) })
     const urls = posts.map((p) => p.url)
@@ -59,6 +59,8 @@ describe('auto-approve', () => {
     expect(urls).not.toContain('/api/agent/approvals/old/approve')
     expect(urls).not.toContain('/api/agent/approvals/other/approve')
     expect(urls).not.toContain('/api/agent/approvals/none/approve')
+    // Right session but another agent, and right agent but another session, are both left alone.
+    expect(urls).not.toContain('/api/agent/approvals/wrongagent/approve')
     expect(JSON.parse(posts.find((p) => p.url.includes('q1'))?.body ?? '{}')).toEqual({ choice: 'approve', auto: true })
     m.unmount()
   })
