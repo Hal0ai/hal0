@@ -465,6 +465,24 @@ def private_resolver() -> bool:
     return request.headers.get("x-hal0-private", "").strip().lower() in {"1", "true"}
 
 
+#: Header the Hermes bundle sets to the session a tool call was made in.
+SESSION_HEADER = "x-hal0-session"
+_SESSION_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+
+
+def session_resolver() -> str | None:
+    """The Hermes session id the calling bundle names, or ``None``.
+
+    Only a label for the approvals list (which chat a queued call came from);
+    nothing is authorised by it. A value that is not a plain id is dropped.
+    """
+    request = _current_mcp_request()
+    if request is None:
+        return None
+    raw = request.headers.get(SESSION_HEADER, "").strip()
+    return raw if _SESSION_RE.match(raw) else None
+
+
 def principal_resolver() -> AuthPrincipal:
     """Return the :class:`AuthPrincipal` of the current MCP request (ADR-0043).
 
@@ -558,6 +576,7 @@ def mount_mcp_servers(
         caller_tier_resolver=caller_tier_resolver,
         memory_identity_resolver=client_id_resolver,
         memory_private_resolver=private_resolver,
+        session_resolver=session_resolver,
     )
     admin_server.settings.transport_security = transport_security
     # ``streamable_http_app()`` must be called BEFORE
@@ -646,4 +665,5 @@ __all__ = [
     "mount_mcp_servers",
     "principal_resolver",
     "private_resolver",
+    "session_resolver",
 ]

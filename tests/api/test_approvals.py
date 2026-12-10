@@ -221,3 +221,62 @@ def test_unavailable_queue_returns_503() -> None:
         response = client.get("/api/agent/approvals")
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "approvals.unavailable"
+
+
+def test_the_session_a_call_came_from_is_listed(client: TestClient, queue: ApprovalQueue) -> None:
+    import asyncio
+
+    aid = asyncio.run(
+        queue.enqueue(
+            tool="slot_restart",
+            args={"name": "primary"},
+            client_id="agent:hermes",
+            executor=_noop_executor,
+            session_id="20261210_abc",
+        )
+    )
+    [row] = client.get("/api/agent/approvals").json()["approvals"]
+    assert (row["id"], row["session_id"], row["auto"]) == (aid, "20261210_abc", False)
+
+
+def test_the_same_call_from_two_sessions_is_two_approvals(queue: ApprovalQueue) -> None:
+    import asyncio
+
+    async def go() -> tuple[str, str, str]:
+        kw: dict[str, Any] = {
+            "tool": "slot_restart",
+            "args": {"name": "primary"},
+            "client_id": "agent:hermes",
+            "executor": _noop_executor,
+        }
+        a = await queue.enqueue(session_id="s1", **kw)
+        b = await queue.enqueue(session_id="s2", **kw)
+        again = await queue.enqueue(session_id="s1", **kw)
+        return a, b, again
+
+    a, b, again = asyncio.run(go())
+    assert a != b
+    assert again == a
+
+
+def test_the_failed_frame_carries_the_error_and_the_auto_mark(queue: ApprovalQueue) -> None:
+    import asyncio
+
+    async def boom(_args: dict[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("no such slot")
+
+    async def go() -> list[dict[str, Any]]:
+        frames: list[dict[str, Any]] = []
+        async with queue.subscribe() as q:
+            aid = await queue.enqueue(
+                tool="slot_restart", args={"name": "x"}, client_id="agent:hermes", executor=boom
+            )
+            await queue.approve(aid, auto=True)
+            while not q.empty():
+                frames.append((await q.get()).entry)
+        return frames
+
+    frames = asyncio.run(go())
+    assert [f["state"] for f in frames] == ["pending", "approved", "failed"]
+    assert frames[-1]["error"] == "RuntimeError: no such slot"
+    assert frames[1]["auto"] is True

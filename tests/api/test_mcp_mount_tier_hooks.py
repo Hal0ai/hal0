@@ -67,3 +67,19 @@ def test_every_agent_prefix_is_mounted() -> None:
     app = _app()
     for prefix in AGENT_MCP_PREFIXES:
         assert prefix in app.state.mcp_mounts, prefix
+
+
+def test_the_admin_mount_reads_the_session_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = _app()
+    admin_hooks = app.state.mcp_mounts["/mcp/admin"].hal0_hooks
+    assert admin_hooks.get("session_resolver") is mcp_mount.session_resolver
+
+    class _Req:
+        def __init__(self, value: str) -> None:
+            self.headers = {"x-hal0-session": value}
+
+    for value, want in [("20261210_abc", "20261210_abc"), ("bad value\n", None), ("", None)]:
+        monkeypatch.setattr(mcp_mount, "_current_mcp_request", lambda v=value: _Req(v))
+        assert mcp_mount.session_resolver() == want
+    monkeypatch.setattr(mcp_mount, "_current_mcp_request", lambda: None)
+    assert mcp_mount.session_resolver() is None

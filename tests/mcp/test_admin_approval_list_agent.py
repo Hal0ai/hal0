@@ -138,3 +138,19 @@ def test_a_narrowed_listing_carries_the_list_alone() -> None:
     }
     own = admin.visible_approvals(entries, requester=AGENT, tier="agent")
     assert own == {"approvals": [{"tool": "slot_delete", "client_id": AGENT}]}
+
+
+@pytest.mark.asyncio
+async def test_a_gated_call_carries_the_session_it_was_made_in(queue: ApprovalQueue) -> None:
+    out = await admin.dispatch(
+        tool="model_pull",
+        args={"model_id": "qwen-x"},
+        client_id=AGENT,
+        bearer="service-key",
+        base_url="http://127.0.0.1:8080",
+        approval_queue=queue,
+        caller_tier="admin",
+        session_id="sess-9",
+    )
+    assert out["status"] == "pending_approval"
+    assert [e["session_id"] for e in queue.list_pending()] == ["sess-9"]

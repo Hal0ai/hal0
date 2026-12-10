@@ -170,6 +170,12 @@ class ApprovalEntry:
     memory_private: bool | None = None
     result: Any = None
     error: str | None = None
+    # The Hermes session the call was made in (sent by the bundle as a header), or
+    # ``None`` for a caller that names none. It tells the dashboard which chat a
+    # call belongs to; it decides nothing about who may approve.
+    session_id: str | None = None
+    # True when the dashboard's auto-approve switch, not a person's click, approved it.
+    auto: bool = False
     # Stored separately from the dataclass-serialised payload — callers
     # must not see the bound executor through public API surface. Both are
     # released (set to None) once the entry is resolved, so a resolved row keeps
@@ -197,6 +203,10 @@ class ApprovalEntry:
         callers' identical calls are two approvals.
         """
         target = _primary_target(self.tool, self.args)
+        if self.session_id:
+            # The same call from two sessions is two approvals: an auto-approve
+            # for one chat must not settle another's.
+            target = f"{target}#{self.session_id}"
         if self.memory_identity is not None:
             mode = "private" if self.memory_private else "shared"
             target = f"{target}@{self.memory_identity}/{mode}"
@@ -231,6 +241,8 @@ class ApprovalEntry:
             "decided_at": self.decided_at,
             "result": self.result,
             "error": self.error,
+            "session_id": self.session_id,
+            "auto": self.auto,
         }
 
 
@@ -273,6 +285,7 @@ class ApprovalQueue:
         target_args: Iterable[str] = (),
         on_deny: Callable[[dict[str, Any]], Awaitable[Any]] | None = None,
         memory_caller: tuple[str, bool] | None = None,
+        session_id: str | None = None,
     ) -> str:
         """Queue a gated tool call. Returns the approval id.
 
@@ -285,6 +298,9 @@ class ApprovalQueue:
 
         ``memory_caller`` is the ``(identity, private)`` a memory call was
         made under; the entry stores it for the card and the executor replays it.
+
+        ``session_id`` is the Hermes session the call came from, when the caller
+        names one; it is part of the dedup key.
 
         If an existing pending entry shares the same dedup key, its
         ``hit_count`` bumps and the existing id is returned — no new
@@ -299,6 +315,7 @@ class ApprovalQueue:
             enqueued_at=0.0,
             memory_identity=identity,
             memory_private=private,
+            session_id=session_id,
         )
         dedup_key = candidate.dedup_key
         async with self._lock:
@@ -328,6 +345,7 @@ class ApprovalQueue:
                 enqueued_at=time.time(),
                 memory_identity=identity,
                 memory_private=private,
+                session_id=session_id,
                 _executor=executor,
                 _on_deny=on_deny,
             )
@@ -358,8 +376,11 @@ class ApprovalQueue:
 
     # ── Resolve ────────────────────────────────────────────────────────
 
-    async def approve(self, approval_id: str) -> dict[str, Any]:
+    async def approve(self, approval_id: str, *, auto: bool = False) -> dict[str, Any]:
         """Owner approves the call; execute the bound executor.
+
+        ``auto`` marks an answer given by the dashboard's auto-approve switch;
+        the entry and its events carry it.
 
         Two-phase: state goes pending → approved → (executed|failed).
         SSE consumers see all three transitions so the UI can show a
@@ -372,6 +393,7 @@ class ApprovalQueue:
             if entry.state != "pending":
                 raise ValueError(f"approval {approval_id} already resolved (state={entry.state})")
             entry.state = "approved"
+            entry.auto = auto
             entry.decided_at = time.time()
             self._dedup.pop(entry.dedup_key, None)
             executor = entry._executor
@@ -380,6 +402,7 @@ class ApprovalQueue:
             "mcp.approval.approved",
             approval_id=approval_id,
             tool=entry.tool,
+            auto=auto,
         )
         await self._emit(_Event(kind="approved", entry=entry.as_dict()))
 

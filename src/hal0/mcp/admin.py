@@ -2764,6 +2764,7 @@ async def dispatch(
     caller_tier: str | None = None,
     memory_identity: str | None = None,
     memory_private: bool = False,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
     """Run one tool. Autonomous tools execute now; gated tools enqueue.
 
@@ -2890,6 +2891,7 @@ async def dispatch(
             executor=_executor,
             target_args=_PATH_ARGS.get(tool, ()),
             memory_caller=memory_caller,
+            session_id=session_id,
         )
         _audit(client_id=client_id, tool=tool, args=args, gated=True, outcome="enqueued")
         return {
@@ -4446,6 +4448,8 @@ def _make_admin_tool(tool_name: str, description: str) -> Tool:
         )
         memory_private_resolver = server.hal0_hooks.get("memory_private_resolver")
         memory_private = bool(memory_private_resolver()) if memory_private_resolver else False
+        session_resolver = server.hal0_hooks.get("session_resolver")
+        session_id = session_resolver() if session_resolver is not None else None
         result = await dispatch(
             tool=tool_name,
             args=args or {},
@@ -4457,6 +4461,7 @@ def _make_admin_tool(tool_name: str, description: str) -> Tool:
             caller_tier=caller_tier,
             memory_identity=memory_identity,
             memory_private=memory_private,
+            session_id=session_id,
         )
         # dispatch()/_execute_tool() signal failure (bad/missing args,
         # unknown tool, denied/refused policy, REST 4xx/5xx, ...) by
@@ -4548,6 +4553,7 @@ def build_server(
     caller_tier_resolver: Callable[[], str | None] | None = None,
     memory_identity_resolver: Callable[[], str | None] | None = None,
     memory_private_resolver: Callable[[], bool] | None = None,
+    session_resolver: Callable[[], str | None] | None = None,
 ) -> FastMCP:
     """Construct a hal0-admin FastMCP server over the shared tool definitions.
 
@@ -4603,6 +4609,7 @@ def build_server(
             "caller_tier_resolver": caller_tier_resolver,
             "memory_identity_resolver": memory_identity_resolver,
             "memory_private_resolver": memory_private_resolver,
+            "session_resolver": session_resolver,
         },
     )
 

@@ -26,9 +26,11 @@ _TOOLSET = "hal0"
 _NOT_OURS = frozenset({"enable_auto_memory"})
 
 
-def _rpc(method: str, params: dict[str, Any]) -> Any:
+def _rpc(method: str, params: dict[str, Any], session_id: str = "") -> Any:
     body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-    answer = _http.call("POST", "/mcp", body, timeout=15.0, accept=_ACCEPT)
+    # The session the call is made in lets hal0 tell which chat a queued call came from.
+    headers = {"X-Hal0-Session": session_id} if session_id else None
+    answer = _http.call("POST", "/mcp", body, timeout=15.0, accept=_ACCEPT, headers=headers)
     if not isinstance(answer, dict):
         raise _http.Hal0Error(502, "hal0 answer was not a JSON-RPC reply")
     if "error" in answer:
@@ -53,9 +55,9 @@ def granted_tools() -> list[dict[str, Any]]:
 
 
 def _tool(name: str) -> Callable[..., str]:
-    def handler(args: dict[str, Any], **_: Any) -> str:
+    def handler(args: dict[str, Any], session_id: str = "", **_: Any) -> str:
         try:
-            result = _rpc("tools/call", {"name": name, "arguments": args or {}})
+            result = _rpc("tools/call", {"name": name, "arguments": args or {}}, session_id or "")
         except _http.Hal0Error as exc:
             return json.dumps({"error": exc.message, "status": exc.status})
         except _http.KeyFileError as exc:
