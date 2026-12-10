@@ -29,7 +29,7 @@ export interface ProfilesTabProps {
   onAction(action: ProfileAction): void
 }
 
-interface ProfileForm {
+export interface ProfileForm {
   kind: 'clone' | 'edit' | 'new'
   profile: ProfileRow
 }
@@ -118,7 +118,7 @@ function profileColumns(pending: string | null, onAction: (action: ProfileAction
 }
 
 /** The profile form: the name, the context and how many requests it answers at once. */
-function ProfileModal({ form: opened, profiles, runtimes, onClose, onAction }: { form: ProfileForm; profiles: ProfileRow[]; runtimes: RuntimeOption[]; onClose(): void; onAction(action: ProfileAction): void }) {
+export function ProfileModal({ form: opened, profiles, runtimes, onClose, onAction }: { form: ProfileForm; profiles: ProfileRow[]; runtimes: RuntimeOption[]; onClose(): void; onAction(action: ProfileAction): void }) {
   // A new profile starts from one that exists; the row picks which, and refills the fields.
   const [base, setBase] = useState(opened.profile)
   const form: ProfileForm = { ...opened, profile: base }

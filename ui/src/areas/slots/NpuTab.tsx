@@ -1,14 +1,27 @@
 // The NPU tab (#4628), Lanes panel: the status line, the array band (which AIE columns each lane holds)
-// and one row per lane. Read-only: the FLM and GGML lane controls, the Models panel and the
-// Engines & profiles panel are not here yet.
+// and one row per lane, plus the Models and Engines & profiles panels. Read-only: the FLM and GGML
+// lane controls are not here yet.
 import { useAreaQuery } from '../../api/v2'
 import { COPY } from './copy'
 import { EmptyState } from '../../ui'
+import { NpuEnginesPanel } from './NpuEnginesPanel'
+import { NpuModelsPanel } from './NpuModelsPanel'
+import type { ProfileAction } from './ProfilesTab'
+import type { ProfileRow } from './rows'
+import type { RuntimeOption } from './profileTyped'
 import { NPU_COLS, NPU_TABS, arrayHolders, arrayOwners, arrayShared, columnsSub, npuStatusParts, type NpuHardware, type NpuOccupancy } from './npu'
 
 export const NPU_ROUTES = { occupancy: '/api/npu/occupancy', hardware: '/api/stats/hardware' } as const
 
-export function NpuTab({ sub }: { sub?: string }) {
+export interface NpuTabProps {
+  sub?: string
+  profiles?: ProfileRow[]
+  runtimes?: RuntimeOption[]
+  onProfileAction?(action: ProfileAction): void
+  onOpenSlot?(name: string): void
+}
+
+export function NpuTab({ sub, profiles = [], runtimes = [], onProfileAction = () => undefined, onOpenSlot = () => undefined }: NpuTabProps) {
   const occQ = useAreaQuery<NpuOccupancy>(['npu-occupancy'], NPU_ROUTES.occupancy)
   const hwQ = useAreaQuery<NpuHardware>(['npu-hardware'], NPU_ROUTES.hardware)
   const occ = occQ.status === 'ok' ? occQ.data : undefined
@@ -32,8 +45,10 @@ export function NpuTab({ sub }: { sub?: string }) {
           </div>
         ))}
       </dl>
-      {tab !== 'lanes' ? (
-        <EmptyState title={`${NPU_TABS.find((t) => t.id === tab)?.label ?? ''}: not in this build yet. Use the Lanes view.`} />
+      {tab === 'models' ? (
+        <NpuModelsPanel xdnaSlots={new Set((occ?.slots ?? []).filter((s) => s.engine === 'xdna').map((s) => s.name))} onOpenSlot={onOpenSlot} />
+      ) : tab === 'engines' ? (
+        <NpuEnginesPanel occ={occ} hw={hw} profiles={profiles} runtimes={runtimes} onProfileAction={onProfileAction} onOpenSlot={onOpenSlot} />
       ) : (
         <>
           {occ?.shared_warning ? <p className="slots-note" role="status">{occ.shared_warning}</p> : null}

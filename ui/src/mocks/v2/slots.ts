@@ -407,6 +407,18 @@ export const handlers: MockHandler[] = [
     reply: () => ok({ present: false, slots: [] }),
   },
   {
+    // The NPU Models panel reads the ggml-xdna fit of the GGUF chat models; none on this box.
+    method: 'GET',
+    path: /^\/api\/runners\/xdna\/fit$/,
+    reply: () => ok({ models: {} }),
+  },
+  {
+    // The NPU Engines panel refreshes the FastFlowLM catalogue.
+    method: 'GET',
+    path: /^\/api\/slots\/flm\/models$/,
+    reply: () => ok({ models: [], probe_ok: true }),
+  },
+  {
     // Runtimes and engine knobs for the profile form; none on the mock box.
     method: 'GET',
     path: /^\/api\/system-info$/,
