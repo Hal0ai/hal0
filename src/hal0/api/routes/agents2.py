@@ -15,6 +15,7 @@ import structlog
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from hal0.agents import instructions as agent_instructions
 from hal0.agents.hermes_profile_create import DEFAULT_SLOT, ProfileCreateError, create_profile
 from hal0.api._audit import record_action
 from hal0.errors import BadRequest, Conflict, NotFound
@@ -181,6 +182,54 @@ async def _mirror_hermes_profiles(request: Request) -> None:
         )
     except Exception as exc:
         log.warning("agents.hermes_upstreams_sync_failed", error=type(exc).__name__)
+
+
+class InstructionsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str
+
+
+def _hermes_profile_agent(store: IdentityStore, name: str) -> Agent:
+    agent = _known_agent(store, name)
+    if agent.kind != "hermes-profile":
+        raise BadRequest("only a Hermes profile has instructions", code="agent.not_hermes_profile")
+    return agent
+
+
+def _instructions_error(exc: agent_instructions.InstructionsError) -> Exception:
+    error = NotFound if exc.missing else BadRequest
+    return error(exc.message, code=exc.code)
+
+
+@router.get("/api/identity/agents/{name}/instructions")
+async def get_instructions(
+    name: str, request: Request, _: Caller = Depends(require_operator)
+) -> dict[str, Any]:
+    """The agent's standing instructions: the text of its profile's ``SOUL.md``."""
+    _hermes_profile_agent(_store(request), name)
+    try:
+        text = await asyncio.to_thread(agent_instructions.read, name)
+    except agent_instructions.InstructionsError as exc:
+        raise _instructions_error(exc) from exc
+    return {"name": name, "text": text, "cap_bytes": agent_instructions.INSTRUCTIONS_CAP}
+
+
+@router.put("/api/identity/agents/{name}/instructions")
+async def put_instructions(
+    name: str, body: InstructionsBody, request: Request, _: Caller = Depends(require_operator)
+) -> dict[str, Any]:
+    """Replace the agent's standing instructions. The audit records the byte count, not the text."""
+    _hermes_profile_agent(_store(request), name)
+    async with record_action(
+        request, category="identity", action="agent.instructions", target=name
+    ) as rec:
+        try:
+            size = await asyncio.to_thread(agent_instructions.write, name, body.text)
+        except agent_instructions.InstructionsError as exc:
+            raise _instructions_error(exc) from exc
+        rec.after = {"bytes": size}
+    return {"name": name, "bytes": size}
 
 
 @router.patch("/api/identity/agents/{name}/grants")
