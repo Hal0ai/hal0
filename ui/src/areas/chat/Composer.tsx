@@ -4,7 +4,7 @@ import { chatSlots } from '../../api/v2/chat'
 import type { Agent, Project, SlotLike } from '../../api/v2/types'
 import { toSlot } from '../../app/links'
 import { toHash } from '../../app/route'
-import { Icon, IconButton, Menu, SlotPill, bytes } from '../../ui'
+import { Icon, IconButton, Menu, SlotPill, Switch, bytes } from '../../ui'
 import { slotLoaded } from './agentInfo'
 import { agentMenuItems } from './agentMenu'
 import { ComposerPopover } from './ComposerPopover'
@@ -47,6 +47,8 @@ export interface ComposerProps {
   prefill?: { text: string; n: number }
   /** Unload a slot; without it the slot popover is read only. */
   onUnloadSlot?(name: string): Promise<void>
+  /** The session-only switch that answers gated calls with approve; drawn only when given. */
+  autoApprove?: { on: boolean; onChange(on: boolean): void }
 }
 
 const MENTION = /(^|\s)@([\w./-]*)$/
@@ -68,6 +70,7 @@ export function Composer({
   onNewProject,
   prefill,
   onUnloadSlot,
+  autoApprove,
 }: ComposerProps) {
   const [text, setText] = useState('')
   const [slot, setSlot] = useState(agent.grants.default_slot)
@@ -234,6 +237,12 @@ export function Composer({
         onKeyDown={onKeyDown}
       />
       <div className="chat-composer-row">
+        {autoApprove ? (
+          <label className="chat-auto-approve" data-tip={COPY.tip.autoApprove} data-testid="chat-auto-approve">
+            <Switch checked={autoApprove.on} label={COPY.label.autoApprove} onChange={autoApprove.onChange} />
+            <span>{COPY.label.autoApprove}</span>
+          </label>
+        ) : null}
         {project ? (
           <ComposerPopover
             label={COPY.label.attach}

@@ -389,6 +389,9 @@ class RunFollower:
             {
                 "summary": shown.get("summary"),
                 "tool": shown.get("tool"),
+                "args": shown.get("args"),
+                "target_args": shown.get("target_args"),
+                "runs_as": shown.get("runs_as"),
                 "request_id": hermes.get("request_id"),
                 "execution_generation": hermes.get("generation"),
             },

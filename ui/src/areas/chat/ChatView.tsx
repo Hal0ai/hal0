@@ -5,6 +5,7 @@ import './chat.css'
 import './sessions.css'
 import { useEffect, useMemo, useState } from 'react'
 import { V2, useAreaMutation, useAreaQuery, type AreaQuery, type Agent, type Grants, type SlotLike } from '../../api/v2'
+import { useAutoApprove } from './useAutoApprove'
 import { useRunTree, useStartRun, useSteerRun, useStopRun } from '../../api/v2/runs'
 import type { Run, Session } from '../../api/v2/types'
 import { chatSlots, useDeleteSession, useRenameSession, useSession, useSessions } from '../../api/v2/chat'
@@ -83,6 +84,9 @@ export function View({ route }: { route: Route }) {
   const stream = useChatStream(liveRun?.id ?? null)
   const stopRun = useStopRun(liveRun?.id ?? '')
   const liveTree = useRunTree(liveRun?.id ?? '')
+  // Kept in memory only: a reload turns it off.
+  const [autoApprove, setAutoApprove] = useState(false)
+  useAutoApprove(liveRun?.id ?? null, autoApprove)
   const steerRun = useSteerRun(liveRun?.id ?? '')
   const unloadSlot = useAreaMutation('POST', (name: string) => `/api/slots/${encodeURIComponent(name)}/unload`, {
     invalidate: [['chat', 'slots']],
@@ -568,6 +572,7 @@ export function View({ route }: { route: Route }) {
               files={fileInfos}
               prefill={prefill}
               running={running}
+              autoApprove={{ on: autoApprove, onChange: setAutoApprove }}
               onSend={send}
               onSteer={async (text) => {
                 // A run that is still working takes the note now; a finished one gets it as the next message.

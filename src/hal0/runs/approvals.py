@@ -30,8 +30,39 @@ class ApprovalRequest:
     summary: str
     created_at: datetime
     tool: str = ""
+    #: What the call will run, so the operator sees it whole and not only the summary.
+    args: dict[str, Any] = field(default_factory=dict)
+    #: The argument names that pick what the call acts on; the card shows them first.
+    target_args: tuple[str, ...] = ()
+    #: ``{"identity", "private"}`` for a memory call that says who it runs as; else None.
+    runs_as: dict[str, Any] | None = None
     request_id: str = field(repr=False, default="")
     generation: int = field(repr=False, default=0)
+
+
+def _args_of(event: dict[str, Any]) -> dict[str, Any]:
+    """What the call will run, as an object: Hermes' own ``args``, else its ``command``."""
+    raw = event.get("args")
+    if isinstance(raw, dict):
+        return dict(raw)
+    command = event.get("command")
+    return {"command": command} if isinstance(command, str) and command else {}
+
+
+def _targets_of(event: dict[str, Any], args: dict[str, Any]) -> tuple[str, ...]:
+    """The argument names to show first and in full; only names the call carries."""
+    named = event.get("target_args")
+    names = [n for n in named if isinstance(n, str)] if isinstance(named, list) else []
+    if "command" in args:
+        names.append("command")
+    return tuple(n for n in dict.fromkeys(names) if n in args)
+
+
+def _runs_as_of(event: dict[str, Any]) -> dict[str, Any] | None:
+    raw = event.get("runs_as")
+    if isinstance(raw, dict) and isinstance(raw.get("identity"), str):
+        return {"identity": raw["identity"], "private": bool(raw.get("private"))}
+    return None
 
 
 class Approvals:
@@ -66,6 +97,9 @@ class Approvals:
             "agent": item.agent,
             "summary": item.summary,
             "tool": item.tool,
+            "args": item.args,
+            "target_args": list(item.target_args),
+            "runs_as": item.runs_as,
             "created_at": item.created_at.isoformat(),
             "state": state,
             "decided_by": decided_by,
@@ -96,6 +130,7 @@ class Approvals:
         run = self._runs.get(run_id)
         if run is None:
             raise KeyError(run_id)
+        args = _args_of(event)
         item = ApprovalRequest(
             id=uuid.uuid4().hex[:12],
             run_id=run.id,
@@ -104,6 +139,9 @@ class Approvals:
             summary=str(event.get("summary") or event.get("command") or "approval requested"),
             created_at=datetime.now(UTC),
             tool=str(event.get("tool") or ""),
+            args=args,
+            target_args=_targets_of(event, args),
+            runs_as=_runs_as_of(event),
             request_id=str(event.get("request_id", "")),
             generation=int(event.get("execution_generation") or 0),
         )

@@ -438,3 +438,46 @@ describe('round 5', () => {
     m.unmount()
   })
 })
+
+describe('board filters', () => {
+  const tasks = [
+    { ...card('t1', 'Rotate the key', 'blocked'), tenant: 'ops' },
+    { ...card('t2', 'Write notes', 'ready'), assignee: 'scout', tenant: 'docs' },
+    { ...card('t3', 'Old thing', 'ready'), assignee: 'scout' },
+  ]
+  const setup = async () => {
+    restore = stubFetch({ '/api/board/boards': boards, '/api/board/board': board(tasks) })
+    const m = mount(<BoardView route={route} />)
+    await tick()
+    return m
+  }
+  const type = async (m: ReturnType<typeof mount>, value: string) => {
+    const input = m.q('input[aria-label="Filter cards…"]') as HTMLInputElement
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+  test('test_search_and_clear', async () => {
+    const m = await setup()
+    await type(m, 'notes')
+    expect(m.text()).toContain('Write notes')
+    expect(m.text()).not.toContain('Rotate the key')
+    await act(async () => { (m.all('button').find((b) => b.textContent === 'Clear') as HTMLElement).click() })
+    expect(m.text()).toContain('Rotate the key')
+    m.unmount()
+  })
+  test('test_attention_only_keeps_blocked_and_review', async () => {
+    const m = await setup()
+    await act(async () => { (m.q('[aria-label="Needs attention only"]') as HTMLElement).click() })
+    expect(m.text()).toContain('Rotate the key')
+    expect(m.text()).not.toContain('Write notes')
+    m.unmount()
+  })
+  test('test_lanes_by_profile_name_the_assignee', async () => {
+    const m = await setup()
+    await act(async () => { (m.q('[aria-label="Lanes by profile"]') as HTMLElement).click() })
+    expect(m.q('[data-column=ready] .bd-lane-head').textContent).toBe('scout')
+    m.unmount()
+  })
+})

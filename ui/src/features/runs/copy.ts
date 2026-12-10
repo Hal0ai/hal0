@@ -82,6 +82,7 @@ export const COPY: Copy = {
   tip: {
     headless: 'Runs headless on this box, outside hal0.',
     outsideAgent: 'An outside agent. It brings its own model and its own tools.',
+    runsAs: 'The identity the call runs as when approved.',
     protectedPath: 'A protected path. A change here always asks.',
     worktree: 'Writes in its own worktree. Its changes stay apart until the merge.',
     readOnly: 'Read only. It reads the project and writes nothing.',
@@ -117,6 +118,9 @@ export const COPY: Copy = {
   },
   text: {
     approvalFailed: 'The answer did not reach the server.',
+    noArguments: 'no arguments',
+    fullArguments: 'full arguments',
+    runsAsUnknown: 'Runs as: unknown (queued by an older build)',
     mergeFailed: 'The merge did not reach the server.',
     noFiles: 'No files changed.',
     noRuns: 'No runs yet.',

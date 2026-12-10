@@ -52,3 +52,7 @@
 .bd-col[data-droppable='yes'] { border-color: var(--info-line); border-style: dashed; }
 .bd-col[data-droppable='no'] { border-color: var(--line-soft); color: var(--fg-dim, inherit); }
 .bd-log-empty { color: var(--fg-dim, inherit); font-family: var(--font-mono); font-size: var(--text-xs); }
+.bd-filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.bd-flt-switch { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); color: var(--fg-3); }
+.bd-lane-head { margin: var(--space-2) 0 0; color: var(--fg-3); font-size: var(--text-xs); font-family: var(--font-mono); }
+.bd-lane { display: flex; flex-direction: column; gap: var(--space-3); }

@@ -3,6 +3,7 @@ import type { BoardColumn, BoardTask } from '../../api/v2/board'
 import { COLUMNS } from '../../api/v2/board'
 import { Segmented } from '../../ui'
 import { COPY } from './copy'
+import { byAssignee } from './filters'
 import { canMove } from './rules'
 import { TaskCard, type TaskCardProps } from './TaskCard'
 
@@ -13,15 +14,17 @@ export interface KanbanProps extends Omit<TaskCardProps, 'task' | 'draggable' | 
   /** The one column shown on a phone. */
   active: string
   onActive(column: string): void
+  /** Group each column's cards under their assignee. */
+  byProfile?: boolean
 }
 
 const label = (c: string): string => String((COPY.label as Record<string, string>)[c] ?? c)
 
-export function Kanban({ columns, active, onActive, onMove, ...card }: KanbanProps) {
+export function Kanban({ columns, active, onActive, onMove, byProfile = false, ...card }: KanbanProps) {
   const [dragging, setDragging] = useState<BoardTask | null>(null)
   const [over, setOver] = useState<string | null>(null)
   const byName = new Map(columns.map((c) => [c.name, c.tasks] as const))
-  const names = COLUMNS.filter((n) => byName.has(n))
+  const names: string[] = [...COLUMNS.filter((n) => byName.has(n)), ...(byName.has('archived') ? ['archived'] : [])]
   return (
     <div className="bd-kanban">
       <div className="bd-colpick">
@@ -68,7 +71,10 @@ export function Kanban({ columns, active, onActive, onMove, ...card }: KanbanPro
                     {dragging && canMove(dragging.status, n) ? String(COPY.text.dropHere) : String(COPY.text.noTasks)}
                   </span>
                 ) : (
-                  tasks.map((t) => (
+                  (byProfile ? byAssignee(tasks) : [{ assignee: null as string | null, tasks }]).map((g) => (
+                    <div key={g.assignee ?? 'all'} className="bd-lane">
+                      {g.assignee === null ? null : <h3 className="bd-lane-head">{g.assignee || COPY.label.unassigned}</h3>}
+                      {g.tasks.map((t) => (
                     <TaskCard
                       key={t.id}
                       task={t}
@@ -80,6 +86,8 @@ export function Kanban({ columns, active, onActive, onMove, ...card }: KanbanPro
                         setOver(null)
                       }}
                     />
+                      ))}
+                    </div>
                   ))
                 )}
               </div>
