@@ -65,4 +65,40 @@ describe('hermes service section', () => {
     expect(puts(f)).toHaveLength(2)
     m.unmount()
   })
+
+  test('test_notices_say_what_is_covered_and_what_wins', async () => {
+    const status = (over: object) => ({ agent_id: 'hermes', mode: 'manual', effective: 'manual', source: 'setting', default: 'smart', allowed: ['smart', 'manual'], rendered: 'manual', in_sync: true, ...over })
+    const show = async (over: object) => {
+      vi.stubGlobal('fetch', vi.fn(async (input: unknown) => {
+        const url = String(input)
+        const body = url.endsWith('/command-approvals') ? status(over) : {}
+        return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }))
+      const m = mount(<ServiceSection />)
+      await settle()
+      return m
+    }
+    let m = await show({})
+    expect(m.text()).toContain('execute_code')
+    expect(m.text()).toContain('gated MCP tool calls')
+    expect(m.text()).toContain('does not approve it')
+    expect(m.text()).toContain('You approve every flagged command yourself.')
+    m.unmount()
+    m = await show({ source: 'overrides', overrides_path: '/etc/o.yaml' })
+    expect(m.text()).toContain('/etc/o.yaml sets approvals.mode, which wins over this setting')
+    m.unmount()
+    m = await show({ rendered: 'smart', in_sync: false })
+    expect(m.text()).toContain('config.yaml says "smart", not "manual"')
+    expect(m.text()).toContain('Press Re-sync')
+    m.unmount()
+    m = await show({ rendered: 'smart', in_sync: false, source: 'overrides', overrides_path: 'o.yaml' })
+    expect(m.text()).toContain('sudo hal0 agent reprovision hermes to re-apply it')
+    expect(m.all('button').some((b) => b.textContent === COPY.action.resync)).toBe(false)
+    m.unmount()
+    m = await show({ rendered: null, in_sync: null, invalid_value: 'loose', seed_unreadable: true, seed_path: 's.toml' })
+    expect(m.text()).toContain('not provisioned')
+    expect(m.text()).toContain('The stored value "loose" is invalid')
+    expect(m.text()).toContain('s.toml could not be read')
+    m.unmount()
+  })
 })

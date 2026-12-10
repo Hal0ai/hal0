@@ -210,6 +210,7 @@ export function Installs({ agent, baseUrl }: { agent: Agent; baseUrl: string }) 
         }}
       >
         <p>{String(COPY.text.rotateBody)}</p>
+        <p>{String(COPY.text.rotateNote)}</p>
       </ConfirmModal>
       <Modal title={COPY.tip.rotated} open={shown !== null} onClose={() => setShown(null)}>
         {shown ? <KeyShown value={shown.key} warning={shown.warning} /> : null}

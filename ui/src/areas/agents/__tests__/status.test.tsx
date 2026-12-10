@@ -75,7 +75,7 @@ describe('hermes status', () => {
     const f = serve({ installed: true, phase: 'serving', degraded: [] })
     const m = mount(<ServiceSection />)
     await settle()
-    expect(document.body.textContent).toContain('Hermes is running smart, not manual.')
+    expect(document.body.textContent).toContain('config.yaml says "smart", not "manual"')
     const resync = m.all('button').find((b) => b.textContent === 'Re-sync') as HTMLElement
     await act(async () => { resync.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
     await settle()

@@ -91,17 +91,43 @@ export function ServiceSection() {
             onChange={pick}
           />
           <p className="agents-note">{fill(String(COPY.text.approvalsNow), { mode: current ?? '' })}</p>
+          <p className="agents-note">
+            {[COPY.text.approvalsScope, COPY.text.approvalsScopeTerminal, COPY.text.approvalsScopeApart].map(String).join(' ')}
+          </p>
           <ul className="agents-approvals-help">
             {modes.map((m) => (
               <li key={m} data-on={m === current ? 'true' : undefined}>
-                {String(m === 'manual' ? COPY.text.approvalsManual : COPY.text.approvalsSmart)}
+                {m === 'manual'
+                  ? String(COPY.text.approvalsManual)
+                  : `${String(COPY.text.approvalsSmart)} ${String(COPY.text.approvalsSmartFallback)}`}
               </li>
             ))}
           </ul>
+          {data.source === 'overrides' ? (
+            <p className="agents-note" data-notice="overrides">
+              {fill(String(COPY.text.approvalsOverride), { effective: data.effective, path: data.overrides_path ?? 'overrides.yaml' })} {String(COPY.text.approvalsOverrideFix)}
+            </p>
+          ) : null}
+          {data.seed_unreadable ? (
+            <p className="agents-note" data-notice="unreadable">
+              {fill(String(COPY.text.approvalsUnreadable), { path: data.seed_path ?? '', default: data.default ?? '' })} {String(COPY.text.approvalsUnreadableFix)}
+            </p>
+          ) : null}
+          {data.invalid_value ? (
+            <p className="agents-note" data-notice="invalid">
+              {fill(String(COPY.text.approvalsInvalid), { value: data.invalid_value, default: data.default ?? '' })} {String(COPY.text.approvalsInvalidFix)}
+            </p>
+          ) : null}
+          {data.rendered === null ? (
+            <p className="agents-note" data-notice="not-provisioned">{String(COPY.text.approvalsNotProvisioned)}</p>
+          ) : null}
           {data.in_sync === false && data.rendered ? (
-            <p className="agents-note">
-              {fill(String(COPY.text.approvalsDrift), { rendered: data.rendered, effective: data.effective })}
-              {current ? (
+            <p className="agents-note" data-notice="drift">
+              {fill(String(COPY.text.approvalsDrift), { rendered: data.rendered, effective: data.effective })}{' '}
+              {data.source === 'overrides'
+                ? fill(String(COPY.text.approvalsDriftOverride), { effective: data.effective })
+                : fill(String(COPY.text.approvalsDriftFix), { effective: data.effective })}
+              {current && data.source !== 'overrides' ? (
                 <Button variant="ghost" size="sm" icon="refresh" pending={setMode.pending} tip={fill(String(COPY.text.resyncTip), { mode: current })} onClick={() => setApprovals(current)}>
                   {String(COPY.action.resync)}
                 </Button>

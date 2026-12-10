@@ -176,6 +176,11 @@ export interface CommandApprovals {
   allowed: string[]
   rendered: string | null
   in_sync: boolean | null
+  default?: string
+  invalid_value?: string | null
+  seed_unreadable?: boolean
+  seed_path?: string
+  overrides_path?: string
 }
 
 export function useCommandApprovals(): AreaQuery<CommandApprovals> {
