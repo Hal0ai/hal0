@@ -17,6 +17,7 @@ const AGENTS_PATH = rx('/api/identity/agents')
 const GRANTS_PATH = new RegExp(`^/api/identity/agents/${ID}/grants$`)
 const INSTALLS_PATH = new RegExp(`^/api/identity/agents/${ID}/installs$`)
 const HEALTH_PATH = new RegExp(`^/api/agents/${ID}/plugin-health$`)
+const INSTRUCTIONS_PATH = new RegExp(`^/api/identity/agents/${ID}/instructions$`)
 const REVOKE_PATH = new RegExp(`^/api/identity/installs/${ID}/revoke$`)
 const ROTATE_PATH = new RegExp(`^/api/identity/installs/${ID}/rotate$`)
 const SLOTS_PATH = rx('/api/slots')
@@ -34,6 +35,8 @@ const DEMO_INSTALLS: Install[] = [
   { id: 'inst-4', agent: 'claude-code', label: 'old workstation', created_at: '2026-03-02T09:00:00Z', last_seen: '2026-03-04T09:00:00Z', revoked_at: null, memory_mode: 'hooks', via: 'signin', has_model_key: false, fingerprint: '2b58', headless: false },
   { id: 'inst-5', agent: 'claude-code', label: 'retired box', created_at: '2026-01-04T09:00:00Z', last_seen: '2026-01-06T09:00:00Z', revoked_at: '2026-02-01T09:00:00Z', memory_mode: 'hooks', via: 'plugin', has_model_key: true, fingerprint: '96d1', headless: false },
 ]
+
+const instructions = new Map<string, string>()
 
 const SLOTS: SlotLike[] = [
   { name: 'agent', type: 'llm', group: 'chat', device: 'cuda', model: 'qwen3-8b', state: 'ready', metrics: {} },
@@ -103,6 +106,24 @@ const base: MockHandler[] = [
       }
       s.agents.push(agent)
       return ok(agent)
+    },
+  },
+  {
+    method: 'GET',
+    path: INSTRUCTIONS_PATH,
+    reply: (req) => {
+      const name = nameOf(INSTRUCTIONS_PATH, req.url.pathname)
+      return ok({ name, text: instructions.get(name) ?? '', cap_bytes: 16000 })
+    },
+  },
+  {
+    method: 'PUT',
+    path: INSTRUCTIONS_PATH,
+    reply: (req) => {
+      const name = nameOf(INSTRUCTIONS_PATH, req.url.pathname)
+      const text = String(asObj(req.body).text ?? '')
+      instructions.set(name, text)
+      return ok({ name, bytes: new TextEncoder().encode(text).length })
     },
   },
   {

@@ -9,6 +9,7 @@ export const V2 = {
   agents: '/api/identity/agents', // GET, POST (A, exact: src/hal0/api/routes/agents2.py:112,117)
   hermesProfile: '/api/identity/agents/hermes-profile', // POST (exact: agents2.py create_hermes_profile)
   agentGrants: (name: string) => `/api/identity/agents/${enc(name)}/grants`, // PATCH (A, exact: agents2.py:130)
+  agentInstructions: (name: string) => `/api/identity/agents/${enc(name)}/instructions`, // GET { name, text, cap_bytes }, PUT { text } -> { name, bytes } (exact: agents2.py get_instructions, put_instructions)
   installs: (name: string) => `/api/identity/agents/${enc(name)}/installs`, // GET, POST (A, exact: agents2.py:148,157)
   installRevoke: (id: string) => `/api/identity/installs/${enc(id)}/revoke`, // POST (A, exact: agents2.py:177)
   installRotate: (id: string) => `/api/identity/installs/${enc(id)}/rotate`, // POST (A, exact: agents2.py:193)
@@ -55,6 +56,7 @@ export const V2_METHODS: Record<V2Key, readonly string[]> = {
   agents: ['GET', 'POST'],
   hermesProfile: ['POST'],
   agentGrants: ['PATCH'],
+  agentInstructions: ['GET', 'PUT'],
   installs: ['GET', 'POST'],
   installRevoke: ['POST'],
   installRotate: ['POST'],
