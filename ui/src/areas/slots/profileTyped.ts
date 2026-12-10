@@ -86,6 +86,8 @@ export interface RuntimeOption {
   state: string
   blurb: string
   knobs: Knob[]
+  /** Names a profile may not set on this runtime (the server's knob_denied). */
+  denied: string[]
 }
 
 export function runtimeOptions(systemInfo: unknown): RuntimeOption[] {
@@ -101,6 +103,7 @@ export function runtimeOptions(systemInfo: unknown): RuntimeOption[] {
         state: typeof b.state === 'string' ? b.state : '',
         blurb: typeof b.blurb === 'string' ? b.blurb : '',
         knobs: Array.isArray(b.knobs) ? (b.knobs as Knob[]) : [],
+        denied: Array.isArray(b.knob_denied) ? (b.knob_denied as string[]) : [],
       } }
     })
     .sort((a, z) => tier(a.b) - tier(z.b) || a.option.title.localeCompare(z.option.title))
