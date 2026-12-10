@@ -32,7 +32,7 @@ export function InstructionsBox({ name }: { name: string }) {
       <h3 className="agents-section-title">{String(COPY.text.instructionsTitle)}</h3>
       <p className="agents-note">{String(COPY.text.instructionsNote)}</p>
       <Field label={String(COPY.text.instructionsTitle)} error={tooLong ? String(COPY.text.instructionsTooLong) : undefined}>
-        <textarea rows={8} value={draft} onChange={(e) => setDraft(e.target.value)} />
+        <textarea className="u-input" rows={8} value={draft} onChange={(e) => setDraft(e.target.value)} />
       </Field>
       <Button variant="primary" size="sm" pending={save.pending} disabled={draft === loaded || tooLong} onClick={() => void onSave()}>
         {String(COPY.action.saveInstructions)}
