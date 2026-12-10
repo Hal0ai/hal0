@@ -4,6 +4,7 @@ import { useMemoryModels, type BankRow, type EngineSlot, type EngineState, type 
 import type { SlotLike } from '../../api/v2/types'
 import { useSlotModelLabel } from '../slots/useSlotModelLabel'
 import { CommandBox } from './CommandBox'
+import { extractionNotes } from './extraction-notes'
 import { COPY, text } from './copy'
 import { switchCommand } from './health'
 import { ModelSettings } from './ModelSettings'
@@ -92,6 +93,7 @@ export function ModelsTab(props: ModelsTabProps) {
   const allOff = consolOn === 0
   const engineOn = engine !== null && engine.enabled && engine.reachable
   const modelLabel = useSlotModelLabel()
+  const notes = extractionNotes(consolidation?.status)
   const reembedCommand = models
     ? switchCommand({
         configured: { provider: models.embedding.provider, model: models.embedding.model },
@@ -173,6 +175,11 @@ export function ModelsTab(props: ModelsTabProps) {
         ) : null}
         <ListGrid id="memory-models" columns={columns} groups={[{ key: 'all', rows }]} rowKey={(r) => r.key} empty={null} />
       </Card>
+      {notes.cause ? <Banner tone="err" title={notes.cause} /> : null}
+      {notes.banks.map((n) => (
+        <Banner key={n} tone="warn" title={n} />
+      ))}
+      {notes.throughput ? <Banner tone={notes.throughput.tone === 'ok' ? 'ok' : notes.throughput.tone === 'warn' ? 'warn' : 'info'} title={notes.throughput.text} /> : null}
       <ModelSettings kind={editing} decision={models?.decision} onClose={() => setEditing(null)} />
       <Card title={COPY.label.engine} tip={COPY.tip.engine}>
         <div className="mm-engine">

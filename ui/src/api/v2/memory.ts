@@ -881,6 +881,8 @@ export interface EngineSlot {
   available_slots: string[]
   /** The slot that really serves the consolidation model, or null when none does (`served_by`). */
   served_by: string | null
+  /** The whole status answer, for the notes that read throughput and the chunk check from it. */
+  status: unknown
 }
 
 export function useEngineSlot(): AreaQuery<EngineSlot> {
@@ -893,6 +895,7 @@ export function useEngineSlot(): AreaQuery<EngineSlot> {
       extraction_slot: str(o.extraction_slot),
       available_slots: list(o.available_slots).filter((s): s is string => typeof s === 'string'),
       served_by: typeof o.served_by === 'string' && o.served_by ? o.served_by : null,
+      status: q.data,
     },
   }
 }
