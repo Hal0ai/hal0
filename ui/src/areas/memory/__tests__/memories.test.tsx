@@ -793,3 +793,71 @@ describe('a bank larger than one page (#4575)', () => {
     expect(seen.filter((s) => s !== '')).toEqual(['?limit=100&offset=0', '?limit=100&offset=100'])
   })
 })
+
+describe('filters reach the whole bank, not the loaded page (#4652)', () => {
+  const row = (i: number, over: Record<string, unknown> = {}) => ({ id: `all-${i}`, text: `Memory number ${i}`, fact_type: 'world', mentioned_at: '2026-12-08T09:00:00Z', tags: [], context: 'hal0', ...over })
+  // 150 facts, and one event from November that sits past the first page of 100.
+  const BANK = [...Array.from({ length: 150 }, (_, i) => row(i)), row(150, { text: 'The November outage', fact_type: 'experience', mentioned_at: '2026-11-03T09:00:00Z' })]
+
+  function serveBank() {
+    const real = serveFetch()
+    const inner = real.getMockImplementation() as (i: unknown, n?: unknown) => Promise<Response>
+    const seen: { memories: string[]; units: string[] } = { memories: [], units: [] }
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: { method?: string; body?: unknown }) => {
+      const url = new URL(String(input), 'http://box.example')
+      const path = decodeURIComponent(url.pathname)
+      const q = url.searchParams
+      const limit = Number(q.get('limit') ?? 100)
+      const offset = Number(q.get('offset') ?? 0)
+      if (path === '/api/memory/banks/hal0:shared/memories') {
+        seen.memories.push(url.search)
+        return json({ items: BANK.slice(offset, offset + limit), total: BANK.length, limit, offset })
+      }
+      if (path === '/api/memory/banks/hal0:shared/units') {
+        seen.units.push(url.search)
+        const types = (q.get('type') ?? '').split(',').filter(Boolean)
+        const from = q.get('from')
+        const to = q.get('to')
+        const kept = BANK.filter((r) => (types.length === 0 || types.includes(r.fact_type)) && (!from || r.mentioned_at >= from) && (!to || r.mentioned_at.slice(0, to.length) <= to))
+        const next = offset + limit < kept.length ? offset + limit : null
+        return json({ items: kept.slice(offset, offset + limit), total_matched: kept.length, next_offset: next, truncated: false })
+      }
+      return inner(input, init)
+    }))
+    return seen
+  }
+  const route = (params: Record<string, string> = {}) => ({ area: 'memory', tab: 'memories', params: { bank: 'hal0:shared', ...params } }) as const
+
+  test('a kind and a date range find a memory beyond the first page', async () => {
+    const seen = serveBank()
+    window.location.hash = ''
+    const m = mount(<MemoryView route={route({ kind: 'event', from: '2026-11-01', to: '2026-11-30' })} />)
+    await settle()
+    const rows = rowsOf(m)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].textContent).toContain('The November outage')
+    expect(seen.units).toHaveLength(1)
+    const asked = new URLSearchParams(seen.units[0])
+    expect(asked.get('type')).toBe('experience')
+    expect(asked.get('from')).toBe('2026-11-01')
+    expect(asked.get('to')).toBe('2026-11-30')
+    expect(seen.memories.filter((s) => s !== '')).toEqual([])
+    m.unmount()
+  })
+
+  test('the connected sort is the engine\'s and an unfiltered list does not use the ranked route', async () => {
+    const seen = serveBank()
+    window.location.hash = ''
+    const plain = mount(<MemoryView route={route()} />)
+    await settle()
+    expect(seen.units).toEqual([])
+    expect(seen.memories.filter((s) => s !== '')).toEqual(['?limit=100&offset=0'])
+    plain.unmount()
+    const linked = mount(<MemoryView route={route({ sort: 'connected' })} />)
+    await settle()
+    expect(new URLSearchParams(seen.units[0]).get('sort')).toBe('salience')
+    expect(rowsOf(linked).length).toBeGreaterThan(0)
+    linked.unmount()
+  })
+})

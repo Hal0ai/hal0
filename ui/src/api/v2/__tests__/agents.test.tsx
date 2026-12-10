@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
-import { act } from 'react'
+import { act, useState } from 'react'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { mount } from '../../../test/mount'
-import { isStale, useAddInstall, useInstalls, useRevokeInstall, useRotateInstall, validAgentName } from '../agents'
+import { isStale, usePluginHealth, useAddInstall, useInstalls, useRevokeInstall, useRotateInstall, validAgentName } from '../agents'
 import type { Install } from '../types'
 
 const install = (over: Partial<Install> = {}): Install => ({
@@ -113,6 +113,45 @@ describe('installs', () => {
     const reads = calls.filter((c) => c === 'GET /api/identity/agents/claude-code/installs')
     expect(reads.length).toBeGreaterThanOrEqual(2)
     expect(calls).toContain('POST /api/identity/installs/inst-1/revoke')
+    m.unmount()
+  })
+})
+
+describe('plugin health (#4639)', () => {
+  function Probe({ label }: { label: string }) {
+    const h = usePluginHealth('worker')
+    return <span data-probe={label}>{h.status}</span>
+  }
+  function Harness() {
+    const [second, setSecond] = useState(false)
+    return (
+      <>
+        <Probe label="first" />
+        {second ? <Probe label="second" /> : null}
+        <button type="button" onClick={() => setSecond(true)}>more</button>
+      </>
+    )
+  }
+
+  test('a 404 is "not reported yet" and is not asked again when another card mounts', async () => {
+    const fetchMock = vi.fn(async () => json({ error: { code: 'not_found', message: 'no plugin health reported by worker' } }, 404))
+    vi.stubGlobal('fetch', fetchMock)
+    const m = mount(<Harness />)
+    await settle()
+    expect(m.q('[data-probe="first"]')?.textContent).toBe('unavailable')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await act(async () => { (m.q('button') as HTMLElement).click() })
+    await settle()
+    expect(m.q('[data-probe="second"]')?.textContent).toBe('unavailable')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    m.unmount()
+  })
+
+  test('a report reads back as ok', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({ agent: 'worker', pieces: { runs: 'ok' } })))
+    const m = mount(<Probe label="one" />)
+    await settle()
+    expect(m.q('[data-probe="one"]')?.textContent).toBe('ok')
     m.unmount()
   })
 })

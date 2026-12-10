@@ -11,7 +11,6 @@ import {
   useAddMemory,
   useAllMentalModels,
   useBanks,
-  useConnectedOrder,
   useDeleteBank,
   useDeleteMemory,
   useEditMemory,
@@ -74,7 +73,7 @@ export function MemoryView({ route }: { route: Route }) {
   const engineQ = useMemoryEngine()
   const healthQ = useMemoryHealth()
   const sharedQ = useMemoryItems(SHARED_BANK)
-  const pages = useMemoryPages(bank)
+  const pages = useMemoryPages(bank, tab === 'memories' ? { kind: filters.kind, tag: filters.tag, from: filters.from, to: filters.to, src: filters.src, sort: filters.sort } : {})
   const itemsQ = pages.items
   const searchQ = useMemorySearch(bank, tab === 'memories' ? filters.q : '')
   // The address's id names a memory only on the memories tab; the knowledge tab uses it for a page or a model.
@@ -123,10 +122,9 @@ export function MemoryView({ route }: { route: Route }) {
   const searching = filters.q.trim() !== '' && searchQ.status === 'loading'
   const searchFellBack = filters.q.trim() !== '' && searchQ.status === 'unavailable'
   const found = filters.q.trim() === '' ? items : searchQ.status === 'ok' ? searchQ.data : searchFellBack ? matchWords(items, filters.q) : []
-  const connected = useConnectedOrder(bank, tab === 'memories' && filters.sort === 'connected')
-  // A search keeps the engine's order, best match first; every other list is newest first or most connected first.
+  // A search keeps the engine's order, best match first. The engine also orders the most connected first, so only newest first is sorted here.
   const narrowed = applyFilters(found, filters)
-  const shown = filters.q.trim() === '' ? sortItems(narrowed, filters.sort, connected) : narrowed
+  const shown = filters.q.trim() === '' && filters.sort !== 'connected' ? sortItems(narrowed, 'newest', []) : narrowed
   const selected = items.find((m) => m.id === route.id) ?? (oneQ.status === 'ok' ? oneQ.data : null)
 
   const agents = agentsQ.status === 'ok' ? agentsQ.data : []

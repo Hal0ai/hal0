@@ -1686,10 +1686,18 @@ async def unload_slot(name: str, request: Request, force: bool = False) -> dict[
     Pass ``?force=true`` to unload a pinned anchor (``agent``/``utility``/
     ``npu`` by default, or any slot with ``SlotConfig.pinned = true``)
     anyway — mirrors the existing seeded-slot ``force`` guard on
-    ``DELETE /{name}``. Automatic idle/pressure eviction is unaffected by
-    this guard (it already excludes pinned slots at candidate-selection).
+    ``DELETE /{name}``. The JSON body ``{"force": true}`` counts too (#4634):
+    the admin tool forwards its arguments in a POST body, not the query.
+    Automatic idle/pressure eviction is unaffected by this guard (it already
+    excludes pinned slots at candidate-selection).
     """
     sm = _get_slot_manager(request)
+    if not force:
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}  # POST without a body is fine
+        force = isinstance(body, dict) and body.get("force") is True
     # 404 slot.not_found before the pin check: the default pin set applies to a
     # name with no config, so a missing ``utility``/``npu`` would read as pinned.
     await sm.status(name)

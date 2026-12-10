@@ -89,7 +89,7 @@ export const MEM = {
   /** The tags used in one bank, with how many memories carry each: `{items: [{tag, count}]}`. src/hal0/api/routes/memory_admin.py:1078 */
   bankTags: (bank: string) => `/api/memory/banks/${enc(bank)}/tags`,
   /** The memories of one bank ranked: `sort=salience` puts the most connected first. src/hal0/api/routes/memory_admin.py:494 */
-  bankUnits: (bank: string, limit: number) => `/api/memory/banks/${enc(bank)}/units?sort=salience&limit=${limit}`,
+  bankUnits: (bank: string) => `/api/memory/banks/${enc(bank)}/units`,
 } as const
 
 const HEALTH_KEY = ['memory', 'health'] as const
@@ -476,20 +476,61 @@ export interface MemoryPages {
   loadMore: () => void
 }
 
+/** What the engine narrows and orders itself, so a filter reaches the whole bank and not the loaded page (#4652). */
+export interface MemoryServerFilters {
+  /** Kinds as a comma list such as `fact,event`; empty is every kind. */
+  kind?: string
+  tag?: string
+  /** The first and last day, `YYYY-MM-DD`; empty is open. */
+  from?: string
+  to?: string
+  /** The document the memories came from. */
+  src?: string
+  /** `connected` puts the most linked memories first; anything else is newest first. */
+  sort?: string
+}
+
+const FACT_TYPE_OF_KIND: Record<string, string> = { fact: 'world', event: 'experience', learned: 'observation' }
+
+/** The query string of the ranked route for a filter, or null when the plain list answers it. src/hal0/api/routes/memory_admin.py:494 */
+export function unitsQuery(f: MemoryServerFilters): URLSearchParams | null {
+  const p = new URLSearchParams()
+  const types = (f.kind ?? '').split(',').map((k) => FACT_TYPE_OF_KIND[k]).filter(Boolean)
+  if (types.length > 0) p.set('type', types.join(','))
+  if (f.tag) p.set('tags', f.tag)
+  if (f.from) p.set('from', f.from)
+  if (f.to) p.set('to', f.to)
+  if (f.src) p.set('document_id', f.src)
+  if (f.sort === 'connected') p.set('sort', 'salience')
+  return [...p.keys()].length === 0 ? null : p
+}
+
 /**
  * The memories of one bank, a page at a time (limit/offset on the engine's list route, which
- * answers `{ items, total, limit, offset }`). Load more appends the next page (#4575).
+ * answers `{ items, total, limit, offset }`). Load more appends the next page (#4575). A filter
+ * or a sort goes to the ranked route instead, which narrows the whole bank and answers
+ * `{ items, total_matched, next_offset }`, so a match beyond the first page is found (#4652).
  */
-export function useMemoryPages(bank: string): MemoryPages {
+export function useMemoryPages(bank: string, filters: MemoryServerFilters = {}): MemoryPages {
+  const ranked = unitsQuery(filters)
+  const rankedKey = ranked ? ranked.toString() : ''
   const q = useInfiniteQuery({
-    queryKey: areaKey(['memory', 'memories', bank, 'pages']),
+    queryKey: areaKey(['memory', 'memories', bank, 'pages', rankedKey]),
     initialPageParam: 0,
     queryFn: async ({ pageParam }) => {
-      return api<unknown>(`${MEM.bankMemories(bank)}?limit=${MEMORY_PAGE}&offset=${pageParam}`)
+      if (ranked === null) return api<unknown>(`${MEM.bankMemories(bank)}?limit=${MEMORY_PAGE}&offset=${pageParam}`)
+      const p = new URLSearchParams(ranked)
+      p.set('limit', String(MEMORY_PAGE))
+      p.set('offset', String(pageParam))
+      return api<unknown>(`${MEM.bankUnits(bank)}?${p.toString()}`)
     },
     getNextPageParam: (last, all) => {
       const rows = Array.isArray(last) ? last : list(obj(last).items)
       const loaded = all.reduce<number>((n, p) => n + (Array.isArray(p) ? p.length : list(obj(p).items).length), 0)
+      if (ranked !== null) {
+        const next = obj(last).next_offset
+        return typeof next === 'number' ? next : undefined
+      }
       const total = Array.isArray(last) ? null : count(obj(last).total)
       if (rows.length === 0) return undefined
       if (total !== null) return loaded < total ? loaded : undefined
@@ -499,7 +540,7 @@ export function useMemoryPages(bank: string): MemoryPages {
   })
   const pages = q.data?.pages ?? []
   const last = pages[pages.length - 1]
-  const total = last === undefined || Array.isArray(last) ? null : count(obj(last).total)
+  const total = last === undefined || Array.isArray(last) ? null : count(obj(last).total ?? obj(last).total_matched)
   const items: AreaQuery<MemoryItem[]> = q.isError
     ? { status: 'unavailable', reason: reasonFor(q.error), retry: () => void q.refetch() }
     : q.data === undefined
@@ -1322,17 +1363,6 @@ export function useReflect(): MemoryMutation<{ bank: string; question: string },
     },
     [],
   )
-}
-
-/** The ids of the best-connected memories of one bank, most connected first. Empty until read. */
-export function useConnectedOrder(bank: string, enabled: boolean): string[] {
-  const q = useQuery<string[], Error>({
-    queryKey: ['memory', 'connected', bank],
-    enabled,
-    retry: false,
-    queryFn: async () => list(obj(await api<unknown>(MEM.bankUnits(bank, 200))).items).map((u) => str(obj(u).id)),
-  })
-  return q.data ?? []
 }
 
 /** One change to a consolidation summary: `previous_text` is what it said before, `new_source_memory_ids` what the change added. */

@@ -6,6 +6,9 @@ report for itself. Bodies are bounded.
 
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
 import time
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -15,10 +18,13 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from hal0.api.routes.activity import ActivityUnavailable
+from hal0.config.paths import plugin_health_path
 from hal0.errors import Forbidden, NotFound, TooManyRequests
 from hal0.identity.caller import Caller, require_agent, require_operator
+from hal0.system.owner_fs import write_atomic
 
 router = APIRouter(tags=["plugin-telemetry"])
+log = logging.getLogger(__name__)
 
 _Short = Field(default="", max_length=200)
 
@@ -47,6 +53,44 @@ def _take_event_token(request: Request, agent: str) -> float | None:
     while len(buckets) > MAX_BUCKETS:
         del buckets[next(iter(buckets))]
     return wait
+
+
+def _valid_report(report: object) -> bool:
+    """True for a stored report with the shape :class:`HealthBody` writes."""
+    return (
+        isinstance(report, dict)
+        and isinstance(report.get("pieces"), dict)
+        and all(isinstance(k, str) and isinstance(v, str) for k, v in report["pieces"].items())
+    )
+
+
+def _health_reports(request: Request) -> dict[str, Any]:
+    """The last report per agent: memory first, loaded from disk the first time (#4639)."""
+    reports: dict[str, Any] | None = getattr(request.app.state, "plugin_health", None)
+    if reports is not None:
+        return reports
+    reports = {}
+    try:
+        stored = json.loads(plugin_health_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        stored = {}
+    except (OSError, ValueError):
+        log.warning("plugin health file unreadable; starting empty")
+        stored = {}
+    if isinstance(stored, dict):
+        for name, report in list(stored.items())[-MAX_HEALTH_AGENTS:]:
+            if isinstance(name, str) and _valid_report(report):
+                reports[name] = report
+    request.app.state.plugin_health = reports
+    return reports
+
+
+def _save_health(reports: dict[str, Any]) -> None:
+    """Keep the reports on disk: piece names and states only, no secrets."""
+    try:
+        write_atomic(plugin_health_path(), json.dumps(reports, sort_keys=True).encode(), mode=0o640)
+    except OSError:
+        log.warning("plugin health could not be saved", exc_info=True)
 
 
 class HealthBody(BaseModel):
@@ -81,14 +125,12 @@ async def post_plugin_health(
 ) -> JSONResponse:
     if caller.agent is None or caller.agent.name != name:
         raise Forbidden("an agent can report only its own plugin health")
-    reports: dict[str, Any] | None = getattr(request.app.state, "plugin_health", None)
-    if reports is None:
-        reports = {}
-        request.app.state.plugin_health = reports
+    reports = _health_reports(request)
     reports.pop(name, None)
     reports[name] = {**body.model_dump(), "at": datetime.now(UTC).isoformat()}
     while len(reports) > MAX_HEALTH_AGENTS:
         del reports[next(iter(reports))]
+    await asyncio.to_thread(_save_health, dict(reports))
     return JSONResponse({"ok": True})
 
 
@@ -97,8 +139,7 @@ async def get_plugin_health(
     name: str, request: Request, _: Caller = Depends(require_operator)
 ) -> JSONResponse:
     """What the agent's plugin last reported: each piece ok or degraded. 404 until it reports."""
-    reports: dict[str, Any] | None = getattr(request.app.state, "plugin_health", None)
-    report = (reports or {}).get(name)
+    report = _health_reports(request).get(name)
     if report is None:
         raise NotFound(f"no plugin health reported by {name}")
     pieces = {k: ("ok" if v == "loaded" else "degraded") for k, v in report["pieces"].items()}

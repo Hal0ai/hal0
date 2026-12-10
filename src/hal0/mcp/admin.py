@@ -1815,6 +1815,18 @@ TOOL_PARAM_HINTS: dict[str, dict[str, Any]] = {
             },
         },
     },
+    "slot_unload": {
+        "properties": {
+            "force": {
+                "type": "boolean",
+                "description": (
+                    "true = unload a pinned slot anyway. Default false: a pinned slot is "
+                    "refused with slot.pinned (409). true makes this call gated: it runs "
+                    "only after operator approval."
+                ),
+            },
+        },
+    },
     "slot_restart": {
         "properties": {
             "unload_npu_holder": {
@@ -2710,7 +2722,7 @@ def is_gated(
       ``unload_npu_holder: true`` (#3666), which unloads the NPU holder
       (the FLM anchor and its shadows, pinned or not) before the start. A
       pinned slot is otherwise never unloaded without the operator
-      (``slot_unload`` has no ``force``), so that call gates. The test is
+      (``slot_unload`` gates on ``force: true`` too, #4634), so that call gates. The test is
       ``is True``, the same one ``POST /api/slots/{name}/load`` applies to
       the body, so any value that would unload also gates.
 
@@ -2736,6 +2748,9 @@ def is_gated(
         return True
     if tool == "slot_load":
         return args.get("unload_npu_holder") is True
+    if tool == "slot_unload":
+        # #4634: force unloads a pinned slot, so it needs the operator.
+        return args.get("force") is True
     if tool == "memory_delete":
         ids = args.get("ids") or []
         if len(ids) > 1:
@@ -3863,7 +3878,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "the NPU (otherwise a conflict is refused with slot.npu_conflict); a call with "
         "unload_npu_holder=true is gated and runs only after operator approval."
     ),
-    "slot_unload": "Unload a running slot gracefully.",
+    "slot_unload": (
+        "Unload a running slot gracefully. Optional force=true unloads a pinned slot "
+        "(otherwise refused with slot.pinned); a call with force=true is gated and runs "
+        "only after operator approval."
+    ),
     "slot_edit": (
         "Update one or more slot placement fields (model, profile, port, device, "
         "autoload, priority, pinned, idle_timeout_s), or its per-slot `tune` overrides "

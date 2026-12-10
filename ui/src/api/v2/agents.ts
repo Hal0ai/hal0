@@ -6,11 +6,11 @@
 // a bare list. The generic key is returned once, by the add and rotate routes
 // (src/hal0/api/routes/agents2.py:157-176, :186-201); it is never written to the query cache.
 import { useCallback } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { api } from '../client'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Hal0Error, api } from '../client'
 import { ENDPOINTS } from '../endpoints'
 import { V2 } from './endpoints'
-import { useAreaMutation, useAreaQuery, type AreaQuery } from './index'
+import { areaKey, reasonFor, unwrapRoute, useAreaMutation, useAreaQuery, type AreaQuery } from './index'
 import type { Agent, AgentKind, Grants, Install, PluginHealth, SlotLike } from './types'
 
 /** The backend rule for an agent name (src/hal0/identity/records.py:32). */
@@ -133,8 +133,32 @@ export function useRotateInstall(name: string) {
   return { run, pending: m.isPending, error: m.error ? m.error.message : null }
 }
 
+/** How long one plugin health read is reused before another is asked for (#4639). */
+export const PLUGIN_HEALTH_STALE_MS = 30_000
+
+/**
+ * What the agent's plugin last reported. The route answers 404 until it reports; that is "not
+ * reported yet", an answer kept like any other for a while, so a card does not ask again on
+ * every mount. It reads as unavailable to the callers, who show no report.
+ */
 export function usePluginHealth(name: string): AreaQuery<PluginHealth> {
-  return useAreaQuery<PluginHealth>(['plugin-health', name], V2.pluginHealth(name))
+  const q = useQuery<PluginHealth | null, Error>({
+    queryKey: areaKey(['plugin-health', name]),
+    queryFn: async () => {
+      try {
+        return unwrapRoute(V2.pluginHealth(name), await api<unknown>(V2.pluginHealth(name))) as PluginHealth
+      } catch (e) {
+        if (e instanceof Hal0Error && e.status === 404) return null
+        throw e
+      }
+    },
+    staleTime: PLUGIN_HEALTH_STALE_MS,
+    retry: false,
+  })
+  if (q.isError) return { status: 'unavailable', reason: reasonFor(q.error), retry: () => void q.refetch() }
+  if (q.data === undefined) return { status: 'loading' }
+  if (q.data === null) return { status: 'unavailable', reason: 'The plugin has not reported yet.', retry: () => void q.refetch() }
+  return { status: 'ok', data: q.data }
 }
 
 /** The slots the grants drawer offers. Utility slots are features, never chat slots. */
