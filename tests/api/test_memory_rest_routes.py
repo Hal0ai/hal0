@@ -484,6 +484,68 @@ def test_delete_is_audited(stub_wrapper: StubWrapper, tmp_path: Any) -> None:
     assert rows[0]["target"] == "a,b"
 
 
+# ── the dashboard operator's writes (#4654, #4655) ─────────────────────────
+
+
+def test_operator_add_to_shared_is_stamped_dashboard_side(
+    client: TestClient, stub_wrapper: StubWrapper
+) -> None:
+    """The dashboard sends no agent header: the write lands in ``shared`` and
+    is stamped ``anonymous`` by the server, whatever the body says about
+    ``source`` (a body ``source`` is refused)."""
+    r = client.post("/api/memory/add", json={"text": "a fact", "dataset": "shared"})
+    assert r.status_code == 200, r.text
+    call = stub_wrapper.add_calls[0]
+    assert (call["dataset"], call["source"], call["client_id"]) == ("shared", "anonymous", None)
+    refused = client.post("/api/memory/add", json={"text": "a fact", "source": "me"})
+    assert refused.status_code == 400
+    bank_id = client.post("/api/memory/add", json={"text": "a fact", "dataset": "hal0:shared"})
+    assert bank_id.status_code == 400, "a bank id is not a namespace"
+
+
+def test_operator_delete_lands_an_audit_row_under_dashboard(
+    stub_wrapper: StubWrapper, tmp_path: Any
+) -> None:
+    from hal0.activity import AuditStore
+
+    audit = AuditStore(tmp_path / "audit.db")
+    audit.init_schema()
+    app = _build_app(stub_wrapper)
+    app.state.audit = audit
+    with TestClient(app) as c:
+        r = c.post("/api/memory/delete", json={"ids": ["fact-1"], "dataset": "shared"})
+        assert r.status_code == 200, r.text
+        assert r.json() == {"deleted": 1}
+    rows = audit.query(action="memory.items.delete")
+    assert [(x["outcome"], x["actor"], x["target"]) for x in rows] == [
+        ("ok", "dashboard", "fact-1")
+    ]
+    assert stub_wrapper.delete_calls == [
+        {"ids": ["fact-1"], "client_id": None, "dataset": "shared"}
+    ]
+
+
+def test_operator_admin_key_reaches_add_and_delete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The armed gate lets the admin key through both routes (ADMIN class), and refuses no key."""
+    from hal0.api import create_app
+
+    monkeypatch.setenv("HAL0_HOME", str(tmp_path))
+    (tmp_path / "etc" / "hal0").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HAL0_REQUIRE_AUTH", "1")
+    monkeypatch.setenv("HAL0_ADMIN_KEY", "operator-writes-admin-key")
+    monkeypatch.setattr("hal0.api._mount_dashboard", lambda _app: None)
+    c = TestClient(create_app())
+    admin = {"Authorization": "Bearer operator-writes-admin-key"}
+    for path, body in (
+        ("/api/memory/add", {"text": "a fact", "dataset": "shared"}),
+        ("/api/memory/delete", {"ids": ["fact-1"], "dataset": "shared"}),
+    ):
+        assert c.post(path, json=body).status_code == 401, path
+        assert c.post(path, json=body, headers=admin).status_code not in (401, 403), path
+
+
 # ── PR #366 review hardening (closes #317 + #367) ──────────────────────────
 #
 # Six new contract pins surfaced by the request-changes review. The
