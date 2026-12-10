@@ -82,10 +82,15 @@ export function useUpdateApply() {
 }
 
 // Rollback to the retained previous version. Synchronous on the backend
-// (no job id) — returns {rolled_back, channel} once the swap completes.
+// (no job id) — returns {rolled_back, channel} once the swap completes. The
+// route does not restart hal0-api: restart_required says the old tree is on
+// disk but the new one still serves (running_version).
 export interface UpdateRollbackResult {
   rolled_back: boolean
   channel: string
+  restart_required?: boolean
+  running_version?: string
+  rolled_back_to?: string
 }
 
 export function useUpdateRollback() {

@@ -232,4 +232,35 @@ describe('updates', () => {
     expect(m.text()).toContain('No previous version is kept')
     m.unmount()
   })
+
+  test('test_rollback_success_says_the_old_version_still_runs_until_restart', async () => {
+    stubApi({
+      ...baseRoutes(),
+      'POST /api/updates/rollback': { body: { rolled_back: true, channel: 'stable', running_version: '2.0.2', restart_required: true } },
+    })
+    const m = mount(<Updates />)
+    await settle()
+    await m.click('#se-rollback .u-btn-ghost')
+    await settle()
+    expect(document.body.textContent).toContain('keeps running')
+    await clickIn('.u-modal .u-btn-danger')
+    await settle()
+    expect(m.text()).toContain('Restart hal0 to run the previous version')
+    expect(m.text()).not.toContain('hal0 is back on the previous version')
+    m.unmount()
+  })
+
+  test('test_rollback_failure_uses_the_failure_wording', async () => {
+    stubApi({
+      ...baseRoutes(),
+      'POST /api/updates/rollback': { status: 409, body: { error: { code: 'update.no_previous', message: 'No previous version is kept' } } },
+    })
+    const m = mount(<Updates />)
+    await settle()
+    await m.click('#se-rollback .u-btn-ghost')
+    await clickIn('.u-modal .u-btn-danger')
+    await settle()
+    expect(m.text()).toContain('Go back failed: No previous version is kept')
+    m.unmount()
+  })
 })
