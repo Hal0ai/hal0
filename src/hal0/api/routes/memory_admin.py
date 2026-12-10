@@ -41,8 +41,8 @@ from hal0.api._audit import record_action
 from hal0.api.routes import _memory_subgraph as _sg
 from hal0.api.routes.memory import MemoryUnavailable
 from hal0.errors import BadRequest, Forbidden, Hal0Error, NotFound, UnprocessableEntity
-from hal0.memory.hindsight_provider import annotate_retain_yield
 from hal0.memory.bank_layout import LEGACY_PLATFORM_BANK
+from hal0.memory.hindsight_provider import annotate_retain_yield
 from hal0.memory.layout2 import SHARED_BANK
 from hal0.memory.write_gate import engine_call_writes, require_writes_allowed
 
