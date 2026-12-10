@@ -1,4 +1,4 @@
-// Quick tuning on a slot: seven launch values. A value filled in here wins over the
+// Quick tuning on a slot: a short list of launch values and the speculation mode. A value filled in here wins over the
 // profile's; empty means the profile's. Everything else comes from the profile.
 import { Field, IconButton, Select, TextInput } from '../../ui'
 import { COPY } from './copy'
@@ -11,6 +11,7 @@ export interface TuneView {
   ubatch_size?: number | null
   kv_cache_type?: string | null
   flash_attn?: string | null
+  speculation?: string | null
   sources?: Record<string, string>
 }
 
@@ -21,7 +22,7 @@ export interface TuneStored {
   threads: number
 }
 
-export type TuneKey = 'ctx_size' | 'parallel' | 'n_gpu_layers' | 'batch_size' | 'ubatch_size' | 'kv_cache_type' | 'flash_attn' | 'threads'
+export type TuneKey = 'ctx_size' | 'parallel' | 'n_gpu_layers' | 'batch_size' | 'ubatch_size' | 'kv_cache_type' | 'flash_attn' | 'threads' | 'speculation'
 
 /** The edits: a key holds the text typed, '' meaning back to the profile's. Untouched keys are absent. */
 export type TuneDraft = Partial<Record<TuneKey, string>>
@@ -43,6 +44,7 @@ const SPECS: Spec[] = [
   { key: 'kv_cache_type', label: COPY.label.qtKvCache, kind: 'choice', choices: ['f16', 'bf16', 'q8_0', 'q5_0', 'q5_1', 'q4_0', 'q4_1', 'iq4_nl', 'f32'] },
   { key: 'flash_attn', label: COPY.label.qtFlash, kind: 'choice', choices: ['auto', 'on', 'off'] },
   { key: 'threads', label: COPY.label.qtThreads, kind: 'int' },
+  { key: 'speculation', label: COPY.label.speculation, kind: 'choice', choices: ['auto', 'off', 'ngram'] },
 ]
 
 /** The value stored on the slot, as text; '' when the slot sets nothing. */
@@ -94,9 +96,19 @@ export interface QuickTuningProps {
   stored: TuneStored
   draft: TuneDraft
   onChange(draft: TuneDraft): void
+  /** True on an engine with no n-gram drafter (halogen): the option is not offered. */
+  noNgram?: boolean
+  /** Draft acceptance over the last 30 s: a ratio, null with no drafting, undefined when not loaded. */
+  liveAcceptance?: number | null
 }
 
-export function QuickTuning({ tune, stored, draft, onChange }: QuickTuningProps) {
+/** The live line under the speculation row. */
+export function acceptanceLine(live: number | null | undefined): string | null {
+  if (live === undefined) return null
+  return live === null ? COPY.tip.specLiveNone : COPY.tip.specLive.replace('{n}', String(Math.round(live * 100)))
+}
+
+export function QuickTuning({ tune, stored, draft, onChange, noNgram = false, liveAcceptance }: QuickTuningProps) {
   return (
     <div className="slots-quick">
       <p className="slots-drawer-note">{COPY.tip.quickTuningNote}</p>
@@ -115,7 +127,7 @@ export function QuickTuning({ tune, stored, draft, onChange }: QuickTuningProps)
                   label={spec.label}
                   value={text}
                   onChange={set}
-                  options={[{ value: '', label: `${COPY.label.fromProfile}: ${placeholder}` }, ...(spec.choices ?? []).map((c) => ({ value: c, label: c }))]}
+                  options={[{ value: '', label: `${COPY.label.fromProfile}: ${placeholder}` }, ...(spec.choices ?? []).filter((c) => !(noNgram && c === 'ngram' && text !== 'ngram')).map((c) => ({ value: c, label: c }))]}
                 />
               ) : (
                 <TextInput value={text} onChange={set} mono label={spec.label} placeholder={placeholder} invalid={tuneInvalid({ [spec.key]: text })} />
@@ -124,6 +136,7 @@ export function QuickTuning({ tune, stored, draft, onChange }: QuickTuningProps)
               {spec.key !== 'n_gpu_layers' && text !== '' ? <IconButton icon="close" label={`${COPY.tip.clearValue}: ${spec.label}`} onClick={() => set('')} /> : null}
             </div>
             {spec.note ? <p className="slots-drawer-note">{spec.note}</p> : null}
+            {spec.key === 'speculation' && acceptanceLine(liveAcceptance) ? <p className="slots-drawer-note" data-testid="spec-live">{acceptanceLine(liveAcceptance)}</p> : null}
           </Field>
         )
       })}

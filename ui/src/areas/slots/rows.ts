@@ -71,6 +71,8 @@ export interface SlotRow {
   ctx: number | null
   memBytes: number | null
   tokensPerS: number | null
+  /** Draft acceptance over the last 30 s (0-1); null when the slot is not drafting. */
+  liveAcceptance?: number | null
   backend: string
   profile: string | null
   callers: string[]
@@ -566,6 +568,7 @@ export function slotRows(slots: unknown[], agents: Agent[] = [], models: ModelRo
       ctx: slotCtx(o) ?? modelRow?.ctx ?? null,
       memBytes: memMb === null ? null : Math.round(memMb * MB),
       tokensPerS: num(asObj(o.metrics).tokens_per_sec) ?? num(asObj(o.metrics).toks) ?? null,
+      liveAcceptance: num(asObj(asObj(o.metrics).spec).live_acceptance) ?? null,
       backend: backendLabel(engine, device),
       profile: str(o.profile),
       callers,

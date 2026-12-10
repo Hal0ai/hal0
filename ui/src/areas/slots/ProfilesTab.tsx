@@ -33,6 +33,8 @@ export interface ProfilesTabProps {
 export interface ProfileForm {
   kind: 'clone' | 'edit' | 'new'
   profile: ProfileRow
+  /** The name the form opens with, when it is not `<profile>-copy`. */
+  name?: string
 }
 
 function ProfileActions({ profile, pending, onAction }: { profile: ProfileRow; pending: boolean; onAction(action: ProfileAction): void }) {
@@ -123,7 +125,7 @@ export function ProfileModal({ form: opened, profiles, runtimes, onClose, onActi
   // A new profile starts from one that exists; the row picks which, and refills the fields.
   const [base, setBase] = useState(opened.profile)
   const form: ProfileForm = { ...opened, profile: base }
-  const [name, setName] = useState(opened.kind === 'clone' ? `${opened.profile.name}-copy` : opened.kind === 'new' ? '' : opened.profile.name)
+  const [name, setName] = useState(opened.name ?? (opened.kind === 'clone' ? `${opened.profile.name}-copy` : opened.kind === 'new' ? '' : opened.profile.name))
   const [ctx, setCtx] = useState(base.ctx === null ? '' : String(base.ctx))
   const [parallel, setParallel] = useState(base.parallel === null ? '' : String(base.parallel))
   const [flags, setFlags] = useState(base.flags)

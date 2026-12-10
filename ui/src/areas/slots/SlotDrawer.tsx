@@ -1,5 +1,7 @@
 // The slot drawer: what one slot is, who calls it and what went wrong.
 import { useState } from 'react'
+import { isHalogen, type RuntimeOption } from './profileTyped'
+import { stagedKeys } from './tuneProfile'
 import { QuickTuning, tuneBody, tuneDirty, tuneInvalid, type TuneDraft, type TuneStored } from './QuickTuning'
 import { toHash } from '../../app/route'
 import { useAreaQuery } from '../../api/v2'
@@ -19,13 +21,17 @@ export interface SlotDrawerProps {
   onChangeProfile(row: SlotRow): void
   /** Save the slot's own tuning and restart it. */
   onApplyTune(row: SlotRow, body: Record<string, unknown>): Promise<void>
+  /** Open the new-profile form seeded with the slot's staged values. */
+  onSaveAsProfile?(row: SlotRow, draft: TuneDraft, stored: TuneStored): void
+  /** The runtimes the box knows; the speculation row hides n-gram on one that has no drafter. */
+  runtimes?: RuntimeOption[]
 }
 
 const openTab = (tab: string) => {
   window.location.hash = toHash({ area: 'slots', tab, params: {} })
 }
 
-export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChangeProfile, onApplyTune }: SlotDrawerProps) {
+export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChangeProfile, onApplyTune, onSaveAsProfile, runtimes = [] }: SlotDrawerProps) {
   const [fold, setFold] = useState(false)
   const [draft, setDraft] = useState<TuneDraft>({})
   const [applying, setApplying] = useState(false)
@@ -64,6 +70,7 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
               {row.state === 'loaded' || row.state === 'failed' ? <Button variant="ghost" icon="refresh" onClick={act('restart')}>{COPY.action.restart}</Button> : null}
               <Button variant="ghost" icon="edit" onClick={act('rename')}>{COPY.action.rename}</Button>
               <span className="slots-drawer-gap" />
+              {profile && onSaveAsProfile && stagedKeys(draft, stored).length > 0 && !invalid ? <Button variant="ghost" icon="copy" onClick={() => onSaveAsProfile(row, draft, stored)}>{COPY.action.saveAsProfile}</Button> : null}
               {dirty ? <Button variant="ghost" onClick={() => setDraft({})}>{COPY.action.revert}</Button> : null}
               <Button variant="primary" icon="refresh" disabled={!dirty || invalid} pending={applying} onClick={() => void apply()}>{COPY.action.applyRestart}</Button>
             </div>
@@ -124,7 +131,7 @@ export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChang
             </div>
           </div>
           <h3 className="slots-drawer-head">{COPY.label.quickTuning}</h3>
-          <QuickTuning tune={profile ? profileTune(profile.flags, profile.ctx) : null} stored={stored} draft={draft} onChange={setDraft} />
+          <QuickTuning tune={profile ? { ...profileTune(profile.flags, profile.ctx), speculation: profile.typed.speculation } : null} stored={stored} draft={draft} onChange={setDraft} noNgram={isHalogen(runtimes.find((r) => r.key === profile?.typed.runner))} liveAcceptance={row.state === 'loaded' ? row.liveAcceptance ?? null : undefined} />
           <h3 className="slots-drawer-head">{COPY.label.callers}</h3>
           {row.callers.length > 0 ? (
             <button type="button" className="slots-drawer-agents" onClick={() => { window.location.hash = toHash({ area: 'agents', params: {} }) }} aria-label={COPY.label.callers} data-tip={COPY.label.callers}>
