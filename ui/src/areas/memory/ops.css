@@ -1,0 +1,36 @@
+/* The Operations tab. Tokens only: no colour, length, radius or grid template of its own. */
+
+.mm-ops {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+.mm-ops-scope { display: flex; align-items: center; gap: var(--space-3); }
+.mm-ops-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+}
+.mm-ops-body b { font-size: var(--text-sm); font-weight: var(--weight-bold); }
+.mm-ops-body .mm-note { line-height: var(--leading-normal); }
+.mm-ops-acts { display: flex; gap: var(--space-3); flex-wrap: wrap; }
+.mm-ops-reason { overflow-wrap: anywhere; }
+.mm-ops-run:empty { display: none; }
+
+.mm-ops-main { font-size: var(--text-sm); display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.mm-ops-type { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-3); }
+.mm-ops-target { color: var(--fg-3); font-family: var(--font-mono); font-size: var(--text-xs); }
+.mm-ops-error { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); color: var(--err); overflow-wrap: anywhere; }
+.mm-ops-rownote { color: var(--fg-3); }
+.mm-ops-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5);
+  border-top: var(--border-w) solid var(--line);
+  font-size: var(--text-sm);
+  color: var(--fg-3);
+}
+

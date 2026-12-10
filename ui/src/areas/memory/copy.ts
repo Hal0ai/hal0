@@ -166,6 +166,7 @@ export const COPY = {
     memories: 'Memories',
     knowledge: 'Knowledge',
     models: 'Models',
+    operations: 'Operations',
   },
   action: {
     start: 'Start',

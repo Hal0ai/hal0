@@ -36,12 +36,13 @@ import { MemoriesTab } from './MemoriesTab'
 import { applyFilters, matchWords, type MemoryFilters } from './filter'
 import { KnowledgeTab } from './KnowledgeTab'
 import { ModelsTab } from './ModelsTab'
+import { OperationsTab } from './OperationsTab'
 import { OverviewTab } from './OverviewTab'
 import { buildIssues } from './issues'
 import { COPY } from './copy'
 import './memory.css'
 
-type MemoryTab = 'overview' | 'memories' | 'knowledge' | 'models'
+type MemoryTab = 'overview' | 'memories' | 'knowledge' | 'models' | 'operations'
 
 /** The memory area: the overview, the memories, the knowledge and the mental models. */
 export function MemoryView({ route }: { route: Route }) {
@@ -154,6 +155,8 @@ export function MemoryView({ route }: { route: Route }) {
     }
   }
 
+  // The tab's own marker: writes the engine could not store.
+  const failedWrites = banks.reduce((n, b) => n + (b.failed_operations ?? 0), 0)
   const error = toggle.error ?? toggleAll.error ?? runNow.error ?? retryConsolidation.error ?? engineAction.error ?? setSlot.error ?? retryFailed.error ?? refreshModel.error
 
   const issues = buildIssues({
@@ -194,6 +197,7 @@ export function MemoryView({ route }: { route: Route }) {
               { value: 'memories', label: COPY.tab.memories, count: shown.length },
               { value: 'knowledge', label: COPY.tab.knowledge },
               { value: 'models', label: COPY.tab.models },
+              { value: 'operations', label: COPY.tab.operations, attention: failedWrites > 0 },
             ]}
             onChange={(v) => go({ tab: v, id: null })}
           />
@@ -272,6 +276,18 @@ export function MemoryView({ route }: { route: Route }) {
           onMode={onToggleAll}
           onEngine={onEngine}
           onPickSlot={onPickSlot}
+        />
+      ) : null}
+
+      {tab === 'operations' ? (
+        <OperationsTab
+          banks={banks}
+          unavailable={banksQ.status === 'unavailable' ? { reason: banksQ.reason, retry: banksQ.retry } : undefined}
+          banksLoading={banksQ.status === 'loading'}
+          engine={engine}
+          bank={route.params.bank ?? null}
+          onBank={(b) => go({ params: { bank: b } })}
+          onOpenModels={() => go({ tab: 'models', id: null })}
         />
       ) : null}
 
