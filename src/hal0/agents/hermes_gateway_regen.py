@@ -164,14 +164,29 @@ def _launcher(module: str, args: tuple[str, ...] = ()) -> str:
 #: connections before it starts anyway. uvicorn binds its port only after the
 #: app has started, so an open port is "answering". The plugin retries its tool
 #: listing after the wait too, so a slower hal0-api costs the agent nothing it
-#: does not get back. A ``connect_ex`` returns an error number instead of
-#: raising, which keeps the wait to one expression and one line of unit text.
+#: does not get back.
+#:
+#: Which address to wait on is not known when root renders the unit: root must
+#: not read hal0's config, and the render has no port (``hal0-api.service`` reads
+#: it from its own env file). The plugin bundle reads its base address from
+#: ``HAL0_API_BASE`` in the profile's ``.env`` (``bundle/_http.py``), which hal0
+#: wrote when it wired the default profile. So the wait reads that one line from
+#: ``$HERMES_HOME/.env`` when it runs, as ``hal0``, and falls back to the
+#: bundle's own default (127.0.0.1, port 8080) when the file or the line is absent. It
+#: reads nothing else from the file. ``connect_ex`` returns an error number
+#: instead of raising, which keeps the wait to expressions on one line of unit
+#: text; no double quote, backslash, ``%`` or ``$`` may appear in the code.
 API_UNIT = "hal0-api.service"
 API_WAIT_S = 60
 _API_WAIT_CODE = (
-    "import socket, time; "
+    "import os, socket, time, urllib.parse as u; "
+    "p = os.path.join(os.environ.get('HERMES_HOME', ''), '.env'); "
+    "ls = open(p, errors='ignore').read().splitlines() if os.path.isfile(p) else []; "
+    "b = u.urlsplit(next((x.split('=', 1)[1].strip().strip(chr(34) + chr(39)) "
+    "for x in ls if x.startswith('HAL0_API_BASE=')), '')); "
+    "a = (b.hostname or '127.0.0.1', b.port or 8080); "
     f"next((i for i in range({API_WAIT_S}) "
-    "if socket.socket().connect_ex(('127.0.0.1', 8080)) == 0 or time.sleep(1)), None)"
+    "if socket.socket().connect_ex(a) == 0 or time.sleep(1)), None)"
 )
 
 

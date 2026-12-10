@@ -86,30 +86,65 @@ def test_render_starts_after_hal0_api_and_waits_for_it_without_blocking() -> Non
     assert "After=hal0-api.service" in lines
     (pre,) = [ln for ln in lines if ln.startswith("ExecStartPre=")]
     assert pre.startswith('ExecStartPre=-"/var/lib/hal0/hermes/current/venv/bin/python" "-I" "-c"')
-    assert "connect_ex" in pre and "8080" in pre
+    assert "connect_ex" in pre and "HAL0_API_BASE" in pre
     assert lines.index(pre) < lines.index(next(ln for ln in lines if ln.startswith("ExecStart=")))
     assert regen.validate_unit(text, UID) == []
     assert regen.unit_stale_reason(text) is None
 
 
-def test_the_wait_code_returns_at_once_when_the_port_is_open_and_ends_when_it_is_not() -> None:
-    import socket
+def _run_wait(code: str, home: Path, *, timeout: float = 30) -> tuple[int, float]:
+    import os
     import sys
+    import time
 
-    # Port 8080 is not ours to open: run the same expression against a port we hold.
+    env = {"PATH": os.environ.get("PATH", ""), "HERMES_HOME": str(home)}
+    start = time.monotonic()
+    done = subprocess.run([sys.executable, "-I", "-c", code], env=env, timeout=timeout, check=False)
+    return done.returncode, time.monotonic() - start
+
+
+def test_the_wait_reads_the_bundles_base_address_from_the_profile_env(tmp_path: Path) -> None:
+    import socket
+
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
     srv.listen(1)
     port = srv.getsockname()[1]
-    code = regen._API_WAIT_CODE.replace("8080", str(port))
-    done = subprocess.run([sys.executable, "-I", "-c", code], timeout=20, check=False)
-    assert done.returncode == 0
-    srv.close()
-    closed = regen._API_WAIT_CODE.replace("8080", str(port)).replace(
-        f"range({regen.API_WAIT_S})", "range(2)"
-    )
-    done = subprocess.run([sys.executable, "-I", "-c", closed], timeout=20, check=False)
-    assert done.returncode == 0  # it gives up and lets the gateway start
+    try:
+        # A port that is not 8080, quoted the way a dotenv writer may quote it.
+        (tmp_path / ".env").write_text(
+            f'HAL0_AGENT_NAME=x\nHAL0_API_BASE="http://127.0.0.1:{port}"\n', encoding="utf-8"
+        )
+        code, took = _run_wait(regen._API_WAIT_CODE, tmp_path)
+        assert code == 0 and took < 10  # it saw the open port at once, not after 60 s
+    finally:
+        srv.close()
+
+
+def test_the_wait_gives_up_and_lets_the_gateway_start(tmp_path: Path) -> None:
+    import socket
+
+    held = socket.socket()
+    held.bind(("127.0.0.1", 0))
+    port = held.getsockname()[1]
+    held.close()  # nothing listens there now
+    (tmp_path / ".env").write_text(f"HAL0_API_BASE=http://127.0.0.1:{port}\n", encoding="utf-8")
+    short = regen._API_WAIT_CODE.replace(f"range({regen.API_WAIT_S})", "range(2)")
+    code, took = _run_wait(short, tmp_path)
+    assert code == 0 and took >= 1  # it waited, then returned
+
+
+def test_the_wait_without_an_env_file_falls_back_to_the_default_address(tmp_path: Path) -> None:
+    short = regen._API_WAIT_CODE.replace(f"range({regen.API_WAIT_S})", "range(1)")
+    assert _run_wait(short, tmp_path)[0] == 0  # no file, no line: no crash
+    assert "'127.0.0.1'" in regen._API_WAIT_CODE and "or 8080" in regen._API_WAIT_CODE
+
+
+def test_the_wait_code_is_safe_in_a_unit_line() -> None:
+    code = regen._API_WAIT_CODE
+    assert not any(ch in code for ch in ('"', "\\", "%", "$", "\n"))
+    # It reads HAL0_API_BASE and nothing else from the env file.
+    assert code.count("HAL0_") == 1
 
 
 def test_the_render_is_detected_as_current_shape() -> None:
