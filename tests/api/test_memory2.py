@@ -25,6 +25,7 @@ class FakeEngine:
         self.banks: dict[str, list[dict[str, Any]]] = {}
         self.down = False
         self.retains = 0
+        self.get_status: int | None = None
 
     async def retain_batch(self, *, bank_id: str, items: list[dict[str, Any]], **_: Any) -> Any:
         if self.down:
@@ -49,6 +50,10 @@ class FakeEngine:
         return {"results": rows}
 
     async def get_memory(self, *, bank_id: str, memory_id: str) -> Any:
+        if self.get_status is not None:
+            req = httpx.Request("GET", "http://x")
+            resp = httpx.Response(self.get_status, request=req)
+            raise httpx.HTTPStatusError("refused", request=req, response=resp)
         for i in self.banks.get(bank_id, []):
             if i["document_id"] == memory_id:
                 return {"document_id": memory_id, "text": i["content"], "tags": i["tags"]}
@@ -211,6 +216,22 @@ def test_get_by_id_operator_reads_any_bank(
     assert c.get(f"/api/memory2/{saved['id']}", headers=op).json()["text"] == "mine"
     assert c.get(f"/api/memory2/{shared['id']}", headers=op).json()["text"] == "all"
     assert c.get("/api/memory2/nope", headers=op).status_code == 404
+
+
+@pytest.mark.parametrize(("status", "answer"), [(400, 404), (422, 404), (500, 503), (502, 503)])
+def test_get_by_id_an_id_the_engine_rejects_is_not_found(
+    app: FastAPI,
+    engine: FakeEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    answer: int,
+) -> None:
+    """#4599: a 4xx for a bad id is not found; only a 5xx or a dead engine is 503."""
+    c = TestClient(app)
+    op = _operator(monkeypatch)
+    engine.get_status = status
+    r = c.get("/api/memory2/not-a-uuid", headers=op)
+    assert r.status_code == answer, r.text
 
 
 def test_get_by_id_agent_only_within_its_grants(app: FastAPI) -> None:

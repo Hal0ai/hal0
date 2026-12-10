@@ -293,7 +293,9 @@ async def _get(client: MemoryEngine, bank: str, memory_id: str) -> dict[str, Any
             )
             return found
     except httpx.HTTPStatusError as exc:
-        if exc.response.status_code == 404:
+        # 404: no such id. 400/422: the engine refused the id itself (not a
+        # UUID), which is also "no such memory" (#4599). 5xx stays unavailable.
+        if exc.response.status_code in (400, 404, 422):
             return None
         raise MemoryUnavailable(f"the memory engine did not answer: {type(exc).__name__}") from exc
     except (TimeoutError, OSError, httpx.HTTPError) as exc:
