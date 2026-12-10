@@ -57,6 +57,7 @@ const stub = (revokeStatus = 200) => {
     vi.fn().mockImplementation((url: string, init?: RequestInit) => {
       const method = init?.method ?? 'GET'
       calls.push({ url, method })
+      if (method === 'POST' && url.endsWith('/rotate')) return Promise.resolve(json({ key: 'h0k_new', warning: 'shown once' }))
       if (method === 'POST' && url.endsWith('/revoke')) {
         return Promise.resolve(revokeStatus === 200 ? json({ ...ROWS[0], revoked_at: T }) : json({ detail: 'nope' }, revokeStatus))
       }
@@ -157,6 +158,24 @@ describe('revoking', () => {
     await settle()
     expect(row('laptop').querySelector('.u-mark')?.getAttribute('data-tip')).toBe(COPY.state.active)
     expect(button(row('laptop'), 'Revoke')).toBeTruthy()
+    m.unmount()
+  })
+})
+
+describe('rotating', () => {
+  test('test_rotate_asks_first_and_sends_nothing_until_confirmed', async () => {
+    const m = await open()
+    await click(button(row('laptop'), COPY.action.rotate))
+    const modal = document.querySelector('.u-modal')!
+    expect(modal.textContent).toContain('Rotate the key of laptop?')
+    expect(modal.textContent).toContain('The old key cannot be brought back')
+    expect(calls.some((c) => c.url.endsWith('/rotate'))).toBe(false)
+    await click(button(modal, COPY.action.cancel))
+    expect(calls.some((c) => c.url.endsWith('/rotate'))).toBe(false)
+    await click(button(row('laptop'), COPY.action.rotate))
+    await click(button(document.querySelector('.u-modal')!, COPY.action.rotateKey))
+    await settle()
+    expect(calls.filter((c) => c.url.endsWith('/rotate')).length).toBe(1)
     m.unmount()
   })
 })
