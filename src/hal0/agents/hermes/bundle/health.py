@@ -54,13 +54,21 @@ def health() -> dict[str, Any]:
     }
 
 
-def report_health() -> dict[str, Any]:
-    """Post the health to hal0 with the profile's key. Never raises."""
+def report_health(pinned: _http.Pinned | None = None) -> dict[str, Any]:
+    """Post the health to hal0 with the profile's key. Never raises.
+
+    ``pinned`` is for a background thread that has no profile scope to read.
+    """
     report = health()
-    name = _http.agent_name()
+    try:
+        name = pinned.agent if pinned is not None else _http.agent_name()
+    except Exception as exc:
+        log.debug("plugin-health name not read: %s", type(exc).__name__)
+        return report
     if name:
         try:
-            _http.call("POST", f"/api/agents/{_http.quote(name)}/plugin-health", report)
+            extra = {} if pinned is None else {"pinned": pinned}
+            _http.call("POST", f"/api/agents/{_http.quote(name)}/plugin-health", report, **extra)
         except Exception as exc:
             log.debug("plugin-health post failed: %s", type(exc).__name__)
     return report

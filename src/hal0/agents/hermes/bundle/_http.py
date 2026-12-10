@@ -16,6 +16,7 @@ import stat
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from typing import Any
 
 DEFAULT_BASE = "http://127.0.0.1:8080"
@@ -82,9 +83,33 @@ def project() -> str | None:
     return _env("HAL0_PROJECT") or None
 
 
+@dataclass(frozen=True)
+class Pinned:
+    """What a background thread needs from the profile, read once in a thread that has the scope.
+
+    Inside the gateway the profile's ``HAL0_*`` names resolve only where Hermes
+    has bound the profile's secret scope (a turn, plugin load); a thread started
+    later has none, and on a multiplexed gateway a read there raises. The key
+    itself is not held: it is read from ``key_path`` on every request, so a key
+    rotated at the same path works.
+    """
+
+    base: str
+    key_path: str | None
+    agent: str
+
+
+def pin() -> Pinned:
+    """Read the base address, key file path and agent name now, through the scope."""
+    return Pinned(base_url(), _env("HAL0_AGENT_KEY_FILE"), agent_name())
+
+
 def agent_key() -> str | None:
     """The key from the key file, or ``None`` when no key file is configured."""
-    path = _env("HAL0_AGENT_KEY_FILE")
+    return _read_key(_env("HAL0_AGENT_KEY_FILE"))
+
+
+def _read_key(path: str | None) -> str | None:
     if not path:
         return None
     try:
@@ -123,12 +148,13 @@ def quote(segment: str) -> str:
     return urllib.parse.quote(str(segment), safe="")
 
 
-def _address(path: str) -> str:
+def _address(path: str, base_address: str | None = None) -> str:
     """The request address for ``path``; refuses one that is not on the base."""
+    base_address = base_url() if base_address is None else base_address
     if not path.startswith("/") or path.startswith("//"):
         raise ValueError("request path must start with one '/'")
-    base = urllib.parse.urlsplit(base_url())
-    url = urllib.parse.urlsplit(base_url() + path)
+    base = urllib.parse.urlsplit(base_address)
+    url = urllib.parse.urlsplit(base_address + path)
     if base.scheme not in ("http", "https") or not base.hostname:
         raise ValueError("hal0 address must be http or https with a host")
     if (url.scheme, url.hostname, url.port, url.username) != (
@@ -174,14 +200,16 @@ def call(
     *,
     timeout: float = 5.0,
     accept: str = "application/json",
+    pinned: Pinned | None = None,
 ) -> Any:
-    """Send one request. Raises :class:`Hal0Error` for an HTTP error (a redirect
+    """Send one request. With ``pinned`` the address and key path come from it and
+    the profile scope is not read (for a thread that has none). Raises :class:`Hal0Error` for an HTTP error (a redirect
     included), :class:`KeyFileError` for a failed key check, ``OSError`` when
     hal0 cannot be reached, ``ValueError`` for a path or address that is refused
     (checked before the key is read)."""
-    url = _address(path)
-    key = agent_key()
-    if key is None and _scope_reader() is not None:
+    url = _address(path, pinned.base if pinned is not None else None)
+    key = _read_key(pinned.key_path) if pinned is not None else agent_key()
+    if key is None and (pinned is not None or _scope_reader() is not None):
         raise Hal0Error(401, "the profile's secret scope has no HAL0_AGENT_KEY_FILE")
     headers = {"Accept": accept}
     data = None
