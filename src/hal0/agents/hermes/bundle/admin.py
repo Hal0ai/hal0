@@ -14,7 +14,6 @@ says ``granted_tools`` is ``not_listed`` until then.
 
 from __future__ import annotations
 
-import contextvars
 import json
 import logging
 import threading
@@ -37,14 +36,22 @@ RETRY_FIRST_S = 2.0
 RETRY_MAX_S = 60.0
 
 _retry_lock = threading.Lock()
-_retrying = False
+_retrying: set[object] = set()
 
 
-def _rpc(method: str, params: dict[str, Any], session_id: str = "") -> Any:
+def _rpc(
+    method: str,
+    params: dict[str, Any],
+    session_id: str = "",
+    pinned: _http.Pinned | None = None,
+) -> Any:
     body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
     # The session the call is made in lets hal0 tell which chat a queued call came from.
     headers = {"X-Hal0-Session": session_id} if session_id else None
-    answer = _http.call("POST", "/mcp", body, timeout=15.0, accept=_ACCEPT, headers=headers)
+    extra = {} if pinned is None else {"pinned": pinned}
+    answer = _http.call(
+        "POST", "/mcp", body, timeout=15.0, accept=_ACCEPT, headers=headers, **extra
+    )
     if not isinstance(answer, dict):
         raise _http.Hal0Error(502, "hal0 answer was not a JSON-RPC reply")
     if "error" in answer:
@@ -52,9 +59,9 @@ def _rpc(method: str, params: dict[str, Any], session_id: str = "") -> Any:
     return answer.get("result")
 
 
-def granted_tools() -> list[dict[str, Any]]:
+def granted_tools(pinned: _http.Pinned | None = None) -> list[dict[str, Any]]:
     """The tools hal0 lists for this profile's key, minus the always-on ones."""
-    result = _rpc("tools/list", {})
+    result = _rpc("tools/list", {}, pinned=pinned)
     tools = result.get("tools") if isinstance(result, dict) else None
     if not isinstance(tools, list):
         raise _http.Hal0Error(502, "hal0 tool list was malformed")
@@ -101,9 +108,13 @@ def _register_all(ctx: Any, tools: list[dict[str, Any]]) -> None:
         ctx.register_tool(tool["name"], _TOOLSET, schema, _tool(tool["name"]))
 
 
-def _retry(ctx: Any) -> None:
+def _retry_key(ctx: Any, pinned: _http.Pinned | None) -> object:
+    """One retry per profile: a multiplexed gateway loads this plugin once per profile."""
+    return (pinned.agent, pinned.base, pinned.key_path) if pinned is not None else id(ctx)
+
+
+def _retry(ctx: Any, pinned: _http.Pinned | None = None) -> None:
     """List again, waiting longer each time, until it works; then register and report."""
-    global _retrying
     wait = RETRY_FIRST_S
     last: tuple[str, int] | None = None
     try:
@@ -111,7 +122,7 @@ def _retry(ctx: Any) -> None:
             time.sleep(wait)
             wait = min(wait * 2, RETRY_MAX_S)
             try:
-                tools = granted_tools()
+                tools = granted_tools(pinned)
             except Exception as exc:
                 # The reason is the type (and hal0's status): a message could carry a key.
                 reason = (type(exc).__name__, int(getattr(exc, "status", 0) or 0))
@@ -124,37 +135,40 @@ def _retry(ctx: Any) -> None:
                 continue
             _register_all(ctx, tools)
             health.set_granted_tools("listed")
-            health.report_health()
+            health.report_health(pinned)
             log.info("hal0 granted tools listed after a retry: %d", len(tools))
             return
     finally:
         with _retry_lock:
-            _retrying = False
+            _retrying.discard(_retry_key(ctx, pinned))
 
 
-def _start_retry(ctx: Any) -> None:
-    global _retrying
+def _start_retry(ctx: Any, pinned: _http.Pinned | None = None) -> None:
+    key = _retry_key(ctx, pinned)
     with _retry_lock:
-        if _retrying:
+        if key in _retrying:
             return
-        _retrying = True
-    # Hermes binds the profile's secret scope in a context variable
-    # (hermes_scope._STATE), so a plain thread cannot read HAL0_* and every
-    # listing would fail. The thread runs in a copy of this thread's context.
-    snapshot = contextvars.copy_context()
+        _retrying.add(key)
+    # The thread reads no profile setting: Hermes binds the profile's secret
+    # scope per turn and at load, and a later read with none bound raises on a
+    # multiplexed gateway (a copy of the load-time context does not help). It
+    # gets the address, key file path and name that register read in a thread
+    # that had the scope.
     threading.Thread(
-        target=snapshot.run, args=(_retry, ctx), daemon=True, name="hal0-granted-tools"
+        target=_retry, args=(ctx, pinned), daemon=True, name="hal0-granted-tools"
     ).start()
 
 
 def register(ctx: Any) -> None:
+    pinned: _http.Pinned | None = None
     try:
-        tools = granted_tools()
+        pinned = _http.pin()
+        tools = granted_tools(pinned)
     except Exception as exc:
         # The reason is the exception's type: a message could carry a key.
         log.warning("hal0 granted tools not listed: %s", type(exc).__name__)
         health.set_granted_tools("not_listed")
-        _start_retry(ctx)
+        _start_retry(ctx, pinned)
         return
     health.set_granted_tools("listed")
     _register_all(ctx, tools)

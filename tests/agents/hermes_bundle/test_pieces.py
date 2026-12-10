@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 
 from hal0.agents.hermes.bundle import _http, memory, provider, runs
 from hal0.agents.hermes.bundle import admin as admin_piece
@@ -281,22 +282,50 @@ def test_one_retry_thread_at_a_time(ctx: FakeCtx, monkeypatch) -> None:
             pass
 
     monkeypatch.setattr(admin.threading, "Thread", FakeThread)
-    monkeypatch.setattr(admin, "_retrying", False)
+    monkeypatch.setattr(admin, "_retrying", set())
     _REAL_START(ctx)
     _REAL_START(ctx)
     assert len(started) == 1 and started[0]["daemon"] is True
+    # A second profile on the same (multiplexed) gateway gets its own thread and its own values.
+    one = _http.Pinned("http://127.0.0.1:1", "/keys/one", "one")
+    two = _http.Pinned("http://127.0.0.1:2", "/keys/two", "two")
+    for pinned in (one, two, one):
+        _REAL_START(FakeCtx(), pinned)
+    pinned_args = [kw["args"][1] for kw in started[1:]]
+    assert pinned_args == [one, two]
 
 
-def _bound_scope(monkeypatch, bound):
-    """A stand-in for the pin's ``agent.secret_scope``: reads work only where ``bound`` is set,
-    the way ``hermes_scope._STATE`` (a ContextVar) binds a profile to a thread's context."""
+def test_the_pinned_form_holds_a_path_never_a_key_and_stays_in_admin_and_health(
+    tmp_path,
+) -> None:
+    from pathlib import Path
+
+    key = tmp_path / "key"
+    key.write_text("h0k_NEVER\n")
+    assert "h0k_NEVER" not in repr(_http.Pinned("http://x:1", str(key), "a"))
+    bundle_dir = Path(_http.__file__).parent
+    users = {
+        p.name
+        for p in bundle_dir.glob("*.py")
+        if "pinned=" in p.read_text() or "Pinned" in p.read_text()
+    }
+    assert users == {"_http.py", "admin.py", "health.py"}  # the other pieces read the scope
+
+
+def _bound_scope(monkeypatch, bound, values):
+    """A stand-in for the pin's ``agent.secret_scope`` on a multiplexed gateway: reads work
+    only where ``bound`` is set (the registering call); anywhere else they raise, a plain
+    thread and a copy of the context taken afterwards alike."""
     import sys
     import types
 
+    class UnscopedSecretError(RuntimeError):
+        pass
+
     def get_secret(name: str, default: str | None = None) -> str | None:
         if not bound.get():
-            raise RuntimeError("no profile secret scope")
-        return {"HAL0_AGENT_NAME": "worker"}.get(name, default)
+            raise UnscopedSecretError(name)
+        return values.get(name, default)
 
     pkg = types.ModuleType("agent")
     mod = types.ModuleType("agent.secret_scope")
@@ -306,57 +335,95 @@ def _bound_scope(monkeypatch, bound):
     monkeypatch.setitem(sys.modules, "agent.secret_scope", mod)
 
 
-def test_a_plain_thread_cannot_read_the_scope_but_the_retry_runs_in_the_registering_context(
-    ctx: FakeCtx, monkeypatch, caplog
+class _Reply:
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    def __enter__(self) -> _Reply:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def read(self, _n: int = -1) -> bytes:
+        return self._data
+
+
+def test_the_retry_reads_no_profile_setting_so_it_works_on_a_multiplexed_gateway(
+    ctx: FakeCtx, monkeypatch, tmp_path
 ) -> None:
     import contextvars
     import threading
 
     from hal0.agents.hermes.bundle import admin, health
 
+    key_file = tmp_path / "key"
+    key_file.write_text("h0k_ROTATABLE\n")
+    key_file.chmod(0o600)
+    # tests/agents/conftest.py fakes geteuid() as 0; the key check needs the real account.
+    monkeypatch.setattr(os, "geteuid", lambda: key_file.stat().st_uid)
     bound: contextvars.ContextVar[bool] = contextvars.ContextVar("bound", default=False)
-    _bound_scope(monkeypatch, bound)
+    _bound_scope(
+        monkeypatch,
+        bound,
+        {
+            "HAL0_API_BASE": "http://127.0.0.1:9",
+            "HAL0_AGENT_KEY_FILE": str(key_file),
+            "HAL0_AGENT_NAME": "worker",
+        },
+    )
     health.reset()
+    seen: list[tuple[str, str, str | None]] = []
     up = {"yes": False}
 
-    def call(method: str, path: str, body: dict | None = None, **_: object):
-        _http.agent_name()  # every request reads the profile scope first
-        if not up["yes"]:
-            raise OSError("connection refused")
-        if path == "/mcp":
-            return _listing("slot_list")
-        return {"ok": True}
+    class Opener:
+        def open(self, req, timeout: float = 0):
+            if not up["yes"]:
+                raise OSError("connection refused")
+            seen.append((req.method, req.full_url, req.get_header("Authorization")))
+            if req.full_url.endswith("/mcp"):
+                return _Reply(json.dumps(_listing("slot_list")).encode())
+            return _Reply(b'{"ok": true}')
 
-    monkeypatch.setattr(_http, "call", call)
+    monkeypatch.setattr(_http, "_opener", Opener())
     monkeypatch.setattr(admin.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(admin, "_retrying", False)
-    bound.set(True)  # the registering thread has the profile bound
+    monkeypatch.setattr(admin, "_retrying", set())
+    monkeypatch.setattr(admin, "_start_retry", _REAL_START)
 
-    # The old way: a plain thread starts with an empty context, so the listing fails at the read.
-    seen: list[BaseException] = []
+    token = bound.set(True)  # only the registering call has the profile bound
+    try:
+        admin.register(ctx)  # hal0 is down: nothing registered, a retry thread starts
+    finally:
+        bound.reset(token)
+    assert ctx.tools == {}
 
-    def plain() -> None:
+    # What the old code did, a plain thread and a copy of the context taken now, cannot read.
+    failures: list[BaseException] = []
+
+    def listing() -> None:
         try:
             admin.granted_tools()
         except BaseException as exc:
-            seen.append(exc)
+            failures.append(exc)
 
-    t = threading.Thread(target=plain)
-    t.start()
-    t.join(5)
-    assert seen and isinstance(seen[0], _http.Hal0Error) and seen[0].status == 401
+    plain = threading.Thread(target=listing)
+    plain.start()
+    plain.join(5)
+    copied = threading.Thread(target=contextvars.copy_context().run, args=(listing,))
+    copied.start()
+    copied.join(5)
+    assert len(failures) == 2
+    assert all(isinstance(f, _http.Hal0Error) and f.status == 401 for f in failures)
 
-    # The fixed way: register fails (hal0 not up), the thread runs in a copy of this context.
-    admin.register(ctx)
-    assert ctx.tools == {}
-    # conftest stubs _start_retry; start the real one.
-    _REAL_START(ctx)
     up["yes"] = True
     for thread in threading.enumerate():
         if thread.name == "hal0-granted-tools":
             thread.join(10)
     assert set(ctx.tools) == {"slot_list"}
     assert health.health()["granted_tools"] == "listed"
+    # The key was read from the file by the thread, and the health post used the pinned name.
+    assert seen[0][2] == "Bearer h0k_ROTATABLE"
+    assert any(u.endswith("/api/agents/worker/plugin-health") for _m, u, _a in seen)
 
 
 def test_retry_failures_are_logged_at_warning_when_they_start_or_change(

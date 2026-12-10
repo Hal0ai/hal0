@@ -54,7 +54,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> Calls:
     from hal0.agents.hermes.bundle import admin
 
     # No real thread in a test: the retry tests drive admin._retry themselves.
-    monkeypatch.setattr(admin, "_start_retry", lambda ctx: None)
+    monkeypatch.setattr(admin, "_start_retry", lambda ctx, pinned=None: None)
     return fake
 
 
