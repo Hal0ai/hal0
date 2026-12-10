@@ -5,7 +5,7 @@ from pathlib import Path
 import yaml
 
 from hal0.agents.hermes import bundle
-from hal0.agents.hermes.bundle import health
+from hal0.agents.hermes.bundle import _http, health
 
 from .conftest import Calls, FakeCtx
 
@@ -50,3 +50,48 @@ def test_plugin_declares_the_hermes_api_from_f0() -> None:
     manifest = yaml.safe_load(Path(bundle.__file__).with_name("plugin.yaml").read_text())
     assert manifest["hermes_plugin_api"] == health.HERMES_PLUGIN_API == "0.23.3"
     assert set(health.PIECES) == {"provider", "memory", "map", "runs", "events", "admin"}
+
+
+def test_two_profiles_in_one_process_each_report_their_own_state(calls: Calls, monkeypatch) -> None:
+    """A multiplexed gateway loads the plugin once per profile in one process."""
+    from hal0.agents.hermes.bundle import admin, memory
+
+    monkeypatch.setattr(admin, "_start_retry", lambda ctx, pinned=None: None)
+    real_listing = admin.granted_tools
+
+    def listing(pinned=None):
+        if _http.agent_name() == "alpha":
+            raise OSError("hal0 is not answering")
+        return real_listing(pinned)
+
+    calls.answers[("POST", "/mcp")] = {"result": {"tools": []}}
+    monkeypatch.setattr(admin, "granted_tools", listing)
+
+    monkeypatch.setenv("HAL0_AGENT_NAME", "alpha")
+    bundle.register(FakeCtx())
+    monkeypatch.setenv("HAL0_AGENT_NAME", "beta")
+    monkeypatch.setattr(memory, "register", lambda _: 1 / 0)  # beta's memory piece degrades
+    bundle.register(FakeCtx())
+
+    posted = {
+        path: body for method, path, body in calls.log if path.endswith("/plugin-health") and body
+    }
+    alpha = posted["/api/agents/alpha/plugin-health"]
+    beta = posted["/api/agents/beta/plugin-health"]
+    assert alpha["granted_tools"] == "not_listed" and beta["granted_tools"] == "listed"
+    assert alpha["pieces"]["memory"] == "loaded" and alpha["degraded"] == []
+    assert beta["pieces"]["memory"] == "degraded:memory"
+    assert health.health("alpha")["granted_tools"] == "not_listed"
+    assert health.health("beta")["granted_tools"] == "listed"
+    assert health.health("gamma")["pieces"]["memory"] == "missing"
+
+
+def test_register_warns_once_when_no_profile_is_in_scope(monkeypatch, caplog):
+    from hal0.agents.hermes import bundle
+
+    monkeypatch.setattr(bundle, "current_profile", lambda: "")
+    monkeypatch.setattr(bundle, "load_piece", lambda *a, **k: None)
+    monkeypatch.setattr(bundle, "report_health", lambda *a, **k: None)
+    with caplog.at_level("WARNING", logger="hal0.bundle"):
+        bundle.register(object())
+    assert sum("no profile in scope" in r.message for r in caplog.records) == 1

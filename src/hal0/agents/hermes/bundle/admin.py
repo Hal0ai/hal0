@@ -134,7 +134,7 @@ def _retry(ctx: Any, pinned: _http.Pinned | None = None) -> None:
                 last = reason
                 continue
             _register_all(ctx, tools)
-            health.set_granted_tools("listed")
+            health.set_granted_tools("listed", pinned.agent if pinned else None)
             health.report_health(pinned)
             log.info("hal0 granted tools listed after a retry: %d", len(tools))
             return
@@ -161,14 +161,15 @@ def _start_retry(ctx: Any, pinned: _http.Pinned | None = None) -> None:
 
 def register(ctx: Any) -> None:
     pinned: _http.Pinned | None = None
+    profile = health.current_profile()  # read here, where the profile scope is bound
     try:
         pinned = _http.pin()
         tools = granted_tools(pinned)
     except Exception as exc:
         # The reason is the exception's type: a message could carry a key.
         log.warning("hal0 granted tools not listed: %s", type(exc).__name__)
-        health.set_granted_tools("not_listed")
+        health.set_granted_tools("not_listed", profile)
         _start_retry(ctx, pinned)
         return
-    health.set_granted_tools("listed")
+    health.set_granted_tools("listed", profile)
     _register_all(ctx, tools)
