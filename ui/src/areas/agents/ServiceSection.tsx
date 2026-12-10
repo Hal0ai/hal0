@@ -7,7 +7,7 @@ import {
   useRestartHermes,
   useSetCommandApprovals,
 } from '../../api/v2/agents'
-import { Banner, Button, ConfirmModal, IconButton, Segmented } from '../../ui'
+import { Button, ConfirmModal, IconButton, Segmented, toast } from '../../ui'
 import { toActivityRuns } from '../../app/links'
 import { useRoute } from '../../app/route'
 import { COPY, fill } from './copy'
@@ -33,23 +33,30 @@ export function ServiceSection() {
   const [loosen, setLoosen] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
 
-  const act = async (run: Action, done: string) => {
+  const why = (e: unknown) => (e instanceof Error && e.message ? e.message : String(COPY.text.actionFailed))
+  /** Run one action; a failure is toasted in that action's own words (1.9 agents-overview). */
+  const act = async (run: Action, done: string, failed: string) => {
     setNote(null)
     try {
       await run()
       setNote(done)
-    } catch {
-      // The hook keeps the message; the banner below shows it.
+    } catch (e) {
+      toast(fill(failed, { why: why(e) }))
     }
   }
-  const error = restart.error ?? gateway.error ?? repair.error ?? setMode.error
+  const setApprovals = (mode: string) => {
+    void setMode.run({ mode }).catch((e) => toast(fill(String(COPY.text.approvalsFailed), { why: why(e) })))
+  }
+  const doRestart = () => void act(() => restart.run(), String(COPY.text.restartDone), String(COPY.text.restartFailed))
+  const doGateway = () => void act(() => gateway.run(), String(COPY.text.restartDone), String(COPY.text.gatewayFailed))
+  const doRepair = () => void act(() => repair.run(), String(COPY.text.repairQueued), String(COPY.text.repairFailed))
   const data = approvals.status === 'ok' ? approvals.data : null
   const current = data?.effective ?? null
   const modes = data?.allowed ?? []
   const pick = (mode: string) => {
     if (!data || mode === current) return
     if (STRICT_FIRST.indexOf(mode) > STRICT_FIRST.indexOf(current ?? mode)) setLoosen(mode)
-    else void setMode.run({ mode }).catch(() => undefined)
+    else setApprovals(mode)
   }
 
   return (
@@ -59,8 +66,8 @@ export function ServiceSection() {
       <HermesStatus
         mode={current}
         busy={gateway.pending || setMode.pending}
-        restartGateway={() => void act(() => gateway.run(), String(COPY.text.restartDone))}
-        resync={(mode) => void setMode.run({ mode }).catch(() => undefined)}
+        restartGateway={doGateway}
+        resync={setApprovals}
       />
       {pending > 0 ? (
         <Button variant="ghost" size="sm" icon="link" onClick={() => { go(toActivityRuns()) }}>
@@ -68,12 +75,11 @@ export function ServiceSection() {
         </Button>
       ) : null}
       <div className="agents-service-actions">
-        <IconButton icon="refresh" label={COPY.tip.restartHermes} pending={restart.pending} onClick={() => void act(() => restart.run(), String(COPY.text.restartDone))} />
-        <IconButton icon="link" label={COPY.tip.restartGateway} pending={gateway.pending} onClick={() => void act(() => gateway.run(), String(COPY.text.restartDone))} />
-        <IconButton icon="tool" label={COPY.tip.repairHermes} pending={repair.pending} onClick={() => void act(() => repair.run(), String(COPY.text.repairQueued))} />
+        <IconButton icon="refresh" label={COPY.tip.restartHermes} pending={restart.pending} onClick={doRestart} />
+        <IconButton icon="link" label={COPY.tip.restartGateway} pending={gateway.pending} onClick={doGateway} />
+        <IconButton icon="tool" label={COPY.tip.repairHermes} pending={repair.pending} onClick={doRepair} />
       </div>
-      {error ? <Banner tone="err" title={error} /> : null}
-      {note && !error ? <p className="agents-note">{note}</p> : null}
+      {note ? <p className="agents-note">{note}</p> : null}
 
       {data ? (
         <div className="agents-approvals">
@@ -93,7 +99,14 @@ export function ServiceSection() {
             ))}
           </ul>
           {data.in_sync === false && data.rendered ? (
-            <p className="agents-note">{fill(String(COPY.text.approvalsDrift), { rendered: data.rendered, effective: data.effective })}</p>
+            <p className="agents-note">
+              {fill(String(COPY.text.approvalsDrift), { rendered: data.rendered, effective: data.effective })}
+              {current ? (
+                <Button variant="ghost" size="sm" icon="refresh" pending={setMode.pending} tip={fill(String(COPY.text.resyncTip), { mode: current })} onClick={() => setApprovals(current)}>
+                  {String(COPY.action.resync)}
+                </Button>
+              ) : null}
+            </p>
           ) : null}
         </div>
       ) : null}
@@ -105,7 +118,12 @@ export function ServiceSection() {
         cancelLabel={String(COPY.action.keepApprovals)}
         onClose={() => setLoosen(null)}
         onConfirm={async () => {
-          if (loosen) await setMode.run({ mode: loosen })
+          if (!loosen) return
+          try {
+            await setMode.run({ mode: loosen })
+          } catch (e) {
+            toast(fill(String(COPY.text.approvalsFailed), { why: why(e) }))
+          }
         }}
       >
         <p>{String(COPY.text.loosenBody)}</p>
