@@ -131,3 +131,20 @@ def test_create_agent_validates_name(client: TestClient) -> None:
     )
     assert bad.status_code == 400
     assert client.get("/api/identity/agents").status_code == 401
+
+
+@pytest.mark.parametrize("name", ["admin", "anonymous", "shared", "unresolved", "hal0", "hal0-cli"])
+def test_create_agent_refuses_a_reserved_name(client: TestClient, name: str) -> None:
+    r = client.post("/api/identity/agents", json={"name": name, "kind": "generic-mcp"}, headers=OP)
+    assert r.status_code == 400
+    assert "reserved" in r.text
+    assert (
+        client.get("/api/identity/agents", headers=OP).json()["agents"][0]["name"] == "claude-code"
+    )
+
+
+def test_create_agent_accepts_hermes(client: TestClient) -> None:
+    r = client.post(
+        "/api/identity/agents", json={"name": "hermes", "kind": "hermes-profile"}, headers=OP
+    )
+    assert r.status_code == 201

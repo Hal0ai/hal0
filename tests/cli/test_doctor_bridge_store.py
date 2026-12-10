@@ -352,3 +352,27 @@ def test_a_revoked_client_under_a_reserved_name_passes(
     c = da.check_bridge_store(path=db, enabled=True)
     assert c.status == "pass", c.detail
     assert "unknown" not in c.detail
+
+
+def test_reserved_agent_names_row_names_stored_agents_and_never_renames(tmp_path: Path) -> None:
+    from hal0.db.connection import connect, tx
+    from hal0.identity import Grants, IdentityStore
+
+    db = tmp_path / "hal0.db"
+    store = IdentityStore(db)
+    store.create_agent("claude-code", "claude-code", Grants())
+    ok = da.check_reserved_agent_names(path=db)
+    assert ok.status == "pass"
+    with connect(db) as conn, tx(conn):
+        conn.execute(
+            "INSERT INTO identity_agent (name, kind, grants, created_at) VALUES (?,?,?,?)",
+            ("shared", "claude-code", "{}", "2026-01-01T00:00:00+00:00"),
+        )
+    c = da.check_reserved_agent_names(path=db)
+    assert c.status == "warn"
+    assert "'shared'" in c.detail and "'claude-code'" not in c.detail
+    assert store.get_agent("shared") is not None
+
+
+def test_reserved_agent_names_row_passes_without_a_database(tmp_path: Path) -> None:
+    assert da.check_reserved_agent_names(path=tmp_path / "none.db").status == "pass"

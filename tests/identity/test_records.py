@@ -95,3 +95,53 @@ def test_reserved_agent_names_are_refused(tmp_path: Path, name: str) -> None:
     with pytest.raises(ValueError, match="reserved"):
         store.create_agent(name, "claude-code", Grants())
     assert store.get_agent(name) is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "operator",
+        "unknown",
+        "admin",
+        "anonymous",
+        "shared",
+        "unresolved",
+        "hal0",
+        "hal0-cli",
+        "hal0x",
+    ],
+)
+def test_every_reserved_name_and_prefix_is_refused(tmp_path: Path, name: str) -> None:
+    store = IdentityStore(tmp_path / "hal0.db")
+    with pytest.raises(ValueError, match="reserved"):
+        store.create_agent(name, "claude-code", Grants())
+    assert store.get_agent(name) is None
+
+
+def test_hermes_prefix_is_reserved_and_hermes_itself_is_not() -> None:
+    from hal0.identity import is_reserved_agent_name
+
+    assert is_reserved_agent_name("hermes__work")
+    assert not is_reserved_agent_name("hermes")
+    assert not is_reserved_agent_name("pi")
+
+
+def test_hermes_is_accepted(tmp_path: Path) -> None:
+    store = IdentityStore(tmp_path / "hal0.db")
+    assert store.create_agent("hermes", "hermes-profile", Grants()).name == "hermes"
+
+
+def test_a_stored_agent_under_a_reserved_name_still_loads(tmp_path: Path) -> None:
+    db = tmp_path / "hal0.db"
+    store = IdentityStore(db)
+    from hal0.db.connection import connect, tx
+
+    with connect(db) as conn, tx(conn):
+        conn.execute(
+            "INSERT INTO identity_agent (name, kind, grants, created_at) VALUES (?,?,?,?)",
+            ("admin", "claude-code", "{}", "2026-01-01T00:00:00+00:00"),
+        )
+    assert store.get_agent("admin") is not None
+    assert [a.name for a in store.list_agents()] == ["admin"]
+    install, _ = store.add_install("admin", "laptop")
+    assert install.agent == "admin"

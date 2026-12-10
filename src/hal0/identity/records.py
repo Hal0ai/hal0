@@ -31,9 +31,18 @@ AGENT_KINDS: frozenset[str] = frozenset(
 KEY_PREFIX = "h0k_"
 MODEL_KEY_PREFIX = "h0m_"
 _NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
-#: Words other records use for "who asked" when it is not an agent. An agent
-#: cannot take one, so a name never stands in for a caller kind.
-RESERVED_AGENT_NAMES: frozenset[str] = frozenset({"operator", "unknown"})
+#: Words other records use for "who asked" or "whose memory" when it is not an
+#: agent. A NEW agent cannot take one, so a name never stands in for a caller
+#: kind or for a namespace memory treats specially: ``shared`` is the shared
+#: bank and document owner, ``unresolved`` the placeholder project, ``anonymous``
+#: and ``unknown`` the identity of a caller with none, ``admin`` the operator's
+#: own credential. ``hermes`` stays allowed: it is the default agent's name.
+RESERVED_AGENT_NAMES: frozenset[str] = frozenset(
+    {"operator", "unknown", "admin", "anonymous", "shared", "unresolved"}
+)
+#: Names starting with one of these are hal0's own (``hal0``, ``hal0-cli``) or a
+#: Hermes profile's namespace (``hermes__<profile>``).
+RESERVED_AGENT_PREFIXES: tuple[str, ...] = ("hal0", "hermes__")
 _SHARED_LEVELS = ("none", "read", "write")
 
 
@@ -103,6 +112,12 @@ def _dt(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
 
 
+def is_reserved_agent_name(name: str) -> bool:
+    """True when ``name`` is one no new agent may take. Loading a stored agent
+    never asks: an agent made before a name was reserved keeps working."""
+    return name in RESERVED_AGENT_NAMES or name.startswith(RESERVED_AGENT_PREFIXES)
+
+
 def _agent(row: sqlite3.Row) -> Agent:
     return Agent(
         name=row["name"],
@@ -144,7 +159,7 @@ class IdentityStore:
     def create_agent(self, name: str, kind: AgentKind, grants: Grants) -> Agent:
         if not _NAME_RE.match(name):
             raise ValueError(f"agent name must match {_NAME_RE.pattern}: {name!r}")
-        if name in RESERVED_AGENT_NAMES:
+        if is_reserved_agent_name(name):
             raise ValueError(f"agent name {name!r} is reserved")
         if kind not in AGENT_KINDS:
             raise ValueError(f"unknown agent kind: {kind!r}")

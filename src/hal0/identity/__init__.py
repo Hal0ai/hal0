@@ -6,6 +6,7 @@ from hal0.identity.records import (
     Grants,
     IdentityStore,
     Install,
+    is_reserved_agent_name,
 )
 
-__all__ = ["Agent", "AgentKind", "Grants", "IdentityStore", "Install"]
+__all__ = ["Agent", "AgentKind", "Grants", "IdentityStore", "Install", "is_reserved_agent_name"]
