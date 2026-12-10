@@ -7,9 +7,10 @@ import { useAreaQuery } from '../../api/v2'
 import { Banner, bytes, Button, Chip, Field, Modal, Segmented, Select, StateMark, Switch, TextInput } from '../../ui'
 import { COPY, say } from './copy'
 import {
-  commitOutcome, defaultProjector, diskShort, draftVerdict, fitOf, modelIdOf, readCommit, readPull, readRepo, readScan, readSuggestion, repoFrom, repoOk,
+  commitOutcome, defaultProjector, diskShort, draftVerdict, modelIdOf, readCommit, readPull, readRepo, readScan, readSuggestion, repoFrom, repoOk,
   type PullView, type RepoInfo, type ScanResult, type Suggestion,
 } from './addModel'
+import { fitSentence } from './feasibility'
 import { templateOptions } from './modelFacts'
 import type { ModelRow } from './rows'
 
@@ -337,8 +338,8 @@ function CatalogWay({ catalog, initial, ...rest }: WayProps & { catalog: ModelRo
             <span className="slots-add-facts" data-testid="catalog-fit">
               {bytes(pickedRow.bytes)}{' '}
               {(() => {
-                const fit = fitOf(pickedRow.bytes, rest.freeBytes)
-                return fit === 'no' ? <StateMark tone="err" tip={COPY.state.tooBig} /> : fit === 'tight' ? <StateMark tone="warn" tip={COPY.state.tight} /> : fit === 'fits' ? <StateMark tone="ok" tip={COPY.state.fits} /> : null
+                const verdict = fitSentence(pickedRow.bytes, rest.freeBytes)
+                return verdict.tone ? <StateMark tone={verdict.tone} tip={verdict.text} /> : null
               })()}
             </span>
           ) : null}
@@ -442,7 +443,7 @@ function Choose({ repo, data, freeBytes, freeDisk, job, setJob, onClose, onChang
       <Field label={COPY.label.quantisation}>
         <ul className="slots-add-list" aria-label={COPY.label.quantisation}>
           {data.variants.map((v) => {
-            const fit = fitOf(v.bytes, freeBytes)
+            const verdict = fitSentence(v.bytes, freeBytes)
             const suggested = suggestion?.quant !== null && suggestion?.quant === v.quant.toUpperCase()
             return (
               <li key={v.id} className="slots-add-row" data-testid="quant-row">
@@ -450,7 +451,8 @@ function Choose({ repo, data, freeBytes, freeDisk, job, setJob, onClose, onChang
                 <span className="slots-add-name">{v.quant || v.id}</span>
                 <span className="slots-add-facts">{bytes(v.bytes)}</span>
                 {suggested ? <Chip tone="ok">{COPY.label.suggestedMark}</Chip> : null}
-                {fit === 'no' ? <StateMark tone="err" tip={COPY.state.tooBig} /> : fit === 'tight' ? <StateMark tone="warn" tip={COPY.state.tight} /> : fit === 'fits' ? <StateMark tone="ok" tip={COPY.state.fits} /> : null}
+                {verdict.tone ? <StateMark tone={verdict.tone} tip={verdict.text} /> : null}
+                {verdict.tone && quant === v.id ? <span className={verdict.tone === 'ok' ? 'slots-fit-ok' : 'slots-fit-bad'} data-testid="quant-fit">{verdict.text}</span> : null}
               </li>
             )
           })}

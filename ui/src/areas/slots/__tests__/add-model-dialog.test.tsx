@@ -171,6 +171,21 @@ describe('add a model dialog', () => {
     m.unmount()
   })
 
+  test('each quantisation says how it fits the free memory, with the numbers', async () => {
+    replies = {
+      '/api/models/inspect': { variants: [{ id: 'm-Q8_0.gguf', quant: 'Q8_0', size_bytes: 40 * GB, complete: true }, { id: 'm-Q4_K_M.gguf', quant: 'Q4_K_M', size_bytes: 5 * GB, complete: true }], mmproj: [], drafts: [] },
+      '/api/models/suggest-quant': { quant: 'Q4_K_M', fits_now: true, reason: '' },
+    }
+    const m = dialog({ way: 'hf', repo: 'o/m-GGUF' })
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { await Promise.resolve() })
+    const rows = [...document.body.querySelectorAll<HTMLElement>('[data-testid=quant-row]')]
+    expect(rows[0].querySelector('[data-tip]')?.getAttribute('data-tip')).toBe('○ ≈ 40 GB needed · exceeds 32 GB free — will likely fail to load. Saves anyway; the slot will report the failure.')
+    expect(rows[1].querySelector('[data-tip]')?.getAttribute('data-tip')).toBe('✓ model + ceiling ≈ 5 GB · 32 GB GTT free — fits')
+    expect(q('[data-testid=quant-fit]')?.textContent).toBe('✓ model + ceiling ≈ 5 GB · 32 GB GTT free — fits')
+    m.unmount()
+  })
+
   test('a chat template can be pinned at pull time; auto sends none', async () => {
     replies = {
       '/api/models/inspect': { variants: [{ id: 'm-Q4_K_M.gguf', quant: 'Q4_K_M', size_bytes: 5 * GB, complete: true }], mmproj: [], drafts: [] },
