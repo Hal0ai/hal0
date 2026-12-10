@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { agentOfClient } from '../api/hooks/approvalOutcomes'
 import { useApproveApproval, useDenyApproval } from '../api/hooks/useAgents'
 import { useSlotRestart } from '../api/hooks/useSlots'
 import { useClearPullJob, useRetryPull } from '../api/hooks/useModels'
@@ -11,11 +12,13 @@ function line(n: Notice): string {
   switch (n.kind) {
     case 'approval':
       return (COPY.text.approvalAsk as (a: string, t: string, g: string, w: string) => string)(
-        n.approval.client_id || 'hermes',
+        agentOfClient(n.approval.client_id),
         n.approval.tool,
         firstTextArg(n.approval.args),
         waitingText(n.approval.enqueued_at),
       )
+    case 'failed-call':
+      return (COPY.text.callFailed as (a: string, t: string, e: string) => string)(n.call.agent, n.call.tool, n.call.error)
     case 'slot':
       return (COPY.text.slotFailed as (t: string) => string)(n.name)
     case 'pull':
@@ -54,6 +57,11 @@ function Row({ n }: { n: Notice }) {
               {COPY.action.deny}
             </Button>
           </>
+        ) : null}
+        {n.kind === 'failed-call' ? (
+          <Button variant="ghost" size="sm" onClick={() => n.clear()}>
+            {COPY.action.clear}
+          </Button>
         ) : null}
         {n.kind === 'pull' ? (
           <>

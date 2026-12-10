@@ -218,6 +218,52 @@ def test_a_refused_attempt_leaves_an_audit_row(tmp_path: Path) -> None:
     assert [(r["target"], r["outcome"]) for r in rows] == [(aid, "error")]
 
 
+def _audited_box(tmp_path: Path) -> _Box:
+    from hal0.activity import AuditStore
+
+    box = _Box()
+    box.app.state.audit = AuditStore(tmp_path / "audit.db")
+    box.app.state.audit.init_schema()
+    return box
+
+
+def test_a_session_approve_with_auto_is_recorded_as_automatic(tmp_path: Path) -> None:
+    box = _audited_box(tmp_path)
+    aid = box.enqueue()
+    box.client.cookies.update(_session_cookie())
+    response = box.client.post(
+        f"/api/agent/approvals/{aid}/approve", json={"choice": "approve", "auto": True}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["approval"]["auto"] is True
+    assert [r["target"] for r in box.app.state.audit.query(action="approval.auto_approve")] == [aid]
+    assert box.app.state.audit.query(action="approval.approve") == []
+
+
+def test_a_plain_approve_is_not_automatic(tmp_path: Path) -> None:
+    box = _audited_box(tmp_path)
+    aid = box.enqueue()
+    box.client.cookies.update(_session_cookie())
+    response = box.client.post(f"/api/agent/approvals/{aid}/approve")
+    assert response.json()["approval"]["auto"] is False
+    assert [r["target"] for r in box.app.state.audit.query(action="approval.approve")] == [aid]
+    assert box.app.state.audit.query(action="approval.auto_approve") == []
+
+
+def test_a_key_cannot_decide_even_when_it_says_auto(tmp_path: Path) -> None:
+    box = _audited_box(tmp_path)
+    aid = box.enqueue()
+    response = box.client.post(
+        f"/api/agent/approvals/{aid}/approve", json={"auto": True}, headers=_bearer(ADMIN_KEY)
+    )
+    _assert_refused(response, 403, "auth.forbidden")
+    assert box.pending() == [aid]
+    assert box.calls == []
+    # The refused attempt is not labelled automatic.
+    assert box.app.state.audit.query(action="approval.auto_approve") == []
+    assert len(box.app.state.audit.query(action="approval.approve")) == 1
+
+
 def test_reading_the_inbox_keeps_its_ordinary_posture() -> None:
     box = _Box()
     assert box.client.get("/api/agent/approvals").status_code == 200

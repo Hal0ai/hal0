@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { mount } from '../../test/mount'
 import { waitForDom } from '../../test/settle-queries'
@@ -11,7 +12,23 @@ let approvalsDown = false
 let slots: unknown[] = []
 let pulls: unknown[] = []
 
+class FakeStream {
+  static last: FakeStream | null = null
+  onmessage: ((e: MessageEvent<string>) => void) | null = null
+  onerror: (() => void) | null = null
+  constructor(public url: string) {
+    FakeStream.last = this
+  }
+  say(frame: unknown) {
+    this.onmessage?.({ data: JSON.stringify(frame) } as MessageEvent<string>)
+  }
+  close() {}
+}
+
 beforeEach(() => {
+  localStorage.clear()
+  FakeStream.last = null
+  vi.stubGlobal('EventSource', FakeStream)
   approvals = []
   posts = []
   approvalsDown = false
@@ -111,5 +128,36 @@ describe('bell', () => {
     await m.click('.app-bell-row[data-kind=pull] button')
     await waitForDom(() => posts.includes('/api/models/m1/pull'), 'retry post')
     m.unmount()
+  })
+  test('test_the_row_names_the_agent_not_its_client_id', async () => {
+    approvals = [{ ...queued, client_id: 'agent:hermes' }]
+    const m = mount(<Bell />)
+    await waitForDom(() => m.container.querySelector('[data-testid=bell-count]') !== null, 'count')
+    await m.click('.app-bell-btn')
+    expect(m.text()).toContain('hermes wants slot_delete')
+    expect(m.text()).not.toContain('agent:')
+    m.unmount()
+  })
+  test('test_a_call_that_failed_after_approval_comes_from_the_stream_and_stays_until_cleared', async () => {
+    const m = mount(<Bell />)
+    const es = FakeStream.last
+    expect(es?.url).toBe('/api/agent/approvals/events')
+    const failed = { id: 'f1', tool: 'slot_restart', client_id: 'agent:hermes', state: 'failed', error: 'slot.not_found', withdrawn: false }
+    act(() => {
+      es?.say({ kind: 'snapshot', entry: { ...failed, id: 'w1', withdrawn: true } })
+      es?.say({ kind: 'executed', entry: { ...failed, id: 'ok1', state: 'executed' } })
+      es?.say({ kind: 'failed', entry: failed })
+    })
+    await waitForDom(() => m.container.querySelector('[data-testid=bell-count]')?.textContent === '1', 'one failed row')
+    await m.click('.app-bell-btn')
+    expect(m.text()).toContain('hermes\'s slot_restart failed after you approved it: slot.not_found')
+    await m.click('.app-bell-row button')
+    await waitForDom(() => m.container.querySelector('.app-bell-row') === null, 'cleared')
+    m.unmount()
+    // A new page (a reload) is told of the same failure again, and it stays cleared.
+    const again = mount(<Bell />)
+    act(() => FakeStream.last?.say({ kind: 'snapshot', entry: failed }))
+    await waitForDom(() => again.container.querySelector('[data-testid=bell-count]') === null && approvals.length === 0, 'still clear')
+    again.unmount()
   })
 })

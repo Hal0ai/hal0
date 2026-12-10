@@ -33,9 +33,11 @@ class Calls:
         self.log: list[tuple[str, str, dict | None]] = []
         self.answers: dict[tuple[str, str], Any] = {}
         self.error: Exception | None = None
+        self.headers: list[dict[str, str] | None] = []
 
-    def __call__(self, method: str, path: str, body: dict | None = None, **_: Any) -> Any:
+    def __call__(self, method: str, path: str, body: dict | None = None, **kw: Any) -> Any:
         self.log.append((method, path, body))
+        self.headers.append(kw.get("headers"))
         if self.error is not None:
             raise self.error
         return self.answers.get((method, path), {"ok": True})

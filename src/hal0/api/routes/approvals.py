@@ -16,7 +16,8 @@ Endpoints
     GET    /api/agent/approvals/events     — SSE; backfill+live tail
 
 The SSE stream replays the current pending set on subscribe (so a tab
-reopened mid-flight sees the same inbox the dashboard does) then emits
+reopened mid-flight sees the same inbox the dashboard does), plus the calls
+that failed after approval in the last hour, then emits
 ``enqueued / approved / denied / executed / failed`` frames as the
 queue mutates.
 
@@ -69,6 +70,9 @@ router = APIRouter()
 # SSE keep-alive cadence — matches /api/events to keep the proxy
 # config story uniform.
 _KEEPALIVE_S: float = 15.0
+
+#: How far back a new subscriber is told of failed calls.
+_FAILED_BACKFILL_S: float = 3600.0
 
 
 class ApprovalQueueUnavailable(Hal0Error):
@@ -134,6 +138,19 @@ async def list_pending(request: Request) -> dict[str, Any]:
     return {"approvals": queue.list_pending()}
 
 
+async def _wants_auto(request: Request) -> bool:
+    """True when the body is ``{"auto": true}``: the dashboard's auto-approve switch answered.
+
+    The body is optional and read after the decider check, so a refused caller
+    never gets as far as parsing it; anything else in it is ignored.
+    """
+    try:
+        body = await request.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("auto") is True
+
+
 @router.post("/{approval_id}/approve")
 async def approve_approval(approval_id: str, request: Request) -> dict[str, Any]:
     """Approve one pending entry; the queue runs the bound executor.
@@ -144,13 +161,20 @@ async def approve_approval(approval_id: str, request: Request) -> dict[str, Any]
     behaviour is distinguishable from a stale dashboard tab.
     """
     queue = _queue(request)
+    # The audit action is fixed before the decider check; an unrefused caller
+    # decides ``auto`` below, so read the flag only for an allowed one.
+    allowed = approval_decision_refusal(request) is None
+    auto = allowed and await _wants_auto(request)
     async with record_action(
-        request, category="approval", action="approval.approve", target=approval_id
+        request,
+        category="approval",
+        action="approval.auto_approve" if auto else "approval.approve",
+        target=approval_id,
     ) as rec:
         # Inside the audit block, so a refused attempt leaves an error row.
         _require_decider(request)
         try:
-            result = await queue.approve(approval_id)
+            result = await queue.approve(approval_id, auto=auto)
         except KeyError:
             raise ApprovalNotFound(
                 f"approval {approval_id!r} not found",
@@ -161,7 +185,7 @@ async def approve_approval(approval_id: str, request: Request) -> dict[str, Any]
                 str(exc),
                 details={"approval_id": approval_id},
             ) from None
-        rec.after = {"id": approval_id, "state": result.get("state")}
+        rec.after = {"id": approval_id, "state": result.get("state"), "auto": auto}
     return {"approval": result}
 
 
@@ -206,6 +230,11 @@ async def approval_events(request: Request) -> StreamingResponse:
             # Backfill pending state so a fresh subscriber sees the
             # current inbox without polling REST first.
             for entry in queue.list_pending():
+                frame = {"kind": "snapshot", "entry": entry}
+                yield f"data: {json.dumps(frame)}\n\n"
+            # Calls approved in the last hour that then failed, so a page opened
+            # after the failure (a reload, another tab) still hears of it.
+            for entry in queue.list_recent_failed(_FAILED_BACKFILL_S):
                 frame = {"kind": "snapshot", "entry": entry}
                 yield f"data: {json.dumps(frame)}\n\n"
             while True:

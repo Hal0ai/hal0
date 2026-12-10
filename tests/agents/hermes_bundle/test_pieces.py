@@ -183,3 +183,15 @@ def test_a_run_tool_without_its_run_id_names_the_missing_argument(
         out = json.loads(ctx.tools[name]({"text": "go"}))
         assert out == {"error": "missing argument: run_id"}
     assert calls.log == []
+
+
+def test_admin_tool_call_sends_the_session_it_was_made_in(calls: Calls, ctx: FakeCtx) -> None:
+    from hal0.agents.hermes.bundle import admin
+
+    calls.answers[("POST", "/mcp")] = _listing("slot_restart")
+    admin.register(ctx)
+    calls.answers[("POST", "/mcp")] = {"result": {"content": [], "isError": False}}
+    ctx.tools["slot_restart"]({"name": "a"}, session_id="s-1", task_id="t")
+    assert calls.headers[-1] == {"X-Hal0-Session": "s-1"}
+    ctx.tools["slot_restart"]({"name": "a"})
+    assert calls.headers[-1] is None
