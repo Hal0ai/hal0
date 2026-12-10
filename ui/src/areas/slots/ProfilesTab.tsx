@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Banner, Button, Chip, ConfirmModal, EmptyState, Field, Icon, IconButton, ListGrid, Menu, Modal, Select, SlotPill, StateMark, TextInput, type Column } from '../../ui'
 import { COPY, say } from './copy'
 import { exportProfile, ImportProfile } from './ProfilePortable'
+import { flagsError } from './profileFlags'
 import { budgetError, envValue, isHalogen, REASONING_EFFORTS, setEnv, type ProfileTyped, type RuntimeOption } from './profileTyped'
 import { ctxLabel, isValidProfileName, profileMark, type ProfileRow } from './rows'
 
@@ -131,6 +132,7 @@ export function ProfileModal({ form: opened, profiles, runtimes, onClose, onActi
   const runtime = runtimes.find((r) => r.key === typed.runner)
   const halogen = isHalogen(runtime)
   const budgetProblem = budgetError(typed.budget)
+  const flagsProblem = flagsError(flags, halogen && runtime ? { knobs: runtime.knobs, denied: runtime.denied } : null)
   const startFrom = (value: string) => {
     const next = profiles.find((p) => p.name === value)
     if (!next) return
@@ -146,8 +148,8 @@ export function ProfileModal({ form: opened, profiles, runtimes, onClose, onActi
   const builtInEdit = form.kind === 'edit' && form.profile.builtIn
   // An edit keeps its own name; a duplicate needs a name of its own.
   const duplicate = profiles.some((p) => p.name === name && !(form.kind === 'edit' && p.name === form.profile.name))
-  const ready = budgetProblem === null && isValidProfileName(name) && !duplicate && (form.kind !== 'edit' ? name !== form.profile.name : true)
-  const why = ready ? null : duplicate ? COPY.tip.whyNameTaken : name === '' ? COPY.tip.whyNeedName : !isValidProfileName(name) ? COPY.tip.whyNameBad : COPY.tip.whyNameSame
+  const ready = budgetProblem === null && flagsProblem === null && isValidProfileName(name) && !duplicate && (form.kind !== 'edit' ? name !== form.profile.name : true)
+  const why = ready ? null : flagsProblem !== null ? COPY.tip.whyFlags : budgetProblem !== null ? COPY.tip.whyBudget : duplicate ? COPY.tip.whyNameTaken : name === '' ? COPY.tip.whyNeedName : !isValidProfileName(name) ? COPY.tip.whyNameBad : COPY.tip.whyNameSame
 
   const submit = async () => {
     if (!ready || pending) return
@@ -285,8 +287,8 @@ export function ProfileModal({ form: opened, profiles, runtimes, onClose, onActi
       <Field label={COPY.label.parallel}>
         <TextInput value={parallel} onChange={setParallel} mono label={COPY.label.parallel} />
       </Field>
-      <Field label={COPY.label.flags}>
-        <TextInput value={flags} onChange={setFlags} mono label={COPY.label.flags} />
+      <Field label={COPY.label.flags} error={flagsProblem ?? undefined}>
+        <TextInput value={flags} onChange={setFlags} mono invalid={flagsProblem !== null} label={COPY.label.flags} />
       </Field>
       {builtInEdit ? <p className="slots-note">{COPY.tip.builtInName}</p> : null}
       {error ? <Banner tone="err" title={error} /> : null}

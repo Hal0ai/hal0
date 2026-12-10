@@ -6,6 +6,8 @@ import { feasibilityHint } from './feasibility'
 import { useAreaQuery } from '../../api/v2'
 import { Banner, Button, Columns, bytes, ConfirmModal, Field, Meter, Modal, Segmented, Select, SlotPill, StateMark, TextInput, type Tone } from '../../ui'
 import { COPY, say } from './copy'
+import { diffFlags, envPairs } from './flagsTune.js'
+import type { ProfileTyped } from './profileTyped'
 import { ctxLabel, fits, isValidSlotName, type BackendRow, type ModelRow, type ProfileRow, type SlotJob, type SlotRow, ROUTES } from './rows'
 
 export type SlotModalKind = 'create' | 'rename' | 'delete' | 'swap' | 'profile' | 'load'
@@ -390,6 +392,25 @@ const CHANGE_KEYS: { key: string; label: string }[] = [
   { key: 'flash_attn', label: COPY.label.qtFlash },
 ]
 
+/** The typed profile fields that differ between two profiles, shown as the form shows them. */
+function typedChanges(a: ProfileTyped, b: ProfileTyped): { label: string; a: string; b: string }[] {
+  const rows: [string, string, string][] = [
+    [COPY.label.runtime, a.runner || COPY.tip.runtimeAuto, b.runner || COPY.tip.runtimeAuto],
+    [COPY.label.thinking, a.thinking, b.thinking],
+    [COPY.label.effort, a.effort, b.effort],
+    [COPY.label.budget, a.budget || COPY.tip.budgetUnlimited, b.budget || COPY.tip.budgetUnlimited],
+    [COPY.label.vision, a.vision, b.vision],
+    [COPY.label.speculation, a.speculation, b.speculation],
+  ]
+  return rows.filter(([, x, y]) => x !== y).map(([label, x, y]) => ({ label, a: x, b: y }))
+}
+
+/** Whether two flag texts differ in what they set, not in how they are spaced or ordered. */
+function flagsDiffer(a: string, b: string): boolean {
+  const d = diffFlags(b, a) as { diverged: boolean }
+  return d.diverged || JSON.stringify(envPairs(a)) !== JSON.stringify(envPairs(b))
+}
+
 const shown = (v: unknown) => (v === null || v === undefined ? '–' : String(v))
 
 function ProfileModal({ row, profiles, onClose, onConfirm }: { row: SlotRow } & Pick<SlotModalsProps, 'profiles' | 'onClose' | 'onConfirm'>) {
@@ -403,6 +424,8 @@ function ProfileModal({ row, profiles, onClose, onConfirm }: { row: SlotRow } & 
   const will = profiles.find((p) => p.name === picked)
   const rows = [
     ...(was && will ? [{ label: COPY.label.backend, a: was.backend, b: will.backend }] : []),
+    ...(was && will ? typedChanges(was.typed, will.typed) : []),
+    ...(was && will && flagsDiffer(was.flags, will.flags) ? [{ label: COPY.label.flags, a: was.flags || '–', b: will.flags || '–' }] : []),
     ...(now.status === 'ok' && next.status === 'ok'
       ? CHANGE_KEYS.map((k) => ({ label: k.label, a: shown(now.data.tune_effective?.[k.key]), b: shown(next.data.tune_effective?.[k.key]) }))
       : []),

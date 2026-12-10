@@ -99,6 +99,24 @@ describe('profiles tab', () => {
     m.unmount()
   })
 
+  test('test_a_flag_the_server_refuses_is_named_in_the_form_and_blocks_save', async () => {
+    const m = tab()
+    const duplicate = m.all('.u-list-row[data-list=profiles]:not(.u-list-head)')[0].querySelector<HTMLElement>('[aria-label=Duplicate]')
+    await act(async () => {
+      duplicate?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    })
+    const save = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find((b) => (b.textContent ?? '').trim() === 'Save')
+    expect(save?.disabled).toBe(false)
+    const flags = q('.u-modal input[aria-label=Flags]') as HTMLInputElement
+    await type(flags, '-fa on -ngl 99')
+    expect(save?.disabled).toBe(true)
+    expect(document.body.textContent).toContain('-ngl is hardware')
+    expect(document.body.querySelector('.u-modal .slots-why')?.textContent).toContain('flags')
+    await type(flags, '-fa on')
+    expect(save?.disabled).toBe(false)
+    m.unmount()
+  })
+
   test('test_delete_profile_in_use_is_refused_and_names_slots', () => {
     const m = tab()
     const yours = m.all('.u-list-row[data-list=profiles]:not(.u-list-head)')[1]
