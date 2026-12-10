@@ -112,6 +112,23 @@ describe('add an install', () => {
     m.unmount()
   })
 
+  test('test_reserved_agent_names_are_refused_with_the_list', async () => {
+    stub()
+    const m = mount(modal(null))
+    await click(btn(COPY.action.continue))
+    await click(btn(COPY.action.cantSignIn))
+    const inputs = all('input') as HTMLInputElement[]
+    await type(inputs[1], 'laptop')
+    for (const name of ['admin', 'anonymous', 'shared', 'unknown', 'unresolved', 'operator', 'hal0', 'hal0-cli']) {
+      await type(inputs[0], name)
+      expect((btn(COPY.action.showKey) as HTMLButtonElement).disabled).toBe(true)
+      expect(document.body.textContent).toContain(String(COPY.text.nameReserved))
+    }
+    await type(inputs[0], 'hermes')
+    expect((btn(COPY.action.showKey) as HTMLButtonElement).disabled).toBe(false)
+    m.unmount()
+  })
+
   test('test_key_step_shows_warning_from_response', async () => {
     stub()
     const m = await showKey(mount(modal(null)))
