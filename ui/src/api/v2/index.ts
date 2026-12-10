@@ -1,8 +1,8 @@
 import { useCallback, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { COPY } from '../../app/copy'
-import { useAuthChallengeStore } from '../../stores/useAuthChallengeStore'
-import { Hal0Error, api, isSignedOut } from '../client'
+import { promptForRefusedAction } from '../../lib/queryClient'
+import { Hal0Error, api } from '../client'
 
 export * from './endpoints'
 export { useLogout } from '../hooks/useAuthActions'
@@ -57,16 +57,12 @@ export const areaKey = (key: QueryKey): QueryKey => [...key, AREA_MARK]
 export function useAreaQuery<T>(key: QueryKey, path: string, opts: { refetchMs?: number; enabled?: boolean; select?: (raw: unknown) => T } = {}): AreaQuery<T> {
   const q = useQuery<T, Error>({
     queryKey: areaKey(key),
+    // A refused read never opens the sign-in dialog (a poll is not the operator's action): the area
+    // shows Unavailable, and the front door re-reads posture when a session is lost.
     queryFn: async () => {
-      try {
-        const raw = await api<unknown>(path)
-        const body = opts.select ? raw : unwrapRoute(path, raw)
-        return (opts.select ? opts.select(raw) : body) as T
-      } catch (e) {
-        // A refused read opens the sign-in surface; the area itself shows Unavailable.
-        if (isSignedOut(e)) useAuthChallengeStore.getState().prompt()
-        throw e
-      }
+      const raw = await api<unknown>(path)
+      const body = opts.select ? raw : unwrapRoute(path, raw)
+      return (opts.select ? opts.select(raw) : body) as T
     },
     refetchInterval: opts.refetchMs,
     enabled: opts.enabled ?? true,
@@ -108,7 +104,7 @@ export function useAreaMutation<TBody, TOut = unknown>(
           return out
         })
         .catch((e: unknown) => {
-          if (isSignedOut(e)) useAuthChallengeStore.getState().prompt()
+          promptForRefusedAction(e)
           setError(e instanceof Error ? e.message : String(e))
           throw e
         })

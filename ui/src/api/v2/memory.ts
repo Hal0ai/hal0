@@ -5,8 +5,8 @@
 // backend file that serves it, so the shared table stays one file per lane.
 import { useCallback, useRef, useState } from 'react'
 import { useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query'
-import { Hal0Error, api, isSignedOut } from '../client'
-import { useAuthChallengeStore } from '../../stores/useAuthChallengeStore'
+import { Hal0Error, api } from '../client'
+import { promptForRefusedAction } from '../../lib/queryClient'
 import { V2 } from './endpoints'
 import { areaKey, reasonFor, useAreaQuery, type AreaQuery } from './index'
 import type { Agent, Bank, MemoryItem, SlotLike } from './types'
@@ -301,7 +301,7 @@ function useMemoryMutation<TBody, TOut>(
           return out
         })
         .catch((e: unknown) => {
-          if (isSignedOut(e)) useAuthChallengeStore.getState().prompt()
+          promptForRefusedAction(e)
           setError(e instanceof Error ? e.message : String(e))
           throw e
         })
@@ -456,12 +456,7 @@ export function useMemoryPages(bank: string): MemoryPages {
     queryKey: areaKey(['memory', 'memories', bank, 'pages']),
     initialPageParam: 0,
     queryFn: async ({ pageParam }) => {
-      try {
-        return await api<unknown>(`${MEM.bankMemories(bank)}?limit=${MEMORY_PAGE}&offset=${pageParam}`)
-      } catch (e) {
-        if (isSignedOut(e)) useAuthChallengeStore.getState().prompt()
-        throw e
-      }
+      return api<unknown>(`${MEM.bankMemories(bank)}?limit=${MEMORY_PAGE}&offset=${pageParam}`)
     },
     getNextPageParam: (last, all) => {
       const rows = Array.isArray(last) ? last : list(obj(last).items)
@@ -489,12 +484,7 @@ export function useMemoryItem(id: string | null): AreaQuery<MemoryItem> {
   const q = useQuery<MemoryItem, Error>({
     queryKey: ['memory', 'item', id],
     queryFn: async () => {
-      try {
-        return toMemoryItem(await api<unknown>(V2.memory(id as string)))
-      } catch (e) {
-        if (isSignedOut(e)) useAuthChallengeStore.getState().prompt()
-        throw e
-      }
+      return toMemoryItem(await api<unknown>(V2.memory(id as string)))
     },
     enabled: id !== null,
     retry: false,
@@ -871,7 +861,7 @@ export function useMemorySearch(bank: string, query: string): AreaQuery<MemoryIt
         const raw = obj(await api<unknown>(MEM.bankRecall(bank), { method: 'POST', body: { query: q, max_tokens: 2048 } }))
         return list(raw.results).map((r) => toMemoryItem(r, bank))
       } catch (e) {
-        if (isSignedOut(e)) useAuthChallengeStore.getState().prompt()
+        promptForRefusedAction(e)
         throw e
       }
     },

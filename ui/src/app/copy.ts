@@ -13,7 +13,7 @@ export const COPY: Copy = {
     activity: 'Activity',
     settings: 'Settings',
     nav: 'Areas',
-    key: 'Admin key',
+    key: 'Key',
     keyPlaceholder: 'sign-in key',
     challengeEyebrow: 'Sign-in required',
     signedIn: 'Admin',
