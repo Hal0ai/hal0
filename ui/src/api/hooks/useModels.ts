@@ -822,6 +822,15 @@ export function usePullsList({ enabled = true }: { enabled?: boolean } = {}) {
   return { jobs, hasActive, ...query }
 }
 
+/** Start the download of a model again (a failed job in the bell). */
+export function useRetryPull() {
+  const qc = useQueryClient()
+  return useMutation<unknown, Hal0Error, string>({
+    mutationFn: (modelId: string) => apiPost(ENDPOINTS.modelPull(modelId)),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['pulls'] }),
+  })
+}
+
 export function useClearPullJob() {
   const qc = useQueryClient()
   return useMutation<void, Hal0Error, string>({

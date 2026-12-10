@@ -1,15 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { useApproveApproval, useDenyApproval } from '../api/hooks/useAgents'
-import { useClearPullJob } from '../api/hooks/useModels'
+import { useSlotRestart } from '../api/hooks/useSlots'
+import { useClearPullJob, useRetryPull } from '../api/hooks/useModels'
 import { Button, Icon, StateMark } from '../ui'
 import { COPY } from './copy'
-import { useNotices, type Notice } from './notifications'
-import { toHash } from './route'
+import { firstTextArg, useNotices, waitingText, type Notice } from './notifications'
+import { toHash, type Route } from './route'
 
 function line(n: Notice): string {
   switch (n.kind) {
     case 'approval':
-      return (COPY.text.approvalAsk as (t: string) => string)(n.approval.tool)
+      return (COPY.text.approvalAsk as (a: string, t: string, g: string, w: string) => string)(
+        n.approval.client_id || 'hermes',
+        n.approval.tool,
+        firstTextArg(n.approval.args),
+        waitingText(n.approval.enqueued_at),
+      )
     case 'slot':
       return (COPY.text.slotFailed as (t: string) => string)(n.name)
     case 'pull':
@@ -25,14 +31,22 @@ function Row({ n }: { n: Notice }) {
   const approve = useApproveApproval()
   const deny = useDenyApproval()
   const clear = useClearPullJob()
+  const retry = useRetryPull()
+  const restart = useSlotRestart()
+  const go = (r: Route) => { window.location.hash = toHash(r) }
   const failed = approve.isError || deny.isError
   return (
     <li className="app-bell-row" data-kind={n.kind}>
       <span className="app-bell-text">{line(n)}</span>
       {failed ? <span role="alert">{String(COPY.text.approvalFailed)}</span> : null}
+      {restart.isError ? <span role="alert">{String(COPY.text.restartFailed)}</span> : null}
+      {retry.isError ? <span role="alert">{String(COPY.text.retryFailed)}</span> : null}
       <span className="app-bell-acts">
         {n.kind === 'approval' ? (
           <>
+            <Button variant="ghost" size="sm" onClick={() => go(n.go)}>
+              {COPY.action.review}
+            </Button>
             <Button variant="primary" size="sm" pending={approve.isPending} disabled={deny.isPending} onClick={() => approve.mutate(n.approval.id)}>
               {COPY.action.approve}
             </Button>
@@ -42,11 +56,26 @@ function Row({ n }: { n: Notice }) {
           </>
         ) : null}
         {n.kind === 'pull' ? (
-          <Button variant="ghost" size="sm" pending={clear.isPending} onClick={() => clear.mutate(n.jobId)}>
-            {COPY.action.clear}
-          </Button>
+          <>
+            <Button variant="primary" size="sm" pending={retry.isPending} disabled={clear.isPending} onClick={() => retry.mutate(n.modelId)}>
+              {COPY.action.retry}
+            </Button>
+            <Button variant="ghost" size="sm" pending={clear.isPending} disabled={retry.isPending} onClick={() => clear.mutate(n.modelId)}>
+              {COPY.action.clear}
+            </Button>
+          </>
         ) : null}
-        {n.kind === 'slot' || n.kind === 'update' || n.kind === 'drift' ? (
+        {n.kind === 'slot' ? (
+          <>
+            <Button variant="primary" size="sm" pending={restart.isPending} onClick={() => restart.mutate(n.name)}>
+              {COPY.action.restart}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => go(n.go)}>
+              {COPY.action.viewSlot}
+            </Button>
+          </>
+        ) : null}
+        {n.kind === 'update' || n.kind === 'drift' ? (
           <Button variant="ghost" size="sm" onClick={() => { window.location.hash = toHash(n.go) }}>
             {COPY.action.open}
           </Button>

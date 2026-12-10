@@ -22,7 +22,7 @@ export const COPY: Copy = {
     bellWaiting: 'Waiting for you',
     bellChecking: 'Checking',
   },
-  action: { retry: 'Retry', close: 'Close', signIn: 'Sign in', signInRetry: 'Sign in, retry', signOut: 'Sign out', approve: 'Approve', deny: 'Deny', clear: 'Clear', open: 'Open' },
+  action: { retry: 'Retry', close: 'Close', signIn: 'Sign in', signInRetry: 'Sign in, retry', signOut: 'Sign out', approve: 'Approve', deny: 'Deny', clear: 'Clear', open: 'Open', review: 'Review', restart: 'Restart', viewSlot: 'View slot' },
   tip: {
     challengeTitle: 'This box is reachable from your network',
     challengeRetry: 'Other devices on your network can reach this box, so changes need a key you can sign in with. Sign in and the action retries.',
@@ -37,7 +37,10 @@ export const COPY: Copy = {
     signInFailed: 'Sign in failed.',
     bellEmpty: 'Nothing needs you.',
     bellUnavailable: 'Could not check for items that need you.',
-    approvalAsk: (tool: string) => `An agent asks to run ${tool}.`,
+    approvalAsk: (agent: string, tool: string, arg: string, waiting: string) =>
+      `${agent} wants ${tool}${arg ? ` · ${arg}` : ''}.${waiting ? ` Waiting ${waiting}.` : ''}`,
+    restartFailed: 'Could not restart. Try again.',
+    retryFailed: 'Could not retry. Try again.',
     approvalFailed: 'Could not answer. Try again.',
     slotFailed: (name: string) => `Slot ${name} failed to load.`,
     pullFailed: (name: string) => `Download of ${name} failed.`,

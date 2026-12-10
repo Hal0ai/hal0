@@ -8,7 +8,7 @@ from typing import Any
 from hal0.bridge.errors import BridgeError
 from hal0.identity.caller import Caller
 from hal0.runs.approvals import Approvals
-from hal0.runs.follower import MAX_FAILURES, MAX_TEXT_BYTES, RunFollower
+from hal0.runs.follower import MAX_FAILURES, MAX_TEXT_BYTES, RunFollower, _Tail
 
 
 class FakeSource:
@@ -223,3 +223,38 @@ async def test_auto_decided_approval_is_recorded_as_auto(world) -> None:  # type
         ("approved", "auto"),
         ("denied", "operator"),
     ]
+
+
+async def test_approved_call_reports_outcome_from_its_tool_result(world) -> None:  # type: ignore[no-untyped-def]
+    script = [
+        ev(0, "approval.request", request_id="r1", execution_generation=2, tool="rm"),
+        ev(1, "approval.settled", request_id="r1", choice="once"),
+        ev(2, "tool.started", tool="rm"),
+        ev(3, "tool.completed", tool="rm", error="permission denied"),
+        ev(4, "run.completed", output=""),
+    ]
+    svc, run, _src, _a, fol, _s = await _setup(world, script)
+    await _drain(fol, _with_hermes(svc, run))
+    done = [d["approval"] for t, d in _stored(svc, run.id) if t == "approval.decided"]
+    assert done[0]["outcome"] is None and done[0]["error"] is None
+    assert done[-1]["state"] == "approved" and done[-1]["decided_by"] == "hermes"
+    assert done[-1]["outcome"] == "failed" and done[-1]["error"] == "permission denied"
+
+
+async def test_approved_call_that_succeeds_is_executed(world) -> None:  # type: ignore[no-untyped-def]
+    _svc, run, _src, approvals, fol, _s = await _setup(world, [])
+    item = approvals.record(run.id, {"request_id": "r9", "execution_generation": 1, "tool": "rm"})
+    fol.approval_decided(item, "approved")
+    fol._tool_completed(run.id, _Tail(0, None), {"tool": "rm"}, 5)
+    done = [d["approval"] for t, d in _stored(_svc, run.id) if t == "approval.decided"]
+    assert done[-1]["outcome"] == "executed" and done[-1]["error"] is None
+    assert done[-1]["decided_by"] == "operator"
+
+
+async def test_denied_call_has_no_outcome(world) -> None:  # type: ignore[no-untyped-def]
+    _svc, run, _src, approvals, fol, _s = await _setup(world, [])
+    item = approvals.record(run.id, {"request_id": "r9", "execution_generation": 1, "tool": "rm"})
+    fol.approval_decided(item, "denied")
+    fol._tool_completed(run.id, _Tail(0, None), {"tool": "rm"}, 5)
+    done = [d["approval"] for t, d in _stored(_svc, run.id) if t == "approval.decided"]
+    assert len(done) == 1 and done[0]["outcome"] is None
