@@ -456,15 +456,26 @@ export const handlers: MockHandler[] = [
     },
   },
   {
-    method: 'DELETE',
-    path: new RegExp(`^/api/memory/banks/${BANK}/memories/${ID}$`),
+    method: 'POST',
+    path: new RegExp('^/api/memory/delete$'),
     reply: (req, state) => {
-      const id = decodeURIComponent(req.url.pathname.split('/').pop() ?? '')
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const ids = Array.isArray(body.ids) ? body.ids.filter((x): x is string => typeof x === 'string' && x.length > 0) : []
+      if (ids.length === 0) {
+        return { status: 400, body: { error: { code: 'bad_request', message: "memory_delete requires 'ids' (non-empty list)" } } }
+      }
+      const rawDataset = typeof body.dataset === 'string' ? body.dataset.trim() : ''
+      let targetBank: string | null = null
+      if (rawDataset) {
+        if (rawDataset === 'shared' || rawDataset === 'hal0:shared') targetBank = 'hal0:shared'
+        else if (/^hal0:agent:[a-z][a-z0-9-]{0,31}$/.test(rawDataset)) targetBank = rawDataset
+        else return { status: 400, body: { error: { code: 'memory.namespace_invalid', message: `unknown namespace '${rawDataset}'` } } }
+      }
+      const idSet = new Set(ids)
       const s = store(state)
-      const m = s.memories.find((x) => x.id === id)
-      if (!m) return missing()
-      s.memories = s.memories.filter((x) => x.id !== id)
-      return ok({ ok: true })
+      const before = s.memories.length
+      s.memories = s.memories.filter((x) => !(idSet.has(x.id) && (targetBank === null || x.bank === targetBank)))
+      return ok({ deleted: before - s.memories.length })
     },
   },
   {

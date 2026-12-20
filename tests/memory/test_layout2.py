@@ -12,6 +12,7 @@ from hal0.memory.layout2 import (
     AGENT_TAG_PREFIX,
     SCOPE_GLOBAL_TAG,
     SHARED_BANK,
+    is_agent_bank,
     private_bank,
     project_tag,
     promotable,
@@ -129,8 +130,14 @@ def test_a_legacy_project_tag_reads_under_the_same_project() -> None:
 
 def test_a_private_bank_name_must_be_an_agent_name() -> None:
     assert private_bank("builder") == "hal0:agent:builder"
+    assert is_agent_bank("hal0:agent:builder") is True
+    assert is_agent_bank("hal0:shared") is False
+    assert is_agent_bank("hal0:agent:../etc") is False
+    assert is_agent_bank("hal0:agent:builder\n") is False
     with pytest.raises(ValueError, match=r"agent name must match"):
         private_bank("../etc")
+    with pytest.raises(ValueError, match=r"agent name must match"):
+        private_bank("builder\n")
 
 
 def test_promotable_kinds() -> None:

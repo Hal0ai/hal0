@@ -9,6 +9,7 @@ import bodies from '../real-bodies.json'
 import { mockState, resolveMock } from '../../../mocks/v2/handlers'
 import { useSaveProject, useCreateProject } from '../../../areas/chat/projects'
 import { useCreateAgent, useCreateHermesProfile, usePatchAgentGrants, usePatchGrants } from '../agents'
+import { useDeleteMemory } from '../memory'
 import { useStartRun, useSteerRun } from '../runs'
 import type { Grants } from '../types'
 
@@ -43,6 +44,7 @@ const cases: [string, () => { run(b: never): Promise<unknown> }, unknown][] = [
   ['steer run', (() => useSteerRun('run-1')) as never, { text: 'hello' }],
   ['register project', useCreateProject as never, { path: '/srv/proj' }],
   ['save project policy', useSaveProject as never, { slug: 'proj', merge_mode: 'manual', test_command: null, network_lockdown: true }],
+  ['delete memory', useDeleteMemory as never, { bank: 'hal0:shared', id: 'mem-1' }],
 ]
 
 // Bodies built inline at a call site, with no hook to record from. Each is the literal the named

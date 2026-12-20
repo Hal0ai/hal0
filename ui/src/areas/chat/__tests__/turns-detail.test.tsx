@@ -14,7 +14,7 @@ import { Home } from "../Home";
 import { RichTurn } from "../RichTurn";
 import { EMPTY_RICH } from "../stream";
 
-const calls: { method: string; path: string }[] = []
+const calls: { method: string; path: string; body?: unknown }[] = []
 let restoreSse = () => {}
 beforeEach(() => {
   calls.length = 0
@@ -22,7 +22,11 @@ beforeEach(() => {
   vi.stubGlobal(
     'fetch',
     vi.fn().mockImplementation((url: string, init?: RequestInit) => {
-      calls.push({ method: init?.method ?? 'GET', path: new URL(url, 'http://x').pathname })
+      calls.push({
+        method: init?.method ?? 'GET',
+        path: new URL(url, 'http://x').pathname,
+        body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
+      })
       return Promise.resolve(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
     }),
   )
@@ -146,7 +150,7 @@ describe("memory rows", () => {
     const m = mount(<RichTurn turn={turn} text="x" rich={rich({ saved: [item] })} live={false} />)
     await m.click('.chat-chip-btn')
     await m.click('.chat-forget')
-    expect(calls).toContainEqual({ method: 'DELETE', path: '/api/memory/banks/hal0%3Ashared/memories/mem-9' })
+    expect(calls).toContainEqual({ method: 'POST', path: '/api/memory/delete', body: { ids: ['mem-9'], dataset: 'shared' } })
     expect(m.text()).toContain('forgotten')
     m.unmount()
   })

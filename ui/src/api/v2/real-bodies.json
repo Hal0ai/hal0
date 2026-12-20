@@ -132,6 +132,12 @@
       "model": null
     },
     {
+      "method": "POST",
+      "path": "/api/memory/delete",
+      "served": true,
+      "model": null
+    },
+    {
       "method": "PUT",
       "path": "/api/memory/graph",
       "served": true,

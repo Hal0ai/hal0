@@ -70,6 +70,8 @@ export const MEM = {
   graph: '/api/memory/graph',
   /** Run every failed write and extraction again. src/hal0/api/routes/memory.py:924 */
   graphRetry: '/api/memory/graph/retry',
+  /** Delete memories by id (audited and gated). src/hal0/api/routes/memory.py:2032 */
+  deleteMemory: '/api/memory/delete',
   /** The memory engine's lifecycle: start, stop, restart. src/hal0/api/routes/services.py:257 */
   serviceAction: (id: string) => `/api/services/${enc(id)}/action`,
   /** Wipe one bank; the gate wants the bank id echoed back. src/hal0/api/routes/memory_admin.py:739 */
@@ -1172,13 +1174,23 @@ export function useAddMemory(): MemoryMutation<{ bank: string; text: string }, v
   )
 }
 
-/** Delete one memory. */
+/** Map a 2.0 bank id to the `dataset` argument of `POST /api/memory/delete`. */
+export function deleteDataset(bank: string): string | undefined {
+  const trimmed = bank.trim()
+  if (!trimmed) return undefined
+  return trimmed === SHARED_BANK ? 'shared' : trimmed
+}
+
+/** Delete one memory through the audited, gated delete route. src/hal0/api/routes/memory.py:2032 */
 export function useDeleteMemory(): MemoryMutation<{ bank: string; id: string }, void> {
   return useMemoryMutation<{ bank: string; id: string }, void>(
     async (m) => {
-      await api(MEM.bankMemory(m.bank, m.id), { method: 'DELETE' })
+      const dataset = deleteDataset(m.bank)
+      const body: { ids: string[]; dataset?: string } = { ids: [m.id] }
+      if (dataset) body.dataset = dataset
+      await api(MEM.deleteMemory, { method: 'POST', body })
     },
-    [['memory', 'memories']],
+    [['memory', 'memories'], BANKS_KEY],
   )
 }
 

@@ -298,8 +298,10 @@ describe('memory drawer', () => {
   test('delete failure keeps the row', async () => {
     const fetchMock = serveFetch()
     const inner = fetchMock.getMockImplementation() as (a: unknown, b?: unknown) => Promise<Response>
+    const isDelete = (input: unknown, init?: { method?: string }) =>
+      String(init?.method ?? 'GET') === 'POST' && new URL(String(input), 'http://box.example').pathname === '/api/memory/delete'
     fetchMock.mockImplementation(async (input: unknown, init?: { method?: string; body?: unknown }) =>
-      String(init?.method ?? 'GET') === 'DELETE'
+      isDelete(input, init)
         ? new Response(JSON.stringify({ error: { code: 'x', message: 'delete failed' } }), { status: 500, headers: { 'Content-Type': 'application/json' } })
         : inner(input, init),
     )
@@ -309,15 +311,41 @@ describe('memory drawer', () => {
     const del = [...document.querySelectorAll('.u-ov-foot button')].find((b) => b.getAttribute('aria-label') === COPY.action.delete) as HTMLElement
     await click(del)
     await settle()
-    expect(fetchMock.mock.calls.some((c) => (c[1] as { method?: string } | undefined)?.method === 'DELETE')).toBe(false)
+    expect(fetchMock.mock.calls.some((c) => isDelete(c[0], c[1] as { method?: string } | undefined))).toBe(false)
     const modal = document.querySelector('.u-modal') as HTMLElement
     expect(modal.textContent).toContain('Permanent - removed from recall and the graph, with a durable audit row')
     const confirm = [...modal.querySelectorAll('button')].find((b) => b.textContent === COPY.action.deleteFact) as HTMLElement
     await click(confirm)
     await settle()
-    expect(fetchMock.mock.calls.some((c) => (c[1] as { method?: string } | undefined)?.method === 'DELETE')).toBe(true)
+    const call = fetchMock.mock.calls.find((c) => isDelete(c[0], c[1] as { method?: string } | undefined))
+    expect(call).toBeDefined()
+    expect(JSON.parse(String((call?.[1] as { body: string }).body))).toEqual({ ids: ['mem-1'], dataset: 'shared' })
     expect(useToastStore.getState().items.map((t) => t.text)).toContain('Delete failed: delete failed')
     expect(rowsOf(m).length).toBe(before)
+    m.unmount()
+  })
+
+  test('confirming delete sends POST /api/memory/delete and removes the row', async () => {
+    const fetchMock = serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', id: 'mem-1', params: { bank: 'hal0:shared' } }} />)
+    await settle()
+    const before = rowsOf(m).length
+    const del = [...document.querySelectorAll('.u-ov-foot button')].find((b) => b.getAttribute('aria-label') === COPY.action.delete) as HTMLElement
+    await click(del)
+    await settle()
+    const modal = document.querySelector('.u-modal') as HTMLElement
+    const confirm = [...modal.querySelectorAll('button')].find((b) => b.textContent === COPY.action.deleteFact) as HTMLElement
+    await click(confirm)
+    await settle()
+    const call = fetchMock.mock.calls.find(
+      (c) =>
+        String((c[1] as { method?: string } | undefined)?.method ?? 'GET') === 'POST' &&
+        new URL(String(c[0]), 'http://box.example').pathname === '/api/memory/delete',
+    )
+    expect(call).toBeDefined()
+    expect(JSON.parse(String((call?.[1] as { body: string }).body))).toEqual({ ids: ['mem-1'], dataset: 'shared' })
+    expect(fetchMock.mock.calls.some((c) => String((c[1] as { method?: string } | undefined)?.method) === 'DELETE')).toBe(false)
+    expect(rowsOf(m).length).toBe(before - 1)
     m.unmount()
   })
 })

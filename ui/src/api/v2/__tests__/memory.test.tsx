@@ -7,6 +7,7 @@ import {
   SHARED_BANK,
   bankLabel,
   consolidationSummary,
+  deleteDataset,
   isPromoted,
   observationsOn,
   toBankCounts,
@@ -16,6 +17,7 @@ import {
   privateBank,
   projectTag,
   useBanks,
+  useDeleteMemory,
   useSetBankConsolidation,
   type BankRow,
 } from '../memory'
@@ -112,6 +114,43 @@ describe('memory hooks', () => {
   test('test_bank_label_names_the_shared_bank_or_its_agent', () => {
     expect(bankLabel({ id: SHARED_BANK, name: 'shared', kind: 'shared', agent: null, consolidation: true, memories: 1 })).toBe('shared')
     expect(bankLabel({ id: privateBank('scout'), name: 'scout', kind: 'private', agent: 'scout', consolidation: false, memories: 1 })).toBe('scout')
+  })
+
+  test('test_delete_memory_uses_post_memory_delete_and_mock_rejects_old_route', async () => {
+    expect(deleteDataset(SHARED_BANK)).toBe('shared')
+    expect(deleteDataset(privateBank('builder'))).toBe('hal0:agent:builder')
+    expect(deleteDataset('')).toBeUndefined()
+
+    const fresh = mockState()
+    expect(resolveMock('DELETE', '/api/memory/banks/hal0%3Ashared/memories/mem-1', null, fresh)).toBeNull()
+    expect(resolveMock('POST', '/api/memory/delete', { ids: ['mem-1'], dataset: 'shared' }, fresh)).toEqual({
+      status: 200,
+      body: { deleted: 1 },
+    })
+    expect(resolveMock('POST', '/api/memory/delete', { ids: ['mem-5'], dataset: 'hal0:agent:builder' }, fresh)).toEqual({
+      status: 200,
+      body: { deleted: 1 },
+    })
+    expect(resolveMock('POST', '/api/memory/delete', { ids: ['mem-1'], dataset: 'bogus-bank' }, fresh)?.status).toBe(400)
+
+    const fetchMock = serveFetch()
+    let run: ((b: { bank: string; id: string }) => Promise<unknown>) | null = null
+    function Probe() {
+      run = useDeleteMemory().run
+      return null
+    }
+    const m = mount(<Probe />)
+    await act(async () => {
+      await run!({ bank: SHARED_BANK, id: 'mem-1' })
+      await run!({ bank: privateBank('builder'), id: 'mem-5' })
+    })
+    const deleteCalls = fetchMock.mock.calls.filter((c) => String(c[0]) === '/api/memory/delete')
+    expect(deleteCalls).toHaveLength(2)
+    expect(deleteCalls.map((c) => JSON.parse(String((c[1] as { body: string }).body)))).toEqual([
+      { ids: ['mem-1'], dataset: 'shared' },
+      { ids: ['mem-5'], dataset: 'hal0:agent:builder' },
+    ])
+    m.unmount()
   })
 })
 
