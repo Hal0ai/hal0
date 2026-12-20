@@ -206,6 +206,9 @@ const OPERATIONS: OperationRow[] = [
 /** The operations of one mock state, so a test can add a failed one. */
 export const mockOperations = (state: MockState): OperationRow[] => store(state).operations
 
+/** The memories of one mock state, so a test can adjust fixture metadata (e.g. shared document_id). */
+export const mockMemories = (state: MockState): MemoryItem[] => store(state).memories
+
 /** Set why storing is failing; the health answer then carries the step and the engine's message. */
 export const mockExtractionCause = (state: MockState, cause: MockExtractionCause | null): void => {
   store(state).cause = cause
@@ -244,8 +247,9 @@ const engineBank = (b: BankRow) => ({
   last_write_at: T,
 })
 
-/** The document a memory was extracted from: one per writer, and none for a summary consolidation wrote. */
-const documentOf = (m: MemoryItem): string => (m.kind === 'learned' ? '' : `doc-${m.agent || 'chat'}`)
+/** The document a memory was extracted from: explicit document_id if set, else one per writer (none for learned summaries). */
+const documentOf = (m: MemoryItem): string =>
+  m.document_id !== undefined ? m.document_id : m.kind === 'learned' ? '' : `doc-${m.agent || 'chat'}`
 
 /** A memory as the engine lists it: the writer rides in an `agent:` tag, the fact type is world, experience or observation. */
 const FACT_TYPE: Record<MemoryItem['kind'], string> = { fact: 'world', event: 'experience', learned: 'observation' }
@@ -473,9 +477,22 @@ export const handlers: MockHandler[] = [
       }
       const idSet = new Set(ids)
       const s = store(state)
-      const before = s.memories.length
-      s.memories = s.memories.filter((x) => !(idSet.has(x.id) && (targetBank === null || x.bank === targetBank)))
-      return ok({ deleted: before - s.memories.length })
+      const inBank = (x: MemoryItem) => targetBank === null || x.bank === targetBank
+      const matched = s.memories.filter((x) => {
+        if (!inBank(x)) return false
+        const doc = documentOf(x)
+        return idSet.has(x.id) || (Boolean(doc) && idSet.has(doc))
+      })
+      const matchedDocs = new Set(matched.map((x) => documentOf(x)).filter(Boolean))
+      const matchedIds = new Set(
+        ids.filter((id) => matched.some((x) => x.id === id || documentOf(x) === id)),
+      )
+      s.memories = s.memories.filter((x) => {
+        if (!inBank(x)) return true
+        const doc = documentOf(x)
+        return !(idSet.has(x.id) || (Boolean(doc) && matchedDocs.has(doc)))
+      })
+      return ok({ deleted: matchedIds.size })
     },
   },
   {

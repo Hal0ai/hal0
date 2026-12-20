@@ -2139,12 +2139,13 @@ async def memory_delete(request: Request) -> dict[str, int]:
             raise MemoryNamespaceInvalid(str(exc)) from exc
     wrapper = _wrapper(request)
     # #1024 hardening: id-scoped delete is destructive — record it (actor +
-    # ids + outcome) so bulk removals are attributable after the fact.
+    # ids + resolved dataset/bank + outcome) so removals are attributable.
     async with record_action(
         request,
         category="memory",
         action="memory.items.delete",
         target=",".join(str(i) for i in ids)[:200],
+        before={"dataset": dataset},
     ):
         return await wrapper.delete(
             ids=ids,

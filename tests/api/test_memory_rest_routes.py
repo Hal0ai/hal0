@@ -23,6 +23,7 @@ not the wrapper; the wrapper has its own coverage under ``tests/memory/``.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock
@@ -964,7 +965,11 @@ def test_delete_fact_route_and_audit_row_for_2_0_banks(tmp_path: Any) -> None:
     ]
     rows = audit.query(action="memory.items.delete")
     assert len(rows) == 3
-    assert {row["target"] for row in rows} == {"fact-shared-1", "fact-shared-2", "fact-builder-1"}
+    by_target = {row["target"]: row for row in rows}
+    assert set(by_target) == {"fact-shared-1", "fact-shared-2", "fact-builder-1"}
+    assert json.loads(by_target["fact-shared-1"]["before"]) == {"dataset": "shared"}
+    assert json.loads(by_target["fact-shared-2"]["before"]) == {"dataset": "shared"}
+    assert json.loads(by_target["fact-builder-1"]["before"]) == {"dataset": "hal0:agent:builder"}
     assert all(
         row["outcome"] == "ok" and row["category"] == "memory" and row["actor"] for row in rows
     )

@@ -410,6 +410,20 @@ export function MemoryView({ route }: { route: Route }) {
           go({ id: null })
         }}
         confirmLabel={COPY.action.deleteFact}
+        affects={
+          deleteTarget
+            ? text.deleteFactAffects(
+                deleteTarget.document_id || undefined,
+                deleteTarget.document_id
+                  ? new Set(
+                      [...items, ...found]
+                        .filter((m) => m.bank === deleteTarget.bank && m.document_id === deleteTarget.document_id && m.id !== deleteTarget.id)
+                        .map((m) => m.id),
+                    ).size
+                  : 0,
+              )
+            : undefined
+        }
       >
         <p>{COPY.tip.deleteFact}</p>
       </ConfirmModal>

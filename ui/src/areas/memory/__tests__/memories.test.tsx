@@ -3,6 +3,7 @@ import { act, type ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { mount } from '../../../test/mount'
 import { mockState, resolveMock } from '../../../mocks/v2/handlers'
+import { mockMemories } from '../../../mocks/v2/memory'
 import type { BankRow } from '../../../api/v2/memory'
 import type { MemoryItem } from '../../../api/v2/types'
 import { useToastStore } from '../../../ui/toastStore'
@@ -346,6 +347,41 @@ describe('memory drawer', () => {
     expect(JSON.parse(String((call?.[1] as { body: string }).body))).toEqual({ ids: ['mem-1'], dataset: 'shared' })
     expect(fetchMock.mock.calls.some((c) => String((c[1] as { method?: string } | undefined)?.method) === 'DELETE')).toBe(false)
     expect(rowsOf(m).length).toBe(before - 1)
+    m.unmount()
+  })
+
+  test('confirming delete discloses shared source document impact and removes sibling facts', async () => {
+    const state = mockState()
+    // Seed two facts in hal0:shared that share the same source document.
+    const fetchMock = vi.fn(async (input: unknown, init?: { method?: string; body?: unknown }) => {
+      const url = new URL(String(input), 'http://box.example')
+      const method = String(init?.method ?? 'GET')
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : (init?.body ?? null)
+      const hit = resolveMock(method, url.pathname + url.search, body, state)
+      return new Response(JSON.stringify(hit ? hit.body : { error: { code: 'not_found', message: 'Not found' } }), {
+        status: hit ? hit.status : 404,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    // Attach a shared document_id to mem-1 and mem-2 in this mock state.
+    for (const item of mockMemories(state)) {
+      if (item.id === 'mem-1' || item.id === 'mem-2') item.document_id = 'doc-shared-pair'
+    }
+
+    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', id: 'mem-1', params: { bank: 'hal0:shared' } }} />)
+    await settle()
+    const before = rowsOf(m).length
+    const del = [...document.querySelectorAll('.u-ov-foot button')].find((b) => b.getAttribute('aria-label') === COPY.action.delete) as HTMLElement
+    await click(del)
+    await settle()
+    const modal = document.querySelector('.u-modal') as HTMLElement
+    expect(modal.textContent).toContain('Deletes the owning source document and any other facts extracted from it.')
+    expect(modal.textContent).toContain('Source document doc-shared-pair and 1 other loaded fact extracted from it')
+    const confirm = [...modal.querySelectorAll('button')].find((b) => b.textContent === COPY.action.deleteFact) as HTMLElement
+    await click(confirm)
+    await settle()
+    expect(rowsOf(m).length).toBe(before - 2)
     m.unmount()
   })
 })

@@ -1190,7 +1190,7 @@ export function useDeleteMemory(): MemoryMutation<{ bank: string; id: string }, 
       if (dataset) body.dataset = dataset
       await api(MEM.deleteMemory, { method: 'POST', body })
     },
-    [['memory', 'memories'], BANKS_KEY],
+    [['memory', 'memories'], ['memory', 'search'], BANKS_KEY],
   )
 }
 

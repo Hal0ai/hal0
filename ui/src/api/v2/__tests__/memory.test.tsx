@@ -18,6 +18,7 @@ import {
   projectTag,
   useBanks,
   useDeleteMemory,
+  useMemorySearch,
   useSetBankConsolidation,
   type BankRow,
 } from '../memory'
@@ -150,6 +151,42 @@ describe('memory hooks', () => {
       { ids: ['mem-1'], dataset: 'shared' },
       { ids: ['mem-5'], dataset: 'hal0:agent:builder' },
     ])
+    m.unmount()
+  })
+
+  test('test_delete_memory_invalidates_memory_search_queries', async () => {
+    const fresh = mockState()
+    const fetchMock = vi.fn(async (input: unknown, init?: { method?: string; body?: unknown }) => {
+      const url = new URL(String(input), 'http://box.example')
+      const method = String(init?.method ?? 'GET')
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : (init?.body ?? null)
+      const hit = resolveMock(method, url.pathname + url.search, body, fresh)
+      return new Response(JSON.stringify(hit ? hit.body : { error: { code: 'not_found', message: 'Not found' } }), {
+        status: hit ? hit.status : 404,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    let run: ((b: { bank: string; id: string }) => Promise<unknown>) | null = null
+    let results: MemoryItem[] = []
+    function Probe() {
+      const q = useMemorySearch(SHARED_BANK, 'main branch')
+      if (q.status === 'ok') results = q.data
+      run = useDeleteMemory().run
+      return null
+    }
+    const m = mount(<Probe />)
+    await settle()
+    expect(results.some((x) => x.id === 'mem-1')).toBe(true)
+    const searchCallsBefore = fetchMock.mock.calls.filter((c) => String(c[0]).includes('/recall')).length
+    await act(async () => {
+      await run!({ bank: SHARED_BANK, id: 'mem-1' })
+    })
+    await settle()
+    const searchCallsAfter = fetchMock.mock.calls.filter((c) => String(c[0]).includes('/recall')).length
+    expect(searchCallsAfter).toBeGreaterThan(searchCallsBefore)
+    expect(results.some((x) => x.id === 'mem-1')).toBe(false)
     m.unmount()
   })
 })
