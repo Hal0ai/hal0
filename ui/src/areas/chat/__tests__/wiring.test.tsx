@@ -85,4 +85,18 @@ describe('the composer in the chat page', () => {
     expect(q('.chat-steered-row')!.textContent).toContain('You steered')
     m.unmount()
   })
+
+  test('test_queued_run_shows_queue_reason_from_start_response', async () => {
+    state.startAs = { state: 'queued', queue_reason: 'the code slot is busy with coder (run-9)' }
+    const m = mount(<View route={route} />)
+    await waitForDom(() => q('.chat-input') !== null && q('.chat-pick-slot') !== null, 'the composer')
+    await typeInto(q<HTMLTextAreaElement>('.chat-input')!, 'wait for slot')
+    await click(q('.chat-send'))
+    await waitForDom(
+      () => q('.chat-status')?.textContent?.includes('the code slot is busy with coder (run-9)') ?? false,
+      'the queued status line with reason',
+    )
+    expect(q('.chat-status')!.textContent).toContain('Waiting: the code slot is busy with coder (run-9). Waited')
+    m.unmount()
+  })
 })

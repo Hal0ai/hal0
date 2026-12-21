@@ -143,3 +143,50 @@ def test_operator_reads_one_run_and_a_foreign_agent_does_not(client: TestClient)
     assert client.get(f"/api/runs/{root['id']}", headers=OP).json()["id"] == root["id"]
     assert client.get(f"/api/runs/{root['id']}", headers=_other(client)).status_code == 404
     assert client.get(f"/api/runs/{root['id']}").status_code == 401
+
+
+def test_queued_run_exposes_queue_reason_across_status_list_and_tree(client: TestClient) -> None:
+    import asyncio
+
+    from hal0.runs.scheduler import Scheduler
+    from tests.runs.test_scheduler import FakeResidency
+
+    ids = client.app.state.identity  # type: ignore[attr-defined]
+    svc = client.app.state.run_service  # type: ignore[attr-defined]
+    ids.create_agent("coder", "hermes-profile", Grants(default_slot="code"))
+    ids.create_agent("chat", "hermes-profile", Grants(default_slot="agent", may_run=("coder",)))
+    res = FakeResidency({"code": 1.0}, fits=set())
+    svc._sched = Scheduler(res)
+
+    holder = client.post(
+        "/api/runs", json={"agent": "coder", "task": "refactor"}, headers=OP
+    ).json()
+    assert holder["state"] == "running"
+    assert "queue_reason" not in holder
+    res._busy.add("code")
+
+    waiting = client.post("/api/runs", json={"agent": "chat", "task": "hello"}, headers=OP).json()
+    expected = f"the code slot is busy with coder ({holder['id']})"
+    assert waiting["state"] == "queued"
+    assert waiting["queue_reason"] == expected
+
+    detail = client.get(f"/api/runs/{waiting['id']}", headers=OP).json()
+    assert detail["queue_reason"] == expected
+
+    tree = client.get(f"/api/runs/{waiting['id']}/tree", headers=OP).json()
+    assert tree["queue_reason"] == expected
+
+    listed = client.get("/api/runs", headers=OP).json()["runs"]
+    by_id = {r["id"]: r for r in listed}
+    assert by_id[waiting["id"]]["queue_reason"] == expected
+    assert "queue_reason" not in by_id[holder["id"]]
+
+    # Once the slot frees and drains, queue_reason is cleared on every read route.
+    res._busy.clear()
+    asyncio.run(svc.drain("code"))
+    after_detail = client.get(f"/api/runs/{waiting['id']}", headers=OP).json()
+    after_tree = client.get(f"/api/runs/{waiting['id']}/tree", headers=OP).json()
+    assert after_detail["state"] == "running"
+    assert "queue_reason" not in after_detail
+    assert after_tree["state"] == "running"
+    assert "queue_reason" not in after_tree

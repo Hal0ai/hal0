@@ -108,8 +108,14 @@ _json = run_view
 
 
 def _view(svc: RunService, run: Run) -> dict[str, Any]:
-    """A run on the wire plus the derived ``pending_question`` ({text, asked_at} or null)."""
-    return {**run_view(run), "pending_question": svc.pending_question(run)}
+    """A run on the wire plus derived ``pending_question`` and live ``queue_reason``."""
+    data = {**run_view(run), "pending_question": svc.pending_question(run)}
+    reason = svc.queue_reason(run)
+    if reason is not None:
+        data["queue_reason"] = reason
+    else:
+        data.pop("queue_reason", None)
+    return data
 
 
 class AnswerBody(BaseModel):

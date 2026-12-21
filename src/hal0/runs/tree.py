@@ -7,6 +7,7 @@ import json
 import secrets
 import sqlite3
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,6 +44,7 @@ class Run:
     plan_memory_id: str | None = None
     hermes_run_id: str | None = None
     session_id: str | None = None
+    queue_reason: str | None = None
 
     @property
     def over(self) -> bool:
@@ -73,6 +75,7 @@ def _run(row: sqlite3.Row) -> Run:
         plan_memory_id=row["plan_memory_id"],
         hermes_run_id=row["hermes_run_id"],
         session_id=row["session_id"],
+        queue_reason=row["queue_reason"],
     )
 
 
@@ -276,6 +279,27 @@ class RunStore:
             ).fetchall()
         return [_run(r) for r in rows]
 
+    def active_on_slots(
+        self, slots: Sequence[str], *, exclude_run_id: str | None = None
+    ) -> list[Run]:
+        """Active runs holding any of ``slots``, oldest first."""
+        unique = list(dict.fromkeys(s for s in slots if s))
+        if not unique:
+            return []
+        marks = ",".join("?" for _ in unique)
+        sql = (
+            f"SELECT * FROM run WHERE slot IN ({marks})"
+            " AND state IN ('running', 'waiting-approval')"
+        )
+        args: list[Any] = list(unique)
+        if exclude_run_id is not None:
+            sql += " AND id != ?"
+            args.append(exclude_run_id)
+        sql += " ORDER BY started_at ASC, id ASC"
+        with connect(self._path) as conn:
+            rows = conn.execute(sql, args).fetchall()
+        return [_run(r) for r in rows]
+
     # -- merge state -----------------------------------------------------------
 
     def set_merge(self, run_id: str, view: dict[str, Any]) -> None:
@@ -292,14 +316,15 @@ class RunStore:
             row = conn.execute("SELECT view FROM run_merge WHERE run_id=?", (run_id,)).fetchone()
         return json.loads(row["view"]) if row else None
 
-    def set_state(self, run_id: str, state: RunState) -> Run:
+    def set_state(self, run_id: str, state: RunState, *, queue_reason: str | None = None) -> Run:
         """Change state. A run that is over stays over; ending it kills its token."""
         ended = datetime.now(UTC).isoformat() if state in TERMINAL else None
+        reason = queue_reason if state in ("queued", "queued-for-swap") else None
         with connect(self._path) as conn, tx(conn):
             conn.execute(
-                "UPDATE run SET state=?, ended_at=COALESCE(ended_at, ?) WHERE id=? AND"
-                " state NOT IN ('done','failed','cancelled')",
-                (state, ended, run_id),
+                "UPDATE run SET state=?, ended_at=COALESCE(ended_at, ?), queue_reason=?"
+                " WHERE id=? AND state NOT IN ('done','failed','cancelled')",
+                (state, ended, reason, run_id),
             )
         run = self.get(run_id)
         if run is None:
@@ -326,7 +351,7 @@ class RunStore:
 
 def run_view(r: Run) -> dict[str, Any]:
     """The JSON a run has on the wire: in the routes and in ``run.state`` events."""
-    return {
+    view: dict[str, Any] = {
         "id": r.id,
         "parent_id": r.parent_id,
         "root_id": r.root_id,
@@ -340,3 +365,6 @@ def run_view(r: Run) -> dict[str, Any]:
         "ended_at": r.ended_at.isoformat() if r.ended_at else None,
         "session_id": r.session_id,
     }
+    if r.queue_reason is not None:
+        view["queue_reason"] = r.queue_reason
+    return view

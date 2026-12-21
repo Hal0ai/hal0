@@ -58,11 +58,12 @@ export interface Run {
   pending_question?: { text: string; asked_at: string | null } | null
   /** The branch the run was cut from, when the backend says. The merge target is the same branch. */
   base?: string
+  /** Why a queued or swapping run is waiting for a slot, naming the run or slot ahead. */
+  queue_reason?: string
 }
 
 export interface RunTreeNode extends Run {
-  children: (Run & { queue_reason?: string })[]
-  queue_reason?: string
+  children: Run[]
 }
 
 export interface ApprovalRequest {

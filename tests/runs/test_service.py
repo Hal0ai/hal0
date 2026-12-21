@@ -191,9 +191,78 @@ async def test_busy_slot_queues_then_drains(world) -> None:  # type: ignore[no-u
     svc._sched = Scheduler(res)
     run = await svc.start(_agent(ids, "lead"), "worker", "t")
     assert run.state == "queued" and launcher.started == []
+    assert run.queue_reason == "the x slot is busy"
+    assert svc.queue_reason(run) == "the x slot is busy"
     res._busy.clear()
     await svc.drain("x")
-    assert svc.runs.get(run.id).state == "running"  # type: ignore[union-attr]
+    started = svc.runs.get(run.id)
+    assert started is not None and started.state == "running"
+    assert started.queue_reason is None
+    assert svc.queue_reason(started) is None
+
+
+async def test_queued_run_names_active_holder_and_tracks_live_changes(world) -> None:  # type: ignore[no-untyped-def]
+    svc, ids, launcher, _ = world
+    ids.create_agent("holder", "hermes-profile", Grants(default_slot="x"))
+    ids.create_agent("next-holder", "hermes-profile", Grants(default_slot="x"))
+    res = FakeResidency({"x": 1.0}, fits=set())
+    svc._sched = Scheduler(res)
+
+    first = await svc.start(Caller(kind="operator"), "holder", "build")
+    assert first.state == "running" and first.queue_reason is None
+    res._busy.add("x")
+
+    waiting = await svc.start(Caller(kind="operator"), "worker", "chat")
+    assert waiting.state == "queued" and len(launcher.started) == 1
+    assert waiting.queue_reason == f"the x slot is busy with holder ({first.id})"
+    assert svc.queue_reason(waiting) == f"the x slot is busy with holder ({first.id})"
+
+    # If the holder finishes and another run takes the busy slot while waiting stays queued,
+    # live queue_reason reflects the current holder rather than the finished run.
+    await svc.finish(first.id, "done")
+    res._busy.remove("x")
+    second = await svc.start(Caller(kind="operator"), "next-holder", "compile")
+    assert second.state == "running"
+    res._busy.add("x")
+    assert svc.queue_reason(waiting) == f"the x slot is busy with next-holder ({second.id})"
+
+    # Stopping a queued run clears queue_reason and removes it from the scheduler queue.
+    stopped = await svc.stop(Caller(kind="operator"), waiting.id)
+    assert stopped.state == "cancelled" and stopped.queue_reason is None
+    assert svc.queue_reason(stopped) is None
+
+
+async def test_queued_run_names_waiter_ahead_when_busy_slot_has_no_tracked_run(world) -> None:  # type: ignore[no-untyped-def]
+    svc, ids, _launcher, _ = world
+    res = FakeResidency({"x": 1.0}, fits=set(), busy={"x"})
+    svc._sched = Scheduler(res)
+
+    first = await svc.start(_agent(ids, "lead"), "worker", "first")
+    second = await svc.start(_agent(ids, "lead"), "worker", "second")
+    assert first.queue_reason == "the x slot is busy"
+    assert second.queue_reason == f"the x slot is busy; queued behind worker ({first.id})"
+
+    await svc.stop(Caller(kind="operator"), first.id)
+    assert svc.queue_reason(second) == "the x slot is busy"
+
+
+async def test_queued_for_swap_records_eviction_reason_until_running(world) -> None:  # type: ignore[no-untyped-def]
+    svc, _ids, _launcher, _ = world
+    seen_during_launch: list[tuple[str, str | None]] = []
+
+    class ObservingLauncher(FakeLauncher):
+        async def start(self, run, cwd):  # type: ignore[no-untyped-def]
+            current = svc.runs.get(run.id)
+            assert current is not None
+            seen_during_launch.append((current.state, current.queue_reason))
+            return await super().start(run, cwd)
+
+    svc._launcher = ObservingLauncher()
+    svc._sched = Scheduler(FakeResidency({"old": 1.0}, fits=set()))
+
+    run = await svc.start(Caller(kind="operator"), "worker", "swap me")
+    assert seen_during_launch == [("queued-for-swap", "the w slot is swapping in (evicting old)")]
+    assert run.state == "running" and run.queue_reason is None
 
 
 async def test_approvals_bubble_to_root_and_only_operator_decides(world) -> None:  # type: ignore[no-untyped-def]

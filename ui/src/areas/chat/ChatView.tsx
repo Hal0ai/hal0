@@ -208,7 +208,10 @@ export function View({ route }: { route: Route }) {
                 runState: stream.run?.state ?? (liveTree.status === 'ok' ? liveTree.data.state : null) ?? run.state ?? null,
                 streamStatus: stream.status,
                 startedAt: run.started_at,
-                queueReason: liveTree.status === 'ok' ? liveTree.data.queue_reason : undefined,
+                queueReason:
+                  (liveTree.status === 'ok' ? liveTree.data.queue_reason : undefined) ??
+                  stream.run?.queue_reason ??
+                  run.queue_reason,
                 onStop: async () => stopRun.stop(),
               }
             : null,
