@@ -282,15 +282,16 @@ class RunStore:
     def active_on_slots(
         self, slots: Sequence[str], *, exclude_run_id: str | None = None
     ) -> list[Run]:
-        """Active runs holding any of ``slots``, oldest first."""
+        """Running runs on any of ``slots``, oldest first.
+
+        Excludes ``waiting-approval`` runs, which are paused on an operator decision
+        rather than holding an in-flight inference request.
+        """
         unique = list(dict.fromkeys(s for s in slots if s))
         if not unique:
             return []
         marks = ",".join("?" for _ in unique)
-        sql = (
-            f"SELECT * FROM run WHERE slot IN ({marks})"
-            " AND state IN ('running', 'waiting-approval')"
-        )
+        sql = f"SELECT * FROM run WHERE slot IN ({marks}) AND state = 'running'"
         args: list[Any] = list(unique)
         if exclude_run_id is not None:
             sql += " AND id != ?"

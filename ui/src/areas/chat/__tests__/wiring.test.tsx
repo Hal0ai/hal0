@@ -99,4 +99,47 @@ describe('the composer in the chat page', () => {
     expect(q('.chat-status')!.textContent).toContain('Waiting: the code slot is busy with coder (run-9). Waited')
     m.unmount()
   })
+
+  test('test_queued_run_refreshes_queue_reason_when_blocker_changes', async () => {
+    state.startAs = { state: 'queued', queue_reason: 'the code slot is busy with coder (run-9)' }
+    let treeCalls = 0
+    const baseFetch = globalThis.fetch
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        const pathname = new URL(url, 'http://x').pathname
+        if ((init?.method ?? 'GET') === 'GET' && /^\/api\/runs\/[^/]+\/tree$/.test(pathname)) {
+          treeCalls += 1
+          const res = await baseFetch(url, init)
+          const data = (await res.json()) as Record<string, unknown>
+          const reason =
+            treeCalls === 1
+              ? 'the code slot is busy with coder (run-9)'
+              : 'the code slot is busy with reviewer (run-10)'
+          return new Response(JSON.stringify({ ...data, state: 'queued', queue_reason: reason }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          })
+        }
+        return baseFetch(url, init)
+      }),
+    )
+    const m = mount(<View route={route} />)
+    await waitForDom(() => q('.chat-input') !== null && q('.chat-pick-slot') !== null, 'the composer')
+    await typeInto(q<HTMLTextAreaElement>('.chat-input')!, 'wait for slot')
+    await click(q('.chat-send'))
+    await waitForDom(
+      () => q('.chat-status')?.textContent?.includes('the code slot is busy with coder (run-9)') ?? false,
+      'the initial blocker',
+    )
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 2200))
+    })
+    await waitForDom(
+      () => q('.chat-status')?.textContent?.includes('the code slot is busy with reviewer (run-10)') ?? false,
+      'the refreshed blocker',
+    )
+    expect(treeCalls).toBeGreaterThanOrEqual(2)
+    m.unmount()
+  })
 })

@@ -1,7 +1,7 @@
 // The run routes of the 2.0 contract: the tree, the approvals, and the actions a run answers to.
 // The paths come from V2 (api/v2/endpoints.ts); the shapes come from api/v2/types.ts.
 import { useCallback, useRef } from 'react'
-import { useAreaMutation, useAreaQuery, type AreaQuery } from './index'
+import { useAreaMutation, useAreaQuery, type AreaQuery, type RefetchMs } from './index'
 import { V2 } from './endpoints'
 import type { ApprovalRequest, Run, RunTreeNode } from './types'
 
@@ -24,8 +24,11 @@ export const runApprovalsKey = (rootId: string) => ['run-approvals', rootId] as 
 export const runsKey = ['runs'] as const
 
 /** The run and its children. */
-export function useRunTree(rootId: string): AreaQuery<RunTreeNode> {
-  return useAreaQuery<RunTreeNode>(runTreeKey(rootId), V2.runTree(rootId), { enabled: Boolean(rootId) })
+export function useRunTree(rootId: string, opts: { refetchMs?: RefetchMs<RunTreeNode> } = {}): AreaQuery<RunTreeNode> {
+  return useAreaQuery<RunTreeNode>(runTreeKey(rootId), V2.runTree(rootId), {
+    enabled: Boolean(rootId),
+    refetchMs: opts.refetchMs,
+  })
 }
 
 /** The open questions of a run tree. */

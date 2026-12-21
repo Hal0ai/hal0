@@ -190,3 +190,45 @@ def test_queued_run_exposes_queue_reason_across_status_list_and_tree(client: Tes
     assert "queue_reason" not in after_detail
     assert after_tree["state"] == "running"
     assert "queue_reason" not in after_tree
+
+
+def test_foreign_install_caller_does_not_learn_other_owners_holder_in_queue_reason(
+    client: TestClient,
+) -> None:
+    from hal0.runs.scheduler import Scheduler
+    from tests.runs.test_scheduler import FakeResidency
+
+    ids = client.app.state.identity  # type: ignore[attr-defined]
+    svc = client.app.state.run_service  # type: ignore[attr-defined]
+    ids.create_agent("coder", "hermes-profile", Grants(default_slot="code"))
+    ids.create_agent("guest", "hermes-profile", Grants(default_slot="agent", may_run=("guest",)))
+    _, guest_key = ids.add_install("guest", "guest-box")
+    guest_headers = {"Authorization": f"Bearer {guest_key}"}
+    res = FakeResidency({"code": 1.0}, fits=set())
+    svc._sched = Scheduler(res)
+
+    holder = client.post(
+        "/api/runs", json={"agent": "coder", "task": "private refactor"}, headers=OP
+    ).json()
+    res._busy.add("code")
+
+    waiting = client.post(
+        "/api/runs", json={"agent": "guest", "task": "hello"}, headers=guest_headers
+    ).json()
+    assert waiting["state"] == "queued"
+    assert waiting["queue_reason"] == "the code slot is busy"
+    assert "coder" not in waiting["queue_reason"] and holder["id"] not in waiting["queue_reason"]
+
+    for path in (
+        f"/api/runs/{waiting['id']}",
+        f"/api/runs/{waiting['id']}/tree",
+    ):
+        body = client.get(path, headers=guest_headers).json()
+        assert body["queue_reason"] == "the code slot is busy"
+
+    listed = client.get("/api/runs", headers=guest_headers).json()["runs"]
+    assert listed[0]["queue_reason"] == "the code slot is busy"
+
+    # Operator still sees the specific holder on the same queued run.
+    op_tree = client.get(f"/api/runs/{waiting['id']}/tree", headers=OP).json()
+    assert op_tree["queue_reason"] == f"the code slot is busy with coder ({holder['id']})"

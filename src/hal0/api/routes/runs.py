@@ -107,10 +107,10 @@ def install_run_tokens(app: Any) -> None:
 _json = run_view
 
 
-def _view(svc: RunService, run: Run) -> dict[str, Any]:
-    """A run on the wire plus derived ``pending_question`` and live ``queue_reason``."""
+def _view(svc: RunService, run: Run, caller: Caller) -> dict[str, Any]:
+    """A run on the wire plus derived ``pending_question`` and caller-scoped ``queue_reason``."""
     data = {**run_view(run), "pending_question": svc.pending_question(run)}
-    reason = svc.queue_reason(run)
+    reason = svc.queue_reason(run, caller)
     if reason is not None:
         data["queue_reason"] = reason
     else:
@@ -129,7 +129,8 @@ class AnswerBody(BaseModel):
 async def start_run(
     body: StartBody, request: Request, caller: Caller = Depends(require_caller)
 ) -> JSONResponse:
-    run = await run_service(request).start(
+    svc = run_service(request)
+    run = await svc.start(
         caller,
         body.agent,
         body.task,
@@ -140,7 +141,13 @@ async def start_run(
         slot=body.slot,
         files=body.files,
     )
-    return JSONResponse(_json(run), status_code=201)
+    data = _json(run)
+    reason = svc.queue_reason(run, caller)
+    if reason is not None:
+        data["queue_reason"] = reason
+    else:
+        data.pop("queue_reason", None)
+    return JSONResponse(data, status_code=201)
 
 
 @router.get("")
@@ -157,7 +164,7 @@ async def list_runs(
     runs = svc.visible(
         caller, state=state, agent=agent, project=project, limit=min(max(limit, 1), 500)
     )
-    return JSONResponse({"runs": [_view(svc, r) for r in runs]})
+    return JSONResponse({"runs": [_view(svc, r, caller) for r in runs]})
 
 
 @router.get("/{run_id}")
@@ -167,7 +174,10 @@ async def get_run(
     svc = run_service(request)
     run = svc.get_owned(caller, run_id)
     return JSONResponse(
-        {**_view(svc, run), "children": [_view(svc, c) for c in svc.runs.children(run.id)]}
+        {
+            **_view(svc, run, caller),
+            "children": [_view(svc, c, caller) for c in svc.runs.children(run.id)],
+        }
     )
 
 
@@ -178,7 +188,9 @@ async def run_tree(
     """The run and every run under it; ``children`` lists them shallowest first."""
     svc = run_service(request)
     run, below = svc.tree(caller, run_id)
-    return JSONResponse({**_view(svc, run), "children": [_view(svc, c) for c in below]})
+    return JSONResponse(
+        {**_view(svc, run, caller), "children": [_view(svc, c, caller) for c in below]}
+    )
 
 
 def _frame(seq: int, type_: str, run_id: str, data: str) -> str:

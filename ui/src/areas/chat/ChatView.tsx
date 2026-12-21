@@ -83,7 +83,14 @@ export function View({ route }: { route: Route }) {
   const liveRun = sent.length > 0 ? sent[sent.length - 1].run : null
   const stream = useChatStream(liveRun?.id ?? null)
   const stopRun = useStopRun(liveRun?.id ?? '')
-  const liveTree = useRunTree(liveRun?.id ?? '')
+  const streamOver = stream.status === 'done' || stream.status === 'failed'
+  const liveTree = useRunTree(liveRun?.id ?? '', {
+    refetchMs: (data) => {
+      if (streamOver) return false
+      const state = stream.run?.state ?? data?.state ?? liveRun?.state ?? null
+      return state === 'queued' || state === 'queued-for-swap' ? 2000 : false
+    },
+  })
   // Kept in memory only: a reload turns it off.
   const [autoApprove, setAutoApprove] = useState(false)
   useAutoApprove(liveRun?.id ?? null, autoApprove, liveRun?.agent)
