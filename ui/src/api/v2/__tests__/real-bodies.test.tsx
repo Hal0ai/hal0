@@ -9,7 +9,7 @@ import bodies from '../real-bodies.json'
 import { mockState, resolveMock } from '../../../mocks/v2/handlers'
 import { useSaveProject, useCreateProject } from '../../../areas/chat/projects'
 import { useCreateAgent, useCreateHermesProfile, usePatchAgentGrants, usePatchGrants } from '../agents'
-import { useStartRun, useSteerRun } from '../runs'
+import { useAnswerRun, useStartRun, useSteerRun } from '../runs'
 import type { Grants } from '../types'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -41,6 +41,7 @@ const cases: [string, () => { run(b: never): Promise<unknown> }, unknown][] = [
   ['patch grants (chat page)', usePatchAgentGrants as never, { name: 'scout', grants }],
   ['start run', useStartRun as never, { agent: 'scout', task: 'look', writes: false }],
   ['steer run', (() => useSteerRun('run-1')) as never, { text: 'hello' }],
+  ['answer run', (() => useAnswerRun('run-1')) as never, { text: 'yes' }],
   ['register project', useCreateProject as never, { path: '/srv/proj' }],
   ['save project policy', useSaveProject as never, { slug: 'proj', merge_mode: 'manual', test_command: null, network_lockdown: true }],
 ]

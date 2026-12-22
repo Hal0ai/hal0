@@ -238,7 +238,8 @@
         "unified_memory_mb": "number",
         "uptime_s": "number",
         "vram_total_mb": "number"
-      }
+      },
+      "hardware": true
     },
     {
       "method": "GET",
@@ -290,7 +291,8 @@
         },
         "slots": [],
         "ts": "string"
-      }
+      },
+      "hardware": true
     },
     {
       "method": "GET",
@@ -603,7 +605,8 @@
       "optional": [
         "npu_util"
       ],
-      "optional_why": "only when an NPU is present (hardware.py:545)"
+      "optional_why": "only when an NPU is present (hardware.py:545)",
+      "hardware": true
     },
     {
       "method": "GET",
@@ -613,7 +616,8 @@
         "gpu_power_w": "number",
         "gpu_sclk_mhz": "number",
         "gpu_temp_c": "number"
-      }
+      },
+      "hardware": true
     },
     {
       "method": "GET",
