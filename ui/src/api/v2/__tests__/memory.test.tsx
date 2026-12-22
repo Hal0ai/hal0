@@ -179,13 +179,13 @@ describe('memory writes use the routes the box serves', () => {
   test('test_a_deleted_memory_leaves_the_search_results', async () => {
     serveFetch()
     let run!: (b: { bank: string; id: string }) => Promise<unknown>
-    let stale: boolean | undefined
+    let qc!: ReturnType<typeof useQueryClient>
     const key = ['memory', 'search', SHARED_BANK, 'fact']
-    const Probe = () => { run = useDeleteMemory().run; const qc = useQueryClient(); stale = qc.getQueryState(key)?.isInvalidated; return null }
+    const Probe = () => { run = useDeleteMemory().run; qc = useQueryClient(); return null }
     const m = mount(<Probe />, { queryData: [[key, []]] })
-    expect(stale).toBe(false)
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(false)
     await act(async () => { await run({ bank: SHARED_BANK, id: 'mem-1' }) })
-    expect(stale).toBe(true)
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(true)
     m.unmount()
   })
 
