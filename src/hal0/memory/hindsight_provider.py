@@ -65,6 +65,7 @@ from hal0.memory.envelope import (
     is_identified,
     resolve_observation_scopes,
 )
+from hal0.memory.layout2 import is_agent_bank
 from hal0.memory.projects import (
     SOURCE_NAMESPACE,
     SOURCE_NONE,
@@ -3193,7 +3194,12 @@ class HindsightProvider(MemoryProvider):
         # unaddressable scope, NOT an unset one, and must sweep no banks
         # (#1451 — ``dataset or _SHARED`` here is what turned an approved
         # foreign-bank delete into a shared-bank delete).
-        banks = [self._bank_of(ns) for ns in self._allowed_namespaces(dataset, client_id)]
+        # An operator delete targeting a 2.0 per-agent bank (``hal0:agent:<name>``)
+        # addresses that bank directly without colon mangling (#4655).
+        if client_id is None and isinstance(dataset, str) and is_agent_bank(dataset):
+            banks = [dataset]
+        else:
+            banks = [self._bank_of(ns) for ns in self._allowed_namespaces(dataset, client_id)]
         if not banks:
             return {"deleted": 0}
         if self._acl_enforced:

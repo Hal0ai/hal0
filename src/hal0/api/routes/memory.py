@@ -42,6 +42,7 @@ from hal0.memory import extraction_env as _ee
 from hal0.memory.context import build_memory_context
 from hal0.memory.extraction_env import MEMORY_ALIAS, ExtractionLimits, memory_engine_target
 from hal0.memory.hindsight_provider import bank_to_namespace
+from hal0.memory.layout2 import is_agent_bank
 from hal0.memory.namespace import (
     DEFAULT_DATASET,
     DOCUMENT_ID_PATTERN,
@@ -2100,17 +2101,37 @@ async def memory_delete(request: Request) -> dict[str, int]:
             )
     private = _is_private(request)
     requested = body.get("dataset")
+    provider = getattr(request.app.state, "memory_provider", None)
+    platform_bank = getattr(provider, "platform_bank", DEFAULT_DATASET)
     dataset: str | list[str] | None
     if requested is None or (isinstance(requested, str) and not requested.strip()):
         dataset = None
+    elif (
+        not is_agent
+        and not private
+        and agent_id == "anonymous"
+        and not request.headers.get(_AGENT_HEADER)
+        and isinstance(requested, str)
+        and is_agent_bank(requested)
+    ):
+        # 2.0 operator delete from a per-agent private bank (``hal0:agent:<name>``).
+        # Agent-tier callers were refused above by ``is_gated``; callers carrying
+        # ``X-hal0-Agent`` still go through the closed-set namespace resolver below.
+        dataset = requested
     else:
         # #1451: this branch used to forward a list verbatim
         # (``[str(d) for d in requested]``), skipping the closed-set
         # resolver the MCP surface goes through — the exact two-surface
         # drift ``hal0.memory.namespace`` exists to prevent.
+        # Like ``memory_list``, an operator naming the platform bank
+        # (``hal0:shared`` or custom ``[memory] bank``) addresses ``shared``.
+        if not is_agent and isinstance(requested, str) and requested == platform_bank:
+            effective_requested: str | list[str] = DEFAULT_DATASET
+        else:
+            effective_requested = requested if isinstance(requested, list) else str(requested)
         try:
             dataset = resolve_read_datasets(
-                requested if isinstance(requested, list) else str(requested),
+                effective_requested,
                 private=private,
                 client_id=agent_id if agent_id != "anonymous" else None,
             )
@@ -2118,12 +2139,13 @@ async def memory_delete(request: Request) -> dict[str, int]:
             raise MemoryNamespaceInvalid(str(exc)) from exc
     wrapper = _wrapper(request)
     # #1024 hardening: id-scoped delete is destructive — record it (actor +
-    # ids + outcome) so bulk removals are attributable after the fact.
+    # ids + resolved dataset/bank + outcome) so removals are attributable.
     async with record_action(
         request,
         category="memory",
         action="memory.items.delete",
         target=",".join(str(i) for i in ids)[:200],
+        before={"dataset": dataset},
     ):
         return await wrapper.delete(
             ids=ids,

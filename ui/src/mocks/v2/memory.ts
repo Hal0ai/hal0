@@ -501,8 +501,12 @@ export const handlers: MockHandler[] = [
       const body = (req.body ?? {}) as Record<string, unknown>
       if (!Array.isArray(body.ids) || body.ids.length === 0) return badRequest("memory_delete requires 'ids' (non-empty list)")
       const dataset = body.dataset
-      if (dataset !== undefined && dataset !== null && dataset !== '' && dataset !== 'shared') {
-        return badRequest(`no addressable namespace in the requested scope [${JSON.stringify(dataset)}]; reads accept 'shared' or your own 'private:<client_id>'`)
+      // The operator names shared memory or one agent's bank; the closed set refuses the rest.
+      if (typeof dataset === 'string' && dataset.startsWith('private:')) {
+        return badRequest('non-private callers cannot address the private namespace by name; send X-hal0-Private: 1 (REST) or private=true (MCP) instead')
+      }
+      if (typeof dataset === 'string' && dataset !== '' && dataset !== 'shared' && dataset !== 'hal0:shared' && !/^hal0:agent:[a-z][a-z0-9-]{0,31}$/.test(dataset)) {
+        return badRequest(`unknown namespace '${dataset}'; writes accept 'shared' (private goes through the private-mode toggle)`)
       }
       const s = store(state)
       const ids = body.ids.map(String)

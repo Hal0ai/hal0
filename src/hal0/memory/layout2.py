@@ -65,7 +65,7 @@ PROMOTED_KINDS: tuple[str, ...] = ("decision", "outcome", "plan")
 #: The agent-name rule, the same one the identity store applies
 #: (``hal0.identity.records._NAME_RE``). A bank id lands in an engine URL
 #: path, so it is checked here rather than trusted.
-_AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+_AGENT_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}\Z")
 
 
 def private_bank(agent: str) -> str:
@@ -77,6 +77,13 @@ def private_bank(agent: str) -> str:
     if not _AGENT_NAME_RE.match(agent):
         raise ValueError(f"agent name must match {_AGENT_NAME_RE.pattern}: {agent!r}")
     return f"{AGENT_BANK_PREFIX}{agent}"
+
+
+def is_agent_bank(bank: str) -> bool:
+    """Whether ``bank`` is a 2.0 per-agent private bank id (``hal0:agent:<name>``)."""
+    return bank.startswith(AGENT_BANK_PREFIX) and bool(
+        _AGENT_NAME_RE.match(bank.removeprefix(AGENT_BANK_PREFIX))
+    )
 
 
 def project_tag(project: str | None) -> str:
@@ -194,6 +201,7 @@ __all__ = [
     "SHARED_BANK",
     "WRITE_KINDS",
     "agent_tag",
+    "is_agent_bank",
     "kind_tag",
     "private_bank",
     "project_tag",

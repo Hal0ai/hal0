@@ -23,6 +23,7 @@ not the wrapper; the wrapper has its own coverage under ``tests/memory/``.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock
@@ -915,3 +916,169 @@ def test_admin_key_bulk_delete_is_unaffected(
     assert stub_wrapper.delete_calls[0]["ids"] == ["a", "b"]
     empty = client.post("/api/memory/delete", json={"ids": []}, headers=headers)
     assert empty.status_code == 400
+
+
+# ── #4655: 2.0 UI deletes go through POST /api/memory/delete with audit ────
+
+
+class _BankEngine:
+    """Minimal multi-bank engine stub for end-to-end delete + audit checks."""
+
+    def __init__(self, banks: dict[str, list[dict[str, Any]]]) -> None:
+        self.banks = {bank: list(rows) for bank, rows in banks.items()}
+        self.deleted: list[tuple[str, str]] = []
+
+    async def list_memories(
+        self,
+        *,
+        bank_id: str,
+        limit: int = 50,
+        offset: int = 0,
+        types: Any = None,
+        query: Any = None,
+    ) -> dict[str, Any]:
+        return {"items": list(self.banks.get(bank_id, []))[offset : offset + limit]}
+
+    async def delete_document(self, *, bank_id: str, document_id: str) -> dict[str, int]:
+        rows = self.banks.get(bank_id, [])
+        kept = [r for r in rows if r["document_id"] != document_id]
+        removed = len(rows) - len(kept)
+        if removed:
+            self.banks[bank_id] = kept
+            self.deleted.append((bank_id, document_id))
+        return {"memory_units_deleted": removed}
+
+
+def test_delete_fact_route_and_audit_row_for_2_0_banks(tmp_path: Any) -> None:
+    """DELETE /api/memory/banks/{bank}/memories/{id} is 405; POST /api/memory/delete
+    deletes from 2.0 shared and per-agent banks and writes the durable audit row (#4655)."""
+    from hal0.activity import AuditStore
+    from hal0.api.routes import memory_admin as memory_admin_routes
+
+    engine = _BankEngine(
+        {
+            "hal0:shared": [
+                {
+                    "id": "fact-shared-1",
+                    "document_id": "doc-shared-1",
+                    "fact_type": "world",
+                    "text": "shared fact 1",
+                    "tags": [],
+                },
+                {
+                    "id": "fact-shared-2",
+                    "document_id": "doc-shared-2",
+                    "fact_type": "world",
+                    "text": "shared fact 2",
+                    "tags": [],
+                },
+            ],
+            "hal0:agent:builder": [
+                {
+                    "id": "fact-builder-1",
+                    "document_id": "doc-builder-1",
+                    "fact_type": "world",
+                    "text": "builder fact",
+                    "tags": ["scope:global", "agent:builder"],
+                }
+            ],
+        }
+    )
+    audit = AuditStore(tmp_path / "audit.db")
+    audit.init_schema()
+    app = FastAPI()
+    error_codes.install(app)
+    app.include_router(memory_routes.router, prefix="/api/memory")
+    app.include_router(memory_admin_routes.router, prefix="/api/memory")
+    app.state.memory_provider = HindsightProvider(client=engine, bank="hal0:shared", two_bank=True)
+    app.state.audit = audit
+
+    with TestClient(app) as c:
+        # The nonexistent route 2.0 UI used to call answers 405.
+        wrong = c.delete("/api/memory/banks/hal0%3Ashared/memories/fact-shared-1")
+        assert wrong.status_code == 405
+
+        # Shared bank delete via canonical dataset="shared".
+        r_shared = c.post(
+            "/api/memory/delete", json={"ids": ["fact-shared-1"], "dataset": "shared"}
+        )
+        assert r_shared.status_code == 200, r_shared.text
+        assert r_shared.json() == {"deleted": 1}
+
+        # Shared bank delete naming the platform bank directly ("hal0:shared").
+        r_platform = c.post(
+            "/api/memory/delete", json={"ids": ["fact-shared-2"], "dataset": "hal0:shared"}
+        )
+        assert r_platform.status_code == 200, r_platform.text
+        assert r_platform.json() == {"deleted": 1}
+
+        # Operator delete from a 2.0 per-agent bank ("hal0:agent:builder").
+        r_agent = c.post(
+            "/api/memory/delete",
+            json={"ids": ["fact-builder-1"], "dataset": "hal0:agent:builder"},
+        )
+        assert r_agent.status_code == 200, r_agent.text
+        assert r_agent.json() == {"deleted": 1}
+
+    assert engine.deleted == [
+        ("hal0:shared", "doc-shared-1"),
+        ("hal0:shared", "doc-shared-2"),
+        ("hal0:agent:builder", "doc-builder-1"),
+    ]
+    rows = audit.query(action="memory.items.delete")
+    assert len(rows) == 3
+    by_target = {row["target"]: row for row in rows}
+    assert set(by_target) == {"fact-shared-1", "fact-shared-2", "fact-builder-1"}
+    assert json.loads(by_target["fact-shared-1"]["before"]) == {"dataset": "shared"}
+    assert json.loads(by_target["fact-shared-2"]["before"]) == {"dataset": "shared"}
+    assert json.loads(by_target["fact-builder-1"]["before"]) == {"dataset": "hal0:agent:builder"}
+    assert all(
+        row["outcome"] == "ok" and row["category"] == "memory" and row["actor"] for row in rows
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_dataset",
+    ["hal0:agent:../escape", "hal0:agent:builder\n", "hal0:agent:UPPER", "hal0:agent:"],
+)
+def test_delete_malformed_agent_bank_is_rejected(
+    client: TestClient, stub_wrapper: StubWrapper, bad_dataset: str
+) -> None:
+    r = client.post("/api/memory/delete", json={"ids": ["d1"], "dataset": bad_dataset})
+    assert r.status_code == 400, r.text
+    assert r.json()["error"]["code"] == "memory.namespace_invalid"
+    assert stub_wrapper.delete_calls == []
+
+
+@pytest.mark.parametrize("kind", ["keyed-agent", "unkeyed-agent-header"])
+def test_delete_agent_bank_refuses_identified_agent_header(
+    client: TestClient, stub_wrapper: StubWrapper, kind: str
+) -> None:
+    """A REST call carrying X-hal0-Agent cannot target a 2.0 per-agent bank."""
+    headers = (
+        identity_headers("hermes__agent") if kind == "keyed-agent" else {"X-hal0-Agent": "other"}
+    )
+    assert headers, "expected non-empty identity headers"
+    r = client.post(
+        "/api/memory/delete",
+        json={"ids": ["d1"], "dataset": "hal0:agent:builder"},
+        headers=headers,
+    )
+    assert r.status_code == 400, r.text
+    assert r.json()["error"]["code"] == "memory.namespace_invalid"
+    assert stub_wrapper.delete_calls == []
+
+
+@pytest.mark.parametrize("dataset", ["hal0:shared", "hal0:agent:builder"])
+def test_agent_key_delete_cannot_target_2_0_bank_names(
+    agent_box: tuple[TestClient, str], stub_wrapper: StubWrapper, dataset: str
+) -> None:
+    client, key = agent_box
+    r = client.post(
+        "/api/memory/delete",
+        json={"ids": ["a"], "dataset": dataset},
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    assert r.status_code == 403, r.text
+    assert r.json()["error"]["code"] == memory_routes.AGENT_DATASET_DELETE_CODE
+    assert stub_wrapper.delete_calls == []

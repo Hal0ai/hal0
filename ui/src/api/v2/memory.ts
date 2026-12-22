@@ -1216,7 +1216,9 @@ export function useAddMemory(): MemoryMutation<{ bank: string; text: string }, v
 export function useDeleteMemory(): MemoryMutation<{ bank: string; id: string }, void> {
   return useMemoryMutation<{ bank: string; id: string }, void>(
     async (m) => {
-      await api(V2.memoryDelete, { method: 'POST', body: { ids: [m.id], dataset: datasetOf(m.bank) } })
+      // An agent's bank goes by its bank id here: the route refuses `private:<agent>` from the operator.
+      const dataset = m.bank === SHARED_BANK ? 'shared' : m.bank
+      await api(V2.memoryDelete, { method: 'POST', body: { ids: [m.id], dataset } })
     },
     [['memory', 'memories'], ['memory', 'search']],
   )
