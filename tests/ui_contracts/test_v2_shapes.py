@@ -9,7 +9,7 @@ Update after a deliberate backend change:
 then read the diff of the JSON file and the mocks it affects.
 
 An entry's ``"hardware"`` list names the keys it reads from the machine's sensors. A machine without
-that GPU, NPU or sensor answers null or leaves the key out; for those keys that is not drift, and an
+that GPU, NPU or sensor answers null or an empty list, or leaves the key out; for those keys that is not drift, and an
 update keeps what a fuller machine recorded. Every other key is compared exactly.
 """
 
@@ -54,7 +54,7 @@ def hardware_shape(recorded: Any, got: Any, sensors: list[str]) -> Any:
             for k, v in got.items()
         }
         for key in sensors:
-            if key in recorded and merged.get(key, "null") == "null":
+            if key in recorded and merged.get(key, "null") in ("null", []):
                 merged[key] = recorded[key]
         return dict(sorted(merged.items()))
     return got
@@ -108,6 +108,9 @@ def test_hardware_shape_forgives_only_the_named_sensors() -> None:
     assert (
         hardware_shape(recorded, {"ts": "string", "fleet": {"temp": "null"}}, sensors) == recorded
     )
+    gpus = {"gpus": [{"name": "string"}]}
+    assert hardware_shape(gpus, {"gpus": []}, ["gpus"]) == gpus
+    assert hardware_shape(gpus, {"gpus": []}, []) != gpus
     for drift in (
         {},
         {"ts": "string", "clock": "number"},

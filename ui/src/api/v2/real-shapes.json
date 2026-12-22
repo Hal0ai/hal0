@@ -240,6 +240,7 @@
         "vram_total_mb": "number"
       },
       "hardware": [
+        "gpus",
         "gtt_free_mb",
         "gtt_used_mb"
       ]
@@ -622,6 +623,7 @@
         "gpu_util",
         "gpu_vram_total_mb",
         "gpu_vram_used_mb",
+        "gpus",
         "gtt_free_mb",
         "gtt_used_mb",
         "hint",
