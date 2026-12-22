@@ -56,7 +56,10 @@ export function unwrapRoute(path: string, raw: unknown): unknown {
 const AREA_MARK = { shape: 'area' } as const
 export const areaKey = (key: QueryKey): QueryKey => [...key, AREA_MARK]
 
-export function useAreaQuery<T>(key: QueryKey, path: string, opts: { refetchMs?: number; enabled?: boolean; select?: (raw: unknown) => T } = {}): AreaQuery<T> {
+export type RefetchMs<T> = number | ((data: T | undefined) => number | false)
+
+export function useAreaQuery<T>(key: QueryKey, path: string, opts: { refetchMs?: RefetchMs<T>; enabled?: boolean; select?: (raw: unknown) => T } = {}): AreaQuery<T> {
+  const refetch = opts.refetchMs
   const q = useQuery<T, Error>({
     queryKey: areaKey(key),
     // A refused read never opens the sign-in dialog (a poll is not the operator's action): the area
@@ -66,7 +69,7 @@ export function useAreaQuery<T>(key: QueryKey, path: string, opts: { refetchMs?:
       const body = opts.select ? raw : unwrapRoute(path, raw)
       return (opts.select ? opts.select(raw) : body) as T
     },
-    refetchInterval: opts.refetchMs,
+    refetchInterval: typeof refetch === 'function' ? (query) => refetch(query.state.data) : refetch,
     enabled: opts.enabled ?? true,
     retry: false,
   })

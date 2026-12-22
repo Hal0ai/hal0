@@ -57,7 +57,25 @@ def test_queue_is_fifo_per_slot() -> None:
     s = Scheduler(res)
     s.enqueue("d", "r1")
     s.enqueue("d", "r2")
+    assert s.busy_slots() == ["a"]
+    assert s.ahead("d", "r1") is None
+    assert s.ahead("d", "r2") == "r1"
     assert s.on_slot_idle("a") == []
     res._busy.clear()
+    assert s.busy_slots() == []
     assert s.on_slot_idle("a") == ["r1"]
     assert s.on_slot_idle("a") == ["r2"]
+
+
+def test_dequeue_removes_cancelled_waiter_without_disturbing_order() -> None:
+    res = FakeResidency({"a": 1.0}, fits=set(), busy={"a"})
+    s = Scheduler(res)
+    s.enqueue("d", "r1")
+    s.enqueue("d", "r2")
+    s.enqueue("d", "r3")
+    s.dequeue("d", "r2")
+    s.dequeue("d", "missing")
+    assert s.ahead("d", "r3") == "r1"
+    res._busy.clear()
+    assert s.on_slot_idle("a") == ["r1"]
+    assert s.on_slot_idle("a") == ["r3"]

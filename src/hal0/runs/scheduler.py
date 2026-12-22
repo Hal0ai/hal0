@@ -62,6 +62,32 @@ class Scheduler:
     def enqueue(self, slot: str, run_id: str) -> None:
         self._queues[slot].append(run_id)
 
+    def dequeue(self, slot: str, run_id: str) -> None:
+        """Remove a run from ``slot``'s wait queue if it is still queued."""
+        queue = self._queues.get(slot)
+        if not queue:
+            return
+        try:
+            queue.remove(run_id)
+        except ValueError:
+            return
+
+    def busy_slots(self) -> list[str]:
+        """Loaded slots with requests in flight, sorted by name."""
+        return sorted(s for s in self._res.loaded() if self._res.in_flight(s) > 0)
+
+    def ahead(self, slot: str, run_id: str) -> str | None:
+        """The run id immediately ahead of ``run_id`` in ``slot``'s queue, if any."""
+        queue = self._queues.get(slot)
+        if not queue:
+            return None
+        prev: str | None = None
+        for queued_id in queue:
+            if queued_id == run_id:
+                return prev
+            prev = queued_id
+        return None
+
     def on_slot_idle(self, slot: str) -> list[str]:
         """Run ids that may now start, first come first served.
 

@@ -121,6 +121,67 @@ class RunService:
             return None
         return {"text": found.get("text", ""), "asked_at": found.get("asked_at")}
 
+    def queue_reason(self, run: Run, caller: Caller | None = None) -> str | None:
+        """Why ``run`` is waiting for a slot, scoped to runs ``caller`` may see."""
+        if run.state == "queued":
+            live = self._live_queue_reason(run, caller=caller)
+            if live is not None:
+                return live
+            if caller is None or caller.kind == "operator":
+                return run.queue_reason
+            return f"the {run.slot} slot is busy" if run.slot else "waiting for a slot"
+        if run.state == "queued-for-swap":
+            if caller is not None and caller.kind != "operator":
+                return self._swap_reason(run.slot, None)
+            return run.queue_reason or self._swap_reason(run.slot, None)
+        return None
+
+    def _live_queue_reason(self, run: Run, *, caller: Caller | None = None) -> str | None:
+        def may_name(target: Run) -> bool:
+            return caller is None or self.owns(caller, target)
+
+        busy = self._sched.busy_slots()
+        if busy:
+            slot_order = (
+                [run.slot, *(s for s in busy if s != run.slot)]
+                if run.slot and run.slot in busy
+                else busy
+            )
+            active = self.runs.active_on_slots(slot_order, exclude_run_id=run.id)
+            for slot in slot_order:
+                on_slot = [r for r in active if r.slot == slot]
+                if not on_slot:
+                    continue
+                if len(on_slot) == 1 and may_name(on_slot[0]):
+                    holder = on_slot[0]
+                    return f"the {slot} slot is busy with {holder.agent} ({holder.id})"
+                return f"the {slot} slot is busy"
+        prev_id = self._sched.ahead(run.slot, run.id)
+        if prev_id is not None:
+            prev = self.runs.get(prev_id)
+            if prev is not None and not prev.over and may_name(prev):
+                if busy:
+                    return f"the {busy[0]} slot is busy; queued behind {prev.agent} ({prev.id})"
+                return f"queued behind {prev.agent} ({prev.id})"
+        if busy:
+            return f"the {busy[0]} slot is busy"
+        if run.slot:
+            same_slot = self.runs.active_on_slots([run.slot], exclude_run_id=run.id)
+            if len(same_slot) == 1 and may_name(same_slot[0]):
+                holder = same_slot[0]
+                return f"the {holder.slot} slot is busy with {holder.agent} ({holder.id})"
+            if same_slot:
+                return f"the {run.slot} slot is busy"
+        return None
+
+    @staticmethod
+    def _swap_reason(slot: str, evict: str | None) -> str:
+        if slot and evict:
+            return f"the {slot} slot is swapping in (evicting {evict})"
+        if slot:
+            return f"the {slot} slot is switching its model"
+        return "switching slot model"
+
     def get_owned(self, caller: Caller, run_id: str) -> Run:
         run = self.runs.get(run_id)
         if run is None or not self.owns(caller, run):
@@ -185,7 +246,7 @@ class RunService:
         except Exception:
             self.runs.set_state(run.id, "failed")
             raise
-        return await self._admit_and_start(run, cwd)
+        return await self._admit_and_start(run, cwd, caller=caller)
 
     @staticmethod
     def _slot(target: Agent, slot: str | None) -> str:
@@ -249,17 +310,24 @@ class RunService:
         self.runs.attach(run.id, worktree=path, base=run_branch(parent.id))
         return path
 
-    async def _admit_and_start(self, run: Run, cwd: Path | None) -> Run:
+    async def _admit_and_start(
+        self, run: Run, cwd: Path | None, *, caller: Caller | None = None
+    ) -> Run:
         admission = self._sched.admit(run.slot)
         if isinstance(admission, Now):
             return await self._launch(run, cwd)
         if isinstance(admission, QueuedForSwap):
-            self.runs.set_state(run.id, "queued-for-swap")
+            evict = admission.evict if caller is None or caller.kind == "operator" else None
+            self.runs.set_state(
+                run.id,
+                "queued-for-swap",
+                queue_reason=self._swap_reason(run.slot, evict),
+            )
             return await self._launch(run, cwd)
         assert isinstance(admission, Queued)
         self._sched.enqueue(run.slot, run.id)
-        self.runs.set_state(run.id, "queued")
-        return self.runs.get(run.id) or run
+        reason = self._live_queue_reason(run, caller=caller) or admission.reason
+        return self.runs.set_state(run.id, "queued", queue_reason=reason)
 
     async def _launch(self, run: Run, cwd: Path | None) -> Run:
         try:
@@ -278,6 +346,13 @@ class RunService:
         for run_id in self._sched.on_slot_idle(slot):
             run = self.runs.get(run_id)
             if run is not None and not run.over:
+                admission = self._sched.admit(run.slot)
+                if isinstance(admission, QueuedForSwap):
+                    self.runs.set_state(
+                        run.id,
+                        "queued-for-swap",
+                        queue_reason=self._swap_reason(run.slot, admission.evict),
+                    )
                 await self._launch(run, run.worktree)
 
     # -- reads -----------------------------------------------------------------
@@ -366,6 +441,7 @@ class RunService:
 
     async def stop(self, caller: Caller, run_id: str) -> Run:
         run = self.get_owned(caller, run_id)
+        self._sched.dequeue(run.slot, run.id)
         if not run.over:
             await self._launcher.stop(run)
         return self.runs.set_state(run.id, "cancelled")
