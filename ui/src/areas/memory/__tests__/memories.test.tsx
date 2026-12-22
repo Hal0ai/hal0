@@ -5,6 +5,7 @@ import { mount } from '../../../test/mount'
 import { mockState, resolveMock } from '../../../mocks/v2/handlers'
 import type { BankRow } from '../../../api/v2/memory'
 import type { MemoryItem } from '../../../api/v2/types'
+import { canPromote } from '../../../api/v2/memory'
 import { useToastStore } from '../../../ui/toastStore'
 import { MemoryView } from '../MemoryView'
 import { MemoriesTab } from '../MemoriesTab'
@@ -289,6 +290,15 @@ describe('memory drawer', () => {
     expect(JSON.parse(String((post?.[1] as { body: string }).body))).toEqual({ bank: 'hal0:agent:hal0' })
     expect(useToastStore.getState().items.map((t) => t.text)).toContain(text.promotedDone)
     m.unmount()
+  })
+
+  test('Promote is offered only for a memory the server would take', () => {
+    const base = { id: 'x', text: 't', bank: 'hal0:agent:hal0', tags: ['decision'], kind: 'fact', agent: 'hal0', created_at: '' } as MemoryItem
+    expect(canPromote(base)).toBe(true)
+    expect(canPromote({ ...base, tags: ['session'] })).toBe(false)
+    expect(canPromote({ ...base, tags: ['project:website'] })).toBe(false)
+    expect(canPromote({ ...base, state: 'invalidated' })).toBe(false)
+    expect(canPromote({ ...base, bank: 'hal0:shared' })).toBe(false)
   })
 
   test('a shared memory has no Promote action', async () => {

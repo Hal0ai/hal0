@@ -581,6 +581,14 @@ export interface PromoteResult {
   alreadyPromoted: boolean
 }
 
+/** The tags a promotable memory carries one of. src/hal0/memory/layout2.py WRITE_KINDS */
+const WRITE_KINDS = ['fact', 'decision', 'outcome', 'plan']
+
+/** May this memory be copied to shared memory? The same rule promote_memory refuses by. */
+export function canPromote(m: MemoryItem): boolean {
+  return m.bank.startsWith('hal0:agent:') && m.state !== 'invalidated' && !m.tags.includes('session') && m.tags.some((t) => WRITE_KINDS.includes(t))
+}
+
 /** Copy a memory from a private bank to the shared bank; the original stays. src/hal0/api/routes/memory2.py promote_memory */
 export function usePromoteMemory(): MemoryMutation<{ bank: string; id: string }, PromoteResult> {
   return useMemoryMutation<{ bank: string; id: string }, PromoteResult>(

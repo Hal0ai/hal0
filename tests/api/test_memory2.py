@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from hal0.api.middleware import error_codes
 from hal0.api.routes.memory2 import router
 from hal0.identity import Grants, IdentityStore
 from hal0.memory.store2 import Memory2Store
+from hal0.memory.write_gate import engage_gate
 
 
 class FakeEngine:
@@ -31,7 +33,9 @@ class FakeEngine:
         if self.down:
             raise httpx.ConnectError("down")
         self.retains += 1
-        self.banks.setdefault(bank_id, []).extend(items)
+        # As the real engine: a memory unit has its own id, not its document's.
+        rows = [{**i, "unit_id": str(uuid.uuid4()), "state": "valid"} for i in items]
+        self.banks.setdefault(bank_id, []).extend(rows)
         return {"success": True}
 
     async def recall(self, *, bank_id: str, query: str, tags: list[str] | None = None, **_: Any):
@@ -55,10 +59,30 @@ class FakeEngine:
             resp = httpx.Response(self.get_status, request=req)
             raise httpx.HTTPStatusError("refused", request=req, response=resp)
         for i in self.banks.get(bank_id, []):
-            if i["document_id"] == memory_id:
-                return {"document_id": memory_id, "text": i["content"], "tags": i["tags"]}
+            if i["unit_id"] == memory_id:
+                return self._unit(i)
         req = httpx.Request("GET", "http://x")
         raise httpx.HTTPStatusError("nf", request=req, response=httpx.Response(404, request=req))
+
+    @staticmethod
+    def _unit(i: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": i["unit_id"],
+            "document_id": i["document_id"],
+            "text": i["content"],
+            "tags": i["tags"],
+            "state": i["state"],
+        }
+
+    async def list_memories(
+        self, *, bank_id: str, limit: int = 50, document_id: str | None = None
+    ) -> Any:
+        rows = [
+            self._unit(i)
+            for i in self.banks.get(bank_id, [])
+            if i["document_id"] == document_id and i["state"] == "valid"
+        ]
+        return {"items": rows[:limit]}
 
 
 @pytest.fixture
@@ -356,3 +380,56 @@ def test_promote_by_operator_is_audited(
     assert c.post(f"/api/memory2/{mid}/promote", headers=op).json()["already_promoted"] is True
     assert c.post("/api/memory2/nope/promote", headers=op).status_code == 404
     assert c.post(f"/api/memory2/{mid}/promote").status_code == 401
+
+
+def test_promote_takes_the_unit_id_the_dashboard_lists(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    _private(c, h)
+    unit = engine.banks["hal0:agent:builder"][0]["unit_id"]
+    assert c.post(f"/api/memory2/{unit}/promote", headers=h).status_code == 200
+    assert engine.banks["hal0:shared"][0]["document_id"] == f"promoted:{unit}"
+
+
+def test_promote_takes_the_id_a_recall_answers(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    _private(c, h)
+    found = c.post("/api/memory2/recall", json={"query": "uv"}, headers=h).json()["items"][0]
+    assert c.post(f"/api/memory2/{found['id']}/promote", headers=h).status_code == 200
+    assert engine.banks["hal0:shared"][0]["content"] == "use uv"
+
+
+def test_promote_never_shares_a_memory_marked_wrong(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    doc = _private(c, h)
+    row = engine.banks["hal0:agent:builder"][0]
+    row["state"] = "invalidated"
+    by_unit = c.post(f"/api/memory2/{row['unit_id']}/promote", headers=h)
+    assert by_unit.status_code == 409 and "memory.marked_wrong" in by_unit.text
+    assert c.post(f"/api/memory2/{doc}/promote", headers=h).status_code == 404
+    # A document with one wrong part shares only the rest.
+    engine.banks["hal0:agent:builder"].append(
+        {**row, "unit_id": str(uuid.uuid4()), "content": "use uv sync", "state": "valid"}
+    )
+    assert c.post(f"/api/memory2/{doc}/promote", headers=h).status_code == 200
+    assert [i["content"] for i in engine.banks["hal0:shared"]] == ["use uv sync"]
+
+
+def test_paused_writes_stop_every_memory2_write(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    doc = _private(c, h)
+    engage_gate()
+    before = engine.retains
+    for path, body in (
+        (f"/api/memory2/{doc}/promote", {}),
+        ("/api/memory2/save", {"text": "x"}),
+        ("/api/memory2/session", {"transcript": ["hi"], "session_id": "s"}),
+    ):
+        r = c.post(path, json=body, headers=h)
+        assert r.status_code == 503 and "memory.writes_paused" in r.text, path
+    assert engine.retains == before
+    assert app.state.memory2.promoted_ids() == set()
+    assert c.post("/api/memory2/recall", json={"query": "uv"}, headers=h).status_code == 200
