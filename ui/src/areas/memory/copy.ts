@@ -349,7 +349,6 @@ export const COPY = {
     deleteBank: 'Deletes the bank and all it holds. Prefer Empty the bank to keep its rules and models.',
     deleteShared: 'The shared bank cannot be deleted. Empty it instead.',
     deleteFactScope: 'Other facts saved from the same source are deleted with it.',
-||||||| parent of dd3e0e35c (feat(ui): promote to shared action in the memory drawer (#4602))
     promote: 'Make a copy in shared memory. The original stays here.',
     deleteFact: 'Permanent - removed from recall and the graph, with a durable audit row (actor, target, outcome). Prefer Mark wrong if the fact is merely wrong.',
     notPromoted: NOT_PROMOTED,

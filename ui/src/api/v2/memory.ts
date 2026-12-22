@@ -1218,7 +1218,7 @@ export function useDeleteMemory(): MemoryMutation<{ bank: string; id: string }, 
     async (m) => {
       await api(V2.memoryDelete, { method: 'POST', body: { ids: [m.id], dataset: datasetOf(m.bank) } })
     },
-    [['memory', 'memories']],
+    [['memory', 'memories'], ['memory', 'search']],
   )
 }
 
