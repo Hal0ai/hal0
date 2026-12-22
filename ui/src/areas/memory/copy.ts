@@ -353,7 +353,7 @@ export const COPY = {
     deleteBank: 'Deletes the bank and all it holds. Prefer Empty the bank to keep its rules and models.',
     deleteShared: 'The shared bank cannot be deleted. Empty it instead.',
     deleteFact:
-      'Permanent - removed from recall and the graph, with a durable audit row (actor, target, outcome). Deletes the owning source document and any other facts extracted from it. Prefer Mark wrong to hide only this fact.',
+      'Permanent - removed from recall and the graph, with a durable audit row. Deletes the owning source document and any other facts extracted from it.',
     notPromoted: NOT_PROMOTED,
     howAsked: 'Saved when you asked for it.',
     howHook: 'Saved by a hook at the end of an agent session or run.',
