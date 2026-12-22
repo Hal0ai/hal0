@@ -78,6 +78,9 @@ export const text = {
   addFailed: (why: string) => `Add failed: ${why}`,
   memoryUpdated: 'Memory updated',
   updateFailed: (why: string) => `Update failed: ${why}`,
+  promotedDone: 'Copied to shared memory',
+  alreadyPromotedDone: 'Already in shared memory',
+  promoteFailed: (why: string) => `Promote failed: ${why}`,
   markedWrongDone: 'Marked wrong. Agents no longer recall it.',
   restoredDone: 'Restored. Agents recall it again.',
   consolidationQueued: 'Consolidation queued',
@@ -89,14 +92,6 @@ export const text = {
   deleteBankAffects: (memories: number) => [
     `${memories} ${memories === 1 ? 'memory' : 'memories'}, with their links and documents`,
     'Its directives and mental models',
-    'The engine deletes at once. There is no undo.',
-  ],
-  deleteFactAffects: (docId: string | undefined, siblings: number) => [
-    docId
-      ? siblings > 0
-        ? `Source document ${docId} and ${siblings} other loaded ${siblings === 1 ? 'fact' : 'facts'} extracted from it`
-        : `Source document ${docId} (and any other facts extracted from it)`
-      : 'Its owning source document (and any other facts extracted from it)',
     'The engine deletes at once. There is no undo.',
   ],
 }
@@ -292,6 +287,7 @@ export const COPY = {
     edit: 'Edit',
     delete: 'Delete',
     deleteFact: 'Delete fact',
+    promote: 'Promote to shared',
     markWrong: 'Mark wrong',
     restore: 'Restore',
     save: 'Save',
@@ -352,8 +348,9 @@ export const COPY = {
     emptyBank: 'Deletes every memory in this bank. Mental models and directives stay.',
     deleteBank: 'Deletes the bank and all it holds. Prefer Empty the bank to keep its rules and models.',
     deleteShared: 'The shared bank cannot be deleted. Empty it instead.',
-    deleteFact:
-      'Permanent - removed from recall and the graph, with a durable audit row. Deletes the owning source document and any other facts extracted from it.',
+    deleteFactScope: 'Other facts saved from the same source are deleted with it.',
+    promote: 'Make a copy in shared memory. The original stays here.',
+    deleteFact: 'Permanent - removed from recall and the graph, with a durable audit row (actor, target, outcome). Prefer Mark wrong if the fact is merely wrong.',
     notPromoted: NOT_PROMOTED,
     howAsked: 'Saved when you asked for it.',
     howHook: 'Saved by a hook at the end of an agent session or run.',

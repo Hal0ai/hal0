@@ -127,15 +127,11 @@ class Approvals:
                 return item
         return None
 
-    def expect_result(
-        self, item: ApprovalRequest, decided_by: str, decided_at: datetime
-    ) -> None:
+    def expect_result(self, item: ApprovalRequest, decided_by: str, decided_at: datetime) -> None:
         """An approved call is running; its tool result will say how it went."""
         self._awaiting.setdefault(item.run_id, []).append((item, decided_by, decided_at))
 
-    def result(
-        self, run_id: str, tool: str, ok: bool, error: str | None
-    ) -> dict[str, Any] | None:
+    def result(self, run_id: str, tool: str, ok: bool, error: str | None) -> dict[str, Any] | None:
         """The approval view for the oldest approved ``tool`` call of the run, now with its outcome."""
         waiting = self._awaiting.get(run_id, [])
         at = next((i for i, (item, _, _) in enumerate(waiting) if item.tool == tool), None)

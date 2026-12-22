@@ -66,7 +66,7 @@ const MEMORIES: MemoryItem[] = [
   { id: 'mem-4', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
   { id: 'mem-5', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:agent:builder', tags: ['project:website'], kind: 'fact', agent: 'builder', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
   { id: 'mem-6', text: 'Playwright runs headless here. The toggle test waits for the price text to change before it checks.', bank: 'hal0:agent:scout', tags: ['project:website'], kind: 'fact', agent: 'scout', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
-  { id: 'mem-7', text: 'Morning summaries go in the website project chat, kept short.', bank: 'hal0:agent:hal0', tags: ['project:website'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
+  { id: 'mem-7', text: 'Morning summaries go in the website project chat, kept short.', bank: 'hal0:agent:hal0', tags: ['project:website', 'decision'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
   { id: 'mem-8', text: 'This repo uses npm, not pnpm.', bank: 'hal0:agent:hal0', tags: ['topic:repo'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
   { id: 'mem-9', text: 'Pricing work on the website keeps coming back to lib/prices.ts: the toggle reads from it and the copy quotes it.', bank: 'hal0:shared', tags: ['project:website'], kind: 'learned', agent: '', source: '', durable: null, sources: ['mem-2', 'mem-4'], state: 'valid', entities: ['lib/prices.ts', 'pricing toggle'], created_at: '2026-12-08T10:00:00Z' },
   { id: 'mem-10', text: 'The yearly price is three months free.', bank: 'hal0:shared', tags: ['project:website', 'agent:scout'], kind: 'fact', agent: 'scout', source: 'hermes', durable: true, sources: [], state: 'invalidated', created_at: '2026-12-06T09:00:00Z' },
@@ -206,9 +206,6 @@ const OPERATIONS: OperationRow[] = [
 /** The operations of one mock state, so a test can add a failed one. */
 export const mockOperations = (state: MockState): OperationRow[] => store(state).operations
 
-/** The memories of one mock state, so a test can adjust fixture metadata (e.g. shared document_id). */
-export const mockMemories = (state: MockState): MemoryItem[] => store(state).memories
-
 /** Set why storing is failing; the health answer then carries the step and the engine's message. */
 export const mockExtractionCause = (state: MockState, cause: MockExtractionCause | null): void => {
   store(state).cause = cause
@@ -247,9 +244,8 @@ const engineBank = (b: BankRow) => ({
   last_write_at: T,
 })
 
-/** The document a memory was extracted from: explicit document_id if set, else one per writer (none for learned summaries). */
-const documentOf = (m: MemoryItem): string =>
-  m.document_id !== undefined ? m.document_id : m.kind === 'learned' ? '' : `doc-${m.agent || 'chat'}`
+/** The document a memory was extracted from: one per writer, and none for a summary consolidation wrote. */
+const documentOf = (m: MemoryItem): string => (m.kind === 'learned' ? '' : `doc-${m.agent || 'chat'}`)
 
 /** A memory as the engine lists it: the writer rides in an `agent:` tag, the fact type is world, experience or observation. */
 const FACT_TYPE: Record<MemoryItem['kind'], string> = { fact: 'world', event: 'experience', learned: 'observation' }
@@ -307,6 +303,7 @@ const KB_PAGES: Record<string, { name: string; body: string }> = {
 }
 
 const ok = (body: unknown) => ({ status: 200, body })
+const badRequest = (message: string) => ({ status: 400, body: { error: { code: 'request.bad', message } } })
 const missing = () => ({ status: 404, body: { error: { code: 'not_found', message: 'Not found' } } })
 const ID = '([^/]+)'
 const BANK = '([^/]+)'
@@ -460,58 +457,60 @@ export const handlers: MockHandler[] = [
     },
   },
   {
+    // The box has no DELETE on one memory (it answers 405); a delete goes through POST /api/memory/delete.
+    method: 'DELETE',
+    path: new RegExp(`^/api/memory/banks/${BANK}/memories/${ID}$`),
+    reply: () => ({ status: 405, body: { detail: 'Method Not Allowed' } }),
+  },
+  {
+    // memory2.py:193 wants an AGENT caller; the dashboard's operator is refused.
+    method: 'POST',
+    path: new RegExp('^/api/memory2/save$'),
+    reply: () => ({ status: 403, body: { error: { code: 'auth.forbidden', message: 'This route takes an agent key.' } } }),
+  },
+  {
+    // src/hal0/api/routes/memory.py:1444. `dataset` is a namespace (shared, private:<agent>), not a bank id;
+    // `source` is stamped by the server and refused in a body.
+    method: 'POST',
+    path: new RegExp('^/api/memory/add$'),
+    reply: (req, state) => {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      if (typeof body.text !== 'string' || !body.text) return badRequest("memory_add requires 'text' (non-empty string)")
+      if ('source' in body) return badRequest("memory_add 'source' is server-injected from X-hal0-Agent and cannot be supplied")
+      const dataset = body.dataset === undefined || body.dataset === null || body.dataset === '' ? 'shared' : body.dataset
+      if (dataset !== 'shared') return badRequest(`unknown namespace ${JSON.stringify(dataset)}; writes accept 'shared' (private goes through the private-mode toggle)`)
+      const s = store(state)
+      const item: MemoryItem = {
+        id: `mem-${s.memories.length + 1}`,
+        text: body.text,
+        bank: 'hal0:shared',
+        tags: Array.isArray(body.tags) ? (body.tags as string[]) : [],
+        kind: 'fact',
+        agent: 'operator',
+        created_at: '2026-12-08T12:00:00Z',
+      }
+      s.memories = [item, ...s.memories]
+      return ok({ id: item.id, timestamp: item.created_at })
+    },
+  },
+  {
+    // src/hal0/api/routes/memory.py:2033: `{ids, dataset?}` answers `{deleted}`.
     method: 'POST',
     path: new RegExp('^/api/memory/delete$'),
     reply: (req, state) => {
       const body = (req.body ?? {}) as Record<string, unknown>
-      const ids = Array.isArray(body.ids) ? body.ids.filter((x): x is string => typeof x === 'string' && x.length > 0) : []
-      if (ids.length === 0) {
-        return { status: 400, body: { error: { code: 'bad_request', message: "memory_delete requires 'ids' (non-empty list)" } } }
+      if (!Array.isArray(body.ids) || body.ids.length === 0) return badRequest("memory_delete requires 'ids' (non-empty list)")
+      const dataset = body.dataset
+      if (dataset !== undefined && dataset !== null && dataset !== '' && dataset !== 'shared') {
+        return badRequest(`no addressable namespace in the requested scope [${JSON.stringify(dataset)}]; reads accept 'shared' or your own 'private:<client_id>'`)
       }
-      const rawDataset = typeof body.dataset === 'string' ? body.dataset.trim() : ''
-      let targetBank: string | null = null
-      if (rawDataset) {
-        if (rawDataset === 'shared' || rawDataset === 'hal0:shared') targetBank = 'hal0:shared'
-        else if (/^hal0:agent:[a-z][a-z0-9-]{0,31}$/.test(rawDataset)) targetBank = rawDataset
-        else return { status: 400, body: { error: { code: 'memory.namespace_invalid', message: `unknown namespace '${rawDataset}'` } } }
-      }
-      const idSet = new Set(ids)
       const s = store(state)
-      const inBank = (x: MemoryItem) => targetBank === null || x.bank === targetBank
-      const matched = s.memories.filter((x) => {
-        if (!inBank(x)) return false
-        const doc = documentOf(x)
-        return idSet.has(x.id) || (Boolean(doc) && idSet.has(doc))
-      })
-      const matchedDocs = new Set(matched.map((x) => documentOf(x)).filter(Boolean))
-      const matchedIds = new Set(
-        ids.filter((id) => matched.some((x) => x.id === id || documentOf(x) === id)),
-      )
-      s.memories = s.memories.filter((x) => {
-        if (!inBank(x)) return true
-        const doc = documentOf(x)
-        return !(idSet.has(x.id) || (Boolean(doc) && matchedDocs.has(doc)))
-      })
-      return ok({ deleted: matchedIds.size })
-    },
-  },
-  {
-    method: 'POST',
-    path: new RegExp('^/api/memory2/save$'),
-    reply: (req, state) => {
-      const body = (req.body ?? {}) as Record<string, unknown>
-      const s = store(state)
-      const item: MemoryItem = {
-        id: `mem-${s.memories.length + 1}`,
-        text: String(body.text ?? ''),
-        bank: body.private === true ? 'hal0:agent:operator' : 'hal0:shared',
-        tags: [],
-        kind: 'fact',
-        agent: 'hal0',
-        created_at: '2026-12-08T12:00:00Z',
-      }
-      s.memories = [item, ...s.memories]
-      return ok(item)
+      const ids = body.ids.map(String)
+      const before = s.memories.length
+      // The engine deletes documents: the facts that share one go together.
+      const docs = new Set(s.memories.filter((x) => ids.includes(x.id)).map((x) => x.document_id).filter(Boolean))
+      s.memories = s.memories.filter((x) => !ids.includes(x.id) && !(x.document_id && docs.has(x.document_id)))
+      return ok({ deleted: before - s.memories.length })
     },
   },
   {
@@ -627,6 +626,24 @@ export const handlers: MockHandler[] = [
         mode: 'top',
         center: null,
       })
+    },
+  },
+  {
+    // Copies a private memory to the shared bank and leaves the original (memory2.py promote_memory).
+    method: 'POST',
+    path: new RegExp(`^/api/memory2/${ID}/promote$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').slice(-2, -1)[0] ?? '')
+      const s = store(state)
+      const src = s.memories.find((x) => x.id === id)
+      if (!src) return missing()
+      if (!src.bank.startsWith('hal0:agent:')) return { status: 409, body: { error: { code: 'memory.already_shared', message: 'that memory is already in the shared bank' } } }
+      const copyId = `promoted:${id}`
+      const already = s.memories.some((x) => x.id === copyId)
+      if (!already) {
+        s.memories = [{ ...src, id: copyId, bank: 'hal0:shared', tags: [...src.tags, `promoted-from:${id}`] }, ...s.memories]
+      }
+      return ok({ id: copyId, bank: 'hal0:shared', from: id, from_bank: src.bank, already_promoted: already, promoted_by: 'operator' })
     },
   },
   {

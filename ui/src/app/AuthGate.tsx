@@ -140,7 +140,9 @@ function SignInChallenge() {
 
 export function AuthGate({ children }: { children: ReactNode }) {
   const q = useAuthStatus()
-  if (needsSignIn(q.data, false)) return <SignIn />
+  // While the dialog is up the app stays mounted under it, even when a background read learns the session is gone.
+  const challenged = useAuthChallengeStore((s) => s.open)
+  if (!challenged && needsSignIn(q.data, false)) return <SignIn />
   return (
     <>
       {children}

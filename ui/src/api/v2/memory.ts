@@ -70,8 +70,6 @@ export const MEM = {
   graph: '/api/memory/graph',
   /** Run every failed write and extraction again. src/hal0/api/routes/memory.py:924 */
   graphRetry: '/api/memory/graph/retry',
-  /** Delete memories by id (audited and gated). src/hal0/api/routes/memory.py:2032 */
-  deleteMemory: '/api/memory/delete',
   /** The memory engine's lifecycle: start, stop, restart. src/hal0/api/routes/services.py:257 */
   serviceAction: (id: string) => `/api/services/${enc(id)}/action`,
   /** Wipe one bank; the gate wants the bank id echoed back. src/hal0/api/routes/memory_admin.py:739 */
@@ -318,13 +316,16 @@ function useMemoryMutation<TBody, TOut>(
   invalidate: QueryKey[],
 ): MemoryMutation<TBody, TOut> {
   const qc = useQueryClient()
-  const inflight = useRef<Promise<TOut> | null>(null)
+  // As useAreaMutation: a repeat shares the running answer, a different request is always sent.
+  const inflight = useRef(new Map<string, Promise<TOut>>())
   const [error, setError] = useState<string | null>(null)
   const m = useMutation<TOut, Error, TBody>({ mutationFn: send })
   const { mutateAsync } = m
   const run = useCallback(
     (body: TBody): Promise<TOut> => {
-      if (inflight.current) return inflight.current
+      const same = JSON.stringify(body) ?? ''
+      const running = inflight.current.get(same)
+      if (running) return running
       setError(null)
       const p = mutateAsync(body)
         .then(async (out) => {
@@ -337,9 +338,9 @@ function useMemoryMutation<TBody, TOut>(
           throw e
         })
         .finally(() => {
-          inflight.current = null
+          inflight.current.delete(same)
         })
-      inflight.current = p
+      inflight.current.set(same, p)
       return p
     },
     [mutateAsync, invalidate, qc],
@@ -572,6 +573,31 @@ export interface MemoryEdit {
   text?: string
   /** A memory marked wrong stays in the history; agents stop recalling it. */
   wrong?: boolean
+}
+
+export interface PromoteResult {
+  /** The shared copy's id. */
+  id: string
+  alreadyPromoted: boolean
+}
+
+/** The tags a promotable memory carries one of. src/hal0/memory/layout2.py WRITE_KINDS */
+const WRITE_KINDS = ['fact', 'decision', 'outcome', 'plan']
+
+/** May this memory be copied to shared memory? The same rule promote_memory refuses by. */
+export function canPromote(m: MemoryItem): boolean {
+  return m.bank.startsWith('hal0:agent:') && m.state !== 'invalidated' && !m.tags.includes('session') && m.tags.some((t) => WRITE_KINDS.includes(t))
+}
+
+/** Copy a memory from a private bank to the shared bank; the original stays. src/hal0/api/routes/memory2.py promote_memory */
+export function usePromoteMemory(): MemoryMutation<{ bank: string; id: string }, PromoteResult> {
+  return useMemoryMutation<{ bank: string; id: string }, PromoteResult>(
+    async (m) => {
+      const raw = obj(await api<unknown>(V2.memoryPromote(m.id), { method: 'POST', body: { bank: m.bank } }))
+      return { id: String(raw.id ?? ''), alreadyPromoted: raw.already_promoted === true }
+    },
+    [['memory', 'memories']],
+  )
 }
 
 /** Edit a memory, mark it wrong, or restore it. The engine takes `state` as `invalidated` or `valid`. src/hal0/api/routes/memory_admin.py:1260 */
@@ -1164,33 +1190,35 @@ export function useEmptyBank(): MemoryMutation<{ bank: string }, void> {
   )
 }
 
-/** Save one memory the operator wrote. */
+/**
+ * The namespace the 1.9 write routes take for a bank: `shared` or `private:<agent>`. The server keeps
+ * its own table of namespaces (src/hal0/memory/namespace.py:58); a bank id such as `hal0:shared` is not one.
+ */
+export function datasetOf(bank: string): string {
+  if (bank === SHARED_BANK) return 'shared'
+  return bank.startsWith(AGENT_BANK_PREFIX) ? `private:${bank.slice(AGENT_BANK_PREFIX.length)}` : bank
+}
+
+/** Save one memory the operator wrote. POST /api/memory/add, as 1.9 did. src/hal0/api/routes/memory.py:1444 */
 export function useAddMemory(): MemoryMutation<{ bank: string; text: string }, void> {
   return useMemoryMutation<{ bank: string; text: string }, void>(
     async (m) => {
-      await api(V2.memorySave, { method: 'POST', body: { text: m.text, private: m.bank.startsWith('hal0:agent:') } })
+      await api(V2.memoryAdd, { method: 'POST', body: { text: m.text, dataset: datasetOf(m.bank) } })
     },
     [['memory', 'memories']],
   )
 }
 
-/** Map a 2.0 bank id to the `dataset` argument of `POST /api/memory/delete`. */
-export function deleteDataset(bank: string): string | undefined {
-  const trimmed = bank.trim()
-  if (!trimmed) return undefined
-  return trimmed === SHARED_BANK ? 'shared' : trimmed
-}
-
-/** Delete one memory through the audited, gated delete route. src/hal0/api/routes/memory.py:2032 */
+/**
+ * Delete one memory. POST /api/memory/delete, as 1.9 did: audited (`memory.items.delete`) and gated.
+ * The engine deletes whole documents: a fact's id resolves to its document, and every fact of it goes. src/hal0/api/routes/memory.py:2033
+ */
 export function useDeleteMemory(): MemoryMutation<{ bank: string; id: string }, void> {
   return useMemoryMutation<{ bank: string; id: string }, void>(
     async (m) => {
-      const dataset = deleteDataset(m.bank)
-      const body: { ids: string[]; dataset?: string } = { ids: [m.id] }
-      if (dataset) body.dataset = dataset
-      await api(MEM.deleteMemory, { method: 'POST', body })
+      await api(V2.memoryDelete, { method: 'POST', body: { ids: [m.id], dataset: datasetOf(m.bank) } })
     },
-    [['memory', 'memories'], ['memory', 'search'], BANKS_KEY],
+    [['memory', 'memories'], ['memory', 'search']],
   )
 }
 

@@ -140,6 +140,25 @@ describe('area mutation', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
     m.unmount()
   })
+  test('test_a_different_request_is_sent_while_one_is_running', async () => {
+    const answers: (() => void)[] = []
+    const fetchMock = vi.fn((_url: string, _init?: { body?: string }) => new Promise<Response>((done) => answers.push(() => done(reply(200)))))
+    vi.stubGlobal('fetch', fetchMock)
+    let run: (name: string) => Promise<unknown> = async () => null
+    function M() {
+      run = useAreaMutation<string>('POST', (name) => `/api/slots/${name}/restart`, { invalidate: [], body: () => ({}) }).run
+      return null
+    }
+    const m = mount(<M />)
+    await act(async () => {
+      const both = Promise.all([run('agent'), run('helper')])
+      await new Promise((r) => setTimeout(r, 10))
+      answers.forEach((a) => a())
+      await both
+    })
+    expect(fetchMock.mock.calls.map((c) => new URL(String(c[0]), 'http://x').pathname)).toEqual(['/api/slots/agent/restart', '/api/slots/helper/restart'])
+    m.unmount()
+  })
   test('test_mutation_failure_leaves_cache_untouched', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply(500, { error: { code: 'x', message: 'boom' } })))
     let api: ReturnType<typeof useAreaMutation<{ x: number }>> | null = null

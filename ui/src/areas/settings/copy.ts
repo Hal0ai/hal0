@@ -329,7 +329,7 @@ export const COPY: Copy = {
     stopHindsight: 'Memory reads and writes fail until it is started again. The dashboard stays up.',
     addSecretTitle: 'Add a secret',
     removeAffects: 'Anything that reads it stops working until you add it again.',
-    addSecretPurpose: 'Stored encrypted on this box. Only hal0 can read it.',
+    addSecretPurpose: "Kept as plain text in a file on this box that only hal0's own account and root can read.",
     presetHf: 'Hugging Face: gated model downloads',
     presetOpenai: 'OpenAI provider key',
     presetAnthropic: 'Anthropic provider key',

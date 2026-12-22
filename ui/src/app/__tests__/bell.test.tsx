@@ -112,7 +112,8 @@ describe('bell', () => {
     m.unmount()
   })
   test('test_failed_slot_offers_restart_and_view_slot', async () => {
-    slots = [{ name: 'main', state: 'failed' }]
+    // `error` is what the server sends for a slot that failed to load (src/hal0/slots/state.py:95).
+    slots = [{ name: 'main', state: 'error' }]
     const m = mount(<Bell />)
     await waitForDom(() => m.container.querySelector('[data-testid=bell-count]') !== null, 'count')
     await m.click('.app-bell-btn')

@@ -1,7 +1,7 @@
 // hal0 v3 dashboard — secrets hooks (Phase B1).
 //
-// Backs Settings → Secrets. List + add + remove. Values are encrypted
-// at rest; the API only ever returns masked previews.
+// Backs Settings → Secrets. List + add + remove. Values are plain text in
+// api.env (mode 0600) until #4469; the API never returns one.
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiDelete, apiGet, apiPut } from '../client'

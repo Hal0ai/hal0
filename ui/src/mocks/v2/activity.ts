@@ -209,42 +209,42 @@ interface ActivityRecord {
 
 const activityRecords = (v: Variant): ActivityRecord[] => [
   {
-    id: 1, ts: '2026-12-08T08:59:00Z', kind: 'action', category: 'slot', action: 'slot.edit_config', target: v.longTarget,
+    id: 1, ts: ago(1), kind: 'action', category: 'slot', action: 'slot.edit_config', target: v.longTarget,
     actor: 'dashboard', severity: 'ok', outcome: 'ok', message: 'Slot fast came off the NPU',
     before: { state: 'loaded' }, after: { state: 'unloaded' }, error: null, duration_ms: 1900, request_id: 'req_1a2b3c4d',
   },
   {
-    id: 2, ts: '2026-12-08T08:58:00Z', kind: 'action', category: 'approval', action: 'approval.approve', target: 'approval-7',
+    id: 2, ts: ago(2), kind: 'action', category: 'approval', action: 'approval.approve', target: 'approval-7',
     actor: 'mcp:builder', severity: 'info', outcome: 'ok', message: 'builder asked to write a file and you said yes',
     before: { asked: 'write a file' }, after: { answered: 'allowed' }, error: null, duration_ms: 8200, request_id: 'req_9f8e7d6c',
   },
   {
-    id: 3, ts: '2026-12-08T08:57:00Z', kind: 'action', category: 'merge', action: 'merge.smart', target: 'run-4f2a',
+    id: 3, ts: ago(3), kind: 'action', category: 'merge', action: 'merge.smart', target: 'run-4f2a',
     actor: 'system', severity: 'info', outcome: 'ok', message: 'Merged automatically (smart)',
     before: { branch: 'run-4f2a' }, after: { branch: 'website' }, error: null, duration_ms: 5200, request_id: null,
   },
   {
-    id: 4, ts: '2026-12-08T08:56:00Z', kind: 'event', category: 'slot', action: 'slot.load_failed', target: 'fast',
+    id: 4, ts: ago(4), kind: 'event', category: 'slot', action: 'slot.load_failed', target: 'fast',
     actor: 'system', severity: 'error', outcome: 'error', message: 'Slot fast did not load',
     before: { state: 'unloaded' }, after: { state: 'failed' }, error: 'the NPU runtime did not start', duration_ms: 9400, request_id: null,
   },
   {
-    id: 5, ts: '2026-12-08T08:55:00Z', kind: 'action', category: 'settings', action: 'settings.update', target: 'idle_unload',
+    id: 5, ts: ago(5), kind: 'action', category: 'settings', action: 'settings.update', target: 'idle_unload',
     actor: 'dashboard', severity: 'info', outcome: 'ok', message: 'Changed the idle unload time for slot scratch',
     before: { idle_unload: '30 min' }, after: { idle_unload: '10 min' }, error: null, duration_ms: 90, request_id: null,
   },
   {
-    id: 6, ts: '2026-12-08T08:54:00Z', kind: 'action', category: 'model', action: 'model.pull', target: 'flux1-dev',
+    id: 6, ts: ago(6), kind: 'action', category: 'model', action: 'model.pull', target: 'flux1-dev',
     actor: 'mcp:scout', severity: 'warn', outcome: 'error', message: 'Model pull did not finish',
     before: { pulled: '11.2 GB' }, after: { pulled: '23.8 GB' }, error: 'connection reset', duration_ms: 412_000, request_id: 'req_11223344',
   },
   {
-    id: 7, ts: '2026-12-08T08:53:00Z', kind: 'event', category: 'memory', action: 'memory.consolidation_finished', target: 'shared',
+    id: 7, ts: ago(7), kind: 'event', category: 'memory', action: 'memory.consolidation_finished', target: 'shared',
     actor: 'system', severity: 'info', outcome: 'ok', message: 'Memory consolidation finished',
     before: { waiting: 214 }, after: { waiting: 0 }, error: null, duration_ms: 386_000, request_id: null,
   },
   {
-    id: 8, ts: '2026-12-08T08:52:00Z', kind: 'action', category: 'identity', action: 'agent.install_revoked', target: 'scout-old',
+    id: 8, ts: ago(8), kind: 'action', category: 'identity', action: 'agent.install_revoked', target: 'scout-old',
     actor: 'dashboard', severity: 'warn', outcome: 'ok', message: 'Revoked the key for scout-old',
     before: { key: 'active' }, after: { key: 'revoked' }, error: null, duration_ms: 60, request_id: null,
   },

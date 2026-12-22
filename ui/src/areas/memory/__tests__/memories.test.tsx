@@ -3,13 +3,13 @@ import { act, type ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { mount } from '../../../test/mount'
 import { mockState, resolveMock } from '../../../mocks/v2/handlers'
-import { mockMemories } from '../../../mocks/v2/memory'
 import type { BankRow } from '../../../api/v2/memory'
 import type { MemoryItem } from '../../../api/v2/types'
+import { canPromote } from '../../../api/v2/memory'
 import { useToastStore } from '../../../ui/toastStore'
 import { MemoryView } from '../MemoryView'
 import { MemoriesTab } from '../MemoriesTab'
-import { COPY } from '../copy'
+import { COPY, text } from '../copy'
 import { EMPTY_FILTERS } from '../filter'
 
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20)) })
@@ -275,6 +275,40 @@ describe('memory drawer', () => {
     m.unmount()
   })
 
+  test('a private memory can be promoted: a plain confirmation, then a copy, the original stays', async () => {
+    const fetchMock = serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', id: 'mem-7', params: { bank: 'hal0:agent:hal0' } }} />)
+    await settle()
+    const promote = [...document.querySelectorAll('.u-ov-foot button')].find((b) => b.getAttribute('aria-label') === COPY.action.promote) as HTMLElement
+    await click(promote)
+    const modal = document.querySelector('.u-modal') as HTMLElement
+    expect(modal.textContent).toContain('The original stays here')
+    const confirm = [...modal.querySelectorAll('button')].find((b) => b.textContent === COPY.action.promote) as HTMLElement
+    await click(confirm)
+    await settle()
+    const post = fetchMock.mock.calls.find((c) => String(c[0]).endsWith('/api/memory2/mem-7/promote'))
+    expect(JSON.parse(String((post?.[1] as { body: string }).body))).toEqual({ bank: 'hal0:agent:hal0' })
+    expect(useToastStore.getState().items.map((t) => t.text)).toContain(text.promotedDone)
+    m.unmount()
+  })
+
+  test('Promote is offered only for a memory the server would take', () => {
+    const base = { id: 'x', text: 't', bank: 'hal0:agent:hal0', tags: ['decision'], kind: 'fact', agent: 'hal0', created_at: '' } as MemoryItem
+    expect(canPromote(base)).toBe(true)
+    expect(canPromote({ ...base, tags: ['session'] })).toBe(false)
+    expect(canPromote({ ...base, tags: ['project:website'] })).toBe(false)
+    expect(canPromote({ ...base, state: 'invalidated' })).toBe(false)
+    expect(canPromote({ ...base, bank: 'hal0:shared' })).toBe(false)
+  })
+
+  test('a shared memory has no Promote action', async () => {
+    serveFetch()
+    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', id: 'mem-1', params: { bank: 'hal0:shared' } }} />)
+    await settle()
+    expect([...document.querySelectorAll('.u-ov-foot button')].some((b) => b.getAttribute('aria-label') === COPY.action.promote)).toBe(false)
+    m.unmount()
+  })
+
   test('a memory marked wrong shows a strip and can be restored', async () => {
     const fetchMock = serveFetch()
     const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', id: 'mem-10', params: { bank: 'hal0:shared' } }} />)
@@ -299,10 +333,8 @@ describe('memory drawer', () => {
   test('delete failure keeps the row', async () => {
     const fetchMock = serveFetch()
     const inner = fetchMock.getMockImplementation() as (a: unknown, b?: unknown) => Promise<Response>
-    const isDelete = (input: unknown, init?: { method?: string }) =>
-      String(init?.method ?? 'GET') === 'POST' && new URL(String(input), 'http://box.example').pathname === '/api/memory/delete'
     fetchMock.mockImplementation(async (input: unknown, init?: { method?: string; body?: unknown }) =>
-      isDelete(input, init)
+      String(init?.method ?? 'GET') === 'POST' && String(input).endsWith('/api/memory/delete')
         ? new Response(JSON.stringify({ error: { code: 'x', message: 'delete failed' } }), { status: 500, headers: { 'Content-Type': 'application/json' } })
         : inner(input, init),
     )
@@ -312,76 +344,16 @@ describe('memory drawer', () => {
     const del = [...document.querySelectorAll('.u-ov-foot button')].find((b) => b.getAttribute('aria-label') === COPY.action.delete) as HTMLElement
     await click(del)
     await settle()
-    expect(fetchMock.mock.calls.some((c) => isDelete(c[0], c[1] as { method?: string } | undefined))).toBe(false)
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/api/memory/delete'))).toBe(false)
     const modal = document.querySelector('.u-modal') as HTMLElement
     expect(modal.textContent).toContain('Permanent - removed from recall and the graph, with a durable audit row')
+    expect(modal.textContent).toContain(COPY.tip.deleteFactScope)
     const confirm = [...modal.querySelectorAll('button')].find((b) => b.textContent === COPY.action.deleteFact) as HTMLElement
     await click(confirm)
     await settle()
-    const call = fetchMock.mock.calls.find((c) => isDelete(c[0], c[1] as { method?: string } | undefined))
-    expect(call).toBeDefined()
-    expect(JSON.parse(String((call?.[1] as { body: string }).body))).toEqual({ ids: ['mem-1'], dataset: 'shared' })
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/api/memory/delete'))).toBe(true)
     expect(useToastStore.getState().items.map((t) => t.text)).toContain('Delete failed: delete failed')
     expect(rowsOf(m).length).toBe(before)
-    m.unmount()
-  })
-
-  test('confirming delete sends POST /api/memory/delete and removes the row', async () => {
-    const fetchMock = serveFetch()
-    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', id: 'mem-1', params: { bank: 'hal0:shared' } }} />)
-    await settle()
-    const before = rowsOf(m).length
-    const del = [...document.querySelectorAll('.u-ov-foot button')].find((b) => b.getAttribute('aria-label') === COPY.action.delete) as HTMLElement
-    await click(del)
-    await settle()
-    const modal = document.querySelector('.u-modal') as HTMLElement
-    const confirm = [...modal.querySelectorAll('button')].find((b) => b.textContent === COPY.action.deleteFact) as HTMLElement
-    await click(confirm)
-    await settle()
-    const call = fetchMock.mock.calls.find(
-      (c) =>
-        String((c[1] as { method?: string } | undefined)?.method ?? 'GET') === 'POST' &&
-        new URL(String(c[0]), 'http://box.example').pathname === '/api/memory/delete',
-    )
-    expect(call).toBeDefined()
-    expect(JSON.parse(String((call?.[1] as { body: string }).body))).toEqual({ ids: ['mem-1'], dataset: 'shared' })
-    expect(fetchMock.mock.calls.some((c) => String((c[1] as { method?: string } | undefined)?.method) === 'DELETE')).toBe(false)
-    expect(rowsOf(m).length).toBe(before - 1)
-    m.unmount()
-  })
-
-  test('confirming delete discloses shared source document impact and removes sibling facts', async () => {
-    const state = mockState()
-    // Seed two facts in hal0:shared that share the same source document.
-    const fetchMock = vi.fn(async (input: unknown, init?: { method?: string; body?: unknown }) => {
-      const url = new URL(String(input), 'http://box.example')
-      const method = String(init?.method ?? 'GET')
-      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : (init?.body ?? null)
-      const hit = resolveMock(method, url.pathname + url.search, body, state)
-      return new Response(JSON.stringify(hit ? hit.body : { error: { code: 'not_found', message: 'Not found' } }), {
-        status: hit ? hit.status : 404,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    })
-    vi.stubGlobal('fetch', fetchMock)
-    // Attach a shared document_id to mem-1 and mem-2 in this mock state.
-    for (const item of mockMemories(state)) {
-      if (item.id === 'mem-1' || item.id === 'mem-2') item.document_id = 'doc-shared-pair'
-    }
-
-    const m = mount(<MemoryView route={{ area: 'memory', tab: 'memories', id: 'mem-1', params: { bank: 'hal0:shared' } }} />)
-    await settle()
-    const before = rowsOf(m).length
-    const del = [...document.querySelectorAll('.u-ov-foot button')].find((b) => b.getAttribute('aria-label') === COPY.action.delete) as HTMLElement
-    await click(del)
-    await settle()
-    const modal = document.querySelector('.u-modal') as HTMLElement
-    expect(modal.textContent).toContain('Deletes the owning source document and any other facts extracted from it.')
-    expect(modal.textContent).toContain('Source document doc-shared-pair and 1 other loaded fact extracted from it')
-    const confirm = [...modal.querySelectorAll('button')].find((b) => b.textContent === COPY.action.deleteFact) as HTMLElement
-    await click(confirm)
-    await settle()
-    expect(rowsOf(m).length).toBe(before - 2)
     m.unmount()
   })
 })

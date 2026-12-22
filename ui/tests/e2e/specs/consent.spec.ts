@@ -3,15 +3,19 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test } from '@playwright/test'
 
-// The consent page is server markup with no script. The fixture holds that markup; the CSS is the
-// built file `dist/consent.css`, so run `npm run build` first.
+// The consent page is server markup with no script. The fixture holds that markup; the CSS is
+// `src/consent/consent.css` with its imports inlined, as the dev server under test compiles it.
 const ROOT = join(fileURLToPath(new URL('.', import.meta.url)), '..', '..', '..')
 const FIXTURE = readFileSync(join(ROOT, 'src', 'consent', 'consent.fixture.html'), 'utf8')
-const CSS = () => readFileSync(join(ROOT, 'dist', 'consent.css'), 'utf8')
+const CSS_PATH = '/src/consent/consent.css?direct'
 
 test.describe('the consent page', () => {
-  test.beforeEach(async ({ page }) => {
-    await page.route('**/consent.css', (route) => route.fulfill({ contentType: 'text/css', body: CSS() }))
+  test.beforeEach(async ({ page, request }) => {
+    const css = await request.get(CSS_PATH, { headers: { accept: 'text/css' } })
+    expect(css.headers()['content-type']).toContain('text/css')
+    const body = await css.text()
+    expect(body).toContain('.consent-form')
+    await page.route('**/consent.css', (route) => route.fulfill({ contentType: 'text/css', body }))
     await page.route('**/consent-fixture', (route) => route.fulfill({ contentType: 'text/html', body: FIXTURE }))
   })
 

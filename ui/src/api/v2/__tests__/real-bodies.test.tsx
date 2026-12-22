@@ -9,8 +9,7 @@ import bodies from '../real-bodies.json'
 import { mockState, resolveMock } from '../../../mocks/v2/handlers'
 import { useSaveProject, useCreateProject } from '../../../areas/chat/projects'
 import { useCreateAgent, useCreateHermesProfile, usePatchAgentGrants, usePatchGrants } from '../agents'
-import { useDeleteMemory } from '../memory'
-import { useStartRun, useSteerRun } from '../runs'
+import { useAnswerRun, useStartRun, useSteerRun } from '../runs'
 import type { Grants } from '../types'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -42,23 +41,23 @@ const cases: [string, () => { run(b: never): Promise<unknown> }, unknown][] = [
   ['patch grants (chat page)', usePatchAgentGrants as never, { name: 'scout', grants }],
   ['start run', useStartRun as never, { agent: 'scout', task: 'look', writes: false }],
   ['steer run', (() => useSteerRun('run-1')) as never, { text: 'hello' }],
+  ['answer run', (() => useAnswerRun('run-1')) as never, { text: 'yes' }],
   ['register project', useCreateProject as never, { path: '/srv/proj' }],
   ['save project policy', useSaveProject as never, { slug: 'proj', merge_mode: 'manual', test_command: null, network_lockdown: true }],
-  ['delete memory', useDeleteMemory as never, { bank: 'hal0:shared', id: 'mem-1' }],
 ]
 
 // Bodies built inline at a call site, with no hook to record from. Each is the literal the named
 // file sends; change the call site and this row together.
 const inline: [string, string, string, unknown][] = [
   ['create install (api/v2/agents.ts)', 'POST', '/api/identity/agents/scout/installs', { label: 'laptop', memory_mode: 'hooks' }],
-  ['save memory (api/v2/memory.ts)', 'POST', '/api/memory2/save', { text: 'a fact', private: false }],
   ['decide approval (RunsTab, RunSlot)', 'POST', '/api/runs/approvals/ap-1', { choice: 'approve' }],
   ['merge run (api/v2/projects.ts)', 'POST', '/api/projects/proj/runs/run-1/merge', { target: 'main' }],
   ['undo merge (api/v2/projects.ts)', 'POST', '/api/projects/proj/undo', { undo_tag: 'hal0/undo-1' }],
 ]
 
 // Routes with a body model that the UI does not call. A row here needs its reason.
-const notCalled = new Set(['POST /api/memory2/recall']) // recall is an agent tool; the dashboard searches through the bank routes
+// memory2 save and recall are agent tools; the operator adds through POST /api/memory/add, which has no body model
+const notCalled = new Set(['POST /api/memory2/recall', 'POST /api/memory2/save'])
 
 const covered = new Set<string>()
 const keyOf = (method: string, path: string) => {

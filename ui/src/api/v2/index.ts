@@ -90,7 +90,8 @@ export function useAreaMutation<TBody, TOut = unknown>(
   opts: { invalidate: QueryKey[]; body?: (body: TBody) => unknown },
 ): AreaMutation<TBody, TOut> {
   const qc = useQueryClient()
-  const inflight = useRef<Promise<TOut> | null>(null)
+  // A repeat of a request still running shares its answer (a double click); a different one is always sent.
+  const inflight = useRef(new Map<string, Promise<TOut>>())
   const [error, setError] = useState<string | null>(null)
   const m = useMutation<TOut, Error, TBody>({
     mutationFn: async (body) => (await api<TOut>(path(body), { method, body: (opts.body ? opts.body(body) : body) as Record<string, unknown> })) as TOut,
@@ -99,7 +100,9 @@ export function useAreaMutation<TBody, TOut = unknown>(
   const invalidate = opts.invalidate
   const run = useCallback(
     (body: TBody): Promise<TOut> => {
-      if (inflight.current) return inflight.current
+      const same = JSON.stringify(body) ?? ''
+      const running = inflight.current.get(same)
+      if (running) return running
       setError(null)
       const p = mutateAsync(body)
         .then(async (out) => {
@@ -112,9 +115,9 @@ export function useAreaMutation<TBody, TOut = unknown>(
           throw e
         })
         .finally(() => {
-          inflight.current = null
+          inflight.current.delete(same)
         })
-      inflight.current = p
+      inflight.current.set(same, p)
       return p
     },
     [mutateAsync, invalidate, qc],
