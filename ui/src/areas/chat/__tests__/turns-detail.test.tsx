@@ -146,7 +146,7 @@ describe("memory rows", () => {
     const m = mount(<RichTurn turn={turn} text="x" rich={rich({ saved: [item] })} live={false} />)
     await m.click('.chat-chip-btn')
     await m.click('.chat-forget')
-    expect(calls).toContainEqual({ method: 'DELETE', path: '/api/memory/banks/hal0%3Ashared/memories/mem-9' })
+    expect(calls).toContainEqual({ method: 'POST', path: '/api/memory/delete' })
     expect(m.text()).toContain('forgotten')
     m.unmount()
   })

@@ -412,6 +412,7 @@ export function MemoryView({ route }: { route: Route }) {
         confirmLabel={COPY.action.deleteFact}
       >
         <p>{COPY.tip.deleteFact}</p>
+        <p>{COPY.tip.deleteFactScope}</p>
       </ConfirmModal>
 
       <ConfirmModal
