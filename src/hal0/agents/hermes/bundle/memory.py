@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import threading
 from typing import Any
+from urllib.parse import quote
 
 from . import _http
 
@@ -37,6 +38,18 @@ SAVE_SCHEMA = {
             "private": {"type": "boolean"},
         },
         "required": ["text"],
+    },
+}
+PROMOTE_SCHEMA = {
+    "name": "hal0_promote",
+    "description": (
+        "Copy one of this agent's private memories into shared memory. The private "
+        "copy stays. Needs the shared-write grant."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {"id": {"type": "string", "description": "id of a private memory"}},
+        "required": ["id"],
     },
 }
 
@@ -85,6 +98,14 @@ def remember(args: dict[str, Any], **_: Any) -> str:
     return json.dumps(out)
 
 
+def promote(args: dict[str, Any], **_: Any) -> str:
+    memory_id = args.get("id")
+    if not isinstance(memory_id, str) or not memory_id.strip():
+        return json.dumps({"error": "hal0_promote needs the argument 'id': the memory to share"})
+    path = f"/api/memory2/{quote(memory_id.strip(), safe='')}/promote"
+    return json.dumps(_http.call("POST", path, {}))
+
+
 def on_post_llm_call(*, session_id: str = "", conversation_history: Any = None, **_: Any) -> None:
     if not session_id or not isinstance(conversation_history, list):
         return
@@ -115,5 +136,6 @@ def on_session_end(*, session_id: str = "", **_: Any) -> None:
 def register(ctx: Any) -> None:
     ctx.register_tool("hal0_recall", "hal0", RECALL_SCHEMA, recall)
     ctx.register_tool("hal0_remember", "hal0", SAVE_SCHEMA, remember)
+    ctx.register_tool("hal0_promote", "hal0", PROMOTE_SCHEMA, promote)
     ctx.register_hook("post_llm_call", on_post_llm_call)
     ctx.register_hook("on_session_end", on_session_end)

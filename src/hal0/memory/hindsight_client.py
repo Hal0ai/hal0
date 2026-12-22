@@ -336,8 +336,13 @@ class HindsightRestClient:
             timeout_s=REFLECT_TIMEOUT_S,
         )
 
-    async def list_memories(self, *, bank_id, limit=50, offset=0, types=None, query=None):
+    async def list_memories(
+        self, *, bank_id, limit=50, offset=0, types=None, query=None, document_id=None
+    ):
+        """GET ``/memories/list``. Memories marked wrong are left out (the engine's default)."""
         params: dict[str, Any] = {"limit": limit, "offset": offset}
+        if document_id is not None:
+            params["document_id"] = document_id
         if types:
             params["type"] = types if isinstance(types, str) else ",".join(types)
         if query:

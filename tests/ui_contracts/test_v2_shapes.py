@@ -7,6 +7,10 @@ so a mock cannot answer in a shape the backend does not use.
 Update after a deliberate backend change:
     HAL0_UPDATE_SHAPES=1 .venv/bin/python -m pytest tests/ui_contracts/test_v2_shapes.py
 then read the diff of the JSON file and the mocks it affects.
+
+An entry's ``"hardware"`` list names the keys it reads from the machine's sensors. A machine without
+that GPU, NPU or sensor answers null or an empty list, or leaves the key out; for those keys that is not drift, and an
+update keeps what a fuller machine recorded. Every other key is compared exactly.
 """
 
 from __future__ import annotations
@@ -42,6 +46,20 @@ def shape_of(value: Any) -> Any:
     return "string"
 
 
+def hardware_shape(recorded: Any, got: Any, sensors: list[str]) -> Any:
+    """*got*, with the *sensors* keys this machine cannot read filled in from *recorded*."""
+    if isinstance(recorded, dict) and isinstance(got, dict):
+        merged = {
+            k: hardware_shape(recorded[k], v, sensors) if k in recorded else v
+            for k, v in got.items()
+        }
+        for key in sensors:
+            if key in recorded and merged.get(key, "null") in ("null", []):
+                merged[key] = recorded[key]
+        return dict(sorted(merged.items()))
+    return got
+
+
 @pytest.fixture
 def client(tmp_hal0_home: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     # The recorded shapes are those of a box without an NPU. The route's NPU
@@ -68,6 +86,8 @@ def test_served_routes_answer_the_recorded_shape(client: TestClient) -> None:
             f"{entry['method']} {entry['path']} answered {resp.status_code}; it is listed as served"
         )
         got = shape_of(resp.json())
+        if entry.get("hardware"):
+            got = hardware_shape(entry["shape"], got, entry["hardware"])
         if os.environ.get("HAL0_UPDATE_SHAPES") == "1":
             entry["shape"] = got
         elif got != entry["shape"]:
@@ -80,6 +100,25 @@ def test_served_routes_answer_the_recorded_shape(client: TestClient) -> None:
     assert not drift, (
         "the real answer differs from real-shapes.json; " + HOW + "\n" + "\n".join(drift)
     )
+
+
+def test_hardware_shape_forgives_only_the_named_sensors() -> None:
+    recorded = {"ts": "string", "fleet": {"temp": "number"}, "clock": "number"}
+    sensors = ["temp", "clock"]
+    assert (
+        hardware_shape(recorded, {"ts": "string", "fleet": {"temp": "null"}}, sensors) == recorded
+    )
+    gpus = {"gpus": [{"name": "string"}]}
+    assert hardware_shape(gpus, {"gpus": []}, ["gpus"]) == gpus
+    assert hardware_shape(gpus, {"gpus": []}, []) != gpus
+    for drift in (
+        {},
+        {"ts": "string", "clock": "number"},
+        {"ts": "null", "fleet": {"temp": "number"}, "clock": "number"},
+        {"ts": "string", "fleet": {"temp": "string"}, "clock": "number"},
+        {"ts": "string", "fleet": {"temp": "number"}, "clock": "number", "fan": "number"},
+    ):
+        assert hardware_shape(recorded, drift, sensors) != recorded
 
 
 def test_unserved_routes_still_answer_the_recorded_status(client: TestClient) -> None:

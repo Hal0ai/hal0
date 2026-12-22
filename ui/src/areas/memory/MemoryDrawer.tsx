@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { AgentMark, Button, Drawer, Icon, IconButton, KeyValue, TextInput } from '../../ui'
-import { isPromoted, memoryHow, useBankGraph, useMemoryHistory } from '../../api/v2/memory'
+import { canPromote, isPromoted, memoryHow, useBankGraph, useMemoryHistory } from '../../api/v2/memory'
 import type { MemoryItem } from '../../api/v2/types'
 import { shortDate } from './filter'
 import { TagChip } from './TagChip'
@@ -13,6 +13,8 @@ export interface MemoryDrawerProps {
   onClose: () => void
   onEdit: (text: string) => void
   onDelete: () => void
+  /** Copy this memory to the shared bank. Only offered when the server would take it. */
+  onPromote: () => void
   onMarkWrong: () => void
   onRestore: () => void
   /** Open another memory, a source of this one. */
@@ -27,7 +29,7 @@ function fromLabel(item: MemoryItem): string {
 
 /** One memory: what it says, who wrote it, what it links to, and what may be done with it. */
 export function MemoryDrawer(props: MemoryDrawerProps) {
-  const { item, page, onClose, onEdit, onDelete, onMarkWrong, onRestore, onOpenMemory } = props
+  const { item, page, onClose, onEdit, onDelete, onPromote, onMarkWrong, onRestore, onOpenMemory } = props
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(item.text)
   const [fold, setFold] = useState(false)
@@ -58,6 +60,9 @@ export function MemoryDrawer(props: MemoryDrawerProps) {
           ) : (
             <IconButton icon="x" label={COPY.action.markWrong} onClick={onMarkWrong} />
           )}
+          {canPromote(item) ? (
+            <IconButton icon="up" label={COPY.action.promote} onClick={onPromote} />
+          ) : null}
           <span className="mm-spacer" />
           <IconButton icon="trash" tone="danger" label={COPY.action.delete} onClick={onDelete} />
         </>

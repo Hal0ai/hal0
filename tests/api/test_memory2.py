@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from hal0.api.middleware import error_codes
 from hal0.api.routes.memory2 import router
 from hal0.identity import Grants, IdentityStore
 from hal0.memory.store2 import Memory2Store
+from hal0.memory.write_gate import engage_gate
 
 
 class FakeEngine:
@@ -31,7 +33,9 @@ class FakeEngine:
         if self.down:
             raise httpx.ConnectError("down")
         self.retains += 1
-        self.banks.setdefault(bank_id, []).extend(items)
+        # As the real engine: a memory unit has its own id, not its document's.
+        rows = [{**i, "unit_id": str(uuid.uuid4()), "state": "valid"} for i in items]
+        self.banks.setdefault(bank_id, []).extend(rows)
         return {"success": True}
 
     async def recall(self, *, bank_id: str, query: str, tags: list[str] | None = None, **_: Any):
@@ -55,10 +59,30 @@ class FakeEngine:
             resp = httpx.Response(self.get_status, request=req)
             raise httpx.HTTPStatusError("refused", request=req, response=resp)
         for i in self.banks.get(bank_id, []):
-            if i["document_id"] == memory_id:
-                return {"document_id": memory_id, "text": i["content"], "tags": i["tags"]}
+            if i["unit_id"] == memory_id:
+                return self._unit(i)
         req = httpx.Request("GET", "http://x")
         raise httpx.HTTPStatusError("nf", request=req, response=httpx.Response(404, request=req))
+
+    @staticmethod
+    def _unit(i: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": i["unit_id"],
+            "document_id": i["document_id"],
+            "text": i["content"],
+            "tags": i["tags"],
+            "state": i["state"],
+        }
+
+    async def list_memories(
+        self, *, bank_id: str, limit: int = 50, document_id: str | None = None
+    ) -> Any:
+        rows = [
+            self._unit(i)
+            for i in self.banks.get(bank_id, [])
+            if i["document_id"] == document_id and i["state"] == "valid"
+        ]
+        return {"items": rows[:limit]}
 
 
 @pytest.fixture
@@ -248,3 +272,212 @@ def test_get_by_id_agent_only_within_its_grants(app: FastAPI) -> None:
 
 def test_get_by_id_without_a_key_is_401(app: FastAPI) -> None:
     assert TestClient(app).get("/api/memory2/anything").status_code == 401
+
+
+def _private(c: TestClient, h: dict[str, str], text: str = "use uv", **extra: Any) -> str:
+    body = {"text": text, "private": True, "project": "hal0", **extra}
+    return str(c.post("/api/memory2/save", json=body, headers=h).json()["id"])
+
+
+def test_promote_by_agent_with_grant_copies_with_provenance(
+    app: FastAPI, engine: FakeEngine
+) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    mid = _private(c, h, kind="decision", run_id="r7")
+    r = c.post(f"/api/memory2/{mid}/promote", headers=h)
+    assert r.status_code == 200, r.text
+    assert r.json() == {
+        "id": f"promoted:{mid}",
+        "bank": "hal0:shared",
+        "from": mid,
+        "from_bank": "hal0:agent:builder",
+        "already_promoted": False,
+        "promoted_by": "builder",
+    }
+    (copy,) = engine.banks["hal0:shared"]
+    assert copy["content"] == "use uv" and copy["document_id"] == f"promoted:{mid}"
+    assert {
+        "project:hal0",
+        "agent:builder",
+        "install:laptop",
+        "decision",
+        f"promoted-from:{mid}",
+    } <= set(copy["tags"])
+    assert "scope:global" not in copy["tags"]
+    assert copy["metadata"] == {
+        "source": "builder",
+        "promoted_from_bank": "hal0:agent:builder",
+        "promoted_from_id": mid,
+    }
+    # The original stays.
+    assert [i["document_id"] for i in engine.banks["hal0:agent:builder"]] == [mid]
+
+
+def test_promote_agent_without_shared_write_is_refused(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    mid = _private(c, _h(app, "other"))
+    r = c.post(f"/api/memory2/{mid}/promote", headers=_h(app, "other", "o2"))
+    assert r.status_code == 403 and "grant.memory.shared" in r.text
+    assert "hal0:shared" not in engine.banks
+
+
+def test_promote_twice_writes_once(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    mid = _private(c, h)
+    assert c.post(f"/api/memory2/{mid}/promote", headers=h).json()["already_promoted"] is False
+    again = c.post(f"/api/memory2/{mid}/promote", headers=h)
+    assert again.status_code == 200 and again.json()["already_promoted"] is True
+    assert len(engine.banks["hal0:shared"]) == 1
+
+
+def test_promote_foreign_bank_source_is_refused(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    mid = _private(c, _h(app, "other"))
+    mine = _h(app, "builder")
+    assert c.post(f"/api/memory2/{mid}/promote", headers=mine).status_code == 404
+    named = c.post(f"/api/memory2/{mid}/promote", json={"bank": "hal0:agent:other"}, headers=mine)
+    assert named.status_code == 403 and "memory.bank_unreadable" in named.text
+    assert "hal0:shared" not in engine.banks
+
+
+def test_promote_shared_source_and_session_are_refused(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    shared = c.post("/api/memory2/save", json={"text": "all"}, headers=h).json()["id"]
+    assert c.post(f"/api/memory2/{shared}/promote", headers=h).status_code == 404
+    named = c.post(f"/api/memory2/{shared}/promote", json={"bank": "hal0:shared"}, headers=h)
+    assert named.status_code == 409 and "memory.already_shared" in named.text
+    c.post("/api/memory2/session", json={"session_id": "s", "transcript": ["a"]}, headers=h)
+    r = c.post("/api/memory2/s:0/promote", headers=h)
+    assert r.status_code == 400 and "memory.not_promotable" in r.text
+
+
+def test_promote_by_operator_is_audited(
+    app: FastAPI, engine: FakeEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hal0.api import _audit
+
+    seen: list[dict[str, Any]] = []
+    real = _audit.record_action
+
+    def spy(request: Any, **kw: Any) -> Any:
+        seen.append(kw)
+        return real(request, **kw)
+
+    monkeypatch.setattr("hal0.api.routes.memory2.record_action", spy)
+    c = TestClient(app)
+    mid = _private(c, _h(app, "other"), kind="plan")
+    op = _operator(monkeypatch)
+    r = c.post(f"/api/memory2/{mid}/promote", json={"bank": "hal0:agent:other"}, headers=op)
+    assert r.status_code == 200, r.text
+    assert r.json()["promoted_by"] == "operator"
+    (copy,) = engine.banks["hal0:shared"]
+    assert {"agent:other", "plan", f"promoted-from:{mid}", "project:hal0"} <= set(copy["tags"])
+    assert not any(t.startswith("install:") for t in copy["tags"])
+    assert seen and seen[0]["category"] == "memory" and seen[0]["target"] == mid
+    assert c.post(f"/api/memory2/{mid}/promote", headers=op).json()["already_promoted"] is True
+    assert c.post("/api/memory2/nope/promote", headers=op).status_code == 404
+    assert c.post(f"/api/memory2/{mid}/promote").status_code == 401
+
+
+def test_promote_takes_the_unit_id_the_dashboard_lists(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    _private(c, h)
+    unit = engine.banks["hal0:agent:builder"][0]["unit_id"]
+    assert c.post(f"/api/memory2/{unit}/promote", headers=h).status_code == 200
+    assert engine.banks["hal0:shared"][0]["document_id"] == f"promoted:{unit}"
+
+
+def test_promote_takes_the_id_a_recall_answers(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    _private(c, h)
+    found = c.post("/api/memory2/recall", json={"query": "uv"}, headers=h).json()["items"][0]
+    assert c.post(f"/api/memory2/{found['id']}/promote", headers=h).status_code == 200
+    assert engine.banks["hal0:shared"][0]["content"] == "use uv"
+
+
+def test_promote_never_shares_a_memory_marked_wrong(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    doc = _private(c, h)
+    row = engine.banks["hal0:agent:builder"][0]
+    row["state"] = "invalidated"
+    by_unit = c.post(f"/api/memory2/{row['unit_id']}/promote", headers=h)
+    assert by_unit.status_code == 409 and "memory.marked_wrong" in by_unit.text
+    assert c.post(f"/api/memory2/{doc}/promote", headers=h).status_code == 404
+    # A document with one wrong part shares only the rest.
+    engine.banks["hal0:agent:builder"].append(
+        {**row, "unit_id": str(uuid.uuid4()), "content": "use uv sync", "state": "valid"}
+    )
+    assert c.post(f"/api/memory2/{doc}/promote", headers=h).status_code == 200
+    assert [i["content"] for i in engine.banks["hal0:shared"]] == ["use uv sync"]
+
+
+def test_paused_writes_stop_every_memory2_write(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    doc = _private(c, h)
+    engage_gate()
+    before = engine.retains
+    for path, body in (
+        (f"/api/memory2/{doc}/promote", {}),
+        ("/api/memory2/save", {"text": "x"}),
+        ("/api/memory2/session", {"transcript": ["hi"], "session_id": "s"}),
+    ):
+        r = c.post(path, json=body, headers=h)
+        assert r.status_code == 503 and "memory.writes_paused" in r.text, path
+    assert engine.retains == before
+    assert app.state.memory2.promoted_ids() == set()
+    assert c.post("/api/memory2/recall", json={"query": "uv"}, headers=h).status_code == 200
+
+
+@pytest.mark.parametrize("first", ["document", "unit"])
+def test_promote_by_either_id_shares_one_copy(app: FastAPI, engine: FakeEngine, first: str) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    ids = {"document": _private(c, h)}
+    ids["unit"] = engine.banks["hal0:agent:builder"][0]["unit_id"]
+    second = "unit" if first == "document" else "document"
+    one = c.post(f"/api/memory2/{ids[first]}/promote", headers=h).json()
+    two = c.post(f"/api/memory2/{ids[second]}/promote", headers=h).json()
+    assert one["already_promoted"] is False and two["already_promoted"] is True
+    assert two["id"] == one["id"]
+    assert len(engine.banks["hal0:shared"]) == 1
+
+
+def test_promote_a_document_skips_the_parts_already_shared(
+    app: FastAPI, engine: FakeEngine
+) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    doc = _private(c, h)
+    row = engine.banks["hal0:agent:builder"][0]
+    engine.banks["hal0:agent:builder"].append(
+        {**row, "unit_id": str(uuid.uuid4()), "content": "pin python"}
+    )
+    c.post(f"/api/memory2/{row['unit_id']}/promote", headers=h)
+    r = c.post(f"/api/memory2/{doc}/promote", headers=h)
+    assert r.json()["already_promoted"] is False
+    assert [i["content"] for i in engine.banks["hal0:shared"]] == ["use uv", "pin python"]
+
+
+def test_a_restored_part_joins_the_shared_copy(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    doc = _private(c, h)
+    row = engine.banks["hal0:agent:builder"][0]
+    wrong = {**row, "unit_id": str(uuid.uuid4()), "content": "pin python", "state": "invalidated"}
+    engine.banks["hal0:agent:builder"].append(wrong)
+    c.post(f"/api/memory2/{doc}/promote", headers=h)
+    wrong["state"] = "valid"
+    r = c.post(f"/api/memory2/{doc}/promote", headers=h)
+    assert r.json()["already_promoted"] is False
+    # The engine replaces a document written under the same id, so the copy must be whole.
+    last = engine.banks["hal0:shared"][-1]
+    assert last["document_id"] == f"promoted:{doc}"
+    assert last["content"] == "use uv\npin python"
+    assert c.post(f"/api/memory2/{doc}/promote", headers=h).json()["already_promoted"] is True

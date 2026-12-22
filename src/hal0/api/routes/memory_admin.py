@@ -729,7 +729,7 @@ def _refuse_shared_bank_delete(bank_id: str) -> None:
     The shared bank holds every agent's shared memory; no dialog or echoed id
     makes dropping it safe, so the refusal comes before the confirm gate.
     """
-    # Any spelling that reaches the shared bank: the layout's id and the legacy platform bank's
+    # Any spelling that reaches the shared bank: the layout's id and the 1.x platform bank's
     # name, compared the way the engine looks a bank up (trimmed, case-folded; the framework has
     # already decoded the path).
     if unquote(bank_id).strip().casefold() in _SHARED_BANK_NAMES:

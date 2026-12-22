@@ -64,4 +64,9 @@ describe('areas', () => {
     const bad = sources('src/areas').filter((f) => /['"`]#\/?(chat|agents|slots|memory|activity|settings)\b/.test(readFileSync(f, 'utf8')))
     expect(bad).toEqual([])
   })
+  test('test_slots_open_their_own_log_through_the_link_helper', () => {
+    // The Logs tab reads `source`; a route built by hand sent `slot`, and opened the merged log.
+    const bad = sources('src/areas/slots').filter((f) => /tab:\s*['"`]logs['"`]/.test(readFileSync(f, 'utf8')))
+    expect(bad).toEqual([])
+  })
 })
