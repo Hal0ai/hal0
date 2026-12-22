@@ -1,5 +1,5 @@
 // The slot drawer: what one slot is, who calls it and what went wrong.
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { isHalogen, type RuntimeOption } from './profileTyped'
 import { stagedKeys } from './tuneProfile'
 import { QuickTuning, tuneBody, tuneDirty, tuneInvalid, type TuneDraft, type TuneStored } from './QuickTuning'
@@ -33,7 +33,15 @@ const openTab = (tab: string) => {
   window.location.hash = toHash({ area: 'slots', tab, params: {} })
 }
 
-export function SlotDrawer({ row, profiles, backends, onClose, onAction, onChangeProfile, onApplyTune, onSaveAsProfile, runtimes = [] }: SlotDrawerProps) {
+/** One drawer per slot: staged edits, and a save still running, belong to the slot they were made on. */
+export function SlotDrawer(props: SlotDrawerProps) {
+  const slot = useRef('')
+  // Closing keeps the last slot, so the drawer is the same one while it slides out.
+  if (props.row) slot.current = props.row.name
+  return <OneSlotDrawer key={slot.current} {...props} />
+}
+
+function OneSlotDrawer({ row, profiles, backends, onClose, onAction, onChangeProfile, onApplyTune, onSaveAsProfile, runtimes = [] }: SlotDrawerProps) {
   const [fold, setFold] = useState(false)
   const [draft, setDraft] = useState<TuneDraft>({})
   const [applying, setApplying] = useState(false)
