@@ -189,14 +189,25 @@ describe('memory writes use the routes the box serves', () => {
     m.unmount()
   })
 
+  test('test_a_delete_from_an_agents_bank_names_the_bank', async () => {
+    const f = serveFetch()
+    let run!: (b: { bank: string; id: string }) => Promise<unknown>
+    const Probe = () => { run = useDeleteMemory().run; return null }
+    const m = mount(<Probe />)
+    await act(async () => { await run({ bank: privateBank('scout'), id: 'x' }) })
+    const call = sent(f).find((c) => c.method === 'POST')
+    expect(JSON.parse(String(call?.body))).toEqual({ ids: ['x'], dataset: 'hal0:agent:scout' })
+    m.unmount()
+  })
+
   test('test_a_refused_delete_carries_the_servers_words', async () => {
     serveFetch()
     let run!: (b: { bank: string; id: string }) => Promise<unknown>
     const Probe = () => { run = useDeleteMemory().run; return null }
     const m = mount(<Probe />)
     let message = ''
-    await act(async () => { await run({ bank: privateBank('scout'), id: 'x' }).catch((e: Error) => { message = e.message }) })
-    expect(message).toContain('no addressable namespace')
+    await act(async () => { await run({ bank: 'hal0:private', id: 'x' }).catch((e: Error) => { message = e.message }) })
+    expect(message).toContain('unknown namespace')
     m.unmount()
   })
 
@@ -207,5 +218,7 @@ describe('memory writes use the routes the box serves', () => {
     expect(resolveMock('POST', '/api/memory/add', { text: 'x', source: 'me' }, s)?.status).toBe(400)
     expect(resolveMock('POST', '/api/memory/add', { text: 'x', dataset: 'hal0:shared' }, s)?.status).toBe(400)
     expect(resolveMock('POST', '/api/memory/delete', { ids: [] }, s)?.status).toBe(400)
+    expect(resolveMock('POST', '/api/memory/delete', { ids: ['x'], dataset: 'private:scout' }, s)?.status).toBe(400)
+    expect(resolveMock('POST', '/api/memory/delete', { ids: ['x'], dataset: 'hal0:agent:UPPER' }, s)?.status).toBe(400)
   })
 })
