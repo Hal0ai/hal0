@@ -433,3 +433,33 @@ def test_paused_writes_stop_every_memory2_write(app: FastAPI, engine: FakeEngine
     assert engine.retains == before
     assert app.state.memory2.promoted_ids() == set()
     assert c.post("/api/memory2/recall", json={"query": "uv"}, headers=h).status_code == 200
+
+
+@pytest.mark.parametrize("first", ["document", "unit"])
+def test_promote_by_either_id_shares_one_copy(app: FastAPI, engine: FakeEngine, first: str) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    ids = {"document": _private(c, h)}
+    ids["unit"] = engine.banks["hal0:agent:builder"][0]["unit_id"]
+    second = "unit" if first == "document" else "document"
+    one = c.post(f"/api/memory2/{ids[first]}/promote", headers=h).json()
+    two = c.post(f"/api/memory2/{ids[second]}/promote", headers=h).json()
+    assert one["already_promoted"] is False and two["already_promoted"] is True
+    assert two["id"] == one["id"]
+    assert len(engine.banks["hal0:shared"]) == 1
+
+
+def test_promote_a_document_skips_the_parts_already_shared(
+    app: FastAPI, engine: FakeEngine
+) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    doc = _private(c, h)
+    row = engine.banks["hal0:agent:builder"][0]
+    engine.banks["hal0:agent:builder"].append(
+        {**row, "unit_id": str(uuid.uuid4()), "content": "pin python"}
+    )
+    c.post(f"/api/memory2/{row['unit_id']}/promote", headers=h)
+    r = c.post(f"/api/memory2/{doc}/promote", headers=h)
+    assert r.json()["already_promoted"] is False
+    assert [i["content"] for i in engine.banks["hal0:shared"]] == ["use uv", "pin python"]

@@ -380,7 +380,22 @@ async def promote_memory(
             "only a fact, decision, outcome or plan can be promoted", code="memory.not_promotable"
         )
     store = _store(request)
-    already = memory_id in store.promoted_ids()
+    # The ledger holds unit ids, whichever id was asked with, so the operator, an
+    # agent and automatic promotion never copy the same memory twice. A document
+    # shares only the units not shared yet.
+    done = store.promoted_ids()
+    units = source.get("units") or [source]
+    left = [u for u in units if str(u.get("id")) not in done]
+    already = memory_id in done or not left
+    if already:
+        document = str(source.get("document_id") or "")
+        shared_as = next(
+            (i for i in (document, memory_id, str(units[0].get("id"))) if i in done), memory_id
+        )
+    else:
+        shared_as = memory_id
+        if "units" in source:
+            source = _document(left)
     # The promoter's own stamps only: the scope tag comes from the source.
     provenance = [
         t
@@ -400,7 +415,7 @@ async def promote_memory(
     elif not already:
         await _write_copy(client, store, source, source_bank, memory_id, kind, provenance)
     return {
-        "id": f"promoted:{memory_id}",
+        "id": f"promoted:{shared_as}",
         "bank": SHARED_BANK,
         "from": memory_id,
         "from_bank": source_bank,
@@ -437,6 +452,8 @@ async def _write_copy(
         },
     }
     await _call(client.retain_batch(bank_id=SHARED_BANK, items=[item], async_=True))
+    for unit in source.get("units") or []:
+        store.record_promotion(str(unit["id"]), SHARED_BANK)
     store.record_promotion(memory_id, SHARED_BANK)
 
 
@@ -457,7 +474,13 @@ async def _find(client: MemoryEngine, bank: str, memory_id: str) -> dict[str, An
     units = [u for u in (page or {}).get("items") or [] if u.get("document_id") == memory_id]
     if not units:
         return None
-    return {**units[0], "text": "\n".join(str(u.get("text") or "") for u in units)}
+    return _document(units)
+
+
+def _document(units: list[dict[str, Any]]) -> dict[str, Any]:
+    """The units of one saved document, read as one memory."""
+    text = "\n".join(str(u.get("text") or "") for u in units)
+    return {**units[0], "text": text, "units": units}
 
 
 async def _get(client: MemoryEngine, bank: str, memory_id: str) -> dict[str, Any] | None:
