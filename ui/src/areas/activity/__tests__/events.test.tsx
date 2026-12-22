@@ -9,19 +9,22 @@ import { EventsTab } from '../EventsTab'
 import { withParam } from '../params'
 import { stubEventSource, stubFetch } from './helpers'
 
+/** `min` minutes before now: the tab opens on the last 7 days, so a fixed date would age out of it. */
+const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString()
+
 const RECORDS: ActivityRecord[] = [
   {
-    id: 1, ts: '2026-12-08T08:59:00Z', kind: 'action', category: 'slot', action: 'slot.edit_config', target: 'src/header.html',
+    id: 1, ts: ago(1), kind: 'action', category: 'slot', action: 'slot.edit_config', target: 'src/header.html',
     actor: 'dashboard', severity: 'ok', outcome: 'ok', message: 'Slot fast unloaded',
     before: { state: 'loaded' }, after: { state: 'unloaded' }, error: null, duration_ms: 1900, request_id: 'req_1a2b3c4d',
   },
   {
-    id: 2, ts: '2026-12-08T08:58:00Z', kind: 'action', category: 'merge', action: 'merge.smart', target: 'run-4f2a',
+    id: 2, ts: ago(2), kind: 'action', category: 'merge', action: 'merge.smart', target: 'run-4f2a',
     actor: 'system', severity: 'info', outcome: 'ok', message: 'Merged automatically',
     before: { branch: 'run-4f2a' }, after: { branch: 'website' }, error: null, duration_ms: 5200, request_id: null,
   },
   {
-    id: 3, ts: '2026-12-08T08:57:00Z', kind: 'event', category: 'slot', action: 'slot.load_failed', target: 'fast',
+    id: 3, ts: ago(3), kind: 'event', category: 'slot', action: 'slot.load_failed', target: 'fast',
     actor: 'mcp:scout', severity: 'error', outcome: 'error', message: 'Slot fast did not load',
     before: { state: 'unloaded' }, after: { state: 'failed' }, error: 'the NPU runtime did not start', duration_ms: 9400, request_id: null,
   },
@@ -53,7 +56,7 @@ describe('activity events tab', () => {
   })
 
   test('test_new_stream_event_is_prepended_once', () => {
-    const merged = mergeEvents(RECORDS, [RECORDS[0], { ...RECORDS[2], id: 4, ts: '2026-12-08T09:00:00Z' }])
+    const merged = mergeEvents(RECORDS, [RECORDS[0], { ...RECORDS[2], id: 4, ts: ago(0) }])
     expect(merged.map((r) => r.id)).toEqual([4, 1, 2, 3])
     expect(merged.filter((r) => r.id === 1)).toHaveLength(1)
   })

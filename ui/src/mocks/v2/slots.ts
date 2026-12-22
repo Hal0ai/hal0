@@ -475,7 +475,7 @@ export const handlers: MockHandler[] = [
     // The swap dialog's memory-fit check.
     method: 'POST',
     path: /^\/api\/models\/feasibility$/,
-    reply: () => ok({ model_id: 'mock', verdict: 'fits', needed_mb: 8192, gtt_free_mb: 40960, gtt_total_mb: 65536 }),
+    reply: () => ok({ results: [{ model_id: 'mock', verdict: 'fits', needed_mb: 8192, gtt_free_mb: 40960, gtt_total_mb: 65536, ctx: null, ctx_source: null }] }),
   },
   {
     method: 'GET',
