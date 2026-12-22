@@ -7,6 +7,7 @@ import { api, apiGet } from '../../api/client'
 import { V2, useAreaMutation, useAreaQuery } from '../../api/v2'
 import { useBoxMemory } from '../../api/v2/boxMemory'
 import type { Agent } from '../../api/v2/types'
+import { toSlotLog } from '../../app/links'
 import { toHash, type Route } from '../../app/route'
 import { Button, ConfirmModal, EmptyState, PageHeader, Tabs, toast, Unavailable, bytes } from '../../ui'
 import { COPY, say } from './copy'
@@ -164,7 +165,7 @@ export function SlotsModelsView({ route }: { route: Route }) {
     else if (kind === 'rename') setModal({ kind: 'rename', row })
     else if (kind === 'delete') setModal({ kind: 'delete', row })
     else if (kind === 'logs') {
-      window.location.hash = toHash({ area: 'activity', tab: 'logs', params: { slot: row.name } })
+      window.location.hash = toHash(toSlotLog(row.name))
     }
   }
 

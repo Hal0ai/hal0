@@ -48,7 +48,7 @@ export function useNotices(): Notices {
   for (const a of approvals.data?.approvals ?? []) items.push({ kind: 'approval', key: `approval:${a.id}`, approval: a, go: { area: 'agents', params: {} } })
   for (const c of failed.calls) items.push({ kind: 'failed-call', key: `failed-call:${c.id}`, call: c, clear: () => failed.clear(c.id) })
   for (const s of slots.data ?? []) {
-    if (s.state === 'failed' || s.container_status === 'crashed') items.push({ kind: 'slot', key: `slot:${s.name}`, name: s.name, go: { area: 'slots', tab: 'slots', id: s.name, params: {} } })
+    if (s.state === 'error' || s.container_status === 'crashed') items.push({ kind: 'slot', key: `slot:${s.name}`, name: s.name, go: { area: 'slots', tab: 'slots', id: s.name, params: {} } })
   }
   for (const j of pulls.jobs) {
     if (j.state === 'failed') items.push({ kind: 'pull', key: `pull:${j.job_id}`, modelId: j.model_id, name: j.hf_repo || j.model_id })
