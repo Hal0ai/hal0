@@ -507,7 +507,9 @@ export const handlers: MockHandler[] = [
       const s = store(state)
       const ids = body.ids.map(String)
       const before = s.memories.length
-      s.memories = s.memories.filter((x) => !ids.includes(x.id))
+      // The engine deletes documents: the facts that share one go together.
+      const docs = new Set(s.memories.filter((x) => ids.includes(x.id)).map((x) => x.document_id).filter(Boolean))
+      s.memories = s.memories.filter((x) => !ids.includes(x.id) && !(x.document_id && docs.has(x.document_id)))
       return ok({ deleted: before - s.memories.length })
     },
   },

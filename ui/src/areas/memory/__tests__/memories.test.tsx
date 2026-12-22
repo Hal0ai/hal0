@@ -312,6 +312,7 @@ describe('memory drawer', () => {
     expect(fetchMock.mock.calls.some((c) => String(c[0]).endsWith('/api/memory/delete'))).toBe(false)
     const modal = document.querySelector('.u-modal') as HTMLElement
     expect(modal.textContent).toContain('Permanent - removed from recall and the graph, with a durable audit row')
+    expect(modal.textContent).toContain(COPY.tip.deleteFactScope)
     const confirm = [...modal.querySelectorAll('button')].find((b) => b.textContent === COPY.action.deleteFact) as HTMLElement
     await click(confirm)
     await settle()

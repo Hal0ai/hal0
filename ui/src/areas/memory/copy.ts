@@ -344,6 +344,7 @@ export const COPY = {
     emptyBank: 'Deletes every memory in this bank. Mental models and directives stay.',
     deleteBank: 'Deletes the bank and all it holds. Prefer Empty the bank to keep its rules and models.',
     deleteShared: 'The shared bank cannot be deleted. Empty it instead.',
+    deleteFactScope: 'Other facts saved from the same source are deleted with it.',
     deleteFact: 'Permanent - removed from recall and the graph, with a durable audit row (actor, target, outcome). Prefer Mark wrong if the fact is merely wrong.',
     notPromoted: NOT_PROMOTED,
     howAsked: 'Saved when you asked for it.',

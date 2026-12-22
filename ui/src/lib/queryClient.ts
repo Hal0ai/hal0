@@ -59,6 +59,7 @@ let lastAuthRecheckAt = Number.NEGATIVE_INFINITY
 /** For tests: forget the last recheck so the next refusal may read the status. */
 export function resetAuthRecheckFloor(): void {
   lastAuthRecheckAt = Number.NEGATIVE_INFINITY
+  lastRecheckWanted = false
 }
 
 /**
@@ -91,6 +92,7 @@ const wantsSignIn = (status: AuthPosture) => Boolean(status.auth_required || sta
  * decides. A box with sign-in off still never asks: its fresh status says so too.
  */
 let recheckInFlight: Promise<boolean> | null = null
+let lastRecheckWanted = false
 
 function signInWanted(): Promise<boolean> {
   // One refusal reaches this twice (the mutation cache, then the caller): both share one read.
@@ -106,14 +108,17 @@ async function readSignInWanted(): Promise<boolean> {
   const cached = queryClient.getQueryData<AuthPosture>(AUTH_STATUS_KEY)
   if (!cached || wantsSignIn(cached)) return true
   const now = Date.now()
-  if (now - lastAuthRecheckAt < AUTH_RECHECK_MIN_INTERVAL_MS) return false
+  if (now - lastAuthRecheckAt < AUTH_RECHECK_MIN_INTERVAL_MS) return lastRecheckWanted
   lastAuthRecheckAt = now
+  lastRecheckWanted = false
   try {
-    const fresh = await queryClient.fetchQuery({ queryKey: AUTH_STATUS_KEY, queryFn: () => apiGet<AuthPosture>(ENDPOINTS.authStatus), staleTime: 0 })
-    return wantsSignIn(fresh)
+    // Read beside the cache, not into it: a signed-out answer there swaps the app for the sign-in page, and a
+    // half-filled form with it. The dialog this opens refreshes the cache once the operator has signed in.
+    lastRecheckWanted = wantsSignIn(await apiGet<AuthPosture>(ENDPOINTS.authStatus))
   } catch {
-    return false
+    /* no answer: the refusal stands, and the next one after the floor asks again */
   }
+  return lastRecheckWanted
 }
 
 /**

@@ -187,6 +187,24 @@ describe('promptForRefusedAction — a refused action rechecks sign-in', () => {
     expect(useAuthChallengeStore.getState().open).toBe(true)
   })
 
+  it('leaves the cached status alone, so the page and its forms stay up under the dialog', async () => {
+    queryClient.setQueryData(['auth-status'], STALE)
+    statusFetch({ auth_required: false, admin_sign_in_required: true, tier: 'open' })
+    await refused()
+    expect(useAuthChallengeStore.getState().open).toBe(true)
+    expect(queryClient.getQueryData(['auth-status'])).toEqual(STALE)
+  })
+
+  it('asks again inside the floor when the last read said sign-in is wanted', async () => {
+    queryClient.setQueryData(['auth-status'], STALE)
+    const f = statusFetch({ auth_required: true, tier: 'open' })
+    await refused()
+    useAuthChallengeStore.getState().dismiss()
+    await refused()
+    expect(f).toHaveBeenCalledTimes(1)
+    expect(useAuthChallengeStore.getState().open).toBe(true)
+  })
+
   it('ignores a refusal that is not a 401', async () => {
     queryClient.setQueryData(['auth-status'], STALE)
     const f = statusFetch({ auth_required: true })

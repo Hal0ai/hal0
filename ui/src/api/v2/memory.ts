@@ -1183,7 +1183,7 @@ export function useAddMemory(): MemoryMutation<{ bank: string; text: string }, v
 
 /**
  * Delete one memory. POST /api/memory/delete, as 1.9 did: audited (`memory.items.delete`) and gated.
- * A per-fact id is accepted for its owning document. src/hal0/api/routes/memory.py:2033
+ * The engine deletes whole documents: a fact's id resolves to its document, and every fact of it goes. src/hal0/api/routes/memory.py:2033
  */
 export function useDeleteMemory(): MemoryMutation<{ bank: string; id: string }, void> {
   return useMemoryMutation<{ bank: string; id: string }, void>(
