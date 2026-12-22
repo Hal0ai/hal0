@@ -316,13 +316,16 @@ function useMemoryMutation<TBody, TOut>(
   invalidate: QueryKey[],
 ): MemoryMutation<TBody, TOut> {
   const qc = useQueryClient()
-  const inflight = useRef<Promise<TOut> | null>(null)
+  // As useAreaMutation: a repeat shares the running answer, a different request is always sent.
+  const inflight = useRef(new Map<string, Promise<TOut>>())
   const [error, setError] = useState<string | null>(null)
   const m = useMutation<TOut, Error, TBody>({ mutationFn: send })
   const { mutateAsync } = m
   const run = useCallback(
     (body: TBody): Promise<TOut> => {
-      if (inflight.current) return inflight.current
+      const same = JSON.stringify(body) ?? ''
+      const running = inflight.current.get(same)
+      if (running) return running
       setError(null)
       const p = mutateAsync(body)
         .then(async (out) => {
@@ -335,9 +338,9 @@ function useMemoryMutation<TBody, TOut>(
           throw e
         })
         .finally(() => {
-          inflight.current = null
+          inflight.current.delete(same)
         })
-      inflight.current = p
+      inflight.current.set(same, p)
       return p
     },
     [mutateAsync, invalidate, qc],

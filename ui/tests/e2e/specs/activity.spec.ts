@@ -8,7 +8,8 @@ const TAB = (name: string) => `.u-tab:has-text("${name}")`
 forEachViewport('activity opens on Now with five tabs', async ({ page }) => {
   await page.goto('/#activity')
   await expect(page.locator('.u-tab')).toHaveCount(5)
-  await expect(page.locator('.u-tab').nth(0)).toHaveText('Now')
+  // The tab also carries the number of open items once they load.
+  await expect(page.locator('.u-tab').nth(0)).toHaveText(/^Now\d*$/)
   await expect(page.locator('.u-tab').nth(1)).toHaveText('Runs')
   await expect(page.locator('.u-tab').nth(4)).toHaveText('Logs')
   await expect(page.locator('.app-rail-btn[aria-current=page]')).toBeVisible()
