@@ -275,6 +275,22 @@ def _no_static_slot_seed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_boot_slot_restore(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the lifespan from loading meant-to-be-up slots in the background (#4605).
+
+    On a real box a default, pinned or autoload slot that is offline comes back
+    after an api restart. In a test that boots the app, the same task would load
+    the test's seeded slot while its first requests run, so the slot's state, its
+    files and the load calls would depend on timing. The pass itself is tested in
+    tests/slots/test_boot_restore.py, and that the lifespan schedules it in
+    tests/api/test_boot_slot_restore.py.
+    """
+    from hal0.slots.manager import SlotManager
+
+    monkeypatch.setattr(SlotManager, "schedule_boot_restore", lambda self: None)
+
+
+@pytest.fixture(autouse=True)
 def _hermetic_port_listeners(monkeypatch: pytest.MonkeyPatch) -> None:
     """Blind the port registry to the HOST's real sockets, suite-wide.
 

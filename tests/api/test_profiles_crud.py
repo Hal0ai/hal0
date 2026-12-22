@@ -584,12 +584,16 @@ def test_restore_refuses_a_custom_profile(client: TestClient) -> None:
     assert r.json()["error"]["code"] == "profiles.not_seed"
 
 
-def test_a_changed_shipped_default_is_flagged_not_applied(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_changed_shipped_default_is_flagged_not_applied(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """After a release moves a default, the edit is kept and the row says a newer default exists."""
     seed_name = next(n for n, v in SEED_PROFILES.items() if v.get("ctx_size"))
     shipped = SEED_PROFILES[seed_name]["ctx_size"]
     client.put("/api/profiles/" + seed_name, json={"ctx_size": shipped // 2})
-    monkeypatch.setitem(SEED_PROFILES, seed_name, {**SEED_PROFILES[seed_name], "ctx_size": shipped * 2})
+    monkeypatch.setitem(
+        SEED_PROFILES, seed_name, {**SEED_PROFILES[seed_name], "ctx_size": shipped * 2}
+    )
     row = _seed_row(client, seed_name)
     assert row["ctx_size"] == shipped // 2
     assert row["default_updated"] is True

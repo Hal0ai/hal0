@@ -262,6 +262,7 @@
       "served": true,
       "model": "DecideBody",
       "fields": [
+        "auto",
         "choice"
       ],
       "required": [
@@ -272,7 +273,16 @@
     {
       "method": "POST",
       "path": "/api/runs/{run_id}/answer",
-      "served": false
+      "served": true,
+      "model": "AnswerBody",
+      "fields": [
+        "request_id",
+        "text"
+      ],
+      "required": [
+        "text"
+      ],
+      "forbid_extra": true
     },
     {
       "method": "POST",
