@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { useQueryClient } from '@tanstack/react-query'
 import { mount } from '../../../test/mount'
 import { mockState, resolveMock } from '../../../mocks/v2/handlers'
 import {
@@ -172,6 +173,19 @@ describe('memory writes use the routes the box serves', () => {
     expect(JSON.parse(String(call?.body))).toEqual({ ids: [id], dataset: 'shared' })
     // the mock answers {deleted: 1} only for an id it held, and the second delete finds nothing
     expect(resolveMock('POST', '/api/memory/delete', { ids: [id], dataset: 'shared' }, state)?.body).toEqual({ deleted: 0 })
+    m.unmount()
+  })
+
+  test('test_a_deleted_memory_leaves_the_search_results', async () => {
+    serveFetch()
+    let run!: (b: { bank: string; id: string }) => Promise<unknown>
+    let qc!: ReturnType<typeof useQueryClient>
+    const key = ['memory', 'search', SHARED_BANK, 'fact']
+    const Probe = () => { run = useDeleteMemory().run; qc = useQueryClient(); return null }
+    const m = mount(<Probe />, { queryData: [[key, []]] })
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(false)
+    await act(async () => { await run({ bank: SHARED_BANK, id: 'mem-1' }) })
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(true)
     m.unmount()
   })
 

@@ -66,7 +66,7 @@ const MEMORIES: MemoryItem[] = [
   { id: 'mem-4', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:shared', tags: ['project:website', 'agent:builder'], kind: 'fact', agent: 'builder', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
   { id: 'mem-5', text: 'The pricing toggle is a client component, and its prices come from lib/prices.ts.', bank: 'hal0:agent:builder', tags: ['project:website'], kind: 'fact', agent: 'builder', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
   { id: 'mem-6', text: 'Playwright runs headless here. The toggle test waits for the price text to change before it checks.', bank: 'hal0:agent:scout', tags: ['project:website'], kind: 'fact', agent: 'scout', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
-  { id: 'mem-7', text: 'Morning summaries go in the website project chat, kept short.', bank: 'hal0:agent:hal0', tags: ['project:website'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
+  { id: 'mem-7', text: 'Morning summaries go in the website project chat, kept short.', bank: 'hal0:agent:hal0', tags: ['project:website', 'decision'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
   { id: 'mem-8', text: 'This repo uses npm, not pnpm.', bank: 'hal0:agent:hal0', tags: ['topic:repo'], kind: 'fact', agent: 'hal0', source: 'hermes', durable: true, sources: [], state: 'valid', created_at: T },
   { id: 'mem-9', text: 'Pricing work on the website keeps coming back to lib/prices.ts: the toggle reads from it and the copy quotes it.', bank: 'hal0:shared', tags: ['project:website'], kind: 'learned', agent: '', source: '', durable: null, sources: ['mem-2', 'mem-4'], state: 'valid', entities: ['lib/prices.ts', 'pricing toggle'], created_at: '2026-12-08T10:00:00Z' },
   { id: 'mem-10', text: 'The yearly price is three months free.', bank: 'hal0:shared', tags: ['project:website', 'agent:scout'], kind: 'fact', agent: 'scout', source: 'hermes', durable: true, sources: [], state: 'invalidated', created_at: '2026-12-06T09:00:00Z' },
@@ -626,6 +626,24 @@ export const handlers: MockHandler[] = [
         mode: 'top',
         center: null,
       })
+    },
+  },
+  {
+    // Copies a private memory to the shared bank and leaves the original (memory2.py promote_memory).
+    method: 'POST',
+    path: new RegExp(`^/api/memory2/${ID}/promote$`),
+    reply: (req, state) => {
+      const id = decodeURIComponent(req.url.pathname.split('/').slice(-2, -1)[0] ?? '')
+      const s = store(state)
+      const src = s.memories.find((x) => x.id === id)
+      if (!src) return missing()
+      if (!src.bank.startsWith('hal0:agent:')) return { status: 409, body: { error: { code: 'memory.already_shared', message: 'that memory is already in the shared bank' } } }
+      const copyId = `promoted:${id}`
+      const already = s.memories.some((x) => x.id === copyId)
+      if (!already) {
+        s.memories = [{ ...src, id: copyId, bank: 'hal0:shared', tags: [...src.tags, `promoted-from:${id}`] }, ...s.memories]
+      }
+      return ok({ id: copyId, bank: 'hal0:shared', from: id, from_bank: src.bank, already_promoted: already, promoted_by: 'operator' })
     },
   },
   {

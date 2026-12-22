@@ -29,19 +29,32 @@ import httpx
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from hal0.errors import Forbidden, MemoryUnavailable, NotFound, Unauthorized
+from hal0.api._audit import record_action
+from hal0.errors import (
+    BadRequest,
+    Conflict,
+    Forbidden,
+    MemoryUnavailable,
+    NotFound,
+    Unauthorized,
+)
 from hal0.identity.caller import Caller, require_agent, resolve_caller
 from hal0.memory.layout2 import (
     AGENT_TAG_PREFIX,
     INSTALL_TAG_PREFIX,
+    PROJECT_TAG_PREFIX,
     RUN_TAG_PREFIX,
     SESSION_KIND,
     SHARED_BANK,
+    WRITE_KINDS,
     private_bank,
+    project_tag,
     read_scopes,
     write_target,
 )
+from hal0.memory.promotion import PROMOTED_FROM_PREFIX
 from hal0.memory.store2 import Memory2Store
+from hal0.memory.write_gate import require_writes_allowed
 
 router = APIRouter(tags=["memory2"])
 
@@ -50,6 +63,9 @@ ENGINE_TIMEOUT_S = 5.0
 
 #: The largest number of items one recall answers with.
 MAX_RECALL_LIMIT = 20
+
+#: The most memories read back for one saved document.
+MAX_DOCUMENT_UNITS = 1000
 
 
 class MemoryEngine(Protocol):
@@ -80,6 +96,10 @@ class MemoryEngine(Protocol):
 
     async def get_memory(self, *, bank_id: str, memory_id: str) -> Any: ...
 
+    async def list_memories(
+        self, *, bank_id: str, limit: int = 50, document_id: str | None = None
+    ) -> Any: ...
+
 
 class SaveBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -97,6 +117,14 @@ class RecallBody(BaseModel):
     query: str = Field(min_length=1)
     project: str | None = None
     limit: int = Field(default=10, ge=1, le=MAX_RECALL_LIMIT)
+
+
+class PromoteBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    #: The bank the memory is in. Optional: every bank the caller may read is
+    #: searched when it is left out.
+    bank: str | None = None
 
 
 class Turn(BaseModel):
@@ -207,6 +235,7 @@ async def save(
         bank, tags = write_target(caller, body.project, body.private)
     except PermissionError as exc:
         raise _grant(exc) from exc
+    require_writes_allowed()
     agent = caller.agent
     assert agent is not None  # write_target refuses a caller with no agent
     tags = _run_tags(tags, caller, body.run_id)
@@ -278,10 +307,181 @@ async def get_memory(
             raise _grant(exc) from exc
     client = _client(request)
     for bank in banks:
-        answer = await _get(client, bank, memory_id)
+        answer = await _find(client, bank, memory_id)
         if answer is not None:
             return _item(answer, bank)
     raise NotFound(f"no such memory: {memory_id}", code="memory.not_found")
+
+
+@router.post("/api/memory2/{memory_id}/promote")
+async def promote_memory(
+    memory_id: str,
+    request: Request,
+    body: PromoteBody | None = None,
+    caller: Caller = Depends(require_reader),
+) -> dict[str, Any]:
+    """Copy one private memory into the shared bank. The original stays.
+
+    The operator may promote a memory from any agent's private bank; an
+    agent only from its own, and only when it holds the ``shared`` grant at
+    ``write`` (the same grant a shared save needs). The copy carries the
+    source's scope, kind and author tags, the promoter's own provenance
+    (agent, install and run, as a save stamps them), and
+    ``promoted-from:<memory id>`` naming the source; its metadata names the
+    source bank and id. Promoting the same memory again writes nothing and
+    answers ``already_promoted: true``.
+
+    ``memory_id`` is either id a caller can hold (see :func:`_find`). A memory
+    marked wrong is refused with ``409 memory.marked_wrong``.
+    """
+    wanted = body.bank if body is not None else None
+    tags: list[str] = []
+    if caller.kind == "operator":
+        identity = getattr(request.app.state, "identity", None)
+        agents = identity.list_agents() if identity is not None else []
+        banks = [private_bank(a.name) for a in agents]
+        promoter = "operator"
+    else:
+        # The write grant is checked before any read: a caller that may not
+        # write shared memory learns nothing about the source.
+        try:
+            _bank, tags = write_target(caller, None, False)
+            banks = [b for b, _t in read_scopes(caller, None) if b != SHARED_BANK]
+        except PermissionError as exc:
+            raise _grant(exc) from exc
+        assert caller.agent is not None  # write_target refuses a caller with no agent
+        promoter = caller.agent.name
+    require_writes_allowed()
+    if wanted == SHARED_BANK:
+        raise Conflict("that memory is already in the shared bank", code="memory.already_shared")
+    if wanted is not None and wanted not in banks:
+        raise Forbidden("that bank is not readable by this caller", code="memory.bank_unreadable")
+    client = _client(request)
+    source: dict[str, Any] | None = None
+    source_bank = ""
+    for bank in [wanted] if wanted is not None else banks:
+        source = await _find(client, bank, memory_id)
+        if source is not None:
+            source_bank = bank
+            break
+    if source is None:
+        # A memory in the shared bank or in another agent's bank is not found
+        # here either: the caller may not read the second, and need not copy
+        # the first.
+        raise NotFound(f"no such memory: {memory_id}", code="memory.not_found")
+    if source.get("state") == "invalidated":
+        raise Conflict(
+            "that memory is marked wrong; restore it before sharing it", code="memory.marked_wrong"
+        )
+    source_tags = [str(t) for t in (source.get("tags") or [])]
+    kind = next((t for t in source_tags if t in WRITE_KINDS), None)
+    if kind is None or SESSION_KIND in source_tags:
+        raise BadRequest(
+            "only a fact, decision, outcome or plan can be promoted", code="memory.not_promotable"
+        )
+    store = _store(request)
+    # The ledger holds unit ids, whichever id was asked with, so the operator, an
+    # agent and automatic promotion never copy the same memory twice. A document
+    # shares only the units not shared yet; when its copy exists already and a unit
+    # was restored since, the copy is written again whole, because it keeps its id.
+    done = store.promoted_ids()
+    units = source.get("units") or [source]
+    left = [u for u in units if str(u.get("id")) not in done]
+    already = not left
+    if already:
+        document = str(source.get("document_id") or "")
+        shared_as = next(
+            (i for i in (document, memory_id, str(units[0].get("id"))) if i in done), memory_id
+        )
+    else:
+        shared_as = memory_id
+        if "units" in source:
+            source = _document(units if memory_id in done else left)
+    # The promoter's own stamps only: the scope tag comes from the source.
+    provenance = [
+        t
+        for t in _run_tags(tags, caller, None)
+        if t.startswith((AGENT_TAG_PREFIX, INSTALL_TAG_PREFIX, RUN_TAG_PREFIX))
+    ]
+    if caller.kind == "operator":
+        async with record_action(
+            request,
+            category="memory",
+            action="memory.promote",
+            target=memory_id,
+            message=f"promoted from {source_bank} to {SHARED_BANK}",
+        ):
+            if not already:
+                await _write_copy(client, store, source, source_bank, memory_id, kind, provenance)
+    elif not already:
+        await _write_copy(client, store, source, source_bank, memory_id, kind, provenance)
+    return {
+        "id": f"promoted:{shared_as}",
+        "bank": SHARED_BANK,
+        "from": memory_id,
+        "from_bank": source_bank,
+        "already_promoted": already,
+        "promoted_by": promoter,
+    }
+
+
+async def _write_copy(
+    client: MemoryEngine,
+    store: Memory2Store,
+    source: dict[str, Any],
+    source_bank: str,
+    memory_id: str,
+    kind: str,
+    provenance: list[str],
+) -> None:
+    """Retain the shared copy of ``source`` and record it in the ledger."""
+    source_tags = [str(t) for t in (source.get("tags") or [])]
+    project = _tag_value(source_tags, PROJECT_TAG_PREFIX)
+    author = [t for t in source_tags if t.startswith(AGENT_TAG_PREFIX)]
+    tags = [project_tag(project)]
+    for t in [*author, *provenance, kind, f"{PROMOTED_FROM_PREFIX}{memory_id}"]:
+        if t not in tags:
+            tags.append(t)
+    item = {
+        "content": str(source.get("text") or ""),
+        "document_id": f"promoted:{memory_id}",
+        "tags": tags,
+        "metadata": {
+            "source": _tag_value(author, AGENT_TAG_PREFIX) or "",
+            "promoted_from_bank": source_bank,
+            "promoted_from_id": memory_id,
+        },
+    }
+    await _call(client.retain_batch(bank_id=SHARED_BANK, items=[item], async_=True))
+    for unit in source.get("units") or []:
+        store.record_promotion(str(unit["id"]), SHARED_BANK)
+    store.record_promotion(memory_id, SHARED_BANK)
+
+
+async def _find(client: MemoryEngine, bank: str, memory_id: str) -> dict[str, Any] | None:
+    """One memory by either id a caller can hold, or ``None``.
+
+    The dashboard lists the engine's memory units, each with its own id. An
+    agent holds what :func:`save` and :func:`recall` answered: a document id,
+    which the engine's single-memory route does not know. A document reads as
+    the text of its units, without the ones marked wrong.
+    """
+    unit = await _get(client, bank, memory_id)
+    if unit is not None:
+        return unit
+    page = await _call(
+        client.list_memories(bank_id=bank, limit=MAX_DOCUMENT_UNITS, document_id=memory_id)
+    )
+    units = [u for u in (page or {}).get("items") or [] if u.get("document_id") == memory_id]
+    if not units:
+        return None
+    return _document(units)
+
+
+def _document(units: list[dict[str, Any]]) -> dict[str, Any]:
+    """The units of one saved document, read as one memory."""
+    text = "\n".join(str(u.get("text") or "") for u in units)
+    return {**units[0], "text": text, "units": units}
 
 
 async def _get(client: MemoryEngine, bank: str, memory_id: str) -> dict[str, Any] | None:
@@ -316,6 +516,7 @@ async def session(
         bank, tags = write_target(caller, body.project, True)
     except PermissionError as exc:
         raise _grant(exc) from exc
+    require_writes_allowed()
     agent = caller.agent
     assert agent is not None  # write_target refuses a caller with no agent
     tags.append(SESSION_KIND)
@@ -349,6 +550,7 @@ __all__ = [
     "ENGINE_TIMEOUT_S",
     "MAX_RECALL_LIMIT",
     "MemoryEngine",
+    "PromoteBody",
     "RecallBody",
     "SaveBody",
     "SessionBody",

@@ -458,3 +458,10 @@ def test_retry_failures_are_logged_at_warning_when_they_start_or_change(
         "hal0 granted tools still not listed after a retry: Hal0Error (status 401)",
     ]
     assert "h0k_SECRET" not in caplog.text
+
+
+def test_promote_calls_the_promote_route(calls: Calls, ctx: FakeCtx) -> None:
+    memory.register(ctx)
+    ctx.tools["hal0_promote"]({"id": "a/b"})
+    assert calls.log[-1] == ("POST", "/api/memory2/a%2Fb/promote", {})
+    assert "id" in json.loads(ctx.tools["hal0_promote"]({}))["error"]

@@ -575,6 +575,31 @@ export interface MemoryEdit {
   wrong?: boolean
 }
 
+export interface PromoteResult {
+  /** The shared copy's id. */
+  id: string
+  alreadyPromoted: boolean
+}
+
+/** The tags a promotable memory carries one of. src/hal0/memory/layout2.py WRITE_KINDS */
+const WRITE_KINDS = ['fact', 'decision', 'outcome', 'plan']
+
+/** May this memory be copied to shared memory? The same rule promote_memory refuses by. */
+export function canPromote(m: MemoryItem): boolean {
+  return m.bank.startsWith('hal0:agent:') && m.state !== 'invalidated' && !m.tags.includes('session') && m.tags.some((t) => WRITE_KINDS.includes(t))
+}
+
+/** Copy a memory from a private bank to the shared bank; the original stays. src/hal0/api/routes/memory2.py promote_memory */
+export function usePromoteMemory(): MemoryMutation<{ bank: string; id: string }, PromoteResult> {
+  return useMemoryMutation<{ bank: string; id: string }, PromoteResult>(
+    async (m) => {
+      const raw = obj(await api<unknown>(V2.memoryPromote(m.id), { method: 'POST', body: { bank: m.bank } }))
+      return { id: String(raw.id ?? ''), alreadyPromoted: raw.already_promoted === true }
+    },
+    [['memory', 'memories']],
+  )
+}
+
 /** Edit a memory, mark it wrong, or restore it. The engine takes `state` as `invalidated` or `valid`. src/hal0/api/routes/memory_admin.py:1260 */
 export function useEditMemory(): MemoryMutation<MemoryEdit, void> {
   return useMemoryMutation<MemoryEdit, void>(
@@ -1193,7 +1218,7 @@ export function useDeleteMemory(): MemoryMutation<{ bank: string; id: string }, 
     async (m) => {
       await api(V2.memoryDelete, { method: 'POST', body: { ids: [m.id], dataset: datasetOf(m.bank) } })
     },
-    [['memory', 'memories']],
+    [['memory', 'memories'], ['memory', 'search']],
   )
 }
 
