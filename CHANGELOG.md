@@ -56,6 +56,7 @@ tested on their own but not yet joined end to end, and each says so.
 - **Quick tuning on a slot**: a slot may set context size, parallel sequences, batch and micro-batch size, KV cache type and flash attention in its `tune` table (`PUT /api/slots/{name}/config`). A value set on the slot wins over the profile's; empty means the profile's. `GET /api/slots/{name}/resolved` shows the source of each (`tune_effective.sources`). Every other tuning key is still refused. GPU layers and CPU threads stay the slot's own fields. (#4585)
 ### Fixed
 
+- **The bell lists a slot that failed to load (#4670), a slot's Logs button opens that slot's log (#4671), and the Add a secret dialog no longer says secrets are encrypted (#4672).** They are plain text in a file only hal0's account and root can read, until #4469.
 - **The shared memory bank cannot be deleted through the API (#4651).** `DELETE /api/memory/banks/{bank}` answers 403 `memory.shared_bank_protected` for the shared bank under any spelling of its name, confirmed or not. Emptying it stays allowed behind its typed confirmation.
 - **A run tool called without its run id says which argument is missing (#4640).** `hal0_wait`, `hal0_steer` and `hal0_answer` raised a bare `KeyError`, which left a small model retrying the same call; they now return `missing argument: run_id`.
 - **An auto-approved call says so (#4638).** The dashboard's auto-approve switch sends `auto: true` with its answer, the run history records the approval as decided by `auto`, and the card reads "Auto-approved" instead of "Approved by you".
