@@ -463,3 +463,21 @@ def test_promote_a_document_skips_the_parts_already_shared(
     r = c.post(f"/api/memory2/{doc}/promote", headers=h)
     assert r.json()["already_promoted"] is False
     assert [i["content"] for i in engine.banks["hal0:shared"]] == ["use uv", "pin python"]
+
+
+def test_a_restored_part_joins_the_shared_copy(app: FastAPI, engine: FakeEngine) -> None:
+    c = TestClient(app)
+    h = _h(app, "builder")
+    doc = _private(c, h)
+    row = engine.banks["hal0:agent:builder"][0]
+    wrong = {**row, "unit_id": str(uuid.uuid4()), "content": "pin python", "state": "invalidated"}
+    engine.banks["hal0:agent:builder"].append(wrong)
+    c.post(f"/api/memory2/{doc}/promote", headers=h)
+    wrong["state"] = "valid"
+    r = c.post(f"/api/memory2/{doc}/promote", headers=h)
+    assert r.json()["already_promoted"] is False
+    # The engine replaces a document written under the same id, so the copy must be whole.
+    last = engine.banks["hal0:shared"][-1]
+    assert last["document_id"] == f"promoted:{doc}"
+    assert last["content"] == "use uv\npin python"
+    assert c.post(f"/api/memory2/{doc}/promote", headers=h).json()["already_promoted"] is True

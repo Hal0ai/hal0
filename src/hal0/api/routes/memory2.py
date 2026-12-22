@@ -382,11 +382,12 @@ async def promote_memory(
     store = _store(request)
     # The ledger holds unit ids, whichever id was asked with, so the operator, an
     # agent and automatic promotion never copy the same memory twice. A document
-    # shares only the units not shared yet.
+    # shares only the units not shared yet; when its copy exists already and a unit
+    # was restored since, the copy is written again whole, because it keeps its id.
     done = store.promoted_ids()
     units = source.get("units") or [source]
     left = [u for u in units if str(u.get("id")) not in done]
-    already = memory_id in done or not left
+    already = not left
     if already:
         document = str(source.get("document_id") or "")
         shared_as = next(
@@ -395,7 +396,7 @@ async def promote_memory(
     else:
         shared_as = memory_id
         if "units" in source:
-            source = _document(left)
+            source = _document(units if memory_id in done else left)
     # The promoter's own stamps only: the scope tag comes from the source.
     provenance = [
         t
