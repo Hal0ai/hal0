@@ -468,9 +468,9 @@ def test_bundle_journal_captures_mask_every_secret_shape(
     out = tmp_path / "bundle"
     build_bundle(out, include_rocm_smi=False)
 
-    for unit in doctor_bundle._LOG_UNITS:
-        body = (out / "logs" / f"{unit}.log").read_text()
-        assert "FAKE" not in body, (unit, body)
+    for name, _unit in doctor_bundle._LOG_UNITS:
+        body = (out / "logs" / f"{name}.log").read_text()
+        assert "FAKE" not in body, (name, body)
         assert "mcp.tool.invoked tool=slot_list" in body
         assert "max_tokens=4096 HAL0_PORT=8080" in body
         assert body.endswith("\n")
@@ -519,7 +519,7 @@ def test_bundle_masks_secret_args_in_pre_fix_audit_rows(
     out = tmp_path / "bundle"
     build_bundle(out, include_rocm_smi=False)
 
-    body = (out / "logs" / f"{doctor_bundle._LOG_UNITS[0]}.log").read_text()
+    body = (out / "logs" / f"{doctor_bundle._LOG_UNITS[0][0]}.log").read_text()
     assert "OPAQUE" not in body, body
     assert "'name': 'openai'" in body
     assert '"name": "openai"' in body
@@ -990,3 +990,63 @@ def test_a_write_outside_the_active_bundle_is_refused(
     with pytest.raises(doctor_bundle.BundleOutputError):
         build_bundle(tmp_path / "out", include_rocm_smi=False, include_logs=False)
     assert not stray.exists()
+
+
+def test_api_answers_are_masked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slot row's flags and environment must not carry a key into the bundle."""
+    from hal0.cli import _shared
+
+    row = {
+        "name": "agent",
+        "n_tokens": 12,
+        "env": {"HF_TOKEN": "hf_abcdefghijklmnopqrstuvwxyz012345"},
+        "extra_args": "--ctx 4096 --api-key s3cretvalue1234567890",
+        "note": "Authorization: Bearer abcdef0123456789abcdef",
+    }
+    monkeypatch.setattr(_shared, "api_get", lambda path, **kw: [row])
+    got = doctor_bundle._api_get_or_unavailable("/api/slots", None)
+    text = jsonlib.dumps(got)
+    for secret in ("hf_abcdef", "s3cretvalue", "abcdef0123456789"):
+        assert secret not in text
+    assert got[0]["name"] == "agent"
+    assert "--ctx 4096" in got[0]["extra_args"]
+
+
+def test_logs_cover_the_template_units_agents_and_slots_run_as(
+    tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``hal0-agent`` alone names no unit: the installed ones are ``hal0-agent@<name>``."""
+    asked: list[str] = []
+    original_run_one = doctor_bundle._run_one
+
+    def run_one(argv, dest, **kwargs):
+        if argv[0] == "journalctl":
+            asked.append(argv[argv.index("-u") + 1])
+        return original_run_one(argv, dest, **kwargs)
+
+    monkeypatch.setattr(doctor_bundle, "_run_one", run_one)
+    out = tmp_path / "bundle"
+    build_bundle(out, include_rocm_smi=False)
+    assert asked == ["hal0-api", "hal0-agent@*", "hal0-slot@*"]
+    assert (out / "logs" / "hal0-slots.log").is_file()
+
+
+def test_images_come_from_the_store_slots_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ``hal0`` account's own podman store is empty, which says nothing about slots."""
+    from hal0.cli import doctor_commands
+    from hal0.providers import podman_introspect
+    from hal0.system import seam
+
+    plain = ("podman", "images")
+    monkeypatch.setattr(seam, "is_hal0_service_user", lambda: False)
+    assert doctor_bundle._images_argv(plain) == plain
+    monkeypatch.setattr(seam, "is_hal0_service_user", lambda: True)
+    assert doctor_bundle._images_argv(plain)[-2:] == (podman_introspect.SEAM_BIN, "images-digests")
+
+    def result(context: str) -> podman_introspect.PodmanImagesResult:
+        return podman_introspect.PodmanImagesResult(repos={"ghcr.io/x"}, context=context)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(podman_introspect, "images", lambda: result("rootful"))
+    assert doctor_commands._local_image_repos() == {"ghcr.io/x"}
+    monkeypatch.setattr(podman_introspect, "images", lambda: result("rootless"))
+    assert doctor_commands._local_image_repos() is None

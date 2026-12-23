@@ -122,6 +122,27 @@ export async function api<T = unknown>(path: string, options: ApiOptions = {}): 
   }
 }
 
+/** POST `body` and hand the answer to the browser as a file, named by the server or `fallbackName`. */
+export async function downloadFile(
+  path: string,
+  body: Record<string, unknown>,
+  fallbackName: string,
+): Promise<void> {
+  const res = await mockFetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (!res.ok) throw await readErrorEnvelope(res)
+  const named = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')
+  const url = URL.createObjectURL(await res.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = named?.[1] ?? fallbackName
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
 /** Convenience: typed GET. */
 export const apiGet = <T = unknown>(path: string) => api<T>(path)
 

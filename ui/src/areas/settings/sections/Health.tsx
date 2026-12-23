@@ -4,6 +4,7 @@ import { useRoute, type Route } from '../../../app/route'
 import { useServiceAction, useServices } from '../../../api/hooks/useServices'
 import { useDoctor, type DoctorDiagnosis } from '../../../api/hooks/useDoctor'
 import { useServicesHealth, useServiceRepair, type ServiceEntry } from '../../../api/hooks/useServicesHealth'
+import { DiagnosticsBundle } from '../../../features/diagnostics/DiagnosticsBundle'
 import { Banner, Button, Card, ConfirmModal, EmptyState, IconButton, StateMark } from '../../../ui'
 import { COPY, text } from '../copy'
 import { fill } from '../pending'
@@ -190,6 +191,11 @@ export function Health() {
         {ask?.action === 'stop' && ask.id === 'hermes' ? <p>{text('stopHermes')}</p> : null}
         {ask?.action === 'stop' && ask.id === 'hindsight' ? <p>{text('stopHindsight')}</p> : null}
       </ConfirmModal>
+      <Card title={COPY.label.bundle}>
+        <div id="se-bundle" tabIndex={-1}>
+          <DiagnosticsBundle />
+        </div>
+      </Card>
       <Card title={COPY.label.logs}>
         <Row id="se-logs" label={text('logsRow')} desc={text('logsDesc')}>
           <Button variant="ghost" size="sm" icon="right" onClick={() => go({ area: 'activity', params: {} } as Route)}>

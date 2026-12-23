@@ -94,14 +94,15 @@ describe('activity frame', () => {
     }
   })
 
-  test('test_diagnostics_gives_the_command_and_says_there_is_no_web_route', async () => {
+  test('test_diagnostics_offers_the_download_and_the_command', async () => {
     restore.push(stubFetch({}))
     restore.push(stubEventSource().restore)
     const m = mount(<ActivityView route={route()} />)
     await m.click('.u-btn')
     const modal = document.querySelector('.u-modal')
     expect(modal?.querySelector('code')?.textContent).toBe('hal0 doctor bundle')
-    expect(modal?.textContent).toContain('no web route')
+    expect(modal?.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('false')
+    expect(modal?.textContent).toContain('Download')
     m.unmount()
   })
 })

@@ -83,6 +83,7 @@ export const COPY: Copy = {
     checks: 'Checks',
     doctor: 'Doctor',
     logs: 'Logs and diagnostics',
+    bundle: 'Diagnostics bundle',
     // backup
     backUp: 'Back up settings',
     restore: 'Restore',

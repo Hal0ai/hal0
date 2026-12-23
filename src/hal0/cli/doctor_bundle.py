@@ -124,7 +124,13 @@ _ROCM_PROBES: tuple[tuple[str, tuple[str, ...], Path], ...] = (
     ("rocm-smi-showall", ("rocm-smi", "--showall"), Path("system/rocm-smi.txt")),
     ("rocm-smi-version", ("rocm-smi", "--version"), Path("system/rocm-smi-version.txt")),
 )
-_LOG_UNITS: tuple[str, ...] = ("hal0-api", "hal0-agent")
+#: File name under ``logs/`` -> the units it holds. Agents and slots run as template
+#: instances (``hal0-agent@hermes``, ``hal0-slot@chat``), so those are patterns.
+_LOG_UNITS: tuple[tuple[str, str], ...] = (
+    ("hal0-api", "hal0-api"),
+    ("hal0-agent", "hal0-agent@*"),
+    ("hal0-slots", "hal0-slot@*"),
+)
 
 
 # ── safe bundle writes — every file the bundle writes goes through here ──────
@@ -485,10 +491,17 @@ def _write_json(dest: Path, payload: Any) -> None:
 
 
 def _api_get_or_unavailable(path: str, base: str | None) -> Any:
+    """GET ``path`` for the bundle, masked like every other file in it.
+
+    A slot row can carry extra launch flags or environment values, so the
+    answer gets the key-name pass of the config dumps and the free-text pass
+    of the logs before it is written.
+    """
     from hal0.cli._shared import CliApiError, api_get
+    from hal0.redaction import redact_config, redact_text_tree
 
     try:
-        return api_get(path, base=base)
+        return redact_text_tree(redact_config(api_get(path, base=base)))
     except CliApiError:
         return {"_unavailable": path}
 
@@ -683,11 +696,11 @@ def _write_logs_section(
     """
     captured: list[str] = []
     journalctl = ("journalctl", "-u", "{unit}", "-n", str(lines), "--no-pager")
-    for unit in _LOG_UNITS:
+    for name, unit in _LOG_UNITS:
         argv = tuple(a.format(unit=unit) for a in journalctl)
-        dest = out / "logs" / f"{unit}.log"
+        dest = out / "logs" / f"{name}.log"
         _run_one(argv, dest)
-        captured.append(f"logs/{unit}.log")
+        captured.append(f"logs/{name}.log")
     captured += _write_install_log(out, skipped=skipped)
     captured += _write_install_report(out, skipped=skipped)
     return captured
@@ -859,6 +872,14 @@ def build_bundle(
         os.close(out_fd)
 
 
+def _images_argv(argv: tuple[str, ...]) -> tuple[str, ...]:
+    """Slots use root's image store: the ``hal0`` account lists it through the read-only seam."""
+    from hal0.providers.podman_introspect import SEAM_BIN
+    from hal0.system.seam import is_hal0_service_user
+
+    return ("sudo", "-n", SEAM_BIN, "images-digests") if is_hal0_service_user() else argv
+
+
 def _build_into(out: Path, *, include_rocm_smi: bool, include_logs: bool, base: str | None) -> int:
     probes = list(_CORE_PROBES)
     if include_rocm_smi:
@@ -867,6 +888,8 @@ def _build_into(out: Path, *, include_rocm_smi: bool, include_logs: bool, base: 
     tsv_rows: list[list[str]] = []
     failed = 0
     for label, argv, rel in probes:
+        if label == "podman-images":
+            argv = _images_argv(argv)
         rc, nbytes, dur = _run_one(argv, out / rel)
         if rc != 0:
             failed += 1

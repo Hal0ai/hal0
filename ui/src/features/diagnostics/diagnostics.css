@@ -1,0 +1,6 @@
+.dx-bundle { display: flex; flex-direction: column; gap: var(--space-3); }
+.dx-bundle p { margin: 0; }
+.dx-bundle ul { margin: 0; padding-left: var(--space-4); list-style: disc; }
+.dx-note { color: var(--fg-4); font-size: var(--text-sm); }
+.dx-logs { display: flex; align-items: flex-start; gap: var(--space-3); }
+.dx-go { display: flex; align-items: center; gap: var(--space-3); }
