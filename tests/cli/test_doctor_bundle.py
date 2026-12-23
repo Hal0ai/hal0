@@ -468,9 +468,9 @@ def test_bundle_journal_captures_mask_every_secret_shape(
     out = tmp_path / "bundle"
     build_bundle(out, include_rocm_smi=False)
 
-    for unit in doctor_bundle._LOG_UNITS:
-        body = (out / "logs" / f"{unit}.log").read_text()
-        assert "FAKE" not in body, (unit, body)
+    for name, _unit in doctor_bundle._LOG_UNITS:
+        body = (out / "logs" / f"{name}.log").read_text()
+        assert "FAKE" not in body, (name, body)
         assert "mcp.tool.invoked tool=slot_list" in body
         assert "max_tokens=4096 HAL0_PORT=8080" in body
         assert body.endswith("\n")
@@ -519,7 +519,7 @@ def test_bundle_masks_secret_args_in_pre_fix_audit_rows(
     out = tmp_path / "bundle"
     build_bundle(out, include_rocm_smi=False)
 
-    body = (out / "logs" / f"{doctor_bundle._LOG_UNITS[0]}.log").read_text()
+    body = (out / "logs" / f"{doctor_bundle._LOG_UNITS[0][0]}.log").read_text()
     assert "OPAQUE" not in body, body
     assert "'name': 'openai'" in body
     assert '"name": "openai"' in body
@@ -1010,3 +1010,22 @@ def test_api_answers_are_masked(monkeypatch: pytest.MonkeyPatch) -> None:
         assert secret not in text
     assert got[0]["name"] == "agent"
     assert "--ctx 4096" in got[0]["extra_args"]
+
+
+def test_logs_cover_the_template_units_agents_and_slots_run_as(
+    tmp_hal0_home: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``hal0-agent`` alone names no unit: the installed ones are ``hal0-agent@<name>``."""
+    asked: list[str] = []
+    original_run_one = doctor_bundle._run_one
+
+    def run_one(argv, dest, **kwargs):
+        if argv[0] == "journalctl":
+            asked.append(argv[argv.index("-u") + 1])
+        return original_run_one(argv, dest, **kwargs)
+
+    monkeypatch.setattr(doctor_bundle, "_run_one", run_one)
+    out = tmp_path / "bundle"
+    build_bundle(out, include_rocm_smi=False)
+    assert asked == ["hal0-api", "hal0-agent@*", "hal0-slot@*"]
+    assert (out / "logs" / "hal0-slots.log").is_file()

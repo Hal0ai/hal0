@@ -13,7 +13,7 @@ export const BUNDLE_TEXT = {
     'Health checks and the current state of the slots',
   ],
   logs: 'Include logs',
-  logsHint: 'The last 500 lines of each hal0 service. Logs can quote what people and agents wrote.',
+  logsHint: 'The last 500 lines each from hal0, its agents and its slots, and the install log. Logs can quote what people and agents wrote.',
   check: 'It names this box, its addresses and its models. Look through it before you post it in public.',
   download: 'Download',
   building: 'Collecting. This can take a minute.',

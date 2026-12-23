@@ -124,7 +124,13 @@ _ROCM_PROBES: tuple[tuple[str, tuple[str, ...], Path], ...] = (
     ("rocm-smi-showall", ("rocm-smi", "--showall"), Path("system/rocm-smi.txt")),
     ("rocm-smi-version", ("rocm-smi", "--version"), Path("system/rocm-smi-version.txt")),
 )
-_LOG_UNITS: tuple[str, ...] = ("hal0-api", "hal0-agent")
+#: File name under ``logs/`` -> the units it holds. Agents and slots run as template
+#: instances (``hal0-agent@hermes``, ``hal0-slot@chat``), so those are patterns.
+_LOG_UNITS: tuple[tuple[str, str], ...] = (
+    ("hal0-api", "hal0-api"),
+    ("hal0-agent", "hal0-agent@*"),
+    ("hal0-slots", "hal0-slot@*"),
+)
 
 
 # ── safe bundle writes — every file the bundle writes goes through here ──────
@@ -690,11 +696,11 @@ def _write_logs_section(
     """
     captured: list[str] = []
     journalctl = ("journalctl", "-u", "{unit}", "-n", str(lines), "--no-pager")
-    for unit in _LOG_UNITS:
+    for name, unit in _LOG_UNITS:
         argv = tuple(a.format(unit=unit) for a in journalctl)
-        dest = out / "logs" / f"{unit}.log"
+        dest = out / "logs" / f"{name}.log"
         _run_one(argv, dest)
-        captured.append(f"logs/{unit}.log")
+        captured.append(f"logs/{name}.log")
     captured += _write_install_log(out, skipped=skipped)
     captured += _write_install_report(out, skipped=skipped)
     return captured
