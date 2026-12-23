@@ -1965,23 +1965,18 @@ def _local_image_repos() -> set[str] | None:
     """Query ``podman images`` for the set of local ``registry/repo`` strings.
 
     Returns ``None`` (→ image check skipped) when podman is absent or errors, so
-    a box without podman never gets spurious "not pulled" rows.
+    a box without podman never gets spurious "not pulled" rows. Slots use root's
+    image store, so the ``hal0`` account asks through ``podman_introspect``; when
+    that cannot answer, its own (empty) store is no evidence and the check is
+    skipped too.
     """
-    podman = shutil.which("podman")
-    if podman is None:
+    from hal0.providers import podman_introspect
+    from hal0.system.seam import is_hal0_service_user
+
+    result = podman_introspect.images()
+    if result is None or (is_hal0_service_user() and result.context != "rootful"):
         return None
-    try:
-        proc = subprocess.run(
-            [podman, "images", "--format", "{{.Repository}}"],
-            capture_output=True,
-            text=True,
-            timeout=10.0,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    return {line.strip() for line in proc.stdout.splitlines() if line.strip() and line != "<none>"}
+    return result.repos
 
 
 #: The HF repo the halogen checkpoint, lookup table and tokenizer come from; it

@@ -872,6 +872,14 @@ def build_bundle(
         os.close(out_fd)
 
 
+def _images_argv(argv: tuple[str, ...]) -> tuple[str, ...]:
+    """Slots use root's image store: the ``hal0`` account lists it through the read-only seam."""
+    from hal0.providers.podman_introspect import SEAM_BIN
+    from hal0.system.seam import is_hal0_service_user
+
+    return ("sudo", "-n", SEAM_BIN, "images-digests") if is_hal0_service_user() else argv
+
+
 def _build_into(out: Path, *, include_rocm_smi: bool, include_logs: bool, base: str | None) -> int:
     probes = list(_CORE_PROBES)
     if include_rocm_smi:
@@ -880,6 +888,8 @@ def _build_into(out: Path, *, include_rocm_smi: bool, include_logs: bool, base: 
     tsv_rows: list[list[str]] = []
     failed = 0
     for label, argv, rel in probes:
+        if label == "podman-images":
+            argv = _images_argv(argv)
         rc, nbytes, dur = _run_one(argv, out / rel)
         if rc != 0:
             failed += 1

@@ -1029,3 +1029,24 @@ def test_logs_cover_the_template_units_agents_and_slots_run_as(
     build_bundle(out, include_rocm_smi=False)
     assert asked == ["hal0-api", "hal0-agent@*", "hal0-slot@*"]
     assert (out / "logs" / "hal0-slots.log").is_file()
+
+
+def test_images_come_from_the_store_slots_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ``hal0`` account's own podman store is empty, which says nothing about slots."""
+    from hal0.cli import doctor_commands
+    from hal0.providers import podman_introspect
+    from hal0.system import seam
+
+    plain = ("podman", "images")
+    monkeypatch.setattr(seam, "is_hal0_service_user", lambda: False)
+    assert doctor_bundle._images_argv(plain) == plain
+    monkeypatch.setattr(seam, "is_hal0_service_user", lambda: True)
+    assert doctor_bundle._images_argv(plain)[-2:] == (podman_introspect.SEAM_BIN, "images-digests")
+
+    def result(context: str) -> podman_introspect.PodmanImagesResult:
+        return podman_introspect.PodmanImagesResult(repos={"ghcr.io/x"}, context=context)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(podman_introspect, "images", lambda: result("rootful"))
+    assert doctor_commands._local_image_repos() == {"ghcr.io/x"}
+    monkeypatch.setattr(podman_introspect, "images", lambda: result("rootless"))
+    assert doctor_commands._local_image_repos() is None

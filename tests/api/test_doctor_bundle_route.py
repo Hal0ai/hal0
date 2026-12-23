@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 
 from hal0.api.routes import doctor
@@ -118,3 +119,29 @@ async def test_a_second_build_is_refused(monkeypatch: pytest.MonkeyPatch) -> Non
     async with doctor._bundle_lock:
         with pytest.raises(doctor.BundleBusy):
             await doctor.post_doctor_bundle(None, doctor.BundleRequest())  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("server", "loopback_answers", "url", "keyed"),
+    [
+        (("10.0.0.5", 8080), True, "http://127.0.0.1:8080", False),
+        (("::1", 8080), False, "http://[::1]:8080", False),
+        (("10.0.0.5", 9000), False, "http://10.0.0.5:9000", True),
+    ],
+)
+async def test_the_command_asks_an_address_the_api_listens_on(
+    monkeypatch: pytest.MonkeyPatch,
+    server: tuple[str, int],
+    loopback_answers: bool,
+    url: str,
+    keyed: bool,
+) -> None:
+    async def answers(host: str, port: int) -> bool:
+        return loopback_answers
+
+    monkeypatch.setattr(doctor, "_answers", answers)
+    monkeypatch.setattr(doctor, "service_key", lambda prefer: "box-key")
+    request = Request({"type": "http", "server": server})
+    env = await doctor._bundle_env(request)
+    assert env["HAL0_API_URL"] == url
+    assert ("HAL0_ADMIN_KEY" in env) is keyed

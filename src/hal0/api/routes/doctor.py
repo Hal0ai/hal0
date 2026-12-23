@@ -55,6 +55,7 @@ from hal0.api.routes.services_health import services_health
 from hal0.diagnostics import Diagnosis
 from hal0.errors import Hal0Error
 from hal0.health_report import build_checks, overall_status, to_diagnosis
+from hal0.service_identity import is_loopback_url, service_key
 from hal0.system.seam import hal0_service_home, running_hal0_bin
 
 log = structlog.get_logger(__name__)
@@ -172,12 +173,32 @@ class BundleRequest(BaseModel):
     logs: bool = False
 
 
-def _bundle_env(request: Request) -> dict[str, str]:
+async def _answers(host: str, port: int) -> bool:
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=2)
+    except (OSError, TimeoutError):
+        return False
+    writer.close()
+    with contextlib.suppress(OSError):
+        await writer.wait_closed()
+    return True
+
+
+async def _bundle_env(request: Request) -> dict[str, str]:
     env = {k: os.environ[k] for k in _BUNDLE_ENV if k in os.environ}
     env["HOME"] = str(hal0_service_home())
     server = request.scope.get("server")
     if server and server[1]:
-        env["HAL0_API_URL"] = f"http://127.0.0.1:{server[1]}"
+        host, port = "127.0.0.1", int(server[1])
+        # A box bound to ``::1`` or to one LAN address does not listen on
+        # 127.0.0.1; the address this request arrived on does answer.
+        if not await _answers(host, port):
+            host = str(server[0])
+        env["HAL0_API_URL"] = f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
+        if not is_loopback_url(env["HAL0_API_URL"]) and (key := service_key(prefer="admin")):
+            # The command sends a key it finds on disk to loopback only. This is
+            # the box's own address, so it is handed the key outright.
+            env["HAL0_ADMIN_KEY"] = key
     return env
 
 
@@ -226,7 +247,7 @@ async def post_doctor_bundle(request: Request, body: BundleRequest) -> Response:
                 *("--out", str(out), "--include-logs", logs),
             ]
             try:
-                code = await _run_bundle(argv, _bundle_env(request))
+                code = await _run_bundle(argv, await _bundle_env(request))
             except TimeoutError as exc:
                 raise BundleFailed("the diagnostics bundle took too long to build") from exc
             except OSError as exc:

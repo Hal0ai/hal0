@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { expect } from '../fixtures/v2Mock'
 import { expectAlignedList, expectNoSidewaysScroll } from '../helpers/lists'
 import { expectCleanText } from '../helpers/text'
@@ -79,4 +80,25 @@ forEachViewport('settings updates names a withdrawn latest release', async ({ pa
   await expect(page.getByText('was withdrawn by its maintainers')).toBeVisible()
   await expectCleanText(page)
   await expectNoSidewaysScroll(page)
+})
+
+forEachViewport('settings health downloads the diagnostics bundle, without logs unless asked', async ({ page }) => {
+  // The smallest valid ZIP: an empty archive.
+  const zip = Buffer.from('504b0506' + '00'.repeat(18), 'hex')
+  const asked: unknown[] = []
+  await page.route('**/api/doctor/bundle', (route) => {
+    asked.push(route.request().postDataJSON())
+    return route.fulfill({ status: 200, contentType: 'application/zip', headers: { 'Content-Disposition': 'attachment; filename="hal0-diagnostics-test.zip"' }, body: zip })
+  })
+  await page.goto('/#settings/health')
+  const card = page.locator('#se-bundle')
+  const logs = card.getByRole('switch', { name: 'Include logs' })
+  await expect(logs).toHaveAttribute('aria-checked', 'false')
+  for (const on of [false, true]) {
+    if (on) await logs.click()
+    const [file] = await Promise.all([page.waitForEvent('download'), card.getByRole('button', { name: 'Download' }).click()])
+    expect(file.suggestedFilename()).toBe('hal0-diagnostics-test.zip')
+    expect(await readFile(await file.path())).toEqual(zip)
+  }
+  expect(asked).toEqual([{ logs: false }, { logs: true }])
 })
