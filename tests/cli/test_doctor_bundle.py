@@ -990,3 +990,23 @@ def test_a_write_outside_the_active_bundle_is_refused(
     with pytest.raises(doctor_bundle.BundleOutputError):
         build_bundle(tmp_path / "out", include_rocm_smi=False, include_logs=False)
     assert not stray.exists()
+
+
+def test_api_answers_are_masked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A slot row's flags and environment must not carry a key into the bundle."""
+    from hal0.cli import _shared
+
+    row = {
+        "name": "agent",
+        "n_tokens": 12,
+        "env": {"HF_TOKEN": "hf_abcdefghijklmnopqrstuvwxyz012345"},
+        "extra_args": "--ctx 4096 --api-key s3cretvalue1234567890",
+        "note": "Authorization: Bearer abcdef0123456789abcdef",
+    }
+    monkeypatch.setattr(_shared, "api_get", lambda path, **kw: [row])
+    got = doctor_bundle._api_get_or_unavailable("/api/slots", None)
+    text = jsonlib.dumps(got)
+    for secret in ("hf_abcdef", "s3cretvalue", "abcdef0123456789"):
+        assert secret not in text
+    assert got[0]["name"] == "agent"
+    assert "--ctx 4096" in got[0]["extra_args"]

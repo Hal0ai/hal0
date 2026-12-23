@@ -485,10 +485,17 @@ def _write_json(dest: Path, payload: Any) -> None:
 
 
 def _api_get_or_unavailable(path: str, base: str | None) -> Any:
+    """GET ``path`` for the bundle, masked like every other file in it.
+
+    A slot row can carry extra launch flags or environment values, so the
+    answer gets the key-name pass of the config dumps and the free-text pass
+    of the logs before it is written.
+    """
     from hal0.cli._shared import CliApiError, api_get
+    from hal0.redaction import redact_config, redact_text_tree
 
     try:
-        return api_get(path, base=base)
+        return redact_text_tree(redact_config(api_get(path, base=base)))
     except CliApiError:
         return {"_unavailable": path}
 

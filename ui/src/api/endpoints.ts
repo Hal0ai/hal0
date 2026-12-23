@@ -338,6 +338,8 @@ export const ENDPOINTS = {
   // detail). Read by useDiagnoses.ts (#1458); a 404 from an older backend
   // falls back to a synthesised GET /api/system-info evidence card.
   doctor: '/api/doctor',
+  // POST {logs} → the support bundle as a ZIP (src/hal0/api/routes/doctor.py).
+  doctorBundle: '/api/doctor/bundle',
 
   // ── System health (honest degraded probe) ───────────────────────
   // {status:"ok"|"degraded", checks:{...}} — drives the runtime chip

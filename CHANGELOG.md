@@ -43,6 +43,7 @@ tested on their own but not yet joined end to end, and each says so.
 
 ### Added
 
+- **The diagnostics bundle can be downloaded from the dashboard** (Activity, and Settings > Health): `POST /api/doctor/bundle` builds the `hal0 doctor bundle` directory and answers it as a ZIP. Logs are left out unless asked for. The API answers a bundle copies (slots, hardware, stats) are now masked like its config and logs. (#4529)
 - **A helper slot for agents**, `[agents].helper_slot` (Agents page, Settings API). Session titles, context compression and tool summaries go to a second text slot when the box has one. With only one text slot, model-written titles are switched off so a helper call no longer queues behind your message. Applies when an agent is next provisioned. (#4535)
 - **Agent identity records** under `/api/identity`, and `GET /api/me`, which says who the caller is. (#4474)
 - **Sign-in for an agent install by pairing**: an install asks, the operator approves in the dashboard, and the install receives its key once. Pending requests are held in memory and do not survive a restart. (#4475)

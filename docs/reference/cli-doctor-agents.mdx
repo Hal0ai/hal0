@@ -31,7 +31,7 @@ Bare `hal0 doctor` (no subcommand) runs `installer/lib/preflight.sh`:
 | `doctor ports` | `--fix` (delete stale netavark DNAT rules found by the audit; privileged) |
 | `doctor wrappers` | `--fix` (re-install `${LIB_DIR}/bin/hal0-*`, the matching `/etc/sudoers.d` drop-ins, and the `/usr/local/bin/hal0`(`-agent`) PATH links from the active tree; privileged; the PATH links are refreshed only when run from the installed venv, `/usr/lib/hal0/venv`) |
 | `doctor all` | `--json` |
-| `doctor bundle` | `--out`, `--no-rocm-smi`, `--include-logs` (default `auto`; `auto\|yes\|no`) |
+| `doctor bundle` | `--out`, `--no-rocm-smi`, `--include-logs` (default `auto`; `auto\|yes\|no`). The dashboard offers the same bundle as a ZIP download, without logs unless you tick them |
 
 `doctor perms` accepts both `0755` (older installs) and `2755` (fresh installs)
 for `/var/lib/hal0/state/agents/hermes`. `--fix` preserves that directory's

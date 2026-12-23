@@ -57,6 +57,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   { section: 'hardware', id: 'scan', label: COPY.label.scan, words: 'rescan probe' },
   { section: 'secrets', id: 'stored', label: COPY.label.stored, words: 'token provider key value' },
   { section: 'health', id: 'checks', label: COPY.label.checks, words: 'doctor diagnose' },
+  { section: 'health', id: 'bundle', label: COPY.label.bundle, words: 'diagnostics support zip download logs' },
   { section: 'backup', id: 'backup', label: COPY.label.backUp, words: 'export file' },
   { section: 'backup', id: 'restore', label: COPY.label.restore, words: 'import file' },
   { section: 'backup', id: 'reset', label: COPY.label.reset, words: 'defaults erase' },

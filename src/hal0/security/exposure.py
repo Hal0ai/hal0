@@ -409,6 +409,8 @@ RULES: tuple[_Rule, ...] = (
     # health), same "when unsure, more restrictive" default this module's
     # docstring names. Mirrors `hal0 doctor verify --json` (operator-only).
     _Rule("doctor verdict feed (GET)", _exact("/api/doctor"), AuthClass.ADMIN, _GET),
+    # The support bundle: box facts, masked config and, when asked, logs.
+    _Rule("doctor bundle (POST)", _exact("/api/doctor/bundle"), AuthClass.ADMIN, _POST),
     # ── ADMIN: everything mutating / config / secret ────────────────────
     _Rule("comfyui", _prefix("/api/comfyui"), AuthClass.ADMIN, None),
     _Rule("services", _prefix("/api/services"), AuthClass.ADMIN, None),
