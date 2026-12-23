@@ -122,11 +122,11 @@ async def test_a_second_build_is_refused(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 @pytest.mark.parametrize(
-    ("server", "loopback_answers", "url", "keyed"),
+    ("server", "loopback_answers", "url"),
     [
-        (("10.0.0.5", 8080), True, "http://127.0.0.1:8080", False),
-        (("::1", 8080), False, "http://[::1]:8080", False),
-        (("10.0.0.5", 9000), False, "http://10.0.0.5:9000", True),
+        (("10.0.0.5", 8080), True, "http://127.0.0.1:8080"),
+        (("::1", 8080), False, "http://[::1]:8080"),
+        (("10.0.0.5", 9000), False, "http://10.0.0.5:9000"),
     ],
 )
 async def test_the_command_asks_an_address_the_api_listens_on(
@@ -134,7 +134,6 @@ async def test_the_command_asks_an_address_the_api_listens_on(
     server: tuple[str, int],
     loopback_answers: bool,
     url: str,
-    keyed: bool,
 ) -> None:
     async def answers(host: str, port: int) -> bool:
         return loopback_answers
@@ -144,4 +143,4 @@ async def test_the_command_asks_an_address_the_api_listens_on(
     request = Request({"type": "http", "server": server})
     env = await doctor._bundle_env(request)
     assert env["HAL0_API_URL"] == url
-    assert ("HAL0_ADMIN_KEY" in env) is keyed
+    assert env["HAL0_ADMIN_KEY"] == "box-key"  # also when it is not in api.env

@@ -23,7 +23,7 @@ services) even though the route itself is a GET.
 ``POST /api/doctor/bundle`` builds the ``hal0 doctor bundle`` support bundle and
 answers it as one ZIP. The API layer does not import ``hal0.cli``, so the route
 runs the command as a child process, with an environment built from a short list
-(the child finds the box key itself, as the command does in a shell). Logs are
+plus the box key it needs to ask this API. Logs are
 left out unless the caller asks for them. ADMIN, and a POST because one call
 runs about a dozen probes.
 """
@@ -55,7 +55,7 @@ from hal0.api.routes.services_health import services_health
 from hal0.diagnostics import Diagnosis
 from hal0.errors import Hal0Error
 from hal0.health_report import build_checks, overall_status, to_diagnosis
-from hal0.service_identity import is_loopback_url, service_key
+from hal0.service_identity import service_key
 from hal0.system.seam import hal0_service_home, running_hal0_bin
 
 log = structlog.get_logger(__name__)
@@ -144,8 +144,8 @@ async def get_doctor(request: Request) -> DoctorResponse:
 #: tools or a slow journal can spend several of them.
 _BUNDLE_TIMEOUT_S: Final[float] = 120.0
 
-#: What the child gets from this process. Never the daemon's own environment: it
-#: holds box keys, provider keys and tokens the command does not need.
+#: What the child gets from this process, besides the box key. Never the daemon's own
+#: environment: it holds provider keys and tokens the command does not need.
 _BUNDLE_ENV: Final[tuple[str, ...]] = ("PATH", "LANG", "TZ", "HAL0_HOME")
 
 #: One build at a time: a second click would only run the same probes again.
@@ -195,9 +195,10 @@ async def _bundle_env(request: Request) -> dict[str, str]:
         if not await _answers(host, port):
             host = str(server[0])
         env["HAL0_API_URL"] = f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
-        if not is_loopback_url(env["HAL0_API_URL"]) and (key := service_key(prefer="admin")):
-            # The command sends a key it finds on disk to loopback only. This is
-            # the box's own address, so it is handed the key outright.
+        if key := service_key(prefer="admin"):
+            # The one secret the command needs, and only to ask this same API. It
+            # cannot always find it itself: the key may live only in this process's
+            # environment, and one found on disk is sent to loopback only.
             env["HAL0_ADMIN_KEY"] = key
     return env
 
