@@ -424,9 +424,11 @@ def committed_generation(hermes_home: Path, src: Path) -> Path | None:
 def facts_read_problem(hermes_home: Path, src: Path) -> tuple[Path, str] | None:
     """The install's ``facts.json`` and why it cannot be used, or ``None``.
 
-    ``None`` when the file is absent, or when it reads and holds the recorded
-    generation path. A refused or unreadable file is returned with its reason
-    so a doctor row can say it did not check the generation.
+    ``None`` when the file is absent, when it reads and records no generation
+    (no ``environment``, as upstream's ``_read_recorded_venv`` treats it), or
+    when it holds the recorded generation path. A refused or unreadable file
+    is returned with its reason so a doctor row can say it did not check the
+    generation.
     """
     try:
         state = Path(hermes_home) / "installs" / install_key(src)
@@ -439,7 +441,7 @@ def facts_read_problem(hermes_home: Path, src: Path) -> tuple[Path, str] | None:
     except OSError as exc:
         return facts, f"cannot read: {exc}"
     try:
-        value = _facts(state)["packages"]["venv"]["environment"]
+        data = _facts(state)
     except agent_files.RefusedFile as exc:
         return facts, f"refused: {agent_files.refusal_reason(exc)}"
     except OSError as exc:
@@ -448,8 +450,15 @@ def facts_read_problem(hermes_home: Path, src: Path) -> tuple[Path, str] | None:
         return facts, "not valid JSON"
     except RecursionError:
         return facts, "deeply nested JSON"
-    except (KeyError, TypeError):
+    if not isinstance(data, dict):
         return facts, "unexpected shape"
+    packages = data.get("packages", {})
+    venv = packages.get("venv", {}) if isinstance(packages, dict) else None
+    if not isinstance(venv, dict):
+        return facts, "unexpected shape"
+    value = venv.get("environment")
+    if value is None:
+        return None
     if not isinstance(value, str):
         return facts, "unexpected shape"
     return None

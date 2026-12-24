@@ -93,6 +93,17 @@ def test_facts_read_problem_returns_none_when_absent(tmp_path: Path) -> None:
     assert hpl.facts_read_problem(home, src) is None
 
 
+def test_facts_read_problem_accepts_a_record_without_a_generation(tmp_path: Path) -> None:
+    home, src = tmp_path / "home", tmp_path / "src"
+    src.mkdir()
+    state = _state(home, src)
+    facts = state / "facts.json"
+    facts.write_text(json.dumps({"packages": {}}), encoding="utf-8")
+    assert hpl.facts_read_problem(home, src) is None
+    facts.write_text(json.dumps({"packages": {"venv": {"stamp": "stale"}}}), encoding="utf-8")
+    assert hpl.facts_read_problem(home, src) is None
+
+
 def test_facts_read_problem_names_unreadable_or_refused_facts(tmp_path: Path) -> None:
     home, src = tmp_path / "home", tmp_path / "src"
     src.mkdir()
