@@ -3522,6 +3522,10 @@ def check_hermes_generation_extras(*, home: Path | None = None, venv: Path | Non
     for probe in (root, installs):
         if agent_files.lexists(probe) and not _can_list(probe):
             return Check(key, label, _WARN, f"cannot read {probe}; run hal0 doctor as hal0 or root")
+    problem = hpl.facts_read_problem(root, release.src)
+    if problem is not None:
+        facts_path, reason = problem
+        return Check(key, label, _WARN, f"{facts_path} is not checked: {reason}")
     try:
         generation = hpl.committed_generation(root, release.src)
     except OSError:

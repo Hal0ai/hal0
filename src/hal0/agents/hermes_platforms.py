@@ -421,6 +421,40 @@ def committed_generation(hermes_home: Path, src: Path) -> Path | None:
     return environment
 
 
+def facts_read_problem(hermes_home: Path, src: Path) -> tuple[Path, str] | None:
+    """The install's ``facts.json`` and why it cannot be used, or ``None``.
+
+    ``None`` when the file is absent, or when it reads and holds the recorded
+    generation path. A refused or unreadable file is returned with its reason
+    so a doctor row can say it did not check the generation.
+    """
+    try:
+        state = Path(hermes_home) / "installs" / install_key(src)
+    except _RESOLVE_ERRORS:
+        return None
+    facts = state / "facts.json"
+    try:
+        if not agent_files.lexists(facts):
+            return None
+    except OSError as exc:
+        return facts, f"cannot read: {exc}"
+    try:
+        value = _facts(state)["packages"]["venv"]["environment"]
+    except agent_files.RefusedFile as exc:
+        return facts, f"refused: {agent_files.refusal_reason(exc)}"
+    except OSError as exc:
+        return facts, f"cannot read: {exc}"
+    except ValueError:
+        return facts, "not valid JSON"
+    except RecursionError:
+        return facts, "deeply nested JSON"
+    except (KeyError, TypeError):
+        return facts, "unexpected shape"
+    if not isinstance(value, str):
+        return facts, "unexpected shape"
+    return None
+
+
 #: Extras a rebuild never carries from a generation or an earlier release:
 #: ``matrix`` builds python-olm from source, so a failed build would repeat on
 #: every update; the umbrella extras would install far more than the operator

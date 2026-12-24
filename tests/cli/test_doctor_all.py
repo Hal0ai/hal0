@@ -2749,6 +2749,37 @@ def test_generation_extras_passes_when_no_generation_committed(tmp_path, monkeyp
     assert c.status == "pass" and "release venv" in c.detail
 
 
+def test_generation_extras_warns_on_unreadable_facts_json(tmp_path, monkeypatch) -> None:
+    from hal0.agents import hermes_platforms as hpl
+    from hal0.agents import hermes_release as rel
+
+    home, venv, root = _release_layout(tmp_path, ["web", "mcp"])
+    monkeypatch.setattr(rel, "release_root_for", lambda _v: root)
+    state = home / "installs" / hpl.install_key(root / "releases" / "abc-1" / "src")
+    state.mkdir(parents=True)
+    facts = state / "facts.json"
+    facts.write_text("{not json", encoding="utf-8")
+    c = da.check_hermes_generation_extras(home=home, venv=venv)
+    assert c.status == "warn" and str(facts) in c.detail
+    assert "not checked" in c.detail and "not valid JSON" in c.detail
+
+
+def test_generation_extras_warns_on_refused_facts_json(tmp_path, monkeypatch) -> None:
+    from hal0.agents import hermes_platforms as hpl
+    from hal0.agents import hermes_release as rel
+
+    home, venv, root = _release_layout(tmp_path, ["web", "mcp"])
+    monkeypatch.setattr(rel, "release_root_for", lambda _v: root)
+    state = home / "installs" / hpl.install_key(root / "releases" / "abc-1" / "src")
+    state.mkdir(parents=True)
+    target = tmp_path / "elsewhere.json"
+    target.write_text("{}", encoding="utf-8")
+    (state / "facts.json").symlink_to(target)
+    c = da.check_hermes_generation_extras(home=home, venv=venv)
+    assert c.status == "warn" and "facts.json" in c.detail
+    assert "not checked" in c.detail and "refused:" in c.detail
+
+
 def test_generation_extras_warns_on_drift(tmp_path, monkeypatch) -> None:
     from hal0.agents import hermes_release as rel
 

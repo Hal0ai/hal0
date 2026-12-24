@@ -84,3 +84,29 @@ def test_a_release_checkout_that_cannot_be_resolved_is_no_generation(
     monkeypatch.setattr(Path, "resolve", boom)
     assert hpl.committed_generation(home, src) is None
     assert hpl.generation_extras(home, src) == ()
+
+
+def test_facts_read_problem_returns_none_when_absent(tmp_path: Path) -> None:
+    home, src = tmp_path / "home", tmp_path / "src"
+    src.mkdir()
+    _state(home, src)
+    assert hpl.facts_read_problem(home, src) is None
+
+
+def test_facts_read_problem_names_unreadable_or_refused_facts(tmp_path: Path) -> None:
+    home, src = tmp_path / "home", tmp_path / "src"
+    src.mkdir()
+    state = _state(home, src)
+    facts = state / "facts.json"
+    facts.write_text("{not json", encoding="utf-8")
+    problem = hpl.facts_read_problem(home, src)
+    assert problem is not None and problem[0] == facts
+    assert problem[1] == "not valid JSON"
+
+    facts.unlink()
+    target = tmp_path / "elsewhere.json"
+    target.write_text("{}", encoding="utf-8")
+    facts.symlink_to(target)
+    problem = hpl.facts_read_problem(home, src)
+    assert problem is not None and problem[0] == facts
+    assert problem[1].startswith("refused: ")
