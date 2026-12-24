@@ -421,6 +421,49 @@ def committed_generation(hermes_home: Path, src: Path) -> Path | None:
     return environment
 
 
+def facts_read_problem(hermes_home: Path, src: Path) -> tuple[Path, str] | None:
+    """The install's ``facts.json`` and why it cannot be used, or ``None``.
+
+    ``None`` when the file is absent, when it reads and records no generation
+    (no ``environment``, as upstream's ``_read_recorded_venv`` treats it), or
+    when it holds the recorded generation path. A refused or unreadable file
+    is returned with its reason so a doctor row can say it did not check the
+    generation.
+    """
+    try:
+        state = Path(hermes_home) / "installs" / install_key(src)
+    except _RESOLVE_ERRORS:
+        return None
+    facts = state / "facts.json"
+    try:
+        if not agent_files.lexists(facts):
+            return None
+    except OSError as exc:
+        return facts, f"cannot read: {exc}"
+    try:
+        data = _facts(state)
+    except agent_files.RefusedFile as exc:
+        return facts, f"refused: {agent_files.refusal_reason(exc)}"
+    except OSError as exc:
+        return facts, f"cannot read: {exc}"
+    except ValueError:
+        return facts, "not valid JSON"
+    except RecursionError:
+        return facts, "deeply nested JSON"
+    if not isinstance(data, dict):
+        return facts, "unexpected shape"
+    packages = data.get("packages", {})
+    venv = packages.get("venv", {}) if isinstance(packages, dict) else None
+    if not isinstance(venv, dict):
+        return facts, "unexpected shape"
+    value = venv.get("environment")
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        return facts, "unexpected shape"
+    return None
+
+
 #: Extras a rebuild never carries from a generation or an earlier release:
 #: ``matrix`` builds python-olm from source, so a failed build would repeat on
 #: every update; the umbrella extras would install far more than the operator
