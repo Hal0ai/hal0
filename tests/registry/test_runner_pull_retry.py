@@ -11,6 +11,7 @@ nothing here waits on a real clock.
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -187,6 +188,40 @@ class TestRetryLoop:
         assert job.state == "failed"
         assert job.error == "connection reset by peer"
         assert provider.call_count == 3
+
+    async def test_a_cancel_during_the_backoff_ends_the_job_at_once(
+        self, store: RunnerImageStore
+    ) -> None:
+        """The backoff runs up to 30 s with the default attempts; a cancel must
+        not wait for it to end (#2646)."""
+        job = _job()
+        sleeping = asyncio.Event()
+        backoff_over = asyncio.Event()  # never set: this backoff does not end on its own
+
+        async def _endless_sleep(_seconds: float) -> None:
+            sleeping.set()
+            await backoff_over.wait()
+
+        provider = _ScriptedProvider(
+            [
+                [{"state": "failed", "error": "connection reset by peer"}],
+                [{"state": "completed", "layer": 1, "total_layers": 1}],
+            ]
+        )
+        pull = asyncio.create_task(
+            run_runner_pull(
+                job, store=store, provider=provider, max_attempts=4, sleep_fn=_endless_sleep
+            )
+        )
+        await asyncio.wait_for(sleeping.wait(), timeout=5)
+        assert job.state == "running"
+
+        job.cancel_requested = True
+        await asyncio.wait_for(pull, timeout=5)
+
+        assert job.state == "cancelled"
+        assert job.finished_at is not None
+        assert provider.call_count == 1
 
     async def test_post_pull_verification_false_is_retried(self, store: RunnerImageStore) -> None:
         """podman exit 0 but the image never landed — treated as a retryable
