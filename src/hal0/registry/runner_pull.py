@@ -167,8 +167,24 @@ class RunnerPullJob:
     error: str | None = None
     error_code: str | None = None
     local_path: str | None = None
-    cancel_requested: bool = False
     progress_event: asyncio.Event = field(default_factory=asyncio.Event)
+    # Set once a cancel is requested; read and written as ``cancel_requested``.
+    # The retry backoff waits on it, so a cancel ends the wait (#2646).
+    _cancel: asyncio.Event = field(
+        default_factory=asyncio.Event, init=False, repr=False, compare=False
+    )
+
+    @property
+    def cancel_requested(self) -> bool:
+        """True once a cancel was requested (the cancel route)."""
+        return self._cancel.is_set()
+
+    @cancel_requested.setter
+    def cancel_requested(self, value: bool) -> None:
+        if value:
+            self._cancel.set()
+        else:
+            self._cancel.clear()
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -401,6 +417,19 @@ def pull_backoff_delay(attempt: int, delays: tuple[int, ...] = _DEFAULT_PULL_RET
 # ── job execution ────────────────────────────────────────────────────────────
 
 
+async def _sleep_until_cancel(
+    job: RunnerPullJob, seconds: float, sleep_fn: Callable[[float], Awaitable[None]]
+) -> None:
+    """Wait ``seconds`` via ``sleep_fn``, or until a cancel of ``job`` is requested."""
+    sleeper = asyncio.ensure_future(sleep_fn(seconds))
+    cancelled = asyncio.ensure_future(job._cancel.wait())
+    try:
+        await asyncio.wait({sleeper, cancelled}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        sleeper.cancel()
+        cancelled.cancel()
+
+
 async def run_runner_pull(
     job: RunnerPullJob,
     *,
@@ -417,7 +446,7 @@ async def run_runner_pull(
     Cancellation is cooperative: ``job.cancel_requested`` is checked between
     generator yields (podman itself has no cancel signal short of killing
     the subprocess, which ``pull_image_stream`` already does on generator
-    close/GC).
+    close/GC), and a cancel during the retry backoff ends the wait at once.
 
     ``max_attempts`` (default 1 — no retry) bounds how many times a
     *retryable* failure (see :func:`is_retryable_pull_error`) is retried,
@@ -535,7 +564,7 @@ async def run_runner_pull(
 
         job.line = f"retry {attempt + 1}/{max_attempts} after: {last_error}"
         job._signal()
-        await sleep_fn(pull_backoff_delay(attempt))
+        await _sleep_until_cancel(job, pull_backoff_delay(attempt), sleep_fn)
 
 
 __all__ = [
