@@ -423,6 +423,87 @@ def test_default_run_slot_none_when_only_npu_and_memory_llm_slots() -> None:
     assert model_commands._default_run_slot(rows) is None
 
 
+def test_default_run_slot_picks_the_flm_slot_for_an_flm_model() -> None:
+    rows = _post_setup_rows()
+    assert model_commands._default_run_slot(rows, flm=True) == "flm"
+    for r in rows:
+        if r["name"] == "flm":
+            r["model_default"] = "gemma3:1b"
+    assert model_commands._default_run_slot(rows, flm=True) == "flm"
+
+
+def test_default_run_slot_skips_slots_that_cannot_chat_on_flm() -> None:
+    rows = [
+        {"name": "agent", "type": "llm"},
+        {"name": "xdna", "type": "llm", "profile": "xdna", "declared_backend": "npu"},
+        {"name": "flm-stt", "type": "transcription", "provider": "flm"},
+    ]
+    assert model_commands._default_run_slot(rows, flm=True) is None
+
+
+def _run_flm_model(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[dict[str, Any]],
+    *args: str,
+    capabilities: tuple[str, ...] = ("chat",),
+) -> tuple[Any, list[str]]:
+    """Run ``model run`` for an installed FLM tag; return the result and POSTed paths."""
+    posted: list[str] = []
+
+    def fake_get(path: str, **_kw: Any) -> Any:
+        if path == "/api/models/gemma3:1b":
+            return {
+                "id": "gemma3:1b",
+                "provider_effective": "flm",
+                "capabilities": list(capabilities),
+            }
+        if path == "/api/slots":
+            return {"slots": rows}
+        if path.startswith("/api/slots/"):
+            return {"name": path.rsplit("/", 1)[1], "status": "ready", "port": 8081}
+        raise AssertionError(path)
+
+    def fake_post(path: str, **_kw: Any) -> Any:
+        posted.append(path)
+        return {"state": "loading"}
+
+    monkeypatch.setattr(model_commands, "api_get", fake_get)
+    monkeypatch.setattr(shared, "api_post", fake_post)
+    return runner.invoke(model_commands.app, ["run", "gemma3:1b", *args]), posted
+
+
+def test_model_run_loads_an_flm_model_on_the_flm_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#3846: the default slot has to match the model's engine, not only its type."""
+    result, posted = _run_flm_model(monkeypatch, _post_setup_rows())
+    assert result.exit_code == 0, result.output
+    assert posted == ["/api/slots/flm/load"]
+
+
+def test_model_run_refuses_an_flm_model_without_an_flm_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [r for r in _post_setup_rows() if r["name"] != "flm"]
+    result, posted = _run_flm_model(monkeypatch, rows)
+    assert result.exit_code == 1
+    assert "no FLM slot" in result.output
+    assert posted == []
+
+
+def test_model_run_refuses_an_flm_model_that_does_not_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, posted = _run_flm_model(monkeypatch, _post_setup_rows(), capabilities=("embed",))
+    assert result.exit_code == 1
+    assert "does not chat" in result.output
+    assert posted == []
+
+
+def test_model_run_explicit_slot_wins_for_an_flm_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    result, posted = _run_flm_model(monkeypatch, _post_setup_rows(), "--slot", "coder")
+    assert result.exit_code == 0, result.output
+    assert posted == ["/api/slots/coder/load"]
+
+
 def test_model_run_does_not_pull_on_a_non_404_lookup_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
