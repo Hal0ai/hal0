@@ -15,26 +15,26 @@
     "test:e2e:install": "playwright install --with-deps chromium"
   },
   "dependencies": {
-    "@fontsource-variable/geist": "^5.3.0",
-    "@fontsource/jetbrains-mono": "^5.3.0",
-    "@tanstack/react-query": "^5.108.4",
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@tanstack/react-query": "^5.108.9",
     "d3-force": "^3.0.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "zustand": "^5.1.0"
+    "zustand": "^5.1.1"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/d3-force": "^3.0.10",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.2.0",
-    "eslint": "^10.16.0",
-    "globals": "^17.15.0",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
     "happy-dom": "^21.0.4",
     "tailwindcss": "^4.2.2",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vite": "^7.3.8",
     "vitest": "^5.1.2"
   },
