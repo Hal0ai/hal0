@@ -33,6 +33,7 @@ applying. Add those subsections to a version's section to surface them; see
 ### Fixed
 
 - **A new install's memory engine starts again.** The installer and the engine upgrade install the memory engine without a ceiling on the `openai` package, and the engine does not set one itself. Since `openai` 3 was published, a new engine environment got it, the engine stopped with `TypeError: Invalid timeout` each time it started, and memory was unavailable. Both now install `openai` below 3. A box whose engine environment was built with `openai` 3 is repaired by `hal0 update`, which reinstalls the engine inside the ceiling and restarts it. A box installed before `openai` 3 was published is not affected. (#4416)
+- **`hal0 model run` picks a slot that can load an FLM model.** Without `--slot`, the command chose a slot by its type only, so an FLM (NPU) model such as `gemma3:1b` could be sent to a llama-server slot, which cannot load it. An FLM chat model now goes to the FLM slot. When there is no FLM slot, or the model does not chat, the command stops and asks for `--slot`. (#3846)
 
 ### Changed
 

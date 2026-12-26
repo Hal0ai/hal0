@@ -835,36 +835,56 @@ def model_repoint(
         console.print(f"[bold]{len(moved)}[/bold] model(s) re-pointed.")
 
 
+def _is_flm_slot(row: Any) -> bool:
+    """True for a slot row that runs FLM, the NPU engine.
+
+    Read off ``declared_backend``, or an ``flm`` provider or profile. The xdna
+    runner (``declared_backend = "npu"``) is not FLM: it serves plain GGUFs.
+    """
+    if row.get("declared_backend") == "flm":
+        return True
+    kinds = [str(row.get(key) or "").lower() for key in ("provider", "profile")]
+    return any(kind == "flm" or kind.startswith("flm-") for kind in kinds)
+
+
 def _is_general_llm_slot(row: Any) -> bool:
     """True for a local llama-server LLM slot that is a general chat target.
 
     Excluded even though they are ``type = "llm"``: NPU rows (the FLM slot and
-    the xdna runner, via ``declared_backend`` / an ``flm`` provider or profile),
-    which do not serve a GGUF loaded by ``model run``; and the ``memory`` role
-    slot (ADR-0053), whose bound model is Hindsight's extraction model.
+    the xdna runner, see :func:`_is_flm_slot`), which do not serve a GGUF loaded
+    by ``model run``; and the ``memory`` role slot (ADR-0053), whose bound model
+    is Hindsight's extraction model.
     A row without a ``type`` predates the field and counts as LLM.
     """
     if not (isinstance(row, dict) and row.get("name")):
         return False
     if row.get("type", "llm") != "llm" or row.get("kind", "local") != "local":
         return False
-    if row.get("declared_backend") in ("flm", "npu"):
+    if row.get("declared_backend") == "npu" or _is_flm_slot(row):
         return False
-    for key in ("provider", "profile"):
-        kind = str(row.get(key) or "").lower()
-        if kind == "flm" or kind.startswith("flm-"):
-            return False
     return not (row["name"] == "memory" or row.get("profile") == "memory")
 
 
-def _default_run_slot(rows: list[Any]) -> str | None:
+def _is_flm_chat_slot(row: Any) -> bool:
+    """True for a local FLM slot that serves chat (not its stt/embed shadows)."""
+    if not (isinstance(row, dict) and row.get("name")):
+        return False
+    if row.get("type", "llm") != "llm" or row.get("kind", "local") != "local":
+        return False
+    return _is_flm_slot(row)
+
+
+def _default_run_slot(rows: list[Any], *, flm: bool = False) -> str | None:
     """Pick the slot ``model run`` loads into when ``--slot`` is not given.
 
-    Only general LLM slots qualify (see :func:`_is_general_llm_slot`). Prefer
-    the first one with no model bound, so a run does not evict a working slot;
-    otherwise ``agent``, else the first such slot. ``None`` when there is none.
+    Only general LLM slots qualify (see :func:`_is_general_llm_slot`), or only
+    FLM chat slots for an FLM model (``flm=True``): neither engine can load the
+    other's models. Prefer the first one with no model bound, so a run does not
+    evict a working slot; otherwise ``agent``, else the first such slot.
+    ``None`` when there is none.
     """
-    llm = [r for r in rows if _is_general_llm_slot(r)]
+    fits = _is_flm_chat_slot if flm else _is_general_llm_slot
+    llm = [r for r in rows if fits(r)]
     for r in llm:
         if not (r.get("model_default") or r.get("model_id")):
             return str(r["name"])
@@ -881,7 +901,10 @@ def model_run(
         "",
         "--slot",
         "-s",
-        help="Slot to run on (default: the first LLM slot with no model bound, else agent)",
+        help=(
+            "Slot to run on (default: the first LLM slot with no model bound, else agent; "
+            "for an FLM model, the FLM slot)"
+        ),
     ),
     timeout_s: int = typer.Option(
         # The default clears the server's own worst case for a load; a smaller
@@ -906,6 +929,7 @@ def model_run(
     if _api_unreachable(url):
         raise typer.Exit(1)
     from hal0.cli._shared import api_post
+    from hal0.services.models_service import flm_dispatch_type
 
     # 1. Model must exist (registered local file or an installed FLM tag);
     # when it is not registered, try to pull it (curated alias / HF-known ref).
@@ -936,6 +960,8 @@ def model_run(
     target = slot
     if not target:
         try:
+            # Read after the pull above, which may have just registered it.
+            model = api_get(f"/api/models/{ref}")
             slots = api_get("/api/slots")
         except CliApiError as exc:
             die(str(exc))
@@ -947,7 +973,14 @@ def model_run(
                 "hal0 slot create chat  (then re-run this command)"
             )
             return
-        picked = _default_run_slot(rows)
+        is_flm = model.get("provider_effective") == "flm"
+        if is_flm and flm_dispatch_type(model.get("capabilities")) != "llm":
+            die(f"{ref!r} is an FLM (NPU) model that does not chat — pass --slot <name>")
+            return
+        picked = _default_run_slot(rows, flm=is_flm)
+        if picked is None and is_flm:
+            die(f"{ref!r} is an FLM (NPU) model and there is no FLM slot — pass --slot <name>")
+            return
         if picked is None:
             die(
                 "no general LLM slot to run on — pass --slot <name>, or create one: hal0 slot create chat"
