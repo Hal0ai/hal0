@@ -252,7 +252,9 @@ def migrate(
     NPU (FLM) selections are judged against host ``flm list``. When that
     probe gives no answer (#2333), they are left alone and listed as
     skipped: a failed probe says nothing about whether the model is still
-    served, so clearing them would lose the operator's bindings.
+    served, so clearing them would lose the operator's bindings. ``--apply``
+    then exits 2 (applied, not converged), as ``hal0 update`` does, so a
+    script can tell it from "nothing to migrate" and "fully applied" (0).
     """
     # SC-10: the load → diff → save is one read-modify-write. Hold the same
     # capabilities.toml advisory lock the running API uses so a ``migrate``
@@ -345,7 +347,9 @@ def migrate(
 
         if not changes:
             if skipped:
-                raise typer.Exit(0)
+                # Nothing to rewrite, but the skipped selections are unchecked:
+                # --apply has not converged (exit 2, as `hal0 update` uses it).
+                raise typer.Exit(2 if apply else 0)
             console.print(
                 f"[green]nothing to migrate[/green] — every selection in "
                 f"{capabilities_toml_path()} is legal against the current catalog."
@@ -374,3 +378,6 @@ def migrate(
         console.print(
             f"\n[green]migrated[/green] {len(changes)} selection(s) in {capabilities_toml_path()}."
         )
+        if skipped:
+            console.print("[dim](exit 2 = applied, convergence outstanding)[/dim]")
+            raise typer.Exit(2)
