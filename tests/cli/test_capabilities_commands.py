@@ -394,7 +394,7 @@ def test_migrate_apply_leaves_npu_selection_when_flm_list_fails(
 
     result = runner.invoke(cc.app, ["migrate", "--apply"])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 2, result.output  # applied, not converged (#2642)
     assert stub_config.saved["cfg"] is None, "an NPU selection was rewritten"
     assert "(cleared)" not in result.output
     assert "embed-gemma:300m" in result.output  # the skipped selection is named
@@ -463,7 +463,7 @@ def test_migrate_apply_still_fixes_non_flm_selections_when_flm_list_fails(
 
     result = runner.invoke(cc.app, ["migrate", "--apply"])
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 2, result.output  # written, but the NPU one is unchecked
     saved = stub_config.saved["cfg"]
     assert saved is not None
     npu = saved.selections["embed"]["embed"]
