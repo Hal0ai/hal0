@@ -5,6 +5,7 @@ Covers:
 - Case2: two valid reads -> correct delta fraction (0.1).
 - Case3: missing sysfs files -> None.
 - Case4: counter reset (active decreases) -> None, baseline restarts.
+- A device that never suspends -> None, one that has suspended can read 1.0.
 - Two meters (route, sampler) keep independent intervals.
 - Endpoint: npu_util present when valid delta available.
 - Endpoint: npu_util absent when helper returns None.
@@ -80,6 +81,29 @@ class TestNpuResidencyMeter:
         _write_counters(tmp_path, active=500, suspended=500)
         meter.read()
         assert meter.read() is None
+
+    def test_device_that_never_suspends_has_no_figure(self, tmp_path) -> None:
+        """#4550: suspended time stands still -> None, not 100%, whatever its starting value."""
+        for suspended in (0, 700):
+            meter = NpuResidencyMeter(tmp_path)
+            for active in (1000, 61000, 121000):
+                _write_counters(tmp_path, active=active, suspended=suspended)
+                assert meter.read() is None
+
+    def test_busy_interval_reads_full_once_the_device_has_suspended(self, tmp_path) -> None:
+        """A device that does suspend still reads 1.0 over an interval it was awake throughout."""
+        meter = NpuResidencyMeter(tmp_path)
+        for active, suspended, want in ((0, 0, None), (100, 900, 0.1), (1100, 900, 1.0)):
+            _write_counters(tmp_path, active=active, suspended=suspended)
+            assert meter.read() == (want if want is None else pytest.approx(want))
+
+    def test_counter_reset_forgets_that_the_device_suspended(self, tmp_path) -> None:
+        """After a driver reload the device has to be seen suspending again."""
+        meter = NpuResidencyMeter(tmp_path)
+        for active, suspended in ((0, 0), (100, 900), (10, 0), (1010, 0)):
+            _write_counters(tmp_path, active=active, suspended=suspended)
+            reading = meter.read()
+        assert reading is None
 
     def test_two_meters_keep_their_own_interval(self, tmp_path) -> None:
         """The route and the sampler each own a meter; one reading never shortens the other's delta."""
